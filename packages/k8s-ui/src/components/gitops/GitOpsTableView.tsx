@@ -27,7 +27,7 @@ import {
   Zap,
 } from 'lucide-react'
 
-import type { SveltosProfileRollup } from '../../types/sveltos'
+import type { SveltosDeliveryRollup } from '../../types/sveltos'
 import { toneFillClass } from '../ui/status-tone'
 import { HEALTH_BADGE_COLORS } from '../../utils/badge-colors'
 import { Badge } from '../ui/Badge'
@@ -196,6 +196,7 @@ interface SummaryTileSpec {
 
 export interface GitOpsTableViewProps {
   // Data
+  viewSlot?: ReactNode
   rows: GitOpsRow[]
   loading?: boolean
   error?: Error | null
@@ -311,8 +312,45 @@ const GITOPS_FILTER_SCHEMA = defineFilterSchema({
   kind: { param: 'kind', type: 'set' },
 })
 
+export function GitOpsSearch({ search, onChange, placeholder, searchHotkey }: {
+  search: string
+  onChange: (value: string) => void
+  placeholder: string
+  searchHotkey?: boolean
+}) {
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  // Optional '/' keyboard shortcut to focus search. Avoided as a default to
+  // not collide with other surfaces' keyboard maps; OSS opts in via prop.
+  useEffect(() => {
+    if (!searchHotkey) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/') return
+      const active = document.activeElement
+      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return
+      e.preventDefault()
+      searchInputRef.current?.focus()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [searchHotkey])
+
+  return (
+    <div className="relative w-full max-w-md">
+      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-theme-text-tertiary" />
+      <Input
+        ref={searchInputRef}
+        value={search}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="h-8 w-full rounded-md border border-theme-border bg-theme-field pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
+      />
+    </div>
+  )
+}
+
 export function GitOpsTableView({
   rows: allRowsInput,
+  viewSlot,
   loading,
   error,
   counts,
@@ -340,7 +378,6 @@ export function GitOpsTableView({
   argoResumeBlockedReason,
   filtersSide = 'left',
 }: GitOpsTableViewProps) {
-  const searchInputRef = useRef<HTMLInputElement>(null)
   const [viewMode, setViewMode] = useState<GitOpsViewMode>('table')
   // Sync / health / project / automation / labels / lifecycle + search live in
   // the URL (shareable, bookmarkable) via the shared filter-state contract.
@@ -390,21 +427,6 @@ export function GitOpsTableView({
     kindFilters.size > 0
   const hasGlobalNamespaceFilter = !!onClearNamespaces && (globalNamespaces?.length ?? 0) > 0
   const hasAnyFilter = hasLocalFilters || hasGlobalNamespaceFilter
-
-  // Optional '/' keyboard shortcut to focus search. Avoided as a default to
-  // not collide with other surfaces' keyboard maps; OSS opts in via prop.
-  useEffect(() => {
-    if (!searchHotkey) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== '/') return
-      const active = document.activeElement
-      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return
-      e.preventDefault()
-      searchInputRef.current?.focus()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [searchHotkey])
 
   const allRows = allRowsInput
   const statusSummary = summarizeGitOpsRows(allRows)
@@ -552,6 +574,7 @@ export function GitOpsTableView({
   if (totalGitOps === 0 && allRowsInput.length === 0 && !loading && !hasGlobalNamespaceFilter && !hasUnavailableGitOpsCounts && coverageStatus !== 'partial') {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-auto bg-theme-base">
+        {viewSlot}
         {headerSlot}
         <div className="flex flex-1 items-start justify-center px-4 pb-4 pt-[22vh]">
           <div className="rounded-lg border border-theme-border bg-theme-surface p-8 text-center">
@@ -688,6 +711,7 @@ export function GitOpsTableView({
           }
         />
       </div>
+      {viewSlot}
       <div
         className={`flex min-w-0 flex-1 overflow-hidden max-[899px]:flex-col ${
           filtersSide === 'right' ? 'min-[900px]:flex-row-reverse' : ''
@@ -737,16 +761,8 @@ export function GitOpsTableView({
         <div className={clsx('shrink-0 border-b border-theme-border bg-theme-surface/70', TABLE_DENSITY.toolbarClass)}>
           <StatusDistribution rows={filteredRows} />
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <div className="relative w-full max-w-md">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-theme-text-tertiary" />
-              <Input
-                ref={searchInputRef}
-                value={search}
-                onChange={(e) => filters.setString('q', e.target.value)}
-                placeholder="Search applications, repos, paths..."
-                className="h-8 w-full rounded-md border border-theme-border bg-theme-field pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
-              />
-            </div>
+            <GitOpsSearch search={search} searchHotkey={searchHotkey} placeholder="Search applications, repos, paths..."
+              onChange={value => filters.setString('q', value)} />
             {filteredRows.length !== allRows.length && (
               <span className="text-[11px] text-theme-text-tertiary">
                 Showing {filteredRows.length} of {allRows.length}
@@ -1376,7 +1392,7 @@ function GitOpsTable({
               <TableCell>
                 {row.terminating
                   ? <span className="text-[11px] text-theme-text-tertiary">—</span>
-                  : row.delivery ? <DeliveryBadge row={row} /> : (
+                  : row.delivery ? <DeliveryBadge {...row.delivery} /> : (
                     <span className="inline-flex items-center gap-1 min-w-0">
                       <SyncStatusBadge sync={row.sync as any} suspended={row.suspended} />
                       <ReconcilingIndicator reconciling={row.reconciling} since={row.reconcilingSince} sync={row.sync as any} />
@@ -1619,7 +1635,7 @@ function GitOpsTile({
               <Trash2 className="h-3 w-3" />
               Terminating
             </span>
-          ) : row.delivery ? <DeliveryBadge row={row} /> : (
+          ) : row.delivery ? <DeliveryBadge {...row.delivery} /> : (
             <>
               <SyncStatusBadge sync={row.sync as any} suspended={row.suspended} />
               <ReconcilingIndicator reconciling={row.reconciling} since={row.reconcilingSince} sync={row.sync as any} />
@@ -1780,7 +1796,7 @@ export function shortClusterName(full: string): string {
   return parseContextName(full).clusterName || full
 }
 
-function TableCell({ children }: { children: ReactNode }) {
+export function TableCell({ children }: { children: ReactNode }) {
   // overflow-hidden is the belt to inner `truncate`'s suspenders — in a
   // table-fixed layout, a long unbroken token (kubectl-context cluster
   // names, OCI repo URLs) will visually bleed into the next column unless
@@ -1989,7 +2005,7 @@ function pendingFor(startedAt?: string): string {
 // hub-web fetches via the fleet endpoint then maps the response).
 // =============================================================================
 
-export function normalizeSveltosProfile(resource: any, rollup?: SveltosProfileRollup): GitOpsRow {
+export function normalizeSveltosProfile(resource: any, rollup?: SveltosDeliveryRollup): GitOpsRow {
   const { kind, metadata, spec = {} } = resource
   const kindName = kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const counts = rollup?.counts ?? {}
@@ -2005,10 +2021,6 @@ export function normalizeSveltosProfile(resource: any, rollup?: SveltosProfileRo
   const outcome = result && (severity === 'unhealthy' || (text === 'Dry run' && severity === 'degraded')) ? result : text
   const suspended = text === 'Paused' || text === 'Suspended'
   const reconciling = ['Pending', 'In progress', 'Cleaning up', 'Pause requested', 'Resume requested'].includes(outcome)
-  const breakdown = Object.entries(counts)
-    .sort(([a], [b]) => syncRank(a) - syncRank(b))
-    .map(([state, count]) => `${state}: ${count}`).join(' · ')
-  const detail = result ? `${text === result ? '' : result + ' · '}${counts[result]} of ${total}` : ''
   const chart = spec.helmCharts?.[0]
   const ref = spec.policyRefs?.[0] ?? spec.kustomizationRefs?.[0] ?? spec.templateResourceRefs?.[0]?.resource
   const sources = [spec.helmCharts, spec.policyRefs, spec.kustomizationRefs, spec.templateResourceRefs]
@@ -2020,7 +2032,7 @@ export function normalizeSveltosProfile(resource: any, rollup?: SveltosProfileRo
     tool: 'sveltos', kindName, kind, group: SVELTOS_CONFIG_GROUP,
     name: metadata.name, namespace: metadata.namespace ?? '', labels: metadata.labels ?? {}, project: '',
     sync: outcome === 'Paused' ? 'Suspended' : outcome === 'Delivered' ? 'Synced' : reconciling ? 'Reconciling' : outcome,
-    delivery: { text, outcome, detail, breakdown, readable: total > unread, partial: !rollup || unread > 0 },
+    delivery: { outcome, ...deliveryDetails(counts, text, result), readable: total > unread, partial: !rollup || unread > 0 },
     health: '', suspended, autoSync: false,
     repository, path, chart: '', targetRevision: '', destination, destinationNamespace: '',
     createdAt: metadata.creationTimestamp ?? '', lastSync: '',
@@ -2028,9 +2040,16 @@ export function normalizeSveltosProfile(resource: any, rollup?: SveltosProfileRo
   }
 }
 
-function DeliveryBadge({ row }: { row: GitOpsRow }) {
-  if (!row.delivery) return null
-  const { text, detail, breakdown } = row.delivery
+export function deliveryDetails(counts: Record<string, number>, text: string, result?: string, partial = false) {
+  const total = Object.values(counts).reduce((sum, n) => sum + n, 0)
+  const breakdown = Object.entries(counts)
+    .sort(([a], [b]) => syncRank(a) - syncRank(b))
+    .map(([state, count]) => `${state}: ${count}`).join(' · ')
+  const detail = result ? `${text === result ? '' : result + ' · '}${counts[result]} of ${total}${partial ? ' visible' : ''}` : ''
+  return { text, detail, breakdown }
+}
+
+export function DeliveryBadge({ text, detail, breakdown }: ReturnType<typeof deliveryDetails>) {
   return <span className="inline-flex flex-wrap items-center gap-x-1.5">
     <Badge colorClass={HEALTH_BADGE_COLORS[sveltosLevel(text)]} title={breakdown || undefined}>{text}</Badge>
     {detail && <span className="block text-xs text-theme-text-secondary">{detail}</span>}

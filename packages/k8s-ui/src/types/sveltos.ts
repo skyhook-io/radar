@@ -1,8 +1,11 @@
 import type { ResourceRef } from './core'
 
-export interface SveltosProfileRollup {
+export interface SveltosDeliveryRollup {
   state: string
+  /** A cluster whose profiles or results weren't all readable. */
+  partial?: boolean
   worst: string
+  reason?: string
   counts: Record<string, number>
 }
 

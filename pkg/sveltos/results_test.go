@@ -3,6 +3,8 @@ package sveltos
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -13,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-func resultFixture(t *testing.T) (*unstructured.Unstructured, *unstructured.Unstructured, *unstructured.Unstructured) {
+func resultFixture(t testing.TB) (*unstructured.Unstructured, *unstructured.Unstructured, *unstructured.Unstructured) {
 	t.Helper()
 	object := func(raw string) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{}
@@ -458,5 +460,87 @@ func TestDriftResults(t *testing.T) {
 	}
 	if !strings.Contains(rows[0].Reason, "Last changed on the cluster: object not recorded; ConfigMap ns/settings (partial list). Redeploy pending.") {
 		t.Fatal(rows)
+	}
+}
+
+func TestClusterRollups(t *testing.T) {
+	p, summary, sc := resultFixture(t)
+	sc.SetUID("registration")
+	capi := sc.DeepCopy()
+	capi.SetUID("api")
+	capi.SetKind("Cluster")
+	capi.SetAPIVersion("cluster.x-k8s.io/v1beta2")
+	foreign := capi.DeepCopy()
+	foreign.SetAPIVersion("postgresql.cnpg.io/v1")
+	if IsManagedCluster(foreign) || !IsManagedCluster(capi) {
+		t.Fatal("wrong cluster identity")
+	}
+	report := summary.DeepCopy()
+	report.Object["spec"].(map[string]any)["clusterType"] = "Capi"
+	report.SetAnnotations(map[string]string{"cluster.x-k8s.io/paused": ""})
+	pages := []*unstructured.Unstructured{capi, sc}
+	summaries := []*unstructured.Unstructured{report, summary}
+	profiles := map[types.UID]*unstructured.Unstructured{p.GetUID(): p}
+	read := ReadCoverage{"profiles": {"ns": true}, "clusterprofiles": {"": true}}
+	loaded := map[string]bool{"ns": true}
+	for _, items := range [][]*unstructured.Unstructured{summaries, nil} {
+		got := ClusterRollups(pages, items, loaded, profiles, read)
+		for _, c := range pages {
+			counts, worst := ResultsFor(c, items, loaded, profiles, nil).Rollup()
+			r := got[c.GetUID()]
+			if !maps.Equal(counts, r.Counts) || worst != r.Worst || len(counts) != 1 {
+				t.Fatal(got)
+			}
+		}
+		if items != nil && (got["api"].Worst != "Paused" || got["registration"].Worst != "Delivered" || got["api"].State != "") {
+			t.Fatal(got)
+		}
+		if items == nil && got["api"].Worst != "Pending" {
+			t.Fatal(got)
+		}
+	}
+	summary.Object["status"] = map[string]any{"failureMessage": "apply failed"}
+	failed := ClusterRollups(pages, summaries, loaded, profiles, read)["registration"]
+	row := ResultsFor(sc, summaries, loaded, profiles, nil).Rows[0]
+	if failed.Worst != "Failed" || failed.Reason == "" || failed.Reason != row.Reason {
+		t.Fatal(failed, row)
+	}
+	for _, missing := range []string{"profiles", "clusterprofiles"} {
+		partial := maps.Clone(read)
+		delete(partial, missing)
+		got := ClusterRollups(pages, nil, loaded, profiles, partial)["api"]
+		if !got.Partial || got.Counts["Pending"] != 1 || got.Worst != "Pending" {
+			t.Fatal(got)
+		}
+	}
+	if got := ClusterRollups(pages, nil, nil, profiles, read)["api"]; !got.Partial || got.Worst != "Unavailable" || len(got.Counts) != 0 {
+		t.Fatal(got)
+	}
+	if got := ClusterRollups(pages, nil, loaded, nil, read)["registration"]; got.Worst != "" || len(got.Counts) != 0 {
+		t.Fatal(got)
+	}
+}
+
+func BenchmarkClusterRollups(b *testing.B) {
+	p, _, cluster := resultFixture(b)
+	var pages []*unstructured.Unstructured
+	var targets []any
+	for i := range 200 {
+		c := cluster.DeepCopy()
+		c.SetName(fmt.Sprint("site-", i))
+		c.SetUID(types.UID(c.GetName()))
+		pages = append(pages, c)
+		targets = append(targets, map[string]any{"name": c.GetName(), "namespace": "ns"})
+	}
+	p.Object["status"] = map[string]any{"matchingClusters": targets}
+	profiles := map[types.UID]*unstructured.Unstructured{}
+	for i := range 50 {
+		profile := p.DeepCopy()
+		profile.SetName(fmt.Sprint("policy-", i))
+		profile.SetUID(types.UID(profile.GetName()))
+		profiles[profile.GetUID()] = profile
+	}
+	for b.Loop() {
+		ClusterRollups(pages, nil, map[string]bool{"ns": true}, profiles, nil)
 	}
 }

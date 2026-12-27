@@ -1026,23 +1026,29 @@ reads and search use the same codes.
 
 For ClusterProfiles and Profiles, `list_resources` keeps the profile status and
 counts current matches by delivery result in `clusterResults`. An empty object
-means no recorded matches. `context=none` skips delivery details on both tools.
+means no recorded matches. On SveltosClusters and, when Sveltos is installed,
+Cluster API Clusters, `profileResults` counts current profiles by result.
+`profileResultsPartial: true` means some profiles or results couldn’t be read.
+Counts can then miss profiles or include one that no longer matches, and an
+empty `profileResults` doesn’t confirm zero matches.
+`context=none` skips delivery details on both tools.
 
-`get_resource` returns `resourceContext.sveltos` with the page state and up to
+`get_resource` returns `resourceContext.sveltos` with profiles on both cluster
+kinds, the page state (except on Cluster API Clusters) and up to
 25 rows, problems first. Profile `counts` cover all current matches.
 `rowsOmitted` counts extra rows, including former matches.
 While a limited rollout has clusters waiting, a profile's `rollout` has the
 progress and what is blocking it. A row's `rolloutNote` says when its result may
 be from the previous version.
 
-On a profile or SveltosCluster, a row’s `matchReason` explains a named cluster,
+On a profile or managed cluster, a row’s `matchReason` explains a named cluster,
 set selection, dependency or stale match, and why a former match was dropped.
 Radar skips it for a simple label match. `notMatching` lists up to ten clusters or profiles, closest first, with
 a `target` and `reason`. `notMatchingOmitted` counts the rest. `matchNotes`
 covers the whole list. On a cluster, problems such as an invalid selector or
 an unreadable set appear in the affected profile’s `reason`.
 
-On a SveltosCluster, `counts` include readable results and pending profiles
+On a managed cluster, `counts` include readable results and pending profiles
 that list this cluster as a match and have no ClusterSummary yet. Radar excludes
 former matches from counts when it can verify them against the owning profile.
 An empty `counts` means no results to count in scope. If Radar couldn’t read

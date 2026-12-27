@@ -1,6 +1,6 @@
 import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
@@ -12,6 +12,8 @@ import {
   GitOpsDetailLayout,
   GitOpsGraphFilterRail,
   GitOpsTableView as SharedGitOpsTableView,
+  SveltosClusterTable,
+  managedCluster,
   FreshnessControl,
   GitOpsTreeGraph,
   RollbackDialog,
@@ -60,8 +62,8 @@ import {
   type SelectedResource,
 } from '@skyhook-io/k8s-ui'
 import { GitOpsActionError } from '../../api/httpErrors'
-import { buildWorkloadPath } from '../../utils/navigation'
-import { SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
+import { buildWorkloadPath, withCrossViewParams } from '../../utils/navigation'
+import { SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
 import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
 import { useToast } from '../ui/Toast'
 import { useContextSwitchFlow } from '../useContextSwitchFlow'
@@ -155,6 +157,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const { connection } = useConnection()
   const namespacesParam = namespaces.join(',')
   const { data: apiResources, isLoading: apiResourcesLoading } = useAPIResources()
+  const location = useLocation()
+  const served = hasAPIResource(apiResources, 'sveltosclusters', SVELTOS_CLUSTER_GROUP)
+  const clusters = (served || apiResourcesLoading) && new URLSearchParams(location.search).get('view') === 'clusters'
   const fluxReportsServed = !!apiResources?.some((r) => r.name === 'fluxreports' && r.group === 'fluxcd.controlplane.io')
 
   const argoSync = useArgoSync()
@@ -193,18 +198,19 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
 
   const profileKinds = useMemo(() => ['clusterprofiles', 'profiles'].filter(kind =>
     hasAPIResource(apiResources, kind, SVELTOS_CONFIG_GROUP)), [apiResources])
-  const hasGitOpsRowResource = useMemo(() => (
-    profileKinds.length > 0 || hasAPIResource(apiResources, 'applications', 'argoproj.io') ||
-    hasAPIResource(apiResources, 'applicationsets', 'argoproj.io') ||
-    hasAPIResource(apiResources, 'kustomizations', 'kustomize.toolkit.fluxcd.io') ||
-    hasAPIResource(apiResources, 'helmreleases', 'helm.toolkit.fluxcd.io')
-  ), [apiResources, profileKinds])
+  const hasApplications = hasAPIResource(apiResources, 'applications', 'argoproj.io')
+  const hasApplicationSets = hasAPIResource(apiResources, 'applicationsets', 'argoproj.io')
+  const hasKustomizations = hasAPIResource(apiResources, 'kustomizations', 'kustomize.toolkit.fluxcd.io')
+  const hasHelmReleases = hasAPIResource(apiResources, 'helmreleases', 'helm.toolkit.fluxcd.io')
+  const hasOtherRows = hasApplications || hasApplicationSets || hasKustomizations || hasHelmReleases
+  const hasGitOpsRowResource = profileKinds.length > 0 || hasOtherRows
 
   // Counts come from radar's /api/resource-counts. The extracted
   // GitOpsTableView reads only the GitOps keys for the empty-state
   // checks.
   const countsQuery = useQuery({
     queryKey: ['gitops-resource-counts', namespacesParam],
+    enabled: !clusters,
     queryFn: async () => {
       const params = new URLSearchParams()
       if (namespaces.length > 0) params.set('namespaces', namespacesParam)
@@ -240,10 +246,6 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           return []
         }
       }
-      const hasApplications = hasAPIResource(apiResources, 'applications', 'argoproj.io')
-      const hasApplicationSets = hasAPIResource(apiResources, 'applicationsets', 'argoproj.io')
-      const hasKustomizations = hasAPIResource(apiResources, 'kustomizations', 'kustomize.toolkit.fluxcd.io')
-      const hasHelmReleases = hasAPIResource(apiResources, 'helmreleases', 'helm.toolkit.fluxcd.io')
       const hasFluxSources = hasKustomizations || hasHelmReleases
       const hasGitRepos = hasFluxSources && hasAPIResource(apiResources, 'gitrepositories', 'source.toolkit.fluxcd.io')
       const hasHelmRepos = hasFluxSources && hasAPIResource(apiResources, 'helmrepositories', 'source.toolkit.fluxcd.io')
@@ -274,7 +276,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         ...helmReleases.map((r) => normalizeFluxHelmRelease(r, fluxSourceUrls)),
       ] }
     },
-    enabled: !apiResourcesLoading,
+    enabled: !apiResourcesLoading && !clusters,
     staleTime: 30_000,
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
@@ -318,7 +320,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const [coldRetrying, setColdRetrying] = useState(false)
   useEffect(() => { coldRetriesRef.current = 0; setColdRetrying(false) }, [apiResources, namespacesParam])
   useEffect(() => {
-    if (!hasGitOpsRowResource || rowsQuery.error) { setColdRetrying(false); return }
+    if (clusters || !hasGitOpsRowResource || rowsQuery.error) { setColdRetrying(false); return }
     if (apiResourcesLoading || rowsQuery.isFetching) return
     if ((rowsQuery.data?.rows.length ?? 0) > 0) { setColdRetrying(false); return }
     // Radar read every namespace this person can see, so empty is the answer.
@@ -328,7 +330,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     const t = window.setTimeout(() => { coldRetriesRef.current += 1; refetchTable() }, 2000)
     return () => window.clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rowsQuery.data, rowsQuery.isFetching, rowsQuery.error, apiResourcesLoading, hasGitOpsRowResource])
+  }, [clusters, rowsQuery.data, rowsQuery.isFetching, rowsQuery.error, apiResourcesLoading, hasGitOpsRowResource])
 
   const handleRowAction = (row: GitOpsRow, action: GitOpsRowAction) => {
     const { kindName: kind, namespace, name, id } = row
@@ -373,11 +375,27 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     }
   }
 
+  const rows = rowsQuery.data?.rows ?? []
+  const profilesOnly = profileKinds.length > 0 && !hasOtherRows
+  const viewSlot = served && <nav aria-label="GitOps views" className="flex shrink-0 border-b border-theme-border bg-theme-base px-4">
+    {[profilesOnly ? 'Profiles' : 'Applications', 'Clusters'].map(label => {
+      const targetClusters = label === 'Clusters'
+      const params = new URLSearchParams(location.search)
+      if (targetClusters) params.set('view', 'clusters')
+      else params.delete('view')
+      return <Link key={label} to={{ search: params.toString() }} aria-current={targetClusters === clusters ? 'page' : undefined}
+        className="border-b-2 border-transparent px-3 py-2 text-sm font-medium text-theme-text-secondary hover:text-theme-text-primary aria-[current=page]:border-skyhook-500 aria-[current=page]:text-theme-text-primary">{label}</Link>
+    })}
+  </nav>
+  if (clusters) return <ManagedClusters namespaces={namespaces} viewSlot={viewSlot} discovering={apiResourcesLoading}
+    capi={hasAPIResource(apiResources, 'clusters', 'cluster.x-k8s.io')} />
+
   return (
     <>
       <SharedGitOpsTableView
+        viewSlot={viewSlot}
         headerSlot={fluxReportsServed ? <FluxOperatorCard available refetchInterval={GITOPS_ROWS_REFRESH_INTERVAL_MS} /> : undefined}
-        rows={rowsQuery.data?.rows ?? []}
+        rows={rows}
         coverageStatus={rowsQuery.data?.coverageStatus ?? 'unknown'}
         loading={apiResourcesLoading || countsQuery.isLoading || rowsQuery.isLoading || coldRetrying}
         error={rowsQuery.error}
@@ -1246,6 +1264,50 @@ function isGitOpsDetailRef(ref: GitOpsTreeRef | GitOpsInsightRef): boolean {
 
 function isValidKubernetesName(name: string): boolean {
   return /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(name)
+}
+
+function ManagedClusters({ namespaces, viewSlot, capi, discovering }: { discovering: boolean; namespaces: string[]; viewSlot: React.ReactNode; capi: boolean }) {
+  const navigate = useWorkspaceNavigate()
+  const { connection } = useConnection()
+  const { search } = useLocation()
+  const path = ({ name, namespace, capi }: ReturnType<typeof managedCluster>) => buildWorkloadPath({
+    name, namespace, kind: capi ? 'clusters' : 'sveltosclusters', group: capi ? 'cluster.x-k8s.io' : SVELTOS_CLUSTER_GROUP,
+  })
+  const query = useQuery({
+    enabled: !discovering,
+    queryKey: ['gitops-rows-main', 'clusters', namespaces, capi],
+    refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
+    queryFn: async () => {
+      const coverage: ResourceCoverage[] = []
+      const failures: unknown[] = []
+      const list = async (kind: string, group: string) => {
+        try {
+          const result = await fetchCoveredResourceList<any>(kind, { group, namespaces, summary: true })
+          const rows = result.items.map(item => managedCluster(item, result.sveltos?.[item.metadata.uid]))
+          coverage.push(result.coverage)
+          return rows
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 401) throw error
+          failures.push(error)
+          return []
+        }
+      }
+      const [registered, api] = await Promise.all([list('sveltosclusters', SVELTOS_CLUSTER_GROUP), capi ? list('clusters', 'cluster.x-k8s.io') : []])
+      if (!coverage.length) throw failures[0]
+      const status = combinedListStatus(coverage, failures.length > 0, false)
+      return {
+        rows: [...registered, ...api.filter(row => row.hasProfiles)],
+        partial: status === 'partial' || api.some(row => !row.hasProfiles && row.incomplete),
+        userAccess: status === 'complete' && !namespaces.length && narrowedByUserAccess(coverage),
+      }
+    },
+  })
+  return <SveltosClusterTable viewSlot={viewSlot} rows={query.data?.rows ?? []} partial={query.data?.partial} scoped={!!namespaces.length}
+    loading={discovering || query.isLoading} error={query.error} userAccess={query.data?.userAccess}
+    freshnessSlot={<FreshnessControl mode="auto" dataUpdatedAt={query.dataUpdatedAt} onRefresh={query.refetch} connectionState={connection.state} />}
+    open={row => navigate(path(row))}
+    link={row => <Link className="block truncate font-medium text-theme-text-primary hover:underline" title={row.name}
+      to={withCrossViewParams(path(row), search)} onClick={e => e.stopPropagation()}>{row.name}</Link>} />
 }
 
 function hasAPIResource(resources: APIResource[] | undefined, name: string, group: string): boolean {
