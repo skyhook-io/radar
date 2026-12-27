@@ -504,6 +504,7 @@ function useActionsBarProps(
   useSyncWindowRefresh({
     appKey: JSON.stringify([getApiBase(), kind, group ?? '', namespace, name]),
     syncWindow: isArgoApplication && argoSyncDialogOpen ? argoSyncInsightsQ.data?.summary?.syncWindow : undefined,
+    recheckAt: isArgoApplication && argoSyncDialogOpen ? argoSyncInsightsQ.data?.summary?.syncWindowRecheckAt : undefined,
     refetch: argoSyncInsightsQ.refetch,
   })
   const argoSyncMutation = useArgoSync()

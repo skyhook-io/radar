@@ -867,6 +867,19 @@ func TestEvaluateArgoSyncWindowsZeroDurationUnknownKindAndLocalTimeZone(t *testi
 	if gotFuture.Evaluated || !gotFuture.Indeterminate || !gotFuture.RecheckAt.Equal(wantStart) {
 		t.Fatalf("unknown inheritance with future local full deny = %+v, want Indeterminate with RecheckAt=%v", gotFuture, wantStart)
 	}
+
+	// DST fall-back: daily 01:10-01:20 America/New_York deny evaluated at 01:30 EDT
+	// (05:30 UTC on 2026-11-01) with unknown inheritance must schedule RecheckAt
+	// at the 06:00 UTC zone transition rather than skipping the repeated 01:10 EST freeze.
+	projDSTFall := syncWindowProject("prod", map[string]any{
+		"kind": "deny", "schedule": "10 1 * * *", "duration": "10m", "timeZone": "America/New_York", "applications": []any{"web"}, "manualSync": false,
+	})
+	dstNow := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)
+	gotDST := EvaluateArgoSyncWindowsWithInherited(app, projDSTFall, nil, true, dstNow)
+	wantZoneEnd := time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC)
+	if gotDST.Evaluated || !gotDST.Indeterminate || !gotDST.RecheckAt.Equal(wantZoneEnd) {
+		t.Fatalf("DST fall-back future deny RecheckAt = %+v, want zone boundary %v", gotDST, wantZoneEnd)
+	}
 }
 
 func TestArgoStuckLoopEstablishedBeforeWindowRejectsFutureAndInterveningFreeze(t *testing.T) {
@@ -896,6 +909,18 @@ func TestArgoStuckLoopEstablishedBeforeWindowRejectsFutureAndInterveningFreeze(t
 	earlyOnset := time.Date(2026, 6, 1, 8, 50, 0, 0, time.UTC)
 	if !ArgoStuckLoopEstablishedBeforeWindow(false, earlyOnset, time.Date(2026, 6, 1, 9, 1, 0, 0, time.UTC), ArgoStuckDriftMinDuration, evalAt) {
 		t.Fatal("expected uninterrupted [08:50, 08:55] before 09:00 deny to qualify as established")
+	}
+
+	// Many earlier short freezes (2m every 5m during 09:00-10:00) followed by an
+	// uninterrupted open interval at 10:20 must still confirm via the recent-window fast path.
+	projFrequent := syncWindowProject("prod",
+		map[string]any{"kind": "deny", "schedule": "*/5 9 * * *", "duration": "2m", "applications": []any{"web"}},
+	)
+	evalFrequent := func(ts time.Time) SyncWindowStatus {
+		return EvaluateArgoSyncWindows(app, projFrequent, ts)
+	}
+	if !ArgoStuckLoopEstablishedBeforeWindow(false, time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC), time.Date(2026, 6, 1, 10, 20, 0, 0, time.UTC), ArgoStuckDriftMinDuration, evalFrequent) {
+		t.Fatal("expected uninterrupted [10:15, 10:20] to qualify despite >16 earlier short freezes")
 	}
 }
 

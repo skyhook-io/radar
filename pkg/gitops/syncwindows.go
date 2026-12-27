@@ -285,6 +285,16 @@ func ArgoStuckLoopEstablishedBeforeWindow(confirmed bool, outOfSyncAt, now time.
 	if outOfSyncAt.IsZero() || now.IsZero() || evalAt == nil || now.Before(outOfSyncAt.Add(minDur)) {
 		return false
 	}
+	// Fast path: if the most recent [now-minDur, now] interval was uninterruptedly
+	// eligible for auto-sync, the loop is established even if many earlier short
+	// freezes would exhaust the forward walk from outOfSyncAt.
+	if recentStart := now.Add(-minDur); !recentStart.Before(outOfSyncAt) {
+		if st := evalAt(recentStart); st.Evaluated && st.AutoAllowed &&
+			(st.NextChange.IsZero() || !st.NextChange.Before(now)) &&
+			(st.RecheckAt.IsZero() || !st.RecheckAt.Before(now)) {
+			return true
+		}
+	}
 	cursor := outOfSyncAt
 	var eligibleStart time.Time
 	for range 16 {
@@ -979,17 +989,24 @@ func findActiveFullDenyEnd(windows []parsedSyncWindow, nowUTC time.Time) time.Ti
 // indeterminate so idle views wake up when a known local full deny begins.
 func findNextFullDenyStart(windows []parsedSyncWindow, nowUTC time.Time) time.Time {
 	var best time.Time
+	consider := func(t time.Time) {
+		if t.IsZero() || !t.After(nowUTC) {
+			return
+		}
+		if best.IsZero() || t.Before(best) {
+			best = t
+		}
+	}
 	for i := range windows {
 		w := windows[i]
 		if w.kind != "deny" || w.manualSync {
 			continue
 		}
-		start := w.nextStartAt(nowUTC)
-		if start.IsZero() || !start.After(nowUTC) {
-			continue
-		}
-		if best.IsZero() || start.Before(best) {
-			best = start
+		consider(w.nextStartAt(nowUTC))
+		// Include zone-offset transitions so DST fall-back repeated local hours
+		// trigger a recheck at the zone boundary rather than skipping to next day.
+		if _, zoneEnd := nowUTC.In(w.loc).ZoneBounds(); !zoneEnd.IsZero() {
+			consider(zoneEnd.UTC())
 		}
 	}
 	return best
