@@ -106,6 +106,8 @@ func (s setRules) gaps(ref resourceid.Ref, c *unstructured.Unstructured) (gaps [
 	switch {
 	case s.invalid:
 		return []string{s.title + " has an invalid selector."}, math.MaxInt
+	case s.considers(ref) && s.limit == 0:
+		return []string{s.title + " selects no clusters because maxReplicas is 0 or missing."}, 1
 	case s.considers(ref) && down:
 		return []string{s.title + " matches it, but skips it while its connection is down."}, 1
 	case s.considers(ref) && full:
@@ -343,7 +345,7 @@ func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profil
 			out.MatchNotes = append(out.MatchNotes, "Radar couldn’t check all clusters.")
 		}
 		for ref, c := range clusters {
-			if rules.scans() || len(shown[ref])+len(required[ref]) > 0 {
+			if rules.scans() || rules.listed.Has(ref) || len(shown[ref])+len(required[ref]) > 0 {
 				explain(rules, ref, ref, c)
 			}
 		}
