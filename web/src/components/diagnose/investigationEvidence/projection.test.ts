@@ -2141,7 +2141,7 @@ describe("honest zero and partial-result states", () => {
           not_listed: [
             "ValidatingWebhookConfiguration policy (add at 2026-09-02T09:50:00Z)",
           ],
-          incomplete: "Current webhook configurations are not cached.",
+          incomplete: "Current webhook configurations are not available.",
         },
       }),
       tool("issues", "issues", {

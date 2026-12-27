@@ -1387,7 +1387,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 			case rolloutLookupTransient:
 				message += "; couldn't verify the backing workload yet (cache still syncing) - re-check shortly"
 			case rolloutLookupScopeUnverifiable:
-				message += "; Radar can't read Deployments and StatefulSets in this namespace, so scale-to-zero couldn't be confirmed — check the backing workload directly"
+				message += "; Radar can't read all workloads in this namespace, so scale-to-zero couldn't be confirmed — check the backing workload directly"
 			case rolloutLookupRefUnresolved:
 				message += "; a backing Argo Rollout delegates its pod template to a workload Radar couldn't resolve, so a scale-to-zero couldn't be confirmed - check the Rollout directly"
 			}
@@ -1439,7 +1439,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 				ageDur,
 				"warning",
 				fmt.Sprintf("0/%d selected pods ready", len(selected)),
-				"no ready endpoints; Radar can't read Deployments and StatefulSets in this namespace, so scale-to-zero couldn't be confirmed — check the backing workload directly",
+				"no ready endpoints; Radar can't read all workloads in this namespace, so scale-to-zero couldn't be confirmed — check the backing workload directly",
 				NoReadyEndpointsFingerprint,
 			)}
 		}

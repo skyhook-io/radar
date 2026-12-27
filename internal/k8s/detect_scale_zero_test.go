@@ -185,7 +185,7 @@ func TestNoReadyEndpointsTruthTable(t *testing.T) {
 			wantSeverity:    "critical",
 			wantReason:      "0/1 selected pods ready",
 			wantFingerprint: "svc:no-ready-endpoints",
-			wantMsgSub:      "no RBAC",
+			wantMsgSub:      "doesn't have permission to list Argo Rollouts",
 		},
 		{
 			name:            "rollout cache not synced softens to warning",

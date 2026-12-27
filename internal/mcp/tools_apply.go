@@ -124,14 +124,7 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 			entry["status"] = "previewed"
 		}
 		if len(result.Warnings) > 0 {
-			warnings := make([]string, len(result.Warnings))
-			for j, w := range result.Warnings {
-				if !input.DryRun && (result.Kind == "ConfigMap" || result.Kind == "Secret") && strings.Contains(w, "don't reload") {
-					w += " Use manage_workload (action=restart) to restart referencing workloads."
-				}
-				warnings[j] = w
-			}
-			entry["warnings"] = warnings
+			entry["warnings"] = mcpApplyWarnings(result.Kind, input.DryRun, result.Warnings)
 		}
 		if verify {
 			if targetErr != nil {
@@ -206,6 +199,17 @@ func applyFailureEntry(document int, err error) map[string]any {
 		entry["conflict"] = conflict
 	}
 	return entry
+}
+
+func mcpApplyWarnings(kind string, dryRun bool, raw []string) []string {
+	warnings := make([]string, len(raw))
+	for i, w := range raw {
+		if !dryRun && (kind == "ConfigMap" || kind == "Secret") && strings.Contains(w, "don't reload") {
+			w += " Use manage_workload (action=restart) to restart referencing workloads."
+		}
+		warnings[i] = w
+	}
+	return warnings
 }
 
 func formatApplyResourceError(err error) error {

@@ -246,7 +246,7 @@ Keep unavailable values visible and name why they could not be read; never subst
 | Avoid in browser UI | Write instead |
 |---|---|
 | `"does not establish / prove / confirm / guarantee"` | State what it *does* show concisely (`"Estimated from current pods"`), details on hover/disclosure |
-| Raw PascalCase/snake_case codes (`AutoSyncBlockedEmpty`, `lower_bound`) | Human-readable labels (`"Auto-sync blocked"`, `"At least"`) |
+| Radar-internal PascalCase/snake_case codes (`AutoSyncBlockedEmpty`, `lower_bound`) | Human-readable labels (`"Auto-sync blocked"`, `"At least"`); keep standard Kubernetes-native reasons, kinds, and conditions (`CrashLoopBackOff`, `ImagePullBackOff`, `OOMKilled`) as-is |
 | Client-go & Radar internals (`informer scope`, `authoritative cache`, `observedGeneration`, `RBAC ceiling`, `event store's ring`) | Plain operator words (`"outside Radar's namespace access"`, `"status may be out of date"`, `"permissions needed"`) |
 | MCP / raw API leaks (`manage_workload restart`, `dry_run=false`, `POST /api/...`, `"the caller"`) | UI-appropriate instructions (split UI copy from MCP tool guidance when they diverge) |
 | Upstream version matrices (`KEDA 2.18/2.19`, `Velero 1.16–1.18.4`, `Argo < 2.12`) in primary prose | State the practical risk in one line; put version-specific details in a collapsed `<Disclosure>` unless Radar detected the affected version |
@@ -378,7 +378,7 @@ The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out 
 - Don't use `dark:` variants for colors that have theme tokens — the theme handles light/dark automatically
 - Don't use template literals to construct Tailwind class names — Tailwind can't scan dynamic strings
 - Don't hand-roll a `grid-template-rows` transition, write `duration-200` / `ease-out` / a bezier inline, render a disclosure with `open && (...)` (it snaps shut), or reach for native `<details>` — see §7 Motion
-- Don't dump reviewer-defensive footnotes, upstream version matrices, MCP tool names (`dry_run=false`, `manage_workload`), client-go internals (`informer`, `cache scope`), or raw PascalCase/snake_case enums into primary UI copy — prefer scannable 1–2 sentence operator copy with progressive disclosure (`<Disclosure>` / `(i)` tooltip)
+- Don't dump reviewer-defensive footnotes, upstream version matrices, MCP tool names (`dry_run=false`, `manage_workload`), client-go internals (`informer`, `cache scope`), or Radar-internal PascalCase/snake_case enums into primary UI copy (keep standard Kubernetes-native reasons/kinds/conditions as-is) — prefer scannable 1–2 sentence operator copy with progressive disclosure (`<Disclosure>` / `(i)` tooltip)
 - Don't nest an `<AlertBanner>` inside another `<AlertBanner>` or stack >2 full-width banners above content
 
 **Exceptions:** Raw Tailwind color scales (`red-*`, `emerald-*`, etc.) are acceptable in:

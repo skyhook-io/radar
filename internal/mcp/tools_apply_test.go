@@ -476,6 +476,54 @@ metadata:
 	})
 }
 
+func TestHandleApplyResourceAppendsMCPConsumerRestartHint(t *testing.T) {
+	deployGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	cmGVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}
+	deploy := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "apps/v1",
+			"kind":       "Deployment",
+			"metadata":   map[string]any{"name": "web", "namespace": "default"},
+			"spec": map[string]any{
+				"template": map[string]any{
+					"spec": map[string]any{
+						"containers": []any{map[string]any{
+							"name":    "app",
+							"envFrom": []any{map[string]any{"configMapRef": map[string]any{"name": "app-cfg"}}},
+						}},
+					},
+				},
+			},
+		},
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		deployGVR: "DeploymentList",
+		cmGVR:     "ConfigMapList",
+	}, deploy)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: "apps", Version: "v1", Name: "deployments", Kind: "Deployment", Namespaced: true},
+		{Group: "", Version: "v1", Name: "configmaps", Kind: "ConfigMap", Namespaced: true},
+	}); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	verify := false
+	res, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+		Mode:   "create",
+		YAML:   "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app-cfg\n  namespace: default\ndata:\n  k: v\n",
+		Verify: &verify,
+	})
+	if err != nil {
+		t.Fatalf("handleApplyResource: %v", err)
+	}
+	got := decodeToolResult(t, res)
+	rawWarnings, _ := json.Marshal(got["warnings"])
+	if !strings.Contains(string(rawWarnings), "Deployment/web") || !strings.Contains(string(rawWarnings), "manage_workload (action=restart)") {
+		t.Fatalf("expected MCP consumer warning with manage_workload hint, got warnings=%s", rawWarnings)
+	}
+}
+
 func setupMCPDynamicResource(t *testing.T, gvr schema.GroupVersionResource, listKind string, resource k8s.APIResource, objs ...runtime.Object) dynamic.Interface {
 	t.Helper()
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
