@@ -153,6 +153,23 @@ func TestWorkflowHygiene(t *testing.T) {
 			t.Errorf("release.yml: expected the Krew bot only in its own job, found %v", botJobs)
 		}
 	})
+	t.Run("Docker release artifact", func(t *testing.T) {
+		jobs := workflows["release.yml"].Jobs
+		if jobs["release"].Outputs["binaries_id"] != "${{ steps.binaries.outputs.artifact-id }}" {
+			t.Error("release.yml: expose the uploaded binaries' artifact ID")
+		}
+		const byID = "${{ needs.release.outputs.binaries_id || 'missing-artifact-id' }}"
+		for _, step := range jobs["docker"].Steps {
+			if !strings.HasPrefix(strings.ToLower(step.Uses), "actions/download-artifact@") {
+				continue
+			}
+			if step.With["artifact-ids"] != byID || step.With["name"] != nil {
+				t.Error("release.yml: download only the release artifact by ID and fail if the ID is missing")
+			}
+			return
+		}
+		t.Error("release.yml: missing Docker artifact download")
+	})
 	t.Run("MCP registry publication", func(t *testing.T) {
 		jobs := workflows["release.yml"].Jobs
 		if jobs["release"].Outputs["is_prerelease"] != "${{ steps.version.outputs.is_prerelease }}" {
