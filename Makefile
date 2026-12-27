@@ -587,7 +587,7 @@ release-binaries-dry:
 	@command -v goreleaser >/dev/null 2>&1 || { echo "Error: goreleaser not found"; exit 1; }
 	goreleaser release --snapshot --clean
 
-# Interactive release (remote via CI or local)
+# Interactive release (push a new version tag)
 release:
 	./scripts/release.sh
 
@@ -644,7 +644,7 @@ help:
 	@echo "  make docker-push      - Push to GHCR"
 	@echo ""
 	@echo "Release:"
-	@echo "  make release              - Interactive release (remote via CI or local)"
+	@echo "  make release              - Interactive release (push a new version tag)"
 	@echo "  make release-binaries-dry - Dry run goreleaser (no publish)"
 	@echo ""
 	@echo "Utility:"

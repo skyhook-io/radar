@@ -123,7 +123,8 @@ jobs:
 
       - name: Submit the Krew update
         timeout-minutes: 4
-        uses: rajatjindal/krew-release-bot@c970b8a8f6dbc2f2285a26e3ae160903b87002c3 # v0.0.51
+        # The upstream action references a mutable image tag. Check the digest manually on upgrades.
+        uses: docker://ghcr.io/rajatjindal/krew-release-bot@sha256:6932be48286bacb7a7e45d375ded48a97e7edc36959cd693473b8d08730d62ba # v0.0.50
 
   docker:
     name: Docker Image
