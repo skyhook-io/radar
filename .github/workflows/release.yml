@@ -47,20 +47,6 @@ jobs:
           go-version: '1.27'
           cache: false
 
-      # CI runs claim setup-go's default cache key with linux/amd64 objects only,
-      # so release cross-compiles (darwin/windows/arm64) always started cold.
-      # A release-scoped key keeps all five targets' build cache warm.
-      - name: Release build cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: release-go-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            release-go-${{ hashFiles('go.sum') }}-
-            release-go-
-
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
