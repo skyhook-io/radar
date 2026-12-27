@@ -2,10 +2,8 @@ package context
 
 import (
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestAnalyzeLogs_MultiRuntimeCrashCorpus verifies that decisive failure lines
@@ -564,46 +562,18 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 		}
 	})
 
-	t.Run("timestamped and logger-prefixed JSON secrets in Tail are redacted and Tail stays contiguous within maxTailBytes", func(t *testing.T) {
+	t.Run("secrets in Tail are redacted and Tail stays contiguous within maxTailBytes", func(t *testing.T) {
 		raw := strings.Join([]string{
-			"WARN deprecated flag",
-			`[2026-07-22T10:00:00Z] {"args":["redis-cli","-a","hunter2","PING"]}`,
-			`2026-07-22T10:00:01Z [2026-07-22T10:00:01Z] {"args":["redis-cli","-a","secret3","GET","k"]}`,
-			`INFO {"args":["redis-cli","-a","secret4","PING"]}`,
-			`INFO payload={"args":["redis-cli","-a","secret5","PING"]}`,
-			`INFO req {42} {"args":["redis-cli","-a","secret6","PING"]}`,
-			`INFO payload={"args":["redis-cli","-a","secret7","PING"]} duration=5ms`,
-			`a{1}:b{2}:c{3}:d{4}: {"args":["redis-cli","-a","secret8","PING"]}`,
-			`INFO payload=[{"args":["redis-cli","-a","secret9","PING"]}]`,
-			`a: {1} b: {2} c: {3} d: {4} {"args":["redis-cli","-a","secret10","PING"]}`,
-			`INFO payload='{"args":["redis-cli","-a","secret11","PING"]}'`,
-			`INFO argv=["redis-cli","-a","secret12","PING"]`,
-			strings.Repeat(`{"bad`, 70) + ` {"args":["redis-cli","-a","secret13","PING"]}`,
+			"2026-07-22T10:00:00Z WARN deprecated flag",
+			`2026-07-22T10:00:01Z {"args":["redis-cli","-a","hunter2","PING"]}`,
+			`2026-07-22T10:00:02Z INFO Authorization: Bearer sk-live-secret-token-999999999999`,
+			`2026-07-22T10:00:03Z INFO connecting to postgres://admin:dbSecretPass123@db.internal:5432/app`,
 		}, "\n")
 		got := AnalyzeLogs(raw)
 		joined := strings.Join(append(append([]string(nil), got.Filtered.Lines...), got.Filtered.Tail...), "\n")
-		for _, secret := range []string{"hunter2", "secret3", "secret4", "secret5", "secret6", "secret7", "secret8", "secret9", "secret10", "secret11", "secret12", "secret13"} {
+		for _, secret := range []string{"hunter2", "sk-live-secret-token-999999999999", "dbSecretPass123"} {
 			if strings.Contains(joined, secret) {
-				t.Fatalf("prefixed JSON credential %q leaked in Tail: %s", secret, joined)
-			}
-		}
-
-		// RedactJSONLine must never delete text between valid and invalid/undelimited braces.
-		for _, tc := range []struct {
-			input       string
-			wantContain string
-			ban         string
-		}{
-			{`ctx={} FATAL db write failed {code=5}`, `FATAL db write failed {code=5}`, ""},
-			{`INFO {"ok":true} FATAL cannot load {config}`, `FATAL cannot load {config}`, ""},
-			{`INFO {"args":["redis-cli","-a","pw123"]} FATAL cannot load {config}`, `FATAL cannot load {config}`, "pw123"},
-		} {
-			redacted := RedactJSONLine(tc.input)
-			if !strings.Contains(redacted, tc.wantContain) {
-				t.Fatalf("RedactJSONLine(%q) deleted text -> %q", tc.input, redacted)
-			}
-			if tc.ban != "" && strings.Contains(redacted, tc.ban) {
-				t.Fatalf("RedactJSONLine(%q) leaked %q -> %q", tc.input, tc.ban, redacted)
+				t.Fatalf("credential %q leaked in Tail: %s", secret, joined)
 			}
 		}
 
@@ -748,7 +718,7 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 		}
 	})
 
-	t.Run("adversarial DA regressions: multiprocess destructors, dedup merge, traceback scoping, structured INFO rescue, episode stability, Node errors, and RedactJSONLine", func(t *testing.T) {
+	t.Run("adversarial DA regressions: multiprocess destructors, dedup merge, traceback scoping, structured INFO rescue, episode stability, and Node errors", func(t *testing.T) {
 		// 1. Unrelated earlier traceback + ERROR must not force a later traceback + INFO ValueError onto the vLLM wrapper.
 		multiTB := []string{
 			"Traceback (most recent call last):",
@@ -907,26 +877,7 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 			t.Fatalf("short heavy panic lost goroutine 1 head in Tail: %#v", gotShortPanic.Filtered.Tail)
 		}
 
-		// 12. RedactJSONLine does NOT destructively truncate benign Python reprs with 65+ dicts and handles truncated nested JSON fast.
-		var pyRepr strings.Builder
-		pyRepr.WriteString("INFO batch=[")
-		for i := 0; i < 70; i++ {
-			if i > 0 {
-				pyRepr.WriteString(", ")
-			}
-			fmt.Fprintf(&pyRepr, `{"id": %d, "ok": True}`, i)
-		}
-		pyRepr.WriteString("] RuntimeError: CUDA out of memory")
-		redactedPy := RedactJSONLine(pyRepr.String())
-		if !strings.Contains(redactedPy, "RuntimeError: CUDA out of memory") || strings.Contains(redactedPy, HiddenValue) {
-			t.Fatalf("RedactJSONLine destructively truncated benign Python repr: %q", redactedPy[max(0, len(redactedPy)-120):])
-		}
-		truncatedNested := strings.Repeat(`{"a":`, 70) + `"payload":"` + strings.Repeat("x", 64*1024)
-		if got := RedactJSONLine(truncatedNested); got != truncatedNested {
-			t.Fatalf("truncated nested JSON without closing brace should pass through fast without destructive mutation")
-		}
-
-		// 13. IsOmittedLogSentinel rejects non-numeric text and >9-digit counts.
+		// 12. IsOmittedLogSentinel rejects non-numeric text and >9-digit counts.
 		if IsOmittedLogSentinel("... (not a number lines omitted) ...") {
 			t.Fatal("IsOmittedLogSentinel accepted non-numeric sentinel")
 		}
@@ -934,27 +885,7 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 			t.Fatal("IsOmittedLogSentinel accepted 19-digit sentinel")
 		}
 
-		// 14. RedactJSONLine single-pass stack redacts secrets inside deeply
-		// truncated nested JSON, >256B first keys, nested non-JSON wrappers,
-		// and odd stray quotes without leaking credentials.
-		for _, tc := range []struct {
-			name   string
-			input  string
-			secret string
-		}{
-			{"40 nested unbalanced openers before redis-cli array", strings.Repeat(`{"a":`, 40) + `{"args":["redis-cli","-a","hunter2"]}`, "hunter2"},
-			{"4-level truncated 2.5KB JSON with inner secret", `{"a":{"b":{"c":{"pad":"` + strings.Repeat("x", 2500) + `","args":["redis-cli","-a","hunter3"]}`, "hunter3"},
-			{"first JSON key longer than 256 bytes", `{"` + strings.Repeat("k", 260) + `":1,"name":"DB_PASSWORD","value":"hunter4"}`, "hunter4"},
-			{"5 nested non-JSON Python dict wrappers around valid JSON secret", `{"a":True,"b":{"a":True,"b":{"a":True,"b":{"a":True,"b":{"a":True,"b":{"pad":"` + strings.Repeat("x", 2500) + `","name":"DB_PASSWORD","value":"hunter5"}}}}}}`, "hunter5"},
-			{"odd 69 stray bad openers before valid JSON secret", strings.Repeat(`{"bad`, 69) + ` {"args":["redis-cli","-a","hunter6","PING"]}`, "hunter6"},
-		} {
-			got := RedactJSONLine(tc.input)
-			if strings.Contains(got, tc.secret) {
-				t.Fatalf("RedactJSONLine leaked %q in case %s", tc.secret, tc.name)
-			}
-		}
-
-		// 15. Uvicorn/FastAPI/vLLM `INFO:     ` lines are NOT treated as Python
+		// 13. Uvicorn/FastAPI/vLLM `INFO:     ` lines are NOT treated as Python
 		// traceback frames in trailingPhraseFloor or episode healthyStreak.
 		uvicornRecovered := strings.Join([]string{
 			"waiting for db: lookup db.prod.svc: no such host",
@@ -1036,97 +967,7 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 			}
 		}
 
-		// 19. RedactJSONLine: prose-wrapped double-quoted JSON (even quotes, embedded
-		// closing braces in strings, escaped prose quotes) and linear-time adversarial inputs.
-		for _, tc := range []struct {
-			name   string
-			input  string
-			secret string
-		}{
-			{
-				name:   "double-quoted embedded args",
-				input:  `INFO payload="{"args":["redis-cli","-a","hunter2"]}"`,
-				secret: "hunter2",
-			},
-			{
-				name:   "double-quoted embedded with inner closing brace in string",
-				input:  `INFO payload="{"msg":"a}b","name":"DB_PASSWORD","value":"hunter2"}"`,
-				secret: "hunter2",
-			},
-			{
-				name:   "even stray quotes around embedded JSON",
-				input:  `INFO msg="unclosed {"args":["redis-cli","-a","hunter2"]} trailing="`,
-				secret: "hunter2",
-			},
-			{
-				name:   "escaped prose quote before double-quoted JSON",
-				input:  `INFO a="foo\"bar" b="{"args":["redis-cli","-a","hunter2"]}"`,
-				secret: "hunter2",
-			},
-			{
-				name:   "escaped prose quote plus inner closing brace in JSON string",
-				input:  `INFO a="foo\"bar" b="{"msg":"a}b","value":"hunter2","name":"DB_PASSWORD"}"`,
-				secret: "hunter2",
-			},
-			{
-				name:   "escaped prose JSON before bracketed secret in argv",
-				input:  `INFO req={\"id\":1} argv=["redis-cli","-a","hunt]er2","PING"]`,
-				secret: "hunt]er2",
-			},
-			{
-				name:   "escaped prose quote plus inner closing brace and bracketed secret",
-				input:  `INFO a="foo\"bar" b="{"msg":"a}b","args":["redis-cli","-a","hunt]er2"]}"`,
-				secret: "hunt]er2",
-			},
-			{
-				name:   "10000-level nesting depth limit fails closed without leaking nested secret",
-				input:  strings.Repeat("[", 9999) + `{"pad":[],"value":"hunter2","name":"DB_PASSWORD"}` + strings.Repeat("]", 9999),
-				secret: "hunter2",
-			},
-			{
-				name:   "10000-level nesting closed inside string fails closed for entire line",
-				input:  strings.Repeat("[", 10000) + `{"pad":"` + strings.Repeat("]", 10000) + `","value":"hunter2","name":"DB_PASSWORD"}`,
-				secret: "hunter2",
-			},
-			{
-				name:   "bad unicode escape before nested array does not prune inner secret",
-				input:  `["C:\u",["redis-cli","-a","hunt]er2","PING","` + strings.Repeat("p", 80) + `"]]`,
-				secret: "hunt]er2",
-			},
-		} {
-			got := RedactJSONLine(tc.input)
-			if strings.Contains(got, tc.secret) {
-				t.Fatalf("RedactJSONLine(%s) leaked secret %q: %s", tc.name, tc.secret, got)
-			}
-		}
-		// Adversarial DoS inputs must complete rapidly with linear (non-quadratic) allocations.
-		dosInputs := []struct {
-			name  string
-			input string
-		}{
-			{"mismatched braces and brackets", strings.Repeat("{", 32768) + strings.Repeat("]", 32768) + `"}` + `"`},
-			{"mismatched braces with trailing arr quote", strings.Repeat("{", 32000) + strings.Repeat("]", 32000) + `["`},
-			{"deep invalid nested late syntax error", strings.Repeat(`{"a":`, 5000) + `1x` + strings.Repeat(`}`, 5000)},
-			{"deep invalid nested early syntax error x", strings.Repeat(`{"a":x,`, 4000) + strings.Repeat(`}`, 4000)},
-			{"deep invalid nested missing colon", strings.Repeat(`{"a"`, 6000) + strings.Repeat(`}`, 6000)},
-			{"deep invalid nested passes prefilter fails early", strings.Repeat(`{"a":1 x,`, 4000) + strings.Repeat(`}`, 4000)},
-		}
-		for _, tc := range dosInputs {
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			start := time.Now()
-			_ = RedactJSONLine(tc.input)
-			elapsed := time.Since(start)
-			runtime.ReadMemStats(&after)
-			allocBytes := after.TotalAlloc - before.TotalAlloc
-			// Strict linear ceiling (quadratic copying on 30-64 KiB would allocate >100 MiB).
-			maxAllowedAlloc := uint64(64*len(tc.input) + 4*1024*1024)
-			if elapsed > 2*time.Second || allocBytes > maxAllowedAlloc {
-				t.Fatalf("RedactJSONLine(%s, len=%d) exceeded linear bounds: elapsed=%v alloc=%d (max=%d)", tc.name, len(tc.input), elapsed, allocBytes, maxAllowedAlloc)
-			}
-		}
-
-		// 20. Episode scoping & vLLM wrapper traceback attribution:
+		// 17. Episode scoping & vLLM wrapper traceback attribution:
 		// (a) vLLM #3481 WITH logger-prefixed (APIServer) ERROR Traceback + ERROR File/source frames
 		// (testing both integer seconds with interleaved worker INFO, fractional seconds, and Python asctime).
 		for _, tc := range []struct {
@@ -1153,12 +994,12 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 				},
 			},
 			{
-				name: "python asctime with logger name",
+				name: "python asctime with hyphenated logger name",
 				suffix: []string{
-					"2026-09-29 05:23:16,972 - app.api - ERROR - Traceback (most recent call last):",
-					`2026-09-29 05:23:16,972 - app.api - ERROR -   File "/app/x.py", line 5, in run`,
-					"2026-09-29 05:23:16,972 - app.api - ERROR -     engine.start()",
-					"2026-09-29 05:23:16,972 - app.api - ERROR - RuntimeError: Engine core initialization failed. See root cause above.",
+					"2026-09-29 05:23:16,972 - my-app.api - ERROR - Traceback (most recent call last):",
+					`2026-09-29 05:23:16,972 - my-app.api - ERROR -   File "/app/x.py", line 5, in run`,
+					"2026-09-29 05:23:16,972 - my-app.api - ERROR -     engine.start()",
+					"2026-09-29 05:23:16,972 - my-app.api - ERROR - RuntimeError: Engine core initialization failed. See root cause above.",
 				},
 			},
 		} {

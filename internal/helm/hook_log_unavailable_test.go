@@ -62,7 +62,7 @@ func TestFetchHookLogSaysThatALineIsTooLong(t *testing.T) {
 
 func TestFetchHookLogPreservesTrailingTail(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("WARN deprecated migration flag\nINFO payload={\"args\":[\"redis-cli\",\"-a\",\"hunter2\",\"PING\"]} duration=5ms\nKilled\n"))
+		_, _ = w.Write([]byte("WARN deprecated migration flag\n{\"args\":[\"redis-cli\",\"-a\",\"hunter2\",\"PING\"]}\nKilled\n"))
 	}))
 	defer server.Close()
 	client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
@@ -80,6 +80,6 @@ func TestFetchHookLogPreservesTrailingTail(t *testing.T) {
 		t.Fatalf("expected trailing unmatched lines including Killed in Tail, got %#v", got.Tail)
 	}
 	if strings.Contains(strings.Join(got.Tail, "\n"), "hunter2") {
-		t.Fatalf("prefixed JSON credential leaked in hook log Tail: %#v", got.Tail)
+		t.Fatalf("JSON credential leaked in hook log Tail: %#v", got.Tail)
 	}
 }

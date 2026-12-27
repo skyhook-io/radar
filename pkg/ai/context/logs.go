@@ -1,8 +1,6 @@
 package context
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -132,7 +130,7 @@ var (
 	// optional asctime/ISO/vLLM timestamp with optional fractional seconds and
 	// `- logger -`, severity header, trailing vLLM timestamp, and source-location
 	// bracket), used to measure relative source indentation beyond fixed padding.
-	pythonLogHeaderPrefixPattern = regexp.MustCompile(`^(?:(?:\([^)\n]+\)|\[[^\]\n]+\]):?\s+)*(?:(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)\s+(?:-\s+[^\s-][^\n-]*?\s+-\s+)?)?(?:(?:ERROR|WARN(?:ING)?|INFO)(?:\s+-\s+|\s*:\s+|\s+))?(?:\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?(?:\[[^\]\n]+\]\s+)?`)
+	pythonLogHeaderPrefixPattern = regexp.MustCompile(`^(?:(?:\([^)\n]+\)|\[[^\]\n]+\]):?\s+)*(?:(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)\s+(?:-\s+\S+\s+-\s+)?)?(?:(?:ERROR|WARN(?:ING)?|INFO)(?:\s+-\s+|\s*:\s+|\s+))?(?:\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?(?:\[[^\]\n]+\]\s+)?`)
 
 	// Process-level fatal markers that must never be absorbed into a preceding
 	// Python destructor block even if the destructor traceback was truncated.
@@ -1717,311 +1715,18 @@ func RedactLines(lines []string) []string {
 	return redactJSONLines(out)
 }
 
-type jsonBracketSpan struct {
-	start    int
-	end      int
-	passMask uint8
-}
-
-// collectBalancedJSONSpans performs a strict amortized O(n) stack pass over
-// line collecting all balanced `{...}` and `[...]` spans. Maintaining openObj /
-// openArr counts ensures mismatched closers skip in O(1) and every pushed
-// frame is popped at most once.
-func collectBalancedJSONSpans(line string, passBit uint8, respectQuotes, initInStr bool) []jsonBracketSpan {
-	type frame struct {
-		open byte
-		pos  int
-	}
-	var stack []frame
-	var spans []jsonBracketSpan
-	openObj, openArr := 0, 0
-	inStr := initInStr
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		if respectQuotes {
-			// Skip `\"` and `\\` identically in both quote states so the
-			// initInStr=false and initInStr=true passes remain exact boolean
-			// complements across every byte of line, even after escaped quotes
-			// in surrounding prose (`a="foo\"bar"` or `req={\"id\":1}`).
-			if c == '\\' && i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\\') {
-				i++
-				continue
-			}
-			if c == '"' {
-				inStr = !inStr
-				continue
-			}
-			if inStr {
-				continue
-			}
-		}
-		switch c {
-		case '{':
-			stack = append(stack, frame{open: '{', pos: i})
-			openObj++
-		case '[':
-			stack = append(stack, frame{open: '[', pos: i})
-			openArr++
-		case '}', ']':
-			want := byte('{')
-			if c == ']' {
-				want = '['
-			}
-			if (want == '{' && openObj == 0) || (want == '[' && openArr == 0) {
-				continue
-			}
-			for k := len(stack) - 1; k >= 0; k-- {
-				op := stack[k].open
-				if op == '{' {
-					openObj--
-				} else {
-					openArr--
-				}
-				if op == want {
-					spans = append(spans, jsonBracketSpan{start: stack[k].pos, end: i + 1, passMask: passBit})
-					stack = stack[:k]
-					break
-				}
-			}
-		}
-	}
-	return spans
-}
-
-func insertSortedInt(s []int, v int) []int {
-	idx, found := slices.BinarySearch(s, v)
-	if found {
-		return s
-	}
-	s = append(s, 0)
-	copy(s[idx+1:], s[idx:])
-	s[idx] = v
-	return s
-}
-
-func hasValidJSONStart(b []byte) bool {
-	if len(b) < 2 {
-		return false
-	}
-	i := 1
-	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
-		i++
-	}
-	if i >= len(b) {
-		return false
-	}
-	if b[0] == '[' {
-		return b[i] == '"' || b[i] == '{' || b[i] == '['
-	}
-	if b[0] != '{' || b[i] != '"' {
-		return false
-	}
-	// Scan key string, require `:` and a valid JSON value start byte.
-	i++
-	for i < len(b) {
-		if b[i] == '\\' {
-			i += 2
-			continue
-		}
-		if b[i] == '"' {
-			i++
-			break
-		}
-		i++
-	}
-	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
-		i++
-	}
-	if i >= len(b) || b[i] != ':' {
-		return false
-	}
-	i++
-	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
-		i++
-	}
-	if i >= len(b) {
-		return false
-	}
-	c := b[i]
-	return c == '"' || c == '{' || c == '[' || c == '-' || (c >= '0' && c <= '9') || c == 't' || c == 'f' || c == 'n'
-}
-
-func hasIntInOpenInterval(sorted []int, loExclusive, hiExclusive int) bool {
-	if len(sorted) == 0 || loExclusive+1 >= hiExclusive {
-		return false
-	}
-	idx, _ := slices.BinarySearch(sorted, loExclusive+1)
-	return idx < len(sorted) && sorted[idx] < hiExclusive
-}
-
 // RedactJSONLine hides what else is a secret in a redacted line of a log that is
 // a JSON object. As an object, it tells that the "-a" in a list of arguments
 // belongs to redis-cli, or that a value is that of the name after it. Objects
 // without a list, a value or an object in them tell no more than their text, and are not worth the time.
 func RedactJSONLine(line string) string {
-	if !strings.ContainsRune(line, '"') {
+	if !strings.ContainsRune(line, '[') && !strings.Contains(line, "alue") && strings.Count(line, "{") < 2 {
 		return line
 	}
-	lastObjClose := strings.LastIndexByte(line, '}')
-	lastArrClose := strings.LastIndexByte(line, ']')
-	hasObj := lastObjClose >= 0 && strings.ContainsRune(line, '{') && (strings.ContainsRune(line, '[') || strings.Contains(line, "alue") || strings.Count(line, "{") >= 2)
-	hasArr := lastArrClose >= 0 && strings.ContainsRune(line, '[')
-	if !hasObj && !hasArr {
+	if text := strings.TrimSpace(line); len(text) < 2 || text[0] != '{' || text[len(text)-1] != '}' {
 		return line
 	}
-
-	// Fast path: whole-line valid JSON (handles arbitrarily long keys/nesting
-	// in one pass with zero scanning overhead).
-	lineBytes := []byte(line)
-	trimmed := strings.TrimSpace(line)
-	if len(trimmed) >= 2 && ((trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}') || (trimmed[0] == '[' && trimmed[len(trimmed)-1] == ']')) {
-		lead := strings.Index(line, trimmed)
-		trimmedBytes := lineBytes[lead : lead+len(trimmed)]
-		if json.Valid(trimmedBytes) {
-			redacted := string(RedactJSON(trimmedBytes))
-			if redacted == trimmed {
-				return line
-			}
-			return line[:lead] + redacted + line[lead+len(trimmed):]
-		}
-	}
-
-	// Combine three strict O(n) bracket scans so embedded JSON is always found
-	// regardless of outer truncation, surrounding prose quotes (even or odd:
-	// `payload="{"args":[...]}"` or `payload="{"msg":"a}b","value":"secret"}"`),
-	// or escaped prose quotes preceding embedded JSON.
-	spans := collectBalancedJSONSpans(line, 1<<0, true, false)
-	spans = append(spans, collectBalancedJSONSpans(line, 1<<1, true, true)...)
-	spans = append(spans, collectBalancedJSONSpans(line, 1<<2, false, false)...)
-	if len(spans) == 0 {
-		return line
-	}
-
-	// Sort outermost-first (ascending start, descending end) and merge
-	// identical (start, end) spans across passes into a single passMask.
-	slices.SortFunc(spans, func(a, b jsonBracketSpan) int {
-		if a.start != b.start {
-			return a.start - b.start
-		}
-		return b.end - a.end
-	})
-	unique := spans[:0]
-	for _, sp := range spans {
-		if n := len(unique); n > 0 && unique[n-1].start == sp.start && unique[n-1].end == sp.end {
-			unique[n-1].passMask |= sp.passMask
-			continue
-		}
-		unique = append(unique, sp)
-	}
-	spans = unique
-
-	// Track per-pass syntax-error byte offsets for failed spans > 64 bytes so
-	// deeply nested invalid wrappers (`{"a":{"a":...1x...}}`) collapse to O(n)
-	// without skipping valid inner spans from an alternate quote-parity pass.
-	// A cumulative validation byte budget bounds worst-case CPU even on crafted
-	// inputs and fails closed if exhausted on a potentially sensitive span.
-	var failedErrPos [3][]int
-	validationBudget := max(32*len(line), 65536)
-
-	var out strings.Builder
-	written := 0
-	coveredEnd := 0
-	changed := false
-	for _, sp := range spans {
-		if sp.start < coveredEnd {
-			continue
-		}
-		if sp.end-sp.start < 2 {
-			continue
-		}
-		open := line[sp.start]
-		next := sp.start + 1
-		for next < sp.end && (line[next] == ' ' || line[next] == '\t') {
-			next++
-		}
-		if next >= sp.end {
-			continue
-		}
-		if open == '{' && line[next] != '"' {
-			continue
-		}
-		if open == '[' && line[next] != '"' && line[next] != '{' && line[next] != '[' {
-			continue
-		}
-		spanBytes := lineBytes[sp.start:sp.end]
-		if !hasValidJSONStart(spanBytes) {
-			continue
-		}
-		pruned := true
-		for p := 0; p < 3; p++ {
-			if sp.passMask&(1<<p) == 0 {
-				continue
-			}
-			// Guard against jsonv2 reporting bad 6-byte `\uXXXX` escape errors
-			// at the end of the escape (up to 5 bytes past an adjacent nested
-			// span opener).
-			lo := sp.start + 5
-			if p == 2 {
-				lo = max(next+2, sp.start+5)
-			}
-			if !hasIntInOpenInterval(failedErrPos[p], lo, sp.end) {
-				pruned = false
-				break
-			}
-		}
-		if pruned {
-			continue
-		}
-		span := line[sp.start:sp.end]
-		if validationBudget <= 0 {
-			if strings.ContainsRune(span, '"') && (strings.ContainsRune(span, '[') || strings.Contains(span, "alue") || strings.ContainsRune(span, ':')) {
-				return uncheckedDocument
-			}
-			continue
-		}
-		if !json.Valid(spanBytes) {
-			scanned := len(spanBytes)
-			if len(spanBytes) > 64 {
-				var raw json.RawMessage
-				err := json.Unmarshal(spanBytes, &raw)
-				if err != nil && strings.Contains(err.Error(), "max depth") {
-					// Valid-so-far JSON exceeding Go's 10,000-level nesting
-					// limit: fail closed on the entire line so neither pruned
-					// inner spans nor overlapping suffixes past sp.end can leak.
-					return uncheckedDocument
-				}
-				var synErr *json.SyntaxError
-				if errors.As(err, &synErr) && synErr.Offset > 0 {
-					scanned = int(synErr.Offset)
-					errPos := sp.start + int(synErr.Offset) - 1
-					for p := 0; p < 3; p++ {
-						if sp.passMask&(1<<p) != 0 {
-							failedErrPos[p] = insertSortedInt(failedErrPos[p], errPos)
-						}
-					}
-				}
-			}
-			validationBudget -= scanned
-			continue
-		}
-		validationBudget -= len(spanBytes)
-		coveredEnd = sp.end
-		redacted := string(RedactJSON(spanBytes))
-		if redacted != span {
-			if !changed {
-				out.Grow(len(line))
-				changed = true
-			}
-			out.WriteString(line[written:sp.start])
-			out.WriteString(redacted)
-			written = sp.end
-		}
-	}
-	if !changed {
-		return line
-	}
-	out.WriteString(line[written:])
-	return out.String()
+	return string(RedactJSON([]byte(line)))
 }
 
 func redactJSONLines(lines []string) []string {
