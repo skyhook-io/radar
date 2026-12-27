@@ -23,6 +23,8 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 func newManagedHealthAuthServer(t *testing.T) *Server {
@@ -66,11 +68,17 @@ func TestManagedHealth(t *testing.T) {
 	}
 	other := web.DeepCopy()
 	other.Name, other.UID = "other", "other"
-	other.Annotations["meta.helm.sh/release-name"] = "other"
+	other.Annotations = map[string]string{
+		"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "canary",
+		"projectsveltos.io/cluster": "sveltos/fleet/east", "projectsveltos.io/deploymenttype": "Remote",
+	}
 	unmanaged := web.DeepCopy()
 	unmanaged.Name, unmanaged.UID, unmanaged.Annotations = "unmanaged", "unmanaged", nil
 	hidden := web.DeepCopy()
 	hidden.Name, hidden.Namespace, hidden.UID = "hidden-workload", "hidden-ns", "hidden-workload"
+	hidden.Annotations = map[string]string{
+		"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "hidden-profile",
+	}
 	useTestResourceCache(t, fake.NewClientset(append(testNamespaces(ns, hidden.Namespace), web, rs, pod, other, unmanaged, hidden)...))
 	seedSyncedCNPGWorkspace(t, nil)
 	t.Cleanup(k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected}))
@@ -119,11 +127,19 @@ func TestManagedHealth(t *testing.T) {
 			if tt.rollups == 0 {
 				return
 			}
-			healthy, graded := got.Rollups[0], got.Rollups[1]
+			graded, healthy := got.Rollups[0], got.Rollups[1]
+			wantOwner := sveltos.Owner{
+				Profile:        resourceid.NewRef("config.projectsveltos.io", "ClusterProfile", "", "canary"),
+				Cluster:        resourceid.NewRef("lib.projectsveltos.io", "SveltosCluster", "fleet", "east"),
+				DeploymentType: "Remote",
+			}
 			if tt.webLevel == health.LevelDegraded && (graded.Worst == nil || graded.Worst.Name != "web") {
 				t.Fatalf("expected web as the worst workload: %s", w.Body)
 			}
-			if healthy.Owners.Helm.ReleaseName != "other" || healthy.Graded != 1 || healthy.Level != health.LevelHealthy ||
+			if strings.Count(w.Body.String(), `"helm"`) != 1 || strings.Count(w.Body.String(), `"sveltos"`) != 1 {
+				t.Fatalf("expected one owner per row: %s", w.Body)
+			}
+			if healthy.Owners != (health.ManagedOwners{Sveltos: wantOwner}) || healthy.Graded != 1 || healthy.Level != health.LevelHealthy ||
 				graded.Owners.Helm != (health.HelmOwner{ReleaseNamespace: ns, ReleaseName: "web"}) ||
 				graded.Graded != 1 || graded.Level != tt.webLevel ||
 				(graded.PodsNotRead == 1) != (tt.wantGap != "") {

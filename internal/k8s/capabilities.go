@@ -375,7 +375,8 @@ type FeatureCapabilities struct {
 	// GET /api/integrations/openobserve/links.
 	OpenObserveLinks bool `json:"openobserveLinks"`
 	// GET /api/workloads/managed-health
-	ManagedWorkloadHealth bool `json:"managedWorkloadHealth"`
+	ManagedWorkloadHealth        bool `json:"managedWorkloadHealth"`
+	ManagedWorkloadHealthSveltos bool `json:"managedWorkloadHealthSveltos"`
 	// GET /api/nodes/{name}/allocated — per-node scheduled resource requests with Pod visibility coverage.
 	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
 	// GET /api/metrics/top/nodes?coverage=1 — the same sums for every Node, with a Pod limit of its own.

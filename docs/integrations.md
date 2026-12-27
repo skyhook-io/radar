@@ -1202,7 +1202,7 @@ The profile usually lives on the management cluster. Radar checks only the curre
 
 | Delivery | What Radar shows |
 |---|---|
-| Raw manifests or Kustomize | Sveltos ClusterProfile or Profile. Older annotations may omit the Profile namespace. |
+| Raw manifests or Kustomize | Sveltos ClusterProfile or Profile. The Profile namespace is missing on pull-mode clusters and with Sveltos before 1.17. |
 | Helm chart installed by Sveltos | The Helm release. The chart's objects carry no Sveltos attribution. |
 | Controller-generated resources | The profile through the controller that carries the annotations. |
 
@@ -1210,6 +1210,23 @@ Before an edit, Radar warns that Sveltos may overwrite the change.
 Drift detection can undo a manual change. Continuous can overwrite it on the next delivery that changes
 the resource. OneTime leaves the change alone. The annotations don't say which mode applies.
 See [ownership](ownership.md#what-manages-an-object) for the metadata and local checks.
+
+A delivered workload can still be failing. For a profile and one of its clusters, read
+[`GET /api/workloads/managed-health`](helm.md#workload-health-per-release) on that cluster and on the management
+cluster, and count each matching row once:
+
+- **Manifests and Kustomize:** match `owners.sveltos.profile` and `owners.sveltos.cluster` to the profile and target
+  in its delivery results. Take `Remote` rows from the managed cluster and `Local` rows from the management cluster.
+- **Rows without `cluster`:** pull-mode clusters and Sveltos before 1.17 don't record it. On the managed cluster,
+  match the profile's kind and name, unless `deploymentType` is `Local`: the workload was delivered to the cluster
+  that answered. A Profile only reaches clusters in its own namespace, so its name is enough.
+- **Helm charts:** on the managed cluster, match `releaseNamespace` and `releaseName` in `owners.helm` to a release
+  that the profile's ClusterSummary lists as `Managing` in `status.helmReleaseSummaries`. In `Conflict`, another
+  profile manages the release.
+
+If a row's two owners lead to different profiles or clusters, call it ambiguous instead of counting it for both. Rows
+repeat what the annotations say: a copied object keeps its marks, and two management clusters with the same profile and cluster
+names look alike. Deleted workloads and other kinds of objects aren't covered.
 
 Radar watches profiles, summaries, Sets, ClusterSets and cluster registrations at startup.
 Opening the ClusterReport list starts its watch. AI summaries use the same status

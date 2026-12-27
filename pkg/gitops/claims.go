@@ -96,22 +96,22 @@ func Claims(object resourceid.Ref, labels, annotations map[string]string) []Clai
 			out = append(out, Claim{Manager: app, Source: ClaimArgoInstanceLabel})
 		}
 	}
-	if name := annotations[helmReleaseNameAnno]; name != "" {
-		out = append(out, Claim{Manager: resourceid.Ref{Kind: nativeHelmReleaseKind.Kind, Namespace: annotations[helmReleaseNSAnno], Name: name}, Source: ClaimHelmRelease})
+	if release := HelmReleaseFromAnnotations(annotations); release.Name != "" {
+		out = append(out, Claim{Manager: release, Source: ClaimHelmRelease})
 	}
-	kind, name := annotations["projectsveltos.io/owner-kind"], annotations["projectsveltos.io/owner-name"]
-	if (kind == "ClusterProfile" || kind == "Profile") && name != "" {
-		profile := resourceid.Ref{Group: sveltos.ConfigGroup, Kind: kind, Name: name}
-		if kind == "Profile" {
-			// A Profile selects clusters only in its own namespace.
-			parts := strings.Split(annotations["projectsveltos.io/cluster"], "/")
-			if len(parts) == 3 && parts[0] != "" && parts[2] != "" {
-				profile.Namespace = parts[1]
-			}
-		}
-		out = append(out, Claim{Manager: profile, Source: ClaimSveltosProfile})
+	if owner := sveltos.OwnerFromAnnotations(annotations); owner.Profile.Name != "" {
+		out = append(out, Claim{Manager: owner.Profile, Source: ClaimSveltosProfile})
 	}
 	return out
+}
+
+// HelmReleaseFromAnnotations returns the native release named by the object, or a zero ref.
+func HelmReleaseFromAnnotations(annotations map[string]string) resourceid.Ref {
+	name := annotations[helmReleaseNameAnno]
+	if name == "" {
+		return resourceid.Ref{}
+	}
+	return resourceid.Ref{Kind: nativeHelmReleaseKind.Kind, Namespace: annotations[helmReleaseNSAnno], Name: name}
 }
 
 // parseTrackingID parses Argo CD's tracking annotation,
