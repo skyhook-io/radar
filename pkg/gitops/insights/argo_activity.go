@@ -59,23 +59,26 @@ func buildArgoActivity(root *unstructured.Unstructured, resolver Resolver) (rows
 	opPhase, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "phase")
 	opMessage, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "message")
 	// Read strictly from syncResult (not operation.sync.revision): Argo's
-	// OperationCompleted event prints syncResult.revision (or comma-joined
-	// syncResult.revisions for multi-source apps), and omits "to <rev>" when
-	// syncResult itself is absent.
+	// OperationCompleted event prints syncResult.revision for single-source apps;
+	// for multi-source apps, newer Argo CD (3.4.14+/3.5.8+/3.6+) prints
+	// comma-joined syncResult.revisions while older Argo CD (2.14–3.5.4) prints
+	// an empty revision ("Sync operation to  failed: ..."). When syncResult is
+	// absent, Argo omits "to <rev>".
 	syncResult, hasSyncResult, _ := unstructured.NestedMap(root.Object, "status", "operationState", "syncResult")
 	opRevision := ""
+	multiSourceRevisions := ""
 	if hasSyncResult {
 		opRevision, _, _ = unstructured.NestedString(syncResult, "revision")
 		if opRevision == "" {
 			if revs, ok, _ := unstructured.NestedStringSlice(syncResult, "revisions"); ok && len(revs) > 0 {
-				opRevision = strings.Join(revs, ",")
+				multiSourceRevisions = strings.Join(revs, ",")
 			}
 		}
 	}
 	opFinishedAt, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "finishedAt")
 	opFinishedTime := activityTime(opFinishedAt)
 	isDuplicate := func(ev EventSummary) bool {
-		return isDuplicateOperationCompletedEvent(ev, opPhase, opMessage, opRevision, hasSyncResult, opFinishedTime)
+		return isDuplicateOperationCompletedEvent(ev, opPhase, opMessage, opRevision, multiSourceRevisions, hasSyncResult, opFinishedTime)
 	}
 
 	eventsStatus = rer.RootEvents(root, RootEventsFilter{
@@ -122,7 +125,7 @@ func sortArgoActivity(rows []HistoryItem) {
 	})
 }
 
-func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage, opRevision string, hasSyncResult bool, opFinishedTime time.Time) bool {
+func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage, opRevision, multiSourceRevisions string, hasSyncResult bool, opFinishedTime time.Time) bool {
 	if ev.Type != "Warning" || ev.Reason != "OperationCompleted" || (opPhase != "Failed" && opPhase != "Error") {
 		return false
 	}
@@ -155,12 +158,20 @@ func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage, opR
 		return false
 	}
 	opRevision = strings.TrimSpace(opRevision)
+	multiSourceRevisions = strings.TrimSpace(multiSourceRevisions)
 	opMsg := strings.TrimSpace(opMessage)
-	// Require concrete operation error text and exact revision match (including
-	// explicitly empty "" for Argo 2.14 manifest-generation failures or absent
-	// syncResult, and comma-joined revisions for multi-source apps) so a distinct
-	// earlier failure or different revision is never dropped.
-	if opMsg == "" || evRev != opRevision {
+	if opMsg == "" {
+		return false
+	}
+	// Require exact revision match: for multi-source ops (syncResult.revision == ""
+	// and syncResult.revisions non-empty), accept either the comma-joined list
+	// (Argo 3.4.14+/3.5.8+/3.6+) or an empty event revision with "to" present
+	// (Argo 2.14–3.5.4), while still rejecting a different concrete revision.
+	if multiSourceRevisions != "" {
+		if evRev != multiSourceRevisions && !(evRev == "" && hasTo) {
+			return false
+		}
+	} else if evRev != opRevision {
 		return false
 	}
 	if evErrBody == opMsg {

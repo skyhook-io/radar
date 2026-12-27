@@ -222,7 +222,8 @@ func TestBuildArgoActivityDeduplicatesFailedOperationCompletedEvent(t *testing.T
 		t.Fatalf("multiline error differing on line 2 must not be suppressed, got %+v", rowsMultiline)
 	}
 
-	// Multi-source Argo CD failure prints comma-joined syncResult.revisions.
+	// Multi-source Argo CD failure prints comma-joined syncResult.revisions on
+	// newer versions (3.4.14+/3.5.8+/3.6+) and an empty revision on older versions (2.14–3.5.4).
 	multiSourceOp := argoApp(map[string]any{
 		"operationState": map[string]any{
 			"phase":      "Failed",
@@ -237,6 +238,20 @@ func TestBuildArgoActivityDeduplicatesFailedOperationCompletedEvent(t *testing.T
 	}
 	if rowsMulti := Build(multiSourceOp, nil, &fakeRootEventsResolver{rootEvents: []EventSummary{multiSourceEv}}).History; len(rowsMulti) != 1 {
 		t.Fatalf("multi-source failed op with comma-joined revisions should deduplicate, got %+v", rowsMulti)
+	}
+	multiSourceOlderEv := EventSummary{
+		Type: "Warning", Reason: "OperationCompleted", Count: 1, LastTimestamp: "2026-11-10T12:00:01Z",
+		Message: "Sync operation to  failed: one or more objects failed to apply",
+	}
+	if rowsMultiOlder := Build(multiSourceOp, nil, &fakeRootEventsResolver{rootEvents: []EventSummary{multiSourceOlderEv}}).History; len(rowsMultiOlder) != 1 {
+		t.Fatalf("multi-source failed op on Argo <=3.5.4 (empty event revision) should deduplicate, got %+v", rowsMultiOlder)
+	}
+	multiSourceOtherRevEv := EventSummary{
+		Type: "Warning", Reason: "OperationCompleted", Count: 1, LastTimestamp: "2026-11-10T11:59:59Z",
+		Message: "Sync operation to rev-x,rev-y failed: one or more objects failed to apply",
+	}
+	if rowsMultiMismatch := Build(multiSourceOp, nil, &fakeRootEventsResolver{rootEvents: []EventSummary{multiSourceOtherRevEv}}).History; len(rowsMultiMismatch) != 2 {
+		t.Fatalf("multi-source failed op must not suppress an event for different revisions, got %+v", rowsMultiMismatch)
 	}
 
 	// Nil syncResult emits "Sync operation failed: <msg>" without "to <rev>".
