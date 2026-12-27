@@ -285,13 +285,27 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 			t.Fatalf("structured JSON info NXDOMAIN must not trigger HasDNSSymptom")
 		}
 
+		// Early unprefixed DNS retry pushed past the 20-line fallback window
+		// does not trigger HasDNSSymptom, while a standard K8s `until nslookup`
+		// init-container loop (`NXDOMAIN` followed by `waiting for mydb`) keeps
+		// HasDNSSymptom in fallback mode (matching baseline).
 		var recoveredDNS strings.Builder
 		recoveredDNS.WriteString("waiting for db: lookup db.prod.svc: no such host\n")
-		for i := 0; i < 15; i++ {
+		for i := 0; i < 25; i++ {
 			fmt.Fprintf(&recoveredDNS, "INFO serving request %d\n", i)
 		}
 		if got := AnalyzeLogs(recoveredDNS.String()); got.HasDNSSymptom {
-			t.Fatalf("early recovered unprefixed DNS retry must not trigger HasDNSSymptom")
+			t.Fatalf("early recovered unprefixed DNS retry past 20-line fallback must not trigger HasDNSSymptom")
+		}
+
+		initLoop := "** server can't find mydb.default.svc.cluster.local: NXDOMAIN\n\nwaiting for mydb\n"
+		if got := AnalyzeLogs(initLoop); !got.Filtered.Fallback || !got.HasDNSSymptom {
+			t.Fatalf("standard K8s until-nslookup init loop lost HasDNSSymptom: fallback=%v dns=%v", got.Filtered.Fallback, got.HasDNSSymptom)
+		}
+
+		goShutdownDNS := "2026/09/30 10:00:00 dial tcp: lookup db.prod.svc: no such host\n2026/09/30 10:00:01 graceful shutdown complete\n"
+		if got := AnalyzeLogs(goShutdownDNS); !got.Filtered.Fallback || !got.HasDNSSymptom {
+			t.Fatalf("Go DNS failure followed by shutdown line lost HasDNSSymptom: fallback=%v dns=%v", got.Filtered.Fallback, got.HasDNSSymptom)
 		}
 
 		// Explicit WARN carrying a DNS failure must stay matched (not downgraded to Fallback)
@@ -310,13 +324,10 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 		}
 
 		// Short 3-line recovered DNS retry must NOT override the real unpatterned
-		// crash line or set HasDNSSymptom.
+		// crash line (while keeping baseline fallback HasDNSSymptom visibility).
 		shortRecoveredDNS := AnalyzeLogs("waiting for db: lookup db.prod.svc: no such host\nconnected to db\nMigration 0012 failed: column missing\n")
 		if !shortRecoveredDNS.Filtered.Fallback || shortRecoveredDNS.CrashLineKind != CrashLineLogTail || shortRecoveredDNS.CrashLine != "Migration 0012 failed: column missing" {
 			t.Fatalf("short recovered DNS retry displaced migration failure: [%s] %q fallback=%v", shortRecoveredDNS.CrashLineKind, shortRecoveredDNS.CrashLine, shortRecoveredDNS.Filtered.Fallback)
-		}
-		if shortRecoveredDNS.HasDNSSymptom {
-			t.Fatalf("short recovered DNS retry must not trigger HasDNSSymptom")
 		}
 
 		// Successful lookup logs with error:null or timeout=2s config must NOT trigger DNS symptoms.
@@ -557,8 +568,8 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 		if len(got.Filtered.Lines) != 3 || got.Filtered.Lines[0] != "loading /etc/app/config.yaml" {
 			t.Fatalf("preceding context was dropped: %#v", got.Filtered.Lines)
 		}
-		if got.CrashLine != "open /etc/secret/key.pem: permission denied" || got.CrashLineKind != CrashLineLastMatchedLine {
-			t.Fatalf("expected permission denied as crash line, got [%s] %q", got.CrashLineKind, got.CrashLine)
+		if got.CrashLine != "open /etc/secret/key.pem: permission denied" || got.CrashLineKind != CrashLineLogTail {
+			t.Fatalf("expected permission denied as crash line with log_tail kind, got [%s] %q", got.CrashLineKind, got.CrashLine)
 		}
 	})
 
@@ -806,18 +817,32 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 			t.Fatalf("stale pre-traceback WARN hid traceback_header_only: [%s] %q", staleBeforeUnmatchedTB.CrashLineKind, staleBeforeUnmatchedTB.CrashLine)
 		}
 
-		// 7. Episode-bounded fatal stability: earlier recovered startup retry / handled 500 does not hijack terminal crash as tail_lines grows.
-		var episodeLines []string
-		episodeLines = append(episodeLines, "2026-09-30T10:00:01Z ERROR [db] Connection attempt 1/5 failed: java.net.ConnectException: Connection refused")
-		for i := 0; i < 60; i++ {
-			episodeLines = append(episodeLines, fmt.Sprintf("2026-09-30T10:05:%02dZ INFO serving request %d", i%60, i))
+		// 7. Distributed hang and slow-drain crashes: earliest concrete fatal
+		// wins regardless of intermediate INFO barrier/healthz traffic (no brittle
+		// episode threshold dropping the real root cause).
+		distributedHang := []string{
+			"2026-09-30T10:00:00Z [rank1]: ValueError: invalid tensor shape",
 		}
-		episodeLines = append(episodeLines, "2026-09-30T10:15:00Z ERROR [worker] java.lang.OutOfMemoryError: Java heap space")
-		for _, n := range []int{20, 50, len(episodeLines)} {
-			got := AnalyzeLogs(strings.Join(episodeLines[len(episodeLines)-n:], "\n"))
-			if got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "OutOfMemoryError") {
-				t.Fatalf("tail=%d: earlier recovered ConnectException hijacked terminal OutOfMemoryError: [%s] %q", n, got.CrashLineKind, got.CrashLine)
-			}
+		for i := 0; i < 10; i++ {
+			distributedHang = append(distributedHang, fmt.Sprintf("2026-09-30T10:%02d:00Z [rank0]: INFO waiting for collective barrier", i+1))
+		}
+		distributedHang = append(distributedHang, "2026-09-30T10:11:00Z [rank0]: torch.distributed.DistBackendError: NCCL timeout")
+		gotHang := AnalyzeLogs(strings.Join(distributedHang, "\n"))
+		if gotHang.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotHang.CrashLine, "ValueError: invalid tensor shape") {
+			t.Fatalf("distributed hang dropped rank1 root cause for NCCL timeout: [%s] %q", gotHang.CrashLineKind, gotHang.CrashLine)
+		}
+		slowDrain := strings.Join([]string{
+			`2026-09-30T10:00:00Z Exception in thread "main" java.lang.IllegalStateException: migration failed`,
+			"2026-09-30T10:00:15Z INFO draining connections 1",
+			"2026-09-30T10:00:30Z INFO draining connections 2",
+			"2026-09-30T10:00:45Z INFO draining connections 3",
+			"2026-09-30T10:01:00Z INFO draining connections 4",
+			"2026-09-30T10:01:05Z INFO draining connections 5",
+			"2026-09-30T10:01:10Z ERROR failed to upload traces: context deadline exceeded",
+		}, "\n")
+		gotDrain := AnalyzeLogs(slowDrain)
+		if gotDrain.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotDrain.CrashLine, "IllegalStateException") {
+			t.Fatalf("slow drain dropped IllegalStateException for trace upload ERROR: [%s] %q", gotDrain.CrashLineKind, gotDrain.CrashLine)
 		}
 
 		// 8. Healthy signal-handler registration, DEBUG OS chatter, SQL quoted strings, and continuing entrypoints are NOT rescued.
@@ -886,7 +911,8 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 		}
 
 		// 13. Uvicorn/FastAPI/vLLM `INFO:     ` lines are NOT treated as Python
-		// traceback frames in trailingPhraseFloor or episode healthyStreak.
+		// traceback frames in trailingPhraseFloor, and uvicorn `ERROR:    RuntimeError`
+		// immediately following an unprefixed Python destructor is NOT swallowed.
 		uvicornRecovered := strings.Join([]string{
 			"waiting for db: lookup db.prod.svc: no such host",
 			"INFO:     Started server process [1]",
@@ -899,47 +925,79 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 			"INFO:     Finished server process [1]",
 		}, "\n")
 		gotUvi := AnalyzeLogs(uvicornRecovered)
-		if !gotUvi.Filtered.Fallback || gotUvi.CrashLineKind != CrashLineLogTail || gotUvi.HasDNSSymptom {
-			t.Fatalf("uvicorn INFO lines treated as traceback frames: fallback=%v kind=%s dns=%v crash=%q", gotUvi.Filtered.Fallback, gotUvi.CrashLineKind, gotUvi.HasDNSSymptom, gotUvi.CrashLine)
+		if !gotUvi.Filtered.Fallback || gotUvi.CrashLineKind != CrashLineLogTail || !strings.Contains(gotUvi.CrashLine, "Finished server process") {
+			t.Fatalf("uvicorn INFO lines treated as traceback frames: fallback=%v kind=%s crash=%q", gotUvi.Filtered.Fallback, gotUvi.CrashLineKind, gotUvi.CrashLine)
 		}
-		var uvicornEpisode []string
-		uvicornEpisode = append(uvicornEpisode, "2026-12-27T10:00:01Z ERROR:    Exception in ASGI application")
-		for i := 0; i < 60; i++ {
-			uvicornEpisode = append(uvicornEpisode, fmt.Sprintf("2026-12-27T10:05:%02dZ (APIServer pid=1) INFO:     10.0.0.1:5000 - \"GET /health HTTP/1.1\" 200 OK", i%60))
-		}
-		uvicornEpisode = append(uvicornEpisode, "2026-12-27T11:00:00Z torch.OutOfMemoryError: CUDA out of memory")
-		gotUviEp := AnalyzeLogs(strings.Join(uvicornEpisode, "\n"))
-		if gotUviEp.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotUviEp.CrashLine, "OutOfMemoryError") {
-			t.Fatalf("uvicorn INFO lines prevented episode split: [%s] %q", gotUviEp.CrashLineKind, gotUviEp.CrashLine)
+		uvicornAfterDestructor := strings.Join([]string{
+			"Exception ignored in: <function Pool.__del__>",
+			"Traceback (most recent call last):",
+			`  File "/app/pool.py", line 10, in __del__`,
+			"    self.close()",
+			"ERROR:    RuntimeError: real application crash",
+		}, "\n")
+		gotUviDest := AnalyzeLogs(uvicornAfterDestructor)
+		if gotUviDest.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotUviDest.CrashLine, "real application crash") {
+			t.Fatalf("uvicorn ERROR after unprefixed destructor was swallowed: [%s] %q", gotUviDest.CrashLineKind, gotUviDest.CrashLine)
 		}
 
-		// 16. Mixed-severity episodes: earlier handled Fatal does NOT hijack a
-		// later episode's Traceback + rescued INFO ModuleNotFoundError; and a
-		// single INFO line across a 10m NCCL timeout stays in the SAME episode.
-		mixedEp := []string{
-			"2026-09-30T10:00:00Z ERROR handled ValueError: bad request",
-			"2026-09-30T10:00:10Z INFO serving request 1",
-			"2026-09-30T10:00:20Z INFO serving request 2",
-			"2026-09-30T10:00:30Z INFO serving request 3",
-			"2026-09-30T10:00:40Z INFO serving request 4",
-			"2026-09-30T10:00:50Z INFO serving request 5",
-			"2026-09-30T10:02:00Z Traceback (most recent call last):",
-			"2026-09-30T10:02:01Z INFO - ModuleNotFoundError: No module named 'torch'",
+		// 14. Rescued INFO exception survives a later APIServer wrapper traceback,
+		// and vLLM Worker NCCL error wins across 49/50 INFO lines and interleaved Worker ERROR.
+		infoBeforeWrapperTB := strings.Join([]string{
+			"INFO - ModuleNotFoundError: No module named torch",
+			"(APIServer pid=1) ERROR Traceback (most recent call last):",
+			"(APIServer pid=1) ERROR RuntimeError: Engine core initialization failed. See root cause above.",
+		}, "\n")
+		gotInfoWrap := AnalyzeLogs(infoBeforeWrapperTB)
+		if !strings.Contains(gotInfoWrap.CrashLine, "ModuleNotFoundError") {
+			t.Fatalf("wrapper traceback invalidated earlier INFO ModuleNotFoundError: [%s] %q", gotInfoWrap.CrashLineKind, gotInfoWrap.CrashLine)
 		}
-		for _, n := range []int{2, len(mixedEp)} {
-			got := AnalyzeLogs(strings.Join(mixedEp[len(mixedEp)-n:], "\n"))
-			if !strings.Contains(got.CrashLine, "ModuleNotFoundError") {
-				t.Fatalf("tail=%d: earlier handled ValueError hijacked later episode ModuleNotFoundError: [%s] %q", n, got.CrashLineKind, got.CrashLine)
+		for _, nInfo := range []int{49, 50} {
+			for _, workerCleanup := range []string{"(Worker pid=3) INFO cleanup failed", "(Worker pid=3) ERROR cleanup failed"} {
+				var lines []string
+				lines = append(lines, "2026-09-30T10:00:00Z (Worker pid=2) ERROR RuntimeError: NCCL failure")
+				for i := 0; i < nInfo; i++ {
+					lines = append(lines, fmt.Sprintf("2026-09-30T10:00:%02dZ INFO waiting %d", i%60, i))
+				}
+				lines = append(lines,
+					"2026-09-30T10:01:00Z (APIServer pid=1) ERROR Traceback (most recent call last):",
+					"2026-09-30T10:01:01Z "+workerCleanup,
+					"2026-09-30T10:01:02Z (APIServer pid=1) ERROR RuntimeError: Engine core initialization failed. See root cause above.",
+				)
+				gotMatrix := AnalyzeLogs(strings.Join(lines, "\n"))
+				if gotMatrix.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotMatrix.CrashLine, "NCCL failure") {
+					t.Fatalf("vLLM matrix (nInfo=%d, cleanup=%q) promoted wrapper: [%s] %q", nInfo, workerCleanup, gotMatrix.CrashLineKind, gotMatrix.CrashLine)
+				}
 			}
 		}
-		singleInfoGap := strings.Join([]string{
-			"2026-09-30T10:00:00Z [rank1]: ValueError: invalid tensor shape",
-			"2026-09-30T10:00:01Z [rank0]: INFO waiting for collective barrier",
-			"2026-09-30T10:10:01Z [rank0]: torch.distributed.DistBackendError: NCCL timeout",
-		}, "\n")
-		gotSingleGap := AnalyzeLogs(singleInfoGap)
-		if !strings.Contains(gotSingleGap.CrashLine, "ValueError: invalid tensor shape") {
-			t.Fatalf("single INFO line split root cause from 10m NCCL timeout: [%s] %q", gotSingleGap.CrashLineKind, gotSingleGap.CrashLine)
+
+		// 15. Structured WARN extra fields, CNPG SQL literals, incidental SIGSEGV,
+		// DEBUG panics, and transitive ERROR > softOS > WARN ordering.
+		warnAuditPanic := "{\"level\":\"warn\",\"msg\":\"audit\",\"query\":\"panic: example\"}\npanic: real crash\n"
+		if got := AnalyzeLogs(warnAuditPanic); !strings.Contains(got.CrashLine, "panic: real crash") {
+			t.Fatalf("structured WARN extra field hijacked real panic: [%s] %q", got.CrashLineKind, got.CrashLine)
+		}
+		cnpgSQLPanic := "{\"logger\":\"postgres\",\"msg\":\"record\",\"level\":\"info\",\"record\":{\"error_severity\":\"LOG\",\"message\":\"statement: SELECT 'panic: test'\"}}\nERROR failed to start\n"
+		if got := AnalyzeLogs(cnpgSQLPanic); got.CrashLine != "ERROR failed to start" {
+			t.Fatalf("CNPG SQL literal hijacked real ERROR: [%s] %q", got.CrashLineKind, got.CrashLine)
+		}
+		cnpgSQLOOM := "{\"logger\":\"postgres\",\"msg\":\"record\",\"level\":\"info\",\"record\":{\"error_severity\":\"LOG\",\"message\":\"SELECT count(*) FROM events WHERE message = 'out of memory'\"}}\n"
+		if got := AnalyzeLogs(cnpgSQLOOM); !got.Filtered.Fallback || got.Filtered.MatchedLines != 0 {
+			t.Fatalf("CNPG SQL OOM literal was falsely rescued: matched=%d lines=%#v", got.Filtered.MatchedLines, got.Filtered.Lines)
+		}
+		sigHandlerBeforeCrash := "level=error msg=\"failed to install SIGSEGV handler\"\nRuntimeError: CUDA out of memory\n"
+		if got := AnalyzeLogs(sigHandlerBeforeCrash); got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "CUDA out of memory") {
+			t.Fatalf("SIGSEGV handler error beat real RuntimeError: [%s] %q", got.CrashLineKind, got.CrashLine)
+		}
+		debugPanic := "[DEBUG] plugin.terraform-provider-aws: panic: runtime error: index out of range\n"
+		if got := AnalyzeLogs(debugPanic); got.Filtered.Fallback || !strings.Contains(got.CrashLine, "panic: runtime error") {
+			t.Fatalf("DEBUG panic was dropped: fallback=%v crash=[%s] %q", got.Filtered.Fallback, got.CrashLineKind, got.CrashLine)
+		}
+		// Adding a middle softOS line between an ERROR and a trailing WARN must
+		// stay consistent with main's latest-generic-match rule (no order flip).
+		withoutSoft := AnalyzeLogs("ERROR database write failed\nWARN closing pool\n")
+		withSoft := AnalyzeLogs("ERROR database write failed\nINFO helper: out of memory\nWARN closing pool\n")
+		if withoutSoft.CrashLine != withSoft.CrashLine {
+			t.Fatalf("middle softOS flipped ERROR->WARN selection: without=%q with=%q", withoutSoft.CrashLine, withSoft.CrashLine)
 		}
 
 		// 17. Bracketed non-RFC3339 timestamps crossing a ms tick still stay grouped in destructorTracker.
@@ -1098,24 +1156,6 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 				t.Fatalf("shutdown noise %q displaced earlier OutOfMemoryError: [%s] %q", tailNoise, gotOOM.CrashLineKind, gotOOM.CrashLine)
 			}
 		}
-		// (e) Recovered app-level ERROR ValueError + 50 healthy INFO + terminal permission denied
-		// selects permission denied (trailing-phrase fallback must not cross into earlier episode).
-		recoveredThenPerm := "ERROR handled ValueError: bad request\n" +
-			strings.Repeat("INFO serving requests\n", 50) +
-			"open /etc/secret/key.pem: permission denied"
-		gotPerm := AnalyzeLogs(recoveredThenPerm)
-		if !strings.Contains(gotPerm.CrashLine, "permission denied") {
-			t.Fatalf("earlier recovered ValueError hijacked terminal permission denied: [%s] %q", gotPerm.CrashLineKind, gotPerm.CrashLine)
-		}
-		// (f) Earlier episode delegation wrapper must not override later episode traceback_header_only.
-		wrapperThenTB := "(APIServer pid=1) RuntimeError: Engine core initialization failed. See root cause above.\n" +
-			strings.Repeat("INFO serving requests\n", 50) +
-			"Traceback (most recent call last):"
-		gotWTB := AnalyzeLogs(wrapperThenTB)
-		if gotWTB.CrashLineKind != CrashLineHeaderOnly || !strings.Contains(gotWTB.CrashLine, "Traceback") {
-			t.Fatalf("earlier delegation wrapper overrode later bare traceback: [%s] %q", gotWTB.CrashLineKind, gotWTB.CrashLine)
-		}
-
 		// 21. destructorTracker deterministically evicts oldest key even when unprefixed key "" is oldest.
 		var dt destructorTracker
 		info0 := lineClassification{destructorHeader: true, tier: LogTierWarn}

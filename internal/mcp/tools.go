@@ -196,14 +196,13 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_pod_logs",
-		Description: "Use only after narrowing to a specific Pod/container. Returns " +
-			"matched lines in `lines` plus later unmatched output in `tail`; " +
-			"with no match, recent raw lines are in `lines` (`fallback: true`). " +
-			"When grep is set, it replaces diagnostic filtering and returns only " +
-			"regex matches (`kubectl logs | grep PATTERN`). " +
-			"For broad incidents, first use issues, get_cluster_overview, search, " +
-			"list_resources, or get_neighborhood to avoid reading unrelated pods. " +
-			"For config, feature flags, CRD fields, env refs, or YAML/spec, use search instead.",
+		Description: "Use after narrowing to one Pod/container. Returns diagnostic " +
+			"matches (errors, warnings, panics) in `lines` plus later unmatched " +
+			"output in `tail`, or recent raw lines (`fallback: true`) if none match. " +
+			"Set grep for regex search (error string, path, trace id) instead of " +
+			"diagnostic filtering. For broad incidents, start with issues, " +
+			"get_cluster_overview, search, list_resources, or get_neighborhood; " +
+			"for config, flags, CRDs, env refs, or YAML/spec, use search.",
 		Annotations: readOnly,
 	}, logToolCall("get_pod_logs", handleGetPodLogs))
 

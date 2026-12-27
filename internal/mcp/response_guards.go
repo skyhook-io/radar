@@ -42,61 +42,47 @@ type multiPodLogBundleCap struct {
 	FirstOmittedBundle    int
 }
 
-// capMultiPodLogBundles keeps aggregate log responses from consuming the
-// agent's context window. Within the 32 KiB cap it preserves evidence by
-// severity and stream fairness: Pass 1 gives every stream a single highest-
-// severity representative line (Fatal -> Error -> Warn -> <=1 KiB fallback/
-// tail) so noisy sidecars cannot starve unpatterned crashing containers and
-// healthy INFO lines cannot evict previous crashes; Pass 2 fills remaining
-// budget breadth-first by descending tier; Pass 3 fills trailing Tail lines.
-// Internal gap markers reserve bytes as lines are selected so returned bytes
-// (including sentinels) never exceed 32 KiB and gaps are never silently erased.
+// capMultiPodLogBundles keeps aggregate log responses within 32 KiB.
+//
+// Phase 1 budgets all `Lines`: if all `Lines` fit within 32 KiB, 100% of them
+// are preserved untouched (Truncated=false) and only leftover bytes go to
+// `Tail`, so bonus `Tail` never evicts fallback `Lines`. When `Lines` exceed
+// 32 KiB, compact fair-floor representatives (`<= 1 KiB`) run first across all
+// streams, followed by oversized Fatal/Error representatives, secondary Fatal
+// lines, compact Tail reps for streams that need them, remaining Lines by tier,
+// and remaining Tail lines. Every dropped Tail region emits an explicit
+// omission marker whose bytes are reserved up front so output never exceeds
+// 32 KiB and truncation is never silent.
 func capMultiPodLogBundles(bundles ...[]podLogEntry) ([][]podLogEntry, multiPodLogBundleCap) {
 	stats := multiPodLogBundleCap{FirstOmittedBundle: -1}
+	linesBytes := 0
 	totalBytes := 0
 	totalPods := map[string]struct{}{}
 	activeStreams := 0
-	streamHasReal := make([][]bool, len(bundles))
-	streamCountTailInCoverage := make([][]bool, len(bundles))
+	streamHasLines := make([][]bool, len(bundles))
 	for bi, bundle := range bundles {
-		streamHasReal[bi] = make([]bool, len(bundle))
-		streamCountTailInCoverage[bi] = make([]bool, len(bundle))
+		streamHasLines[bi] = make([]bool, len(bundle))
 		for ei, entry := range bundle {
-			hasRealLines := false
-			hasRealTail := false
+			hasReal := false
 			for _, line := range entry.Logs.Lines {
-				totalBytes += len(line) + 1
+				linesBytes += len(line) + 1
 				if aicontext.IsOmittedLogSentinel(line) {
 					continue
 				}
-				hasRealLines = true
+				hasReal = true
 				stats.TotalLines++
 			}
 			for _, line := range entry.Logs.Tail {
 				totalBytes += len(line) + 1
-				if aicontext.IsOmittedLogSentinel(line) {
-					continue
-				}
-				hasRealTail = true
 			}
-			if !hasRealLines && hasRealTail {
-				// Tail-only stream: Tail IS the stream's diagnostic surface.
-				// When a stream also has Lines, bonus Tail context stays inside
-				// the 32 KiB cap without marking diagnostic Lines truncated.
-				streamCountTailInCoverage[bi][ei] = true
-				for _, line := range entry.Logs.Tail {
-					if !aicontext.IsOmittedLogSentinel(line) {
-						stats.TotalLines++
-					}
-				}
-			}
-			if hasRealLines || hasRealTail {
-				streamHasReal[bi][ei] = true
+			if hasReal {
+				streamHasLines[bi][ei] = true
 				activeStreams++
 				totalPods[entry.Pod] = struct{}{}
 			}
 		}
 	}
+	totalBytes += linesBytes
 	stats.TotalPods = len(totalPods)
 	if totalBytes <= maxMultiPodLogBundleBytes {
 		stats.ShownLines = stats.TotalLines
@@ -107,12 +93,12 @@ func capMultiPodLogBundles(bundles ...[]podLogEntry) ([][]podLogEntry, multiPodL
 	capped := make([][]podLogEntry, len(bundles))
 	keptLineIdx := make([][]map[int]bool, len(bundles))
 	keptTailIdx := make([][]map[int]bool, len(bundles))
-	streamKeptCount := make([][]int, len(bundles))
+	streamKeptLines := make([][]int, len(bundles))
 	for bi, bundle := range bundles {
 		capped[bi] = make([]podLogEntry, len(bundle))
 		keptLineIdx[bi] = make([]map[int]bool, len(bundle))
 		keptTailIdx[bi] = make([]map[int]bool, len(bundle))
-		streamKeptCount[bi] = make([]int, len(bundle))
+		streamKeptLines[bi] = make([]int, len(bundle))
 		copy(capped[bi], bundle)
 		for ei, entry := range bundle {
 			if len(entry.Logs.Lines) > 0 {
@@ -134,23 +120,29 @@ func capMultiPodLogBundles(bundles ...[]podLogEntry) ([][]podLogEntry, multiPodL
 		}
 	}
 
-	// gapDelta computes how many internal gap sentinels inserting idx into kept
-	// adds (+1), removes (-1), or leaves unchanged (0). When src starts or ends
-	// with an explicit omission marker, the first kept line also reserves
-	// marker slot(s) so leading/terminal omission is preserved on reassembly.
-	gapDelta := func(kept map[int]bool, src []string, idx int) int {
+	// gapDelta computes net change in omission markers when inserting idx into
+	// kept. When markEnds is true (used for Tail), any omitted leading or
+	// trailing elements also get an explicit marker; when false (used for
+	// Lines), only internal gaps and pre-existing end markers are reserved.
+	gapDelta := func(kept map[int]bool, src []string, idx int, markEnds bool) int {
 		if len(kept) == 0 {
 			markers := 0
-			if len(src) > 0 && aicontext.IsOmittedLogSentinel(src[0]) {
+			if idx > 0 && (markEnds || aicontext.IsOmittedLogSentinel(src[0])) {
 				markers++
 			}
-			if len(src) > 1 && aicontext.IsOmittedLogSentinel(src[len(src)-1]) {
+			if idx+1 < len(src) && (markEnds || aicontext.IsOmittedLogSentinel(src[len(src)-1])) {
 				markers++
 			}
 			return markers
 		}
 		leftAdj := idx > 0 && kept[idx-1]
 		rightAdj := idx+1 < len(src) && kept[idx+1]
+		if markEnds && (idx == 0 || idx+1 == len(src)) {
+			if leftAdj || rightAdj {
+				return -1
+			}
+			return 0
+		}
 		if leftAdj && rightAdj {
 			return -1
 		}
@@ -164,8 +156,7 @@ func capMultiPodLogBundles(bundles ...[]podLogEntry) ([][]podLogEntry, multiPodL
 		if keptLineIdx[bi][ei][idx] || aicontext.IsOmittedLogSentinel(entry.Logs.Lines[idx]) {
 			return false
 		}
-		line := entry.Logs.Lines[idx]
-		deltaBytes := len(line) + 1 + gapDelta(keptLineIdx[bi][ei], entry.Logs.Lines, idx)*maxOmittedSentinelBytes
+		deltaBytes := len(entry.Logs.Lines[idx]) + 1 + gapDelta(keptLineIdx[bi][ei], entry.Logs.Lines, idx, false)*maxOmittedSentinelBytes
 		if usedBytes+deltaBytes > maxMultiPodLogBundleBytes {
 			recordOmitted(bi, entry)
 			return false
@@ -173,7 +164,7 @@ func capMultiPodLogBundles(bundles ...[]podLogEntry) ([][]podLogEntry, multiPodL
 		keptLineIdx[bi][ei][idx] = true
 		usedBytes += deltaBytes
 		stats.ShownLines++
-		streamKeptCount[bi][ei]++
+		streamKeptLines[bi][ei]++
 		shownPods[entry.Pod] = struct{}{}
 		return true
 	}
@@ -181,21 +172,12 @@ func capMultiPodLogBundles(bundles ...[]podLogEntry) ([][]podLogEntry, multiPodL
 		if keptTailIdx[bi][ei][idx] || aicontext.IsOmittedLogSentinel(entry.Logs.Tail[idx]) {
 			return false
 		}
-		line := entry.Logs.Tail[idx]
-		deltaBytes := len(line) + 1 + gapDelta(keptTailIdx[bi][ei], entry.Logs.Tail, idx)*maxOmittedSentinelBytes
+		deltaBytes := len(entry.Logs.Tail[idx]) + 1 + gapDelta(keptTailIdx[bi][ei], entry.Logs.Tail, idx, true)*maxOmittedSentinelBytes
 		if usedBytes+deltaBytes > maxMultiPodLogBundleBytes {
-			if streamCountTailInCoverage[bi][ei] {
-				recordOmitted(bi, entry)
-			}
 			return false
 		}
 		keptTailIdx[bi][ei][idx] = true
 		usedBytes += deltaBytes
-		if streamCountTailInCoverage[bi][ei] {
-			stats.ShownLines++
-		}
-		streamKeptCount[bi][ei]++
-		shownPods[entry.Pod] = struct{}{}
 		return true
 	}
 
@@ -209,95 +191,52 @@ func capMultiPodLogBundles(bundles ...[]podLogEntry) ([][]podLogEntry, multiPodL
 		return aicontext.LogTierError
 	}
 
-	// Bound Pass 1 per-stream admission to a true fair share without an upward
-	// 1 KiB clamp so >32 active streams (e.g. 10 pods x 2 containers x 2 bundles)
-	// cannot exhaust 32 KiB before logsPrevious streams receive a line.
-	pass1PerStreamCap := maxMultiPodLogBundleBytes
+	fairFloor := maxFallbackPinBytes
 	if activeStreams > 1 {
-		pass1PerStreamCap = max(128, maxMultiPodLogBundleBytes/activeStreams)
+		fairFloor = min(maxFallbackPinBytes, max(128, maxMultiPodLogBundleBytes/activeStreams))
 	}
-	fairFallbackCap := min(maxFallbackPinBytes, pass1PerStreamCap)
 
-	admitRepresentative := func(tier aicontext.LogLineTier, capBytes int, overflowPass bool) {
+	admitTailRep := func() {
+		streamNeedsEndTail := func(bi, ei int, entry podLogEntry) bool {
+			if entry.crashLineSelection == aicontext.CrashLineHeaderOnly {
+				return true
+			}
+			// WARN-only stream with trailing exit evidence (e.g. "Killed").
+			if linesBytes <= maxMultiPodLogBundleBytes {
+				for idx := range entry.Logs.Lines {
+					if !aicontext.IsOmittedLogSentinel(entry.Logs.Lines[idx]) && lineTierAt(entry, idx) >= aicontext.LogTierError {
+						return false
+					}
+				}
+				return true
+			}
+			for idx := range keptLineIdx[bi][ei] {
+				if lineTierAt(entry, idx) >= aicontext.LogTierError {
+					return false
+				}
+			}
+			return true
+		}
 		for bi, bundle := range bundles {
 			for ei, entry := range bundle {
-				// On an overflow pass, still admit a deferred primary
-				// crashLineIdx of this tier even if a shorter secondary line
-				// from the same stream was kept in the fair-share pass.
-				if entry.hasCrashLine && entry.crashLineIdx >= 0 && entry.crashLineIdx < len(entry.Logs.Lines) &&
-					!keptLineIdx[bi][ei][entry.crashLineIdx] &&
-					!aicontext.IsOmittedLogSentinel(entry.Logs.Lines[entry.crashLineIdx]) &&
-					lineTierAt(entry, entry.crashLineIdx) == tier &&
-					len(entry.Logs.Lines[entry.crashLineIdx])+1 <= capBytes {
-					if tryKeepLine(bi, ei, entry.crashLineIdx, entry) {
-						continue
-					}
-				}
-				if streamKeptCount[bi][ei] > 0 {
+				if len(entry.Logs.Tail) == 0 || len(keptTailIdx[bi][ei]) > 0 || streamKeptLines[bi][ei] == 0 {
 					continue
 				}
-				if overflowPass && capBytes == pass1PerStreamCap {
-					continue
-				}
-				for idx := len(entry.Logs.Lines) - 1; idx >= 0; idx-- {
-					if aicontext.IsOmittedLogSentinel(entry.Logs.Lines[idx]) {
-						continue
-					}
-					if lineTierAt(entry, idx) == tier && len(entry.Logs.Lines[idx])+1 <= capBytes {
-						if tryKeepLine(bi, ei, idx, entry) {
-							break
+				if entry.preserveTailHead {
+					for idx := 0; idx < len(entry.Logs.Tail); idx++ {
+						if !aicontext.IsOmittedLogSentinel(entry.Logs.Tail[idx]) && len(entry.Logs.Tail[idx])+1 <= fairFloor {
+							if tryKeepTail(bi, ei, idx, entry) {
+								break
+							}
 						}
 					}
-				}
-			}
-		}
-	}
-
-	// Pass 1a: Fatal representatives (fair share first, then overflow so large
-	// FATALs always beat lower tiers).
-	admitRepresentative(aicontext.LogTierFatal, pass1PerStreamCap, false)
-	if pass1PerStreamCap < maxMultiPodLogBundleBytes {
-		admitRepresentative(aicontext.LogTierFatal, maxMultiPodLogBundleBytes, true)
-	}
-
-	// Pass 1b/1c: Fair-share Error and Warn representatives across all streams.
-	admitRepresentative(aicontext.LogTierError, pass1PerStreamCap, false)
-	admitRepresentative(aicontext.LogTierWarn, pass1PerStreamCap, false)
-
-	// Pass 1d: Fair floor for streams that still have zero kept lines (e.g. an
-	// unpatterned "Killed" / "Migration failed" fallback or tail-only crash)
-	// BEFORE Error/Warn oversized overflow redistribution so individually huge
-	// WARN lines cannot starve an unpatterned crashing stream.
-	for bi, bundle := range bundles {
-		for ei, entry := range bundle {
-			if streamKeptCount[bi][ei] > 0 {
-				continue
-			}
-			if entry.hasCrashLine && entry.crashLineIdx >= 0 && entry.crashLineIdx < len(entry.Logs.Lines) &&
-				!aicontext.IsOmittedLogSentinel(entry.Logs.Lines[entry.crashLineIdx]) &&
-				len(entry.Logs.Lines[entry.crashLineIdx])+1 <= fairFallbackCap {
-				if tryKeepLine(bi, ei, entry.crashLineIdx, entry) {
 					continue
 				}
-			}
-			pinned := false
-			for idx := len(entry.Logs.Lines) - 1; idx >= 0; idx-- {
-				if aicontext.IsOmittedLogSentinel(entry.Logs.Lines[idx]) {
+				if !streamNeedsEndTail(bi, ei, entry) {
 					continue
 				}
-				if len(entry.Logs.Lines[idx])+1 <= fairFallbackCap {
-					if tryKeepLine(bi, ei, idx, entry) {
-						pinned = true
-						break
-					}
-				}
-			}
-			if !pinned && streamCountTailInCoverage[bi][ei] {
 				for idx := len(entry.Logs.Tail) - 1; idx >= 0; idx-- {
-					if aicontext.IsOmittedLogSentinel(entry.Logs.Tail[idx]) {
-						continue
-					}
-					if len(entry.Logs.Tail[idx])+1 <= fairFallbackCap {
+					if !aicontext.IsOmittedLogSentinel(entry.Logs.Tail[idx]) && len(entry.Logs.Tail[idx])+1 <= fairFloor {
 						if tryKeepTail(bi, ei, idx, entry) {
 							break
 						}
@@ -307,34 +246,25 @@ func capMultiPodLogBundles(bundles ...[]podLogEntry) ([][]podLogEntry, multiPodL
 		}
 	}
 
-	// Pass 2 helper: breadth-first across streams for a matched tier, tail-first.
-	fillLinesForTier := func(tier aicontext.LogLineTier) {
-		queues := make([][][]int, len(bundles))
-		for bi, bundle := range bundles {
-			queues[bi] = make([][]int, len(bundle))
-			for ei, entry := range bundle {
-				var q []int
-				for idx := len(entry.Logs.Lines) - 1; idx >= 0; idx-- {
-					if keptLineIdx[bi][ei][idx] || aicontext.IsOmittedLogSentinel(entry.Logs.Lines[idx]) {
-						continue
-					}
-					if lineTierAt(entry, idx) == tier {
-						q = append(q, idx)
-					}
-				}
-				queues[bi][ei] = q
-			}
-		}
+	fillRemainingTail := func() {
 		for round := 0; ; round++ {
 			found := false
 			for bi, bundle := range bundles {
 				for ei, entry := range bundle {
-					q := queues[bi][ei]
-					if round >= len(q) {
-						continue
+					var idx int
+					if entry.preserveTailHead {
+						idx = round
+						if idx >= len(entry.Logs.Tail) {
+							continue
+						}
+					} else {
+						idx = len(entry.Logs.Tail) - 1 - round
+						if idx < 0 {
+							continue
+						}
 					}
 					found = true
-					tryKeepLine(bi, ei, q[round], entry)
+					tryKeepTail(bi, ei, idx, entry)
 				}
 			}
 			if !found {
@@ -343,198 +273,170 @@ func capMultiPodLogBundles(bundles ...[]podLogEntry) ([][]podLogEntry, multiPodL
 		}
 	}
 
-	// Pass 1e (Error): Oversized Error representatives (> pass1PerStreamCap)
-	// run ahead of Pass 2a so a crashing container whose only ERROR exceeds
-	// fair-share still gets a representative line before secondary FATALs fill
-	// the remaining budget.
-	if pass1PerStreamCap < maxMultiPodLogBundleBytes {
-		admitRepresentative(aicontext.LogTierError, maxMultiPodLogBundleBytes, true)
-	}
-
-	// Pass 2a: Secondary FATAL lines outrank oversized Warn overflow and
-	// trailing INFO tails.
-	fillLinesForTier(aicontext.LogTierFatal)
-
-	// Pass 1e (Warn): Oversized Warn representatives (> pass1PerStreamCap).
-	if pass1PerStreamCap < maxMultiPodLogBundleBytes {
-		admitRepresentative(aicontext.LogTierWarn, maxMultiPodLogBundleBytes, true)
-	}
-
-	// Pass 1f: Preserve one trailing Tail representative for streams that need
-	// it (WARN-only + "Killed" exit, or panic/traceback preserveTailHead streams
-	// where the first Tail frame is goroutine 1 / top stack frame), without
-	// letting healthy INFO tails on Error/Fatal streams evict secondary FATALs.
-	streamHasHighTier := func(bi, ei int, entry podLogEntry) bool {
-		for idx := range keptLineIdx[bi][ei] {
-			if lineTierAt(entry, idx) >= aicontext.LogTierError {
-				return true
+	allLinesFit := linesBytes <= maxMultiPodLogBundleBytes
+	if allLinesFit {
+		// Fast path: every stream's Lines fit in 32 KiB; keep 100% of Lines
+		// untouched and spend only the remaining budget on Tail.
+		usedBytes = linesBytes
+		stats.ShownLines = stats.TotalLines
+		stats.ShownPods = stats.TotalPods
+		for bi, bundle := range bundles {
+			for ei, entry := range bundle {
+				for _, line := range entry.Logs.Lines {
+					if !aicontext.IsOmittedLogSentinel(line) {
+						streamKeptLines[bi][ei]++
+					}
+				}
 			}
 		}
-		return false
-	}
-	for bi, bundle := range bundles {
-		for ei, entry := range bundle {
-			if len(entry.Logs.Tail) == 0 || len(keptTailIdx[bi][ei]) > 0 {
-				continue
-			}
-			if entry.preserveTailHead {
-				for idx := 0; idx < len(entry.Logs.Tail); idx++ {
-					if aicontext.IsOmittedLogSentinel(entry.Logs.Tail[idx]) {
+		admitTailRep()
+		fillRemainingTail()
+	} else {
+		admitRepresentative := func(tier aicontext.LogLineTier, capBytes int, allowDeferredCrash bool) {
+			for bi, bundle := range bundles {
+				for ei, entry := range bundle {
+					if entry.hasCrashLine && entry.crashLineIdx >= 0 && entry.crashLineIdx < len(entry.Logs.Lines) &&
+						!keptLineIdx[bi][ei][entry.crashLineIdx] &&
+						!aicontext.IsOmittedLogSentinel(entry.Logs.Lines[entry.crashLineIdx]) &&
+						lineTierAt(entry, entry.crashLineIdx) == tier &&
+						len(entry.Logs.Lines[entry.crashLineIdx])+1 <= capBytes &&
+						(allowDeferredCrash || streamKeptLines[bi][ei] == 0) {
+						if tryKeepLine(bi, ei, entry.crashLineIdx, entry) {
+							continue
+						}
+					}
+					if streamKeptLines[bi][ei] > 0 {
 						continue
 					}
-					if len(entry.Logs.Tail[idx])+1 <= fairFallbackCap {
-						if tryKeepTail(bi, ei, idx, entry) {
-							break
+					for idx := len(entry.Logs.Lines) - 1; idx >= 0; idx-- {
+						if aicontext.IsOmittedLogSentinel(entry.Logs.Lines[idx]) {
+							continue
+						}
+						if lineTierAt(entry, idx) == tier && len(entry.Logs.Lines[idx])+1 <= capBytes {
+							if tryKeepLine(bi, ei, idx, entry) {
+								break
+							}
 						}
 					}
 				}
-				continue
 			}
-			if streamHasHighTier(bi, ei, entry) {
-				continue
-			}
-			for idx := len(entry.Logs.Tail) - 1; idx >= 0; idx-- {
-				if aicontext.IsOmittedLogSentinel(entry.Logs.Tail[idx]) {
-					continue
+		}
+
+		fillLinesForTier := func(tier aicontext.LogLineTier) {
+			queues := make([][][]int, len(bundles))
+			for bi, bundle := range bundles {
+				queues[bi] = make([][]int, len(bundle))
+				for ei, entry := range bundle {
+					var q []int
+					for idx := len(entry.Logs.Lines) - 1; idx >= 0; idx-- {
+						if keptLineIdx[bi][ei][idx] || aicontext.IsOmittedLogSentinel(entry.Logs.Lines[idx]) {
+							continue
+						}
+						if lineTierAt(entry, idx) == tier {
+							q = append(q, idx)
+						}
+					}
+					queues[bi][ei] = q
 				}
-				if len(entry.Logs.Tail[idx])+1 <= fairFallbackCap {
-					if tryKeepTail(bi, ei, idx, entry) {
-						break
+			}
+			for round := 0; ; round++ {
+				found := false
+				for bi, bundle := range bundles {
+					for ei, entry := range bundle {
+						q := queues[bi][ei]
+						if round >= len(q) {
+							continue
+						}
+						found = true
+						tryKeepLine(bi, ei, q[round], entry)
 					}
 				}
-			}
-		}
-	}
-
-	// Pass 2b: Secondary ERROR lines.
-	fillLinesForTier(aicontext.LogTierError)
-
-	// Pass 2c: Preserve panic/traceback head frames in Tail ahead of other
-	// pods' secondary WARN lines (walking head-first so goroutine 1 / top stack
-	// frames survive 32 KiB multi-pod pressure).
-	for round := 0; ; round++ {
-		found := false
-		for bi, bundle := range bundles {
-			for ei, entry := range bundle {
-				if !entry.preserveTailHead || round >= len(entry.Logs.Tail) {
-					continue
+				if !found {
+					break
 				}
-				found = true
-				tryKeepTail(bi, ei, round, entry)
 			}
 		}
-		if !found {
-			break
+
+		// Step 1: Compact fair-floor representative per stream across all tiers
+		// so every compact stream (including unpatterned fallback "Killed")
+		// survives noisy bursts and big WARNs cannot starve an oversized ERROR.
+		for _, tier := range []aicontext.LogLineTier{
+			aicontext.LogTierFatal,
+			aicontext.LogTierError,
+			aicontext.LogTierWarn,
+			aicontext.LogTierNormal,
+		} {
+			admitRepresentative(tier, fairFloor, false)
 		}
+		// Step 2: Oversized Fatal and Error primary representatives.
+		admitRepresentative(aicontext.LogTierFatal, maxMultiPodLogBundleBytes, true)
+		admitRepresentative(aicontext.LogTierError, maxMultiPodLogBundleBytes, true)
+		// Step 3: Secondary Fatal lines.
+		fillLinesForTier(aicontext.LogTierFatal)
+		// Step 4: One compact Tail representative for streams that need it
+		// (panic head frames, bare Python traceback closing exception, WARN+Killed).
+		admitTailRep()
+		// Step 5: Remaining Lines by descending tier.
+		fillLinesForTier(aicontext.LogTierError)
+		fillLinesForTier(aicontext.LogTierWarn)
+		fillLinesForTier(aicontext.LogTierNormal)
+		// Step 6: Remaining Tail lines breadth-first.
+		fillRemainingTail()
 	}
 
-	// Pass 2d: Secondary WARN lines.
-	fillLinesForTier(aicontext.LogTierWarn)
-
-	// Pass 3: remaining trailing raw Tail lines (head-first for preserveTailHead,
-	// tail-first otherwise) get remaining budget before Pass 4 healthy INFO fallbacks.
-	for round := 0; ; round++ {
-		found := false
-		for bi, bundle := range bundles {
-			for ei, entry := range bundle {
-				var idx int
-				if entry.preserveTailHead {
-					idx = round
-					if idx >= len(entry.Logs.Tail) {
-						continue
-					}
-				} else {
-					idx = len(entry.Logs.Tail) - 1 - round
-					if idx < 0 {
-						continue
-					}
-				}
-				found = true
-				tryKeepTail(bi, ei, idx, entry)
+	countOmittedLines := func(src []string, start, end int) int {
+		omitted := 0
+		for k := start; k < end; k++ {
+			if n := aicontext.OmittedLogSentinelCount(src[k]); n > 0 {
+				omitted += n
+			} else {
+				omitted += dedupRunOccurrences(src[k])
 			}
 		}
-		if !found {
-			break
-		}
+		return omitted
 	}
 
-	// Pass 4: remaining healthy INFO fallback lines (LogTierNormal).
-	fillLinesForTier(aicontext.LogTierNormal)
-
-	// Reassemble kept lines and tails in original chronological order,
-	// inserting omission sentinels between non-adjacent kept lines (bytes were
-	// already reserved in tryKeepLine/tryKeepTail, so returned bytes never
-	// exceed maxMultiPodLogBundleBytes and no orphan sentinels appear).
-	reassemble := func(src []string, kept map[int]bool) []string {
+	reassemble := func(src []string, kept map[int]bool, markEnds bool) []string {
 		out := make([]string, 0, len(kept)+2)
 		lastKept := -1
 		for idx, line := range src {
 			if !kept[idx] {
 				continue
 			}
-			if lastKept < 0 && idx > 0 && aicontext.IsOmittedLogSentinel(src[0]) {
-				omitted := 0
-				for k := 0; k < idx; k++ {
-					if n := aicontext.OmittedLogSentinelCount(src[k]); n > 0 {
-						omitted += n
-					} else if !aicontext.IsOmittedLogSentinel(src[k]) {
-						omitted += dedupRunOccurrences(src[k])
-					}
-				}
-				if omitted > 0 {
+			if lastKept < 0 && idx > 0 && (markEnds || aicontext.IsOmittedLogSentinel(src[0])) {
+				if omitted := countOmittedLines(src, 0, idx); omitted > 0 {
 					out = append(out, fmt.Sprintf("... (%d lines omitted) ...", omitted))
 				}
 			} else if lastKept >= 0 && idx > lastKept+1 {
-				omitted := 0
-				for k := lastKept + 1; k < idx; k++ {
-					if n := aicontext.OmittedLogSentinelCount(src[k]); n > 0 {
-						omitted += n
-					} else if !aicontext.IsOmittedLogSentinel(src[k]) {
-						omitted += dedupRunOccurrences(src[k])
-					}
-				}
-				if omitted > 0 {
+				if omitted := countOmittedLines(src, lastKept+1, idx); omitted > 0 {
 					out = append(out, fmt.Sprintf("... (%d lines omitted) ...", omitted))
 				}
 			}
 			out = append(out, line)
 			lastKept = idx
 		}
-		// Preserve an existing terminal omission marker (e.g. from Tail when
-		// trailing oversized lines were omitted) so truncation at the end of a
-		// stream is never silently erased.
-		if lastKept >= 0 && len(src) > 0 && aicontext.IsOmittedLogSentinel(src[len(src)-1]) {
-			omitted := 0
-			for k := lastKept + 1; k < len(src); k++ {
-				if n := aicontext.OmittedLogSentinelCount(src[k]); n > 0 {
-					omitted += n
-				} else if !aicontext.IsOmittedLogSentinel(src[k]) {
-					omitted += dedupRunOccurrences(src[k])
-				}
-			}
-			if omitted > 0 {
+		if lastKept >= 0 && lastKept+1 < len(src) && (markEnds || aicontext.IsOmittedLogSentinel(src[len(src)-1])) {
+			if omitted := countOmittedLines(src, lastKept+1, len(src)); omitted > 0 {
 				out = append(out, fmt.Sprintf("... (%d lines omitted) ...", omitted))
 			}
 		}
 		return out
 	}
 
-	droppedTailOnlyMarker := false
 	for bi, bundle := range bundles {
 		for ei, entry := range bundle {
-			if len(entry.Logs.Lines) > 0 {
-				capped[bi][ei].Logs.Lines = reassemble(entry.Logs.Lines, keptLineIdx[bi][ei])
+			if !allLinesFit && len(entry.Logs.Lines) > 0 {
+				capped[bi][ei].Logs.Lines = reassemble(entry.Logs.Lines, keptLineIdx[bi][ei], false)
 			}
 			if len(entry.Logs.Tail) > 0 {
-				kept := reassemble(entry.Logs.Tail, keptTailIdx[bi][ei])
-				if len(kept) == 0 && len(entry.Logs.Tail) == 1 && aicontext.IsOmittedLogSentinel(entry.Logs.Tail[0]) {
-					marker := entry.Logs.Tail[0]
-					if usedBytes+len(marker)+1 <= maxMultiPodLogBundleBytes {
-						kept = []string{marker}
-						usedBytes += len(marker) + 1
-					} else if len(entry.Logs.Lines) == 0 {
-						droppedTailOnlyMarker = true
-						recordOmitted(bi, entry)
+				kept := reassemble(entry.Logs.Tail, keptTailIdx[bi][ei], true)
+				if len(kept) == 0 {
+					if omitted := countOmittedLines(entry.Logs.Tail, 0, len(entry.Logs.Tail)); omitted > 0 {
+						marker := fmt.Sprintf("... (%d lines omitted) ...", omitted)
+						if usedBytes+len(marker)+1 <= maxMultiPodLogBundleBytes {
+							kept = []string{marker}
+							usedBytes += len(marker) + 1
+						}
 					}
 				}
 				if len(kept) == 0 {
@@ -546,14 +448,16 @@ func capMultiPodLogBundles(bundles ...[]podLogEntry) ([][]podLogEntry, multiPodL
 		}
 	}
 
-	stats.Truncated = stats.ShownLines < stats.TotalLines || droppedTailOnlyMarker
-	stats.ShownPods = len(shownPods)
-	// Prefer a stream that received zero lines for narrowHint so the agent is
+	stats.Truncated = stats.ShownLines < stats.TotalLines
+	if !allLinesFit {
+		stats.ShownPods = len(shownPods)
+	}
+	// Prefer a stream that received zero Lines for narrowHint so the agent is
 	// pointed at a starved container rather than a noisy sidecar.
 	if stats.Truncated {
 		for bi, bundle := range bundles {
 			for ei, entry := range bundle {
-				if streamHasReal[bi][ei] && streamKeptCount[bi][ei] == 0 {
+				if streamHasLines[bi][ei] && streamKeptLines[bi][ei] == 0 {
 					stats.FirstOmittedPod = entry.Pod
 					stats.FirstOmittedContainer = entry.Container
 					stats.FirstOmittedBundle = bi

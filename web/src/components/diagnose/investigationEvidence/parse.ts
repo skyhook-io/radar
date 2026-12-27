@@ -41,6 +41,9 @@ export function stringArray(value: unknown): string[] | undefined {
     ? value
     : undefined;
 }
+export function isOmittedLogSentinel(line: string): boolean {
+  return /^\.\.\. \(\d{1,9} lines omitted\) \.\.\.$/.test(line.trim());
+}
 export function parseJSON(value: string): unknown {
   try {
     return JSON.parse(value);

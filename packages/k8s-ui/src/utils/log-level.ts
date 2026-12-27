@@ -116,8 +116,8 @@ export function selectLevelField(obj: Record<string, unknown>): { raw: unknown; 
 
 // Uses shared LOGFMT_PAIR_RE from log-format.ts so severity detection and
 // structured logfmt rendering tokenize identical pairs.
-const LOGFMT_LEVEL_KEYS = new Set(['level', 'level_name', 'lvl', 'severity', 'log.level'])
-const LOGFMT_LEVEL_HINT = /(?:^|\s)(?:level|level_name|lvl|severity|log\.level)=/
+const LOGFMT_LEVEL_KEYS = new Set<string>(LEVEL_FIELD_KEYS)
+const LOGFMT_LEVEL_HINT = /(?:^|\s)(?:level|level_name|lvl|severity|levelname|severityText|log\.level)=/
 
 interface PlacedLevel {
   level: LogLevel
@@ -135,6 +135,7 @@ function logfmtLevel(line: string, maskedLine: string): PlacedLevel | null {
   if (!LOGFMT_LEVEL_HINT.test(maskedLine)) return null
   const re = LOGFMT_PAIR_RE
   re.lastIndex = 0
+  const fields = new Map<string, { value: string; at: number }>()
   let match: RegExpExecArray | null
   while ((match = re.exec(line)) !== null) {
     const keyOffset = match[0].startsWith(match[1]) ? match.index : match.index + 1
@@ -147,10 +148,23 @@ function logfmtLevel(line: string, maskedLine: string): PlacedLevel | null {
     } else {
       value = trimTrailingPunctuation(value)
     }
-    const level = normalizeLevel(value)
-    if (level) return { level, at: match.index }
+    fields.set(match[1], { value, at: match.index })
   }
-  return null
+  if (fields.size === 0) return null
+  // Mirror selectLevelField: same key priority, preferring recognized textual
+  // severity over numeric or unknown fallback, with last duplicate key winning.
+  let fallback: PlacedLevel | null = null
+  for (const key of LEVEL_FIELD_KEYS) {
+    const field = fields.get(key)
+    if (!field) continue
+    const level = normalizeLevel(field.value)
+    if (!level) continue
+    if (!isNumericLevelRaw(field.value) && level !== 'unknown') {
+      return { level, at: field.at }
+    }
+    if (!fallback) fallback = { level, at: field.at }
+  }
+  return fallback
 }
 
 // Outer kubelet/application timestamps that may precede structured JSON, klog,
@@ -204,27 +218,33 @@ function stripUpToTwoTimestamps(rawTrimmed: string): string {
 // without shifting offsets or disturbing prose apostrophes.
 function maskQuotedSpans(s: string): string {
   if (!s.includes('"') && !s.includes('\'')) return s
-  const chars = s.split('')
-  for (let i = 0; i < chars.length; i++) {
-    const quote = chars[i]
-    if (quote !== '"' && !(quote === '\'' && i > 0 && chars[i - 1] === '=')) continue
+  const parts: string[] = []
+  let copied = 0
+  for (let i = 0; i < s.length; i++) {
+    const quote = s[i]
+    if (quote !== '"' && !(quote === '\'' && i > 0 && s[i - 1] === '=')) continue
     let j = i + 1
-    while (j < chars.length) {
-      if (chars[j] === '\\' && j + 1 < chars.length) {
+    while (j < s.length) {
+      if (s[j] === '\\' && j + 1 < s.length) {
         j += 2
         continue
       }
-      if (chars[j] === quote) break
+      if (s[j] === quote) break
       j++
     }
-    if (j >= chars.length) {
+    if (j >= s.length) {
       // Unterminated quote: stop scanning immediately to stay O(n).
       break
     }
-    for (let k = i + 1; k < j; k++) chars[k] = ' '
+    if (j > i + 1) {
+      parts.push(s.slice(copied, i + 1), ' '.repeat(j - i - 1))
+      copied = j
+    }
     i = j
   }
-  return chars.join('')
+  if (copied === 0) return s
+  parts.push(s.slice(copied))
+  return parts.join('')
 }
 
 // klog: Lmmdd hh:mm:ss.uuuuuu threadid file:line]
@@ -238,7 +258,7 @@ const KLOG_LEVELS: Record<string, LogLevel> = { I: 'info', W: 'warn', E: 'error'
 // as an INFO header; Postgres `LOG:` and NestJS padded `  LOG ` match LOG_HEADER_RE.
 const HEADER_WINDOW = 100
 const HEADER_TOKEN_RE = /(?:^|[\s[<|(])(TRACE|TRC|DEBUG|DBG|DEBG|VERBOSE|INFO|INF|NOTICE|WARN|WARNING|WRN|ERROR|ERR|FATAL|FTL|PANIC|PNC|DPANIC|CRITICAL|CRIT|SEVERE|LEVEL\(-\d+\))(?=$|[\s\]>|:)])/
-const LOG_HEADER_RE = /(?:^LOG(?:$|\s|:)|\sLOG:\s{2}|\]\s+LOG:\s|\]\s+LOG\s|\s{2,}LOG\s|\[Nest\]\s+\d+\s+-\s+[^\n]*?\sLOG\s)/
+const LOG_HEADER_RE = /(?:^LOG(?:$|\s|:)|\sLOG:\s{2}|\]\s+LOG:\s|\]\s+LOG\s|\s{2,}LOG\s|\[Nest\]\s+\d+\s+-\s+[^A-Za-z\n]*?(?:[AP]M\s+)?LOG\s)/
 // `[error]` (nginx, envoy), `<Information>` (ClickHouse)
 const BRACKETED_TOKEN_RE = /(?:\[(trace|debug|information|info|log|notice|warning|warn|error|critical|crit|alert|emerg|fatal)\]|<(trace|debug|information|info|log|notice|warning|warn|error|critical|crit|alert|emerg|fatal)>)/i
 // Tab-delimited lowercase level columns (e.g. Istio/Envoy `<ts>\tinfo\t...`).
@@ -294,23 +314,72 @@ const PROMETHEUS_ZERO_METRIC_RE = /^[a-zA-Z_:][a-zA-Z0-9_:]*\{[^\n}]*\}\s+0(?:\.
 const JSON_EMPTY_LEVEL_FIELD_RE = /"(?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)"\s*:\s*(?:null|false|0|""|\[\]|\{\})\s*[,}]/gi
 const JSON_PANIC_BOOL_TRUE_RE = /"panic"\s*:\s*true\s*[,}]/gi
 const QUERY_PARAM_LEVEL_RE = /[?&](?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)=[^\s"'&;)\]}]*/gi
-const KV_BARE_EMPTY_VAL_RE = /\b(?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)=(\s*(?:$|[,;)\]}])|\s+[A-Za-z_][\w.-]*=)/gi
+const KV_BARE_EMPTY_KEY_RE = /(?:^|[\s,;([{])(?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)=/gi
 const KV_EMPTY_VAL_RE = /\b(?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)\s*=\s*(?:""|''|"(?:0(?:\.0+)?%?|false|null|nil|none|<nil>|-|\[\]|\{\}|ok|n\/a)"|'(?:0(?:\.0+)?%?|false|null|nil|none|<nil>|-|\[\]|\{\}|ok|n\/a)'|0(?:\.0+)?%?|false|null|nil|none|<nil>|-|\[\]|\{\}|ok|n\/a)(?:$|\s|[,;)\]}])/gi
 const KV_FLAG_OR_THRESHOLD_RE = /(?:\b(?:panic|debug|info)\s*=\s*(?:true|1)|\b(?:critical|crit|warn|warning)\s*=\s*\d+(?:\.\d+)?%?|\berror\s*=\s*0(?:\.\d+)?%)(?:$|\s|[,;)\]}])/gi
 const BENIGN_NON_FATAL_RE = /\bnon-fatal\b|\bfatal:\s*0(?:$|[\s,;)\]}])/gi
 const BENIGN_ZERO_CRITICAL_RE = /\b0\s+critical\b|\b0\s+(?:fatal|FATAL)(?:$|[,;)\]}])/g
 
-function sanitizeForKeywordLevel(text: string): string {
-  let s = text
-    .replace(PROMETHEUS_ZERO_METRIC_RE, ' ')
-    .replace(JSON_EMPTY_LEVEL_FIELD_RE, ' ')
-    .replace(JSON_PANIC_BOOL_TRUE_RE, ' ')
-    .replace(QUERY_PARAM_LEVEL_RE, ' ')
-  for (;;) {
-    const next = s.replace(KV_BARE_EMPTY_VAL_RE, ' $1')
-    if (next === s) break
-    s = next
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+function isAsciiKeyChar(code: number): boolean {
+  return isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 95 || code === 46 || code === 45
+}
+
+function isAsciiSpace(code: number): boolean {
+  return code === 32 || code === 9 || code === 13 || code === 10 || code === 12 || code === 11
+}
+
+function stripBareEmptyKVs(s: string): string {
+  // Single-pass O(n) scan mirroring pkg/ai/context/log_level.go.
+  const re = KV_BARE_EMPTY_KEY_RE
+  re.lastIndex = 0
+  const parts: string[] = []
+  let copied = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(s)) !== null) {
+    const matchStart = m.index
+    const eqEnd = matchStart + m[0].length
+    let keyStart = matchStart
+    if (!isAsciiLetter(s.charCodeAt(keyStart))) {
+      keyStart++
+    }
+    let k = eqEnd
+    while (k < s.length && isAsciiSpace(s.charCodeAt(k))) k++
+    let isEmpty = false
+    const ch = k < s.length ? s[k] : ''
+    if (k === s.length || ch === ',' || ch === ';' || ch === ')' || ch === ']' || ch === '}') {
+      isEmpty = true
+    } else if (k > eqEnd && (isAsciiLetter(s.charCodeAt(k)) || ch === '_')) {
+      let j = k + 1
+      while (j < s.length && isAsciiKeyChar(s.charCodeAt(j))) j++
+      if (j < s.length && s[j] === '=') {
+        isEmpty = true
+      }
+    }
+    if (isEmpty) {
+      parts.push(s.slice(copied, keyStart), ' ')
+      copied = eqEnd
+      re.lastIndex = k > eqEnd ? k - 1 : k
+    } else {
+      re.lastIndex = Math.max(eqEnd, k)
+    }
   }
+  if (copied === 0) return s
+  parts.push(s.slice(copied))
+  return parts.join('')
+}
+
+function sanitizeForKeywordLevel(text: string): string {
+  const s = stripBareEmptyKVs(
+    text
+      .replace(PROMETHEUS_ZERO_METRIC_RE, ' ')
+      .replace(JSON_EMPTY_LEVEL_FIELD_RE, ' ')
+      .replace(JSON_PANIC_BOOL_TRUE_RE, ' ')
+      .replace(QUERY_PARAM_LEVEL_RE, ' '),
+  )
   return s
     .replace(KV_EMPTY_VAL_RE, ' ')
     .replace(KV_FLAG_OR_THRESHOLD_RE, ' ')
@@ -318,10 +387,13 @@ function sanitizeForKeywordLevel(text: string): string {
     .replace(BENIGN_ZERO_CRITICAL_RE, ' ')
 }
 
-const KEYWORD_FATAL_CI_RE = /\bpanic:|\bpanicked at\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|\bsegmentation fault\b|\b(?:fatal|critical)\b/i
+const SIGNAL_DEATH_RE = /(?:\bSIG(?:SEGV|ABRT|BUS|ILL|FPE):|\b(?:terminated|killed|exited|died|crashed|aborted|caught|received|fatal|signal)\s+(?:by\s+|with\s+|on\s+|signal\s+)?SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|\bsignal\s*[:=]\s*SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b)/i
+const SIGNAL_HANDLER_REG_RE = /\b(?:signal\s+handler|crash\s+signal|handlers?\b|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b/i
+
+const KEYWORD_FATAL_CI_RE = /\bpanic:|\bpanicked at\b|\bsegmentation fault\b|\b(?:fatal|critical)\b/i
 const KEYWORD_FATAL_EXCEPTION_RE = /\bException(?:\s+in\b|:)|\bError\s*\[[A-Z0-9_-]+\]:|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]|\bCaused by:\s*\S/
 const STANDALONE_EXCEPTION_CLASS_RE = /^(?:[\w$]+\.)*[A-Z][A-Za-z0-9_$]*(?:Error|Exception)(?:\s*\[[\w-]+\])?$/
-const KEYWORD_ERROR_RE = /\b(?:error|crit|exception)\b|\bpanic(?:$|[^\w.=(])|\bTraceback\b|\bnpm ERR!|\b(?:address already in use|no space left on device|cannot allocate memory|read-only file system|command not found|executable file not found|out of memory)\b|(?:^|[\s:(\[])oom-kill(?:ed)?(?:$|[\s:)\],;.])/i
+const KEYWORD_ERROR_RE = /\b(?:error|crit|exception)\b|\bpanic(?:\s*$|[^\w.=\s(]|\s+[^\s=])|\bTraceback\b|\bnpm ERR!|\b(?:address already in use|no space left on device|cannot allocate memory|read-only file system|command not found|executable file not found|out of memory)\b|(?:^|[\s:(\[])oom-kill(?:ed)?(?:$|[\s:)\],;.])/i
 const KEYWORD_WARN_RE = /\b(?:warn|warning)\b/i
 const KEYWORD_DEBUG_RE = /\bdebug\b/i
 const KEYWORD_INFO_RE = /\binfo\b/i
@@ -332,9 +404,11 @@ const KEYWORD_INFO_RE = /\binfo\b/i
 const PYTHON_TRACEBACK_HEAD_RE = /^((?:\([^)\n]+\)|\[[^\]\n]+\]):? )?Traceback \(most recent call last\):$/
 // Leading single-space-delimited multiprocess prefix, preserving any indentation that follows.
 const PROCESS_PREFIX_RE = /^((?:\([^)\n]+\)|\[[^\]\n]+\]):? )/
-// The unindented line that ends a traceback: `ValueError: bad`, `Exception: boom`,
-// `Exception`, `KeyboardInterrupt` (excludes bare lowercase status words like `ok`).
-const PYTHON_EXCEPTION_LINE_RE = /^(?:[A-Za-z_][\w.]*:\s*(?:\S|$)|(?:[A-Za-z_][\w.]*\.)?(?:Exception|[A-Z][A-Za-z0-9_]*(?:Error|Exception|Interrupt|Exit|Warning))$)/
+// The unindented line that ends a Python traceback: a capitalized exception
+// class name (optionally module-qualified, with or without `: message`), e.g.
+// `ValueError: bad`, `StopIteration`, `foo.bar.Unavailable`, `KeyboardInterrupt`.
+// Rejects lowercase bare words (`ok`) and YAML/property keys (`status: ok`).
+const PYTHON_EXCEPTION_LINE_RE = /^(?:[A-Za-z_][\w.]*\.)?[A-Z][A-Za-z0-9_]*(?::\s*(?:\S|$)|$)/
 
 function sliceUTF16CodePoints(s: string, maxUnits: number): string {
   if (s.length <= maxUnits) return s
@@ -350,6 +424,7 @@ function keywordLevel(body: string): LogLevel | null {
   const sanitized = sanitizeForKeywordLevel(body)
   if (
     KEYWORD_FATAL_CI_RE.test(sanitized) ||
+    (SIGNAL_DEATH_RE.test(sanitized) && !SIGNAL_HANDLER_REG_RE.test(sanitized)) ||
     KEYWORD_FATAL_EXCEPTION_RE.test(sanitized) ||
     STANDALONE_EXCEPTION_CLASS_RE.test(body.trim())
   ) {
@@ -471,7 +546,7 @@ export function associateContinuations(entries: readonly AssociableEntry[]): Con
   // Open Python tracebacks keyed by `(pod, container, processPrefix)` -> head index,
   // so interleaved workers (e.g. `(Worker pid=1)` / `(Worker pid=2)` or PyTorch
   // `[rank0]:` / `[rank1]:`) do not clear or splice into each other's tracebacks.
-  const openTraceback = new Map<string, number>()
+  const openTraceback = new Map<string, { head: number; seenFile: boolean }>()
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]
     const source = `${entry.pod ?? ''}\x00${entry.container}`
@@ -482,14 +557,19 @@ export function associateContinuations(entries: readonly AssociableEntry[]): Con
     const prefixMatch = PROCESS_PREFIX_RE.exec(cleanContent)
     const prefix = prefixMatch ? prefixMatch[1] : ''
     const tbKey = `${source}\x00${prefix}`
-    const openTbHead = openTraceback.get(tbKey)
-    if (openTbHead !== undefined) {
+    const openTb = openTraceback.get(tbKey)
+    if (openTb !== undefined) {
       const stripped = prefix ? cleanContent.slice(prefix.length) : cleanContent
-      const indentedFrame = isIndented(stripped)
-      const closesTraceback = !explicit && PYTHON_EXCEPTION_LINE_RE.test(stripped)
+      const strippedTrimmed = stripped.trim()
+      const looksLikeJSONObject = strippedTrimmed.length >= 2 && strippedTrimmed[0] === '{' && strippedTrimmed[strippedTrimmed.length - 1] === '}'
+      const isStructuredRecord = entry.levelSource === 'structured' || looksLikeJSONObject
+      const isFileFrame = /^\s+File "/.test(stripped)
+      const indentedFrame = isIndented(stripped) && !isStructuredRecord && (isFileFrame || openTb.seenFile)
+      const closesTraceback = !explicit && !looksLikeJSONObject && PYTHON_EXCEPTION_LINE_RE.test(stripped)
       if (indentedFrame || closesTraceback) {
-        headOf[i] = openTbHead
-        effectiveLevel[i] = effectiveLevel[openTbHead]
+        if (isFileFrame) openTb.seenFile = true
+        headOf[i] = openTb.head
+        effectiveLevel[i] = effectiveLevel[openTb.head]
         if (closesTraceback) openTraceback.delete(tbKey)
         continue
       }
@@ -512,7 +592,7 @@ export function associateContinuations(entries: readonly AssociableEntry[]): Con
       openTraceback.delete(`${source}\x00`)
       const tbHead = PYTHON_TRACEBACK_HEAD_RE.exec(cleanContent.trim())
       if (tbHead) {
-        openTraceback.set(`${source}\x00${tbHead[1] ?? ''}`, i)
+        openTraceback.set(`${source}\x00${tbHead[1] ?? ''}`, { head: i, seenFile: false })
       }
     }
   }

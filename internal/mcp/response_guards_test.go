@@ -795,4 +795,92 @@ func TestCapMultiPodLogBundles_ProtectsPinnedFatalAndSkipsOversizedTail(t *testi
 	if len(leadTailOut) != 2 || !aicontext.IsOmittedLogSentinel(leadTailOut[0]) || leadTailOut[1] != "INFO after gap" {
 		t.Fatalf("leading omission marker in Tail was dropped by aggregate capping: %#v", leadTailOut)
 	}
+
+	// Bonus Tail must NEVER evict fallback Lines when all Lines fit under 32 KiB,
+	// and trimmed Tail regions must emit explicit omission markers.
+	mixedApps := make([]podLogEntry, 0, 6)
+	for i := 0; i < 3; i++ {
+		var appRaw, sidecarRaw strings.Builder
+		appRaw.WriteString("2026-09-29T05:00:00Z WARN deprecated flag\n")
+		for j := 0; j < 20; j++ {
+			fmt.Fprintf(&appRaw, "2026-09-29T05:01:%02dZ INFO request %d %s\n", j, j, strings.Repeat("req ", 90))
+			fmt.Fprintf(&sidecarRaw, "2026-09-29T05:01:%02dZ sidecar healthy %d %s\n", j, j, strings.Repeat("log ", 90))
+		}
+		app := podLogEntry{Pod: fmt.Sprintf("web-%d", i), Container: "app"}
+		populatePodLogEntry(&app, appRaw.String(), "")
+		sc := podLogEntry{Pod: fmt.Sprintf("web-%d", i), Container: "sidecar"}
+		populatePodLogEntry(&sc, sidecarRaw.String(), "")
+		mixedApps = append(mixedApps, app, sc)
+	}
+	gotMixedTail, statsMixedTail := capMultiPodLogBundles(mixedApps)
+	if statsMixedTail.Truncated {
+		t.Fatalf("bonus Tail evicted fallback Lines when all Lines fit in 32 KiB: shown=%d total=%d", statsMixedTail.ShownLines, statsMixedTail.TotalLines)
+	}
+	if statsMixedTail.ShownLines != 63 || statsMixedTail.TotalLines != 63 {
+		t.Fatalf("expected all 63 Lines preserved untouched, got shown=%d total=%d", statsMixedTail.ShownLines, statsMixedTail.TotalLines)
+	}
+	mixedBytes := 0
+	sawTailMarker := false
+	for _, e := range gotMixedTail[0] {
+		for _, l := range e.Logs.Lines {
+			mixedBytes += len(l) + 1
+		}
+		for _, l := range e.Logs.Tail {
+			mixedBytes += len(l) + 1
+			if aicontext.IsOmittedLogSentinel(l) {
+				sawTailMarker = true
+			}
+		}
+	}
+	if mixedBytes > maxMultiPodLogBundleBytes {
+		t.Fatalf("mixed Lines+Tail bundle exceeded 32 KiB: %d", mixedBytes)
+	}
+	if !sawTailMarker {
+		t.Fatalf("trimmed Tail must emit explicit omission marker")
+	}
+
+	// Nine 3.2 KiB WARN streams must not starve a 3.5 KiB ERROR stream.
+	bigErr := podLogEntry{Pod: "z-err-0", Container: "app"}
+	populatePodLogEntry(&bigErr, "2026-09-29T05:00:00Z ERROR db down "+strings.Repeat("err ", 880)+"\n", "")
+	gotErrVsWarns, _ := capMultiPodLogBundles(append(nineWarns, bigErr))
+	if !strings.Contains(strings.Join(gotErrVsWarns[0][9].Logs.Lines, "\n"), "ERROR db down") {
+		t.Fatalf("nine 3.2 KiB WARN streams starved 3.5 KiB ERROR stream: %#v", gotErrVsWarns[0][9].Logs.Lines)
+	}
+
+	// Bare Python traceback_header_only Tail keeps the closing exception line
+	// under 32 KiB pressure instead of keeping only top File frames.
+	var pyRaw strings.Builder
+	pyRaw.WriteString("Traceback (most recent call last):\n")
+	for i := 0; i < 24; i++ {
+		fmt.Fprintf(&pyRaw, "  File \"/app/mod%d.py\", line %d, in run\n", i, i+1)
+	}
+	pyRaw.WriteString("pkg_resources.DistributionNotFound: The 'foo' distribution was not found\n")
+	pyEntry := podLogEntry{Pod: "z-py-0", Container: "app"}
+	populatePodLogEntry(&pyEntry, pyRaw.String(), "")
+	gotPyCap, _ := capMultiPodLogBundles([]podLogEntry{sidecar}, []podLogEntry{pyEntry})
+	if !strings.Contains(strings.Join(gotPyCap[1][0].Logs.Tail, "\n"), "DistributionNotFound") {
+		t.Fatalf("traceback_header_only Tail dropped closing Python exception: %#v", gotPyCap[1][0].Logs.Tail)
+	}
+
+	// ShownPods must never exceed ShownLines, and a stream with 0 kept Lines
+	// must not receive healthy Tail lines that inflate ShownPods.
+	podAFatal := podLogEntry{
+		Pod:       "a-pod",
+		Container: "app",
+		Logs:      aicontext.FilteredLogs{Lines: []string{"WARN setup", "FATAL " + strings.Repeat("f", 32600)}},
+		lineTiers: []aicontext.LogLineTier{aicontext.LogTierWarn, aicontext.LogTierFatal},
+	}
+	podBStarved := podLogEntry{
+		Pod:       "b-pod",
+		Container: "app",
+		Logs:      aicontext.FilteredLogs{Lines: []string{"ERROR " + strings.Repeat("e", 2000)}, Tail: []string{"INFO closing"}},
+		lineTiers: []aicontext.LogLineTier{aicontext.LogTierError},
+	}
+	gotPodCov, statsPodCov := capMultiPodLogBundles([]podLogEntry{podAFatal, podBStarved})
+	if statsPodCov.ShownPods > statsPodCov.ShownLines {
+		t.Fatalf("contradictory coverage: ShownPods=%d > ShownLines=%d", statsPodCov.ShownPods, statsPodCov.ShownLines)
+	}
+	if len(gotPodCov[0][1].Logs.Lines) == 0 && len(gotPodCov[0][1].Logs.Tail) > 0 && !aicontext.IsOmittedLogSentinel(gotPodCov[0][1].Logs.Tail[0]) {
+		t.Fatalf("stream with zero kept Lines retained healthy INFO Tail: %#v", gotPodCov[0][1].Logs.Tail)
+	}
 }

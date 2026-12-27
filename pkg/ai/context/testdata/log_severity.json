@@ -1288,6 +1288,104 @@
       "level": "error",
       "source": "keyword",
       "fatal": false
+    },
+    {
+      "name": "NestJS ERROR header beats LOG word in message",
+      "line": "[Nest] 1  - 09/29/2026, 10:25:37 PM   ERROR [Logger] Failed to open LOG file",
+      "level": "error",
+      "source": "header",
+      "fatal": false
+    },
+    {
+      "name": "NestJS WARN header beats LOG word in message",
+      "line": "[Nest] 1  - 09/29/2026, 10:25:37 PM   WARN [Logger] Switching LOG level",
+      "level": "warn",
+      "source": "header",
+      "fatal": false
+    },
+    {
+      "name": "composed benign fatal and critical zero counts match in Go and TS",
+      "line": "0 fatal: 0 critical",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "composed non-fatal and zero critical match in Go and TS",
+      "line": "0 non-fatal critical vulnerabilities",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "sysctl kernel.panic assignment with spaces is not an error",
+      "line": "kernel.panic = 10",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "incidental SIGSEGV handler registration is not an error",
+      "line": "Installing signal handlers: SIGSEGV, SIGABRT",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "access log request path containing SIGSEGV is not an error",
+      "line": "10.0.0.1 \"GET /docs/SIGSEGV HTTP/1.1\" 200 612",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "logfmt error mentioning SIGSEGV handler is error not fatal",
+      "line": "level=error msg=\"failed to install SIGSEGV handler\"",
+      "level": "error",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "mixed numeric and textual logfmt prefers recognized textual levelname",
+      "line": "level=40 levelname=ERROR msg=\"startup failed\"",
+      "level": "error",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "mixed OTel logfmt prefers severityText over numeric severity",
+      "line": "severity=17 severityText=ERROR msg=\"cannot open WAL\"",
+      "level": "error",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "logfmt with severity and level matches selectLevelField key priority",
+      "line": "ts=now severity=error level=info msg=\"failed\"",
+      "level": "info",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "duplicate logfmt level keys use last value matching parseLogfmt",
+      "line": "ts=now level=info level=error msg=\"failed\"",
+      "level": "error",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "U+0085 NEL after standalone exception class is not trimmed in Go or TS",
+      "line": "RuntimeError\u0085",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "overflowing numeric JSON level string falls through to keyword level",
+      "line": "{\"level\":\"99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\",\"msg\":\"error opening db\"}",
+      "level": "error",
+      "source": "keyword",
+      "fatal": false
     }
   ]
 }

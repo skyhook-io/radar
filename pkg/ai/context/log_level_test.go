@@ -363,8 +363,8 @@ func TestAnalyzeLogs_StructuredSeverityParity(t *testing.T) {
 			"  at main.go:42",
 		}, "\n")
 		gotFramed := AnalyzeLogs(framed)
-		if !gotFramed.Filtered.Fallback || gotFramed.CrashLineKind != CrashLineLastMatchedLine || gotFramed.CrashLine != "open /etc/secret/key.pem: permission denied" {
-			t.Fatalf("expected OS phrase highlighted before frame, got [%s] %q", gotFramed.CrashLineKind, gotFramed.CrashLine)
+		if !gotFramed.Filtered.Fallback || gotFramed.CrashLineKind != CrashLineLogTail || gotFramed.CrashLine != "open /etc/secret/key.pem: permission denied" {
+			t.Fatalf("expected OS phrase highlighted before frame with log_tail kind, got [%s] %q", gotFramed.CrashLineKind, gotFramed.CrashLine)
 		}
 	})
 
@@ -395,6 +395,23 @@ func TestAnalyzeLogs_StructuredSeverityParity(t *testing.T) {
 			if !AnalyzeLogs(clientLine).HasDNSSymptom {
 				t.Fatalf("client NXDOMAIN %q must still trigger HasDNSSymptom", clientLine)
 			}
+		}
+
+		// Unbound INFO query mentioning lookup + .svc + NXDOMAIN must stay suppressed.
+		if AnalyzeLogs("unbound[7:0] info: lookup foo.default.svc returned NXDOMAIN\n").HasDNSSymptom {
+			t.Fatalf("unbound info lookup .svc NXDOMAIN must not trigger HasDNSSymptom")
+		}
+	})
+
+	t.Run("sanitizeForKeywordLevel is linear on adversarial repeated bare empty kvs", func(t *testing.T) {
+		for _, input := range []string{
+			strings.Repeat("error=", 10000),
+			strings.Repeat("error= ", 10000),
+		} {
+			_ = detectLogLevel(input)
+		}
+		if got := detectLogLevel("a=1 error= fatal= status=ok"); got.Level != logLevelUnknown {
+			t.Fatalf("chained bare empty kvs should stay unknown, got %+v", got)
 		}
 	})
 }

@@ -241,6 +241,36 @@ describe('isContinuationLine', () => {
     ]
     expect(associateContinuations(lines).effectiveLevel).toEqual(['error', 'error', 'error', 'error'])
   })
+
+  it('closes Python tracebacks on bare capitalized exception names without absorbing structured records', () => {
+    for (const exc of ['StopIteration', 'StopAsyncIteration', 'NotFound', 'foo.bar.Unavailable']) {
+      const lines = [
+        entry(0, 'Traceback (most recent call last):'),
+        entry(1, '  File "/app/main.py", line 1'),
+        entry(2, exc),
+      ]
+      const res = associateContinuations(lines)
+      expect(res.headOf).toEqual([0, 0, 0])
+      expect(res.effectiveLevel).toEqual(['error', 'error', 'error'])
+    }
+
+    const truncatedWorker = [
+      entry(0, '[rank0]: Traceback (most recent call last):'),
+      entry(1, '[rank1]: INFO ready'),
+      entry(2, '[rank0]:   level=info ts=now msg="ready"'),
+      entry(3, '[rank0]:   {"level":"info","msg":"healthy"}'),
+      entry(4, '[rank0]: status: ok'),
+    ]
+    const truncRes = associateContinuations(truncatedWorker)
+    expect(truncRes.headOf).toEqual([0, 1, 2, 3, 4])
+    expect(truncRes.effectiveLevel[2]).toBe('info')
+  })
+
+  it('handles repeated bare empty kv tokens in linear time', () => {
+    expect(detectLevel('error='.repeat(10000)).level).toBe('error')
+    expect(detectLevel('error= '.repeat(10000)).level).toBe('unknown')
+    expect(detectLevel('a=1 error= fatal= status=ok').level).toBe('unknown')
+  })
 })
 
 describe('associateContinuations', () => {

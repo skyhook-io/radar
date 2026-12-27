@@ -88,9 +88,9 @@ var (
 	// keys like `request-id="..."`) are consumed whole so `level=` inside a
 	// quoted message is never read as the line's own level.
 	logfmtPairPattern      = regexp.MustCompile(`(?:^|\s)([a-zA-Z_][\w.-]*)=((?:"(?:[^"\\]|\\.)*")|(?:'(?:[^'\\]|\\.)*')|(?:[^\s]*))`)
-	logfmtLevelHintPattern = regexp.MustCompile(`(?:^|\s)(?:level|level_name|lvl|severity|log\.level)=`)
+	logfmtLevelHintPattern = regexp.MustCompile(`(?:^|\s)(?:level|level_name|lvl|severity|levelname|severityText|log\.level)=`)
 	logfmtLevelKeys        = map[string]bool{
-		"level": true, "level_name": true, "lvl": true, "severity": true, "log.level": true,
+		"level": true, "level_name": true, "lvl": true, "severity": true, "levelname": true, "severityText": true, "log.level": true,
 	}
 
 	// klog: Lmmdd hh:mm:ss.uuuuuu threadid file:line]
@@ -104,7 +104,7 @@ var (
 	// prose like "cannot open LOG file" is not treated as an INFO header;
 	// Postgres `LOG:` and NestJS `LOG` are matched by logHeaderPattern).
 	headerTokenPattern    = regexp.MustCompile(`(?:^|[\s\[<|(])(TRACE|TRC|DEBUG|DBG|DEBG|VERBOSE|INFO|INF|NOTICE|WARN|WARNING|WRN|ERROR|ERR|FATAL|FTL|PANIC|PNC|DPANIC|CRITICAL|CRIT|SEVERE|LEVEL\(-\d+\))(?:$|[\s\]>|:)])`)
-	logHeaderPattern      = regexp.MustCompile(`(?:^LOG(?:$|\s|:)|\sLOG:\s{2}|\]\s+LOG:\s|\]\s+LOG\s|\s{2,}LOG\s|\[Nest\]\s+\d+\s+-\s+[^\n]*?\sLOG\s)`)
+	logHeaderPattern      = regexp.MustCompile(`(?:^LOG(?:$|\s|:)|\sLOG:\s{2}|\]\s+LOG:\s|\]\s+LOG\s|\s{2,}LOG\s|\[Nest\]\s+\d+\s+-\s+[^A-Za-z\n]*?(?:[AP]M\s+)?LOG\s)`)
 	bracketedTokenPattern = regexp.MustCompile(`(?i)(?:\[(trace|debug|information|info|log|notice|warning|warn|error|critical|crit|alert|emerg|fatal)\]|<(trace|debug|information|info|log|notice|warning|warn|error|critical|crit|alert|emerg|fatal)>)`)
 	// Tab-delimited lowercase level columns (e.g. Istio/Envoy `<ts>\tinfo\t...`).
 	tabLowerHeaderPattern = regexp.MustCompile(`\t(trace|debug|info|warn|warning|error|fatal|critical)\t`)
@@ -119,16 +119,22 @@ var (
 	jsonPanicBoolTruePattern    = regexp.MustCompile(`(?i)"panic"\s*:\s*true\s*[,}]`)
 	prometheusZeroMetricPattern = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*\{[^\n}]*\}\s+0(?:\.0+)?(?:\s|$)`)
 	queryParamLevelPattern      = regexp.MustCompile(`(?i)[?&](?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)=[^\s"'&;)\]}]*`)
-	kvBareEmptyValPattern       = regexp.MustCompile(`(?i)\b(?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)=(\s*(?:$|[,;)\]}])|\s+[A-Za-z_][\w.-]*=)`)
+	kvBareEmptyKeyPattern       = regexp.MustCompile(`(?i)(?:^|[\s,;(\[{])(?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)=`)
 	kvEmptyValPattern           = regexp.MustCompile(`(?i)\b(?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)\s*=\s*(?:""|''|"(?:0(?:\.0+)?%?|false|null|nil|none|<nil>|-|\[\]|\{\}|ok|n/a)"|'(?:0(?:\.0+)?%?|false|null|nil|none|<nil>|-|\[\]|\{\}|ok|n/a)'|0(?:\.0+)?%?|false|null|nil|none|<nil>|-|\[\]|\{\}|ok|n/a)(?:$|\s|[,;)\]}])`)
 	kvFlagOrThresholdPattern    = regexp.MustCompile(`(?i)(?:\b(?:panic|debug|info)\s*=\s*(?:true|1)|\b(?:critical|crit|warn|warning)\s*=\s*\d+(?:\.\d+)?%?|\berror\s*=\s*0(?:\.\d+)?%)(?:$|\s|[,;)\]}])`)
-	benignKeywordPhrasePattern  = regexp.MustCompile(`(?i:\bnon-fatal\b|\bfatal:\s*0(?:$|[\s,;)\]}]))|(?-i:\b0\s+critical\b)|\b0\s+(?:fatal|FATAL)(?:$|[,;)\]}])`)
+	benignNonFatalPattern       = regexp.MustCompile(`(?i)\bnon-fatal\b|\bfatal:\s*0(?:$|[\s,;)\]}])`)
+	benignZeroCriticalPattern   = regexp.MustCompile(`\b0\s+critical\b|\b0\s+(?:fatal|FATAL)(?:$|[,;)\]}])`)
+
+	// Signal-death forms (excludes incidental signal mentions like
+	// "Installing signal handlers: SIGSEGV, SIGABRT" or "GET /docs/SIGSEGV").
+	signalDeathPattern          = regexp.MustCompile(`(?i)(?:\bSIG(?:SEGV|ABRT|BUS|ILL|FPE):|\b(?:terminated|killed|exited|died|crashed|aborted|caught|received|fatal|signal)\s+(?:by\s+|with\s+|on\s+|signal\s+)?SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|\bsignal\s*[:=]\s*SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b)`)
+	signalHandlerRegistrationRe = regexp.MustCompile(`(?i)\b(?:signal\s+handler|crash\s+signal|handlers?\b|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b`)
 
 	// Keyword-level crash/error/warn/debug/info patterns.
-	keywordFatalCaseInsensitivePattern = regexp.MustCompile(`(?i)\bpanic:|\bpanicked at\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|\bsegmentation fault\b|\b(?:fatal|critical)\b`)
+	keywordFatalCaseInsensitivePattern = regexp.MustCompile(`(?i)\bpanic:|\bpanicked at\b|\bsegmentation fault\b|\b(?:fatal|critical)\b`)
 	keywordFatalExceptionPattern       = regexp.MustCompile(`\bException(?:\s+in\b|:)|\bError\s*\[[A-Z0-9_-]+\]:|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]|\bCaused by:\s*\S`)
 	standaloneExceptionClassPattern    = regexp.MustCompile(`^(?:[\w$]+\.)*[A-Z][A-Za-z0-9_$]*(?:Error|Exception)(?:\s*\[[\w-]+\])?$`)
-	keywordErrorPattern                = regexp.MustCompile(`(?i)\b(?:error|crit|exception)\b|\bpanic(?:$|[^\w.=(])|\bTraceback\b|\bnpm ERR!|\b(?:address already in use|no space left on device|cannot allocate memory|read-only file system|command not found|executable file not found|out of memory)\b|(?:^|[\s:(\[])oom-kill(?:ed)?(?:$|[\s:)\],;.])`)
+	keywordErrorPattern                = regexp.MustCompile(`(?i)\b(?:error|crit|exception)\b|\bpanic(?:\s*$|[^\w.=\s(]|\s+[^\s=])|\bTraceback\b|\bnpm ERR!|\b(?:address already in use|no space left on device|cannot allocate memory|read-only file system|command not found|executable file not found|out of memory)\b|(?:^|[\s:(\[])oom-kill(?:ed)?(?:$|[\s:)\],;.])`)
 	keywordWarnPattern                 = regexp.MustCompile(`(?i)\b(?:warn|warning)\b`)
 	keywordDebugPattern                = regexp.MustCompile(`(?i)\bdebug\b`)
 	keywordInfoPattern                 = regexp.MustCompile(`(?i)\binfo\b`)
@@ -255,13 +261,16 @@ func normalizeLogLevelValue(raw any) (level logLevel, fatal bool, numeric bool, 
 		}
 		if allDigitsPattern.MatchString(s) {
 			f, err := strconv.ParseFloat(s, 64)
-			if err == nil {
-				lvl, isFatal := levelFromNumber(f)
-				if lvl != "" {
-					return lvl, isFatal, true, true
-				}
+			if err != nil {
+				// Overflowing digit strings (e.g. >308 digits) evaluate to
+				// Infinity in JS and are rejected as unusable numbers.
 				return "", false, true, false
 			}
+			lvl, isFatal := levelFromNumber(f)
+			if lvl != "" {
+				return lvl, isFatal, true, true
+			}
+			return "", false, true, false
 		}
 		if fatalLevelNames[s] {
 			return logLevelError, true, false, true
@@ -337,11 +346,13 @@ func detectJSONLevel(trimmed string) (detectedLogLevel, bool) {
 				if err := json.Unmarshal(recRaw, &pgRec); err == nil {
 					if rawSev, ok := decodeJSONString(pgRec["error_severity"]); ok {
 						if mapped, exists := postgresSeverities[strings.ToUpper(trimLogSpace(rawSev))]; exists {
+							pgMsg, _ := decodeJSONString(pgRec["message"])
 							return detectedLogLevel{
-								Level:        mapped.level,
-								Source:       logLevelSourceStructured,
-								Fatal:        mapped.fatal,
-								CNPGPostgres: true,
+								Level:         mapped.level,
+								Source:        logLevelSourceStructured,
+								Fatal:         mapped.fatal,
+								CNPGPostgres:  true,
+								StructuredMsg: pgMsg,
 							}, true
 						}
 					}
@@ -394,7 +405,7 @@ func detectJSONLevel(trimmed string) (detectedLogLevel, bool) {
 		}
 		chosen = fallback
 	}
-	if chosen.Level == logLevelInfo {
+	if chosen.Level == logLevelInfo || chosen.Level == logLevelWarn {
 		if msg, ok := decodeJSONString(obj["msg"]); ok && msg != "" {
 			chosen.StructuredMsg = msg
 		} else if msg, ok := decodeJSONString(obj["message"]); ok && msg != "" {
@@ -537,49 +548,20 @@ func stripUpToTwoTimestamps(rawTrimmed string) string {
 	return cur
 }
 
-func extractLogfmtMessage(line, maskedLine string) string {
-	for offset := 0; offset < len(line); {
-		m := logfmtPairPattern.FindStringSubmatchIndex(line[offset:])
-		if m == nil {
-			break
-		}
-		keyStart := offset + m[2]
-		keyEnd := offset + m[3]
-		valStart := offset + m[4]
-		valEnd := offset + m[5]
-		midLineAnchor := offset > 0 && m[0] == m[2]
-		nextOffset := offset + m[1]
-		if nextOffset <= offset {
-			nextOffset = offset + 1
-		}
-		offset = nextOffset
-		if midLineAnchor || maskedLine[keyStart] != line[keyStart] {
-			continue
-		}
-		key := line[keyStart:keyEnd]
-		if key != "msg" && key != "message" {
-			continue
-		}
-		val := line[valStart:valEnd]
-		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
-			if val[0] == '"' {
-				if unq, err := strconv.Unquote(val); err == nil {
-					return unq
-				}
-			}
-			return val[1 : len(val)-1]
-		}
-		return val
-	}
-	return ""
-}
-
-func detectLogfmtLevel(line, maskedLine string) (placedLogLevel, bool) {
+// detectLogfmtLevel scans a logfmt line once, collecting the winning level
+// using the exact same field priority and textual-over-numeric preference as
+// detectJSONLevel / TS selectLevelField (last duplicate key wins, matching
+// parseLogfmt) and extracting msg/message for downstream diagnostic rescue.
+func detectLogfmtLevel(line, maskedLine string) (placedLogLevel, string, bool) {
 	if !logfmtLevelHintPattern.MatchString(maskedLine) {
-		return placedLogLevel{}, false
+		return placedLogLevel{}, "", false
 	}
-	// Scan incrementally so huge logfmt lines stop at the first valid level
-	// instead of allocating match indexes for every key=value pair.
+	type rawField struct {
+		val string
+		at  int
+	}
+	var fields map[string]rawField
+	var msg string
 	for offset := 0; offset < len(line); {
 		m := logfmtPairPattern.FindStringSubmatchIndex(line[offset:])
 		if m == nil {
@@ -603,20 +585,58 @@ func detectLogfmtLevel(line, maskedLine string) (placedLogLevel, bool) {
 			continue
 		}
 		key := line[keyStart:keyEnd]
-		if !logfmtLevelKeys[key] {
-			continue
-		}
-		val := line[valStart:valEnd]
-		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
-			val = val[1 : len(val)-1]
-		} else {
-			val = strings.TrimRight(val, ",;")
-		}
-		if lvl, fatal, _, ok := normalizeLogLevelValue(val); ok {
-			return placedLogLevel{level: lvl, fatal: fatal, at: matchStart}, true
+		if logfmtLevelKeys[key] {
+			val := line[valStart:valEnd]
+			if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+				val = val[1 : len(val)-1]
+			} else {
+				val = strings.TrimRight(val, ",;")
+			}
+			if fields == nil {
+				fields = make(map[string]rawField, 2)
+			}
+			fields[key] = rawField{val: val, at: matchStart}
+		} else if msg == "" && (key == "msg" || key == "message") {
+			val := line[valStart:valEnd]
+			if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+				if val[0] == '"' {
+					if unq, err := strconv.Unquote(val); err == nil {
+						msg = unq
+						continue
+					}
+				}
+				msg = val[1 : len(val)-1]
+			} else {
+				msg = val
+			}
 		}
 	}
-	return placedLogLevel{}, false
+	if len(fields) == 0 {
+		return placedLogLevel{}, "", false
+	}
+	var fallback placedLogLevel
+	hasFallback := false
+	for _, key := range jsonLevelFieldKeys {
+		f, exists := fields[key]
+		if !exists {
+			continue
+		}
+		lvl, fatal, numeric, ok := normalizeLogLevelValue(f.val)
+		if !ok {
+			continue
+		}
+		if !numeric && lvl != logLevelUnknown {
+			return placedLogLevel{level: lvl, fatal: fatal, at: f.at}, msg, true
+		}
+		if !hasFallback {
+			fallback = placedLogLevel{level: lvl, fatal: fatal, at: f.at}
+			hasFallback = true
+		}
+	}
+	if hasFallback {
+		return fallback, msg, true
+	}
+	return placedLogLevel{}, "", false
 }
 
 func detectBangLevel(ch byte) (placedLogLevel, bool) {
@@ -690,29 +710,86 @@ func detectHeaderLevel(body, head string, crashHeadStart int) (placedLogLevel, b
 	return best, found
 }
 
+func matchesSignalDeath(text string) bool {
+	return signalDeathPattern.MatchString(text) && !signalHandlerRegistrationRe.MatchString(text)
+}
+
+func stripBareEmptyKVs(s string) string {
+	// Single-pass O(n) scan: strips bare empty key=value pairs (`error=`,
+	// `error=,`, `error= next_key=val`) without re-scanning from index 0.
+	var b strings.Builder
+	pos := 0
+	copied := 0
+	for pos < len(s) {
+		loc := kvBareEmptyKeyPattern.FindStringIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		matchStart := pos + loc[0]
+		eqEnd := pos + loc[1]
+		keyStart := matchStart
+		if !((s[keyStart] >= 'a' && s[keyStart] <= 'z') || (s[keyStart] >= 'A' && s[keyStart] <= 'Z')) {
+			keyStart++
+		} else if matchStart > 0 {
+			// `^` anchored mid-string right after a non-delimiter byte (e.g. `error=error=`).
+			pos = eqEnd
+			continue
+		}
+		k := eqEnd
+		for k < len(s) && (s[k] == ' ' || s[k] == '\t' || s[k] == '\r' || s[k] == '\n' || s[k] == '\f' || s[k] == '\v') {
+			k++
+		}
+		isEmpty := false
+		if k == len(s) || s[k] == ',' || s[k] == ';' || s[k] == ')' || s[k] == ']' || s[k] == '}' {
+			isEmpty = true
+		} else if k > eqEnd && ((s[k] >= 'a' && s[k] <= 'z') || (s[k] >= 'A' && s[k] <= 'Z') || s[k] == '_') {
+			j := k + 1
+			for j < len(s) && ((s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= '0' && s[j] <= '9') || s[j] == '_' || s[j] == '.' || s[j] == '-') {
+				j++
+			}
+			if j < len(s) && s[j] == '=' {
+				isEmpty = true
+			}
+		}
+		if isEmpty {
+			b.WriteString(s[copied:keyStart])
+			b.WriteByte(' ')
+			copied = eqEnd
+			if k > eqEnd {
+				pos = k - 1
+			} else {
+				pos = k
+			}
+		} else {
+			pos = max(eqEnd, k)
+		}
+	}
+	if copied == 0 {
+		return s
+	}
+	b.WriteString(s[copied:])
+	return b.String()
+}
+
 func sanitizeForKeywordLevel(text string) string {
 	s := prometheusZeroMetricPattern.ReplaceAllString(text, " ")
 	s = jsonEmptyLevelFieldPattern.ReplaceAllString(s, " ")
 	s = jsonPanicBoolTruePattern.ReplaceAllString(s, " ")
 	s = queryParamLevelPattern.ReplaceAllString(s, " ")
-	for {
-		next := kvBareEmptyValPattern.ReplaceAllString(s, " ${1}")
-		if next == s {
-			break
-		}
-		s = next
-	}
+	s = stripBareEmptyKVs(s)
 	s = kvEmptyValPattern.ReplaceAllString(s, " ")
 	s = kvFlagOrThresholdPattern.ReplaceAllString(s, " ")
-	s = benignKeywordPhrasePattern.ReplaceAllString(s, " ")
+	s = benignNonFatalPattern.ReplaceAllString(s, " ")
+	s = benignZeroCriticalPattern.ReplaceAllString(s, " ")
 	return s
 }
 
 func detectKeywordLevel(body string) (detectedLogLevel, bool) {
 	sanitized := sanitizeForKeywordLevel(body)
 	if keywordFatalCaseInsensitivePattern.MatchString(sanitized) ||
+		matchesSignalDeath(sanitized) ||
 		keywordFatalExceptionPattern.MatchString(sanitized) ||
-		standaloneExceptionClassPattern.MatchString(strings.TrimSpace(body)) {
+		standaloneExceptionClassPattern.MatchString(trimLogSpace(body)) {
 		return detectedLogLevel{Level: logLevelError, Source: logLevelSourceKeyword, Fatal: true}, true
 	}
 	if keywordErrorPattern.MatchString(sanitized) {
@@ -765,17 +842,19 @@ func detectLogLevel(raw string) detectedLogLevel {
 
 	fromHeader, hasHeader := detectHeaderLevel(body, head, crashHeadStart)
 	var fromLogfmt placedLogLevel
+	var logfmtMsg string
 	var hasLogfmt bool
 	if body[0] != '{' {
-		if candidate, ok := detectLogfmtLevel(body, maskedBody); ok && (crashHeadStart < 0 || candidate.at <= crashHeadStart) {
+		if candidate, msg, ok := detectLogfmtLevel(body, maskedBody); ok && (crashHeadStart < 0 || candidate.at <= crashHeadStart) {
 			fromLogfmt = candidate
+			logfmtMsg = msg
 			hasLogfmt = true
 		}
 	}
 	if hasLogfmt && (!hasHeader || fromLogfmt.at <= fromHeader.at) {
 		res := detectedLogLevel{Level: fromLogfmt.level, Source: logLevelSourceStructured, Fatal: fromLogfmt.fatal}
-		if res.Level == logLevelInfo {
-			res.StructuredMsg = extractLogfmtMessage(body, maskedBody)
+		if res.Level == logLevelInfo || res.Level == logLevelWarn {
+			res.StructuredMsg = logfmtMsg
 		}
 		return res
 	}

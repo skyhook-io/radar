@@ -1826,7 +1826,7 @@ function HookDiagnosticEvidence({ diagnostic }: { diagnostic: HookDiagnostic }) 
 }
 
 function HookLogEvidenceBlock({ log }: { log: HookLogEvidence }) {
-  const visibleLines = (log.lines || []).slice(0, 8)
+  const visibleLines = (log.lines || []).slice(-8)
   const visibleTail = log.tail || []
 
   return (

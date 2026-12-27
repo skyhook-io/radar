@@ -1,4 +1,5 @@
 import { VISIBLE_LOG_EVIDENCE_LINES } from "../excerpt";
+import { isOmittedLogSentinel } from "../parse";
 import { Fragment, useContext } from "react";
 import {
   AlertBanner,
@@ -29,7 +30,12 @@ export function LogsBody({
   const visibleLines = lines
     .slice(-VISIBLE_LOG_EVIDENCE_LINES)
     .map((line) => stripAnsi(line));
-  const omittedLines = lines.length - visibleLines.length;
+  const totalRealLines =
+    lines.filter((line) => !isOmittedLogSentinel(line)).length || lines.length;
+  const visibleRealLines =
+    visibleLines.filter((line) => !isOmittedLogSentinel(line)).length ||
+    visibleLines.length;
+  const omittedLines = totalRealLines - visibleRealLines;
   const tail = data.logs?.tail ?? [];
   // Producer already bounds tail (<=22 lines, <=8 KiB) and may keep head+end
   // stack frames around an omission marker; render the full bounded tail so
@@ -63,7 +69,7 @@ export function LogsBody({
       {condensed ? (
         omittedLines > 0 ? (
           <p className="text-xs text-theme-text-tertiary">
-            Showing the last {visibleLines.length} of {lines.length} lines.
+            Showing the last {visibleRealLines} of {totalRealLines} lines.
           </p>
         ) : null
       ) : visibleLines.length > 0 || visibleTail.length > 0 ? (
@@ -72,7 +78,7 @@ export function LogsBody({
             <TerminalBlock
               label={
                 omittedLines > 0
-                  ? `Selected log excerpt · last ${visibleLines.length} of ${lines.length} lines`
+                  ? `Selected log excerpt · last ${visibleRealLines} of ${totalRealLines} lines`
                   : "Selected log excerpt"
               }
             >

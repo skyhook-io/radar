@@ -26,6 +26,7 @@ import { kindToPluralWithGroup } from "../../../utils/navigation";
 import { pluralToKind } from "@skyhook-io/k8s-ui";
 import { stableHash } from "./identity";
 import {
+  isOmittedLogSentinel,
   issue,
   nonEmptyString,
   nonNegativeInteger,
@@ -1013,10 +1014,12 @@ export function addLogs(
   // Unknown streams from separate reads need not belong to the same container.
   const streamIdentity = value.container ?? `unknown:${source.id}`;
   const identity = `logs:${previous ? "previous" : "current"}:${value.pod}:${streamIdentity}`;
-  const isOmittedMarker = (line: string) =>
-    /^\.\.\. \(\d+ lines omitted\) \.\.\.$/.test(line.trim());
-  const selectedLineCount = lines.filter((line) => !isOmittedMarker(line)).length;
-  const trailingLineCount = tail.filter((line) => !isOmittedMarker(line)).length;
+  const selectedLineCount = lines.filter(
+    (line) => !isOmittedLogSentinel(line),
+  ).length;
+  const trailingLineCount = tail.filter(
+    (line) => !isOmittedLogSentinel(line),
+  ).length;
   builder.observe(identity, "logs", source, {
     // FilterLogs' raw-tail fallback is useful provenance, but the producer did
     // not select it as diagnostic signal. Keep it in Context; only filtered

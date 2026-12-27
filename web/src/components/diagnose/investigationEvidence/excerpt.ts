@@ -1,4 +1,5 @@
 import { sameKind } from "./observations";
+import { isOmittedLogSentinel } from "./parse";
 import type {
   DiagnosisEvidenceRole,
   DiagnosisEvidenceSubject,
@@ -38,9 +39,6 @@ export interface StoryExcerptItem {
   role?: DiagnosisEvidenceRole;
   subject?: DiagnosisEvidenceSubject;
 }
-
-const isOmittedLogSentinel = (line: string): boolean =>
-  /^\.\.\. \(\d{1,9} lines omitted\) \.\.\.$/.test(line.trim());
 
 /**
  * Selects the last two real log lines while preserving any intervening or

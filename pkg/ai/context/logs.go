@@ -59,19 +59,18 @@ type logTimestampPattern struct {
 }
 
 var (
-	// Crash-class markers: runtime panics, signals, and conventionally-named
+	// Crash-class markers: runtime panics, signal deaths, and conventionally-named
 	// exception classes ("Exception in thread ...", "Exception: ...",
 	// "Error [ERR_MODULE_NOT_FOUND]: ...", "KeyError:", "Caused by: ...",
 	// "(NoMethodError)"). Used to upgrade ERROR-level lines to LogTierFatal.
-	fatalCrashLogPattern = regexp.MustCompile(`(?i)(\bpanic:|\bpanicked at\b|\bFATAL\b|\bCRITICAL\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|segmentation fault|(?-i:\bException(?:\s+in\b|:)|\bError\s*\[[A-Z0-9_-]+\]:|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]|\bCaused by:\s*\S))`)
+	fatalCrashLogPattern = regexp.MustCompile(`(?i)(\bpanic:|\bpanicked at\b|\bFATAL\b|\bCRITICAL\b|segmentation fault|(?-i:\bException(?:\s+in\b|:)|\bError\s*\[[A-Z0-9_-]+\]:|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]|\bCaused by:\s*\S))`)
 
 	// Hard process-exit crash markers (panics, Go/Rust "fatal [runtime] error:",
-	// signals, segfaults) rescued even on lines whose logger declared INFO/LOG/WARN.
-	// Intentionally excludes bare "fatal"/"critical" prose words so INFO prose
-	// like "INFO all critical services healthy" is never promoted.
-	hardProcessExitCrashPattern     = regexp.MustCompile(`(?i)\bpanic:|\bpanicked at\b|\bfatal(?:\s+runtime)?\s+error:|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|\bsegmentation fault\b`)
+	// segfaults; paired with matchesSignalDeath from log_level.go) rescued even
+	// on lines whose logger declared INFO/LOG/WARN/DEBUG. Intentionally excludes
+	// bare "fatal"/"critical" prose words so INFO prose like "INFO all critical
+	// services healthy" is never promoted.
 	hardProcessExitNonSignalPattern = regexp.MustCompile(`(?i)\bpanic:|\bpanicked at\b|\bfatal(?:\s+runtime)?\s+error:|\bsegmentation fault\b`)
-	signalHandlerRegistrationRe     = regexp.MustCompile(`(?i)\b(?:signal\s+handler|crash\s+signal|handlers?\b|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b`)
 
 	// Concrete exception-class and uppercase FATAL: / FATAL state markers rescued
 	// on declared INFO/LOG/WARN lines (and primary message fields of structured
@@ -82,14 +81,12 @@ var (
 	infoExceptionRescuePattern = regexp.MustCompile(`(?-i:\bFATAL(?::|\s+state\b)|\bException(?:\s+in\b|:)|\bError\s*\[[A-Z0-9_-]+\]:|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)])`)
 
 	// Always-terminal OS failure phrases rescued on declared INFO/LOG/WARN lines
-	// and CNPG Postgres records (last-wins after traceback header, yields to
-	// ordinary ERRORs and exception markers).
+	// and CNPG Postgres records (yields to ordinary ERRORs and exception markers).
 	infoOSRescuePattern       = regexp.MustCompile(`(?i)\b(?:address already in use|no space left on device|cannot allocate memory|read-only file system|command not found|executable file not found|out of memory)\b|(?:^|[\s:(\[])oom-kill(?:ed)?(?:$|[\s:)\],;.])`)
 	benignOSInfoContextRe     = regexp.MustCompile(`(?i)(?:mounted\s+as\s+read-only\s+file\s+system|oom-kill(?:ed)?\s+(?:monitor|watcher|handler)|out\s+of\s+memory\s+(?:monitor|watcher|handler)|,\s*continuing\b)`)
 	workerPrefixPattern       = regexp.MustCompile(`^((?:\([^)\n]+\)|\[[^\]\n]+\]):?\s+)`)
 	sourceLocBracketPattern   = regexp.MustCompile(`^\[[^\]\n]+\.[A-Za-z0-9_]+:\d+\]$`)
 	indentedStackFramePattern = regexp.MustCompile(`^(?:\s+at\s+\S|\t+at\s+\S|\s+File\s+"|goroutine\s+\d+\s+\[|created by\s+\S)`)
-	goStackFuncLinePattern    = regexp.MustCompile(`^(?:[A-Za-z0-9_./*-]+(?:\.\(\*?[A-Za-z0-9_]+\))?\.[A-Za-z0-9_.*\[\]]+\([^)\n]*\)(?:\s*\+0x[0-9a-fA-F]+)?|\[signal SIG[A-Z]+:.*)$`)
 
 	// Lowercase info/debug logger prefixes (e.g. Unbound
 	// "[1790720767] unbound[7:0] info: ... NXDOMAIN", syslog
@@ -117,24 +114,13 @@ var (
 	pythonDestructorHeaderPattern = regexp.MustCompile(`(?i)\bException ignored in:`)
 
 	// Indented source-code / caret lines inside a logger-prefixed Python
-	// traceback (e.g. "[core.py:704]     self._stop()",
-	// "(APIServer pid=3686)     self._stop()", "ERROR     x()", or
-	// Python logging "ERROR -     self._stop()").
+	// destructor traceback (e.g. "[core.py:704]     self._stop()",
+	// "(APIServer pid=3686)     self._stop()").
 	pythonPrefixedIndentPattern = regexp.MustCompile(`(?:[\])]\s|\b(?:ERROR|WARN(?:ING)?|INFO)(?:\s+-\s+|\s*:\s+|\s))\s{2,}`)
-
-	// Anchored Python traceback file-location frame (`File "/path.py", line 12, in fn`)
-	// after stripping any logger prefix and leading indentation.
-	pythonTracebackFilePattern = regexp.MustCompile(`^File "[^"]+", line \d+(?:, in [^\n]+)?\s*$`)
-
-	// Logger prefix immediately preceding Python traceback text (worker tags,
-	// optional asctime/ISO/vLLM timestamp with optional fractional seconds and
-	// `- logger -`, severity header, trailing vLLM timestamp, and source-location
-	// bracket), used to measure relative source indentation beyond fixed padding.
-	pythonLogHeaderPrefixPattern = regexp.MustCompile(`^(?:(?:\([^)\n]+\)|\[[^\]\n]+\]):?\s+)*(?:(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)\s+(?:-\s+\S+\s+-\s+)?)?(?:(?:ERROR|WARN(?:ING)?|INFO)(?:\s+-\s+|\s*:\s+|\s+))?(?:\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?(?:\[[^\]\n]+\]\s+)?`)
 
 	// Process-level fatal markers that must never be absorbed into a preceding
 	// Python destructor block even if the destructor traceback was truncated.
-	fatalProcessExitPattern = regexp.MustCompile(`(?i)(?:\bFATAL\b|\bpanic:|\bpanicked at\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|segmentation fault)`)
+	fatalProcessExitPattern = regexp.MustCompile(`(?i)(?:\bFATAL\b|\bpanic:|\bpanicked at\b|segmentation fault)`)
 
 	// Python traceback source-code echo of an except clause ("except Exception:",
 	// "except (ValueError, RuntimeError) as e:"), which ends with ":" but is
@@ -167,22 +153,19 @@ const (
 type lineClassification struct {
 	tier                LogLineTier
 	bareTraceback       bool
-	tracebackFrame      bool // logger-prefixed Python traceback frame/source line (`File "...", line N` or indented frame inside a traceback block)
 	delegationWrapper   bool
 	destructorHeader    bool
 	destructorNoise     bool
 	explicitFatal       bool // structured/header fatal level (Pino 60, JSON fatal, CNPG FATAL, klog F, FATAL header); exits destructor tracking
-	processExitFatal    bool // hard process-exit fatal (explicit FATAL/CRITICAL, panic:, SIGSEGV/segfault, OutOfMemoryError, hardCrashMarker)
-	hardCrashMarker     bool // rescued panic/fatal-error/signal/segfault on INFO/LOG line; beats generic ERRORs/WARNs and preserves split panic tail
+	hasExplicitHeader   bool // structured/header severity present; exits unprefixed destructor tracking
+	hardCrashMarker     bool // rescued panic/fatal-error/signal/segfault on INFO/LOG/DEBUG line; beats generic ERRORs/WARNs
 	softExceptionMarker bool // rescued concrete exception or uppercase FATAL on INFO/WARN line; outranks ordinary ERRORs & WARNs
-	softOSMarker        bool // rescued always-terminal OS failure on INFO/WARN line; last-wins after traceback header, yields to ordinary ERRORs & exceptions
-	warnTrailingPhrase  bool // WARN promoted to Error tier via trailing OS phrase; does not count as an ordinary ERROR
+	softOSMarker        bool // rescued always-terminal OS failure on INFO/WARN line; yields to ordinary ERRORs & exceptions
+	warnTrailingPhrase  bool // WARN promoted to Error tier via trailing OS phrase
 	trailingPhraseOnly  bool
-	dnsBackstopOnly     bool
 	exceptClause        bool
 	dnsSymptom          bool
 	authoritativeBenign bool // true when structured/header explicitly declared INFO or DEBUG
-	episodeID           int
 }
 
 func maskSingleQuotedSQL(s string) string {
@@ -227,16 +210,7 @@ func maskSingleQuotedSQL(s string) string {
 }
 
 func hasHardCrashSignal(text string) bool {
-	if !hardProcessExitCrashPattern.MatchString(text) {
-		return false
-	}
-	if hardProcessExitNonSignalPattern.MatchString(text) {
-		return true
-	}
-	// Bare SIGSEGV/SIGABRT/SIGBUS/SIGILL/SIGFPE mentions in signal-handler
-	// registration chatter ("Installing crash signal handlers: SIGSEGV, SIGABRT")
-	// are startup info, not process crashes.
-	return !signalHandlerRegistrationRe.MatchString(text)
+	return hardProcessExitNonSignalPattern.MatchString(text) || matchesSignalDeath(text)
 }
 
 func classifyLogLine(raw string, inTrailingWindow bool) lineClassification {
@@ -261,8 +235,9 @@ func classifyLogLine(raw string, inTrailingWindow bool) lineClassification {
 				detected = kw
 			}
 		}
-		c.explicitFatal = (detected.Source == logLevelSourceStructured || detected.Source == logLevelSourceHeader) && detected.Fatal
-		c.authoritativeBenign = (detected.Source == logLevelSourceStructured || detected.Source == logLevelSourceHeader) &&
+		c.hasExplicitHeader = detected.Source == logLevelSourceStructured || detected.Source == logLevelSourceHeader
+		c.explicitFatal = c.hasExplicitHeader && detected.Fatal
+		c.authoritativeBenign = c.hasExplicitHeader &&
 			(detected.Level == logLevelInfo || detected.Level == logLevelDebug) && !detected.CNPGPostgres
 		c.exceptClause = pythonExceptClausePattern.MatchString(body)
 		c.delegationWrapper = rootCauseDelegationPattern.MatchString(body)
@@ -271,26 +246,29 @@ func classifyLogLine(raw string, inTrailingWindow bool) lineClassification {
 		switch detected.Level {
 		case logLevelError:
 			fatalCandidate := sanitizeForKeywordLevel(body)
-			hasFatalMarker := fatalCrashLogPattern.MatchString(fatalCandidate) || standaloneExceptionClassPattern.MatchString(body)
+			hasFatalMarker := fatalCrashLogPattern.MatchString(fatalCandidate) ||
+				matchesSignalDeath(fatalCandidate) ||
+				standaloneExceptionClassPattern.MatchString(body)
 			if eligibleCrash && (detected.Fatal || hasFatalMarker) {
 				c.tier = LogTierFatal
-				c.processExitFatal = c.explicitFatal || fatalProcessExitPattern.MatchString(fatalCandidate) || strings.Contains(body, "OutOfMemoryError")
 			} else {
 				c.tier = LogTierError
 			}
 		case logLevelWarn:
-			sanitized := sanitizeForKeywordLevel(body)
-			rescueText := sanitized
-			if detected.Source != logLevelSourceStructured {
-				rescueText = maskSingleQuotedSQL(maskQuotedSpans(sanitized))
+			var rescueText string
+			if detected.Source == logLevelSourceStructured {
+				if detected.StructuredMsg != "" {
+					rescueText = maskSingleQuotedSQL(maskQuotedSpans(sanitizeForKeywordLevel(detected.StructuredMsg)))
+				}
+			} else {
+				rescueText = maskSingleQuotedSQL(maskQuotedSpans(sanitizeForKeywordLevel(body)))
 			}
-			if eligibleCrash && hasHardCrashSignal(rescueText) {
+			if eligibleCrash && rescueText != "" && hasHardCrashSignal(rescueText) {
 				c.tier = LogTierFatal
-				c.processExitFatal = true
-			} else if eligibleCrash && infoExceptionRescuePattern.MatchString(rescueText) {
+			} else if eligibleCrash && rescueText != "" && infoExceptionRescuePattern.MatchString(rescueText) {
 				c.tier = LogTierError
 				c.softExceptionMarker = true
-			} else if eligibleCrash && infoOSRescuePattern.MatchString(rescueText) && !benignOSInfoContextRe.MatchString(rescueText) {
+			} else if eligibleCrash && rescueText != "" && infoOSRescuePattern.MatchString(rescueText) && !benignOSInfoContextRe.MatchString(rescueText) {
 				c.tier = LogTierError
 				c.softOSMarker = true
 			} else if inTrailingWindow && trailingOSPhrasePattern.MatchString(body) {
@@ -301,33 +279,30 @@ func classifyLogLine(raw string, inTrailingWindow bool) lineClassification {
 			}
 		default:
 			// Rescue concrete process-exit crashes (panic:, fatal error:, signal
-			// deaths, segfaults) on declared INFO/LOG lines and primary messages
-			// of structured INFO records; rescue concrete exception classes on
-			// console INFO/LOG, CNPG Postgres, and primary structured INFO
-			// message fields (`msg`/`message`); keep DEBUG out of soft rescues.
+			// deaths, segfaults) on declared INFO/LOG/DEBUG lines and primary
+			// messages of structured INFO/CNPG records; rescue concrete exception
+			// classes on console INFO/LOG and primary structured INFO/CNPG
+			// message fields; keep DEBUG out of soft rescues.
 			isDebug := detected.Level == logLevelDebug
-			if eligibleCrash && detected.Source == logLevelSourceStructured && detected.Level == logLevelInfo && !detected.CNPGPostgres {
+			if eligibleCrash && detected.Source == logLevelSourceStructured && detected.Level == logLevelInfo {
 				if detected.StructuredMsg != "" {
 					msgSanitized := maskSingleQuotedSQL(maskQuotedSpans(sanitizeForKeywordLevel(detected.StructuredMsg)))
 					if hasHardCrashSignal(msgSanitized) {
 						c.tier = LogTierError
 						c.hardCrashMarker = true
-						c.processExitFatal = true
 					} else if infoExceptionRescuePattern.MatchString(msgSanitized) {
 						c.tier = LogTierError
 						c.softExceptionMarker = true
+					} else if detected.CNPGPostgres && infoOSRescuePattern.MatchString(msgSanitized) && !benignOSInfoContextRe.MatchString(msgSanitized) {
+						c.tier = LogTierError
+						c.softOSMarker = true
 					}
 				}
-			} else if detected.Source != logLevelSourceStructured || detected.CNPGPostgres || detected.Level == logLevelUnknown {
-				sanitized := sanitizeForKeywordLevel(body)
-				rescueText := sanitized
-				if detected.Source != logLevelSourceStructured {
-					rescueText = maskSingleQuotedSQL(maskQuotedSpans(sanitized))
-				}
-				if eligibleCrash && !isDebug && hasHardCrashSignal(rescueText) {
+			} else if detected.Source != logLevelSourceStructured || detected.Level == logLevelUnknown {
+				rescueText := maskSingleQuotedSQL(maskQuotedSpans(sanitizeForKeywordLevel(body)))
+				if eligibleCrash && hasHardCrashSignal(rescueText) {
 					c.tier = LogTierError
 					c.hardCrashMarker = true
-					c.processExitFatal = true
 				} else if eligibleCrash && !isDebug && infoExceptionRescuePattern.MatchString(rescueText) {
 					c.tier = LogTierError
 					c.softExceptionMarker = true
@@ -346,155 +321,6 @@ func classifyLogLine(raw string, inTrailingWindow bool) lineClassification {
 	return c
 }
 
-func isExplicitTracebackFileLine(normKey string) bool {
-	prefix := pythonLogHeaderPrefixPattern.FindString(normKey)
-	rest := strings.TrimLeft(normKey[len(prefix):], " \t")
-	return pythonTracebackFilePattern.MatchString(rest)
-}
-
-func countIndentWidth(s string) int {
-	w := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\t' {
-			w += 4
-		} else {
-			w++
-		}
-	}
-	return w
-}
-
-// tracebackPayloadIndent returns the visual whitespace width immediately before
-// the Python traceback payload (either leading line whitespace for unprefixed
-// lines or the whitespace run at the end of the logger prefix for prefixed
-// lines), plus whether a logger prefix was present.
-func tracebackPayloadIndent(normKey string) (int, bool) {
-	prefix := pythonLogHeaderPrefixPattern.FindString(normKey)
-	if prefix != "" {
-		i := len(prefix)
-		for i > 0 && (prefix[i-1] == ' ' || prefix[i-1] == '\t') {
-			i--
-		}
-		return countIndentWidth(prefix[i:]), true
-	}
-	i := 0
-	for i < len(normKey) && (normKey[i] == ' ' || normKey[i] == '\t') {
-		i++
-	}
-	return countIndentWidth(normKey[:i]), false
-}
-
-type tracebackState struct {
-	baseIndent int
-	hasPrefix  bool
-	remaining  int
-	seq        uint64
-}
-
-type tracebackTracker struct {
-	states  map[string]*tracebackState
-	nextSeq uint64
-}
-
-func (t *tracebackTracker) set(key string, baseIndent int, hasPrefix bool) {
-	if t.states == nil {
-		t.states = make(map[string]*tracebackState, 4)
-	}
-	if len(t.states) >= 16 && t.states[key] == nil {
-		var oldestKey string
-		var oldestSeq uint64
-		hasOldest := false
-		for k, v := range t.states {
-			if !hasOldest || v.seq < oldestSeq {
-				oldestKey = k
-				oldestSeq = v.seq
-				hasOldest = true
-			}
-		}
-		if hasOldest {
-			delete(t.states, oldestKey)
-		}
-	}
-	t.nextSeq++
-	t.states[key] = &tracebackState{
-		baseIndent: baseIndent,
-		hasPrefix:  hasPrefix,
-		remaining:  80,
-		seq:        t.nextSeq,
-	}
-}
-
-func (t *tracebackTracker) apply(normKey, body string, info *lineClassification) {
-	key := extractWorkerKey(body)
-	if info.bareTraceback {
-		if info.destructorNoise || info.destructorHeader {
-			delete(t.states, key)
-			return
-		}
-		indent, hasPrefix := tracebackPayloadIndent(normKey)
-		t.set(key, indent, hasPrefix)
-		return
-	}
-	if info.destructorNoise || info.destructorHeader || info.delegationWrapper || info.hardCrashMarker || info.softExceptionMarker || info.tier == LogTierFatal {
-		delete(t.states, key)
-		return
-	}
-	if isExplicitTracebackFileLine(normKey) {
-		indent, hasPrefix := tracebackPayloadIndent(normKey)
-		if st := t.states[key]; st != nil && st.hasPrefix == hasPrefix {
-			st.remaining = 80
-		} else {
-			t.set(key, max(0, indent-2), hasPrefix)
-		}
-		if info.tier == LogTierError && !info.exceptClause {
-			info.tracebackFrame = true
-		}
-		return
-	}
-	st := t.states[key]
-	if st == nil {
-		return
-	}
-	st.remaining--
-	if st.remaining < 0 || body == "" {
-		delete(t.states, key)
-		return
-	}
-	indent, hasPrefix := tracebackPayloadIndent(normKey)
-	if hasPrefix == st.hasPrefix && indent >= st.baseIndent+2 {
-		if info.tier == LogTierError && !info.exceptClause {
-			info.tracebackFrame = true
-		}
-		return
-	}
-	delete(t.states, key)
-}
-
-func isPythonTracebackFrameLine(raw, body string) bool {
-	normKey := normalizeLogLine(raw).key
-	if isExplicitTracebackFileLine(normKey) {
-		return true
-	}
-	if strings.HasPrefix(normKey, "  ") || strings.HasPrefix(normKey, "\t") {
-		return true
-	}
-	return pythonPrefixedIndentPattern.MatchString(body)
-}
-
-func isStackContextLine(cleanRaw, body string) bool {
-	if !isPythonTracebackFrameLine(cleanRaw, body) {
-		return false
-	}
-	if strings.Contains(body, `File "`) {
-		return true
-	}
-	// Do not treat ordinary uvicorn/FastAPI/vLLM/loguru INFO/DEBUG lines
-	// (e.g. `INFO:     Started server process [1]`, `(APIServer pid=1) INFO:     ...`,
-	// or `INFO     msg`) as traceback frames outside an open destructor block.
-	d := detectLogLevel(cleanRaw)
-	return !(d.Source == logLevelSourceHeader && (d.Level == logLevelInfo || d.Level == logLevelDebug))
-}
-
 // destructorTracker tracks Python "Exception ignored in:" shutdown destructor
 // blocks per worker/rank prefix in a single forward pass over raw (unfiltered)
 // lines with bounded O(1) memory, downgrading suppressed lines to LogTierWarn
@@ -502,9 +328,10 @@ func isStackContextLine(cleanRaw, body string) bool {
 // or `(Worker pid=5051)`/`(Worker pid=5052)`) never swallow another worker's
 // real crash or prematurely end another worker's destructor block.
 type destructorState struct {
-	seenTraceback bool
-	remaining     int
-	seq           uint64
+	seenTraceback      bool
+	tracebackHadPrefix bool
+	remaining          int
+	seq                uint64
 }
 
 type destructorTracker struct {
@@ -533,15 +360,33 @@ func extractWorkerKey(body string) string {
 	return tag
 }
 
+func stripWorkerKeyPrefix(normKey, key string) string {
+	if key == "" {
+		return normKey
+	}
+	if rest, ok := strings.CutPrefix(normKey, key); ok {
+		if strings.HasPrefix(rest, " ") {
+			return rest[1:]
+		}
+		return rest
+	}
+	return normKey
+}
+
 func (d *destructorTracker) apply(raw string, info *lineClassification) {
 	suppress := func() {
 		info.destructorNoise = true
+		info.bareTraceback = false
+		info.hardCrashMarker = false
+		info.softExceptionMarker = false
+		info.softOSMarker = false
 		if info.tier > LogTierWarn {
 			info.tier = LogTierWarn
 		}
 	}
 	cleanRaw := stripANSI(raw)
-	body := strings.TrimSpace(normalizeLogLine(cleanRaw).key)
+	normKey := normalizeLogLine(cleanRaw).key
+	body := strings.TrimSpace(normKey)
 	key := extractWorkerKey(body)
 	if info.destructorHeader {
 		suppress()
@@ -580,15 +425,17 @@ func (d *destructorTracker) apply(raw string, info *lineClassification) {
 		delete(d.states, key)
 		return
 	}
-	// Never absorb an independent process-exit fatal (panic/FATAL/SIG*/klog F,
-	// structured Pino 60 / JSON fatal / CNPG FATAL) or a delegation wrapper into
-	// a preceding destructor block.
-	if info.delegationWrapper || info.explicitFatal || fatalProcessExitPattern.MatchString(body) {
+	// Never absorb an independent process-exit fatal (panic/FATAL/signal death/
+	// klog F, structured Pino 60 / JSON fatal / CNPG FATAL) or a delegation
+	// wrapper into a preceding destructor block.
+	if info.delegationWrapper || info.explicitFatal || fatalProcessExitPattern.MatchString(body) || matchesSignalDeath(body) {
 		delete(d.states, key)
 		return
 	}
 	if !st.seenTraceback {
 		if info.bareTraceback {
+			payload := strings.TrimSpace(stripWorkerKeyPrefix(body, key))
+			st.tracebackHadPrefix = !strings.HasPrefix(payload, "Traceback ")
 			suppress()
 			st.seenTraceback = true
 			return
@@ -599,9 +446,24 @@ func (d *destructorTracker) apply(raw string, info *lineClassification) {
 		delete(d.states, key)
 		return
 	}
-	if isPythonTracebackFrameLine(cleanRaw, body) {
-		suppress()
-		return
+	if st.tracebackHadPrefix {
+		if strings.Contains(body, `File "`) || pythonPrefixedIndentPattern.MatchString(body) {
+			suppress()
+			return
+		}
+	} else {
+		// An authoritative logger header (e.g. uvicorn `ERROR:    RuntimeError`)
+		// cannot belong to an unprefixed Python destructor block; close without
+		// suppressing it.
+		if info.hasExplicitHeader {
+			delete(d.states, key)
+			return
+		}
+		payload := stripWorkerKeyPrefix(normKey, key)
+		if strings.HasPrefix(payload, "  ") || strings.HasPrefix(payload, "\t") {
+			suppress()
+			return
+		}
 	}
 	suppress()
 	delete(d.states, key)
@@ -609,15 +471,25 @@ func (d *destructorTracker) apply(raw string, info *lineClassification) {
 
 // LineHasDNSSymptom reports whether a single redacted log line or event text
 // indicates a DNS resolution failure. Matched warning/error lines may trigger
-// on generic lookup/.svc or NXDOMAIN tokens; unmatched lines ignore INFO-level
-// server query logs (such as healthy CoreDNS NXDOMAIN access logs) and
-// successful lookup logs.
+// on generic lookup/.svc or NXDOMAIN tokens; unmatched lines ignore INFO/DEBUG
+// logs (such as healthy CoreDNS/Unbound NXDOMAIN access logs and optional
+// telemetry notes) and successful lookup logs.
 func LineHasDNSSymptom(line string, matched bool) bool {
 	body := strings.TrimSpace(normalizeLogLine(stripANSI(line)).key)
 	if body == "" {
 		return false
 	}
 	low := strings.ToLower(body)
+	if !matched && !strings.Contains(low, "server can't find") {
+		detected := detectLogLevel(body)
+		if (detected.Level == logLevelInfo || detected.Level == logLevelDebug) &&
+			(detected.Source == logLevelSourceStructured || detected.Source == logLevelSourceHeader) {
+			return false
+		}
+		if lowercaseInfoPrefixPattern.MatchString(body) {
+			return false
+		}
+	}
 	if strings.Contains(low, "no such host") ||
 		strings.Contains(low, "temporary failure in name resolution") ||
 		strings.Contains(low, "name or service not known") ||
@@ -641,20 +513,7 @@ func LineHasDNSSymptom(line string, matched bool) bool {
 			return true
 		}
 	}
-	if strings.Contains(low, "nxdomain") {
-		// Explicit DNS client failures (e.g. nslookup "** server can't find ...")
-		// always indicate a DNS symptom regardless of hostname wording.
-		if matched || strings.Contains(low, "server can't find") {
-			return true
-		}
-		// Healthy DNS servers (CoreDNS, kube-dns, Unbound) log routine NXDOMAIN
-		// queries at INFO/DEBUG level.
-		detected := detectLogLevel(body)
-		isBenignLevel := (detected.Level == logLevelInfo || detected.Level == logLevelDebug) &&
-			(detected.Source == logLevelSourceStructured || detected.Source == logLevelSourceHeader || lowercaseInfoPrefixPattern.MatchString(body))
-		return !isBenignLevel
-	}
-	return false
+	return strings.Contains(low, "nxdomain")
 }
 
 // IsOmittedLogSentinel reports whether line is an omission placeholder inserted
@@ -719,127 +578,57 @@ func AnalyzeLogs(rawLogs string) LogAnalysis {
 	totalLines := countLogLines(rawLogs)
 	allLines := splitLogLines(redactLog(rawLogs))
 
-	// Determine the trailing suffix where bare OS/network/DNS phrases are
-	// eligible as terminal crash evidence (not followed by ordinary non-frame
-	// output that would indicate a recovered startup retry, e.g. "waiting for
-	// db: connection refused" -> "connected" -> "Migration failed").
+	// Determine the trailing suffix (bounded to the last recentTailPhraseWindow
+	// lines) where bare OS/network/DNS phrases are eligible as terminal crash
+	// evidence (not followed by ordinary non-frame output indicating recovery).
+	trailingWindowStart := max(0, len(allLines)-recentTailPhraseWindow)
 	trailingPhraseFloor := len(allLines)
-	trailingMatchedOnlyFloor := len(allLines)
-	seenNormalAfterFloor := false
-	for i := len(allLines) - 1; i >= 0; i-- {
+	for i := len(allLines) - 1; i >= trailingWindowStart; i-- {
 		cleanLine := stripANSI(allLines[i])
-		body := strings.TrimSpace(normalizeLogLine(cleanLine).key)
+		normKey := normalizeLogLine(cleanLine).key
+		body := strings.TrimSpace(normKey)
 		if body == "" {
 			continue
 		}
-		if isStackContextLine(cleanLine, body) {
-			if !seenNormalAfterFloor {
-				trailingPhraseFloor = i
-			}
-			trailingMatchedOnlyFloor = i
+		if indentedStackFramePattern.MatchString(normKey) || strings.HasPrefix(normKey, "  ") || strings.HasPrefix(normKey, "\t") {
+			trailingPhraseFloor = i
 			continue
 		}
 		detected := detectLogLevel(cleanLine)
-		isNonBenign := detected.Level == logLevelError || detected.Level == logLevelWarn ||
-			detected.Level == logLevelUnknown ||
-			detected.Source == logLevelSourceNone || detected.Source == logLevelSourceKeyword
-		if isNonBenign && (trailingOSPhrasePattern.MatchString(body) || LineHasDNSSymptom(body, false)) {
-			if !seenNormalAfterFloor {
-				trailingPhraseFloor = i
-			}
-			trailingMatchedOnlyFloor = i
+		if detected.Level == logLevelError || detected.Level == logLevelWarn {
+			trailingPhraseFloor = i
 			continue
 		}
-		if detected.Level == logLevelError || detected.Level == logLevelWarn {
-			// A trailing WARN/ERROR (e.g. "WARN shutting down") does not count
-			// as recovery after an unprefixed DNS line, though it stops bare
-			// OS-phrase promotion of lines before it.
-			seenNormalAfterFloor = true
-			trailingMatchedOnlyFloor = i
+		isNonBenign := detected.Level == logLevelUnknown ||
+			detected.Source == logLevelSourceNone || detected.Source == logLevelSourceKeyword
+		if isNonBenign && (trailingOSPhrasePattern.MatchString(body) || LineHasDNSSymptom(body, false)) {
+			trailingPhraseFloor = i
 			continue
 		}
 		break
 	}
 
 	var (
-		matched                   []string
-		matchedInfo               []lineClassification
-		lastMatchedRawIdx         = -1
-		lastMatchedInfo           lineClassification
-		hasStructuredMatch        bool
-		hasEligibleTrailingPhrase bool
-		hasDNSSymptom             bool
-		destructor                destructorTracker
-		tracebacks                tracebackTracker
-		episodeID                 int
-		healthyStreak             int
-		lastSignalTS              time.Time
-		hasSignalTS               bool
-		seenSignal                bool
+		matched                []string
+		matchedInfo            []lineClassification
+		lastMatchedRawIdx      = -1
+		lastMatchedInfo        lineClassification
+		hasStructuredMatch     bool
+		lastEligiblePhraseLine string
+		hasDNSSymptom          bool
+		destructor             destructorTracker
 	)
-	trailingWindowStart := max(0, len(allLines)-recentTailPhraseWindow)
 	for i, line := range allLines {
-		eligibleTrailingPhrase := i >= trailingWindowStart && i >= trailingPhraseFloor
+		eligibleTrailingPhrase := i >= trailingPhraseFloor
 		info := classifyLogLine(line, eligibleTrailingPhrase)
 		destructor.apply(line, &info)
-		// Segment crashes into episodes separated by sustained healthy normal
-		// traffic (>= 50 non-frame normal lines, or >= 5 non-frame normal lines
-		// spanning a >60s timestamp gap) so an earlier recovered startup retry
-		// or handled request exception never hijacks crashCause when tail_lines
-		// grows, while a single INFO line between a root cause and a later NCCL
-		// timeout stays in the same episode.
-		cleanLine := stripANSI(line)
-		norm := normalizeLogLine(cleanLine)
-		trimmedBody := strings.TrimSpace(norm.key)
-		tracebacks.apply(norm.key, trimmedBody, &info)
-		isCrashSignal := (info.tier >= LogTierError || info.bareTraceback || info.hardCrashMarker || info.softExceptionMarker) &&
-			!info.destructorNoise && !info.exceptClause && !info.delegationWrapper && !info.tracebackFrame &&
-			!info.warnTrailingPhrase && !info.dnsBackstopOnly && !info.softOSMarker
-		if isCrashSignal {
-			if seenSignal && (healthyStreak >= 50 || (healthyStreak >= 5 && hasSignalTS && norm.hasTimestamp && norm.timestamp.Sub(lastSignalTS) > 60*time.Second)) {
-				episodeID++
-			}
-			info.episodeID = episodeID
-			healthyStreak = 0
-			seenSignal = true
-			if norm.hasTimestamp {
-				lastSignalTS = norm.timestamp
-				hasSignalTS = true
-			}
-		} else if info.delegationWrapper {
-			info.episodeID = episodeID
-			healthyStreak = 0
-			seenSignal = true
-			if norm.hasTimestamp {
-				lastSignalTS = norm.timestamp
-				hasSignalTS = true
-			}
-		} else if info.tier >= LogTierWarn {
-			info.episodeID = episodeID
-		} else if trimmedBody != "" && !isStackContextLine(cleanLine, trimmedBody) && !indentedStackFramePattern.MatchString(norm.key) && !goStackFuncLinePattern.MatchString(trimmedBody) {
-			healthyStreak++
-		}
-		// Only count DNS symptoms from matched warning/error lines or unprefixed
-		// terminal DNS lines (not authoritative INFO/DEBUG lines and not
-		// recovered startup retries followed by ordinary output).
-		if info.dnsSymptom && (info.tier >= LogTierWarn || (!info.authoritativeBenign && i >= trailingWindowStart && i >= trailingMatchedOnlyFloor)) {
+		// Count DNS symptoms from matched warning/error lines or unprefixed
+		// terminal DNS lines (never authoritative INFO/DEBUG lines).
+		if info.dnsSymptom && (info.tier >= LogTierWarn || (!info.authoritativeBenign && eligibleTrailingPhrase)) {
 			hasDNSSymptom = true
 			if info.tier == LogTierNormal {
 				info.tier = LogTierError
 				info.trailingPhraseOnly = true
-				info.dnsBackstopOnly = !eligibleTrailingPhrase
-				if !info.dnsBackstopOnly {
-					if seenSignal && (healthyStreak >= 50 || (healthyStreak >= 5 && hasSignalTS && norm.hasTimestamp && norm.timestamp.Sub(lastSignalTS) > 60*time.Second)) {
-						episodeID++
-					}
-					healthyStreak = 0
-					seenSignal = true
-					if norm.hasTimestamp {
-						lastSignalTS = norm.timestamp
-						hasSignalTS = true
-					}
-				}
-				info.episodeID = episodeID
 			}
 		}
 		if info.tier >= LogTierWarn {
@@ -849,8 +638,8 @@ func AnalyzeLogs(rawLogs string) LogAnalysis {
 			lastMatchedInfo = info
 			if !info.trailingPhraseOnly {
 				hasStructuredMatch = true
-			} else if !info.dnsBackstopOnly {
-				hasEligibleTrailingPhrase = true
+			} else {
+				lastEligiblePhraseLine = line
 			}
 		}
 	}
@@ -863,15 +652,25 @@ func AnalyzeLogs(rawLogs string) LogAnalysis {
 		lines := deduplicateStackTraces(allLines[start:])
 		tiers := make([]LogLineTier, len(lines))
 		crashLine, crashKind, crashIdx := selectCrashFromLines(lines, true)
-		if hasEligibleTrailingPhrase {
+		if !hasDNSSymptom {
+			// Match baseline fallback visibility: any non-INFO/DEBUG DNS line
+			// in the 20-line fallback (e.g. `until nslookup ...; do echo waiting`)
+			// still raises HasDNSSymptom.
+			for _, l := range lines {
+				if LineHasDNSSymptom(l, false) {
+					hasDNSSymptom = true
+					break
+				}
+			}
+		}
+		if lastEligiblePhraseLine != "" {
 			// Trailing bare OS/network phrase matched at the end of the log
 			// without any structured severity marker: keep the full 20-line
 			// raw fallback context in Lines while highlighting the eligible phrase line.
 			for i := len(lines) - 1; i >= 0; i-- {
-				if classifyLogLine(lines[i], true).trailingPhraseOnly {
+				if lines[i] == lastEligiblePhraseLine || strings.HasPrefix(lines[i], lastEligiblePhraseLine+" (repeated ") {
 					tiers[i] = LogTierError
 					crashLine = strings.TrimSpace(lines[i])
-					crashKind = CrashLineLastMatchedLine
 					crashIdx = i
 					break
 				}
@@ -932,12 +731,15 @@ func AnalyzeLogs(rawLogs string) LogAnalysis {
 			MatchedLines: len(matched),
 			Fallback:     false,
 		},
-		LineTiers:        lineTiers,
-		CrashLine:        crashLine,
-		CrashLineKind:    crashKind,
-		CrashLineIdx:     crashLineIdx,
-		HasDNSSymptom:    hasDNSSymptom,
-		PreserveTailHead: preserveHead && len(tail) > 0,
+		LineTiers:     lineTiers,
+		CrashLine:     crashLine,
+		CrashLineKind: crashKind,
+		CrashLineIdx:  crashLineIdx,
+		HasDNSSymptom: hasDNSSymptom,
+		// Under 32 KiB multi-pod pressure, walk head-first for Go panics and
+		// stack traces, but walk end-first for bare Python traceback headers so
+		// Python's closing exception line survives.
+		PreserveTailHead: preserveHead && !lastMatchedInfo.bareTraceback && len(tail) > 0,
 	}
 }
 
@@ -1149,23 +951,17 @@ func deduplicateClassifiedRuns(lines []string, infos []lineClassification) []cla
 			count++
 			// Preserve crash eligibility if a later occurrence in the merged
 			// run is eligible (e.g. an earlier destructor-suppressed exception
-			// or DNS-backstop retry repeated as a real terminal crash).
+			// repeated as a real terminal crash).
 			firstInfo.destructorNoise = firstInfo.destructorNoise && infos[i].destructorNoise
 			firstInfo.destructorHeader = firstInfo.destructorHeader && infos[i].destructorHeader
 			firstInfo.delegationWrapper = firstInfo.delegationWrapper && infos[i].delegationWrapper
-			firstInfo.tracebackFrame = firstInfo.tracebackFrame && infos[i].tracebackFrame
 			firstInfo.exceptClause = firstInfo.exceptClause && infos[i].exceptClause
 			firstInfo.explicitFatal = firstInfo.explicitFatal || infos[i].explicitFatal
-			firstInfo.processExitFatal = firstInfo.processExitFatal || infos[i].processExitFatal
-			firstInfo.dnsBackstopOnly = firstInfo.dnsBackstopOnly && infos[i].dnsBackstopOnly
 			firstInfo.trailingPhraseOnly = firstInfo.trailingPhraseOnly && infos[i].trailingPhraseOnly
 			firstInfo.hardCrashMarker = firstInfo.hardCrashMarker || infos[i].hardCrashMarker
 			firstInfo.softExceptionMarker = firstInfo.softExceptionMarker || infos[i].softExceptionMarker
 			firstInfo.softOSMarker = firstInfo.softOSMarker || infos[i].softOSMarker
 			firstInfo.warnTrailingPhrase = firstInfo.warnTrailingPhrase || infos[i].warnTrailingPhrase
-			if infos[i].episodeID > firstInfo.episodeID {
-				firstInfo.episodeID = infos[i].episodeID
-			}
 			if infos[i].tier > firstInfo.tier {
 				firstInfo.tier = infos[i].tier
 			}
@@ -1182,221 +978,119 @@ func deduplicateClassifiedRuns(lines []string, infos []lineClassification) []cla
 }
 
 func selectCrashRun(runs []classifiedLogRun) (int, string) {
-	// Determine the final episode that owns crashCause:
-	// - A bare traceback header preceding a delegation wrapper (e.g. vLLM's
-	//   `(APIServer) Traceback (most recent call last):` right before
-	//   `RuntimeError: Engine core initialization failed. See root cause above.`)
-	//   belongs to the wrapper and must not open a new episode that drops the
-	//   worker's earlier root cause.
-	// - A hard process-exit fatal (explicit FATAL/CRITICAL, panic:, SIGSEGV,
-	//   OutOfMemoryError, hardCrashMarker) is only superseded by a later
-	//   episode's fatal, rescued exception, or non-wrapper traceback — never by
-	//   trailing shutdown plain ERRORs, WARNs, or cleanup OS phrases.
-	// - An app-level exception on an ordinary ERROR line (e.g. recovered
-	//   `ERROR handled ValueError: bad request`) can be superseded by a later
-	//   episode's terminal error or OS phrase after sustained healthy serving.
-	lastAnyEp, lastConcreteEp := -1, -1
-	sawProcessExitFatal, wrapperAfter := false, false
-	for i := len(runs) - 1; i >= 0; i-- {
-		run := runs[i]
-		line := strings.TrimSpace(run.text)
-		if line == "" || IsOmittedLogSentinel(line) || run.info.exceptClause || run.info.destructorNoise || run.info.tracebackFrame {
-			continue
-		}
-		if run.info.delegationWrapper {
-			wrapperAfter = true
-			continue
-		}
-		if run.info.warnTrailingPhrase || run.info.dnsBackstopOnly || run.info.softOSMarker {
-			continue
-		}
-		if run.info.bareTraceback {
-			if !wrapperAfter {
-				lastConcreteEp = max(lastConcreteEp, run.info.episodeID)
-				lastAnyEp = max(lastAnyEp, run.info.episodeID)
-			}
-			continue
-		}
-		if run.info.tier >= LogTierError || run.info.hardCrashMarker || run.info.softExceptionMarker {
-			wrapperAfter = false
-		}
-		if run.info.processExitFatal {
-			sawProcessExitFatal = true
-			lastConcreteEp = max(lastConcreteEp, run.info.episodeID)
-			lastAnyEp = max(lastAnyEp, run.info.episodeID)
-			continue
-		}
-		if run.info.tier == LogTierFatal || run.info.softExceptionMarker {
-			lastConcreteEp = max(lastConcreteEp, run.info.episodeID)
-			lastAnyEp = max(lastAnyEp, run.info.episodeID)
-			continue
-		}
-		if run.info.tier >= LogTierError {
-			lastAnyEp = max(lastAnyEp, run.info.episodeID)
-		}
-	}
-	finalCrashEpisode := lastAnyEp
-	if sawProcessExitFatal {
-		finalCrashEpisode = lastConcreteEp
-	}
-
 	fatalIdx := -1
+	firstHardCrashIdx := -1
 	lastHeaderIdx := -1
 	lastWrapperIdx := -1
-	firstHardCrashMarkerIdx := -1
 	firstSoftExceptionIdx := -1
 	postHeaderSoftExceptionIdx := -1
-	lastSoftOSIdx := -1
 	lastOrdinaryErrorIdx := -1
+	lastSoftOSIdx := -1
+	lastTrailingPhraseIdx := -1
+	lastGenericMatchIdx := -1
 
 	for i, run := range runs {
 		line := strings.TrimSpace(run.text)
 		if line == "" || IsOmittedLogSentinel(line) {
 			continue
 		}
-		inFinalEpisode := finalCrashEpisode < 0 || run.info.episodeID == finalCrashEpisode
 		if run.info.bareTraceback {
-			if !run.info.destructorNoise && inFinalEpisode {
+			if !run.info.destructorNoise {
 				lastHeaderIdx = i
 				postHeaderSoftExceptionIdx = -1
 			}
 			continue
 		}
-		if run.info.exceptClause || run.info.destructorNoise || run.info.tracebackFrame {
+		if run.info.exceptClause || run.info.destructorNoise {
 			continue
 		}
 		if run.info.delegationWrapper {
-			if inFinalEpisode {
-				lastWrapperIdx = i
-			}
+			lastWrapperIdx = i
 			continue
 		}
 		if run.info.tier == LogTierFatal {
-			if inFinalEpisode && fatalIdx < 0 {
+			if fatalIdx < 0 {
 				fatalIdx = i
 			}
 			continue
 		}
 		if run.info.hardCrashMarker {
-			if inFinalEpisode && firstHardCrashMarkerIdx < 0 {
-				firstHardCrashMarkerIdx = i
+			if firstHardCrashIdx < 0 {
+				firstHardCrashIdx = i
 			}
 			continue
 		}
 		if run.info.softExceptionMarker {
-			if inFinalEpisode {
-				if firstSoftExceptionIdx < 0 {
-					firstSoftExceptionIdx = i
-				}
-				if lastHeaderIdx >= 0 && i > lastHeaderIdx && postHeaderSoftExceptionIdx < 0 {
-					postHeaderSoftExceptionIdx = i
-				}
+			if firstSoftExceptionIdx < 0 {
+				firstSoftExceptionIdx = i
+			}
+			if lastHeaderIdx >= 0 && i > lastHeaderIdx && postHeaderSoftExceptionIdx < 0 {
+				postHeaderSoftExceptionIdx = i
 			}
 			continue
 		}
 		if run.info.softOSMarker {
-			if inFinalEpisode {
-				lastSoftOSIdx = i
-			}
+			lastSoftOSIdx = i
 			continue
 		}
-		if run.info.tier >= LogTierError && !run.info.dnsBackstopOnly && !run.info.trailingPhraseOnly && !run.info.warnTrailingPhrase {
-			if inFinalEpisode {
-				lastOrdinaryErrorIdx = i
-			}
+		if run.info.trailingPhraseOnly || run.info.warnTrailingPhrase {
+			lastTrailingPhraseIdx = i
+			continue
+		}
+		if run.info.tier >= LogTierError {
+			lastOrdinaryErrorIdx = i
+			lastGenericMatchIdx = i
+			continue
+		}
+		if run.info.tier == LogTierWarn {
+			lastGenericMatchIdx = i
 		}
 	}
+
 	if fatalIdx >= 0 {
 		return fatalIdx, CrashLineFatalPattern
 	}
-	if firstHardCrashMarkerIdx >= 0 {
-		// Rescued hard process-exit crashes on declared-INFO/LOG lines (e.g.
-		// Postgres "LOG: ... Segmentation fault", {"level":"info","msg":"panic: boom"},
-		// "INFO fatal error: ...") outrank generic ERRORs, shutdown warnings, and
-		// delegation wrappers without claiming fatal_pattern.
-		return firstHardCrashMarkerIdx, CrashLineLastMatchedLine
+	if firstHardCrashIdx >= 0 {
+		// Rescued hard process-exit crashes on declared-INFO/LOG/DEBUG lines
+		// outrank generic ERRORs, shutdown warnings, and delegation wrappers
+		// without claiming fatal_pattern.
+		return firstHardCrashIdx, CrashLineLastMatchedLine
 	}
-	// Rescued concrete exception classes / FATAL: on WARN/INFO/structured-INFO
-	// lines outrank ordinary ERRORs and delegation wrappers. When a bare
-	// traceback header is present, require the rescued exception to follow the
-	// latest traceback header so stale pre-traceback warnings never override a
-	// post-traceback exception or hide traceback_header_only.
-	if lastHeaderIdx >= 0 {
+	// A bare traceback header preceding a delegation wrapper belongs to that
+	// wrapper (e.g. vLLM's `(APIServer) Traceback` before `See root cause
+	// above.`) and must not invalidate an earlier rescued exception.
+	openHeaderIdx := lastHeaderIdx
+	if lastWrapperIdx > lastHeaderIdx {
+		openHeaderIdx = -1
+	}
+	if openHeaderIdx >= 0 {
 		if postHeaderSoftExceptionIdx >= 0 {
 			return postHeaderSoftExceptionIdx, CrashLineLastMatchedLine
 		}
 	} else if firstSoftExceptionIdx >= 0 {
 		return firstSoftExceptionIdx, CrashLineLastMatchedLine
 	}
-
-	hasOrdinaryErrorAfterHeader := lastOrdinaryErrorIdx > lastHeaderIdx
 	if lastWrapperIdx >= 0 {
-		// A concrete Error-tier line after the delegation wrapper still wins,
-		// but trailing shutdown warnings, promoted WARN phrases, soft INFO
-		// rescues, and destructor blocks must not displace the wrapper.
-		stop := max(lastHeaderIdx, lastWrapperIdx)
-		for i := len(runs) - 1; i > stop; i-- {
-			if finalCrashEpisode >= 0 && runs[i].info.episodeID != finalCrashEpisode {
-				continue
-			}
-			if runs[i].info.exceptClause || runs[i].info.delegationWrapper || runs[i].info.bareTraceback || runs[i].info.tracebackFrame || runs[i].info.destructorNoise || runs[i].info.dnsBackstopOnly || runs[i].info.trailingPhraseOnly || runs[i].info.warnTrailingPhrase || runs[i].info.softExceptionMarker || runs[i].info.softOSMarker {
-				continue
-			}
-			if runs[i].info.tier < LogTierError {
-				continue
-			}
-			line := strings.TrimSpace(runs[i].text)
-			if line != "" && !IsOmittedLogSentinel(line) {
-				return i, CrashLineLastMatchedLine
-			}
+		if lastOrdinaryErrorIdx > max(openHeaderIdx, lastWrapperIdx) {
+			return lastOrdinaryErrorIdx, CrashLineLastMatchedLine
 		}
 		return lastWrapperIdx, CrashLineLastMatchedLine
 	}
-	if !hasOrdinaryErrorAfterHeader && lastSoftOSIdx > lastHeaderIdx {
-		return lastSoftOSIdx, CrashLineLastMatchedLine
-	}
-	for i := len(runs) - 1; i > lastHeaderIdx; i-- {
-		if finalCrashEpisode >= 0 && runs[i].info.episodeID != finalCrashEpisode {
-			continue
+	if lastOrdinaryErrorIdx <= openHeaderIdx {
+		// No ordinary ERROR after the traceback header: prefer rescued terminal
+		// OS failures and trailing bare OS/network phrases over generic WARNs.
+		if lastSoftOSIdx > openHeaderIdx {
+			return lastSoftOSIdx, CrashLineLastMatchedLine
 		}
-		if runs[i].info.exceptClause || runs[i].info.bareTraceback || runs[i].info.tracebackFrame || runs[i].info.destructorNoise || runs[i].info.dnsBackstopOnly {
-			continue
-		}
-		// When a real ordinary ERROR exists after any traceback header, do not
-		// let a later rescued soft INFO/WARN line (e.g. "INFO cleanup: helper:
-		// command not found") displace it.
-		if hasOrdinaryErrorAfterHeader && (runs[i].info.softExceptionMarker || runs[i].info.softOSMarker) {
-			continue
-		}
-		line := strings.TrimSpace(runs[i].text)
-		if line != "" && !IsOmittedLogSentinel(line) {
-			// If the latest match is only a trailing bare OS/network phrase
-			// (e.g. shutdown telemetry "connection refused"), prefer an earlier
-			// structured Error-tier line in the same episode so shutdown noise
-			// never hides a real ERROR; phrases still outrank earlier WARNs and
-			// earlier recovered episodes.
-			if runs[i].info.trailingPhraseOnly || runs[i].info.warnTrailingPhrase {
-				for j := i - 1; j > lastHeaderIdx; j-- {
-					if finalCrashEpisode >= 0 && runs[j].info.episodeID != finalCrashEpisode {
-						continue
-					}
-					if runs[j].info.exceptClause || runs[j].info.bareTraceback || runs[j].info.tracebackFrame || runs[j].info.destructorNoise || runs[j].info.delegationWrapper || runs[j].info.trailingPhraseOnly || runs[j].info.warnTrailingPhrase || runs[j].info.softExceptionMarker || runs[j].info.softOSMarker {
-						continue
-					}
-					if runs[j].info.tier < LogTierError {
-						continue
-					}
-					cand := strings.TrimSpace(runs[j].text)
-					if cand != "" && !IsOmittedLogSentinel(cand) {
-						return j, CrashLineLastMatchedLine
-					}
-				}
-			}
-			return i, CrashLineLastMatchedLine
+		if lastTrailingPhraseIdx > openHeaderIdx {
+			return lastTrailingPhraseIdx, CrashLineLastMatchedLine
 		}
 	}
-	if lastHeaderIdx >= 0 {
-		return lastHeaderIdx, CrashLineHeaderOnly
+	if lastGenericMatchIdx > openHeaderIdx {
+		return lastGenericMatchIdx, CrashLineLastMatchedLine
+	}
+	if openHeaderIdx >= 0 {
+		return openHeaderIdx, CrashLineHeaderOnly
 	}
 	for i := len(runs) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(runs[i].text)
@@ -1426,15 +1120,11 @@ func selectCrashFromLines(lines []string, unfiltered bool) (string, string, int)
 		return "", "", -1
 	}
 	var destructor destructorTracker
-	var tracebacks tracebackTracker
 	runs := make([]classifiedLogRun, 0, len(lines))
 	origIdx := make([]int, 0, len(lines))
 	for i, line := range lines {
 		info := classifyLogLine(line, true)
 		destructor.apply(line, &info)
-		cleanLine := stripANSI(line)
-		normKey := normalizeLogLine(cleanLine).key
-		tracebacks.apply(normKey, strings.TrimSpace(normKey), &info)
 		if info.tier < LogTierWarn {
 			continue
 		}
