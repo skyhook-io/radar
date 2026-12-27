@@ -992,6 +992,32 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 		if got := AnalyzeLogs(debugPanic); got.Filtered.Fallback || !strings.Contains(got.CrashLine, "panic: runtime error") {
 			t.Fatalf("DEBUG panic was dropped: fallback=%v crash=[%s] %q", got.Filtered.Fallback, got.CrashLineKind, got.CrashLine)
 		}
+		structuredDebugPanic := `{"level":"debug","msg":"panic: nil pointer dereference"}` + "\n"
+		if got := AnalyzeLogs(structuredDebugPanic); got.Filtered.Fallback || !strings.Contains(got.CrashLine, "panic: nil pointer") {
+			t.Fatalf("structured DEBUG panic was dropped: fallback=%v crash=[%s] %q", got.Filtered.Fallback, got.CrashLineKind, got.CrashLine)
+		}
+		// Standard native crash banners (glog, Abseil, php-fpm/gunicorn) keep fatal_pattern over earlier WARN.
+		for _, banner := range []string{
+			"*** SIGSEGV (@0x0) received by PID 1 (TID 0x7f) from PID 0; stack trace: ***",
+			"*** SIGABRT received at time=1650000000 on cpu 4 ***",
+			"WARNING: worker exited on signal 11 (SIGSEGV - core dumped)",
+			"[ERROR] Worker (pid:7) was sent SIGSEGV!",
+		} {
+			got := AnalyzeLogs("WARN startup\n" + banner + "\nWARN cleanup\n")
+			if got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "SIG") {
+				t.Fatalf("native signal banner %q lost fatal_pattern: [%s] %q", banner, got.CrashLineKind, got.CrashLine)
+			}
+		}
+		// Deduplicated timestamped fallback OS-phrase still highlights the phrase line instead of a trailing stack frame.
+		dedupFallback := strings.Join([]string{
+			"2026-09-30T10:00:01Z dial tcp 10.0.0.1:5432: connect: connection refused",
+			"2026-09-30T10:00:02Z dial tcp 10.0.0.1:5432: connect: connection refused",
+			"2026-09-30T10:00:02Z   at net.Dial(main.go:42)",
+		}, "\n")
+		gotDedupFB := AnalyzeLogs(dedupFallback)
+		if !gotDedupFB.Filtered.Fallback || !strings.Contains(gotDedupFB.CrashLine, "connection refused") || gotDedupFB.LineTiers[gotDedupFB.CrashLineIdx] != LogTierError {
+			t.Fatalf("deduplicated timestamped fallback OS phrase lost highlight: idx=%d tiers=%v crash=%q", gotDedupFB.CrashLineIdx, gotDedupFB.LineTiers, gotDedupFB.CrashLine)
+		}
 		// Adding a middle softOS line between an ERROR and a trailing WARN must
 		// stay consistent with main's latest-generic-match rule (no order flip).
 		withoutSoft := AnalyzeLogs("ERROR database write failed\nWARN closing pool\n")

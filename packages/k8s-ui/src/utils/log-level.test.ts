@@ -264,6 +264,17 @@ describe('isContinuationLine', () => {
     const truncRes = associateContinuations(truncatedWorker)
     expect(truncRes.headOf).toEqual([0, 1, 2, 3, 4])
     expect(truncRes.effectiveLevel[2]).toBe('info')
+
+    // Indented complete structured record immediately after a File frame must
+    // also start its own head rather than falling back to generic indentation.
+    const afterFileStructured = [
+      entry(0, 'Traceback (most recent call last):'),
+      entry(1, '  File "/app/main.py", line 1'),
+      entry(2, '  {"level":"info","msg":"healthy"}'),
+    ]
+    const afterFileRes = associateContinuations(afterFileStructured)
+    expect(afterFileRes.headOf).toEqual([0, 0, 2])
+    expect(afterFileRes.effectiveLevel).toEqual(['error', 'error', 'info'])
   })
 
   it('handles repeated bare empty kv tokens in linear time', () => {

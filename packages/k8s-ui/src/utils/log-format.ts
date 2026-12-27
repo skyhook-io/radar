@@ -490,6 +490,8 @@ export function parseLogfmt(content: string): Record<string, string> | null {
       val = val.slice(1, -1).replace(/\\"/g, '"').replace(/\\n/g, '\n').replace(/\\t/g, '\t')
     } else if (val.startsWith('\'') && val.endsWith('\'')) {
       val = val.slice(1, -1).replace(/\\'/g, '\'').replace(/\\n/g, '\n').replace(/\\t/g, '\t')
+    } else {
+      val = val.replace(/[,;]+$/, '')
     }
     result[key] = val
     count++

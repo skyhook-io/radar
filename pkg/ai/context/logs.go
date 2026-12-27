@@ -284,16 +284,16 @@ func classifyLogLine(raw string, inTrailingWindow bool) lineClassification {
 			// classes on console INFO/LOG and primary structured INFO/CNPG
 			// message fields; keep DEBUG out of soft rescues.
 			isDebug := detected.Level == logLevelDebug
-			if eligibleCrash && detected.Source == logLevelSourceStructured && detected.Level == logLevelInfo {
+			if eligibleCrash && detected.Source == logLevelSourceStructured && (detected.Level == logLevelInfo || isDebug) {
 				if detected.StructuredMsg != "" {
 					msgSanitized := maskSingleQuotedSQL(maskQuotedSpans(sanitizeForKeywordLevel(detected.StructuredMsg)))
 					if hasHardCrashSignal(msgSanitized) {
 						c.tier = LogTierError
 						c.hardCrashMarker = true
-					} else if infoExceptionRescuePattern.MatchString(msgSanitized) {
+					} else if !isDebug && infoExceptionRescuePattern.MatchString(msgSanitized) {
 						c.tier = LogTierError
 						c.softExceptionMarker = true
-					} else if detected.CNPGPostgres && infoOSRescuePattern.MatchString(msgSanitized) && !benignOSInfoContextRe.MatchString(msgSanitized) {
+					} else if !isDebug && detected.CNPGPostgres && infoOSRescuePattern.MatchString(msgSanitized) && !benignOSInfoContextRe.MatchString(msgSanitized) {
 						c.tier = LogTierError
 						c.softOSMarker = true
 					}
@@ -667,8 +667,10 @@ func AnalyzeLogs(rawLogs string) LogAnalysis {
 			// Trailing bare OS/network phrase matched at the end of the log
 			// without any structured severity marker: keep the full 20-line
 			// raw fallback context in Lines while highlighting the eligible phrase line.
+			wantKey := normalizeLogLine(lastEligiblePhraseLine).key
 			for i := len(lines) - 1; i >= 0; i-- {
-				if lines[i] == lastEligiblePhraseLine || strings.HasPrefix(lines[i], lastEligiblePhraseLine+" (repeated ") {
+				candKey := normalizeLogLine(lines[i]).key
+				if candKey == wantKey || strings.HasPrefix(candKey, wantKey+" (repeated ") {
 					tiers[i] = LogTierError
 					crashLine = strings.TrimSpace(lines[i])
 					crashIdx = i
@@ -956,6 +958,8 @@ func deduplicateClassifiedRuns(lines []string, infos []lineClassification) []cla
 			firstInfo.destructorHeader = firstInfo.destructorHeader && infos[i].destructorHeader
 			firstInfo.delegationWrapper = firstInfo.delegationWrapper && infos[i].delegationWrapper
 			firstInfo.exceptClause = firstInfo.exceptClause && infos[i].exceptClause
+			firstInfo.bareTraceback = firstInfo.bareTraceback || infos[i].bareTraceback
+			firstInfo.dnsSymptom = firstInfo.dnsSymptom || infos[i].dnsSymptom
 			firstInfo.explicitFatal = firstInfo.explicitFatal || infos[i].explicitFatal
 			firstInfo.trailingPhraseOnly = firstInfo.trailingPhraseOnly && infos[i].trailingPhraseOnly
 			firstInfo.hardCrashMarker = firstInfo.hardCrashMarker || infos[i].hardCrashMarker
@@ -1071,7 +1075,7 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 		return firstSoftExceptionIdx, CrashLineLastMatchedLine
 	}
 	if lastWrapperIdx >= 0 {
-		if lastOrdinaryErrorIdx > max(openHeaderIdx, lastWrapperIdx) {
+		if lastOrdinaryErrorIdx > lastWrapperIdx {
 			return lastOrdinaryErrorIdx, CrashLineLastMatchedLine
 		}
 		return lastWrapperIdx, CrashLineLastMatchedLine

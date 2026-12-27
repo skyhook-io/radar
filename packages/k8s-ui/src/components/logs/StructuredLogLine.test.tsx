@@ -51,6 +51,7 @@ describe('StructuredLogLine summary', () => {
     { line: 'severity=17 severityText=ERROR msg="cannot open WAL"', wantLevel: 'error', wantBadge: 'ERROR' },
     { line: 'ts=now severity=error level=info msg="failed"', wantLevel: 'info', wantBadge: 'INFO' },
     { line: 'ts=now level=info level=error msg="failed"', wantLevel: 'error', wantBadge: 'ERROR' },
+    { line: 'ts=now level=error, severity=info msg="failed"', wantLevel: 'error', wantBadge: 'ERROR' },
   ])('matches detectLevel severity and rendered badge on mixed logfmt: $line', ({ line, wantLevel, wantBadge }) => {
     const detected = detectLevel(line)
     expect(detected.level).toBe(wantLevel)

@@ -328,10 +328,6 @@ function isAsciiKeyChar(code: number): boolean {
   return isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 95 || code === 46 || code === 45
 }
 
-function isAsciiSpace(code: number): boolean {
-  return code === 32 || code === 9 || code === 13 || code === 10 || code === 12 || code === 11
-}
-
 function stripBareEmptyKVs(s: string): string {
   // Single-pass O(n) scan mirroring pkg/ai/context/log_level.go.
   const re = KV_BARE_EMPTY_KEY_RE
@@ -347,7 +343,7 @@ function stripBareEmptyKVs(s: string): string {
       keyStart++
     }
     let k = eqEnd
-    while (k < s.length && isAsciiSpace(s.charCodeAt(k))) k++
+    while (k < s.length && /\s/.test(s[k])) k++
     let isEmpty = false
     const ch = k < s.length ? s[k] : ''
     if (k === s.length || ch === ',' || ch === ';' || ch === ')' || ch === ']' || ch === '}') {
@@ -387,8 +383,8 @@ function sanitizeForKeywordLevel(text: string): string {
     .replace(BENIGN_ZERO_CRITICAL_RE, ' ')
 }
 
-const SIGNAL_DEATH_RE = /(?:\bSIG(?:SEGV|ABRT|BUS|ILL|FPE):|\b(?:terminated|killed|exited|died|crashed|aborted|caught|received|fatal|signal)\s+(?:by\s+|with\s+|on\s+|signal\s+)?SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|\bsignal\s*[:=]\s*SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b)/i
-const SIGNAL_HANDLER_REG_RE = /\b(?:signal\s+handler|crash\s+signal|handlers?\b|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b/i
+const SIGNAL_DEATH_RE = /(?:^|[^/\w])SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b/i
+const SIGNAL_HANDLER_REG_RE = /\b(?:signal\s+handlers?|crash\s+signal|SIG(?:SEGV|ABRT|BUS|ILL|FPE)\s+handlers?|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b/i
 
 const KEYWORD_FATAL_CI_RE = /\bpanic:|\bpanicked at\b|\bsegmentation fault\b|\b(?:fatal|critical)\b/i
 const KEYWORD_FATAL_EXCEPTION_RE = /\bException(?:\s+in\b|:)|\bError\s*\[[A-Z0-9_-]+\]:|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]|\bCaused by:\s*\S/
@@ -556,16 +552,19 @@ export function associateContinuations(entries: readonly AssociableEntry[]): Con
     const cleanContent = entry.content.includes('\x1b') ? stripAnsi(entry.content) : entry.content
     const prefixMatch = PROCESS_PREFIX_RE.exec(cleanContent)
     const prefix = prefixMatch ? prefixMatch[1] : ''
+    const stripped = prefix ? cleanContent.slice(prefix.length) : cleanContent
+    const strippedTrimmed = stripped.trim()
+    const looksLikeStructuredJSON = strippedTrimmed.length >= 2 &&
+      strippedTrimmed[0] === '{' &&
+      strippedTrimmed[strippedTrimmed.length - 1] === '}' &&
+      detectLevel(strippedTrimmed).source === 'structured'
+    const isStructuredRecord = entry.levelSource === 'structured' || looksLikeStructuredJSON
     const tbKey = `${source}\x00${prefix}`
     const openTb = openTraceback.get(tbKey)
     if (openTb !== undefined) {
-      const stripped = prefix ? cleanContent.slice(prefix.length) : cleanContent
-      const strippedTrimmed = stripped.trim()
-      const looksLikeJSONObject = strippedTrimmed.length >= 2 && strippedTrimmed[0] === '{' && strippedTrimmed[strippedTrimmed.length - 1] === '}'
-      const isStructuredRecord = entry.levelSource === 'structured' || looksLikeJSONObject
       const isFileFrame = /^\s+File "/.test(stripped)
       const indentedFrame = isIndented(stripped) && !isStructuredRecord && (isFileFrame || openTb.seenFile)
-      const closesTraceback = !explicit && !looksLikeJSONObject && PYTHON_EXCEPTION_LINE_RE.test(stripped)
+      const closesTraceback = !explicit && !looksLikeStructuredJSON && PYTHON_EXCEPTION_LINE_RE.test(stripped)
       if (indentedFrame || closesTraceback) {
         if (isFileFrame) openTb.seenFile = true
         headOf[i] = openTb.head
@@ -576,9 +575,10 @@ export function associateContinuations(entries: readonly AssociableEntry[]): Con
       openTraceback.delete(tbKey)
     }
 
-    // Indentation always continues a record, even when a frame's source text
-    // holds a level word; the unindented patterns yield to a line's own level.
-    const continues = isIndented(entry.content) || (!explicit && looksLikeUnindentedFrame(cleanContent))
+    // Indentation continues a record unless the line is itself a complete
+    // structured log record (JSON/logfmt with a declared level); unindented
+    // frame patterns yield to a line's own explicit level.
+    const continues = !isStructuredRecord && (isIndented(entry.content) || (!explicit && looksLikeUnindentedFrame(cleanContent)))
     if (lastHead !== undefined && continues) {
       headOf[i] = lastHead
       effectiveLevel[i] = effectiveLevel[lastHead]

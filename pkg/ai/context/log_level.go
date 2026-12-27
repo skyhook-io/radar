@@ -125,10 +125,10 @@ var (
 	benignNonFatalPattern       = regexp.MustCompile(`(?i)\bnon-fatal\b|\bfatal:\s*0(?:$|[\s,;)\]}])`)
 	benignZeroCriticalPattern   = regexp.MustCompile(`\b0\s+critical\b|\b0\s+(?:fatal|FATAL)(?:$|[,;)\]}])`)
 
-	// Signal-death forms (excludes incidental signal mentions like
-	// "Installing signal handlers: SIGSEGV, SIGABRT" or "GET /docs/SIGSEGV").
-	signalDeathPattern          = regexp.MustCompile(`(?i)(?:\bSIG(?:SEGV|ABRT|BUS|ILL|FPE):|\b(?:terminated|killed|exited|died|crashed|aborted|caught|received|fatal|signal)\s+(?:by\s+|with\s+|on\s+|signal\s+)?SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|\bsignal\s*[:=]\s*SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b)`)
-	signalHandlerRegistrationRe = regexp.MustCompile(`(?i)\b(?:signal\s+handler|crash\s+signal|handlers?\b|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b`)
+	// Signal-death forms: catches glog/Abseil/gunicorn/php-fpm/Go/POSIX banners
+	// while excluding URL paths (`/docs/SIGSEGV`) and signal-handler setup chatter.
+	signalDeathPattern          = regexp.MustCompile(`(?i)(?:^|[^/\w])SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b`)
+	signalHandlerRegistrationRe = regexp.MustCompile(`(?i)\b(?:signal\s+handlers?|crash\s+signal|SIG(?:SEGV|ABRT|BUS|ILL|FPE)\s+handlers?|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b`)
 
 	// Keyword-level crash/error/warn/debug/info patterns.
 	keywordFatalCaseInsensitivePattern = regexp.MustCompile(`(?i)\bpanic:|\bpanicked at\b|\bsegmentation fault\b|\b(?:fatal|critical)\b`)
@@ -405,7 +405,7 @@ func detectJSONLevel(trimmed string) (detectedLogLevel, bool) {
 		}
 		chosen = fallback
 	}
-	if chosen.Level == logLevelInfo || chosen.Level == logLevelWarn {
+	if chosen.Level == logLevelInfo || chosen.Level == logLevelWarn || chosen.Level == logLevelDebug {
 		if msg, ok := decodeJSONString(obj["msg"]); ok && msg != "" {
 			chosen.StructuredMsg = msg
 		} else if msg, ok := decodeJSONString(obj["message"]); ok && msg != "" {
@@ -853,7 +853,7 @@ func detectLogLevel(raw string) detectedLogLevel {
 	}
 	if hasLogfmt && (!hasHeader || fromLogfmt.at <= fromHeader.at) {
 		res := detectedLogLevel{Level: fromLogfmt.level, Source: logLevelSourceStructured, Fatal: fromLogfmt.fatal}
-		if res.Level == logLevelInfo || res.Level == logLevelWarn {
+		if res.Level == logLevelInfo || res.Level == logLevelWarn || res.Level == logLevelDebug {
 			res.StructuredMsg = logfmtMsg
 		}
 		return res

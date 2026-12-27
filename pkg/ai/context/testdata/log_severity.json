@@ -1386,6 +1386,55 @@
       "level": "error",
       "source": "keyword",
       "fatal": false
+    },
+    {
+      "name": "glog SIGSEGV crash banner is fatal error",
+      "line": "*** SIGSEGV (@0x0) received by PID 1 (TID 0x7f) from PID 0; stack trace: ***",
+      "level": "error",
+      "source": "keyword",
+      "fatal": true
+    },
+    {
+      "name": "Abseil SIGABRT crash banner is fatal error",
+      "line": "*** SIGABRT received at time=1650000000 on cpu 4 ***",
+      "level": "error",
+      "source": "keyword",
+      "fatal": true
+    },
+    {
+      "name": "parenthesized signal 11 SIGSEGV death is fatal error",
+      "line": "worker exited on signal 11 (SIGSEGV)",
+      "level": "error",
+      "source": "keyword",
+      "fatal": true
+    },
+    {
+      "name": "SIGSEGV crash mentioning request handler is still fatal error",
+      "line": "worker terminated by SIGSEGV in request handler",
+      "level": "error",
+      "source": "keyword",
+      "fatal": true
+    },
+    {
+      "name": "exit code 139 parenthesized SIGSEGV is fatal error",
+      "line": "Process exited with code 139 (SIGSEGV)",
+      "level": "error",
+      "source": "keyword",
+      "fatal": true
+    },
+    {
+      "name": "comma-terminated logfmt level beats trailing severity",
+      "line": "ts=now level=error, severity=info msg=\"failed\"",
+      "level": "error",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "NBSP after bare empty kv strips cleanly in Go and TS",
+      "line": "error=\u00a0next=1",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
     }
   ]
 }
