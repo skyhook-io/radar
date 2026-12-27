@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"maps"
 	"net/http"
 	"reflect"
-
 	"slices"
 	"sort"
 	"strconv"
@@ -114,13 +114,14 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 		return k8s.StillBound(ctx) && conn.ResourceCache() == cache && connectionruntime.SetFor(conn).ArgoCD == manager
 	}
 	changed := func() {
-		s.writeError(w, 409, "The Application or connection changed during comparison. Reopen this sync to retry.")
+		s.writeError(w, 409, "The Application or connection changed during comparison. Retry to compare again.")
 	}
 	project, _, _ := unstructured.NestedString(app.Object, "spec", "project")
+	localSpec, _, _ := unstructured.NestedMap(app.Object, "spec")
 	query := argoapi.ApplicationQuery{AppName: name, AppNamespace: ns, Project: project}
 	matches := func() bool {
-		uid, generation, err := client.ApplicationGeneration(ctx, query)
-		return err == nil && uid == string(app.GetUID()) && generation == app.GetGeneration()
+		uid, remoteSpec, err := client.ApplicationRenderIdentity(ctx, query)
+		return err == nil && uid == string(app.GetUID()) && gitops.SameArgoRenderSettings(localSpec, remoteSpec)
 	}
 	if !matches() {
 		if !admissionCurrent() {
@@ -130,22 +131,23 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, 409, "The connected Argo CD server could not confirm this Application and its source settings.")
 		return
 	}
-	before, err := client.RevisionManifests(ctx, query, previous)
+	renderClient := client.WithContextTimeout()
+	before, err := renderClient.RevisionManifests(ctx, query, previous)
 	if err != nil {
 		if !admissionCurrent() {
 			changed()
 			return
 		}
-		s.writeError(w, 502, "Argo CD could not render Git revision "+shortGitSHA(previous)+".")
+		s.writeArgoSyncRenderError(w, ns, name, previous, err)
 		return
 	}
-	after, err := client.RevisionManifests(ctx, query, revision)
+	after, err := renderClient.RevisionManifests(ctx, query, revision)
 	if err != nil {
 		if !admissionCurrent() {
 			changed()
 			return
 		}
-		s.writeError(w, 502, "Argo CD could not render Git revision "+shortGitSHA(revision)+".")
+		s.writeArgoSyncRenderError(w, ns, name, revision, err)
 		return
 	}
 	dest, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "namespace")
@@ -167,6 +169,21 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, diff)
+}
+
+func (s *Server) writeArgoSyncRenderError(w http.ResponseWriter, ns, name, sha string, err error) {
+	short := shortGitSHA(sha)
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		log.Printf("[argo] sync-diff: render timed out for %s/%s at %s", sanitizeForLog(ns), sanitizeForLog(name), short)
+		s.writeError(w, http.StatusGatewayTimeout, "Argo CD timed out rendering Git revision "+short+".")
+	case errors.Is(err, argoapi.ErrUnauthorized):
+		log.Printf("[argo] sync-diff: unauthorized rendering %s/%s at %s: %v", sanitizeForLog(ns), sanitizeForLog(name), short, sanitizeForLog(err.Error()))
+		s.writeError(w, http.StatusBadGateway, "The Argo CD token is not authorized to render manifests for this Application.")
+	default:
+		log.Printf("[argo] sync-diff: render failed for %s/%s at %s: %v", sanitizeForLog(ns), sanitizeForLog(name), short, sanitizeForLog(err.Error()))
+		s.writeError(w, http.StatusBadGateway, "Argo CD could not render Git revision "+short+".")
+	}
 }
 
 func shortGitSHA(sha string) string {

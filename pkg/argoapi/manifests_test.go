@@ -52,3 +52,31 @@ func TestArgoApplicationGeneration(t *testing.T) {
 		t.Errorf("identity=(%s,%d), err=%v", uid, generation, err)
 	}
 }
+
+func TestArgoApplicationRenderIdentityAndContextTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/applications/demo" || r.URL.Query().Get("appNamespace") != "argocd" || r.URL.Query().Get("project") != "prod" {
+			t.Errorf("wrong request URL %v", r.URL)
+		}
+		if got := r.URL.Query().Get("fields"); got != "metadata.uid,spec.project,spec.source,spec.sources,spec.sourceHydrator,spec.destination" {
+			t.Errorf("unexpected fields=%q", got)
+		}
+		fmt.Fprint(w, `{"metadata":{"uid":"app-uid"},"spec":{"project":"prod","source":{"repoURL":"https://git.example/repo"}}}`)
+	}))
+	defer srv.Close()
+	c := New(Options{BaseURL: srv.URL})
+	if c.hc.Timeout == 0 {
+		t.Fatal("expected default non-zero timeout on base client")
+	}
+	ctxClient := c.WithContextTimeout()
+	if ctxClient.hc.Timeout != 0 {
+		t.Fatalf("expected WithContextTimeout to clear http.Client.Timeout, got %v", ctxClient.hc.Timeout)
+	}
+	if c.hc.Timeout == 0 {
+		t.Fatal("WithContextTimeout must not mutate base client timeout")
+	}
+	uid, spec, err := ctxClient.ApplicationRenderIdentity(t.Context(), ApplicationQuery{AppName: "demo", AppNamespace: "argocd", Project: "prod"})
+	if err != nil || uid != "app-uid" || spec["project"] != "prod" {
+		t.Fatalf("identity=(%q, %+v), err=%v", uid, spec, err)
+	}
+}

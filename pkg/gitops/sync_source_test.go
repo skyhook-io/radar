@@ -148,15 +148,21 @@ func TestRenderableArgoSyncRevisionsNormalizesKnownDefaultsAndPreservesSemantics
 		"path":    "chart",
 		"helm": map[string]any{
 			"ignoreMissingValueFiles": false,
-			"parameters":              []any{map[string]any{"name": "tag", "value": "v1", "forceString": false}},
-			"valuesObject":            map[string]any{"replicas": int64(0), "enabled": false},
+			"parameters": []any{
+				map[string]any{"name": "tag", "value": "v1", "forceString": false},
+				map[string]any{"name": "emptyVal", "value": ""},
+			},
+			"valuesObject": map[string]any{"replicas": int64(0), "enabled": false},
 		},
 	}
 	helmHistorySame := map[string]any{
 		"repoURL": "https://example.test/git",
 		"path":    "chart",
 		"helm": map[string]any{
-			"parameters":   []any{map[string]any{"name": "tag", "value": "v1"}},
+			"parameters": []any{
+				map[string]any{"name": "tag", "value": "v1"},
+				map[string]any{"name": "emptyVal"},
+			},
 			"valuesObject": map[string]any{"replicas": int64(0), "enabled": false},
 		},
 	}

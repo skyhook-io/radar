@@ -1549,6 +1549,12 @@ func normalizeArgoHelmSource(m map[string]any) map[string]any {
 						if b, ok := cloned["forceString"].(bool); ok && !b {
 							delete(cloned, "forceString")
 						}
+						if s, ok := cloned["name"].(string); ok && s == "" {
+							delete(cloned, "name")
+						}
+						if s, ok := cloned["value"].(string); ok && s == "" {
+							delete(cloned, "value")
+						}
 						items[i] = cloned
 					} else {
 						items[i] = item
@@ -1560,6 +1566,51 @@ func normalizeArgoHelmSource(m map[string]any) map[string]any {
 		}
 		// valuesObject and any other fields are preserved verbatim.
 		out[k] = v
+	}
+	return out
+}
+
+// SameArgoRenderSettings reports whether two single-source Argo Application
+// specs have identical manifest-rendering settings (project, destination,
+// single Git source ignoring targetRevision, and absence of multi-source or
+// sourceHydrator). Used by sync-diff to detect spec edits without tripping on
+// status-only metadata.generation bumps.
+func SameArgoRenderSettings(localSpec, remoteSpec map[string]any) bool {
+	if len(localSpec) == 0 || len(remoteSpec) == 0 {
+		return false
+	}
+	localProject := StringValue(localSpec["project"])
+	if localProject == "" {
+		localProject = "default"
+	}
+	remoteProject := StringValue(remoteSpec["project"])
+	if remoteProject == "" {
+		remoteProject = "default"
+	}
+	if localProject != remoteProject {
+		return false
+	}
+	if !jsonValueIsZero(localSpec["sources"]) || !jsonValueIsZero(remoteSpec["sources"]) {
+		return false
+	}
+	if !jsonValueIsZero(localSpec["sourceHydrator"]) || !jsonValueIsZero(remoteSpec["sourceHydrator"]) {
+		return false
+	}
+	if !reflect.DeepEqual(normalizeArgoDestination(localSpec["destination"]), normalizeArgoDestination(remoteSpec["destination"])) {
+		return false
+	}
+	localSrc := normalizeArgoRenderSource(localSpec["source"])
+	remoteSrc := normalizeArgoRenderSource(remoteSpec["source"])
+	return localSrc != nil && reflect.DeepEqual(localSrc, remoteSrc)
+}
+
+func normalizeArgoDestination(raw any) map[string]string {
+	m, _ := raw.(map[string]any)
+	out := map[string]string{}
+	for _, k := range []string{"server", "name", "namespace"} {
+		if s := StringValue(m[k]); s != "" {
+			out[k] = s
+		}
 	}
 	return out
 }

@@ -24,6 +24,30 @@ func (c *Client) ApplicationGeneration(ctx context.Context, q ApplicationQuery) 
 	return out.Metadata.UID, out.Metadata.Generation, err
 }
 
+// ApplicationRenderIdentity returns the Application UID and the spec fields
+// that govern manifest rendering (project, source, sources, sourceHydrator,
+// destination). Comparing these instead of metadata.generation avoids false
+// 409 conflicts when routine Argo status writes bump generation (Argo's
+// Application CRD has no /status subresource).
+func (c *Client) ApplicationRenderIdentity(ctx context.Context, q ApplicationQuery) (string, map[string]any, error) {
+	if q.AppName == "" {
+		return "", nil, errors.New("argoapi: ApplicationRenderIdentity requires AppName")
+	}
+	var out struct {
+		Metadata struct {
+			UID string `json:"uid"`
+		} `json:"metadata"`
+		Spec map[string]any `json:"spec"`
+	}
+	params := url.Values{
+		"fields":       {"metadata.uid,spec.project,spec.source,spec.sources,spec.sourceHydrator,spec.destination"},
+		"appNamespace": {q.AppNamespace},
+	}
+	setNonEmpty(params, "project", q.Project)
+	err := c.get(ctx, "/api/v1/applications/"+url.PathEscape(q.AppName), params, &out)
+	return out.Metadata.UID, out.Spec, err
+}
+
 // RevisionManifests reads the single-source Application's desired resources at a pinned commit.
 func (c *Client) RevisionManifests(ctx context.Context, q ApplicationQuery, revision string) ([]string, error) {
 	if q.AppName == "" || revision == "" {

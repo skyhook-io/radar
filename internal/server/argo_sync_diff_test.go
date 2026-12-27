@@ -162,7 +162,7 @@ func TestArgoSyncDiffIdentityAndReadScope(t *testing.T) {
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
 
-	var wrongApp, changeDuringRender, readmitDuringRender atomic.Bool
+	var wrongApp, changeDuringRender, statusOnlyBump, readmitDuringRender, renderUnauthorized atomic.Bool
 	var identityReads, renderReads atomic.Int32
 	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -177,11 +177,22 @@ func TestArgoSyncDiffIdentityAndReadScope(t *testing.T) {
 				uid = "different-app"
 			}
 			gen := 3
-			if changeDuringRender.Load() && read == 2 {
+			srcPath := "deploy"
+			if statusOnlyBump.Load() && read == 2 {
+				// Routine Argo status write bumps metadata.generation without changing spec.
 				gen = 4
 			}
-			fmt.Fprintf(w, `{"metadata":{"uid":%q,"generation":%d}}`, uid, gen)
+			if changeDuringRender.Load() && read == 2 {
+				gen = 4
+				srcPath = "changed-path"
+			}
+			fmt.Fprintf(w, `{"metadata":{"uid":%q,"generation":%d},"spec":{"project":"sample","source":{"repoURL":"https://git.example/demo","path":%q},"destination":{"name":"in-cluster","namespace":"default"}}}`, uid, gen, srcPath)
 		case "/api/v1/applications/demo/manifests":
+			if renderUnauthorized.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"message":"permission denied"}`)
+				return
+			}
 			read := renderReads.Add(1)
 			sha := r.URL.Query().Get("revision")
 			want := previous
@@ -232,11 +243,21 @@ func TestArgoSyncDiffIdentityAndReadScope(t *testing.T) {
 		t.Fatalf("wrong instance returned %d after %d renders", w.Code, renderReads.Load())
 	}
 	wrongApp.Store(false)
+	statusOnlyBump.Store(true)
+	if w := request(query); w.Code != 200 || !strings.Contains(w.Body.String(), `"name":"site"`) {
+		t.Fatalf("status-only generation bump must succeed: %d %s", w.Code, w.Body)
+	}
+	statusOnlyBump.Store(false)
 	changeDuringRender.Store(true)
 	if w := request(query); w.Code != 409 || strings.Contains(w.Body.String(), "site") {
-		t.Fatalf("changed identity: %d %s", w.Code, w.Body)
+		t.Fatalf("changed render settings: %d %s", w.Code, w.Body)
 	}
 	changeDuringRender.Store(false)
+	renderUnauthorized.Store(true)
+	if w := request(query); w.Code != 502 || !strings.Contains(w.Body.String(), "not authorized") {
+		t.Fatalf("unauthorized render should report authorization failure: %d %s", w.Code, w.Body)
+	}
+	renderUnauthorized.Store(false)
 	readmitDuringRender.Store(true)
 	if w := request(query); w.Code != 409 || strings.Contains(w.Body.String(), "site") {
 		t.Fatalf("changed admission: %d %s", w.Code, w.Body)
@@ -287,7 +308,7 @@ func TestArgoSyncDiffArbitraryRevisionsAndIDZero(t *testing.T) {
 		case "/api/v1/session/userinfo":
 			fmt.Fprint(w, `{"loggedIn":true,"username":"example"}`)
 		case "/api/v1/applications/demo":
-			fmt.Fprint(w, `{"metadata":{"uid":"local-app","generation":3}}`)
+			fmt.Fprint(w, `{"metadata":{"uid":"local-app","generation":3},"spec":{"project":"sample","source":{"repoURL":"https://git.example/demo","path":"deploy"},"destination":{"name":"in-cluster","namespace":"default"}}}`)
 		case "/api/v1/applications/demo/manifests":
 			sha := r.URL.Query().Get("revision")
 			_ = json.NewEncoder(w).Encode(map[string][]string{"manifests": {
@@ -387,7 +408,7 @@ func TestArgoSyncDiffNamespaceScopePin(t *testing.T) {
 			fmt.Fprint(w, `{"loggedIn":true,"username":"example"}`)
 		case "/api/v1/applications/demo":
 			argoCalls.Add(1)
-			fmt.Fprint(w, `{"metadata":{"uid":"local-app","generation":2}}`)
+			fmt.Fprint(w, `{"metadata":{"uid":"local-app","generation":2},"spec":{"project":"sample","source":{"repoURL":"https://git.example/demo","path":"deploy"},"destination":{"name":"in-cluster","namespace":"default"}}}`)
 		case "/api/v1/applications/demo/manifests":
 			argoCalls.Add(1)
 			sha := r.URL.Query().Get("revision")
