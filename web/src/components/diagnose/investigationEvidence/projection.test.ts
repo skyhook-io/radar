@@ -2196,7 +2196,7 @@ describe("honest zero and partial-result states", () => {
     const evicted =
       "Radar has evicted older change history; earlier changes in the window are unknown.";
     const denied =
-      "ValidatingWebhookConfiguration changes are not readable by the caller.";
+      "ValidatingWebhookConfiguration changes could not be checked with your permissions.";
     const failed =
       "Radar failed to record a MutatingWebhookConfiguration change at 2026-10-28T00:00:00Z; changes in the window may be missing.";
     const admission = (incomplete: string) =>

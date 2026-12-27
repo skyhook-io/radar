@@ -949,7 +949,6 @@ function ConditionalCleanup({ cleanup }: { cleanup: IssueConditionalCleanup }) {
               <p className="text-xs text-theme-text-tertiary">
                 Finalizer <code className="inline-code">{removal.finalizer}</code>
               </p>
-              <TerminalBlock label="patch_resource · dry run">{JSON.stringify(removal.patch_resource)}</TerminalBlock>
               <TerminalBlock label="kubectl · server dry run">{removal.kubectl}</TerminalBlock>
             </div>
           ))}

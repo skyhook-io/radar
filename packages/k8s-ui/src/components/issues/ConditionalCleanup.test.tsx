@@ -54,6 +54,7 @@ it('keeps a conditional cleanup closed behind its condition, apart from the next
   expect(panel.style.gridTemplateRows).toBe('0fr')
   expect(panel.firstElementChild!.hasAttribute('inert')).toBe(true)
   expect(panel.textContent).toContain(kubectl)
+  expect(panel.textContent).not.toContain('patch_resource')
 
   const nextStep = [...element.querySelectorAll('section')].find((section) => section.querySelector('h4')?.textContent === 'Next step')
   expect(nextStep?.textContent).toContain('restore it')

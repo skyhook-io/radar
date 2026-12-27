@@ -458,12 +458,12 @@ func TestFormatConsumerWarning(t *testing.T) {
 	if got := formatConsumerWarning("ConfigMap", "cfg", nil, false); got != "" {
 		t.Errorf("verified-empty should yield no warning, got %q", got)
 	}
-	if got := formatConsumerWarning("ConfigMap", "cfg", nil, true); !strings.Contains(got, "Could not fully enumerate") {
+	if got := formatConsumerWarning("ConfigMap", "cfg", nil, true); !strings.Contains(got, "Could not check all workloads") {
 		t.Errorf("partial-empty should hedge, got %q", got)
 	}
 	full := formatConsumerWarning("ConfigMap", "cfg", []string{"Deployment/a", "Deployment/b"}, false)
-	if !strings.Contains(full, "2 workload(s)") || strings.Contains(full, "incomplete") {
-		t.Errorf("complete list should not be marked incomplete: %q", full)
+	if !strings.Contains(full, "2 workload(s)") || strings.Contains(full, "incomplete") || strings.Contains(full, "manage_workload") || strings.Contains(full, "`") {
+		t.Errorf("complete list should be plain-English without MCP tool names or backticks: %q", full)
 	}
 	partial := formatConsumerWarning("ConfigMap", "cfg", []string{"Deployment/a"}, true)
 	if !strings.Contains(partial, "incomplete") {

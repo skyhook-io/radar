@@ -158,7 +158,7 @@ func TestCreateTimeoutListsMatchingWebhooks(t *testing.T) {
 	// Without access to one configuration kind, its webhooks are not listed
 	// and the fact says that kind was not checked.
 	fact = NewCacheProviderFor(k8s.Current()).admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{cluster: func(kind, _ string) bool { return kind != "ValidatingWebhookConfiguration" }})
-	if strings.Contains(fact.Message, "validate.example.com") || !strings.Contains(fact.Message, "ValidatingWebhookConfigurations were not checked: the caller cannot list them.") {
+	if strings.Contains(fact.Message, "validate.example.com") || !strings.Contains(fact.Message, "ValidatingWebhookConfigurations were not checked: your permissions do not allow listing them.") {
 		t.Fatalf("unreadable kind:\n%s", fact.Message)
 	}
 }

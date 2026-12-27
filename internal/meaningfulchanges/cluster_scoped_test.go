@@ -171,7 +171,7 @@ func TestClusterScopedForNamespaceBudgetsAndAuthorizesBeforeCapping(t *testing.T
 
 	// A kind the caller cannot read is said to be unread, never queried.
 	denied := ClusterScopedForNamespace(context.Background(), "shop", shop, time.Hour, func(kind string) bool { return kind != "MutatingWebhookConfiguration" }, false)
-	if len(denied.Changes) != 0 || !strings.HasPrefix(denied.Incomplete, "MutatingWebhookConfiguration changes are not readable by the caller.") || strings.Contains(denied.Incomplete, "watched MutatingWebhookConfigurations") || !denied.Informative() {
+	if len(denied.Changes) != 0 || !strings.HasPrefix(denied.Incomplete, "MutatingWebhookConfiguration changes could not be checked with your permissions.") || strings.Contains(denied.Incomplete, "watched MutatingWebhookConfigurations") || !denied.Informative() {
 		t.Fatalf("denied section=%+v", denied)
 	}
 

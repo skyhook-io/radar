@@ -503,7 +503,7 @@ func volumeReferences(v map[string]any, refKind, refName string) bool {
 func formatConsumerWarning(refKind, refName string, consumers []string, partial bool) string {
 	if len(consumers) == 0 {
 		if partial {
-			return fmt.Sprintf("Could not fully enumerate workloads referencing `%s` (some list calls failed — likely RBAC). If you changed its contents, manually verify which workloads mount it and restart any that don't watch for changes.", refName)
+			return fmt.Sprintf("Could not check all workloads referencing %s (some list calls failed). Verify which workloads mount it and restart any that don't reload changes automatically.", refName)
 		}
 		return ""
 	}
@@ -517,5 +517,5 @@ func formatConsumerWarning(refKind, refName string, consumers []string, partial 
 	if partial {
 		incomplete = " (consumer list may be incomplete — some list calls failed)"
 	}
-	return fmt.Sprintf("%s changes typically reach pod filesystems within ~60s, but most applications must detect and reload the new contents. %d workload(s) reference `%s`: %s%s%s. If those apps don't watch for changes, restart them (e.g., `manage_workload restart`) so they pick up the edit.", refKind, len(consumers), refName, strings.Join(preview, ", "), tail, incomplete)
+	return fmt.Sprintf("%s changes typically reach pod filesystems within ~60s, but most apps need a restart to pick up the edit. %d workload(s) reference %s: %s%s%s. Restart any that don't reload automatically.", refKind, len(consumers), refName, strings.Join(preview, ", "), tail, incomplete)
 }

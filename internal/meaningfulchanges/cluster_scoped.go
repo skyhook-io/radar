@@ -71,7 +71,7 @@ func ClusterScopedForNamespace(ctx context.Context, namespace string, nsLabels N
 		if canReadKind == nil || canReadKind(kind) {
 			readable = append(readable, kind)
 		} else {
-			incomplete = append(incomplete, kind+" changes are not readable by the caller.")
+			incomplete = append(incomplete, kind+" changes could not be checked with your permissions.")
 		}
 	}
 	// The investigation UI tells the startup, watch-start and eviction

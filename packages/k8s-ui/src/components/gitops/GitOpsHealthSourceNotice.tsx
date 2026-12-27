@@ -18,7 +18,7 @@ import type { GitOpsChange, GitOpsInsightSummary } from '../../types'
 // Copy stays in plain words; the field names live behind the docs link.
 
 export const APP_TREE_HEALTH_NOTICE =
-  'Argo CD 3 no longer records health for each resource on the application. Rows marked "Found by Radar" are problems Radar detected by looking at the resources itself.'
+  'Argo CD 3 no longer records health for each resource on the application. Rows marked "Detected by Radar" are problems Radar detected by looking at the resources itself.'
 // Same situation, but Radar's own look found nothing to mark: the app is
 // Degraded by Argo's reckoning and nothing here says which resource. What
 // follows the sentence is the way out — the host's connect hint when it
@@ -34,7 +34,7 @@ export const APP_TREE_API_ERROR_NOTICE = "Radar couldn't read Argo's per-resourc
 // The host is still connecting to argocd-server and will ask again; there
 // is nothing to fix, so no Settings link.
 export const APP_TREE_API_PENDING_NOTICE = "Radar is still connecting to your Argo CD server to read Argo's per-resource health."
-export const APP_TREE_API_ERROR_FINDINGS = 'Meanwhile, rows marked "Found by Radar" are problems Radar detected by looking at the resources itself.'
+export const APP_TREE_API_ERROR_FINDINGS = 'Meanwhile, rows marked "Detected by Radar" are problems Radar detected by looking at the resources itself.'
 export const APP_TREE_API_ERROR_NO_FINDINGS = "Radar didn't find a problem on its own."
 
 export const REMOTE_DESTINATION_NOTICE =
@@ -56,7 +56,7 @@ export function healthSourceNoticeKind(summary: HealthSourceNoticeSummary | unde
   return null
 }
 
-// Reads the same rows the "Found by Radar" markers read, so the sentence
+// Reads the same rows the "Detected by Radar" markers read, so the sentence
 // and the markers can't disagree — an Issue can be suppressed (an operation
 // failure already names the resource) while the row still carries Radar's
 // health.
@@ -145,7 +145,7 @@ export function GitOpsHealthSourceNotice({
             ) : (
               <>
                 {radarFinding
-                  ? compact ? 'Argo CD omitted per-resource health. “Found by Radar” marks issues detected from the live resources.' : APP_TREE_HEALTH_NOTICE
+                  ? compact ? 'Argo CD omitted per-resource health. “Detected by Radar” marks issues detected from the live resources.' : APP_TREE_HEALTH_NOTICE
                   : APP_TREE_NO_FINDINGS_NOTICE}
                 {!radarFinding && (
                   <>

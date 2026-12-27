@@ -129,21 +129,21 @@ func (p *CacheProvider) admissionWebhooks(access podTemplateAccess) admissionWeb
 	for _, kind := range []string{"MutatingWebhookConfiguration", "ValidatingWebhookConfiguration"} {
 		const group = "admissionregistration.k8s.io"
 		if access.cluster != nil && !access.cluster(kind, group) {
-			set.unchecked = append(set.unchecked, kind+"s were not checked: the caller cannot list them.")
+			set.unchecked = append(set.unchecked, kind+"s were not checked: your permissions do not allow listing them.")
 			continue
 		}
 		if p.dynamic == nil || p.discovery == nil {
-			set.unchecked = append(set.unchecked, kind+"s were not checked: Radar has not cached them.")
+			set.unchecked = append(set.unchecked, kind+"s were not checked: they are not loaded yet.")
 			continue
 		}
 		gvr, ok := p.discovery.GetGVRWithGroup(kind, group)
 		if !ok || !p.dynamic.IsClusterWideSynced(gvr) {
-			set.unchecked = append(set.unchecked, kind+"s were not checked: Radar has not cached them.")
+			set.unchecked = append(set.unchecked, kind+"s were not checked: they are not loaded yet.")
 			continue
 		}
 		items, err := p.dynamic.ListWatched(gvr)
 		if err != nil {
-			set.unchecked = append(set.unchecked, kind+"s were not checked: Radar has not cached them.")
+			set.unchecked = append(set.unchecked, kind+"s were not checked: they are not loaded yet.")
 			continue
 		}
 		unreadable := false
@@ -160,7 +160,7 @@ func (p *CacheProvider) admissionWebhooks(access podTemplateAccess) admissionWeb
 			set.webhooks = append(set.webhooks, webhooks...)
 		}
 		if unreadable {
-			set.unchecked = append(set.unchecked, "Some "+kind+"s are not readable by the caller and were not checked.")
+			set.unchecked = append(set.unchecked, "Some "+kind+"s could not be checked with your permissions.")
 		}
 	}
 	return set

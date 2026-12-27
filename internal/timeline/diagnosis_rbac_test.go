@@ -15,7 +15,7 @@ func TestGetDiagnosis_RecommendationsRespectRBAC(t *testing.T) {
 
 	hasNoisyTip := func(recs []string) bool {
 		for _, r := range recs {
-			if strings.Contains(r, "noisy_filter") {
+			if strings.Contains(r, "routine high-frequency noise") {
 				return true
 			}
 		}
