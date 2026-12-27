@@ -31,7 +31,7 @@ export function LogsBody({
     .map((line) => stripAnsi(line));
   const omittedLines = lines.length - visibleLines.length;
   const tail = data.logs?.tail ?? [];
-  // Producer already bounds tail (<=21 lines, <=8 KiB) and may keep head+end
+  // Producer already bounds tail (<=22 lines, <=8 KiB) and may keep head+end
   // stack frames around an omission marker; render the full bounded tail so
   // expanded views never drop the panicking goroutine/frame.
   const visibleTail = tail.map((line) => stripAnsi(line));

@@ -2,6 +2,7 @@ package context
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -45,12 +46,13 @@ const (
 // LogAnalysis pairs the bounded FilteredLogs display excerpt with pre-cap
 // diagnostic signals computed over the full redacted log stream.
 type LogAnalysis struct {
-	Filtered      FilteredLogs
-	LineTiers     []LogLineTier // parallel to Filtered.Lines (LogTierNormal for omission sentinels / fallback)
-	CrashLine     string
-	CrashLineKind string
-	CrashLineIdx  int // index of CrashLine in Filtered.Lines, or -1 if absent
-	HasDNSSymptom bool
+	Filtered         FilteredLogs
+	LineTiers        []LogLineTier // parallel to Filtered.Lines (LogTierNormal for omission sentinels / fallback)
+	CrashLine        string
+	CrashLineKind    string
+	CrashLineIdx     int // index of CrashLine in Filtered.Lines, or -1 if absent
+	HasDNSSymptom    bool
+	PreserveTailHead bool // true when Filtered.Tail starts with panic/traceback head frames
 }
 
 type logTimestampPattern struct {
@@ -61,27 +63,35 @@ type logTimestampPattern struct {
 var (
 	// Crash-class markers: runtime panics, signals, and conventionally-named
 	// exception classes ("Exception in thread ...", "Exception: ...",
-	// "KeyError:", "Caused by: ...", "(NoMethodError)"). Used to upgrade
-	// ERROR-level lines to LogTierFatal.
-	fatalCrashLogPattern = regexp.MustCompile(`(?i)(\bpanic:|\bpanicked at\b|\bFATAL\b|\bCRITICAL\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|segmentation fault|(?-i:\bException(?:\s+in\b|:)|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]|\bCaused by:\s*\S))`)
+	// "Error [ERR_MODULE_NOT_FOUND]: ...", "KeyError:", "Caused by: ...",
+	// "(NoMethodError)"). Used to upgrade ERROR-level lines to LogTierFatal.
+	fatalCrashLogPattern = regexp.MustCompile(`(?i)(\bpanic:|\bpanicked at\b|\bFATAL\b|\bCRITICAL\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|segmentation fault|(?-i:\bException(?:\s+in\b|:)|\bError\s*\[[A-Z0-9_-]+\]:|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]|\bCaused by:\s*\S))`)
 
-	// Hard process-exit crash markers (panics, Go "fatal error:", signals,
-	// segfaults) rescued even on lines whose logger declared INFO/LOG/WARN.
+	// Hard process-exit crash markers (panics, Go/Rust "fatal [runtime] error:",
+	// signals, segfaults) rescued even on lines whose logger declared INFO/LOG/WARN.
 	// Intentionally excludes bare "fatal"/"critical" prose words so INFO prose
 	// like "INFO all critical services healthy" is never promoted.
-	hardProcessExitCrashPattern = regexp.MustCompile(`(?i)\bpanic:|\bpanicked at\b|\bfatal error:|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|\bsegmentation fault\b`)
+	hardProcessExitCrashPattern     = regexp.MustCompile(`(?i)\bpanic:|\bpanicked at\b|\bfatal(?:\s+runtime)?\s+error:|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|\bsegmentation fault\b`)
+	hardProcessExitNonSignalPattern = regexp.MustCompile(`(?i)\bpanic:|\bpanicked at\b|\bfatal(?:\s+runtime)?\s+error:|\bsegmentation fault\b`)
+	signalHandlerRegistrationRe     = regexp.MustCompile(`(?i)\b(?:signal\s+handler|crash\s+signal|handlers?\b|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b`)
 
-	// Concrete exception-class and uppercase FATAL markers rescued on declared
-	// INFO/LOG/WARN lines (e.g. Airflow "INFO - ModuleNotFoundError:",
-	// supervisord "INFO gave up: app entered FATAL state",
-	// "WARN TaskSetManager: java.lang.OutOfMemoryError:", or
-	// "WARN db: failed to connect: FATAL: password authentication failed").
-	infoExceptionRescuePattern = regexp.MustCompile(`(?-i:\bFATAL\b|\bException(?:\s+in\b|:)|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)])`)
+	// Concrete exception-class and uppercase FATAL: / FATAL state markers rescued
+	// on declared INFO/LOG/WARN lines (and primary message fields of structured
+	// INFO records), e.g. Airflow "INFO - ModuleNotFoundError:", supervisord
+	// "INFO gave up: app entered FATAL state", "WARN db: ... FATAL: password auth failed",
+	// or Node "Error [ERR_MODULE_NOT_FOUND]: ...". Excludes bare `FATAL` in
+	// logger level-name lists such as `(levels: DEBUG, INFO, WARN, ERROR, FATAL)`.
+	infoExceptionRescuePattern = regexp.MustCompile(`(?-i:\bFATAL(?::|\s+state\b)|\bException(?:\s+in\b|:)|\bError\s*\[[A-Z0-9_-]+\]:|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)])`)
 
 	// Always-terminal OS failure phrases rescued on declared INFO/LOG/WARN lines
 	// and CNPG Postgres records (last-wins after traceback header, yields to
 	// ordinary ERRORs and exception markers).
-	infoOSRescuePattern = regexp.MustCompile(`(?i)\b(?:address already in use|no space left on device|cannot allocate memory|read-only file system|command not found|executable file not found|out of memory|oom-kill(?:ed)?)\b`)
+	infoOSRescuePattern       = regexp.MustCompile(`(?i)\b(?:address already in use|no space left on device|cannot allocate memory|read-only file system|command not found|executable file not found|out of memory)\b|(?:^|[\s:(\[])oom-kill(?:ed)?(?:$|[\s:)\],;.])`)
+	benignOSInfoContextRe     = regexp.MustCompile(`(?i)(?:mounted\s+as\s+read-only\s+file\s+system|oom-kill(?:ed)?\s+(?:monitor|watcher|handler)|out\s+of\s+memory\s+(?:monitor|watcher|handler)|,\s*continuing\b)`)
+	workerPrefixPattern       = regexp.MustCompile(`^((?:\([^)\n]+\)|\[[^\]\n]+\]):?\s+)`)
+	sourceLocBracketPattern   = regexp.MustCompile(`^\[[^\]\n]+\.[A-Za-z0-9_]+:\d+\]$`)
+	indentedStackFramePattern = regexp.MustCompile(`^(?:\s+at\s+\S|\t+at\s+\S|\s+File\s+"|goroutine\s+\d+\s+\[|created by\s+\S)`)
+	goStackFuncLinePattern    = regexp.MustCompile(`^(?:[A-Za-z0-9_./*-]+(?:\.\(\*?[A-Za-z0-9_]+\))?\.[A-Za-z0-9_.*\[\]]+\([^)\n]*\)(?:\s*\+0x[0-9a-fA-F]+)?|\[signal SIG[A-Z]+:.*)$`)
 
 	// Lowercase info/debug logger prefixes (e.g. Unbound
 	// "[1790720767] unbound[7:0] info: ... NXDOMAIN", syslog
@@ -110,8 +120,19 @@ var (
 
 	// Indented source-code / caret lines inside a logger-prefixed Python
 	// traceback (e.g. "[core.py:704]     self._stop()",
-	// "(APIServer pid=3686)     self._stop()", or "ERROR     x()").
-	pythonPrefixedIndentPattern = regexp.MustCompile(`(?:[\])]\s|\b(?:ERROR|WARN(?:ING)?|INFO)\s)\s{2,}`)
+	// "(APIServer pid=3686)     self._stop()", "ERROR     x()", or
+	// Python logging "ERROR -     self._stop()").
+	pythonPrefixedIndentPattern = regexp.MustCompile(`(?:[\])]\s|\b(?:ERROR|WARN(?:ING)?|INFO)(?:\s+-\s+|\s*:\s+|\s))\s{2,}`)
+
+	// Anchored Python traceback file-location frame (`File "/path.py", line 12, in fn`)
+	// after stripping any logger prefix and leading indentation.
+	pythonTracebackFilePattern = regexp.MustCompile(`^File "[^"]+", line \d+(?:, in [^\n]+)?\s*$`)
+
+	// Logger prefix immediately preceding Python traceback text (worker tags,
+	// optional asctime/ISO/vLLM timestamp with optional fractional seconds and
+	// `- logger -`, severity header, trailing vLLM timestamp, and source-location
+	// bracket), used to measure relative source indentation beyond fixed padding.
+	pythonLogHeaderPrefixPattern = regexp.MustCompile(`^(?:(?:\([^)\n]+\)|\[[^\]\n]+\]):?\s+)*(?:(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)\s+(?:-\s+[^\s-][^\n-]*?\s+-\s+)?)?(?:(?:ERROR|WARN(?:ING)?|INFO)(?:\s+-\s+|\s*:\s+|\s+))?(?:\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?(?:\[[^\]\n]+\]\s+)?`)
 
 	// Process-level fatal markers that must never be absorbed into a preceding
 	// Python destructor block even if the destructor traceback was truncated.
@@ -148,18 +169,76 @@ const (
 type lineClassification struct {
 	tier                LogLineTier
 	bareTraceback       bool
+	tracebackFrame      bool // logger-prefixed Python traceback frame/source line (`File "...", line N` or indented frame inside a traceback block)
 	delegationWrapper   bool
 	destructorHeader    bool
 	destructorNoise     bool
 	explicitFatal       bool // structured/header fatal level (Pino 60, JSON fatal, CNPG FATAL, klog F, FATAL header); exits destructor tracking
+	processExitFatal    bool // hard process-exit fatal (explicit FATAL/CRITICAL, panic:, SIGSEGV/segfault, OutOfMemoryError, hardCrashMarker)
 	hardCrashMarker     bool // rescued panic/fatal-error/signal/segfault on INFO/LOG line; beats generic ERRORs/WARNs and preserves split panic tail
-	softExceptionMarker bool // rescued concrete exception or uppercase FATAL on INFO/WARN line; first-wins over WARNs, yields to ordinary ERRORs
+	softExceptionMarker bool // rescued concrete exception or uppercase FATAL on INFO/WARN line; outranks ordinary ERRORs & WARNs
 	softOSMarker        bool // rescued always-terminal OS failure on INFO/WARN line; last-wins after traceback header, yields to ordinary ERRORs & exceptions
 	warnTrailingPhrase  bool // WARN promoted to Error tier via trailing OS phrase; does not count as an ordinary ERROR
 	trailingPhraseOnly  bool
 	dnsBackstopOnly     bool
 	exceptClause        bool
 	dnsSymptom          bool
+	authoritativeBenign bool // true when structured/header explicitly declared INFO or DEBUG
+	episodeID           int
+}
+
+func maskSingleQuotedSQL(s string) string {
+	// Mask single-quoted literals (e.g. SQL `WHERE message = 'out of memory'`)
+	// in addition to double-quoted spans without disturbing prose apostrophes
+	// like `don't` or `can't`.
+	if !strings.ContainsRune(s, '\'') {
+		return s
+	}
+	b := []byte(s)
+	for i := 0; i < len(b); i++ {
+		if b[i] != '\'' {
+			continue
+		}
+		if i > 0 && ((b[i-1] >= 'a' && b[i-1] <= 'z') || (b[i-1] >= 'A' && b[i-1] <= 'Z') || (b[i-1] >= '0' && b[i-1] <= '9')) {
+			continue
+		}
+		j := i + 1
+		for j < len(b) {
+			if b[j] == '\\' && j+1 < len(b) {
+				j += 2
+				continue
+			}
+			if b[j] == '\'' {
+				if j+1 < len(b) && b[j+1] == '\'' {
+					j += 2
+					continue
+				}
+				break
+			}
+			j++
+		}
+		if j >= len(b) {
+			break
+		}
+		for k := i + 1; k < j; k++ {
+			b[k] = ' '
+		}
+		i = j
+	}
+	return string(b)
+}
+
+func hasHardCrashSignal(text string) bool {
+	if !hardProcessExitCrashPattern.MatchString(text) {
+		return false
+	}
+	if hardProcessExitNonSignalPattern.MatchString(text) {
+		return true
+	}
+	// Bare SIGSEGV/SIGABRT/SIGBUS/SIGILL/SIGFPE mentions in signal-handler
+	// registration chatter ("Installing crash signal handlers: SIGSEGV, SIGABRT")
+	// are startup info, not process crashes.
+	return !signalHandlerRegistrationRe.MatchString(text)
 }
 
 func classifyLogLine(raw string, inTrailingWindow bool) lineClassification {
@@ -185,29 +264,35 @@ func classifyLogLine(raw string, inTrailingWindow bool) lineClassification {
 			}
 		}
 		c.explicitFatal = (detected.Source == logLevelSourceStructured || detected.Source == logLevelSourceHeader) && detected.Fatal
+		c.authoritativeBenign = (detected.Source == logLevelSourceStructured || detected.Source == logLevelSourceHeader) &&
+			(detected.Level == logLevelInfo || detected.Level == logLevelDebug) && !detected.CNPGPostgres
 		c.exceptClause = pythonExceptClausePattern.MatchString(body)
 		c.delegationWrapper = rootCauseDelegationPattern.MatchString(body)
 		c.destructorHeader = pythonDestructorHeaderPattern.MatchString(body)
-		fatalCandidate := sanitizeForKeywordLevel(body)
-		hasFatalMarker := fatalCrashLogPattern.MatchString(fatalCandidate) || standaloneExceptionClassPattern.MatchString(body)
-		hasHardProcessExit := hardProcessExitCrashPattern.MatchString(fatalCandidate)
-		hasSoftException := infoExceptionRescuePattern.MatchString(fatalCandidate)
-		hasSoftOS := infoOSRescuePattern.MatchString(fatalCandidate)
 		eligibleCrash := !c.exceptClause && !c.delegationWrapper && !c.destructorHeader
 		switch detected.Level {
 		case logLevelError:
+			fatalCandidate := sanitizeForKeywordLevel(body)
+			hasFatalMarker := fatalCrashLogPattern.MatchString(fatalCandidate) || standaloneExceptionClassPattern.MatchString(body)
 			if eligibleCrash && (detected.Fatal || hasFatalMarker) {
 				c.tier = LogTierFatal
+				c.processExitFatal = c.explicitFatal || fatalProcessExitPattern.MatchString(fatalCandidate) || strings.Contains(body, "OutOfMemoryError")
 			} else {
 				c.tier = LogTierError
 			}
 		case logLevelWarn:
-			if eligibleCrash && hasHardProcessExit {
+			sanitized := sanitizeForKeywordLevel(body)
+			rescueText := sanitized
+			if detected.Source != logLevelSourceStructured {
+				rescueText = maskSingleQuotedSQL(maskQuotedSpans(sanitized))
+			}
+			if eligibleCrash && hasHardCrashSignal(rescueText) {
 				c.tier = LogTierFatal
-			} else if eligibleCrash && hasSoftException {
+				c.processExitFatal = true
+			} else if eligibleCrash && infoExceptionRescuePattern.MatchString(rescueText) {
 				c.tier = LogTierError
 				c.softExceptionMarker = true
-			} else if eligibleCrash && hasSoftOS {
+			} else if eligibleCrash && infoOSRescuePattern.MatchString(rescueText) && !benignOSInfoContextRe.MatchString(rescueText) {
 				c.tier = LogTierError
 				c.softOSMarker = true
 			} else if inTrailingWindow && trailingOSPhrasePattern.MatchString(body) {
@@ -217,25 +302,45 @@ func classifyLogLine(raw string, inTrailingWindow bool) lineClassification {
 				c.tier = LogTierWarn
 			}
 		default:
-			// Always rescue concrete process-exit crashes (panic:, fatal error:,
-			// SIG*, Segmentation fault) regardless of declared severity; rescue
-			// concrete exception classes / uppercase FATAL and always-terminal OS
-			// failures on header-INFO/LOG lines and validated CNPG Postgres records
-			// as lower-priority soft markers (yield to real ERRORs, never fire on
-			// bare lowercase "fatal"/"critical" prose).
-			if eligibleCrash && hasHardProcessExit {
-				c.tier = LogTierError
-				c.hardCrashMarker = true
-			} else if eligibleCrash && (detected.Source != logLevelSourceStructured || detected.CNPGPostgres) && hasSoftException {
-				c.tier = LogTierError
-				c.softExceptionMarker = true
-			} else if eligibleCrash && (detected.Source != logLevelSourceStructured || detected.CNPGPostgres) && hasSoftOS {
-				c.tier = LogTierError
-				c.softOSMarker = true
-			} else if (detected.Source == logLevelSourceNone || detected.Source == logLevelSourceKeyword || detected.Level == logLevelUnknown) &&
-				inTrailingWindow && trailingOSPhrasePattern.MatchString(body) {
-				c.tier = LogTierError
-				c.trailingPhraseOnly = true
+			// Rescue concrete process-exit crashes (panic:, fatal error:, signal
+			// deaths, segfaults) on declared INFO/LOG lines and primary messages
+			// of structured INFO records; rescue concrete exception classes on
+			// console INFO/LOG, CNPG Postgres, and primary structured INFO
+			// message fields (`msg`/`message`); keep DEBUG out of soft rescues.
+			isDebug := detected.Level == logLevelDebug
+			if eligibleCrash && detected.Source == logLevelSourceStructured && detected.Level == logLevelInfo && !detected.CNPGPostgres {
+				if detected.StructuredMsg != "" {
+					msgSanitized := maskSingleQuotedSQL(maskQuotedSpans(sanitizeForKeywordLevel(detected.StructuredMsg)))
+					if hasHardCrashSignal(msgSanitized) {
+						c.tier = LogTierError
+						c.hardCrashMarker = true
+						c.processExitFatal = true
+					} else if infoExceptionRescuePattern.MatchString(msgSanitized) {
+						c.tier = LogTierError
+						c.softExceptionMarker = true
+					}
+				}
+			} else if detected.Source != logLevelSourceStructured || detected.CNPGPostgres || detected.Level == logLevelUnknown {
+				sanitized := sanitizeForKeywordLevel(body)
+				rescueText := sanitized
+				if detected.Source != logLevelSourceStructured {
+					rescueText = maskSingleQuotedSQL(maskQuotedSpans(sanitized))
+				}
+				if eligibleCrash && !isDebug && hasHardCrashSignal(rescueText) {
+					c.tier = LogTierError
+					c.hardCrashMarker = true
+					c.processExitFatal = true
+				} else if eligibleCrash && !isDebug && infoExceptionRescuePattern.MatchString(rescueText) {
+					c.tier = LogTierError
+					c.softExceptionMarker = true
+				} else if eligibleCrash && !isDebug && infoOSRescuePattern.MatchString(rescueText) && !benignOSInfoContextRe.MatchString(rescueText) {
+					c.tier = LogTierError
+					c.softOSMarker = true
+				} else if (detected.Source == logLevelSourceNone || detected.Source == logLevelSourceKeyword || detected.Level == logLevelUnknown) &&
+					inTrailingWindow && trailingOSPhrasePattern.MatchString(body) {
+					c.tier = LogTierError
+					c.trailingPhraseOnly = true
+				}
 			}
 		}
 	}
@@ -243,25 +348,191 @@ func classifyLogLine(raw string, inTrailingWindow bool) lineClassification {
 	return c
 }
 
+func isExplicitTracebackFileLine(normKey string) bool {
+	prefix := pythonLogHeaderPrefixPattern.FindString(normKey)
+	rest := strings.TrimLeft(normKey[len(prefix):], " \t")
+	return pythonTracebackFilePattern.MatchString(rest)
+}
+
+func countIndentWidth(s string) int {
+	w := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\t' {
+			w += 4
+		} else {
+			w++
+		}
+	}
+	return w
+}
+
+// tracebackPayloadIndent returns the visual whitespace width immediately before
+// the Python traceback payload (either leading line whitespace for unprefixed
+// lines or the whitespace run at the end of the logger prefix for prefixed
+// lines), plus whether a logger prefix was present.
+func tracebackPayloadIndent(normKey string) (int, bool) {
+	prefix := pythonLogHeaderPrefixPattern.FindString(normKey)
+	if prefix != "" {
+		i := len(prefix)
+		for i > 0 && (prefix[i-1] == ' ' || prefix[i-1] == '\t') {
+			i--
+		}
+		return countIndentWidth(prefix[i:]), true
+	}
+	i := 0
+	for i < len(normKey) && (normKey[i] == ' ' || normKey[i] == '\t') {
+		i++
+	}
+	return countIndentWidth(normKey[:i]), false
+}
+
+type tracebackState struct {
+	baseIndent int
+	hasPrefix  bool
+	remaining  int
+	seq        uint64
+}
+
+type tracebackTracker struct {
+	states  map[string]*tracebackState
+	nextSeq uint64
+}
+
+func (t *tracebackTracker) set(key string, baseIndent int, hasPrefix bool) {
+	if t.states == nil {
+		t.states = make(map[string]*tracebackState, 4)
+	}
+	if len(t.states) >= 16 && t.states[key] == nil {
+		var oldestKey string
+		var oldestSeq uint64
+		hasOldest := false
+		for k, v := range t.states {
+			if !hasOldest || v.seq < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.seq
+				hasOldest = true
+			}
+		}
+		if hasOldest {
+			delete(t.states, oldestKey)
+		}
+	}
+	t.nextSeq++
+	t.states[key] = &tracebackState{
+		baseIndent: baseIndent,
+		hasPrefix:  hasPrefix,
+		remaining:  80,
+		seq:        t.nextSeq,
+	}
+}
+
+func (t *tracebackTracker) apply(normKey, body string, info *lineClassification) {
+	key := extractWorkerKey(body)
+	if info.bareTraceback {
+		if info.destructorNoise || info.destructorHeader {
+			delete(t.states, key)
+			return
+		}
+		indent, hasPrefix := tracebackPayloadIndent(normKey)
+		t.set(key, indent, hasPrefix)
+		return
+	}
+	if info.destructorNoise || info.destructorHeader || info.delegationWrapper || info.hardCrashMarker || info.softExceptionMarker || info.tier == LogTierFatal {
+		delete(t.states, key)
+		return
+	}
+	if isExplicitTracebackFileLine(normKey) {
+		indent, hasPrefix := tracebackPayloadIndent(normKey)
+		if st := t.states[key]; st != nil && st.hasPrefix == hasPrefix {
+			st.remaining = 80
+		} else {
+			t.set(key, max(0, indent-2), hasPrefix)
+		}
+		if info.tier == LogTierError && !info.exceptClause {
+			info.tracebackFrame = true
+		}
+		return
+	}
+	st := t.states[key]
+	if st == nil {
+		return
+	}
+	st.remaining--
+	if st.remaining < 0 || body == "" {
+		delete(t.states, key)
+		return
+	}
+	indent, hasPrefix := tracebackPayloadIndent(normKey)
+	if hasPrefix == st.hasPrefix && indent >= st.baseIndent+2 {
+		if info.tier == LogTierError && !info.exceptClause {
+			info.tracebackFrame = true
+		}
+		return
+	}
+	delete(t.states, key)
+}
+
 func isPythonTracebackFrameLine(raw, body string) bool {
-	if strings.Contains(body, `File "`) && strings.Contains(body, ", line ") {
+	normKey := normalizeLogLine(raw).key
+	if isExplicitTracebackFileLine(normKey) {
 		return true
 	}
-	normKey := normalizeLogLine(raw).key
 	if strings.HasPrefix(normKey, "  ") || strings.HasPrefix(normKey, "\t") {
 		return true
 	}
 	return pythonPrefixedIndentPattern.MatchString(body)
 }
 
+func isStackContextLine(cleanRaw, body string) bool {
+	if !isPythonTracebackFrameLine(cleanRaw, body) {
+		return false
+	}
+	if strings.Contains(body, `File "`) {
+		return true
+	}
+	// Do not treat ordinary uvicorn/FastAPI/vLLM/loguru INFO/DEBUG lines
+	// (e.g. `INFO:     Started server process [1]`, `(APIServer pid=1) INFO:     ...`,
+	// or `INFO     msg`) as traceback frames outside an open destructor block.
+	d := detectLogLevel(cleanRaw)
+	return !(d.Source == logLevelSourceHeader && (d.Level == logLevelInfo || d.Level == logLevelDebug))
+}
+
 // destructorTracker tracks Python "Exception ignored in:" shutdown destructor
-// blocks in a single forward pass over raw (unfiltered) lines with O(1) memory,
-// downgrading suppressed lines to LogTierWarn so they never outrank real
-// Fatal/Error lines during tiered selection or multi-pod bundle capping.
-type destructorTracker struct {
-	inDestructor  bool
+// blocks per worker/rank prefix in a single forward pass over raw (unfiltered)
+// lines with bounded O(1) memory, downgrading suppressed lines to LogTierWarn
+// so interleaved multi-process workers (e.g. vLLM/PyTorch `[rank0]:`/`[rank1]:`
+// or `(Worker pid=5051)`/`(Worker pid=5052)`) never swallow another worker's
+// real crash or prematurely end another worker's destructor block.
+type destructorState struct {
 	seenTraceback bool
 	remaining     int
+	seq           uint64
+}
+
+type destructorTracker struct {
+	states  map[string]*destructorState
+	nextSeq uint64
+}
+
+func extractWorkerKey(body string) string {
+	m := workerPrefixPattern.FindStringSubmatch(body)
+	if m == nil {
+		return ""
+	}
+	tag := strings.TrimSpace(m[1])
+	// Exclude changing per-line bracketed timestamps (`[2026-09-29 ...]`,
+	// `[1790720767]`) and source-location tags (`[core.py:704]`) so lines from
+	// the same destructor block keep sharing key "".
+	if len(tag) >= 2 && tag[0] == '[' {
+		inner := tag[1:]
+		if len(inner) > 0 && inner[0] >= '0' && inner[0] <= '9' {
+			return ""
+		}
+		if sourceLocBracketPattern.MatchString(strings.TrimSuffix(tag, ":")) {
+			return ""
+		}
+	}
+	return tag
 }
 
 func (d *destructorTracker) apply(raw string, info *lineClassification) {
@@ -271,40 +542,63 @@ func (d *destructorTracker) apply(raw string, info *lineClassification) {
 			info.tier = LogTierWarn
 		}
 	}
-	if info.destructorHeader {
-		suppress()
-		d.inDestructor = true
-		d.seenTraceback = false
-		d.remaining = 40
-		return
-	}
-	if !d.inDestructor {
-		return
-	}
 	cleanRaw := stripANSI(raw)
 	body := strings.TrimSpace(normalizeLogLine(cleanRaw).key)
-	d.remaining--
-	if d.remaining < 0 || body == "" {
-		d.inDestructor = false
+	key := extractWorkerKey(body)
+	if info.destructorHeader {
+		suppress()
+		if d.states == nil {
+			d.states = make(map[string]*destructorState, 4)
+		}
+		if len(d.states) >= 16 && d.states[key] == nil {
+			// Deterministically evict the oldest active key (including key "").
+			var oldestKey string
+			var oldestSeq uint64
+			hasOldest := false
+			for k, v := range d.states {
+				if !hasOldest || v.seq < oldestSeq {
+					oldestKey = k
+					oldestSeq = v.seq
+					hasOldest = true
+				}
+			}
+			if hasOldest {
+				delete(d.states, oldestKey)
+			}
+		}
+		d.nextSeq++
+		d.states[key] = &destructorState{remaining: 40, seq: d.nextSeq}
+		return
+	}
+	if len(d.states) == 0 {
+		return
+	}
+	st := d.states[key]
+	if st == nil {
+		return
+	}
+	st.remaining--
+	if st.remaining < 0 || body == "" {
+		delete(d.states, key)
 		return
 	}
 	// Never absorb an independent process-exit fatal (panic/FATAL/SIG*/klog F,
 	// structured Pino 60 / JSON fatal / CNPG FATAL) or a delegation wrapper into
 	// a preceding destructor block.
 	if info.delegationWrapper || info.explicitFatal || fatalProcessExitPattern.MatchString(body) {
-		d.inDestructor = false
+		delete(d.states, key)
 		return
 	}
-	if !d.seenTraceback {
+	if !st.seenTraceback {
 		if info.bareTraceback {
 			suppress()
-			d.seenTraceback = true
+			st.seenTraceback = true
 			return
 		}
 		if info.tier == LogTierFatal {
 			suppress()
 		}
-		d.inDestructor = false
+		delete(d.states, key)
 		return
 	}
 	if isPythonTracebackFrameLine(cleanRaw, body) {
@@ -312,7 +606,7 @@ func (d *destructorTracker) apply(raw string, info *lineClassification) {
 		return
 	}
 	suppress()
-	d.inDestructor = false
+	delete(d.states, key)
 }
 
 // LineHasDNSSymptom reports whether a single redacted log line or event text
@@ -321,7 +615,7 @@ func (d *destructorTracker) apply(raw string, info *lineClassification) {
 // server query logs (such as healthy CoreDNS NXDOMAIN access logs) and
 // successful lookup logs.
 func LineHasDNSSymptom(line string, matched bool) bool {
-	body := strings.TrimSpace(normalizeLogLine(line).key)
+	body := strings.TrimSpace(normalizeLogLine(stripANSI(line)).key)
 	if body == "" {
 		return false
 	}
@@ -333,16 +627,19 @@ func LineHasDNSSymptom(line string, matched bool) bool {
 		return true
 	}
 	if strings.Contains(low, "lookup ") && strings.Contains(low, ".svc") {
-		if matched ||
-			strings.Contains(low, "i/o timeout") ||
-			strings.Contains(low, "timed out") ||
-			strings.Contains(low, "timeout") ||
-			strings.Contains(low, "refused") ||
-			strings.Contains(low, "failed") ||
-			strings.Contains(low, "error") ||
-			strings.Contains(low, "cannot") ||
-			strings.Contains(low, "can't") ||
-			strings.Contains(low, "unable") {
+		if matched {
+			return true
+		}
+		sanitizedLow := strings.ToLower(sanitizeForKeywordLevel(body))
+		if strings.Contains(sanitizedLow, "i/o timeout") ||
+			strings.Contains(sanitizedLow, "timed out") ||
+			strings.Contains(sanitizedLow, "refused") ||
+			strings.Contains(sanitizedLow, "failed") ||
+			strings.Contains(sanitizedLow, "error") ||
+			strings.Contains(sanitizedLow, "cannot") ||
+			strings.Contains(sanitizedLow, "can't") ||
+			strings.Contains(sanitizedLow, "unable") ||
+			strings.Contains(sanitizedLow, "nxdomain") {
 			return true
 		}
 	}
@@ -365,16 +662,23 @@ func LineHasDNSSymptom(line string, matched bool) bool {
 // IsOmittedLogSentinel reports whether line is an omission placeholder inserted
 // between non-contiguous log segments.
 func IsOmittedLogSentinel(line string) bool {
-	return strings.HasPrefix(line, "... (") && strings.HasSuffix(line, " lines omitted) ...")
+	return OmittedLogSentinelCount(line) > 0
 }
 
 // OmittedLogSentinelCount parses the omitted line count from a sentinel
 // produced by FilterLogs/AnalyzeLogs, returning 0 if line is not a sentinel.
+// Digits are capped at 9 so counts never overflow int64 or exceed the 36-byte
+// sentinel budget.
 func OmittedLogSentinelCount(line string) int {
-	if !IsOmittedLogSentinel(line) {
+	const prefix = "... ("
+	const suffix = " lines omitted) ..."
+	if !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, suffix) {
 		return 0
 	}
-	mid := strings.TrimSuffix(strings.TrimPrefix(line, "... ("), " lines omitted) ...")
+	mid := line[len(prefix) : len(line)-len(suffix)]
+	if mid == "" || len(mid) > 9 {
+		return 0
+	}
 	n := 0
 	for i := 0; i < len(mid); i++ {
 		if mid[i] < '0' || mid[i] > '9' {
@@ -417,29 +721,44 @@ func AnalyzeLogs(rawLogs string) LogAnalysis {
 	totalLines := countLogLines(rawLogs)
 	allLines := splitLogLines(redactLog(rawLogs))
 
-	// Determine the trailing suffix where bare OS/network phrases are eligible
-	// as terminal crash evidence (not followed by ordinary non-frame output
-	// that would indicate a recovered startup retry, e.g. "waiting for db:
-	// connection refused" -> "connected" -> "Migration failed").
+	// Determine the trailing suffix where bare OS/network/DNS phrases are
+	// eligible as terminal crash evidence (not followed by ordinary non-frame
+	// output that would indicate a recovered startup retry, e.g. "waiting for
+	// db: connection refused" -> "connected" -> "Migration failed").
 	trailingPhraseFloor := len(allLines)
+	trailingMatchedOnlyFloor := len(allLines)
+	seenNormalAfterFloor := false
 	for i := len(allLines) - 1; i >= 0; i-- {
 		cleanLine := stripANSI(allLines[i])
 		body := strings.TrimSpace(normalizeLogLine(cleanLine).key)
 		if body == "" {
 			continue
 		}
-		if isPythonTracebackFrameLine(cleanLine, body) {
-			trailingPhraseFloor = i
+		if isStackContextLine(cleanLine, body) {
+			if !seenNormalAfterFloor {
+				trailingPhraseFloor = i
+			}
+			trailingMatchedOnlyFloor = i
 			continue
 		}
-		if trailingOSPhrasePattern.MatchString(body) {
-			detected := detectLogLevel(cleanLine)
-			if detected.Level == logLevelError || detected.Level == logLevelWarn ||
-				detected.Level == logLevelUnknown ||
-				detected.Source == logLevelSourceNone || detected.Source == logLevelSourceKeyword {
+		detected := detectLogLevel(cleanLine)
+		isNonBenign := detected.Level == logLevelError || detected.Level == logLevelWarn ||
+			detected.Level == logLevelUnknown ||
+			detected.Source == logLevelSourceNone || detected.Source == logLevelSourceKeyword
+		if isNonBenign && (trailingOSPhrasePattern.MatchString(body) || LineHasDNSSymptom(body, false)) {
+			if !seenNormalAfterFloor {
 				trailingPhraseFloor = i
-				continue
 			}
+			trailingMatchedOnlyFloor = i
+			continue
+		}
+		if detected.Level == logLevelError || detected.Level == logLevelWarn {
+			// A trailing WARN/ERROR (e.g. "WARN shutting down") does not count
+			// as recovery after an unprefixed DNS line, though it stops bare
+			// OS-phrase promotion of lines before it.
+			seenNormalAfterFloor = true
+			trailingMatchedOnlyFloor = i
+			continue
 		}
 		break
 	}
@@ -453,24 +772,76 @@ func AnalyzeLogs(rawLogs string) LogAnalysis {
 		hasEligibleTrailingPhrase bool
 		hasDNSSymptom             bool
 		destructor                destructorTracker
+		tracebacks                tracebackTracker
+		episodeID                 int
+		healthyStreak             int
+		lastSignalTS              time.Time
+		hasSignalTS               bool
+		seenSignal                bool
 	)
 	trailingWindowStart := max(0, len(allLines)-recentTailPhraseWindow)
 	for i, line := range allLines {
 		eligibleTrailingPhrase := i >= trailingWindowStart && i >= trailingPhraseFloor
 		info := classifyLogLine(line, eligibleTrailingPhrase)
 		destructor.apply(line, &info)
-		// Only count DNS symptoms from matched warning/error lines or lines in
-		// the trailing window so early recovered startup retries do not trigger
-		// phantom DNS failure warnings. Ensure any unprefixed trailing DNS
-		// failure (e.g. nslookup NXDOMAIN before a trailing WARN) also enters
-		// matched lines without altering explicit WARN/ERROR lines or turning
-		// recovered retries into crashCause.
-		if info.dnsSymptom && (info.tier >= LogTierWarn || i >= trailingWindowStart) {
+		// Segment crashes into episodes separated by sustained healthy normal
+		// traffic (>= 50 non-frame normal lines, or >= 5 non-frame normal lines
+		// spanning a >60s timestamp gap) so an earlier recovered startup retry
+		// or handled request exception never hijacks crashCause when tail_lines
+		// grows, while a single INFO line between a root cause and a later NCCL
+		// timeout stays in the same episode.
+		cleanLine := stripANSI(line)
+		norm := normalizeLogLine(cleanLine)
+		trimmedBody := strings.TrimSpace(norm.key)
+		tracebacks.apply(norm.key, trimmedBody, &info)
+		isCrashSignal := (info.tier >= LogTierError || info.bareTraceback || info.hardCrashMarker || info.softExceptionMarker) &&
+			!info.destructorNoise && !info.exceptClause && !info.delegationWrapper && !info.tracebackFrame &&
+			!info.warnTrailingPhrase && !info.dnsBackstopOnly && !info.softOSMarker
+		if isCrashSignal {
+			if seenSignal && (healthyStreak >= 50 || (healthyStreak >= 5 && hasSignalTS && norm.hasTimestamp && norm.timestamp.Sub(lastSignalTS) > 60*time.Second)) {
+				episodeID++
+			}
+			info.episodeID = episodeID
+			healthyStreak = 0
+			seenSignal = true
+			if norm.hasTimestamp {
+				lastSignalTS = norm.timestamp
+				hasSignalTS = true
+			}
+		} else if info.delegationWrapper {
+			info.episodeID = episodeID
+			healthyStreak = 0
+			seenSignal = true
+			if norm.hasTimestamp {
+				lastSignalTS = norm.timestamp
+				hasSignalTS = true
+			}
+		} else if info.tier >= LogTierWarn {
+			info.episodeID = episodeID
+		} else if trimmedBody != "" && !isStackContextLine(cleanLine, trimmedBody) && !indentedStackFramePattern.MatchString(norm.key) && !goStackFuncLinePattern.MatchString(trimmedBody) {
+			healthyStreak++
+		}
+		// Only count DNS symptoms from matched warning/error lines or unprefixed
+		// terminal DNS lines (not authoritative INFO/DEBUG lines and not
+		// recovered startup retries followed by ordinary output).
+		if info.dnsSymptom && (info.tier >= LogTierWarn || (!info.authoritativeBenign && i >= trailingWindowStart && i >= trailingMatchedOnlyFloor)) {
 			hasDNSSymptom = true
 			if info.tier == LogTierNormal {
 				info.tier = LogTierError
 				info.trailingPhraseOnly = true
 				info.dnsBackstopOnly = !eligibleTrailingPhrase
+				if !info.dnsBackstopOnly {
+					if seenSignal && (healthyStreak >= 50 || (healthyStreak >= 5 && hasSignalTS && norm.hasTimestamp && norm.timestamp.Sub(lastSignalTS) > 60*time.Second)) {
+						episodeID++
+					}
+					healthyStreak = 0
+					seenSignal = true
+					if norm.hasTimestamp {
+						lastSignalTS = norm.timestamp
+						hasSignalTS = true
+					}
+				}
+				info.episodeID = episodeID
 			}
 		}
 		if info.tier >= LogTierWarn {
@@ -543,8 +914,15 @@ func AnalyzeLogs(rawLogs string) LogAnalysis {
 	lines, lineTiers, crashLineIdx := renderTieredRuns(runs, crashRunIdx, dnsPinIdx)
 
 	var tail []string
+	preserveHead := false
 	if lastMatchedRawIdx < len(allLines)-1 {
-		preserveHead := lastMatchedInfo.tier == LogTierFatal || lastMatchedInfo.bareTraceback || lastMatchedInfo.hardCrashMarker || lastMatchedInfo.softExceptionMarker
+		preserveHead = lastMatchedInfo.tier == LogTierFatal || lastMatchedInfo.bareTraceback || lastMatchedInfo.hardCrashMarker || lastMatchedInfo.softExceptionMarker
+		if !preserveHead && lastMatchedInfo.tier == LogTierError {
+			nextBody := normalizeLogLine(stripANSI(allLines[lastMatchedRawIdx+1])).key
+			if indentedStackFramePattern.MatchString(nextBody) {
+				preserveHead = true
+			}
+		}
 		tail = buildTrailingTail(allLines[lastMatchedRawIdx+1:], preserveHead)
 	}
 
@@ -556,11 +934,12 @@ func AnalyzeLogs(rawLogs string) LogAnalysis {
 			MatchedLines: len(matched),
 			Fallback:     false,
 		},
-		LineTiers:     lineTiers,
-		CrashLine:     crashLine,
-		CrashLineKind: crashKind,
-		CrashLineIdx:  crashLineIdx,
-		HasDNSSymptom: hasDNSSymptom,
+		LineTiers:        lineTiers,
+		CrashLine:        crashLine,
+		CrashLineKind:    crashKind,
+		CrashLineIdx:     crashLineIdx,
+		HasDNSSymptom:    hasDNSSymptom,
+		PreserveTailHead: preserveHead && len(tail) > 0,
 	}
 }
 
@@ -578,6 +957,7 @@ func buildTrailingTail(trailingRaw []string, preserveHead bool) []string {
 		suffixCount   int
 		totalRuns     int
 		totalRawLines int
+		totalBytes    int
 	)
 	emitRun := func(run deduplicatedLogRun) {
 		if preserveHead && len(headRuns) < tailHeadLines {
@@ -589,6 +969,7 @@ func buildTrailingTail(trailingRaw []string, preserveHead bool) []string {
 		}
 		totalRuns++
 		totalRawLines += run.occurrences
+		totalBytes += len(run.text) + 1
 	}
 
 	first := normalizeLogLine(trailingRaw[0])
@@ -618,7 +999,7 @@ func buildTrailingTail(trailingRaw []string, preserveHead bool) []string {
 		suffixRuns[i] = suffixRing[(startSlot+i)%fallbackLines]
 	}
 
-	if preserveHead && totalRuns > fallbackLines {
+	if preserveHead && (totalRuns > fallbackLines || totalBytes > maxTailBytes) {
 		var head []string
 		headBytes := 0
 		headBudget := maxTailBytes / 2
@@ -633,14 +1014,22 @@ func buildTrailingTail(trailingRaw []string, preserveHead bool) []string {
 			headKeptLines += run.occurrences
 		}
 
-		// Candidate end runs are the last tailEndLines of suffixRuns.
+		// Candidate end runs are the last tailEndLines of suffixRuns, excluding
+		// any runs already included in head when totalRuns <= fallbackLines.
 		endCandidates := suffixRuns
+		if totalRuns <= fallbackLines {
+			if len(head) < len(endCandidates) {
+				endCandidates = endCandidates[len(head):]
+			} else {
+				endCandidates = nil
+			}
+		}
 		if len(endCandidates) > tailEndLines {
 			endCandidates = endCandidates[len(endCandidates)-tailEndLines:]
 		}
 		var end []string
 		endBytes := 0
-		// Reserve space for up to two omission markers (middle + optional trailing).
+		// Reserve space for up to two omission markers (middle/leading + optional trailing).
 		endBudget := maxTailBytes - headBytes - 72
 		endKeptLines := 0
 		omittedAfterEnd := 0
@@ -668,7 +1057,7 @@ func buildTrailingTail(trailingRaw []string, preserveHead bool) []string {
 		out := make([]string, 0, len(head)+2+len(end))
 		out = append(out, head...)
 		middleOmitted := totalRawLines - headKeptLines - endKeptLines - omittedAfterEnd
-		if middleOmitted > 0 && len(head) > 0 {
+		if middleOmitted > 0 {
 			if len(end) > 0 {
 				out = append(out, fmt.Sprintf("... (%d lines omitted) ...", middleOmitted))
 			} else {
@@ -686,16 +1075,20 @@ func buildTrailingTail(trailingRaw []string, preserveHead bool) []string {
 
 	// Enforce maxTailBytes as a contiguous suffix so huge unmatched JSON blobs
 	// cannot turn a small matched get_pod_logs response into a multi-megabyte
-	// payload or silently join non-adjacent lines. If trailing line(s)
-	// themselves exceed maxTailBytes, append an explicit omission marker.
+	// payload or silently join non-adjacent lines. Prepend/append explicit
+	// omission markers whenever lines were dropped before or after kept runs.
 	var kept []string
 	usedBytes := 0
+	keptLines := 0
 	omittedAfter := 0
 	for i := len(suffixRuns) - 1; i >= 0; i-- {
 		lineBytes := len(suffixRuns[i].text) + 1
 		reserve := 0
 		if omittedAfter > 0 {
-			reserve = 36
+			reserve += 36
+		}
+		if totalRawLines > keptLines+suffixRuns[i].occurrences+omittedAfter {
+			reserve += 36
 		}
 		if usedBytes+lineBytes+reserve > maxTailBytes {
 			if len(kept) == 0 {
@@ -706,18 +1099,25 @@ func buildTrailingTail(trailingRaw []string, preserveHead bool) []string {
 		}
 		kept = append(kept, suffixRuns[i].text)
 		usedBytes += lineBytes
+		keptLines += suffixRuns[i].occurrences
 	}
 	if len(kept) == 0 {
-		if omittedAfter > 0 {
-			return []string{fmt.Sprintf("... (%d lines omitted) ...", omittedAfter)}
+		if totalRawLines > 0 {
+			return []string{fmt.Sprintf("... (%d lines omitted) ...", totalRawLines)}
 		}
 		return nil
 	}
 	slices.Reverse(kept)
-	if omittedAfter > 0 {
-		kept = append(kept, fmt.Sprintf("... (%d lines omitted) ...", omittedAfter))
+	omittedBefore := totalRawLines - keptLines - omittedAfter
+	out := make([]string, 0, len(kept)+2)
+	if omittedBefore > 0 {
+		out = append(out, fmt.Sprintf("... (%d lines omitted) ...", omittedBefore))
 	}
-	return kept
+	out = append(out, kept...)
+	if omittedAfter > 0 {
+		out = append(out, fmt.Sprintf("... (%d lines omitted) ...", omittedAfter))
+	}
+	return out
 }
 
 type classifiedLogRun struct {
@@ -750,14 +1150,24 @@ func deduplicateClassifiedRuns(lines []string, infos []lineClassification) []cla
 			last = current
 			count++
 			// Preserve crash eligibility if a later occurrence in the merged
-			// run is eligible (e.g. an earlier DNS-backstop retry repeated at
-			// the terminal crash position).
+			// run is eligible (e.g. an earlier destructor-suppressed exception
+			// or DNS-backstop retry repeated as a real terminal crash).
+			firstInfo.destructorNoise = firstInfo.destructorNoise && infos[i].destructorNoise
+			firstInfo.destructorHeader = firstInfo.destructorHeader && infos[i].destructorHeader
+			firstInfo.delegationWrapper = firstInfo.delegationWrapper && infos[i].delegationWrapper
+			firstInfo.tracebackFrame = firstInfo.tracebackFrame && infos[i].tracebackFrame
+			firstInfo.exceptClause = firstInfo.exceptClause && infos[i].exceptClause
+			firstInfo.explicitFatal = firstInfo.explicitFatal || infos[i].explicitFatal
+			firstInfo.processExitFatal = firstInfo.processExitFatal || infos[i].processExitFatal
 			firstInfo.dnsBackstopOnly = firstInfo.dnsBackstopOnly && infos[i].dnsBackstopOnly
 			firstInfo.trailingPhraseOnly = firstInfo.trailingPhraseOnly && infos[i].trailingPhraseOnly
 			firstInfo.hardCrashMarker = firstInfo.hardCrashMarker || infos[i].hardCrashMarker
 			firstInfo.softExceptionMarker = firstInfo.softExceptionMarker || infos[i].softExceptionMarker
 			firstInfo.softOSMarker = firstInfo.softOSMarker || infos[i].softOSMarker
 			firstInfo.warnTrailingPhrase = firstInfo.warnTrailingPhrase || infos[i].warnTrailingPhrase
+			if infos[i].episodeID > firstInfo.episodeID {
+				firstInfo.episodeID = infos[i].episodeID
+			}
 			if infos[i].tier > firstInfo.tier {
 				firstInfo.tier = infos[i].tier
 			}
@@ -774,52 +1184,132 @@ func deduplicateClassifiedRuns(lines []string, infos []lineClassification) []cla
 }
 
 func selectCrashRun(runs []classifiedLogRun) (int, string) {
-	headerIdx := -1
+	// Determine the final episode that owns crashCause:
+	// - A bare traceback header preceding a delegation wrapper (e.g. vLLM's
+	//   `(APIServer) Traceback (most recent call last):` right before
+	//   `RuntimeError: Engine core initialization failed. See root cause above.`)
+	//   belongs to the wrapper and must not open a new episode that drops the
+	//   worker's earlier root cause.
+	// - A hard process-exit fatal (explicit FATAL/CRITICAL, panic:, SIGSEGV,
+	//   OutOfMemoryError, hardCrashMarker) is only superseded by a later
+	//   episode's fatal, rescued exception, or non-wrapper traceback — never by
+	//   trailing shutdown plain ERRORs, WARNs, or cleanup OS phrases.
+	// - An app-level exception on an ordinary ERROR line (e.g. recovered
+	//   `ERROR handled ValueError: bad request`) can be superseded by a later
+	//   episode's terminal error or OS phrase after sustained healthy serving.
+	lastAnyEp, lastConcreteEp := -1, -1
+	sawProcessExitFatal, wrapperAfter := false, false
+	for i := len(runs) - 1; i >= 0; i-- {
+		run := runs[i]
+		line := strings.TrimSpace(run.text)
+		if line == "" || IsOmittedLogSentinel(line) || run.info.exceptClause || run.info.destructorNoise || run.info.tracebackFrame {
+			continue
+		}
+		if run.info.delegationWrapper {
+			wrapperAfter = true
+			continue
+		}
+		if run.info.warnTrailingPhrase || run.info.dnsBackstopOnly || run.info.softOSMarker {
+			continue
+		}
+		if run.info.bareTraceback {
+			if !wrapperAfter {
+				lastConcreteEp = max(lastConcreteEp, run.info.episodeID)
+				lastAnyEp = max(lastAnyEp, run.info.episodeID)
+			}
+			continue
+		}
+		if run.info.tier >= LogTierError || run.info.hardCrashMarker || run.info.softExceptionMarker {
+			wrapperAfter = false
+		}
+		if run.info.processExitFatal {
+			sawProcessExitFatal = true
+			lastConcreteEp = max(lastConcreteEp, run.info.episodeID)
+			lastAnyEp = max(lastAnyEp, run.info.episodeID)
+			continue
+		}
+		if run.info.tier == LogTierFatal || run.info.softExceptionMarker {
+			lastConcreteEp = max(lastConcreteEp, run.info.episodeID)
+			lastAnyEp = max(lastAnyEp, run.info.episodeID)
+			continue
+		}
+		if run.info.tier >= LogTierError {
+			lastAnyEp = max(lastAnyEp, run.info.episodeID)
+		}
+	}
+	finalCrashEpisode := lastAnyEp
+	if sawProcessExitFatal {
+		finalCrashEpisode = lastConcreteEp
+	}
+
+	fatalIdx := -1
+	lastHeaderIdx := -1
 	lastWrapperIdx := -1
 	firstHardCrashMarkerIdx := -1
 	firstSoftExceptionIdx := -1
+	postHeaderSoftExceptionIdx := -1
 	lastSoftOSIdx := -1
 	lastOrdinaryErrorIdx := -1
+
 	for i, run := range runs {
 		line := strings.TrimSpace(run.text)
 		if line == "" || IsOmittedLogSentinel(line) {
 			continue
 		}
+		inFinalEpisode := finalCrashEpisode < 0 || run.info.episodeID == finalCrashEpisode
 		if run.info.bareTraceback {
-			if headerIdx < 0 && !run.info.destructorNoise {
-				headerIdx = i
+			if !run.info.destructorNoise && inFinalEpisode {
+				lastHeaderIdx = i
+				postHeaderSoftExceptionIdx = -1
 			}
 			continue
 		}
-		if run.info.exceptClause || run.info.destructorNoise {
+		if run.info.exceptClause || run.info.destructorNoise || run.info.tracebackFrame {
 			continue
 		}
 		if run.info.delegationWrapper {
-			lastWrapperIdx = i
+			if inFinalEpisode {
+				lastWrapperIdx = i
+			}
 			continue
 		}
 		if run.info.tier == LogTierFatal {
-			return i, CrashLineFatalPattern
+			if inFinalEpisode && fatalIdx < 0 {
+				fatalIdx = i
+			}
+			continue
 		}
 		if run.info.hardCrashMarker {
-			if firstHardCrashMarkerIdx < 0 {
+			if inFinalEpisode && firstHardCrashMarkerIdx < 0 {
 				firstHardCrashMarkerIdx = i
 			}
 			continue
 		}
 		if run.info.softExceptionMarker {
-			if firstSoftExceptionIdx < 0 {
-				firstSoftExceptionIdx = i
+			if inFinalEpisode {
+				if firstSoftExceptionIdx < 0 {
+					firstSoftExceptionIdx = i
+				}
+				if lastHeaderIdx >= 0 && i > lastHeaderIdx && postHeaderSoftExceptionIdx < 0 {
+					postHeaderSoftExceptionIdx = i
+				}
 			}
 			continue
 		}
 		if run.info.softOSMarker {
-			lastSoftOSIdx = i
+			if inFinalEpisode {
+				lastSoftOSIdx = i
+			}
 			continue
 		}
 		if run.info.tier >= LogTierError && !run.info.dnsBackstopOnly && !run.info.trailingPhraseOnly && !run.info.warnTrailingPhrase {
-			lastOrdinaryErrorIdx = i
+			if inFinalEpisode {
+				lastOrdinaryErrorIdx = i
+			}
 		}
+	}
+	if fatalIdx >= 0 {
+		return fatalIdx, CrashLineFatalPattern
 	}
 	if firstHardCrashMarkerIdx >= 0 {
 		// Rescued hard process-exit crashes on declared-INFO/LOG lines (e.g.
@@ -828,17 +1318,30 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 		// delegation wrappers without claiming fatal_pattern.
 		return firstHardCrashMarkerIdx, CrashLineLastMatchedLine
 	}
-	hasOrdinaryErrorAfterHeader := lastOrdinaryErrorIdx > headerIdx
-	if firstSoftExceptionIdx >= 0 && !hasOrdinaryErrorAfterHeader {
+	// Rescued concrete exception classes / FATAL: on WARN/INFO/structured-INFO
+	// lines outrank ordinary ERRORs and delegation wrappers. When a bare
+	// traceback header is present, require the rescued exception to follow the
+	// latest traceback header so stale pre-traceback warnings never override a
+	// post-traceback exception or hide traceback_header_only.
+	if lastHeaderIdx >= 0 {
+		if postHeaderSoftExceptionIdx >= 0 {
+			return postHeaderSoftExceptionIdx, CrashLineLastMatchedLine
+		}
+	} else if firstSoftExceptionIdx >= 0 {
 		return firstSoftExceptionIdx, CrashLineLastMatchedLine
 	}
+
+	hasOrdinaryErrorAfterHeader := lastOrdinaryErrorIdx > lastHeaderIdx
 	if lastWrapperIdx >= 0 {
 		// A concrete Error-tier line after the delegation wrapper still wins,
 		// but trailing shutdown warnings, promoted WARN phrases, soft INFO
 		// rescues, and destructor blocks must not displace the wrapper.
-		stop := max(headerIdx, lastWrapperIdx)
+		stop := max(lastHeaderIdx, lastWrapperIdx)
 		for i := len(runs) - 1; i > stop; i-- {
-			if runs[i].info.exceptClause || runs[i].info.delegationWrapper || runs[i].info.bareTraceback || runs[i].info.destructorNoise || runs[i].info.dnsBackstopOnly || runs[i].info.trailingPhraseOnly || runs[i].info.warnTrailingPhrase || runs[i].info.softExceptionMarker || runs[i].info.softOSMarker {
+			if finalCrashEpisode >= 0 && runs[i].info.episodeID != finalCrashEpisode {
+				continue
+			}
+			if runs[i].info.exceptClause || runs[i].info.delegationWrapper || runs[i].info.bareTraceback || runs[i].info.tracebackFrame || runs[i].info.destructorNoise || runs[i].info.dnsBackstopOnly || runs[i].info.trailingPhraseOnly || runs[i].info.warnTrailingPhrase || runs[i].info.softExceptionMarker || runs[i].info.softOSMarker {
 				continue
 			}
 			if runs[i].info.tier < LogTierError {
@@ -851,11 +1354,14 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 		}
 		return lastWrapperIdx, CrashLineLastMatchedLine
 	}
-	if !hasOrdinaryErrorAfterHeader && lastSoftOSIdx > headerIdx {
+	if !hasOrdinaryErrorAfterHeader && lastSoftOSIdx > lastHeaderIdx {
 		return lastSoftOSIdx, CrashLineLastMatchedLine
 	}
-	for i := len(runs) - 1; i > headerIdx; i-- {
-		if runs[i].info.exceptClause || runs[i].info.bareTraceback || runs[i].info.destructorNoise || runs[i].info.dnsBackstopOnly {
+	for i := len(runs) - 1; i > lastHeaderIdx; i-- {
+		if finalCrashEpisode >= 0 && runs[i].info.episodeID != finalCrashEpisode {
+			continue
+		}
+		if runs[i].info.exceptClause || runs[i].info.bareTraceback || runs[i].info.tracebackFrame || runs[i].info.destructorNoise || runs[i].info.dnsBackstopOnly {
 			continue
 		}
 		// When a real ordinary ERROR exists after any traceback header, do not
@@ -868,11 +1374,15 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 		if line != "" && !IsOmittedLogSentinel(line) {
 			// If the latest match is only a trailing bare OS/network phrase
 			// (e.g. shutdown telemetry "connection refused"), prefer an earlier
-			// structured Error-tier line when one exists so shutdown noise
-			// never hides a real ERROR; phrases still outrank earlier WARNs.
-			if runs[i].info.trailingPhraseOnly {
-				for j := i - 1; j > headerIdx; j-- {
-					if runs[j].info.exceptClause || runs[j].info.bareTraceback || runs[j].info.destructorNoise || runs[j].info.delegationWrapper || runs[j].info.trailingPhraseOnly || runs[j].info.warnTrailingPhrase || runs[j].info.softExceptionMarker || runs[j].info.softOSMarker {
+			// structured Error-tier line in the same episode so shutdown noise
+			// never hides a real ERROR; phrases still outrank earlier WARNs and
+			// earlier recovered episodes.
+			if runs[i].info.trailingPhraseOnly || runs[i].info.warnTrailingPhrase {
+				for j := i - 1; j > lastHeaderIdx; j-- {
+					if finalCrashEpisode >= 0 && runs[j].info.episodeID != finalCrashEpisode {
+						continue
+					}
+					if runs[j].info.exceptClause || runs[j].info.bareTraceback || runs[j].info.tracebackFrame || runs[j].info.destructorNoise || runs[j].info.delegationWrapper || runs[j].info.trailingPhraseOnly || runs[j].info.warnTrailingPhrase || runs[j].info.softExceptionMarker || runs[j].info.softOSMarker {
 						continue
 					}
 					if runs[j].info.tier < LogTierError {
@@ -887,8 +1397,8 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 			return i, CrashLineLastMatchedLine
 		}
 	}
-	if headerIdx >= 0 {
-		return headerIdx, CrashLineHeaderOnly
+	if lastHeaderIdx >= 0 {
+		return lastHeaderIdx, CrashLineHeaderOnly
 	}
 	for i := len(runs) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(runs[i].text)
@@ -918,21 +1428,39 @@ func selectCrashFromLines(lines []string, unfiltered bool) (string, string, int)
 		return "", "", -1
 	}
 	var destructor destructorTracker
-	runs := make([]classifiedLogRun, len(lines))
+	var tracebacks tracebackTracker
+	runs := make([]classifiedLogRun, 0, len(lines))
+	origIdx := make([]int, 0, len(lines))
 	for i, line := range lines {
 		info := classifyLogLine(line, true)
 		destructor.apply(line, &info)
-		runs[i] = classifiedLogRun{
+		cleanLine := stripANSI(line)
+		normKey := normalizeLogLine(cleanLine).key
+		tracebacks.apply(normKey, strings.TrimSpace(normKey), &info)
+		if info.tier < LogTierWarn {
+			continue
+		}
+		runs = append(runs, classifiedLogRun{
 			text:        line,
 			occurrences: 1,
 			info:        info,
+		})
+		origIdx = append(origIdx, i)
+	}
+	if len(runs) == 0 {
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := strings.TrimSpace(lines[i])
+			if line != "" && !IsOmittedLogSentinel(line) {
+				return line, CrashLineLogTail, i
+			}
 		}
+		return "", "", -1
 	}
 	idx, kind := selectCrashRun(runs)
 	if idx < 0 {
 		return "", "", -1
 	}
-	return strings.TrimSpace(lines[idx]), kind, idx
+	return strings.TrimSpace(lines[origIdx[idx]]), kind, origIdx[idx]
 }
 
 func renderTieredRuns(runs []classifiedLogRun, pinnedIdx, extraPinIdx int) ([]string, []LogLineTier, int) {
@@ -1004,6 +1532,17 @@ func renderTieredRuns(runs []classifiedLogRun, pinnedIdx, extraPinIdx int) ([]st
 			break
 		}
 		selectBalancedCandidates(candidates, tier == LogTierFatal, trySelect, func() int { return rendered }, maxRenderedLines)
+	}
+
+	// 4. Fill any single-run gaps (`leftAdj && rightAdj`, delta == 0) in
+	// descending severity order so "... (1 lines omitted) ..." sentinels are
+	// replaced by the actual log lines at zero net row cost.
+	for _, tier := range []LogLineTier{LogTierFatal, LogTierError, LogTierWarn} {
+		for i := 1; i+1 < len(runs); i++ {
+			if !selected[i] && runs[i].info.tier == tier && selected[i-1] && selected[i+1] {
+				trySelect(i)
+			}
+		}
 	}
 
 	lines := make([]string, 0, rendered)
@@ -1178,80 +1717,305 @@ func RedactLines(lines []string) []string {
 	return redactJSONLines(out)
 }
 
+type jsonBracketSpan struct {
+	start    int
+	end      int
+	passMask uint8
+}
+
+// collectBalancedJSONSpans performs a strict amortized O(n) stack pass over
+// line collecting all balanced `{...}` and `[...]` spans. Maintaining openObj /
+// openArr counts ensures mismatched closers skip in O(1) and every pushed
+// frame is popped at most once.
+func collectBalancedJSONSpans(line string, passBit uint8, respectQuotes, initInStr bool) []jsonBracketSpan {
+	type frame struct {
+		open byte
+		pos  int
+	}
+	var stack []frame
+	var spans []jsonBracketSpan
+	openObj, openArr := 0, 0
+	inStr := initInStr
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if respectQuotes {
+			// Skip `\"` and `\\` identically in both quote states so the
+			// initInStr=false and initInStr=true passes remain exact boolean
+			// complements across every byte of line, even after escaped quotes
+			// in surrounding prose (`a="foo\"bar"` or `req={\"id\":1}`).
+			if c == '\\' && i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\\') {
+				i++
+				continue
+			}
+			if c == '"' {
+				inStr = !inStr
+				continue
+			}
+			if inStr {
+				continue
+			}
+		}
+		switch c {
+		case '{':
+			stack = append(stack, frame{open: '{', pos: i})
+			openObj++
+		case '[':
+			stack = append(stack, frame{open: '[', pos: i})
+			openArr++
+		case '}', ']':
+			want := byte('{')
+			if c == ']' {
+				want = '['
+			}
+			if (want == '{' && openObj == 0) || (want == '[' && openArr == 0) {
+				continue
+			}
+			for k := len(stack) - 1; k >= 0; k-- {
+				op := stack[k].open
+				if op == '{' {
+					openObj--
+				} else {
+					openArr--
+				}
+				if op == want {
+					spans = append(spans, jsonBracketSpan{start: stack[k].pos, end: i + 1, passMask: passBit})
+					stack = stack[:k]
+					break
+				}
+			}
+		}
+	}
+	return spans
+}
+
+func insertSortedInt(s []int, v int) []int {
+	idx, found := slices.BinarySearch(s, v)
+	if found {
+		return s
+	}
+	s = append(s, 0)
+	copy(s[idx+1:], s[idx:])
+	s[idx] = v
+	return s
+}
+
+func hasValidJSONStart(b []byte) bool {
+	if len(b) < 2 {
+		return false
+	}
+	i := 1
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	if i >= len(b) {
+		return false
+	}
+	if b[0] == '[' {
+		return b[i] == '"' || b[i] == '{' || b[i] == '['
+	}
+	if b[0] != '{' || b[i] != '"' {
+		return false
+	}
+	// Scan key string, require `:` and a valid JSON value start byte.
+	i++
+	for i < len(b) {
+		if b[i] == '\\' {
+			i += 2
+			continue
+		}
+		if b[i] == '"' {
+			i++
+			break
+		}
+		i++
+	}
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	if i >= len(b) || b[i] != ':' {
+		return false
+	}
+	i++
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	if i >= len(b) {
+		return false
+	}
+	c := b[i]
+	return c == '"' || c == '{' || c == '[' || c == '-' || (c >= '0' && c <= '9') || c == 't' || c == 'f' || c == 'n'
+}
+
+func hasIntInOpenInterval(sorted []int, loExclusive, hiExclusive int) bool {
+	if len(sorted) == 0 || loExclusive+1 >= hiExclusive {
+		return false
+	}
+	idx, _ := slices.BinarySearch(sorted, loExclusive+1)
+	return idx < len(sorted) && sorted[idx] < hiExclusive
+}
+
 // RedactJSONLine hides what else is a secret in a redacted line of a log that is
 // a JSON object. As an object, it tells that the "-a" in a list of arguments
 // belongs to redis-cli, or that a value is that of the name after it. Objects
 // without a list, a value or an object in them tell no more than their text, and are not worth the time.
 func RedactJSONLine(line string) string {
-	hasObj := strings.ContainsRune(line, '{') && (strings.ContainsRune(line, '[') || strings.Contains(line, "alue") || strings.Count(line, "{") >= 2)
-	hasArr := strings.ContainsRune(line, '[') && strings.ContainsRune(line, '"')
+	if !strings.ContainsRune(line, '"') {
+		return line
+	}
+	lastObjClose := strings.LastIndexByte(line, '}')
+	lastArrClose := strings.LastIndexByte(line, ']')
+	hasObj := lastObjClose >= 0 && strings.ContainsRune(line, '{') && (strings.ContainsRune(line, '[') || strings.Contains(line, "alue") || strings.Count(line, "{") >= 2)
+	hasArr := lastArrClose >= 0 && strings.ContainsRune(line, '[')
 	if !hasObj && !hasArr {
 		return line
 	}
-	// Structurally redact bare, prefixed, and embedded JSON objects and arrays
-	// (including "INFO payload={...} duration=5ms", "INFO payload='{'...'}'",
-	// and "INFO argv=[\"redis-cli\",\"-a\",...]"). Maintain separate scan (pos)
-	// and output (written) cursors so invalid or unchanged tokens never drop
-	// surrounding text. Only tokens starting like a real JSON object (`{"`) or
-	// string/object array (`["` / `[{` / `[[`) invoke json.Decoder.
-	var out strings.Builder
-	pos := 0
-	written := 0
-	failedAttempts := 0
-	changed := false
-	for pos < len(line) {
-		rel := strings.IndexAny(line[pos:], "{[")
-		if rel < 0 {
-			break
+
+	// Fast path: whole-line valid JSON (handles arbitrarily long keys/nesting
+	// in one pass with zero scanning overhead).
+	lineBytes := []byte(line)
+	trimmed := strings.TrimSpace(line)
+	if len(trimmed) >= 2 && ((trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}') || (trimmed[0] == '[' && trimmed[len(trimmed)-1] == ']')) {
+		lead := strings.Index(line, trimmed)
+		trimmedBytes := lineBytes[lead : lead+len(trimmed)]
+		if json.Valid(trimmedBytes) {
+			redacted := string(RedactJSON(trimmedBytes))
+			if redacted == trimmed {
+				return line
+			}
+			return line[:lead] + redacted + line[lead+len(trimmed):]
 		}
-		idx := pos + rel
-		open := line[idx]
-		next := idx + 1
-		for next < len(line) && (line[next] == ' ' || line[next] == '\t') {
+	}
+
+	// Combine three strict O(n) bracket scans so embedded JSON is always found
+	// regardless of outer truncation, surrounding prose quotes (even or odd:
+	// `payload="{"args":[...]}"` or `payload="{"msg":"a}b","value":"secret"}"`),
+	// or escaped prose quotes preceding embedded JSON.
+	spans := collectBalancedJSONSpans(line, 1<<0, true, false)
+	spans = append(spans, collectBalancedJSONSpans(line, 1<<1, true, true)...)
+	spans = append(spans, collectBalancedJSONSpans(line, 1<<2, false, false)...)
+	if len(spans) == 0 {
+		return line
+	}
+
+	// Sort outermost-first (ascending start, descending end) and merge
+	// identical (start, end) spans across passes into a single passMask.
+	slices.SortFunc(spans, func(a, b jsonBracketSpan) int {
+		if a.start != b.start {
+			return a.start - b.start
+		}
+		return b.end - a.end
+	})
+	unique := spans[:0]
+	for _, sp := range spans {
+		if n := len(unique); n > 0 && unique[n-1].start == sp.start && unique[n-1].end == sp.end {
+			unique[n-1].passMask |= sp.passMask
+			continue
+		}
+		unique = append(unique, sp)
+	}
+	spans = unique
+
+	// Track per-pass syntax-error byte offsets for failed spans > 64 bytes so
+	// deeply nested invalid wrappers (`{"a":{"a":...1x...}}`) collapse to O(n)
+	// without skipping valid inner spans from an alternate quote-parity pass.
+	// A cumulative validation byte budget bounds worst-case CPU even on crafted
+	// inputs and fails closed if exhausted on a potentially sensitive span.
+	var failedErrPos [3][]int
+	validationBudget := max(32*len(line), 65536)
+
+	var out strings.Builder
+	written := 0
+	coveredEnd := 0
+	changed := false
+	for _, sp := range spans {
+		if sp.start < coveredEnd {
+			continue
+		}
+		if sp.end-sp.start < 2 {
+			continue
+		}
+		open := line[sp.start]
+		next := sp.start + 1
+		for next < sp.end && (line[next] == ' ' || line[next] == '\t') {
 			next++
 		}
-		if next >= len(line) {
-			break
+		if next >= sp.end {
+			continue
 		}
 		if open == '{' && line[next] != '"' {
-			pos = idx + 1
 			continue
 		}
 		if open == '[' && line[next] != '"' && line[next] != '{' && line[next] != '[' {
-			pos = idx + 1
 			continue
 		}
-		if failedAttempts >= 64 {
-			// Adversarial line with 64+ malformed JSON-like openings: fail closed
-			// rather than returning unchecked JSON-shaped text.
+		spanBytes := lineBytes[sp.start:sp.end]
+		if !hasValidJSONStart(spanBytes) {
+			continue
+		}
+		pruned := true
+		for p := 0; p < 3; p++ {
+			if sp.passMask&(1<<p) == 0 {
+				continue
+			}
+			// Guard against jsonv2 reporting bad 6-byte `\uXXXX` escape errors
+			// at the end of the escape (up to 5 bytes past an adjacent nested
+			// span opener).
+			lo := sp.start + 5
+			if p == 2 {
+				lo = max(next+2, sp.start+5)
+			}
+			if !hasIntInOpenInterval(failedErrPos[p], lo, sp.end) {
+				pruned = false
+				break
+			}
+		}
+		if pruned {
+			continue
+		}
+		span := line[sp.start:sp.end]
+		if validationBudget <= 0 {
+			if strings.ContainsRune(span, '"') && (strings.ContainsRune(span, '[') || strings.Contains(span, "alue") || strings.ContainsRune(span, ':')) {
+				return uncheckedDocument
+			}
+			continue
+		}
+		if !json.Valid(spanBytes) {
+			scanned := len(spanBytes)
+			if len(spanBytes) > 64 {
+				var raw json.RawMessage
+				err := json.Unmarshal(spanBytes, &raw)
+				if err != nil && strings.Contains(err.Error(), "max depth") {
+					// Valid-so-far JSON exceeding Go's 10,000-level nesting
+					// limit: fail closed on the entire line so neither pruned
+					// inner spans nor overlapping suffixes past sp.end can leak.
+					return uncheckedDocument
+				}
+				var synErr *json.SyntaxError
+				if errors.As(err, &synErr) && synErr.Offset > 0 {
+					scanned = int(synErr.Offset)
+					errPos := sp.start + int(synErr.Offset) - 1
+					for p := 0; p < 3; p++ {
+						if sp.passMask&(1<<p) != 0 {
+							failedErrPos[p] = insertSortedInt(failedErrPos[p], errPos)
+						}
+					}
+				}
+			}
+			validationBudget -= scanned
+			continue
+		}
+		validationBudget -= len(spanBytes)
+		coveredEnd = sp.end
+		redacted := string(RedactJSON(spanBytes))
+		if redacted != span {
 			if !changed {
 				out.Grow(len(line))
 				changed = true
 			}
-			out.WriteString(line[written:idx])
-			out.WriteString(HiddenValue)
-			return out.String()
-		}
-		dec := json.NewDecoder(strings.NewReader(line[idx:]))
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil || len(raw) == 0 || raw[0] != open {
-			failedAttempts++
-			pos = idx + 1
-			continue
-		}
-		end := idx + int(dec.InputOffset())
-		original := line[idx:end]
-		redacted := string(RedactJSON([]byte(original)))
-		if redacted != original {
-			if !changed {
-				out.Grow(len(line))
-				changed = true
-			}
-			out.WriteString(line[written:idx])
+			out.WriteString(line[written:sp.start])
 			out.WriteString(redacted)
-			written = end
+			written = sp.end
 		}
-		pos = end
 	}
 	if !changed {
 		return line
@@ -1310,7 +2074,13 @@ func splitLogLines(rawLogs string) []string {
 	if rawLogs == "" {
 		return nil
 	}
-	return strings.Split(strings.TrimSuffix(rawLogs, "\n"), "\n")
+	lines := strings.Split(strings.TrimSuffix(rawLogs, "\n"), "\n")
+	for i, line := range lines {
+		if strings.HasSuffix(line, "\r") {
+			lines[i] = strings.TrimRight(line, "\r")
+		}
+	}
+	return lines
 }
 
 func countLogLines(rawLogs string) int {

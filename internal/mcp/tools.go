@@ -197,12 +197,13 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_pod_logs",
 		Description: "Use only after narrowing to a specific Pod/container. Returns " +
-			"matched log lines (errors, panics, stack traces, warnings) plus trailing " +
-			"`tail`, or recent tail fallback. When grep is set, returns only regex matches " +
-			"(`kubectl logs | grep PATTERN`) for a known error, path, service, or trace id. " +
+			"matched lines in `lines` plus later unmatched output in `tail`; " +
+			"with no match, recent raw lines are in `lines` (`fallback: true`). " +
+			"When grep is set, it replaces diagnostic filtering and returns only " +
+			"regex matches (`kubectl logs | grep PATTERN`). " +
 			"For broad incidents, first use issues, get_cluster_overview, search, " +
 			"list_resources, or get_neighborhood to avoid reading unrelated pods. " +
-			"For config values, feature flags, CRD fields, env refs, or YAML/spec, use search instead.",
+			"For config, feature flags, CRD fields, env refs, or YAML/spec, use search instead.",
 		Annotations: readOnly,
 	}, logToolCall("get_pod_logs", handleGetPodLogs))
 
@@ -218,7 +219,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		"`crashCause` is evidence, not a root-cause verdict. `logLineSelection` ranks " +
 		"`" + crashLineFatalPattern + "`, `" + crashLineHeaderOnly + "`, `" +
 		crashLineLastMatchedLine + "`, then `" + crashLineLogTail + "`. Inspect source logs for low-confidence " +
-		"selections; `traceback_header_only` means no informative line was captured, and `" +
+		"selections; `traceback_header_only` means only the header matched (read `tail` in that stream), and `" +
 		crashLineLastMatchedLine + "` may be a delegation wrapper when no fatal line matched. " +
 		"`auditSummary.highestSeverity` uses critical|high|medium|low (built-ins high|medium), posture-remediation priority " +
 		"on a separate scale from live `issueSummary` critical|warning. `application_configuration_change: true` marks " +

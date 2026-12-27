@@ -1013,6 +1013,10 @@ export function addLogs(
   // Unknown streams from separate reads need not belong to the same container.
   const streamIdentity = value.container ?? `unknown:${source.id}`;
   const identity = `logs:${previous ? "previous" : "current"}:${value.pod}:${streamIdentity}`;
+  const isOmittedMarker = (line: string) =>
+    /^\.\.\. \(\d+ lines omitted\) \.\.\.$/.test(line.trim());
+  const selectedLineCount = lines.filter((line) => !isOmittedMarker(line)).length;
+  const trailingLineCount = tail.filter((line) => !isOmittedMarker(line)).length;
   builder.observe(identity, "logs", source, {
     // FilterLogs' raw-tail fallback is useful provenance, but the producer did
     // not select it as diagnostic signal. Keep it in Context; only filtered
@@ -1027,10 +1031,12 @@ export function addLogs(
     summary:
       lines.length > 0
         ? tail.length > 0
-          ? `${lines.length} selected line${lines.length === 1 ? "" : "s"} · ${tail.length} trailing`
-          : `${lines.length} selected line${lines.length === 1 ? "" : "s"}`
+          ? `${selectedLineCount || lines.length} selected line${(selectedLineCount || lines.length) === 1 ? "" : "s"} · ${trailingLineCount > 0 ? `${trailingLineCount} trailing` : "trailing lines omitted"}`
+          : `${selectedLineCount || lines.length} selected line${(selectedLineCount || lines.length) === 1 ? "" : "s"}`
         : tail.length > 0
-          ? `${tail.length} trailing line${tail.length === 1 ? "" : "s"}`
+          ? trailingLineCount > 0
+            ? `${trailingLineCount} trailing line${trailingLineCount === 1 ? "" : "s"}`
+            : "Trailing lines omitted"
           : "No log lines available",
     data: {
       type: "logs",

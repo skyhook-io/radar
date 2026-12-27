@@ -349,7 +349,7 @@
       "line": "2026/07/20 10:00:01 [emerg] 1#1: host not found in upstream \"api\"",
       "level": "error",
       "source": "header",
-      "fatal": false
+      "fatal": true
     },
     {
       "name": "nestjs with ANSI colours error",
@@ -1084,6 +1084,209 @@
       "line": "[LOG] retrying after error",
       "level": "info",
       "source": "header",
+      "fatal": false
+    },
+    {
+      "name": "Python numeric level 30 with explicit WARNING levelname stays warn",
+      "line": "{\"level\":30,\"levelname\":\"WARNING\",\"message\":\"disk low\"}",
+      "level": "warn",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "Python numeric level 40 with explicit ERROR levelname stays error",
+      "line": "{\"level\":40,\"levelname\":\"ERROR\",\"message\":\"boot failed\"}",
+      "level": "error",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "numeric severity 17 with explicit ERROR severityText stays error",
+      "line": "{\"severity\":17,\"severityText\":\"ERROR\",\"body\":\"read failed\"}",
+      "level": "error",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "Node.js coded Error [ERR_MODULE_NOT_FOUND]: is fatal error",
+      "line": "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'express' imported from /app/server.mjs",
+      "level": "error",
+      "source": "keyword",
+      "fatal": true
+    },
+    {
+      "name": "healthy HTTP access log with /docs/oom-kill path stays unknown",
+      "line": "GET /docs/oom-kill HTTP/1.1 200",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "healthy HTTP access log with pod name oom-killed-1 stays unknown",
+      "line": "GET /api/v1/namespaces/test/pods/oom-killed-1 HTTP/1.1 200",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "healthy access log with error=- placeholder stays unknown",
+      "line": "method=GET path=/ status=200 error=- duration=5ms",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "healthy access log with error=0.15% rate stays unknown",
+      "line": "GET /health 200 error=0.15%",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "healthy access log with error=[] and error=ok placeholders stays unknown",
+      "line": "status=200 error=[] warn=ok fatal=n/a",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "Prometheus zero-valued metric with error label stays unknown",
+      "line": "http_requests_total{method=\"GET\",error=\"timeout\"} 0",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "single-space Postgres [PID] LOG: header beats error prose",
+      "line": "2026-12-27 10:00:00 UTC [12] LOG: statement: SELECT error FROM events",
+      "level": "info",
+      "source": "header",
+      "fatal": false
+    },
+    {
+      "name": "single-space NestJS LOG header beats error route prose",
+      "line": "[Nest] 1 - 12/27/2026, 12:03:04 PM LOG [Router] Mapped /error",
+      "level": "info",
+      "source": "header",
+      "fatal": false
+    },
+    {
+      "name": "logfmt level_name=INFO matches structured badge precedence",
+      "line": "ts=now level_name=INFO msg=\"startup\" severity=error",
+      "level": "info",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "NBSP separator after timestamp still parses structured JSON level",
+      "line": "2026-12-27T10:00:00Z\u00a0{\"level\":60,\"msg\":\"cannot open WAL\"}",
+      "level": "error",
+      "source": "structured",
+      "fatal": true
+    },
+    {
+      "name": "BOM-prefixed JSON level string parses identically in Go and TS",
+      "line": "{\"level\":\"\ufeffERROR\",\"msg\":\"bind failed\"}",
+      "level": "error",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "Turkish dotted I in JSON level stays unknown in both Go and TS",
+      "line": "{\"level\":\"\u0130NFO\",\"msg\":\"ok\"}",
+      "level": "unknown",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "BOM after INFO header still matches header in both Go and TS",
+      "line": "INFO\ufeffretry after error",
+      "level": "info",
+      "source": "header",
+      "fatal": false
+    },
+    {
+      "name": "vertical tab after INFO header matches header in both Go and TS",
+      "line": "INFO\u000bretry after error",
+      "level": "info",
+      "source": "header",
+      "fatal": false
+    },
+    {
+      "name": "U+0085 NEL after INFO does not act as space in either Go or TS",
+      "line": "INFO\u0085retry after error",
+      "level": "error",
+      "source": "keyword",
+      "fatal": false
+    },
+    {
+      "name": "supplementary emoji crossing UTF-16 header window boundary matches identically",
+      "line": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx INFO\ud83d\udd25 retry after error",
+      "level": "info",
+      "source": "header",
+      "fatal": false
+    },
+    {
+      "name": "zero fatal health summary stays unknown",
+      "line": "health summary: 0 fatal, fatal: 0",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "INFO health summary with 0 FATAL stays info",
+      "line": "INFO Health check summary: 0 FATAL, FATAL: 0",
+      "level": "info",
+      "source": "header",
+      "fatal": false
+    },
+    {
+      "name": "JSON key matching is case-sensitive so PascalCase Level does not overwrite level",
+      "line": "{\"level\":\"error\",\"Level\":\"info\",\"msg\":\"payment processor down\"}",
+      "level": "error",
+      "source": "structured",
+      "fatal": false
+    },
+    {
+      "name": "JSON PascalCase Level alone does not falsely match lowercase level key",
+      "line": "{\"Level\":\"INFO\",\"Message\":\"retrying after error: connection reset\"}",
+      "level": "error",
+      "source": "keyword",
+      "fatal": false
+    },
+    {
+      "name": "slash-date timestamp with NBSP separator still parses structured JSON",
+      "line": "2026/07/20 10:00:01\u00a0{\"level\":60,\"msg\":\"cannot open WAL\"}",
+      "level": "error",
+      "source": "structured",
+      "fatal": true
+    },
+    {
+      "name": "RFC3339 timestamp with BOM separator is not stripped in either Go or TS",
+      "line": "2026-12-27T10:00:00Z\ufeff{\"level\":60,\"msg\":\"cannot open WAL\"}",
+      "level": "unknown",
+      "source": "none",
+      "fatal": false
+    },
+    {
+      "name": "rank 0 fatal error is not suppressed as 0 fatal summary",
+      "line": "rank 0 fatal error: concurrent map writes",
+      "level": "error",
+      "source": "keyword",
+      "fatal": true
+    },
+    {
+      "name": "oom-killed followed by period stays error",
+      "line": "Container was oom-killed.",
+      "level": "error",
+      "source": "keyword",
+      "fatal": false
+    },
+    {
+      "name": "nonzero 100% error rate stays error",
+      "line": "GET /health 500 error=100%",
+      "level": "error",
+      "source": "keyword",
       "fatal": false
     }
   ]

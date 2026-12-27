@@ -59,6 +59,24 @@ export function evidenceDisplaySnapshot(
           )
           .sort(),
       });
+    case "logs": {
+      // Moving live INFO `tail` and total read counts do not constitute a new
+      // finding on re-reads of a live stream; keep `tail` significant for
+      // previous (terminated) streams or tail-only streams with no matched lines.
+      const lines = data.logs?.lines ?? [];
+      const includeTail = data.previous || lines.length === 0;
+      return JSON.stringify({
+        type: data.type,
+        pod: data.pod,
+        container: data.container,
+        previous: data.previous,
+        fallback: data.logs?.fallback === true,
+        lines,
+        tail: includeTail ? (data.logs?.tail ?? []) : undefined,
+        warnings: data.warnings,
+        error: data.error,
+      });
+    }
     default:
       // Unknown evidence types keep their existing conservative comparison.
       return evidenceSemanticSnapshot(observation);

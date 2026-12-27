@@ -2,8 +2,10 @@ package context
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestAnalyzeLogs_MultiRuntimeCrashCorpus verifies that decisive failure lines
@@ -128,7 +130,7 @@ func TestAnalyzeLogs_MultiRuntimeCrashCorpus(t *testing.T) {
 			name:        "nginx emerg matched directly",
 			raw:         "2026/07/20 10:00:00 [warn] worker_connections low\n2026/07/20 10:00:01 [emerg] 1#1: host not found in upstream \"api\"\n",
 			wantInLines: "[emerg] 1#1: host not found in upstream",
-			wantKind:    CrashLineLastMatchedLine,
+			wantKind:    CrashLineFatalPattern,
 		},
 		{
 			name:        "postgres FATAL matched over earlier warnings",
@@ -309,10 +311,40 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 			t.Fatalf("explicit WARN DNS line missing from Lines: %#v", gotWarnDNS.Filtered.Lines)
 		}
 
-		// Short 3-line recovered DNS retry must NOT override the real unpatterned crash line.
+		// Short 3-line recovered DNS retry must NOT override the real unpatterned
+		// crash line or set HasDNSSymptom.
 		shortRecoveredDNS := AnalyzeLogs("waiting for db: lookup db.prod.svc: no such host\nconnected to db\nMigration 0012 failed: column missing\n")
 		if !shortRecoveredDNS.Filtered.Fallback || shortRecoveredDNS.CrashLineKind != CrashLineLogTail || shortRecoveredDNS.CrashLine != "Migration 0012 failed: column missing" {
 			t.Fatalf("short recovered DNS retry displaced migration failure: [%s] %q fallback=%v", shortRecoveredDNS.CrashLineKind, shortRecoveredDNS.CrashLine, shortRecoveredDNS.Filtered.Fallback)
+		}
+		if shortRecoveredDNS.HasDNSSymptom {
+			t.Fatalf("short recovered DNS retry must not trigger HasDNSSymptom")
+		}
+
+		// Successful lookup logs with error:null or timeout=2s config must NOT trigger DNS symptoms.
+		for _, benignDNS := range []string{
+			`{"level":"info","msg":"lookup api.default.svc succeeded","error":null}` + "\n",
+			"INFO lookup api.default.svc succeeded timeout=2s\n",
+			"\x1b[32minfo:\x1b[0m query returned NXDOMAIN\n",
+		} {
+			if got := AnalyzeLogs(benignDNS); got.HasDNSSymptom {
+				t.Fatalf("benign DNS line %q falsely triggered HasDNSSymptom", benignDNS)
+			}
+			if LineHasDNSSymptom(benignDNS, false) {
+				t.Fatalf("LineHasDNSSymptom(%q, false) = true, want false", benignDNS)
+			}
+		}
+
+		// Terminal unprefixed NXDOMAIN beats an earlier WARN as crashCause.
+		termNX := AnalyzeLogs("WARN deprecated flag --legacy\n** server can't find db.prod.svc.cluster.local: NXDOMAIN\n")
+		if !termNX.HasDNSSymptom || !strings.Contains(termNX.CrashLine, "NXDOMAIN") {
+			t.Fatalf("terminal NXDOMAIN lost to earlier WARN: dns=%v crash=[%s] %q", termNX.HasDNSSymptom, termNX.CrashLineKind, termNX.CrashLine)
+		}
+
+		// Authoritative JSON INFO mentioning "no such host" stays unmatched (not promoted to LogTierError).
+		authInfoDNS := AnalyzeLogs("WARN cache size near limit\n" + `{"level":"info","msg":"optional telemetry sink unavailable (no such host), disabling telemetry"}` + "\n")
+		if authInfoDNS.Filtered.MatchedLines != 1 || authInfoDNS.HasDNSSymptom {
+			t.Fatalf("authoritative JSON INFO DNS note was promoted: matched=%d dns=%v lines=%#v", authInfoDNS.Filtered.MatchedLines, authInfoDNS.HasDNSSymptom, authInfoDNS.Filtered.Lines)
 		}
 
 		// Repeated DNS failure (earlier recovered retry + terminal failure) must
@@ -582,7 +614,8 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 			t.Fatalf("entirely oversized tail must emit omission marker, got %#v", gotAllOver.Filtered.Tail)
 		}
 
-		// Oversized middle line must NOT silently join non-adjacent tail lines.
+		// Oversized middle line must NOT silently join non-adjacent tail lines
+		// and must explicitly mark dropped lines before tail[0].
 		middleOversized := strings.Join([]string{
 			"WARN start",
 			"INFO before gap",
@@ -590,8 +623,8 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 			"INFO after gap",
 		}, "\n")
 		gotMid := AnalyzeLogs(middleOversized)
-		if len(gotMid.Filtered.Tail) != 1 || gotMid.Filtered.Tail[0] != "INFO after gap" {
-			t.Fatalf("oversized middle line must keep contiguous suffix only, got %#v", gotMid.Filtered.Tail)
+		if len(gotMid.Filtered.Tail) != 2 || gotMid.Filtered.Tail[0] != "... (2 lines omitted) ..." || gotMid.Filtered.Tail[1] != "INFO after gap" {
+			t.Fatalf("oversized middle line must keep explicit leading omission marker + contiguous suffix, got %#v", gotMid.Filtered.Tail)
 		}
 
 		// Oversized final line emits an explicit trailing omission marker.
@@ -712,6 +745,549 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 		}
 		if !strings.Contains(gotAnyhow.CrashLine, "Connection refused") {
 			t.Fatalf("expected Connection refused from anyhow chain, got [%s] %q", gotAnyhow.CrashLineKind, gotAnyhow.CrashLine)
+		}
+	})
+
+	t.Run("adversarial DA regressions: multiprocess destructors, dedup merge, traceback scoping, structured INFO rescue, episode stability, Node errors, and RedactJSONLine", func(t *testing.T) {
+		// 1. Unrelated earlier traceback + ERROR must not force a later traceback + INFO ValueError onto the vLLM wrapper.
+		multiTB := []string{
+			"Traceback (most recent call last):",
+			"ERROR retry failed",
+			"Traceback (most recent call last):",
+			"INFO ValueError: invalid model path",
+			"RuntimeError: Engine core initialization failed. See root cause above.",
+		}
+		for n := 2; n <= len(multiTB); n++ {
+			got := AnalyzeLogs(strings.Join(multiTB[len(multiTB)-n:], "\n"))
+			if !strings.Contains(got.CrashLine, "ValueError: invalid model path") {
+				t.Fatalf("suffix=%d: earlier traceback caused wrapper jump: [%s] %q", n, got.CrashLineKind, got.CrashLine)
+			}
+		}
+
+		// 2. Interleaved multi-worker Python destructor must not swallow another worker's real exception or leak destructor noise.
+		interleaved := strings.Join([]string{
+			"[rank0]: Exception ignored in: <function Pool.__del__>",
+			"[rank0]: Traceback (most recent call last):",
+			"[rank0]:   File \"/app/a.py\", line 5, in __del__",
+			"[rank1]: ValueError: invalid model path",
+			"[rank0]: AttributeError: pool closed",
+			"RuntimeError: Engine core initialization failed. See root cause above.",
+		}, "\n")
+		gotInter := AnalyzeLogs(interleaved)
+		if gotInter.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotInter.CrashLine, "[rank1]: ValueError: invalid model path") {
+			t.Fatalf("interleaved destructor swallowed rank1 crash or promoted AttributeError: [%s] %q", gotInter.CrashLineKind, gotInter.CrashLine)
+		}
+
+		// 3. Deduplicating a destructor exception with a later identical real crash must clear destructorNoise.
+		dedupReal := strings.Join([]string{
+			"WARN low memory",
+			"Exception ignored in: <function Connection.__del__ at 0x7f>",
+			"Traceback (most recent call last):",
+			`  File "/app/conn.py", line 18, in __del__`,
+			"    self.close()",
+			"RuntimeError: Event loop is closed",
+			"INFO shutting down main loop",
+			"RuntimeError: Event loop is closed",
+		}, "\n")
+		gotDedupReal := AnalyzeLogs(dedupReal)
+		if gotDedupReal.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotDedupReal.CrashLine, "RuntimeError: Event loop is closed") {
+			t.Fatalf("deduplicated destructor+real crash stayed suppressed: [%s] %q", gotDedupReal.CrashLineKind, gotDedupReal.CrashLine)
+		}
+
+		// 4. Structured JSON and logfmt INFO primary message fields rescue concrete exceptions.
+		for _, rec := range []string{
+			`{"level":"info","msg":"ValueError: tensor parallel size 3 must divide 8"}`,
+			`level=info msg="ModuleNotFoundError: No module named 'vllm'"`,
+		} {
+			got := AnalyzeLogs(rec + "\nWARN shutting down\n")
+			if got.Filtered.Fallback || !strings.Contains(got.CrashLine, "Error:") {
+				t.Fatalf("structured INFO exception %q was dropped: fallback=%v crash=[%s] %q", rec, got.Filtered.Fallback, got.CrashLineKind, got.CrashLine)
+			}
+		}
+
+		// 5. Rescued WARN FATAL:/exception beats ordinary ERROR in both orders (no regression vs base).
+		for _, raw := range []string{
+			"WARN db: failed to connect: FATAL: password authentication failed\nERROR Application run failed\n",
+			"ERROR cache warmup failed, continuing\nWARN db: failed to connect: FATAL: password authentication failed\n",
+		} {
+			got := AnalyzeLogs(raw)
+			if !strings.Contains(got.CrashLine, "password authentication failed") {
+				t.Fatalf("ordinary ERROR beat rescued WARN FATAL: [%s] %q", got.CrashLineKind, got.CrashLine)
+			}
+		}
+
+		// 6. Stale pre-traceback WARN exception must not beat post-traceback INFO exception or hide traceback_header_only.
+		staleBeforeTB := AnalyzeLogs(strings.Join([]string{
+			"WARN startup retry: ConnectionError: connection refused",
+			"Traceback (most recent call last):",
+			`  File "/app/dag.py", line 1, in <module>`,
+			"2026-09-29 22:33:00,972 INFO - ModuleNotFoundError: No module named 'x'",
+		}, "\n"))
+		if !strings.Contains(staleBeforeTB.CrashLine, "ModuleNotFoundError") {
+			t.Fatalf("stale pre-traceback WARN beat post-traceback ModuleNotFoundError: [%s] %q", staleBeforeTB.CrashLineKind, staleBeforeTB.CrashLine)
+		}
+		staleBeforeUnmatchedTB := AnalyzeLogs(strings.Join([]string{
+			"WARN startup retry: ConnectionError: connection refused",
+			"Traceback (most recent call last):",
+			`  File "/app/wsgi.py", line 1, in <module>`,
+			"django.core.exceptions.ImproperlyConfigured: missing SECRET_KEY",
+		}, "\n"))
+		if staleBeforeUnmatchedTB.CrashLineKind != CrashLineHeaderOnly {
+			t.Fatalf("stale pre-traceback WARN hid traceback_header_only: [%s] %q", staleBeforeUnmatchedTB.CrashLineKind, staleBeforeUnmatchedTB.CrashLine)
+		}
+
+		// 7. Episode-bounded fatal stability: earlier recovered startup retry / handled 500 does not hijack terminal crash as tail_lines grows.
+		var episodeLines []string
+		episodeLines = append(episodeLines, "2026-09-30T10:00:01Z ERROR [db] Connection attempt 1/5 failed: java.net.ConnectException: Connection refused")
+		for i := 0; i < 60; i++ {
+			episodeLines = append(episodeLines, fmt.Sprintf("2026-09-30T10:05:%02dZ INFO serving request %d", i%60, i))
+		}
+		episodeLines = append(episodeLines, "2026-09-30T10:15:00Z ERROR [worker] java.lang.OutOfMemoryError: Java heap space")
+		for _, n := range []int{20, 50, len(episodeLines)} {
+			got := AnalyzeLogs(strings.Join(episodeLines[len(episodeLines)-n:], "\n"))
+			if got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "OutOfMemoryError") {
+				t.Fatalf("tail=%d: earlier recovered ConnectException hijacked terminal OutOfMemoryError: [%s] %q", n, got.CrashLineKind, got.CrashLine)
+			}
+		}
+
+		// 8. Healthy signal-handler registration, DEBUG OS chatter, SQL quoted strings, and continuing entrypoints are NOT rescued.
+		healthyNoRescue := strings.Join([]string{
+			"INFO Installing crash signal handlers: SIGSEGV, SIGABRT, SIGBUS",
+			"WARN Unable to register custom SIGSEGV altstack; using default",
+			"INFO Logger initialized (levels: DEBUG, INFO, WARN, ERROR, FATAL)",
+			"INFO Health check summary: 0 FATAL, 0 ERROR",
+			`INFO Audit: user searched "panic: nil pointer"`,
+			"INFO Root filesystem mounted as read-only file system",
+			"INFO Starting cgroup v2 oom-kill monitor",
+			"DEBUG installing out of memory handler",
+			"2026-12-27 10:00:00 UTC [12] LOG: statement: SELECT count(*) FROM events WHERE message = 'out of memory'",
+			"INFO entrypoint: lsb_release: command not found, continuing",
+		}, "\n")
+		gotHealthy := AnalyzeLogs(healthyNoRescue)
+		if gotHealthy.Filtered.MatchedLines != 1 || !strings.Contains(gotHealthy.Filtered.Lines[0], "altstack") {
+			t.Fatalf("healthy INFO/DEBUG/SQL lines were falsely rescued: matched=%d lines=%#v", gotHealthy.Filtered.MatchedLines, gotHealthy.Filtered.Lines)
+		}
+		if gotHealthy.LineTiers[0] != LogTierWarn {
+			t.Fatalf("WARN signal altstack registration must stay LogTierWarn, got tier=%d", gotHealthy.LineTiers[0])
+		}
+
+		// 9. Node.js Error [ERR_MODULE_NOT_FOUND]: is fatal_pattern and preserves top frames; bare Error: preserves top frames too.
+		var nodeLines []string
+		nodeLines = append(nodeLines, "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'express' imported from /app/server.mjs")
+		nodeLines = append(nodeLines, "    at userEntry (/app/server.mjs:3:1)")
+		for i := 0; i < 25; i++ {
+			nodeLines = append(nodeLines, fmt.Sprintf("    at nodeInternal (node:internal/modules/esm/resolve:%d:9)", i))
+		}
+		gotNode := AnalyzeLogs(strings.Join(nodeLines, "\n"))
+		if gotNode.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotNode.CrashLine, "ERR_MODULE_NOT_FOUND") {
+			t.Fatalf("Node coded error missed fatal_pattern: [%s] %q", gotNode.CrashLineKind, gotNode.CrashLine)
+		}
+		if !strings.Contains(strings.Join(gotNode.Filtered.Tail, "\n"), "userEntry (/app/server.mjs:3:1)") {
+			t.Fatalf("Node coded error lost top stack frame in Tail: %#v", gotNode.Filtered.Tail)
+		}
+
+		// 10. SelectCrashLogLine(lines, false) filters LogTierNormal lines (INFO/frames never beat ERROR/Traceback).
+		if gotLine, gotKind := SelectCrashLogLine([]string{"ERROR database connection failed", "INFO shutting down gracefully"}, false); gotLine != "ERROR database connection failed" || gotKind != CrashLineLastMatchedLine {
+			t.Fatalf("SelectCrashLogLine let INFO beat ERROR: [%s] %q", gotKind, gotLine)
+		}
+		if gotLine, gotKind := SelectCrashLogLine([]string{"Traceback (most recent call last):", `  File "/app/main.py", line 12, in <module>`, "    run()"}, false); gotLine != "Traceback (most recent call last):" || gotKind != CrashLineHeaderOnly {
+			t.Fatalf("SelectCrashLogLine let frame beat Traceback header: [%s] %q", gotKind, gotLine)
+		}
+
+		// 11. buildTrailingTail preserves goroutine 1 head on <=20 runs exceeding 8 KiB.
+		var shortHeavyPanic strings.Builder
+		shortHeavyPanic.WriteString("panic: nil pointer dereference\n")
+		shortHeavyPanic.WriteString("goroutine 1 [running]:\n")
+		shortHeavyPanic.WriteString("\t/app/handler.go:42 +0x20\n")
+		for i := 0; i < 10; i++ {
+			fmt.Fprintf(&shortHeavyPanic, "INFO dump %d %s\n", i, strings.Repeat("z", 1024))
+		}
+		gotShortPanic := AnalyzeLogs(shortHeavyPanic.String())
+		if !strings.Contains(strings.Join(gotShortPanic.Filtered.Tail, "\n"), "goroutine 1 [running]:") {
+			t.Fatalf("short heavy panic lost goroutine 1 head in Tail: %#v", gotShortPanic.Filtered.Tail)
+		}
+
+		// 12. RedactJSONLine does NOT destructively truncate benign Python reprs with 65+ dicts and handles truncated nested JSON fast.
+		var pyRepr strings.Builder
+		pyRepr.WriteString("INFO batch=[")
+		for i := 0; i < 70; i++ {
+			if i > 0 {
+				pyRepr.WriteString(", ")
+			}
+			fmt.Fprintf(&pyRepr, `{"id": %d, "ok": True}`, i)
+		}
+		pyRepr.WriteString("] RuntimeError: CUDA out of memory")
+		redactedPy := RedactJSONLine(pyRepr.String())
+		if !strings.Contains(redactedPy, "RuntimeError: CUDA out of memory") || strings.Contains(redactedPy, HiddenValue) {
+			t.Fatalf("RedactJSONLine destructively truncated benign Python repr: %q", redactedPy[max(0, len(redactedPy)-120):])
+		}
+		truncatedNested := strings.Repeat(`{"a":`, 70) + `"payload":"` + strings.Repeat("x", 64*1024)
+		if got := RedactJSONLine(truncatedNested); got != truncatedNested {
+			t.Fatalf("truncated nested JSON without closing brace should pass through fast without destructive mutation")
+		}
+
+		// 13. IsOmittedLogSentinel rejects non-numeric text and >9-digit counts.
+		if IsOmittedLogSentinel("... (not a number lines omitted) ...") {
+			t.Fatal("IsOmittedLogSentinel accepted non-numeric sentinel")
+		}
+		if IsOmittedLogSentinel("... (1000000000000000000 lines omitted) ...") {
+			t.Fatal("IsOmittedLogSentinel accepted 19-digit sentinel")
+		}
+
+		// 14. RedactJSONLine single-pass stack redacts secrets inside deeply
+		// truncated nested JSON, >256B first keys, nested non-JSON wrappers,
+		// and odd stray quotes without leaking credentials.
+		for _, tc := range []struct {
+			name   string
+			input  string
+			secret string
+		}{
+			{"40 nested unbalanced openers before redis-cli array", strings.Repeat(`{"a":`, 40) + `{"args":["redis-cli","-a","hunter2"]}`, "hunter2"},
+			{"4-level truncated 2.5KB JSON with inner secret", `{"a":{"b":{"c":{"pad":"` + strings.Repeat("x", 2500) + `","args":["redis-cli","-a","hunter3"]}`, "hunter3"},
+			{"first JSON key longer than 256 bytes", `{"` + strings.Repeat("k", 260) + `":1,"name":"DB_PASSWORD","value":"hunter4"}`, "hunter4"},
+			{"5 nested non-JSON Python dict wrappers around valid JSON secret", `{"a":True,"b":{"a":True,"b":{"a":True,"b":{"a":True,"b":{"a":True,"b":{"pad":"` + strings.Repeat("x", 2500) + `","name":"DB_PASSWORD","value":"hunter5"}}}}}}`, "hunter5"},
+			{"odd 69 stray bad openers before valid JSON secret", strings.Repeat(`{"bad`, 69) + ` {"args":["redis-cli","-a","hunter6","PING"]}`, "hunter6"},
+		} {
+			got := RedactJSONLine(tc.input)
+			if strings.Contains(got, tc.secret) {
+				t.Fatalf("RedactJSONLine leaked %q in case %s", tc.secret, tc.name)
+			}
+		}
+
+		// 15. Uvicorn/FastAPI/vLLM `INFO:     ` lines are NOT treated as Python
+		// traceback frames in trailingPhraseFloor or episode healthyStreak.
+		uvicornRecovered := strings.Join([]string{
+			"waiting for db: lookup db.prod.svc: no such host",
+			"INFO:     Started server process [1]",
+			"INFO:     Waiting for application startup.",
+			"INFO:     Application startup complete.",
+			"INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)",
+			"INFO:     Shutting down",
+			"INFO:     Waiting for application shutdown.",
+			"INFO:     Application shutdown complete.",
+			"INFO:     Finished server process [1]",
+		}, "\n")
+		gotUvi := AnalyzeLogs(uvicornRecovered)
+		if !gotUvi.Filtered.Fallback || gotUvi.CrashLineKind != CrashLineLogTail || gotUvi.HasDNSSymptom {
+			t.Fatalf("uvicorn INFO lines treated as traceback frames: fallback=%v kind=%s dns=%v crash=%q", gotUvi.Filtered.Fallback, gotUvi.CrashLineKind, gotUvi.HasDNSSymptom, gotUvi.CrashLine)
+		}
+		var uvicornEpisode []string
+		uvicornEpisode = append(uvicornEpisode, "2026-12-27T10:00:01Z ERROR:    Exception in ASGI application")
+		for i := 0; i < 60; i++ {
+			uvicornEpisode = append(uvicornEpisode, fmt.Sprintf("2026-12-27T10:05:%02dZ (APIServer pid=1) INFO:     10.0.0.1:5000 - \"GET /health HTTP/1.1\" 200 OK", i%60))
+		}
+		uvicornEpisode = append(uvicornEpisode, "2026-12-27T11:00:00Z torch.OutOfMemoryError: CUDA out of memory")
+		gotUviEp := AnalyzeLogs(strings.Join(uvicornEpisode, "\n"))
+		if gotUviEp.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotUviEp.CrashLine, "OutOfMemoryError") {
+			t.Fatalf("uvicorn INFO lines prevented episode split: [%s] %q", gotUviEp.CrashLineKind, gotUviEp.CrashLine)
+		}
+
+		// 16. Mixed-severity episodes: earlier handled Fatal does NOT hijack a
+		// later episode's Traceback + rescued INFO ModuleNotFoundError; and a
+		// single INFO line across a 10m NCCL timeout stays in the SAME episode.
+		mixedEp := []string{
+			"2026-09-30T10:00:00Z ERROR handled ValueError: bad request",
+			"2026-09-30T10:00:10Z INFO serving request 1",
+			"2026-09-30T10:00:20Z INFO serving request 2",
+			"2026-09-30T10:00:30Z INFO serving request 3",
+			"2026-09-30T10:00:40Z INFO serving request 4",
+			"2026-09-30T10:00:50Z INFO serving request 5",
+			"2026-09-30T10:02:00Z Traceback (most recent call last):",
+			"2026-09-30T10:02:01Z INFO - ModuleNotFoundError: No module named 'torch'",
+		}
+		for _, n := range []int{2, len(mixedEp)} {
+			got := AnalyzeLogs(strings.Join(mixedEp[len(mixedEp)-n:], "\n"))
+			if !strings.Contains(got.CrashLine, "ModuleNotFoundError") {
+				t.Fatalf("tail=%d: earlier handled ValueError hijacked later episode ModuleNotFoundError: [%s] %q", n, got.CrashLineKind, got.CrashLine)
+			}
+		}
+		singleInfoGap := strings.Join([]string{
+			"2026-09-30T10:00:00Z [rank1]: ValueError: invalid tensor shape",
+			"2026-09-30T10:00:01Z [rank0]: INFO waiting for collective barrier",
+			"2026-09-30T10:10:01Z [rank0]: torch.distributed.DistBackendError: NCCL timeout",
+		}, "\n")
+		gotSingleGap := AnalyzeLogs(singleInfoGap)
+		if !strings.Contains(gotSingleGap.CrashLine, "ValueError: invalid tensor shape") {
+			t.Fatalf("single INFO line split root cause from 10m NCCL timeout: [%s] %q", gotSingleGap.CrashLineKind, gotSingleGap.CrashLine)
+		}
+
+		// 17. Bracketed non-RFC3339 timestamps crossing a ms tick still stay grouped in destructorTracker.
+		bracketedTSDestructor := strings.Join([]string{
+			"[2026-09-29 22:12:42,867] Exception ignored in: <function Pool.__del__>",
+			"[2026-09-29 22:12:42,868] Traceback (most recent call last):",
+			`[2026-09-29 22:12:42,868]   File "/app/a.py", line 5, in __del__`,
+			"[2026-09-29 22:12:42,869] AttributeError: pool closed",
+			"ERROR real application failure",
+		}, "\n")
+		gotBrk := AnalyzeLogs(bracketedTSDestructor)
+		if !strings.Contains(gotBrk.CrashLine, "ERROR real application failure") {
+			t.Fatalf("bracketed timestamp broke destructorTracker and leaked AttributeError: [%s] %q", gotBrk.CrashLineKind, gotBrk.CrashLine)
+		}
+
+		// 18. Structured INFO messages with quoted panic/exception prose are NOT rescued.
+		for _, quotedStructured := range []string{
+			`{"level":"info","msg":"Audit: user searched \"panic: nil pointer\""}`,
+			`{"level":"info","msg":"SELECT count(*) FROM events WHERE msg = 'ValueError: bad'"}`,
+			`level=info msg="Audit: user searched 'panic: nil pointer'"`,
+		} {
+			got := AnalyzeLogs(quotedStructured + "\n")
+			if !got.Filtered.Fallback || got.Filtered.MatchedLines != 0 {
+				t.Fatalf("quoted prose inside structured INFO %q was falsely rescued: matched=%d lines=%#v", quotedStructured, got.Filtered.MatchedLines, got.Filtered.Lines)
+			}
+		}
+
+		// 19. RedactJSONLine: prose-wrapped double-quoted JSON (even quotes, embedded
+		// closing braces in strings, escaped prose quotes) and linear-time adversarial inputs.
+		for _, tc := range []struct {
+			name   string
+			input  string
+			secret string
+		}{
+			{
+				name:   "double-quoted embedded args",
+				input:  `INFO payload="{"args":["redis-cli","-a","hunter2"]}"`,
+				secret: "hunter2",
+			},
+			{
+				name:   "double-quoted embedded with inner closing brace in string",
+				input:  `INFO payload="{"msg":"a}b","name":"DB_PASSWORD","value":"hunter2"}"`,
+				secret: "hunter2",
+			},
+			{
+				name:   "even stray quotes around embedded JSON",
+				input:  `INFO msg="unclosed {"args":["redis-cli","-a","hunter2"]} trailing="`,
+				secret: "hunter2",
+			},
+			{
+				name:   "escaped prose quote before double-quoted JSON",
+				input:  `INFO a="foo\"bar" b="{"args":["redis-cli","-a","hunter2"]}"`,
+				secret: "hunter2",
+			},
+			{
+				name:   "escaped prose quote plus inner closing brace in JSON string",
+				input:  `INFO a="foo\"bar" b="{"msg":"a}b","value":"hunter2","name":"DB_PASSWORD"}"`,
+				secret: "hunter2",
+			},
+			{
+				name:   "escaped prose JSON before bracketed secret in argv",
+				input:  `INFO req={\"id\":1} argv=["redis-cli","-a","hunt]er2","PING"]`,
+				secret: "hunt]er2",
+			},
+			{
+				name:   "escaped prose quote plus inner closing brace and bracketed secret",
+				input:  `INFO a="foo\"bar" b="{"msg":"a}b","args":["redis-cli","-a","hunt]er2"]}"`,
+				secret: "hunt]er2",
+			},
+			{
+				name:   "10000-level nesting depth limit fails closed without leaking nested secret",
+				input:  strings.Repeat("[", 9999) + `{"pad":[],"value":"hunter2","name":"DB_PASSWORD"}` + strings.Repeat("]", 9999),
+				secret: "hunter2",
+			},
+			{
+				name:   "10000-level nesting closed inside string fails closed for entire line",
+				input:  strings.Repeat("[", 10000) + `{"pad":"` + strings.Repeat("]", 10000) + `","value":"hunter2","name":"DB_PASSWORD"}`,
+				secret: "hunter2",
+			},
+			{
+				name:   "bad unicode escape before nested array does not prune inner secret",
+				input:  `["C:\u",["redis-cli","-a","hunt]er2","PING","` + strings.Repeat("p", 80) + `"]]`,
+				secret: "hunt]er2",
+			},
+		} {
+			got := RedactJSONLine(tc.input)
+			if strings.Contains(got, tc.secret) {
+				t.Fatalf("RedactJSONLine(%s) leaked secret %q: %s", tc.name, tc.secret, got)
+			}
+		}
+		// Adversarial DoS inputs must complete rapidly with linear (non-quadratic) allocations.
+		dosInputs := []struct {
+			name  string
+			input string
+		}{
+			{"mismatched braces and brackets", strings.Repeat("{", 32768) + strings.Repeat("]", 32768) + `"}` + `"`},
+			{"mismatched braces with trailing arr quote", strings.Repeat("{", 32000) + strings.Repeat("]", 32000) + `["`},
+			{"deep invalid nested late syntax error", strings.Repeat(`{"a":`, 5000) + `1x` + strings.Repeat(`}`, 5000)},
+			{"deep invalid nested early syntax error x", strings.Repeat(`{"a":x,`, 4000) + strings.Repeat(`}`, 4000)},
+			{"deep invalid nested missing colon", strings.Repeat(`{"a"`, 6000) + strings.Repeat(`}`, 6000)},
+			{"deep invalid nested passes prefilter fails early", strings.Repeat(`{"a":1 x,`, 4000) + strings.Repeat(`}`, 4000)},
+		}
+		for _, tc := range dosInputs {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			start := time.Now()
+			_ = RedactJSONLine(tc.input)
+			elapsed := time.Since(start)
+			runtime.ReadMemStats(&after)
+			allocBytes := after.TotalAlloc - before.TotalAlloc
+			// Strict linear ceiling (quadratic copying on 30-64 KiB would allocate >100 MiB).
+			maxAllowedAlloc := uint64(64*len(tc.input) + 4*1024*1024)
+			if elapsed > 2*time.Second || allocBytes > maxAllowedAlloc {
+				t.Fatalf("RedactJSONLine(%s, len=%d) exceeded linear bounds: elapsed=%v alloc=%d (max=%d)", tc.name, len(tc.input), elapsed, allocBytes, maxAllowedAlloc)
+			}
+		}
+
+		// 20. Episode scoping & vLLM wrapper traceback attribution:
+		// (a) vLLM #3481 WITH logger-prefixed (APIServer) ERROR Traceback + ERROR File/source frames
+		// (testing both integer seconds with interleaved worker INFO, fractional seconds, and Python asctime).
+		for _, tc := range []struct {
+			name   string
+			suffix []string
+		}{
+			{
+				name: "vllm integer ts + interleaved worker",
+				suffix: []string{
+					"(APIServer pid=3686) ERROR 09-29 05:23:16 [api_server.py:100] Traceback (most recent call last):",
+					`(APIServer pid=3686) ERROR 09-29 05:23:16 [api_server.py:100]   File "/vllm/entrypoints/api_server.py", line 100, in run`,
+					"(Worker pid=5052) INFO terminating worker cleanly",
+					`(APIServer pid=3686) ERROR 09-29 05:23:16 [api_server.py:100]     engine.start()`,
+					"(APIServer pid=3686) ERROR 09-29 05:23:16 [api_server.py:100] RuntimeError: Engine core initialization failed. See root cause above.",
+				},
+			},
+			{
+				name: "vllm fractional seconds",
+				suffix: []string{
+					"(APIServer pid=3686) ERROR 09-29 05:23:16.123 [api_server.py:100] Traceback (most recent call last):",
+					`(APIServer pid=3686) ERROR 09-29 05:23:16.123 [api_server.py:100]   File "/vllm/entrypoints/api_server.py", line 100, in run`,
+					`(APIServer pid=3686) ERROR 09-29 05:23:16.123 [api_server.py:100]     engine.start()`,
+					"(APIServer pid=3686) ERROR 09-29 05:23:16.123 [api_server.py:100] RuntimeError: Engine core initialization failed. See root cause above.",
+				},
+			},
+			{
+				name: "python asctime with logger name",
+				suffix: []string{
+					"2026-09-29 05:23:16,972 - app.api - ERROR - Traceback (most recent call last):",
+					`2026-09-29 05:23:16,972 - app.api - ERROR -   File "/app/x.py", line 5, in run`,
+					"2026-09-29 05:23:16,972 - app.api - ERROR -     engine.start()",
+					"2026-09-29 05:23:16,972 - app.api - ERROR - RuntimeError: Engine core initialization failed. See root cause above.",
+				},
+			},
+		} {
+			var vllmWithWrapperTB []string
+			vllmWithWrapperTB = append(vllmWithWrapperTB, "(Worker pid=5051) ERROR RuntimeError: NCCL error: unhandled system error")
+			for i := 0; i < 98; i++ {
+				vllmWithWrapperTB = append(vllmWithWrapperTB, fmt.Sprintf("(APIServer pid=3686) INFO startup step %d", i))
+			}
+			vllmWithWrapperTB = append(vllmWithWrapperTB, tc.suffix...)
+			gotVLLM := AnalyzeLogs(strings.Join(vllmWithWrapperTB, "\n"))
+			if gotVLLM.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotVLLM.CrashLine, "NCCL error") {
+				t.Fatalf("vLLM wrapper variant %q displaced Worker root cause: [%s] %q", tc.name, gotVLLM.CrashLineKind, gotVLLM.CrashLine)
+			}
+		}
+		// (a2) Padded logger prefixes & indented tracebacks do NOT suppress genuine final exceptions
+		// whose class names don't end in Error/Exception (e.g. ImproperlyConfigured, NoSuchBucket),
+		// and non-traceback prose containing `File "...", line N` is NOT treated as a frame.
+		paddedException := strings.Join([]string{
+			"ERROR:    Traceback (most recent call last):",
+			`ERROR:      File "/app/main.py", line 12, in main`,
+			"ERROR:        raise ImproperlyConfigured('missing SECRET_KEY')",
+			"ERROR:    django.core.exceptions.ImproperlyConfigured: missing SECRET_KEY",
+		}, "\n")
+		gotPadded := AnalyzeLogs(paddedException)
+		if gotPadded.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(gotPadded.CrashLine, "ImproperlyConfigured: missing SECRET_KEY") {
+			t.Fatalf("padded logger prefix suppressed genuine Python exception: [%s] %q", gotPadded.CrashLineKind, gotPadded.CrashLine)
+		}
+		indentedException := strings.Join([]string{
+			"  Traceback (most recent call last):",
+			`    File "/app/x.py", line 5, in load`,
+			"      return client.get_object()",
+			"  botocore.errorfactory.NoSuchBucket: An error occurred (NoSuchBucket) when calling GetObject",
+		}, "\n")
+		gotIndented := AnalyzeLogs(indentedException)
+		if gotIndented.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(gotIndented.CrashLine, "NoSuchBucket") {
+			t.Fatalf("indented traceback suppressed genuine final exception: [%s] %q", gotIndented.CrashLineKind, gotIndented.CrashLine)
+		}
+		for _, nonFrameLine := range []string{
+			`ERROR template File "/etc/a.tmpl", line 12: unexpected end`,
+			`ERROR could not parse File "/etc/app.conf", line 12`,
+		} {
+			gotFileProse := AnalyzeLogs("WARN starting up\n" + nonFrameLine)
+			if gotFileProse.CrashLineKind != CrashLineLastMatchedLine || gotFileProse.CrashLine != nonFrameLine {
+				t.Fatalf("non-traceback File prose %q was suppressed: [%s] %q", nonFrameLine, gotFileProse.CrashLineKind, gotFileProse.CrashLine)
+			}
+		}
+		// (b) Explicit FATAL followed by >60s shutdown plain ERROR keeps FATAL.
+		shutdownAfterFatal := strings.Join([]string{
+			`2026-12-27T10:00:00Z FATAL migration failed: relation "users" does not exist`,
+			"2026-12-27T10:00:10Z INFO draining connections 1",
+			"2026-12-27T10:00:25Z INFO draining connections 2",
+			"2026-12-27T10:00:40Z INFO draining connections 3",
+			"2026-12-27T10:00:55Z INFO draining connections 4",
+			"2026-12-27T10:01:02Z INFO draining connections 5",
+			"2026-12-27T10:01:05Z ERROR failed to upload traces: context deadline exceeded",
+		}, "\n")
+		gotShutFatal := AnalyzeLogs(shutdownAfterFatal)
+		if gotShutFatal.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotShutFatal.CrashLine, "migration failed") {
+			t.Fatalf("shutdown ERROR displaced earlier FATAL: [%s] %q", gotShutFatal.CrashLineKind, gotShutFatal.CrashLine)
+		}
+		// (c) Go panic + 60-line goroutine dump + trailing exit ERROR keeps panic.
+		var goGoroutineDump []string
+		goGoroutineDump = append(goGoroutineDump,
+			"panic: runtime error: invalid memory address or nil pointer dereference",
+			"[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x4a2]",
+			"goroutine 1 [running]:",
+		)
+		for i := 0; i < 60; i++ {
+			goGoroutineDump = append(goGoroutineDump,
+				fmt.Sprintf("net/http.(*conn).serve(0xc0001a2000, {0x%x, 0x10})", i),
+				fmt.Sprintf("main.handler%d(0xc0001a2000, 0x10)", i),
+				fmt.Sprintf("\t/app/main.go:%d +0x1a", i+10),
+			)
+		}
+		goGoroutineDump = append(goGoroutineDump, "ERROR: server exited with status 2")
+		gotGoDump := AnalyzeLogs(strings.Join(goGoroutineDump, "\n"))
+		if gotGoDump.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotGoDump.CrashLine, "panic: runtime error") {
+			t.Fatalf("exit ERROR after Go goroutine dump displaced panic: [%s] %q", gotGoDump.CrashLineKind, gotGoDump.CrashLine)
+		}
+		// (d) OutOfMemoryError + >60s INFO + WARN trailing phrase or INFO softOSMarker keeps OOM.
+		for _, tailNoise := range []string{
+			"2026-09-30T10:01:15Z WARN otel exporter: dial tcp 10.0.0.2:4317: connect: connection refused",
+			"2026-09-30T10:01:15Z INFO cleanup: helper: command not found",
+		} {
+			oomDrain := strings.Join([]string{
+				"2026-09-30T10:00:00Z ERROR [worker] java.lang.OutOfMemoryError: Java heap space",
+				"2026-09-30T10:00:10Z INFO draining connections 1",
+				"2026-09-30T10:00:25Z INFO draining connections 2",
+				"2026-09-30T10:00:40Z INFO draining connections 3",
+				"2026-09-30T10:00:55Z INFO draining connections 4",
+				"2026-09-30T10:01:10Z INFO draining connections 5",
+				tailNoise,
+			}, "\n")
+			gotOOM := AnalyzeLogs(oomDrain)
+			if gotOOM.CrashLineKind != CrashLineFatalPattern || !strings.Contains(gotOOM.CrashLine, "OutOfMemoryError") {
+				t.Fatalf("shutdown noise %q displaced earlier OutOfMemoryError: [%s] %q", tailNoise, gotOOM.CrashLineKind, gotOOM.CrashLine)
+			}
+		}
+		// (e) Recovered app-level ERROR ValueError + 50 healthy INFO + terminal permission denied
+		// selects permission denied (trailing-phrase fallback must not cross into earlier episode).
+		recoveredThenPerm := "ERROR handled ValueError: bad request\n" +
+			strings.Repeat("INFO serving requests\n", 50) +
+			"open /etc/secret/key.pem: permission denied"
+		gotPerm := AnalyzeLogs(recoveredThenPerm)
+		if !strings.Contains(gotPerm.CrashLine, "permission denied") {
+			t.Fatalf("earlier recovered ValueError hijacked terminal permission denied: [%s] %q", gotPerm.CrashLineKind, gotPerm.CrashLine)
+		}
+		// (f) Earlier episode delegation wrapper must not override later episode traceback_header_only.
+		wrapperThenTB := "(APIServer pid=1) RuntimeError: Engine core initialization failed. See root cause above.\n" +
+			strings.Repeat("INFO serving requests\n", 50) +
+			"Traceback (most recent call last):"
+		gotWTB := AnalyzeLogs(wrapperThenTB)
+		if gotWTB.CrashLineKind != CrashLineHeaderOnly || !strings.Contains(gotWTB.CrashLine, "Traceback") {
+			t.Fatalf("earlier delegation wrapper overrode later bare traceback: [%s] %q", gotWTB.CrashLineKind, gotWTB.CrashLine)
+		}
+
+		// 21. destructorTracker deterministically evicts oldest key even when unprefixed key "" is oldest.
+		var dt destructorTracker
+		info0 := lineClassification{destructorHeader: true, tier: LogTierWarn}
+		dt.apply("Exception ignored in: <unprefixed>", &info0)
+		for i := 0; i < 20; i++ {
+			info := lineClassification{destructorHeader: true, tier: LogTierWarn}
+			dt.apply(fmt.Sprintf("[rank%d]: Exception ignored in: <worker>", i), &info)
+		}
+		if len(dt.states) != 16 {
+			t.Fatalf("destructorTracker exceeded 16-entry cap: len=%d", len(dt.states))
+		}
+		if _, hasUnprefixed := dt.states[""]; hasUnprefixed {
+			t.Fatalf("destructorTracker failed to evict oldest unprefixed key \"\"")
 		}
 	})
 }

@@ -40,7 +40,7 @@ export interface StoryExcerptItem {
 }
 
 const isOmittedLogSentinel = (line: string): boolean =>
-  line.startsWith("... (") && line.endsWith(" lines omitted) ...");
+  /^\.\.\. \(\d{1,9} lines omitted\) \.\.\.$/.test(line.trim());
 
 /**
  * Selects the last two real log lines while preserving any intervening or
@@ -81,7 +81,7 @@ export function storyExcerpt(
     const matched = (data.logs?.lines ?? [])
       .slice(-VISIBLE_LOG_EVIDENCE_LINES)
       .map((line) => stripAnsi(line));
-    // Producer-bounded tail (<=21 lines, <=8 KiB) may carry a split panic
+    // Producer-bounded tail (<=22 lines, <=8 KiB) may carry a split panic
     // stack (head frames + omission marker + end lines); preserve it whole
     // behind the card's fold rather than cutting off the panicking frame.
     const tail = (data.logs?.tail ?? []).map((line) => stripAnsi(line));

@@ -530,3 +530,44 @@ describe("evidenceDisplaySnapshot scaler diagnosis", () => {
     ).toBe(evidenceDisplaySnapshot(observation(withScaler("limited_max"))));
   });
 });
+
+describe("evidenceDisplaySnapshot logs", () => {
+  const logObs = (
+    previous: boolean,
+    lines: string[],
+    tail: string[],
+  ) =>
+    observation({
+      type: "logs",
+      pod: "api-0",
+      container: "app",
+      previous,
+      logs: {
+        lines,
+        tail,
+        totalLines: 100 + tail.length,
+        matchedLines: lines.length,
+        fallback: false,
+      },
+      warnings: [],
+    });
+
+  it("ignores moving INFO tail on live current streams so re-reads do not churn history", () => {
+    const first = logObs(false, ["WARN deprecated flag"], ["INFO req 1"]);
+    const second = logObs(false, ["WARN deprecated flag"], ["INFO req 2", "INFO req 3"]);
+    expect(evidenceDisplaySnapshot(first)).toBe(evidenceDisplaySnapshot(second));
+
+    const changedMatch = logObs(false, ["WARN deprecated flag", "ERROR db down"], ["INFO req 3"]);
+    expect(evidenceDisplaySnapshot(first)).not.toBe(evidenceDisplaySnapshot(changedMatch));
+  });
+
+  it("preserves tail sensitivity on previous terminated streams and tail-only streams", () => {
+    const prevA = logObs(true, ["WARN deprecated flag"], ["Killed"]);
+    const prevB = logObs(true, ["WARN deprecated flag"], ["Migration failed"]);
+    expect(evidenceDisplaySnapshot(prevA)).not.toBe(evidenceDisplaySnapshot(prevB));
+
+    const tailOnlyA = logObs(false, [], ["INFO boot 1"]);
+    const tailOnlyB = logObs(false, [], ["INFO boot 2"]);
+    expect(evidenceDisplaySnapshot(tailOnlyA)).not.toBe(evidenceDisplaySnapshot(tailOnlyB));
+  });
+});

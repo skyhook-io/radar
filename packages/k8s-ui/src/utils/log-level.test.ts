@@ -216,6 +216,20 @@ describe('isContinuationLine', () => {
       entry(2, '\x1b[36m(Worker pid=1)\x1b[0m RuntimeError: colored failure'),
     ]
     expect(associateContinuations(colored).headOf).toEqual([0, 0, 0])
+
+    // A stale unprefixed traceback must NOT splice later indented config/JSON
+    // output or lowercase words like "ok" after another record starts.
+    const staleUnprefixed = [
+      entry(0, 'Traceback (most recent call last):'),
+      entry(1, '[worker-2] INFO active config:'),
+      entry(2, '  replicas: 3'),
+      entry(3, '  minReadySeconds: 20'),
+      entry(4, '[worker-2] INFO ready'),
+      entry(5, 'ok'),
+    ]
+    const staleRes = associateContinuations(staleUnprefixed)
+    expect(staleRes.headOf).toEqual([0, 1, 1, 1, 4, 5])
+    expect(staleRes.effectiveLevel).toEqual(['error', 'info', 'info', 'info', 'info', 'unknown'])
   })
 
   it('keeps a Go panic together as one error record', () => {

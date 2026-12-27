@@ -758,6 +758,7 @@ type podLogEntry struct {
 	hasCrashLine       bool
 	crashLineIdx       int
 	hasDNSSymptom      bool
+	preserveTailHead   bool
 }
 
 // MarshalJSON omits the zero-value logs stub on error rows (encoding/json
@@ -896,12 +897,14 @@ func populatePodLogEntry(entry *podLogEntry, rawLogs, grep string) {
 	entry.analyzed = false
 	entry.hasCrashLine = false
 	entry.crashLineIdx = -1
+	entry.preserveTailHead = false
 	if strings.TrimSpace(grep) == "" {
 		analysis := aicontext.AnalyzeLogs(rawLogs)
 		entry.analyzed = true
 		entry.Logs = analysis.Filtered
 		entry.lineTiers = analysis.LineTiers
 		entry.hasDNSSymptom = analysis.HasDNSSymptom
+		entry.preserveTailHead = analysis.PreserveTailHead
 		if analysis.CrashLine != "" {
 			entry.crashLine = truncateCrashLogLine(analysis.CrashLine, maxCrashCauseRunes)
 			entry.crashLineSelection = analysis.CrashLineKind
