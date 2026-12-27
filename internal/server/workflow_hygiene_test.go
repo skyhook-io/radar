@@ -24,6 +24,8 @@ func (step workflowStep) usesGoReleaser() bool {
 }
 
 type workflowJob struct {
+	If          string
+	Outputs     map[string]string
 	Uses        string
 	Permissions any
 	Steps       []workflowStep
@@ -121,6 +123,15 @@ func TestWorkflowHygiene(t *testing.T) {
 		}
 		if !found {
 			t.Error("release.yml: missing GoReleaser step")
+		}
+	})
+	t.Run("MCP registry publication", func(t *testing.T) {
+		jobs := workflows["release.yml"].Jobs
+		if jobs["release"].Outputs["is_prerelease"] != "${{ steps.version.outputs.is_prerelease }}" {
+			t.Error("release.yml: expose the version step's is_prerelease output to downstream jobs")
+		}
+		if jobs["mcp-registry"].If != "needs.release.outputs.is_prerelease == 'false'" {
+			t.Error("release.yml: publish to the MCP Registry only for an explicitly stable release")
 		}
 	})
 	t.Run("pinned actions", func(t *testing.T) {

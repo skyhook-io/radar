@@ -166,7 +166,7 @@ jobs:
     # Needs the labeled image on GHCR first — the registry validates the
     # io.modelcontextprotocol.server.name label on the exact tag in server.json.
     needs: [release, docker]
-    if: needs.release.outputs.is_prerelease != 'true'
+    if: needs.release.outputs.is_prerelease == 'false'
     permissions:
       id-token: write
       contents: read
