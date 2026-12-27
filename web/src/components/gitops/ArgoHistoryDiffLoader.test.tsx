@@ -79,17 +79,23 @@ describe('ArgoHistoryDiffLoader', () => {
     expect(el.textContent).toContain('Revision #2 (2222222):')
   })
 
-  it('surfaces backend error cleanly', async () => {
+  it('surfaces backend error cleanly and offers Retry', async () => {
+    const refetch = vi.fn()
     hooks.useArgoStatus.mockReturnValue({ isPending: false, isError: false, data: { configured: true, connected: true } })
     hooks.useArgoSyncDiff.mockReturnValue({
       isError: true,
       isFetching: false,
       error: new Error('These revisions cannot be rendered with their recorded source settings on this cluster.'),
+      refetch,
     })
     await act(async () => {
       root.render(<ArgoHistoryDiffLoader appNamespace="argocd" appName="shop" base={base} target={target} />)
     })
     expect(el.textContent).toContain('Rendered changes unavailable.')
     expect(el.textContent).toContain('recorded source settings')
+    const retryBtn = el.querySelector('button')!
+    expect(retryBtn.textContent).toBe('Retry')
+    await act(async () => { retryBtn.click() })
+    expect(refetch).toHaveBeenCalledTimes(1)
   })
 })

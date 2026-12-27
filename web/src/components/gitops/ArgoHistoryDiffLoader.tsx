@@ -36,7 +36,14 @@ function SyncDiffBody({
   if (query.isError) {
     return (
       <p role="status" className="text-xs text-theme-text-secondary">
-        Rendered changes unavailable. {query.error.message}
+        Rendered changes unavailable. {query.error.message}{' '}
+        <button
+          type="button"
+          className="font-medium text-accent-text hover:underline"
+          onClick={() => { void query.refetch() }}
+        >
+          Retry
+        </button>
       </p>
     )
   }

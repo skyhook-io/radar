@@ -98,6 +98,7 @@ import { connectionHeaderValue } from '../../api/connectionBinding'
 import { combinedListStatus, narrowedByUserAccess } from '../../api/resourceLists'
 import { useConnection } from '../../context/ConnectionContext'
 import { useRegisterShortcut } from '../../hooks/useKeyboardShortcuts'
+import { fnv1a32 } from '@skyhook-io/k8s-ui/utils/structure-hash'
 import { CodeViewer } from '../ui/CodeViewer'
 import { ArgoHistoryDiffLoader } from './ArgoHistoryDiffLoader'
 import { ArgoResourceDiffLoader } from './ArgoResourceDiffLoader'
@@ -947,14 +948,16 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       )}
       renderTabBody={({ tab }) => {
         if (tab === 'activity') {
-          const argoRenderKey = isArgoApp && resourceQ.data ? JSON.stringify([
-            resourceQ.data.metadata?.uid ?? '',
+          const argoRenderSpec = isArgoApp && resourceQ.data ? JSON.stringify([
             resourceQ.data.spec?.project ?? '',
             resourceQ.data.spec?.source ?? null,
             resourceQ.data.spec?.sources ?? null,
             resourceQ.data.spec?.sourceHydrator ?? null,
             resourceQ.data.spec?.destination ?? null,
           ]) : undefined
+          const argoRenderKey = argoRenderSpec !== undefined
+            ? `${resourceQ.data.metadata?.uid ?? ''}:${argoRenderSpec.length}:${fnv1a32(argoRenderSpec).toString(36)}`
+            : undefined
           return (
             <GitOpsActivityInsightView
               key={resourceQ.data?.metadata?.uid || `${kind}/${namespace}/${name}`}
