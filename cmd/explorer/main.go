@@ -712,6 +712,7 @@ func main() {
 			tunnel := cloud.Config{
 				Namespace:    namespace,
 				Release:      helmRelease,
+				ChartVersion: os.Getenv("RADAR_CHART_VERSION"),
 				APIServerURL: apiServerURL,
 				ClusterCAFingerprints: func() []string {
 					if c := tunnelConn(); c != nil {

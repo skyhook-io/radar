@@ -192,6 +192,15 @@ func TestCloudHandshakeHeaders_Release(t *testing.T) {
 	}
 }
 
+func TestCloudHandshakeHeaders_ChartVersion(t *testing.T) {
+	if got := cloudHandshakeHeaders(Config{Token: "rhc_test", ChartVersion: "1.25.1"}, false).Get("X-Radar-Chart-Version"); got != "1.25.1" {
+		t.Fatalf("X-Radar-Chart-Version = %q, want 1.25.1", got)
+	}
+	if _, ok := cloudHandshakeHeaders(Config{Token: "rhc_test"}, false)["X-Radar-Chart-Version"]; ok {
+		t.Fatal("X-Radar-Chart-Version sent without a chart version")
+	}
+}
+
 func TestHandshakeRejectionErrorOnlyBlamesTheTokenOn401(t *testing.T) {
 	// Radar Cloud answers the agent handshake with 101, 401 or 500. Any other
 	// status came from the path in between, which never saw the token, and a
