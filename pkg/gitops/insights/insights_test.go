@@ -3189,6 +3189,7 @@ type fakeAppProjectResolver struct {
 	globalProjects map[string]string
 	globalKnown    *bool
 	stuckLoops     map[string]bool
+	outOfSyncSince map[string]time.Time
 }
 
 func (f *fakeAppProjectResolver) GetAppProject(namespace, name string) *unstructured.Unstructured {
@@ -3202,8 +3203,8 @@ func (f *fakeAppProjectResolver) GetArgoGlobalProjects(controllerNamespace strin
 	return f.globalProjects[controllerNamespace], true
 }
 
-func (f *fakeAppProjectResolver) WasArgoStuckDriftLoopConfirmed(uid string) bool {
-	return f.stuckLoops[uid]
+func (f *fakeAppProjectResolver) ArgoDriftState(uid string) (time.Time, bool) {
+	return f.outOfSyncSince[uid], f.stuckLoops[uid]
 }
 
 func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
@@ -3359,6 +3360,28 @@ func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
 		}
 		if !sawStuck || !sawWin {
 			t.Fatalf("confirmed StuckDriftLoop must stay visible alongside SyncWindowBlocked, got %+v", gotConfirmed.Issues)
+		}
+
+		// Even without stuckLoopConfirmed=true, if continuous OutOfSync started
+		// before the 09:00 UTC freeze (e.g. 08:30 UTC), the detail page uses the
+		// same historical schedule check as cluster Issues to preserve StuckDriftLoop.
+		app.SetUID("uid-pre-freeze")
+		rPreFreeze := &fakeAppProjectResolver{
+			projects:       map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)},
+			outOfSyncSince: map[string]time.Time{"uid-pre-freeze": time.Date(2026, 6, 1, 8, 30, 0, 0, time.UTC)},
+		}
+		gotPreFreeze := buildAt(app, nil, rPreFreeze, now)
+		sawStuck, sawWin = false, false
+		for _, iss := range gotPreFreeze.Issues {
+			if iss.Reason == "StuckDriftLoop" && iss.Severity == SeverityCritical {
+				sawStuck = true
+			}
+			if iss.Reason == ReasonSyncWindowBlocked {
+				sawWin = true
+			}
+		}
+		if !sawStuck || !sawWin {
+			t.Fatalf("pre-freeze StuckDriftLoop (outOfSyncSince=08:30 before 09:00 freeze) must stay visible on detail page, got %+v", gotPreFreeze.Issues)
 		}
 	})
 
@@ -3574,6 +3597,33 @@ func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
 		}
 		if len(got.Issues) != 1 || got.Issues[0].Reason != ReasonSyncWindowBlocked {
 			t.Fatalf("expected SyncWindowBlocked from inherited global project, got %+v", got.Issues)
+		}
+		if !strings.Contains(got.Issues[0].Action, "AppProject global-prod") {
+			t.Fatalf("expected remediation action to name owning global AppProject global-prod, got %q", got.Issues[0].Action)
+		}
+
+		// Malformed window on an inherited global project must name the global
+		// project in diagnosis and remediation, not the child AppProject.
+		brokenGlobal := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "global-broken"},
+			"spec": map[string]any{"syncWindows": []any{map[string]any{
+				"kind": "deny", "schedule": "bad-cron", "duration": "2h", "applications": []any{"billing"},
+			}}},
+		}}
+		rBrokenGlobal := &fakeAppProjectResolver{
+			projects: map[string]*unstructured.Unstructured{
+				"argocd/prod":          child,
+				"argocd/global-broken": brokenGlobal,
+			},
+			globalProjects: map[string]string{
+				"argocd": "- projectName: global-broken\n  labelSelector:\n    matchLabels:\n      tier: prod\n",
+			},
+		}
+		gotBroken := buildAt(mkApp("Synced", "", true), nil, rBrokenGlobal, now)
+		if len(gotBroken.Issues) != 1 || !strings.Contains(gotBroken.Issues[0].Message, `global AppProject "global-broken"`) || !strings.Contains(gotBroken.Issues[0].Action, "AppProject global-broken") {
+			t.Fatalf("expected malformed inherited window to blame global-broken, got %+v", gotBroken.Issues)
 		}
 
 		// When argocd-cm cannot be read (known=false), a non-full-deny project

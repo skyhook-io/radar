@@ -466,13 +466,14 @@ type ArgoGlobalProjectsResolver interface {
 	GetArgoGlobalProjects(controllerNamespace string) (raw string, known bool)
 }
 
-// StuckDriftLoopResolver is an optional Resolver extension reporting whether
-// the host already observed this Application in a sustained StuckDriftLoop
-// while auto-sync was permitted during the current OutOfSync episode, so an
-// active sync window preserves the established critical finding on the detail
-// page to match cluster Issues.
+// StuckDriftLoopResolver is an optional Resolver extension reporting the
+// host's continuous OutOfSync observation state for an Application (when Radar
+// first observed the current drift episode and whether it already confirmed a
+// sustained StuckDriftLoop while auto-sync was permitted), so an active sync
+// window preserves an established critical incident identically across cluster
+// Issues and the detail page.
 type StuckDriftLoopResolver interface {
-	WasArgoStuckDriftLoopConfirmed(uid string) bool
+	ArgoDriftState(uid string) (outOfSyncSince time.Time, stuckLoopConfirmed bool)
 }
 
 // ResourceProblem is a flat, vocabulary-neutral projection of one issue the
@@ -513,12 +514,16 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 		return Insight{Summary: Summary{Kind: root.GetKind(), Namespace: root.GetNamespace(), Name: root.GetName()}}
 	}
 	var sw gitops.SyncWindowStatus
+	var evalSyncWinAt func(time.Time) gitops.SyncWindowStatus
 	if tool == gitops.ToolArgoCD {
-		sw = resolveArgoSyncWindowStatus(root, resolver, now)
+		evalSyncWinAt = resolveArgoSyncWindowEvaluator(root, resolver)
+		if evalSyncWinAt != nil {
+			sw = evalSyncWinAt(now)
+		}
 	}
 	out := Insight{
 		Summary:      buildSummary(root, tool),
-		Issues:       buildIssuesAt(root, resourceTree, tool, resolver, sw, now),
+		Issues:       buildIssuesAt(root, resourceTree, tool, resolver, sw, evalSyncWinAt, now),
 		Changes:      buildChanges(root, resourceTree, tool, resolver),
 		Plan:         buildPlan(root, resourceTree, tool),
 		Capabilities: buildCapabilities(root, tool),
@@ -680,7 +685,7 @@ func describeArgoAutoSync(root *unstructured.Unstructured) string {
 }
 
 func buildIssues(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTree, tool string, resolver Resolver) []Issue {
-	return buildIssuesAt(root, resourceTree, tool, resolver, gitops.SyncWindowStatus{}, time.Now().UTC())
+	return buildIssuesAt(root, resourceTree, tool, resolver, gitops.SyncWindowStatus{}, nil, time.Now().UTC())
 }
 
 func buildIssuesAt(
@@ -689,6 +694,7 @@ func buildIssuesAt(
 	tool string,
 	resolver Resolver,
 	sw gitops.SyncWindowStatus,
+	evalSyncWinAt func(time.Time) gitops.SyncWindowStatus,
 	now time.Time,
 ) []Issue {
 	var out []Issue
@@ -781,7 +787,7 @@ func buildIssuesAt(
 				opAutomated, _, _ := unstructured.NestedBool(root.Object, "status", "operationState", "operation", "initiatedBy", "automated")
 				var parts []string
 				if sw.InvalidWindowError != "" {
-					parts = append(parts, fmt.Sprintf("AppProject %s has an invalid matching sync window (%s).", sw.Project, sw.InvalidWindowError))
+					parts = append(parts, fmt.Sprintf("%s has an invalid matching sync window (%s).", formatInvalidSyncWindowProjectLabel(sw), sw.InvalidWindowError))
 				} else if opAutomated && !sw.NextAutoAllowed && !sw.NextAutoOpen.IsZero() {
 					ts := sw.NextAutoOpen.UTC().Format("15:04 UTC (2006-01-02)")
 					parts = append(parts, fmt.Sprintf("AppProject %s sync window next allows automated syncs at %s.", sw.Project, ts))
@@ -809,14 +815,15 @@ func buildIssuesAt(
 		} else {
 			windowAutoBlocked := sw.Evaluated && !sw.AutoAllowed
 			windowFullBlocked := windowAutoBlocked && !sw.ManualAllowed
-			confirmedStuckLoop := false
+			establishedStuckLoop := false
 			if windowAutoBlocked && resolver != nil {
 				if sr, ok := resolver.(StuckDriftLoopResolver); ok {
-					confirmedStuckLoop = sr.WasArgoStuckDriftLoopConfirmed(string(root.GetUID()))
+					outOfSyncSince, confirmed := sr.ArgoDriftState(string(root.GetUID()))
+					establishedStuckLoop = gitops.ArgoStuckLoopEstablishedBeforeWindow(confirmed, outOfSyncSince, gitops.ArgoStuckDriftMinDuration, evalSyncWinAt)
 				}
 			}
 			postApplyDrift := windowAutoBlocked && detectStuckDriftLoopAt(root, now) != nil
-			if proactive := argoProactiveSyncWindowIssue(root, sw, syncHazard, false, postApplyDrift && !confirmedStuckLoop); proactive != nil {
+			if proactive := argoProactiveSyncWindowIssue(root, sw, syncHazard, false, postApplyDrift && !establishedStuckLoop); proactive != nil {
 				out = append(out, *proactive)
 			}
 			if mismatch := DetectArgoRollbackRevisionMismatch(root); mismatch != nil {
@@ -826,7 +833,7 @@ func buildIssuesAt(
 				// OutOfSync; a drift row would misread it and suggest a sync that
 				// prunes everything.
 			} else if stuck := func() *Issue {
-				if windowAutoBlocked && !confirmedStuckLoop {
+				if windowAutoBlocked && !establishedStuckLoop {
 					return nil
 				}
 				return detectStuckDriftLoopAt(root, now)
@@ -1198,21 +1205,21 @@ func argoSyncWindowBlockedIssue(phase string, root *unstructured.Unstructured) *
 	}
 }
 
-func resolveArgoSyncWindowStatus(root *unstructured.Unstructured, resolver Resolver, now time.Time) gitops.SyncWindowStatus {
+func resolveArgoSyncWindowEvaluator(root *unstructured.Unstructured, resolver Resolver) func(time.Time) gitops.SyncWindowStatus {
 	if resolver == nil {
-		return gitops.SyncWindowStatus{}
+		return nil
 	}
 	pr, ok := resolver.(AppProjectResolver)
 	if !ok {
-		return gitops.SyncWindowStatus{}
+		return nil
 	}
 	projNS, projName, ok := gitops.ArgoAppProjectLocation(root)
 	if !ok {
-		return gitops.SyncWindowStatus{}
+		return nil
 	}
 	proj := pr.GetAppProject(projNS, projName)
 	if proj == nil {
-		return gitops.SyncWindowStatus{}
+		return nil
 	}
 	var inherited []*unstructured.Unstructured
 	hasUnknownInherited := false
@@ -1224,21 +1231,43 @@ func resolveArgoSyncWindowStatus(root *unstructured.Unstructured, resolver Resol
 			rules, err := gitops.ParseArgoGlobalProjects(map[string]string{"globalProjects": raw})
 			if err != nil {
 				hasUnknownInherited = true
-			} else if names, err := gitops.MatchingArgoGlobalProjectNames(proj, rules); err != nil {
-				hasUnknownInherited = true
 			} else {
-				for _, gName := range names {
-					gp := pr.GetAppProject(projNS, gName)
-					if gp == nil {
-						hasUnknownInherited = true
-						continue
-					}
-					inherited = append(inherited, gp)
-				}
+				inherited, hasUnknownInherited = gitops.ResolveArgoGlobalProjects(proj, rules, func(gName string) *unstructured.Unstructured {
+					return pr.GetAppProject(projNS, gName)
+				})
 			}
 		}
 	}
-	return gitops.EvaluateArgoSyncWindowsWithInherited(root, proj, inherited, hasUnknownInherited, now)
+	return func(t time.Time) gitops.SyncWindowStatus {
+		return gitops.EvaluateArgoSyncWindowsWithInherited(root, proj, inherited, hasUnknownInherited, t)
+	}
+}
+
+func formatInvalidSyncWindowProjectLabel(sw gitops.SyncWindowStatus) string {
+	target := strings.TrimSpace(sw.InvalidWindowProject)
+	if target == "" {
+		target = strings.TrimSpace(sw.Project)
+	}
+	if target == "" {
+		target = "default"
+	}
+	if sw.Project != "" && target != sw.Project {
+		return fmt.Sprintf("global AppProject %q (inherited by %q)", target, sw.Project)
+	}
+	return fmt.Sprintf("AppProject %q", target)
+}
+
+func formatBlockingSyncWindowProjectsTarget(sw gitops.SyncWindowStatus) string {
+	if len(sw.BlockingProjects) == 0 {
+		if sw.Project != "" {
+			return "AppProject " + sw.Project
+		}
+		return "AppProject default"
+	}
+	if len(sw.BlockingProjects) == 1 {
+		return "AppProject " + sw.BlockingProjects[0]
+	}
+	return "AppProjects " + strings.Join(sw.BlockingProjects, ", ")
 }
 
 // argoProactiveSyncWindowIssue emits an advisory issue when the Application's
@@ -1255,7 +1284,11 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 		return nil
 	}
 	if sw.InvalidWindowError != "" {
-		action := fmt.Sprintf("Fix the invalid spec.syncWindows entry on AppProject %s — Argo CD blocks all syncs for matching Applications while a sync window cannot be parsed.", sw.Project)
+		errProj := strings.TrimSpace(sw.InvalidWindowProject)
+		if errProj == "" {
+			errProj = sw.Project
+		}
+		action := fmt.Sprintf("Fix the invalid spec.syncWindows entry on AppProject %s — Argo CD blocks all syncs for matching Applications while a sync window cannot be parsed.", errProj)
 		if syncHazard != "" {
 			action = syncHazard
 		}
@@ -1264,7 +1297,7 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 			Scope:    ScopeOperation,
 			Reason:   ReasonSyncWindowBlocked,
 			Source:   string(gitopstree.HealthSourceRadar),
-			Message:  fmt.Sprintf("Syncs are blocked because AppProject %q has an invalid matching sync window.", sw.Project),
+			Message:  fmt.Sprintf("Syncs are blocked because %s has an invalid matching sync window.", formatInvalidSyncWindowProjectLabel(sw)),
 			Cause:    sw.InvalidWindowError,
 			Action:   action,
 			Hazard:   syncHazard,
@@ -1308,7 +1341,7 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 				msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window (window changes at %s).", sw.Project, nextTimestamp)
 			}
 		}
-		action := fmt.Sprintf("Wait for the window to allow syncing, or adjust spec.syncWindows on AppProject %s. While Argo CD enforces the window, a sync requested through Radar is held as Running until the window opens.", sw.Project)
+		action := fmt.Sprintf("Wait for the window to allow syncing, or adjust spec.syncWindows on %s. While Argo CD 2.11+ enforces the window, a sync requested through Radar is held as Running until the window opens; older controllers may execute immediately.", formatBlockingSyncWindowProjectsTarget(sw))
 		if syncHazard != "" {
 			action = syncHazard
 		}

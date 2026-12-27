@@ -1389,12 +1389,12 @@ func (r *insightsResolver) GetArgoGlobalProjects(controllerNamespace string) (st
 	return cm.Data["globalProjects"], true
 }
 
-// WasArgoStuckDriftLoopConfirmed implements gitopsinsights.StuckDriftLoopResolver.
-func (r *insightsResolver) WasArgoStuckDriftLoopConfirmed(uid string) bool {
+// ArgoDriftState implements gitopsinsights.StuckDriftLoopResolver.
+func (r *insightsResolver) ArgoDriftState(uid string) (time.Time, bool) {
 	if r == nil || r.cache == nil || uid == "" {
-		return false
+		return time.Time{}, false
 	}
-	return r.cache.ArgoStuckDriftLoopConfirmed(uid)
+	return r.cache.ArgoDriftState(uid)
 }
 
 // composeIssues runs the cluster-wide issues engine for this request's

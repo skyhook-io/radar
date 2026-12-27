@@ -685,3 +685,50 @@ func TestEvaluateArgoSyncWindowsStricterTransitionAndOverlappingRecheck(t *testi
 		t.Fatalf("SyncWindowStatus should have no asymmetric json:\"-\" tags, got %s", raw)
 	}
 }
+
+func TestResolveArgoGlobalProjectsStopsOnMissingProjectAndRetainsSourceProject(t *testing.T) {
+	child := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "AppProject",
+		"metadata":   map[string]any{"namespace": "argocd", "name": "team-a", "labels": map[string]any{"env": "prod"}},
+		"spec":       map[string]any{},
+	}}
+	laterDeny := syncWindowProject("global-freeze",
+		map[string]any{"kind": "deny", "schedule": "0 9 * * *", "duration": "8h", "applications": []any{"web"}, "manualSync": false},
+	)
+	rules, err := ParseArgoGlobalProjects(map[string]string{
+		"globalProjects": "- projectName: missing-global\n  labelSelector:\n    matchLabels:\n      env: prod\n- projectName: global-freeze\n  labelSelector:\n    matchLabels:\n      env: prod\n",
+	})
+	if err != nil {
+		t.Fatalf("ParseArgoGlobalProjects failed: %v", err)
+	}
+	projects := map[string]*unstructured.Unstructured{"global-freeze": laterDeny}
+	inherited, unknown := ResolveArgoGlobalProjects(child, rules, func(name string) *unstructured.Unstructured {
+		return projects[name]
+	})
+	if !unknown || len(inherited) != 0 {
+		t.Fatalf("missing global project must abort inheritance without enforcing later global freezes: inherited=%v unknown=%v", inherited, unknown)
+	}
+	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "", "team-a")
+	now := time.Date(2026, 6, 1, 11, 0, 0, 0, time.UTC)
+	gotMissing := EvaluateArgoSyncWindowsWithInherited(app, child, inherited, unknown, now)
+	if gotMissing.Evaluated || !gotMissing.Indeterminate {
+		t.Fatalf("expected Indeterminate when earlier global project is missing, got %+v", gotMissing)
+	}
+
+	// Malformed window on an inherited global project attributes InvalidWindowProject
+	// to the global project, not the child AppProject.
+	brokenGlobal := syncWindowProject("global-broken",
+		map[string]any{"kind": "deny", "schedule": "not a cron", "duration": "2h", "applications": []any{"web"}},
+	)
+	gotBroken := EvaluateArgoSyncWindowsWithInherited(app, child, []*unstructured.Unstructured{brokenGlobal}, false, now)
+	if !gotBroken.Evaluated || gotBroken.InvalidWindowError == "" || gotBroken.InvalidWindowProject != "global-broken" || gotBroken.Project != "team-a" {
+		t.Fatalf("expected InvalidWindowProject=global-broken on child team-a, got %+v", gotBroken)
+	}
+
+	// Active blocking global project is recorded in BlockingProjects.
+	gotGlobalDeny := EvaluateArgoSyncWindowsWithInherited(app, child, []*unstructured.Unstructured{laterDeny}, false, now)
+	if !gotGlobalDeny.Evaluated || gotGlobalDeny.ManualAllowed || len(gotGlobalDeny.BlockingProjects) != 1 || gotGlobalDeny.BlockingProjects[0] != "global-freeze" {
+		t.Fatalf("expected BlockingProjects=[global-freeze], got %+v", gotGlobalDeny)
+	}
+}

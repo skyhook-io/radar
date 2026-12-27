@@ -126,6 +126,13 @@ type SyncWindowStatus struct {
 	// duration, or kind parsing. Upstream Argo CD's CanSync returns false on
 	// parse error, blocking both automatic and manual syncs until fixed.
 	InvalidWindowError string
+	// InvalidWindowProject names the AppProject (either Project or an inherited
+	// global AppProject) that owns the malformed window reported in
+	// InvalidWindowError.
+	InvalidWindowProject string
+	// BlockingProjects lists the deduplicated AppProject names (local or
+	// inherited global) that own the windows currently restricting syncs.
+	BlockingProjects []string
 	// NextChange is the next verified instant (UTC) at which (AutoAllowed,
 	// ManualAllowed) changes — either unlocking a blocked sync, opening manual
 	// sync, or entering a stricter restriction. Zero when unknown, unbounded,
@@ -173,12 +180,13 @@ func ArgoAppProjectLocation(app *unstructured.Unstructured) (namespace, name str
 }
 
 type parsedSyncWindow struct {
-	kind        string
-	schedule    cron.Schedule
-	duration    time.Duration
-	loc         *time.Location
-	manualSync  bool
-	description string
+	sourceProject string
+	kind          string
+	schedule      cron.Schedule
+	duration      time.Duration
+	loc           *time.Location
+	manualSync    bool
+	description   string
 }
 
 type windowMatchResult int
@@ -241,6 +249,63 @@ func MatchingArgoGlobalProjectNames(project *unstructured.Unstructured, rules []
 	return dedupeStrings(matched), nil
 }
 
+// ArgoStuckDriftMinDuration is how long an auto-synced Application must sit
+// continuously OutOfSync after a successful apply before Radar classifies it as
+// a sustained StuckDriftLoop rather than transient post-apply convergence.
+const ArgoStuckDriftMinDuration = 5 * time.Minute
+
+// ResolveArgoGlobalProjects resolves all matching global AppProjects for
+// project according to argocd-cm's rules. Upstream Argo CD's GetGlobalProjects
+// aborts with an error when any matching global project cannot be fetched,
+// stopping before later projects are merged; returning (nil, true) on the first
+// missing project or invalid selector ensures Radar never enforces a freeze
+// from a later global project that Argo CD does not apply while still letting
+// project's own local active full deny settle the verdict.
+func ResolveArgoGlobalProjects(project *unstructured.Unstructured, rules []ArgoGlobalProjectRule, getProject func(name string) *unstructured.Unstructured) ([]*unstructured.Unstructured, bool) {
+	if project == nil || len(rules) == 0 {
+		return nil, false
+	}
+	names, err := MatchingArgoGlobalProjectNames(project, rules)
+	if err != nil {
+		return nil, true
+	}
+	if len(names) == 0 {
+		return nil, false
+	}
+	if getProject == nil {
+		return nil, true
+	}
+	inherited := make([]*unstructured.Unstructured, 0, len(names))
+	for _, gName := range names {
+		gp := getProject(gName)
+		if gp == nil {
+			return nil, true
+		}
+		inherited = append(inherited, gp)
+	}
+	return inherited, false
+}
+
+// ArgoStuckLoopEstablishedBeforeWindow reports whether a StuckDriftLoop was
+// already established while auto-sync was permitted — either previously
+// confirmed during this continuous OutOfSync episode, or continuously observed
+// OutOfSync for at least minDur while evalAt allowed auto-sync before the
+// current sync window began.
+func ArgoStuckLoopEstablishedBeforeWindow(confirmed bool, outOfSyncAt time.Time, minDur time.Duration, evalAt func(time.Time) SyncWindowStatus) bool {
+	if confirmed {
+		return true
+	}
+	if outOfSyncAt.IsZero() || evalAt == nil {
+		return false
+	}
+	atOnset := evalAt(outOfSyncAt)
+	if !atOnset.Evaluated || !atOnset.AutoAllowed {
+		return false
+	}
+	atThreshold := evalAt(outOfSyncAt.Add(minDur))
+	return atThreshold.Evaluated && atThreshold.AutoAllowed
+}
+
 // EvaluateArgoSyncWindows evaluates project.spec.syncWindows against app at
 // now using Argo CD's selector (gobwas/glob, positive-only, optional
 // andOperator), 5-field cron schedule, Go duration, and allow/deny/manualSync
@@ -270,14 +335,21 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 		return SyncWindowStatus{}
 	}
 	projectName := project.GetName()
-	var rawWindows []any
+	type rawSyncWindow struct {
+		sourceProject string
+		item          any
+	}
+	var rawWindows []rawSyncWindow
 	appendProjectWindows := func(p *unstructured.Unstructured) {
 		if p == nil {
 			return
 		}
+		src := p.GetName()
 		rawField, _, _ := unstructured.NestedFieldNoCopy(p.Object, "spec", "syncWindows")
 		if items, ok := rawField.([]any); ok && len(items) > 0 {
-			rawWindows = append(rawWindows, items...)
+			for _, it := range items {
+				rawWindows = append(rawWindows, rawSyncWindow{sourceProject: src, item: it})
+			}
 		}
 	}
 	appendProjectWindows(project)
@@ -304,9 +376,10 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 	var matched []parsedSyncWindow
 	hasIndeterminate := hasUnknownInherited
 	var invalidErr error
+	var invalidProject string
 
-	for _, item := range rawWindows {
-		m, ok := item.(map[string]any)
+	for _, rw := range rawWindows {
+		m, ok := rw.item.(map[string]any)
 		if !ok {
 			hasIndeterminate = true
 			continue
@@ -323,9 +396,11 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 			if err != nil {
 				if invalidErr == nil {
 					invalidErr = err
+					invalidProject = rw.sourceProject
 				}
 				continue
 			}
+			pw.sourceProject = rw.sourceProject
 			matched = append(matched, pw)
 		}
 	}
@@ -335,13 +410,14 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 	// syncs until the AppProject is fixed.
 	if invalidErr != nil {
 		return SyncWindowStatus{
-			Evaluated:          true,
-			Indeterminate:      hasIndeterminate,
-			Project:            projectName,
-			HasMatchingWindows: true,
-			AutoAllowed:        false,
-			ManualAllowed:      false,
-			InvalidWindowError: invalidErr.Error(),
+			Evaluated:            true,
+			Indeterminate:        hasIndeterminate,
+			Project:              projectName,
+			HasMatchingWindows:   true,
+			AutoAllowed:          false,
+			ManualAllowed:        false,
+			InvalidWindowError:   invalidErr.Error(),
+			InvalidWindowProject: invalidProject,
 		}
 	}
 
@@ -359,7 +435,7 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 	}
 
 	autoAllowed, manualAllowed, activeFullDeny := evaluateWindowVerdictAt(matched, nowUTC)
-	descs := collectBlockingDescriptions(matched, nowUTC)
+	descs, blockingProjects := collectBlockingDetails(matched, nowUTC)
 
 	// An indeterminate window could alter any verdict except a definitive full
 	// deny from a known active deny window (an active deny beats any allow
@@ -380,6 +456,7 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 				ManualAllowed:      false,
 				RecheckAt:          recheckAt,
 				Descriptions:       descs,
+				BlockingProjects:   blockingProjects,
 			}
 		}
 		return SyncWindowStatus{Indeterminate: true, Project: projectName}
@@ -398,6 +475,7 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 		NextAutoOpen:       transition.nextAutoOpen,
 		RecheckAt:          transition.recheckAt,
 		Descriptions:       descs,
+		BlockingProjects:   blockingProjects,
 	}
 }
 
@@ -679,10 +757,10 @@ func evaluateWindowVerdictAt(windows []parsedSyncWindow, utc time.Time) (autoAll
 	return true, true, false
 }
 
-// collectBlockingDescriptions returns deduplicated operator-authored
-// descriptions from the windows currently blocking syncs at utc.
-func collectBlockingDescriptions(windows []parsedSyncWindow, utc time.Time) []string {
-	var denyDescs, inactiveAllowDescs []string
+// collectBlockingDetails returns deduplicated operator-authored descriptions
+// and owning AppProject names from the windows currently blocking syncs at utc.
+func collectBlockingDetails(windows []parsedSyncWindow, utc time.Time) (descriptions, blockingProjects []string) {
+	var denyDescs, denyProjs, inactiveAllowDescs, inactiveAllowProjs []string
 	hasActiveDeny := false
 	hasActiveAllow := false
 
@@ -696,20 +774,28 @@ func collectBlockingDescriptions(windows []parsedSyncWindow, utc time.Time) []st
 				if w.description != "" {
 					denyDescs = append(denyDescs, w.description)
 				}
+				if w.sourceProject != "" {
+					denyProjs = append(denyProjs, w.sourceProject)
+				}
 			case "allow":
 				hasActiveAllow = true
 			}
-		} else if w.kind == "allow" && w.description != "" {
-			inactiveAllowDescs = append(inactiveAllowDescs, w.description)
+		} else if w.kind == "allow" {
+			if w.description != "" {
+				inactiveAllowDescs = append(inactiveAllowDescs, w.description)
+			}
+			if w.sourceProject != "" {
+				inactiveAllowProjs = append(inactiveAllowProjs, w.sourceProject)
+			}
 		}
 	}
 	if hasActiveDeny {
-		return dedupeStrings(denyDescs)
+		return dedupeStrings(denyDescs), dedupeStrings(denyProjs)
 	}
 	if hasActiveAllow {
-		return nil
+		return nil, nil
 	}
-	return dedupeStrings(inactiveAllowDescs)
+	return dedupeStrings(inactiveAllowDescs), dedupeStrings(inactiveAllowProjs)
 }
 
 type windowTransition struct {

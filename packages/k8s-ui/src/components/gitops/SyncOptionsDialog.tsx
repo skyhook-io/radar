@@ -288,10 +288,10 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
                 AppProject <span className="font-medium text-theme-text-primary">{syncWindow?.project || 'default'}</span> currently blocks manual syncs
                 {syncWindowChange ? ` (next change ${syncWindowChange.short})` : ''}.{' '}
                 {isApplicationDryRun
-                  ? 'A dry-run still writes an operation onto the Application (without applying changes): while Argo CD enforces the window, it holds the operation as Running and blocks other syncs until the window opens (termination also waits for a window). If the window ends or changes first, the dry-run runs immediately.'
+                  ? 'A dry-run still writes an operation onto the Application (without applying changes): while Argo CD enforces the window, it holds the operation as Running and blocks other syncs until the window opens (termination also waits for a window). If the window ends or changes first, or on Argo CD controllers before 2.11 (which do not enforce sync windows on direct operations), the dry-run can start immediately.'
                   : richResourceValidation
-                    ? 'Radar submits the operation immediately onto the Application: while Argo CD enforces the window, it holds both syncs and Dry-run validations as Running until the window opens (termination also waits for a window, and Dry-run may time out while leaving the operation pending). If the window ends or changes before Argo CD processes it, execution can start immediately.'
-                    : 'Radar submits the operation immediately onto the Application: while Argo CD enforces the window, it holds the operation as Running until the window opens (termination also waits for a window). If the window ends or changes before Argo CD processes it, the sync can start immediately.'}
+                    ? 'Radar submits the operation immediately onto the Application: while Argo CD enforces the window, it holds both syncs and Dry-run validations as Running until the window opens (termination also waits for a window, and Dry-run may time out while leaving the operation pending). If the window ends or changes first, or on Argo CD controllers before 2.11 (which do not enforce sync windows on direct operations), execution can start immediately.'
+                    : 'Radar submits the operation immediately onto the Application: while Argo CD enforces the window, it holds the operation as Running until the window opens (termination also waits for a window). If the window ends or changes first, or on Argo CD controllers before 2.11 (which do not enforce sync windows on direct operations), the sync can start immediately.'}
               </>
             }
           />

@@ -79,7 +79,7 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
               <>
                 AppProject <span className="font-medium text-theme-text-primary">{syncWindow?.project || 'default'}</span> currently blocks manual syncs
                 {syncWindowChange ? ` (next change ${syncWindowChange.short})` : ''}.{' '}
-                Radar submits the rollback operation immediately onto the Application: while Argo CD enforces the window, it holds {dryRun ? 'the dry-run' : 'it'} as Running until the window opens (termination also waits for a window). If the window ends or changes first, execution can start immediately.
+                Radar submits the rollback operation immediately onto the Application: while Argo CD enforces the window, it holds {dryRun ? 'the dry-run' : 'it'} as Running until the window opens (termination also waits for a window). If the window ends or changes first, or on Argo CD controllers before 2.11 (which do not enforce sync windows on direct operations), execution can start immediately.
               </>
             }
           />

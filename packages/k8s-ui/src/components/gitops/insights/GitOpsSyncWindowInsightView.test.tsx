@@ -75,6 +75,7 @@ describe('sync-window insights', () => {
     })
     expect(document.body.textContent).toContain('Sync window appears to be blocking manual syncs')
     expect(document.body.textContent).toContain('can start immediately')
+    expect(document.body.textContent).toContain('before 2.11')
     expect(document.body.textContent).toContain('Submit sync')
     expect(document.body.textContent).not.toContain('Queue sync')
 
@@ -126,6 +127,7 @@ describe('sync-window insights', () => {
       )
     })
     expect(document.body.textContent).toContain('Sync window appears to be blocking manual syncs')
+    expect(document.body.textContent).toContain('before 2.11')
     expect(document.body.textContent).toContain('Submit rollback')
     await act(async () => { root.unmount() })
     container.remove()

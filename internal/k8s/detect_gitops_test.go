@@ -1543,14 +1543,17 @@ func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T
 
 	t.Run("confirmed StuckDriftLoop survives a newly added 24h emergency freeze", func(t *testing.T) {
 		tr := newArgoDriftTracker()
-		// Observed drifting for 10m with NO sync window yet → StuckDriftLoop confirmed.
+		// Observed drifting for 10m under a readable permissive AppProject (no
+		// blocking sync window yet) → StuckDriftLoop confirmed.
+		openProj := denyProj.DeepCopy()
+		unstructured.RemoveNestedField(openProj.Object, "spec", "syncWindows")
 		tr.observe(types.UID("uid-billing"), true, now.Add(-10*time.Minute))
-		beforeFreeze := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, nil, tr, now)
+		beforeFreeze := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, map[string]*unstructured.Unstructured{"argocd/prod": openProj}, tr, now)
 		if _, ok := findDetectionReason(beforeFreeze, "StuckDriftLoop"); !ok {
 			t.Fatalf("expected StuckDriftLoop before freeze: %+v", beforeFreeze)
 		}
 		if !tr.isStuckLoopConfirmed(types.UID("uid-billing")) {
-			t.Fatal("expected tracker to record confirmed StuckDriftLoop")
+			t.Fatal("expected tracker to record confirmed StuckDriftLoop after definitive AutoAllowed verdict")
 		}
 
 		// Admin now adds an all-day emergency freeze covering both past and now.
@@ -1569,6 +1572,36 @@ func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T
 		}
 		if !win.OnsetUnknown {
 			t.Fatalf("SyncWindowBlocked must keep OnsetUnknown=true: %+v", win)
+		}
+	})
+
+	t.Run("unavailable or indeterminate policy does not prematurely confirm StuckDriftLoop", func(t *testing.T) {
+		tr := newArgoDriftTracker()
+		// Drift began inside the 09:00-17:00 freeze (at 11:20).
+		tr.observe(types.UID("uid-billing"), true, now.Add(-10*time.Minute))
+		// First tick runs while AppProjects informer has not synced yet (nil map).
+		_ = detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, nil, tr, now)
+		if tr.isStuckLoopConfirmed(types.UID("uid-billing")) {
+			t.Fatal("unavailable AppProjects cache must NOT permanently confirm StuckDriftLoop")
+		}
+		// Second tick runs while ConfigMaps informer has not synced yet (unknown globals).
+		openProj := denyProj.DeepCopy()
+		unstructured.RemoveNestedField(openProj.Object, "spec", "syncWindows")
+		_ = detectArgoAppProblemsWithProjectsAndGlobals(
+			[]*unstructured.Unstructured{mkApp("OutOfSync", true)},
+			map[string]*unstructured.Unstructured{"argocd/prod": openProj},
+			map[string]argoGlobalProjectsEntry{"argocd": {unknown: true}},
+			tr,
+			now,
+		)
+		if tr.isStuckLoopConfirmed(types.UID("uid-billing")) {
+			t.Fatal("indeterminate globalProjects state must NOT permanently confirm StuckDriftLoop")
+		}
+		// Once the real freeze project loads, StuckDriftLoop is properly suppressed.
+		afterLoad := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, projects, tr, now.Add(time.Minute))
+		stuck, ok := findDetectionReason(afterLoad, "StuckDriftLoop")
+		if !ok || !stuck.ExpectedWhenVerified {
+			t.Fatalf("expected freeze to suppress false StuckDriftLoop after caches warm up, got %+v", afterLoad)
 		}
 	})
 
