@@ -1031,6 +1031,8 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/rollouts/{namespace}/{name}/analysisruns", s.handleRolloutAnalysisRuns)
 			s.bindActions(r, http.MethodPost, "/rollouts/{namespace}/{name}/{action}", resourceactions.Default().FamilyActionIDs(resourceactions.FamilyRolloutDelivery), s.bindWrite(s.handleRolloutOperation))
 
+			r.Get("/sveltos/destinations", s.handleSveltosDestinations)
+
 			// ArgoCD routes
 			r.Get("/argo/destinations", s.handleArgoDestinations)
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/sync", resourceactions.ActionArgoAppSync, s.bindWrite(s.handleArgoSync))
@@ -1784,6 +1786,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		OpenObserveLocalSetup:        true,
 		ManagedWorkloadHealth:        true,
 		ManagedWorkloadHealthSveltos: true,
+		SveltosDestinations:          true,
 		OpenObserveLinks:             true,
 		ConstrainedImpersonation:     true,
 		ResourceDeleteAccess:         true,

@@ -799,6 +799,36 @@ read at startup and keeps serving objects it already cached after a grant is
 removed. `helm upgrade` rolls the pod whenever `rbac` values change. If you change
 Radar's RBAC outside Helm, restart Radar.
 
+### Sveltos registration Secrets
+
+Anyone who sees a registration in Radar’s resource list can see its API host, path hash and CA
+fingerprints. Without sign-in this includes anyone who can reach Radar.
+Registration editors can point Radar at any Secret it can read in the same namespace.
+Lookup results can reveal whether a Secret has several keys, whether a selected key
+contains a kubeconfig and which certificates a CA bundle contains. Limit Radar’s
+Secret grants in namespaces where editors should have no such access.
+`rbac.secretAccess: none` stops these lookups along with every other Secret read by
+Radar itself.
+See [registration destinations](../../../docs/integrations.md#which-cluster-a-registration-points-to).
+
+With `rbac.secretAccess: manual`, bind a Role like this one to Radar's
+ServiceAccount in each registration namespace. Use the actual Secret names.
+Radar can fetch each by name without list or watch permission. A named grant
+allows Radar to read the entire Secret. Keep these grants outside the chart.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radar-registration-reader
+  namespace: fleet
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+    resourceNames: ["spoke-a-sveltos-kubeconfig", "spoke-b-kubeconfig", "spoke-c-ca"]
+```
+
 ### What each access setting grants
 
 <!-- Radar Hub links to this heading's anchor; keep the heading or update the link there. -->
@@ -1264,7 +1294,7 @@ Disabled by default for security:
 
 | Feature | Value | Description |
 |---------|-------|-------------|
-| Secrets | `rbac.secrets: true` | View secrets in resource list without auth or Radar Cloud. Also granted by `rbac.helm` (Helm stores releases in Secrets). With auth or Radar Cloud this setting does nothing: under `rbac.secretAccess: auto` the ServiceAccount gets cluster-wide `get/list/watch` on all Secrets anyway, and every Secret read is re-checked against the requesting user's own RBAC. `rbac.secretAccess: none` or `manual` removes it. |
+| Secrets | `rbac.secrets: true` | View secrets in resource list without auth or Radar Cloud. Also granted by `rbac.helm` (Helm stores releases in Secrets). With auth or Radar Cloud this setting does nothing: under `rbac.secretAccess: auto` the ServiceAccount gets cluster-wide `get/list/watch` on all Secrets anyway, and every Secret read is re-checked against the requesting user's own RBAC, except the connection facts Radar reports for Argo CD clusters and [Sveltos registrations](#sveltos-registration-secrets). `rbac.secretAccess: none` or `manual` removes it. |
 | Terminal | `rbac.podExec: true` | Shell access to pods without auth. With auth or Radar Cloud on, shells run as each signed-in person and need their own `pods/exec`, not this |
 | Pod Debug | A namespaced grant to `update` core `pods/ephemeralcontainers`, in addition to terminal access and `get pods` | Add an ephemeral toolbox container and open its terminal, as root with process tracing if Radar has sign-in, the person chooses it and no policy refuses |
 | Port Forward | `rbac.portForward: true` | Radar's own tunnels to services it reads. Radar running in a pod tunnels only to Hubble and Calico Goldmane, when a NetworkPolicy or routing blocks their Service; a Radar reading this cluster through a kubeconfig (`rbacOnly`) also tunnels to Prometheus, Caretta, Argo CD, Kubecost and Agent Substrate. People can't port-forward through Radar running in a pod |

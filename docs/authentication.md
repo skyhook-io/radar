@@ -26,6 +26,9 @@ This is a deliberate tradeoff that follows from how Radar reads the cluster. Rat
 These kinds are gated more tightly, per-resource-kind, because the shared cache can hold data the user's own RBAC wouldn't grant:
 
 - **Secrets** (and Secret-derived data such as TLS certificate metadata) — shown only if the user can list Secrets in that namespace.
+  [Sveltos destinations](integrations.md#which-cluster-a-registration-points-to) are an exception.
+  Namespace visibility lets you see connection facts and lookup results without Secret access.
+  Registration editors can probe Secret names and keys in the same namespace, including whether a Secret has multiple keys. Radar uses its own Secret permissions.
 - **Roles, RoleBindings and LimitRanges** — lists, detail pages, counts, search and MCP reads require the caller’s exact permission on that kind in the namespace (`list` for inventories, `get` for a single object).
 - **Trivy Operator reports** (the `aquasecurity.github.io` group: VulnerabilityReports, ExposedSecretReports, ConfigAuditReports, SbomReports and the rest): shown only if the user can list that report kind in that namespace, and across all namespaces at once only with a cluster-wide grant. An ExposedSecretReport holds the secret Trivy found in an image, so reports are treated like Secrets in lists, detail pages, counts, search and the MCP tools.
 - **MetalLB BGPPeers** (`metallb.io`) — a peer can hold its BGP session password inline, so lists, detail pages, counts, search and MCP reads require the caller's exact permission on BGPPeers in the namespace, as for Roles. Calico's BGPPeer, in another API group, uses namespace visibility.
@@ -226,6 +229,11 @@ Two things still hold on a shared listener without authentication:
      configured for;
    - connecting the cluster to Radar Cloud, which outlasts the request, needs an
      explicit acknowledgement.
+
+On a Sveltos management cluster, anyone who reaches this listener can read
+[registration destinations](integrations.md#which-cluster-a-registration-points-to).
+Radar uses its own Secret permissions to report API hosts, path hashes and CA
+fingerprints. `rbac.secretAccess: none` stops these lookups.
 
 **Pod Debug** needs `create pods/exec` and `update pods/ephemeralcontainers`.
 The chart's default values don't give them to Radar's ServiceAccount; binding
