@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   associateContinuations,
@@ -10,6 +12,19 @@ import {
   type LogLevel,
 } from './log-level'
 import { applySearchMode } from '../components/logs/useLogSearch'
+
+interface SharedSeverityFixture {
+  cases: Array<{
+    name: string
+    line: string
+    level: LogLevel
+    source: LevelSource
+  }>
+}
+
+const SHARED_SEVERITY_FIXTURE: SharedSeverityFixture = JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../../../pkg/ai/context/testdata/log_severity.json', import.meta.url)), 'utf8'),
+)
 
 // Lines taken from real clusters (lightly shortened), grouped by the library that wrote them.
 const CASES: [string, string, LogLevel, LevelSource][] = [
@@ -33,7 +48,7 @@ const CASES: [string, string, LogLevel, LevelSource][] = [
   // JSON — zap, controller-runtime, pino, GCP, ECS
   ['zap json', '{"level":"error","ts":"2026-09-29T22:20:12.561715963Z","msg":"Reconciler error","controller":"cluster"}', 'error', 'structured'],
   ['json info with error key', '{"level":"info","ts":"2026-09-29T20:42:20.831Z","message":"RequestCompleted HTTP/1.1 GET / 404","error":null}', 'info', 'structured'],
-  ['pino numeric wins over severity text', '{"severity":"ERROR","level":50,"time":1790720767281,"errmsg":"Authentication failed."}', 'error', 'structured'],
+  ['pino numeric aligns with severity text', '{"severity":"ERROR","level":50,"time":1790720767281,"errmsg":"Authentication failed."}', 'error', 'structured'],
   ['gcp severity', '{"time":"2026-09-29T12:18:58.483192609Z","severity":"INFO","message":"[audit] retention sweep"}', 'info', 'structured'],
   ['logfmt dotted level key', 'time=2026-09-30T10:00:00Z log.level=info msg="retry after error"', 'info', 'structured'],
   ['ecs dotted key', '{"@timestamp":"2026-09-30T10:00:00Z","log.level":"warn","message":"slow"}', 'warn', 'structured'],
@@ -78,6 +93,15 @@ describe('detectLevel', () => {
   it.each(CASES)('%s', (_name, line, level, source) => {
     expect(detectLevel(line)).toEqual({ level, source })
   })
+})
+
+describe('detectLevel shared Go/TS conformance fixture', () => {
+  it.each(SHARED_SEVERITY_FIXTURE.cases.map(c => [c.name, c.line, c.level, c.source] as const))(
+    '%s',
+    (_name, line, level, source) => {
+      expect(detectLevel(line)).toEqual({ level, source })
+    },
+  )
 })
 
 describe('normalizeLevel', () => {
@@ -168,6 +192,46 @@ describe('isContinuationLine', () => {
     expect(associateContinuations(lines).headOf).toEqual([0, 0, 0, 0])
   })
 
+  it('keeps interleaved multiprocess and PyTorch rank tracebacks grouped per worker prefix', () => {
+    const lines = [
+      entry(0, '(Worker pid=1) Traceback (most recent call last):'),
+      entry(1, '(Worker pid=2) INFO ready'),
+      entry(2, '(Worker pid=1)   File "/app/core.py", line 704, in run'),
+      entry(3, '(Worker pid=1)     self._start()'),
+      entry(4, '(Worker pid=1) RuntimeError: Engine core failed'),
+      entry(5, '(Worker pid=1) INFO shutting down'),
+      entry(6, '[rank0]: Traceback (most recent call last):'),
+      entry(7, '[rank1]: INFO step 10'),
+      entry(8, '[rank0]:   File "/app/train.py", line 42, in step'),
+      entry(9, '[rank0]: RuntimeError: NCCL error'),
+    ]
+    const { headOf, effectiveLevel } = associateContinuations(lines)
+    expect(headOf).toEqual([0, 1, 0, 0, 0, 5, 6, 7, 6, 6])
+    expect(effectiveLevel).toEqual(['error', 'info', 'error', 'error', 'error', 'info', 'error', 'info', 'error', 'error'])
+
+    // ANSI-colored multiprocess prefixes also stay grouped.
+    const colored = [
+      entry(0, '\x1b[36m(Worker pid=1)\x1b[0m Traceback (most recent call last):'),
+      entry(1, '\x1b[36m(Worker pid=1)\x1b[0m   File "/app/core.py", line 12, in run'),
+      entry(2, '\x1b[36m(Worker pid=1)\x1b[0m RuntimeError: colored failure'),
+    ]
+    expect(associateContinuations(colored).headOf).toEqual([0, 0, 0])
+
+    // A stale unprefixed traceback must NOT splice later indented config/JSON
+    // output or lowercase words like "ok" after another record starts.
+    const staleUnprefixed = [
+      entry(0, 'Traceback (most recent call last):'),
+      entry(1, '[worker-2] INFO active config:'),
+      entry(2, '  replicas: 3'),
+      entry(3, '  minReadySeconds: 20'),
+      entry(4, '[worker-2] INFO ready'),
+      entry(5, 'ok'),
+    ]
+    const staleRes = associateContinuations(staleUnprefixed)
+    expect(staleRes.headOf).toEqual([0, 1, 1, 1, 4, 5])
+    expect(staleRes.effectiveLevel).toEqual(['error', 'info', 'info', 'info', 'info', 'unknown'])
+  })
+
   it('keeps a Go panic together as one error record', () => {
     const lines = [
       entry(0, 'panic: runtime error: invalid memory address or nil pointer dereference'),
@@ -177,9 +241,121 @@ describe('isContinuationLine', () => {
     ]
     expect(associateContinuations(lines).effectiveLevel).toEqual(['error', 'error', 'error', 'error'])
   })
+
+  it('handles repeated bare empty kv tokens and malformed ANSI Go frames in linear time', () => {
+    expect(detectLevel('error='.repeat(10000)).level).toBe('error')
+    expect(detectLevel('error= '.repeat(10000)).level).toBe('unknown')
+    expect(detectLevel('a=1 error= fatal= status=ok').level).toBe('unknown')
+    const malformedGo = '\x1b[31m' + 'a.'.repeat(4000) + 'a)\x1b[0m'
+    expect(associateContinuations([entry(0, 'ERROR head'), entry(1, malformedGo)]).headOf).toEqual([0, 1])
+  })
 })
 
 describe('associateContinuations', () => {
+  it('closes Python tracebacks on lowercase/underscore module exceptions and keeps comma-separated kwargs grouped', () => {
+    for (const exc of [
+      'StopIteration',
+      'StopAsyncIteration',
+      'NotFound',
+      'foo.bar.Unavailable',
+      'socket.gaierror: [Errno -2] Name or service not known',
+      'grpc._channel._InactiveRpcError: <_InactiveRpcError of RPC that terminated with:',
+      'socket.timeout: timed out',
+      'struct.error: unpack requires a buffer of 4 bytes',
+    ]) {
+      const lines = [
+        entry(0, 'Traceback (most recent call last):'),
+        entry(1, '  File "/app/main.py", line 1'),
+        entry(2, exc),
+      ]
+      const res = associateContinuations(lines)
+      expect(res.headOf).toEqual([0, 0, 0])
+      expect(res.effectiveLevel).toEqual(['error', 'error', 'error'])
+    }
+
+    const truncatedWorker = [
+      entry(0, '[rank0]: Traceback (most recent call last):'),
+      entry(1, '[rank1]: INFO ready'),
+      entry(2, '[rank0]:   level=info ts=now msg="ready"'),
+      entry(3, '[rank0]:   {"level":"info","msg":"healthy"}'),
+      entry(4, '[rank0]: status: ok'),
+    ]
+    const truncRes = associateContinuations(truncatedWorker)
+    expect(truncRes.headOf).toEqual([0, 1, 2, 3, 4])
+    expect(truncRes.effectiveLevel[2]).toBe('info')
+
+    // Indented complete structured record immediately after a File frame must
+    // also start its own head rather than falling back to generic indentation.
+    const afterFileStructured = [
+      entry(0, 'Traceback (most recent call last):'),
+      entry(1, '  File "/app/main.py", line 1'),
+      entry(2, '  {"level":"info","msg":"healthy"}'),
+    ]
+    const afterFileRes = associateContinuations(afterFileStructured)
+    expect(afterFileRes.headOf).toEqual([0, 0, 2])
+    expect(afterFileRes.effectiveLevel).toEqual(['error', 'error', 'info'])
+
+    // Indented Python source containing `level=` keyword args (including single
+    // and multi-kwarg comma-separated calls) stays inside the traceback.
+    const pythonLevelKwarg = [
+      entry(0, 'Traceback (most recent call last):'),
+      entry(1, '  File "/app/main.py", line 1, in <module>'),
+      entry(2, '    logging.basicConfig(format=FMT, level=LOG_LEVEL)'),
+      entry(3, '    level="INFO",'),
+      entry(4, '    level="INFO", msg=description,'),
+      entry(5, '  File "/l/__init__.py", line 2, in basicConfig'),
+      entry(6, '    root.setLevel(level)'),
+      entry(7, "ValueError: Unknown level: 'VERBOSE'"),
+    ]
+    const kwargRes = associateContinuations(pythonLevelKwarg)
+    expect(kwargRes.headOf).toEqual([0, 0, 0, 0, 0, 0, 0, 0])
+    expect(kwargRes.effectiveLevel).toEqual(['error', 'error', 'error', 'error', 'error', 'error', 'error', 'error'])
+
+    // Outside tracebacks, indented logfmt lines with trailing `)` or empty first
+    // value still start independent records instead of attaching to an earlier INFO.
+    for (const logfmtLine of ['  ts=now level=error msg=connect()', '  trace= level=error msg=failed']) {
+      const res = associateContinuations([entry(0, 'INFO healthy'), entry(1, logfmtLine)])
+      expect(res.headOf).toEqual([0, 1])
+      expect(res.effectiveLevel).toEqual(['info', 'error'])
+    }
+
+    // A truncated unprefixed traceback that already saw a `File` frame must still
+    // close when a new bracketed log header (`[INFO]`, `[2026-...]`) starts, so
+    // subsequent indented config lines attach to the new header, not the old trace.
+    for (const nextHeader of ['[INFO] active config:', '[2026-09-29 22:12:42,867] INFO active config:']) {
+      const truncated = [
+        entry(0, 'Traceback (most recent call last):'),
+        entry(1, '  File "/app/main.py", line 1'),
+        entry(2, nextHeader),
+        entry(3, '  replicas: 3'),
+        entry(4, '  minReadySeconds: 20'),
+      ]
+      const res = associateContinuations(truncated)
+      expect(res.headOf).toEqual([0, 0, 2, 2, 2])
+      expect(res.effectiveLevel).toEqual(['error', 'error', 'info', 'info', 'info'])
+    }
+
+    // Re-associating already-ingested unprefixed JSON lines (including indented
+    // ones that enter the structured-continuation check) must not re-run JSON.parse.
+    const jsonLines = [
+      entry(0, '{"level":"info","msg":"ok"}'),
+      entry(1, '  {"level":"error","msg":"boom"}'),
+      entry(2, '{"msg":"access log without level"}'),
+    ]
+    const origParse = JSON.parse
+    let parseCalls = 0
+    JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+      parseCalls++
+      return origParse(...args)
+    }) as typeof JSON.parse
+    try {
+      expect(associateContinuations(jsonLines).headOf).toEqual([0, 1, 2])
+      expect(parseCalls).toBe(0)
+    } finally {
+      JSON.parse = origParse
+    }
+  })
+
   const nodeTrace = [
     entry(0, '[Nest] 1  - 09/29/2026, 10:25:37 PM   ERROR [ExceptionHandler] MongoServerError: Authentication failed.'),
     entry(1, 'MongoServerError: Authentication failed.'),
