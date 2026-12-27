@@ -137,7 +137,7 @@ func TestPodTemplateCandidatesDiscloseUncachedLimitRanges(t *testing.T) {
 	}
 	omitted := []templateDifference{{path: "containers[app].resources.limits.memory", resource: corev1.ResourceMemory, resourceKind: "limits", templateMissing: true}}
 	_, coverage := NewCacheProviderFor(k8s.Current()).templateCandidates(templateTestPod(), omitted, podTemplateAccess{cluster: func(string, string) bool { return false }})
-	if !strings.Contains(strings.Join(coverage, " "), "LimitRange defaults were not inspected: LimitRanges are not available in this cluster view.") {
+	if !strings.Contains(strings.Join(coverage, " "), "LimitRange defaults were not inspected: Radar can't read LimitRanges in this cluster.") {
 		t.Fatalf("uncached LimitRanges not disclosed: %v", coverage)
 	}
 }
@@ -266,7 +266,7 @@ func TestPodTemplateWebhookCandidatesDiscloseUnreadableNamespaceLabels(t *testin
 		t.Fatalf("unreadable PriorityClass not disclosed: %v", coverage)
 	}
 	_, coverage = NewCacheProviderFor(k8s.Current()).templateCandidates(pod, omitted, podTemplateAccess{})
-	if got := strings.Join(coverage, " "); !strings.Contains(got, "PriorityClasses were not inspected: they are not loaded yet.") {
+	if got := strings.Join(coverage, " "); !strings.Contains(got, "PriorityClasses were not inspected: Radar can't read them or hasn't loaded them.") {
 		t.Fatalf("uncached PriorityClasses not disclosed: %v", coverage)
 	}
 }

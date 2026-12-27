@@ -227,17 +227,20 @@ Keep unavailable values visible and name why they could not be read; never subst
 
 **Prefer good UI/UX/design over "technically correct but less usable."** Operators scan Radar during incidents — walls of reviewer-defensive caveats, raw Kubernetes plumbing, and upstream version changelogs bury the signal and make the screen harder to act on.
 
+**Accuracy and safety floor:** Shorter copy may omit secondary detail, but must never become false in the remaining cases. Irreversible or data-loss outcomes (drain, delete, rollback, finalizer removal) stay visible however rare. Never dismiss a finding that copy is factually wrong; rewrite it concisely and accurately.
+
 **Two-tier rule:**
-- **Tier 1 (always visible):** 1–2 plain-English sentences answering *what happened* and *what to do next* for the 95% case.
-- **Tier 2 (on demand — `<Disclosure>` or `(i)` tooltip):** rare edge cases, upstream version quirks (`before 2.11`, `2.18/2.19`), methodology notes, and raw API field paths.
+- **Tier 1 (always visible):** 1–2 plain-English sentences answering *what happened* and *what to do next*, plus concise control and table-header tooltips (≤ 15 words).
+- **Tier 2 (on demand — `(i)` info tooltip ≤ ~40 words, or `<Disclosure>` for anything longer):** rare edge cases, upstream version quirks (`before 2.11`, `2.18/2.19`), methodology notes, and raw API field paths.
 
 **Copy budgets (rules of thumb):**
 | Surface | Target | Anti-pattern to avoid |
 |---|---|---|
-| Table-header tooltip | **≤ 15 words** | 45-word mini release notes or `"X does not establish / prove / guarantee Y"` legalisms |
+| Control / table-header tooltip (Tier 1) | **≤ 15 words** | 45-word mini release notes or `"X does not establish / prove / guarantee Y"` legalisms |
+| `(i)` info tooltip (Tier 2) | **≤ ~40 words** | Multi-paragraph essays inside a tooltip (move anything longer into `<Disclosure>`) |
 | Property cell / badge | **Short value (≤ 6 words)** | Multi-sentence paragraphs inside a key-value cell; contradictory pairs like `Missing` + `Found by Radar` |
 | `<AlertBanner>` / issue row | **1–2 sentences (≤ 35 words)** | Nesting an `AlertBanner` inside an `AlertBanner`; stacking >2 banners above content (consolidate secondary coverage notes into one strip) |
-| Confirmation modal warning | **1 short risk block** | Stacking multiple amber alert boxes covering >40% of the modal, or printing upstream version matrices inline |
+| Confirmation modal warning | **1 short risk block** (keep all destructive/data-loss risks) | Stacking multiple amber alert boxes covering >40% of the modal, or printing upstream version matrices inline |
 
 **Write for humans, not code reviewers or MCP agents:**
 | Avoid in browser UI | Write instead |

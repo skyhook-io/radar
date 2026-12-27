@@ -124,7 +124,14 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 			entry["status"] = "previewed"
 		}
 		if len(result.Warnings) > 0 {
-			entry["warnings"] = result.Warnings
+			warnings := make([]string, len(result.Warnings))
+			for j, w := range result.Warnings {
+				if !input.DryRun && (result.Kind == "ConfigMap" || result.Kind == "Secret") && strings.Contains(w, "don't reload") {
+					w += " Use manage_workload (action=restart) to restart referencing workloads."
+				}
+				warnings[j] = w
+			}
+			entry["warnings"] = warnings
 		}
 		if verify {
 			if targetErr != nil {

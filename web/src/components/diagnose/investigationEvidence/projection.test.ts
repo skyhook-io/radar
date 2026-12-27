@@ -2232,7 +2232,7 @@ describe("honest zero and partial-result states", () => {
     ]);
     expect(mixed[0].presentation).toBeUndefined();
     const uncached = admission(
-      "Current ValidatingWebhookConfigurations are not cached, so their scope could not be checked; their changes are listed as may_apply.",
+      "Current ValidatingWebhookConfigurations are not available, so their scope could not be checked; their changes are marked as may apply.",
     );
     expect(uncached).toHaveLength(1);
     expect(uncached[0].presentation).toBeUndefined();

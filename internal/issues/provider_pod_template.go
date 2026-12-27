@@ -222,7 +222,7 @@ func (p *CacheProvider) templateCandidates(pod *corev1.Pod, differences []templa
 	if needsDefaults {
 		switch {
 		case p.cache.LimitRanges() == nil:
-			coverage = append(coverage, "LimitRange defaults were not inspected: LimitRanges are not available in this cluster view.")
+			coverage = append(coverage, "LimitRange defaults were not inspected: Radar can't read LimitRanges in this cluster.")
 		case !p.cache.AssessKindRead("limitranges", []string{pod.Namespace}).Complete:
 			coverage = append(coverage, "LimitRange defaults were not inspected: Radar has not finished loading LimitRanges for this namespace.")
 		}
@@ -249,7 +249,7 @@ func (p *CacheProvider) templateCandidates(pod *corev1.Pod, differences []templa
 			p.loadTemplatePriorities()
 		})
 		if !p.podTemplateSources.prioritiesLoaded {
-			coverage = append(coverage, "PriorityClasses were not inspected: they are not loaded yet.")
+			coverage = append(coverage, "PriorityClasses were not inspected: Radar can't read them or hasn't loaded them.")
 		}
 		for _, pc := range p.podTemplateSources.priorities {
 			if pc.Name == pod.Spec.PriorityClassName && pc.GlobalDefault {
@@ -263,7 +263,7 @@ func (p *CacheProvider) templateCandidates(pod *corev1.Pod, differences []templa
 	}
 	p.podTemplateSources.webhooksOnce.Do(func() { p.loadTemplateWebhooks() })
 	if !p.podTemplateSources.webhooksLoaded {
-		coverage = append(coverage, "Mutating webhook configurations were not inspected: they are not loaded yet.")
+		coverage = append(coverage, "Mutating webhook configurations were not inspected: Radar can't read them or hasn't loaded them.")
 	}
 	var namespaceLabels labels.Set
 	if access.canRead(Ref{Kind: "Namespace", Name: pod.Namespace}) && p.cache.Namespaces() != nil {

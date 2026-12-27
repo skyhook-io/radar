@@ -133,17 +133,17 @@ func (p *CacheProvider) admissionWebhooks(access podTemplateAccess) admissionWeb
 			continue
 		}
 		if p.dynamic == nil || p.discovery == nil {
-			set.unchecked = append(set.unchecked, kind+"s were not checked: they are not loaded yet.")
+			set.unchecked = append(set.unchecked, kind+"s were not checked: Radar can't read them or hasn't loaded them.")
 			continue
 		}
 		gvr, ok := p.discovery.GetGVRWithGroup(kind, group)
 		if !ok || !p.dynamic.IsClusterWideSynced(gvr) {
-			set.unchecked = append(set.unchecked, kind+"s were not checked: they are not loaded yet.")
+			set.unchecked = append(set.unchecked, kind+"s were not checked: Radar can't read them or hasn't loaded them.")
 			continue
 		}
 		items, err := p.dynamic.ListWatched(gvr)
 		if err != nil {
-			set.unchecked = append(set.unchecked, kind+"s were not checked: they are not loaded yet.")
+			set.unchecked = append(set.unchecked, kind+"s were not checked: Radar can't read them or hasn't loaded them.")
 			continue
 		}
 		unreadable := false
