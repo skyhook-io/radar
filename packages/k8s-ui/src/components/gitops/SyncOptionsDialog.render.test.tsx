@@ -340,7 +340,7 @@ it('names one compared target for selective validation and sync', async () => {
 // Argo CD's sync panel confirms Replace and Force. Here a real sync using
 // either names it on the button, with one line saying what it can do.
 describe('disruptive sync modes', () => {
-  const primary = () => document.querySelector('button.bg-amber-600, button.btn-brand:last-child')?.textContent?.trim()
+  const primary = () => document.querySelector('button.bg-amber-700, button.btn-brand:last-child')?.textContent?.trim()
 
   it('says nothing extra for an ordinary sync', async () => {
     await render()
