@@ -712,7 +712,7 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 	nilCacheAllowed := &insightsResolver{
 		allowedNamespaces: []string{"argocd"},
 		canAccess:         func(_, _, _, _ string) bool { return true },
-		canListEvents:     func(string) bool { return true },
+		canListEvents:     func(string) (bool, bool) { return true, true },
 	}
 	if res := nilCacheAllowed.RootEvents(root, gitopsinsights.RootEventsFilter{}); len(res.Events) != 0 || res.Denied || !res.Unavailable {
 		t.Fatalf("expected Unavailable=true when cache is nil and RBAC allows, got %+v", res)
@@ -720,14 +720,24 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 	nilCacheDenied := &insightsResolver{
 		allowedNamespaces: []string{"argocd"},
 		canAccess:         func(_, _, _, _ string) bool { return true },
-		canListEvents:     func(string) bool { return false },
+		canListEvents:     func(string) (bool, bool) { return false, true },
 	}
 	if res := nilCacheDenied.RootEvents(root, gitopsinsights.RootEventsFilter{}); len(res.Events) != 0 || !res.Denied || res.Unavailable {
 		t.Fatalf("expected Denied=true (not Unavailable) when list events is denied, got %+v", res)
 	}
+	// Non-authoritative SAR failure withholds events as Unavailable, not RBAC Denied.
+	sarErrResolver := &insightsResolver{
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents:     func(string) (bool, bool) { return false, false },
+	}
+	if res := sarErrResolver.RootEvents(root, gitopsinsights.RootEventsFilter{}); len(res.Events) != 0 || res.Denied || !res.Unavailable {
+		t.Fatalf("expected Unavailable=true (not Denied) on non-authoritative SAR failure, got %+v", res)
+	}
 
 	// Wire a live cache to verify denied `list events`, failed event index,
-	// Flux parity, cluster-scoped RecentEvents RBAC, and Series event timestamps.
+	// end-to-end single-duplicate suppression, Flux parity, cluster-scoped
+	// RecentEvents RBAC, and Series event timestamps.
 	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
 	if err := k8s.InitTestDynamicResourceCache(dyn, nil); err != nil {
 		t.Fatal(err)
@@ -740,7 +750,7 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 		cache:             liveCache,
 		allowedNamespaces: []string{"argocd"},
 		canAccess:         func(_, _, _, _ string) bool { return true },
-		canListEvents:     func(string) bool { return false },
+		canListEvents:     func(string) (bool, bool) { return false, true },
 		eventIndex:        indexEventViewsByInvolvedObject([]k8score.EventView{k8score.NewEventView(ev)}),
 	}
 	deniedEventsResolver.eventsOnce.Do(func() {})
@@ -751,13 +761,81 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 		t.Fatalf("expected RecentEvents to withhold events and record recentEventsDenied, got %+v (denied=%v)", got, deniedEventsResolver.recentEventsDenied)
 	}
 
+	// Non-authoritative SAR failure on RecentEvents withholds events and records recentEventsUnavailable (not Denied).
+	sarErrLiveResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents:     func(string) (bool, bool) { return false, false },
+		eventIndex:        indexEventViewsByInvolvedObject([]k8score.EventView{k8score.NewEventView(ev)}),
+	}
+	sarErrLiveResolver.eventsOnce.Do(func() {})
+	if got := sarErrLiveResolver.RecentEvents("argoproj.io", "Application", "argocd", "billing"); len(got) != 0 || sarErrLiveResolver.recentEventsDenied || !sarErrLiveResolver.recentEventsUnavailable {
+		t.Fatalf("expected RecentEvents SAR failure to record recentEventsUnavailable only, got=%+v denied=%v unavail=%v", got, sarErrLiveResolver.recentEventsDenied, sarErrLiveResolver.recentEventsUnavailable)
+	}
+
+	// End-to-end Build + insightsResolver must suppress at most ONE matching OperationCompleted event (no double suppression).
+	e2eApp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Application",
+		"metadata":   map[string]any{"namespace": "argocd", "name": "billing", "uid": "uid-1"},
+		"status": map[string]any{
+			"operationState": map[string]any{
+				"phase":      "Failed",
+				"startedAt":  base.Add(-1 * time.Minute).Format(time.RFC3339),
+				"finishedAt": base.Format(time.RFC3339),
+				"message":    "one or more objects failed to apply",
+				"syncResult": map[string]any{"revision": "bbb222"},
+			},
+		},
+	}}
+	e2eResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents:     func(string) (bool, bool) { return true, true },
+		eventIndex: indexEventViewsByInvolvedObject([]k8score.EventView{
+			k8score.NewEventView(&corev1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "op-dup-1", Namespace: "argocd"},
+				Type:           "Warning",
+				Reason:         "OperationCompleted",
+				Message:        "Partial sync operation to bbb222 failed: one or more objects failed to apply",
+				Count:          1,
+				LastTimestamp:  metav1.NewTime(base.Add(2 * time.Second)),
+				InvolvedObject: corev1.ObjectReference{APIVersion: "argoproj.io/v1alpha1", Kind: "Application", Namespace: "argocd", Name: "billing", UID: "uid-1"},
+			}),
+			k8score.NewEventView(&corev1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "op-dup-2", Namespace: "argocd"},
+				Type:           "Warning",
+				Reason:         "OperationCompleted",
+				Message:        "Partial sync operation to bbb222 failed: one or more objects failed to apply",
+				Count:          1,
+				LastTimestamp:  metav1.NewTime(base.Add(-2 * time.Second)),
+				InvolvedObject: corev1.ObjectReference{APIVersion: "argoproj.io/v1alpha1", Kind: "Application", Namespace: "argocd", Name: "billing", UID: "uid-1"},
+			}),
+		}),
+	}
+	e2eResolver.eventsOnce.Do(func() {})
+	e2eInsight := gitopsinsights.Build(e2eApp, nil, e2eResolver)
+	var eventRows int
+	for _, h := range e2eInsight.History {
+		if h.Kind == "event" {
+			eventRows++
+		}
+	}
+	if eventRows != 1 {
+		t.Fatalf("end-to-end Build + insightsResolver must suppress at most one duplicate OperationCompleted event, got %d event rows: %+v", eventRows, e2eInsight.History)
+	}
+
 	// Failed event index must surface Unavailable=true instead of silent empty.
 	failedIdxResolver := &insightsResolver{
 		ctx:               context.Background(),
 		cache:             liveCache,
 		allowedNamespaces: []string{"argocd"},
 		canAccess:         func(_, _, _, _ string) bool { return true },
-		canListEvents:     func(string) bool { return true },
+		canListEvents:     func(string) (bool, bool) { return true, true },
 		eventIndex:        map[string][]k8score.EventView{},
 		eventIndexFailed:  true,
 	}
@@ -776,7 +854,7 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 		cache:             liveCache,
 		allowedNamespaces: []string{"flux-system"},
 		canAccess:         func(_, _, _, _ string) bool { return true },
-		canListEvents:     func(string) bool { return true },
+		canListEvents:     func(string) (bool, bool) { return true, true },
 		eventIndex: indexEventViewsByInvolvedObject([]k8score.EventView{
 			k8score.NewEventView(&corev1.Event{
 				ObjectMeta:     metav1.ObjectMeta{Name: "flux-routine", Namespace: "flux-system"},
@@ -839,7 +917,7 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 		canAccess: func(_, kind, _, name string) bool {
 			return !(kind == "ClusterRole" && name == "secret-role")
 		},
-		canListEvents: func(ns string) bool { return ns == "team-a" },
+		canListEvents: func(ns string) (bool, bool) { return ns == "team-a", true },
 		eventIndex:    indexEventViewsByInvolvedObject([]k8score.EventView{clusterEvAllowed, clusterEvHidden}),
 	}
 	nsScopedResolver.eventsOnce.Do(func() {})

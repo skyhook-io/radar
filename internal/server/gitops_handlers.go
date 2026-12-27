@@ -200,11 +200,11 @@ func (s *Server) resolveGitOpsTree(r *http.Request, req *gitopsRequest, set conn
 	resolver.canReadClusterScoped = s.issueClusterScopedAccess(r)
 	resolver.canReadSubject = s.issueSubjectAccess(r)
 	resolver.canReadEvidence = s.issueEvidenceAccess(r)
-	resolver.canListEvents = func(ns string) bool {
+	resolver.canListEvents = func(ns string) (bool, bool) {
 		if auth.UserFromContext(r.Context()) == nil {
-			return true
+			return true, true
 		}
-		return s.canRead(r, "", "events", ns, "list")
+		return s.canReadDecision(r, "", "events", ns, "list")
 	}
 	memoKey := fmt.Sprintf("%d/%s", req.Cache.Generation(), gitopsIssuesMemoKey(auth.UserFromContext(r.Context()), req.AllowedNamespaces))
 	resolver.composed = func() ([]issues.Issue, []issues.Issue) {
@@ -482,6 +482,9 @@ func (s *Server) handleGitOpsInsights(w http.ResponseWriter, r *http.Request) {
 	insight.Warnings = appendWarnings(insight.Warnings, tree.Warnings...)
 	if resolver.recentEventsDenied {
 		insight.Warnings = appendWarnings(insight.Warnings, "Kubernetes events for some managed resources are hidden by RBAC.")
+	}
+	if resolver.recentEventsUnavailable {
+		insight.Warnings = appendWarnings(insight.Warnings, "Kubernetes events for some managed resources are currently unavailable.")
 	}
 	insight = s.filterGitOpsInsightForUser(r, req, insight, tree)
 	if insight.Summary.Tool == "argocd" {
@@ -1000,15 +1003,16 @@ func namespaceAllowedForGitOps(allowed []string, namespace string) bool {
 // pkg/gitops/insights API. Per-request: ctx + namespace allowlist captured
 // once at construction; lookups are namespace-filtered to enforce RBAC.
 type insightsResolver struct {
-	ctx                  context.Context
-	cache                *k8s.ResourceCache
-	allowedNamespaces    []string
-	canAccess            func(group, kind, namespace, name string) bool
-	canReadClusterScoped func(kind, group string) bool
-	canReadSubject       func(issues.Ref) bool
-	canReadEvidence      func(issues.EvidenceRead) bool
-	canListEvents        func(namespace string) bool
-	recentEventsDenied   bool
+	ctx                     context.Context
+	cache                   *k8s.ResourceCache
+	allowedNamespaces       []string
+	canAccess               func(group, kind, namespace, name string) bool
+	canReadClusterScoped    func(kind, group string) bool
+	canReadSubject          func(issues.Ref) bool
+	canReadEvidence         func(issues.EvidenceRead) bool
+	canListEvents           func(namespace string) (allowed, authoritative bool)
+	recentEventsDenied      bool
+	recentEventsUnavailable bool
 
 	// The cluster-wide issue set is composed at most once per insights request
 	// (lazily, only if a degraded managed resource asks for it) and reused
@@ -1289,12 +1293,17 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 	clusterEventsAllowed := true
 	if r.canListEvents != nil {
 		if namespace != "" {
-			if !r.canListEvents(namespace) {
-				r.recentEventsDenied = true
+			allowed, authoritative := r.canListEvents(namespace)
+			if !allowed {
+				if authoritative {
+					r.recentEventsDenied = true
+				} else {
+					r.recentEventsUnavailable = true
+				}
 				return nil
 			}
 		} else {
-			clusterEventsAllowed = r.canListEvents("")
+			clusterEventsAllowed, _ = r.canListEvents("")
 		}
 	}
 	r.eventsOnce.Do(r.buildEventIndex)
@@ -1316,9 +1325,20 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 				r.recentEventsDenied = true
 				continue
 			}
-			if !clusterEventsAllowed && (evNS == "" || !r.canListEvents(evNS)) {
-				r.recentEventsDenied = true
-				continue
+			if !clusterEventsAllowed {
+				if evNS == "" {
+					r.recentEventsDenied = true
+					continue
+				}
+				allowed, authoritative := r.canListEvents(evNS)
+				if !allowed {
+					if authoritative {
+						r.recentEventsDenied = true
+					} else {
+						r.recentEventsUnavailable = true
+					}
+					continue
+				}
 			}
 			matched = append(matched, ev.ToCoreEvent())
 		}
@@ -1368,8 +1388,14 @@ func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, filter gi
 	if !r.namespaceAllowed(ns) {
 		return gitopsinsights.RootEventsResult{Denied: true}
 	}
-	if r.canListEvents != nil && !r.canListEvents(ns) {
-		return gitopsinsights.RootEventsResult{Denied: true}
+	if r.canListEvents != nil {
+		allowed, authoritative := r.canListEvents(ns)
+		if !allowed {
+			if authoritative {
+				return gitopsinsights.RootEventsResult{Denied: true}
+			}
+			return gitopsinsights.RootEventsResult{Unavailable: true}
+		}
 	}
 	group := resourceid.GroupFromAPIVersion(root.GetAPIVersion())
 	kind := root.GetKind()
@@ -1381,13 +1407,13 @@ func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, filter gi
 	if r.canAccess != nil && !r.canAccess(group, kind, ns, name) {
 		return gitopsinsights.RootEventsResult{Denied: true}
 	}
-	if r.cache == nil {
+	if r.cache == nil || !r.cache.KindCoversNamespace(k8score.Events, ns) {
 		return gitopsinsights.RootEventsResult{Unavailable: true}
 	}
 	if r.cache.KindReadinessFor(k8score.Events) == k8score.KindPending {
 		return gitopsinsights.RootEventsResult{Pending: true}
 	}
-	if r.cache.Events() == nil || r.cache.KindReadinessFor(k8score.Events) != k8score.KindReady || !r.cache.KindCoversNamespace(k8score.Events, ns) {
+	if r.cache.Events() == nil || r.cache.KindReadinessFor(k8score.Events) != k8score.KindReady {
 		return gitopsinsights.RootEventsResult{Unavailable: true}
 	}
 	var bucket []k8score.EventView

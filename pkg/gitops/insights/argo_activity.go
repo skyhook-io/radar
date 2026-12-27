@@ -81,16 +81,7 @@ func buildArgoActivity(root *unstructured.Unstructured, resolver Resolver) (rows
 
 	out := make([]HistoryItem, 0, len(rows)+len(eventsStatus.Events))
 	out = append(out, rows...)
-	deduped := false
 	for _, ev := range eventsStatus.Events {
-		// Upstream Argo CD's recordOperationCompletion emits a Warning
-		// OperationCompleted event at the exact moment a failed operation
-		// finishes, duplicating the status.operationState row already in rows.
-		// Suppress at most one matching event so distinct failures are kept.
-		if !deduped && isDuplicate(ev) {
-			deduped = true
-			continue
-		}
 		out = append(out, HistoryItem{
 			Kind:       "event",
 			Reason:     ev.Reason,

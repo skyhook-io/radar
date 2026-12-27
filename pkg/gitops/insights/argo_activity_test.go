@@ -18,8 +18,17 @@ type fakeRootEventsResolver struct {
 
 func (f *fakeRootEventsResolver) RootEvents(_ *unstructured.Unstructured, filter RootEventsFilter) RootEventsResult {
 	f.gotFilter = filter
+	out := make([]EventSummary, 0, len(f.rootEvents))
+	deduped := false
+	for _, ev := range f.rootEvents {
+		if !deduped && filter.SkipDuplicate != nil && filter.SkipDuplicate(ev) {
+			deduped = true
+			continue
+		}
+		out = append(out, ev)
+	}
 	return RootEventsResult{
-		Events:      f.rootEvents,
+		Events:      out,
 		Denied:      f.denied,
 		Pending:     f.pending,
 		Unavailable: f.unavailable,

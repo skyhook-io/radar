@@ -3171,7 +3171,7 @@ const ARGO_CONNECTING_POLL_MS = 2000;
 const ARGO_RETRYING_POLL_MS = 30_000;
 
 type PollState<T> = {
-  state: { status: string; data?: T; error?: unknown };
+  state: { status: string; data?: T; error?: unknown; dataUpdateCount?: number };
 };
 
 function afterFailedFetch(error: unknown, wanted: number | false): number | false {
@@ -3226,6 +3226,7 @@ export function useGitOpsTree(
 // auto-quiesces on completion.
 const INSIGHTS_RUNNING_POLL_MS = 2000;
 const EVENTS_PENDING_POLL_MS = 5000;
+const EVENTS_PENDING_FAST_POLLS = 12;
 
 export function gitopsInsightsRefetchInterval(
   query: PollState<{
@@ -3246,7 +3247,10 @@ export function gitopsInsightsRefetchInterval(
   } else if (data?.summary?.resourceHealthApiPending || data?.capabilities?.argoConnecting) {
     wanted = ARGO_CONNECTING_POLL_MS;
   } else if (data?.summary?.rootEventsPending) {
-    wanted = EVENTS_PENDING_POLL_MS;
+    wanted =
+      (query.state.dataUpdateCount ?? 0) >= EVENTS_PENDING_FAST_POLLS
+        ? ARGO_RETRYING_POLL_MS
+        : EVENTS_PENDING_POLL_MS;
   } else if (data?.summary?.resourceHealthApiRetrying || data?.capabilities?.argoRetrying) {
     wanted = ARGO_RETRYING_POLL_MS;
   }

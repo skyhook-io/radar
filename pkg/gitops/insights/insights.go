@@ -439,9 +439,9 @@ type RootEventsFilter struct {
 	// SkipNormal excludes routine Normal event reasons before capping.
 	// Warning events never consult SkipNormal.
 	SkipNormal func(reason string) bool
-	// SkipDuplicate excludes an event that duplicates status already
+	// SkipDuplicate excludes at most one event that duplicates status already
 	// represented in the timeline before capping so it cannot displace
-	// distinct Warning events.
+	// distinct Warning events. Implementations apply this at most once.
 	SkipDuplicate func(ev EventSummary) bool
 }
 
