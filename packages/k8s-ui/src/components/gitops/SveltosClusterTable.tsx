@@ -5,6 +5,7 @@ import type { SveltosDeliveryRollup } from '../../types/sveltos'
 import { naturalSort } from '../../utils/natural-sort'
 import { HEALTH_BADGE_COLORS } from '../../utils/badge-colors'
 import { formatRelativeAgeTime } from '../../utils/format'
+import { controllerText } from './sveltos-source'
 import { managedClusterPaused } from '../resources/resource-utils-sveltos'
 import { getClusterVersion } from '../resources/resource-utils-capi'
 import { Badge } from '../ui/Badge'
@@ -78,9 +79,9 @@ export function managedCluster(resource: any, rollup?: SveltosDeliveryRollup) {
     stripe,
     hasProfiles: Object.keys(counts).length > 0,
     badge: deliveryDetails(counts, worst, counts[worst] ? worst : undefined, incomplete),
-    reason: rollup?.reason,
+    reason: rollup?.reason && controllerText(rollup.reason),
     mode,
-    failure: status.failureMessage,
+    failure: status.failureMessage && controllerText(status.failureMessage),
   }
 }
 

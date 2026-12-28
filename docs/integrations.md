@@ -1099,7 +1099,11 @@ SveltosClusters, Sets and ClusterSets by default (`rbac.crdGroups.sveltos`). Bro
 in Resources. Profiles and summaries can include inline Helm values.
 
 - **ClusterProfile and Profile** show the sources, sync mode, reconciliation state
-  and last recorded matches. A missing match list is not a count. A profile
+  and last recorded matches. **Deployment sources** lists Helm releases, policies
+  and Kustomize inputs, including values sources and management-cluster deployments.
+  Template inputs, patches and checks appear separately. Hover over an underlined
+  **Set per cluster** to see the template. Links use the Profile namespace or, for a ClusterProfile,
+  the explicit source namespace. A missing match list is not a count. A profile
   paused before its first evaluation has no recorded targets.
   Choose **Pause…** or **Resume…** in the GitOps row menu, drawer or full page.
   Pausing leaves deployed resources in place. Before Sveltos 1.19, clusters that

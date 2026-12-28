@@ -236,9 +236,145 @@ describe('Sveltos resource details', () => {
     }
   })
 
+  it('shows the effective namespace, values and sanitized sources without printing inputs', () => {
+    const chart = {
+      chartName: 'repo/app', chartVersion: '{{ .Version }}', releaseName: 'web', releaseNamespace: 'shop',
+      repositoryURL: 'https://demo:password@charts.example.com/stable?token=private',
+      values: 'hidden-value', valuesFrom: [{ kind: 'Secret', name: 'values', namespace: 'other', optional: true }],
+    }
+    const spec = {
+      helmCharts: [chart, { ...chart, repositoryURL: 'gitrepository://other/repo/charts/app', chartName: 'ignored', chartVersion: 'ignored' }],
+      policyRefs: [{ kind: 'ConfigMap', name: 'policy', deploymentType: 'Local' },
+        { remoteURL: { url: 'https://host/{{ .Name }}/app' } }],
+      kustomizationRefs: [{ kind: 'Bucket', name: 'base', path: 'overlays/prod', components: ['logging'],
+        targetNamespace: 'apps', values: { key: 'hidden-value' }, valuesFrom: [{ kind: 'ConfigMap', name: '{{ .Name }}' }] }],
+      templateResourceRefs: [{ identifier: 'Region', resource: { kind: 'ConfigMap', name: 'input', namespace: 'elsewhere' } }],
+      patches: [{ patch: 'hidden-value' }], validateHealths: [{ name: 'ready' }], transitionFrom: ['baseline'],
+      preDeployChecks: [{ name: 'quota' }], preDeleteChecks: [{ name: 'backups' }], postDeleteChecks: [{ name: 'removed' }],
+      patchesFrom: [{ kind: 'ConfigMap', name: 'rules' }], driftExclusions: [{ paths: ['/spec/replicas'] }],
+      healthMonitoring: { enabled: true, healthChecks: ['availability'] },
+      continueOnError: true, continueOnConflict: true, maxConsecutiveFailures: 4,
+    }
+    const page = (kind: string) => renderToStaticMarkup(<SveltosRenderer data={{ kind, metadata, spec }} facts={{ state: 'Active' }} onNavigate={() => {}} />)
+    const html = page('Profile')
+    for (const text of ['https://charts.example.com/stable', 'Set per cluster', 'aria-label="{{ .Version }}"', 'GitRepository fleet/repo',
+      'charts/app', 'Secret fleet/values', 'Optional', 'ConfigMap fleet/policy', 'Management cluster', 'https://host/{{ .Name }}/app',
+      'Bucket fleet/base', 'overlays/prod', 'logging', 'apps', 'Inline values', 'Region', 'ConfigMap fleet/input', 'ready', 'baseline']) {
+      expect(html).toContain(text)
+    }
+    for (const text of ['password', 'private', 'ignored', 'hidden-value', 'other/', 'elsewhere/', 'Name not reported']) expect(html).not.toContain(text)
+    const global = page('ClusterProfile')
+    expect(global).toContain('In each matching cluster’s namespace')
+    expect(global).toContain('GitRepository other/repo')
+    for (const value of ['quota', 'backups', 'removed', 'availability', 'Inline patches', 'Drift exclusions',
+      'ConfigMap rules', 'Stop after 4 consecutive failures per feature', 'On conflict', 'On error']) expect(global).toContain(value)
+    expect(html).not.toContain('availability')
+    expect(global).toContain('Secret other/values')
+    expect(global).toContain('ConfigMap elsewhere/input')
+    expect(global).not.toMatch(/<button[^>]*>ConfigMap policy<\/button>/)
+    expect(global).toMatch(/<button[^>]*>GitRepository other\/repo<\/button>/)
+  })
+
+  it('shows only applicable reconciliation overrides and checks', () => {
+    const page = (spec: object) => render('profiles', { kind: 'Profile', metadata, apiVersion: config + '/v1beta1', spec }, { state: 'Active' })
+    expect(page({ continueOnError: false, continueOnConflict: false })).not.toMatch(/On error|On conflict/)
+    expect(page({ syncMode: 'DryRun', continueOnError: true, continueOnConflict: true })).not.toMatch(/On error|On conflict/)
+    const html = page({ healthMonitoring: { enabled: true, defaultChecks: false, healthChecks: ['custom'] } })
+    expect(html).toContain('No checks configured')
+    expect(html).toContain('Only ClusterProfiles')
+    expect(html).not.toContain('Template inputs')
+  })
+
+  it('does not infer namespace scope for arbitrary template resources', () => {
+    const spec = { templateResourceRefs: [{ identifier: 'NS', resource: { apiVersion: 'v1', kind: 'Namespace', name: 'prod' } }] }
+    const html = render('clusterprofiles', { kind: 'ClusterProfile', metadata, apiVersion: config + '/v1beta1', spec }, { state: 'Active' })
+    expect(html).toContain('Namespace prod')
+    expect(html.match(/Template inputs/g)).toHaveLength(1)
+    expect(html).toContain('Template inputs (1)')
+    expect(html).not.toContain('matching cluster’s namespace')
+  })
+
+  it('protects expressions, failed targets and pending changes in both layouts', () => {
+    const url = 'https://demo:private@host/app?token=private'
+    const message = 'failed to fetch ' + url
+    const failedTemplate = 'failed to instantiate URL https://{{ .Cluster.metadata.labels.missing }}:private@host/app?sig=private: error executing template'
+    const spec = { helmCharts: [{ repositoryURL: '{{ printf "' + url + '/%s" .Cluster.name }}', chartVersion: '{{ .Version }}' },
+      { repositoryURL: '{{ if .Cluster.spec.paused }}https://a.example{{ else }}https://u:private@b.example{{ end }}' },
+      { repositoryURL: 'gitrepository://fleet/repo/charts/app', releaseName: 'web', values: '  ' }] }
+    const profile = render('profiles', { kind: 'Profile', metadata, apiVersion: config + '/v1beta1', spec }, {
+      state: 'Paused', results: { rows: [
+        { target: { kind: 'SveltosCluster', namespace: 'fleet', name: 'east' }, state: 'Failed', reason: message },
+        { target: { kind: 'SveltosCluster', namespace: 'fleet', name: 'west' }, state: 'Failed', reason: failedTemplate },
+      ],
+        resume: { pending: [{ featureID: 'Resources', reason: 'EvaluationFailed', message, clusters: 1 }] } },
+    })
+    expect(profile).not.toContain('private')
+    expect(profile.match(/failed to fetch/g)).toHaveLength(2)
+    for (const button of profile.match(/<button[^>]*>.*?<\/button>/gs) ?? []) {
+      expect(button).not.toContain('tabindex="0"')
+    }
+    expect(profile).not.toContain('Values (1)')
+    expect(profile).toContain('Release web · charts/app')
+    const summary = render('clustersummaries', { kind: 'ClusterSummary', metadata, apiVersion: config + '/v1beta1',
+      status: { featureSummaries: [{ featureID: 'Resources', status: 'Failed', failureMessage: failedTemplate }],
+        pendingFeatures: [{ featureID: 'Resources', reason: 'EvaluationFailed', message,
+        items: [{ kind: 'ConfigMap', name: 'source', change: 'Changed', detail: message }] }] },
+    }, { state: 'Paused', paused: true, features: { Resources: 'Failed', Helm: 'Provisioned' } })
+    expect(summary.match(/failed to fetch/g)).toHaveLength(2)
+    expect(summary).not.toContain('private')
+    for (const html of [profile, summary]) expect(html).toContain('Message hidden because it may contain credentials.')
+  })
+
+  it('keeps slashes inside a Flux name expression and leaves the dynamic source unlinked', () => {
+    const repositoryURL = 'gitrepository://other/{{ index .Cluster.metadata.labels "example.org/repository" }}/charts/web'
+    const spec = { helmCharts: [{ repositoryURL, releaseName: 'web' }] }
+    const html = renderToStaticMarkup(<SveltosRenderer data={{ kind: 'Profile', metadata, spec }} facts={{ state: 'Active' }} onNavigate={() => {}} />)
+    expect(html).toContain('Release web · charts/web')
+    expect(html).toContain('aria-label="{{ index .Cluster.metadata.labels &quot;example.org/repository&quot; }}"')
+    expect(html).not.toMatch(/<button[^>]*>GitRepository/)
+  })
+
+  it('keeps a single chart open and makes values and templates visible on demand', () => {
+    const chart = {
+      chartName: 'demo/app', chartVersion: '1.2', releaseNamespace: 'apps', releaseName: 'web',
+      repositoryURL: 'https://charts.example.com/stable', valuesFrom: [{ kind: 'Secret', name: 'config' }],
+    }
+    const data = { kind: 'Profile', apiVersion: config + '/v1beta1', metadata, spec: { helmCharts: [chart] } }
+    const html = render('profiles', data, { state: 'Active' })
+    expect(html).toContain('Repository https://charts.example.com/stable')
+    expect(html.replace(/<[^>]+>/g, '')).toContain('Values from Secret fleet/config')
+    expect(html).not.toContain('Values (1)')
+    expect(html).not.toContain('Template inputs, patches and checks')
+    const many = render('profiles', { ...data, spec: { helmCharts: [chart, { ...chart, helmChartAction: 'Uninstall' }] } }, { state: 'Active' })
+    expect(many).toContain('Values (1)')
+    expect(many).toContain('Uninstall release apps/web')
+    expect(many.match(/charts.example.com/g)).toHaveLength(1)
+  })
+
+  it('reports consecutive failures only while failing and chart updates only on managed releases', () => {
+    const summary = (state: string, count: number) => render('clustersummaries', {
+      kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata, spec: {},
+      status: {
+        featureSummaries: [{ featureID: 'Helm', status: 'FailedNonRetriable', failureMessage: 'fetch https://u:private@host/index.yaml?token=private-token', consecutiveFailures: count }],
+        helmReleaseSummaries: [{ status: 'Managing', latestVersion: '3.0', latestPatchVersion: '2.1.2' },
+          { status: 'Conflict', latestVersion: 'stale' }],
+      },
+    }, { state: 'Failed', features: { Helm: state } })
+    const html = summary('Failed · non-retriable', 2)
+    expect(html).toContain('Failed 2 times in a row')
+    expect(html).toContain('retries stopped')
+    expect(html).toContain('Newer chart available · 3.0 · Patch 2.1.2')
+    expect(html).not.toContain('stale')
+    expect(html).not.toContain('private')
+    expect(html).not.toContain('token=')
+    expect(summary('Failed', 49874)).toContain((49874).toLocaleString())
+    expect(summary('Failed', 1)).not.toContain('times in a row')
+    expect(summary('Provisioned', 3)).not.toContain('times in a row')
+  })
+
   it('identifies the template input and distinguishes chart from release', () => {
     const data = {
-      kind: 'Profile', apiVersion: config + '/v1beta1', metadata,
+      kind: 'Profile', apiVersion: config + '/v1beta1', metadata: { ...metadata, namespace: 'prod' },
       spec: {
         templateResourceRefs: [{ identifier: 'Cfg', resource: { kind: 'ConfigMap', namespace: 'prod', name: 'cfg' } }],
         helmCharts: [{ chartName: 'repo/app', chartVersion: '1.2', releaseNamespace: 'apps', releaseName: 'store' },
@@ -247,6 +383,9 @@ describe('Sveltos resource details', () => {
     }
     const html = render('profiles', data, { state: 'Active' })
     expect(html).toContain('ConfigMap prod/cfg')
+    const pinned = render('profiles', { ...data, metadata }, { state: 'Active' })
+    expect(pinned).toContain('ConfigMap fleet/cfg')
+    expect(pinned).not.toContain('ConfigMap prod/cfg')
     expect(html).toContain('repo/app 1.2 → release apps/store')
     expect(html).toContain('Uninstall release apps/old')
   })

@@ -1,3 +1,4 @@
+import { controllerText } from './sveltos-source'
 import { formatPendingItem, formatPendingFeature } from './SveltosResume'
 import { Boxes, Package, Timer } from 'lucide-react'
 import type { SveltosResourceFacts } from '../../types/sveltos'
@@ -26,6 +27,7 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
         const feature = featureSummaries.find((f: any) => f.featureID === id)
         const failed = state.startsWith('Failed')
         const applied = state === 'Provisioned' && !dryRun
+        const stopped = failed && !dryRun && feature?.status === 'FailedNonRetriable'
         const drift = feature?.driftHistory
         const queued = !dryRun && ((feature?.status === 'Provisioning' && feature.hash == null) ||
           (id === 'Helm' && !REMOVING.includes(state) && helmReleaseSummaries.some((release: any) => release.status === 'Managing' && release.needsRedeploy)))
@@ -37,8 +39,9 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
         return <div key={id} className="space-y-1 py-1">
           <div className="flex items-center gap-2">
             <strong>{id}</strong>
-            <Badge severity={severity}>{state}</Badge>
+            <Badge severity={severity}>{stopped ? 'Failed · retries stopped' : state}</Badge>
           </div>
+          {failed && feature?.consecutiveFailures >= 2 && <p>Failed {feature.consecutiveFailures.toLocaleString()} times in a row</p>}
           {feature?.lastAppliedTime && (applied || failed) && <p className="text-xs text-theme-text-tertiary">
             {applied ? 'Last applied' : 'Last attempt'} <TimeValue timestamp={feature.lastAppliedTime} />
           </p>}
@@ -58,8 +61,8 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
             {applied && !queued && <p>Sveltos has redeployed since the latest change.</p>}
           </div>}
           {!OLD_FEATURE_ERROR.includes(state) && <>
-            {feature?.failureReason && <p>{feature.failureReason}</p>}
-            {feature?.failureMessage && <p className="whitespace-pre-wrap">{feature.failureMessage.trim()}</p>}
+            {feature?.failureReason && <p>{controllerText(feature.failureReason)}</p>}
+            {feature?.failureMessage && <p className="whitespace-pre-wrap">{controllerText(feature.failureMessage.trim())}</p>}
             {failed && !feature?.failureMessage && !feature?.failureReason && <p>Reason not reported.</p>}
           </>}
         </div>
@@ -79,8 +82,13 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
             </Badge>
             {release.chartVersion}
           </div>
-          {conflict && <p className="whitespace-pre-wrap">{release.conflictMessage?.trim() || 'Another profile manages this release. Holder not reported.'}</p>}
-          {message && !repeated && <p className="whitespace-pre-wrap">{message.trim()}</p>}
+          {release.status === 'Managing' && (release.latestVersion || release.latestPatchVersion) && <p className="text-xs text-theme-text-secondary">
+            Newer chart available · {release.latestVersion || release.latestPatchVersion}
+            {release.latestPatchVersion && release.latestPatchVersion !== release.latestVersion && release.latestVersion &&
+              <> · Patch {release.latestPatchVersion}</>}
+          </p>}
+          {conflict && <p className="whitespace-pre-wrap">{release.conflictMessage?.trim() ? controllerText(release.conflictMessage.trim()) : 'Another profile manages this release. Holder not reported.'}</p>}
+          {message && !repeated && <p className="whitespace-pre-wrap">{controllerText(message.trim())}</p>}
         </div>
       })}
     </Section>}

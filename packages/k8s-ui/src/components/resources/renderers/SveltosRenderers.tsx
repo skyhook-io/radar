@@ -1,3 +1,5 @@
+import { SveltosContents, sourceField } from './SveltosContents'
+import { controllerText, fluxChart, fluxKinds, isClusterTemplate } from '../../gitops/sveltos-source'
 import { useState } from 'react'
 import { Badge } from '../../ui/Badge'
 import { Disclosure } from '../../ui/Disclosure'
@@ -45,8 +47,8 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
           {report ? <Property label="Result" value={dryRun(data).result} /> : <>
             <Property label="Sync mode" value={syncModeLabel(spec.clusterProfileSpec?.syncMode)} />
             {facts?.paused && <Property label="Reconciliation" value="Paused · showing recorded results" />}
-            {status.suspensionReason && <Property label="Reason" value={status.suspensionReason} />}
-            {status.failureMessage && <Property label="Failure" value={status.failureMessage} />}
+            {status.suspensionReason && <Property label="Reason" value={controllerText(status.suspensionReason)} />}
+            {status.failureMessage && <Property label="Failure" value={controllerText(status.failureMessage)} />}
             {facts?.dependencies && <Property label="Dependencies" value={facts.dependencies} />}
             {owner && clusterKind && spec.clusterNamespace && spec.clusterName && dry &&
               <Property label="Report" value={<ReportLink owner={owner} type={type} namespace={spec.clusterNamespace} cluster={spec.clusterName} onNavigate={onNavigate} />} />}
@@ -68,7 +70,7 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
         <PropertyList>
           {status.ready != null && <Property label="Ready" value={status.ready ? 'Yes' : 'No'} />}
           {status.connectionStatus && <Property label="Controller status" value={status.connectionStatus} />}
-          {status.failureMessage && <Property label="Last failure" value={status.failureMessage} />}
+          {status.failureMessage && <Property label="Last failure" value={controllerText(status.failureMessage)} />}
           <Property label="Kubernetes version" value={status.version || 'Not reported'} />
           <Property label="Mode" value={spec.pullMode ? 'Pull' : 'Push'} />
           <Property label="Paused" value={spec.paused ? 'Yes' : 'No'} />
@@ -81,19 +83,20 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
     </>
   }
   const setKind = data.kind === 'Profile' ? 'Set' : 'ClusterSet'
-  const sources: [string, Record<string, string>[]][] = [
-    ['Policies', spec.policyRefs], ['Helm charts', spec.helmCharts],
-    ['Kustomize', spec.kustomizationRefs], ['Templates', spec.templateResourceRefs?.map((ref: any) => ref.resource)],
-  ]
-  const configured = sources.filter(([, refs]) => refs?.length)
-  const sharedSource = spec.patchesFrom?.length > 0 || configured.some(([, refs]) => refs.some(ref =>
-    ['ConfigMap', 'Secret', 'GitRepository', 'OCIRepository', 'Bucket'].includes(ref.kind) ||
-    ref.valuesFrom?.length || /^(gitrepository|ocirepository|bucket):\/\//i.test(ref.repositoryURL)))
+  const profileNamespace = data.kind === 'Profile' ? metadata.namespace : undefined
+  const sources = [spec.policyRefs, spec.helmCharts, spec.kustomizationRefs, spec.templateResourceRefs?.map((ref: any) => ref.resource)]
+  const sharedSource = spec.patchesFrom?.length > 0 || sources.some(refs => refs?.some((ref: any) =>
+    ['ConfigMap', 'Secret', ...fluxKinds].includes(ref.kind) ||
+    ref.valuesFrom?.length || fluxChart(ref.repositoryURL || '')))
+  const profileLinks = (names: string[]) => <ul>{names.map(name => <li key={name}>
+    {isClusterTemplate(name) ? sourceField(name) : <ResourceLink kind={data.kind} name={name}
+      namespace={profileNamespace} group={SVELTOS_CONFIG_GROUP} onNavigate={onNavigate} />}
+  </li>)}</ul>
   return <>
     <Section title="Reconciliation" icon={Settings2}>
       <PropertyList>
         <Property label="State" value={facts.state} />
-        {status.suspensionReason && <Property label="Reason" value={status.suspensionReason} />}
+        {status.suspensionReason && <Property label="Reason" value={controllerText(status.suspensionReason)} />}
         <Property label="Sync mode" value={syncModeLabel(spec.syncMode)} />
         {spec.syncMode !== 'DryRun' && <Property label="Cleanup" value={<>
           {spec.stopMatchingBehavior === 'LeavePolicies' ? 'Leaves what it installed in place' : 'Removes what it installed'} when a cluster stops matching or the profile is deleted.
@@ -105,22 +108,13 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
           {typeof spec.maxUpdate === 'string' ? `${Number.parseInt(spec.maxUpdate, 10)}%` : spec.maxUpdate} at a time.
           {sharedSource && spec.syncMode !== 'OneTime' && spec.syncMode !== 'DryRun' && ' ConfigMap, Secret or Flux source edits can reach all clusters at once.'}
         </>} />}
-        {spec.dependsOn?.length > 0 && <Property label="Depends on" value={
-          <ul>{spec.dependsOn.map((name: string) => <li key={name}>
-            <ResourceLink kind={data.kind} name={name} namespace={data.kind === 'Profile' ? metadata.namespace : ''} group={SVELTOS_CONFIG_GROUP} onNavigate={onNavigate} />
-          </li>)}</ul>
-        } />}
+        {spec.dependsOn?.length > 0 && <Property label="Depends on" value={profileLinks(spec.dependsOn)} />}
         {spec.tier != null && spec.tier !== 100 && <Property label="Priority" value={`${spec.tier} · Lower numbers win conflicts`} />}
-        {!configured.length && <Property label="Sources" value="No sources configured" />}
-        {configured.map(([label, refs]) => <Property key={label} label={`${label} (${refs.length})`} value={
-          <ul>{refs.map((ref, i) => <li key={i}>
-            {ref.helmChartAction === 'Uninstall'
-              ? <>Uninstall release {[ref.releaseNamespace, ref.releaseName].filter(Boolean).join('/')}</>
-              : ref.chartName
-                ? <>{ref.chartName} {ref.chartVersion} → release {[ref.releaseNamespace, ref.releaseName].filter(Boolean).join('/')}</>
-                : [ref.kind, [ref.namespace, ref.name].filter(Boolean).join('/')].filter(Boolean).join(' ') || 'Name not reported'}
-          </li>)}</ul>
-        } />)}
+        {spec.syncMode !== 'DryRun' && spec.continueOnConflict && <Property label="On conflict" value="Try the remaining resources" />}
+        {spec.syncMode !== 'DryRun' && spec.continueOnError && <Property label="On error" value="Try the remaining resources" />}
+        {spec.maxConsecutiveFailures != null && <Property label="Deployment retries"
+          value={spec.maxConsecutiveFailures <= 1 ? 'Stop after one failure per feature' : `Stop after ${spec.maxConsecutiveFailures.toLocaleString()} consecutive failures per feature`} />}
+        {spec.transitionFrom?.length > 0 && <Property label="Replaces" value={profileLinks(spec.transitionFrom)} />}
         {spec.setRefs?.length > 0 && <Property label={setKind === 'Set' ? 'Sets' : 'Cluster sets'} value={
           <ul>{spec.setRefs.map((name: string) => <li key={name}>
             <ResourceLink kind={setKind} name={name} namespace={setKind === 'Set' ? metadata.namespace : ''} group={SVELTOS_CLUSTER_GROUP} onNavigate={onNavigate} />
@@ -129,6 +123,7 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
         <Property label="Cluster selector" value={<LabelSelectorDisplay selector={spec.clusterSelector} emptyText="No label selector specified" />} />
       </PropertyList>
     </Section>
+    <SveltosContents spec={spec} profileNamespace={profileNamespace} onNavigate={onNavigate} />
     {facts.results?.resume && <Section title="On resume" icon={CirclePlay}>
       <SveltosResume preview={facts.results.resume} spec={spec} />
     </Section>}
@@ -168,7 +163,7 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
           {rollout && <p className="mb-2 text-sm">Rollout: {rollout.limit} at a time · {rollout.updated} updated · {rollout.updating} updating · {rollout.waiting} waiting
             {!!rollout.unreadable && ` · ${rollout.unreadable} with unknown position`}
           </p>}
-          {rollout?.message && <p className="mb-2 text-sm text-warning-text [overflow-wrap:anywhere]">{rollout.message}</p>}
+          {rollout?.message && <p className="mb-2 text-sm text-warning-text [overflow-wrap:anywhere]">{controllerText(rollout.message)}</p>}
           <ResultRows entries={entries} data={data} rows={rows} onNavigate={onNavigate} />
         </>}
     </Section>
@@ -202,7 +197,7 @@ function ResultRows({ data, rows, entries, onNavigate }: SveltosProps & { rows: 
       {row.matchReason && <p className="text-theme-text-secondary">{row.matchReason}</p>}
       {state && entry && <Installed entry={entry} state={state} dry={state.startsWith('Dry run') || state === 'Would conflict'} onNavigate={onNavigate} />}
       {row.rolloutNote && <p>{row.rolloutNote}</p>}
-      {row.reason && <p className="text-theme-text-secondary">{row.reason}</p>}
+      {row.reason && <p className="text-theme-text-secondary">{controllerText(row.reason)}</p>}
     </div>
   }
   return <>
