@@ -127,6 +127,12 @@ type ApplyResourceResult struct {
 	// the apply — the apply succeeded if no error was returned. Treat each
 	// entry as a self-contained sentence.
 	Warnings []string `json:"warnings,omitempty"`
+
+	// ConsumerRefs and ConsumersPartial carry the structured ConfigMap/Secret
+	// consumer scan (Kind/Name) so callers such as MCP can attach tool-specific
+	// guidance without parsing warning strings.
+	ConsumerRefs     []string `json:"-"`
+	ConsumersPartial bool     `json:"-"`
 }
 
 // WorkloadManager provides workload lifecycle operations using injected clients.
@@ -587,6 +593,8 @@ func (m *WorkloadManager) populateApplyWarnings(ctx context.Context, result *App
 	// premature (and the namespace-wide LISTs wasted).
 	if !dryRun && (kind == "ConfigMap" || kind == "Secret") && namespace != "" {
 		consumers, partial := findConfigMapSecretConsumers(ctx, m.dynClient, m.discovery, namespace, kind, name)
+		result.ConsumerRefs = consumers
+		result.ConsumersPartial = partial
 		if w := formatConsumerWarning(kind, name, consumers, partial); w != "" {
 			result.Warnings = append(result.Warnings, w)
 		}

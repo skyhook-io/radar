@@ -2911,7 +2911,7 @@ function ApplicationHistoryView({
               <div>
                 {mode === "retained"
                   ? "Event history may be incomplete: the retained window exceeded its size limit, so the oldest activity is not loaded."
-                  : "Event history may be incomplete: the event store's ring is full, so the oldest activity is not loaded."}
+                  : "Event history may be incomplete: the recent-event buffer reached its limit, so the oldest activity is not shown."}
               </div>
             )}
           </div>

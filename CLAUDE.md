@@ -11,6 +11,13 @@ Radar is a modern Kubernetes visibility tool — local-first, no account require
 - **Don't reference tickets, PRs, bug numbers, or diff history** in code comments (e.g. "fixes SKY-123", "Bugbot caught this on PR #584", "used to read X, now…"). Those belong in the PR description and rot as the codebase evolves. The WHY of the change should stand on its own.
 - This applies to comments written by any tool (Cursor, Bugbot, Copilot) as well as humans — strip ticket/PR references before merging.
 
+## Operator UX and copy — prefer usable design over "technically exhaustive"
+
+- **Usable beats exhaustive — with an accuracy and safety floor.** Radar is read under incident stress, not as a legal brief. Shorter copy may omit secondary detail, never become false in the remaining cases, and must keep irreversible or data-loss risks visible however rare.
+- **Two-tier progressive disclosure.** Primary banners, dialogs, issue rows, and control/table-header tooltips (≤ 15 words) state the operator truth in 1–2 plain-English sentences plus the next step. Caveats, methodology, and upstream version quirks go in an `(i)` tooltip (≤ ~40 words) or a collapsed `<Disclosure>` — never inline in primary copy.
+- **Keep browser copy human — split UI from MCP/agent copy.** Never leak MCP tool names (`manage_workload`, `dry_run=false`), raw HTTP routes, `"the caller"`, client-go internals (`informer scope`, `cache scope`, `observedGeneration`), or Radar-internal enum codes (`AutoSyncBlockedEmpty`, `lower_bound`) into primary UI copy. Standard Kubernetes-native reasons, kinds, and conditions (`CrashLoopBackOff`, `ImagePullBackOff`, `OOMKilled`) stay as-is.
+- **Review/triage rule:** Never fix a rare-edge-case review finding by bloating primary copy, and never dismiss a factual error by keeping wrong copy — rewrite it concisely, use progressive disclosure, or split UI vs MCP copy. Full copy budgets and examples live in [DESIGN.md — Operator Copy and Progressive Disclosure](DESIGN.md#operator-copy-and-progressive-disclosure).
+
 ## Release and publishing authorization
 
 - Never create, move, or delete Git tags or GitHub Releases; dispatch release or publish workflows; or publish binaries, container images, npm packages, package-manager artifacts, Helm charts, or other distribution artifacts without explicit user approval naming the exact artifact, version, and action.

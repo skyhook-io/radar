@@ -239,7 +239,7 @@ function FlavorComparisonBlock({
                         <span className="inline-flex items-center justify-end gap-1">
                           <CertaintyGlyph
                             certainty={nodesCertainty}
-                            title={`Observed status.allocatable summed across Ready & schedulable label-matched nodes (${nodesCertainty}).`}
+                            title={`Allocatable capacity across ready, schedulable matching nodes.${nodesCertainty === "lower_bound" ? " At least this much: some nodes could not be read." : nodesCertainty === "unknown" ? " Node coverage is unknown." : ""}`}
                           />
                           <span className={readyDiffers ? "font-semibold" : undefined}>
                             {formatQuantity(r.resource, r.readyAllocatable)}
@@ -274,7 +274,7 @@ function FlavorComparisonBlock({
                         <span className="inline-flex items-center justify-end gap-1">
                           <CertaintyGlyph
                             certainty={nodesCertainty}
-                            title={`Observed status.allocatable summed across all label-matched non-control-plane nodes, including cordoned, NotReady, and removing nodes (${nodesCertainty}).`}
+                            title={`Allocatable capacity across all matching non-control-plane nodes, including cordoned, NotReady, and removing nodes.${nodesCertainty === "lower_bound" ? " At least this much: some nodes could not be read." : nodesCertainty === "unknown" ? " Node coverage is unknown." : ""}`}
                           />
                           <span>{formatQuantity(r.resource, r.allocatable)}</span>
                         </span>
