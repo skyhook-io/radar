@@ -25,10 +25,10 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/skyhook-io/radar/internal/k8s"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/helmhistory"
+	"github.com/skyhook-io/radar/pkg/redaction"
 
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
@@ -1015,8 +1015,8 @@ var hiddenValueMark = regexp.MustCompile("~was-[0-9a-f]{64}~")
 func addMark(shown string, hidden any) string {
 	raw, _ := json.Marshal(hidden)
 	mark := fmt.Sprintf("~was-%x~", sha256.Sum256(raw))
-	if before, after, ok := strings.Cut(shown, aicontext.HiddenValue); ok {
-		return before + aicontext.HiddenValue + mark + after
+	if before, after, ok := strings.Cut(shown, redaction.HiddenValue); ok {
+		return before + redaction.HiddenValue + mark + after
 	}
 	return shown + mark
 }
@@ -1090,7 +1090,7 @@ func markHiddenLines(raw, clean string) string {
 		start := next
 		next = len(lines)
 		if i+1 < len(shown) {
-			prefix, _, hidden := strings.Cut(shown[i+1], aicontext.HiddenValue)
+			prefix, _, hidden := strings.Cut(shown[i+1], redaction.HiddenValue)
 			next = start + 1
 			for k := next; len(lines)-k >= len(shown)-i-1; k++ {
 				if lines[k] == shown[i+1] || hidden && strings.TrimSpace(prefix) != "" && strings.HasPrefix(lines[k], prefix) {
@@ -1101,7 +1101,7 @@ func markHiddenLines(raw, clean string) string {
 		}
 		start, next = min(start, len(lines)), min(next, len(lines))
 		if was := strings.Join(lines[start:next], "\n"); line != was {
-			if len(shown) > 1 && !strings.Contains(line, aicontext.HiddenValue) {
+			if len(shown) > 1 && !strings.Contains(line, redaction.HiddenValue) {
 				return addMark(clean, raw) // not the same lines
 			}
 			shown[i] = addMark(line, was)
@@ -1147,7 +1147,7 @@ func redactStrings(node any) any {
 			node[i] = redactStrings(value)
 		}
 	case string:
-		return aicontext.RedactSecrets(node)
+		return redaction.RedactSecrets(node)
 	}
 	return node
 }
@@ -1159,7 +1159,7 @@ const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 // regex can't tell a malformed Secret from anything else.
 func redactSecretDocument(doc string) string {
 	if strings.TrimSpace(stripYAMLComments(doc)) == "" {
-		return markHiddenLines(doc, aicontext.RedactSecrets(doc))
+		return markHiddenLines(doc, redaction.RedactSecrets(doc))
 	}
 	var obj, raw map[string]any
 	if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
@@ -1168,17 +1168,17 @@ func redactSecretDocument(doc string) string {
 	if !redactSecretObject(obj, "") {
 		// Redacted as text, a document keeps its layout. The object tells
 		// whether that found everything.
-		text := aicontext.RedactSecrets(doc)
+		text := redaction.RedactSecrets(doc)
 		var check map[string]any
 		if err := yaml.Unmarshal([]byte(text), &check); err == nil {
 			before, _ := yaml.Marshal(check)
-			aicontext.RedactObject(check)
+			redaction.RedactObject(check)
 			if after, err := yaml.Marshal(check); err == nil && bytes.Equal(before, after) {
 				return markHiddenLines(doc, text)
 			}
 		}
 	}
-	aicontext.RedactObject(obj)
+	redaction.RedactObject(obj)
 	if err := yaml.Unmarshal([]byte(doc), &raw); err != nil {
 		return "# [REDACTED: unparseable manifest document]"
 	}
@@ -1375,7 +1375,7 @@ func (c *Client) getReleaseRevisionAsUser(ctx context.Context, namespace, name s
 func computeRedactedValuesDiff(values1, values2 *HelmValues, rev1, rev2 int, allValues bool) (string, error) {
 	marked := func(values map[string]any) map[string]any {
 		clean := cloneInstallValues(values)
-		aicontext.RedactHelmValues(clean)
+		redaction.RedactHelmValues(clean)
 		markHiddenValues(values, clean)
 		return clean
 	}

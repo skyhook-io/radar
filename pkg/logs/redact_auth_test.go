@@ -1,8 +1,10 @@
-package context
+package logs
 
 import (
 	"strings"
 	"testing"
+
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 func TestAuthRedactionAcrossTextSurfaces(t *testing.T) {
@@ -37,13 +39,13 @@ func TestAuthRedactionAcrossTextSurfaces(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Run("text", func(t *testing.T) {
-				if got := RedactSecrets(tc.input); got != tc.want {
+				if got := redaction.RedactSecrets(tc.input); got != tc.want {
 					t.Fatalf("got %q, want %q", got, tc.want)
 				}
 			})
 			t.Run("inline", func(t *testing.T) {
 				node := map[string]any{"description": tc.input}
-				RedactInlineSecrets(node)
+				redaction.RedactInlineSecrets(node)
 				if got := node["description"]; got != tc.want {
 					t.Fatalf("got %q, want %q", got, tc.want)
 				}
@@ -83,11 +85,11 @@ func TestBasicAuthRedactionDoesNotCrossHeaderLines(t *testing.T) {
 		"Authorization:\r\nBasic configuration unavailable",
 		"Authorization: Basic\r\nconfiguration unavailable",
 	} {
-		if got := RedactSecrets(input); got != input {
+		if got := redaction.RedactSecrets(input); got != input {
 			t.Errorf("got %q, want %q", got, input)
 		}
 		node := map[string]any{"description": input}
-		RedactInlineSecrets(node)
+		redaction.RedactInlineSecrets(node)
 		if got := node["description"]; got != input {
 			t.Errorf("inline got %q, want %q", got, input)
 		}

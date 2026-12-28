@@ -23,7 +23,7 @@ interface SharedSeverityFixture {
 }
 
 const SHARED_SEVERITY_FIXTURE: SharedSeverityFixture = JSON.parse(
-  readFileSync(fileURLToPath(new URL('../../../../pkg/ai/context/testdata/log_severity.json', import.meta.url)), 'utf8'),
+  readFileSync(fileURLToPath(new URL('../../../../pkg/logs/testdata/log_severity.json', import.meta.url)), 'utf8'),
 )
 
 // Lines taken from real clusters (lightly shortened), grouped by the library that wrote them.

@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -173,7 +174,7 @@ func beforeAfterPreviewDiff(before, after *unstructured.Unstructured) map[string
 			if clean, ok := getJSONPointerValue(obj, path); ok {
 				entry[side] = previewValue(path, clean)
 			} else {
-				entry[side] = aicontext.HiddenValue
+				entry[side] = redaction.HiddenValue
 			}
 		}
 	}
@@ -186,7 +187,7 @@ func redactedCopy(obj *unstructured.Unstructured) *unstructured.Unstructured {
 		return nil
 	}
 	clean := obj.DeepCopy()
-	aicontext.RedactObject(clean.Object)
+	redaction.RedactObject(clean.Object)
 	unstructured.RemoveNestedField(clean.Object, "metadata", "annotations", corev1.LastAppliedConfigAnnotation)
 	unstructured.RemoveNestedField(clean.Object, "metadata", "annotations", "objectset.rio.cattle.io/applied")
 	return clean
@@ -249,10 +250,10 @@ func secretKeyDiffs(before, after *unstructured.Unstructured, limit int) []map[s
 		}
 		entry := map[string]any{"type": kind, "path": jsonPathAppend("/data", key)}
 		if inBefore {
-			entry["before"] = aicontext.HiddenValue
+			entry["before"] = redaction.HiddenValue
 		}
 		if inAfter {
-			entry["after"] = aicontext.HiddenValue
+			entry["after"] = redaction.HiddenValue
 		}
 		differences = append(differences, entry)
 	}
@@ -355,9 +356,9 @@ func jsonPathAppend(path, key string) string {
 func previewValue(path string, val any) any {
 	switch v := val.(type) {
 	case string:
-		redacted := aicontext.RedactSecrets(v)
+		redacted := redaction.RedactSecrets(v)
 		if isSensitivePreviewPath(path) && redacted == v {
-			return aicontext.HiddenValue
+			return redaction.HiddenValue
 		}
 		if len(redacted) > 160 {
 			return redacted[:160] + "..."

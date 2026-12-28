@@ -12,7 +12,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/search"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // cleanFields are the fields of a tool's result that redactResults leaves as
@@ -37,15 +37,15 @@ func redactResults(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 		if err != nil {
 			var rpc *jsonrpc.Error
 			if errors.As(err, &rpc) {
-				clean := jsonrpc.Error{Code: rpc.Code, Message: aicontext.RedactKnownSecrets(rpc.Message), Data: rpc.Data}
+				clean := jsonrpc.Error{Code: rpc.Code, Message: redaction.RedactKnownSecrets(rpc.Message), Data: rpc.Data}
 				if len(rpc.Data) > 0 {
-					clean.Data = aicontext.RedactJSON(rpc.Data)
+					clean.Data = redaction.RedactJSON(rpc.Data)
 				}
 				if clean.Message != rpc.Message || !bytes.Equal(clean.Data, rpc.Data) {
 					return result, &clean
 				}
 			}
-			if text := aicontext.RedactKnownSecrets(err.Error()); text != err.Error() {
+			if text := redaction.RedactKnownSecrets(err.Error()); text != err.Error() {
 				err = errors.New(text)
 			}
 			return result, err
@@ -61,7 +61,7 @@ func redactResults(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 			}
 			for _, content := range r.Content {
 				if text, ok := content.(*mcpsdk.TextContent); ok {
-					text.Text = string(aicontext.RedactJSON([]byte(text.Text), keep...))
+					text.Text = string(redaction.RedactJSON([]byte(text.Text), keep...))
 				}
 			}
 			if r.StructuredContent != nil {
@@ -69,14 +69,14 @@ func redactResults(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 				if err != nil {
 					return nil, err
 				}
-				r.StructuredContent = json.RawMessage(aicontext.RedactJSON(raw, keep...))
+				r.StructuredContent = json.RawMessage(redaction.RedactJSON(raw, keep...))
 			}
 		case *mcpsdk.ReadResourceResult:
 			if r == nil {
 				break
 			}
 			for _, content := range r.Contents {
-				content.Text = string(aicontext.RedactJSON([]byte(content.Text)))
+				content.Text = string(redaction.RedactJSON([]byte(content.Text)))
 			}
 		}
 		return result, nil

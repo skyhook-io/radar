@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -159,7 +159,7 @@ func sanitize(obj map[string]any) {
 		}
 	}
 	scrub(obj)
-	aicontext.RedactInlineSecrets(obj)
+	redaction.RedactInlineSecrets(obj)
 }
 
 func scrub(value any) {

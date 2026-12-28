@@ -1,4 +1,4 @@
-package context
+package redaction
 
 import (
 	"github.com/skyhook-io/radar/pkg/kagent"

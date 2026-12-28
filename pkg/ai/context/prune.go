@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	"github.com/skyhook-io/radar/pkg/prune"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // Metadata keys to strip at all levels (beyond what cache.dropManagedFields already removes)
@@ -227,7 +228,7 @@ func sanitizeEnvEntries(envList []any, compact bool) any {
 				continue
 			}
 			if literal, ok := item.(string); ok {
-				out = append(out, RedactSecrets(literal))
+				out = append(out, redaction.RedactSecrets(literal))
 			} else {
 				out = append(out, item)
 			}
@@ -243,7 +244,7 @@ func sanitizeEnvEntries(envList []any, compact bool) any {
 				if compact {
 					delete(env, "value")
 				} else {
-					env["value"] = RedactSecrets(literal)
+					env["value"] = redaction.RedactSecrets(literal)
 				}
 			}
 			if compact {
@@ -261,10 +262,10 @@ func sanitizeEnvEntries(envList []any, compact bool) any {
 			continue
 		}
 		if literal, ok := env["value"]; ok {
-			if IsSensitiveEnvName(name) {
-				env["value"] = "[REDACTED]"
+			if redaction.IsSensitiveEnvName(name) {
+				env["value"] = redaction.HiddenValue
 			} else if literal, ok := literal.(string); ok {
-				env["value"] = RedactSecrets(literal)
+				env["value"] = redaction.RedactSecrets(literal)
 			}
 		}
 		out = append(out, env)

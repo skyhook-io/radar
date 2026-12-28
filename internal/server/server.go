@@ -69,7 +69,6 @@ import (
 	"github.com/skyhook-io/radar/internal/usagedata"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/internal/vulnerabilities"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
@@ -82,6 +81,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/rbac"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	topology "github.com/skyhook-io/radar/pkg/topology"
@@ -5622,7 +5622,7 @@ const jsonResponseRetainedCap = 16 << 20
 var jsonResponseBuffers = make(chan *bytes.Buffer, 4)
 
 // writeRedactedJSON hides the secrets in data, as MCP does in every result.
-// keep is that of aicontext.RedactJSON.
+// keep is that of redaction.RedactJSON.
 func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any, keep ...string) {
 	// One item of a list at a time, as a copy of a whole list can be large.
 	items, isList := data.([]any)
@@ -5643,7 +5643,7 @@ func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any, keep ...stri
 		if i > 0 {
 			out.WriteByte(',')
 		}
-		out.Write(aicontext.RedactJSON(raw, keep...))
+		out.Write(redaction.RedactJSON(raw, keep...))
 	}
 	if isList {
 		out.WriteByte(']')

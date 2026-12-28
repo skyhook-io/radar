@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"reflect"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"helm.sh/helm/v3/pkg/action"
 )
 
@@ -38,7 +38,7 @@ func validateOverrideReplacement(stored, overrides map[string]any) error {
 	if err := json.Unmarshal(encoded, &redacted); err != nil {
 		return err
 	}
-	aicontext.RedactHelmValues(redacted)
+	redaction.RedactHelmValues(redacted)
 	var check func(old, shown, next any) error
 	check = func(old, shown, next any) error {
 		oldMap, oldIsMap := old.(map[string]any)

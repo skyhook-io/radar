@@ -14,7 +14,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/logsafe"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // agentLogFields is the fixed shape of the agent-context log line emitted
@@ -154,7 +154,7 @@ func logToolCall[In any](
 				loggedInput = in
 			}
 			args, _ := json.Marshal(loggedInput)
-			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m %s", name, aicontext.RedactToolArgs(args))
+			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m %s", name, redaction.RedactToolArgs(args))
 		}
 
 		start := time.Now()
@@ -173,9 +173,9 @@ func logToolCall[In any](
 		} else if toolErr != nil && sensitive {
 			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[31mERROR\033[0m (%s)", name, dur.Round(time.Millisecond))
 		} else if toolErr != nil {
-			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[31mERROR\033[0m (%s) %v", name, dur.Round(time.Millisecond), aicontext.RedactKnownSecrets(toolErr.Error()))
+			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[31mERROR\033[0m (%s) %v", name, dur.Round(time.Millisecond), redaction.RedactKnownSecrets(toolErr.Error()))
 			if cause := collectorCause(err); cause != nil {
-				log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m collector response: %s", name, aicontext.RedactKnownSecrets(cause.Error()))
+				log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m collector response: %s", name, redaction.RedactKnownSecrets(cause.Error()))
 			}
 		} else {
 			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[32mOK\033[0m (%s)", name, dur.Round(time.Millisecond))

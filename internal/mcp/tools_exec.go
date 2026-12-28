@@ -38,8 +38,8 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
@@ -441,8 +441,8 @@ func skipRune(tail string) string {
 // redactStart redacts text without its last n bytes. They are there to tell
 // whether a secret starts before them: what they change is left out.
 func redactStart(text string, n int) string {
-	whole := aicontext.RedactKnownSecrets(text)
-	start := aicontext.RedactKnownSecrets(trimRune(text[:max(0, len(text)-n)]))
+	whole := redaction.RedactKnownSecrets(text)
+	start := redaction.RedactKnownSecrets(trimRune(text[:max(0, len(text)-n)]))
 	i := 0
 	for i < min(len(whole), len(start)) && whole[i] == start[i] {
 		i++
@@ -452,8 +452,8 @@ func redactStart(text string, n int) string {
 
 // redactEnd is redactStart for text without its first n bytes.
 func redactEnd(text string, n int) string {
-	whole := aicontext.RedactKnownSecrets(text)
-	end := aicontext.RedactKnownSecrets(skipRune(text[min(n, len(text)):]))
+	whole := redaction.RedactKnownSecrets(text)
+	end := redaction.RedactKnownSecrets(skipRune(text[min(n, len(text)):]))
 	i := 0
 	for i < min(len(whole), len(end)) && whole[len(whole)-1-i] == end[len(end)-1-i] {
 		i++
@@ -516,7 +516,7 @@ func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 		head = redactStart(head, cutContext)
 		tail = redactEnd(tail, cutContext)
 	} else {
-		head = string(aicontext.RedactJSON([]byte(head)))
+		head = string(redaction.RedactJSON([]byte(head)))
 		tail = head
 	}
 	if omitted || len(head) > b.limit {
