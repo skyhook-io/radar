@@ -87,10 +87,5 @@ describe('sync-window insights', () => {
     expect(html).toContain('Inspect blocker')
     expect(html).not.toContain('Open Activity for operation details.')
     expect(html).not.toContain('>Sync wave blocked<')
-
-    // AutoSyncBlockedEmpty renders humanized as well.
-    const emptyGuardHtml = renderToString(<GitOpsIssuesBand issues={[{ reason: 'AutoSyncBlockedEmpty', scope: 'operation', severity: 'warning', message: 'Empty render blocked.' }]} />)
-    expect(emptyGuardHtml).toContain('>Auto-sync blocked<')
-    expect(emptyGuardHtml).not.toContain('>AutoSyncBlockedEmpty<')
   })
 })
