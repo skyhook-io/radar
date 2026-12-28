@@ -2,6 +2,7 @@ package topology
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -197,7 +198,10 @@ func CreatePodGroupNode(group *PodGroup, provider ResourceProvider) Node {
 	totalRestarts := int32(0)
 	groupStatusIssue := ""
 
-	for _, pod := range group.Pods {
+	// Lister order would change both the expanded list and which issue represents the group.
+	pods := slices.Clone(group.Pods)
+	slices.SortFunc(pods, func(a, b *corev1.Pod) int { return strings.Compare(a.Name, b.Name) })
+	for _, pod := range pods {
 		restarts := ComputePodRestarts(pod)
 		totalRestarts += restarts
 

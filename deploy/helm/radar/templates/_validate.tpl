@@ -975,8 +975,22 @@ error. Radar checks its own addresses fully at startup.
 {{- if and $v.cloud.enabled (or $v.audit (dig "ociSources" nil (ternary $v.helm dict (kindIs "map" $v.helm)))) -}}
 {{- $errs = append $errs "audit and helm.ociSources are supported only in OSS installations; configure Cloud through Radar Cloud instead" -}}
 {{- end -}}
-{{- if and (dig "token" "" (ternary $v.argocd dict (kindIs "map" $v.argocd))) (dig "existingSecret" "" (ternary $v.argocd dict (kindIs "map" $v.argocd))) -}}
+{{- $argoMap := ternary $v.argocd dict (kindIs "map" $v.argocd) -}}
+{{- $argoToken := trim (toString (dig "token" "" $argoMap)) -}}
+{{- $argoExistingSecret := trim (toString (dig "existingSecret" "" $argoMap)) -}}
+{{- $argoURL := trim (toString (dig "url" "" $argoMap)) -}}
+{{- if and $argoToken $argoExistingSecret -}}
 {{- $errs = append $errs "argocd.token and argocd.existingSecret are mutually exclusive: set only one (prefer existingSecret so the token stays out of the Helm release)" -}}
+{{- end -}}
+{{- if and (or $argoToken $argoExistingSecret) (not $argoURL) -}}
+{{- $errs = append $errs "argocd.token and argocd.existingSecret require argocd.url: set argocd.url to your trusted Argo CD server URL (for example https://argocd.example.com) — Radar never sends credentials to auto-discovered Services." -}}
+{{- end -}}
+{{- $kubecostMap := dig "kubecost" dict (ternary $v.cost dict (kindIs "map" $v.cost)) -}}
+{{- $kubecostMap = ternary $kubecostMap dict (kindIs "map" $kubecostMap) -}}
+{{- $kubecostExistingSecret := trim (toString (dig "existingSecret" "" $kubecostMap)) -}}
+{{- $kubecostURL := trim (toString (dig "url" "" $kubecostMap)) -}}
+{{- if and $kubecostExistingSecret (not $kubecostURL) -}}
+{{- $errs = append $errs "cost.kubecost.existingSecret requires cost.kubecost.url: set cost.kubecost.url to your trusted Kubecost Aggregator URL (for example https://kubecost.example.com/model) — Radar never sends API keys to auto-discovered Services." -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

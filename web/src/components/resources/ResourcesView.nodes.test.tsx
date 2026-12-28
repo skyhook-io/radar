@@ -128,3 +128,12 @@ it('drops the figures when the Radar loses the feature while the page is open', 
   await settle()
   expect(table).toMatchObject({ topNodeMetrics: undefined, nodePodSumCoverage: undefined, nodeMetricsFailure: undefined })
 })
+
+it('tells the table about limits only when the Radar advertises them', async () => {
+  await openNodes({ topNodesCoverage: true }, 9, [])
+  expect(table.nodeLimits).toBe(false)
+  await openNodes({ topNodesCoverage: true, nodeLimits: true }, 9, [])
+  await act(async () => { await client.invalidateQueries({ queryKey: ['capabilities'] }) })
+  await settle()
+  expect(table.nodeLimits).toBe(true)
+})

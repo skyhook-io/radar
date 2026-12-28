@@ -173,11 +173,11 @@ func main() {
 	mcpOAuth := flag.Bool("mcp-oauth", false, "Enable OAuth for remote MCP clients (OIDC mode, single replica only)")
 	// Auth flags
 	authMode := flag.String("auth-mode", "none", "Authentication mode: none, proxy, or oidc")
-	authSecret := flag.String("auth-secret", "", "HMAC secret key for session cookies (auto-generated if empty)")
-	authCookieTTL := flag.Duration("auth-cookie-ttl", 4*time.Hour, "Session cookie TTL (sliding — extends on activity)")
+	authSecret := flag.String("auth-secret", "", "HMAC secret key for OIDC session cookies (auto-generated if empty)")
+	authCookieTTL := flag.Duration("auth-cookie-ttl", 4*time.Hour, "OIDC session cookie TTL (sliding — extends on activity)")
 	authUserHeader := flag.String("auth-user-header", "X-Forwarded-User", "Header for username (proxy mode)")
 	authGroupsHeader := flag.String("auth-groups-header", "X-Forwarded-Groups", "Header for groups (proxy mode)")
-	authProxyLogoutURL := flag.String("auth-proxy-logout-url", "", "URL the logout button redirects to in proxy mode, to tear down the upstream proxy session (e.g. oauth2-proxy's /oauth2/sign_out). The proxy must actually invalidate the session at this URL — Radar only clears its own cookie (Basic Auth has no logout). Empty = clear Radar's cookie only.")
+	authProxyLogoutURL := flag.String("auth-proxy-logout-url", "", "URL the logout button redirects to in proxy mode, to tear down the upstream proxy session (e.g. oauth2-proxy's /oauth2/sign_out). The proxy must invalidate the session at this URL. Without this flag or --auth-proxy-logout-cookies, the upstream session stays active.")
 	authProxyLogoutCookies := flag.String("auth-proxy-logout-cookies", "", "Comma-separated names of the auth proxy's session cookies, for example '_oauth2_proxy*' (* matches any characters). In proxy mode, logout deletes every matching cookie the browser sends, so the next request goes back through the proxy's sign-in. Use it when the proxy has no sign-out URL, or together with --auth-proxy-logout-url.")
 	authOIDCIssuer := flag.String("auth-oidc-issuer", "", "OIDC issuer URL")
 	authOIDCInternalIssuer := flag.String("auth-oidc-internal-issuer", "", "Internal OIDC issuer base URL used by Radar for discovery and derived server-side endpoints; tokens are still validated against --auth-oidc-issuer")
@@ -712,6 +712,7 @@ func main() {
 			tunnel := cloud.Config{
 				Namespace:    namespace,
 				Release:      helmRelease,
+				ChartVersion: os.Getenv("RADAR_CHART_VERSION"),
 				APIServerURL: apiServerURL,
 				ClusterCAFingerprints: func() []string {
 					if c := tunnelConn(); c != nil {

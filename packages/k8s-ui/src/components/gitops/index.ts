@@ -1,3 +1,4 @@
+export { SveltosClusterTable, managedCluster } from './SveltosClusterTable'
 export { GitOpsStatusBadge, SyncStatusBadge, HealthStatusBadge } from './GitOpsStatusBadge'
 export { SyncCountdown, IntervalDisplay } from './SyncCountdown'
 export { ManagedResourcesList, InventoryCount } from './ManagedResourcesList'
@@ -15,6 +16,7 @@ export {
   summarizeGitOpsRows,
   normalizeArgoApplication,
   normalizeArgoApplicationSet,
+  normalizeSveltosProfile,
   normalizeFluxKustomization,
   normalizeFluxHelmRelease,
   buildFluxSourceUrlMap,

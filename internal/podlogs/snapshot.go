@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 )
@@ -256,7 +256,7 @@ func fetchPodContainerLogs(ctx context.Context, client kubernetes.Interface, nam
 		texts = append(texts, text)
 	}
 	if !ShowSecrets && len(texts) > 0 {
-		texts = aicontext.RedactLines(texts)
+		texts = redaction.RedactLines(texts)
 	}
 	for i, text := range texts {
 		entries[i].Content = text

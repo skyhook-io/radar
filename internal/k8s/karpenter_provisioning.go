@@ -12,10 +12,10 @@ import (
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	internaltimeline "github.com/skyhook-io/radar/internal/timeline"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/karpenter"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/timeline"
 )
 
@@ -653,7 +653,7 @@ func compactSingleLine(s string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return compact
 	}
-	compact = aicontext.BeforeCut(compact, maxRunes)
+	compact = redaction.BeforeCut(compact, maxRunes)
 	runes := []rune(compact)
 	if len(runes) <= maxRunes {
 		return compact

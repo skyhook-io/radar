@@ -488,18 +488,21 @@ func setupMCPDynamicResource(t *testing.T, gvr schema.GroupVersionResource, list
 	return dyn
 }
 
-func decodeToolResult(t *testing.T, res *mcpsdk.CallToolResult) map[string]any {
+func toolResultText(t *testing.T, res *mcpsdk.CallToolResult) string {
 	t.Helper()
-	if res == nil || len(res.Content) != 1 {
+	text, ok := singleText(res)
+	if !ok {
 		t.Fatalf("result content = %+v, want one text item", res)
 	}
-	text, ok := res.Content[0].(*mcpsdk.TextContent)
-	if !ok {
-		t.Fatalf("result content type = %T, want TextContent", res.Content[0])
-	}
+	return text
+}
+
+func decodeToolResult(t *testing.T, res *mcpsdk.CallToolResult) map[string]any {
+	t.Helper()
+	text := toolResultText(t, res)
 	var out map[string]any
-	if err := json.Unmarshal([]byte(text.Text), &out); err != nil {
-		t.Fatalf("unmarshal result %q: %v", text.Text, err)
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("unmarshal result %q: %v", text, err)
 	}
 	return out
 }

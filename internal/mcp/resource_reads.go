@@ -199,21 +199,25 @@ func resolveReadTarget(ctx context.Context, requested []string) (readTarget, err
 	return resolveReadTargetFrom(ctx, currentReadCache(k8s.BoundOrCurrent(ctx)), requested)
 }
 
-func resolveReadTargetFrom(ctx context.Context, cache *k8s.ResourceCache, requested []string) (readTarget, error) {
-	conn := k8s.BoundOrCurrent(ctx)
-	target := readTarget{explicit: requested != nil}
+func resourceNamespaceSelection(ctx context.Context, cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code) {
 	user, perms, checked := resolveUserPermsDecision(ctx)
 	ceiling := pkgauth.FilterNamespacesForUser(nil, user, perms)
 	var pin *string
 	if k8s.ForceNamespaceScope {
-		target := conn.NamespaceScopeTarget()
+		target := k8s.BoundOrCurrent(ctx).NamespaceScopeTarget()
 		pin = &target
 	}
 	var missing []string
 	if checked && ceiling == nil && requested != nil {
 		missing = cache.KnownMissingNamespaces(requested)
 	}
-	selection, code := readscope.ResolveNamespaces(requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: checked}, pin, missing)
+	return readscope.ResolveNamespaces(requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: checked}, pin, missing)
+}
+
+func resolveReadTargetFrom(ctx context.Context, cache *k8s.ResourceCache, requested []string) (readTarget, error) {
+	conn := k8s.BoundOrCurrent(ctx)
+	target := readTarget{explicit: requested != nil}
+	selection, code := resourceNamespaceSelection(ctx, cache, requested)
 	if currentReadCache(conn) != cache {
 		return target, errConnectionChanged()
 	}

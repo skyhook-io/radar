@@ -69,7 +69,6 @@ import (
 	"github.com/skyhook-io/radar/internal/usagedata"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/internal/vulnerabilities"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
@@ -82,6 +81,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/rbac"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	topology "github.com/skyhook-io/radar/pkg/topology"
@@ -1031,6 +1031,8 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/rollouts/{namespace}/{name}/analysisruns", s.handleRolloutAnalysisRuns)
 			s.bindActions(r, http.MethodPost, "/rollouts/{namespace}/{name}/{action}", resourceactions.Default().FamilyActionIDs(resourceactions.FamilyRolloutDelivery), s.bindWrite(s.handleRolloutOperation))
 
+			r.Get("/sveltos/destinations", s.handleSveltosDestinations)
+
 			// ArgoCD routes
 			r.Get("/argo/destinations", s.handleArgoDestinations)
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/sync", resourceactions.ActionArgoAppSync, s.bindWrite(s.handleArgoSync))
@@ -1706,6 +1708,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		SealedSecretsController:      true,
 		TraefikRoutes:                true,
 		SealedSecretsCert:            true,
+		SveltosInventory:             true,
 		ResourceReadCoverage:         true,
 		SearchCoverage:               true,
 		SearchEventContent:           true,
@@ -1782,11 +1785,14 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
 		ManagedWorkloadHealth:        true,
+		ManagedWorkloadHealthSveltos: true,
+		SveltosDestinations:          true,
 		OpenObserveLinks:             true,
 		ConstrainedImpersonation:     true,
 		ResourceDeleteAccess:         true,
 		NodeAllocatedResources:       true,
 		TopNodesCoverage:             true,
+		NodeLimits:                   true,
 		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
@@ -2720,11 +2726,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		if !s.checkResourceListSize(w, len(list.rows), limit, target, list.gaps) {
 			return
 		}
-		var result any = list.rows
-		if includeSummary {
-			result = applySummaryStrip(result)
-		}
-		s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage)
+		s.writeResourceList(w, r, cache, tableMode, kind, group, list.rows, coverage, includeSummary)
 		return
 	}
 	if liveSecretRead(r, kind, group) {
@@ -3107,7 +3109,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
-	s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage)
+	s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage, false)
 }
 
 // normalizeKind converts K8s kind names to lowercase for case-insensitive matching
@@ -3454,12 +3456,13 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			read.RelatedFindings = issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
 			read.HPADiagnosis = hpaDiagnosisFor(r.Context(), cache, resource)
 		}
+		out := s.resourceReadResponseFor(r, read)
 		if readCache(conn) != cache {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 			return
 		}
 
-		s.writeJSON(w, s.resourceReadResponseFor(r, read))
+		s.writeJSON(w, out)
 		return
 	}
 
@@ -3708,11 +3711,12 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		response.Resource = withoutSecretValues(secret)
 	}
 
+	out := s.resourceReadResponseFor(r, response)
 	if readCache(conn) != cache {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
-	s.writeJSON(w, s.resourceReadResponseFor(r, response))
+	s.writeJSON(w, out)
 }
 
 // servedSecret returns a cached Secret as it may be served: without values
@@ -4271,7 +4275,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cache := readCache(conn)
-		opts.AllPodsVisible = cache != nil && s.planNodePodRead(r, cache).certainty == capacityapi.CertaintyExact
+		opts.AllPodsVisible = cache != nil && s.planNodePodRead(r, cache).Certainty == capacityapi.CertaintyExact
 		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
@@ -5618,7 +5622,7 @@ const jsonResponseRetainedCap = 16 << 20
 var jsonResponseBuffers = make(chan *bytes.Buffer, 4)
 
 // writeRedactedJSON hides the secrets in data, as MCP does in every result.
-// keep is that of aicontext.RedactJSON.
+// keep is that of redaction.RedactJSON.
 func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any, keep ...string) {
 	// One item of a list at a time, as a copy of a whole list can be large.
 	items, isList := data.([]any)
@@ -5639,7 +5643,7 @@ func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any, keep ...stri
 		if i > 0 {
 			out.WriteByte(',')
 		}
-		out.Write(aicontext.RedactJSON(raw, keep...))
+		out.Write(redaction.RedactJSON(raw, keep...))
 	}
 	if isList {
 		out.WriteByte(']')
@@ -6354,15 +6358,18 @@ type configResponse struct {
 	PrometheusHeadersManaged bool     `json:"prometheusHeadersManaged"`
 	PrometheusURLFromFlag    bool     `json:"prometheusUrlFromFlag"`
 	// ArgoCDTokenSet tells the UI a token is configured without exposing it.
-	ArgoCDTokenSet     bool   `json:"argoCdTokenSet,omitempty"`
-	KubecostAPIKeySet  bool   `json:"kubecostApiKeySet,omitempty"`
-	KubecostEnvManaged bool   `json:"kubecostEnvManaged,omitempty"`
-	KubecostEnvError   string `json:"kubecostEnvError,omitempty"`
+	ArgoCDTokenSet    bool `json:"argoCdTokenSet,omitempty"`
+	KubecostAPIKeySet bool `json:"kubecostApiKeySet,omitempty"`
+	// Any cost environment override, including the source alone, owns cost settings.
+	KubecostEnvManaged bool `json:"kubecostEnvManaged,omitempty"`
+	// In local mode this also describes invalid saved cost settings.
+	KubecostEnvError string `json:"kubecostEnvError,omitempty"`
 	// ArgoCDEnvManaged marks the integration as provisioned from the environment
-	// (RADAR_ARGOCD_TOKEN / _TOKEN_FILE) — the UI renders it read-only, since the
+	// (RADAR_ARGOCD_TOKEN, RADAR_ARGOCD_TOKEN_FILE or RADAR_ARGOCD_URL) — the UI renders it read-only, since the
 	// PUT handler refuses changes to a declaratively-configured integration.
 	ArgoCDEnvManaged bool `json:"argoCdEnvManaged,omitempty"`
-	// ArgoCDEnvError is set when environment provisioning was attempted but failed
+	// ArgoCDEnvError also reports saved profile errors in local mode.
+	// For operator settings it reports an environment provisioning failure
 	// (bad token file, invalid URL, …) — the read-only card shows the reason so a
 	// misconfigured declarative credential isn't invisible behind one startup log.
 	ArgoCDEnvError string `json:"argoCdEnvError,omitempty"`

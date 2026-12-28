@@ -68,8 +68,8 @@ describe('deriveResourceActionId', () => {
     expect(deriveResourceActionId(input)).toBeNull()
   })
 
-  it('covers all 30 known resource action IDs', () => {
-    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(30)
+  it('covers all 34 known resource action IDs', () => {
+    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(34)
     expect(RESOURCE_ACTION_IDS.nodeCordon).toBe('core/Node/cordon')
     expect(RESOURCE_ACTION_IDS.nodeUncordon).toBe('core/Node/uncordon')
     expect(RESOURCE_ACTION_IDS.nodeDrain).toBe('core/Node/drain')

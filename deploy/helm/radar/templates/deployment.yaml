@@ -313,7 +313,7 @@ spec:
             - name: RADAR_KUBECOST_CLUSTER_ID
               value: {{ .Values.cost.kubecost.clusterId | quote }}
             {{- end }}
-            {{- if .Values.cost.kubecost.existingSecret }}
+            {{- if and (.Values.cost.kubecost.url | default "" | toString | trim) (.Values.cost.kubecost.existingSecret | default "" | toString | trim) }}
             - name: RADAR_KUBECOST_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -398,11 +398,14 @@ spec:
                 fieldRef:
                   fieldPath: metadata.name
             {{- /* Argo CD deep-diff: env-provisioned token (independent of cloud
-                   mode — works for plain in-cluster too). URL/TLS ride along only
-                   when a token is set; a URL without a token can't authenticate. */}}
-            {{- if or .Values.argocd.token .Values.argocd.existingSecret }}
+                   mode — works for plain in-cluster too). Requires an explicit
+                   argocd.url so credentials are never sent to discovered Services. */}}
+            {{- $argoURL := .Values.argocd.url | default "" | toString | trim }}
+            {{- $argoToken := .Values.argocd.token | default "" | toString | trim }}
+            {{- $argoSecret := .Values.argocd.existingSecret | default "" | toString | trim }}
+            {{- if and $argoURL (or $argoToken $argoSecret) }}
             - name: RADAR_ARGOCD_TOKEN
-              {{- if .Values.argocd.existingSecret }}
+              {{- if $argoSecret }}
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.argocd.existingSecret }}
@@ -410,10 +413,8 @@ spec:
               {{- else }}
               value: {{ .Values.argocd.token | quote }}
               {{- end }}
-            {{- if .Values.argocd.url }}
             - name: RADAR_ARGOCD_URL
               value: {{ .Values.argocd.url | quote }}
-            {{- end }}
             {{- if .Values.argocd.insecureTls }}
             - name: RADAR_ARGOCD_INSECURE_TLS
               value: "true"
@@ -449,6 +450,10 @@ spec:
             # of assuming `radar`. Read-only self-description, like the two above.
             - name: RADAR_HELM_RELEASE
               value: {{ .Release.Name | quote }}
+            # Reported to Radar Cloud on connect. A one-click upgrade replaces
+            # only the image, so this can be older than the running Radar.
+            - name: RADAR_CHART_VERSION
+              value: {{ .Chart.Version | quote }}
             {{- /* Radar Cloud runs its own usage program, so none of this applies there. */}}
             {{- if not .Values.cloud.enabled }}
             {{- $usage := dig "enabled" nil (.Values.usageReporting | default dict) }}

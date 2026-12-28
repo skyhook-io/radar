@@ -1,7 +1,12 @@
 import { isApiGroup } from './resource-primitives'
 
+export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
 export const SVELTOS_CONFIG_GROUP = 'config.projectsveltos.io'
-const PAUSE_ANNOTATION = 'profile.projectsveltos.io/paused'
+export const SVELTOS_PAUSE_ANNOTATION = 'profile.projectsveltos.io/paused'
+
+export function managedClusterPaused(data: any): boolean {
+  return data.spec?.paused === true || (data.kind === 'Cluster' && 'cluster.x-k8s.io/paused' in (data.metadata.annotations ?? {}))
+}
 
 export function syncModeLabel(mode?: string): string {
   switch (mode) {
@@ -13,7 +18,7 @@ export function syncModeLabel(mode?: string): string {
 }
 
 function getProfileReconciliation(profile: any): string {
-  const requested = PAUSE_ANNOTATION in (profile.metadata?.annotations ?? {})
+  const requested = SVELTOS_PAUSE_ANNOTATION in (profile.metadata?.annotations ?? {})
   if (!profile.status?.reconciliationSuspended) {
     if (requested) return 'Pause requested'
     return profile.status && Object.keys(profile.status).length ? 'Active' : 'Not reported'
@@ -65,7 +70,7 @@ export function getSveltosColumnValue(resource: any, column: string): string | u
     case 'sveltosSyncMode': return syncModeLabel(resource.spec?.syncMode)
     // Sveltos can omit the list both when nothing matches and before it has evaluated the profile.
     case 'sveltosClusters':
-      if (resource.status?.matchingClusters == null && (resource.status?.reconciliationSuspended || PAUSE_ANNOTATION in (resource.metadata?.annotations ?? {}))) {
+      if (resource.status?.matchingClusters == null && (resource.status?.reconciliationSuspended || SVELTOS_PAUSE_ANNOTATION in (resource.metadata?.annotations ?? {}))) {
         return 'Not evaluated'
       }
       return String(resource.status?.matchingClusters?.length ?? '-')
@@ -78,8 +83,12 @@ export function getSveltosColumnValue(resource: any, column: string): string | u
   }
 }
 
+export function configurationName(type: string, cluster: string) {
+  return `${type.toLowerCase()}--${cluster}`
+}
+
 export function reportName(owner: { kind: string; name: string }, type: string, cluster: string) {
-  return `${owner.kind === 'Profile' ? 'p--' : ''}${owner.name}--${type.toLowerCase()}--${cluster}`
+  return `${owner.kind === 'Profile' ? 'p--' : ''}${owner.name}--${configurationName(type, cluster)}`
 }
 
 export interface ReportEntry {

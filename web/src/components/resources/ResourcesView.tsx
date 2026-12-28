@@ -239,6 +239,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // so its Nodes table needs a Pod count under the limit and no namespace filter.
   const viewingNodes = selectedKindName === 'nodes' && !selectedKind?.group
   const topNodesCoverage = useRadarFeature('topNodesCoverage').support === 'supported'
+  const nodeLimits = useRadarFeature('nodeLimits').support === 'supported'
   const topNodeMetricsEnabled = viewingNodes
     ? topNodesCoverage || (namespaces.length === 0 && podCountAllowsBulkMetrics)
     : selectedKindName === 'pods' && podCountAllowsBulkMetrics
@@ -470,6 +471,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       topNodeMetrics={topNodes?.data?.nodes}
       nodePodSumCoverage={topNodes?.data?.sumCoverage}
       nodeMetricsFailure={nodeMetricsFailure}
+      nodeLimits={nodeLimits}
       certExpiry={certExpiry}
       storeProviders={storeProviders}
       certExpiryError={certExpiryError}

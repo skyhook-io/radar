@@ -246,8 +246,7 @@ func handleDeleteResource(ctx context.Context, req *mcp.CallToolRequest, input d
 			return nil, nil, fmt.Errorf("deletion preview failed; no deletion was persisted: %w", err)
 		}
 		var status apierrors.APIStatus
-		definitiveRejection := errors.As(err, &status) && status.Status().Code >= 400 && status.Status().Code < 500 && status.Status().Code != http.StatusRequestTimeout
-		if !definitiveRejection {
+		if !errors.As(err, &status) || !definitiveRejection(status.Status().Code) {
 			audit.Outcome = "unknown"
 			return nil, nil, fmt.Errorf("deletion outcome unknown: DELETE may have been accepted; inspect the resource before retrying: %w", err)
 		}
@@ -487,4 +486,9 @@ func deletePreviewSummary(obj *unstructured.Unstructured, propagation metav1.Del
 		summary += "; may wait on finalizers: " + strings.Join(finalizers, ", ")
 	}
 	return summary
+}
+
+// A timeout or server error can arrive after the API server accepted the write.
+func definitiveRejection(code int32) bool {
+	return code >= 400 && code < 500 && code != http.StatusRequestTimeout
 }

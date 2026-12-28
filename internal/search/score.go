@@ -4,8 +4,8 @@ import (
 	"net/netip"
 	"strings"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -78,10 +78,10 @@ var appliedConfig = map[string]bool{
 // counts: a match in what is hidden would tell what that is.
 func (c candidate) shown(i int) string {
 	if c.clean == nil {
-		return aicontext.RedactKnownSecrets(c.Content[i].Value)
+		return redaction.RedactKnownSecrets(c.Content[i].Value)
 	}
 	if path := c.Content[i].Path; c.clean.builtIn && strings.HasPrefix(path, "status.") {
-		return aicontext.RedactField(path[strings.LastIndexByte(path, '.')+1:], c.Content[i].Value)
+		return redaction.RedactField(path[strings.LastIndexByte(path, '.')+1:], c.Content[i].Value)
 	}
 	if c.clean.values == nil {
 		c.clean.values = map[string]string{}
@@ -95,13 +95,13 @@ func (c candidate) shown(i int) string {
 	if value, ok := c.clean.values[c.Content[i].Path]; ok {
 		return value
 	}
-	return aicontext.HiddenValue
+	return redaction.HiddenValue
 }
 
 // showsToken reports whether shown has low in it, other than in the mark of a
 // hidden value.
 func showsToken(shown, low string) bool {
-	return strings.Contains(strings.ToLower(strings.ReplaceAll(shown, aicontext.HiddenValue, "\x00")), low)
+	return strings.Contains(strings.ToLower(strings.ReplaceAll(shown, redaction.HiddenValue, "\x00")), low)
 }
 
 // match runs the parsed query against a candidate and returns the score
@@ -161,7 +161,7 @@ func matchesModifiers(q Query, c candidate) bool {
 		if !ok {
 			return false
 		}
-		if lf.Value != "" && (v != lf.Value || aicontext.RedactField(lf.Key, v) != v) {
+		if lf.Value != "" && (v != lf.Value || redaction.RedactField(lf.Key, v) != v) {
 			return false
 		}
 	}
@@ -218,7 +218,7 @@ func scoreToken(tok string, c candidate) (int, string, *MatchSnippet, bool) {
 	for k, v := range c.Labels {
 		vLow := strings.ToLower(v)
 		switch {
-		case !strings.Contains(vLow, low) || !showsToken(aicontext.RedactField(k, v), low):
+		case !strings.Contains(vLow, low) || !showsToken(redaction.RedactField(k, v), low):
 		case vLow == low:
 			consider(scoreLabelValExact, "label:"+k)
 		default:
@@ -229,7 +229,7 @@ func scoreToken(tok string, c candidate) (int, string, *MatchSnippet, bool) {
 		if appliedConfig[k] {
 			continue
 		}
-		if strings.Contains(strings.ToLower(v), low) && showsToken(aicontext.RedactField(k, v), low) {
+		if strings.Contains(strings.ToLower(v), low) && showsToken(redaction.RedactField(k, v), low) {
 			consider(scoreAnnoSubstr, "annotation:"+k)
 		}
 	}
@@ -316,7 +316,7 @@ func scoreIPToken(tok string, addr netip.Addr, c candidate) (int, string, *Match
 		}
 	}
 	for k, v := range c.Labels {
-		if indexIP(v, tok, v6) >= 0 && indexIP(aicontext.RedactField(k, v), tok, v6) >= 0 {
+		if indexIP(v, tok, v6) >= 0 && indexIP(redaction.RedactField(k, v), tok, v6) >= 0 {
 			consider(scoreLabelValSubstr, "label:"+k, nil)
 		}
 	}
@@ -324,7 +324,7 @@ func scoreIPToken(tok string, addr netip.Addr, c candidate) (int, string, *Match
 		if appliedConfig[k] {
 			continue
 		}
-		if indexIP(v, tok, v6) >= 0 && indexIP(aicontext.RedactField(k, v), tok, v6) >= 0 {
+		if indexIP(v, tok, v6) >= 0 && indexIP(redaction.RedactField(k, v), tok, v6) >= 0 {
 			consider(scoreAnnoSubstr, "annotation:"+k, nil)
 		}
 	}

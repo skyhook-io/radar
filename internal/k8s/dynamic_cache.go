@@ -315,6 +315,8 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: sveltos.ConfigGroup, Versions: []string{"v1beta1"}, Resource: "profiles", Kind: "Profile", Namespaced: true},
 	{Group: sveltos.ConfigGroup, Versions: []string{"v1beta1"}, Resource: "clustersummaries", Kind: "ClusterSummary", Namespaced: true},
 	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "sveltosclusters", Kind: "SveltosCluster", Namespaced: true},
+	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "sets", Kind: "Set", Namespaced: true},
+	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "clustersets", Kind: "ClusterSet", Namespaced: false},
 
 	{Group: "argoproj.io", Versions: []string{"v1alpha1"}, Resource: "applications", Kind: "Application", Namespaced: true},
 	{Group: "argoproj.io", Versions: []string{"v1alpha1"}, Resource: "applicationsets", Kind: "ApplicationSet", Namespaced: true},

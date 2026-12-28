@@ -1,4 +1,4 @@
-# GitOps (Argo CD & Flux)
+# GitOps (Argo CD, Flux and Sveltos)
 
 Radar's GitOps view gives Argo CD and Flux first-class treatment. Instead of treating Applications and Kustomizations as generic CRDs, you get a typed fleet view, a per-app detail page that diagnoses *why* something is misbehaving, and the controls you'd otherwise reach for `argocd` / `flux` CLI to run.
 
@@ -16,23 +16,36 @@ The hard part of GitOps tooling isn't sync — it's diagnosis. Radar surfaces dr
 | **FluxCD** | `GitRepository`, `OCIRepository`, `HelmRepository`, `Bucket`, `Kustomization`, `HelmRelease`, `Alert` |
 | **ArgoCD** | `Application`, `ApplicationSet`, `AppProject` |
 | **Flux Operator** | `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider` (resource views and the Flux card; not GitOps rows) |
+| **Sveltos** | `ClusterProfile`, `Profile` |
+
+## Sveltos profiles
+
+**Sync** shows the most urgent delivery result for current matches. **Failed** with **1 of 2** means delivery failed on one of two clusters. The **Failed** tile selects confirmed failures and conflicts. It shows a lower bound when some results are missing and disappears when none are readable. **Suspended** includes paused profiles. **Delivered** counts as Synced. Sveltos doesn’t report workload health. **Unknown** means this cluster’s Radar is too old to report delivery.
+
+A namespace selection filters profiles. A ClusterProfile still covers all its matching clusters. **No access** and **Unavailable** count results you or Radar can’t read. Open a row to see the result for each cluster.
+
+## Managed clusters
+
+In **GitOps → Clusters**, start with **Not connected** to find clusters Sveltos can’t reach or hasn’t marked ready. **With delivery problems** finds clusters where a profile failed, hit a conflict or reported another problem. The Delivery column shows the reason from the first problem on the cluster page. Open the cluster to see which profiles are affected. A connected cluster can still have failed deliveries.
+
+The namespace selection filters cluster registrations. Radar shows every SveltosCluster and any Cluster API cluster with a current profile result or pending match. Sveltos reports connections only for SveltosClusters. Pausing one leaves connection checks running. A ≥ count is a lower bound. **1 of 2 visible** means you or Radar can’t read every profile. The cluster may have more results, and a visible one may come from a profile that no longer matches it.
 
 ## Fleet view
 
-Open the **GitOps** tab in the sidebar. Argo + Flux rows mix in the same table or tile view with resolved source URLs (`github.com/owner/repo`) for both ecosystems — not the CRD-internal source name.
+Open **GitOps** in the sidebar to see Argo CD, Flux and Sveltos in one table or tile view. Argo CD and Flux rows show resolved source URLs (`github.com/owner/repo`).
 
 - **Filters**: Sync, Health, Project, Namespace, Labels, Automation (auto-sync / manual / suspended), Lifecycle (active / terminating), Kind (Applications / ApplicationSets — Argo only, shown once a cluster has ApplicationSets)
 - **Modes**: Applications / Sources / Projects / Alerts
 - **Default sort**: smart-tiered by urgency — Failed > Terminating > Degraded > Missing > OutOfSync > Suspended > Progressing > Synced
-- **Live updates**: rows follow changes to Applications, ApplicationSets, Kustomizations, HelmReleases and Flux sources within about 15 seconds through the live event stream. The totals behind the empty state refresh when a GitOps object is added or deleted. A 2-minute poll is the fallback. Some spec-only edits, such as a change to a Kustomization's `interval`, produce no live event and wait for the poll
+- **Live updates**: rows follow changes to Applications, ApplicationSets, Kustomizations, HelmReleases, Flux sources, Sveltos profiles, ClusterSummaries and SveltosClusters within about 15 seconds through the live event stream. The totals behind the empty state refresh when a GitOps object is added or deleted. A 2-minute poll is the fallback. Some spec-only edits, such as a change to a Kustomization's `interval`, produce no live event and wait for the poll
 
 **Flux card.** With [Flux Operator](https://fluxcd.control-plane.io/operator/) installed, a collapsed card above the table summarizes its FluxReport (read as the caller, cluster-wide within their access): `Flux <version> · <ready> of <total> controllers ready · Flux Operator reports <m> failing`; a report that lists no controllers or reconcilers says `controllers unknown` and leaves the failing count out rather than showing zeros. It refreshes with the table. Opened, it shows who installed Flux, the operator version, a link to the FluxInstance, each controller's readiness, and the reconciler counts per kind: total, failing and suspended (Flux Operator's own `running` counts every unsuspended object, failing ones included, so Radar shows the total instead). Kinds with nothing failing or suspended and fewer than three objects fold into an **Also** line. The counts are Flux Operator's own, and the card says so. The card shows no report time: the operator sets Ready on every run, so its transition time moves only when Ready flips. If several reports are readable, the first by namespace and name is shown with `1 of N`. When Flux runs HelmReleases, the card notes their inventory: below 2.8 helm-controller records none; from 2.8 it records one at each install or upgrade, so a release installed earlier and not upgraded since has none. Either way Radar attributes such a release's resources by Flux labels and shows "Tracked by". The open/closed state is kept in the browser. A host that passes no `headerSlot` to `GitOpsTableView` (k8s-ui) shows no card.
 
 The **Activity** column and cards name the event beside its age: a Flux apply (**Applied** when it succeeded, **Apply attempt** when it did not), a Helm deployment, an Argo sync attempt or deployment, or a status change. When Flux apply or deployment timing is unavailable, they show the latest recorded condition transition as **Status changed**. If neither event date is available, they show the resource's creation date with a **Created** label. An old deployment date does not make a healthy application stale.
 
-## Per-app detail page
+## Argo CD and Flux detail pages
 
-Click any row to open a detail page with three top-level tabs. The header keeps
+Click an Argo CD or Flux row to open a detail page with three top-level tabs. The header keeps
 the app identity and controller status above its source, destination, and action
 buttons. Use **App details** for the full repository and path when present.
 The Resources tab groups filtering and inventory scope controls together.
@@ -311,14 +324,25 @@ local CLI and Desktop, and `PUT /api/integrations/argocd` in Radar Cloud):
    `argocd-rbac-cm`, then mint a token
    (`argocd account generate-token --account radar`). A project-scoped token
    works too. Don't use an admin/personal token.
-2. Paste the token in Settings. Leave the URL empty for in-cluster
-   auto-discovery (the `argocd-server` Service, port-forwarded automatically
-   when Radar runs outside the cluster), or set it explicitly for external
-   endpoints. Self-signed installs need the insecure-TLS toggle.
-   Alternatively, once an explicit URL is set, "Connect using CLI token" adopts
-   the token your local `~/.config/argocd` CLI config holds for that server —
-   an explicit action, never silent. With an empty URL (auto-discovery), paste
-   the token instead.
+2. Enter a trusted Argo CD server URL reachable from Radar, then paste the
+   token or choose **Connect using CLI token** for that server. Discovery works
+   only without a token. If you previously used discovery with a token, enter
+   the URL and supply the token again. Prefer HTTPS with a trusted certificate.
+
+For the shared `PUT /api/integrations/argocd`, send `argoCdUrl` and
+`argoCdInsecureTls` on every save. Omission resets them to an empty URL
+and false. Omit `argoCdToken` to keep the saved token on the same origin,
+or send an empty string to remove it. For CLI import, send `useCliToken: true`
+with the explicit URL and omit the token. CLI import wins over a token on
+the shared endpoint. The local profile endpoint rejects that combination.
+
+Before a Helm upgrade, set `argocd.url` if you use `argocd.token` or
+`argocd.existingSecret`. Rendering fails without the URL. For environment
+configuration, set `RADAR_ARGOCD_URL` alongside the token or token file.
+
+For Desktop or CLI with a cluster-only Service, follow the
+[local migration steps](configuration.md#local-integration-connections).
+Automatic port-forwarding through discovery is unavailable with a token.
 
 Behavior and guarantees:
 
@@ -336,31 +360,27 @@ Behavior and guarantees:
   explicit removal deletes only this context's saved settings and credentials.
 - A token is bound to the server it was issued for: changing the Argo CD URL
   origin requires replacing or clearing the token.
-- On local CLI/Desktop, every saved token, with an explicit URL or for
-  auto-discovery, is stored for one kubeconfig context and bound to that
+- On local CLI/Desktop, every saved token is stored for one kubeconfig context and bound to that
   cluster's identity. If the identity changes, the connection pauses until you
   review it in Settings, so the token is never sent to another cluster's
   argocd-server (see [cluster identity and recovery](configuration.md#cluster-identity-and-recovery)).
   Explicit endpoints can be reused across contexts through **Copy settings
   from…**, creating independent settings whose later edits affect only that
-  context; discovery credentials cannot. Older global settings are imported
+  context. Older global settings are imported
   automatically only when kubeconfig has a single context; otherwise choose
   **Previous global settings** in the same picker.
-- In shared installations, an auto-discovery token (empty URL) is bound to its
-  kubeconfig source entry, survives restarts and display-name qualification
-  changes, and fails closed after a source switch so it is never sent to
-  another cluster's argocd-server.
 - Argo CD *core* installs have no argocd-server — Radar degrades to the
   annotation-based drift view. Same when the server is unreachable or the
   token expires; the Changes tab keeps working, only the deep diff goes away.
 
 ### When Radar connects, and what pages do while it can't
 
-With an Argo CD URL or token configured, Radar connects to argocd-server in
-the background as soon as Kubernetes is connected: at startup, after every
-context switch, and after a settings save. With an empty URL and Radar
-running outside the cluster, that includes opening a port-forward to the
-`argocd-server` Service. Page loads never wait for this connection.
+With a configured Argo CD URL, Radar connects in the background at startup,
+after a context switch and after a settings save. Use the final URL directly.
+A redirect may change the path but must keep the same scheme, host and effective port.
+With neither a URL nor a token, Radar can discover a server for anonymous
+reads, including via port-forwarding outside the cluster. Page loads never
+wait for this connection.
 
 What an Application page does meanwhile:
 
@@ -395,8 +415,8 @@ operator-controlled and read-only in Settings. Pick by how Radar runs:
 
 | Deployment | How to provision | Notes |
 |------------|------------------|-------|
-| **Local / desktop** | Settings → Argo CD (paste, or set the URL and choose "Connect using CLI token") | Interactive; per-context settings persist to `~/.radar/clusters.json`. |
-| **In-cluster** | Helm `argocd.existingSecret` (or `argocd.token`) → `RADAR_ARGOCD_TOKEN` | Declarative, survives restarts, read-only in the UI. |
+| **Local / desktop** | Settings → Argo CD (set the URL, then paste or choose "Connect using CLI token") | Interactive; per-context settings persist to `~/.radar/clusters.json`. |
+| **In-cluster** | Helm `argocd.url` with `argocd.existingSecret` (or `argocd.token`) | Declarative, survives restarts, read-only in the UI. |
 | **Radar Cloud** | The customer's in-cluster Radar carries the token (as above); the token never reaches the hub. | Same env path; the hub proxies to the binary, which holds the credential. |
 
 When a token is provided via the environment, the integration becomes
@@ -412,8 +432,12 @@ Environment variables (read once at startup):
 - `RADAR_ARGOCD_TOKEN` — the API token. `RADAR_ARGOCD_TOKEN_FILE` (a mounted-secret
   path) takes precedence and is preferred — a file isn't exposed via
   `/proc/<pid>/environ`.
-- `RADAR_ARGOCD_URL` — explicit `argocd-server` URL; omit for in-cluster
-  auto-discovery. Must be `http(s)`, with no embedded userinfo.
+- `RADAR_ARGOCD_URL` — explicit `argocd-server` URL; required with a token or
+  token file. Use HTTP or HTTPS without embedded credentials, query parameters
+  or fragments. Setting only the environment URL blocks the integration
+  until the token is provided or the override is removed. The chart emits
+  `argocd.url` only with a chart-managed token. For mounted files, set both
+  `RADAR_ARGOCD_TOKEN_FILE` and `RADAR_ARGOCD_URL` in `env`.
 - `RADAR_ARGOCD_INSECURE_TLS` — `true` to skip TLS verification (self-signed
   server). Leave unset otherwise; it exposes the token on the path to the server.
 
@@ -424,16 +448,14 @@ lands in the release state:
 argocd:
   existingSecret: radar-argocd-token   # Secret with a `token` key (recommended)
   # token: argo_xxx                    # or inline (dev only — lands in release values)
-  # url: https://argocd.example.com    # optional; blank auto-discovers in-cluster
+  url: https://argocd.example.com
   # insecureTls: false
 ```
 
 Scoping and lifecycle:
 
 - **Scope the Secret per cluster.** The token authenticates to *one* `argocd-server`;
-  auto-discovery sends it to whichever server this cluster exposes. Broadcasting one
-  Secret across clusters with a shared GitOps manifest would send the token to each
-  cluster's server. Prefer `RADAR_ARGOCD_URL` to pin the endpoint explicitly.
+  configure the matching URL and Secret together for each deployment.
 - **Rotation requires a pod restart** — env vars and Secret-backed env are read at
   startup and don't hot-reload. Roll the Deployment to pick up a new token.
 - **Invalid env config fails closed.** If the env vars are set but don't resolve to

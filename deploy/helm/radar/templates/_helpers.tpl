@@ -277,7 +277,7 @@ The roles and the agent admission list must come from the same chart gates.
 {{- if or (kindIs "invalid" $switch) (kindIs "map" $switch) -}}
 {{- $owner := index ($switch | default dict) "owner" -}}
 {{- if kindIs "invalid" $owner -}}
-{{- $owner = and $spec.default (or (ne $capability "cnpg") $builtInOwner) -}}
+{{- $owner = and $spec.default (or (not $spec.defaultForBuiltInOwnerOnly) $builtInOwner) -}}
 {{- end -}}
 {{- $_ := set $enabled $capability (and (kindIs "bool" $owner) $owner) -}}
 {{- end -}}

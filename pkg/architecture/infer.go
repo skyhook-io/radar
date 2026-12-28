@@ -14,7 +14,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 var (
@@ -46,7 +46,7 @@ func isCredentialEnvName(name string) bool {
 	if name == "" {
 		return false
 	}
-	if aicontext.IsSensitiveEnvName(name) {
+	if redaction.IsSensitiveEnvName(name) {
 		return true
 	}
 	u := strings.ToUpper(name)

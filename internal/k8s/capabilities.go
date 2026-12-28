@@ -241,6 +241,7 @@ type FeatureCapabilities struct {
 	SecretReveal         bool `json:"secretReveal"`
 	DatadogRightsizing   bool `json:"datadogRightsizing"`
 	DatadogAgentPresence bool `json:"datadogAgentPresence"`
+	SveltosInventory     bool `json:"sveltosInventory"`
 	ResourceReadCoverage bool `json:"resourceReadCoverage"`
 	SearchCoverage       bool `json:"searchCoverage"`
 	ApplicationEvidence  bool `json:"applicationEvidence"`
@@ -374,11 +375,16 @@ type FeatureCapabilities struct {
 	// GET /api/integrations/openobserve/links.
 	OpenObserveLinks bool `json:"openobserveLinks"`
 	// GET /api/workloads/managed-health
-	ManagedWorkloadHealth bool `json:"managedWorkloadHealth"`
+	ManagedWorkloadHealth        bool `json:"managedWorkloadHealth"`
+	ManagedWorkloadHealthSveltos bool `json:"managedWorkloadHealthSveltos"`
+	// GET /api/sveltos/destinations — the API server address and CA fingerprints of each Sveltos registration.
+	SveltosDestinations bool `json:"sveltosDestinations"`
 	// GET /api/nodes/{name}/allocated — per-node scheduled resource requests with Pod visibility coverage.
 	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
 	// GET /api/metrics/top/nodes?coverage=1 — the same sums for every Node, with a Pod limit of its own.
 	TopNodesCoverage bool `json:"topNodesCoverage"`
+	// Pod limits and Pods without a limit, per Node, on /api/nodes/{name}/allocated and /api/metrics/top/nodes?coverage=1.
+	NodeLimits bool `json:"nodeLimits"`
 	// GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}.
 	GPUTelemetry bool `json:"gpuTelemetry"`
 	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.
@@ -1344,7 +1350,8 @@ func reviewAs(ctx context.Context, client *kubernetes.Clientset, username string
 		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
-	return result.Status, false
+	status := result.Status
+	return status, !status.Allowed && !status.Denied && status.EvaluationError != ""
 }
 
 // resourceProbe describes one typed-resource probe target. The probe issues

@@ -452,7 +452,7 @@ func buildPodsHop(deps Deps, svc *corev1.Service, pods []*corev1.Pod, unreadable
 	if canNameWorkloads(deps, backends.Workloads, svc.Namespace) {
 		switch {
 		case backends.MultipleWorkloads():
-			meta["workloads"] = traceBackendWorkloads(backends.Workloads)
+			meta["workloads"] = traceBackendWorkloads(deps, svc, backends, unreadable)
 			hop.Findings = append(hop.Findings, Finding{
 				Code:     "pods:multiple-workloads",
 				Severity: SeverityInfo,
@@ -2716,7 +2716,10 @@ func canNameWorkloads(deps Deps, workloads []k8s.ServiceBackendWorkload, namespa
 const maxTraceBackendWorkloads = 10
 
 // traceBackendWorkloads is the per-workload breakdown on a Pods hop's meta.
-func traceBackendWorkloads(workloads []k8s.ServiceBackendWorkload) []map[string]any {
+func traceBackendWorkloads(deps Deps, svc *corev1.Service, backends k8s.ServiceBackends, unreadable bool) []map[string]any {
+	workloads := backends.Workloads
+	details := !unreadable && backends.Mismatched() && deps.CanReadWorkload("", "Pod", svc.Namespace) &&
+		(!backends.ResolvedThroughReplicaSets || deps.CanReadWorkload("apps", "ReplicaSet", svc.Namespace))
 	if len(workloads) > maxTraceBackendWorkloads {
 		workloads = workloads[:maxTraceBackendWorkloads]
 	}
@@ -2725,6 +2728,16 @@ func traceBackendWorkloads(workloads []k8s.ServiceBackendWorkload) []map[string]
 		row := map[string]any{"kind": w.Kind, "name": w.Name, "pods": w.Pods, "ready": w.Ready}
 		if w.Group != "" {
 			row["group"] = w.Group
+		}
+		if details {
+			// Rows group by name. Without a verified owner chain, even unanimous
+			// port declarations can belong to a previous controller incarnation.
+			if match, known := w.CurrentTemplateMatchesSelector(deps.Cache, svc); known {
+				row["currentTemplateMatchesSelector"] = match
+				if ports := backends.DeclaredPortsForGap(w); len(ports) > 0 {
+					row["declaredPorts"] = ports
+				}
+			}
 		}
 		out = append(out, row)
 	}

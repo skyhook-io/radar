@@ -775,6 +775,9 @@ rules:
   {{- end }}
   {{- if .Values.rbac.crdGroups.sveltos }}
   - apiGroups: ["config.projectsveltos.io"]
+    resources: ["clusterconfigurations"]
+    verbs: ["get"]
+  - apiGroups: ["config.projectsveltos.io"]
     resources: ["clusterprofiles", "profiles", "clustersummaries"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["lib.projectsveltos.io"]

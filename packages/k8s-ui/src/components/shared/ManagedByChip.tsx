@@ -7,6 +7,7 @@ import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
 import type { ManagerAnswer, ResourceRef } from '../../types/core'
 import { resourceRefKey } from '../../utils/resource-refs'
+import { RemoteManagerView, remoteManagerProfile } from './RemoteManagerView'
 import type { GitOpsStatus } from '../../types/gitops'
 import { StatusDot, type StatusTone } from '../ui/status-tone'
 import { Tooltip } from '../ui/Tooltip'
@@ -51,7 +52,11 @@ export function ManagedByChip({
   listing?: ManagerListing
   variant?: 'inline' | 'block'
 }) {
-  if (manager) return <ManagerAnswerChip manager={manager} status={status} onOpen={onOpen} onNavigate={onNavigate} variant={variant} />
+  if (manager) {
+    const chip = <ManagerAnswerChip manager={manager} status={status} onOpen={onOpen} onNavigate={onNavigate} variant={variant} />
+    const profile = remoteManagerProfile(manager)
+    return profile ? <RemoteManagerView profile={profile.manager} via={manager.via?.object.kind} block={variant === 'block'}>{chip}</RemoteManagerView> : chip
+  }
   if (!owner) return null
   const toolLabel = owner.tool === 'argocd' ? 'ArgoCD' : 'FluxCD'
   const ownerKindLabel = gitOpsOwnerKindLabel(owner)
@@ -128,6 +133,8 @@ export function ManagedByChip({
   )
 }
 
+export const managerChipClass = 'inline-flex min-w-0 items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] text-theme-text-secondary'
+
 function ManagerAnswerChip({ manager, status, onOpen, onNavigate, variant }: {
   manager: ManagerAnswer
   status?: GitOpsStatus | null
@@ -183,7 +190,7 @@ function ManagerAnswerChip({ manager, status, onOpen, onNavigate, variant }: {
   // resource: beside a list alone, Synced reads as this resource's state.
   const statusLabel = lead && status && !several && manager.state === 'agree' ? gitOpsStatusLabel(status) : null
   const chipClass = clsx(
-    'inline-flex min-w-0 items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] text-theme-text-secondary',
+    managerChipClass,
     (menu || direct) && 'hover:border-accent hover:text-accent transition-colors',
   )
   const content = (
@@ -282,21 +289,24 @@ export function HelmManagedByChip({
   const interactive = !!onOpen
   const Wrapper = interactive ? 'button' : 'span'
   return (
-    <Tooltip content={tooltipContent} delay={500} position="bottom" wrapperClassName={variant === 'block' ? 'mt-1' : undefined}>
-      <Wrapper
-        {...(interactive
-          ? { type: 'button' as const, onClick: () => onOpen?.(owner) }
-          : {})}
-        className={clsx(
-          'inline-flex min-w-0 items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] text-theme-text-secondary',
-          interactive && 'hover:border-skyhook-500/60 hover:text-skyhook-500 transition-colors',
-        )}
-      >
-        <Package className="h-3 w-3 shrink-0" />
-        <span className="shrink-0 text-theme-text-tertiary">Managed by Helm</span>
-        <span className="truncate max-w-[180px]">{label}</span>
-      </Wrapper>
-    </Tooltip>
+    <>
+      <Tooltip content={tooltipContent} delay={500} position="bottom" wrapperClassName={variant === 'block' ? 'mt-1' : undefined}>
+        <Wrapper
+          {...(interactive
+            ? { type: 'button' as const, onClick: () => onOpen?.(owner) }
+            : {})}
+          className={clsx(
+            managerChipClass,
+            interactive && 'hover:border-skyhook-500/60 hover:text-skyhook-500 transition-colors',
+          )}
+        >
+          <Package className="h-3 w-3 shrink-0" />
+          <span className="shrink-0 text-theme-text-tertiary">Managed by Helm</span>
+          <span className="truncate max-w-[180px]">{label}</span>
+        </Wrapper>
+      </Tooltip>
+      <RemoteManagerView release={owner} block={variant === 'block'} />
+    </>
   )
 }
 

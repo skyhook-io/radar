@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -99,8 +100,9 @@ type clientRegistration struct {
 
 // SSEEvent represents an event to send to clients
 type SSEEvent struct {
-	Event string `json:"event"` // "topology", "k8s_event", "heartbeat"
-	Data  any    `json:"data"`
+	Event        string `json:"event"` // "topology", "k8s_event", "heartbeat"
+	Data         any    `json:"data"`
+	topologyHash [sha256.Size]byte
 }
 
 // topologyDebounceFor returns the topology-broadcast debounce duration based
@@ -676,13 +678,13 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 			filtered.StripCalicoPoliciesExcept(authGroup.allowedCalico)
 			filtered.StripSecretsExcept(authGroup.allowedSecrets)
 			filtered.StripKueueWorkloadsExcept(authGroup.allowedKueueWorkloads)
-			data, marshalErr := json.Marshal(filtered)
+			data, fingerprint, marshalErr := topologyFrame(filtered)
 			if marshalErr != nil {
 				log.Printf("Error marshaling topology for broadcast: %v", marshalErr)
 				continue
 			}
 			perfstats.RecordTopologyPayload(len(data))
-			event := SSEEvent{Event: "topology", Data: json.RawMessage(data)}
+			event := SSEEvent{Event: "topology", Data: data, topologyHash: fingerprint}
 			for _, ch := range authGroup.channels {
 				safeSend(ch, event)
 			}
@@ -1077,6 +1079,8 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 		flusher.Flush()
 	}
 
+	var lastTopology [sha256.Size]byte
+
 	// Send the initial topology, or for a tab that doesn't draw the graph its
 	// status, immediately (only if connected)
 	if adm, ok := k8s.ServingAdmission(); status.State == k8s.StateConnected && ok {
@@ -1100,10 +1104,11 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 				topo.StripCalicoPoliciesExcept(authorizedCalicoPolicyTuples(topo, authorize))
 				topo.StripSecretsExcept(authorizedSecretTuples(topo, authorize))
 				topo.StripKueueWorkloadsExcept(authorizedKueueWorkloadTuples(topo, authorize))
-				data, marshalErr := json.Marshal(topo)
+				data, fingerprint, marshalErr := topologyFrame(topo)
 				if marshalErr != nil {
 					log.Printf("SSE: failed to marshal initial topology: %v", marshalErr)
 				} else {
+					lastTopology = fingerprint
 					fmt.Fprintf(w, "event: topology\ndata: %s\n\n", data)
 					flusher.Flush()
 				}
@@ -1119,6 +1124,17 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 		case event, ok := <-eventCh:
 			if !ok {
 				return
+			}
+			// A slow subscriber may miss a queued frame. Compare only with
+			// the last graph this stream wrote, never the last one built.
+			switch event.Event {
+			case "context_changed":
+				lastTopology = [sha256.Size]byte{}
+			case "topology":
+				if event.topologyHash != ([sha256.Size]byte{}) && event.topologyHash == lastTopology {
+					continue
+				}
+				lastTopology = event.topologyHash
 			}
 			// Frames are pre-marshaled to json.RawMessage once before fan-out
 			// (premarshalEventData), so for the common case write the shared

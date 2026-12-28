@@ -8,6 +8,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 const (
@@ -80,7 +81,7 @@ func kedaExecuteRequest(kind, id, params string, prev pkgactions.PreviewResponse
 	return req
 }
 
-func kedaPatches(stub *mountedFluxStub) []string {
+func pausePatches(stub *mountedFluxStub) []string {
 	var bodies []string
 	for _, c := range *stub.calls {
 		if c.Method == http.MethodPatch {
@@ -127,7 +128,7 @@ func TestMountedD4KEDAPauseWritesOnePatch(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("execute = %d: %s", rec.Code, rec.Body.String())
 			}
-			if got, want := kedaPatches(stub), `{"metadata":{"annotations":`+tc.patch+`,`+guard; len(got) != 1 || got[0] != want {
+			if got, want := pausePatches(stub), `{"metadata":{"annotations":`+tc.patch+`,`+guard; len(got) != 1 || got[0] != want {
 				t.Fatalf("patches = %v, want exactly %s", got, want)
 			}
 		})
@@ -169,8 +170,8 @@ func TestMountedD4KEDANoopSendsNoPatch(t *testing.T) {
 				kedaExecuteRequest(tc.kind, "exec-keda-noop", tc.params, prev), nil)
 			var resp pkgactions.ExecuteResponse
 			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
-			if rec.Code != http.StatusOK || resp.Outcome != pkgactions.OutcomeNoop || len(kedaPatches(stub)) != 0 {
-				t.Fatalf("execute = (%d, %+v), patches %v", rec.Code, resp, kedaPatches(stub))
+			if rec.Code != http.StatusOK || resp.Outcome != pkgactions.OutcomeNoop || len(pausePatches(stub)) != 0 {
+				t.Fatalf("execute = (%d, %+v), patches %v", rec.Code, resp, pausePatches(stub))
 			}
 		})
 	}
@@ -194,7 +195,7 @@ func TestMountedD4KEDAExecuteBindsWhatWasReviewed(t *testing.T) {
 		stub, code, body := execute(t, func(obj map[string]any) {
 			obj["status"] = map[string]any{"lastActiveTime": "2026-12-23T10:00:00Z"}
 		})
-		if patches := kedaPatches(stub); code != http.StatusOK || len(patches) != 1 || !strings.Contains(patches[0], `"resourceVersion":"20"`) {
+		if patches := pausePatches(stub); code != http.StatusOK || len(patches) != 1 || !strings.Contains(patches[0], `"resourceVersion":"20"`) {
 			t.Fatalf("execute = (%d, %s), patches %v", code, body, patches)
 		}
 	})
@@ -209,8 +210,8 @@ func TestMountedD4KEDAExecuteBindsWhatWasReviewed(t *testing.T) {
 	} {
 		t.Run("a changed "+name+" needs a new review", func(t *testing.T) {
 			stub, code, body := execute(t, change)
-			if code != http.StatusConflict || !strings.Contains(body, string(pkgactions.ErrCodePreviewMismatch)) || len(kedaPatches(stub)) != 0 {
-				t.Fatalf("execute = (%d, %s), patches %v", code, body, kedaPatches(stub))
+			if code != http.StatusConflict || !strings.Contains(body, string(pkgactions.ErrCodePreviewMismatch)) || len(pausePatches(stub)) != 0 {
+				t.Fatalf("execute = (%d, %s), patches %v", code, body, pausePatches(stub))
 			}
 		})
 	}
@@ -299,8 +300,8 @@ func TestMountedD4KEDARefusals(t *testing.T) {
 	if code, body := preview(stub.server, "ScaledObject", ""); code != http.StatusUnprocessableEntity || !strings.Contains(body, "is terminating") {
 		t.Errorf("terminating = (%d, %s)", code, body)
 	}
-	if len(kedaPatches(stub)) != 0 {
-		t.Fatalf("refused requests sent %v", kedaPatches(stub))
+	if len(pausePatches(stub)) != 0 {
+		t.Fatalf("refused requests sent %v", pausePatches(stub))
 	}
 }
 
@@ -359,5 +360,122 @@ func TestKEDAPauseFlagMatchesActions(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("the kedaPause flag promises actions the catalog lacks: %v", want)
+	}
+}
+
+func TestSveltosProfilePauseResume(t *testing.T) {
+	const key = sveltos.PauseAnnotation
+	for _, tc := range []struct {
+		kind, ns, verb, value, mode, change, summary string
+		deleting                                     bool
+		status                                       int
+	}{
+		{"ClusterProfile", "", "pause", "", "Continuous", "status", "ConfigMaps, Secrets and Flux sources, retry failures and correct drift if drift detection is enabled", false, 200},
+		{"Profile", "shop", "resume", "false", "Continuous", "", "right away", false, 200},
+		{"Profile", "shop", "pause", "", "DryRun", "", "In DryRun, Sveltos stops checking for new matches and deploys nothing. Before Sveltos 1.19, previews for existing clusters can still refresh.", false, 200},
+		{"ClusterProfile", "", "pause", "", "OneTime", "", "newly matching clusters", false, 200},
+		{"Profile", "shop", "resume", "false", "OneTime", "", "start or finish OneTime deployments right away but skips completed ones on clusters that still match", false, 200},
+		{"ClusterProfile", "", "resume", "private", "DryRun", "", "In DryRun it deploys nothing", false, 200},
+		{"Profile", "shop", "resume", "private", "Continuous", "", "lets the deletion finish, which can remove what the profile deployed", true, 200},
+		{"Profile", "shop", "pause", "", "Continuous", "", "", true, 422},
+		{"Profile", "shop", "pause", "", "Continuous", "spec", "Before Sveltos 1.19", false, 409},
+		{"Profile", "shop", "resume", "false", "Continuous", "annotation", "right away", false, 409},
+		{"ClusterProfile", "", "resume", "false", "Continuous", "deletion", "right away", false, 409},
+		{"ClusterProfile", "", "pause", "", "Continuous", "denied", "Before Sveltos 1.19", false, 403},
+		{"Profile", "shop", "pause", "false", "Continuous", "noop", "already paused", false, 200},
+		{"ClusterProfile", "", "resume", "", "Continuous", "noop", "isn't paused", false, 200},
+	} {
+		t.Run(tc.kind+tc.verb+tc.change+tc.mode, func(t *testing.T) {
+			resource := strings.ToLower(tc.kind) + "s"
+			path := "/apis/" + sveltos.ConfigGroup + "/v1beta1/"
+			if tc.ns != "" {
+				path += "namespaces/" + tc.ns + "/"
+			}
+			path += resource + "/demo"
+			spec := map[string]any{"syncMode": tc.mode, "template": "sensitive"}
+			obj := resourceActionFluxObject(sveltos.ConfigGroup+"/v1beta1", tc.kind, tc.ns, "demo", "profile-uid", "10", spec)
+			meta := obj["metadata"].(map[string]any)
+			annotations := map[string]any{"other": "preserve"}
+			meta["annotations"] = annotations
+			if tc.value != "" {
+				annotations[key] = tc.value
+			}
+			if tc.deleting {
+				meta["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+			}
+			if tc.change == "status" {
+				obj["status"] = map[string]any{"matchingClusters": []any{map[string]any{"name": "west"}}}
+			}
+			stub := newMountedFluxStub(t, []k8s.APIResource{{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: tc.kind, Name: resource, Namespaced: tc.ns != "", IsCRD: true, Verbs: []string{"get", "list", "watch", "patch"}}}, map[string]map[string]any{path: obj})
+			target := pkgactions.TargetRef{Namespace: tc.ns, Name: "demo"}
+			url := "/api/resource-actions/" + sveltos.ConfigGroup + "/" + tc.kind + "/" + tc.verb + "/"
+			body := map[string]any{"target": target}
+			if tc.status == 200 {
+				access := doD4Request(t, stub.server.router, http.MethodPost, url+"access", body, nil)
+				checks := stub.takeSAR()
+				if access.Code != 200 || len(checks) != 2 || checks[0].Verb != "get" || checks[1].Verb != "patch" {
+					t.Fatalf("access: %s, checks: %v", access.Body.String(), checks)
+				}
+				for _, c := range checks {
+					if c.Group != sveltos.ConfigGroup || c.Resource != resource || c.Namespace != tc.ns || c.Name != target.Name {
+						t.Fatal(c)
+					}
+				}
+			}
+			rec := doD4Request(t, stub.server.router, http.MethodPost, url+"preview", body, nil)
+			if tc.status == 422 {
+				if rec.Code != 422 || !strings.Contains(rec.Body.String(), "terminating") {
+					t.Fatal(rec.Code, rec.Body.String())
+				}
+				return
+			}
+			var prev pkgactions.PreviewResponse
+			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &prev) != nil || !strings.Contains(prev.Summary, tc.summary) || strings.Contains(rec.Body.String(), "private") || strings.Contains(rec.Body.String(), "sensitive") {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+			if tc.verb == "resume" && tc.value != "" && !tc.deleting && tc.mode != "DryRun" && !strings.Contains(prev.Summary, "no longer match can lose what") {
+				t.Fatal(prev.Summary)
+			}
+			if strings.Contains(prev.Summary, "last matched") != (tc.change == "status") || tc.change == "status" && !strings.Contains(prev.Summary, "last matched 1 cluster.") {
+				t.Fatal(prev.Summary)
+			}
+			stub.mu.Lock()
+			meta["resourceVersion"] = "20"
+			switch tc.change {
+			case "spec":
+				spec["syncMode"] = "DryRun"
+			case "annotation":
+				annotations[key] = "different"
+			case "status":
+				obj["status"] = map[string]any{"matchingClusters": []any{}}
+			case "deletion":
+				meta["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+			case "denied":
+				stub.onPatch = func(string, map[string]any) (int, map[string]any) {
+					return 403, map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Forbidden", "code": 403}
+				}
+			}
+			stub.mu.Unlock()
+			rec = doD4Request(t, stub.server.router, http.MethodPost, url+"execute", pkgactions.ExecuteRequest{Target: target, ExecutionID: "exec-sveltos", FromPreview: &prev.FromPreview}, nil)
+			if rec.Code != tc.status {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+			patches := pausePatches(stub)
+			if tc.change == "noop" || tc.status == 409 {
+				if len(patches) != 0 {
+					t.Fatal(patches)
+				}
+				return
+			}
+			if len(patches) != 1 || !strings.Contains(patches[0], `"resourceVersion":"20"`) {
+				t.Fatal(patches)
+			}
+			if tc.status == 200 {
+				v, ok := annotations[key]
+				if ok != (tc.verb == "pause") || ok && v != "true" || annotations["other"] != "preserve" {
+					t.Fatal(annotations)
+				}
+			}
+		})
 	}
 }

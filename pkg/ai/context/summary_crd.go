@@ -145,7 +145,7 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 		return summarizeCephCluster(obj)
 	case group == rook.Group && kind == "CephBlockPool":
 		return summarizeCephBlockPool(obj)
-	case group == kagentGroup && kagent.ReportsStatus(kind):
+	case group == kagent.Group && kagent.ReportsStatus(kind):
 		return summarizeKagent(obj)
 	case group == kaiSchedulingGroup && kind == "Queue":
 		return summarizeKaiQueue(obj)

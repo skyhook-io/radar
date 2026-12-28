@@ -398,6 +398,7 @@ export interface RendererOverrides {
     onNavigate?: (ref: ResourceRef) => void
   }>
 
+  SveltosRenderer?: typeof SveltosRenderer
   OpenTelemetryCollectorRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void; active?: boolean }>
   FluxHelmReleaseRenderer?: React.ComponentType<React.ComponentProps<typeof FluxHelmReleaseRenderer>>
   JobRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void; sourceSection?: React.ReactNode }>
@@ -1062,6 +1063,7 @@ export function ResourceRendererDispatch({
   const JobSetComp = rendererOverrides?.JobSetRenderer ?? JobSetRenderer
   const RayJobComp = rendererOverrides?.RayJobRenderer ?? RayJobRenderer
   const RayClusterComp = rendererOverrides?.RayClusterRenderer ?? RayClusterRenderer
+  const SveltosComp = rendererOverrides?.SveltosRenderer ?? SveltosRenderer
   const CollectorComp = rendererOverrides?.OpenTelemetryCollectorRenderer ?? OpenTelemetryCollectorRenderer
   const RayServiceComp = rendererOverrides?.RayServiceRenderer ?? RayServiceRenderer
   const KueueWorkloadComp = rendererOverrides?.KueueWorkloadRenderer ?? KueueWorkloadRenderer
@@ -1248,7 +1250,7 @@ export function ResourceRendererDispatch({
         {kind === 'persistentvolumes' && <PersistentVolumeRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'storageclasses' && <StorageClassRenderer data={data} />}
         {kind === 'certificaterequests' && <CertificateRequestRenderer data={data} />}
-        {showSveltos && <SveltosRenderer data={data} facts={sveltos} onNavigate={onNavigate} />}
+        {showSveltos && <SveltosComp key={data.metadata.uid ?? `${data.metadata.namespace}/${data.metadata.name}`} active={active} data={data} facts={sveltos} onNavigate={onNavigate} />}
         {kind === 'certificatesigningrequests' && isCertificateSigningRequest(data) && <CertificateSigningRequestRenderer data={data} details={certificateSigningRequest} />}
         {kind === 'clusterissuers' && <ClusterIssuerRenderer data={data} />}
         {kind === 'issuers' && <IssuerRenderer data={data} />}
@@ -1350,7 +1352,10 @@ export function ResourceRendererDispatch({
         {kind === 'clusterexternalsecrets' && <ClusterExternalSecretRenderer data={data} onNavigate={onNavigate} />}
         {(kind === 'secretstores' || kind === 'clustersecretstores') && <SecretStoreRenderer data={data} />}
         {kind === 'clusters' && isApiGroup(data?.apiVersion, CNPG_GROUP) && <CNPGClusterComp data={data} onNavigate={onNavigate} />}
-        {kind === 'clusters' && isApiGroup(data?.apiVersion, 'cluster.x-k8s.io') && <CAPIClusterComp data={data} onNavigate={onNavigate} />}
+        {kind === 'clusters' && isApiGroup(data?.apiVersion, 'cluster.x-k8s.io') && <>
+          <CAPIClusterComp data={data} onNavigate={onNavigate} />
+          {sveltos?.results && <SveltosComp active={active} data={data} facts={sveltos} onNavigate={onNavigate} />}
+        </>}
         {kind === 'scheduledbackups' && isApiGroup(data?.apiVersion, CNPG_GROUP) && <CNPGScheduledBackupRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'poolers' && isApiGroup(data?.apiVersion, CNPG_GROUP) && <CNPGPoolerRenderer data={data} onNavigate={onNavigate} />}
         {/* Cluster API (CAPI) */}
@@ -1533,7 +1538,7 @@ export function diagnoseHealthHint(kind: string, data: any, sveltos?: SveltosRes
 export function getResourceStatus(kind: string, data: any, sveltos?: SveltosResourceFacts): { text: string; color: string } | null {
   if (!data) return null
   const k = kind.toLowerCase()
-  if (isSveltosResource(k, data, sveltos)) return getSveltosStatus(data, sveltos)
+  if (isSveltosResource(k, data, sveltos)) return k === 'clusterconfigurations' ? null : getSveltosStatus(data, sveltos)
   if (k === 'customresourcedefinitions' && isApiGroup(data.apiVersion, 'apiextensions.k8s.io')) {
     const status = getCRDStatus(data)
     const badge = { text: status.text, color: HEALTH_BADGE_COLORS[status.tone], level: status.tone }

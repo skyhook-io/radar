@@ -370,6 +370,7 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 					IssueTimingBasis:  timingR.Basis,
 				}
 				setDetectionOnset(&detection, now, availCondLTT)
+				applyDeploymentStartupProbeDiagnosis(cache, d, &detection, now, false, detection.Message)
 				problems = append(problems, detection)
 			}
 
@@ -379,14 +380,11 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				// The pod row's RollingUpdate Multi-Attach cause, when it holds,
 				// replaces the generic advice so both rows say the same thing.
 				cause := rolloutMultiAttachCause(cache, d)
+				rwoDetail := ""
 				if cause != "" {
 					action = rollingUpdateRWOFix
-				} else if detail := rolloutRWOVolumeDetail(cache, d); detail != "" {
-					if message != "" {
-						message += " " + detail
-					} else {
-						message = detail
-					}
+				} else {
+					rwoDetail = rolloutRWOVolumeDetail(cache, d)
 				}
 				// Progressing's LTT re-triggers on every rollout retry, so on a
 				// never-healthy Deployment it reads as a recent transition and the
@@ -425,6 +423,19 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 					IssueTimingBasis:  timingR.Basis,
 				}
 				setDetectionOnset(&detection, now, onsetAt)
+				if cause == "" {
+					degradedMessage := message
+					if rwoDetail != "" {
+						if degradedMessage != "" {
+							degradedMessage += " " + rwoDetail
+						} else {
+							degradedMessage = rwoDetail
+						}
+					}
+					if !applyDeploymentStartupProbeDiagnosis(cache, d, &detection, now, true, degradedMessage) {
+						detection.Message = degradedMessage
+					}
+				}
 				problems = append(problems, detection)
 			}
 		}
@@ -1465,7 +1476,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 	if backends := AnalyzeServiceBackends(cache, svc, selected); backends.Mismatched() {
 		det := serviceBackendDetection(svc, ageDur, "warning", ServiceMixedBackendsReason, backends.Problem(svc.Name), ServiceMixedBackendsFingerprint)
 		det.Cause = backends.Cause()
-		det.Action = "If only one of these workloads should receive this traffic, narrow the Service selector to labels only its pods carry, or remove the matching label from the other workload's pod template."
+		det.Action = "If only one workload should receive traffic, narrow the Service selector to labels unique to its Pods. Compare live Pods with current templates. A mismatch alone cannot distinguish a rollout from labels added to live Pods."
 		// The workload names and their ports come from the Pods, and from the
 		// ReplicaSets behind them for a Deployment or Rollout.
 		det.RequiredReads = []issuesapi.EvidenceRead{{Resource: "pods", Namespace: svc.Namespace, Verb: "list"}}

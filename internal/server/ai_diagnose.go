@@ -22,10 +22,10 @@ import (
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/checks"
 	"github.com/skyhook-io/radar/pkg/investigation"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 )
 
@@ -155,7 +155,7 @@ const (
 
 func capHealthMessage(msg string) string {
 	const max = 220
-	msg = aicontext.RedactSecrets(msg) // before a cut that could leave half a key
+	msg = redaction.RedactSecrets(msg) // before a cut that could leave half a key
 	if len(msg) <= max {
 		return msg
 	}

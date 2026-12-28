@@ -41,6 +41,10 @@ func featureStatus(f map[string]any, dryRun bool) string {
 	return status
 }
 
+func removingFeature(status string) bool {
+	return status == "Removing" || status == "AgentRemoving" || status == "Removed"
+}
+
 func describeSummary(u *unstructured.Unstructured, spec, status map[string]any) *ResourceFacts {
 	profile, _ := spec["clusterProfileSpec"].(map[string]any)
 	dryRun := profile["syncMode"] == "DryRun"
@@ -70,7 +74,7 @@ func describeSummary(u *unstructured.Unstructured, spec, status map[string]any) 
 	missing := len(features) == 0
 	delivered := true
 	for _, state := range features {
-		cleaning = cleaning || state == "Removing" || state == "AgentRemoving" || state == "Removed"
+		cleaning = cleaning || removingFeature(state)
 		blocked = blocked || state == "Blocked"
 		provisioning = provisioning || state == "Provisioning"
 		missing = missing || state == "Not reported"

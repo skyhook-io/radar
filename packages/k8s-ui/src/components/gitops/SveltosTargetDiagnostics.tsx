@@ -1,5 +1,7 @@
 import { Boxes, Package, Timer } from 'lucide-react'
 import type { SveltosResourceFacts } from '../../types/sveltos'
+import { formatResourceActionObject } from '../../utils/resource-actions'
+import { Disclosure } from '../ui/Disclosure'
 import { Section } from '../ui/drawer-components'
 import { TimeValue } from '../ui/ScheduleValue'
 import { Badge } from '../ui/Badge'
@@ -22,6 +24,12 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
         const feature = featureSummaries.find((f: any) => f.featureID === id)
         const failed = state.startsWith('Failed')
         const applied = state === 'Provisioned' && !dryRun
+        const drift = feature?.driftHistory
+        const queued = !dryRun && feature?.status === 'Provisioning' && feature.hash == null
+        const changes = (drift?.resources ?? []).map((r: any, i: number) => <p key={i}>
+          {formatResourceActionObject(r)} {r.helmReleaseName && <>· Helm release {r.helmReleaseNamespace}/{r.helmReleaseName} </>}
+          · <TimeValue timestamp={r.detectedTime} />
+        </p>)
         const severity = failed ? 'error' : state === 'Blocked' ? 'warning' : applied ? 'success' : state === 'Dry run' ? 'info' : 'neutral'
         return <div key={id} className="space-y-1 py-1">
           <div className="flex items-center gap-2">
@@ -31,6 +39,21 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
           {feature?.lastAppliedTime && (applied || failed) && <p className="text-xs text-theme-text-tertiary">
             {applied ? 'Last applied' : 'Last attempt'} <TimeValue timestamp={feature.lastAppliedTime} />
           </p>}
+          {drift?.lastDetectedTime && <div className="space-y-1 text-theme-text-secondary">
+            <p>Changed on the cluster</p>
+            {!drift.resources?.some((r: any) => r.detectedTime === drift.lastDetectedTime) && <p>
+              Sveltos didn’t record which object changed. <TimeValue timestamp={drift.lastDetectedTime} />
+            </p>}
+            {changes.slice(0, 3)}
+            {changes.length > 3 && <Disclosure summary={`${changes.length - 3} more ${changes.length === 4 ? 'object' : 'objects'}`}>
+              <div className="space-y-1 pt-1">{changes.slice(3)}</div>
+            </Disclosure>}
+            {drift.truncated && <p>Sveltos omitted some changed objects.</p>}
+            {queued && <p className={facts.paused ? 'text-warning-text' : undefined}>
+              Redeploy pending.{facts.paused && ' Resuming can overwrite changes on the cluster.'}
+            </p>}
+            {applied && <p>Sveltos has redeployed since the latest change.</p>}
+          </div>}
           {!OLD_FEATURE_ERROR.includes(state) && <>
             {feature?.failureReason && <p>{feature.failureReason}</p>}
             {feature?.failureMessage && <p className="whitespace-pre-wrap">{feature.failureMessage.trim()}</p>}

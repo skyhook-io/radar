@@ -2268,7 +2268,7 @@ export interface VersionInfo {
   /**
    * Desktop install that cannot update itself, and how the user updates instead:
    * a new AppImage, a new .deb/.rpm through the package manager, or a download
-   * because Radar can't write to its folder. Absent: Update Now works.
+   * because Radar can't write to its folder. Absent: Desktop can update in place.
    */
   manualUpdate?: 'appimage' | 'package' | 'download';
   /** A newer release with no file for this desktop install yet. */
@@ -2426,7 +2426,10 @@ export interface DesktopUpdateStatus {
   error?: string;
 }
 
+const desktopStatusKey = ["desktop-update-status"] as const;
+
 export function useStartDesktopUpdate() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async () => {
       const response = await apiFetch(`${getApiBase()}/desktop/update`, {
@@ -2438,6 +2441,7 @@ export function useStartDesktopUpdate() {
       }
       return response.json();
     },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: desktopStatusKey }),
     meta: {
       errorMessage: "Failed to start update",
     },
@@ -2446,15 +2450,21 @@ export function useStartDesktopUpdate() {
 
 export function useDesktopUpdateStatus(enabled: boolean) {
   return useQuery<DesktopUpdateStatus>({
-    queryKey: ["desktop-update-status"],
+    queryKey: desktopStatusKey,
     queryFn: () => fetchJSON("/desktop/update/status"),
+    networkMode: "always",
     enabled,
-    refetchInterval: 500, // Poll every 500ms during active update
-    staleTime: 0, // Always refetch
+    retry: false,
+    refetchInterval: query => {
+      const state = query.state.data?.state;
+      return state === "downloading" || state === "applying" ? 500 : false;
+    },
+    staleTime: 0,
   });
 }
 
 export function useApplyDesktopUpdate() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async () => {
       const response = await apiFetch(`${getApiBase()}/desktop/update/apply`, {
@@ -2466,6 +2476,7 @@ export function useApplyDesktopUpdate() {
       }
       return response.json();
     },
+    onError: () => queryClient.invalidateQueries({ queryKey: desktopStatusKey }),
     // No success toast: the update card shows the restart, in the corner a
     // toast would cover.
     meta: {

@@ -46,6 +46,8 @@ func previewFactsScope(def resourceactions.ActionDefinition) facts.Scope {
 		pkgactions.ActionCronJobResume,
 		pkgactions.ActionJobSuspend,
 		pkgactions.ActionJobResume,
+		pkgactions.ActionSveltosProfilePause,
+		pkgactions.ActionSveltosProfileResume,
 		pkgactions.ActionScaledObjectPause,
 		pkgactions.ActionScaledObjectResume,
 		pkgactions.ActionScaledJobPause,

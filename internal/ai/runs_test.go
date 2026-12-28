@@ -867,6 +867,12 @@ func TestWriteProducerEvidenceClassification(t *testing.T) {
 			want: mutationEvidenceNone,
 		},
 		{
+			name: "apply partial dry run",
+			step: applyMutationStep{tool: "apply_resource", done: true, isError: success,
+				result: `{"status":"partial_failure","dry_run":true,"resources":[{"status":"previewed","dry_run":true},{"status":"failed"}]}`},
+			want: mutationEvidenceNone,
+		},
+		{
 			name: "apply partial failure",
 			step: applyMutationStep{tool: "apply_resource", done: true, isError: success,
 				result: `{"status":"partial_failure","resources":[{"status":"applied"},{"status":"failed"}]}`},

@@ -100,6 +100,9 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	if cfg.Release != "" {
 		headers.Set("X-Radar-Release", cfg.Release)
 	}
+	if cfg.ChartVersion != "" {
+		headers.Set("X-Radar-Chart-Version", cfg.ChartVersion)
+	}
 	// Validate before send — the value comes from a ConfigMap on the
 	// cluster, and a corrupted ConfigMap shouldn't be able to inject
 	// header smuggling. Reject silently on bad shape; hub falls back

@@ -408,9 +408,12 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 			APIKey: cfg.KubecostAPIKey, APIKeyContext: cfg.KubecostAPIKeyContext,
 			ClusterID: cfg.KubecostClusterID, ClusterIDContext: cfg.KubecostClusterIDContext,
 		})
+		if startup.CostError != nil {
+			log.Printf("[opencost] ERROR: cost integration unavailable with invalid environment configuration: %v", startup.CostError)
+		}
 		startup.ArgoCD, startup.ArgoEnv, startup.ArgoError = argocd.EnvironmentConfiguration()
 		if startup.ArgoError != nil {
-			log.Printf("[argocd] ERROR: ignoring the environment Argo CD config: %v", startup.ArgoError)
+			log.Printf("[argocd] ERROR: Argo CD unavailable with invalid environment configuration: %v", startup.ArgoError)
 		}
 		if !startup.ArgoEnv {
 			file := config.Load()
@@ -429,17 +432,12 @@ func persistKubecostContextBindings(cfg AppConfig) AppConfig {
 		return cfg
 	}
 	stored := config.Load()
-	bindAPIKey := strings.TrimSpace(cfg.KubecostURL) == "" && cfg.KubecostAPIKey != "" && strings.TrimSpace(cfg.KubecostAPIKeyContext) == "" &&
-		strings.TrimSpace(stored.KubecostURL) == "" && stored.KubecostAPIKey == cfg.KubecostAPIKey && strings.TrimSpace(stored.KubecostAPIKeyContext) == ""
 	bindClusterID := strings.TrimSpace(cfg.KubecostClusterID) != "" && strings.TrimSpace(cfg.KubecostClusterIDContext) == "" &&
 		stored.KubecostClusterID == cfg.KubecostClusterID && strings.TrimSpace(stored.KubecostClusterIDContext) == ""
-	if !bindAPIKey && !bindClusterID {
+	if !bindClusterID {
 		return cfg
 	}
 	updated, err := config.Update(func(c *config.Config) {
-		if bindAPIKey && strings.TrimSpace(c.KubecostURL) == "" && c.KubecostAPIKey == cfg.KubecostAPIKey && strings.TrimSpace(c.KubecostAPIKeyContext) == "" {
-			c.KubecostAPIKeyContext = contextName
-		}
 		if bindClusterID && c.KubecostClusterID == cfg.KubecostClusterID && strings.TrimSpace(c.KubecostClusterIDContext) == "" {
 			c.KubecostClusterIDContext = contextName
 		}
@@ -447,9 +445,6 @@ func persistKubecostContextBindings(cfg AppConfig) AppConfig {
 	if err != nil {
 		log.Printf("[opencost] Failed to persist Kubecost context binding: %v", err)
 		return cfg
-	}
-	if updated.KubecostAPIKey == cfg.KubecostAPIKey && strings.TrimSpace(updated.KubecostURL) == strings.TrimSpace(cfg.KubecostURL) {
-		cfg.KubecostAPIKeyContext = updated.KubecostAPIKeyContext
 	}
 	if updated.KubecostClusterID == cfg.KubecostClusterID {
 		cfg.KubecostClusterIDContext = updated.KubecostClusterIDContext

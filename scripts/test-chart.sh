@@ -770,8 +770,8 @@ check_advice "constrained impersonation turned on through the variable" "" RADAR
 # The variable leaves Radar offering owners Argo CD writes only, so the roles
 # for the other integrations serve nothing.
 check_advice "owner access narrowed through the variable" "" RADAR_CLOUD_OWNER_ACCESS \
-  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd" "--set cloud.defaultRbac.integrationWrite.cnpg.owner=false --set cloud.defaultRbac.integrationWrite.velero.owner=false" \
-  "" "" '^ClusterRole/radar-owner-access-(cnpg|velero) '
+  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd" "--set cloud.defaultRbac.integrationWrite.cnpg.owner=false --set cloud.defaultRbac.integrationWrite.keda.owner=false --set cloud.defaultRbac.integrationWrite.velero.owner=false" \
+  "" "" '^ClusterRole/radar-owner-access-(cnpg|keda|velero) '
 echo
 
 CHART_DIR="$CHECKED_CHART_DIR"
@@ -860,7 +860,14 @@ render_refused "an rbac.additionalRules entry that isn't a rule is refused" 'rba
 render_refused "rbac.namespaces as a string is refused" 'rbac\.namespaces must be a list' --set-string rbac.namespaces=team-a --skip-schema-validation
 render_refused "every problem is listed at once" "Radar's values have 3 problems" --set-string rbac.podExec=false --set-string rbac.secretAccess=off --set-string disableExec=true --skip-schema-validation
 render_refused "string 'false' ingress.enabled is refused" 'ingress\.enabled must be true or false' --set-string ingress.enabled=false --skip-schema-validation
-render_refused "string 'false' argocd.insecureTls is refused" 'argocd\.insecureTls must be true or false' --set argocd.existingSecret=argocd-token --set-string argocd.insecureTls=false --skip-schema-validation
+render_refused "Argo CD token requires URL" 'require argocd\.url' --set argocd.token=argo_secret_must_not_echo
+if [[ "$OUT" == *argo_secret_must_not_echo* ]]; then fail "validation exposed the token"; fi
+render_refused "Argo CD Secret requires URL" 'require argocd\.url' --set argocd.existingSecret=argocd-token
+render_refused "Kubecost Secret requires URL" 'requires cost\.kubecost\.url' --set cost.kubecost.existingSecret=kubecost-key
+render "both integrations with explicit URLs" --set argocd.existingSecret=argocd-token --set argocd.url=https://argocd.example.com --set cost.kubecost.existingSecret=kubecost-key --set cost.kubecost.url=https://kubecost.example.com
+assert_contains RADAR_ARGOCD_URL "Argo CD endpoint configured"
+assert_contains RADAR_KUBECOST_URL "Kubecost endpoint configured"
+render_refused "string 'false' argocd.insecureTls is refused" 'argocd\.insecureTls must be true or false' --set argocd.existingSecret=argocd-token --set argocd.url=https://argocd.example.com --set-string argocd.insecureTls=false --skip-schema-validation
 render_refused "string 'false' traffic.prometheusSingleCluster is refused" 'traffic\.prometheusSingleCluster must be true or false' --set-string traffic.prometheusSingleCluster=false --skip-schema-validation
 render_refused "string 'false' usageReporting.enabled is refused" 'usageReporting\.enabled must be true or false' --set-string usageReporting.enabled=false --skip-schema-validation
 render_refused "unknown auth.mode is refused" 'auth\.mode must be none, proxy or oidc, not the string "OIDC"' --set auth.mode=OIDC --skip-schema-validation
@@ -1149,13 +1156,9 @@ while IFS= read -r group; do
   [[ -z "$BOTH" ]] || SPLIT_FAIL+=" $group:in-edit-and-secrets($BOTH)"
   [[ "$SECRETS_KINDS" == "$HELM_KINDS" ]] || SPLIT_FAIL+=" $group:secrets-and-helm-differ"
   if ! grep -qxF -- '*' <<< "$ROLE_KINDS"; then
-    # Only ClusterReports among the credential-bearing Sveltos kinds are collected.
-    if [[ "$group" == config.projectsveltos.io || "$group" == lib.projectsveltos.io ]]; then
+    # Radar's role reads none of the credential kinds in lib.projectsveltos.io.
+    if [[ "$group" == lib.projectsveltos.io ]]; then
       EXPECTED=$EDIT_KINDS
-      if [[ "$group" == config.projectsveltos.io ]]; then
-        grep -qxF clusterreports <<< "$SECRETS_KINDS" || SPLIT_FAIL+=" $group:missing-clusterreports"
-        EXPECTED=$(printf '%s\n' "$EDIT_KINDS" clusterreports | sort -u)
-      fi
     else
       EXPECTED=$(printf '%s\n%s\n' "$EDIT_KINDS" "$SECRETS_KINDS" | awk 'NF' | sort -u)
     fi

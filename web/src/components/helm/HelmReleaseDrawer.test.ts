@@ -2,6 +2,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { NavCustomizationProvider } from '../../context/NavCustomization'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { controllerManagedText, otherController, releaseControllerOf } from './releaseController'
@@ -130,13 +131,54 @@ vi.mock('../../api/client', async (importOriginal) => ({
   useRadarFeature: () => ({ support: 'supported' }),
   useHelmManifest: () => ({}),
   useHelmValues: () => ({}),
-  useHelmUpgradeInfo: () => ({}),
+  useHelmUpgradeInfo: () => ({ data: { updateAvailable: true, latestVersion: '3.4.5' } }),
   useHelmReleaseVersions: () => ({}),
   useHelmSourceVersions: () => ({}),
   useHelmUninstall: () => ({}),
   useHelmPreviewValues: () => ({}),
   rollbackWithProgress: drawer.rollback,
 }))
+
+describe('Sveltos delivery', () => {
+  it.each([
+    ['Continuous', 'Failed', true],
+    ['Continuous', 'Cleaning up', true],
+    ['OneTime', 'Delivered', false],
+    ['DryRun', 'Dry run', false],
+  ] as const)('shows the release holder and routes upgrades for %s / %s', async (syncMode, state, active) => {
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    let resolve!: () => void
+    const promise = new Promise<void>(done => { resolve = done })
+    const remoteManagers = async () => {
+      await promise
+      return [{
+        ref: { group: 'config.projectsveltos.io', kind: 'Profile', namespace: 'team', name: 'catalog' },
+        clusterName: 'central', href: '/central/catalog', syncMode, state, reason: active ? 'Chart download failed' : 'Checked yesterday.',
+        releases: [{ namespace: 'apps', name: 'web' }],
+      }]
+    }
+    drawer.allowed = true
+    try {
+      await act(async () => root.render(createElement(QueryClientProvider, { client: new QueryClient() },
+        createElement(NavCustomizationProvider, {
+          value: { remoteManagers },
+          children: createElement(MemoryRouter, {}, createElement(HelmReleaseDrawer, {
+            release: { name: 'web', namespace: 'apps' }, onClose: vi.fn(),
+          })),
+        }),
+      )))
+      expect(document.body.textContent).toContain('3.4.5')
+      await act(async () => resolve())
+      await vi.waitFor(() => expect(document.querySelector('a[href="/central/catalog"]')?.textContent).toContain('Profile team/catalog on central'))
+      expect(document.body.textContent).toContain(active ? 'Chart download failed.' : syncMode === 'OneTime' ? 'delivers here only once' : 'from an earlier delivery')
+      expect(document.body.textContent?.includes('A direct Helm change can be overwritten.')).toBe(active)
+      expect(document.body.textContent).toContain('3.4.5')
+      expect(Array.from(document.querySelectorAll('button')).some(button => button.textContent?.includes('3.4.5'))).toBe(!active)
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+})
 
 describe('upgrade failure banner', () => {
   it('only opens the existing confirmation for a writer with an explicit rollback target', async () => {

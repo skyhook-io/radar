@@ -1,7 +1,6 @@
 import { Clock, Pause } from 'lucide-react'
 import { Section, PropertyList, Property, AlertBanner, ResourceLink, ConditionsSection } from '../../ui/drawer-components'
-import { cronToHuman } from '../resource-utils'
-import { TimeValue } from '../../ui/ScheduleValue'
+import { cronHint, TimeValue } from '../../ui/ScheduleValue'
 
 interface CronWorkflowRendererProps {
   data: any
@@ -42,7 +41,7 @@ export function CronWorkflowRenderer({ data, onNavigate }: CronWorkflowRendererP
       <Section title="Schedule" icon={Clock}>
         <PropertyList>
           <Property label={schedules.length === 1 ? 'Schedule' : 'Schedules'} value={schedules.join(', ')} />
-          {schedules.length === 1 && <Property label="Human" value={cronToHuman(schedules[0])} />}
+          {schedules.length === 1 && <Property label="Human" value={cronHint(schedules[0])} />}
           <Property label="Timezone" value={spec.timezone || 'Cluster default'} />
           <Property label="Suspend" value={isSuspended ? 'Yes' : 'No'} />
           <Property label="Concurrency" value={spec.concurrencyPolicy || 'Allow'} />

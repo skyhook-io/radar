@@ -10,8 +10,9 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/podlogs"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	radarlogs "github.com/skyhook-io/radar/pkg/logs"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -182,7 +183,7 @@ func hookJobEvidence(job *batchv1.Job) HookJobEvidence {
 			parts = append(parts, cond.Reason)
 		}
 		if cond.Message != "" {
-			parts = append(parts, truncateHookText(aicontext.RedactSecrets(cond.Message), 220))
+			parts = append(parts, truncateHookText(redaction.RedactSecrets(cond.Message), 220))
 		}
 		out.Conditions = append(out.Conditions, strings.Join(parts, ": "))
 	}
@@ -195,7 +196,7 @@ func hookPodEvidence(pod *corev1.Pod) HookPodEvidence {
 		Namespace: pod.Namespace,
 		Phase:     string(pod.Status.Phase),
 		Reason:    pod.Status.Reason,
-		Message:   truncateHookText(aicontext.RedactSecrets(pod.Status.Message), 220),
+		Message:   truncateHookText(redaction.RedactSecrets(pod.Status.Message), 220),
 	}
 	var ready, total int
 	consider := func(status corev1.ContainerStatus) {
@@ -207,10 +208,10 @@ func hookPodEvidence(pod *corev1.Pod) HookPodEvidence {
 		if out.Reason == "" {
 			if status.State.Waiting != nil {
 				out.Reason = status.State.Waiting.Reason
-				out.Message = truncateHookText(aicontext.RedactSecrets(status.State.Waiting.Message), 220)
+				out.Message = truncateHookText(redaction.RedactSecrets(status.State.Waiting.Message), 220)
 			} else if status.State.Terminated != nil && status.State.Terminated.ExitCode != 0 {
 				out.Reason = status.State.Terminated.Reason
-				out.Message = truncateHookText(aicontext.RedactSecrets(status.State.Terminated.Message), 220)
+				out.Message = truncateHookText(redaction.RedactSecrets(status.State.Terminated.Message), 220)
 			}
 		}
 	}
@@ -314,7 +315,7 @@ func listHookEvents(ctx context.Context, client kubernetes.Interface, namespace 
 			InvolvedName: event.InvolvedObject.Name,
 			Type:         event.Type,
 			Reason:       event.Reason,
-			Message:      truncateHookText(aicontext.RedactSecrets(event.Message), 260),
+			Message:      truncateHookText(redaction.RedactSecrets(event.Message), 260),
 			Count:        event.Count,
 			LastSeen:     formatHookTime(hookEventTime(event)),
 		})
@@ -432,7 +433,7 @@ func fetchHookLog(ctx context.Context, client kubernetes.Interface, namespace, p
 			return log, true
 		}
 	}
-	filtered := aicontext.FilterLogs(string(data))
+	filtered := radarlogs.FilterLogs(string(data))
 	if len(filtered.Lines) == 0 {
 		return log, false
 	}
@@ -542,7 +543,7 @@ func truncateHookText(value string, maxLen int) string {
 	if maxLen <= 0 {
 		return value
 	}
-	value = aicontext.BeforeCut(value, maxLen)
+	value = redaction.BeforeCut(value, maxLen)
 	if len(value) <= maxLen {
 		return value
 	}
