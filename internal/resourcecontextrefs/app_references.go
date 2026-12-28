@@ -5,7 +5,7 @@ import (
 	"strconv"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 )
 
@@ -29,11 +29,11 @@ func AppReferencesFromEnvChecks(serviceChecks []k8s.EnvServiceRefCheck, duplicat
 			Container:      check.Container,
 			Env:            check.EnvName,
 			PortEnv:        check.PortEnv,
-			Value:          aicontext.RedactSecrets(check.Value),
+			Value:          redaction.RedactSecrets(check.Value),
 			Service:        resourcecontext.ContextRef{Kind: "Service", Namespace: check.ServiceNamespace, Name: check.ServiceName},
 			ReferencedPort: check.ReferencedPort,
 			ServicePorts:   check.ServicePorts,
-			Message:        aicontext.RedactSecrets(check.Message),
+			Message:        redaction.RedactSecrets(check.Message),
 		})
 	}
 	for _, check := range duplicateChecks {
@@ -45,7 +45,7 @@ func AppReferencesFromEnvChecks(serviceChecks []k8s.EnvServiceRefCheck, duplicat
 		for _, occurrence := range displayed {
 			occurrences = append(occurrences, resourcecontext.DuplicateEnvVarOccurrence{
 				Path:  occurrence.Path,
-				Value: aicontext.RedactSecrets(occurrence.Value),
+				Value: redaction.RedactSecrets(occurrence.Value),
 			})
 		}
 		out.DuplicateEnv = append(out.DuplicateEnv, resourcecontext.DuplicateEnvVarReference{
@@ -53,19 +53,19 @@ func AppReferencesFromEnvChecks(serviceChecks []k8s.EnvServiceRefCheck, duplicat
 			Env:               check.EnvName,
 			Count:             len(check.Occurrences),
 			Occurrences:       occurrences,
-			LastDeclaredValue: aicontext.RedactSecrets(check.LastDeclaredValue),
-			Message:           aicontext.RedactSecrets(check.Message),
+			LastDeclaredValue: redaction.RedactSecrets(check.LastDeclaredValue),
+			Message:           redaction.RedactSecrets(check.Message),
 		})
 	}
 	for _, check := range removedChecks {
 		out.RemovedServiceEnv = append(out.RemovedServiceEnv, resourcecontext.RemovedServiceEnvReference{
 			Container:      check.Container,
 			Env:            check.EnvName,
-			OldValue:       aicontext.RedactSecrets(check.OldValue),
+			OldValue:       redaction.RedactSecrets(check.OldValue),
 			Service:        resourcecontext.ContextRef{Kind: "Service", Namespace: check.ServiceNamespace, Name: check.ServiceName},
 			ReferencedPort: check.ReferencedPort,
 			RemovedAt:      check.RemovedAt,
-			Message:        aicontext.RedactSecrets(check.Message),
+			Message:        redaction.RedactSecrets(check.Message),
 		})
 	}
 	type staleGroup struct {
@@ -141,7 +141,7 @@ func AppReferencesFromEnvChecks(serviceChecks []k8s.EnvServiceRefCheck, duplicat
 			Key:                check.Key,
 			ContainerStartedAt: check.ContainerStartedAt,
 			SecretChangedAt:    check.SecretChangedAt,
-			Message:            aicontext.RedactSecrets(check.Message),
+			Message:            redaction.RedactSecrets(check.Message),
 		})
 	}
 	return out

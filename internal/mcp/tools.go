@@ -43,6 +43,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/executioninsight"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	radarlogs "github.com/skyhook-io/radar/pkg/logs"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -2661,7 +2662,7 @@ func handleGetPodLogs(ctx context.Context, req *mcp.CallToolRequest, input podLo
 	// Warning and narrowing heuristics operate on the fetched stream,
 	// independently of response filtering.
 	rawLines := countLines(string(data))
-	filtered, err := aicontext.FilterLogsByPattern(string(data), input.Grep)
+	filtered, err := radarlogs.FilterLogsByPattern(string(data), input.Grep)
 	if err != nil {
 		return nil, nil, formatLogGrepError(err)
 	}
@@ -2810,7 +2811,7 @@ func countLines(s string) int {
 // podLogsResponseMCP embeds FilteredLogs so the JSON shape stays identical
 // except for stream identity, narrowing hints, and warnings.
 type podLogsResponseMCP struct {
-	aicontext.FilteredLogs
+	radarlogs.FilteredLogs
 	Container  string   `json:"container,omitempty"`
 	NarrowHint string   `json:"narrowHint,omitempty"`
 	Warnings   []string `json:"warnings,omitempty"`

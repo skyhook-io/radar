@@ -1,4 +1,4 @@
-package context
+package redaction
 
 import (
 	"encoding/json"

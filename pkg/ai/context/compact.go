@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/skyhook-io/radar/pkg/prune"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // minifyCompact aggressively prunes both spec and status for token-constrained RCA prompts.
@@ -43,7 +44,7 @@ func minifyCompactUnstructured(obj map[string]any) map[string]any {
 		return minifySecretCompact(secret)
 	}
 	pruneMapCompact(obj, isCorePod(obj))
-	redactUnstructuredSecrets(obj)
+	redaction.RedactUnstructuredSecrets(obj)
 	return obj
 }
 

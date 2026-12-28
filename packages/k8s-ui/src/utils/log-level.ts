@@ -161,7 +161,7 @@ function logfmtLevel(line: string, maskedLine: string): PlacedLevel | null {
 }
 
 // Outer kubelet/application timestamps that may precede structured JSON, klog,
-// or header tokens (matches pkg/ai/context/logs.go's normalizeLogLine).
+// or header tokens (matches pkg/logs/logs.go's normalizeLogLine).
 const LEADING_TIMESTAMP_RE = /^(?:(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})|\[(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})\]|(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})) ([^\n]*)$/
 
 function isValidCalendarTimestamp(
@@ -298,7 +298,7 @@ function headerLevel(body: string, head: string, crashHeadStart: number): Placed
   return best
 }
 
-// Keyword-level sanitization (covered by pkg/ai/context/testdata/log_severity.json).
+// Keyword-level sanitization (covered by pkg/logs/testdata/log_severity.json).
 const PROMETHEUS_ZERO_METRIC_RE = /^[a-zA-Z_:][a-zA-Z0-9_:]*\{[^\n}]*\}\s+0(?:\.0+)?(?:\s|$)/
 const JSON_EMPTY_LEVEL_FIELD_RE = /"(?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)"\s*:\s*(?:null|false|0|""|\[\]|\{\})\s*[,}]/gi
 const JSON_PANIC_BOOL_TRUE_RE = /"panic"\s*:\s*true\s*[,}]/gi
@@ -420,7 +420,7 @@ function keywordLevel(body: string): LogLevel | null {
  * Resolve a log line's severity. Sources are tried from most to least
  * authoritative, and the first that yields a level wins: a structured field,
  * then a header the logging library wrote, then words in the message.
- * Verified against the shared fixture pkg/ai/context/testdata/log_severity.json.
+ * Verified against the shared fixture pkg/logs/testdata/log_severity.json.
  */
 export function detectLevel(content: string): DetectedLevel {
   const line = content.includes('\x1b') ? stripAnsi(content) : content

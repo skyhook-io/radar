@@ -16,8 +16,8 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/search"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
@@ -355,7 +355,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 				log.Printf("[mcp] Failed to get values diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["valuesDiffError"] = err.Error()
 			} else {
-				diff.Diff = aicontext.RedactSecrets(diff.Diff)
+				diff.Diff = redaction.RedactSecrets(diff.Diff)
 				result["valuesDiff"] = diff
 			}
 		}
@@ -453,7 +453,7 @@ func redactedHelmValues(values map[string]any) map[string]any {
 	if !ok {
 		return map[string]any{}
 	}
-	aicontext.RedactHelmValues(cloned)
+	redaction.RedactHelmValues(cloned)
 	return cloned
 }
 

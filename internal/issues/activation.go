@@ -1,6 +1,6 @@
 package issues
 
-import aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+import "github.com/skyhook-io/radar/pkg/redaction"
 
 // issueToActivation projects an Issue into the top-level CEL bindings
 // declared by internal/filter.envIssue. Time is exposed as a unix-second
@@ -39,9 +39,9 @@ func issueToActivation(i Issue) map[string]any {
 		"name":   i.Name,
 		"reason": i.Reason,
 		// A filter that could see a secret could be used to guess it.
-		"message":            aicontext.RedactKnownSecrets(i.Message),
-		"cause":              aicontext.RedactKnownSecrets(i.Cause),
-		"action":             aicontext.RedactKnownSecrets(i.Action),
+		"message":            redaction.RedactKnownSecrets(i.Message),
+		"cause":              redaction.RedactKnownSecrets(i.Cause),
+		"action":             redaction.RedactKnownSecrets(i.Action),
 		"remediation_kind":   i.RemediationKind,
 		"remediation_target": i.RemediationTarget,
 		"count":              int64(i.Count),

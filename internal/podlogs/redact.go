@@ -3,7 +3,7 @@ package podlogs
 import (
 	"strings"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/redact"
 )
 
@@ -26,7 +26,7 @@ func (r *Redactor) Line(content string) string {
 	if ShowSecrets && !r.Always {
 		return content
 	}
-	return aicontext.RedactJSONLine(r.lines.Next(content))
+	return redaction.RedactJSONLine(r.lines.Next(content))
 }
 
 // Text redacts a whole log whose lines start with a timestamp.
@@ -63,7 +63,7 @@ func RedactLog(log string) string {
 		}
 		timestamps, texts = append(timestamps, timestamp), append(texts, content)
 	}
-	for i, text := range aicontext.RedactLines(texts) {
+	for i, text := range redaction.RedactLines(texts) {
 		texts[i] = timestamps[i] + text
 	}
 	return strings.Join(texts, "\n")
