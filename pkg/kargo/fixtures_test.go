@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
@@ -72,6 +73,65 @@ func TestFixtureStages(t *testing.T) {
 	}
 	if Phase(fixture(t, "stages.yaml")[0]) != "Ready" {
 		t.Fatal("prod is Ready")
+	}
+
+	var list []Stage
+	for _, s := range stages {
+		list = append(list, s)
+	}
+	var order []string
+	for _, p := range Pipeline(list) {
+		order = append(order, p.Name)
+	}
+	if !slices.Equal(order, []string{"test", "uat", "prod"}) {
+		t.Fatalf("pipeline = %v", order)
+	}
+}
+
+func TestFixtureWhyNotHere(t *testing.T) {
+	stages := fixtureStages(t)
+	var list []Stage
+	for _, s := range stages {
+		list = append(list, s)
+	}
+	freight := fixture(t, "freight.yaml")
+	now := time.Date(2026, 11, 25, 14, 0, 0, 0, time.UTC)
+
+	prod := WhyNotHere(stages["prod"], NewProject(list, freight, true), now)
+	if len(prod) != 1 || prod[0].State != LagBehind || prod[0].Reason != ReasonVerificationFailed || !slices.Equal(prod[0].Stages, []string{"uat"}) || prod[0].Newest.Images[0].Tag != "1.31.10" {
+		t.Fatalf("prod = %+v", prod)
+	}
+	if want := "Failed verification in uat (error-rate). It can't reach prod until it passes there."; prod[0].Message != want {
+		t.Fatalf("prod message = %q, want %q", prod[0].Message, want)
+	}
+	if len(prod[0].AnalysisRuns) != 1 || !strings.HasPrefix(prod[0].AnalysisRuns[0].Name, "uat.") {
+		t.Fatalf("prod analysis runs = %v", prod[0].AnalysisRuns)
+	}
+	if denied := WhyNotHere(stages["prod"], NewProject(list, nil, false), now); denied[0].State != LagUnknown || denied[0].Cause != CauseFreightUnreadable || denied[0].Newest == nil {
+		t.Fatalf("prod without Freight access = %+v", denied)
+	}
+	// test takes Freight straight from the Warehouse, whose newest by
+	// discovery is the hand-made 1.31.9. test ran it and was then promoted
+	// to 1.31.10, which it holds, so it isn't behind.
+	test := WhyNotHere(stages["test"], NewProject(list, freight, true), now)
+	if test[0].State != LagCurrent || test[0].Reason != ReasonHeldBefore || test[0].Newest.Images[0].Tag != "1.31.9" {
+		t.Fatalf("test = %+v", test)
+	}
+	if !strings.Contains(test[0].Message, "(nginx:1.31.9) before and now holds") || !strings.Contains(test[0].Message, "(nginx:1.31.10)") {
+		t.Fatalf("test message = %q", test[0].Message)
+	}
+	// uat holds what test holds. Kargo still offers it the hand-made 1.31.9,
+	// verified in test and newer by discovery, which uat also ran before.
+	if uat := WhyNotHere(stages["uat"], NewProject(list, freight, true), now); uat[0].State != LagCurrent || uat[0].Reason != ReasonHeldBefore || uat[0].Newest.Images[0].Tag != "1.31.9" {
+		t.Fatalf("uat = %+v", uat)
+	}
+	for _, u := range freight {
+		if f := ParseFreight(u); f.Alias == "" || len(f.Labels()) != 1 || !strings.HasPrefix(f.Labels()[0], "nginx:1.31.") {
+			t.Fatalf("freight = %+v", f)
+		}
+	}
+	if since, ok := Since(freight[0], "uat"); !ok || since.IsZero() {
+		t.Fatal("since comes from the Freight's currentlyIn")
 	}
 }
 
