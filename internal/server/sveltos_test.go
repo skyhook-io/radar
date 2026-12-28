@@ -189,8 +189,8 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	t.Cleanup(k8s.ResetTestDynamicState)
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	reader := &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
-	reader.SetCanI("get", sveltos.ClusterGroup, "clustersets", "", false)
-	reader.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", false)
+	reader.SetCanI("list", sveltos.ClusterGroup, "clustersets", "", false)
+	reader.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", false)
 	s.seedUserPerms("reader", nil, reader)
 	r := requestWithUser(http.MethodGet, "/?namespaces=beta", &auth.User{Username: "reader"})
 	page := &unstructured.Unstructured{}
@@ -253,7 +253,7 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 		t.Fatal(got)
 	}
 	allowed := &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
-	allowed.SetCanI("get", sveltos.ClusterGroup, "clustersets", "", true)
+	allowed.SetCanI("list", sveltos.ClusterGroup, "clustersets", "", true)
 	s.seedUserPerms("set-reader", nil, allowed)
 	grant := requestWithUser(http.MethodGet, "/", &auth.User{Username: "set-reader"})
 	if result := s.sveltosResults(grant, page); len(result.Rows) != 2 || result.Rows[0].MatchReason != "Matched by ClusterSet private-set." {
@@ -298,7 +298,7 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 			t.Fatal(err)
 		}
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
-		perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
 		s.seedUserPerms("waiter", nil, perms)
 		req := requestWithUser(http.MethodGet, "/", &auth.User{Username: "waiter"})
 		if rows := s.sveltosResults(req, cluster).Rows; len(rows) != 1 || rows[0].Reason != "Waiting for its turn." {
@@ -321,7 +321,7 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 		for _, allowed := range []bool{true, false} {
 			user := &auth.User{Username: fmt.Sprint(allowed)}
 			perms := &auth.UserPermissions{AllowedNamespaces: []string{"beta"}}
-			perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", allowed)
+			perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", allowed)
 			s.seedUserPerms(user.Username, nil, perms)
 			req := requestWithUser(http.MethodGet, "/", user)
 			pages := []*unstructured.Unstructured{cluster}

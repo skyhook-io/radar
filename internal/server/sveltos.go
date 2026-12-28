@@ -50,7 +50,7 @@ func (s *Server) readSveltos(r *http.Request, pages []*unstructured.Unstructured
 	base := readCache(conn)
 	scope, code := s.requestNamespaceSelection(r, base, nil)
 	return ReadSveltos(conn, base, pages, scope, code, detail, func(resource, group string) bool {
-		return s.preflightResourceGetFrom(r, base, resource, "", "", group) == nil
+		return s.canRead(r, group, resource, "", "list")
 	})
 }
 
@@ -66,7 +66,7 @@ func SveltosClusterPage(conn *k8s.Connection, page *unstructured.Unstructured) b
 }
 
 // ReadSveltos uses the caller's resource GET namespace ceiling, independent of list filters.
-func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstructured.Unstructured, scope readscope.Selection, code readreason.Code, detail bool, canGet func(resource, group string) bool) SveltosRead {
+func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstructured.Unstructured, scope readscope.Selection, code readreason.Code, detail bool, canList func(resource, group string) bool) SveltosRead {
 	profiles := map[types.UID]*unstructured.Unstructured{}
 	clusters := map[resourceid.Ref]*unstructured.Unstructured{}
 	loaded := map[string]bool{}
@@ -114,10 +114,10 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 			}
 		}
 		if reverse || pages[0].GetKind() == "ClusterProfile" {
-			if canGet("clusterprofiles", sveltos.ConfigGroup) {
+			if canList("clusterprofiles", sveltos.ConfigGroup) {
 				owners = append(owners, list("clusterprofiles", sveltos.ConfigGroup, nil)...)
 			}
-			if detail && canGet("clustersets", sveltos.ClusterGroup) {
+			if detail && canList("clustersets", sveltos.ClusterGroup) {
 				groups = append(groups, list("clustersets", sveltos.ClusterGroup, nil)...)
 			}
 		}
@@ -185,7 +185,7 @@ type sveltosInventory struct {
 	base       *k8s.ResourceCache
 	namespaces []string
 	incomplete bool
-	canGet     func(resource, group string) bool
+	canList    func(resource, group string) bool
 	coverage   sveltos.ReadCoverage
 	failed     bool
 }
@@ -206,8 +206,8 @@ func (s *Server) sveltosInventory(r *http.Request, page *unstructured.Unstructur
 	return &sveltosInventory{
 		ctx: r.Context(), conn: conn, base: base, namespaces: ns,
 		incomplete: partial, failed: code != "", coverage: sveltos.ReadCoverage{},
-		canGet: func(resource, group string) bool {
-			return s.preflightResourceGetFrom(r, base, resource, "", "", group) == nil
+		canList: func(resource, group string) bool {
+			return s.canRead(r, group, resource, "", "list")
 		},
 	}
 }
@@ -230,7 +230,7 @@ func (i *sveltosInventory) list(resource, group string, namespaced bool) []*unst
 	var scope []string
 	if namespaced {
 		scope = i.namespaces
-	} else if !i.canGet(resource, group) {
+	} else if !i.canList(resource, group) {
 		i.incomplete = true
 		return nil
 	}

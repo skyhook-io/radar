@@ -123,6 +123,12 @@ func reportState(report *unstructured.Unstructured) (string, string) {
 	return "No match reported", ""
 }
 
+// Sveltos acts on the last match until a new evaluation succeeds.
+func lastMatched(report *unstructured.Unstructured) bool {
+	match, _, _ := unstructured.NestedBool(report.Object, "spec", "match")
+	return match || report.GetKind() == "ManagementClusterClassifierReport"
+}
+
 func labelHolder(message string, owners map[resourceid.Ref]*unstructured.Unstructured) *resourceid.Ref {
 	words := strings.Fields(SafeControllerMessage(message))
 	if len(words) < 4 || words[0] != "classifier" || words[2] != "currently" || !strings.HasPrefix(words[3], "manage") {
@@ -156,6 +162,7 @@ func reportedLabels(report *unstructured.Unstructured, values map[string]string,
 		current = cluster.GetLabels()
 	}
 	var rows []ReportedLabel
+	matched := lastMatched(report)
 	managed, _, _ := unstructured.NestedStringSlice(report.Object, "status", "managedLabels")
 	for _, key := range managed {
 		value, defined := values[key]
@@ -166,6 +173,9 @@ func reportedLabels(report *unstructured.Unstructured, values map[string]string,
 			state = "No longer requested"
 		case cluster == nil:
 			state = "Unchecked"
+		case !matched && actual != value:
+			// Sveltos removes the label before it clears this list.
+			continue
 		case !present:
 			state = "Missing"
 		case actual != value:
@@ -179,6 +189,9 @@ func reportedLabels(report *unstructured.Unstructured, values map[string]string,
 			entry.Requested = &value
 		}
 		rows = append(rows, entry)
+	}
+	if !matched {
+		return rows
 	}
 	blocked, _, _ := unstructured.NestedSlice(report.Object, "status", "unmanagedLabels")
 	for _, v := range blocked {
@@ -232,15 +245,13 @@ func (r ClusterResult) priority() int {
 
 func clusterResult(report *unstructured.Unstructured, values map[string]string, cluster *unstructured.Unstructured, owners map[resourceid.Ref]*unstructured.Unstructured) ClusterResult {
 	state, reason := reportState(report)
-	lastMatch, _, _ := unstructured.NestedBool(report.Object, "spec", "match")
 	row := ClusterResult{
-		Cluster: summaryCluster(report), Unchecked: cluster == nil, State: state, Reason: reason, matches: state == "Matched" || lastMatch,
+		Cluster: summaryCluster(report), Unchecked: cluster == nil, State: state, Reason: reason, matches: lastMatched(report),
 		Labels: reportedLabels(report, values, cluster, owners),
 	}
 	if !row.matches {
 		return row
 	}
-	// Sveltos acts on the last match until a new evaluation succeeds.
 	stale := state != "Matched"
 	if stale {
 		row.Reason = strings.TrimSpace("The last result matched, so Sveltos keeps its labels. " + reason)

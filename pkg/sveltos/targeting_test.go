@@ -455,6 +455,23 @@ func TestClassificationEvidence(t *testing.T) {
 	}
 }
 
+func TestClassificationStoppedMatching(t *testing.T) {
+	page := targetingObject(t, ClusterGroup, "Classifier", "region", `{"spec":{"classifierLabels":[{"key":"region","value":"eu"},{"key":"tier","value":"gold"}]}}`)
+	report := targetingObject(t, ClusterGroup, "ClassifierReport", "blue/region", `{"spec":{"classifierName":"region","clusterName":"edge","clusterNamespace":"blue","clusterType":"Sveltos","match":false},"status":{"deploymentStatus":"Provisioned","managedLabels":["region"],"unmanagedLabels":[{"key":"tier","failureMessage":"classifier other currently manage this"}]}}`)
+	c := registeredCluster(t, "blue/edge", `{}`, `{}`)
+	clusters := IndexObjects([]*unstructured.Unstructured{c})
+	row := Classify(page, []*unstructured.Unstructured{report}, nil, clusters, false).Clusters[0]
+	if row.State != "No match reported" || len(row.Labels) != 0 {
+		t.Fatalf("classifier page: %+v", row)
+	}
+	if labels := Classify(c, []*unstructured.Unstructured{report}, IndexObjects([]*unstructured.Unstructured{page}), nil, false).Labels; len(labels) != 0 {
+		t.Fatalf("cluster page: %+v", labels)
+	}
+	if count := CountClassifications([]*unstructured.Unstructured{page}, []*unstructured.Unstructured{report}, clusters, false)["region"]; count.Matched != 0 || count.Problems != 0 {
+		t.Fatalf("counts: %+v", count)
+	}
+}
+
 func TestSveltosReportLimit(t *testing.T) {
 	page := targetingObject(t, ClusterGroup, "Classifier", "base", `{}`)
 	var reports, clusters []*unstructured.Unstructured

@@ -14,7 +14,7 @@ import (
 func readSveltos(ctx context.Context, cache *k8s.ResourceCache, pages []*unstructured.Unstructured, detail bool) server.SveltosRead {
 	scope, code := resourceNamespaceSelection(ctx, cache, nil)
 	return server.ReadSveltos(k8s.BoundOrCurrent(ctx), cache, pages, scope, code, detail, func(resource, group string) bool {
-		return canReadInNamespace(ctx, group, resource, "", "get")
+		return canReadInNamespace(ctx, group, resource, "", "list")
 	})
 }
 
