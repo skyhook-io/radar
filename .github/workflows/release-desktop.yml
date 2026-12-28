@@ -10,11 +10,6 @@ on:
 permissions:
   contents: read
 
-# An older release must not finish after a newer one and move everything back.
-concurrency:
-  group: release-desktop
-  cancel-in-progress: false
-
 jobs:
   whats-new:
     name: Require What's New notes

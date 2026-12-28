@@ -219,7 +219,7 @@ Keep published tags on their original commits. This applies to Radar (`v*.*.*`),
 
 The `helm` job in `.github/workflows/release.yml` rewrites the chart's `version` / `appVersion` / image-tag annotation to match the release tag and pushes the chart to `skyhook-io/helm-charts`. No manual chart edit is needed; in fact, hand-edited values in `deploy/helm/radar/Chart.yaml` will be overwritten — which is why those fields sit at the `0.0.0-dev` placeholder on `main`. The job fails fast if `radar-<version>` is already tagged in helm-charts — bump the release version higher in that case.
 
-A stable GitHub release stays a draft, invisible to installers and update checks, until its image and chart can be installed. The `publish` job then makes it public and updates Homebrew and Scoop, and `krew` follows. The workflows refuse a version older than the one already public, and run one release at a time: a second tag waits for the first.
+A stable GitHub release stays a draft, invisible to installers and update checks, until its image and chart can be installed. The `publish` job then makes it public and updates Homebrew and Scoop, and `krew` follows. The workflows refuse a version older than the one already public.
 
 If a job fails, fix the cause and use **Re-run failed jobs**, not **Re-run all jobs**, within 3 days, while the build files are kept. If `publish` can't find the chart, rerun the failed `Release Charts` run in `helm-charts` first. When a release can't be finished this way, release a new patch version and delete the draft.
 

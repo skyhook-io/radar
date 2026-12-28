@@ -8,11 +8,6 @@ on:
 permissions:
   contents: read
 
-# An older release must not finish after a newer one and move everything back.
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 env:
   DOCKER_REPO: ghcr.io/skyhook-io/radar
 
@@ -196,10 +191,16 @@ jobs:
 
       - name: Compute Docker tags
         id: tags
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           TAGS="${DOCKER_REPO}:${GITHUB_REF_NAME#v}"
           if [[ "$GITHUB_REF_NAME" != *-* ]]; then
-            TAGS="${TAGS},${DOCKER_REPO}:latest"
+            # A late rerun of an older release must not take "latest" back.
+            public=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+            if [ "$(printf '%s\n' "$public" "$GITHUB_REF_NAME" | sort -V | tail -n 1)" = "$GITHUB_REF_NAME" ]; then
+              TAGS="${TAGS},${DOCKER_REPO}:latest"
+            fi
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
 
