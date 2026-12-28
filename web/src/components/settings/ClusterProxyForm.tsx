@@ -1,20 +1,31 @@
 import { useId, useState } from 'react'
-import { ConfirmDialog, Input, pluralize } from '@skyhook-io/k8s-ui'
+import { AlertBanner, ConfirmDialog, Input, pluralize } from '@skyhook-io/k8s-ui'
 import { Collapse } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { fetchSessionCounts, useContexts, useSetContextProxy } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
 import { useDock } from '../dock/DockContext'
 import { Tooltip } from '../ui/Tooltip'
 
+/** Shown in place of the form: saving is refused until the file is fixed, so nothing in it is overwritten. */
+function ProxyStoreError({ error }: { error: string }) {
+  return (
+    <AlertBanner variant="warning" title="Radar can't read its saved proxies" className="text-left">
+      <p className="text-xs break-words">Clusters connect without a saved proxy until this is fixed. {error}</p>
+    </AlertBanner>
+  )
+}
+
 /**
  * Edits the proxy Radar uses to reach one context's API server, without
  * touching the kubeconfig. The server saves a proxy only after the cluster
  * answered through it; `onSaved` then reconnects.
  */
-export function ClusterProxyForm({ context, savedProxyUrl, onSaved, confirmBeforeSave }: {
+export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, confirmBeforeSave }: {
   context: string
   /** The saved proxy without credentials, as the context list reports it. */
   savedProxyUrl?: string
+  /** Why Radar can't read its saved proxies, as the context list reports it. */
+  storeError?: string
   onSaved?: (result: { current: boolean }) => void
   /** Resolves false to cancel the save, e.g. when reconnecting would end open sessions. */
   confirmBeforeSave?: () => Promise<boolean>
@@ -32,6 +43,7 @@ export function ClusterProxyForm({ context, savedProxyUrl, onSaved, confirmBefor
     })
   }
 
+  if (storeError) return <ProxyStoreError error={storeError} />
   return (
     <div className="space-y-2 text-left">
       <label htmlFor={inputId} className="block text-xs text-theme-text-secondary">
@@ -90,6 +102,8 @@ export function ClusterProxyList() {
   const [editing, setEditing] = useState<string | null>(null)
   const [pending, setPending] = useState<{ sessions: string; resolve: (ok: boolean) => void } | null>(null)
   if (!contexts?.length) return null
+  const storeError = contexts.find((c) => c.proxyError)?.proxyError
+  if (storeError) return <ProxyStoreError error={storeError} />
   const sorted = [...contexts].sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent))
 
   const confirmBeforeSave = async () => {

@@ -397,9 +397,11 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
   const rawErrorDefaultOpen = !connection.errorType || connection.errorType === 'unknown'
   const [showRawError, setShowRawError] = useState(rawErrorDefaultOpen)
   const savedProxyUrl = matchedContext?.proxyUrl
-  // Opens on its own when a proxy is already saved, since it may be the cause.
+  const proxyStoreError = matchedContext?.proxyError
+  // Opens on its own when a proxy is already saved, or the saved proxies
+  // can't be read, since either may be the cause.
   const [showProxy, setShowProxy] = useState<boolean | null>(null)
-  const proxyOpen = showProxy ?? !!savedProxyUrl
+  const proxyOpen = showProxy ?? !!(savedProxyUrl || proxyStoreError)
 
   useEffect(() => {
     setShowRawError(rawErrorDefaultOpen)
@@ -617,7 +619,7 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
               </button>
               <Collapse open={proxyOpen} id="connection-proxy">
                 <div className="mt-3">
-                  <ClusterProxyForm key={connection.context} context={connection.context} savedProxyUrl={savedProxyUrl} onSaved={onRetry} />
+                  <ClusterProxyForm key={connection.context} context={connection.context} savedProxyUrl={savedProxyUrl} storeError={proxyStoreError} onSaved={onRetry} />
                 </div>
               </Collapse>
             </div>

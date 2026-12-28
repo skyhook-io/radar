@@ -696,6 +696,8 @@ export interface ContextInfo {
   awsProfile?: string
   /** Proxy saved for this context in Radar, without credentials. */
   proxyUrl?: string
+  /** Why Radar can't read its saved proxies; it then connects without one. */
+  proxyError?: string
 }
 
 // Namespace

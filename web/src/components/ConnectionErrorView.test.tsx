@@ -27,7 +27,7 @@ vi.mock('./ContextSwitcher', () => ({
   ContextSwitcher: () => <button>Switch context</button>,
 }))
 vi.mock('./settings/ClusterProxyForm', () => ({
-  ClusterProxyForm: ({ context, savedProxyUrl }: { context: string; savedProxyUrl?: string }) => <div data-proxy-form={context}>{savedProxyUrl}</div>,
+  ClusterProxyForm: ({ context, savedProxyUrl, storeError }: { context: string; savedProxyUrl?: string; storeError?: string }) => <div data-proxy-form={context}>{savedProxyUrl}{storeError}</div>,
 }))
 vi.mock('./ui/Tooltip', () => ({
   Tooltip: ({ children }: { children: ReactNode }) => children,
@@ -263,6 +263,14 @@ describe('ConnectionErrorView cluster proxy', () => {
     const markup = renderToStaticMarkup(<ConnectionErrorView connection={connection} onRetry={() => {}} isRetrying={false} />)
     expect(markup).toContain('aria-expanded="true"')
     expect(markup).toContain('socks5://bastion:1080')
+  })
+
+  it('opens on its own when the saved proxies cannot be read', () => {
+    capabilitiesMock.clusterProxy = true
+    useContextsMock.mockReturnValue({ data: [{ name: 'prod', cluster: 'prod', user: 'u', namespace: '', isCurrent: true, proxyError: 'cluster-proxies.json is not valid JSON' }] })
+    const markup = renderToStaticMarkup(<ConnectionErrorView connection={connection} onRetry={() => {}} isRetrying={false} />)
+    expect(markup).toContain('aria-expanded="true"')
+    expect(markup).toContain('cluster-proxies.json is not valid JSON')
   })
 })
 

@@ -3,10 +3,10 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const state = vi.hoisted(() => ({ portForwards: 0, terminals: 0, mutate: vi.fn(), retry: vi.fn() }))
+const state = vi.hoisted(() => ({ portForwards: 0, terminals: 0, proxyError: undefined as string | undefined, mutate: vi.fn(), retry: vi.fn() }))
 vi.mock('../../api/client', () => ({
   useContexts: () => ({ data: [
-    { name: 'staging', cluster: 'c', user: 'u', namespace: '', isCurrent: false },
+    { name: 'staging', cluster: 'c', user: 'u', namespace: '', isCurrent: false, proxyError: state.proxyError },
     { name: 'prod', cluster: 'c', user: 'u', namespace: '', isCurrent: true, proxyUrl: 'socks5://bastion:1080' },
   ] }),
   useSetContextProxy: () => ({ mutate: state.mutate, isPending: false }),
@@ -21,7 +21,7 @@ const { ClusterProxyList } = await import('./ClusterProxyForm')
 let host: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 beforeEach(() => {
-  state.portForwards = 0; state.terminals = 0; state.mutate.mockReset(); state.retry.mockReset()
+  state.portForwards = 0; state.terminals = 0; state.proxyError = undefined; state.mutate.mockReset(); state.retry.mockReset()
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
 })
 afterEach(() => { act(() => root.unmount()); host.remove() })
@@ -41,6 +41,14 @@ async function submit(name: string, url: string) {
 }
 
 describe('ClusterProxyList', () => {
+  it('shows why the saved proxies cannot be read instead of forms that would fail', () => {
+    state.proxyError = '/home/u/.radar/cluster-proxies.json is not valid JSON; fix or remove it'
+    act(() => root.render(<ClusterProxyList />))
+    expect(host.textContent).toContain("Radar can't read its saved proxies")
+    expect(host.textContent).toContain(state.proxyError)
+    expect(host.querySelector('button')).toBeNull()
+  })
+
   it('lists every context, the current one first, with its saved proxy', () => {
     act(() => root.render(<ClusterProxyList />))
     expect(rows().map((li) => li.textContent)).toEqual([
