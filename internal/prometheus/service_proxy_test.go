@@ -2,10 +2,12 @@ package prometheus
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -114,6 +116,87 @@ func TestServiceProxyTransportUsesPostForPromQLAndKeepsOtherGETVerbs(t *testing.
 		if request.tenant != "team-a" {
 			t.Errorf("request %d tenant header = %q, want team-a", i, request.tenant)
 		}
+	}
+}
+
+func TestServiceProxyForbiddenGETNamesMissingPermission(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"kind":"Status","status":"Failure","code":403}`)
+	}))
+	defer api.Close()
+
+	proxy, err := newServiceProxyClient(&rest.Config{Host: api.URL, BearerToken: "kube-token"}, serviceProxyTarget{
+		namespace: "monitoring", name: "prometheus", port: 9090,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = proxy.transport(nil, 2*time.Second, 0).Do(context.Background(), http.MethodGet, "/api/v1/rules", nil)
+	if !errors.Is(err, ErrServiceProxyForbidden) {
+		t.Fatalf("GET rules error = %v, want ErrServiceProxyForbidden", err)
+	}
+	if !strings.Contains(err.Error(), "get on services/proxy") {
+		t.Fatalf("GET rules error = %q, want missing get permission named", err)
+	}
+}
+
+func TestServiceProxyRefusesRedirectOutsideProxyPath(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		http.Redirect(w, r, "/api/v1/namespaces/default/services", http.StatusTemporaryRedirect)
+	}))
+	defer api.Close()
+
+	proxy, err := newServiceProxyClient(&rest.Config{Host: api.URL, BearerToken: "kube-token"}, serviceProxyTarget{
+		namespace: "monitoring", name: "prometheus", port: 9090,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = proxy.transport(nil, 2*time.Second, 0).Do(context.Background(), http.MethodGet, "/api/v1/query", url.Values{"query": {"up"}})
+	if err == nil || !strings.Contains(err.Error(), "redirect outside Kubernetes service proxy path refused") {
+		t.Fatalf("redirect error = %v, want service-proxy path refusal", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) != 1 {
+		t.Fatalf("API server received requests at %v, want only the original proxy path", paths)
+	}
+}
+
+func TestServiceProxyProbeBudgetFallsBack(t *testing.T) {
+	previous := serviceProxyProbeBudget
+	serviceProxyProbeBudget = 20 * time.Millisecond
+	t.Cleanup(func() { serviceProxyProbeBudget = previous })
+
+	unblock := make(chan struct{})
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		}
+	}))
+	defer api.Close()
+	defer close(unblock)
+
+	client := &Client{
+		k8sConfig:    &rest.Config{Host: api.URL, BearerToken: "kube-token"},
+		httpClient:   &http.Client{Timeout: 2 * time.Second},
+		discoveryGen: 5,
+	}
+	endpoint, err := client.tryServiceProxy(context.Background(), []prom.Candidate{{
+		Namespace: "monitoring", Name: "prometheus", Port: 9090,
+	}}, 5)
+	if err != nil {
+		t.Fatalf("tryServiceProxy after only its own budget expired: %v", err)
+	}
+	if endpoint != nil {
+		t.Fatalf("tryServiceProxy returned endpoint %+v after its own budget expired", endpoint)
 	}
 }
 

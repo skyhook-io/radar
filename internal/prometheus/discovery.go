@@ -254,7 +254,7 @@ func (c *Client) discover(ctx context.Context, gen uint64) (discoveredEndpoint, 
 		return discoveredEndpoint{}, err
 	}
 
-	proxyEndpoint, proxyErr := c.connectViaServiceProxy(ctx, candidates, startGen)
+	proxyEndpoint, proxyErr := c.tryServiceProxy(ctx, candidates, startGen)
 	if proxyErr != nil {
 		if err := ctx.Err(); err != nil {
 			logDiscoveryEnded(start, err)

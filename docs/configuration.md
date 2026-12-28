@@ -728,7 +728,7 @@ path needs `create` on
 `services/proxy` or `create pods/portforward`. PromQL instant and range queries are sent
 as POST forms through the proxy. Other Prometheus GET endpoints, such as label metadata
 and rules, keep their GET method and also need `get` on `services/proxy` when served
-through it. Radar does not add these permissions to its own RBAC. If direct, proxy, and
+through it; a forbidden GET names that missing permission. Radar does not add these permissions to its own RBAC. If direct, proxy, and
 local port-forward access all fail, the error names a missing permission when available,
 such as `list pods` or `create pods/portforward`. Grant the needed permission in the
 Prometheus Service’s namespace, or configure a reachable URL. In-cluster Radar uses direct

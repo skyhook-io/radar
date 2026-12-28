@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	pathpkg "path"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,14 @@ import (
 )
 
 const serviceProxyResponseLimit int64 = 10 << 20
+
+// A proxy probe pass is bounded like the direct pass so slow candidates
+// cannot consume the whole discovery deadline before port-forwarding runs.
+var serviceProxyProbeBudget = 4 * time.Second
+
+// ErrServiceProxyForbidden identifies a GET endpoint rejected by
+// services/proxy RBAC. PromQL queries use POST and need only create.
+var ErrServiceProxyForbidden = errors.New("Kubernetes service proxy denied a GET request; grant get on services/proxy for this endpoint")
 
 type serviceProxyTarget struct {
 	namespace string
@@ -114,7 +123,19 @@ func (t serviceProxyTransport) Do(ctx context.Context, method, path string, para
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 
-	client := &http.Client{Transport: t.proxy.roundTripper, Timeout: t.timeout}
+	client := &http.Client{
+		Transport: t.proxy.roundTripper,
+		Timeout:   t.timeout,
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if len(via) == 0 {
+				return errors.New("redirect has no original request")
+			}
+			if !withinProxyPath(next.URL.Path, t.proxy.target.path("")) {
+				return errors.New("redirect outside Kubernetes service proxy path refused")
+			}
+			return nil
+		},
+	}
 	resp, err := prom.SameOriginRedirectClient(client).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("prometheus service proxy: %w", err)
@@ -133,13 +154,37 @@ func (t serviceProxyTransport) Do(ctx context.Context, method, path string, para
 		return nil, fmt.Errorf("prometheus service proxy: %w (%d bytes)", &prom.ResponseError{StatusCode: resp.StatusCode, Err: prom.ErrResponseTooLarge}, limit)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, &prom.HTTPError{StatusCode: resp.StatusCode, URL: t.Address() + path, Body: data}
+		httpErr := &prom.HTTPError{StatusCode: resp.StatusCode, URL: t.Address() + path, Body: data}
+		if resp.StatusCode == http.StatusForbidden && requestMethod == http.MethodGet {
+			return nil, fmt.Errorf("%w: GET %s: %v", ErrServiceProxyForbidden, path, httpErr)
+		}
+		return nil, httpErr
 	}
 	return data, nil
 }
 
 func isPromQLQueryPath(path string) bool {
 	return path == "/api/v1/query" || path == "/api/v1/query_range"
+}
+
+func withinProxyPath(nextPath, proxyPath string) bool {
+	next := pathpkg.Clean(nextPath)
+	proxy := pathpkg.Clean(proxyPath)
+	return next == proxy || strings.HasPrefix(next, proxy+"/")
+}
+
+// tryServiceProxy gives the proxy pass its own budget. Exhausting only that
+// budget is not a discovery failure: the existing in-cluster and port-forward
+// fallbacks still run under the caller's live context.
+func (c *Client) tryServiceProxy(ctx context.Context, candidates []prom.Candidate, gen uint64) (*discoveredEndpoint, error) {
+	proxyCtx, cancel := context.WithTimeout(ctx, serviceProxyProbeBudget)
+	defer cancel()
+	endpoint, err := c.connectViaServiceProxy(proxyCtx, candidates, gen)
+	if err != nil && ctx.Err() == nil && errors.Is(proxyCtx.Err(), context.DeadlineExceeded) {
+		log.Printf("[prometheus] service proxy probe pass exceeded %s; continuing fallback", serviceProxyProbeBudget)
+		return nil, nil
+	}
+	return endpoint, err
 }
 
 // Kubernetes authentication and impersonation headers come from the rest
