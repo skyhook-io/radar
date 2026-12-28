@@ -28,7 +28,12 @@ export function sourceUrl(url: string) {
 export function fluxChart(url: string) {
   // A template can contain slashes that don't separate the parts of the reference.
   const expressions: string[] = []
-  const masked = url.replace(/{{[\s\S]*?}}/g, expression => `{{${expressions.push(expression) - 1}}}`)
+  const pieces = url.split('}}')
+  const rest = pieces.pop()
+  const masked = pieces.map(piece => {
+    const start = piece.indexOf('{{')
+    return start < 0 ? piece + '}}' : `${piece.slice(0, start)}{{${expressions.push(piece.slice(start) + '}}') - 1}}}`
+  }).join('') + rest
   const restore = (part: string) => part.replace(/{{(\d+)}}/g, (_, index) => expressions[index])
   const match = /^([a-z]+):\/\/([^/]*)\/([^/]+)(?:\/(.*))?$/is.exec(masked)
   if (!match) return

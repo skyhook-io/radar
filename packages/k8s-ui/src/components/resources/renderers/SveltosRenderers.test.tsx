@@ -342,13 +342,13 @@ describe('Sveltos resource details', () => {
     const data = { kind: 'Profile', apiVersion: config + '/v1beta1', metadata, spec: { helmCharts: [chart] } }
     const html = render('profiles', data, { state: 'Active' })
     expect(html).toContain('Repository https://charts.example.com/stable')
-    expect(html.replace(/<[^>]+>/g, '')).toContain('Values from Secret fleet/config')
+    expect(html).toMatch(/Values from <span[^>]*>Secret fleet\/config</)
     expect(html).not.toContain('Values (1)')
     expect(html).not.toContain('Template inputs, patches and checks')
     const many = render('profiles', { ...data, spec: { helmCharts: [chart, { ...chart, helmChartAction: 'Uninstall' }] } }, { state: 'Active' })
     expect(many).toContain('Values (1)')
     expect(many).toContain('Uninstall release apps/web')
-    expect(many.match(/charts.example.com/g)).toHaveLength(1)
+    expect(many.split('charts.example.com')).toHaveLength(2)
   })
 
   it('reports consecutive failures only while failing and chart updates only on managed releases', () => {
