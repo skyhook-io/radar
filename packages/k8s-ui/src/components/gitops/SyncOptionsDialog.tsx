@@ -60,6 +60,14 @@ export interface SyncOptionsDialogProps {
   // When set on a selective resource sync, warns that syncing skips hooks and
   // earlier waves (including the failed prerequisite) and relabels the CTA.
   waveBlockedBy?: GitOpsInsightRef[]
+  // Failed PreSync hook(s) currently blocking the Application. When set and
+  // the user enables "Apply only" on a full-application sync, warns that
+  // Apply only skips those failed hooks and relabels the CTA.
+  wavePreSyncBlockers?: GitOpsInsightRef[]
+  // Active Application-level sync hazard (e.g. SharedResourceWarning or
+  // empty-render guard). Prevents wave-bypass guidance from recommending a
+  // hazardous full-application sync.
+  syncHazard?: string
   disabledReason?: string
   // The Application's spec.syncPolicy.syncOptions. Without it the toggles
   // are disabled and the submitted syncOptions are omitted.
@@ -89,7 +97,7 @@ export interface ResourceValidationResult {
   }
 }
 
-export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevision, pinsComparedRevision, resource, waveBlockedBy, disabledReason, applicationSyncOptions, pending, autoSyncEnabled, validationPending, operationInProgress, validationResult, validationError, validationRawError, syncError, syncRawError, onCancel, onConfirm, onValidate, onValidationReset }: SyncOptionsDialogProps) {
+export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevision, pinsComparedRevision, resource, waveBlockedBy, wavePreSyncBlockers, syncHazard, disabledReason, applicationSyncOptions, pending, autoSyncEnabled, validationPending, operationInProgress, validationResult, validationError, validationRawError, syncError, syncRawError, onCancel, onConfirm, onValidate, onValidationReset }: SyncOptionsDialogProps) {
   const titleId = useId()
   const syncOptionsUnknown = applicationSyncOptions === undefined
   const liveAppOptions = applicationSyncOptions ?? EMPTY_OPTIONS
@@ -169,7 +177,9 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
   const disruptive = !dryRun || richResourceValidation
     ? [replace && 'replace', force && 'force'].filter((mode): mode is string => !!mode)
     : []
-  const hasWaveBypassRisk = !!(resource && waveBlockedBy && waveBlockedBy.length > 0)
+  const hasResourceWaveBypass = !!(resource && waveBlockedBy && waveBlockedBy.length > 0)
+  const hasApplyOnlyHookBypass = !!(!resource && applyOnly && !dryRun && wavePreSyncBlockers && wavePreSyncBlockers.length > 0)
+  const hasWaveBypassRisk = hasResourceWaveBypass || hasApplyOnlyHookBypass
   const syncLabel = hasWaveBypassRisk ? 'Sync anyway' : resource ? 'Sync resource' : 'Sync now'
   const showSyncError = !!syncError && !pending
   const showValidationError = richResourceValidation && !!validationError && !validationPending
@@ -273,12 +283,24 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
             </div>
           )}
         </fieldset>
-        {hasWaveBypassRisk && (
+        {hasResourceWaveBypass && (
           <AlertBanner
             variant="warning"
-            className="mb-0"
+            className=""
             title="This sync skips a failed prerequisite"
-            message={`Syncing only this resource skips hooks and earlier waves, including failed ${formatBlockedByNames(waveBlockedBy!)}. Fix the blocker and run a full application sync unless you intend to bypass it.`}
+            message={
+              syncHazard
+                ? `Syncing only this resource skips hooks and earlier waves, including failed ${formatBlockedByNames(waveBlockedBy!)}. ${syncHazard}`
+                : `Syncing only this resource skips hooks and earlier waves, including failed ${formatBlockedByNames(waveBlockedBy!)}. Fix the blocker and run a full application sync unless you intend to bypass it.`
+            }
+          />
+        )}
+        {hasApplyOnlyHookBypass && (
+          <AlertBanner
+            variant="warning"
+            className=""
+            title="Apply only skips failed PreSync hooks"
+            message={`Apply only skips failed PreSync ${formatBlockedByNames(wavePreSyncBlockers!)} and applies the remaining resources anyway. Uncheck Apply only unless you intend to bypass it.`}
           />
         )}
         {disruptive.length > 0 && (

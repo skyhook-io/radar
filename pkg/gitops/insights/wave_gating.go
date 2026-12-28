@@ -54,7 +54,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 	if dryRun, _, _ := unstructured.NestedBool(root.Object, "status", "operationState", "operation", "sync", "dryRun"); dryRun {
 		return nil
 	}
-	if !gitops.ArgoAppliedCurrentComparison(root) {
+	if !gitops.ArgoAppliedCurrentComparison(root) || gitops.ArgoComparisonFailed(root) {
 		return nil
 	}
 	syncResultsRaw, _, _ := unstructured.NestedFieldNoCopy(root.Object, "status", "operationState", "syncResult", "resources")
@@ -518,32 +518,57 @@ func collectBlockedPlanItems(plan []PlanItem) []PlanItem {
 	return out
 }
 
+func truncateBlockerCauseMessage(msg string, maxRunes int) string {
+	msg = strings.Join(strings.Fields(msg), " ")
+	runes := []rune(msg)
+	if len(runes) <= maxRunes {
+		return msg
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+}
+
 func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []PlanItem, syncHazard string) Issue {
-	blockerLabel := formatBlockerRefs(blockers)
+	// Order blockers with a failure message first (preserving deterministic tie-breaking)
+	// so Refs[0] (opened by "Inspect blocker") and Issue.Cause always describe the same resource.
+	ordered := append([]Ref(nil), blockers...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		hasI := strings.TrimSpace(meta.blockerMessages[ordered[i]]) != ""
+		hasJ := strings.TrimSpace(meta.blockerMessages[ordered[j]]) != ""
+		return hasI && !hasJ
+	})
+
+	blockerLabel := formatBlockerRefs(ordered)
 	var message, action string
 	if meta.phase == "PreSync" {
 		subject := formatPreSyncWaitingSubject(waiting)
 		message = fmt.Sprintf("%s did not run after PreSync %s failed.", subject, blockerLabel)
-		action = fmt.Sprintf("Fix PreSync %s, then retry the sync to run the remaining resources.", blockerLabel)
+		if syncHazard != "" {
+			action = fmt.Sprintf("Fix PreSync %s first, then resolve the sync warning above before syncing.", blockerLabel)
+		} else {
+			action = fmt.Sprintf("Fix PreSync %s, then retry the sync to run the remaining resources.", blockerLabel)
+		}
 	} else {
 		waitingSummary := formatWaitingWavesSummary(waiting)
 		message = fmt.Sprintf("%s did not run after %s in wave %d failed.", capitalizeFirst(waitingSummary), blockerLabel, meta.wave)
-		action = fmt.Sprintf("Fix %s in wave %d, then retry the sync to unblock later waves.", blockerLabel, meta.wave)
-	}
-	if syncHazard != "" {
-		action = syncHazard
+		if syncHazard != "" {
+			action = fmt.Sprintf("Fix %s in wave %d first, then resolve the sync warning above before syncing.", blockerLabel, meta.wave)
+		} else {
+			action = fmt.Sprintf("Fix %s in wave %d, then retry the sync to unblock later waves.", blockerLabel, meta.wave)
+		}
 	}
 	var keptMsgs map[Ref]string
 	var cause string
-	for _, b := range blockers {
+	for _, b := range ordered {
 		if msg := strings.TrimSpace(meta.blockerMessages[b]); msg != "" {
 			if keptMsgs == nil {
-				keptMsgs = make(map[Ref]string, len(blockers))
+				keptMsgs = make(map[Ref]string, len(ordered))
 			}
 			keptMsgs[b] = msg
-			if cause == "" {
-				cause = fmt.Sprintf("%s %s: %s", b.Kind, b.Name, msg)
-			}
+		}
+	}
+	if len(ordered) > 0 {
+		if msg := keptMsgs[ordered[0]]; msg != "" {
+			cause = fmt.Sprintf("%s %s: %s", ordered[0].Kind, ordered[0].Name, truncateBlockerCauseMessage(msg, 240))
 		}
 	}
 	return Issue{
@@ -552,7 +577,7 @@ func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []Plan
 		Reason:   ReasonSyncWaveBlocked,
 		Message:  message,
 		Cause:    cause,
-		Refs:     append([]Ref(nil), blockers...),
+		Refs:     ordered,
 		Action:   action,
 		Hazard:   syncHazard,
 		waveBlocker: &waveBlockerMeta{

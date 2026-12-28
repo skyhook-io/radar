@@ -420,10 +420,11 @@ function MetaFact({ label, value, mono = false, tooltip }: { label: string; valu
 // the non-lifecycle paths fold into a default-collapsed disclosure since
 // pre-deletion operation failures are forensic-only — the controller
 // stopped reconciling once deletion started.
+const GENERIC_ARGO_OP_FAILURE_RE = /^one or more synchronization tasks completed unsuccessfully(?:\s*\(retried \d+ times\))?\.?$/i
+
 function isGenericArgoOpFailure(issue: GitOpsIssue): boolean {
   if (issue.cause || issue.remediation || issue.refs?.length) return false
-  const msg = (issue.message || '').trim().toLowerCase()
-  return msg.startsWith('one or more synchronization tasks completed unsuccessfully')
+  return GENERIC_ARGO_OP_FAILURE_RE.test((issue.message || '').trim())
 }
 
 export function GitOpsIssuesBand({
@@ -647,7 +648,14 @@ function GitOpsFailureCard({
             <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[12px]">
               <div className="flex gap-1.5">
                 <dt className="text-theme-text-tertiary">{isWaveFailure ? 'Blocked by' : 'Affected'}</dt>
-                <dd className="font-medium text-theme-text-primary">{ref.kind} · <span className="font-mono">{ref.name}</span></dd>
+                <dd className="font-medium text-theme-text-primary">
+                  {ref.kind} · <span className="font-mono">{ref.name}</span>
+                  {(issue.refs?.length ?? 0) > 1 && (
+                    <span className="ml-1 font-normal text-theme-text-tertiary">
+                      (+{(issue.refs!.length - 1)} more)
+                    </span>
+                  )}
+                </dd>
               </div>
             </dl>
           )}
@@ -1789,10 +1797,7 @@ function ChangeRow({
       onClick={() => { if (!syncResourceDisabledReason) onSyncResource(change.ref) }}
       aria-disabled={!!syncResourceDisabledReason}
       aria-describedby={syncResourceDisabledReason ? syncDisabledReasonId : undefined}
-      className={clsx(
-        'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded border border-theme-border bg-theme-base px-2 py-1 text-[11px] font-medium transition-colors hover:bg-theme-hover hover:text-theme-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
-        isWaveBlockedRow ? 'text-theme-text-tertiary' : 'text-theme-text-secondary',
-      )}
+      className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded border border-theme-border bg-theme-base px-2 py-1 text-[11px] font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
     >
       <RefreshCw className="h-3 w-3" />
       Sync resource

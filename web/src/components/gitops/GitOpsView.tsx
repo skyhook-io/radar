@@ -564,7 +564,13 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const fluxResume = useFluxResume()
 
   const appKey = JSON.stringify([getApiBase(), connection.context, kind, effectiveGroup, namespace, name])
-  const [syncDialog, setSyncDialog] = useState<{ appKey: string; target: ArgoSyncDialogTarget } | null>(null)
+  const [syncDialog, setSyncDialog] = useState<{
+    appKey: string
+    target: ArgoSyncDialogTarget
+    waveBlockedBy?: GitOpsInsightRef[]
+    wavePreSyncBlockers?: GitOpsInsightRef[]
+    syncHazard?: string
+  } | null>(null)
   if (syncDialog && syncDialog.appKey !== appKey) setSyncDialog(null)
   const syncDialogTarget = syncDialog?.appKey === appKey ? syncDialog.target : null
   const activeSyncDialog = useActiveSyncDialog(syncDialogTarget ? syncDialog : null)
@@ -581,7 +587,20 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
     if (argoSyncBusy) return
     argoSync.reset()
     argoResourceValidation.reset()
-    setSyncDialog({ appKey, target })
+    // Snapshot wave-gating evidence + active sync hazard when the dialog opens
+    // so running Dry-run (which replaces Argo's operationState and invalidates
+    // insights) never silently drops the bypass warning while the dialog is open.
+    const plan = insightsQ.data?.plan ?? []
+    const issuesList = insightsQ.data?.issues ?? []
+    const waveBlockedBy = target.scope === 'resource'
+      ? plan.find((p) => gitOpsInsightResourceKey(p.ref) === gitOpsInsightResourceKey(target.resource))?.blockedBy
+      : undefined
+    const waveIssue = issuesList.find((i) => i.reason === 'SyncWaveBlocked')
+    const wavePreSyncBlockers = target.scope === 'application' && waveIssue?.message?.includes('PreSync') && waveIssue.refs?.length
+      ? waveIssue.refs
+      : undefined
+    const syncHazard = issuesList.find((i) => !!i.hazard)?.hazard
+    setSyncDialog({ appKey, target, waveBlockedBy, wavePreSyncBlockers, syncHazard })
   }
 
   function closeArgoSyncDialog() {
@@ -851,9 +870,20 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
         if (!target) return
         if (target.kind === 'open-resource') {
           const targetKey = gitOpsInsightResourceKey(target.ref)
-          const confirmedAbsent = tree?.nodes?.some(
-            (n) => gitOpsInsightResourceKey(n.ref) === targetKey && (n.missing || n.health === 'Missing'),
-          )
+          const changeMatch = (insightsQ.data?.changes ?? []).find((c) => gitOpsInsightResourceKey(c.ref) === targetKey)
+          const treeMatch = tree?.nodes?.find((n) => gitOpsInsightResourceKey(n.ref) === targetKey)
+          const confirmedAbsent = !!(changeMatch?.missing || changeMatch?.hasLive === false || treeMatch?.missing || treeMatch?.health === 'Missing')
+          const confirmedLive = !confirmedAbsent && (!!changeMatch?.hasLive || !!treeMatch)
+          if (issue.reason === 'SyncWaveBlocked') {
+            if (confirmedLive) {
+              openResourceFromTree(target.ref)
+              return
+            }
+            // Deleted or ephemeral hooks have no live object to inspect; jump to Activity
+            // where the failed sync operation record lives instead of opening a 404 drawer.
+            setAppView('activity')
+            return
+          }
           if (!confirmedAbsent) {
             openResourceFromTree(target.ref)
             return
@@ -1050,9 +1080,9 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             multiSource={isArgoMultiSource(resourceQ.data)}
             pinsComparedRevision={argoInheritanceSupport === 'supported' && argoComparedRevisionCurrent(resourceQ.data)}
             resource={syncDialogTarget?.scope === 'resource' ? syncDialogTarget.resource : undefined}
-            waveBlockedBy={syncDialogTarget?.scope === 'resource'
-              ? insightsQ.data?.plan?.find((p) => gitOpsInsightResourceKey(p.ref) === gitOpsInsightResourceKey(syncDialogTarget.resource))?.blockedBy
-              : undefined}
+            waveBlockedBy={syncDialog?.appKey === appKey ? syncDialog.waveBlockedBy : undefined}
+            wavePreSyncBlockers={syncDialog?.appKey === appKey ? syncDialog.wavePreSyncBlockers : undefined}
+            syncHazard={syncDialog?.appKey === appKey ? syncDialog.syncHazard : undefined}
             disabledReason={actionDisabledReasons.sync}
             comparedRevision={resourceQ.data?.status?.sync?.revision}
             applicationSyncOptions={appSyncOptions}

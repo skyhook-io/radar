@@ -653,8 +653,8 @@ func TestReconcileWaveBlockedIssueZeroLeak(t *testing.T) {
 	if !strings.Contains(rebuilt.Message, "Wave 1 (1 resource)") || strings.Contains(rebuilt.Message, "2") {
 		t.Fatalf("rebuilt message leaked denied waiter count/wave: %q", rebuilt.Message)
 	}
-	if rebuilt.Hazard != "Resolve SharedResourceWarning before syncing." || rebuilt.Action != rebuilt.Hazard {
-		t.Fatalf("rebuilt issue must preserve syncHazard precedence over retry advice: %+v", rebuilt)
+	if rebuilt.Hazard != "Resolve SharedResourceWarning before syncing." || !strings.Contains(rebuilt.Action, "resolve the sync warning above before syncing") {
+		t.Fatalf("rebuilt issue must preserve syncHazard and defer retry advice without duplicating hazard text: %+v", rebuilt)
 	}
 
 	// Zero visible waiting items: issue dropped entirely.
