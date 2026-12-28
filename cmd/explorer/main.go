@@ -23,6 +23,7 @@ import (
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/customrelations"
 	"github.com/skyhook-io/radar/internal/diagnosecli"
+	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	mcppkg "github.com/skyhook-io/radar/internal/mcp"
 	"github.com/skyhook-io/radar/internal/memlimit"
@@ -707,10 +708,16 @@ func main() {
 			namespace := os.Getenv("MY_POD_NAMESPACE")
 			deploymentName := os.Getenv("MY_DEPLOYMENT_NAME")
 			helmRelease := os.Getenv("RADAR_HELM_RELEASE")
+			chartVersion := os.Getenv("RADAR_CHART_VERSION")
+			// With --remote-cluster the client belongs to another cluster, not to
+			// the one this pod's Deployment is in.
+			if client := k8s.GetClient(); chartVersion == "" && client != nil && k8s.IsInCluster() {
+				chartVersion = helm.InstalledRadarChart(rootCtx, client, namespace, deploymentName)
+			}
 			tunnel := cloud.Config{
 				Namespace:    namespace,
 				Release:      helmRelease,
-				ChartVersion: os.Getenv("RADAR_CHART_VERSION"),
+				ChartVersion: chartVersion,
 				APIServerURL: apiServerURL,
 				ClusterCAFingerprints: func() []string {
 					if c := tunnelConn(); c != nil {

@@ -78,9 +78,10 @@ type Config struct {
 	Release string
 
 	// ChartVersion is the version of the Helm chart Radar was installed with,
-	// from RADAR_CHART_VERSION. Older than Version after a one-click upgrade,
-	// which replaces only the image. Empty for non-Helm installs and for charts
-	// from before the variable existed.
+	// from RADAR_CHART_VERSION, or from the label on Radar's own Deployment when
+	// that is empty. Older than Version after a one-click upgrade, which
+	// replaces only the image. Empty for non-Helm installs and when the
+	// Deployment can't be read.
 	ChartVersion string
 
 	// APIServerURL is the externally-reachable URL of this cluster's
