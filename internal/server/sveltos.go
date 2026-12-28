@@ -22,11 +22,7 @@ func (s *Server) sveltosResults(r *http.Request, page *unstructured.Unstructured
 }
 
 func (data SveltosRead) Results(page *unstructured.Unstructured) *sveltos.Results {
-	out := sveltos.ResultsFor(page, data.summaries, data.loaded, data.profiles, data.clusters)
-	if data.targeting != nil && !out.Unavailable {
-		data.targeting.Explain(out, page, data.profiles, data.clusters)
-	}
-	return out
+	return data.targeting.ResultsFor(page, data.summaries, data.loaded, data.profiles, data.clusters)
 }
 
 func (data SveltosRead) Rollups(pages []*unstructured.Unstructured) map[types.UID]sveltos.DeliveryRollup {

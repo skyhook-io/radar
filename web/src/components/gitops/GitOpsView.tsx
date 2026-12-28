@@ -1,4 +1,4 @@
-import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
+import { RESOURCE_ACTION_IDS, type ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
@@ -64,6 +64,8 @@ import {
 import { GitOpsActionError } from '../../api/httpErrors'
 import { buildWorkloadPath, withCrossViewParams } from '../../utils/navigation'
 import { SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
+import { SveltosPauseAction } from '../resources/SveltosPauseAction'
+import { useResourceActionAdapter } from '../../api/resourceActions'
 import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
 import { useToast } from '../ui/Toast'
 import { useContextSwitchFlow } from '../useContextSwitchFlow'
@@ -158,6 +160,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const namespacesParam = namespaces.join(',')
   const { data: apiResources, isLoading: apiResourcesLoading } = useAPIResources()
   const location = useLocation()
+  const adapter = useResourceActionAdapter()
   const served = hasAPIResource(apiResources, 'sveltosclusters', SVELTOS_CLUSTER_GROUP)
   const clusters = (served || apiResourcesLoading) && new URLSearchParams(location.search).get('view') === 'clusters'
   const fluxReportsServed = !!apiResources?.some((r) => r.name === 'fluxreports' && r.group === 'fluxcd.controlplane.io')
@@ -419,6 +422,11 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           params.set('apiGroup', row.group)
           navigate(`${gitOpsDetailPath(row.kindName, ns, row.name)}?${params}`)
         }}
+        renderSveltosActions={adapter.support === 'supported' && profileKinds.some(kind => kind === 'profiles'
+          ? adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosProfilePause) || adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosProfileResume)
+          : adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosClusterProfilePause) || adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosClusterProfileResume))
+          ? row => <SveltosPauseAction profile={row.raw} adapter={adapter} enabled menu onCompleted={refetchTableAfterMutation} />
+          : undefined}
         renderRowActions={(row, items) => <GitOpsPermissionRowActions row={row} items={items} />}
         onRowAction={handleRowAction}
         pendingRowActions={pendingActions}

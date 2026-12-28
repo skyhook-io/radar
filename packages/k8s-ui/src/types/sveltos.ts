@@ -9,8 +9,39 @@ export interface SveltosDeliveryRollup {
   counts: Record<string, number>
 }
 
+export interface SveltosPendingChange {
+  featureID: string
+  reason: string
+  kind?: string
+  namespace?: string
+  name?: string
+  required?: boolean
+  change?: string
+  detail?: string
+  message?: string
+  clusters: number
+}
+
+export interface SveltosResumePreview {
+  changedFields?: string[]
+  pending?: SveltosPendingChange[]
+  joining?: ResourceRef[]
+  leaving?: ResourceRef[]
+  stillPaused?: number
+  unreadable?: number
+  matchesIncomplete?: boolean
+  omittedChanges?: number
+  mayWithdraw?: boolean
+  /** `targets` names the first few of `clusters`. */
+  removals?: { kind: string; name: string; namespace?: string; local?: boolean; clusters: number; targets: ResourceRef[] }[]
+  omittedRemovals?: number
+  comparisonIncomplete?: boolean
+  truncated?: boolean
+}
+
 export interface SveltosResourceFacts {
   results?: {
+    resume?: SveltosResumePreview
     rows: SveltosResult[]
     matchNotes?: string[]
     notMatching?: SveltosMatch[]

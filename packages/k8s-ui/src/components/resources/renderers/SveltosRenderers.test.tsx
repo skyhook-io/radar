@@ -315,17 +315,54 @@ describe('Sveltos resource details', () => {
     expect(getCellFilterValue(data, 'sveltosFeatures', 'clustersummaries')).toBe('Resources: Failed, Helm: Dry run')
   })
 
+  it('puts withdrawals before pending changes and counts omitted entries on the profile', () => {
+    const html = render('profiles', { kind: 'Profile', metadata, apiVersion: config + '/v1beta1', spec: {} }, {
+      state: 'Paused', results: { rows: [], resume: {
+        leaving: [{ kind: 'SveltosCluster', group: lib, name: 'south', namespace: 'fleet' }],
+        mayWithdraw: true, unreadable: 2, matchesIncomplete: true, truncated: true,
+        removals: [{ kind: 'HelmChart', namespace: 'apps', name: 'shop', clusters: 12,
+          targets: [{ kind: 'SveltosCluster', group: lib, name: 'north', namespace: 'fleet' }] }],
+        omittedRemovals: 3, omittedChanges: 2,
+        pending: Array.from({ length: 7 }, (_, i) => ({ featureID: 'Resources', reason: 'ConfigurationChanged', clusters: 2,
+          kind: 'ConfigMap', namespace: 'fleet', name: 'source-' + i, change: 'Changed' })),
+      } },
+    })
+    expect(html).toContain('fleet/south')
+    expect(html.indexOf('fleet/south')).toBeLessThan(html.indexOf('ConfigMap fleet/source-0 changed · 2 clusters'))
+    expect(html).toContain('Helm release apps/shop may be uninstalled from fleet/north, 11 more.')
+    expect(html).toContain('3 more at risk')
+    expect(html).toContain('2 more changes')
+    expect(html).toContain('Sveltos can miss changes')
+    expect(html).toContain('source-5')
+    const once = render('profiles', { kind: 'Profile', metadata, apiVersion: config + '/v1beta1',
+      spec: { syncMode: 'OneTime', stopMatchingBehavior: 'LeavePolicies' } }, {
+      state: 'Paused', results: { rows: [], resume: {
+        leaving: [{ kind: 'Cluster', group: 'cluster.x-k8s.io', namespace: 'fleet', name: 'south' }],
+        mayWithdraw: true,
+        pending: [{ featureID: 'Resources', reason: 'ConfigurationChanged', kind: 'ConfigMap',
+          namespace: 'fleet', name: 'rules', change: 'Removed', required: true, clusters: 1 }],
+      } },
+    })
+    expect(once).toContain('may lose deployed resources')
+    expect(once).toContain('required ConfigMap fleet/rules')
+    expect(once).toContain('deployment can fail')
+    expect(html).toContain('couldn’t read results for 2 clusters')
+  })
+
   it('hides recorded pending changes after reconciliation resumes', () => {
     const data = {
       kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
       status: {
         reconciliationSuspended: true,
         featureSummaries: [{ featureID: 'Helm', status: 'Provisioned' }],
-        pendingFeatures: [{ featureID: 'Helm', message: 'Awaiting approval' }],
+        pendingFeatures: [{ featureID: 'Helm', reason: 'ConfigurationChanged', message: 'Awaiting approval',
+          items: [{ kind: 'HelmChart', name: 'portal', namespace: 'apps', change: 'Changed', detail: 'values changed' }] }],
       },
     }
     const features = { Helm: 'Provisioned' }
-    expect(render('clustersummaries', data, { state: 'Paused', paused: true, features })).toContain('Awaiting approval')
+    const paused = render('clustersummaries', data, { state: 'Paused', paused: true, features })
+    expect(paused).toContain('Configuration changed · Awaiting approval')
+    expect(paused).toContain('Helm release apps/portal changed (values changed)')
     data.status.reconciliationSuspended = false
     const resumed = render('clustersummaries', data, { state: 'Delivered', features })
     expect(resumed).not.toContain('Pending changes')

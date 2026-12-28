@@ -56,7 +56,7 @@ func describeSummary(u *unstructured.Unstructured, spec, status map[string]any) 
 			features[id] = featureStatus(f, dryRun)
 		}
 	}
-	for field, id := range map[string]string{"policyRefs": "Resources", "helmCharts": "Helm", "kustomizationRefs": "Kustomize"} {
+	for field, id := range deliveryFields {
 		if entries, _ := profile[field].([]any); len(entries) > 0 && features[id] == "" {
 			features[id] = "Not reported"
 		}
