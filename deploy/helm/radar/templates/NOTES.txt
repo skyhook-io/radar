@@ -31,8 +31,16 @@ through a kubeconfig.
 {{- $routed := or .Values.ingress.enabled .Values.httpRoute.enabled -}}
 {{- $proxyAuth := printf "Authentication: proxy (auth.mode=proxy). Users authenticate through the proxy,\nwhich forwards their identity to Radar via HTTP headers. The auth proxy should\nbe the only path to Radar.\nSetup: %s" $authDocs -}}
 {{- if include "radar.cloudEnrollmentMode" . | eq "true" }}
+{{- if (include "radar.cloudServiceAccountToken" . | fromJson).enabled }}
+The Radar pod joins the Radar Hub (cloud.hubURL) with its own ServiceAccount token
+every time it starts. The Hub must have Cluster API join turned on and know this cluster.
+{{- else }}
 The Radar pod joins the Radar Hub (cloud.hubURL) with the enrollment key every time it
-starts. Radar is served over the Cloud tunnel. Its own address shows only a page that links to Radar Cloud.
+starts.
+{{- end }}
+{{- $hubHost := dig "host" "" (include "radar.urlParts" .Values.cloud.hubURL | fromJson) }}
+{{- $hubName := ternary "Radar Cloud" "Radar Hub" (or (eq $hubHost "radarhq.io") (hasSuffix ".radarhq.io" $hubHost)) }}
+Radar is served over the tunnel to {{ $hubName }}. Its own address shows only a page that links to {{ $hubName }}.
 
 Its log says whether it joined and, if not, why. Radar keeps trying on its own:
 
