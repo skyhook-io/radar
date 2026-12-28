@@ -36,6 +36,8 @@ the dialog warns you and lets you decide.
 
 **Sync** shows the most urgent delivery result for current matches. **Failed** with **1 of 2** means delivery failed on one of two clusters. The **Failed** tile selects confirmed failures and conflicts. It shows a lower bound when some results are missing and disappears when none are readable. **Suspended** includes paused profiles. **Delivered** counts as Synced. Sveltos doesn’t report workload health. **Unknown** means this cluster’s Radar is too old to report delivery.
 
+A profile with delivery problems names one affected cluster and its reason. **Rollout stuck** means other clusters are waiting for an update slot. Hover or focus to read the full message.
+
 A namespace selection filters profiles. A ClusterProfile still covers all its matching clusters. **No access** and **Unavailable** count results you or Radar can’t read. Open a row to see the result for each cluster.
 
 ## Managed clusters
@@ -46,9 +48,9 @@ The namespace selection filters cluster registrations. Radar shows every Sveltos
 
 ## Fleet view
 
-Open **GitOps** in the sidebar to see Argo CD, Flux and Sveltos in one table or tile view. Argo CD and Flux rows show resolved source URLs (`github.com/owner/repo`).
+Open **GitOps** in the sidebar to see Argo CD, Flux and Sveltos in one table or tile view. Search by tool name, resource name or source. Argo CD and Flux rows show resolved source URLs (`github.com/owner/repo`).
 
-- **Filters**: Sync, Health, Project, Namespace, Labels, Automation (auto-sync / manual / suspended), Lifecycle (active / terminating), Kind (Applications / ApplicationSets — Argo only, shown once a cluster has ApplicationSets)
+- **Filters**: Tool (mixed lists), Sync, Health, Project, Namespace, Labels, Automation (auto-sync / manual / suspended), Lifecycle (active / terminating), Argo CD kind (Applications / ApplicationSets, shown once a cluster has ApplicationSets)
 - **Modes**: Applications / Sources / Projects / Alerts
 - **Default sort**: smart-tiered by urgency — Failed > Terminating > Degraded > Missing > OutOfSync > Suspended > Progressing > Synced
 - **Live updates**: rows follow changes to Applications, ApplicationSets, Kustomizations, HelmReleases, Flux sources, Sveltos profiles, ClusterSummaries and SveltosClusters within about 15 seconds through the live event stream. The totals behind the empty state refresh when a GitOps object is added or deleted. A 2-minute poll is the fallback. Some spec-only edits, such as a change to a Kustomization's `interval`, produce no live event and wait for the poll

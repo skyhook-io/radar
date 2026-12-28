@@ -5,6 +5,12 @@ export interface SveltosDeliveryRollup {
   /** A cluster whose profiles or results weren't all readable. */
   partial?: boolean
   worst: string
+  target?: ResourceRef
+  targetState?: string
+  multiple?: boolean
+  previousResult?: boolean
+  suspensionReason?: string
+  rolloutStuck?: boolean
   reason?: string
   counts: Record<string, number>
 }

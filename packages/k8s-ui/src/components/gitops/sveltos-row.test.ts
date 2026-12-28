@@ -2,7 +2,8 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import { GitOpsTableView, hasSyncPolicy, normalizeSveltosProfile } from './GitOpsTableView'
+import { FilterLocationProvider } from '../../filter-state'
+import { GitOpsTableView, hasSyncPolicy, normalizeSveltosProfile, normalizeArgoApplication, normalizeFluxKustomization } from './GitOpsTableView'
 import { managedCluster } from './SveltosClusterTable'
 import { controllerText } from './sveltos-source'
 import { getSveltosStatus } from './sveltos-display'
@@ -97,9 +98,75 @@ describe('Sveltos delivery', () => {
     expect(row.pathTitle).toBe('web')
   })
 
+  it('filters and searches mixed tools, including fleet rows without delivery', async () => {
+    const argo = normalizeArgoApplication({ metadata: { name: 'cart' }, spec: {}, status: {} })
+    const flux = normalizeFluxKustomization({ metadata: { name: 'shop' }, spec: {}, status: {} })
+    const fleet = { ...normalizeSveltosProfile(profile), delivery: undefined, _cluster: { id: 'central', name: 'central' } }
+    const rows = [argo, flux, fleet]
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    let searchParams = new URLSearchParams()
+    const show = async (items = rows) => {
+      const update = (fn: (previous: URLSearchParams) => URLSearchParams) => { searchParams = fn(searchParams) }
+      await act(() => root.render(createElement(FilterLocationProvider, {
+        value: { searchParams, update },
+        children: createElement(GitOpsTableView, { rows: items, counts: {}, onRowClick: () => {} }),
+      })))
+    }
+    const button = (label: string) => {
+      const item = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.trim() === label)
+      if (!item) throw new Error('Missing ' + label)
+      return item
+    }
+    try {
+      await show([argo])
+      expect(host.textContent).not.toContain('Tool')
+      const failed = normalizeSveltosProfile(profile, { state: 'Active', worst: 'Failed', counts: { Failed: 1 } })
+      const blocked = normalizeSveltosProfile({ ...profile, metadata: { name: 'waiting' } }, { state: 'Active', worst: 'Blocked', counts: { Blocked: 1 } })
+      await show([argo, blocked, failed])
+      const ordered = Array.from(host.querySelectorAll('tbody tr'), tr => tr.textContent)
+      expect(ordered[0]).toContain('Failed')
+      expect(ordered[1]).toContain('Blocked')
+      expect(ordered[2]).toContain('cart')
+      await show([argo, flux])
+      await act(() => button('Flux1').click())
+      expect(searchParams.get('tool')).toBe('flux')
+      await show([argo, flux])
+      expect(host.querySelector('tbody')?.textContent).toContain('shop')
+      expect(host.querySelector('tbody')?.textContent).not.toContain('cart')
+      await show([])
+      expect(button('Flux0').getAttribute('aria-pressed')).toBe('true')
+      await show([argo])
+      expect(button('Flux0').getAttribute('aria-pressed')).toBe('true')
+      await act(() => button('Flux0').click())
+      expect(searchParams.has('tool')).toBe(false)
+      for (const label of ['Clear', 'Total resources']) {
+        searchParams = new URLSearchParams('tool=argo')
+        await show()
+        const reset = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes(label))
+        if (!reset) throw new Error('Missing ' + label)
+        await act(() => reset.click())
+        expect(searchParams.has('tool')).toBe(false)
+      }
+      for (const [q, name] of [['argo', 'cart'], ['Argo CD', 'cart'], ['argocd', 'cart'], ['fluxcd', 'shop'], ['Flux', 'shop'], ['Sveltos', 'one']]) {
+        searchParams = new URLSearchParams({ q })
+        await show()
+        expect(host.querySelectorAll('tbody tr')).toHaveLength(1)
+        expect(host.querySelector('tbody')?.textContent).toContain(name)
+      }
+    } finally {
+      await act(() => root.unmount())
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('shows the release to uninstall in the table and tiles', async () => {
     const chart = { helmChartAction: 'Uninstall', chartName: 'app', releaseNamespace: 'shop', releaseName: 'web' }
-    const row = normalizeSveltosProfile({ ...profile, spec: { helmCharts: [chart] } })
+    const reason = 'fetch https://u:private@host/app?token=private'
+    const row = normalizeSveltosProfile({ ...profile, spec: { helmCharts: [chart] } }, {
+      state: 'Active', counts: { Failed: 1 }, worst: 'Failed', reason, target: { kind: 'SveltosCluster', namespace: 'team', name: 'east' },
+    })
     expect(row.repository).toBe('Uninstall')
     expect(row.path).toBe('shop/web')
     const install = normalizeSveltosProfile({ ...profile, metadata: { ...profile.metadata, name: 'install' } })
@@ -110,15 +177,18 @@ describe('Sveltos delivery', () => {
       await act(() => root.render(createElement(GitOpsTableView, {
         rows: [row, install], counts: { profiles: 2 }, onRowClick: () => {}, onRowAction: () => {},
       })))
+      expect(host.querySelector('tbody tr')?.textContent).toContain('team/east')
       expect(host.querySelector('[title="https://chart.example"]')).toBeTruthy()
       expect(host.querySelector('[title="app · 1.2 · +1 more"]')).toBeTruthy()
-      expect(host.innerHTML).not.toMatch(/credential|token=secret/)
+      expect(host.textContent).toContain(controllerText(reason))
+      expect(host.innerHTML).not.toMatch(/credential|token=secret|private/)
       const tiles = host.querySelector('.lucide-layout-grid')?.closest('button')
       if (!tiles) throw new Error('Tiles toggle missing')
       await act(() => tiles.click())
       expect(host.textContent).toContain('Uninstall · shop/web')
       expect(host.querySelector('[title="https://chart.example · app · 1.2 · +1 more"]')).toBeTruthy()
-      expect(host.innerHTML).not.toMatch(/credential|token=secret/)
+      expect(host.textContent).toContain(controllerText(reason))
+      expect(host.innerHTML).not.toMatch(/credential|token=secret|private/)
     } finally {
       await act(() => root.unmount())
       vi.unstubAllGlobals()
@@ -129,6 +199,109 @@ describe('Sveltos delivery', () => {
     const row = normalizeSveltosProfile({ ...profile, spec: { policyRefs: [{ kind: 'ConfigMap', namespace: 'team', name: 'quotas' }] } })
     expect(row.repository).toBe('quotas')
     expect(row.path).toBe('ConfigMap · team')
+  })
+
+  it('keeps recorded failures distinct from the current pause or dry run', () => {
+    const failure = { worst: 'Failed', counts: { Failed: 1 }, reason: 'chart missing', previousResult: true, target: { kind: 'Cluster', namespace: 'ns', name: 'east' } }
+    const paused = normalizeSveltosProfile(profile, { ...failure, state: 'Paused' })
+    const dry = normalizeSveltosProfile({ ...profile, spec: { syncMode: 'DryRun' } }, { ...failure, state: 'Active' })
+    expect(paused.delivery?.text).toBe('Paused')
+    expect(dry.delivery?.text).toBe('Dry run')
+    for (const row of [paused, dry]) {
+      expect(row.delivery?.reason).toBe('Last failure: chart missing · ns/east (Cluster API)')
+      expect(row.delivery?.detail).toContain('Failed')
+    }
+  })
+
+  it('shows a failed switch as current and qualifies earlier blocks', () => {
+    const dry = { ...profile, spec: { syncMode: 'DryRun' } }
+    const failure = { state: 'Active', worst: 'Failed', counts: { Failed: 1 }, reason: 'Changes can still go live.' }
+    expect(normalizeSveltosProfile(dry, failure).delivery?.reason).toBe(failure.reason)
+    const block = { ...failure, worst: 'Blocked', counts: { Blocked: 1 }, previousResult: true, reason: 'Waiting for base' }
+    expect(normalizeSveltosProfile(dry, block).delivery?.reason).toBe('Last result: Waiting for base')
+    expect(normalizeSveltosProfile(profile, { ...failure, state: 'Suspended', suspensionReason: 'maintenance' }).delivery?.reason)
+      .toBe('maintenance · Changes can still go live.')
+  })
+
+  it('distinguishes a blocked rollout slot from the failure counted in the badge', () => {
+    const row = normalizeSveltosProfile(profile, {
+      state: 'Active', worst: 'Failed', counts: { Failed: 1, Blocked: 1 }, rolloutStuck: true,
+      targetState: 'Blocked', reason: 'waiting', target: { kind: 'SveltosCluster', namespace: 'ns', name: 'east' },
+    })
+    expect(row.delivery?.detail).toBe('1 of 2')
+    expect(row.delivery?.reason).toBe('Rollout stuck · Blocked: waiting · ns/east')
+  })
+
+  it('keeps a silent failure separate from the profile suspension', () => {
+    const row = normalizeSveltosProfile(profile, {
+      state: 'Suspended', suspensionReason: 'maintenance', worst: 'Failed', counts: { Failed: 1 },
+      previousResult: true, targetState: 'Failed', target: { kind: 'SveltosCluster', namespace: 'ns', name: 'east' },
+    })
+    expect(row.delivery?.reason).toBe('maintenance · Last failure: No failure message reported · ns/east')
+  })
+
+  it('reveals the reason on keyboard focus and dismisses it with Escape in both layouts', async () => {
+    const row = normalizeSveltosProfile(profile, {
+      state: 'Active', worst: 'Failed', counts: { Failed: 2 }, rolloutStuck: true, multiple: true,
+      reason: 'Missing ConfigMap default/settings', target: { kind: 'SveltosCluster', namespace: 'team', name: 'east' },
+    })
+    const message = 'Rollout stuck · Missing ConfigMap default/settings · e.g. team/east'
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.useFakeTimers()
+    try {
+      const render = async (terminating: boolean) => {
+        await act(() => root.render(createElement(GitOpsTableView, {
+          rows: [{ ...row, terminating }], counts: { profiles: 1 }, onRowClick: () => {},
+        })))
+      }
+      for (const tiles of [false, true]) {
+        await render(true)
+        if (tiles) await act(() => host.querySelector('.lucide-layout-grid')!.closest('button')!.click())
+        expect(host.textContent).not.toContain(message)
+        await render(false)
+        const line = host.querySelector<HTMLElement>('.text-warning-text .line-clamp-2, .line-clamp-2.text-warning-text')!
+        expect(line.textContent).toBe(message)
+        const trigger = tiles ? line.closest('button')! : line
+        expect(trigger.tabIndex).toBe(0)
+        await act(() => trigger.focus())
+        await act(() => { vi.advanceTimersByTime(400) })
+        expect(document.querySelector('[role="tooltip"]')).toBeNull()
+        await act(() => trigger.blur())
+        Object.defineProperty(line, 'scrollHeight', { value: 48 })
+        Object.defineProperty(line, 'clientHeight', { value: 32 })
+        await act(() => trigger.focus())
+        await act(() => { vi.advanceTimersByTime(400) })
+        expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(message)
+        await act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+        expect(document.querySelector('[role="tooltip"]')).toBeNull()
+      }
+    } finally {
+      await act(() => root.unmount())
+      host.remove()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps the release name for screen readers when a tile shortens the reason', async () => {
+    const reason = 'Helm: chart=podinfo/podinfo, releaseNamespace=shop, releaseName=web: chart "podinfo" matching 99 not found'
+    const row = normalizeSveltosProfile(profile, { state: 'Active', worst: 'Failed', counts: { Failed: 1 }, reason })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    try {
+      await act(() => root.render(createElement(GitOpsTableView, { rows: [row], counts: { profiles: 1 }, onRowClick: () => {} })))
+      await act(() => host.querySelector('.lucide-layout-grid')!.closest('button')!.click())
+      const line = host.querySelector('.line-clamp-2.text-warning-text, .text-warning-text .line-clamp-2')!
+      expect(line.querySelector('[aria-hidden]')?.textContent).toBe('Helm: chart "podinfo" matching 99 not found')
+      expect(line.querySelector('.sr-only')?.textContent).toBe(reason)
+    } finally {
+      await act(() => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('keeps holds and dry runs visible, including the outcome of a failed preview', () => {
