@@ -15,13 +15,26 @@ import (
 // (empty string for core resources like pods, secrets).
 // apiErr means the call failed or an evaluation error left the review undecided.
 func CanI(ctx context.Context, client kubernetes.Interface, namespace, group, resource, verb string) (allowed bool, apiErr bool) {
+	status, apiErr := selfReview(ctx, client, namespace, group, resource, "", verb)
+	return status.Allowed, apiErr
+}
+
+// CanIName is CanI for one object: name narrows the review the way a Role's
+// resourceNames does, so a grant limited to that object answers yes. An empty
+// name asks about every object of the resource.
+func CanIName(ctx context.Context, client kubernetes.Interface, namespace, group, resource, name, verb string) (allowed bool, apiErr bool) {
+	status, apiErr := selfReview(ctx, client, namespace, group, resource, name, verb)
+	return status.Allowed, apiErr
+}
+
+func selfReview(ctx context.Context, client kubernetes.Interface, namespace, group, resource, name, verb string) (authv1.SubjectAccessReviewStatus, bool) {
 	if ctx.Err() != nil {
-		return false, true
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
 	if client == nil {
 		log.Printf("Warning: K8s client nil in CanI check for %s %s", verb, resource)
-		return false, true
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
 	// "pods/exec" names a subresource. RBAC matches either spelling, but webhook
@@ -38,6 +51,7 @@ func CanI(ctx context.Context, client kubernetes.Interface, namespace, group, re
 				Verb:        verb,
 				Resource:    resource,
 				Subresource: subresource,
+				Name:        name,
 			},
 		},
 	}
@@ -47,9 +61,9 @@ func CanI(ctx context.Context, client kubernetes.Interface, namespace, group, re
 		if ctx.Err() == nil {
 			log.Printf("Warning: SelfSubjectAccessReview failed for %s %s: %v", verb, resource, err)
 		}
-		return false, true
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
 	status := result.Status
-	return status.Allowed, !status.Allowed && !status.Denied && status.EvaluationError != ""
+	return status, !status.Allowed && !status.Denied && status.EvaluationError != ""
 }

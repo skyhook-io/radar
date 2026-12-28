@@ -234,6 +234,12 @@ read:
       resources: ["objectstores"]
       verbs: [get, list]
       collection: cloudnativePg
+    # Kargo promote capabilities and review (pkg/kargo/actions.go, ReadProject
+    # and Promote).
+    - groups: ["kargo.akuity.io"]
+      resources: ["stages", "freights", "promotions"]
+      verbs: [get, list]
+      collection: kargo
 
 # Built-in types edit acts on, with every write verb. Never RBAC,
 # ServiceAccounts, Secrets, webhooks, CRDs, or exec/attach/portforward/proxy.
@@ -395,6 +401,12 @@ capabilities:
       resources: ["backups", "clusters"]
       verbs: [create]
       collection: cloudnativePg
+    # Kargo Promote creates a Promotion (pkg/kargo/actions.go, Promote). Kargo's
+    # webhook then checks the person's own promote permission on the Stage.
+    - groups: ["kargo.akuity.io"]
+      resources: ["promotions"]
+      verbs: [create]
+      collection: kargo
     # CNPG restart of one instance deletes its pod (internal/cnpg/actions.go:1629).
     - groups: [""]
       resources: ["pods"]

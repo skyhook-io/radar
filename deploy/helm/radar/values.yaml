@@ -565,7 +565,7 @@ auth:
     # velero for Velero). Reading (logs, Helm lists, revisions, metrics,
     # upgrade checks) is always on.
     #   operate  restart, scale, rollback, set image, pause, CronJob trigger,
-    #            and Argo CD, Flux, Rollouts, Velero and CloudNativePG actions,
+    #            and Argo CD, Flux, Rollouts, Velero, CloudNativePG and Kargo actions,
     #            cert-manager Renew now, Kueue Workload stop and resume, KEDA
     #            pause and resume, External Secrets Sync now, plus network-trace
     #            probes, Velero backup details and Agent Substrate's API. Code
@@ -849,6 +849,8 @@ cloud:
       # On when ownerClusterRole is admin or cluster-admin, off for any other
       # role. Set owner to true or false to decide it yourself.
       cnpg: {}
+      # Promote a waiting version to a Kargo stage.
+      kargo: {}
       keda: {}
       # Owners can change what Sveltos installs with its own credentials on every target
       # cluster and on the management cluster (deploymentType: Local).

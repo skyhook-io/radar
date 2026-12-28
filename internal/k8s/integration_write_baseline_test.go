@@ -74,6 +74,10 @@ func TestIntegrationWriteBaselinePolicy(t *testing.T) {
 			t.Errorf("incomplete write grant: %+v", entry)
 		}
 		for _, verb := range entry.Verbs {
+			// Kargo's Promotion webhook authorizes its own verb on the Stage.
+			if entry.Group == "kargo.akuity.io" && verb == "promote" && slices.Equal(entry.Resources, []string{"stages"}) {
+				continue
+			}
 			if !slices.Contains(allowedVerbs, verb) {
 				t.Errorf("verb %q in %s is not an object write/read verb", verb, entry.Group)
 			}
@@ -236,6 +240,7 @@ func TestIntegrationWriteOwnerSwitch(t *testing.T) {
 func TestIntegrationWriteRoleDependentDefaults(t *testing.T) {
 	const customOwner = "cloud.defaultRbac.ownerClusterRole=custom-operator"
 	const approveCNPG = "cloud.defaultRbac.integrationWrite.cnpg.owner=true"
+	const approveKargo = "cloud.defaultRbac.integrationWrite.kargo.owner=true"
 	const approveKEDA = "cloud.defaultRbac.integrationWrite.keda.owner=true"
 	const approveSveltos = "cloud.defaultRbac.integrationWrite.sveltos.owner=true"
 	dropMap := func(rbac map[string]interface{}) { delete(rbac, "integrationWrite") }
@@ -250,25 +255,28 @@ func TestIntegrationWriteRoleDependentDefaults(t *testing.T) {
 		editDefaults    func(map[string]interface{})
 		wantGrants      string
 	}{
-		{name: "stock admin", wantGrants: "argocd,cnpg,keda,sveltos,velero"},
-		{name: "cluster-admin", overrides: "cloud.defaultRbac.ownerClusterRole=cluster-admin", wantGrants: "argocd,cnpg,keda,sveltos,velero"},
-		{name: "stock admin scoped to namespaces", overrides: "rbac.namespaces={databases}", wantGrants: "argocd,cnpg,keda,sveltos"},
-		{name: "CNPG explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.cnpg.owner=false", wantGrants: "argocd,keda,sveltos,velero"},
-		{name: "KEDA explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.keda.owner=false", wantGrants: "argocd,cnpg,sveltos,velero"},
-		{name: "KEDA collection off", overrides: "rbac.crdGroups.keda=false", wantGrants: "argocd,cnpg,sveltos,velero"},
-		{name: "Sveltos explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.sveltos.owner=false", wantGrants: "argocd,cnpg,keda,velero"},
-		{name: "Sveltos collection off", overrides: "rbac.crdGroups.sveltos=false", wantGrants: "argocd,cnpg,keda,velero"},
+		{name: "stock admin", wantGrants: "argocd,cnpg,kargo,keda,sveltos,velero"},
+		{name: "cluster-admin", overrides: "cloud.defaultRbac.ownerClusterRole=cluster-admin", wantGrants: "argocd,cnpg,kargo,keda,sveltos,velero"},
+		{name: "stock admin scoped to namespaces", overrides: "rbac.namespaces={databases}", wantGrants: "argocd,cnpg,kargo,keda,sveltos"},
+		{name: "CNPG explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.cnpg.owner=false", wantGrants: "argocd,kargo,keda,sveltos,velero"},
+		{name: "KEDA explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.keda.owner=false", wantGrants: "argocd,cnpg,kargo,sveltos,velero"},
+		{name: "KEDA collection off", overrides: "rbac.crdGroups.keda=false", wantGrants: "argocd,cnpg,kargo,sveltos,velero"},
+		{name: "Sveltos explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.sveltos.owner=false", wantGrants: "argocd,cnpg,kargo,keda,velero"},
+		{name: "Sveltos collection off", overrides: "rbac.crdGroups.sveltos=false", wantGrants: "argocd,cnpg,kargo,keda,velero"},
 		{name: "custom role", overrides: customOwner, wantGrants: "argocd"},
 		{name: "custom role opts in to CNPG", overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg"},
+		{name: "custom role opts in to Kargo", overrides: customOwner + "," + approveKargo, wantGrants: "argocd,kargo"},
 		{name: "custom role opts in to KEDA", overrides: customOwner + "," + approveKEDA, wantGrants: "argocd,keda"},
 		{name: "custom role opts in to Sveltos", overrides: customOwner + "," + approveSveltos, wantGrants: "argocd,sveltos"},
-		{name: "old stock values missing map", editDefaults: dropMap, wantGrants: "argocd,cnpg,keda,sveltos,velero"},
+		{name: "old stock values missing map", editDefaults: dropMap, wantGrants: "argocd,cnpg,kargo,keda,sveltos,velero"},
 		{name: "old custom values missing map", editDefaults: dropMap, overrides: customOwner, wantGrants: "argocd"},
-		{name: "stock values from before KEDA", editDefaults: dropKEDA, wantGrants: "argocd,cnpg,keda,sveltos,velero"},
+		{name: "stock values from before KEDA", editDefaults: dropKEDA, wantGrants: "argocd,cnpg,kargo,keda,sveltos,velero"},
 		{name: "custom values from before KEDA", editDefaults: dropKEDA, overrides: customOwner, wantGrants: "argocd"},
-		{name: "stock values from before Sveltos", editDefaults: dropSveltos, wantGrants: "argocd,cnpg,keda,sveltos,velero"},
+		{name: "stock values from before Sveltos", editDefaults: dropSveltos, wantGrants: "argocd,cnpg,kargo,keda,sveltos,velero"},
 		{name: "custom values from before Sveltos", editDefaults: dropSveltos, overrides: customOwner, wantGrants: "argocd"},
 		{name: "old custom values explicit opt-in", editDefaults: dropMap, overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg"},
+		{name: "Kargo explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.kargo.owner=false", wantGrants: "argocd,cnpg,keda,sveltos,velero"},
+		{name: "Kargo collection off", overrides: "rbac.crdGroups.kargo=false", wantGrants: "argocd,cnpg,keda,sveltos,velero"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rendered := renderCloudChart(t, tc.overrides, tc.editDefaults)
@@ -305,11 +313,11 @@ func TestIntegrationWriteDoesNotChangeExistingManifests(t *testing.T) {
 	off := renderCloudChart(t, "rbac.helm=true,cloud.defaultRbac.integrationWrite.argocd.owner=false", nil)
 	for name, rendered := range on {
 		if name == "radar/templates/deployment.yaml" {
-			advertised := `value: "argocd,cnpg,keda,sveltos,velero"`
+			advertised := `value: "argocd,cnpg,kargo,keda,sveltos,velero"`
 			if strings.Count(rendered, advertised) != 1 {
 				t.Fatal("deployment must advertise every approved default grant")
 			}
-			rendered = strings.Replace(rendered, advertised, `value: "cnpg,keda,sveltos,velero"`, 1)
+			rendered = strings.Replace(rendered, advertised, `value: "cnpg,kargo,keda,sveltos,velero"`, 1)
 			const onSetup = `{"blocked":{"velero-download":"helm"},"mode":"standard"}`
 			const offSetup = `{"blocked":{"argocd":"helm","velero-download":"helm"},"mode":"standard"}`
 			if !strings.Contains(rendered, fmt.Sprintf("%q", onSetup)) {
@@ -318,11 +326,11 @@ func TestIntegrationWriteDoesNotChangeExistingManifests(t *testing.T) {
 			rendered = strings.Replace(rendered, fmt.Sprintf("%q", onSetup), fmt.Sprintf("%q", offSetup), 1)
 		}
 		if name == "radar/templates/NOTES.txt" {
-			const listed = "\n  argocd, cnpg, keda, sveltos, velero\n"
+			const listed = "\n  argocd, cnpg, kargo, keda, sveltos, velero\n"
 			if strings.Count(rendered, listed) != 1 {
 				t.Fatal("install notes must name every approved default grant")
 			}
-			rendered = strings.Replace(rendered, listed, "\n  cnpg, keda, sveltos, velero\n", 1)
+			rendered = strings.Replace(rendered, listed, "\n  cnpg, kargo, keda, sveltos, velero\n", 1)
 		}
 		if name != "radar/templates/cloud-rbac-integration-write.yaml" && !bytes.Equal([]byte(rendered), []byte(off[name])) {
 			t.Errorf("integration write add-on changed existing manifest %s", name)
@@ -338,13 +346,17 @@ func TestIntegrationWriteInstallGuidance(t *testing.T) {
 		{name: "custom Kubernetes RBAC", overrides: "cloud.defaultRbac.create=false", mode: "kubernetes", blocked: map[string]string{}},
 		{name: "Owner role disabled", overrides: "cloud.defaultRbac.owner=false", mode: "owner-disabled", blocked: map[string]string{}},
 		{name: "custom Owner base role", overrides: "cloud.defaultRbac.ownerClusterRole=platform-owner",
-			mode: "custom-owner", blocked: map[string]string{"cnpg": "helm", "keda": "helm", "sveltos": "helm", "velero": "velero-scope", "velero-download": "velero-scope"}},
+			mode: "custom-owner", blocked: map[string]string{"cnpg": "helm", "kargo": "helm", "keda": "helm", "sveltos": "helm", "velero": "velero-scope", "velero-download": "velero-scope"}},
 		{name: "Argo collection disabled", overrides: "rbac.crdGroups.argo=false",
 			mode: "standard", blocked: map[string]string{"argocd": "collection", "velero-download": "helm"}},
 		{name: "KEDA collection disabled", overrides: "rbac.crdGroups.keda=false",
 			mode: "standard", blocked: map[string]string{"keda": "collection", "velero-download": "helm"}},
 		{name: "Sveltos collection disabled", overrides: "rbac.crdGroups.sveltos=false",
 			mode: "standard", blocked: map[string]string{"sveltos": "collection", "velero-download": "helm"}},
+		{name: "Kargo collection disabled", overrides: "rbac.crdGroups.kargo=false",
+			mode: "standard", blocked: map[string]string{"kargo": "collection", "velero-download": "helm"}},
+		{name: "Kargo grant turned off", overrides: "cloud.defaultRbac.integrationWrite.kargo.owner=false",
+			mode: "standard", blocked: map[string]string{"kargo": "helm", "velero-download": "helm"}},
 		{name: "scoped Velero", overrides: "rbac.namespaces={databases}",
 			mode: "standard", blocked: map[string]string{"velero": "velero-scope", "velero-download": "velero-scope"}},
 	} {

@@ -264,6 +264,17 @@ tests:
         notExists:
           path: rules[?(@.apiGroups[?(@ == "kargo.akuity.io")])]
 
+  - it: lets operate create a Kargo Promotion
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["kargo.akuity.io"]
+            resources: ["promotions"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]
+
   - it: renders every capability role with a stable name, even with no grants
     template: templates/clusterrole-impersonation.yaml
     asserts:

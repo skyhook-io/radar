@@ -1,6 +1,6 @@
 # Kargo
 
-Radar reads [Kargo](https://kargo.io) promotion pipelines (`kargo.akuity.io`, built against Kargo v1.12) and shows, per project, which version each stage holds, whether it is healthy and verified, how its last promotion went, and why the newest version hasn't reached it yet. It is read-only: promoting, approving, aborting and refreshing stay in Kargo.
+Radar reads [Kargo](https://kargo.io) promotion pipelines (`kargo.akuity.io`, built against Kargo v1.12) and shows, per project, which version each stage holds, whether it is healthy and verified, how its last promotion went, and why the newest version hasn't reached it yet. It can promote the version waiting for a stage, as the signed-in user (see [Actions](#actions)). Approving, aborting, verifying again and refreshing stay in Kargo.
 
 Where it shows up:
 
@@ -48,7 +48,7 @@ Radar answers only what the objects establish:
 
 - **Not verified upstream**: the version isn't verified yet in the upstream stage it must pass (any one of them, or all of them when the stage requires all). Per upstream stage, from that stage's verification of this version in its freight history: **failed** ("Failed verification in uat (error-rate). It can't reach prod until it passes there.", in red with a link to the AnalysisRun; the metric comes from the AnalysisRun's message when it names one), **verifying** (pending or running), or **waiting** (no verification recorded, or one that was aborted or inconclusive). It reads as failed when every stage it could pass failed, or, when the stage requires all, when any did. Approving the version for the stage would bypass verification; Radar doesn't suggest it.
 - **Soaking**: verified upstream, but it hasn't stayed there for the stage's required soak time. Says how much longer.
-- **Ready to promote**: available, and auto-promotion is off or paused for the stage, so it waits for someone to promote it in Kargo.
+- **Ready to promote**: available, and auto-promotion is off or paused for the stage, so it waits for someone to promote it.
 - **Last promotion failed**: the last promotion of this version to the stage failed.
 
 While the newest version is held back upstream, an older one can already be good to go: uat verified 1.9, then moved on to checking 2.0. When people promote the stage (auto-promotion is off or paused), the drawer keeps saying what holds 2.0 back, adds "Can be promoted now" with 1.9. That is the newest version available to the stage, only when it is newer than the one the stage holds and isn't one it already ran and moved off.
@@ -64,6 +64,42 @@ A stage without promotion steps (a control-flow stage) holds no version of its o
 One exception: when that newest version is one the stage already ran and then moved off. That happens two ways: someone made an older build after the stage had moved on, or the stage was rolled back from a newer version. Kargo's objects look the same in both, so Radar calls the stage neither behind nor up to date. The map, the list and the drawer read "Moved off the newest version" with both versions: "test ran gaudy-hog (nginx:1.31.9) before and now holds deadly-grasshopper (nginx:1.31.11)." Compare the two versions to see which case it is. The stage isn't counted as failing, and a folded fan-out doesn't count it as up to date. This comes from the stage's own history (`Stage.status.freightHistory`, behind its first entry). Kargo keeps a limited history, so a version the stage ran too long ago to be listed there reads as behind again.
 
 A stage whose request names neither a Warehouse nor an upstream stage gets only the versions someone approved for it in Kargo. The newest approved one is what it waits for; other versions from that Warehouse never read as ready to promote. Until one is approved, the drawer says "No Freight is available to <stage> yet."
+
+## Actions
+
+### Promote
+
+Open a stage from the map, the list or anywhere else in Radar. Its drawer's header shows **Promote <version>** (the alias, else the short Freight name) when Radar can tell that version can go to the stage now:
+
+- the version is available to the stage, by Kargo's rule: approved for it, straight from a Warehouse, or verified (and soaked) upstream;
+- the stage has promotion steps and doesn't select Targets;
+- no promotion of the stage is running or waiting to start.
+
+That version is the newest one, or the one under "Can be promoted now" while the newest is held back upstream. Radar promotes only that version. Promoting another available version, such as an older one, is a rollback, which Radar doesn't do; promote it in Kargo.
+
+That covers "Ready to promote" and "Last promotion failed" (trying the same version again). When the button is disabled, its tooltip says why: a permission you're missing, or a promotion of the stage already running or waiting to start. When Radar couldn't check, the button stays enabled and says so; Kubernetes and Kargo decide on submit.
+
+The confirmation shows the version the stage holds and the new one side by side, the Argo CD Applications the stage's last promotion updated, and always: "If auto-promotion is on for prod and this isn't the version it would pick, Kargo pauses auto-promotion for prod." Kargo pauses auto-promotion per Warehouse, so for a stage fed by several Warehouses the line names the one this version comes from ("auto-promotion of versions from <warehouse>"). Radar can't promise it won't: Kargo decides that from the project's live policy and its own pick of the candidate, which can differ from what Radar shows. After Kargo accepts the Promotion, the toast says whether Kargo marked it to pause auto-promotion (`kargo.akuity.io/auto-promotion-hold`) and offers to open it. Radar shows nothing optimistically: the project is read every 3 seconds for 2 minutes after a promotion, and while any promotion runs, so "Promoting now" and then the result appear as Kargo records them.
+
+What Radar writes is what Kargo's own API writes: a Promotion with `spec.stage` and `spec.freight`, created as the signed-in user. Kargo's webhook names it, copies the stage's steps and records the user as the actor (`kargo.akuity.io/create-actor` and the `PromotionCreated` event), so Kargo's UI shows who promoted from Radar.
+
+The confirmation opens only when the version the drawer shows and the facts it sends agree; when they were read at different moments Radar reads both again first. Before writing, Radar reads the project again as the user and refuses (409 `changed`, with the current facts) when the stage is no longer what the confirmation showed: deleted and created again, settings changed (generation), a different version held or waiting, or a promotion started, queued or finished since. After that refusal, Promote stays off and the dialog offers **Review current state**, which shows the stage as Radar now reads it; promote again from there. If Radar can't read the project before writing, it answers 503 `unavailable`: nothing was written, so trying again is safe. A promotion someone creates in the moment between that check and Radar's write still gets through, and Kargo then runs the two one after the other. Two people confirming at the same instant can both create one.
+
+### Permissions
+
+| Needs | Kargo role that has it |
+|---|---|
+| `create promotions` in the project | `kargo-promoter`, `kargo-admin` |
+| `promote` on the stage (`stages/<name>`), checked by Kargo's webhook by name | `kargo-promoter`, `kargo-admin` |
+| `list stages`, `freights` and `promotions` in the project, to check the facts | `kargo-viewer` and up |
+
+A Role that grants `promote` on one stage (`resourceNames: [prod]`) is enough for that stage; Radar checks each stage by name.
+
+Radar acts as the identity it uses for the request: the signed-in user (impersonated, or their own token), or the kubeconfig identity with auth off. Radar's own ServiceAccount stays read-only for `kargo.akuity.io`, so in-cluster with auth off nothing can be promoted. Kargo's UI instead maps an SSO user to a ServiceAccount by their claims; Radar never sees that mapping. Someone who can promote in Kargo's UI can therefore be refused in Radar, or the other way around. Error text names the Kubernetes permission you're missing, never "your Kargo role".
+
+When Kargo's webhook refuses the promote permission it answers Kubernetes with an internal error; Radar reads it as a permission refusal (403) because nothing was stored. "Freight is not available to this Stage" (422) and an unreachable Kargo webhook (503) are worded the same way. Any other refusal by a webhook, Kargo's or a policy engine's, shows its own text (409); nothing was stored, so trying again is safe.
+
+In Radar Cloud, the `kargo` Owner grant (on by default for the built-in `admin` and `cluster-admin` Owner roles) gives Owners `get` and `create` on Promotions and `get` and `promote` on Stages. See the [chart guide](../deploy/helm/radar/README.md#cloud-owner-permissions).
 
 ## Access
 
@@ -118,4 +154,8 @@ For `ClusterConfig`, put the same `stageLinks` entry under the `ClusterConfig` n
 
 `GET /api/kargo/freight-aliases?namespaces=`: `{aliases: {"<namespace>/<freight>": alias}, coverage}` for the Stage and Promotion lists.
 
-All three are behind the `kargoWorkspace` capability. Handlers: `internal/server/kargo_workspace.go`. Rules: `pkg/kargo`. Screens: `web/src/components/kargo/`; drawer enrichment: `web/src/components/kargo/host.tsx`.
+`GET /api/kargo/projects/{project}/capabilities`: per stage, `{name, context, uid, facts, actions: {promote}}`. `facts` (`generation`, `current`, `currentPromotion`, `lastPromotion`, `openPromotions`, and `waiting: [{origin, freight, promotable}]`, the versions each origin waits for) are read live as the caller, and a promote may name only a Freight `waiting` marks promotable; `promote` is an action capability (`allowed`, `reason`, `permission`, `grant`).
+
+`POST /api/kargo/projects/{project}/stages/{stage}/promote`: an action request `{reviewedContext, uid, facts, params: {freight}}`, with `uid` and `facts` sent back from the capabilities entry unchanged. Answers `{promotion, freight, autoPromotionPaused}`. Refusals: 409 `changed` or `blocked`, 403 `rbac_denied`, 422 `freight_not_available`, 503 `unavailable` (Radar couldn't read the project first) or `kargo_webhook_unavailable`.
+
+Both refuse a project outside the `--namespace-scope` pin and are behind the `kargoPromote` capability; the three reads are behind `kargoWorkspace`. Handlers: `internal/server/kargo_workspace.go` and `internal/server/kargo_actions.go`; the checks before a write: `pkg/kargo/actions.go`. Rules: `pkg/kargo`. Screens: `web/src/components/kargo/`; drawer enrichment: `web/src/components/kargo/host.tsx`.

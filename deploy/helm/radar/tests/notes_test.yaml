@@ -699,7 +699,7 @@ tests:
         existingSecret: radar-cloud-config
     asserts:
       - matchRegexRaw:
-          pattern: "This chart gives Radar Cloud owners these integration permissions:\n  argocd, cnpg, keda, sveltos, velero\n"
+          pattern: "This chart gives Radar Cloud owners these integration permissions:\n  argocd, cnpg, kargo, keda, sveltos, velero\n"
 
       - matchRegexRaw:
           pattern: "Owners can change what Sveltos installs with its own credentials"

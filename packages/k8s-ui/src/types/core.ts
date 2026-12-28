@@ -373,6 +373,7 @@ export interface FeatureCapabilities {
   gpuTelemetrySort?: boolean // ?sort=compute|memory on GET /api/gpus/{devices,workloads}
   servingMetrics?: boolean // GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}
   kargoWorkspace?: boolean // GET /api/kargo/workspace, /api/kargo/projects/{project}, /api/kargo/freight-aliases
+  kargoPromote?: boolean // GET /api/kargo/projects/{project}/capabilities, POST /api/kargo/projects/{project}/stages/{stage}/promote
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.

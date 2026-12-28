@@ -407,6 +407,7 @@ serves the Velero API separately from whether the install approves Velero grants
 |---|---|---|
 | Argo CD (`argocd`) | On | Refresh, sync and edit Argo CD Applications |
 | CloudNativePG (`cnpg`) | On for built-in Owners | Administer existing clusters, backups, schedules and poolers. Creating a cluster for a restore requires separate permission |
+| Kargo (`kargo`) | On for built-in Owners | Promote a waiting version to a Kargo stage. Kargo's own webhook still checks `promote` on the stage |
 | KEDA (`keda`) | On for built-in Owners | Pause, resume and edit ScaledObjects and ScaledJobs, and set the replicas of a paused ScaledObject |
 | Sveltos (`sveltos`) | On for built-in Owners | Pause, resume and edit Profiles and ClusterProfiles. Owners can choose what Sveltos installs with its own credentials on every target cluster and on the management cluster (`deploymentType: Local`). Set `cloud.defaultRbac.integrationWrite.sveltos.owner=false` to leave this out. |
 | Velero backups and schedules (`velero`) | On for cluster-wide built-in Owners | Start backups and manage schedules |
@@ -423,8 +424,9 @@ Velero namespace. Bind the role to the users or identity provider groups who
 should be able to delete backups.
 If Access says the cluster does not accept a
 permission, check that chart-managed Owner RBAC and the matching collection
-(`rbac.crdGroups.argo`, `rbac.crdGroups.cloudnativePg`, `rbac.crdGroups.keda`,
-`rbac.crdGroups.sveltos` or `rbac.crdGroups.velero`) are enabled. `rbac.crdGroups.all=true` also enables them.
+(`rbac.crdGroups.argo`, `rbac.crdGroups.cloudnativePg`, `rbac.crdGroups.kargo`,
+`rbac.crdGroups.keda`, `rbac.crdGroups.sveltos` or `rbac.crdGroups.velero`) are enabled.
+`rbac.crdGroups.all=true` also enables them.
 
 If Access can change a grant but cannot verify it on an older Radar version,
 update Radar. If the cluster already approves the grant and Kubernetes
@@ -433,9 +435,10 @@ You can also give people access directly through Kubernetes role bindings.
 Access switches apply only to the managed grants.
 
 **Check the scope.** Argo CD defaults on for chart-managed Owner roles,
-including custom roles. CloudNativePG, KEDA and Sveltos default on for the built-in
+including custom roles. CloudNativePG, Kargo, KEDA and Sveltos default on for the built-in
 `admin` and `cluster-admin` Owner roles. For a custom Owner role, approve them
 with `cloud.defaultRbac.integrationWrite.cnpg.owner=true`,
+`cloud.defaultRbac.integrationWrite.kargo.owner=true`,
 `cloud.defaultRbac.integrationWrite.keda.owner=true` or
 `cloud.defaultRbac.integrationWrite.sveltos.owner=true`. With `rbac.namespaces` set,
 the Sveltos grant and its access check cover only Profiles in those namespaces.
@@ -444,6 +447,10 @@ the objects these grants can change. The grants apply to whole Kubernetes object
 including writes through the resource editor and direct MCP. Argo CD deploys
 with its controller’s credentials and can reach other namespaces or clusters. See
 [how Argo CD actions are authorized](../../../docs/gitops.md#how-radar-performs-argo-actions).
+The Kargo grant is `get` and `create` on Promotions and `get` and `promote` on
+Stages. A Promotion runs the stage's promotion steps with Kargo's credentials,
+which can push to Git and update Argo CD Applications in other namespaces.
+See [Kargo actions](../../../docs/kargo.md#actions).
 
 All managed Velero grants require leaving `rbac.namespaces` unset and using
 the built-in `admin` or `cluster-admin` Owner role. Velero can act across namespaces.
@@ -1106,7 +1113,7 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 | Capability | What Radar may do as a person | Risk it carries |
 |---|---|---|
 | read (always on) | The reads Radar makes as the person: logs, Helm lists, revisions, metrics, upgrade impact, node details, permission checks, discovery and API schema. Never Secret values, and never "read everything" | Reads what the person can read, within that list |
-| `operate` | Restart, scale, roll back, set image, pause and resume, CronJob trigger and suspend, pod evict, network-trace probes, the actions of Argo CD, Flux, Argo Rollouts, Argo Workflows, Velero and CloudNativePG, cert-manager Renew now, Kueue Workload stop and resume, KEDA pause and resume, External Secrets Sync now, Velero backup details (logs, resource list, volumes), and the Agent Substrate token for people who may mint it | Code runs in those namespaces as any ServiceAccount there (pod template patches, Jobs, Workflows). Network-trace probes go through the service and pod proxy and can reach any HTTP endpoint in the namespace. In Velero's namespace, downloading whole backups, Secrets included; in Substrate's namespace, Substrate's full power |
+| `operate` | Restart, scale, roll back, set image, pause and resume, CronJob trigger and suspend, pod evict, network-trace probes, the actions of Argo CD, Flux, Argo Rollouts, Argo Workflows, Velero, CloudNativePG and Kargo, cert-manager Renew now, Kueue Workload stop and resume, KEDA pause and resume, External Secrets Sync now, Velero backup details (logs, resource list, volumes), and the Agent Substrate token for people who may mint it | Code runs in those namespaces as any ServiceAccount there (pod template patches, Jobs, Workflows). Network-trace probes go through the service and pod proxy and can reach any HTTP endpoint in the namespace. In Velero's namespace, downloading whole backups, Secrets included; in Substrate's namespace, Substrate's full power |
 | `edit` | `operate`, plus YAML apply, edit, delete and dry-run on the built-in catalogue (below) and on the CRD groups of the `rbac.crdGroups` collections that are on, except the [kinds that can hold credentials](#kinds-that-can-hold-credentials) | Creating objects, including Pods with any ServiceAccount there |
 | `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
 | `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. With `edit`, also changing the [kinds that can hold credentials](#kinds-that-can-hold-credentials), such as MetalLB BGPPeers. Off unless granted | Reads every Secret, and every object of those kinds, the person can read there |
@@ -1142,7 +1149,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Restart, scale, rollback, set image, pause | `operate` | Disabled, naming `operate` and the namespace |
 | YAML edit, apply, delete | `edit` | Same |
 | Helm install, upgrade, rollback, uninstall | `edit` + `secrets` | Same, naming what is missing |
-| Argo CD, Flux, Rollouts, Velero, CloudNativePG actions | `operate`, where the object lives | Same |
+| Argo CD, Flux, Rollouts, Velero, CloudNativePG, Kargo actions | `operate`, where the object lives | Same |
 | cert-manager Renew now | `operate` | Disabled, saying it is not enabled for Radar on this cluster |
 | Kueue Workload stop and resume, KEDA pause and resume | `operate` | Disabled, saying it is not enabled for Radar on this cluster |
 | External Secrets Sync now | `operate` | Same |

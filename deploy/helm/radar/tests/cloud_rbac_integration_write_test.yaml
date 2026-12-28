@@ -13,7 +13,7 @@ tests:
       - cloud-rbac-integration-write.yaml
     asserts:
       - hasDocuments:
-          count: 10
+          count: 12
       - equal:
           path: rules
           value:
@@ -54,14 +54,28 @@ tests:
       - equal:
           path: rules
           value:
-            - apiGroups: [keda.sh]
-              resources: [scaledobjects, scaledjobs]
-              verbs: [get, patch]
+            - apiGroups: [kargo.akuity.io]
+              resources: [promotions]
+              verbs: [get, create]
+            - apiGroups: [kargo.akuity.io]
+              resources: [stages]
+              verbs: [get, promote]
         documentIndex: 4
       - equal:
           path: subjects[0].name
-          value: radar:owner-access:keda
+          value: radar:owner-access:kargo
         documentIndex: 5
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [keda.sh]
+              resources: [scaledobjects, scaledjobs]
+              verbs: [get, patch]
+        documentIndex: 6
+      - equal:
+          path: subjects[0].name
+          value: radar:owner-access:keda
+        documentIndex: 7
       - equal:
           path: rules
           value:
@@ -71,11 +85,11 @@ tests:
             - apiGroups: [config.projectsveltos.io]
               resources: [clusterprofiles]
               verbs: [get, patch]
-        documentIndex: 6
+        documentIndex: 8
       - equal:
           path: subjects[0].name
           value: radar:owner-access:sveltos
-        documentIndex: 7
+        documentIndex: 9
       - equal:
           path: rules
           value:
@@ -85,11 +99,11 @@ tests:
             - apiGroups: [velero.io]
               resources: [backups]
               verbs: [get, create]
-        documentIndex: 8
+        documentIndex: 10
       - equal:
           path: subjects[0].name
           value: radar:owner-access:velero
-        documentIndex: 9
+        documentIndex: 11
   - it: opts in to backup data without granting stored backup deletion
     templates:
       - cloud-rbac-integration-write.yaml
@@ -97,18 +111,18 @@ tests:
       cloud.defaultRbac.integrationWrite.velero-download.owner: true
     asserts:
       - hasDocuments:
-          count: 12
+          count: 14
       - equal:
           path: rules
           value:
             - apiGroups: [velero.io]
               resources: [downloadrequests]
               verbs: [create, get, delete]
-        documentIndex: 10
+        documentIndex: 12
       - equal:
           path: subjects[0].name
           value: radar:owner-access:velero-download
-        documentIndex: 11
+        documentIndex: 13
   - it: namespace scoping uses RoleBindings and omits all Velero grants
     templates:
       - cloud-rbac-integration-write.yaml
@@ -117,7 +131,7 @@ tests:
       cloud.defaultRbac.integrationWrite.velero-download.owner: true
     asserts:
       - hasDocuments:
-          count: 12
+          count: 15
       - isKind:
           of: RoleBinding
         documentIndex: 1
@@ -139,29 +153,29 @@ tests:
       - equal:
           path: subjects[0].name
           value: radar:owner-access:keda
-        documentIndex: 7
+        documentIndex: 10
       - equal:
           path: metadata.namespace
           value: apps
-        documentIndex: 7
+        documentIndex: 10
       - equal:
           path: rules
           value:
             - apiGroups: [config.projectsveltos.io]
               resources: [profiles]
               verbs: [get, patch]
-        documentIndex: 9
+        documentIndex: 12
       - isKind:
           of: RoleBinding
-        documentIndex: 10
+        documentIndex: 13
       - equal:
           path: subjects[0].name
           value: radar:owner-access:sveltos
-        documentIndex: 10
+        documentIndex: 13
       - equal:
           path: metadata.namespace
           value: databases
-        documentIndex: 11
+        documentIndex: 14
   - it: custom owner roles get Argo CD by default and omit all Velero grants
     templates:
       - cloud-rbac-integration-write.yaml
@@ -182,11 +196,31 @@ tests:
       cloud.defaultRbac.integrationWrite.argocd.owner: false
     asserts:
       - hasDocuments:
-          count: 8
+          count: 10
       - equal:
           path: subjects[0].name
           value: radar:owner-access:cnpg
         documentIndex: 1
+  - it: the Kargo approval can be disabled on its own
+    templates:
+      - cloud-rbac-integration-write.yaml
+    set:
+      cloud.defaultRbac.integrationWrite.kargo.owner: false
+    asserts:
+      - hasDocuments:
+          count: 10
+      - notEqual:
+          path: subjects[0].name
+          value: radar:owner-access:kargo
+        documentIndex: 5
+  - it: Kargo follows its collection switch
+    templates:
+      - cloud-rbac-integration-write.yaml
+    set:
+      rbac.crdGroups.kargo: false
+    asserts:
+      - hasDocuments:
+          count: 10
   - it: an omitted map uses cluster approval defaults
     templates:
       - cloud-rbac-integration-write.yaml
@@ -194,7 +228,7 @@ tests:
       cloud.defaultRbac.integrationWrite: null
     asserts:
       - hasDocuments:
-          count: 10
+          count: 12
   - it: respects customer-managed Kubernetes roles
     templates:
       - cloud-rbac-integration-write.yaml
@@ -225,6 +259,7 @@ tests:
     set:
       rbac.crdGroups.argo: false
       rbac.crdGroups.cloudnativePg: false
+      rbac.crdGroups.kargo: false
       rbac.crdGroups.keda: false
       rbac.crdGroups.sveltos: false
       rbac.crdGroups.velero: false
