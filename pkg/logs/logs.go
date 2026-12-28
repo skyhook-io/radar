@@ -25,13 +25,41 @@ type logTimestampPattern struct {
 }
 
 var (
-	// Beyond level words and structured-log levels: `panicked at` is Rust's
-	// stable panic marker; SIG*/segmentation fault mark signal deaths; the
-	// case-sensitive class alternative catches conventionally-named exception
-	// finals ("KeyError: ...", "Caused by: java.net.ConnectException: ...",
-	// "(NoMethodError)") that carry no standalone level word — case-sensitive
-	// so lowercase prose such as "an error:" never matches.
-	errorPatterns        = regexp.MustCompile(`(?i)(\bERROR\b|\bFATAL\b|\bWARN(?:ING)?\b|\bException\b|\bpanic:|\bpanicked at\b|\bTraceback\b|\bCRITICAL\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|segmentation fault|"level"\s*:\s*"(?:error|fatal|warn)"|(?-i:\b[A-Z][A-Za-z]*(?:Error|Exception)[:)]))`)
+	// Hard process-exit crash markers (panics, Go/Rust "fatal [runtime] error:",
+	// segfaults; paired with matchesSignalDeath/explicitSignalDeathPattern)
+	// rescued even on lines whose logger declared INFO/LOG/DEBUG. Intentionally
+	// excludes bare "fatal"/"critical" prose words so lines like "INFO all
+	// critical services healthy" are never promoted.
+	hardProcessExitNonSignalPattern = regexp.MustCompile(`(?i)\bpanic:|\bpanicked at\b|\bfatal(?:\s+runtime)?\s+error:|\bsegmentation fault\b`)
+
+	// Explicit signal-death constructions (e.g. "worker terminated by SIGSEGV
+	// during install", "terminated by signal SIGSEGV", "killed by signal: 11 (SIGSEGV)")
+	// that unambiguously report a fatal signal even when an unrelated word like
+	// "install" or "register" also appears on the line.
+	explicitSignalDeathPattern = regexp.MustCompile(`(?i)(?:\b(?:terminated|killed|died|crashed|aborted|exited)\s+(?:by|with|on|from)\s+(?:signal(?::\s*\d*|\s+\d+)?\s*\(?|code\s+\d+\s*\(?)?|\breceived\s+(?:crash\s+)?signal:?\s+|\*\*\*\s+)SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b`)
+
+	// SQL statement markers used to gate single-quoted literal masking during
+	// hard-crash rescue so SQL literals (`WHERE message='panic: boom'`) stay
+	// suppressed while single-quoted subprocess errors (`'panic: boom'`) match.
+	sqlQueryPattern = regexp.MustCompile(`(?i)\b(?:SELECT\b[^\n]*\bFROM\b|INSERT\s+INTO\b|UPDATE\b[^\n]*\bSET\b|DELETE\s+FROM\b|WHERE\b)`)
+
+	// Concrete exception classes, canonical Python traceback headers, and
+	// explicit subprocess/wrapper fatal/error prefixes rescued on declared
+	// INFO/LOG/NOTICE lines (and primary message fields of structured INFO
+	// records), e.g. Airflow "INFO - Traceback (most recent call last):",
+	// "INFO - psql:...: ERROR: ...", "INFO - ERROR:root:...", "INFO - [FATAL] ...",
+	// "INFO - fatal: ...", php-fpm "NOTICE: PHP message: PHP Parse error: ...",
+	// or WildFly "INFO [stdout] ... ERROR ...". Excludes bare `ERROR`/`FATAL`
+	// in prose such as "[info] received ERROR response" or "INFO all critical healthy".
+	infoExceptionRescuePattern = regexp.MustCompile(`\bTraceback \(most recent call last\):|\b(?:FATAL|CRITICAL|SEVERE)(?::|\s+state\b)|\bfatal:\s|\bERROR:(?:\s|[A-Za-z_][\w.]*:)|\[(?:FATAL|CRITICAL|ERROR)\]|\bPHP (?:Fatal error|Parse error|Warning|Recoverable fatal error):|\[(?:stdout|stderr)\][^\n]*?\b(?:FATAL|ERROR|CRITICAL)\b|\bException(?:\s+in\b|:)|\bError\s*\[[A-Z0-9_-]+\]:|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]`)
+
+	// Always-terminal OS failure phrases rescued on declared console INFO/LOG
+	// lines and CNPG Postgres records (structured JSON/logfmt INFO lines from
+	// ordinary apps are excluded to avoid noisy retries in structured payloads;
+	// benign startup/monitor notices are also excluded).
+	infoOSRescuePattern   = regexp.MustCompile(`(?i)\b(?:address already in use|no space left on device|cannot allocate memory|read-only file system|command not found|executable file not found|out of memory)\b|(?:^|[\s:(\[])oom-kill(?:ed)?(?:$|[\s:)\],;.])`)
+	benignOSInfoContextRe = regexp.MustCompile(`(?i)(?:mounted\s+as\s+read-only\s+file\s+system|oom-kill(?:ed)?\s+(?:monitor|watcher|handler)|out\s+of\s+memory\s+(?:monitor|watcher|handler)|,\s*continuing\b)`)
+
 	rfc3339LogPrefix     = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) (.*)$`)
 	bracketedLogPrefix   = regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\] (.*)$`)
 	spaceDateLogPrefix   = regexp.MustCompile(`^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) (.*)$`)
@@ -49,6 +77,162 @@ const (
 	fallbackLines    = 20
 )
 
+func maskSingleQuotedSQL(s string) string {
+	// Mask single-quoted SQL literals (e.g. `WHERE message='out of memory'`,
+	// `WHERE message = 'panic: boom'`) without disturbing prose apostrophes
+	// like `don't` or `can't`.
+	if !strings.ContainsRune(s, '\'') {
+		return s
+	}
+	b := []byte(s)
+	for i := 0; i < len(b); i++ {
+		if b[i] != '\'' {
+			continue
+		}
+		if i > 0 && ((b[i-1] >= 'a' && b[i-1] <= 'z') || (b[i-1] >= 'A' && b[i-1] <= 'Z') || (b[i-1] >= '0' && b[i-1] <= '9')) {
+			continue
+		}
+		j := i + 1
+		for j < len(b) {
+			if b[j] == '\\' && j+1 < len(b) {
+				j += 2
+				continue
+			}
+			if b[j] == '\'' {
+				if j+1 < len(b) && b[j+1] == '\'' {
+					j += 2
+					continue
+				}
+				break
+			}
+			j++
+		}
+		if j >= len(b) {
+			break
+		}
+		for k := i + 1; k < j; k++ {
+			b[k] = ' '
+		}
+		i = j
+	}
+	return string(b)
+}
+
+var escapedWhitespaceReplacer = strings.NewReplacer(`\\`, `\\`, `\n`, " ", `\r`, " ", `\t`, " ")
+
+func hasExplicitSignalDeath(text string) bool {
+	return containsASCIIFold(text, "sig") && explicitSignalDeathPattern.MatchString(text)
+}
+
+func hasHardCrashSignal(text string, checkExplicitSig bool) bool {
+	if hardProcessExitNonSignalPattern.MatchString(text) || matchesSignalDeath(text) {
+		return true
+	}
+	return checkExplicitSig && hasExplicitSignalDeath(text)
+}
+
+func isDiagnosticLogLine(raw string) bool {
+	rawTrimmed := trimLogSpace(stripANSI(raw))
+	if rawTrimmed == "" {
+		return false
+	}
+	body := stripUpToTwoTimestamps(rawTrimmed)
+	if body == "" {
+		return false
+	}
+	detected := detectLogLevelBody(body)
+	// When a structured logger emitted an unrecognized level (e.g.
+	// `{"level":"E","msg":"error: db down"}`), fall back to keyword severity
+	// for diagnostic extraction while keeping detectLogLevel aligned with the
+	// UI's `{unknown, structured}` contract.
+	if detected.Source == logLevelSourceStructured && detected.Level == logLevelUnknown {
+		if kw, ok := detectKeywordLevel(body); ok {
+			detected = kw
+		}
+	}
+	if detected.Level == logLevelError || detected.Level == logLevelWarn {
+		return true
+	}
+	// Explicit signal deaths ("worker terminated by SIGSEGV during install")
+	// survive unrelated "install"/"register" words that suppress bare SIGSEGV
+	// handler-setup lines in detectLogLevel.
+	if hasExplicitSignalDeath(body) {
+		return true
+	}
+
+	// Only lines whose logger explicitly declared INFO/LOG/NOTICE/DEBUG skipped
+	// keyword matching; keyword/none lines already ran detectKeywordLevel.
+	isHeaderOrStructured := detected.Source == logLevelSourceStructured || detected.Source == logLevelSourceHeader
+	isDebug := detected.Level == logLevelDebug
+	if !isHeaderOrStructured || (detected.Level != logLevelInfo && !isDebug) {
+		return false
+	}
+
+	// Rescue concrete process-exit crashes (panic:, panicked at, fatal error:,
+	// segfaults, signal deaths) across both the full sanitized body (with
+	// escaped \n/\r/\t normalized so multi-line JSON/logfmt payloads keep word
+	// boundaries) and the decoded primary message/error fields (so unrelated
+	// metadata like "stage":"install" cannot suppress a signal death in msg or
+	// err). Mask single-quoted literals here only when the text looks like SQL
+	// so `WHERE message='panic: boom'` stays suppressed without hiding
+	// single-quoted subprocess crashes like `INFO worker stderr: 'panic: boom'`.
+	bodyForHardCrash := body
+	if strings.ContainsRune(bodyForHardCrash, '\\') {
+		bodyForHardCrash = escapedWhitespaceReplacer.Replace(bodyForHardCrash)
+	}
+	sanitizedBody := sanitizeForKeywordLevel(bodyForHardCrash)
+	hardBody := sanitizedBody
+	if strings.ContainsRune(hardBody, '\'') && sqlQueryPattern.MatchString(hardBody) {
+		hardBody = maskSingleQuotedSQL(hardBody)
+	}
+	if hasHardCrashSignal(hardBody, false) {
+		return true
+	}
+	var decodedMsgSanitized string
+	if detected.Source == logLevelSourceStructured {
+		if detected.StructuredMsg != "" {
+			decodedMsgSanitized = sanitizeForKeywordLevel(detected.StructuredMsg)
+			hardMsg := decodedMsgSanitized
+			if strings.ContainsRune(hardMsg, '\'') && sqlQueryPattern.MatchString(hardMsg) {
+				hardMsg = maskSingleQuotedSQL(hardMsg)
+			}
+			if hasHardCrashSignal(hardMsg, true) {
+				return true
+			}
+		}
+		if detected.StructuredErr != "" {
+			hardErr := sanitizeForKeywordLevel(detected.StructuredErr)
+			if strings.ContainsRune(hardErr, '\'') && sqlQueryPattern.MatchString(hardErr) {
+				hardErr = maskSingleQuotedSQL(hardErr)
+			}
+			if hasHardCrashSignal(hardErr, true) {
+				return true
+			}
+		}
+	}
+	if isDebug {
+		return false
+	}
+
+	// Softer exception/traceback/wrapper/OS rescues inspect only the primary
+	// message on structured records (never unrelated nested fields) and mask
+	// single-quoted literals on both structured and header lines.
+	rescueText := sanitizedBody
+	allowOSRescue := true
+	if detected.Source == logLevelSourceStructured {
+		if decodedMsgSanitized == "" {
+			return false
+		}
+		rescueText = decodedMsgSanitized
+		allowOSRescue = detected.CNPGPostgres
+	}
+	rescueText = maskSingleQuotedSQL(rescueText)
+	if infoExceptionRescuePattern.MatchString(rescueText) {
+		return true
+	}
+	return allowOSRescue && infoOSRescuePattern.MatchString(rescueText) && !benignOSInfoContextRe.MatchString(rescueText)
+}
+
 // FilterLogs extracts diagnostically relevant log lines (errors, warnings, panics).
 // If no error patterns match, falls back to the last 20 raw lines.
 func FilterLogs(rawLogs string) FilteredLogs {
@@ -59,10 +243,10 @@ func FilterLogs(rawLogs string) FilteredLogs {
 	totalLines := countLogLines(rawLogs)
 	allLines := splitLogLines(redaction.RedactLog(rawLogs))
 
-	// Match error/warning patterns
+	// Match error/warning lines via structured/header/keyword severity detection.
 	var matched []string
 	for _, line := range allLines {
-		if errorPatterns.MatchString(line) {
+		if isDiagnosticLogLine(line) {
 			matched = append(matched, line)
 		}
 	}

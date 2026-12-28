@@ -86,7 +86,7 @@ radar/
 │   │   ├── insights/          # Per-app diagnosis pipeline: issues + drift diff + recent events + plan + history
 │   │   └── tree/              # GitOps resource tree builder for ArgoCD/FluxCD detail graphs
 │   ├── k8score/               # Shared K8s caching layer (informers, listers, transforms)
-│   ├── logs/                  # Log filtering and redaction helpers (plus shared severity fixture)
+│   ├── logs/                  # Log severity engine, diagnostic filtering, and shared severity fixture
 │   ├── ownership/             # Caller-scoped owners, dependents and managers
 │   ├── redaction/             # Secret redaction for logs, K8s resources, JSON, and prose
 │   ├── relations/             # Declared, selector and composition families + field dispositions
