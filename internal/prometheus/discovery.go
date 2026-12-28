@@ -254,6 +254,19 @@ func (c *Client) discover(ctx context.Context, gen uint64) (discoveredEndpoint, 
 		return discoveredEndpoint{}, err
 	}
 
+	proxyEndpoint, proxyErr := c.connectViaServiceProxy(ctx, candidates, startGen)
+	if proxyErr != nil {
+		if err := ctx.Err(); err != nil {
+			logDiscoveryEnded(start, err)
+			return discoveredEndpoint{}, err
+		}
+		return discoveredEndpoint{}, proxyErr
+	}
+	if proxyEndpoint != nil {
+		log.Printf("[prometheus] connected via Kubernetes service proxy at %s (total %s)", proxyEndpoint.addr, took(start))
+		return *proxyEndpoint, nil
+	}
+
 	// In-cluster, the direct Service-address probe is the whole story: pods/
 	// portforward is normally denied, so falling back to a forward here only
 	// burns ~10s per candidate on an attempt that cannot open. Fail closed on the
@@ -630,6 +643,7 @@ func (c *Client) markConnectedLocked(addr, basePath, identity string, gen uint64
 			c.onForwardLost(forward)
 		}()
 	}
+	c.serviceProxy = nil
 	c.connectedIdentity = identity
 	c.baseURL = addr
 	c.basePath = basePath

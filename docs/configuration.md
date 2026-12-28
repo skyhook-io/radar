@@ -719,10 +719,18 @@ sent to the discovered service.
 
 Saving replaces the affected integration on the current connection and cancels its in-flight requests and automatic port-forwards. Open views cancel affected fetches and refetch. Metrics saves also refresh cost, traffic and charts that use the metrics backend, including when Settings reports that the saved backend is unreachable.
 
-Local Prometheus discovery can fall back to port-forwarding. If access is denied,
-the error names the missing permission when available, such as `list pods` or
-`create pods/portforward`. Grant it in the Prometheus Service’s namespace, or
-configure a reachable URL. In-cluster Radar uses Service addresses instead.
+Prometheus discovery probes candidate Service addresses directly first. If none answers,
+Radar tries each candidate through the Kubernetes API server’s service proxy, using the
+same Kubernetes credentials as its other API calls. This path needs `create` on
+`services/proxy` in the Prometheus Service’s namespace; it works without `get` on
+`services/proxy` or `create pods/portforward`. PromQL instant and range queries are sent
+as POST forms through the proxy. Other Prometheus GET endpoints, such as label metadata
+and rules, keep their GET method and also need `get` on `services/proxy` when served
+through it. Radar does not add these permissions to its own RBAC. If direct, proxy, and
+local port-forward access all fail, the error names a missing permission when available,
+such as `list pods` or `create pods/portforward`. Grant the needed permission in the
+Prometheus Service’s namespace, or configure a reachable URL. In-cluster Radar uses direct
+Service addresses and the service proxy instead of port-forwarding.
 
 **Use auto-discovery**, below the backend URL, stages an empty connection and
 names what saving will remove from this context: the endpoint and credentials.

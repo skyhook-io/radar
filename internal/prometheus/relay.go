@@ -266,6 +266,13 @@ func (c *Client) rawTransportLocked(addr, basePath string, httpClient *http.Clie
 		}
 		return c.relay.cfg.NewTransport(timeout, maxResponseBytes)
 	}
+	if c.serviceProxy != nil && addr == c.baseURL && basePath == c.basePath {
+		var timeout time.Duration
+		if httpClient != nil {
+			timeout = httpClient.Timeout
+		}
+		return c.serviceProxy.transport(c.headers, timeout, maxResponseBytes)
+	}
 	tr := prom.NewHTTPTransport(addr, basePath, httpClient)
 	tr.Headers = copyHeaders(c.headers)
 	tr.MaxResponseBytes = maxResponseBytes
