@@ -485,7 +485,7 @@ var CheckRegistry = map[string]CheckMeta{
 		ID:          checkGitOpsUnmanaged,
 		Title:       "Workload not managed by GitOps",
 		Category:    CategoryReliability,
-		Description: "This cluster runs GitOps, but this workload carries no GitOps (Argo CD / Flux) or Helm management signal — it was likely applied imperatively (kubectl apply / edit). Its desired state has no Git source of truth, so there is no review trail, no drift detection, and no declarative rollback.",
+		Description: "This cluster runs GitOps, but this workload carries no GitOps (Argo CD / Flux / Sveltos) or Helm management signal — it was likely applied imperatively (kubectl apply / edit). Its desired state has no Git source of truth, so there is no review trail, no drift detection, and no declarative rollback.",
 		Remediation: "Bring the workload under a GitOps controller: commit its manifests to the repository Argo CD or Flux reconciles, or adopt it into an existing Application/Kustomization. If you deploy with Helm, drive the release through the GitOps controller rather than the Helm CLI.",
 		References:  []Reference{refOpenGitOps, refArgoCD},
 	},
