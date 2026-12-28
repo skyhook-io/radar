@@ -2136,6 +2136,7 @@ export function normalizeSveltosProfile(resource: any, rollup?: SveltosDeliveryR
     ...source, chart: '', targetRevision: '', destination, destinationNamespace: '',
     createdAt: metadata.creationTimestamp ?? '', lastSync: '',
     terminating: isTerminating(resource), terminationStartedAt: terminationStartedAt(resource), raw: resource,
+    _cluster: resource._cluster,
   }
 }
 

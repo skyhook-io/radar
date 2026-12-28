@@ -98,6 +98,11 @@ describe('Sveltos delivery', () => {
     expect(row.pathTitle).toBe('web')
   })
 
+  it('keeps the cluster a fleet host stamped on the profile', () => {
+    const cluster = { id: 'central', name: 'central' }
+    expect(normalizeSveltosProfile({ ...profile, _cluster: cluster })._cluster).toEqual(cluster)
+  })
+
   it('filters and searches mixed tools, including fleet rows without delivery', async () => {
     const argo = normalizeArgoApplication({ metadata: { name: 'cart' }, spec: {}, status: {} })
     const flux = normalizeFluxKustomization({ metadata: { name: 'shop' }, spec: {}, status: {} })
