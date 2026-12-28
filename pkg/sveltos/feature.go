@@ -116,7 +116,7 @@ func summaryFailures(status map[string]any, reported []any, features map[string]
 	message := stringField(status, "failureMessage")
 	if match := resourceConflictPattern.FindStringIndex(message); match != nil {
 		p.conflict = true
-		p.message = message[:match[0]]
+		p.message = strings.TrimSuffix(message[:match[1]], ";")
 	} else if strings.TrimSpace(message) != "" {
 		p.failed = true
 		p.message = message
@@ -155,7 +155,7 @@ func summaryFailures(status map[string]any, reported []any, features map[string]
 		if match := resourceConflictPattern.FindStringIndex(message); match != nil {
 			p.conflict = true
 			if !p.failed {
-				p.message = message[:match[0]]
+				p.message = strings.TrimSuffix(message[:match[1]], ";")
 			}
 			continue
 		}

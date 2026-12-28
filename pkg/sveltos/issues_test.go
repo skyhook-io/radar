@@ -16,6 +16,7 @@ func TestSveltosVerdicts(t *testing.T) {
 	}{
 		{"ClusterSummary", `{"helmReleaseSummaries":[{"failureMessage":"invalid chart"}]}`, "SveltosDeliveryFailed", false},
 		{"ClusterSummary", `{"featureSummaries":[{"featureID":"Helm","status":"FailedNonRetriable","failureMessage":"cannot manage chart ns/shop. ClusterSummary second managing it."}],"helmReleaseSummaries":[{"status":"Conflict","releaseNamespace":"ns","releaseName":"shop","conflictMessage":"ClusterSummary second managing it"}]}`, "SveltosDeliveryConflict", false},
+		{"ClusterSummary", `{"featureSummaries":[{"featureID":"Resources","status":"Failed","failureMessage":"A conflict was detected while deploying resource ConfigMap:apps/shop. The Sveltos profile currently deploying this resource is ClusterProfile second;\n"}]}`, "SveltosDeliveryConflict", false},
 		{"ClusterSummary", `{"failureMessage":"failed","reconciliationSuspended":true}`, "", false},
 		{"ClusterSummary", `{"dependencies":"Waiting for network"}`, "", false},
 		{"SveltosCluster", `{"ready":true,"connectionStatus":"Down"}`, "SveltosClusterDown", true},
@@ -33,7 +34,7 @@ func TestSveltosVerdicts(t *testing.T) {
 		if (got == nil) != (tc.reason == "") || got != nil && (got.Reason != tc.reason || got.Critical != tc.critical) {
 			t.Errorf("%s: %+v", tc.status, got)
 		}
-		if tc.reason == "SveltosDeliveryConflict" && !strings.Contains(got.Message, "ClusterSummary second") {
+		if tc.reason == "SveltosDeliveryConflict" && !strings.Contains(got.Message, " second") {
 			t.Fatalf("missing manager: %+v", got)
 		}
 		if tc.kind == "ClusterSummary" {
