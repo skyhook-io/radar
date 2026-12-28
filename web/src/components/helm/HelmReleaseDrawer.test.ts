@@ -142,6 +142,7 @@ vi.mock('../../api/client', async (importOriginal) => ({
 describe('Sveltos delivery', () => {
   it.each([
     ['Continuous', 'Failed', true],
+    ['Continuous', 'Cleaning up', true],
     ['OneTime', 'Delivered', false],
     ['DryRun', 'Dry run', false],
   ] as const)('shows the release holder and routes upgrades for %s / %s', async (syncMode, state, active) => {

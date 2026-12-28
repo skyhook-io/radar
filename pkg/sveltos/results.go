@@ -435,16 +435,8 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		status, _ := u.Object["status"].(map[string]any)
 		facts := DescribeObject(u)
 		mode, _, _ := unstructured.NestedString(spec, "clusterProfileSpec", "syncMode")
-		var profileMode string
 		if reverse {
 			row.SyncMode = mode
-			if profile != nil {
-				profileMode, _, _ = unstructured.NestedString(profile.Object, "spec", "syncMode")
-				// A switch to OneTime freezes the summary with its previous spec.
-				if profileMode == "OneTime" && mode != "DryRun" {
-					row.SyncMode = profileMode
-				}
-			}
 			// Sveltos can retain Managing entries through teardown.
 			if matched && u.GetDeletionTimestamp() == nil && !removingFeature(facts.Features["Helm"]) {
 				row.Releases = managedReleases(status)
@@ -474,7 +466,7 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			}
 			if !matched || shown != "" || reason != "" {
 				row.State = "Delivered earlier"
-			} else if profileMode == "OneTime" {
+			} else if mode, _, _ := unstructured.NestedString(profile.Object, "spec", "syncMode"); reverse && mode == "OneTime" {
 				reason = "Later profile edits don’t reach this cluster."
 			}
 		}

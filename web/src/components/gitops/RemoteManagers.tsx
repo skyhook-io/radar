@@ -10,6 +10,10 @@ import { useNavCustomization, type RemoteManager } from '../../context/NavCustom
 
 type IndexedManager = RemoteManager & { refreshNote?: string }
 
+// These say nothing delivered the object, but not that a listed release is unmanaged:
+// a profile can be cleaning up its manifests while it keeps a chart.
+const notDelivering = new Set<string | undefined>(['Pending', 'No access', 'Unavailable', 'Not reported', 'Cleaning up'])
+
 function indexManagers(managers: RemoteManager[], lastSuccess?: number) {
   const refreshNote = lastSuccess ? `Refresh failed. Last successful check: ${new Date(lastSuccess).toLocaleString()}. ` : undefined
   const profiles = new Map<string, IndexedManager[]>()
@@ -22,14 +26,7 @@ function indexManagers(managers: RemoteManager[], lastSuccess?: number) {
   for (const row of managers) {
     const manager = refreshNote ? { ...row, refreshNote } : row
     if (!isSveltosProfile(manager.ref) || manager.outsideMatch) continue
-    switch (manager.state) {
-      case 'Pending':
-      case 'No access':
-      case 'Unavailable':
-      case 'Cleaning up':
-        continue
-    }
-    if (!preview(manager) && manager.state !== 'Not reported') {
+    if (!preview(manager) && !notDelivering.has(manager.state)) {
       add(profiles, resourceRefKey(manager.ref), manager)
     }
     for (const release of manager.releases ?? []) {

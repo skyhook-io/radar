@@ -101,12 +101,6 @@ func TestReleaseLifecycle(t *testing.T) {
 		if err := unstructured.SetNestedField(summary.Object, tc.mode, "spec", "clusterProfileSpec", "syncMode"); err != nil {
 			t.Fatal(err)
 		}
-		if tc.mode == "OneTime" {
-			profile.Object["spec"] = map[string]any{"syncMode": tc.mode}
-			if err := unstructured.SetNestedField(summary.Object, "Continuous", "spec", "clusterProfileSpec", "syncMode"); err != nil {
-				t.Fatal(err)
-			}
-		}
 		status := summary.Object["status"].(map[string]any)
 		status["featureSummaries"] = []any{map[string]any{"featureID": "Helm", "status": tc.helm}}
 		status["helmReleaseSummaries"] = []any{map[string]any{"releaseNamespace": "shop", "releaseName": "web", "status": "Managing"}}
