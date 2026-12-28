@@ -31,7 +31,7 @@ func Kinds() []resourceid.GroupKind {
 		IstioGateways, IstioServiceHosts(""), ArgoWorkflowTemplates,
 		TraefikBackends, TraefikRouteConfig, TraefikSecrets, GatewayTraefikMiddlewares, ContourBackends,
 		ContourSecrets, PodPlacement, Reflections, Storage, VolumeSnapshots, RestoredVolumeSnapshots, MachineNodes,
-		AnalysisRuns, SealedSecrets, StrimziNodePools,
+		AnalysisRuns, SealedSecrets, StrimziNodePools, KargoPipeline, KargoArgoCDApps,
 	} {
 		add(f.Targets...)
 		for _, s := range f.Sources {

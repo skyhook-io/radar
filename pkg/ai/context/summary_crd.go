@@ -11,6 +11,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/csr"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/kagent"
+	"github.com/skyhook-io/radar/pkg/kargo"
 	"github.com/skyhook-io/radar/pkg/karpenter"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -53,6 +54,8 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 		return summarizeTrivyReport(obj)
 	case isPolicyReportKind(group, kind):
 		return summarizePolicyReport(obj)
+	case group == kargo.Group && (kind == kargo.KindStage || kind == kargo.KindFreight || kind == kargo.KindPromotion || kind == kargo.KindWarehouse):
+		return summarizeKargo(obj)
 	case group == "argoproj.io" && kind == "Application":
 		return summarizeArgoApp(obj)
 	case group == "argoproj.io" && kind == "Rollout":

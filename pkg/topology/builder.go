@@ -27,6 +27,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/hpadiag"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/kargo"
 	"github.com/skyhook-io/radar/pkg/karpenter"
 	"github.com/skyhook-io/radar/pkg/perfstats"
 	"github.com/skyhook-io/radar/pkg/relations"
@@ -5885,6 +5886,9 @@ func extractGenericStatus(resource *unstructured.Unstructured) HealthStatus {
 	if resource.GroupVersionKind().Group == "flagger.app" && resource.GetKind() == "MetricTemplate" {
 		return StatusNeutral
 	}
+	if kargo.Is(resource, kargo.KindStage) {
+		return kargoStageStatus(resource)
+	}
 	if gitops.ArtifactGeneratorPaused(resource) {
 		return StatusNeutral
 	}
@@ -5925,12 +5929,28 @@ func extractGenericStatus(resource *unstructured.Unstructured) HealthStatus {
 			return StatusHealthy
 		case "pending", "progressing":
 			return StatusDegraded
-		case "failed", "error":
+		// Errored is Kargo's technical failure. Aborted is a person's
+		// cancellation and stays unknown, not unhealthy.
+		case "failed", "error", "errored":
 			return StatusUnhealthy
 		}
 	}
 
 	return StatusUnknown
+}
+
+// kargoStageStatus reads the Stage's phase: Ready is also False while Kargo
+// promotes, checks health or verifies.
+func kargoStageStatus(stage *unstructured.Unstructured) HealthStatus {
+	switch kargo.Phase(stage) {
+	case "Ready":
+		return StatusHealthy
+	case "Failed":
+		return StatusUnhealthy
+	case "Unknown":
+		return StatusUnknown
+	}
+	return StatusNeutral
 }
 
 // extractCertificateStatus reads the Ready condition from a cert-manager Certificate
