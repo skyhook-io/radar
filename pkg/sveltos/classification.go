@@ -328,7 +328,6 @@ func Classify(page *unstructured.Unstructured, reports []*unstructured.Unstructu
 		}
 		owner := owners[source]
 		if owner == nil || owner.GetDeletionTimestamp() != nil {
-			out.OwnersIncomplete = true
 			continue
 		}
 		for _, l := range reportedLabels(report, labelsFor(owner), page, owners) {

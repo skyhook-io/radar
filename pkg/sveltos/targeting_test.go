@@ -402,6 +402,12 @@ func TestClassifierAttribution(t *testing.T) {
 	if reverse.OwnersIncomplete || len(reverse.Labels) != 2 || reverse.Labels[0].Owner.Name != "region" || reverse.Labels[1].Owner.Name != "base" || len(reverse.Labels[1].Requests) != 1 || reverse.Labels[1].Requests[0].Value != "one" {
 		t.Fatalf("reverse: %+v", reverse)
 	}
+	leaving := owner.DeepCopy()
+	now := metav1.Now()
+	leaving.SetDeletionTimestamp(&now)
+	if result := Classify(cluster, append(reports, held), IndexObjects([]*unstructured.Unstructured{leaving, holder}), nil, false); result.OwnersIncomplete || len(result.Labels) != 1 || result.Labels[0].Owner.Name != "base" {
+		t.Fatalf("classifier being deleted: %+v", result)
+	}
 	cluster.SetLabels(map[string]string{"area": "north", "zone": "manual"})
 	conflict := Classify(owner, reports, IndexObjects([]*unstructured.Unstructured{holder}), clusters, false).Clusters[0].Labels[0]
 	if conflict.Holder == nil || conflict.Current == nil || *conflict.Current != "manual" {
