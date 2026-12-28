@@ -781,7 +781,7 @@ func TestResumeReleaseIdentity(t *testing.T) {
 	unreported := newResumeChanges(page)
 	unreported.collect(resourceid.Ref{}, summary)
 	unreported.finish(nil, nil)
-	if !unreported.ComparisonIncomplete || len(unreported.Removals) != 0 {
+	if !unreported.ComparisonIncomplete || len(unreported.Removals) != 1 || unreported.Removals[0].Name != "catalog" {
 		t.Fatal(unreported.ResumePreview)
 	}
 }

@@ -319,7 +319,7 @@ describe('Sveltos resource details', () => {
     const html = render('profiles', { kind: 'Profile', metadata, apiVersion: config + '/v1beta1', spec: {} }, {
       state: 'Paused', results: { rows: [], resume: {
         leaving: [{ kind: 'SveltosCluster', group: lib, name: 'south', namespace: 'fleet' }],
-        mayWithdraw: true, unreadable: 2, matchesIncomplete: true, truncated: true,
+        unreadable: 2, matchesIncomplete: true, truncated: true,
         removals: [{ kind: 'HelmChart', namespace: 'apps', name: 'shop', clusters: 12,
           targets: [{ kind: 'SveltosCluster', group: lib, name: 'north', namespace: 'fleet' }] }],
         omittedRemovals: 3, omittedChanges: 2,
@@ -337,13 +337,14 @@ describe('Sveltos resource details', () => {
     const once = render('profiles', { kind: 'Profile', metadata, apiVersion: config + '/v1beta1',
       spec: { syncMode: 'OneTime', stopMatchingBehavior: 'LeavePolicies' } }, {
       state: 'Paused', results: { rows: [], resume: {
-        leaving: [{ kind: 'Cluster', group: 'cluster.x-k8s.io', namespace: 'fleet', name: 'south' }],
-        mayWithdraw: true,
+        leaving: [{ kind: 'Cluster', group: 'cluster.x-k8s.io', namespace: 'fleet', name: 'south' },
+          { kind: 'Cluster', group: 'cluster.x-k8s.io', namespace: 'fleet', name: 'west', keepsResources: true }],
         pending: [{ featureID: 'Resources', reason: 'ConfigurationChanged', kind: 'ConfigMap',
           namespace: 'fleet', name: 'rules', change: 'Removed', required: true, clusters: 1 }],
       } },
     })
-    expect(once).toContain('may lose deployed resources')
+    expect(once).toContain('fleet/south no longer matches and may lose deployed resources.')
+    expect(once).toContain('fleet/west no longer matches and will keep deployed resources.')
     expect(once).toContain('required ConfigMap fleet/rules')
     expect(once).toContain('deployment can fail')
     expect(html).toContain('couldn’t read results for 2 clusters')

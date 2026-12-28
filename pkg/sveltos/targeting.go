@@ -324,7 +324,7 @@ func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profil
 		}
 		if preview := out.Resume; preview != nil && c != nil && !pausedTarget(c) {
 			if leaving {
-				preview.Leaving = append(preview.Leaving, ref)
+				preview.Leaving = append(preview.Leaving, LeavingCluster{Ref: ref})
 			}
 			if joining {
 				preview.Joining = append(preview.Joining, ref)
@@ -395,11 +395,8 @@ func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profil
 		}
 	}
 	if preview := out.Resume; preview != nil {
-		for _, list := range []*[]resourceid.Ref{&preview.Leaving, &preview.Joining} {
-			slices.SortFunc(*list, func(a, b resourceid.Ref) int {
-				return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Kind, b.Kind))
-			})
-		}
+		slices.SortFunc(preview.Leaving, func(a, b LeavingCluster) int { return compareClusters(a.Ref, b.Ref) })
+		slices.SortFunc(preview.Joining, compareClusters)
 	}
 	slices.SortFunc(out.NotMatching, func(a, b NonMatch) int {
 		return cmp.Or(cmp.Compare(a.distance, b.distance), cmp.Compare(a.Target.Name, b.Target.Name), cmp.Compare(a.Target.Namespace, b.Target.Namespace), cmp.Compare(a.Target.Kind, b.Target.Kind))

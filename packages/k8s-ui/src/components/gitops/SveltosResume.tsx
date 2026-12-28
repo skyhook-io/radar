@@ -48,18 +48,18 @@ export function SveltosResume({ preview, spec, dialog = false, summarized = fals
   const visible = dialog ? pending.slice(0, 5) : pending
   const moreChanges = pending.length + (preview.omittedChanges ?? 0) - visible.length
   const mixed = new Set([...leaving, ...joining, ...removals.flatMap(item => item.targets)].map(ref => ref.kind)).size > 1
-  const clusters = (refs: typeof leaving, total = refs.length) => {
+  const clusters = (refs: typeof joining, total = refs.length) => {
     const names = refs.slice(0, dialog ? 4 : undefined).map(ref => `${mixed ? ref.kind + ' ' : ''}${ref.namespace}/${ref.name}`)
     if (total > names.length) names.push(`${total - names.length} more`)
     return names.join(', ')
   }
   const shown = dialog ? removals.slice(0, 4) : removals
   const moreRemovals = removals.length + (preview.omittedRemovals ?? 0) - shown.length
-  const risk = !dry && preview.mayWithdraw
+  const losing = leaving.filter(ref => !ref.keepsResources)
+  const keeping = leaving.filter(ref => ref.keepsResources)
   return <div className="min-w-0 space-y-1 break-words text-sm text-theme-text-secondary">
-    {leaving.length > 0 && <p className={risk ? 'font-medium text-warning-text' : undefined}>
-      {clusters(leaving)} no longer {leaving.length === 1 ? 'matches' : 'match'}
-      {dry ? '.' : risk ? ' and may lose deployed resources.' : ' and will keep deployed resources.'}
+    {losing.length > 0 && <p className="font-medium text-warning-text">
+      {clusters(losing)} no longer {losing.length === 1 ? 'matches' : 'match'} and may lose deployed resources.
     </p>}
     {shown.length > 0 && <ul className="list-disc space-y-1 pl-4 font-medium text-warning-text">
       {shown.map((item, i) => <li key={i}>
@@ -71,6 +71,9 @@ export function SveltosResume({ preview, spec, dialog = false, summarized = fals
     </ul>}
     {preview.comparisonIncomplete && <p>Radar couldn’t compare every edited source. Resources may be removed.</p>}
     {!summarized && spec?.syncMode === 'ContinuousWithDriftDetection' && <p>Changes made directly on the clusters can be overwritten.</p>}
+    {keeping.length > 0 && <p>
+      {clusters(keeping)} no longer {keeping.length === 1 ? 'matches' : 'match'}{dry ? '.' : ' and will keep deployed resources.'}
+    </p>}
     {joining.length > 0 && <p>{clusters(joining)} {joining.length === 1 ? 'now matches' : 'now match'}.</p>}
     {preview.matchesIncomplete && <p>Radar couldn’t check all cluster matches.</p>}
     {!!stillPaused && <p>{stillPaused} {stillPaused === 1 ? 'cluster stays' : 'clusters stay'} paused.</p>}

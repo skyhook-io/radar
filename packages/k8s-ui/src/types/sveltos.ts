@@ -26,12 +26,11 @@ export interface SveltosResumePreview {
   changedFields?: string[]
   pending?: SveltosPendingChange[]
   joining?: ResourceRef[]
-  leaving?: ResourceRef[]
+  leaving?: (ResourceRef & { keepsResources?: boolean })[]
   stillPaused?: number
   unreadable?: number
   matchesIncomplete?: boolean
   omittedChanges?: number
-  mayWithdraw?: boolean
   /** `targets` names the first few of `clusters`. */
   removals?: { kind: string; name: string; namespace?: string; local?: boolean; clusters: number; targets: ResourceRef[] }[]
   omittedRemovals?: number

@@ -126,7 +126,7 @@ func TestResumeMatches(t *testing.T) {
 		return targeting.ResultsFor(page, []*unstructured.Unstructured{summary, departing}, map[string]bool{"": true}, nil, clusters).Resume
 	}
 	got := review()
-	if len(got.ChangedFields) != 0 || len(got.Pending) != 1 || !got.Pending[0].Required || got.Pending[0].Clusters != 1 || len(got.Removals) != 1 || !got.MayWithdraw {
+	if len(got.ChangedFields) != 0 || len(got.Pending) != 1 || !got.Pending[0].Required || got.Pending[0].Clusters != 1 || len(got.Removals) != 1 || got.Leaving[0].KeepsResources {
 		t.Fatalf("%+v", got)
 	}
 	clusters[summaryCluster(summary)].SetAnnotations(map[string]string{"cluster.x-k8s.io/paused": ""})
@@ -135,17 +135,17 @@ func TestResumeMatches(t *testing.T) {
 	}
 	departing.SetAnnotations(map[string]string{"cluster.x-k8s.io/paused": ""})
 	spec["stopMatchingBehavior"] = "LeavePolicies"
-	if held := review(); held.StillPaused != 0 || len(held.Leaving) != 1 || held.MayWithdraw {
+	if held := review(); held.StillPaused != 0 || len(held.Leaving) != 1 || !held.Leaving[0].KeepsResources {
 		t.Fatal(held)
 	}
 	spec["syncMode"] = "OneTime"
 	spec["stopMatchingBehavior"] = "LeavePolicies"
-	if !review().MayWithdraw {
+	if review().Leaving[0].KeepsResources {
 		t.Fatal("existing summary withdraws policies")
 	}
 	spec["stopMatchingBehavior"] = "WithdrawPolicies"
 	departing.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"stopMatchingBehavior": "LeavePolicies"}
-	if review().MayWithdraw {
+	if !review().Leaving[0].KeepsResources {
 		t.Fatal("existing summary leaves policies")
 	}
 	if len(got.Leaving) != 1 || got.Leaving[0].Name != "south" || len(got.Joining) != 1 || got.Joining[0].Name != "north" || got.MatchesIncomplete {

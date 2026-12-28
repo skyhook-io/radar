@@ -15,17 +15,22 @@ import (
 type ResumePreview struct {
 	ChangedFields        []string         `json:"changedFields,omitempty"`
 	Pending              []PendingChange  `json:"pending,omitempty"`
-	Leaving              []resourceid.Ref `json:"leaving,omitempty"`
+	Leaving              []LeavingCluster `json:"leaving,omitempty"`
 	Joining              []resourceid.Ref `json:"joining,omitempty"`
 	StillPaused          int              `json:"stillPaused,omitempty"`
 	Unreadable           int              `json:"unreadable,omitempty"`
-	MayWithdraw          bool             `json:"mayWithdraw,omitempty"`
 	MatchesIncomplete    bool             `json:"matchesIncomplete,omitempty"`
 	OmittedChanges       int              `json:"omittedChanges,omitempty"`
 	Removals             []Removal        `json:"removals,omitempty"`
 	OmittedRemovals      int              `json:"omittedRemovals,omitempty"`
 	ComparisonIncomplete bool             `json:"comparisonIncomplete,omitempty"`
 	Truncated            bool             `json:"truncated,omitempty"`
+}
+
+// LeavingCluster no longer matches. Unless KeepsResources is set, it can lose what the profile deployed.
+type LeavingCluster struct {
+	resourceid.Ref
+	KeepsResources bool `json:"keepsResources,omitempty"`
 }
 
 // Removal is something a cluster that still matches can lose. Targets names the first few of Clusters.
@@ -137,6 +142,10 @@ func comparisonSpec(spec map[string]any, ns string) map[string]any {
 	return out
 }
 
+func compareClusters(a, b resourceid.Ref) int {
+	return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Kind, b.Kind))
+}
+
 func pausedTarget(cluster *unstructured.Unstructured) bool {
 	if cluster == nil {
 		return false
@@ -198,16 +207,10 @@ func indexResumeSources(spec map[string]any, namespace string) resumeSources {
 	return sources
 }
 
-// removedSources lists what the edited sources stop delivering. A template that
-// wasn't there before may still produce a name that looks dropped.
 func removedSources(before, after resumeSources) sets.Set[sourceKey] {
-	templated := sets.New[string]()
-	for key := range after.unresolved.Difference(before.unresolved) {
-		templated.Insert(key.kind)
-	}
 	removed := sets.New[sourceKey]()
 	for key, installed := range before.entries {
-		if installed && !after.entries[key] && !templated.Has(key.kind) {
+		if installed && !after.entries[key] {
 			removed.Insert(key)
 		}
 	}
@@ -359,7 +362,10 @@ func (r *resumeChanges) add(change PendingChange, ref resourceid.Ref) {
 }
 
 func (r *resumeChanges) finish(rows []Result, clusters map[resourceid.Ref]*unstructured.Unstructured) {
-	leaving := sets.New(r.Leaving...)
+	leaving := map[resourceid.Ref]*LeavingCluster{}
+	for i := range r.Leaving {
+		leaving[r.Leaving[i].Ref] = &r.Leaving[i]
+	}
 	for _, row := range rows {
 		if row.OutsideMatch {
 			continue
@@ -369,7 +375,7 @@ func (r *resumeChanges) finish(rows []Result, clusters map[resourceid.Ref]*unstr
 			r.StillPaused++
 			continue
 		}
-		if leaving.Has(row.Target) {
+		if gone := leaving[row.Target]; gone != nil {
 			policy := stringField(r.spec, "stopMatchingBehavior")
 			if r.spec["syncMode"] == "OneTime" {
 				policy = ""
@@ -377,9 +383,7 @@ func (r *resumeChanges) finish(rows []Result, clusters map[resourceid.Ref]*unstr
 					policy, _, _ = unstructured.NestedString(u.Object, "spec", "clusterProfileSpec", "stopMatchingBehavior")
 				}
 			}
-			if r.spec["syncMode"] != "DryRun" && policy != "LeavePolicies" {
-				r.MayWithdraw = true
-			}
+			gone.KeepsResources = r.spec["syncMode"] == "DryRun" || policy == "LeavePolicies"
 			continue
 		}
 		if row.State == "No access" || row.State == "Unavailable" {
@@ -393,9 +397,7 @@ func (r *resumeChanges) finish(rows []Result, clusters map[resourceid.Ref]*unstr
 	r.ChangedFields = sets.List(r.fields)
 	for key, targets := range r.removals {
 		refs := targets.UnsortedList()
-		slices.SortFunc(refs, func(a, b resourceid.Ref) int {
-			return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Kind, b.Kind))
-		})
+		slices.SortFunc(refs, compareClusters)
 		r.Removals = append(r.Removals, Removal{
 			Kind: key.kind, Namespace: key.namespace, Name: key.name, Local: key.local,
 			Clusters: len(refs), Targets: refs[:min(len(refs), removalTargetsLimit)],

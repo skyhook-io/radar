@@ -211,7 +211,7 @@ describe('KedaPauseAction', () => {
     expect(buttons('Resume')[0].disabled).toBe(true)
     const reviewed = { ...data, spec: { syncMode: 'ContinuousWithDriftDetection' }, metadata: { ...data.metadata, resourceVersion: '10' } }
     await act(async () => resolve(Response.json({ resource: reviewed, sveltos: { results: { resume: {
-      leaving: ['west', 'south', 'east', 'north', 'central'].map(name => ({ kind: 'Cluster', namespace: 'lab', name })),
+      leaving: ['west', 'south', 'east', 'north', 'central'].map(name => ({ kind: 'Cluster', namespace: 'lab', name, keepsResources: true })),
       changedFields: ['helmCharts'], removals: [{ kind: 'HelmChart', name: 'shop', clusters: 1, targets: [{ kind: 'SveltosCluster', namespace: 'fleet', name: 'east' }] }],
     } } } })))
     expect(text()).toContain('lab/west')
