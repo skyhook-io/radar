@@ -501,13 +501,16 @@ func TestAgentExitError_Classifies(t *testing.T) {
 // Only Cursor's exact policy sentences get the policy message; any other
 // Cursor failure, or the same words from another agent, keeps today's text.
 func TestAgentExitError_CursorRunEverythingPolicy(t *testing.T) {
+	stubCursorSafeguards(t, false)
 	for _, detail := range []string{
 		"Your team administrator has disabled the 'Run Everything' option.",
 		"Please run without '--force' to approve commands individually.",
 		"Error: Your team administrator has disabled the 'Run Everything' option.\nPlease run without '--force' to approve commands individually.",
+		"Error: Your team administrator has disabled always-approve. Ask your administrator to enable it.",
+		"grok: always-approve disabled by managed policy ([ui] disable_bypass_permissions_mode = true in requirements.toml)\npermission required: radar__list_namespaces was not run, as a headless run cannot ask for approval",
 	} {
 		got := agentExitError("cursor-agent", "cursor-agent login", detail, "").Error()
-		const want = "Cursor refused to start because a Cursor policy on this account turns off Run Everything, which Radar needs to run investigations through Cursor.\n"
+		const want = "A Cursor policy on this account turns off Run Everything, which Radar needs to run Cursor with your own setup. A newer Cursor CLI lets Radar run investigations without it.\n"
 		if !strings.HasPrefix(got, want) {
 			t.Errorf("detail %q → %q, want it to start with %q", detail, got, want)
 		}
@@ -528,6 +531,24 @@ func TestAgentExitError_CursorRunEverythingPolicy(t *testing.T) {
 		if !strings.Contains(got, "stopped unexpectedly") {
 			t.Errorf("%s detail %q → %q, want today's fallback", c.name, c.detail, got)
 		}
+	}
+}
+
+// Where the installed CLI offers safeguards, the policy message points there. A
+// call refused with no policy behind it is reported as that, not as a crash.
+func TestAgentExitError_CursorSafeguardsAndRefusal(t *testing.T) {
+	stubCursorSafeguards(t, true)
+	got := agentExitError("cursor-agent", "cursor-agent login", "", "Error: Your team administrator has disabled always-approve. Ask your administrator to enable it.").Error()
+	if !strings.Contains(got, "Switch Cursor to Radar safeguards in the AI settings") {
+		t.Errorf("policy block = %q, want it to point at Radar safeguards", got)
+	}
+	const refusal = "permission required: radar__get_events was not run, as a headless run cannot ask for approval"
+	got = agentExitError("cursor-agent", "cursor-agent login", "", refusal).Error()
+	if !strings.HasPrefix(got, "Cursor refused a tool call that nothing in this run could approve") || !strings.Contains(got, refusal) {
+		t.Errorf("refusal = %q", got)
+	}
+	if got := agentExitError("claude", "claude auth login", "", refusal).Error(); !strings.Contains(got, "stopped unexpectedly") {
+		t.Errorf("the same line from Claude = %q, want the default text", got)
 	}
 }
 

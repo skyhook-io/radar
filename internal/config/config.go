@@ -105,12 +105,13 @@ type Config struct {
 // the consent copy's claims change materially, and prior acknowledgments stop
 // counting everywhere at once.
 var aiConsentVersions = map[string]string{
-	"claude:safeguarded":      "v1",
-	"claude:full-local":       "v1",
-	"codex:safeguarded":       "v1",
-	"codex:full-local":        "v1",
-	"cursor-agent:full-local": "v2",
-	"opencode:full-local":     "v1",
+	"claude:safeguarded":       "v1",
+	"claude:full-local":        "v1",
+	"codex:safeguarded":        "v1",
+	"codex:full-local":         "v1",
+	"cursor-agent:safeguarded": "v1",
+	"cursor-agent:full-local":  "v2",
+	"opencode:full-local":      "v1",
 }
 
 // AIConsentVersion returns the current disclosure version for a surface

@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -427,7 +430,228 @@ func TestCursorCommandRejectsUnsupportedProfile(t *testing.T) {
 		mcpURL: "http://localhost:9/mcp-readonly", prompt: "go",
 		profile: ExecutionProfileSafeguarded,
 	}); err == nil {
-		t.Fatal("Cursor must reject safeguarded until the driver can enforce it")
+		t.Fatal("Cursor must reject safeguarded on a CLI with no permission rules")
+	}
+}
+
+// The option lines of a cursor-agent that has permission rules. It lists none of
+// --force, --yolo, --trust, --approve-mcps or --workspace, and still takes them.
+const cursorModernHelp = `Usage: grok [OPTIONS] [PROMPT]... [COMMAND]
+
+Options:
+      --allow <RULE>
+          Permission allow rule (compat aliases: --allowedTools, --allowed-tools)
+      --always-approve
+          Auto-approve all tool executions
+      --cwd <CWD>
+          Working directory
+      --deny <RULE>
+          Permission deny rule (compat alias: --disallowedTools)
+      --no-memory
+          Disable cross-session memory for this process
+      --output-format <OUTPUT_FORMAT>
+          Output format for headless mode
+  -p, --single [<PROMPT>]
+          Single-turn prompt. Prints the response to stdout and exits
+      --permission-mode <MODE>
+          Permission mode [possible values: default, acceptEdits, auto, dontAsk, bypassPermissions, plan]
+      --sandbox <PROFILE>
+          Sandbox profile for filesystem and network access
+      --tools <TOOLS>
+          Built-in tools to allow (comma-separated, repeatable; the lists join)
+`
+
+func modernCursorAgent() *cursorAgent {
+	return &cursorAgent{
+		bin: "cursor-agent", approvalKnown: true,
+		approvalArgs: cursorHelpApprovalFlags(cursorModernHelp), help: cursorModernHelp,
+	}
+}
+
+func TestCursorHelpSafeguards(t *testing.T) {
+	if !cursorHelpSafeguards(cursorModernHelp) {
+		t.Error("a CLI listing permission mode, allow, deny and tools must offer safeguards")
+	}
+	if got := cursorHelpApprovalFlags(cursorModernHelp); !slices.Equal(got, []string{"--always-approve", "--trust"}) {
+		t.Errorf("approval flags = %v, want the renamed grant plus the unlisted --trust", got)
+	}
+	for _, help := range []string{
+		"Options:\n  -f, --force  Force allow\n  --trust  Trust the workspace\n",
+		strings.Replace(cursorModernHelp, "      --deny <RULE>", "      --denied <RULE>", 1),
+		"Pass --permission-mode, --allow, --deny and --tools to limit a run.",
+	} {
+		if cursorHelpSafeguards(help) {
+			t.Errorf("help %q must not offer safeguards", help)
+		}
+	}
+}
+
+func TestCursorCommandSafeguarded(t *testing.T) {
+	dir := t.TempDir()
+	build := func(apply bool) *exec.Cmd {
+		t.Helper()
+		cmd, cleanup, err := modernCursorAgent().command(context.Background(), turnSpec{
+			mcpURL: "http://localhost:9/mcp-investigation", prompt: "go", workdir: dir,
+			profile: ExecutionProfileSafeguarded, apply: apply,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		return cmd
+	}
+	// The server the run's config registers, which the rules must name: a
+	// "radar" from the user's own settings would otherwise take its place.
+	server := func() string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, ".cursor", "mcp.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg struct {
+			MCPServers map[string]struct{ URL string } `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(b, &cfg); err != nil || len(cfg.MCPServers) != 1 {
+			t.Fatalf("mcp.json = %s (%v)", b, err)
+		}
+		for name := range cfg.MCPServers {
+			if !regexp.MustCompile(`^radar[0-9a-f]{12}$`).MatchString(name) {
+				t.Fatalf("server name = %q, want radar plus 12 hex digits", name)
+			}
+			return name
+		}
+		return ""
+	}
+	cmd := build(false)
+	name := server()
+	args := strings.Join(cmd.Args, " ")
+	if strings.Contains(args, "MCPTool(radar__") {
+		t.Errorf("a server named radar must not be allowed; got %q", args)
+	}
+	for _, want := range []string{
+		"--cwd " + dir, "--trust", "--permission-mode dontAsk", "--tools todo_write", "--no-memory",
+		"--allow MCPTool(" + name + "__get_resource)", "--deny MCPTool([!r]*)", "--deny MCPTool(" + name + "_[!_]*)",
+		"--deny Bash", "--deny Read", "--deny Edit", "--deny Write", "--deny Grep", "--deny Glob",
+		"--deny WebFetch", "--deny WebSearch", "--deny Agent",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("expected %q in args; got %q", want, args)
+		}
+	}
+	for _, grant := range []string{"--always-approve", "--force", "--yolo", "--approve-mcps", "--workspace"} {
+		if slices.Contains(cmd.Args, grant) {
+			t.Errorf("a safeguarded run must not pass %s; got %q", grant, args)
+		}
+	}
+	if !slices.Contains(cmd.Env, "GROK_AUTO_PERMISSION_MODE=0") {
+		t.Error("a safeguarded run must switch off Cursor's auto-review mode")
+	}
+	write := "MCPTool(" + name + "__" + investigation.WriteTools[0] + ")"
+	if slices.Contains(cmd.Args, write) {
+		t.Errorf("an investigation turn must not allow %s", write)
+	}
+	applyArgs := build(true).Args
+	if write = "MCPTool(" + server() + "__" + investigation.WriteTools[0] + ")"; !slices.Contains(applyArgs, write) {
+		t.Errorf("an apply turn must allow %s", write)
+	}
+}
+
+func TestCursorCommandFullLocalOnModernCLI(t *testing.T) {
+	dir := t.TempDir()
+	cmd, cleanup, err := modernCursorAgent().command(context.Background(), turnSpec{
+		mcpURL: "http://localhost:9/mcp-investigation", prompt: "go", workdir: dir,
+		profile: ExecutionProfileFullLocal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	args := strings.Join(cmd.Args, " ")
+	for _, want := range []string{"--always-approve", "--trust", "--cwd " + dir} {
+		if !strings.Contains(args, want) {
+			t.Errorf("expected %q in args; got %q", want, args)
+		}
+	}
+	for _, flag := range []string{"--force", "--permission-mode", "--allow", "--approve-mcps"} {
+		if slices.Contains(cmd.Args, flag) {
+			t.Errorf("full-local on this CLI must not pass %s; got %q", flag, args)
+		}
+	}
+	if cmd.Env != nil {
+		t.Error("full-local must inherit the environment unchanged")
+	}
+}
+
+// Every MCP tool outside Radar's server matches a deny rule, and no Radar tool does.
+func TestCursorDenyOtherMCPRules(t *testing.T) {
+	rules := cursorDenyOtherMCPRules("radar__")
+	denied := func(tool string) bool {
+		for _, rule := range rules {
+			pattern := strings.TrimSuffix(strings.TrimPrefix(rule, "MCPTool("), ")")
+			if ok, err := path.Match(strings.ReplaceAll(pattern, "[!", "[^"), tool); err != nil {
+				t.Fatalf("rule %q: %v", rule, err)
+			} else if ok {
+				return true
+			}
+		}
+		return false
+	}
+	for _, tool := range []string{
+		"linear__list_issues", "playwright__browser_click", "r__x", "ra__x", "rad__x", "rada__x",
+		"radar_x__delete", "radarx__delete", "Radar__get_resource", "xradar__get_resource",
+	} {
+		if !denied(tool) {
+			t.Errorf("%s is outside Radar's server and must be denied", tool)
+		}
+	}
+	for _, tool := range []string{"radar__get_resource", "radar__manage_workload", "radar___x"} {
+		if denied(tool) {
+			t.Errorf("%s is Radar's own tool and must not be denied", tool)
+		}
+	}
+}
+
+// The function-call shape a cursor-agent with permission rules emits, taken from
+// real runs: a Radar call that ran, one refused for want of approval, and a call
+// to another server.
+func TestCursorParseStream_FunctionCallShape(t *testing.T) {
+	ref := testEvidenceRef('c', 'd')
+	okOutput, _ := json.Marshal("[[radar:evidence-ref=" + ref + "]]\n[{\"name\":\"default\"}]")
+	stream := strings.Join([]string{
+		`{"type":"system","subtype":"init","session_id":"sess-fn","model":"grok-4.7","permissionMode":"default"}`,
+		`{"type":"tool_call","subtype":"started","call_id":"call-1\nfc_1","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"radar__list_namespaces\",\"tool_input\":{\"limit\":5}}"},"startedAtMs":"1"},"session_id":"sess-fn"}`,
+		`{"type":"tool_call","subtype":"completed","call_id":"call-1\nfc_1","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"radar__list_namespaces\",\"tool_input\":{\"limit\":5}}","result":{"success":{"type":"MCP","tool_name":"list_namespaces","server_name":"radar","output":{"OkayOutput":` + string(okOutput) + `}}}}},"session_id":"sess-fn"}`,
+		`{"type":"tool_call","subtype":"started","call_id":"call-2","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"radar0a1b2c3d4e5f__get_events\",\"tool_input\":{}}"}},"session_id":"sess-fn"}`,
+		`{"type":"tool_call","subtype":"completed","call_id":"call-2","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"radar0a1b2c3d4e5f__get_events\",\"tool_input\":{}}","result":{"error":[{"type":"content","content":{"type":"text","text":"User rejected MCP: radar-get_events - No one can approve this action in a non-interactive session, so it was not run. Do not retry it."}}]}}},"session_id":"sess-fn"}`,
+		`{"type":"tool_call","subtype":"started","call_id":"call-3","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"linear__list_issues\",\"tool_input\":{}}"}},"session_id":"sess-fn"}`,
+		`{"type":"tool_call","subtype":"started","call_id":"call-4","tool_call":{"function":{"name":"read_file","arguments":"{\"path\":\"/etc/hosts\"}"}},"session_id":"sess-fn"}`,
+		`{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"sess-fn"}`,
+	}, "\n")
+
+	var steps []StepInfo
+	diag := (&cursorAgent{bin: "cursor-agent"}).parseStream(strings.NewReader(stream), func(ev StreamEvent) {
+		if ev.Type == "step" && ev.Step != nil {
+			steps = append(steps, *ev.Step)
+		}
+	})
+	if diag.SessionID != "sess-fn" {
+		t.Errorf("session id = %q", diag.SessionID)
+	}
+	if len(steps) != 4 {
+		t.Fatalf("steps = %d, want the two Radar calls' running and done; got %+v", len(steps), steps)
+	}
+	run, done, refused := steps[0], steps[1], steps[3]
+	if run.ID != "call-1\nfc_1" || run.Tool != "list_namespaces" || run.Status != "running" || !strings.Contains(run.Summary, "limit") {
+		t.Errorf("running step = %+v", run)
+	}
+	if done.ID != run.ID || done.Status != "done" || done.EvidenceRef != ref || done.Result != `[{"name":"default"}]` {
+		t.Errorf("done step = %+v", done)
+	}
+	if done.IsError == nil || *done.IsError {
+		t.Errorf("a call that ran must be a confirmed success, got %v", done.IsError)
+	}
+	if refused.Tool != "get_events" || refused.IsError == nil || !*refused.IsError || !strings.Contains(refused.Result, "No one can approve") {
+		t.Errorf("refused step = %+v", refused)
 	}
 }
 
@@ -499,5 +723,36 @@ func TestResolveAgentCursor(t *testing.T) {
 		if got := resolveAgent(bin).Name(); got != want {
 			t.Errorf("resolveAgent(%q).Name() = %q, want %q", bin, got, want)
 		}
+	}
+}
+
+func TestCursorSafeguardsAvailableFollowsTheProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script shim")
+	}
+	cases := []struct {
+		name, help string
+		want       bool
+	}{
+		{"permission rules", cursorModernHelp, true},
+		{"no permission rules", "  -f, --force  Force allow commands\n", false},
+		// Not an older CLI: the run fails until the probe answers.
+		{"no answer", "", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "cursor-agent")
+			script := "#!/bin/sh\ncat <<'EOF'\n" + c.help + "\nEOF\n"
+			if c.help == "" {
+				script = "#!/bin/sh\necho 'cannot start'\nexit 1\n"
+			}
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("RADAR_AI_CLI_BIN", bin)
+			if got := cursorSafeguardsAvailable(); got != c.want {
+				t.Errorf("cursorSafeguardsAvailable() = %v, want %v", got, c.want)
+			}
+		})
 	}
 }

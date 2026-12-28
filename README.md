@@ -148,8 +148,8 @@ Append `--json > conclusion.json` to save the result. The **Findings** page show
 
 Radar's investigation tools only read the cluster. Radar applies a fix only with your approval, from an investigation of the affected resource. **The agent's other tools depend on the mode you choose.**
 
-- **Radar safeguards** (Claude Code and Codex) — Radar disables the agent's other MCP servers and blocks writes.
-- **Your agent setup** — The agent keeps its normal tools and permissions, which may allow cluster changes outside Radar's control. **Cursor and OpenCode automatically approve tool requests** during investigations and only support this mode.
+- **Radar safeguards** (Claude Code, Codex, and Cursor CLIs that have permission rules) — Radar limits the agent to Radar's own tools and blocks writes.
+- **Your agent setup** — The agent keeps its normal tools and permissions, which may allow cluster changes outside Radar's control. **Cursor and OpenCode automatically approve tool requests** in this mode. OpenCode and older Cursor CLIs only support this mode.
 
 [AI investigations guide](https://radarhq.io/docs/features/diagnose) · [Agents and isolation](https://radarhq.io/docs/features/diagnose#agents-and-isolation)
 
