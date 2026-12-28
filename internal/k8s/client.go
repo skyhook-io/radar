@@ -1766,6 +1766,9 @@ type ContextInfo struct {
 	// ProxyURL is the proxy saved for this context in Radar, with any
 	// credentials removed.
 	ProxyURL string `json:"proxyUrl,omitempty"`
+	// ProxyError says why Radar can't read its saved proxies; contexts then
+	// connect without one and saving is refused until the file is fixed.
+	ProxyError string `json:"proxyError,omitempty"`
 }
 
 func extractAWSProfile(ai *clientcmdapi.AuthInfo) string {

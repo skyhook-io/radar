@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -52,6 +53,19 @@ func TestApplyClusterProxy(t *testing.T) {
 
 	if _, err := applyClusterProxy(&rest.Config{}, "broken", "broken"); err == nil {
 		t.Fatal("an invalid saved proxy must fail the connection, not connect directly")
+	}
+}
+
+// One damaged file must not lock out the contexts that need no proxy.
+func TestApplyClusterProxyConnectsWithoutOneWhenSavedProxiesCantBeRead(t *testing.T) {
+	orig := savedClusterProxy
+	savedClusterProxy = func(string) (string, error) { return "", errors.New("not valid JSON") }
+	t.Cleanup(func() { savedClusterProxy = orig })
+
+	kubeconfigProxy := func(*http.Request) (*url.URL, error) { return nil, nil }
+	config := &rest.Config{Proxy: kubeconfigProxy}
+	if applied, err := applyClusterProxy(config, "prod", "prod"); err != nil || applied != "" || config.Proxy == nil {
+		t.Fatalf("applied = %q, err = %v, kubeconfig proxy kept = %v", applied, err, config.Proxy != nil)
 	}
 }
 

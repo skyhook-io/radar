@@ -5112,6 +5112,9 @@ func (s *Server) handleListContexts(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[proxy] Failed to read saved cluster proxies: %v", err)
 		}
 		for i := range contexts {
+			if err != nil {
+				contexts[i].ProxyError = err.Error()
+			}
 			if saved := proxies[k8s.ContextBindingFor(contexts[i].Name)]; saved != "" {
 				contexts[i].ProxyURL = prom.SafeAddress(saved)
 			}

@@ -65,10 +65,15 @@ func ParseClusterProxyURL(raw string) (*url.URL, error) {
 // returns it ("" when none). It takes precedence over the kubeconfig's
 // proxy-url and HTTPS_PROXY, as rest.Config.Proxy does; client-go's exec,
 // port-forward and websocket transports read the same field.
+//
+// Saved proxies that can't be read don't stop the connection: Radar connects
+// without one, so one damaged file never locks out the contexts that need no
+// proxy. The context list reports the problem (ContextInfo.ProxyError).
 func applyClusterProxy(config *rest.Config, binding, contextName string) (string, error) {
 	raw, err := savedClusterProxy(binding)
 	if err != nil {
-		return "", fmt.Errorf("can't read the proxies saved in Radar: %w", err)
+		log.Printf("[k8s] Can't read the proxies saved in Radar, connecting to context %q without one: %v", contextName, err)
+		return "", nil
 	}
 	if raw == "" {
 		return "", nil

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -192,6 +194,49 @@ func TestListContextsReportsSavedProxyWithoutCredentials(t *testing.T) {
 	}
 	if got[0].ProxyURL != "socks5://bastion:1080" || got[1].ProxyURL != "" {
 		t.Fatalf("proxies = %q, %q", got[0].ProxyURL, got[1].ProxyURL)
+	}
+}
+
+// Radar connects without a proxy when the saved ones can't be read, so the
+// list says why; a shared listener gets neither the reason nor the file path.
+func TestListContextsReportsUnreadableSavedProxies(t *testing.T) {
+	isolateProxyTest(t)
+	if err := settings.SetClusterProxy(k8s.ContextBindingFor("prod"), "socks5://bastion:1080"); err != nil {
+		t.Fatal(err)
+	}
+	home, _ := os.UserHomeDir()
+	path := filepath.Join(home, ".radar", "cluster-proxies.json")
+	if err := os.WriteFile(path, []byte(`{"damaged`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orig := availableContexts
+	availableContexts = func() ([]k8s.ContextInfo, error) { return []k8s.ContextInfo{{Name: "prod"}, {Name: "other"}}, nil }
+	t.Cleanup(func() { availableContexts = orig })
+
+	list := func(listen string) []k8s.ContextInfo {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/contexts", nil)
+		req.Host = "127.0.0.1:9280"
+		(&Server{listenAddress: listen}).handleListContexts(w, req)
+		var got []k8s.ContextInfo
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got) != 2 {
+			t.Fatalf("status = %d, body %s", w.Code, w.Body)
+		}
+		return got
+	}
+	for _, c := range list(DefaultListenAddress) {
+		if !strings.Contains(c.ProxyError, path) {
+			t.Fatalf("context %q proxyError = %q, want the file path", c.Name, c.ProxyError)
+		}
+	}
+	for _, c := range list("0.0.0.0") {
+		if c.ProxyError != "" {
+			t.Fatalf("shared listener reports %q", c.ProxyError)
+		}
+	}
+	w := putContextProxy(t, &Server{listenAddress: DefaultListenAddress}, "127.0.0.1:9280", "prod", `{"proxyUrl":""}`)
+	if data, _ := os.ReadFile(path); w.Code != http.StatusInternalServerError || string(data) != `{"damaged` {
+		t.Fatalf("status = %d, file = %s: a damaged file must not be overwritten", w.Code, data)
 	}
 }
 
