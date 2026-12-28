@@ -1038,6 +1038,23 @@ kinds, the page state (except on Cluster API Clusters) and up to
 25 rows, problems first. Profile `counts` cover all current matches.
 `rowsOmitted` counts extra rows, including former matches.
 
+On a DryRun profile, `rows[].preview.report` names a readable ClusterReport
+in the target namespace. `preview.plan` keys an entry in `plans` by the reported
+actions and object identities. Dry runs prioritize deletes, then failures and conflicts.
+`partialSummaries` warns that former matches may be missing. `preview.oldest`
+and `newest` span dated object checks, excluding deletes and releases.
+`preview.leavePolicies` marks a former match whose profile rule keeps installations.
+`releases` is the controller’s Helm subset of `counts`. In pull mode an Upgrade
+can mean a first install. `preview.pullUpgrade` flags upgrades where pull mode
+is possible. `preview.previousMode` preserves a previous-mode warning when
+the report is inaccessible. Check the row state and counts alongside the
+preview state. A failed preview can still contain old actions.
+MCP keeps these counts for plans in
+the returned rows. REST adds `objects` within a shared 256 KiB budget.
+Neither includes report messages or diffs. `preview.state` flags gaps such as
+`Empty`, `Partial`, `Failed` or `Unreadable`. Even without a flag, entries can be
+missing or predate an edit.
+
 A row’s optional `blockers` lists readable profiles that Sveltos named as
 dependencies, dependents holding up cleanup, or conflict holders. Each entry
 has a `profile` reference and, when Radar can identify one readable delivery on

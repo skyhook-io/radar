@@ -1,3 +1,5 @@
+import { isApiGroup } from '../resources/resource-primitives'
+import { dryRunDeletion, SVELTOS_CONFIG_GROUP } from '../resources/resource-utils-sveltos'
 import { useState, useMemo, type ReactNode } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Collapse, CollapseChevron, useDisclosure } from './Collapse'
@@ -83,6 +85,9 @@ export function ForceDeleteConfirmDialog({
 }: ForceDeleteConfirmDialogProps) {
   const [forceChecked, setForceDelete] = useState(false)
   const forceDelete = allowForce && !forceDisabledReason && forceChecked
+  const profile = resourceData as { kind?: string; apiVersion?: string; spec?: { syncMode?: string } } | undefined
+  const deletingPreview = profile && isApiGroup(profile.apiVersion, SVELTOS_CONFIG_GROUP) &&
+    (profile.kind === 'Profile' || profile.kind === 'ClusterProfile') && profile.spec?.syncMode === 'DryRun'
   const orphaning = cascadeDetail?.propagation === 'Orphan' && !forceDelete
   const isNamespace = resourceKind.toLowerCase() === 'namespace'
   const isCRD = ['customresourcedefinition', 'customresourcedefinitions'].includes(resourceKind.toLowerCase())
@@ -113,6 +118,7 @@ export function ForceDeleteConfirmDialog({
     >
       <div className="flex flex-col gap-3 pb-1">
         {notice}
+        {deletingPreview && <p className="text-sm text-warning-text">{dryRunDeletion}</p>}
         {cascadeLoading && (
           <div className="flex items-center gap-2 text-xs text-theme-text-tertiary">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />

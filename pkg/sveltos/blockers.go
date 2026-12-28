@@ -256,7 +256,11 @@ func departureRule(profile, summary *unstructured.Unstructured, saved map[string
 	mode, _, _ := unstructured.NestedString(profile.Object, "spec", "syncMode")
 	if summary.GetDeletionTimestamp() == nil {
 		if mode == "DryRun" {
-			return "A dry run leaves installed resources in place."
+			behavior, _, _ := unstructured.NestedString(profile.Object, "spec", "stopMatchingBehavior")
+			if behavior == "LeavePolicies" {
+				return "A dry run previews removals. LeavePolicies keeps resources still in the profile when you switch to Continuous."
+			}
+			return "A dry run previews removals. Switching to Continuous can remove installed resources."
 		}
 		// Continuous mode refreshes the saved spec just before deletion. OneTime skips that update.
 		if mode != "OneTime" {

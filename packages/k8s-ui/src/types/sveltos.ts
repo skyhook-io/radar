@@ -38,8 +38,24 @@ export interface SveltosResumePreview {
   truncated?: boolean
 }
 
+export interface SveltosPlan {
+  counts: Record<string, number>
+  releases?: Record<string, number>
+  objects?: {
+    source: string
+    action: string
+    group?: string
+    kind: string
+    namespace?: string
+    name: string
+    chartVersion?: string
+  }[]
+}
+
 export interface SveltosResourceFacts {
   results?: {
+    partialSummaries?: boolean
+    plans?: Record<string, SveltosPlan>
     resume?: SveltosResumePreview
     rows: SveltosResult[]
     matchNotes?: string[]
@@ -58,6 +74,7 @@ export interface SveltosResourceFacts {
 export type SveltosMatch = Partial<SveltosResult> & Pick<SveltosResult, 'target'>
 
 export interface SveltosResult {
+  preview?: { previousMode?: boolean; pullUpgrade?: boolean; leavePolicies?: boolean; oldest?: string; newest?: string; state?: string; report?: string; plan?: string }
   matchReason?: string
   rolloutNote?: string
   target: ResourceRef

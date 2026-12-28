@@ -165,6 +165,19 @@ func TestPausedProfileKeepsPreviousSuccess(t *testing.T) {
 	}
 }
 
+func TestDryRunPriorDelivery(t *testing.T) {
+	p, s, c := resultFixture(t)
+	p.Object["spec"] = map[string]any{"syncMode": "DryRun"}
+	summaries := []*unstructured.Unstructured{s}
+	loaded := map[string]bool{"": true}
+	if ProfileRollups([]*unstructured.Unstructured{p}, summaries, loaded, nil)[p.GetUID()].Counts["Delivered earlier"] != 1 {
+		t.Fatal("profile")
+	}
+	if ClusterRollups([]*unstructured.Unstructured{c}, summaries, loaded, map[types.UID]*unstructured.Unstructured{p.GetUID(): p}, nil)[c.GetUID()].Counts["Delivered earlier"] != 1 {
+		t.Fatal("cluster")
+	}
+}
+
 func TestDeliveryEvidence(t *testing.T) {
 	for _, tc := range []struct{ name, profileStatus, summaryStatus, cluster, mode, want, reason string }{
 		{"no rollout", `"updatedClusters":{}`, "", "", "", "Delivered", ""},
@@ -536,6 +549,13 @@ func TestLimitedRollout(t *testing.T) {
 	spec["syncMode"] = "DryRun"
 	if got := read(summary); !strings.Contains(got.Rollout.Message, "preview them all") || got.Rows[0].RolloutNote != "Holding a rollout slot." {
 		t.Fatal("missing dry run advice")
+	}
+	dry := read(summary)
+	dry.AddPlans(profile, []*unstructured.Unstructured{summary}, func(string) ([]*unstructured.Unstructured, string) { return nil, "" }, clusters)
+	for _, row := range dry.Rows {
+		if row.Target.Name == "west" && row.Preview.State != "Waiting" {
+			t.Fatalf("missing slot wait: %+v", row)
+		}
 	}
 	spec["syncMode"] = "Continuous"
 	other := summary.DeepCopy()
@@ -1245,7 +1265,8 @@ func TestDepartureRule(t *testing.T) {
 		{"Continuous", "default", "remove installed", true},
 		{"OneTime", "WithdrawPolicies", "remove installed", true},
 		{"DryRun", "LeavePolicies", "", true},
-		{"DryRun", "WithdrawPolicies", "dry run", false},
+		{"DryRun", "WithdrawPolicies", "LeavePolicies keeps", false},
+		{"DryRun", "default", "remove installed resources", false},
 		{"Continuous", "LeavePolicies", "", false},
 		{"paused", "WithdrawPolicies", "", false},
 		{"paused", "WithdrawPolicies", "", true},
