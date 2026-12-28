@@ -68,7 +68,7 @@ func sveltosContext(ctx context.Context, cache *k8s.ResourceCache, page *unstruc
 	}
 	results := readSveltos(ctx, cache, []*unstructured.Unstructured{page}, true).Results(page)
 	var counts map[string]int
-	if !results.Unavailable {
+	if !results.Unavailable || len(results.Rows) > 0 {
 		counts, _ = results.Rollup()
 	}
 	delivery := sveltosDelivery{Results: results, State: facts.State, Counts: counts}

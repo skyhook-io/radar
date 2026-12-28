@@ -49,7 +49,8 @@ export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
   if (data.kind === 'ClusterSet' || data.kind === 'Set') {
     if (Array.isArray(selected)) text = `${selected.length}${max == null ? '' : '/' + max} selected`
   } else if (text === 'Active') {
-    text = profileDelivery(data, text, facts?.results?.rows.find(row => !row.outsideMatch)?.state)
+    const worst = facts?.results?.rows.find(row => !row.outsideMatch)?.state
+    text = worst === 'Failed' || worst === 'Dry run failed' ? worst : profileDelivery(data, text, worst)
   }
   const level = sveltosLevel(text)
   return { text, level, color: HEALTH_BADGE_COLORS[level] }

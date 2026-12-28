@@ -98,6 +98,13 @@ func TestSveltosResourceTools(t *testing.T) {
 		candidate.Object["status"] = map[string]any{"ready": false}
 		fixtures = append(fixtures, candidate)
 	}
+	failed := profile.DeepCopy()
+	failed.SetNamespace("gamma")
+	failed.SetName("frozen")
+	failed.SetUID("frozen")
+	ref := map[string]any{"namespace": "gamma", "name": "candidate-10", "kind": "SveltosCluster", "apiVersion": cluster.GetAPIVersion()}
+	failed.Object["status"] = map[string]any{"matchingClusters": []any{ref}, "failedClusters": []any{map[string]any{"clusterRef": ref, "failureMessage": "admission rejected: changes frozen"}}}
+	fixtures = append(fixtures, failed)
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, fixtures...)
 	if err := k8s.InitTestDynamicResourceCache(dyn, resources); err != nil {
 		t.Fatal(err)
@@ -141,17 +148,19 @@ func TestSveltosResourceTools(t *testing.T) {
 	if got := list(ctx, query); !strings.Contains(got, `"clusterResults":{"Unavailable":26}`) {
 		t.Fatal(got)
 	}
+	profiles := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "profiles"}
+	if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(ctx, profiles, "", 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(ctx, getResourceInput{Kind: "sveltosclusters", Namespace: "gamma", Name: "candidate-10"}); !strings.Contains(got, `"unavailable":true`) || !strings.Contains(got, `"counts":{"Failed":1}`) || !strings.Contains(got, "changes frozen") {
+		t.Fatal(got)
+	}
 	if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(ctx, summaries, "", 3*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	for _, resource := range []string{"sveltosclusters", "profiles"} {
-		group := sveltos.ClusterGroup
-		if resource == "profiles" {
-			group = sveltos.ConfigGroup
-		}
-		if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(ctx, schema.GroupVersionResource{Group: group, Version: "v1beta1", Resource: resource}, "", 3*time.Second); err != nil {
-			t.Fatal(err)
-		}
+	registrations := schema.GroupVersionResource{Group: sveltos.ClusterGroup, Version: "v1beta1", Resource: "sveltosclusters"}
+	if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(ctx, registrations, "", 3*time.Second); err != nil {
+		t.Fatal(err)
 	}
 	if got := get(ctx, getResourceInput{Kind: "clusters", Namespace: "beta", Name: "west"}); !strings.Contains(got, `"sveltos":`) || !strings.Contains(got, `"name":"api-result"`) || strings.Contains(got, `"state":""`) {
 		t.Fatal(got)
@@ -173,6 +182,14 @@ func TestSveltosResourceTools(t *testing.T) {
 	}
 	if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(ctx, schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}, "", 3*time.Second); err != nil {
 		t.Fatal(err)
+	}
+	for _, request := range []getResourceInput{{Kind: "profiles", Namespace: "gamma", Name: "frozen"}, {Kind: "sveltosclusters", Namespace: "gamma", Name: "candidate-10"}} {
+		if got := get(ctx, request); !strings.Contains(got, `"counts":{"Failed":1}`) || !strings.Contains(got, "changes frozen") {
+			t.Fatal(got)
+		}
+	}
+	if got := list(ctx, listResourcesInput{Kind: "profiles", Namespace: "gamma"}); !strings.Contains(got, `"clusterResults":{"Failed":1}`) {
+		t.Fatal(got)
 	}
 	denied := withRestrictedUser(t, "denied-owner", []string{"beta"})
 	denyClusterRead(t, "denied-owner", sveltos.ConfigGroup+"/clusterprofiles")

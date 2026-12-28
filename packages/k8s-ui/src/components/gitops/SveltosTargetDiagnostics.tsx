@@ -9,7 +9,8 @@ import { Badge } from '../ui/Badge'
 
 // Errors kept in these states describe an earlier attempt. A feature being removed can report a current one.
 const OLD_FEATURE_ERROR = ['Blocked', 'Provisioning', 'Dry run']
-const OLD_RELEASE_ERROR = [...OLD_FEATURE_ERROR, 'Removing', 'AgentRemoving', 'Removed']
+const REMOVING = ['Removing', 'AgentRemoving', 'Removed']
+const OLD_RELEASE_ERROR = [...OLD_FEATURE_ERROR, ...REMOVING]
 
 export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: SveltosResourceFacts }) {
   const { featureSummaries = [], helmReleaseSummaries = [], pendingFeatures = [] } = data.status ?? {}
@@ -26,7 +27,8 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
         const failed = state.startsWith('Failed')
         const applied = state === 'Provisioned' && !dryRun
         const drift = feature?.driftHistory
-        const queued = !dryRun && feature?.status === 'Provisioning' && feature.hash == null
+        const queued = !dryRun && ((feature?.status === 'Provisioning' && feature.hash == null) ||
+          (id === 'Helm' && !REMOVING.includes(state) && helmReleaseSummaries.some((release: any) => release.status === 'Managing' && release.needsRedeploy)))
         const changes = (drift?.resources ?? []).map((r: any, i: number) => <p key={i}>
           {formatResourceActionObject(r)} {r.helmReleaseName && <>· Helm release {r.helmReleaseNamespace}/{r.helmReleaseName} </>}
           · <TimeValue timestamp={r.detectedTime} />
@@ -53,7 +55,7 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
             {queued && <p className={facts.paused ? 'text-warning-text' : undefined}>
               Redeploy pending.{facts.paused && ' Resuming can overwrite changes on the cluster.'}
             </p>}
-            {applied && <p>Sveltos has redeployed since the latest change.</p>}
+            {applied && !queued && <p>Sveltos has redeployed since the latest change.</p>}
           </div>}
           {!OLD_FEATURE_ERROR.includes(state) && <>
             {feature?.failureReason && <p>{feature.failureReason}</p>}

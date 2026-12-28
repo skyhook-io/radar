@@ -2038,7 +2038,10 @@ export function normalizeSveltosProfile(resource: any, rollup?: SveltosDeliveryR
   const sources = [spec.helmCharts, spec.policyRefs, spec.kustomizationRefs, spec.templateResourceRefs]
     .reduce((n, refs) => n + (refs?.length ?? 0), 0)
   const repository = chart ? stripUrlCredentials(chart.repositoryURL || chart.repositoryName || '') : ref?.name ?? ''
-  const path = [...(chart ? [chart.chartName, chart.chartVersion] : [ref?.kind, ref?.namespace]), sources > 1 && `+${sources - 1} more`].filter(Boolean).join(' · ')
+  const source = chart?.helmChartAction === 'Uninstall'
+    ? ['Uninstall', [chart.releaseNamespace, chart.releaseName].filter(Boolean).join('/')]
+    : chart ? [chart.chartName, chart.chartVersion] : [ref?.kind, ref?.namespace]
+  const path = [...source, sources > 1 && `+${sources - 1} more`].filter(Boolean).join(' · ')
   return {
     id: `sveltos/${kindName}/${metadata.namespace ?? ''}/${metadata.name}`,
     tool: 'sveltos', kindName, kind, group: SVELTOS_CONFIG_GROUP,

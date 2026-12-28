@@ -97,8 +97,22 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	}
 	profiles := gvr
 	profiles.Resource = "profiles"
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{profiles: "ProfileList", gvr: "ClusterSummaryList", owners: "ClusterProfileList", registrations: "SveltosClusterList", groups: "ClusterSetList"}, group, visible, private, hidden, owner, success, former, preview)
+	capi := schema.GroupVersionResource{Group: "cluster.x-k8s.io", Version: "v1beta1", Resource: "clusters"}
+	apiCluster := visible.DeepCopy()
+	apiCluster.SetKind("Cluster")
+	apiCluster.SetAPIVersion(capi.GroupVersion().String())
+	apiCluster.SetName("api")
+	apiCluster.SetNamespace("capi")
+	apiCluster.SetCreationTimestamp(metav1.NewTime(time.Unix(100, 0)))
+	apiSummary := success.DeepCopy()
+	apiSummary.SetName("api-result")
+	apiSummary.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: owner.GetAPIVersion(), Kind: owner.GetKind(), Name: "api-profile", UID: "api-profile"}})
+	apiSummary.SetNamespace("capi")
+	apiSummary.Object["spec"] = map[string]any{"clusterNamespace": "capi", "clusterName": "api", "clusterType": "Capi"}
+	apiSummary.Object["status"] = map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioned", "lastAppliedTime": "1970-01-01T00:00:01Z"}}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{capi: "ClusterList", profiles: "ProfileList", gvr: "ClusterSummaryList", owners: "ClusterProfileList", registrations: "SveltosClusterList", groups: "ClusterSetList"}, apiCluster, apiSummary, group, visible, private, hidden, owner, success, former, preview)
 	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: capi.Group, Version: capi.Version, Name: capi.Resource, Kind: "Cluster", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 		{Group: profiles.Group, Version: profiles.Version, Name: profiles.Resource, Kind: "Profile", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 		{Group: groups.Group, Version: gvr.Version, Name: groups.Resource, Kind: "ClusterSet", IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 		{Group: registrations.Group, Version: gvr.Version, Name: registrations.Resource, Kind: "SveltosCluster", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
@@ -132,6 +146,21 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(r.Context(), groups, "", 3*time.Second); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("profile list checks Cluster API registration time", func(t *testing.T) {
+		if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(r.Context(), capi, "", 3*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		s.seedUserPerms("api-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"capi"}})
+		req := requestWithUser(http.MethodGet, "/", &auth.User{Username: "api-reader"})
+		item := owner.DeepCopy()
+		item.SetUID("api-profile")
+		item.SetName("api-profile")
+		item.Object["status"] = map[string]any{"matchingClusters": []any{map[string]any{"namespace": "capi", "name": "api", "kind": "Cluster"}}}
+		pages := []*unstructured.Unstructured{item}
+		if got := s.readSveltos(req, pages, false).Rollups(pages)[item.GetUID()]; got.Worst != "Delivered earlier" {
+			t.Fatal(got)
+		}
+	})
 	page.Object["spec"] = map[string]any{"clusterSelector": map[string]any{"matchLabels": map[string]any{"team": "qa"}}, "setRefs": []any{"private-set"}}
 	page.SetAnnotations(map[string]string{sveltos.PauseAnnotation: ""})
 	got := s.sveltosResults(r, page)
