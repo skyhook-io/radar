@@ -361,7 +361,13 @@ func (r *resumeChanges) add(change PendingChange, ref resourceid.Ref) {
 	r.counts[change].Insert(ref)
 }
 
-func (r *resumeChanges) finish(rows []Result, clusters map[resourceid.Ref]*unstructured.Unstructured) {
+type summaryCoverage map[string]bool
+
+func (loaded summaryCoverage) available(ns string) bool {
+	return loaded[""] || loaded[ns]
+}
+
+func (r *resumeChanges) finish(rows []Result, clusters map[resourceid.Ref]*unstructured.Unstructured, loaded summaryCoverage) {
 	leaving := map[resourceid.Ref]*LeavingCluster{}
 	for i := range r.Leaving {
 		leaving[r.Leaving[i].Ref] = &r.Leaving[i]
@@ -386,7 +392,7 @@ func (r *resumeChanges) finish(rows []Result, clusters map[resourceid.Ref]*unstr
 			gone.KeepsResources = r.spec["syncMode"] == "DryRun" || policy == "LeavePolicies"
 			continue
 		}
-		if row.State == "No access" || row.State == "Unavailable" {
+		if !loaded.available(row.Target.Namespace) {
 			r.Unreadable++
 		}
 		if u != nil {

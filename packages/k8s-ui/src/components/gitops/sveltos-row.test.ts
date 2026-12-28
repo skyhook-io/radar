@@ -27,6 +27,11 @@ describe('Sveltos delivery', () => {
     expect(row.path).toBe('app · 1.2 · +1 more')
   })
 
+  it('shows the release to uninstall', () => {
+    const chart = { helmChartAction: 'Uninstall', chartName: 'app', releaseNamespace: 'shop', releaseName: 'web' }
+    expect(normalizeSveltosProfile({ ...profile, spec: { helmCharts: [chart] } }).path).toBe('Uninstall · shop/web')
+  })
+
   it('names the referenced object first when there is no chart', () => {
     const row = normalizeSveltosProfile({ ...profile, spec: { policyRefs: [{ kind: 'ConfigMap', namespace: 'team', name: 'quotas' }] } })
     expect(row.repository).toBe('quotas')

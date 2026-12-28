@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"maps"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
 
@@ -279,6 +281,172 @@ func TestProfileRollups(t *testing.T) {
 	}
 }
 
+func TestProfileWriteFailure(t *testing.T) {
+	p, summary, cluster := resultFixture(t)
+	cluster.SetUID("registration")
+	status := p.Object["status"].(map[string]any)
+	ref := status["matchingClusters"].([]any)[1].(map[string]any)
+	ref["apiVersion"] = cluster.GetAPIVersion()
+	failure := map[string]any{"clusterRef": ref, "failureMessage": "admission denied: error executing template private"}
+	status["failedClusters"] = []any{failure}
+	owners := map[types.UID]*unstructured.Unstructured{p.GetUID(): p}
+	for _, tc := range []struct {
+		name      string
+		summaries []*unstructured.Unstructured
+		loaded    map[string]bool
+	}{
+		{"old success", []*unstructured.Unstructured{summary}, map[string]bool{"": true}},
+		{"missing", nil, map[string]bool{"": true}},
+		{"denied", []*unstructured.Unstructured{summary}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, page := range []*unstructured.Unstructured{p, cluster} {
+				got := ResultsFor(page, tc.summaries, tc.loaded, owners, nil)
+				counts, worst := got.Rollup()
+				if worst != "Failed" || counts["Failed"] != 1 || !strings.Contains(got.Rows[0].Reason, "admission denied") || strings.Contains(got.Rows[0].Reason, "private") || (got.Rows[0].ClusterSummary != nil) != (tc.name == "old success") {
+					t.Fatal(got.Rows)
+				}
+			}
+			forward := ProfileRollups([]*unstructured.Unstructured{p}, tc.summaries, tc.loaded, nil)[p.GetUID()]
+			reverse := ClusterRollups([]*unstructured.Unstructured{cluster}, tc.summaries, tc.loaded, owners, nil)[cluster.GetUID()]
+			if forward.Counts["Failed"] != 1 || reverse.Counts["Failed"] != 1 || reverse.Worst != "Failed" {
+				t.Fatal(forward, reverse)
+			}
+		})
+	}
+	p.SetAnnotations(map[string]string{PauseAnnotation: ""})
+	status["matchingClusters"] = []any{ref}
+	for _, loaded := range []map[string]bool{nil, {"ns": false}, {"ns": true}} {
+		got := ResultsFor(p, nil, loaded, owners, nil)
+		if got.Rows[0].State != "Failed" || (got.Resume.Unreadable == 1) != !loaded["ns"] {
+			t.Fatal(got.Rows, got.Resume)
+		}
+	}
+	p.SetAnnotations(nil)
+	p.Object["spec"] = map[string]any{"syncMode": "DryRun"}
+	previews := summary.DeepCopy()
+	previews.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"syncMode": "DryRun"}
+	for _, tc := range []struct {
+		summaries     []*unstructured.Unstructured
+		loaded        bool
+		state, reason string
+	}{
+		{nil, true, "Dry run failed", "latest version"},
+		{[]*unstructured.Unstructured{previews}, true, "Dry run failed", "latest version"},
+		{[]*unstructured.Unstructured{summary}, true, "Failed", "changes can still go live"},
+		{nil, false, "Failed", "latest version"},
+	} {
+		for _, page := range []*unstructured.Unstructured{p, cluster} {
+			row := ResultsFor(page, tc.summaries, map[string]bool{"": tc.loaded}, owners, nil).Rows[0]
+			if row.State != tc.state || !strings.Contains(row.Reason, tc.reason) {
+				t.Fatal(tc, row)
+			}
+		}
+	}
+	delete(p.Object, "spec")
+	summary.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
+	summary.Object["status"].(map[string]any)["failureMessage"] = "cleanup failed"
+	if rows := ResultsFor(p, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, nil, nil).Rows; rows[0].State != "Failed" || rows[0].Reason != "cleanup failed" {
+		t.Fatal(rows)
+	}
+	delete(summary.Object["status"].(map[string]any), "failureMessage")
+	if rows := ResultsFor(p, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, nil, nil).Rows; rows[len(rows)-1].State != "Cleaning up" || rows[0].State == "Failed" {
+		t.Fatal(rows)
+	}
+	summary.SetDeletionTimestamp(nil)
+	for _, key := range []string{"namespace", "kind", "apiVersion", "name"} {
+		wrong := maps.Clone(ref)
+		wrong[key] = "another"
+		failure["clusterRef"] = wrong
+		if rows := ResultsFor(p, nil, nil, nil, nil).Rows; rows[0].State == "Failed" {
+			t.Fatal(key, rows)
+		}
+	}
+	failure["clusterRef"] = ref
+	failure["failureMessage"] = "ClusterSummary fleet/web being deleted"
+	if failed := FailedTargets(p); len(failed) != 0 {
+		t.Fatal(failed)
+	}
+	failure["failureMessage"] = `Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "web": the object has been modified; please apply your changes to the latest version and try again`
+	for _, page := range []*unstructured.Unstructured{p, cluster} {
+		if row := ResultsFor(page, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, owners, nil).Rows[0]; row.State != "Pending" || !strings.Contains(row.Reason, "retrying") {
+			t.Fatal(row)
+		}
+		if got := ResultsFor(page, nil, nil, owners, nil); got.Rollout != nil || len(got.Rows) > 0 && got.Rows[0].State == "Failed" {
+			t.Fatal(got)
+		}
+	}
+	summary.Object["status"].(map[string]any)["failureMessage"] = "chart not found"
+	if row := ResultsFor(p, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, nil, nil).Rows[0]; row.State != "Failed" || row.Reason != "chart not found" {
+		t.Fatal(row)
+	}
+	delete(summary.Object["status"].(map[string]any), "failureMessage")
+	failure["failureMessage"] = "admission denied"
+	if failed := FailedTargets(p); len(failed) != 1 || failed[0].Message != "admission denied" {
+		t.Fatal(failed)
+	}
+	failure["failureMessage"] = strings.Repeat("界", 400)
+	for _, items := range [][]*unstructured.Unstructured{nil, {summary}} {
+		row := ResultsFor(p, items, map[string]bool{"": true}, nil, nil).Rows[0]
+		if len([]rune(row.Reason)) != 361 || !strings.HasSuffix(row.Reason, "…") {
+			t.Fatal(row)
+		}
+	}
+	status["matchingClusters"] = []any{}
+	if rows := ResultsFor(p, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, nil, nil).Rows; len(rows) != 1 || !rows[0].OutsideMatch || rows[0].State == "Failed" {
+		t.Fatal(rows)
+	}
+}
+
+func TestDeliveryBeforeRegistration(t *testing.T) {
+	p, summary, cluster := resultFixture(t)
+	cluster.SetCreationTimestamp(metav1.NewTime(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)))
+	status := summary.Object["status"].(map[string]any)
+	first := status["featureSummaries"].([]any)[0].(map[string]any)
+	first["lastAppliedTime"] = "2026-01-01T00:00:00Z"
+	second := map[string]any{"featureID": "Helm", "status": "Provisioned"}
+	status["featureSummaries"] = []any{first, second}
+	owners := map[types.UID]*unstructured.Unstructured{p.GetUID(): p}
+	clusters := map[resourceid.Ref]*unstructured.Unstructured{summaryCluster(summary): cluster}
+	for _, when := range []string{"", "bad", "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z", "2026-01-01T00:00:00Z"} {
+		second["lastAppliedTime"] = when
+		for _, page := range []*unstructured.Unstructured{p, cluster} {
+			rows := ResultsFor(page, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, owners, clusters).Rows
+			for _, row := range rows {
+				if row.ClusterSummary != nil && (row.State == "Delivered earlier") != (when == first["lastAppliedTime"]) {
+					t.Fatal(when, row)
+				}
+			}
+		}
+	}
+	p.SetAnnotations(map[string]string{PauseAnnotation: ""})
+	rows := ResultsFor(cluster, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, owners, nil).Rows
+	if len(rows) != 1 || !strings.Contains(rows[0].Reason, "registered again") || !strings.Contains(rows[0].Reason, "paused") {
+		t.Fatal(rows)
+	}
+}
+
+func TestHelmRedeploy(t *testing.T) {
+	_, summary, _ := resultFixture(t)
+	status := summary.Object["status"].(map[string]any)
+	status["featureSummaries"] = []any{map[string]any{"featureID": "Helm", "status": "Provisioned", "driftHistory": map[string]any{"lastDetectedTime": "now"}}}
+	release := map[string]any{"status": "Managing", "needsRedeploy": true}
+	status["helmReleaseSummaries"] = []any{release}
+	if !LatestDrifts(summary)["Helm"].Queued {
+		t.Fatal("pending release")
+	}
+	feature := status["featureSummaries"].([]any)[0].(map[string]any)
+	feature["status"] = "Removing"
+	if LatestDrifts(summary)["Helm"].Queued {
+		t.Fatal("release being removed")
+	}
+	feature["status"] = "Provisioned"
+	release["status"] = "Conflict"
+	if LatestDrifts(summary)["Helm"].Queued {
+		t.Fatal("unmanaged release")
+	}
+}
+
 func TestLimitedRollout(t *testing.T) {
 	profile, summary, cluster := resultFixture(t)
 	east := resourceid.NewRef(ClusterGroup, cluster.GetKind(), "ns", "east")
@@ -314,6 +482,43 @@ func TestLimitedRollout(t *testing.T) {
 		t.Fatal(rows)
 	}
 	if got := ResultsFor(profile, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, nil, nil); got.Rollout == nil || got.Rollout.Updating != 1 || got.Rollout.Waiting != 1 || got.Rollout.Message == "" {
+		t.Fatal(got.Rollout)
+	}
+	status["failedClusters"] = []any{map[string]any{"clusterRef": map[string]any{"kind": "SveltosCluster", "namespace": "ns", "name": "west"}, "failureMessage": "denied"}}
+	next["kind"] = "SveltosCluster"
+	if got := read(summary); got.Rollout.Waiting != 1 || got.Rollout.Updating != 1 || got.Rollout.Message != "" || got.Rows[1].State != "Failed" || got.Rows[1].RolloutNote != "" || strings.Contains(got.Rows[1].Reason, "Waiting") {
+		t.Fatal(got.Rows, got.Rollout)
+	}
+	delete(status, "failedClusters")
+	next["kind"] = "Cluster"
+	capi := resourceid.NewRef("cluster.x-k8s.io", "Cluster", "ns", "west")
+	c := cluster.DeepCopy()
+	c.SetKind("Cluster")
+	c.SetName("west")
+	c.SetAPIVersion("cluster.x-k8s.io/v1beta2")
+	clusters[capi] = c
+	c.Object["status"] = map[string]any{}
+	if got := read(summary); got.Rollout.Message != "" || got.Rollout.Waiting != 1 {
+		t.Fatal(got.Rollout)
+	}
+	c.Object["status"] = map[string]any{"initialization": map[string]any{"controlPlaneInitialized": false}}
+	if got := read(summary); got.Rollout.Message != "" || got.Rollout.Waiting != 1 {
+		t.Fatal(got.Rollout)
+	}
+	c.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "ControlPlaneInitialized", "status": "True"}}}
+	if got := read(summary); got.Rollout.Message == "" {
+		t.Fatal(got.Rollout)
+	}
+	delete(clusters, capi)
+	next["kind"] = "SveltosCluster"
+	for _, registration := range []map[string]any{{"ready": false}, {}, {"failureMessage": "missing secret"}} {
+		clusters[west].Object["status"] = registration
+		if got := read(summary); got.Rollout.Message != "" || got.Rollout.Waiting != 1 {
+			t.Fatal(got.Rollout)
+		}
+	}
+	clusters[west].Object["status"] = map[string]any{"ready": true, "connectionStatus": "Down"}
+	if got := read(summary); got.Rollout.Message != "" {
 		t.Fatal(got.Rollout)
 	}
 	clusters[west].Object["spec"] = map[string]any{"pullMode": true}
@@ -688,7 +893,7 @@ func TestNamespacedResumeComparison(t *testing.T) {
 	r := newResumeChanges(page)
 	summary := targetingObject(t, ConfigGroup, "ClusterSummary", "team/item", `{"spec":{"clusterProfileSpec":{"clusterSelector":{},"helmCharts":[{"releaseNamespace":"apps","valuesFrom":[{"name":"values","namespace":"team"}]}]}}}`)
 	r.collect(resourceid.Ref{}, summary)
-	r.finish(nil, nil)
+	r.finish(nil, nil, nil)
 	if len(r.ChangedFields)+len(r.Pending) != 0 {
 		t.Fatal(r.ResumePreview)
 	}
@@ -719,7 +924,7 @@ func TestResumeRemovals(t *testing.T) {
 		}},
 	}
 	review.collect(resourceid.Ref{Namespace: "lab", Name: "b"}, other)
-	review.finish(nil, nil)
+	review.finish(nil, nil, nil)
 	if len(review.Removals) != 3 || !review.Removals[0].Local || len(review.Pending) != 1 || review.Pending[0].Name != "new" || review.Pending[0].Clusters != 1 {
 		t.Fatal(review.ResumePreview)
 	}
@@ -744,7 +949,7 @@ func TestOneTimeResume(t *testing.T) {
 }`)
 	r := newResumeChanges(page)
 	r.collect(resourceid.Ref{}, summary)
-	r.finish(nil, nil)
+	r.finish(nil, nil, nil)
 	if len(r.Pending) != 1 || len(r.Removals) != 0 {
 		t.Fatal(r.ResumePreview)
 	}
@@ -766,21 +971,21 @@ func TestResumeReleaseIdentity(t *testing.T) {
 	for _, name := range []string{"a", "b"} {
 		review.collect(resourceid.Ref{Namespace: "lab", Name: name}, summary)
 	}
-	review.finish(nil, nil)
+	review.finish(nil, nil, nil)
 	if len(review.Pending) != 0 || len(review.Removals) != 2 || review.Removals[0].Clusters != 2 || review.Removals[1].Clusters != 2 {
 		t.Fatal(review.ResumePreview)
 	}
 	page.Object["spec"] = map[string]any{"helmCharts": []any{map[string]any{"releaseName": "{{ .Cluster.metadata.name }}"}}}
 	uncertain := newResumeChanges(page)
 	uncertain.collect(resourceid.Ref{}, summary)
-	uncertain.finish(nil, nil)
+	uncertain.finish(nil, nil, nil)
 	if !uncertain.ComparisonIncomplete || len(uncertain.Removals) != 2 {
 		t.Fatal(uncertain.ResumePreview)
 	}
 	summary.Object["status"] = map[string]any{}
 	unreported := newResumeChanges(page)
 	unreported.collect(resourceid.Ref{}, summary)
-	unreported.finish(nil, nil)
+	unreported.finish(nil, nil, nil)
 	if !unreported.ComparisonIncomplete || len(unreported.Removals) != 1 || unreported.Removals[0].Name != "catalog" {
 		t.Fatal(unreported.ResumePreview)
 	}
@@ -797,7 +1002,7 @@ func TestResumeUninstallsReleaseItNeverInstalled(t *testing.T) {
  ]}}}`)
 	r := newResumeChanges(page)
 	r.collect(resourceid.Ref{Namespace: "lab", Name: "a"}, summary)
-	r.finish(nil, nil)
+	r.finish(nil, nil, nil)
 	if len(r.Removals) != 1 || r.Removals[0].Name != "legacy" {
 		t.Fatal(r.ResumePreview)
 	}
@@ -818,7 +1023,7 @@ func TestUneditedTemplatesCompare(t *testing.T) {
   ]}]}}`)
 		r := newResumeChanges(page)
 		r.collect(resourceid.Ref{Namespace: "lab", Name: "a"}, summary)
-		r.finish(nil, nil)
+		r.finish(nil, nil, nil)
 		return r
 	}
 	same := review("")
@@ -843,7 +1048,7 @@ func TestResumeCountsOmittedRemovalsApart(t *testing.T) {
 		}
 	}
 	r.add(PendingChange{FeatureID: "Resources"}, resourceid.Ref{})
-	r.finish(nil, nil)
+	r.finish(nil, nil, nil)
 	if len(r.Removals) != previewLimit || r.OmittedRemovals != 5 || r.OmittedChanges != 1 {
 		t.Fatal(len(r.Removals), r.OmittedRemovals, r.OmittedChanges)
 	}

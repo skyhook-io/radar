@@ -91,7 +91,7 @@ export function SveltosResume({ preview, spec, dialog = false, summarized = fals
     {preview.truncated && <p>Some changes couldn’t be listed.</p>}
     {once && <p>OneTime can retry all features if any are unfinished.</p>}
     {dry ? !summarized && <p>DryRun refreshes previews only.</p> : <p>
-      {pending.length === 0 && !removals.length && 'No source changes recorded here. '}
+      {pending.length === 0 && !removals.length && !unreadable && 'No source changes recorded here. '}
       Sveltos can miss changes or take a few seconds to report them.
     </p>}
   </div>
