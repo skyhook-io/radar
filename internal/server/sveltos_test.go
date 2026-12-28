@@ -266,6 +266,26 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 			if rows[0].OutsideMatch || rows[1].OutsideMatch != allowed || strings.Contains(rows[0].Reason, "couldn’t check") == allowed {
 				t.Fatalf("allowed=%v: %+v", allowed, rows)
 			}
+			detail := s.readSveltos(req, []*unstructured.Unstructured{cluster}, true)
+			waiting := success.DeepCopy()
+			waiting.SetName("waiting")
+			waiting.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: owner.GetAPIVersion(), Kind: "ClusterProfile", Name: "app", UID: "app"}})
+			waiting.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"dependsOn": []any{"base"}}
+			waiting.Object["status"] = map[string]any{"dependencies": "ClusterProfile base is a dependency and it is not fully deployed yet"}
+			detail.summaries = append(detail.summaries, waiting)
+			found := false
+			for _, row := range detail.Results(cluster).Rows {
+				if row.Target.Name != "app" {
+					continue
+				}
+				found = true
+				if (len(row.Blockers) > 0) != allowed || allowed && (row.Blockers[0].ClusterSummary == nil || row.Blockers[0].ClusterSummary.Name != "recorded") {
+					t.Fatalf("allowed=%v: %+v", allowed, row)
+				}
+			}
+			if !found {
+				t.Fatal("waiting row missing")
+			}
 		}
 	})
 	k8s.ForceNamespaceScope = true

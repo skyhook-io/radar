@@ -129,20 +129,16 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 	}
 	summaries := list("clustersummaries", sveltos.ConfigGroup, namespaces)
 	if detail || reverse {
-		var owners, groups []*unstructured.Unstructured
-		if reverse || pages[0].GetKind() == "Profile" {
-			owners = list("profiles", sveltos.ConfigGroup, namespaces)
-			if detail {
-				groups = list("sets", sveltos.ClusterGroup, namespaces)
-			}
+		var groups []*unstructured.Unstructured
+		owners := list("profiles", sveltos.ConfigGroup, namespaces)
+		if detail && (reverse || pages[0].GetKind() == "Profile") {
+			groups = list("sets", sveltos.ClusterGroup, namespaces)
 		}
-		if reverse || pages[0].GetKind() == "ClusterProfile" {
-			if canGet("clusterprofiles", sveltos.ConfigGroup) {
-				owners = append(owners, list("clusterprofiles", sveltos.ConfigGroup, nil)...)
-			}
-			if detail && canGet("clustersets", sveltos.ClusterGroup) {
-				groups = append(groups, list("clustersets", sveltos.ClusterGroup, nil)...)
-			}
+		if canGet("clusterprofiles", sveltos.ConfigGroup) {
+			owners = append(owners, list("clusterprofiles", sveltos.ConfigGroup, nil)...)
+		}
+		if detail && (reverse || pages[0].GetKind() == "ClusterProfile") && canGet("clustersets", sveltos.ClusterGroup) {
+			groups = append(groups, list("clustersets", sveltos.ClusterGroup, nil)...)
 		}
 		for _, p := range owners {
 			profiles[p.GetUID()] = p

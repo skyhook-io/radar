@@ -122,14 +122,15 @@ describe('Sveltos resource details', () => {
     expect(html).toContain(state)
   })
 
-  it('folds even failures after ten and excludes former matches from cluster counts', () => {
+  it('pages even failures after 25 and excludes former matches from cluster counts', () => {
     const data = { metadata, apiVersion: lib + '/v1beta1', kind: 'SveltosCluster' }
-    const rows = Array.from({ length: 13 }, (_, i) => ({
-      target: { name: 'base-' + i, kind: 'ClusterProfile', namespace: '' }, state: 'Failed', outsideMatch: i === 12,
+    const rows = Array.from({ length: 28 }, (_, i) => ({
+      target: { name: 'base-' + i, kind: 'ClusterProfile', namespace: '' }, state: 'Failed', outsideMatch: i === 27,
     }))
     const html = render('sveltosclusters', data, { state: 'Connected', results: { rows } })
-    expect(html).toContain('12 failed')
-    expect(html).toContain('Show 2 more')
+    expect(html).toContain('Failed</span>')
+    expect(html).toContain('1–25 of 27')
+    expect(html).not.toContain('base-25')
     expect(html).toContain('Profiles that no longer match this cluster')
   })
 
@@ -406,6 +407,10 @@ describe('Sveltos resource details', () => {
       const html = render('clustersummaries', data, facts, expanded)
       for (const text of ['apps/shop', 'ClusterSummary blue managing it', 'cannot manage chart', 'Waiting on database', 'Profile owner', 'fleet/east']) expect(html).toContain(text)
     }
+    const preview = { ...data, spec: { ...data.spec, clusterProfileSpec: { syncMode: 'DryRun' } } }
+    const failed = render('clustersummaries', preview, { ...facts, state: 'Dry run failed' })
+    expect(failed).toContain('cannot manage chart')
+    expect(failed).not.toContain('ClusterSummary blue managing it')
     expect(getResourceStatus('clustersummaries', data, facts)?.text).toBe('In conflict')
     expect(getCellFilterValue(data, 'sveltosFeatures', 'clustersummaries')).toBe('Helm: Failed')
     expect(render('clustersummaries', data)).not.toContain('Delivery')
@@ -681,12 +686,14 @@ describe('Sveltos installation records', () => {
   it('bounds the first page and skips empty owners', () => {
     const many = Array.from({ length: 500 }, (_, i) => ({ ...local, name: 'obj-' + i }))
     const html = detail('Delivered', {}, { ...status, profileResources: [{ profileName: 'base', Features: [{ resources: many }] }] })
-    expect(html).toContain('Show 490 more')
+    expect(html).toContain('1–25 of 500')
+    expect(html.match(/<li[ >]/g)).toHaveLength(25)
+    expect(html).toContain('obj-24<')
+    expect(html).not.toContain('obj-25<')
     expect(html).not.toContain('obj-499')
     const page = render('clusterconfigurations', { kind: 'ClusterConfiguration', metadata, apiVersion, status })
     expect(getResourceStatus('clusterconfigurations', { kind: 'ClusterConfiguration', apiVersion, status })).toBeNull()
-    expect(page).toContain('ClusterProfile base · 1 object')
-    expect(page).toContain('Profile base · 1 Helm release')
+    expect(page).toMatch(/ClusterProfile base[^]*?1 object[^]*?Profile base[^]*?1 Helm release/)
     expect(page).not.toMatch(/gone|Profile empty/)
   })
 
@@ -701,4 +708,31 @@ describe('Sveltos installation records', () => {
     expect(html.match(/recorded · list may be incomplete/g)).toHaveLength(1)
     expect(html).not.toContain('ops/settings')
   })
+})
+
+it('shows remaining cleanup and the recorded delay without claiming a release is still installed', () => {
+  const data = { kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata: { ...metadata, deletionTimestamp: '2026-03-12T01:00:00Z' },
+    spec: { clusterProfileSpec: { stopMatchingBehavior: 'WithdrawPolicies' } },
+    status: { featureSummaries: [{ featureID: 'Helm', status: 'Removing', failureMessage: 'hook timed out' }, { featureID: 'Resources', status: 'Removed' }],
+      helmReleaseSummaries: ['Managing', 'Conflict'].map((status, i) => ({ status, releaseNamespace: 'store', releaseName: i ? 'other' : 'api' })) } }
+  const html = render('clustersummaries', data, { state: 'Cleaning up', features: { Resources: 'Removed', Helm: 'Removing' },
+    dependencies: 'web still depends on this profile and has not been removed yet' })
+  expect(html).toContain('Waiting for cleanup · Helm')
+  expect(html).not.toContain('Waiting for cleanup · Resources')
+  expect(html).toContain('store/api')
+  expect(html).not.toContain('store/other')
+  expect(html).toContain('hook timed out')
+  for (const state of ['Blocked', 'Failed', 'Provisioned']) {
+    const stale = { ...data, status: { ...data.status, helmReleaseSummaries: [{ status: 'Managing', releaseNamespace: 'store', releaseName: 'api', failureMessage: 'old upgrade error' }] } }
+    const cleanup = render('clustersummaries', stale, { state: 'Cleaning up', features: { Helm: state } })
+    expect(cleanup).toContain('store/api')
+    expect(cleanup).not.toContain('old upgrade error')
+    expect(cleanup).not.toContain('Reconciliation failed')
+  }
+  expect(html).toContain('web still depends')
+  const removed = { ...data, status: { ...data.status, featureSummaries: [{ featureID: 'Helm', status: 'Removed' }] } }
+  expect(render('clustersummaries', removed, { state: 'Cleaning up', features: { Helm: 'Removed' } })).not.toContain('store/api')
+  const retained = { ...data, spec: { clusterProfileSpec: { stopMatchingBehavior: 'LeavePolicies' } } }
+  expect(render('clustersummaries', retained, { state: 'Cleaning up', paused: true, features: { Helm: 'Removing' } })).toContain('keep resources that are still in the profile')
+  expect(render('clustersummaries', { ...data, metadata }, { state: 'Delivered' })).not.toContain('Waiting for cleanup')
 })
