@@ -721,7 +721,9 @@ Saving replaces the affected integration on the current connection and cancels i
 
 Prometheus discovery probes candidate Service addresses directly first. If none answers,
 Radar tries each candidate through the Kubernetes API server’s service proxy, using the
-same Kubernetes credentials as its other API calls. This path needs `create` on
+same Kubernetes credentials as its other API calls. Candidate enumeration still uses
+Radar’s existing Service discovery (`list` Services, or its Service cache). The proxy
+path needs `create` on
 `services/proxy` in the Prometheus Service’s namespace; it works without `get` on
 `services/proxy` or `create pods/portforward`. PromQL instant and range queries are sent
 as POST forms through the proxy. Other Prometheus GET endpoints, such as label metadata
