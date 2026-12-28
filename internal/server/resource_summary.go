@@ -7,7 +7,19 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/prune"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
+
+var sveltosProfileStrip = prune.Profile{
+	Drop: [][]string{{"metadata", "managedFields"}, {"metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration"},
+		{"spec", "patches"}, {"spec", "patchesFrom"}, {"spec", "extraAnnotations"}, {"spec", "validateHealths"},
+		{"status", "updatedClusters"}, {"status", "updatingClusters"},
+	},
+	ElementDrops: []prune.ElementDrop{
+		{Path: []string{"spec", "helmCharts"}, Keys: []string{"values", "valuesFrom", "patches", "registryCredentialsConfig"}},
+		{Path: []string{"spec", "kustomizationRefs"}, Keys: []string{"values", "valuesFrom", "patches"}},
+	},
+}
 
 // Summary strip profiles for ?include=summary on the resource list endpoint.
 // GitOps CRs carry heavy subtrees (Argo status.resources / history /
@@ -26,6 +38,8 @@ import (
 // pkg/prune. pkg/ai/context prunes the same way for a different policy
 // (token budget); see that package before inventing a third mechanism.
 var summaryStripProfiles = map[string]prune.Profile{
+	sveltos.ConfigGroup + "/Profile":        sveltosProfileStrip,
+	sveltos.ConfigGroup + "/ClusterProfile": sveltosProfileStrip,
 	"argoproj.io/Application": {
 		Drop: [][]string{
 			{"metadata", "managedFields"},

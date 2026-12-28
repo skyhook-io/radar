@@ -545,7 +545,7 @@ function emptyHeadline(view: VulnerabilityView, filtered: boolean, data: Vulnera
   return `No CVEs reported for the ${s.imagesScanned} scanned ${s.imagesScanned === 1 ? 'image' : 'images'} that run`
 }
 
-const OWNER_LOOKS_FOR = 'It looks for a Helm release, an Argo CD or Flux app, or a team label on the workload or its namespace.'
+const OWNER_LOOKS_FOR = 'It looks for a Sveltos profile, a Helm release, an Argo CD or Flux app, or a team label on the workload or its namespace.'
 
 const NO_OWNER = {
   hint: 'none found',

@@ -3,7 +3,7 @@
 // the switchover dialog share. Each sub-read carries its own state: a denied or
 // unavailable source is "unknown", never none or healthy.
 
-import { formatAge, type HealthLevel } from '../resources/resource-utils'
+import { formatAge, type HealthLevel } from '../resources/resource-primitives'
 import { formatGrant, type Grant } from '../../utils/grant'
 import { CNPG_PROMETHEUS_NOT_CONNECTED, cnpgFormatLag, cnpgLagTone, cnpgReplicationTone, type CNPGFleetRow } from './workspace'
 import { type Fact } from '../facts'

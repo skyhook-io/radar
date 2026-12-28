@@ -109,6 +109,8 @@ describe('PodRenderer completed readiness conditions', () => {
   })
 })
 
+const NOTHING_SET = 'with no probes, hooks, or security context set on this container.'
+
 describe('Kubernetes 1.38 Beta Pod spec helpers', () => {
   it('formats HTTP2 (h2c) and gRPC TLS probes while keeping HTTP1 and defaults unchanged', () => {
     expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz', protocol: 'HTTP2' } })?.action).toBe('HTTP (HTTP/2 h2c) :8080/healthz')
@@ -117,6 +119,11 @@ describe('Kubernetes 1.38 Beta Pod spec helpers', () => {
     expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz' } })?.action).toBe('HTTP :8080/healthz')
     expect(formatProbeSummary('Liveness', { grpc: { port: 50051, service: 'health', mode: 'TLS' } })?.action).toBe('gRPC (TLS) :50051/health')
     expect(formatProbeSummary('Liveness', { grpc: { port: 50051, mode: 'Plaintext' } })?.action).toBe('gRPC :50051')
+  })
+
+  it('names the host a probe calls when it is not the Pod itself', () => {
+    expect(formatProbeSummary('Readiness', { httpGet: { host: '127.0.0.1', port: 9879, path: '/healthz' } })?.action).toBe('HTTP 127.0.0.1:9879/healthz')
+    expect(formatProbeSummary('Liveness', { tcpSocket: { host: '::1', port: 9000 } })?.action).toBe('TCP [::1]:9000')
   })
 
   it('formats emptyDir.mode as octal permissions', () => {
@@ -140,8 +147,63 @@ describe('Kubernetes 1.38 Beta Pod spec helpers', () => {
     )
     expect(html).toContain('Stop signal:')
     expect(html).toContain('SIGQUIT')
-    expect(html).not.toContain('Uses image defaults')
+    expect(html).not.toContain(NOTHING_SET)
   })
+})
+
+function renderContainerSpecs(container: object) {
+  return renderToString(
+    <PodContainerSpecsSection data={{ spec: { containers: [{ name: 'app', image: 'nginx', ...container }] } }} />,
+  ).replaceAll('<!-- -->', '')
+}
+
+describe('container lifecycle hooks', () => {
+  it.each([
+    [{ exec: { command: ['sh', '-c', 'nginx -s quit'] } }, 'Exec sh -c nginx -s quit'],
+    [{ httpGet: { port: 'admin', path: '/drain', scheme: 'HTTP' } }, 'HTTP :admin/drain'],
+    [{ httpGet: { host: 'lb.example.com', port: 443, path: '/drain', scheme: 'HTTPS' } }, 'HTTPS lb.example.com:443/drain'],
+    [{ httpGet: { host: '::1', port: 9879, path: '/healthz' } }, 'HTTP [::1]:9879/healthz'],
+    [{ tcpSocket: { port: 9000 } }, 'TCP :9000'],
+    [{ tcpSocket: { host: '10.0.0.1', port: 9000 } }, 'TCP 10.0.0.1:9000'],
+    [{ sleep: { seconds: 15 } }, 'Sleep 15s'],
+    [{ sleep: { seconds: 0 } }, 'Sleep 0s'],
+  ])('describes the action of %j', (handler, action) => {
+    for (const hook of ['postStart', 'preStop']) {
+      const html = renderContainerSpecs({ lifecycle: { [hook]: handler } })
+      expect(html).toContain(`${hook} hook: </span><code class="font-mono">${action}</code>`)
+      expect(html).not.toContain(NOTHING_SET)
+    }
+  })
+
+  it('keeps the line breaks of a multi-line script', () => {
+    const html = renderContainerSpecs({ lifecycle: { preStop: { exec: { command: ['sh', '-c', '# drain\nsleep 2\n'] } } } })
+    expect(html).toMatch(/<div class="[^"]*whitespace-pre-wrap[^"]*"><span[^>]*>preStop hook: <\/span><code[^>]*>Exec sh -c # drain\nsleep 2\n<\/code>/)
+  })
+})
+
+describe('container with nothing set', () => {
+  it.each([
+    ['a bare container', {}],
+    ['empty objects', { lifecycle: {}, securityContext: {}, command: [], args: [] }],
+  ])('says so for %s', (_, container) => {
+    expect(renderContainerSpecs(container)).toContain(NOTHING_SET)
+  })
+
+  it.each([
+    ['a command', { command: ['sh'] }],
+    ['args', { args: ['--debug'] }],
+    ['a working directory', { workingDir: '/srv' }],
+    ['a probe', { startupProbe: { tcpSocket: { port: 80 } } }],
+    ['a displayed security field', { securityContext: { runAsUser: 0 } }],
+    ['a security field the card does not show', { securityContext: { appArmorProfile: { type: 'RuntimeDefault' } } }],
+    ['a security field explicitly turned off', { securityContext: { privileged: false } }],
+  ])('does not say so with %s', (_, container) => {
+    expect(renderContainerSpecs(container)).not.toContain(NOTHING_SET)
+  })
+})
+
+it('shows a container seccomp profile with the Pod-level wording', () => {
+  expect(renderContainerSpecs({ securityContext: { seccompProfile: { type: 'RuntimeDefault' } } })).toContain('seccomp=RuntimeDefault')
 })
 
 describe('PodRenderer envFrom expansion', () => {

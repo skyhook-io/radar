@@ -11,7 +11,7 @@ describe('node lifecycle shared Go/TS scenarios', () => {
     it(vector.name, () => {
       expect(getNodeLifecycle(vector.node, Date.parse(fixture.now))).toEqual({
         label: vector.label, level: vector.level, readinessFailed: vector.readinessFailed, delayed: vector.delayed,
-        removing: vector.removing, actor: vector.actor, startedAt: vector.startedAt ? Date.parse(vector.startedAt) : undefined, problems: vector.problems,
+        removing: vector.removing, actor: vector.actor, pending: vector.pending, startedAt: vector.startedAt ? Date.parse(vector.startedAt) : undefined, problems: vector.problems,
       })
     })
   }

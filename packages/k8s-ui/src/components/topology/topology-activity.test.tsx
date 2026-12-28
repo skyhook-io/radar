@@ -40,7 +40,7 @@ describe('topology activity sync without a layout', () => {
   const ks = (inFlight?: object) => node('ks', inFlight ? { inFlight } : {})
 
   it('marches an ownership edge out of a working node, and stops it in place', () => {
-    const edges = buildEdges([{ id: 'e', source: 'ks', target: 'web', type: 'manages' }], new Set(), new Map(), 'none', false, undefined, 2, undefined, false, [ks({ since }), node('web', {})])
+    const edges = buildEdges([{ id: 'e', source: 'ks', target: 'web', type: 'manages' }], new Set(), new Map(), 'none', undefined, 2, undefined, false, [ks({ since }), node('web', {})])
     expect(edges[0]).toMatchObject({ animated: true })
     const stopped = refreshManagesEdges(edges, new Set())
     expect(stopped[0]).toMatchObject({ animated: false })
@@ -49,7 +49,7 @@ describe('topology activity sync without a layout', () => {
 
   it('keeps a routed ownership edge on its route while it marches and after it stops', () => {
     const route = { points: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }
-    const edges = buildEdges([{ id: 'e', source: 'ks', target: 'web', type: 'manages' }], new Set(), new Map(), 'none', false, undefined, 2, undefined, false, [ks({ since }), node('web', {})], new Map([['e', route]]))
+    const edges = buildEdges([{ id: 'e', source: 'ks', target: 'web', type: 'manages' }], new Set(), new Map(), 'none', undefined, 2, undefined, false, [ks({ since }), node('web', {})], new Map([['e', route]]))
     expect(edges[0]).toMatchObject({ type: 'elkRouted', animated: true, data: { route } })
     expect(refreshManagesEdges(edges, new Set())[0]).toMatchObject({ animated: false, data: { route } })
   })
@@ -61,7 +61,7 @@ describe('topology activity sync without a layout', () => {
       { id: 'a', source: 'ks2', target: 'web', type: 'manages' as const },
       { id: 'b', source: 'ks', target: 'web', type: 'manages' as const },
     ]
-    const edges = buildEdges(topologyEdges, new Set(['group-namespace-flux-system']), groupMap, 'namespace', false, nodeToGroup, 3, undefined, false, [ks({ since }), node('ks2', {}), node('web', {})])
+    const edges = buildEdges(topologyEdges, new Set(['group-namespace-flux-system']), groupMap, 'namespace', nodeToGroup, 3, undefined, false, [ks({ since }), node('ks2', {}), node('web', {})])
     expect(edges).toHaveLength(1)
     expect(edges[0]).toMatchObject({ source: 'group-namespace-flux-system', animated: true })
     // Still reconciling on the next activity update: the edge keeps marching.

@@ -87,6 +87,10 @@ func (s *Server) canReadSubresourceDecision(r *http.Request, group, resource, su
 	if user == nil {
 		return true, true
 	}
+	// Blocked namespaces refuse these whatever Kubernetes allows.
+	if _, refused := k8s.BlockedRefusal(user, namespace, verb, group, resource, subresource, ""); refused {
+		return false, true
+	}
 	client := k8s.BoundOrCurrent(r.Context()).Client()
 	if client == nil {
 		return false, false

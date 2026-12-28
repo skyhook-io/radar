@@ -81,7 +81,8 @@ CMD ["--no-browser"]
 
 # =============================================================================
 # Stage 3b: Release build - uses pre-built binaries from goreleaser
-# Much faster for multi-arch since no QEMU compilation needed
+# Both release workflows skip QEMU. Keep this stage independent of the
+# builders above and avoid RUN instructions that execute target binaries.
 # Requires: radar-amd64 and radar-arm64 in build context
 # =============================================================================
 FROM gcr.io/distroless/static-debian12:nonroot AS release

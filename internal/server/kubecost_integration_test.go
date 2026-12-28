@@ -111,6 +111,50 @@ func TestSaveSameKubecostConfigReplacesMemberInBackoff(t *testing.T) {
 	}
 }
 
+func TestApplyCostSourceRejectsAPIKeyWithoutURL(t *testing.T) {
+	s := setupKubecostIntegrationTest(t)
+	for _, body := range []string{
+		`{"source":"kubecost","apiKey":"secret-api-key"}`,
+		`{"source":"auto","apiKey":"secret-api-key"}`,
+		`{"source":"prometheus","apiKey":"secret-api-key"}`,
+		`{"source":"kubecost","url":"   ","apiKey":"secret-api-key"}`,
+	} {
+		req := httptest.NewRequest(http.MethodPut, "/api/integrations/cost", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		s.handleApplyCostSource(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("body %s: status = %d, want 400; resp = %s", body, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "explicit Aggregator URL") {
+			t.Fatalf("body %s: resp = %s, want explicit Aggregator URL guidance", body, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "secret-api-key") {
+			t.Fatalf("body %s: response echoed API key: %s", body, rec.Body.String())
+		}
+		if saved := config.Load(); saved.KubecostURL != "" || saved.KubecostAPIKey != "" {
+			t.Fatalf("rejected credentials were persisted: %#v", saved)
+		}
+	}
+
+	// Re-submitting an empty URL while retaining a legacy URL-less API key must
+	// also reject without modifying the persisted config.
+	if _, err := config.Update(func(c *config.Config) {
+		c.CostSource = "kubecost"
+		c.KubecostURL = ""
+		c.KubecostAPIKey = "saved-key"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.handleApplyCostSource(rec, httptest.NewRequest(http.MethodPut, "/api/integrations/cost", strings.NewReader(`{"source":"kubecost","url":""}`)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "explicit Aggregator URL") {
+		t.Fatalf("empty URL with retained legacy key: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if saved := config.Load(); saved.KubecostURL != "" || saved.KubecostAPIKey != "saved-key" {
+		t.Fatalf("persisted config changed after rejected empty-URL save: %#v", saved)
+	}
+}
+
 func TestApplyCostSourceRejectsCredentialBearingURL(t *testing.T) {
 	s := setupKubecostIntegrationTest(t)
 	req := httptest.NewRequest(http.MethodPut, "/api/integrations/cost", strings.NewReader(`{"source":"kubecost","url":"https://user:secret@cost.example.com"}`))
@@ -280,10 +324,147 @@ func TestKubecostConnectionGuidanceUsesTypedErrors(t *testing.T) {
 	if got := kubecostConnectionGuidance(fallbackNoData, false); !strings.Contains(got, "no allocation data") {
 		t.Fatalf("fallback no-data guidance = %q", got)
 	}
+	if got := kubecostConnectionGuidance(pkgopencost.ErrAPIKeyRequiresURL, true); !strings.Contains(got, "explicit Aggregator URL") {
+		t.Fatalf("API-key-requires-URL guidance = %q", got)
+	}
 	if got := kubecostConnectionGuidance(internalopencost.ErrKubecostContextMismatch, false); !strings.Contains(got, "not bound to the current kubeconfig context") {
 		t.Fatalf("context mismatch guidance = %q", got)
 	}
 	if got := kubecostConnectionGuidance(internalopencost.ErrNoCostSource, false); !strings.Contains(got, "No compatible cost source") {
 		t.Fatalf("no-source guidance = %q", got)
+	}
+}
+
+func TestApplyCostSourceRetainedKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, previous, destination, keyEdit string
+		wantStatus                                   int
+		wantKey                                      string
+	}{
+		{"new server", "kubecost", "https://old.example", "/model", "", 400, "saved-key"},
+		{"new fallback server", "auto", "https://old.example", "/model", "", 400, "saved-key"},
+		{"legacy key needs replacement", "kubecost", "", "/model", "", 400, "saved-key"},
+		{"cleared URL", "kubecost", "https://old.example", "", "", 400, "saved-key"},
+		{"switch source and clear URL", "prometheus", "https://old.example", "", "", 400, "saved-key"},
+		{"same server path", "kubecost", "/old", "/model", "", 200, "saved-key"},
+		{"new key", "kubecost", "https://old.example", "/model", `,"apiKey":"replacement"`, 200, "replacement"},
+		{"explicit removal", "kubecost", "https://old.example", "/model", `,"apiKey":""`, 200, ""},
+		{"switch source only", "prometheus", "/model", "/model", "", 200, "saved-key"},
+		{"inactive legacy key", "prometheus", "", "", "", 200, "saved-key"},
+		{"clear both while switching", "prometheus", "/model", "", `,"apiKey":""`, 200, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := setupKubecostIntegrationTest(t)
+			var hits atomic.Int32
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				if r.Header.Get("X-API-KEY") != tc.wantKey {
+					t.Error("unexpected credential on Kubecost request")
+				}
+				_, _ = w.Write([]byte(`{"code":200,"data":[{"prod-a":{"properties":{"cluster":"prod-a"}}}]}`))
+			}))
+			defer backend.Close()
+			previous, next := tc.previous, tc.destination
+			if strings.HasPrefix(previous, "/") {
+				previous = backend.URL + previous
+			}
+			if next != "" {
+				next = backend.URL + next
+			}
+			if _, err := config.Update(func(c *config.Config) {
+				c.CostSource = "kubecost"
+				c.KubecostURL, c.KubecostAPIKey = previous, "saved-key"
+			}); err != nil {
+				t.Fatal(err)
+			}
+			body := fmt.Sprintf(`{"source":%q,"url":%q,"clusterId":"prod-a"%s}`, tc.source, next, tc.keyEdit)
+			rec := httptest.NewRecorder()
+			s.handleApplyCostSource(rec, httptest.NewRequest(http.MethodPut, "/api/integrations/cost", strings.NewReader(body)))
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantStatus == http.StatusBadRequest {
+				if hits.Load() != 0 || !strings.Contains(rec.Body.String(), "API key") {
+					t.Fatalf("expected actionable refusal without probe, got %d requests and %s", hits.Load(), rec.Body.String())
+				}
+				next = previous
+			} else if tc.source == "kubecost" && hits.Load() == 0 {
+				t.Fatal("no Kubecost probe")
+			}
+			saved := config.Load()
+			if saved.KubecostURL != next || saved.KubecostAPIKey != tc.wantKey {
+				t.Fatal("wrong saved endpoint or key")
+			}
+		})
+	}
+}
+
+func TestApplyCostSourceOmittedURLWithSavedKey(t *testing.T) {
+	s := setupKubecostIntegrationTest(t)
+	if _, err := config.Update(func(c *config.Config) {
+		c.CostSource = "kubecost"
+		c.KubecostURL, c.KubecostAPIKey = "https://cost.example", "saved-key"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/integrations/cost", strings.NewReader(`{"source":"prometheus"}`))
+	s.handleApplyCostSource(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "URL unchanged") {
+		t.Fatalf("missing URL guidance: %d %s", rec.Code, rec.Body.String())
+	}
+	saved := config.Load()
+	if saved.CostSource != "kubecost" || saved.KubecostURL != "https://cost.example" || saved.KubecostAPIKey != "saved-key" {
+		t.Fatal("omitting the URL changed saved settings")
+	}
+}
+
+func TestApplyCostSourceRejectsInvalidKeyBeforeSourceSelection(t *testing.T) {
+	var calls atomic.Int32
+	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1,"1"]}]}}`))
+	}))
+	defer metrics.Close()
+	cost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"code":200,"data":[{"prod-a":{"properties":{"cluster":"prod-a"}}}]}`))
+	}))
+	defer cost.Close()
+	s := setupKubecostIntegrationTest(t)
+	editTestIntegrations(t, s, func(v *connectionruntime.Settings) { v.SetMetrics(prom.Connection{URL: metrics.URL}) })
+	for _, source := range []string{"auto", "prometheus", "kubecost"} {
+		body := fmt.Sprintf(`{"source":%q,"url":%q,"clusterId":"prod-a","apiKey":"fixture\n"}`, source, cost.URL)
+		rec := httptest.NewRecorder()
+		s.handleApplyCostSource(rec, httptest.NewRequest(http.MethodPut, "/api/integrations/cost", strings.NewReader(body)))
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "line breaks") || strings.Contains(rec.Body.String(), "fixture") || config.Load().KubecostAPIKey != "" {
+			t.Fatalf("%s: expected invalid key refusal without saving or echoing the value, got %d", source, rec.Code)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("invalid key caused a backend probe")
+	}
+}
+
+func TestApplyCostSourceClusterFilterReplacement(t *testing.T) {
+	for _, tc := range []struct{ name, suffix, wantID string }{{"omitted", "", ""}, {"cleared", `,"clusterId":""`, ""}, {"preserved", `,"clusterId":"chosen"`, "chosen"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := setupKubecostIntegrationTest(t)
+			if _, err := config.Update(func(c *config.Config) {
+				c.CostSource = "kubecost"
+				c.KubecostURL = "https://cost.example"
+				c.KubecostClusterID = "chosen"
+				c.KubecostAPIKey = "fixture"
+			}); err != nil {
+				t.Fatal(err)
+			}
+			body := `{"source":"prometheus","url":"https://cost.example"` + tc.suffix + "}"
+			rec := httptest.NewRecorder()
+			s.handleApplyCostSource(rec, httptest.NewRequest(http.MethodPut, "/api/integrations/cost", strings.NewReader(body)))
+			saved := config.Load()
+			if rec.Code != 200 || saved.KubecostClusterID != tc.wantID || saved.KubecostAPIKey != "fixture" {
+				t.Error("wrong cluster filter or credential after switch")
+			}
+		})
 	}
 }

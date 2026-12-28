@@ -451,8 +451,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			case issues.EvidenceWithheld, issues.EvidenceExpected:
 				continue
 			case issues.EvidenceDegraded:
-				p.Message = p.degraded.Message
-				if !p.degraded.KeepSubjectOnset {
+				degraded := issues.DegradedFor(p.degraded, canReadEvidence)
+				p.Message = degraded.Message
+				if !degraded.KeepSubjectOnset {
 					p.Duration, p.DurationSeconds, p.OnsetUnknown = "", 0, true
 				}
 			}
@@ -470,6 +471,13 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	t = time.Now()
 	for _, ns := range iterateNamespaces {
 		mergeResourceCounts(&resp.ResourceCounts, s.getDashboardResourceCounts(conn, cache, ns, podReadable(ns), secretReadable(ns)))
+	}
+	// A cluster-wide Secret grant narrowed by namespaces blocked in Radar is
+	// a namespace list, which the single all-namespaces pass above skipped.
+	if namespaces == nil && secretNamespaces != nil {
+		for _, ns := range secretNamespaces {
+			resp.ResourceCounts.Secrets += countCachedSecrets(cache, ns)
+		}
 	}
 	// A failed permission check is not a denial: such a kind is reported
 	// unchecked, and restricted only when every check answered.
@@ -1254,15 +1262,8 @@ func (s *Server) getDashboardResourceCounts(conn *k8s.Connection, cache *k8s.Res
 		}
 	}
 
-	// Secrets (may be nil if RBAC doesn't allow listing secrets)
-	if secretsLister := cache.Secrets(); secretsLister != nil && secretsReadable {
-		if namespace != "" {
-			secrets, _ := secretsLister.Secrets(namespace).List(labels.Everything())
-			counts.Secrets = len(secrets)
-		} else {
-			secrets, _ := secretsLister.List(labels.Everything())
-			counts.Secrets = len(secrets)
-		}
+	if secretsReadable {
+		counts.Secrets = countCachedSecrets(cache, namespace)
 	}
 
 	// PVCs
@@ -1541,8 +1542,8 @@ func (s *Server) collectNamespacedCRDCounts(r *http.Request, allowed []string) [
 		}
 		scope := allowed
 		if k8s.RequiresExactNamespaceAccess(gvr) {
-			readable, all, complete := trivyAccess.scope(gvr, allowed)
-			if !complete || (!all && len(readable) == 0) {
+			readable, denied, complete := trivyAccess.scope(gvr, allowed)
+			if !complete || (len(readable) == 0 && len(denied) > 0) {
 				continue
 			}
 			scope = readable
@@ -2101,4 +2102,19 @@ func countDeployment(c *ResourceCount, d *appsv1.Deployment) {
 	default:
 		c.Unavailable++
 	}
+}
+
+// countCachedSecrets counts the cached Secrets in namespace, or in every
+// namespace when it is "". Zero when Radar doesn't collect Secrets.
+func countCachedSecrets(cache *k8s.ResourceCache, namespace string) int {
+	lister := cache.Secrets()
+	if lister == nil {
+		return 0
+	}
+	if namespace != "" {
+		secrets, _ := lister.Secrets(namespace).List(labels.Everything())
+		return len(secrets)
+	}
+	secrets, _ := lister.List(labels.Everything())
+	return len(secrets)
 }

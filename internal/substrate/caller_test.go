@@ -309,3 +309,50 @@ func TestMintErrorKeepsTheCeilingRefusal(t *testing.T) {
 		t.Fatalf("mintError = %+v", err)
 	}
 }
+
+// In user-token mode a member and an owner can share one Kubernetes identity,
+// differing only in Hub groups. Keyed by the full identity, a mint refused to
+// one is not served to the other, in either order.
+func TestCallerProofSeparatesHubGroupsOnOneKubernetesIdentity(t *testing.T) {
+	kube := []string{"system:authenticated"}
+	member := pkgauth.UserIdentityCacheKey(&pkgauth.User{Username: "alice", Groups: kube, HubGroups: []string{"radar:member"}})
+	owner := pkgauth.UserIdentityCacheKey(&pkgauth.User{Username: "alice", Groups: kube, HubGroups: []string{"radar:owner"}})
+	for _, memberFirst := range []bool{true, false} {
+		name := "owner first"
+		if memberFirst {
+			name = "member first"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := NewManager(nil, fixedKube(), DefaultInstallationSettings())
+			t.Cleanup(func() { _ = m.Close() })
+			now := time.Now()
+			m.Now = func() time.Time { return now }
+			allowed, blocked := fake.NewClientset(), fake.NewClientset()
+			var minted, refused []*authv1.TokenRequest
+			tokenReactor(allowed, m.Now, &minted, nil)
+			tokenReactor(blocked, m.Now, &refused, apierrors.NewForbidden(schema.GroupResource{Resource: "serviceaccounts/token"}, ClientServiceAccount, nil))
+			asMember := func() {
+				t.Helper()
+				if err := m.ensureCallerToken(t.Context(), Caller{Identity: member, Client: blocked}); err == nil || err.Code != CodeMintDenied {
+					t.Fatalf("member = %v, want mintDenied", err)
+				}
+			}
+			asOwner := func() {
+				t.Helper()
+				if err := m.ensureCallerToken(t.Context(), Caller{Identity: owner, Client: allowed}); err != nil {
+					t.Fatalf("owner = %v, want a token", err)
+				}
+			}
+			if memberFirst {
+				asMember()
+				asOwner()
+			} else {
+				asOwner()
+				asMember()
+			}
+			if len(minted) != 1 || len(blocked.Actions()) != 1 {
+				t.Fatalf("owner mints %d, member attempts %d, want one each", len(minted), len(blocked.Actions()))
+			}
+		})
+	}
+}

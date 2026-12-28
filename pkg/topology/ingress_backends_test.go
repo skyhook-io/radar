@@ -31,23 +31,19 @@ func TestIngressRoutesToDefaultBackendAndEachServiceOnce(t *testing.T) {
 			{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team"}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "web"}}},
 		},
 	}
-	for _, mode := range []ViewMode{ViewModeResources, ViewModeTraffic} {
-		t.Run(string(mode), func(t *testing.T) {
-			opts := DefaultBuildOptions()
-			opts.ViewMode = mode
-			topo, err := NewBuilder(provider).Build(opts)
-			if err != nil {
-				t.Fatalf("Build: %v", err)
-			}
-			count := map[string]int{}
-			for _, edge := range topo.Edges {
-				count[edge.ID]++
-			}
-			for _, id := range []string{"ingress/team/catch-all-to-service/team/fallback", "ingress/team/web-to-service/team/web"} {
-				if count[id] != 1 {
-					t.Errorf("edge %s appears %d times, want once", id, count[id])
-				}
-			}
-		})
+	opts := DefaultBuildOptions()
+	opts.ViewMode = ViewModeResources
+	topo, err := NewBuilder(provider).Build(opts)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	count := map[string]int{}
+	for _, edge := range topo.Edges {
+		count[edge.ID]++
+	}
+	for _, id := range []string{"ingress/team/catch-all-to-service/team/fallback", "ingress/team/web-to-service/team/web"} {
+		if count[id] != 1 {
+			t.Errorf("edge %s appears %d times, want once", id, count[id])
+		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 const (
@@ -250,6 +251,7 @@ func isOmittedLogSentinel(line string) bool {
 }
 
 func truncateCrashLogLine(line string, maxRunes int) string {
+	line = redaction.BeforeCut(line, maxRunes)
 	runes := []rune(line)
 	if len(runes) <= maxRunes {
 		return line

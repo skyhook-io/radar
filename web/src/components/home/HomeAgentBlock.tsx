@@ -1,11 +1,34 @@
-import { useState } from 'react'
-import { Radio, Sparkles } from 'lucide-react'
+import { Suspense, useState } from 'react'
+import { Loader2, Radio, Sparkles } from 'lucide-react'
+import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { useDiagnose } from '../diagnose/DiagnoseContext'
 import { notReadyTooltip } from '../diagnose/LocalDiagnoseAction'
 import { useNavCustomization } from '../../context/NavCustomization'
+import { lazyNamed } from '../../utils/lazyNamed'
 import { Tooltip } from '../ui/Tooltip'
-import { MCPSetupDialog } from './MCPSetupDialog'
+import { ErrorBoundary } from '../ui/ErrorBoundary'
 import { McpCloudLine } from './McpCloudLine'
+
+const loadMcpSetupDialog = () => import('./MCPSetupDialog')
+const MCPSetupDialog = lazyNamed(loadMcpSetupDialog, 'MCPSetupDialog')
+const preloadMcpSetupDialog = () => {
+  void loadMcpSetupDialog().catch(() => {})
+}
+
+function PendingMcpDialog({ onCancel }: { onCancel: () => void }) {
+  return (
+    <DialogPortal
+      open
+      onClose={onCancel}
+      ariaLabel="Loading MCP setup"
+      className="w-full max-w-md rounded-xl border border-theme-border bg-theme-surface p-8 shadow-theme-lg"
+    >
+      <div className="flex min-h-[160px] items-center justify-center">
+        <Loader2 className="h-5 w-5 animate-spin text-theme-text-tertiary" aria-label="Loading" />
+      </div>
+    </DialogPortal>
+  )
+}
 
 // The Home card's AI entry, one row: start an investigation with the user's own
 // agent, and connect an agent to this Radar's MCP server. The investigation line
@@ -30,6 +53,7 @@ export function HomeAgentBlock({
   applicationEvidenceAvailable?: boolean
 }) {
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false)
+  const [mcpDialogMounted, setMcpDialogMounted] = useState(false)
   const d = useDiagnose()
   const { embedded } = useNavCustomization()
   const showInvestigate = !embedded && d.setupState !== 'off' && d.setupState !== 'unknown'
@@ -38,7 +62,7 @@ export function HomeAgentBlock({
     <div className="flex min-w-0 items-center gap-2">
       {showInvestigate && <InvestigateLine />}
       <div className="ml-auto flex min-w-0 items-center gap-1.5 rounded-md border border-purple-500/25 bg-purple-500/5 px-2 py-1.5 text-[11px]">
-        <Radio className="h-3 w-3 shrink-0 animate-pulse text-purple-600 dark:text-purple-400" aria-hidden />
+        <Radio className="h-3 w-3 shrink-0 text-purple-600 dark:text-purple-400" aria-hidden />
         <Tooltip content={`Radar's MCP server is live at ${mcpUrl}: connect Claude Code, Cursor or any MCP client`} wrapperClassName="shrink-0">
           <span className="font-medium text-purple-600 dark:text-purple-400">
             {readOnly ? 'MCP live (read-only)' : 'MCP live'}
@@ -50,26 +74,37 @@ export function HomeAgentBlock({
         </Tooltip>
         <button
           type="button"
-          onClick={() => setMcpDialogOpen(true)}
+          onPointerEnter={preloadMcpSetupDialog}
+          onFocus={preloadMcpSetupDialog}
+          onClick={() => {
+            setMcpDialogMounted(true)
+            setMcpDialogOpen(true)
+          }}
           aria-label="Connect your agent"
           className="ml-auto shrink-0 whitespace-nowrap font-medium text-purple-600 hover:underline dark:text-purple-400"
         >
           Connect
         </button>
       </div>
-      <MCPSetupDialog
-        open={mcpDialogOpen}
-        onClose={() => setMcpDialogOpen(false)}
-        mcpUrl={mcpUrl}
-        readOnly={readOnly}
-        execTools={execTools}
-        httpTools={httpTools}
-        helmTools={helmTools}
-        vulnerabilityTools={vulnerabilityTools}
-        onInvestigate={showInvestigate && d.available ? () => openComposer(d) : undefined}
-        applicationEvidenceAvailable={applicationEvidenceAvailable}
-        cloudLine={<McpCloudLine onBeforeOpen={() => setMcpDialogOpen(false)} />}
-      />
+      {mcpDialogMounted && (
+        <ErrorBoundary resetKey="mcp" overlay active={mcpDialogOpen} onDismiss={() => setMcpDialogOpen(false)}>
+          <Suspense fallback={mcpDialogOpen ? <PendingMcpDialog onCancel={() => { setMcpDialogOpen(false); setMcpDialogMounted(false) }} /> : null}>
+            <MCPSetupDialog
+              open={mcpDialogOpen}
+              onClose={() => setMcpDialogOpen(false)}
+              mcpUrl={mcpUrl}
+              readOnly={readOnly}
+              execTools={execTools}
+              httpTools={httpTools}
+              helmTools={helmTools}
+              vulnerabilityTools={vulnerabilityTools}
+              onInvestigate={showInvestigate && d.available ? () => openComposer(d) : undefined}
+              applicationEvidenceAvailable={applicationEvidenceAvailable}
+              cloudLine={<McpCloudLine onBeforeOpen={() => setMcpDialogOpen(false)} />}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
     </div>
   )
 }

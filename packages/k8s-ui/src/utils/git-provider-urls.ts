@@ -1,4 +1,4 @@
-import { stripTrailingSlashes } from './url-path'
+import { parseHttpUrl, stripTrailingSlashes } from './url-path'
 
 type ParsedRepo =
   | { provider: 'github' | 'gitlab' | 'bitbucket'; owner: string; repo: string }
@@ -31,23 +31,6 @@ function encodePath(path: string): string {
 // literal path segments. encodeURIComponent would turn those into %2F and 404.
 function encodeRef(ref: string): string {
   return ref.split('/').map(encodeURIComponent).join('/')
-}
-
-// Validate `repoURL` is a well-formed http(s) URL and return the URL object.
-// SCP-form (git@host:o/r), ssh://, git+ssh://, oci://, file://, etc. all
-// return null — we don't manipulate user-supplied URLs to make them linkable.
-function parseHttpRepoUrl(repoURL: string | undefined | null): URL | null {
-  if (!repoURL) return null
-  const trimmed = repoURL.trim()
-  if (!trimmed) return null
-  let url: URL
-  try {
-    url = new URL(trimmed)
-  } catch {
-    return null
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-  return url
 }
 
 function detectProvider(url: URL): ParsedRepo {
@@ -107,7 +90,7 @@ function detectProvider(url: URL): ParsedRepo {
 // Pass-through linkability check: link the user's repoURL as-is iff it parses
 // as http(s); never rewrite SCP/SSH forms.
 export function buildRepoBrowseUrl(repoURL: string | undefined | null): string | null {
-  return parseHttpRepoUrl(repoURL) ? repoURL!.trim() : null
+  return parseHttpUrl(repoURL) ? repoURL!.trim() : null
 }
 
 export function buildPathBrowseUrl(
@@ -116,7 +99,7 @@ export function buildPathBrowseUrl(
   targetRevision: string | undefined | null
 ): string | null {
   if (!path || !path.trim()) return null
-  const url = parseHttpRepoUrl(repoURL)
+  const url = parseHttpUrl(repoURL)
   if (!url) return null
   const parsed = detectProvider(url)
   if (parsed.provider === 'unknown') return null
@@ -152,7 +135,7 @@ export function buildPathBrowseUrl(
 }
 
 function parseKnownForge(repoURL: string | undefined | null): KnownForge | null {
-  const url = parseHttpRepoUrl(repoURL)
+  const url = parseHttpUrl(repoURL)
   if (!url || url.port) return null
   const hostname = url.hostname.toLowerCase()
   if (hostname !== 'github.com' && hostname !== 'gitlab.com' && hostname !== 'bitbucket.org') {
@@ -247,7 +230,7 @@ export function formatRepoDisplayName(repoURL: string | undefined | null): strin
   if (!repoURL) return ''
   const forge = parseKnownForge(repoURL)
   if (forge) return `${forge.owner}/${forge.repo}`
-  const url = parseHttpRepoUrl(repoURL)
+  const url = parseHttpUrl(repoURL)
   if (!url) return repoURL.trim()
   const path = stripDotGit(stripTrailingSlashes(url.pathname.replace(/^\/+/, '')))
   const host = url.port ? `${url.hostname}:${url.port}` : url.hostname

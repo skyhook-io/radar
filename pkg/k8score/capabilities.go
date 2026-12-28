@@ -13,8 +13,7 @@ import (
 // CanI checks if the current user/service account can perform an action using
 // SelfSubjectAccessReview. The group parameter specifies the API group
 // (empty string for core resources like pods, secrets).
-// Returns (allowed, apiErr) where apiErr=true means the API call itself failed
-// (distinct from RBAC denial where allowed=false, apiErr=false).
+// apiErr means the call failed or an evaluation error left the review undecided.
 func CanI(ctx context.Context, client kubernetes.Interface, namespace, group, resource, verb string) (allowed bool, apiErr bool) {
 	if ctx.Err() != nil {
 		return false, true
@@ -51,5 +50,6 @@ func CanI(ctx context.Context, client kubernetes.Interface, namespace, group, re
 		return false, true
 	}
 
-	return result.Status.Allowed, false
+	status := result.Status
+	return status.Allowed, !status.Allowed && !status.Denied && status.EvaluationError != ""
 }

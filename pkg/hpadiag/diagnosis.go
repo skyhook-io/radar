@@ -23,8 +23,10 @@ const (
 	StateDisabled           State = "disabled"
 	StatePinned             State = "pinned"
 	StateStale              State = "stale"
-	StateStabilized         State = "stabilized"
-	StateUnknown            State = "unknown"
+	// StateStabilized is the scale-down wait; released UIs already label it.
+	StateStabilized        State = "stabilized"
+	StateScaleUpStabilized State = "scale_up_stabilized"
+	StateUnknown           State = "unknown"
 )
 
 type ReasonID string
@@ -41,6 +43,7 @@ const (
 	ReasonPinned               ReasonID = "pinned"
 	ReasonStaleStatus          ReasonID = "stale_status"
 	ReasonScaleDownStabilized  ReasonID = "scale_down_stabilized"
+	ReasonScaleUpStabilized    ReasonID = "scale_up_stabilized"
 	ReasonMissingCurrentMetric ReasonID = "missing_current_metric"
 )
 
@@ -83,6 +86,8 @@ type MetricSummary struct {
 	Current string `json:"current,omitempty"`
 	Target  string `json:"target,omitempty"`
 	Status  string `json:"status"`
+	// Sizing is set by AnalyzeWithPodSpec, on resource metrics it could size.
+	Sizing *MetricSizing `json:"sizing,omitempty"`
 }
 
 func Analyze(hpa *autoscalingv2.HorizontalPodAutoscaler) *Diagnosis {
@@ -159,8 +164,26 @@ func Analyze(hpa *autoscalingv2.HorizontalPodAutoscaler) *Diagnosis {
 			d.addConditionReason(ReasonLimitedMax, cond, fmt.Sprintf("HPA is capped at maxReplicas=%d", hpa.Spec.MaxReplicas))
 		case atMin:
 			d.addConditionReason(ReasonLimitedMin, cond, fmt.Sprintf("HPA is held at minReplicas=%d", min))
-		case strings.Contains(reason, "stabiliz") || strings.Contains(message, "stabiliz"):
-			d.addConditionReason(ReasonScaleDownStabilized, cond, "HPA is holding replicas because of scale-down stabilization")
+		}
+	}
+
+	// Waiting out the window explains the replica count only when nothing else
+	// holds it: at the minimum, under a scaling policy (ScalingLimited), or with
+	// that direction disabled, it would stay the same once the window passed.
+	limited := conditions[autoscalingv2.ScalingLimited].Status == corev1.ConditionTrue
+	if cond, ok := conditions[autoscalingv2.AbleToScale]; ok && cond.Status == corev1.ConditionTrue && !stale {
+		switch {
+		case cond.Reason == "ScaleDownStabilized" && d.hasReason(ReasonLimitedMax):
+			// Without spec.behavior the controller takes the window's highest
+			// recommendation first and cuts it to maxReplicas after. The latest
+			// one is lower, but whether it is still above the maximum is unknown,
+			// so nothing here may say the HPA wants more or fewer replicas.
+			d.addConditionReason(ReasonScaleDownStabilized, cond, "HPA follows the highest recommendation in its scale-down stabilization window, and the latest one is lower")
+		case limited:
+		case cond.Reason == "ScaleDownStabilized" && hpa.Status.CurrentReplicas > min && !scalingDisabledFor(hpa, false):
+			d.addConditionReason(ReasonScaleDownStabilized, cond, "HPA wants fewer replicas but is waiting out its scale-down stabilization window")
+		case cond.Reason == "ScaleUpStabilized" && hpa.Status.CurrentReplicas < hpa.Spec.MaxReplicas && !scalingDisabledFor(hpa, true):
+			d.addConditionReason(ReasonScaleUpStabilized, cond, "HPA wants more replicas but is waiting out its scale-up stabilization window")
 		}
 	}
 
@@ -226,6 +249,17 @@ func isScalingDisabled(cond autoscalingv2.HorizontalPodAutoscalerCondition) bool
 	return strings.EqualFold(cond.Reason, "ScalingDisabled") || strings.Contains(strings.ToLower(cond.Message), "scaling is disabled")
 }
 
+func scalingDisabledFor(hpa *autoscalingv2.HorizontalPodAutoscaler, up bool) bool {
+	if hpa.Spec.Behavior == nil {
+		return false
+	}
+	rules := hpa.Spec.Behavior.ScaleDown
+	if up {
+		rules = hpa.Spec.Behavior.ScaleUp
+	}
+	return rules != nil && rules.SelectPolicy != nil && *rules.SelectPolicy == autoscalingv2.DisabledPolicySelect
+}
+
 func isPinned(min, max int32) bool {
 	return max > 0 && min == max
 }
@@ -271,12 +305,14 @@ func chooseState(d *Diagnosis) State {
 		return StateScalingUp
 	case d.hasReason(ReasonScalingDown):
 		return StateScalingDown
-	case d.hasReason(ReasonScaleDownStabilized):
-		return StateStabilized
 	case d.hasReason(ReasonLimitedMin):
 		return StateLimitedMin
 	case d.hasReason(ReasonMissingCurrentMetric):
 		return StateMetricsIncomplete
+	case d.hasReason(ReasonScaleDownStabilized):
+		return StateStabilized
+	case d.hasReason(ReasonScaleUpStabilized):
+		return StateScaleUpStabilized
 	case d.hasReason(ReasonStaleStatus):
 		return StateStale
 	default:
@@ -300,6 +336,9 @@ func summarizeState(d *Diagnosis) string {
 		return "HPA is missing current metric values"
 	case StateLimitedMax:
 		if d.Bounds.Max > 0 {
+			if d.hasReason(ReasonScaleDownStabilized) {
+				return fmt.Sprintf("HPA is capped at maxReplicas=%d, following the highest recommendation in its scale-down stabilization window", d.Bounds.Max)
+			}
 			if controllerReportedMaxLimit(d) {
 				return fmt.Sprintf("HPA wants more replicas but is capped at maxReplicas=%d", d.Bounds.Max)
 			}
@@ -327,7 +366,9 @@ func summarizeState(d *Diagnosis) string {
 	case StateScalingDown:
 		return firstReasonMessage(d, ReasonScalingDown, "HPA is scaling down")
 	case StateStabilized:
-		return "HPA is holding replicas during scale-down stabilization"
+		return firstReasonMessage(d, ReasonScaleDownStabilized, "HPA is waiting to scale down")
+	case StateScaleUpStabilized:
+		return firstReasonMessage(d, ReasonScaleUpStabilized, "HPA is waiting to scale up")
 	case StateOK:
 		return "HPA is within configured bounds"
 	default:

@@ -5,6 +5,11 @@ import {
   type ReactNode,
 } from "react";
 import {
+  coverageIsLowerBound,
+  nodeMetricsAreStale,
+} from "./format";
+export { coverageHasObservations, coverageIsLowerBound, humanizeCode } from "./format";
+import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
@@ -154,28 +159,8 @@ export function CapacityIssueEvidence({
 // Coverage semantics ("unavailable ≠ zero", lower-bound, staleness)
 // ============================================================================
 
-export function coverageHasObservations(
-  coverage?: CapacitySourceCoverage,
-): boolean {
-  return coverage?.status === "available" || coverage?.status === "partial";
-}
-
-export function coverageIsLowerBound(
-  coverage?: CapacitySourceCoverage,
-): boolean {
-  return Boolean(
-    coverageHasObservations(coverage) &&
-    ((coverage?.status === "partial" && !nodeMetricsAreStale(coverage)) ||
-      coverage?.scope !== "cluster"),
-  );
-}
-
 export function coverageIsDenied(coverage?: CapacitySourceCoverage): boolean {
   return coverage?.status === "denied";
-}
-
-function nodeMetricsAreStale(coverage?: CapacitySourceCoverage): boolean {
-  return coverage?.reasonCode === "node_metrics_stale";
 }
 
 export function namespaceCoverageDescription(
@@ -465,17 +450,6 @@ export function actionSeverity(
   if (severity === "warning" || severity === "alert") return "warning";
   if (severity === "info") return "info";
   return "neutral";
-}
-
-export function humanizeCode(code: string): string {
-  const words = code
-    .replaceAll("_", " ")
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2");
-  if (!words) return "Capacity signal";
-  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`
-    .replaceAll("Nodeclass", "NodeClass")
-    .replaceAll("Node Class", "NodeClass")
-    .replaceAll("Node Pool", "NodePool");
 }
 
 export function formatActionReasons(

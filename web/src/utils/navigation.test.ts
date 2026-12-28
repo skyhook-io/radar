@@ -1,11 +1,26 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   initNavigationMap,
   resetNavigationMap,
 } from '@skyhook-io/k8s-ui/utils/navigation'
-import { relatedResourcePath, resourcePath, withCrossViewParams, writeViewParams } from './navigation'
+import { openExternal, relatedResourcePath, resourcePath, withCrossViewParams, writeViewParams } from './navigation'
 
 afterEach(resetNavigationMap)
+
+describe('openExternal', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each([
+    ['the desktop endpoint is unavailable', () => Promise.resolve({ ok: false })],
+    ['the request fails', () => Promise.reject(new Error('offline'))],
+  ])('opens an isolated tab when %s', async (_, fetchResult) => {
+    const open = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(fetchResult))
+    vi.stubGlobal('window', { open })
+    openExternal('https://example.com/')
+    await vi.waitFor(() => expect(open).toHaveBeenCalledWith('https://example.com/', '_blank', 'noopener,noreferrer'))
+  })
+})
 
 describe('resource navigation paths', () => {
   it('routes the native PodGroup by its scheduling API group', () => {
@@ -75,11 +90,20 @@ describe('withCrossViewParams', () => {
 describe('writeViewParams', () => {
   it('keeps topology mode and grouping only on topology', () => {
     const topology = new URLSearchParams('namespace=old&apiGroup=example.com')
-    writeViewParams(topology, [], { mode: 'traffic', grouping: 'app' })
-    expect(topology.toString()).toBe('apiGroup=example.com&mode=traffic&group=app')
+    writeViewParams(topology, [], { mode: 'architecture', grouping: 'app' })
+    expect(topology.toString()).toBe('apiGroup=example.com&mode=architecture&group=app')
 
-    const issues = new URLSearchParams('mode=traffic&group=app&kind=Widget&apiGroup=example.com&resource=ns%2Fw')
+    const issues = new URLSearchParams('mode=architecture&group=app&kind=Widget&apiGroup=example.com&resource=ns%2Fw')
     writeViewParams(issues, ['ns'], null)
     expect(issues.toString()).toBe('kind=Widget&apiGroup=example.com&resource=ns%2Fw&namespaces=ns')
+
+    // Legacy ?mode=traffic normalizes to default resources (mode param removed).
+    const legacy = new URLSearchParams('mode=traffic&group=app')
+    writeViewParams(legacy, [], { mode: 'resources', grouping: 'app' })
+    expect(legacy.toString()).toBe('group=app')
+
+    const deprecatedTrafficArg = new URLSearchParams('mode=traffic')
+    writeViewParams(deprecatedTrafficArg, [], { mode: 'traffic', grouping: 'none' })
+    expect(deprecatedTrafficArg.toString()).toBe('')
   })
 })

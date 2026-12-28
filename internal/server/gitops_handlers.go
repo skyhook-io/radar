@@ -221,6 +221,24 @@ func (s *Server) resolveGitOpsTree(r *http.Request, req *gitopsRequest, set conn
 	return tree, root, resolver, nil
 }
 
+// argoSettingsGuidance gives a standalone explanation for status and diff responses.
+func argoSettingsGuidance(err error) string {
+	var settingsErr *connections.SettingsError
+	if errors.As(err, &settingsErr) && !settingsErr.Launch {
+		if errors.Is(err, argocd.ErrTokenRequiresURL) {
+			return "An Argo CD token requires an explicit server URL. Set the URL in Settings → Argo CD or remove the token."
+		}
+		return "Review this cluster's saved connection in Settings → Argo CD."
+	}
+	if errors.Is(err, argocd.ErrTokenRequiresURL) {
+		return "An Argo CD token requires an explicit server URL. Set RADAR_ARGOCD_URL or Helm argocd.url, or remove the token."
+	}
+	if settingsErr != nil && settingsErr.Launch {
+		return "Argo CD configuration for this launch is invalid. Check Radar's logs."
+	}
+	return argoStartupErrorMessage
+}
+
 // argoAPIHealth asks argocd-server for an Application's per-resource health.
 // Only meaningful in appTree mode. Cached and throttled by the manager. A
 // nil health with a nil error is "no answer and nothing to tell the user":
@@ -237,14 +255,12 @@ func argoAPIHealth(ctx context.Context, set connectionruntime.Set, appNamespace,
 		return nil, nil
 	}
 	err := set.ArgoSettingsError()
-	// A settings failure leaves the manager unconfigured, so without this the
-	// page would silently fall back to Radar's read instead of saying why.
-	var settingsErr *connections.SettingsError
-	if errors.As(err, &settingsErr) {
-		if settingsErr.Launch {
-			return nil, errors.New("its startup configuration for this launch is invalid; check Radar's logs")
-		}
-		return nil, errors.New("this cluster's saved integration settings need review in Settings")
+	// A settings or env failure leaves the manager unconfigured, so without
+	// this the page would silently fall back to anonymous discovery or Radar's
+	// read instead of saying why.
+	if err != nil {
+		// The health notice adds its own final period.
+		return nil, errors.New(strings.TrimSuffix(argoSettingsGuidance(err), "."))
 	}
 	health, err := manager.ApplicationHealthCached(ctx, argoapi.ApplicationQuery{AppNamespace: appNamespace, AppName: appName})
 	if manager.Closed() || portforward.IsMemberClosed(ctx, err) {
@@ -290,6 +306,8 @@ func (p *argoHealthPending) Error() string { return p.notice }
 // read Argo's per-resource health from your Argo CD server".
 func argoAPIHealthFailure(err error, tokenSet bool) string {
 	switch {
+	case errors.Is(err, argocd.ErrTokenRequiresURL):
+		return "an Argo CD token requires an explicit server URL — set the server URL in Settings → Argo CD, or remove the token"
 	case errors.Is(err, argocd.ErrTokenInvalid), errors.Is(err, argoapi.ErrUnauthorized):
 		if tokenSet {
 			return "the token isn't accepted for this application"

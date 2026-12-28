@@ -443,9 +443,10 @@ export function DiagnoseSurface({
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
+    const zoom = document.body.currentCSSZoom ?? 1;
     const onMove = (m: MouseEvent) =>
       setWidth(() =>
-        Math.min(maxW, Math.max(minW, window.innerWidth - m.clientX)),
+        Math.min(maxW, Math.max(minW, (window.innerWidth - m.clientX) / zoom)),
       );
     const onUp = () => {
       document.removeEventListener("mousemove", onMove);

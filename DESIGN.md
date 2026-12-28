@@ -120,7 +120,7 @@ Standard Tailwind type scale. No custom sizes or tracking. Use Tailwind utilitie
 ### Buttons
 | Class | Use for |
 |-------|---------|
-| `.btn-brand` | Primary CTAs — brand-colored bg, white text, 10px radius |
+| `.btn-brand` | Primary CTAs — brand-colored bg (`--btn-brand-bg`, the same in both themes), white text, 10px radius |
 | `.btn-brand-muted` | Secondary brand actions — dimmed brand bg, white text |
 | `.btn-brand-toggle` | Toggle buttons — 50% brand bg, primary text |
 
@@ -220,6 +220,36 @@ Resource tables size their columns from the data (rules in `packages/k8s-ui/src/
 ### Unknown, partial and denied values
 
 Keep unavailable values visible and name why they could not be read; never substitute zero, “none” or a healthy tone. Partial totals are bounds (`CertaintyGlyph`), not exact counts. Recorded declarations and observed state need distinct source labels. Use `FactValue` with `FactSource` for values and their provenance, and `worseTone` when combining health readings so an unread part cannot produce a healthy result. Workspace problem presentation maps issue severity to the canonical health tones; it does not classify evidence or authorize reads.
+
+**Honesty is not verbosity.** Keeping provenance honest does *not* mean printing a 50-word epistemic proof inline under every card or inside every tooltip. Name the uncertainty concisely (`"Estimated"`, `"Partial"`, `"Permissions needed"`) and tuck source/methodology details behind `<Disclosure>` or an `(i)` tooltip.
+
+### Operator Copy and Progressive Disclosure
+
+**Prefer good UI/UX/design over "technically correct but less usable."** Operators scan Radar during incidents — walls of reviewer-defensive caveats, raw Kubernetes plumbing, and upstream version changelogs bury the signal and make the screen harder to act on.
+
+**Accuracy and safety floor:** Shorter copy may omit secondary detail, but must never become false in the remaining cases. Irreversible or data-loss outcomes (drain, delete, rollback, finalizer removal) stay visible however rare. Never dismiss a finding that copy is factually wrong; rewrite it concisely and accurately.
+
+**Two-tier rule:**
+- **Tier 1 (always visible):** 1–2 plain-English sentences answering *what happened* and *what to do next*, plus concise control and table-header tooltips (≤ 15 words).
+- **Tier 2 (on demand — `(i)` info tooltip ≤ ~40 words, or `<Disclosure>` for anything longer):** rare edge cases, upstream version quirks (`before 2.11`, `2.18/2.19`), methodology notes, and raw API field paths.
+
+**Copy budgets (rules of thumb):**
+| Surface | Target | Anti-pattern to avoid |
+|---|---|---|
+| Control / table-header tooltip (Tier 1) | **≤ 15 words** | 45-word mini release notes or `"X does not establish / prove / guarantee Y"` legalisms |
+| `(i)` info tooltip (Tier 2) | **≤ ~40 words** | Multi-paragraph essays inside a tooltip (move anything longer into `<Disclosure>`) |
+| Property cell / badge | **Short value (≤ 6 words)** | Multi-sentence paragraphs inside a key-value cell; contradictory pairs like `Missing` + `Found by Radar` |
+| `<AlertBanner>` / issue row | **1–2 sentences (≤ 35 words)** | Nesting an `AlertBanner` inside an `AlertBanner`; stacking >2 banners above content (consolidate secondary coverage notes into one strip) |
+| Confirmation modal warning | **1 short risk block** (keep all destructive/data-loss risks) | Stacking multiple amber alert boxes covering >40% of the modal, or printing upstream version matrices inline |
+
+**Write for humans, not code reviewers or MCP agents:**
+| Avoid in browser UI | Write instead |
+|---|---|
+| `"does not establish / prove / confirm / guarantee"` | State what it *does* show concisely (`"Estimated from current pods"`), details on hover/disclosure |
+| Radar-internal PascalCase/snake_case codes (`AutoSyncBlockedEmpty`, `lower_bound`) | Human-readable labels (`"Auto-sync blocked"`, `"At least"`); keep standard Kubernetes-native reasons, kinds, and conditions (`CrashLoopBackOff`, `ImagePullBackOff`, `OOMKilled`) as-is |
+| Client-go & Radar internals (`informer scope`, `authoritative cache`, `observedGeneration`, `RBAC ceiling`, `event store's ring`) | Plain operator words (`"outside Radar's namespace access"`, `"status may be out of date"`, `"permissions needed"`) |
+| MCP / raw API leaks (`manage_workload restart`, `dry_run=false`, `POST /api/...`, `"the caller"`) | UI-appropriate instructions (split UI copy from MCP tool guidance when they diverge) |
+| Upstream version matrices (`KEDA 2.18/2.19`, `Velero 1.16–1.18.4`, `Argo < 2.12`) in primary prose | State the practical risk in one line; put version-specific details in a collapsed `<Disclosure>` unless Radar detected the affected version |
 
 ### Times and Ages
 Every relative time uses the shared tiers — seconds, minutes, hours, days (`45s`, `12m`, `4h`, `212d`) — never months or years, matching kubectl. What the text says depends on what the reader is asking:
@@ -335,6 +365,7 @@ The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out 
 - Use `shadow-theme-sm` / `shadow-theme-md` / `shadow-theme-lg` for elevation
 - Use `font-sans` (DM Sans) and `font-mono` (DM Mono) — they're the defaults
 - Use `<Collapse>` + `<CollapseChevron>` for anything that expands in place, and the presence recipe (`useAnimatedUnmount` + `overlayExitMs` + `overlayTransitionStyle`) for anything that floats — see §7 Motion
+- Use `naturalSort` for lists of names (`web-2` before `web-10`): sort by name, then sort that result by the column, so equal rows stay in name order
 - Use `light-dark()` in CSS when adding new custom properties that need theme awareness. Note: `light-dark()` doesn't work for comma-separated values (e.g., multi-layer shadows) — use a `.dark {}` override block instead, as done in `variables.css`
 
 ### Don't
@@ -347,6 +378,8 @@ The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out 
 - Don't use `dark:` variants for colors that have theme tokens — the theme handles light/dark automatically
 - Don't use template literals to construct Tailwind class names — Tailwind can't scan dynamic strings
 - Don't hand-roll a `grid-template-rows` transition, write `duration-200` / `ease-out` / a bezier inline, render a disclosure with `open && (...)` (it snaps shut), or reach for native `<details>` — see §7 Motion
+- Don't dump reviewer-defensive footnotes, upstream version matrices, MCP tool names (`dry_run=false`, `manage_workload`), client-go internals (`informer`, `cache scope`), or Radar-internal PascalCase/snake_case enums into primary UI copy (keep standard Kubernetes-native reasons/kinds/conditions as-is) — prefer scannable 1–2 sentence operator copy with progressive disclosure (`<Disclosure>` / `(i)` tooltip)
+- Don't nest an `<AlertBanner>` inside another `<AlertBanner>` or stack >2 full-width banners above content
 
 **Exceptions:** Raw Tailwind color scales (`red-*`, `emerald-*`, etc.) are acceptable in:
 - `Badge.tsx` and `badge-colors.ts` — static color definitions that Tailwind scans

@@ -5,9 +5,11 @@ import (
 
 	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -41,10 +43,16 @@ func (s *Server) secretValuesWithheldFor(r *http.Request, namespace string) *sec
 	return &secretValuesWithheld{ErrorCode: string(k8s.ReasonCheckFailed), Error: "Radar couldn't check whether it may show this Secret's values; retry shortly."}
 }
 
-// resourceReadResponseFor is newResourceReadResponse, plus why a Secret was
-// served without its values.
 func (s *Server) resourceReadResponseFor(r *http.Request, read topology.ResourceWithRelationships) resourceReadResponse {
 	out := newResourceReadResponse(read)
+	if u, ok := read.Resource.(*unstructured.Unstructured); ok && u.GetKind() != "ClusterSummary" {
+		if out.Sveltos == nil && SveltosClusterPage(k8s.BoundOrCurrent(r.Context()), u) {
+			out.Sveltos = &sveltos.ResourceFacts{}
+		}
+		if out.Sveltos != nil {
+			out.Sveltos.Results = s.sveltosResults(r, u)
+		}
+	}
 	if secret, ok := read.Resource.(*corev1.Secret); ok {
 		out.SecretValuesWithheld = s.secretValuesWithheldFor(r, secret.Namespace)
 	}

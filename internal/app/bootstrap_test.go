@@ -258,12 +258,12 @@ func TestPersistKubecostContextBindings(t *testing.T) {
 		KubecostAPIKey:    "secret",
 		KubecostClusterID: "prod-a",
 	})
-	if cfg.KubecostAPIKeyContext != "cluster-a" || cfg.KubecostClusterIDContext != "cluster-a" {
-		t.Fatalf("runtime bindings = api key %q, cluster ID %q; want cluster-a", cfg.KubecostAPIKeyContext, cfg.KubecostClusterIDContext)
+	if cfg.KubecostAPIKeyContext != "" || cfg.KubecostClusterIDContext != "cluster-a" {
+		t.Fatalf("runtime bindings = api key %q, cluster ID %q; want empty api key binding and cluster-a cluster ID", cfg.KubecostAPIKeyContext, cfg.KubecostClusterIDContext)
 	}
 	stored := config.Load()
-	if stored.KubecostAPIKeyContext != "cluster-a" || stored.KubecostClusterIDContext != "cluster-a" {
-		t.Fatalf("persisted bindings = api key %q, cluster ID %q; want cluster-a", stored.KubecostAPIKeyContext, stored.KubecostClusterIDContext)
+	if stored.KubecostAPIKeyContext != "" || stored.KubecostClusterIDContext != "cluster-a" {
+		t.Fatalf("persisted bindings = api key %q, cluster ID %q; want empty api key binding and cluster-a cluster ID", stored.KubecostAPIKeyContext, stored.KubecostClusterIDContext)
 	}
 
 	k8s.SetTestContextName("cluster-b")
@@ -274,7 +274,7 @@ func TestPersistKubecostContextBindings(t *testing.T) {
 		KubecostClusterID:        stored.KubecostClusterID,
 		KubecostClusterIDContext: stored.KubecostClusterIDContext,
 	})
-	if second.KubecostAPIKeyContext != "cluster-a" || second.KubecostClusterIDContext != "cluster-a" {
+	if second.KubecostAPIKeyContext != "" || second.KubecostClusterIDContext != "cluster-a" {
 		t.Fatalf("restart rebound settings to cluster-b: %#v", second)
 	}
 }

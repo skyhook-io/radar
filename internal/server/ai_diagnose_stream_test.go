@@ -245,6 +245,9 @@ func TestHandleDiagnoseRunStreamRepeatsClosedAfterDurableCursor(t *testing.T) {
 			if replayIndex < 0 || closedIndex <= replayIndex {
 				t.Fatalf("finalized replay must end after its boundary with closed: %q", body)
 			}
+			if !strings.Contains(body[replayIndex:closedIndex], `"recordedAt":"`) {
+				t.Fatalf("missing server time at the replay boundary: %q", body)
+			}
 			if strings.Count(body, "event: closed") != 1 {
 				t.Fatalf("finalized replay emitted an ambiguous terminal sequence: %q", body)
 			}

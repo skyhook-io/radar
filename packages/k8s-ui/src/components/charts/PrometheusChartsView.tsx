@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { clsx } from "clsx";
 import { BarChart3, Wifi, WifiOff, Loader2 } from "lucide-react";
 import { Collapse, CollapseChevron, useDisclosure } from "../ui/Collapse";
@@ -188,6 +188,10 @@ export interface PrometheusChartsViewProps {
   metricsError?: Error | null;
   referenceLines?: ReferenceLine[];
   annotations?: ChartAnnotation[];
+  /** Host-drawn charts offered as tabs after Memory; the active one replaces the category's chart. */
+  extraTabs?: { key: string; label: string; content: ReactNode }[];
+  activeExtraTab?: string;
+  onExtraTabChange?: (key: string) => void;
 }
 
 export function PrometheusChartsView({
@@ -209,7 +213,11 @@ export function PrometheusChartsView({
   metricsError,
   referenceLines,
   annotations,
+  extraTabs = [],
+  activeExtraTab,
+  onExtraTabChange,
 }: PrometheusChartsViewProps) {
+  const extraTab = extraTabs.find((tab) => tab.key === activeExtraTab);
   const categories =
     kind === "Node" ? NODE_METRIC_CATEGORIES : gkeOnly ? WORKLOAD_METRIC_CATEGORIES.filter((item) => item.key !== "filesystem") : WORKLOAD_METRIC_CATEGORIES;
   const isSupported = SUPPORTED_KINDS.has(kind);
@@ -280,28 +288,30 @@ export function PrometheusChartsView({
   }
 
   const hasChart = !metricsError && !withheld && series.length > 0;
-  const needsChartSpace = metricsLoading || hasChart;
+  const needsChartSpace = !!extraTab || metricsLoading || hasChart;
+  const tabs = categories.map((cat) => ({ key: cat.key as string, label: cat.label, active: !extraTab && category === cat.key, select: () => onCategoryChange(cat.key) }));
+  tabs.splice(2, 0, ...extraTabs.map((tab) => ({ key: tab.key, label: tab.label, active: tab === extraTab, select: () => onExtraTabChange?.(tab.key) })));
 
   return (
     <div className={clsx("flex flex-col", needsChartSpace && "h-full")}>
       {/* Toolbar */}
       <div className="flex shrink-0 items-center justify-between border-b border-theme-border bg-theme-surface/50 px-4 py-2.5">
-        <div className="flex items-center gap-1">
+        <div className={clsx("flex items-center gap-1", extraTabs.length > 0 && "flex-wrap")}>
           <BarChart3 className="mr-2 h-4 w-4 text-theme-text-tertiary" />
-          {categories.map((cat) => (
+          {tabs.map((tab) => (
             <button
-              key={cat.key}
+              key={tab.key}
               type="button"
-              aria-pressed={category === cat.key}
-              onClick={() => onCategoryChange(cat.key)}
+              aria-pressed={tab.active}
+              onClick={tab.select}
               className={clsx(
                 "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                category === cat.key
+                tab.active
                   ? "bg-theme-elevated text-theme-text-primary shadow-sm"
                   : "text-theme-text-tertiary hover:bg-theme-elevated/50 hover:text-theme-text-secondary",
               )}
             >
-              {cat.label}
+              {tab.label}
             </button>
           ))}
         </div>
@@ -321,7 +331,9 @@ export function PrometheusChartsView({
 
       {/* Chart area */}
       <div className={clsx("p-4", needsChartSpace && "min-h-[280px] flex-1")}>
-        {metricsLoading ? (
+        {extraTab ? (
+          extraTab.content
+        ) : metricsLoading ? (
           <PaneLoader label="Loading metrics…" className="min-h-[240px]" />
         ) : metricsError ? (
           <div

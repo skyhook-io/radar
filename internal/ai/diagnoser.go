@@ -36,6 +36,7 @@ import (
 	"github.com/skyhook-io/radar/internal/investigationrefs"
 	"github.com/skyhook-io/radar/pkg/investigation"
 	"github.com/skyhook-io/radar/pkg/investigation/scaleverify"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // ErrNoCLI means no usable agent CLI was found on PATH — the feature stays
@@ -192,8 +193,9 @@ func diagnosisFromText(text string) Diagnosis {
 // "turn" marks the start of a new turn (carries Question/Apply) so a connecting
 // or reconnecting client can reconstruct turn boundaries from the event log.
 type StreamEvent struct {
-	Type  string `json:"type"`            // "turn"|"phase"|"step"|"thinking"|"done"|"error"|"closed"
-	Phase string `json:"phase,omitempty"` // "investigating"|"connected"|"ready"
+	RecordedAt string `json:"recordedAt,omitempty"` // set by the run when appended, retained on replay
+	Type       string `json:"type"`                 // "turn"|"phase"|"step"|"thinking"|"done"|"error"|"closed"
+	Phase      string `json:"phase,omitempty"`      // "investigating"|"connected"|"ready"
 	// Startup facts reported by the agent CLI on the "ready" phase: the model it
 	// resolved, how many Radar tools it registered, and each MCP server's status.
 	Model             string               `json:"model,omitempty"`
@@ -979,9 +981,8 @@ func parseStream(r io.Reader, onEvent func(StreamEvent)) Diagnosis {
 					flushNarration() // interim narration precedes its tool call
 					tool := strings.TrimPrefix(b.Name, "mcp__radar__")
 					starts[b.ID] = time.Now()
-					args, _ := capPayload(strings.TrimSpace(string(b.Input)))
 					onEvent(StreamEvent{Type: "step", Step: &StepInfo{
-						ID: b.ID, Tool: tool, Status: "running", Summary: args,
+						ID: b.ID, Tool: tool, Status: "running", Summary: toolArgsText(b.Input),
 					}})
 				}
 			}
@@ -1086,7 +1087,7 @@ func toolArgsText(raw json.RawMessage) string {
 	if s == "" || s == "null" || s == "{}" {
 		return ""
 	}
-	args, _ := capPayload(s)
+	args, _ := capPayload(string(redaction.RedactToolArgs([]byte(s))))
 	return args
 }
 

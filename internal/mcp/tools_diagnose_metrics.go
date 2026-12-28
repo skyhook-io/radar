@@ -18,6 +18,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/prom"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 const (
@@ -309,6 +310,7 @@ func boundDiagnoseMetricsError(msg string) string {
 // truncateWithEllipsis bounds msg to limit bytes, ending in "…" when cut,
 // and never cuts inside a UTF-8 character.
 func truncateWithEllipsis(msg string, limit int) string {
+	msg = redaction.BeforeCut(msg, limit)
 	if len(msg) <= limit {
 		return msg
 	}

@@ -2,6 +2,7 @@ package context
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -64,6 +66,11 @@ type ResourceSummary struct {
 	// OpenTelemetryInstrumentation is absent without a readable non-empty
 	// recorded upgrade-block map; absence does not prove no blocks exist.
 	OpenTelemetryInstrumentation *OpenTelemetryInstrumentationSummary `json:"openTelemetryInstrumentation,omitempty"`
+	// CustomResourceDefinition carries the declared API identity of an
+	// apiextensions.k8s.io CustomResourceDefinition (group, kind, plural,
+	// scope, served versions, shortNames) so callers listing CRDs get the
+	// exact coordinates for follow-up reads without fetching full specs.
+	CustomResourceDefinition *CustomResourceDefinitionSummary `json:"customResourceDefinition,omitempty"`
 
 	// Type-specific fields (only populated when relevant)
 	Image     string   `json:"image,omitempty"`
@@ -105,6 +112,11 @@ type ResourceSummary struct {
 	Capacity      string   `json:"capacity,omitempty"`
 	AccessModes   []string `json:"accessModes,omitempty"`
 	Owner         string   `json:"owner,omitempty"`
+
+	// Labels is metadata.labels, populated only when the caller explicitly opts
+	// in (e.g. MCP list_resources include_labels=true). Nil/omitted by default
+	// and when the resource has no labels.
+	Labels map[string]string `json:"labels,omitempty"`
 
 	// SummaryContext is the per-row enrichment attached by AI-facing list
 	// surfaces (REST /api/ai/resources/{kind}, MCP list_resources, search
@@ -235,6 +247,43 @@ func applyLifecycleFields(s *ResourceSummary, obj runtime.Object) {
 	if dt := mo.GetDeletionTimestamp(); dt != nil && !dt.IsZero() {
 		s.Terminating = true
 		s.Finalizers = mo.GetFinalizers()
+	}
+}
+
+// AttachLabels populates Labels on a ResourceSummary from obj's metadata.labels.
+// It clones the map so callers cannot mutate shared cache objects, and leaves
+// Labels nil when obj has no labels or is nil.
+func AttachLabels(s *ResourceSummary, obj runtime.Object) {
+	if s == nil {
+		return
+	}
+	if isNilObject(obj) {
+		s.Labels = nil
+		return
+	}
+	m, err := meta.Accessor(obj)
+	if err != nil {
+		s.Labels = nil
+		return
+	}
+	lbls := m.GetLabels()
+	if len(lbls) == 0 {
+		s.Labels = nil
+		return
+	}
+	s.Labels = maps.Clone(lbls)
+}
+
+// AttachLabelsToList populates Labels on each *ResourceSummary in results from
+// the parallel runtime.Object in objs. No-ops on length mismatch.
+func AttachLabelsToList(results []any, objs []runtime.Object) {
+	if len(results) != len(objs) {
+		return
+	}
+	for i, row := range results {
+		if s, ok := row.(*ResourceSummary); ok {
+			AttachLabels(s, objs[i])
+		}
 	}
 }
 

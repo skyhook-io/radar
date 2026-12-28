@@ -6,7 +6,7 @@ import { setAutomaticRequestMarking } from './api/config'
 import { openExternal } from './utils/navigation'
 import { installWailsClipboardShim } from './utils/wails-clipboard'
 import { installWindowsTitleBar } from './desktop/WindowsTitleBar'
-import { installDesktopZoomShortcuts } from './utils/desktop-zoom'
+import { installDesktopZoom, installDesktopZoomShortcuts } from './utils/desktop-zoom'
 import { installStaleAssetPrompt } from './utils/staleAssetPrompt'
 import './index.css'
 
@@ -31,6 +31,7 @@ window.addEventListener('click', (e: MouseEvent) => {
 // full WKWebView background and what each interception exists for.
 installWailsClipboardShim()
 installWindowsTitleBar()
+installDesktopZoom()
 installDesktopZoomShortcuts()
 // Embedding hosts serve their own assets and own their notices, so the prompt
 // lives here rather than in RadarApp.

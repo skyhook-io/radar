@@ -5,7 +5,7 @@ import { cnpgBackupDeclaration, cnpgBarmanPlugin, cnpgWALArchiverUnknown } from 
 
 import { backupsForScheduledBackup, cnpgScheduleDestinationBlocker, cnpgBackupMatchesCluster, cnpgArchiveMatchesCluster, targetCluster } from './relations'
 import { cnpgRoleState } from './databaseRole'
-import { formatAge, summarizeSchedulerMessage, type HealthLevel } from '../resources/resource-utils'
+import { formatAge, summarizeSchedulerMessage, type HealthLevel } from '../resources/resource-primitives'
 import { worseTone } from '../ui/status-tone'
 import { type Fact } from '../facts'
 import { type ProblemOrigin, type ProblemDetails, type ProblemProvenance } from '../problems'

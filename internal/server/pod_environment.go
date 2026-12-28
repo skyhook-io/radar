@@ -208,6 +208,10 @@ func loadPodEnvironmentSources(r *http.Request, client kubernetes.Interface, pod
 			// The row keeps the Secret's name and key; this says why Radar
 			// may not read its value.
 			source.Message = sourceErr.Error()
+		} else if sourceErr != nil {
+			if refusal, protected := k8s.BlockedRefusalIn(sourceErr.Error()); protected {
+				source.Message = refusal
+			}
 		}
 		sort.Strings(source.Keys)
 		sources[id] = source

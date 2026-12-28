@@ -2,9 +2,11 @@
 // module-internal and don't collide at the top-level barrel with the Checks
 // queue's identically-named helpers when both land. Issue-prefixed public
 // names are safe to surface.
-export { IssueRow, IssuesView, issueRowKey } from './IssuesView';
+export { IssueRow, IssuesView } from './IssuesView';
+export { issueRowKey } from './issue-row-key';
 export type { IssueDiagnosisSource, IssueRowProps, IssueRowSlotContext, IssuesViewProps } from './IssuesView';
 export { ResourceIssuesSection } from './ResourceIssuesSection';
+export { ActiveChaosNotice, chaosStateLabel, formatChaosDetails, formatChaosTarget } from './ActiveChaosNotice';
 export { SchedulingBlockerRow } from './SchedulingBlockerRow';
 export type { SchedulingBlockerSummary } from './types';
 export { issueFirstSeenTitle, issueResourceCreatedTitle, issueTiming, issueTimingForDisplay } from './issue-timing';
@@ -20,7 +22,7 @@ export {
   compareIssues,
   issueOccurrence,
 } from './types';
-export type { Issue, IssueConditionalCleanup, IssueFinalizerRemoval, IssueReviewedAction, IssueSeverity, IssueAffected, IssueResourceRef, IssueDiagnosticContext, IssueDiagnosticFact, IssueDiagnosticConfidence, IssueDiagnosticIssueRef, IssueDiagnosticRole, IssueIncidentParent, IssueChangeContext, IssueChangeCorrelation, IssueCorrelationUnknown, IssueCorrelationUnknownReason, IssueNoRecentChanges, IssueRecentChange, IssueRecentChangeField, IssueRowChange, IssueRunningPreviousValue, IssueWithheld } from './types';
+export type { ChaosExperimentState, ChaosExperimentSummary, ClusterChaosContext, Issue, IssueConditionalCleanup, IssueFinalizerRemoval, IssueReviewedAction, IssueSeverity, IssueAffected, IssueResourceRef, IssueDiagnosticContext, IssueDiagnosticFact, IssueDiagnosticConfidence, IssueDiagnosticIssueRef, IssueDiagnosticRole, IssueIncidentParent, IssueChangeContext, IssueChangeCorrelation, IssueCorrelationUnknown, IssueCorrelationUnknownReason, IssueNoRecentChanges, IssueRecentChange, IssueRecentChangeField, IssueRowChange, IssueRunningPreviousValue, IssueWithheld } from './types';
 export {
   ISSUE_SEVERITY_LABEL,
   ISSUE_SEVERITY_BADGE_CLASS,

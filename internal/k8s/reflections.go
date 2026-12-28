@@ -2,15 +2,23 @@ package k8s
 
 import (
 	"fmt"
+	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 )
 
-type ReflectionLookup struct{ Cache *ResourceCache }
+// ReflectionLookup finds a Secret's or ConfigMap's reflected source and
+// mirrors in the cache. User is the person asking: Secrets in namespaces
+// blocked for them are left out entirely, names included.
+type ReflectionLookup struct {
+	Cache *ResourceCache
+	User  *pkgauth.User
+}
 
 func (l ReflectionLookup) For(kind, namespace, name string) (*resourcecontext.ReflectionFacts, error) {
 	if kind != "Secret" && kind != "ConfigMap" {
@@ -35,8 +43,11 @@ func (l ReflectionLookup) For(kind, namespace, name string) (*resourcecontext.Re
 		if err != nil {
 			return nil, err
 		}
+		blocked := BlockedSecretNamespaces(l.User, "", "secrets")
 		for _, o := range items {
-			add(o)
+			if !slices.Contains(blocked, o.Namespace) {
+				add(o)
+			}
 		}
 	} else {
 		lister := l.Cache.ConfigMaps()

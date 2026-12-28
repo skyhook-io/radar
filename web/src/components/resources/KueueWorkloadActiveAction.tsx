@@ -10,8 +10,8 @@ import {
 } from '@skyhook-io/k8s-ui'
 import { accessReasonCopy, isRadarAccessReason } from '@skyhook-io/k8s-ui/utils/access-reason'
 import { getApiBase } from '../../api/config'
-import { connectionHeaderValue, useCurrentConnectionId } from '../../api/connectionBinding'
-import { checkResourceActionAccess } from '../../api/resourceActions'
+import { useCurrentConnectionId } from '../../api/connectionBinding'
+import { checkResourceActionAccess, resourceActionAccessKey } from '../../api/resourceActions'
 
 export interface KueueWorkloadTarget {
   apiVersion?: string
@@ -29,17 +29,6 @@ export function isKueueWorkloadActionEligible(wl: KueueWorkloadTarget | undefine
 }
 
 export const ACCESS_STALE_MS = 15_000
-
-export function kueueWorkloadAccessKey(
-  actionId: string,
-  namespace: string,
-  name: string,
-  uid: string,
-  base = getApiBase(),
-  connection = connectionHeaderValue(base),
-) {
-  return ['resource-action-access', actionId, base, connection ?? '', namespace, name, uid] as const
-}
 
 export function useKueueWorkloadActiveAction(
   workload: KueueWorkloadTarget,
@@ -65,7 +54,7 @@ export function useKueueWorkloadActiveAction(
   const queryEnabled = enabled && supported && !replaced && isKueueWorkloadActionEligible(workload)
 
   const access = useQuery({
-    queryKey: kueueWorkloadAccessKey(actionId, namespace, name, uid, apiBase, connectionId),
+    queryKey: resourceActionAccessKey(actionId, namespace, name, uid, apiBase, connectionId),
     queryFn: ({ signal }) => checkResourceActionAccess(actionId, { namespace, name }, { apiBase, connectionId, signal }),
     enabled: queryEnabled,
     staleTime: ACCESS_STALE_MS,

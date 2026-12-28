@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -79,6 +80,14 @@ func scopeSeeing(namespaces []string, requested []string) *ObjectScope {
 	return &ObjectScope{Access: search.ScanAccess{Selection: readscope.Selection{Namespaces: namespaces}}, Requested: requested}
 }
 
+func TestMixedHelmStorageDenials(t *testing.T) {
+	inventory := ReleaseInventory{StorageDenied: namesOrNil([]string{"radar", "app"}), StorageProtectedNamespace: "radar"}
+	summary := inventory.Summary()
+	if !strings.Contains(summary, "Radar protects its own namespace") || !strings.Contains(summary, "In the other namespaces") {
+		t.Fatalf("mixed denial guidance: %s", summary)
+	}
+}
+
 func TestUnreadStorage(t *testing.T) {
 	user := &pkgauth.User{Username: "dev"}
 	listed := func(names ...string) *resourceapi.NameSet { return resourceapi.Names(names, resourceapi.RESTSetLimit) }
@@ -89,6 +98,11 @@ func TestUnreadStorage(t *testing.T) {
 		want         *resourceapi.NameSet
 	}{
 		{
+			name: "cluster-wide list filtered by the transport",
+			req:  InventoryRequest{StorageSkipped: []string{"radar"}, User: user, Scope: scopeSeeing(nil, nil)},
+			read: []string{""},
+			want: listed("radar"),
+		}, {
 			name:   "cluster-wide denial",
 			req:    InventoryRequest{User: user, Scope: scopeSeeing(nil, nil)},
 			denied: []string{""},
@@ -232,7 +246,7 @@ func TestObservedOutsideStorage(t *testing.T) {
 		return out
 	}
 
-	got := names(observedOutsideStorage(scan, []string{"readable", "flux-target"}, nil, nil))
+	got := names(observedOutsideStorage(scan, []string{"readable", "flux-target"}, nil, nil, nil))
 	// Helm's own answer stands where its storage was read, so an object kept
 	// after an uninstall doesn't resurrect the release there. A Flux release is
 	// judged by where Flux records it's stored, not by its target namespace.
@@ -241,13 +255,18 @@ func TestObservedOutsideStorage(t *testing.T) {
 		t.Fatalf("rows = %v, want %v", got, want)
 	}
 
-	got = names(observedOutsideStorage(scan, nil, []string{"elsewhere"}, nil))
+	got = names(observedOutsideStorage(scan, []string{""}, []string{"denied"}, nil, nil))
+	if !slices.Equal(got, []string{"denied/api", "flux-target/web"}) {
+		t.Fatalf("filtered cluster-wide list: got %v", got)
+	}
+
+	got = names(observedOutsideStorage(scan, nil, nil, []string{"elsewhere"}, nil))
 	if !reflect.DeepEqual(got, []string{"elsewhere/cache"}) {
 		t.Fatalf("a namespace filter selects by the release's namespace: %v", got)
 	}
 
 	scan.stamped = append(scan.stamped, stampedObject{kind: "ClusterRole", name: "cache-reader", release: "cache", releaseNS: "elsewhere"})
-	rows := observedOutsideStorage(scan, nil, []string{"elsewhere"}, nil)
+	rows := observedOutsideStorage(scan, nil, nil, []string{"elsewhere"}, nil)
 	if len(rows) != 1 || rows[0].ResourceCount != 2 {
 		t.Fatalf("a namespace filter must keep a release's cluster-scoped objects: %+v", rows)
 	}
@@ -256,16 +275,16 @@ func TestObservedOutsideStorage(t *testing.T) {
 	// row is credited to neither, and reading flux-target's storage answers
 	// for neither, so it stays.
 	two := &stampScan{stamped: scan.stamped, flux: append(slices.Clone(scan.flux), fluxEvidence{ref: "team-b/web", releaseName: "web", releaseNamespace: "flux-target", storageNamespace: "team-b"})}
-	if got := names(observedOutsideStorage(two, []string{"flux-target"}, nil, nil)); !slices.Contains(got, "flux-target/web") {
+	if got := names(observedOutsideStorage(two, []string{"flux-target"}, nil, nil, nil)); !slices.Contains(got, "flux-target/web") {
 		t.Fatalf("a release two HelmReleases store elsewhere must stay: %v", got)
 	}
-	if got := names(observedOutsideStorage(two, []string{"denied", "team-b"}, nil, nil)); slices.Contains(got, "flux-target/web") {
+	if got := names(observedOutsideStorage(two, []string{"denied", "team-b"}, nil, nil, nil)); slices.Contains(got, "flux-target/web") {
 		t.Fatalf("with both storage namespaces read, Helm's answer stands: %v", got)
 	}
 
 	// Helm returned this one from a namespace the scan can't connect it to, so
 	// it would otherwise appear twice.
-	got = names(observedOutsideStorage(scan, nil, nil, []HelmRelease{{Name: "api", Namespace: "denied", StorageNamespace: "flux-system"}}))
+	got = names(observedOutsideStorage(scan, nil, nil, nil, []HelmRelease{{Name: "api", Namespace: "denied", StorageNamespace: "flux-system"}}))
 	if slices.Contains(got, "denied/api") {
 		t.Fatalf("a release Helm returned must not repeat as observed: %v", got)
 	}

@@ -23,10 +23,12 @@ import { clsx } from 'clsx'
 
 import type { GitOpsIssue, GitOpsResourceTree, GitOpsTreeNode, GitOpsTreeRef, HealthStatus } from '../../../types'
 import { displayKind } from '../../../types'
+import { syncStatusLabel } from '../../../types/gitops'
 import { healthToSeverity, SEVERITY_DOT, SEVERITY_TEXT } from '../../../utils/badge-colors'
 import { formatCompactAge } from '../../../utils/format'
 import { activityLapsesAt, activityTicks, nodeActivity, parseSpecDuration, type NodeActivity } from '../../../utils/node-activity'
 import { useNow } from '../../../hooks/useNow'
+import { useRefitOnResize } from '../../../hooks/useRefitOnResize'
 import { radarHealthNote } from '../health-provenance'
 import { servicePortsTooltip, type ServicePortEntry } from '../../topology/K8sResourceNode'
 import { getTopologyIcon } from '../../../utils/resource-icons'
@@ -147,11 +149,15 @@ function GitOpsTreeGraphInner({
     return () => window.clearTimeout(id)
   }, [tree, builtAt])
 
+  const refit = useRefitOnResize(() => reactFlow.fitView({ padding: 0.18, maxZoom: 1.15 }))
+  const { release } = refit
+
   useEffect(() => {
     if (nodes.length === 0) return
+    release()
     const id = window.setTimeout(() => reactFlow.fitView({ padding: 0.18, maxZoom: 1.15, duration: 180 }), 0)
     return () => window.clearTimeout(id)
-  }, [nodes.length, edges.length, preset, query, reactFlow])
+  }, [nodes.length, edges.length, preset, query, filters, reactFlow, release])
 
   const handleNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
     const gitOpsNode = node.data.node as GitOpsTreeNode | undefined
@@ -192,14 +198,14 @@ function GitOpsTreeGraphInner({
   }
 
   return (
-    <div className="relative h-full min-h-0 min-w-0">
+    <div ref={refit.ref} className="relative h-full min-h-0 min-w-0">
       {showToolbar && (
         <GitOpsTreeToolbar
           preset={preset}
           onPresetChange={setPreset}
           query={query}
           onQueryChange={setQuery}
-          onFit={() => reactFlow.fitView({ padding: 0.18, maxZoom: 1.15, duration: 180 })}
+          onFit={() => { release(); reactFlow.fitView({ padding: 0.18, maxZoom: 1.15, duration: 180 }) }}
         />
       )}
       <ReactFlow
@@ -207,6 +213,7 @@ function GitOpsTreeGraphInner({
         edges={edges}
         nodeTypes={nodeTypes}
         onNodeClick={handleNodeClick}
+        onMoveStart={refit.onUserMove}
         nodesDraggable={false}
         nodesConnectable={false}
         elementsSelectable
@@ -224,6 +231,8 @@ function GitOpsTreeGraphInner({
           className="opacity-40"
         />
         <Controls
+          position="bottom-right"
+          onFitView={release}
           className="!border-theme-border !bg-theme-surface"
           showInteractive={false}
         />
@@ -773,7 +782,7 @@ const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<
               {radarNote && (
                 <Tooltip content={radarNote} delay={200}>
                   <span className="shrink-0 whitespace-nowrap rounded border border-theme-border bg-theme-elevated/70 px-1.5 py-0.5 text-[10px] leading-3 text-theme-text-tertiary">
-                    Found by Radar
+                    Detected by Radar
                   </span>
                 </Tooltip>
               )}
@@ -866,7 +875,7 @@ function ActivityLine({ node, activity, now }: { node: GitOpsTreeNode; activity:
 
 export function activityPrefix(node: GitOpsTreeNode): string {
   const failing = node.health === 'Degraded' || node.health === 'Missing' ? node.health : undefined
-  return [node.sync, failing].filter(Boolean).map((part) => `${part} • `).join('')
+  return [node.sync && syncStatusLabel(node.sync), failing].filter(Boolean).map((part) => `${part} • `).join('')
 }
 
 const nodeTypes: NodeTypes = {
@@ -929,7 +938,7 @@ export function buildChips(node: GitOpsTreeNode): Array<{ label?: string; value:
   if (typeof data.generatedCount === 'number') chips.push({ label: 'artifacts', value: String(data.generatedCount) })
   // The source chain walk stopped here with more upstream; the tree's warning names where to continue.
   if (data.chainContinues === true) chips.push({ value: 'chain continues…' })
-  if (node.sync === 'OutOfSync') chips.push({ value: 'OutOfSync', tone: 'warning' })
+  if (node.sync === 'OutOfSync') chips.push({ value: syncStatusLabel(node.sync), tone: 'warning' })
   const health = treeNodeHealth(node)
   if (health === 'Degraded' || health === 'Missing') chips.push({ value: health, tone: 'danger' })
   return chips
@@ -992,13 +1001,13 @@ export function getSubtitle(node: GitOpsTreeNode): string {
     // a state description, not an affordance.
     return 'Click to expand'
   }
-  if (node.missing) return `${node.sync ? `${node.sync} • ` : ''}Not found in cluster`
+  if (node.missing) return `${node.sync ? `${syncStatusLabel(node.sync)} • ` : ''}Not found in cluster`
   if (isNodeTerminating(node)) {
     return 'Pending deletion'
   }
   const info = node.info?.[0]?.value
   const health = node.health === 'Healthy' && info ? undefined : node.health
-  const parts = [node.sync, health, info].filter(Boolean)
+  const parts = [node.sync && syncStatusLabel(node.sync), health, info].filter(Boolean)
   if (parts.length > 0) return parts.join(' • ')
   return node.ref.namespace || ''
 }
@@ -1038,6 +1047,7 @@ function matchesQuery(node: GitOpsTreeNode, query: string): boolean {
     node.ref.namespace,
     node.ref.group,
     node.sync,
+    syncStatusLabel(node.sync ?? ''),
     treeNodeHealth(node),
   ].some(value => String(value ?? '').toLowerCase().includes(query))
 }

@@ -109,7 +109,11 @@ type Input struct {
 	// Serving marks inference servers, which legitimately hold a model in
 	// VRAM while waiting for requests. Detecting them is the caller's job.
 	Serving bool
-	Samples []Sample
+	// ServingUnknown means the caller could not tell whether the Pod is an
+	// inference server. It only withholds an advisory that would otherwise
+	// fire; every other reason still reads as itself.
+	ServingUnknown bool
+	Samples        []Sample
 }
 
 // Reason is why the advisory did not fire.
@@ -128,7 +132,10 @@ const (
 	ReasonTelemetryUnknown Reason = "telemetry_unknown"
 
 	ReasonServing Reason = "serving"
-	ReasonStale   Reason = "stale"
+	// ReasonServingUnknown means the GPU was compute-quiet but the Pod could
+	// not be ruled out as an inference server.
+	ReasonServingUnknown Reason = "serving_unknown"
+	ReasonStale          Reason = "stale"
 
 	ReasonMIG            Reason = "mig"
 	ReasonTimeSliced     Reason = "time_sliced"
@@ -249,6 +256,9 @@ func Evaluate(in Input) Decision {
 	p95 := percentile(segment, in.Now, 0.95)
 	if p95 >= ActivityThresholdPercent {
 		return suppress(ReasonActive)
+	}
+	if in.ServingUnknown {
+		return suppress(ReasonServingUnknown)
 	}
 	var vram *int64
 	for i := len(samples) - 1; i >= start && in.Now.Sub(samples[i].Timestamp) <= MaxSampleAge; i-- {

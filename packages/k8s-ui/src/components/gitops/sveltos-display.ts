@@ -1,0 +1,56 @@
+import type { SveltosResourceFacts } from '../../types/sveltos'
+import { HEALTH_BADGE_COLORS } from '../../utils/badge-colors'
+import { isApiGroup } from '../resources/resource-primitives'
+import { dryRun, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '../resources/resource-utils-sveltos'
+
+export { SVELTOS_CLUSTER_GROUP } from '../resources/resource-utils-sveltos'
+
+export function isSveltosResource(kind: string, data: any, facts?: SveltosResourceFacts): boolean {
+  switch (kind) {
+    case 'sets':
+    case 'clustersets':
+      return isApiGroup(data?.apiVersion, SVELTOS_CLUSTER_GROUP)
+    case 'sveltosclusters':
+      return !!facts && isApiGroup(data?.apiVersion, SVELTOS_CLUSTER_GROUP)
+    case 'clusterconfigurations':
+    case 'clusterreports': return isApiGroup(data?.apiVersion, SVELTOS_CONFIG_GROUP)
+    case 'profiles':
+    case 'clusterprofiles':
+    case 'clustersummaries':
+      return !!facts && isApiGroup(data?.apiVersion, SVELTOS_CONFIG_GROUP)
+    default:
+      return false
+  }
+}
+
+export function sveltosLevel(text: string) {
+  if (['Failed', 'In conflict', 'Down', 'Not ready'].includes(text)) return 'unhealthy'
+  if (['Would conflict', 'Dry run failed', 'Blocked', 'Suspended'].includes(text)) return 'degraded'
+  if (['Unknown', 'Not reported', 'No access', 'Unavailable'].includes(text)) return 'unknown'
+  if (['Connected', 'Delivered'].includes(text)) return 'healthy'
+  return 'neutral'
+}
+
+export function profileDelivery(data: any, state: string, worst?: string) {
+  if (state !== 'Active') return state
+  if (data.spec?.syncMode === 'DryRun') return 'Dry run'
+  return worst && ['unhealthy', 'degraded'].includes(sveltosLevel(worst)) ? worst : state
+}
+
+export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
+  const selected = data.status?.selectedClusterRefs
+  const max = data.spec?.maxReplicas
+  let text = facts?.state ?? 'Not reported'
+  if (data.kind === 'ClusterReport') {
+    const { state, severity } = dryRun(data)
+    const level = severity === 'error' ? 'unhealthy' : severity === 'warning' ? 'degraded' : state === 'Not reported' ? 'unknown' : 'neutral'
+    return { text: state, level, color: HEALTH_BADGE_COLORS[level] }
+  }
+  if (data.kind === 'ClusterSet' || data.kind === 'Set') {
+    if (Array.isArray(selected)) text = `${selected.length}${max == null ? '' : '/' + max} selected`
+  } else if (text === 'Active') {
+    text = profileDelivery(data, text, facts?.results?.rows.find(row => !row.outsideMatch)?.state)
+  }
+  const level = sveltosLevel(text)
+  return { text, level, color: HEALTH_BADGE_COLORS[level] }
+}

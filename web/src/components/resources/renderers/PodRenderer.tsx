@@ -1,5 +1,6 @@
 import { connectionHeaderValue } from '../../../api/connectionBinding'
 import { usePodDetailAccess } from '../PodDebugAction'
+import { StopDebugContainer } from '../StopDebugContainer'
 import { getApiBase } from '../../../api/config'
 import { SUBSTRATE_WORKER_POOL_LABEL } from '@skyhook-io/k8s-ui/components/resources/resource-utils-agent-runtimes'
 import { SubstrateWorkerPodContext } from '../../substrate/SubstrateWorkerPodContext'
@@ -12,7 +13,7 @@ import { useMemo, type ReactNode } from 'react'
 import { PodOverviewPrometheusCharts, PodRecentLogsPreview, getLatestSeriesSample } from './PodOverviewWidgets'
 import { useNavigate } from 'react-router-dom'
 import { useOpenTerminal, useOpenLogs } from '../../dock'
-import { useCapabilitiesContext, useNamespacedCapabilities, useIsLocalDeployment } from '../../../contexts/CapabilitiesContext'
+import { useCapabilitiesContext, useNamespacedCapabilities } from '../../../contexts/CapabilitiesContext'
 import { useIsFeatureDisabled } from '../../../context/NavCustomization'
 import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, usePodEnvironment, usePodMetrics, useNodeFaults, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useRadarFeature, useResourceEvents, useResources, useRevealPodEnvironment } from '../../../api/client'
 import { toSecretsStoreRead } from '../../../api/secretsStore'
@@ -20,6 +21,7 @@ import {
   SECRETS_STORE_GROUP, SECRET_PROVIDER_CLASSES, SECRET_PROVIDER_CLASS_POD_STATUSES, getSecretsStoreVolumes,
 } from '@skyhook-io/k8s-ui/components/resources/resource-utils-secrets-store'
 import { useRBACSubject } from '../../../api/rbac'
+import { usePodVPARecommendation } from '../../../api/podVPA'
 import { usePolicyResource } from '../../../api/policy'
 import { useNetworkAttachmentLookups } from '../../../api/networkAttachments'
 import { podLimitRangeNames, useNamespaceLimitRanges } from '../../../api/quotas'
@@ -97,10 +99,8 @@ export function PodRenderer({
 
   // Capabilities (namespace-scoped: re-checks RBAC if globally denied)
   const nsCaps = useNamespacedCapabilities(namespace)
-  const { canViewLogs, canPortForward } = nsCaps
+  const { canViewLogs, showPortForward } = nsCaps
   const { canExec, canOpenEphemeralTerminal } = usePodDetailAccess(data, nsCaps)
-  const isLocal = useIsLocalDeployment()
-  const showPortForward = canPortForward || !isLocal
 
   // Metrics
   const metricsHistoryQuery = usePodMetricsHistory(namespace, podName)
@@ -170,6 +170,7 @@ export function PodRenderer({
   // is itself a useful signal (operators often don't realize "default" still
   // has whatever permissions the namespace's defaults grant).
   const saName = data.spec?.serviceAccountName || 'default'
+  const vpaRecommendation = usePodVPARecommendation(relationships)
   const { data: rbacData, isLoading: rbacLoading, error: rbacError } = useRBACSubject(
     'ServiceAccount', namespace ?? '', saName, !!namespace,
   )
@@ -254,6 +255,7 @@ export function PodRenderer({
         container,
         variable,
       })}
+      vpaRecommendation={vpaRecommendation}
       rbacData={rbacData ?? null}
       rbacLoading={rbacLoading}
       rbacError={rbacError as Error | null}
@@ -276,6 +278,7 @@ export function PodRenderer({
         namespace, podName, containerName: name, containers: [name],
         debugSession: { podUID: data.metadata.uid, image, connectionId: connectionHeaderValue(), apiBase: getApiBase() },
       }) : undefined}
+      renderEphemeralActions={container => <StopDebugContainer pod={data.metadata} container={container} />}
       onOpenLogsPanel={(params) => openLogsPanel(params)}
       renderPortAction={({ namespace: ns, podName: pod, port, protocol, disabled }) => (
         <PortForwardInlineButton

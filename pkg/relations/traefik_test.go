@@ -385,3 +385,27 @@ func TestTraefikReferrersReadOnlyRoutesThatCanDeclareTheTarget(t *testing.T) {
 		t.Errorf("a TraefikService's referrers read TCP and UDP routes, which send only to Services: %+v", got.Coverage)
 	}
 }
+
+func TestGatewayRoutesNameTheTraefikMiddlewaresTheirFiltersRun(t *testing.T) {
+	mw := object("traefik.io/v1alpha1", "Middleware", "auth", nil)
+	extension := map[string]any{"type": "ExtensionRef", "extensionRef": map[string]any{"group": "traefik.io", "kind": "Middleware", "name": "auth"}}
+	rule := object("gateway.networking.k8s.io/v1", "HTTPRoute", "web", map[string]any{"rules": []any{map[string]any{"filters": []any{extension}}}})
+	checkFamily(t, GatewayTraefikMiddlewares, []runtime.Object{mw, rule}, rule, ref("traefik.io", "Middleware", "auth"), "spec.rules[].filters[].extensionRef")
+
+	backend := object("gateway.networking.k8s.io/v1", "HTTPRoute", "api", map[string]any{"rules": []any{map[string]any{"backendRefs": []any{map[string]any{"name": "api", "filters": []any{extension}}}}}})
+	checkFamily(t, GatewayTraefikMiddlewares, []runtime.Object{mw, backend}, backend, ref("traefik.io", "Middleware", "auth"), "spec.rules[].backendRefs[].filters[].extensionRef")
+
+	grpc := object("gateway.networking.k8s.io/v1", "GRPCRoute", "rpc", map[string]any{"rules": []any{map[string]any{"filters": []any{extension}}}})
+	checkFamily(t, GatewayTraefikMiddlewares, []runtime.Object{mw, grpc}, grpc, ref("traefik.io", "Middleware", "auth"), "spec.rules[].filters[].extensionRef")
+}
+
+func TestGatewayRouteExtensionRefsToOtherKindsAreNotTraefikMiddlewares(t *testing.T) {
+	route := object("gateway.networking.k8s.io/v1", "HTTPRoute", "web", map[string]any{"rules": []any{map[string]any{"filters": []any{
+		map[string]any{"type": "ExtensionRef", "extensionRef": map[string]any{"group": "gateway.envoyproxy.io", "kind": "HTTPRouteFilter", "name": "auth"}},
+		map[string]any{"type": "RequestHeaderModifier", "requestHeaderModifier": map[string]any{}},
+	}}}})
+	v := NewView(allNamespaces{cluster: cluster{objects: []runtime.Object{route}}}, ownership.Unrestricted())
+	if got := v.References(GatewayTraefikMiddlewares, refOf(route), route); len(got.Declared) != 0 {
+		t.Fatalf("declared %+v", got.Declared)
+	}
+}

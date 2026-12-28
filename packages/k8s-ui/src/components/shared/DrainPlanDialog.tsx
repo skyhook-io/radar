@@ -52,9 +52,9 @@ export function planMatches(plan: DrainPlan | null | undefined, nodeName: string
   )
 }
 
-/** Pods whose emptyDir data would be discarded by this drain (evicted, not skipped). */
+/** Pods whose emptyDir data would be discarded by this drain (evicted, not skipped or already terminating). */
 export function emptyDirPodsAtRisk(plan: DrainPlan): DrainPlanPod[] {
-  return plan.pods.filter((p) => p.emptyDir && p.outcome !== 'skip')
+  return plan.pods.filter((p) => p.emptyDir && p.outcome !== 'skip' && !p.terminating)
 }
 
 export interface CanConfirmDrainInput {
@@ -111,6 +111,8 @@ interface DrainPlanContentProps {
   planUpgrade?: RadarUpgradeRequirement | null
   /** Recompute the plan with the current options; also the retry after a failed plan. */
   onRefreshPlan?: () => void
+  /** What the estimate's info tooltip says, when the drain that follows waits differently. */
+  estimateCaveat?: string
 }
 
 /**
@@ -119,10 +121,14 @@ interface DrainPlanContentProps {
  * react-dom/server); the enclosing dialog owns the confirm gating.
  */
 export function DrainPlanContent({
-  nodeName, plan, loading, error, options, onOptionsChange, planSupported, planUpgrade, onRefreshPlan,
+  nodeName, plan, loading, error, options, onOptionsChange, planSupported, planUpgrade, onRefreshPlan, estimateCaveat = ESTIMATE_CAVEAT,
 }: DrainPlanContentProps) {
   const current = planMatches(plan, nodeName, options) ? plan : null
   const atRisk = current ? emptyDirPodsAtRisk(current) : []
+  const terminatingCount = current
+    ? current.pods.filter((p) => p.outcome === 'evict' && p.terminating).length
+    : 0
+  const evictCount = current ? Math.max(0, current.summary.evict - terminatingCount) : 0
 
   return (
     <div className="flex flex-col gap-3 text-sm text-theme-text-secondary">
@@ -173,15 +179,15 @@ export function DrainPlanContent({
         <>
           <div className="flex items-start justify-between gap-2">
             <div className="text-theme-text-primary">
-              {pluralize(current.summary.evict, 'pod')} to evict,{' '}
-              {current.pdbsEvaluated
-                ? `${current.summary.mayBlock} may block on a PodDisruptionBudget`
-                : 'PodDisruptionBudgets not evaluated'}
-              , {current.summary.skip} skipped.
+              {`${pluralize(evictCount, 'pod')} to evict${terminatingCount > 0 ? `, ${terminatingCount} already terminating` : ''}, ${
+                current.pdbsEvaluated
+                  ? `${current.summary.mayBlock} may block on a PodDisruptionBudget`
+                  : 'PodDisruptionBudgets not evaluated'
+              }, ${current.summary.skip} skipped.`}
             </div>
             <div className="flex items-center gap-1 shrink-0 text-xs text-theme-text-tertiary">
               <span>Estimated at {new Date(current.generatedAt).toLocaleTimeString()}</span>
-              <Tooltip content={ESTIMATE_CAVEAT} className="max-w-xs">
+              <Tooltip content={estimateCaveat} className="max-w-xs">
                 <button
                   type="button"
                   aria-label="About this estimate"
@@ -214,19 +220,39 @@ export function DrainPlanContent({
           )}
 
           <div className="max-h-72 overflow-auto rounded border border-theme-border">
-            <table className="w-full text-xs">
+            <table className="w-full table-fixed text-xs">
+              <colgroup>
+                <col className="w-36" />
+                <col className="w-[44%]" />
+                <col />
+              </colgroup>
               <tbody>
                 {current.pods.map((p) => (
                   <tr key={`${p.namespace}/${p.name}`} className="border-b border-theme-border last:border-b-0 align-top">
                     <td className="px-2 py-1.5 whitespace-nowrap">
-                      <Badge severity={p.outcome === 'skip' && p.expectedSkip === false ? 'warning' : OUTCOME_SEVERITY[p.outcome]} size="sm">
-                        {p.outcome === 'skip' && p.expectedSkip !== undefined ? p.expectedSkip ? 'left by design' : 'requires attention' : OUTCOME_LABEL[p.outcome]}
+                      <Badge
+                        severity={
+                          p.outcome === 'evict' && p.terminating
+                            ? 'neutral'
+                            : p.outcome === 'skip' && p.expectedSkip === false
+                              ? 'warning'
+                              : OUTCOME_SEVERITY[p.outcome]
+                        }
+                        size="sm"
+                      >
+                        {p.outcome === 'evict' && p.terminating
+                          ? 'terminating'
+                          : p.outcome === 'skip' && p.expectedSkip !== undefined
+                            ? p.expectedSkip
+                              ? 'left by design'
+                              : 'requires attention'
+                            : OUTCOME_LABEL[p.outcome]}
                       </Badge>
                     </td>
-                    <td className="px-2 py-1.5 font-mono whitespace-nowrap text-theme-text-primary">
+                    <td className="px-2 py-1.5 font-mono [overflow-wrap:anywhere] text-theme-text-primary">
                       {p.namespace}/{p.name}
                     </td>
-                    <td className="px-2 py-1.5 text-theme-text-secondary">{p.reason}</td>
+                    <td className="px-2 py-1.5 [overflow-wrap:anywhere] text-theme-text-secondary">{p.reason}</td>
                   </tr>
                 ))}
                 {current.pods.length === 0 && (
@@ -295,7 +321,7 @@ export function DrainPlanDialog({
       isLoading={isDraining}
       isClosable
       confirmDisabled={!confirmEnabled}
-      className="max-w-3xl"
+      className="max-w-3xl max-h-[85vh] flex flex-col"
     >
       <DrainPlanContent
         nodeName={nodeName}

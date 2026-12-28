@@ -401,6 +401,9 @@ func ConnectionFailureReason(err error) string {
 			return pkgopencost.ReasonCostSettings
 		}
 	}
+	if errors.Is(err, pkgopencost.ErrAPIKeyRequiresURL) {
+		return pkgopencost.ReasonCostSettings
+	}
 	var httpErr *prom.HTTPError
 	if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusUnauthorized || httpErr.StatusCode == http.StatusForbidden) {
 		return pkgopencost.ReasonAuthentication

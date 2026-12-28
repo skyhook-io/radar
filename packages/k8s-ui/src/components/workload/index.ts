@@ -10,6 +10,7 @@ export {
   type WorkloadTabType,
   type WorkloadDetailTab,
   type WorkloadExtraTab,
+  type ExternalResourceLink,
 } from './WorkloadView'
 export { ResourceDetailDrawer } from './ResourceDetailDrawer'
 export { WorkloadSourceSection, type WorkloadSourceSectionProps } from './WorkloadSourceSection'

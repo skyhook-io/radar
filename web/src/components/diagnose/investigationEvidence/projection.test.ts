@@ -1530,6 +1530,96 @@ describe("strict evidence adapters", () => {
     expect(groupsOf(result.groups, "crash")[0].historical).toBe(false);
   });
 
+  it("retires crash evidence when expected-absence previous log rows omit the logs stub", () => {
+    const proof = completeLogProof();
+    const previousWithoutLogs = { ...proof.logsPrevious[0] };
+    delete (previousWithoutLogs as { logs?: unknown }).logs;
+    const result = projectInvestigationEvidence(
+      [
+        {
+          status: "done",
+          timeline: [
+            tool("initial", "diagnose", {
+              resource: deployment,
+              pods: 1,
+              crashCause: [
+                {
+                  pods: ["api-abc"],
+                  container: "api",
+                  state: "terminated",
+                  reason: "Error",
+                  exitCode: 1,
+                  logLine: "FATAL: missing DATABASE_URL",
+                  logSource: "previous",
+                  logLineSelection: "fatal_pattern",
+                },
+              ],
+            }),
+          ],
+        },
+        {
+          status: "done",
+          verify: true,
+          timeline: [
+            tool("verification", "diagnose", {
+              resource: deployment,
+              pods: 1,
+              ...proof,
+              logsPrevious: [previousWithoutLogs],
+            }),
+          ],
+        },
+      ],
+      target,
+    );
+
+    expect(groupsOf(result.groups, "crash")[0].historical).toBe(true);
+  });
+
+  it("does not retire crash evidence when a previous log row omits both logs and error", () => {
+    const proof = completeLogProof();
+    const result = projectInvestigationEvidence(
+      [
+        {
+          status: "done",
+          timeline: [
+            tool("initial", "diagnose", {
+              resource: deployment,
+              pods: 1,
+              crashCause: [
+                {
+                  pods: ["api-abc"],
+                  container: "api",
+                  state: "terminated",
+                  reason: "Error",
+                  exitCode: 1,
+                  logLine: "FATAL: missing DATABASE_URL",
+                  logSource: "previous",
+                  logLineSelection: "fatal_pattern",
+                },
+              ],
+            }),
+          ],
+        },
+        {
+          status: "done",
+          verify: true,
+          timeline: [
+            tool("verification", "diagnose", {
+              resource: deployment,
+              pods: 1,
+              ...proof,
+              logsPrevious: [{ pod: "api-abc", container: "api" }],
+            }),
+          ],
+        },
+      ],
+      target,
+    );
+
+    expect(groupsOf(result.groups, "crash")[0].historical).toBe(false);
+  });
+
   it.each([
     ["one container", { container: "sidecar" }, "sidecar"],
     ["a recent time window", { since: "5m" }, "api"],
@@ -2051,7 +2141,7 @@ describe("honest zero and partial-result states", () => {
           not_listed: [
             "ValidatingWebhookConfiguration policy (add at 2026-09-02T09:50:00Z)",
           ],
-          incomplete: "Current webhook configurations are not cached.",
+          incomplete: "Current webhook configurations are not available.",
         },
       }),
       tool("issues", "issues", {
@@ -2106,7 +2196,7 @@ describe("honest zero and partial-result states", () => {
     const evicted =
       "Radar has evicted older change history; earlier changes in the window are unknown.";
     const denied =
-      "ValidatingWebhookConfiguration changes are not readable by the caller.";
+      "ValidatingWebhookConfiguration changes could not be checked with your permissions.";
     const failed =
       "Radar failed to record a MutatingWebhookConfiguration change at 2026-10-28T00:00:00Z; changes in the window may be missing.";
     const admission = (incomplete: string) =>
@@ -2142,7 +2232,7 @@ describe("honest zero and partial-result states", () => {
     ]);
     expect(mixed[0].presentation).toBeUndefined();
     const uncached = admission(
-      "Current ValidatingWebhookConfigurations are not cached, so their scope could not be checked; their changes are listed as may_apply.",
+      "Current ValidatingWebhookConfigurations are not available, so their scope could not be checked; their changes are marked as may apply.",
     );
     expect(uncached).toHaveLength(1);
     expect(uncached[0].presentation).toBeUndefined();

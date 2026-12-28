@@ -30,6 +30,7 @@ func TestCrossplanePauseSummary(t *testing.T) {
 				{"ack ready", "true", "True", "False", "ReconcilePaused", resourcecontext.CrossplanePauseAcknowledged, ""},
 				{"ack unavailable", "true", "False", "False", "ReconcilePaused", resourcecontext.CrossplanePauseAcknowledged, ""},
 				{"independent sync error", "true", "True", "False", "ReconcileError", resourcecontext.CrossplanePauseRequested, "ReconcileError"},
+				{"independent sync error while unavailable", "true", "False", "False", "ReconcileError", resourcecontext.CrossplanePauseRequested, "ReconcileError"},
 				{"independent sync no reason", "true", "True", "False", "", resourcecontext.CrossplanePauseRequested, "NotSynced"},
 				{"intent only", "true", "", "", "", resourcecontext.CrossplanePauseRequested, ""},
 				{"not exact", "True", "True", "False", "ReconcilePaused", "", ""},
@@ -78,6 +79,23 @@ func TestCrossplanePauseSummary(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestCrossplanePauseKeepsSyncErrorWhenSpecSuspends(t *testing.T) {
+	for annotation, want := range map[string]string{"true": "ReconcileError", "": ""} {
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "example.org/v1", "kind": "XBatch",
+			"metadata": map[string]any{"name": "example", "annotations": map[string]any{"crossplane.io/paused": annotation}},
+			"spec":     map[string]any{"suspend": true},
+			"status": map[string]any{"conditions": []any{
+				map[string]any{"type": "Ready", "status": "True"},
+				map[string]any{"type": "Synced", "status": "False", "reason": "ReconcileError"},
+			}},
+		}}
+		if got := MinifyUnstructured(u, LevelSummary).(*ResourceSummary); got.Status != "Ready" || got.Issue != want {
+			t.Fatalf("annotation %q: %+v", annotation, got)
+		}
 	}
 }
 

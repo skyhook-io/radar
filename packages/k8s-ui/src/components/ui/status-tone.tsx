@@ -127,7 +127,7 @@ const DOT_SIZE: Record<NonNullable<StatusDotProps['size']>, string> = {
 export function StatusDot({ tone, size = 'sm', className = '' }: StatusDotProps) {
   return (
     <span
-      className={`inline-block rounded-full ${DOT_SIZE[size]} ${DOT_CLASS[tone]} ${className}`}
+      className={`inline-block shrink-0 rounded-full ${DOT_SIZE[size]} ${DOT_CLASS[tone]} ${className}`}
       aria-hidden
     />
   );

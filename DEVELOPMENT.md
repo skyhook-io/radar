@@ -109,7 +109,7 @@ radar/
 **Key patterns:**
 - **SharedInformers** — Watch-based caching, no polling. Resource changes arrive in milliseconds.
 - **SSE Broadcaster** — Central hub for pushing real-time updates to all connected browsers.
-- **Topology Builder** — Constructs a directed graph from cached resources on demand. Two modes: resources (hierarchy) and traffic (network flow).
+- **Topology Builder** — Constructs a directed resource hierarchy graph from cached resources on demand.
 - **Capabilities & RBAC** — SelfSubjectAccessReview checks at startup detect per-resource permissions. Informers are only created for accessible resource types. For namespace-scoped users (RoleBinding instead of ClusterRoleBinding), checks fall back from cluster-wide to namespace-scoped, and informers are scoped to the permitted namespace. The frontend hides features the user cannot access.
 
 ### Frontend (React + TypeScript)
@@ -199,21 +199,23 @@ make release-binaries-dry
 |--------|---------|--------|
 | All | `make release` | Interactive — runs `scripts/release.sh` |
 | Dry run | `make release-binaries-dry` | Local goreleaser snapshot (no publish) |
-| Docker | `make docker-multiarch` | Multi-arch Docker image build |
+| Versioned image only | [Release Image](.github/workflows/release-image.yml) in GitHub Actions | Publishes amd64 and arm64 images. Moving `latest` is opt-in for stable versions. |
+| Feature image | [Docker Build](.github/workflows/docker-build.yml) in GitHub Actions | Publishes an amd64 image under a feature tag. |
 
 ### Prerequisites for Releasing
 
 | Target | Requirements |
 |--------|--------------|
-| CLI binaries | `goreleaser`, `GITHUB_TOKEN` or `gh auth login` |
-| Docker | Docker running, GHCR auth (`docker login ghcr.io`) |
+| `make release` | Git push access to origin, Perl for minor and major Radar releases, Node.js for radar-app |
+| `make release-binaries-dry` | GoReleaser, Go, Node.js and npm |
 
 ### Release Checklist
 
 1. Ensure tests pass: `make test`
 1. For a minor or major release (`vX.Y.0`), add its What's New entry to `web/src/components/whats-new/releaseNotes.ts` and merge it first. Lead with the highlight most users will care about; give highlights that open a feature a `path` and `cta`. Preview with `?whats-new=vX.Y.0` on a local build. `scripts/check-whats-new.sh` enforces this: `make release` refuses to tag without the entry, and the release workflows fail before building. Patch releases need no entry.
-2. Tag the release: `git tag v0.X.Y && git push origin v0.X.Y`
-3. Run release: `make release`
+1. Run `make release` from the commit you want to publish. Confirm the target and version to create and push the tag. GitHub Actions publishes Radar from that tag. To test the CLI build locally without tagging or publishing, use `make release-binaries-dry`.
+
+Keep published tags on their original commits. This applies to Radar (`v*.*.*`), the Go module (`pkg/v*.*.*`) and both npm packages (`k8s-ui-v*.*.*` and `radar-app-v*.*.*`), including prereleases. If a release fails, check which artifacts already shipped before retrying failed jobs on the original run. For a code change, choose a new version.
 
 The `helm` job in `.github/workflows/release.yml` rewrites the chart's `version` / `appVersion` / image-tag annotation to match the release tag and pushes the chart to `skyhook-io/helm-charts`. No manual chart edit is needed; in fact, hand-edited values in `deploy/helm/radar/Chart.yaml` will be overwritten — which is why those fields sit at the `0.0.0-dev` placeholder on `main`. The job fails fast if `radar-<version>` is already tagged in helm-charts — bump the release version higher in that case.
 

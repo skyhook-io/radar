@@ -47,6 +47,9 @@ func writeGPUTelemetry(w http.ResponseWriter, httpStatus int, body any) {
 
 const gpuQueryTimeout = 25 * time.Second
 
+// gpuHistoryPlanTimeout leaves the rest of gpuQueryTimeout for the readings.
+const gpuHistoryPlanTimeout = 10 * time.Second
+
 func gpuRequestOptions(r *http.Request) gpuTelemetryOptions {
 	opts := gpuTelemetryOptions{now: time.Now()}
 	if rawRange := strings.TrimSpace(r.URL.Query().Get("range")); rawRange != "" {
@@ -101,7 +104,8 @@ func (h Routes) nodeGPUTelemetry(r *http.Request, nodeName string, skipWithoutGP
 }
 
 // handleWorkloadGPUTelemetry serves
-// GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name} (optional ?range=).
+// GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name} (optional ?range=,
+// and with it ?previousPods=true for a Deployment, StatefulSet or DaemonSet).
 // Accepts case-insensitive singular kinds from prom.SupportedKinds() excluding
 // Node (Pod, Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob) and
 // echoes canonical casing in target.kind. Controller kinds resolve current
@@ -138,6 +142,8 @@ func (h Routes) workloadGPUTelemetry(r *http.Request, rawKind, namespace, name s
 	opts := gpuRequestOptions(r)
 	opts.skipWithoutGPU = skipWithoutGPU
 	opts.podScope = &podScope
+	opts.previousPods = opts.useRange && r.URL.Query().Get("previousPods") == "true" &&
+		(kind == "Deployment" || kind == "StatefulSet" || kind == "DaemonSet")
 	opts.canReadNode = canRead(r, "", "nodes", "", "get")
 	opts.canReadPod = func(ns string) bool {
 		return canRead(r, "", "pods", ns, "get")
@@ -162,6 +168,52 @@ func (h Routes) handleClusterGPUTelemetry(w http.ResponseWriter, r *http.Request
 		return canRead(r, "", "pods", namespace, "get")
 	}
 	status, body := h.serveGPUTelemetry(r, target, opts)
+	writeGPUTelemetry(w, status, body)
+}
+
+func gpuClusterSummaryStatus(httpStatus int, status GPUTelemetryState, reason string) (int, GPUClusterSummaryResponse) {
+	resp := GPUClusterSummaryResponse{
+		Status:      status,
+		Reason:      reason,
+		Schema:      GPUSchemaNone,
+		EvaluatedAt: time.Now().Unix(),
+		Buckets:     []GPUTelemetryBucket{},
+	}
+	if httpStatus >= 400 {
+		resp.Error = reason
+	}
+	return httpStatus, resp
+}
+
+// handleClusterGPUTelemetrySummary serves GET /api/prometheus/gpu/cluster-summary:
+// an instant-only, bounded O(buckets) cluster summary reusing the exact same
+// RBAC gate as handleClusterGPUTelemetry (all-namespace `list pods` plus
+// cluster-scoped `list nodes`). Range parameters (`range`, `start`, `end`) are
+// rejected with HTTP 400 so summary calls never fan out historical range queries.
+func (h Routes) handleClusterGPUTelemetrySummary(w http.ResponseWriter, r *http.Request) {
+	target := GPUTarget{Scope: GPUTargetScopeCluster}
+	if !canReadClusterWideMetrics(r) || !canRead(r, "", "nodes", "", "list") {
+		status, body := gpuClusterSummaryStatus(http.StatusForbidden, GPUTelemetryAccessDenied, "Cluster-wide GPU telemetry requires permission to list Pods and Nodes across all namespaces.")
+		writeJSON(w, status, body)
+		return
+	}
+	q := r.URL.Query()
+	if q.Has("range") || q.Has("start") || q.Has("end") {
+		status, body := gpuTelemetryError(http.StatusBadRequest, "cluster GPU telemetry summary is instant-only and does not accept range, start, or end parameters")
+		writeGPUTelemetry(w, status, body)
+		return
+	}
+	opts := gpuTelemetryOptions{
+		now:         time.Now(),
+		canReadNode: true,
+		canReadPod: func(namespace string) bool {
+			return canRead(r, "", "pods", namespace, "get")
+		},
+	}
+	status, body := h.serveGPUTelemetry(r, target, opts)
+	if resp, ok := body.(GPUTelemetryResponse); ok {
+		body = SummarizeClusterGPUTelemetry(resp)
+	}
 	writeGPUTelemetry(w, status, body)
 }
 
@@ -278,7 +330,13 @@ func (h Routes) serveGPUTelemetryWithClient(r *http.Request, client *Client, tar
 	queryCtx, cancel := context.WithTimeout(r.Context(), gpuQueryTimeout)
 	defer cancel()
 	deps := productionGPUDeps(queryCtx, client)
-	resp, err := collectGPUTelemetry(queryCtx, deps, target, opts)
+	var resp GPUTelemetryResponse
+	var err error
+	if opts.previousPods {
+		resp, err = collectGPUWorkloadHistory(queryCtx, deps, target, opts, client.planGPUWorkloadHistory(queryCtx, opts))
+	} else {
+		resp, err = collectGPUTelemetry(queryCtx, deps, target, opts)
+	}
 	if client.Closed() || portforward.IsMemberClosed(r.Context(), err) {
 		return gpuTelemetryError(http.StatusServiceUnavailable, ConnectionClosedMessage)
 	}
@@ -292,6 +350,15 @@ func (h Routes) serveGPUTelemetryWithClient(r *http.Request, client *Client, tar
 		return gpuTelemetryStatus(http.StatusOK, GPUTelemetryQueryFailed, target, sanitizeGPUQueryError("request", err))
 	}
 	return http.StatusOK, resp
+}
+
+func (c *Client) planGPUWorkloadHistory(ctx context.Context, opts gpuTelemetryOptions) workloadHistoryPlan {
+	ctx, cancel := context.WithTimeout(ctx, gpuHistoryPlanTimeout)
+	defer cancel()
+	scope := *opts.podScope
+	// The cluster proof is bounded to the anchors the other workload charts use.
+	scope.Identities = scope.Identities[:min(len(scope.Identities), workloadMetricsMaxPods)]
+	return c.planWorkloadHistory(ctx, scope, opts.start, opts.end, opts.step)
 }
 
 // podReadableInCache narrows canReadPod (nil allows every namespace) to the

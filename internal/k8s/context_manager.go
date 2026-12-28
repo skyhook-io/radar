@@ -495,6 +495,9 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 	if isRemoteCluster() && newContext != GetContextName() {
 		return fmt.Errorf("%w: context switching is unavailable in remote cluster mode", ErrContextSwitchPreflight)
 	}
+	if UserTokenServerSet() && newContext != GetContextName() {
+		return fmt.Errorf("%w: %w", ErrContextSwitchPreflight, ErrUserTokenServerPinsContext)
+	}
 
 	contexts, err := GetAvailableContexts()
 	if err != nil {
@@ -560,8 +563,12 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 			return fmt.Errorf("%w: failed to switch context: %w", ErrContextSwitchPreflight, err)
 		}
 	}
-	if remoteServerChanged(prepared.config) {
-		log.Printf("[ops] Remote cluster mode: refused the rewritten kubeconfig for %q, which names another API server than the one Radar started on. Restart Radar to read that cluster.", newContext)
+	if pinnedServerChanged(prepared.config) {
+		if UserTokenServerSet() {
+			log.Printf("[ops] Refused the rewritten kubeconfig for %q, which names another API server than the one Radar started on: people's calls still go to the user-token server for the first one. Restart Radar to read that cluster.", newContext)
+		} else {
+			log.Printf("[ops] Remote cluster mode: refused the rewritten kubeconfig for %q, which names another API server than the one Radar started on. Restart Radar to read that cluster.", newContext)
+		}
 		errorlog.Record("context-switch", "error",
 			"stage=SwitchContext target=%q: rewritten kubeconfig names another API server, refused", newContext)
 		return fmt.Errorf("%w: the kubeconfig now names another API server than the one Radar started on; restart Radar to read it", ErrContextSwitchPreflight)

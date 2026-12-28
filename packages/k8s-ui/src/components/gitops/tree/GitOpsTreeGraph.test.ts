@@ -15,7 +15,7 @@ function node(extras: Partial<GitOpsTreeNode> = {}): GitOpsTreeNode {
 
 describe('getSubtitle', () => {
   it('shows confirmed absence even when controller health is unknown or stale', () => {
-    expect(getSubtitle(node({ tool: 'argocd', missing: true, sync: 'OutOfSync', health: 'Healthy' }))).toBe('OutOfSync • Not found in cluster')
+    expect(getSubtitle(node({ tool: 'argocd', missing: true, sync: 'OutOfSync', health: 'Healthy' }))).toBe('Out of sync • Not found in cluster')
   })
   it('shows what a healthy resource exposes, not that it is healthy', () => {
     // The status dot and the left border stripe already paint a healthy node
@@ -56,7 +56,7 @@ describe('getSubtitle', () => {
       sync: 'OutOfSync',
       health: 'Degraded',
       info: [{ name: 'Ready', value: '2/3' }],
-    }))).toBe('OutOfSync • Degraded • 2/3')
+    }))).toBe('Out of sync • Degraded • 2/3')
 
     expect(getSubtitle(node({
       health: 'Unknown',
@@ -69,7 +69,7 @@ describe('getSubtitle', () => {
     // the tree with no info line at all. Those must not lose their status line.
     expect(getSubtitle(node({ sync: 'Synced', health: 'Healthy' }))).toBe('Synced • Healthy')
     expect(getSubtitle(node({ health: 'Healthy' }))).toBe('Healthy')
-    expect(getSubtitle(node({ sync: 'OutOfSync', health: 'Missing' }))).toBe('OutOfSync • Missing')
+    expect(getSubtitle(node({ sync: 'OutOfSync', health: 'Missing' }))).toBe('Out of sync • Missing')
   })
 
   it('lets lifecycle and grouping own the line outright', () => {
@@ -276,7 +276,7 @@ describe('work in flight', () => {
   })
 
   it('keeps a failing verdict in front of the activity', () => {
-    expect(activityPrefix(node({ sync: 'OutOfSync', health: 'Degraded' }))).toBe('OutOfSync • Degraded • ')
+    expect(activityPrefix(node({ sync: 'OutOfSync', health: 'Degraded' }))).toBe('Out of sync • Degraded • ')
     expect(activityPrefix(node({ sync: 'Synced', health: 'Progressing' }))).toBe('Synced • ')
     expect(activityPrefix(node({ health: 'Healthy' }))).toBe('')
   })

@@ -238,6 +238,18 @@ func (vp *volumePlacement) lead() string {
 	return msg
 }
 
+// withoutPersistentVolume keeps what the claim and the namespace's workloads
+// show: the rollout deadlock, without where the volume attaches. Nil when the
+// PersistentVolume was the only evidence.
+func (vp *volumePlacement) withoutPersistentVolume() *volumePlacement {
+	if vp == nil || vp.holderPod == "" {
+		return nil
+	}
+	claimOnly := *vp
+	claimOnly.pv, claimOnly.terms = "", nil
+	return &claimOnly
+}
+
 func (vp *volumePlacement) deadlockAction() string {
 	return fmt.Sprintf("Deployment %s uses RollingUpdate, so the old pod keeps the volume until this pod is Ready, and this pod can't be placed where the volume attaches. "+
 		"Set strategy: Recreate (the usual fix for a single-replica %s workload), or scale ReplicaSet %s to 0. "+

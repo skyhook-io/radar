@@ -24,6 +24,7 @@ import (
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 const (
@@ -1955,6 +1956,7 @@ func changeKey(c issuesapi.RecentChange) string {
 }
 
 func truncate(s string, max int) string {
+	s = redaction.BeforeCut(s, max)
 	if len(s) <= max {
 		return s
 	}

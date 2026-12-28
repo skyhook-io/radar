@@ -1,4 +1,4 @@
-# GitOps (Argo CD & Flux)
+# GitOps (Argo CD, Flux and Sveltos)
 
 Radar's GitOps view gives Argo CD and Flux first-class treatment. Instead of treating Applications and Kustomizations as generic CRDs, you get a typed fleet view, a per-app detail page that diagnoses *why* something is misbehaving, and the controls you'd otherwise reach for `argocd` / `flux` CLI to run.
 
@@ -16,23 +16,50 @@ The hard part of GitOps tooling isn't sync — it's diagnosis. Radar surfaces dr
 | **FluxCD** | `GitRepository`, `OCIRepository`, `HelmRepository`, `Bucket`, `Kustomization`, `HelmRelease`, `Alert` |
 | **ArgoCD** | `Application`, `ApplicationSet`, `AppProject` |
 | **Flux Operator** | `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider` (resource views and the Flux card; not GitOps rows) |
+| **Sveltos** | `ClusterProfile`, `Profile` |
+
+## Home
+
+The Home card counts each Application, Kustomization, HelmRelease and Sveltos profile once. With one tool, the title names it, as in **GitOps · Argo CD**. With several, it's just **GitOps**. Select it to open the fleet view. The sync bar covers Argo CD applications only. The health bar covers Argo CD and Flux. The delivery bar counts delivered Sveltos profiles and names failed, conflicting or blocked profiles with the number of affected targets. Paused profiles and missing results stay out of the delivered count.
+
+Radar checks controller Pods in `argocd`, `flux-system` and, when either profile API is served, `projectsveltos`, even outside the picked namespaces. It needs permission to list Pods there. A skipped check prevents an all-clear. Radar names the namespace only if you can see it. All `addon-controller` shards share one ready count. Radar flags a missing `addon-controller` only when profiles exist and it can see `projectsveltos` or a `sc-manager` Pod there. Radar also flags an unhealthy `sc-manager` when present because it updates SveltosCluster readiness. Pod counts alone can’t identify an absent shard.
+
+## Sveltos profiles
+
+Open the row menu for a ClusterProfile or Profile to choose **Pause…** or **Resume…**.
+Before you confirm Resume, check which clusters could lose resources, which now
+match, and which edits are waiting. Removing a source can delete resources
+even on clusters that still match. The same [review](integrations.md#sveltos)
+appears on the paused profile. A cluster with its own pause stays paused.
+Resume waits for the check to finish. If Radar cannot read the reviewed version,
+the dialog warns you and lets you decide.
+
+**Sync** shows the most urgent delivery result for current matches. **Failed** with **1 of 2** means delivery failed on one of two clusters. The **Failed** tile selects confirmed failures and conflicts. It shows a lower bound when some results are missing and disappears when none are readable. **Suspended** includes paused profiles. **Delivered** counts as Synced. Sveltos doesn’t report workload health. **Unknown** means this cluster’s Radar is too old to report delivery.
+
+A namespace selection filters profiles. A ClusterProfile still covers all its matching clusters. **No access** and **Unavailable** count results you or Radar can’t read. Open a row to see the result for each cluster.
+
+## Managed clusters
+
+In **GitOps → Clusters**, start with **Not connected** to find clusters Sveltos can’t reach or hasn’t marked ready. **With delivery problems** finds clusters where a profile failed, hit a conflict or reported another problem. The Delivery column shows the reason from the first problem on the cluster page. Open the cluster to see which profiles are affected. A connected cluster can still have failed deliveries.
+
+The namespace selection filters cluster registrations. Radar shows every SveltosCluster and any Cluster API cluster with a current profile result or pending match. Sveltos reports connections only for SveltosClusters. Pausing one leaves connection checks running. A ≥ count is a lower bound. **1 of 2 visible** means you or Radar can’t read every profile. The cluster may have more results, and a visible one may come from a profile that no longer matches it.
 
 ## Fleet view
 
-Open the **GitOps** tab in the sidebar. Argo + Flux rows mix in the same table or tile view with resolved source URLs (`github.com/owner/repo`) for both ecosystems — not the CRD-internal source name.
+Open **GitOps** in the sidebar to see Argo CD, Flux and Sveltos in one table or tile view. Argo CD and Flux rows show resolved source URLs (`github.com/owner/repo`).
 
 - **Filters**: Sync, Health, Project, Namespace, Labels, Automation (auto-sync / manual / suspended), Lifecycle (active / terminating), Kind (Applications / ApplicationSets — Argo only, shown once a cluster has ApplicationSets)
 - **Modes**: Applications / Sources / Projects / Alerts
 - **Default sort**: smart-tiered by urgency — Failed > Terminating > Degraded > Missing > OutOfSync > Suspended > Progressing > Synced
-- **Live updates**: rows follow changes to Applications, ApplicationSets, Kustomizations, HelmReleases and Flux sources within about 15 seconds through the live event stream. The totals behind the empty state refresh when a GitOps object is added or deleted. A 2-minute poll is the fallback. Some spec-only edits, such as a change to a Kustomization's `interval`, produce no live event and wait for the poll
+- **Live updates**: rows follow changes to Applications, ApplicationSets, Kustomizations, HelmReleases, Flux sources, Sveltos profiles, ClusterSummaries and SveltosClusters within about 15 seconds through the live event stream. The totals behind the empty state refresh when a GitOps object is added or deleted. A 2-minute poll is the fallback. Some spec-only edits, such as a change to a Kustomization's `interval`, produce no live event and wait for the poll
 
 **Flux card.** With [Flux Operator](https://fluxcd.control-plane.io/operator/) installed, a collapsed card above the table summarizes its FluxReport (read as the caller, cluster-wide within their access): `Flux <version> · <ready> of <total> controllers ready · Flux Operator reports <m> failing`; a report that lists no controllers or reconcilers says `controllers unknown` and leaves the failing count out rather than showing zeros. It refreshes with the table. Opened, it shows who installed Flux, the operator version, a link to the FluxInstance, each controller's readiness, and the reconciler counts per kind: total, failing and suspended (Flux Operator's own `running` counts every unsuspended object, failing ones included, so Radar shows the total instead). Kinds with nothing failing or suspended and fewer than three objects fold into an **Also** line. The counts are Flux Operator's own, and the card says so. The card shows no report time: the operator sets Ready on every run, so its transition time moves only when Ready flips. If several reports are readable, the first by namespace and name is shown with `1 of N`. When Flux runs HelmReleases, the card notes their inventory: below 2.8 helm-controller records none; from 2.8 it records one at each install or upgrade, so a release installed earlier and not upgraded since has none. Either way Radar attributes such a release's resources by Flux labels and shows "Tracked by". The open/closed state is kept in the browser. A host that passes no `headerSlot` to `GitOpsTableView` (k8s-ui) shows no card.
 
 The **Activity** column and cards name the event beside its age: a Flux apply (**Applied** when it succeeded, **Apply attempt** when it did not), a Helm deployment, an Argo sync attempt or deployment, or a status change. When Flux apply or deployment timing is unavailable, they show the latest recorded condition transition as **Status changed**. If neither event date is available, they show the resource's creation date with a **Created** label. An old deployment date does not make a healthy application stale.
 
-## Per-app detail page
+## Argo CD and Flux detail pages
 
-Click any row to open a detail page with three top-level tabs. The header keeps
+Click an Argo CD or Flux row to open a detail page with three top-level tabs. The header keeps
 the app identity and controller status above its source, destination, and action
 buttons. Use **App details** for the full repository and path when present.
 The Resources tab groups filtering and inventory scope controls together.
@@ -121,11 +148,13 @@ The health chip on each managed resource (tree node, Resources table, per-resour
 
 - **Argo CD's own verdict.** Argo evaluates every managed resource it has a health check for (built-in checks for core kinds and many CRDs, plus your `resource.customizations`) and rolls the results up into the Application's health. Up to Argo CD 2.x this per-resource result was also written into the Application object (`status.resources[].health`), and that is what Radar reads.
 - **Argo CD's verdict, read from its API server.** Argo CD 3.0 changed the default: the controller no longer persists per-resource health into the Application (`status.resourceHealthSource: appTree`, controlled by `controller.resource.health.persist` in `argocd-cmd-params-cm`). The app-level health still rolls up, but every managed resource in the object is left without one. When Radar sees that and can reach argocd-server, it asks the server for the same per-resource verdicts (the Application's `resource-tree`, which the server keeps in its own cache) and shows those. This works with the Argo CD integration connected (Settings → Argo CD), and, without any setup, on installs that allow anonymous read (`users.anonymous.enabled`); the credential-free read accepts argocd-server's default self-signed certificate, since it sends nothing that needs protecting. Once an anonymous read has succeeded, the connection counts as the integration: Settings shows it as connected with no token needed, and the Git-rendered diff works over it too. A reachable server that refuses the read (the default) stays "not connected" — reachability alone is not an integration. The answer is accepted only when it is about the same Application (matching UID) and the Application deploys to the connected cluster. With the integration configured and no usable answer (token rejected, server unreachable, a different install answering), the notice says so and why instead of quietly showing Radar's read.
-- **Radar's own read.** When Argo's verdicts are not in the object and cannot be fetched, Radar reads the live resources itself through its issues engine (crash loops, image pulls, failed `Ready` conditions and so on) and reports what it finds. Those rows carry a **Found by Radar** marker, and a notice above the Issues band says that the problems listed are Radar's findings. Radar only reports problems this way; it never marks a resource Healthy on Argo's behalf, and a resource it has nothing on is shown without a health value.
+- **Radar's own read.** When Argo's verdicts are not in the object and cannot be fetched, Radar reads the live resources itself through its issues engine (crash loops, image pulls, failed `Ready` conditions and so on) and reports what it finds. Those rows carry a **Detected by Radar** marker, and a notice above the Issues band says that the problems listed are Radar's findings. Radar only reports problems this way; it never marks a resource Healthy on Argo's behalf, and a resource it has nothing on is shown without a health value.
 
 Two things follow from that. A resource Argo has no health check for (so Argo ignores it) can still show a Radar finding if it is unhealthy: that is Radar's read, not a change in Argo's verdict, and the marker says so. And an Application that deploys to another cluster gets neither: Radar can only read the cluster it is connected to, so it derives nothing and says why.
 
 To see Argo's per-resource verdicts instead of Radar's read, connect Radar to your Argo CD server in Settings (the notice links there), or set `controller.resource.health.persist: "true"` in `argocd-cmd-params-cm` and restart the application controller. Radar switches to Argo's values automatically either way.
+
+Flux records no health per object in its inventory. A managed object that is itself a Flux reconciler reports its own verdict from its conditions, as on its own page: a Kustomization, HelmRelease, source, ArtifactGenerator, or a Flux Operator ResourceSet, ResourceSetInputProvider or FluxInstance. A Flux Operator object with `fluxcd.controlplane.io/reconcile: disabled` reads as Suspended. Alerts and Providers have had no status since notification v1beta3, so they show a health only when `spec.suspend` is set (Suspended); otherwise they have none.
 
 ## Lifecycle awareness
 
@@ -309,14 +338,25 @@ local CLI and Desktop, and `PUT /api/integrations/argocd` in Radar Cloud):
    `argocd-rbac-cm`, then mint a token
    (`argocd account generate-token --account radar`). A project-scoped token
    works too. Don't use an admin/personal token.
-2. Paste the token in Settings. Leave the URL empty for in-cluster
-   auto-discovery (the `argocd-server` Service, port-forwarded automatically
-   when Radar runs outside the cluster), or set it explicitly for external
-   endpoints. Self-signed installs need the insecure-TLS toggle.
-   Alternatively, once an explicit URL is set, "Connect using CLI token" adopts
-   the token your local `~/.config/argocd` CLI config holds for that server —
-   an explicit action, never silent. With an empty URL (auto-discovery), paste
-   the token instead.
+2. Enter a trusted Argo CD server URL reachable from Radar, then paste the
+   token or choose **Connect using CLI token** for that server. Discovery works
+   only without a token. If you previously used discovery with a token, enter
+   the URL and supply the token again. Prefer HTTPS with a trusted certificate.
+
+For the shared `PUT /api/integrations/argocd`, send `argoCdUrl` and
+`argoCdInsecureTls` on every save. Omission resets them to an empty URL
+and false. Omit `argoCdToken` to keep the saved token on the same origin,
+or send an empty string to remove it. For CLI import, send `useCliToken: true`
+with the explicit URL and omit the token. CLI import wins over a token on
+the shared endpoint. The local profile endpoint rejects that combination.
+
+Before a Helm upgrade, set `argocd.url` if you use `argocd.token` or
+`argocd.existingSecret`. Rendering fails without the URL. For environment
+configuration, set `RADAR_ARGOCD_URL` alongside the token or token file.
+
+For Desktop or CLI with a cluster-only Service, follow the
+[local migration steps](configuration.md#local-integration-connections).
+Automatic port-forwarding through discovery is unavailable with a token.
 
 Behavior and guarantees:
 
@@ -334,31 +374,27 @@ Behavior and guarantees:
   explicit removal deletes only this context's saved settings and credentials.
 - A token is bound to the server it was issued for: changing the Argo CD URL
   origin requires replacing or clearing the token.
-- On local CLI/Desktop, every saved token, with an explicit URL or for
-  auto-discovery, is stored for one kubeconfig context and bound to that
+- On local CLI/Desktop, every saved token is stored for one kubeconfig context and bound to that
   cluster's identity. If the identity changes, the connection pauses until you
   review it in Settings, so the token is never sent to another cluster's
   argocd-server (see [cluster identity and recovery](configuration.md#cluster-identity-and-recovery)).
   Explicit endpoints can be reused across contexts through **Copy settings
   from…**, creating independent settings whose later edits affect only that
-  context; discovery credentials cannot. Older global settings are imported
+  context. Older global settings are imported
   automatically only when kubeconfig has a single context; otherwise choose
   **Previous global settings** in the same picker.
-- In shared installations, an auto-discovery token (empty URL) is bound to its
-  kubeconfig source entry, survives restarts and display-name qualification
-  changes, and fails closed after a source switch so it is never sent to
-  another cluster's argocd-server.
 - Argo CD *core* installs have no argocd-server — Radar degrades to the
   annotation-based drift view. Same when the server is unreachable or the
   token expires; the Changes tab keeps working, only the deep diff goes away.
 
 ### When Radar connects, and what pages do while it can't
 
-With an Argo CD URL or token configured, Radar connects to argocd-server in
-the background as soon as Kubernetes is connected: at startup, after every
-context switch, and after a settings save. With an empty URL and Radar
-running outside the cluster, that includes opening a port-forward to the
-`argocd-server` Service. Page loads never wait for this connection.
+With a configured Argo CD URL, Radar connects in the background at startup,
+after a context switch and after a settings save. Use the final URL directly.
+A redirect may change the path but must keep the same scheme, host and effective port.
+With neither a URL nor a token, Radar can discover a server for anonymous
+reads, including via port-forwarding outside the cluster. Page loads never
+wait for this connection.
 
 What an Application page does meanwhile:
 
@@ -393,8 +429,8 @@ operator-controlled and read-only in Settings. Pick by how Radar runs:
 
 | Deployment | How to provision | Notes |
 |------------|------------------|-------|
-| **Local / desktop** | Settings → Argo CD (paste, or set the URL and choose "Connect using CLI token") | Interactive; per-context settings persist to `~/.radar/clusters.json`. |
-| **In-cluster** | Helm `argocd.existingSecret` (or `argocd.token`) → `RADAR_ARGOCD_TOKEN` | Declarative, survives restarts, read-only in the UI. |
+| **Local / desktop** | Settings → Argo CD (set the URL, then paste or choose "Connect using CLI token") | Interactive; per-context settings persist to `~/.radar/clusters.json`. |
+| **In-cluster** | Helm `argocd.url` with `argocd.existingSecret` (or `argocd.token`) | Declarative, survives restarts, read-only in the UI. |
 | **Radar Cloud** | The customer's in-cluster Radar carries the token (as above); the token never reaches the hub. | Same env path; the hub proxies to the binary, which holds the credential. |
 
 When a token is provided via the environment, the integration becomes
@@ -410,8 +446,12 @@ Environment variables (read once at startup):
 - `RADAR_ARGOCD_TOKEN` — the API token. `RADAR_ARGOCD_TOKEN_FILE` (a mounted-secret
   path) takes precedence and is preferred — a file isn't exposed via
   `/proc/<pid>/environ`.
-- `RADAR_ARGOCD_URL` — explicit `argocd-server` URL; omit for in-cluster
-  auto-discovery. Must be `http(s)`, with no embedded userinfo.
+- `RADAR_ARGOCD_URL` — explicit `argocd-server` URL; required with a token or
+  token file. Use HTTP or HTTPS without embedded credentials, query parameters
+  or fragments. Setting only the environment URL blocks the integration
+  until the token is provided or the override is removed. The chart emits
+  `argocd.url` only with a chart-managed token. For mounted files, set both
+  `RADAR_ARGOCD_TOKEN_FILE` and `RADAR_ARGOCD_URL` in `env`.
 - `RADAR_ARGOCD_INSECURE_TLS` — `true` to skip TLS verification (self-signed
   server). Leave unset otherwise; it exposes the token on the path to the server.
 
@@ -422,16 +462,14 @@ lands in the release state:
 argocd:
   existingSecret: radar-argocd-token   # Secret with a `token` key (recommended)
   # token: argo_xxx                    # or inline (dev only — lands in release values)
-  # url: https://argocd.example.com    # optional; blank auto-discovers in-cluster
+  url: https://argocd.example.com
   # insecureTls: false
 ```
 
 Scoping and lifecycle:
 
 - **Scope the Secret per cluster.** The token authenticates to *one* `argocd-server`;
-  auto-discovery sends it to whichever server this cluster exposes. Broadcasting one
-  Secret across clusters with a shared GitOps manifest would send the token to each
-  cluster's server. Prefer `RADAR_ARGOCD_URL` to pin the endpoint explicitly.
+  configure the matching URL and Secret together for each deployment.
 - **Rotation requires a pod restart** — env vars and Secret-backed env are read at
   startup and don't hot-reload. Roll the Deployment to pick up a new token.
 - **Invalid env config fails closed.** If the env vars are set but don't resolve to
@@ -459,6 +497,7 @@ The GitOps tab isn't the only place Argo/Flux ownership matters. Surfaces across
   - Managed By is hidden only when the chip already says the same: a direct `agree`/`listed` answer whose single manager equals the group's single entry, with no manager coverage note.
   - When Radar couldn't check everything a group needs (a kind it doesn't collect, a namespace outside its scope, a manager kind loading or refused, a list for a cluster it can't confirm is this one), the group says so rather than showing a short list as complete. An unreadable list and a manager kind discovery missed appear only in the hint, since either could name any object; a manager whose list can't be read still appears where the graph links it.
   - Flux records no destination with its inventory, so after a `spec.kubeConfig` change the list names the previous destination's objects until the next reconcile.
+- **Argo CD external links** — `link.argocd.argoproj.io/<name>` annotations (`url` or `title|url`) on any object show under **External Info** in its drawer and on the Pod, workload, Job and standard full pages (not the CloudNativePG Cluster, kagent Agent, Substrate WorkerPool, Capacity NodePool or GitOps detail pages), with Argo CD's titles and order. Only `http` and `https` addresses become links; other values show as text.
 - **Topology** — clicking an Argo / Flux CR node opens its GitOps detail page directly, not the generic drawer
 - **Timeline** — lane labels for Argo / Flux CRs route to detail
 - **Helm view** — releases installed by Flux's helm-controller (detected via a HelmRelease CR lookup keyed by `<storageNamespace>/<releaseName>`, since Flux's labels live on the *managed* resources, not the release Secret) carry a `Flux` badge in the list and an amber `Managed by Flux · ns/name` link in the drawer, warning that `helm upgrade` would be reverted at the next reconcile
@@ -530,7 +569,7 @@ Flux uses the caller's Kubernetes roles. For a shared Radar install with
 authentication disabled, actions use Radar's ServiceAccount. Configure that
 account's grants with `rbac.additionalRules`.
 
-The lifecycle controller-health probe (Home dashboard `GitOps Controllers` card, finalizer-owner attribution in lifecycle Issues) reads pods in `argocd` and `flux-system`. Operators with no access there still get the chip and the basic Issue; the controller-status enrichment is omitted gracefully.
+Lifecycle Issues check finalizer owners through Pods in `argocd` and `flux-system`. Without access, the Issue still appears without the controller status.
 
 ## Single-cluster scope
 

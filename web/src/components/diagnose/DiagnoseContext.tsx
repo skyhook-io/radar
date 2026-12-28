@@ -253,6 +253,9 @@ const MIN_APP_LEFT_OF_PANEL = 900;
 // area instead. Radar's own minimum width is about 856px, so this is the
 // drawer's floor: below it the investigation is the screen.
 const MIN_APP_PEEK_BESIDE_OVERLAY = 320;
+// Radar Desktop on Windows zooms by scaling the page, which innerWidth ignores.
+const pageWidth = () =>
+  window.innerWidth / (document.body.currentCSSZoom ?? 1);
 // resolveSetupState is the ONE mapping from the agents probe to what every
 // surface renders. Exported so it can be pinned by test, since each state drives
 // a different user-facing claim.
@@ -612,7 +615,7 @@ function RoutedDiagnoseProvider({
   });
   const [maximized, setMaximized] = useState(false);
   const [viewportW, setViewportW] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth : 1920,
+    typeof window !== "undefined" ? pageWidth() : 1920,
   );
   // Too tight to push (given the current, resizable panel width) → overlay instead.
   const narrow = viewportW - width < MIN_APP_LEFT_OF_PANEL;
@@ -755,9 +758,13 @@ function RoutedDiagnoseProvider({
   }, [setupState, recheckAgents]);
 
   useEffect(() => {
-    const onResize = () => setViewportW(window.innerWidth);
+    const onResize = () => setViewportW(pageWidth());
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    window.addEventListener("radar:desktop-zoom", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("radar:desktop-zoom", onResize);
+    };
   }, []);
 
   // Fetches overlap (polling, focus, a cluster switch). One that started

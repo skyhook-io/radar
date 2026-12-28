@@ -49,7 +49,7 @@ export function ConfirmDialog({
   return (
     <DialogPortal open={open} onClose={onClose} closable={canClose} className={clsx('w-full', className ?? 'max-w-md')} ariaLabelledBy={titleId}>
       {/* Header */}
-      <div className="flex items-start gap-3 p-4 border-b border-theme-border">
+      <div className="flex shrink-0 items-start gap-3 p-4 border-b border-theme-border">
         {variant !== 'default' && (
           <div
             className={clsx(
@@ -61,8 +61,8 @@ export function ConfirmDialog({
           </div>
         )}
         <div className="flex-1 min-w-0">
-          <h3 id={titleId} className="text-lg font-semibold text-theme-text-primary">{title}</h3>
-          <p className="text-sm text-theme-text-secondary mt-1">{message}</p>
+          <h3 id={titleId} className="text-lg font-semibold text-theme-text-primary [overflow-wrap:anywhere]">{title}</h3>
+          <p className="text-sm text-theme-text-secondary mt-1 [overflow-wrap:anywhere]">{message}</p>
         </div>
         <button
           onClick={onClose}
@@ -85,7 +85,7 @@ export function ConfirmDialog({
 
       {/* Custom content */}
       {children && (
-        <div className="px-4 py-4">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
           {children}
         </div>
       )}
@@ -110,7 +110,7 @@ export function ConfirmDialog({
       )}
 
       {/* Actions */}
-      <div className="flex items-center justify-end gap-3 p-4 border-t border-theme-border">
+      <div className="flex shrink-0 items-center justify-end gap-3 p-4 border-t border-theme-border">
         <button
           onClick={onClose}
           disabled={!canClose}

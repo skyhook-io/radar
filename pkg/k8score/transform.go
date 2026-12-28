@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -64,6 +65,10 @@ func DropManagedFields(obj any) (any, error) {
 
 	case *corev1.Event:
 		// Special handling for Events — aggressively strip to essentials
+		var evLabels map[string]string
+		if len(o.Labels) > 0 {
+			evLabels = maps.Clone(o.Labels)
+		}
 		return &corev1.Event{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:              o.Name,
@@ -71,6 +76,7 @@ func DropManagedFields(obj any) (any, error) {
 				UID:               o.UID,
 				ResourceVersion:   o.ResourceVersion,
 				CreationTimestamp: o.CreationTimestamp,
+				Labels:            evLabels,
 			},
 			InvolvedObject: o.InvolvedObject,
 			Related:        o.Related,
@@ -280,6 +286,9 @@ func isHelmReleaseValueDigest(value []byte) bool {
 // ClusterReports (openreports.io), strips results[].properties, timestamp,
 // and scored, which are unused by the policy index, handlers, and UI cells.
 //
+// For Sveltos ClusterConfigurations, strips Helm repository URLs
+// (DropSveltosRepoURLs), so search and change history never see them.
+//
 // Every kind this strips beyond managedFields and last-applied must be listed
 // by TransformOmitsFields, so a single-object read returns the whole object.
 //
@@ -316,6 +325,8 @@ func dropUnstructuredManagedFields(obj any, interners *unstructuredInterners, sk
 
 	unstructured.RemoveNestedField(u.Object, "metadata", "managedFields")
 	unstructured.RemoveNestedField(u.Object, "metadata", "annotations", lastAppliedAnnotation)
+
+	DropSveltosRepoURLs(u)
 
 	if u.GetKind() == "Engine" && strings.HasPrefix(u.GetAPIVersion(), "longhorn.io/") {
 		for _, field := range longhornEngineUnreadStatus {
@@ -469,8 +480,51 @@ func TransformOmitsFields(gvr schema.GroupVersionResource) bool {
 		return true
 	case gvr.Group == "longhorn.io" && gvr.Resource == "engines":
 		return true
+	case gvr.Group == "config.projectsveltos.io" && gvr.Resource == "clusterconfigurations":
+		// Direct reads strip the same field. They must stay direct anyway: the
+		// chart grants Radar only get, so an informer could never fill.
+		return true
 	}
 	return false
+}
+
+// HideAttachmentMetadata replaces the values of a VolumeAttachment's
+// status.attachmentMetadata in place and keeps their names. Drivers may return
+// anything there, and some return a connection password.
+func HideAttachmentMetadata(u *unstructured.Unstructured) {
+	if u.GetKind() != "VolumeAttachment" || !strings.HasPrefix(u.GetAPIVersion(), "storage.k8s.io/") {
+		return
+	}
+	metadata, _, _ := unstructured.NestedFieldNoCopy(u.Object, "status", "attachmentMetadata")
+	values, _ := metadata.(map[string]any)
+	for name := range values {
+		values[name] = "[REDACTED]"
+	}
+}
+
+// DropSveltosRepoURLs removes the Helm repository URLs a ClusterConfiguration
+// records for each release, in place. Sveltos copies them from the profile, so
+// they may embed a user and password.
+func DropSveltosRepoURLs(u *unstructured.Unstructured) {
+	if u.GetKind() != "ClusterConfiguration" || !strings.HasPrefix(u.GetAPIVersion(), "config.projectsveltos.io/") {
+		return
+	}
+	for _, field := range []string{"clusterProfileResources", "profileResources"} {
+		value, _, _ := unstructured.NestedFieldNoCopy(u.Object, "status", field)
+		profiles, _ := value.([]any)
+		for _, profile := range profiles {
+			owner, _ := profile.(map[string]any)
+			features, _ := owner["Features"].([]any)
+			for _, item := range features {
+				feature, _ := item.(map[string]any)
+				charts, _ := feature["charts"].([]any)
+				for _, chart := range charts {
+					release, _ := chart.(map[string]any)
+					delete(release, "repoURL")
+				}
+			}
+		}
+	}
 }
 
 // StripUnstructuredFields removes managedFields and heavy internal annotations
@@ -497,6 +551,7 @@ func stripUnstructuredFields(u *unstructured.Unstructured, preserveLastApplied b
 	cp := u.DeepCopy()
 	unstructured.RemoveNestedField(cp.Object, "metadata", "managedFields")
 	if !preserveLastApplied {
+		DropSveltosRepoURLs(cp)
 		if annotations := cp.GetAnnotations(); annotations != nil {
 			delete(annotations, lastAppliedAnnotation)
 			if len(annotations) == 0 {
