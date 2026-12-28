@@ -88,6 +88,16 @@ func AggregateFlows(flows []Flow) []AggregatedFlow {
 		}
 
 		agg := acc.agg
+		// Clear DNSName when multiple merged flows under the same endpoint Name (e.g. "world")
+		// disagree on DNS attribution so the aggregate never misattributes all traffic to the first host.
+		if agg.FlowCount > 0 {
+			if agg.Source.DNSName != f.Source.DNSName {
+				agg.Source.DNSName = ""
+			}
+			if agg.Destination.DNSName != f.Destination.DNSName {
+				agg.Destination.DNSName = ""
+			}
+		}
 		agg.PortSource = mergedPortSource(agg.PortSource, f.PortSource, agg.FlowCount == 0)
 		agg.FlowCount++
 		agg.BytesSent += f.BytesSent

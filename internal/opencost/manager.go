@@ -40,17 +40,22 @@ const (
 )
 
 var (
-	ErrKubecostAuthentication  = errors.New("Kubecost authentication failed")
-	ErrKubecostClusterID       = errors.New("Kubecost cluster ID unavailable")
-	ErrKubecostContextMismatch = errors.New("Kubecost configuration context mismatch")
-	ErrKubecostNoData          = errors.New("Kubecost returned no allocation data")
-	ErrKubecostUnavailable     = errors.New("Kubecost Aggregator unavailable")
-	ErrKubecostNotFound        = errors.New("Kubecost Aggregator not found")
-	ErrKubecostDiscovery       = errors.New("Kubecost auto-discovery unavailable")
-	ErrNoCostSource            = errors.New("no usable cost source found")
-	ErrCostSourceEnvConfig     = errors.New("cost source environment configuration is invalid")
+	ErrKubecostAuthentication    = errors.New("Kubecost authentication failed")
+	ErrKubecostAPIKeyRequiresURL = pkgopencost.ErrAPIKeyRequiresURL
+	ErrKubecostClusterID         = errors.New("Kubecost cluster ID unavailable")
+	ErrKubecostContextMismatch   = errors.New("Kubecost configuration context mismatch")
+	ErrKubecostNoData            = errors.New("Kubecost returned no allocation data")
+	ErrKubecostUnavailable       = errors.New("Kubecost Aggregator unavailable")
+	ErrKubecostNotFound          = errors.New("Kubecost Aggregator not found")
+	ErrKubecostDiscovery         = errors.New("Kubecost auto-discovery unavailable")
+	ErrNoCostSource              = errors.New("no usable cost source found")
+	ErrCostSourceEnvConfig       = errors.New("cost source environment configuration is invalid")
 )
 
+// ManagerConfig selects a cost source. An API key requires an explicit URL
+// except for a previously stored, inactive key under SourcePrometheus.
+// APIKeyContext is legacy metadata. ClusterIDContext binds the cluster filter
+// to the current kubeconfig context when one exists.
 type ManagerConfig struct {
 	Source           Source
 	URL              string
@@ -171,18 +176,27 @@ func ValidateSource(value string) (Source, error) {
 
 func ValidateKubecostURL(raw string) error { return pkgopencost.ValidateKubecostURL(raw) }
 
+// EnvironmentConfiguration resolves a local launch override without saved
+// settings. The boolean reports ownership even on failure.
 func EnvironmentConfiguration() (ManagerConfig, bool, error) {
 	return resolveEnvironmentConfig(ManagerConfig{Source: SourceAuto}, os.Getenv)
 }
 
+// Configure replaces settings and clears any startup error on success.
+// A validation error leaves the existing configuration unchanged.
 func (m *Manager) Configure(config ManagerConfig) error {
 	return m.configure(config, false, nil)
 }
 
-func (m *Manager) ConfigureResolved(config ManagerConfig, envManaged bool, err error) error {
-	return m.configure(config, envManaged, err)
+// ConfigureResolved stores configErr for Selected to report. If this method
+// itself returns an error, the configuration was not installed.
+func (m *Manager) ConfigureResolved(config ManagerConfig, envManaged bool, configErr error) error {
+	return m.configure(config, envManaged, configErr)
 }
 
+// ResolveEnvironmentConfig overlays cost environment values on base. Only
+// an explicit Prometheus environment override can discard an unpaired
+// environment key. On error the partial result is for diagnostics only.
 func ResolveEnvironmentConfig(base ManagerConfig) (ManagerConfig, bool, error) {
 	return resolveEnvironmentConfig(base, os.Getenv)
 }
@@ -190,12 +204,18 @@ func ResolveEnvironmentConfig(base ManagerConfig) (ManagerConfig, bool, error) {
 func (m *Manager) configureStartup(config ManagerConfig, getenv func(string) string) error {
 	resolved, managed, envErr := resolveEnvironmentConfig(config, getenv)
 	if envErr != nil {
-		if configureErr := m.configure(config, managed, envErr); configureErr != nil {
+		if configureErr := m.configure(ManagerConfig{Source: SourceAuto}, managed, envErr); configureErr != nil {
 			return configureErr
 		}
 		return envErr
 	}
-	return m.configure(resolved, managed, nil)
+	if err := m.configure(resolved, managed, nil); err != nil {
+		if managed || resolved.APIKey != "" {
+			_ = m.configure(ManagerConfig{Source: SourceAuto}, managed, err)
+		}
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) configure(config ManagerConfig, envManaged bool, configErr error) error {
@@ -210,6 +230,12 @@ func (m *Manager) configure(config ManagerConfig, envManaged bool, configErr err
 	config.ClusterIDContext = strings.TrimSpace(config.ClusterIDContext)
 	if err := ValidateKubecostURL(config.URL); err != nil {
 		return err
+	}
+	if configErr == nil && strings.ContainsAny(config.APIKey, "\r\n") {
+		return errors.New("API key must not contain line breaks")
+	}
+	if configErr == nil && config.Source != SourcePrometheus && pkgopencost.APIKeyRequiresURL(config.URL, config.APIKey) {
+		return pkgopencost.ErrAPIKeyRequiresURL
 	}
 	m.mu.Lock()
 	m.config = config
@@ -256,6 +282,12 @@ func resolveEnvironmentConfig(base ManagerConfig, getenv func(string) string) (M
 		if err != nil {
 			return base, true, fmt.Errorf("invalid %s: %w", envSource, err)
 		}
+		// Older manifests may still inject a key after switching to metrics.
+		// This source never falls back to Kubecost. Drop all Kubecost state.
+		if source == SourcePrometheus && values[envAPIKey] != "" && values[envURL] == "" {
+			log.Printf("[opencost] Ignoring %s without %s because %s=prometheus. Remove the unused key before upgrading the chart.", envAPIKey, envURL, envSource)
+			return ManagerConfig{Source: SourcePrometheus}, true, nil
+		}
 		base.Source = source
 	}
 	if values[envURL] != "" {
@@ -269,16 +301,28 @@ func resolveEnvironmentConfig(base ManagerConfig, getenv func(string) string) (M
 		}
 	}
 	if values[envAPIKey] != "" {
-		base.APIKey = values[envAPIKey]
-		if base.URL == "" {
-			base.APIKeyContext = k8s.GetContextName()
-		} else {
+		if values[envURL] == "" {
+			base.APIKey = ""
 			base.APIKeyContext = ""
+			return base, true, fmt.Errorf("invalid %s: %w", envAPIKey, pkgopencost.ErrAPIKeyRequiresURL)
 		}
+		base.APIKey = values[envAPIKey]
+		base.APIKeyContext = ""
 	}
 	if values[envClusterID] != "" {
 		base.ClusterID = values[envClusterID]
 		base.ClusterIDContext = k8s.GetContextName()
+	}
+	if base.Source == SourcePrometheus {
+		base.URL = ""
+		base.APIKey = ""
+		base.APIKeyContext = ""
+		base.ClusterID = ""
+		base.ClusterIDContext = ""
+	} else if pkgopencost.APIKeyRequiresURL(base.URL, base.APIKey) {
+		base.APIKey = ""
+		base.APIKeyContext = ""
+		return base, true, pkgopencost.ErrAPIKeyRequiresURL
 	}
 	return base, true, nil
 }
@@ -612,6 +656,10 @@ func detectPrometheusCostStateWith(ctx context.Context, metrics func() (*prometh
 func (m *Manager) connectKubecost(ctx context.Context, config ManagerConfig) (Connection, error) {
 	ctx, cancel := context.WithTimeout(ctx, kubecostConnectTimeout)
 	defer cancel()
+	// Never send a Kubecost API key to an auto-discovered Service.
+	if pkgopencost.APIKeyRequiresURL(config.URL, config.APIKey) {
+		return Connection{}, pkgopencost.ErrAPIKeyRequiresURL
+	}
 	// Validate against the captured target, not the live context: a switch
 	// after validation would otherwise forward this context's API key to the
 	// next cluster's Kubecost.
@@ -650,6 +698,9 @@ func (m *Manager) connectKubecost(ctx context.Context, config ManagerConfig) (Co
 }
 
 func connectDiscoveredKubecost(ctx context.Context, config ManagerConfig, clusterID string, aggregator *kubecostAggregator, owner portforward.Owner, target kubecostTarget) (Connection, error) {
+	if config.APIKey != "" {
+		return Connection{}, pkgopencost.ErrAPIKeyRequiresURL
+	}
 	usedAuthenticationBypass := false
 	connection, err := connectKubecostAggregatorEndpoints(config.APIKey, aggregator.endpoints, func(endpoint kubecostAggregatorEndpoint) (Connection, error) {
 		endpointCtx, cancel := context.WithTimeout(ctx, kubecostEndpointTimeout)
@@ -689,6 +740,9 @@ func connectKubecostAggregatorEndpoints(apiKey string, endpoints []kubecostAggre
 }
 
 func connectDiscoveredKubecostEndpoint(ctx context.Context, apiKey, clusterID string, service *corev1.Service, endpoint kubecostAggregatorEndpoint, owner portforward.Owner, target kubecostTarget) (Connection, error) {
+	if apiKey != "" {
+		return Connection{}, pkgopencost.ErrAPIKeyRequiresURL
+	}
 	if target.inCluster {
 		directURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", service.Name, service.Namespace, endpoint.servicePort)
 		client, address, err := probeKubecostURLWithModelFallback(ctx, directURL, apiKey, clusterID, false, target.lifetime)
@@ -736,6 +790,9 @@ func discoveredKubecostConnection(client *pkgopencost.KubecostClient, address, c
 }
 
 func validateKubecostConfigContext(config ManagerConfig, currentContext string) error {
+	if pkgopencost.APIKeyRequiresURL(config.URL, config.APIKey) {
+		return pkgopencost.ErrAPIKeyRequiresURL
+	}
 	if currentContext == "" {
 		return nil
 	}
@@ -745,14 +802,6 @@ func validateKubecostConfigContext(config ManagerConfig, currentContext string) 
 		}
 		if config.ClusterIDContext != currentContext {
 			return fmt.Errorf("%w: cluster ID configured for kubeconfig context %q, current context is %q", ErrKubecostContextMismatch, config.ClusterIDContext, currentContext)
-		}
-	}
-	if config.URL == "" && config.APIKey != "" {
-		if config.APIKeyContext == "" {
-			return fmt.Errorf("%w: local API key has no durable kubeconfig context binding", ErrKubecostContextMismatch)
-		}
-		if config.APIKeyContext != currentContext {
-			return fmt.Errorf("%w: local API key configured for kubeconfig context %q, current context is %q", ErrKubecostContextMismatch, config.APIKeyContext, currentContext)
 		}
 	}
 	return nil
@@ -830,16 +879,8 @@ func probeKubecostURLWithModelFallback(ctx context.Context, rawURL, apiKey, clus
 }
 
 func newKubecostHTTPTransport(origin, basePath, apiKey string, timeout time.Duration) *prom.HTTPTransport {
-	httpClient := &http.Client{
-		Timeout: timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
-				return fmt.Errorf("cross-origin redirect refused")
-			}
-			return nil
-		},
-	}
-	transport := prom.NewHTTPTransport(origin, basePath, httpClient)
+	// HTTPTransport.Do enforces the same-origin redirect policy.
+	transport := prom.NewHTTPTransport(origin, basePath, &http.Client{Timeout: timeout})
 	transport.MaxResponseBytes = kubecostMaxResponseBytes
 	if apiKey != "" {
 		transport.Headers = map[string]string{"X-API-KEY": apiKey}
@@ -863,10 +904,6 @@ func kubecostProbeHasClusterData(resp *pkgopencost.KubecostAllocationResponse, c
 		}
 	}
 	return false
-}
-
-func sameOrigin(a, b *url.URL) bool {
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
 func kubecostClusterFilter(clusterID string) string {

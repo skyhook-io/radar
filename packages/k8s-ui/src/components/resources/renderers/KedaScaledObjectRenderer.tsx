@@ -11,7 +11,11 @@ import {
   getScaledObjectHpaName,
   getScaledObjectPollingInterval,
   getScaledObjectCooldownPeriod,
+  getKedaPause,
+  kedaConditionTone,
+  kedaScalingStopped,
 } from '../resource-utils-keda'
+import { KedaPauseNotice } from './KedaPauseNotice'
 
 function summarizeScalingPolicies(policies: any[] | undefined, periodSeconds?: number): string {
   if (!policies || policies.length === 0) return '-'
@@ -37,7 +41,6 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
   const fallback = data.spec?.fallback
 
   // Problem detection
-  const isPaused = soStatus.text === 'Paused'
   const isFallback = soStatus.text === 'Fallback'
   const isNotReady = soStatus.level === 'unhealthy'
   const operationalIssuesShown = useOperationalIssuesShown()
@@ -62,13 +65,7 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
           message={readyCond?.message || 'The ScaledObject is not in a ready state.'}
         />
       )}
-      {isPaused && (
-        <AlertBanner
-          variant="info"
-          title="Scaling Paused"
-          message="Autoscaling is paused via annotation. This is intentional — resume by removing the paused annotation."
-        />
-      )}
+      <KedaPauseNotice data={data} />
 
       {/* Scaling section */}
       <Section title="Scaling" icon={Cpu}>
@@ -89,13 +86,17 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
             return getScaledObjectTarget(data)
           })()} />
           <Property label="Target API" value={data.spec?.scaleTargetRef?.apiVersion || 'apps/v1'} />
-          <Property label="Replicas" value={getScaledObjectReplicas(data)} />
+          <Property label="Replica range" value={getScaledObjectReplicas(data)} />
           <Property label="Polling Interval" value={`${getScaledObjectPollingInterval(data)}s`} />
           <Property label="Cooldown Period" value={`${getScaledObjectCooldownPeriod(data)}s`} />
           <Property label="Generated HPA" value={(() => {
             const hpaName = getScaledObjectHpaName(data)
             if (hpaName && hpaName !== '-') {
-              return <ResourceLink name={hpaName} kind="horizontalpodautoscalers" namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />
+              // KEDA keeps status.hpaName after deleting the HPA, and its status
+              // doesn't say whether the HPA still exists.
+              const note = getKedaPause(data).resumeRequested ? ' (may not be recreated yet)'
+                : kedaScalingStopped(data) ? ' (usually deleted during a pause)' : ''
+              return <><ResourceLink name={hpaName} kind="horizontalpodautoscalers" namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />{note}</>
             }
             return hpaName
           })()} />
@@ -118,15 +119,22 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
           <div className="space-y-2">
             {triggers.map((trigger, i) => (
               <div key={i} className="card-inner">
-                <div className="flex items-center gap-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="text-theme-text-primary font-medium">{trigger.type}</span>
                   {trigger.name && (
                     <span className="text-theme-text-tertiary">({trigger.name})</span>
                   )}
-                  {trigger.authenticationRef && (
-                    <span className="badge-sm bg-theme-hover text-theme-text-secondary">
-                      auth: {trigger.authenticationRef.name}
-                    </span>
+                  {trigger.metricType && <span className="text-theme-text-secondary">{trigger.metricType}</span>}
+                  {trigger.authenticationRef?.name && (
+                    <ResourceLink
+                      name={trigger.authenticationRef.name}
+                      kind={trigger.authenticationRef.kind || 'TriggerAuthentication'}
+                      group="keda.sh"
+                      namespace={trigger.authenticationRef.kind === 'ClusterTriggerAuthentication' ? '' : data.metadata?.namespace}
+                      label={`auth: ${trigger.authenticationRef.name}`}
+                      className="badge-sm bg-theme-hover break-all"
+                      onNavigate={onNavigate}
+                    />
                   )}
                 </div>
                 {trigger.metadata && Object.keys(trigger.metadata).length > 0 && (
@@ -188,7 +196,7 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
         </Section>
       )}
 
-      <ConditionsSection conditions={conditions} />
+      <ConditionsSection conditions={conditions} getConditionTone={kedaConditionTone(data)} />
     </>
   )
 }

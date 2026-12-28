@@ -25,10 +25,11 @@ func Kinds() []resourceid.GroupKind {
 	for _, f := range []*Family{
 		ConfigReferences, Autoscalers, KEDAAuthentication, IngressBackends,
 		RolloutServices, CertificateSecrets, GatewayParents, GatewayBackends,
-		GatewayClasses, CertManagerIssuers, FluxSources, FluxDependsOn, NodeClasses, ClusterClasses,
+		GatewayClasses, InferencePoolBackends, InferencePoolExtensions, InferenceObjectivePools,
+		CertManagerIssuers, FluxSources, FluxDependsOn, NodeClasses, ClusterClasses,
 		KnativeEventDestinations, KnativeTriggerBrokers, KnativeRouteRevisions,
 		IstioGateways, IstioServiceHosts(""), ArgoWorkflowTemplates,
-		TraefikBackends, TraefikRouteConfig, TraefikSecrets, ContourBackends,
+		TraefikBackends, TraefikRouteConfig, TraefikSecrets, GatewayTraefikMiddlewares, ContourBackends,
 		ContourSecrets, PodPlacement, Reflections, Storage, VolumeSnapshots, RestoredVolumeSnapshots, MachineNodes,
 		AnalysisRuns, SealedSecrets,
 	} {

@@ -36,6 +36,10 @@ func IsForbiddenError(err error) bool {
 // caller. Helm stores releases as Secrets, so a denial is the caller's
 // Kubernetes RBAC, not a server fault.
 func writeReleaseReadError(w http.ResponseWriter, err error) {
+	if msg, ok := k8s.BlockedRefusalIn(err.Error()); ok {
+		writeError(w, http.StatusForbidden, msg)
+		return
+	}
 	if sourceErrorCode(err) != "" {
 		writeChartSourceOperationError(w, err, "read-release", "", "")
 		return
@@ -314,6 +318,10 @@ func (h *Handlers) handleListReleases(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(r.Context().Err(), context.Canceled) {
 			return // the caller left; this is not a Helm failure
 		}
+		if msg, protected := k8s.BlockedRefusalIn(err.Error()); protected {
+			writeError(w, http.StatusForbidden, msg)
+			return
+		}
 		if ReleaseReadDeniedForCaller(err) {
 			writeError(w, http.StatusForbidden, "insufficient permissions to list Helm releases")
 			return
@@ -421,9 +429,14 @@ func (h *Handlers) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 // writeGetReleaseError tags only the caller's own denial, which is what tells
 // the UI to show the release from its objects instead. Any other 403 is Radar's
 // access failing, and the same fallback would hide that behind a permissions
-// note.
+// note. A release in a namespace blocked in Radar is untagged
+// too and says why Radar won't read it: the caller's permissions are not the
+// reason, and the same fallback would say they are.
 func writeGetReleaseError(w http.ResponseWriter, err error) {
+	refusal, blocked := k8s.BlockedRefusalIn(err.Error())
 	switch {
+	case blocked:
+		writeError(w, http.StatusForbidden, refusal)
 	case ReleaseReadDeniedForCaller(err):
 		message := "insufficient permissions to get Helm release"
 		if _, _, refused := k8s.RadarRefusal(err); refused {

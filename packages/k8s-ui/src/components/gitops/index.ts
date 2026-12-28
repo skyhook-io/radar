@@ -1,7 +1,8 @@
+export { SveltosResume } from './SveltosResume'
+export { SveltosClusterTable, managedCluster } from './SveltosClusterTable'
 export { GitOpsStatusBadge, SyncStatusBadge, HealthStatusBadge } from './GitOpsStatusBadge'
 export { SyncCountdown, IntervalDisplay } from './SyncCountdown'
 export { ManagedResourcesList, InventoryCount } from './ManagedResourcesList'
-export { GitOpsActions, SyncButton, SuspendToggle } from './GitOpsActions'
 export { GitOpsTreeGraph, mergeGitOpsTrees, MERGED_NODE_SOURCE_KEY } from './tree'
 export type { MergedNodeSource } from './tree'
 export { gitOpsFilterSet, hasGitOpsTreeFilters, matchesGitOpsTreeFilters } from './tree'
@@ -16,16 +17,16 @@ export {
   summarizeGitOpsRows,
   normalizeArgoApplication,
   normalizeArgoApplicationSet,
+  normalizeSveltosProfile,
   normalizeFluxKustomization,
   normalizeFluxHelmRelease,
   buildFluxSourceUrlMap,
-  isGitOpsCountGroup,
 } from './GitOpsTableView'
+export { isGitOpsCountGroup } from './gitops-count-group'
 export type {
   GitOpsTableViewProps,
   GitOpsRow,
   GitOpsRowAction,
-  GitOpsMode,
   GitOpsViewMode,
   SortKey,
   DestinationFilter,
@@ -45,7 +46,8 @@ export {
   gitOpsDetailGroup,
   isDestinationRef,
 } from './detail-helpers'
-export { SyncOptionsDialog, argoSyncOptionsForRequest } from './SyncOptionsDialog'
+export { SyncOptionsDialog } from './SyncOptionsDialog'
+export { argoSyncOptionsForRequest } from './sync-options'
 export type { SyncOptionsDialogProps, ArgoSyncOpts } from './SyncOptionsDialog'
 export { RollbackDialog } from './RollbackDialog'
 export type { RollbackDialogProps } from './RollbackDialog'

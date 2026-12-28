@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, createRef, useImperativeHandle } from 'react'
+import { act, createRef, useEffect, useImperativeHandle } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { useEventSource } from './useEventSource'
+import type { ViewMode } from '../types'
 
 class TestStream extends EventTarget {
   static opened: TestStream[] = []
@@ -27,8 +28,12 @@ const complete = vi.fn()
 const eventReceived = vi.fn()
 const connectionState = vi.fn()
 const deferredReady = vi.fn()
-function Probe({ wantsTopology = true, viewMode = 'resources' as 'resources' | 'traffic', filter = undefined as string[] | undefined }) {
-  const result = useEventSource([], viewMode, { onContextChanged: changed, onContextSwitchComplete: complete, onK8sEvent: eventReceived, onConnectionStateChange: connectionState, onDeferredReady: deferredReady }, filter, false, wantsTopology)
+const onRender = vi.fn()
+function Probe({ wantsTopology = true, viewMode = 'resources' as ViewMode, filter = undefined as string[] | undefined }) {
+  useEffect(() => {
+    onRender()
+  })
+  const result = useEventSource(viewMode, { onContextChanged: changed, onContextSwitchComplete: complete, onK8sEvent: eventReceived, onConnectionStateChange: connectionState, onDeferredReady: deferredReady }, filter, false, wantsTopology)
   useImperativeHandle(hook, () => result, [result])
   return null
 }
@@ -64,7 +69,6 @@ test('polling a completed switch discards old queued frames until the new stream
   })
   expect(hook.current!.connecting).toBe(true)
   expect(hook.current!.topology).toBeNull()
-  expect(hook.current!.events).toEqual([])
   expect(eventReceived).not.toHaveBeenCalled()
   expect(complete).not.toHaveBeenCalled()
   act(() => {
@@ -91,14 +95,14 @@ test('an ordered stream completion keeps its target topology when the matching p
 
 test('a tab asks for topology frames, and the view that shapes them, only while it draws the graph', () => {
   expect(TestStream.opened[0].params.get('topology')).toBe('1')
-  render({ wantsTopology: false, viewMode: 'traffic' })
+  render({ wantsTopology: false, viewMode: 'fleet' })
   const off = TestStream.opened[1]
   expect(off.params.has('topology')).toBe(false)
   expect(off.params.has('view')).toBe(false)
-  render({ wantsTopology: true, viewMode: 'traffic' })
+  render({ wantsTopology: true, viewMode: 'fleet' })
   const on = TestStream.opened[2]
   expect(on.params.get('topology')).toBe('1')
-  expect(on.params.get('view')).toBe('traffic')
+  expect(on.params.get('view')).toBe('fleet')
 })
 
 test('status comes from topology_status, and its arrival ends a switch wait', () => {
@@ -300,13 +304,13 @@ test('a failed handover clears the graph it was replacing', () => {
 test('a new stream’s first graph shows at once, not after the previous stream’s throttle', () => {
   const old = TestStream.opened[0]
   act(() => old.send('topology', { nodes: [{ id: 'resources-view' }], edges: [] }))
-  render({ wantsTopology: true, viewMode: 'traffic' })
+  render({ wantsTopology: true, viewMode: 'fleet' })
   const next = TestStream.opened[1]
   act(() => {
     next.send('connection_state', { state: 'connected', context: 'c' })
-    next.send('topology', { nodes: [{ id: 'traffic-view' }], edges: [] })
+    next.send('topology', { nodes: [{ id: 'fleet-view' }], edges: [] })
   })
-  expect(hook.current!.topology?.nodes[0].id).toBe('traffic-view')
+  expect(hook.current!.topology?.nodes[0].id).toBe('fleet-view')
 })
 
 test('a parameter change while a reconnect is still connecting is not a handover', () => {
@@ -353,4 +357,17 @@ test('a cluster switch on the new stream ends the drain', () => {
   expect(old.close).toHaveBeenCalled()
   act(() => old.send('context_changed', { context: 'target' }))
   expect(changed).toHaveBeenCalledOnce()
+})
+
+test('k8s_event frames notify onK8sEvent without re-rendering the hook consumer', () => {
+  const stream = TestStream.opened[0]
+  const rendersBefore = onRender.mock.calls.length
+  act(() => {
+    stream.send('k8s_event', { name: 'evt-1' })
+    stream.send('k8s_event', { name: 'evt-2' })
+    stream.send('k8s_event', { name: 'evt-3' })
+  })
+  expect(eventReceived).toHaveBeenCalledTimes(3)
+  expect(eventReceived).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'evt-3', timestamp: expect.any(Number) }))
+  expect(onRender).toHaveBeenCalledTimes(rendersBefore)
 })

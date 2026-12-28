@@ -691,11 +691,25 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 }
 
 func (d *DynamicResourceCache) transformUnstructured(obj any) (any, error) {
+	d.hideAttachmentMetadata(obj)
 	return dropUnstructuredManagedFields(obj, d.interners, false)
 }
 
 func (d *DynamicResourceCache) transformUnstructuredKeysOnly(obj any) (any, error) {
+	d.hideAttachmentMetadata(obj)
 	return dropUnstructuredManagedFields(obj, d.interners, true)
+}
+
+func (d *DynamicResourceCache) hideAttachmentMetadata(obj any) {
+	if u, ok := obj.(*unstructured.Unstructured); ok && d.config.HideAttachmentMetadata {
+		HideAttachmentMetadata(u)
+	}
+}
+
+// stripDirect prepares an object read from the API server for readers.
+func (d *DynamicResourceCache) stripDirect(u *unstructured.Unstructured, preserveLastApplied bool) *unstructured.Unstructured {
+	d.hideAttachmentMetadata(u)
+	return stripUnstructuredFields(u, preserveLastApplied)
 }
 
 // startInformerLocked starts the informer for key (gvr, scopeNS), replacing
@@ -2580,7 +2594,7 @@ func (d *DynamicResourceCache) ListDirectSelected(ctx context.Context, gvr schem
 
 	result := make([]*unstructured.Unstructured, len(list.Items))
 	for i := range list.Items {
-		result[i] = StripUnstructuredFields(&list.Items[i])
+		result[i] = d.stripDirect(&list.Items[i], false)
 	}
 
 	return result, list.GetContinue() != "", nil
@@ -2618,11 +2632,7 @@ func (d *DynamicResourceCache) getDirect(ctx context.Context, gvr schema.GroupVe
 	if err != nil {
 		return nil, err
 	}
-
-	if preserveLastApplied {
-		return StripUnstructuredFieldsPreserveLastApplied(u), nil
-	}
-	return StripUnstructuredFields(u), nil
+	return d.stripDirect(u, preserveLastApplied), nil
 }
 
 // ---------------------------------------------------------------------------

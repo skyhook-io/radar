@@ -109,10 +109,9 @@ type AccessRequest struct {
 // AccessResponse is returned by POST /api/resource-actions/{group}/{kind}/{verb}/access.
 type AccessResponse struct {
 	Access AccessVerdict `json:"access"`
-	// ReasonCode says why a denied verdict is denied when Radar's
-	// constrained impersonation refused it: radar_ceiling,
-	// identity_unsupported or impersonation_unavailable. Empty for the
-	// caller's own permissions.
+	// ReasonCode names the Radar policy that denied access, including
+	// radar_namespace_protected for actions affecting the installation.
+	// Empty for the caller's own permissions.
 	ReasonCode string `json:"reasonCode,omitempty"`
 }
 
@@ -432,6 +431,12 @@ type ServiceSelectorParams struct {
 // ScaleParams are the closed parameters for scale actions.
 type ScaleParams struct {
 	Replicas int32 `json:"replicas"`
+}
+
+// KEDAPauseParams are the closed parameters for pausing a ScaledObject. Nil
+// Replicas holds no fixed count and clears one already set.
+type KEDAPauseParams struct {
+	Replicas *int32 `json:"replicas,omitempty"`
 }
 
 // DrainParams are the closed parameters for Node drain. Omitted fields are

@@ -12,8 +12,13 @@
 {{- $remoteSecret := dig "name" "" $remoteKubeconfig }}
 {{- $remoteKey := dig "key" "config" $remoteKubeconfig }}
 {{- $basePath := include "radar.basePath" . -}}
+{{- /* radar.validate refuses this with any other way to join. */ -}}
+{{- $serviceAccountTokenValues := include "radar.cloudServiceAccountToken" . | fromJson -}}
+{{- $serviceAccountToken := $serviceAccountTokenValues.enabled -}}
 {{- $enroll := include "radar.cloudEnrollmentMode" . | eq "true" -}}
 {{- $cloudCA := and $enroll (not (empty .Values.cloud.caBundle)) -}}
+{{- $uts := include "radar.userTokenServer" . | fromJson -}}
+{{- $utsCA := and $uts.set $uts.anyCA -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -49,6 +54,12 @@ spec:
         {{- if $cloudCA }}
         {{- /* Radar reads the CA bundle once at startup. */}}
         checksum/cloud-ca: {{ .Values.cloud.caBundle | sha256sum }}
+        {{- end }}
+        {{- if and $utsCA $uts.caSet }}
+        {{- /* Radar reloads a changed CA file by itself, but the kubelet
+               takes up to a minute or two to update the mount: roll the pod
+               so an inline change applies at once. */}}
+        checksum/user-token-server-ca: {{ $uts.caBundle | sha256sum }}
         {{- end }}
       labels:
         {{- include "radar.selectorLabels" . | nindent 8 }}
@@ -130,6 +141,9 @@ spec:
             {{- end }}
             {{- range $k, $v := .Values.traffic.prometheusHeadersFromEnv }}
             - {{ printf "--prometheus-header-from-env=%s=%s" $k $v | quote }}
+            {{- end }}
+            {{- if .Values.showSecretsInLogs }}
+            - --show-secrets-in-logs
             {{- end }}
             {{- if .Values.disableExec }}
             - --disable-exec
@@ -238,7 +252,11 @@ spec:
             {{- end }}
             {{- if $enroll }}
             - {{ printf "--cloud-hub-url=%s" (toString .Values.cloud.hubURL) | quote }}
+            {{- if $serviceAccountToken }}
+            - --cloud-enrollment-service-account-token-file=/etc/radar/cloud-enrollment/token
+            {{- else }}
             - --cloud-enrollment-key-file=/etc/radar/cloud-enrollment/key
+            {{- end }}
             {{- with .Values.cloud.clusterName }}
             - {{ printf "--cluster-name=%s" (toString .) | quote }}
             {{- end }}
@@ -302,7 +320,7 @@ spec:
             - name: RADAR_KUBECOST_CLUSTER_ID
               value: {{ .Values.cost.kubecost.clusterId | quote }}
             {{- end }}
-            {{- if .Values.cost.kubecost.existingSecret }}
+            {{- if and (.Values.cost.kubecost.url | default "" | toString | trim) (.Values.cost.kubecost.existingSecret | default "" | toString | trim) }}
             - name: RADAR_KUBECOST_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -358,6 +376,18 @@ spec:
             - name: RADAR_AUTH_K8S_CREDENTIALS
               value: "user-token"
             {{- end }}
+            {{- if $uts.set }}
+            - name: RADAR_AUTH_K8S_USER_TOKEN_SERVER
+              value: {{ $uts.url | quote }}
+            {{- if $utsCA }}
+            - name: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE
+              value: /etc/radar/user-token-server-ca/ca.crt
+            {{- end }}
+            {{- if $uts.nameSet }}
+            - name: RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME
+              value: {{ $uts.tlsServerName | quote }}
+            {{- end }}
+            {{- end }}
             {{- if or .Values.cloud.token .Values.cloud.existingSecret }}
             - name: RADAR_CLOUD_TOKEN
               {{- if .Values.cloud.existingSecret }}
@@ -375,11 +405,14 @@ spec:
                 fieldRef:
                   fieldPath: metadata.name
             {{- /* Argo CD deep-diff: env-provisioned token (independent of cloud
-                   mode — works for plain in-cluster too). URL/TLS ride along only
-                   when a token is set; a URL without a token can't authenticate. */}}
-            {{- if or .Values.argocd.token .Values.argocd.existingSecret }}
+                   mode — works for plain in-cluster too). Requires an explicit
+                   argocd.url so credentials are never sent to discovered Services. */}}
+            {{- $argoURL := .Values.argocd.url | default "" | toString | trim }}
+            {{- $argoToken := .Values.argocd.token | default "" | toString | trim }}
+            {{- $argoSecret := .Values.argocd.existingSecret | default "" | toString | trim }}
+            {{- if and $argoURL (or $argoToken $argoSecret) }}
             - name: RADAR_ARGOCD_TOKEN
-              {{- if .Values.argocd.existingSecret }}
+              {{- if $argoSecret }}
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.argocd.existingSecret }}
@@ -387,10 +420,8 @@ spec:
               {{- else }}
               value: {{ .Values.argocd.token | quote }}
               {{- end }}
-            {{- if .Values.argocd.url }}
             - name: RADAR_ARGOCD_URL
               value: {{ .Values.argocd.url | quote }}
-            {{- end }}
             {{- if .Values.argocd.insecureTls }}
             - name: RADAR_ARGOCD_INSECURE_TLS
               value: "true"
@@ -426,6 +457,10 @@ spec:
             # of assuming `radar`. Read-only self-description, like the two above.
             - name: RADAR_HELM_RELEASE
               value: {{ .Release.Name | quote }}
+            # Reported to Radar Cloud on connect. A one-click upgrade replaces
+            # only the image, so this can be older than the running Radar.
+            - name: RADAR_CHART_VERSION
+              value: {{ .Chart.Version | quote }}
             {{- /* Radar Cloud runs its own usage program, so none of this applies there. */}}
             {{- if not .Values.cloud.enabled }}
             {{- $usage := dig "enabled" nil (.Values.usageReporting | default dict) }}
@@ -482,7 +517,11 @@ spec:
             - name: data
               mountPath: /data
             {{- end }}
-            {{- if $enroll }}
+            {{- if $serviceAccountToken }}
+            - name: cloud-enrollment-token
+              mountPath: /etc/radar/cloud-enrollment
+              readOnly: true
+            {{- else if $enroll }}
             - name: cloud-enrollment-key
               mountPath: /etc/radar/cloud-enrollment
               readOnly: true
@@ -490,6 +529,11 @@ spec:
             {{- if $cloudCA }}
             - name: cloud-ca
               mountPath: /etc/radar/cloud-ca
+              readOnly: true
+            {{- end }}
+            {{- if $utsCA }}
+            - name: user-token-server-ca
+              mountPath: /etc/radar/user-token-server-ca
               readOnly: true
             {{- end }}
             {{- if $remoteSecret }}
@@ -524,7 +568,15 @@ spec:
           persistentVolumeClaim:
             claimName: {{ include "radar.fullname" . }}
         {{- end }}
-        {{- if $enroll }}
+        {{- if $serviceAccountToken }}
+        - name: cloud-enrollment-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ include "radar.cloudHubAudience" . | quote }}
+                  expirationSeconds: 600
+                  path: token
+        {{- else if $enroll }}
         - name: cloud-enrollment-key
           secret:
             secretName: {{ include "radar.cloudEnrollmentKeySecretName" . }}
@@ -538,6 +590,22 @@ spec:
             name: {{ include "radar.fullname" . }}-cloud-ca
             items:
               - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- if $utsCA }}
+        {{- /* Whatever the source and key, Radar reads one path, and reads it
+               again when the kubelet updates it. Not a subPath, which the
+               kubelet never updates. */}}
+        - name: user-token-server-ca
+          {{- if $uts.secretSet }}
+          secret:
+            secretName: {{ $uts.secret | quote }}
+          {{- else }}
+          configMap:
+            name: {{ ternary $uts.configMap (printf "%s-user-token-server-ca" (include "radar.fullname" .)) $uts.configMapSet | quote }}
+          {{- end }}
+            items:
+              - key: {{ ternary $uts.key "ca.crt" $uts.keySet | quote }}
                 path: ca.crt
         {{- end }}
         {{- if $remoteSecret }}

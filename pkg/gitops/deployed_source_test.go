@@ -13,6 +13,7 @@ func TestSelectDeployedManager(t *testing.T) {
 	argoLead := resourceid.NewRef("argoproj.io", "Application", "argocd", "api-prod")
 	argoNoNS := resourceid.NewRef("argoproj.io", "Application", "", "api-prod")
 	fluxLead := resourceid.NewRef("kustomize.toolkit.fluxcd.io", "Kustomization", "flux-system", "apps")
+	profile := resourceid.NewRef("config.projectsveltos.io", "ClusterProfile", "", "base")
 	helmLead := resourceid.NewRef("", "HelmRelease", "prod", "api")
 
 	tests := []struct {
@@ -24,6 +25,7 @@ func TestSelectDeployedManager(t *testing.T) {
 		wantReason string
 		wantTool   string
 	}{
+		{name: "Sveltos profile", state: "claimed", lead: &profile, wantReason: DeploymentUnknownManagerUnsupported, wantTool: "sveltos"},
 		{name: "none", state: "none", wantReason: DeploymentUnknownNoManager},
 		{name: "shared", state: "shared", lead: &argoLead, wantReason: DeploymentUnknownManagerAmbiguous},
 		{name: "disagree", state: "disagree", wantReason: DeploymentUnknownManagerAmbiguous},
@@ -1385,6 +1387,31 @@ func TestResolveDeployedSource_FluxHelmReleaseFromGitAndBucket(t *testing.T) {
 			}
 			if got.Sources[0].RepoURL != tc.wantURL || got.Sources[0].Chart != "podinfo" || got.Sources[0].Revision != "6.5.0" {
 				t.Fatalf("source = %+v, want RepoURL=%q Chart=podinfo Revision=6.5.0", got.Sources[0], tc.wantURL)
+			}
+		})
+	}
+}
+
+func TestFluxSourceObjectURLBucket(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint, want string
+	}{
+		{"single-label host with port", "s3:9000", "s3:9000/platform-assets"},
+		{"domain with port", "minio.minio.svc:9000", "minio.minio.svc:9000/platform-assets"},
+		{"domain without port", "s3.amazonaws.com", "s3.amazonaws.com/platform-assets"},
+		{"schemeless credentials", "user:secret@minio.minio.svc:9000?token=secret#secret", "minio.minio.svc:9000/platform-assets"},
+		{"scheme with credentials", "https://user:secret@minio.minio.svc:9000/?token=secret#secret", "https://minio.minio.svc:9000/platform-assets"},
+		{"malformed schemeless credentials", "user:9000/secret@minio.minio.svc", ""},
+		{"credentials with an unescaped question mark", "user:12345?rest@minio.minio.svc", ""},
+		{"credentials with an unescaped slash after a scheme", "https://user:12345/rest@minio.minio.svc", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &unstructured.Unstructured{Object: map[string]any{
+				"kind": "Bucket",
+				"spec": map[string]any{"endpoint": tc.endpoint, "bucketName": "platform-assets"},
+			}}
+			if got := fluxSourceObjectURL(obj); got != tc.want {
+				t.Fatalf("fluxSourceObjectURL = %q, want %q", got, tc.want)
 			}
 		})
 	}

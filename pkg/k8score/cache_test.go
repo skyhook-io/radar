@@ -981,7 +981,8 @@ func TestDropManagedFields_Event(t *testing.T) {
 			ManagedFields: []metav1.ManagedFieldsEntry{
 				{Manager: "test-manager"},
 			},
-			Labels: map[string]string{"should": "be-stripped"},
+			Annotations: map[string]string{"should": "be-stripped"},
+			Labels:      map[string]string{"app": "api"},
 		},
 		Reason:  "Created",
 		Message: "Pod created",
@@ -998,8 +999,11 @@ func TestDropManagedFields_Event(t *testing.T) {
 	if e.Reason != "Created" {
 		t.Errorf("expected Reason=Created, got %s", e.Reason)
 	}
-	if e.Labels != nil {
-		t.Error("expected Labels to be stripped from event")
+	if e.Annotations != nil {
+		t.Error("expected Annotations to be stripped from event")
+	}
+	if e.Labels["app"] != "api" {
+		t.Errorf("expected Labels to be preserved on event, got %v", e.Labels)
 	}
 	if len(e.ManagedFields) != 0 {
 		t.Error("expected managedFields to be stripped from event")

@@ -53,6 +53,11 @@ type VitalsResponse struct {
 	// when neither CPU nor Memory is returned.
 	RequestsNamespaces *resourceapi.NameSet `json:"requestsNamespaces,omitempty"`
 	Completeness       VitalsCompleteness   `json:"completeness"`
+	// MachineCPUs counts the CPUs of the machines this cluster runs on.
+	MachineCPUs MachineCPUs `json:"machineCPUs"`
+	// ClusterUID is the kube-system namespace UID, the same for every Radar
+	// reading this cluster. Omitted when it can't be read.
+	ClusterUID string `json:"clusterUID,omitempty"`
 }
 
 // VitalsPodCount is ResourceCount without omitempty — fleet consumers want
@@ -186,11 +191,12 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 	if readscope.NoNamespaceAccess(namespaces) {
 		s.writeJSON(w, VitalsResponse{
 			Completeness: VitalsCompleteness{AccessRestricted: true},
+			MachineCPUs:  s.machineCPUsFor(r, cache),
 		})
 		return
 	}
 
-	resp := VitalsResponse{}
+	resp := VitalsResponse{MachineCPUs: s.machineCPUsFor(r, cache), ClusterUID: k8s.ClusterUID(r.Context())}
 	var restricted []string
 
 	// Pods — namespace VISIBILITY (parseNamespacesForUser) is not pod-READ

@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"sync/atomic"
 
-	"github.com/skyhook-io/radar/internal/argocd"
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -46,15 +45,6 @@ func New(resolver *connections.Resolver, startup Settings) *Runtime {
 	}
 	if err := r.SubstrateInstallation.Err; err != nil {
 		log.Printf("[substrate] Invalid installation settings: %v", err)
-	}
-	if startup.ArgoEnv && startup.ArgoCD.URL == "" && startup.ArgoCD.Token != "" {
-		startup.ArgoTokenBinding = r.launchBinding
-		if k8s.IsInCluster() {
-			startup.ArgoTokenBinding = argocd.InClusterTokenBinding
-		}
-		if startup.ArgoTokenBinding != "" {
-			startup.ArgoTokenContext = launch.ContextName()
-		}
 	}
 	if r.scopeConfigured {
 		target, _ := k8s.CurrentProfileTarget()

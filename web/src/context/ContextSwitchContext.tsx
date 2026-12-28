@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useCallback, useRef, ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, useMemo, useRef, ReactNode } from 'react'
 import { parseContextName } from '../utils/context-name'
 import { useConnection } from './ConnectionContext'
 import { switchInProgress } from '../api/contextSwitch'
@@ -77,14 +77,52 @@ export function ContextSwitchProvider({ children }: { children: ReactNode }) {
     return target && target.context === context ? target.resource : null
   }, [])
 
+  const hasTracking = !!tracking
+  const trackingId = tracking?.id
+  const trackingTarget = tracking?.target
+  const trackingProgress = tracking?.progress
+
+  const setDismissed = useCallback((value: boolean) => {
+    setDismissedId(value ? trackingId : undefined)
+  }, [trackingId])
+
+  const effectiveIsSwitching = isSwitching || hasTracking
+  const effectiveDismissed = hasTracking && dismissedId === trackingId
+  const effectiveTargetContext = useMemo(
+    () => (hasTracking ? parseContextName(trackingTarget ?? '') : targetContext),
+    [hasTracking, trackingTarget, targetContext],
+  )
+  const effectiveProgressMessage = trackingProgress || progressMessage
+
+  const value = useMemo<ContextSwitchState>(() => ({
+    isSwitching: effectiveIsSwitching,
+    dismissed: effectiveDismissed,
+    setDismissed,
+    failedSwitch,
+    setFailedSwitch,
+    targetContext: effectiveTargetContext,
+    progressMessage: effectiveProgressMessage,
+    startSwitch,
+    updateProgress,
+    endSwitch,
+    setOpenAfterSwitch,
+    takeOpenAfterSwitch,
+  }), [
+    effectiveIsSwitching,
+    effectiveDismissed,
+    setDismissed,
+    failedSwitch,
+    effectiveTargetContext,
+    effectiveProgressMessage,
+    startSwitch,
+    updateProgress,
+    endSwitch,
+    setOpenAfterSwitch,
+    takeOpenAfterSwitch,
+  ])
+
   return (
-    <ContextSwitchContext.Provider value={{
-      isSwitching: isSwitching || !!tracking,
-      dismissed: !!tracking && dismissedId === tracking.id,
-      setDismissed: value => setDismissedId(value ? tracking?.id : undefined),
-      failedSwitch, setFailedSwitch,
-      targetContext: tracking ? parseContextName(tracking.target) : targetContext,
-      progressMessage: tracking?.progress || progressMessage, startSwitch, updateProgress, endSwitch, setOpenAfterSwitch, takeOpenAfterSwitch }}>
+    <ContextSwitchContext.Provider value={value}>
       {children}
     </ContextSwitchContext.Provider>
   )

@@ -26,14 +26,18 @@ func TestWideReverseFamiliesDeclareIndexOrScanReason(t *testing.T) {
 		{Group: "argoproj.io", Kind: "ClusterWorkflowTemplate"}:    true,
 	}
 	namespaced := map[resourceid.GroupKind]bool{
-		{Group: "argoproj.io", Kind: "Rollout"}:           true,
-		{Group: "argoproj.io", Kind: "WorkflowTemplate"}:  true,
-		{Group: "argoproj.io", Kind: "Workflow"}:          true,
-		{Group: "argoproj.io", Kind: "CronWorkflow"}:      true,
-		{Group: "argoproj.io", Kind: "AnalysisRun"}:       true,
-		{Group: "keda.sh", Kind: "TriggerAuthentication"}: true,
-		{Group: "cert-manager.io", Kind: "Issuer"}:        true,
-		{Group: "serving.knative.dev", Kind: "Revision"}:  true,
+		{Group: "argoproj.io", Kind: "Rollout"}:                         true,
+		{Group: "argoproj.io", Kind: "WorkflowTemplate"}:                true,
+		{Group: "argoproj.io", Kind: "Workflow"}:                        true,
+		{Group: "argoproj.io", Kind: "CronWorkflow"}:                    true,
+		{Group: "argoproj.io", Kind: "AnalysisRun"}:                     true,
+		{Group: "keda.sh", Kind: "TriggerAuthentication"}:               true,
+		{Group: "cert-manager.io", Kind: "Issuer"}:                      true,
+		{Group: "serving.knative.dev", Kind: "Revision"}:                true,
+		{Group: "postgresql.cnpg.io", Kind: "Cluster"}:                  true,
+		{Group: "traefik.io", Kind: "Middleware"}:                       true,
+		{Group: "inference.networking.k8s.io", Kind: "InferencePool"}:   true,
+		{Group: "inference.networking.x-k8s.io", Kind: "InferencePool"}: true,
 	}
 	for _, b := range resourceid.Builtins {
 		if b.Namespaced {

@@ -1235,6 +1235,10 @@ func nodeRuntimeCoverageCaveat(input *Input, unavailable string) string {
 
 func appendSourceManifestCoverageCaveats(check *Check, input *Input, lastAppliedParseErrors int) {
 	unavailable := input.HelmUnavailableNamespaces
+	if ns := input.HelmProtectedNamespace; ns != "" && slices.Contains(unavailable, ns) {
+		check.Caveat = appendCaveat(check.Caveat, "Radar protects its own namespace "+ns+", so it skipped the stored Helm release manifests there.")
+		unavailable = slices.DeleteFunc(slices.Clone(unavailable), func(name string) bool { return name == ns })
+	}
 	if input.HelmRadarCeiling {
 		refusal := "Not enabled for Radar on this cluster: needs secrets in each Helm release's namespace, so stored Helm release manifests weren't inspected."
 		if len(input.HelmRadarCeilingNamespaces) > 0 {

@@ -27,8 +27,12 @@ import { Tooltip } from '../ui/Tooltip'
 import { Badge } from '../ui/Badge'
 import { AuditBadgeTooltip, type AuditBadgeMessage } from '../audit/AuditBadgeTooltip'
 import { SEVERITY_TEXT_CLASS } from '../checks/severity'
-import argoCdLogo from '../../assets/gitops/argocd.png'
-import fluxLogo from '../../assets/gitops/flux.svg'
+import argoCdLogoAsset from '../../assets/gitops/argocd.png'
+import fluxLogoAsset from '../../assets/gitops/flux.svg'
+import { assetUrl } from '../../utils/asset-url'
+
+const argoCdLogo = assetUrl(argoCdLogoAsset)
+const fluxLogo = assetUrl(fluxLogoAsset)
 
 // Get actionable tooltip content for health issues
 function getIssueTooltip(issue: string | undefined): React.ReactNode {
@@ -249,6 +253,7 @@ export const NODE_DIMENSIONS: Record<
   Internet: { width: 120, height: 52 },
   Ingress: { width: 300, height: 84 },
   Gateway: { width: 300, height: 84 },
+  ListenerSet: { width: 300, height: 84 },
   HTTPRoute: { width: 300, height: 84 },
   GRPCRoute: { width: 300, height: 84 },
   TCPRoute: { width: 300, height: 84 },
@@ -476,7 +481,8 @@ export function baseSubtitle(kind: NodeKind, nodeData: Record<string, unknown>):
     }
     case "Ingress":
       return (nodeData.hostname as string) || "No host";
-    case "Gateway": {
+    case "Gateway":
+    case "ListenerSet": {
       const listeners = (nodeData.listenerCount as number) || 0;
       const addresses = nodeData.addresses as string[];
       const addr = addresses?.length ? addresses[0] : "";
@@ -594,6 +600,8 @@ interface K8sResourceNodeProps {
     status: HealthStatus;
     nodeData: Record<string, unknown>;
     selected?: boolean;
+    /** Subtle seed-anchor ring when drilling into a component from Architecture. */
+    anchored?: boolean;
     /** Hover-focus: when a sibling workload is focused, non-members dim. */
     dimmed?: boolean
     onExpand?: (nodeId: string) => void
@@ -608,7 +616,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
   data,
   id,
 }: K8sResourceNodeProps) {
-  const { kind, name, status, nodeData, selected, dimmed, onExpand, onCollapse, isExpanded, onToggleReplicaSets } = data
+  const { kind, name, status, nodeData, selected, anchored, dimmed, onExpand, onCollapse, isExpanded, onToggleReplicaSets } = data
   // Cluster Audit findings joined onto this node by the host (web/ enriches each
   // node's data by auditKey). The host only counts "badge-worthy" findings —
   // reference-integrity / lifecycle, "this resource is actually broken" — not the
@@ -700,6 +708,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
           "relative rounded-lg overflow-hidden transition-opacity duration-150",
           "bg-theme-surface topology-node-card",
           selected && "topology-node-selected",
+          !selected && anchored && "topology-node-anchor",
           !selected && dimmed && "opacity-30",
           isSmallNode && !dimmed && "opacity-90",
           // Status bar via CSS pseudo-element (defined in index.css)

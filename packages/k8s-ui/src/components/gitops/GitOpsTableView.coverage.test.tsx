@@ -19,6 +19,13 @@ describe('GitOpsTableView coverage', () => {
   it('says what a complete empty answer covers', () => {
     expect(render({ coverageStatus: 'complete', counts: { 'argoproj.io/Application': 2 } })).toContain('No applications found in the requested scope.')
   })
+  it('uses profile counts while the list loads and ignores unrelated Sveltos kinds', () => {
+    const group = 'config.projectsveltos.io'
+    expect(render({ counts: { [group + '/Profile']: 1 } })).not.toContain('No GitOps resources detected')
+    expect(render({ counts: { [group + '/ClusterProfile']: 1 } })).not.toContain('No GitOps resources detected')
+    expect(render({ counts: { [group + '/ClusterSummary']: 1 } })).toContain('No GitOps resources detected')
+    expect(render({ counts: { [group + '/ProfileReport']: 1 } })).toContain('No GitOps resources detected')
+  })
   it('does not call a partial answer empty', () => {
     const html = render({ coverageStatus: 'partial' })
     expect(html).not.toContain('No GitOps resources detected')

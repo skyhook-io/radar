@@ -1,7 +1,9 @@
 package context
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
@@ -1068,4 +1071,92 @@ func TestPodSummaryReadinessGateIssue(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAttachLabels(t *testing.T) {
+	labeledPod := makePod("web-1")
+	labeledPod.Labels = map[string]string{"app": "web", "tier": "frontend"}
+	unlabeledPod := makePod("worker-1")
+	emptyMapPod := makePod("empty-1")
+	emptyMapPod.Labels = map[string]string{}
+
+	// Default Minify / MinifyList must NOT populate Labels (opt-in only).
+	defaultRows, err := MinifyList([]runtime.Object{labeledPod, unlabeledPod, emptyMapPod}, LevelSummary)
+	if err != nil {
+		t.Fatalf("MinifyList: %v", err)
+	}
+	for i, row := range defaultRows {
+		s := row.(*ResourceSummary)
+		if s.Labels != nil {
+			t.Fatalf("row %d: default MinifyList populated Labels=%v", i, s.Labels)
+		}
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatalf("marshal row %d: %v", i, err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("unmarshal row %d: %v", i, err)
+		}
+		if _, exists := m["labels"]; exists {
+			t.Fatalf("row %d: default JSON unexpectedly contains labels key: %s", i, raw)
+		}
+	}
+
+	// AttachLabelsToList populates Labels only when non-empty, clones map, and leaves empty/nil omitted.
+	AttachLabelsToList(defaultRows, []runtime.Object{labeledPod, unlabeledPod, emptyMapPod})
+	want := map[string]string{"app": "web", "tier": "frontend"}
+	s0 := defaultRows[0].(*ResourceSummary)
+	if !maps.Equal(s0.Labels, want) {
+		t.Fatalf("labeledPod Labels = %v, want %v", s0.Labels, want)
+	}
+	// Mutating summary labels must not mutate the cached object.
+	s0.Labels["app"] = "mutated"
+	if labeledPod.Labels["app"] != "web" {
+		t.Fatalf("AttachLabels aliased source labels map: pod label became %q", labeledPod.Labels["app"])
+	}
+	if defaultRows[1].(*ResourceSummary).Labels != nil {
+		t.Fatalf("unlabeledPod Labels = %v, want nil", defaultRows[1].(*ResourceSummary).Labels)
+	}
+	if defaultRows[2].(*ResourceSummary).Labels != nil {
+		t.Fatalf("emptyMapPod Labels = %v, want nil", defaultRows[2].(*ResourceSummary).Labels)
+	}
+
+	// Unstructured CRD support.
+	crd := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "example.test/v1",
+			"kind":       "Widget",
+			"metadata": map[string]any{
+				"name":      "w1",
+				"namespace": "alpha",
+				"labels":    map[string]any{"env": "prod", "team": "core"},
+			},
+		},
+	}
+	crdSummary := MinifyUnstructured(crd, LevelSummary).(*ResourceSummary)
+	if crdSummary.Labels != nil {
+		t.Fatalf("default MinifyUnstructured populated Labels=%v", crdSummary.Labels)
+	}
+	AttachLabels(crdSummary, crd)
+	wantCRD := map[string]string{"env": "prod", "team": "core"}
+	if !maps.Equal(crdSummary.Labels, wantCRD) {
+		t.Fatalf("CRD Labels = %v, want %v", crdSummary.Labels, wantCRD)
+	}
+
+	// Nil, typed-nil, and length mismatch safety.
+	var typedNil *corev1.Pod
+	AttachLabels(nil, labeledPod)
+	sCleared := &ResourceSummary{Kind: "Pod", Labels: map[string]string{"stale": "1"}}
+	AttachLabels(sCleared, nil)
+	if sCleared.Labels != nil {
+		t.Fatalf("AttachLabels(nil) did not clear Labels: %v", sCleared.Labels)
+	}
+	sCleared.Labels = map[string]string{"stale": "1"}
+	AttachLabels(sCleared, typedNil)
+	if sCleared.Labels != nil {
+		t.Fatalf("AttachLabels(typedNil) did not clear Labels: %v", sCleared.Labels)
+	}
+	// Length mismatch must no-op without panic.
+	AttachLabelsToList(defaultRows[:1], []runtime.Object{labeledPod, unlabeledPod})
 }

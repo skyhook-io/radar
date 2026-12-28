@@ -19,6 +19,11 @@ func auditOptions(ctx context.Context) *audit.RunOptions {
 		secrets = append([]string{}, mcpAllNamespaceNames(ctx)...)
 	}
 	secrets = filterNamespacesByCanRead(ctx, "", "secrets", "list", secrets)
+	if secrets == nil {
+		if rest, _, narrowed := k8s.WithoutBlockedSecretNamespaces(conn, auth.UserFromContext(ctx), "", "secrets", nil); narrowed {
+			secrets = rest
+		}
+	}
 	scope := audit.ResolveReadScope(conn.DynamicResourceCache(), namespaces, secrets, func(group, resource, ns string) bool { return canReadInNamespace(ctx, group, resource, ns, "list") })
 	return &audit.RunOptions{Connection: conn, Scope: scope}
 }

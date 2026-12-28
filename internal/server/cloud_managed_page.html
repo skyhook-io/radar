@@ -16,6 +16,7 @@
   img { width: 56px; height: 56px; border-radius: 12px; }
   h1 { font-size: 20px; margin: 16px 0 8px; }
   p { margin: 0 0 20px; color: var(--muted); }
+  blockquote { margin: 0 0 20px; padding: 10px 14px; border-left: 3px solid var(--border); text-align: left; color: var(--text); }
   p.note { margin: 20px 0 0; font-size: 13px; }
   a.button { display: inline-block; padding: 10px 18px; border-radius: 8px; background: var(--accent); color: var(--accent-text); font-weight: 600; text-decoration: none; }
   a.button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -26,6 +27,9 @@
   <img src="images/radar/radar-icon.svg" alt="">
   <h1>{{.Title}}</h1>
   <p>{{.Lead}}</p>
+  {{- if .Said}}
+  <blockquote>{{.Said}}</blockquote>
+  {{- end}}
   {{- if .Next}}
   <p>{{.Next}}</p>
   {{- end}}

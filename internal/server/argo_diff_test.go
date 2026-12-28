@@ -19,6 +19,9 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
+	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	gitopsinsights "github.com/skyhook-io/radar/pkg/gitops/insights"
@@ -829,5 +832,60 @@ func TestArgoResourceDiff_RemoteDestinationRefused(t *testing.T) {
 	}
 	if atomic.LoadInt64(hits) != 0 {
 		t.Errorf("remote-destination diff must be refused before any managed-resources call; hits = %d", atomic.LoadInt64(hits))
+	}
+}
+
+func TestArgoDiffAndRevisionMetadata_TokenRequiresURL(t *testing.T) {
+	seedInClusterArgoApp(t, "argocd", "guestbook")
+	manager := installTestArgo(t)
+	for _, env := range []bool{false, true} {
+		want := "explicit server URL"
+		if env {
+			want = "startup configuration is invalid"
+			manager.SeedFromEnvFailed("test reason containing secret-token")
+		} else {
+			manager.SetConfig("", "secret-token", false, true)
+		}
+		diffW := httptest.NewRecorder()
+		(&Server{}).handleArgoResourceDiff(diffW, newDiffRequest("argocd", "guestbook", "group=apps&kind=Deployment&resourceNamespace=default&resourceName=guestbook-ui"))
+		if diffW.Code != http.StatusBadRequest || !strings.Contains(diffW.Body.String(), want) || strings.Contains(diffW.Body.String(), "secret-token") {
+			t.Fatalf("resource-diff = %d %s, want 400 with %q", diffW.Code, diffW.Body.String(), want)
+		}
+
+		metaW := httptest.NewRecorder()
+		(&Server{}).handleArgoRevisionMetadata(metaW, newRevMetaRequest("argocd", "guestbook", "revision=abc123"))
+		if metaW.Code != http.StatusBadRequest || !strings.Contains(metaW.Body.String(), want) || strings.Contains(metaW.Body.String(), "secret-token") {
+			t.Fatalf("revision-metadata = %d %s, want 400 with %q", metaW.Code, metaW.Body.String(), want)
+		}
+		if env && (!strings.Contains(metaW.Body.String(), "operator") || !strings.Contains(diffW.Body.String(), "operator")) {
+			t.Fatal("missing operator guidance")
+		}
+	}
+}
+
+func TestArgoDiffAndRevisionMetadata_StartupSettingsError(t *testing.T) {
+	seedInClusterArgoApp(t, "argocd", "guestbook")
+	s := serverWithTestIntegrations(t, connectionruntime.Settings{ArgoError: fmt.Errorf("private failure detail")})
+	diff, meta, status := httptest.NewRecorder(), httptest.NewRecorder(), httptest.NewRecorder()
+	s.handleArgoResourceDiff(diff, newDiffRequest("argocd", "guestbook", "group=apps&kind=Deployment&resourceNamespace=default&resourceName=guestbook-ui"))
+	s.handleArgoRevisionMetadata(meta, newRevMetaRequest("argocd", "guestbook", "revision=abc123"))
+	s.handleArgoCDStatus(status, httptest.NewRequest(http.MethodGet, "/api/integrations/argocd/status", nil))
+	for _, rec := range []*httptest.ResponseRecorder{diff, meta, status} {
+		if !strings.Contains(rec.Body.String(), argoStartupErrorMessage) || strings.Contains(rec.Body.String(), "private failure detail") {
+			t.Fatalf("missing operator guidance %d %s", rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestArgoDiffAndRevisionMetadata_SavedTokenRequiresURL(t *testing.T) {
+	seedInClusterArgoApp(t, "argocd", "guestbook")
+	s := serverWithTestIntegrations(t, connectionruntime.Settings{ArgoError: &connections.SettingsError{Kind: config.IntegrationArgoCD, Err: argoapi.ErrTokenRequiresURL}})
+	diff, meta := httptest.NewRecorder(), httptest.NewRecorder()
+	s.handleArgoResourceDiff(diff, newDiffRequest("argocd", "guestbook", "group=apps&kind=Deployment&resourceNamespace=default&resourceName=guestbook-ui"))
+	s.handleArgoRevisionMetadata(meta, newRevMetaRequest("argocd", "guestbook", "revision=abc123"))
+	for _, rec := range []*httptest.ResponseRecorder{diff, meta} {
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "Settings → Argo CD") || strings.Contains(rec.Body.String(), "operator") {
+			t.Fatalf("wrong local guidance %d %s", rec.Code, rec.Body.String())
+		}
 	}
 }

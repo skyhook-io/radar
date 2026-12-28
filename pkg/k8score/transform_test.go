@@ -572,6 +572,13 @@ func TestTransformOmitsFieldsCoversEveryTrimmedKind(t *testing.T) {
 			"apiVersion": "longhorn.io/v1beta2", "kind": "Engine",
 			"metadata": map[string]any{"name": "e"}, "status": map[string]any{"snapshots": map[string]any{"s1": map[string]any{}}},
 		}}},
+		{schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterconfigurations"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterConfiguration",
+			"metadata": map[string]any{"name": "sveltos--a"},
+			"status": map[string]any{"profileResources": []any{map[string]any{"Features": []any{map[string]any{
+				"charts": []any{map[string]any{"releaseName": "r", "repoURL": "https://token@charts.example.com"}},
+			}}}}},
+		}}},
 		{schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
 			"metadata": map[string]any{"name": "widgets.example.com"},

@@ -110,6 +110,7 @@ const KIND_ICON_MAP: Record<string, LucideIcon> = {
   endpoints: Radio,
   endpointslice: Radio,
   gateway: DoorOpen,
+  listenerset: DoorOpen,
   httproute: Globe,
   grpcroute: Globe,
   tcproute: Globe,
@@ -126,6 +127,7 @@ const KIND_ICON_MAP: Record<string, LucideIcon> = {
   pvc: HardDrive,
   persistentvolume: Cylinder,
   storageclass: Database,
+  volumeattachment: HardDrive,
 
   // Cluster
   node: Cpu,

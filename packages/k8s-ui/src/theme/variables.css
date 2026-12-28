@@ -36,6 +36,11 @@
   --color-brand-light: light-dark(var(--brand-700), var(--brand-text-on-dark));
   /* Text and icons on a brand-coloured fill (brand buttons, current-step chips, count pills). */
   --on-brand: white;
+  /* Brand button fill, the same in both themes: dark's --color-brand is paler because
+     it is also a text colour, and white is hard to read on it. A host with its own
+     --color-brand-* scale gets its own steps. */
+  --btn-brand-bg: var(--color-brand-600, var(--brand-600));
+  --btn-brand-bg-hover: var(--color-brand-700, var(--brand-700));
 
   /* ── Semantic status (theme-independent) ── */
   --color-success: #22C55E;

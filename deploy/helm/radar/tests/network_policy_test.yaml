@@ -1,0 +1,127 @@
+suite: networkPolicy
+templates:
+  - networkpolicy.yaml
+release:
+  name: radar
+  namespace: radar
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing when the block is missing, as after an upgrade that reuses older values
+    set:
+      networkPolicy: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets only the listed pods reach Radar's port
+    set:
+      networkPolicy:
+        enabled: true
+        from:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: ingress
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: traefik
+    asserts:
+      - isKind:
+          of: NetworkPolicy
+      - equal:
+          path: spec.podSelector.matchLabels
+          value:
+            app.kubernetes.io/name: radar
+            app.kubernetes.io/instance: radar
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress]
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: ingress
+                  podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: traefik
+              ports:
+                - port: http
+                  protocol: TCP
+
+  - it: refuses a misspelled selector key, which Kubernetes would drop and turn into match-all
+    set:
+      networkPolicy:
+        enabled: true
+        from:
+          - namespaceSelector:
+              matchLabel:
+                kubernetes.io/metadata.name: ingress
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses an unknown peer field
+    set:
+      networkPolicy:
+        enabled: true
+        from:
+          - podSelectr:
+              matchLabels:
+                app.kubernetes.io/name: traefik
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses an empty peer
+    set:
+      networkPolicy:
+        enabled: true
+        from:
+          - {}
+    asserts:
+      - failedTemplate: {}
+
+  - it: accepts an ipBlock peer and matchExpressions
+    set:
+      networkPolicy:
+        enabled: true
+        from:
+          - ipBlock:
+              cidr: 10.0.0.0/8
+              except: [10.1.0.0/16]
+          - podSelector:
+              matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values: [traefik]
+    asserts:
+      - equal:
+          path: spec.ingress[0].from[0].ipBlock.cidr
+          value: 10.0.0.0/8
+      - equal:
+          path: spec.ingress[0].from[1].podSelector.matchExpressions[0].operator
+          value: In
+
+  - it: blocks every connection when enabled with nobody listed
+    set:
+      networkPolicy:
+        enabled: true
+    asserts:
+      - equal:
+          path: spec.ingress
+          value: []
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress]
+
+  - it: renders nothing in an rbacOnly install
+    set:
+      rbacOnly: true
+      networkPolicy:
+        enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0

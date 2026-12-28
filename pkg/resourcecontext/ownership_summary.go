@@ -1,9 +1,11 @@
 package resourcecontext
 
 import (
+	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -40,12 +42,15 @@ func ControllerSummary(ref topology.ResourceRef) *ManagedByRef {
 }
 
 // ManagerSummary emits a navigation lead, not a second management verdict.
-// Claims need a readable manager; native Helm names a logical release instead.
+// Helm and Sveltos annotations give inspection coordinates without a local member list.
 func ManagerSummary(answer ownership.ManagerAnswer) *ManagedByRef {
-	if !answer.Subject.Present() || answer.Lead == nil || answer.Lead.Namespace == "" {
+	if !answer.Subject.Present() || answer.Lead == nil {
 		return nil
 	}
 	lead := answer.Lead
+	if lead.Namespace == "" && !(lead.Group == sveltos.ConfigGroup && lead.Kind == "ClusterProfile") {
+		return nil
+	}
 	switch answer.State {
 	case ownership.ManagerAgree, ownership.ManagerListed, ownership.ManagerShared:
 		return ManagedByFromOwner(lead.Kind, lead.Group, lead.Namespace, lead.Name)
@@ -57,6 +62,9 @@ func ManagerSummary(answer ownership.ManagerAnswer) *ManagedByRef {
 		for _, claim := range evidence.Claims {
 			if claim.Copied || claim.Weak || claim.Manager != *lead {
 				continue
+			}
+			if claim.Source == gitops.ClaimSveltosProfile {
+				return &ManagedByRef{Source: "sveltos", Group: lead.Group, Kind: lead.Kind, Namespace: lead.Namespace, Name: lead.Name}
 			}
 			switch claim.Check {
 			case ownership.ClaimRecorded, ownership.ClaimOmitted, ownership.ClaimUnreadable:

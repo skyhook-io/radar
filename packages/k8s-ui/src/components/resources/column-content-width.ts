@@ -14,6 +14,7 @@ import {
   getContainerSquareStates,
   getFluxHelmReleaseMessage,
   getGatewayClassDescription,
+  getGatewayListeners,
   getHPATarget,
   getIngressHosts,
   getIngressRules,
@@ -29,6 +30,7 @@ import {
   getWorkloadProblems,
 } from './resource-utils'
 import { getArgoApplicationHealth, getArgoApplicationSync } from './resource-utils-argo'
+import { failingListeners, getGatewayApiColumnValue } from './resource-utils-gateway'
 import { getResourceSlicePool } from './resource-utils-dra'
 import { getGitRepositoryUrl, getHelmRepositoryUrl, getOCIRepositoryUrl } from './resource-utils-flux'
 import {
@@ -41,7 +43,10 @@ import {
   getNodePoolStatus,
 } from './resource-utils-karpenter'
 import { getClusterQueueCohort, getKueueWorkloadAdmittedBy, getLocalQueueClusterQueue } from './resource-utils-kueue'
+import { dryRun } from './resource-utils-sveltos'
 import { getBackupExpiry } from './resource-utils-velero'
+import { getVolumeAttachmentColumnValue } from './resource-utils-volumeattachment'
+import { getSecretSourceDisplayText } from './resource-utils-secret-source'
 import { getCrossplanePauseState, isComposite, isManagedResource } from './resource-utils-crossplane'
 import { getPodGpuCount, getPodSharedGpuLabel, getNodeGpuCount, getNodeSharedGpuLabel } from '../../utils/extended-resources'
 import { getCRDColumnValue } from './resource-utils-crd'
@@ -243,6 +248,14 @@ const kindStatusBadge = (plural: string): CellWidth => badge(r => getCellFilterV
 // from getCellFilterValue's text: other text, or a badge's padding around it.
 // Keyed `${plural}:${column}`.
 const workloadImages = text(r => workloadImagesText(getWorkloadImages(r)))
+const gatewayApiText = (column: string): CellWidth => text(r => getGatewayApiColumnValue(r, column))
+// The listeners, after a "1 failing" badge when there is one.
+const LISTENERS_GAP_PX = 6
+const gatewayListeners: CellWidth = (r, measure, limit) => {
+  const failing = failingListeners(r).length
+  const failingBadge = failing > 0 ? measure(`${failing} failing`, 'badge', limit) + BADGE_CHROME_PX + LISTENERS_GAP_PX : 0
+  return failingBadge + measure(getGatewayListeners(r), 'body', limit)
+}
 const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'events:message': text(r => r.message),
   'events:object': text(r => r.involvedObject ? `${r.involvedObject.kind}/${r.involvedObject.name}` : '-'),
@@ -259,6 +272,8 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'replicasets:owner': text(getReplicaSetOwner),
   'mutatingadmissionpolicybindings:policyName': text(r => r.spec?.policyName),
   'persistentvolumeclaims:volume': text(r => r.spec?.volumeName),
+  'volumeattachments:volume': text(r => getVolumeAttachmentColumnValue(r, 'volume')),
+  'secrets:secretSource': text(getSecretSourceDisplayText),
   'ingresses:hosts': text(getIngressHosts),
   'ingresses:rules': text(getIngressRules),
   'hpas:target': text(getHPATarget),
@@ -270,9 +285,25 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'applications:repo': text(getArgoApplicationRepo),
   'appprojects:description': text(getArgoAppProjectDescription),
   'gatewayclasses:description': text(getGatewayClassDescription),
+  'backendtlspolicies:targets': gatewayApiText('targets'),
+  'backendtlspolicies:hostname': gatewayApiText('hostname'),
+  'referencegrants:from': gatewayApiText('from'),
+  'referencegrants:to': gatewayApiText('to'),
   'priorityclasses:description': text(r => r.description),
 
   // fit
+  'sveltosclusterprofiles:sveltosSyncMode': text(r => getCellFilterValue(r, 'sveltosSyncMode', 'sveltosclusterprofiles')),
+  'sveltosclusterprofiles:sveltosClusters': text(r => getCellFilterValue(r, 'sveltosClusters', 'sveltosclusterprofiles')),
+  'sveltosclusterprofiles:sveltosReconciliation': text(r => getCellFilterValue(r, 'sveltosReconciliation', 'sveltosclusterprofiles')),
+  'sveltosprofiles:sveltosSyncMode': text(r => getCellFilterValue(r, 'sveltosSyncMode', 'sveltosprofiles')),
+  'sveltosprofiles:sveltosClusters': text(r => getCellFilterValue(r, 'sveltosClusters', 'sveltosprofiles')),
+  'sveltosprofiles:sveltosReconciliation': text(r => getCellFilterValue(r, 'sveltosReconciliation', 'sveltosprofiles')),
+  'sveltosclustersummaries:sveltosProfile': text(r => getCellFilterValue(r, 'sveltosProfile', 'sveltosclustersummaries')),
+  'sveltosclusterreports:sveltosProfile': text(r => getCellFilterValue(r, 'sveltosProfile', 'sveltosclusterreports')),
+  'sveltosclustersummaries:sveltosCluster': text(r => getCellFilterValue(r, 'sveltosCluster', 'sveltosclustersummaries')),
+  'sveltosclusterreports:sveltosCluster': text(r => getCellFilterValue(r, 'sveltosCluster', 'sveltosclusterreports')),
+  'sveltosclustersummaries:sveltosFeatures': badge(r => getCellFilterValue(r, 'sveltosFeatures', 'sveltosclustersummaries')),
+  'sveltosclusterreports:sveltosResult': badge(r => dryRun(r).compact),
   'services:type': badge(r => getServiceStatus(r).text),
   // An audit finding replaces the badge with "No endpoints", as the cell does.
   'services:endpoints': (r, measure, limit, ctx) => {
@@ -299,6 +330,12 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'applications:sync': badge(r => getArgoApplicationSync(r).status),
   'applications:health': badge(r => getArgoApplicationHealth(r).status),
   'backups:expiry': text(getBackupExpiry),
+  'gateways:listeners': gatewayListeners,
+  'listenersets:status': kindStatusBadge('listenersets'),
+  'listenersets:gateway': gatewayApiText('gateway'),
+  'listenersets:listeners': gatewayListeners,
+  'backendtlspolicies:status': kindStatusBadge('backendtlspolicies'),
+  'backendtlspolicies:ca': gatewayApiText('ca'),
   // A CAPI Machine's node is status.nodeRef, not the Pod-style spec.nodeName.
   'machines:node': text(getMachineNodeRef),
 }
@@ -365,13 +402,15 @@ export function containerSquaresWidth(squares: { isInit?: boolean }[]): number {
 }
 
 /** What a usage bar shows, for measuring: "used / limit" and a percentage, or a bare usage and a tag. */
-export type UsageLabel = { used: string; total: string; percent: string } | { usage: string; tag: string }
+export type UsageLabel = ({ used: string; total: string; percent: string } | { usage: string; tag: string }) & { mark?: boolean }
 
 /** Width of a usage bar's label, as ResourceBar and the no-limit cell lay it out. */
 export function usageLabelWidth(label: UsageLabel | null, measure: MeasureText): number {
   if (!label) return measure('-', 'body')
-  if ('usage' in label) return measure(label.usage, 'monoSm') + 6 + measure(label.tag, 'tiny')
-  return measure(`${label.used} / ${label.total}`, 'monoXs') + 4 + measure(label.percent, 'mono10')
+  const gap = 'usage' in label ? 6 : 4
+  const mark = label.mark ? gap + 12 : 0
+  if ('usage' in label) return measure(label.usage, 'monoSm') + gap + measure(label.tag, 'tiny') + mark
+  return measure(`${label.used} / ${label.total}`, 'monoXs') + gap + measure(label.percent, 'mono10') + mark
 }
 
 /**

@@ -3,7 +3,7 @@ import type { ResourceCoverage, ResourceListResponse } from '@skyhook-io/k8s-ui/
 import type { ReadGapSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import { isLowerBound } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 
-export interface ResourceListResult<T> {
+export interface ResourceListResult<T> extends Pick<ResourceListResponse<T>, 'sveltos'> {
   items: T[]
   coverage: ResourceCoverage
   printerTable: PrinterTable | null
@@ -28,7 +28,12 @@ export type ResourceListBody<T> =
  */
 export function normalizeResourceList<T>(body: ResourceListBody<T>): ResourceListResult<T> {
   if (Array.isArray(body)) return { items: body, coverage: { status: 'unknown' }, printerTable: null }
-  return { items: body.items, coverage: body.coverage ?? { status: 'unknown' }, printerTable: sanitizePrinterTable(body) }
+  return {
+    items: body.items,
+    coverage: body.coverage ?? { status: 'unknown' },
+    printerTable: sanitizePrinterTable(body),
+    sveltos: body.sveltos,
+  }
 }
 
 /** Back off once per loading response, resetting for a new query or settled coverage. */

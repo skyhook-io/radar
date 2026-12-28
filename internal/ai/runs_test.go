@@ -79,6 +79,9 @@ func TestRunSubscribeReplay(t *testing.T) {
 		t.Fatalf("backlog = %+v, want seq 2,3", backlog)
 	}
 
+	if backlog[1].Event.RecordedAt == "" || backlog[1].Event.RecordedAt != r.updatedAt.Format(time.RFC3339Nano) {
+		t.Fatal("replay lost the original progress time")
+	}
 	r.append(StreamEvent{Type: "done"}) // seq 4 → live
 	live, ok := <-ch
 	if !ok || live.Seq != 4 || live.Event.Type != "done" {
@@ -861,6 +864,12 @@ func TestWriteProducerEvidenceClassification(t *testing.T) {
 			name: "apply multi document dry run from result",
 			step: applyMutationStep{tool: "apply_resource", done: true, isError: success,
 				result: `{"status":"ok","resources":[{"status":"applied","dry_run":true}]}`},
+			want: mutationEvidenceNone,
+		},
+		{
+			name: "apply partial dry run",
+			step: applyMutationStep{tool: "apply_resource", done: true, isError: success,
+				result: `{"status":"partial_failure","dry_run":true,"resources":[{"status":"previewed","dry_run":true},{"status":"failed"}]}`},
 			want: mutationEvidenceNone,
 		},
 		{

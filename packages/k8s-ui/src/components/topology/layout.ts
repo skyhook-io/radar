@@ -64,6 +64,11 @@ let layoutEngine: LayoutEngine = 'worker'
 /** Set the ELK layout execution strategy. Call once at app init. */
 export function setLayoutEngine(engine: LayoutEngine) {
   layoutEngine = engine
+  workerEverSucceeded = false
+  workerRetryAfter = 0
+  if (engine !== 'worker' && pendingRequests.size === 0) {
+    destroyWorker()
+  }
 }
 
 interface LayoutResult {
@@ -151,7 +156,22 @@ const elkOptionsGroupLayout = {
 // ---------------------------------------------------------------------------
 // Worker engine
 // ---------------------------------------------------------------------------
+// Grace window before terminating an idle layout worker once no Topology view
+// is mounted, so quick view switches reuse the warm worker while leaving
+// Topology reclaims the worker's JS VM and ELK heap.
+export const WORKER_IDLE_TIMEOUT_MS = 30_000
+// Watchdog for a worker that accepts a request and stops responding (e.g. an
+// unhandled worker crash that fails to fire onerror).
+export const WORKER_REQUEST_TIMEOUT_MS = 60_000
+// Cooldown before retrying worker creation after a transient respawn failure.
+export const WORKER_RETRY_COOLDOWN_MS = 60_000
+
 let layoutWorker: Worker | null = null
+let idleTimer: ReturnType<typeof setTimeout> | null = null
+let requestWatchdogTimer: ReturnType<typeof setTimeout> | null = null
+let activeWorkerConsumers = 0
+let workerEverSucceeded = false
+let workerRetryAfter = 0
 let requestIdCounter = 0
 const pendingRequests = new Map<number, {
   resolve: (result: LayoutResult) => void
@@ -159,20 +179,91 @@ const pendingRequests = new Map<number, {
 }>()
 
 const WORKER_UNAVAILABLE = 'Worker unavailable'
+const WORKER_TIMED_OUT = 'Layout worker timed out'
 
-function rejectPendingWorkerRequests() {
-  for (const [, pending] of pendingRequests) {
-    pending.reject(new Error(WORKER_UNAVAILABLE))
+/** Keep the layout worker warm while a consumer view (e.g. TopologyGraph) is mounted. */
+export function acquireLayoutWorker() {
+  activeWorkerConsumers++
+  clearIdleTimer()
+}
+
+/** Release a mounted layout worker consumer; starts the idle teardown grace window at 0. */
+export function releaseLayoutWorker() {
+  activeWorkerConsumers = Math.max(0, activeWorkerConsumers - 1)
+  if (activeWorkerConsumers === 0 && pendingRequests.size === 0) {
+    scheduleIdleTermination()
   }
+}
+
+function clearIdleTimer() {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
+}
+
+function clearRequestWatchdog() {
+  if (requestWatchdogTimer !== null) {
+    clearTimeout(requestWatchdogTimer)
+    requestWatchdogTimer = null
+  }
+}
+
+function armRequestWatchdog() {
+  clearRequestWatchdog()
+  if (!layoutWorker || pendingRequests.size === 0) return
+  requestWatchdogTimer = setTimeout(() => {
+    requestWatchdogTimer = null
+    if (pendingRequests.size === 0) return
+    console.error(`[TopologyLayout] Worker timed out after ${WORKER_REQUEST_TIMEOUT_MS}ms`)
+    rejectPendingWorkerRequests(WORKER_TIMED_OUT)
+  }, WORKER_REQUEST_TIMEOUT_MS)
+}
+
+function destroyWorker() {
+  clearIdleTimer()
+  clearRequestWatchdog()
+  if (layoutWorker) {
+    const worker = layoutWorker
+    layoutWorker = null
+    worker.onmessage = null
+    worker.onerror = null
+    worker.onmessageerror = null
+    worker.terminate()
+  }
+}
+
+function scheduleIdleTermination() {
+  clearIdleTimer()
+  if (!layoutWorker || pendingRequests.size > 0) return
+  if (layoutEngine !== 'worker') {
+    destroyWorker()
+    return
+  }
+  if (activeWorkerConsumers > 0) return
+  idleTimer = setTimeout(() => {
+    idleTimer = null
+    if (pendingRequests.size === 0 && activeWorkerConsumers === 0) {
+      destroyWorker()
+    }
+  }, WORKER_IDLE_TIMEOUT_MS)
+}
+
+function rejectPendingWorkerRequests(reason = WORKER_UNAVAILABLE) {
+  const pending = [...pendingRequests.values()]
   pendingRequests.clear()
-  layoutWorker?.terminate()
-  layoutWorker = null
+  destroyWorker()
+  for (const entry of pending) {
+    entry.reject(new Error(reason))
+  }
 }
 
 function getOrCreateWorker(): Worker {
   if (!layoutWorker) {
-    layoutWorker = new Worker(new URL('./layout.worker.ts', import.meta.url), { type: 'module' })
-    layoutWorker.onmessage = (e: MessageEvent) => {
+    const worker = new Worker(new URL('./layout.worker.ts', import.meta.url), { type: 'module' })
+    worker.onmessage = (e: MessageEvent) => {
+      if (layoutWorker !== worker) return
+      workerEverSucceeded = true
       const { requestId, ...result } = e.data
       const pending = pendingRequests.get(requestId)
       if (pending) {
@@ -183,11 +274,25 @@ function getOrCreateWorker(): Worker {
           pending.resolve(result as LayoutResult)
         }
       }
+      if (pendingRequests.size === 0) {
+        clearRequestWatchdog()
+        scheduleIdleTermination()
+      } else {
+        // Worker made progress; reset the stall watchdog for remaining requests.
+        armRequestWatchdog()
+      }
     }
-    layoutWorker.onerror = (e) => {
+    worker.onerror = (e) => {
+      if (layoutWorker !== worker) return
       console.error('[TopologyLayout] Worker error:', e)
       rejectPendingWorkerRequests()
     }
+    worker.onmessageerror = (e) => {
+      if (layoutWorker !== worker) return
+      console.error('[TopologyLayout] Worker message error:', e)
+      rejectPendingWorkerRequests()
+    }
+    layoutWorker = worker
   }
   return layoutWorker
 }
@@ -199,13 +304,23 @@ function runLayoutViaWorker(
   padding: typeof GROUP_PADDING
 ): Promise<LayoutResult> {
   return new Promise((resolve, reject) => {
+    clearIdleTimer()
+    let requestId: number | null = null
     try {
       const worker = getOrCreateWorker()
-      const requestId = ++requestIdCounter
+      requestId = ++requestIdCounter
       pendingRequests.set(requestId, { resolve, reject })
       worker.postMessage({ type: 'layout', requestId, elkGraph, groupingMode, hideGroupHeader, padding })
+      // Arm only when not already running so queued requests cannot postpone
+      // timeout on an already-wedged worker; onmessage resets it on progress.
+      if (requestWatchdogTimer === null) {
+        armRequestWatchdog()
+      }
     } catch (err) {
       console.error('[TopologyLayout] Worker unavailable:', err)
+      if (requestId !== null) {
+        pendingRequests.delete(requestId)
+      }
       rejectPendingWorkerRequests()
       reject(new Error(WORKER_UNAVAILABLE))
     }
@@ -223,7 +338,7 @@ async function runLayoutOnMainThread(
   padding: typeof GROUP_PADDING
 ): Promise<LayoutResult> {
   const ELK = (await import('elkjs/lib/elk.bundled.js')).default
-  const elk = new ELK()
+  const elk = new ELK({ algorithms: ['layered'] })
 
   const groupLayouts: LayoutResult['groupLayouts'] = []
   const ungroupedNodes: LayoutResult['ungroupedNodes'] = []
@@ -328,17 +443,23 @@ function runLayout(
   hideGroupHeader: boolean,
   padding: typeof GROUP_PADDING
 ): Promise<LayoutResult> {
-  if (layoutEngine === 'main-thread') {
+  if (layoutEngine === 'main-thread' || Date.now() < workerRetryAfter) {
     return runLayoutOnMainThread(elkGraph, groupingMode, hideGroupHeader, padding)
   }
   return runLayoutViaWorker(elkGraph, groupingMode, hideGroupHeader, padding).catch((err) => {
-    // A worker failure before a layout result arrives usually means the
-    // consumer's bundler/CSP couldn't serve or run the worker chunk.
-    // Fall back to the inline engine permanently rather than rendering a dead
-    // "Layout Error" pane.
     if (err instanceof Error && err.message === WORKER_UNAVAILABLE) {
-      console.warn('[TopologyLayout] layout worker unavailable — falling back to main-thread ELK')
-      layoutEngine = 'main-thread'
+      if (!workerEverSucceeded) {
+        // Worker failure before any result has arrived usually means the
+        // consumer's bundler/CSP cannot serve or run the worker chunk.
+        console.warn('[TopologyLayout] layout worker unavailable — falling back to main-thread ELK')
+        layoutEngine = 'main-thread'
+      } else {
+        // Worker worked earlier in this session; fall back temporarily and
+        // retry worker creation after a cooldown rather than permanently
+        // moving large topologies onto the main thread.
+        console.warn('[TopologyLayout] layout worker respawn failed — using main-thread ELK temporarily')
+        workerRetryAfter = Date.now() + WORKER_RETRY_COOLDOWN_MS
+      }
       return runLayoutOnMainThread(elkGraph, groupingMode, hideGroupHeader, padding)
     }
     throw err
@@ -942,7 +1063,7 @@ export function computeWorkloadCards(
 // Shared kind priority map — used by both pickGroupName and computeWorkloadCards
 const KIND_PRIORITY: Record<string, number> = {
   'Deployment': 1, 'Rollout': 1, 'StatefulSet': 2, 'DaemonSet': 3,
-  'CronJob': 4, 'CronWorkflow': 4, 'JobSet': 4, 'Job': 5, 'Workflow': 5, 'Service': 6, 'Gateway': 7,
+  'CronJob': 4, 'CronWorkflow': 4, 'JobSet': 4, 'Job': 5, 'Workflow': 5, 'Service': 6, 'Gateway': 7, 'ListenerSet': 7,
   'HTTPRoute': 6, 'GRPCRoute': 6, 'TCPRoute': 6, 'TLSRoute': 6, 'UDPRoute': 6, 'Ingress': 7,
   'CalicoNetworkPolicy': 10, 'CalicoGlobalNetworkPolicy': 10,
   'CalicoStagedNetworkPolicy': 10, 'CalicoStagedGlobalNetworkPolicy': 10,

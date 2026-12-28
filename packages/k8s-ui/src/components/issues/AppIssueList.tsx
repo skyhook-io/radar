@@ -7,7 +7,7 @@ import { ISSUE_SEVERITY_RANK, isIssueSeverity, type IssueSeverity } from './type
 
 export const AppIssuePanelContext = createContext(false);
 
-type IssueApp = Pick<AppRow, 'key' | 'name'>;
+type IssueApp = Pick<AppRow, 'key' | 'name'> & { summaryOnly?: boolean };
 export type AppIssueLinkRenderer<T> = (appKey: string, label: ReactNode, leadIssue: T) => ReactNode;
 type AppIssueListProps<T> = {
   /** Already filtered and sorted in triage order. */
@@ -46,7 +46,9 @@ export function useAppIssueGroups<T>({ issues, issueKey, appForIssue, linkedIssu
     return ordered.map(group => {
       // Four fit without a disclosure. For longer groups show three, so
       // opening a panel always reveals at least two additional issues.
-      const preview = group.issues.length <= 4 ? group.issues : group.issues.slice(0, 3);
+      const preview = group.app?.summaryOnly && group.issues.length > 1
+        ? []
+        : group.issues.length <= 4 ? group.issues : group.issues.slice(0, 3);
       return { ...group, preview, overflow: group.issues.slice(preview.length) };
     });
   }, [issues, appForIssue]);
@@ -128,8 +130,8 @@ export function AppIssueRows<T extends DisplayIssue>({ layout, issueKey, renderI
       appendBlocker(blockers[blockerIndex++]);
     }
     const panel = !!app && (applicationOverview || issues.length > 1);
-    const headerId = panel ? disclosurePanelId('app-heading-' + id, app.key) : undefined;
-    if (panel) {
+    const headerId = panel && !app.summaryOnly ? disclosurePanelId('app-heading-' + id, app.key) : undefined;
+    if (panel && !app.summaryOnly) {
       const Icon = applicationOverview ? AlertTriangle : Boxes;
       const link = applicationOverview ? undefined : renderAppLink?.(app.key, (
         <span title={`Open ${app.name} application`} className="inline-flex min-h-6 max-w-full items-center gap-1">
@@ -156,11 +158,33 @@ export function AppIssueRows<T extends DisplayIssue>({ layout, issueKey, renderI
       return (
         <li key={`issue:${key}`} id={disclosurePanelId(id, key)} data-app-issue-row={shown ? key : undefined}
           tabIndex={shown ? -1 : undefined} aria-describedby={headerId}
-          className={panel ? `border-x border-b border-theme-border bg-theme-surface ${last ? 'mb-2 overflow-clip rounded-b-xl' : ''}` : 'mb-2'}>
+          className={panel && app.summaryOnly ? 'border-t border-theme-border bg-theme-surface'
+            : panel ? `border-x border-b border-theme-border bg-theme-surface ${last ? 'mb-2 overflow-clip rounded-b-xl' : ''}` : 'mb-2'}>
           <IssueContent panel={panel} issue={issue} renderIssue={renderIssue} />
         </li>
       );
     };
+    if (app?.summaryOnly && overflow.length) {
+      const panelId = disclosurePanelId('issue-summary-' + id, app.key);
+      rows.push(
+        <li key={app.key} className="mb-2 overflow-clip rounded-xl border border-theme-border bg-theme-surface">
+          <button type="button" aria-expanded={open} aria-controls={panelId}
+            className="flex w-full items-center gap-2 px-4 py-3 text-left text-sm font-medium text-theme-text-primary hover:bg-theme-hover focus-visible:outline focus-visible:-outline-offset-2"
+            onClick={() => {
+              if (open) onCollapse?.(app.key, overflow);
+              layout.toggle(app.key);
+            }}>
+            <CollapseChevron open={open} className="h-4 w-4 shrink-0" />
+            <AlertTriangle aria-hidden className="h-4 w-4 shrink-0 text-warning-text" />
+            {issues.length} {app.name}
+          </button>
+          <Collapse id={panelId} open={open} unmountOnExit>
+            <ol>{overflow.map(issue => row(issue, open))}</ol>
+          </Collapse>
+        </li>
+      );
+      continue;
+    }
     rows.push(...preview.map(issue => row(issue, true)));
     if (!app || !overflow.length) continue;
     const overflowId = disclosurePanelId('app-overflow-' + id, app.key);

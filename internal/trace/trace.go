@@ -341,8 +341,8 @@ type Trace struct {
 	// transient API failure) - these read as warning because something
 	// merits operator attention. Empty for non-unknown verdicts.
 	UnknownClass string `json:"unknownClass,omitempty"`
-	// Truncated is set when fan-out (e.g. Gateway attached routes) exceeded
-	// the cap, so the UI can surface "showing N of M".
+	// Truncated is set when fan-out (e.g. the routes naming a Gateway) exceeded
+	// the cap, which leaves part of the path untested.
 	Truncated bool `json:"truncated,omitempty"`
 	// RunVantage names WHERE Radar itself runs, and so where its inline probes are
 	// sent from: "in-cluster" (Radar is a pod - its direct probes are real
@@ -1149,19 +1149,23 @@ func classifyUnknown(t *Trace) string {
 	return UnknownClassInvestigate
 }
 
-// allHops yields every hop in the trace (downstream + upstreams) so the
-// unverifiability scans see signals attached anywhere in the path. The
-// downstream-only walk dropped markers placed on upstream Gateway hops
-// (the route → parent-Gateway path) and left the verdict reading clean
-// while the trace explicitly carried an unverifiable hop.
-// isDrainedBackendHop reports whether a backend hop is an explicit weight-0
+// IsDrainedBackendHop reports whether a backend hop is an explicit weight-0
 // (drained / canary-cutover) Gateway-API backend - traced informationally and
 // excluded from the verdict/coverage failure tally.
+func IsDrainedBackendHop(h Hop) bool {
+	return isDrainedBackendHop(h)
+}
+
 func isDrainedBackendHop(h Hop) bool {
 	v, _ := h.Meta["drained"].(bool)
 	return v
 }
 
+// allHops yields every hop in the trace (downstream + upstreams) so the
+// unverifiability scans see signals attached anywhere in the path. The
+// downstream-only walk dropped markers placed on upstream Gateway hops
+// (the route → parent-Gateway path) and left the verdict reading clean
+// while the trace explicitly carried an unverifiable hop.
 func allHops(t *Trace) []Hop {
 	out := make([]Hop, 0, len(t.Downstream)+len(t.Upstreams))
 	out = append(out, t.Downstream...)

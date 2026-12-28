@@ -132,13 +132,13 @@ func TestExecPodReturnsOutputAndExitCode(t *testing.T) {
 func TestExecPodCapsOutput(t *testing.T) {
 	client := fake.NewClientset(runningPod("web-1", true, "app"))
 	var calls []execCall
-	big := strings.Repeat("x", execOutputCap+100)
+	big := strings.Repeat("xxxxxxx\n", execOutputCap/8+100)
 	res, _, err := execPod(t.Context(), client, nil, fakeExec(&calls, big, "", nil), execPodInput{Namespace: "shop", Name: "web-1", Command: []string{"cat", "/big"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := decodeToolResult(t, res)
-	if len(got["stdout"].(string)) != execOutputCap || got["stdoutTruncated"] == nil {
+	if n := len(got["stdout"].(string)); n > execOutputCap || n < execOutputCap-16 || got["stdoutTruncated"] == nil {
 		t.Fatalf("stdout not capped: len=%d truncated=%v", len(got["stdout"].(string)), got["stdoutTruncated"])
 	}
 	if _, present := got["stderrTruncated"]; present {

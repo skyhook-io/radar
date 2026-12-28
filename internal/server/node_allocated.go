@@ -31,8 +31,14 @@ type NodeAllocatedResponse struct {
 	Certainty      capacityapi.Certainty       `json:"certainty"`
 	Requests       *capacityapi.ResourceVector `json:"requests,omitempty"`
 	RequestingPods map[string]int              `json:"requestingPods,omitempty"`
-	PodCoverage    resourceapi.Coverage        `json:"podCoverage"`
-	GeneratedAt    time.Time                   `json:"generatedAt"`
+	// Limits and UnlimitedPods cover CPU and memory, and are present exactly
+	// when Requests is. Limits add up each Pod's effective limits; a Pod with
+	// no limit on a resource is counted in UnlimitedPods (explicit zeros) and
+	// adds only what its containers declare, so Limits is no ceiling then.
+	Limits        *capacityapi.ResourceVector `json:"limits,omitempty"`
+	UnlimitedPods map[string]int              `json:"unlimitedPods,omitempty"`
+	PodCoverage   resourceapi.Coverage        `json:"podCoverage"`
+	GeneratedAt   time.Time                   `json:"generatedAt"`
 }
 
 // handleNodeAllocated returns the scheduled resource requests on one Node
@@ -166,13 +172,48 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 			GeneratedAt: now,
 		}
 	}
-	unknownGap := func(scope resourceapi.Scope, narrowedBy []resourceapi.Narrowing, code readreason.Code) NodeAllocatedResponse {
-		return unknownResponse(resourceapi.Coverage{
-			Status:     resourceapi.CoveragePartial,
-			Scope:      scope,
-			NarrowedBy: narrowedBy,
-			Gaps:       []resourceapi.Gap{{Code: code, Namespaces: resourceapi.AllNames()}},
-		})
+
+	read := s.planNodePodRead(r, cache)
+	if read.Certainty == capacityapi.CertaintyUnknown {
+		return unknownResponse(read.Coverage)
+	}
+	pods, ok := cache.ReadablePodsByNode(nodeName, read.Namespaces)
+	if !ok {
+		return unknownResponse(read.Unread(readreason.KindSyncPending).Coverage)
+	}
+
+	scheduled, requestingPods := capacity.AccountNodeScheduledRequests(nodeName, pods)
+	vector := capacity.ResourceVector(scheduled)
+	limits, unlimited := nodeLimits(capacity.AccountScheduledByNode(pods)[nodeName])
+
+	return NodeAllocatedResponse{
+		Node:           nodeName,
+		NodeUID:        nodeUID,
+		Certainty:      read.Certainty,
+		Requests:       &vector,
+		RequestingPods: requestingPods,
+		Limits:         &limits,
+		UnlimitedPods:  unlimited,
+		PodCoverage:    read.Coverage,
+		GeneratedAt:    now,
+	}
+}
+
+// nodeLimits is a Node's CPU and memory limits and unlimited-Pod counts as
+// the allocated response carries them; on is nil for a Node with no Pods.
+func nodeLimits(on *capacity.NodeScheduled) (capacityapi.ResourceVector, map[string]int) {
+	if on == nil {
+		on = &capacity.NodeScheduled{}
+	}
+	limits := capacity.ResourceVector(corev1.ResourceList{corev1.ResourceCPU: on.CPULimit, corev1.ResourceMemory: on.MemoryLimit})
+	return limits, map[string]int{string(corev1.ResourceCPU): on.CPUUnlimited, string(corev1.ResourceMemory): on.MemoryUnlimited}
+}
+
+// planNodePodRead authorizes and plans the Pod read behind per-node sums. It
+// ignores the namespace picker: a Node runs Pods from any namespace.
+func (s *Server) planNodePodRead(r *http.Request, cache *k8s.ResourceCache) k8s.NodePodRead {
+	unknownGap := func(scope resourceapi.Scope, narrowedBy []resourceapi.Narrowing, code readreason.Code) k8s.NodePodRead {
+		return k8s.NodePodRead{Certainty: capacityapi.CertaintyUnknown, Coverage: k8s.UnreadPodCoverage(scope, narrowedBy, code)}
 	}
 	allNsScope := resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces}
 
@@ -204,7 +245,7 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 		}
 		body, _ := readErrorBody(k8score.Pods, resolved, &target)
 		if body.Coverage != nil {
-			return unknownResponse(*body.Coverage)
+			return k8s.NodePodRead{Certainty: capacityapi.CertaintyUnknown, Coverage: *body.Coverage}
 		}
 		return unknownGap(target.scope(), target.narrowedBy, body.ErrorCode)
 	}
@@ -216,45 +257,12 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 	if err != nil {
 		body, _ := readErrorBody(k8score.Pods, err, &target)
 		if body.Coverage != nil {
-			return unknownResponse(*body.Coverage)
+			return k8s.NodePodRead{Certainty: capacityapi.CertaintyUnknown, Coverage: *body.Coverage}
 		}
 		return unknownGap(target.scope(), target.narrowedBy, body.ErrorCode)
 	}
 
 	podCoverage := target.coverage(plan.read, plan.gaps)
 
-	certainty := nodeAllocatedCertainty(podCoverage)
-	if certainty == capacityapi.CertaintyUnknown {
-		return unknownResponse(podCoverage)
-	}
-
-	pods, ok := cache.ReadablePodsByNode(nodeName, plan.read)
-	if !ok {
-		return unknownGap(target.scope(), target.narrowedBy, readreason.KindSyncPending)
-	}
-
-	scheduled, requestingPods := capacity.AccountNodeScheduledRequests(nodeName, pods)
-	vector := capacity.ResourceVector(scheduled)
-
-	return NodeAllocatedResponse{
-		Node:           nodeName,
-		NodeUID:        nodeUID,
-		Certainty:      certainty,
-		Requests:       &vector,
-		RequestingPods: requestingPods,
-		PodCoverage:    podCoverage,
-		GeneratedAt:    now,
-	}
-}
-
-func nodeAllocatedCertainty(cov resourceapi.Coverage) capacityapi.Certainty {
-	if cov.Read == nil {
-		return capacityapi.CertaintyUnknown
-	}
-	if cov.Status == resourceapi.CoverageComplete &&
-		cov.Scope.Type == resourceapi.ScopeAllNamespaces &&
-		len(cov.NarrowedBy) == 0 {
-		return capacityapi.CertaintyExact
-	}
-	return capacityapi.CertaintyLowerBound
+	return k8s.NodePodRead{Namespaces: plan.read, Certainty: k8s.NodePodCertainty(podCoverage), Coverage: podCoverage}
 }

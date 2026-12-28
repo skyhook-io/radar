@@ -310,7 +310,7 @@ function buildHealthSummary(allChanges: GitOpsChange[]): { text: string; tone: s
   const parts: string[] = []
   if (degraded > 0) parts.push(`${degraded} Degraded`)
   if (missing > 0) parts.push(`${missing} Missing`)
-  if (outOfSync > 0) parts.push(`${outOfSync} OutOfSync`)
+  if (outOfSync > 0) parts.push(`${outOfSync} out of sync`)
   if (healthy > 0) parts.push(`${healthy} healthy`)
   if (other > 0) parts.push(`${other} other`)
   return { text: parts.join(' · '), tone: 'text-amber-500' }
@@ -1643,7 +1643,7 @@ function ChangeRow({
           {radarNote && (
             <Tooltip content={radarNote} delay={200} wrapperClassName="inline-flex">
               <span className="cursor-help select-none rounded border border-theme-border bg-theme-elevated/70 px-1.5 py-0.5 text-[10px] leading-3 text-theme-text-tertiary">
-                Found by Radar
+                Detected by Radar
               </span>
             </Tooltip>
           )}

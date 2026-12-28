@@ -9,6 +9,7 @@ import { MissingShellDebug } from './MissingShellDebug'
 import { PodDebugSession } from './PodDebugSession'
 import { connectionHeaderValue, useCurrentConnectionId, useOpenedConnection, withConnectionParam } from '../../api/connectionBinding'
 
+const debugStoppedNotice = 'This debug container was stopped.'
 const connectionClosedNotice = 'This terminal ended because the cluster connection it ran on closed (a cluster switch, a retry or a sign-in refresh). Open the Pod again to start a new terminal.'
 
 interface TerminalTabProps {
@@ -55,7 +56,7 @@ export function TerminalTab({ namespace, podName, podUID, containerName, contain
     }
   }
 
-  const terminal = (
+  const terminal = (debugStopped = false) => (
     <SharedTerminalTab
       namespace={namespace}
       podName={podName}
@@ -71,11 +72,11 @@ export function TerminalTab({ namespace, podName, podUID, containerName, contain
         <MissingShellDebug key={JSON.stringify([uid,target])} namespace={namespace} name={podName} target={target} uid={uid} connection={connection} base={base} podDetailsLink={podDetailsLink} />}
       note={note}
       command={shell}
-      endedNotice={connectionClosed ? connectionClosedNotice : undefined}
+      endedNotice={debugStopped ? debugStoppedNotice : connectionClosed ? connectionClosedNotice : undefined}
       onClose={onLeaveTerminal}
     />
   )
   return debugSession ? <PodDebugSession namespace={namespace} podName={podName} containerName={containerName} session={debugSession} isActive={isActive} podDetailsLink={podDetailsLink}>
     {terminal}
-  </PodDebugSession> : terminal
+  </PodDebugSession> : terminal()
 }

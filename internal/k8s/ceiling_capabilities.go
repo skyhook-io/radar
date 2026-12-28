@@ -64,7 +64,11 @@ var ceilingCapabilityRules = []ceilingCapabilityRule{
 	{CapabilityOperate, []string{"kustomize.toolkit.fluxcd.io"}, []string{"kustomizations"}, []string{"get", "patch"}},
 	{CapabilityOperate, []string{"helm.toolkit.fluxcd.io"}, []string{"helmreleases"}, []string{"get", "patch"}},
 	{CapabilityOperate, []string{"notification.toolkit.fluxcd.io"}, []string{"alerts"}, []string{"get", "patch"}},
+	{CapabilityOperate, []string{"cert-manager.io"}, []string{"certificates"}, []string{"get"}},
+	{CapabilityOperate, []string{"cert-manager.io"}, []string{"certificates/status"}, []string{"update"}},
 	{CapabilityOperate, []string{"kueue.x-k8s.io"}, []string{"workloads"}, []string{"get", "patch"}},
+	{CapabilityOperate, []string{"keda.sh"}, []string{"scaledobjects", "scaledjobs"}, []string{"get", "patch"}},
+	{CapabilityOperate, []string{"external-secrets.io"}, []string{"externalsecrets", "pushsecrets"}, []string{"get", "patch"}},
 	{CapabilityOperate, []string{"velero.io"}, []string{"backups"}, []string{"create"}},
 	{CapabilityOperate, []string{"velero.io"}, []string{"schedules"}, []string{"patch"}},
 	{CapabilityOperate, []string{"velero.io"}, []string{"deletebackuprequests"}, []string{"create"}},
@@ -87,6 +91,7 @@ var ceilingCapabilityRules = []ceilingCapabilityRule{
 	{CapabilityRead, []string{"policy"}, []string{"podsecuritypolicies"}, []string{"list"}},
 	{CapabilityRead, []string{"flowcontrol.apiserver.k8s.io"}, []string{"flowschemas", "prioritylevelconfigurations"}, []string{"list"}},
 	{CapabilityRead, []string{"rbac.authorization.k8s.io"}, []string{"clusterroles", "clusterrolebindings"}, []string{"list"}},
+	{CapabilityRead, []string{"cert-manager.io"}, []string{"clusterissuers"}, []string{"get"}},
 	{CapabilityRead, []string{""}, []string{"pods/log"}, []string{"get"}},
 	{CapabilityRead, []string{""}, []string{"pods"}, []string{"get", "list"}},
 	{CapabilityRead, []string{""}, []string{"configmaps"}, []string{"get", "list"}},
@@ -108,6 +113,8 @@ var ceilingCapabilityRules = []ceilingCapabilityRule{
 	{CapabilityRead, []string{"helm.toolkit.fluxcd.io"}, []string{"helmreleases"}, []string{"get"}},
 	{CapabilityRead, []string{"notification.toolkit.fluxcd.io"}, []string{"alerts"}, []string{"get"}},
 	{CapabilityRead, []string{"ray.io"}, []string{"rayclusters"}, []string{"get"}},
+	{CapabilityRead, []string{"cert-manager.io"}, []string{"issuers"}, []string{"get"}},
+	{CapabilityRead, []string{"cert-manager.io"}, []string{"certificates"}, []string{"list"}},
 	{CapabilityRead, []string{"visibility.kueue.x-k8s.io"}, []string{"localqueues/pendingworkloads"}, []string{"get"}},
 	{CapabilityRead, []string{"velero.io"}, []string{"backups", "restores", "deletebackuprequests"}, []string{"get", "list"}},
 	{CapabilityRead, []string{"postgresql.cnpg.io"}, []string{"clusters", "backups", "scheduledbackups", "poolers", "databases", "publications", "subscriptions", "failoverquorums"}, []string{"get", "list"}},
@@ -128,10 +135,13 @@ var (
 // (IsCredentialBearingDynamicGVR), the kinds edit writes. Any other kind of
 // those groups is outside the ceiling.
 var ceilingCredentialGroupKinds = map[string][]string{
+	"agentgateway.dev":               {},
 	"api.kagent.dev":                 {"agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"},
 	"aquasecurity.github.io":         {"vulnerabilityreports", "clustervulnerabilityreports", "configauditreports", "clusterconfigauditreports", "rbacassessmentreports", "clusterrbacassessmentreports", "infraassessmentreports", "clusterinfraassessmentreports", "sbomreports", "clustersbomreports", "clustercompliancereports"},
 	"clickhouse.altinity.com":        {"clickhousebackups", "clickhousebackupschedules", "clickhouserestores"},
+	"config.projectsveltos.io":       {"clusterprofiles", "profiles", "clustersummaries"},
 	"generators.external-secrets.io": {"acraccesstokens", "beyondtrustworkloadcredentialsdynamicsecrets", "cloudsmithaccesstokens", "ecrauthorizationtokens", "gcraccesstokens", "githubaccesstokens", "gitlabdeploytokens", "grafanas", "mfas", "passwords", "quayaccesstokens", "sshkeys", "stssessiontokens", "uuids", "vaultdynamicsecrets"},
+	"lib.projectsveltos.io":          {"sveltosclusters", "sets", "clustersets"},
 	"logging.banzaicloud.io":         {"loggings", "flows", "clusterflows", "syslogngflows", "syslogngclusterflows", "fluentbitagents", "fluentdconfigs", "syslogngconfigs", "axosyslogs", "loggingroutes"},
 	"metallb.io":                     {"ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates"},
 }
@@ -163,13 +173,14 @@ func CeilingNeedFor(a authv1.ResourceAttributes) (CeilingNeed, bool) {
 		resource += "/" + a.Subresource
 	}
 	// A custom resource that can hold credentials follows Secrets: secrets
-	// reads it, and a write needs edit as well.
+	// reads it, and a write needs edit as well. Both are bound per namespace,
+	// so no grant allows a cluster-scoped kind or a list across namespaces.
 	if IsCredentialBearingDynamicGVR(schema.GroupVersionResource{Group: a.Group, Resource: a.Resource}) {
 		switch {
-		case a.Subresource != "":
+		case a.Subresource != "" || a.Namespace == "":
 		case a.Verb == "get" || a.Verb == "list":
 			return need(a.Namespace, CapabilitySecrets), true
-		case a.Namespace != "" && slices.Contains(ceilingWriteVerbs, a.Verb):
+		case slices.Contains(ceilingWriteVerbs, a.Verb):
 			return need(a.Namespace, CapabilityEdit, CapabilitySecrets), true
 		}
 		return CeilingNeed{}, false

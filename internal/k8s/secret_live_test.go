@@ -583,3 +583,47 @@ func TestLiveSecretReadsCancelInFlight(t *testing.T) {
 		}
 	}
 }
+
+func TestListSecretsLiveWithSelectorFiltersServerSideBeforeBudget(t *testing.T) {
+	setSecretCollectionDisabled(t, true)
+	var seenSelectors []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sel := r.URL.Query().Get("labelSelector")
+		mu.Lock()
+		seenSelectors = append(seenSelectors, sel)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		// Simulate 5 non-matching Secrets when unfiltered (over maxItems=2)
+		// vs 1 matching Secret when the API server filters by app=api.
+		var items []corev1.Secret
+		if sel == "app=api" {
+			items = []corev1.Secret{{ObjectMeta: metav1.ObjectMeta{Namespace: "alpha", Name: "api-secret", Labels: map[string]string{"app": "api"}}}}
+		} else {
+			for i := 0; i < 5; i++ {
+				items = append(items, corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "alpha", Name: fmt.Sprintf("helm-%d", i)}})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(corev1.SecretList{TypeMeta: metav1.TypeMeta{Kind: "SecretList", APIVersion: "v1"}, Items: items})
+	}))
+	t.Cleanup(srv.Close)
+	prev := SetTestConfig(&rest.Config{Host: srv.URL})
+	t.Cleanup(func() { SetTestConfig(prev) })
+
+	ctx := personContext(&pkgauth.User{Username: "alice"})
+	if _, err := ListSecretsLive(ctx, []string{"alpha"}, 2); !errors.Is(err, ErrLiveSecretListTooLarge) {
+		t.Fatalf("unfiltered over-budget list: got %v, want ErrLiveSecretListTooLarge", err)
+	}
+	list, err := ListSecretsLiveWithSelector(ctx, []string{"alpha"}, 2, "app=api")
+	if err != nil {
+		t.Fatalf("filtered list: %v", err)
+	}
+	if len(list.Items) != 1 || list.Items[0].Name != "api-secret" {
+		t.Fatalf("items = %v, want [api-secret]", list.Items)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(seenSelectors, "app=api") {
+		t.Fatalf("API server never received labelSelector=app=api; saw %v", seenSelectors)
+	}
+}

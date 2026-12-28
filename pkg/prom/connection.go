@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"strings"
 
@@ -17,6 +16,7 @@ type Connection struct {
 	HeadersFromEnv map[string]string `json:"headersFromEnv,omitempty"`
 }
 
+// ValidateBaseURL prefixes endpoint validation errors with the Prometheus field name.
 func ValidateBaseURL(raw string) error {
 	if err := ValidateHTTPBaseURL(raw); err != nil {
 		return fmt.Errorf("Prometheus URL %w", err)
@@ -24,18 +24,10 @@ func ValidateBaseURL(raw string) error {
 	return nil
 }
 
+// ValidateHTTPBaseURL delegates to urlutil.ValidateHTTPBaseURL, including
+// accepting an empty URL for discovery.
 func ValidateHTTPBaseURL(raw string) error {
-	if raw == "" {
-		return nil
-	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return errors.New("must be an HTTP(S) base URL without credentials, query parameters or fragments")
-	}
-	if _, valid := urlutil.NormalizeOrigin(raw); !valid {
-		return errors.New("has an invalid port")
-	}
-	return nil
+	return urlutil.ValidateHTTPBaseURL(raw)
 }
 
 func (c Connection) Validate() error {
@@ -45,10 +37,10 @@ func (c Connection) Validate() error {
 	return c.ValidateHeaderSources()
 }
 
-// ValidateHeaderSources checks the headers and environment references without
-// judging the URL, for callers that apply their own URL rule.
+// ValidateHeaderSources checks headers and environment references. Either
+// requires a URL (ErrHeadersRequireURL). Callers validate URL syntax separately.
 func (c Connection) ValidateHeaderSources() error {
-	if c.URL == "" && (len(c.Headers) > 0 || len(c.HeadersFromEnv) > 0) {
+	if urlutil.CredentialsRequireURL(c.URL, len(c.Headers) > 0 || len(c.HeadersFromEnv) > 0) {
 		return ErrHeadersRequireURL
 	}
 	all := make(map[string]string)

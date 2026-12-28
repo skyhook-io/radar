@@ -50,8 +50,10 @@ func forRayService(u *unstructured.Unstructured) *resourcecontext.RayServiceServ
 }
 
 func rayServiceRuntime(u *unstructured.Unstructured, field string) *resourcecontext.RayServiceRuntime {
-	status, found, _ := unstructured.NestedMap(u.Object, "status", field)
-	if !found {
+	// Only scalar values escape this projection. Avoid copying the entire deployment tree.
+	raw, _, _ := unstructured.NestedFieldNoCopy(u.Object, "status", field)
+	status, ok := raw.(map[string]any)
+	if !ok {
 		return nil
 	}
 	name, _, _ := unstructured.NestedString(status, "rayClusterName")
@@ -63,7 +65,7 @@ func rayServiceRuntime(u *unstructured.Unstructured, field string) *resourcecont
 		TargetCapacityPercent: int64PointerAt(status, "targetCapacity"),
 		TrafficRoutedPercent:  int64PointerAt(status, "trafficRoutedPercent"),
 	}
-	apps, _, _ := unstructured.NestedMap(status, "applicationStatuses")
+	apps, _ := status["applicationStatuses"].(map[string]any)
 	names := make([]string, 0, len(apps))
 	for name := range apps {
 		names = append(names, name)

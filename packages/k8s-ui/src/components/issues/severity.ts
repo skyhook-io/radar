@@ -76,6 +76,7 @@ const CATEGORY_LABEL: Record<string, string> = {
   missing_config_ref: 'Missing reference',
   pdb_blocks_evictions: 'Evictions blocked',
   secret_sync_failed: 'Secret sync failed',
+  secret_refresh_overdue: 'ExternalSecret refresh overdue',
   agent_configuration: 'Agent configuration',
   service_no_endpoints: 'No endpoints',
   service_mixed_backends: 'Mixed Service backends',
@@ -157,6 +158,7 @@ export function categoryLabel(category: string): string {
 // rejected specs sit under backup_failed.
 const REASON_TITLE: Record<string, string> = {
   NodeCertificateExpiry: 'Node certificates need attention',
+  ModifyVolumeError: 'PVC attributes class change failed',
   FlaggerCanaryFailed: "Canary rollout failed",
   UpgradePlanInvalid: "Upgrade Plan is not valid",
   InvalidSchedule: 'Scheduling error reported',
@@ -198,6 +200,9 @@ const REASON_TITLE: Record<string, string> = {
   KueueInvalidWorkload: "Kueue can't admit the run's spec",
   AgentSandboxTemplateNotFound: 'Warm pool template not found',
   AgentSandboxNotReported: 'Controller has not reported on it',
+  SveltosClusterDown: 'Sveltos marked the cluster down',
+  SveltosDeliveryFailed: 'Sveltos delivery failed',
+  SveltosDeliveryConflict: 'Sveltos profiles are in conflict',
   // kagent (pkg/kagent Reason*): each names what it means for sessions.
   KagentNoPreparedRevision: 'No session can start',
   KagentChangeBlocked: 'Latest change blocked',

@@ -1,9 +1,11 @@
 import { AppIssuePanelContext, AppIssueRows, useAppIssueGroups, type AppIssueLinkRenderer } from './AppIssueList';
 import type { AppRow } from '../../utils/applications';
 import { IssueGuidance, issueGuidanceSummary } from './IssueGuidance'
-import { summarizeSchedulerMessage } from '../resources/resource-utils'
+import { summarizeSchedulerMessage } from '../resources/resource-primitives'
+import { issueRowKey } from './issue-row-key'
+export { issueRowKey } from './issue-row-key'
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { AlertOctagon, AlertTriangle, ArrowRight, CircleCheck, Clock, Eraser, ExternalLink, History, Layers, Terminal, Workflow } from 'lucide-react';
+import { AlertOctagon, AlertTriangle, ArrowRight, CircleCheck, Clock, Eraser, ExternalLink, History, Layers, Terminal, Workflow, Zap } from 'lucide-react';
 import { CardSection, ClusterName, Disclosure, EmptyState, KIND_CHIP_CLASS, TerminalBlock } from '../ui';
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse';
 import { Tooltip } from '../ui/Tooltip';
@@ -132,7 +134,18 @@ export function IssuesView({ issues, blockerRows, appForIssue: resolveAppForIssu
     if (resolvedKey) setOpenId(resolvedKey);
   }
   const linkedKey = selection.id === linkedIssueId ? selection.key : undefined;
-  const appForIssue = useMemo(() => application ? () => application : resolveAppForIssue, [application, resolveAppForIssue]);
+  const appForIssue = useMemo(() => (issue: Issue) => {
+    if (application) return application;
+    if (issue.category === 'secret_refresh_overdue') {
+      const cluster = clusterLabel?.(issue);
+      return {
+        key: 'secret_refresh_overdue:' + (issue.cluster_id ?? ''),
+        name: 'ExternalSecret refreshes overdue' + (cluster ? ' · ' + cluster : ''),
+        summaryOnly: true,
+      };
+    }
+    return resolveAppForIssue?.(issue);
+  }, [application, resolveAppForIssue, clusterLabel]);
   const layout = useAppIssueGroups({ issues: sorted, issueKey: issueRowKey, appForIssue, linkedIssueKey: linkedKey, openDetailKey: openId });
   const displayed = layout.groups.flatMap(group => group.visible);
   useOpenIssueNotice(displayed, openId, issueRowKey, onOpenIssueChange);
@@ -237,11 +250,6 @@ export function useVisibleIssues(rows: Issue[], onVisibleIssuesChange?: (issues:
   }, [enabled, rowsKey, rowSelector]);
   useEffect(() => () => notify.current?.([]), []);
   return listRef;
-}
-
-/** Stable row identity: cluster_id scopes the id across a fleet. */
-export function issueRowKey(issue: Issue): string {
-  return `${issue.cluster_id ?? ''}:${issue.id}`;
 }
 
 /** Tells the host which issue is open. Keyed on row identity and occurrence,
@@ -393,6 +401,21 @@ export function IssueRow({
   // line of its own below the resource line once the row is too narrow to hold
   // it beside the title — so the title never has to truncate to make room.
   const nodeCorroboration = issue.diagnostic_context?.facts?.find(fact => fact.type === 'node_startup_corroboration');
+  const chaosFact = issue.diagnostic_context?.facts?.find(fact => fact.type === 'active_chaos_experiment');
+  const chaosChip = chaosFact ? (
+    <Tooltip content={chaosFact.message} delay={200}>
+      <span
+        className={
+          chaosFact.confidence === 'low'
+            ? 'badge-sm inline-flex items-center gap-1 border border-theme-border text-[10px] text-theme-text-secondary'
+            : 'badge-sm inline-flex items-center gap-1 border border-amber-500/40 bg-amber-500/10 text-[10px] font-medium text-amber-700 dark:text-amber-300'
+        }
+      >
+        <Zap className="h-3 w-3 shrink-0" aria-hidden />
+        {chaosFact.confidence === 'low' ? 'Chaos match' : 'Chaos active'}
+      </span>
+    </Tooltip>
+  ) : null;
   const metaChips = (wrapperClass: string) => (
     <div className={`items-center gap-3 ${wrapperClass}`}>
       <span className={`badge-sm shrink-0 px-2.5 py-0.5 text-xs font-semibold ${open ? ISSUE_SEVERITY_SOLID_CLASS[severity] : ISSUE_SEVERITY_BADGE_CLASS[severity]}`}>
@@ -409,6 +432,7 @@ export function IssueRow({
           </time>
         </Tooltip>
       ) : null}
+      {chaosChip}
       {nodeCorroboration ? (
         <Tooltip content={nodeCorroboration.message} delay={200}>
           <span className="badge-sm inline-flex items-center gap-1 border border-theme-border text-[10px] text-theme-text-secondary"><Workflow className="h-3 w-3 shrink-0" aria-hidden />Same-node evidence</span>
@@ -558,7 +582,7 @@ export function IssueRow({
                 </Collapse>
               ) : null}
               {/* Row 3: Subject / affected / corroboration / timing metadata when present */}
-              {resourceLine.length > 0 || meta || nodeCorroboration || timing ? (
+              {resourceLine.length > 0 || meta || chaosFact || nodeCorroboration || timing ? (
                 <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-theme-text-tertiary">
                   {resourceLine.map((part, i) => (
                     <Fragment key={i}>
@@ -567,6 +591,7 @@ export function IssueRow({
                     </Fragment>
                   ))}
                   {meta}
+                  {chaosChip}
                   {nodeCorroboration ? (
                     <Tooltip content={nodeCorroboration.message} delay={200}>
                       <span className="badge-sm inline-flex items-center gap-1 border border-theme-border text-[10px] text-theme-text-secondary"><Workflow className="h-3 w-3 shrink-0" aria-hidden />Same-node evidence</span>
@@ -657,6 +682,9 @@ export function IssueRow({
                 recentChanges={expandedIssue ? (
                   <IssueRecentChanges issue={issue} expansion={expandedIssue} resourceHref={resourceHref} onResourceClick={onResourceClick} {...timelineLinks} />
                 ) : null}
+                resourceHref={resourceHref}
+                onResourceClick={onResourceClick}
+                ResourceLinkIcon={ResourceLinkIcon}
               />
               {issue.incident_parent ? (
                 <section className="flex flex-col gap-1">
@@ -700,6 +728,9 @@ function Diagnosis({
   source,
   recentChanges,
   hideChangeContext,
+  resourceHref,
+  onResourceClick,
+  ResourceLinkIcon,
 }: {
   issue: Issue;
   source?: IssueDiagnosisSource;
@@ -707,6 +738,9 @@ function Diagnosis({
   recentChanges?: ReactNode;
   /** Leaves change_context out of the meta line: Recent changes states it. */
   hideChangeContext?: boolean;
+  resourceHref?: (ref: IssueResourceRef) => string;
+  onResourceClick?: (ref: IssueResourceRef) => void;
+  ResourceLinkIcon: ComponentType<{ className?: string }>;
 }) {
   const crash =
     issue.restart_count || issue.last_terminated_reason
@@ -805,6 +839,9 @@ function Diagnosis({
       </>
     ) : undefined;
 
+  const chaosFact = issue.diagnostic_context?.facts?.find(
+    (fact) => fact.type === 'active_chaos_experiment' && (fact.message || fact.refs?.length),
+  );
   const guidanceSummary = issueGuidanceSummary(issue.action, issue.action_primary, issue.hazard);
   const hasNextStep =
     !!guidanceSummary || !!issue.action_secondary?.length || !!sourceNextStep || (issue.remediation_kind === 'create-namespace' && !!issue.remediation_target);
@@ -840,6 +877,32 @@ function Diagnosis({
 
       {recentChanges}
 
+      {chaosFact ? (
+        <CardSection
+          icon={Zap}
+          label="Active chaos experiment"
+          tone="warn"
+          labelExtra={chaosFact.confidence ? `${chaosFact.confidence} confidence` : undefined}
+        >
+          {chaosFact.message ? (
+            <p className="text-sm leading-relaxed text-theme-text-primary">{chaosFact.message}</p>
+          ) : null}
+          {chaosFact.refs?.length ? (
+            <ul className="flex flex-col gap-px">
+              {chaosFact.refs.map((ref, refIdx) => (
+                <ResourceLine
+                  key={`${ref.group ?? ''}/${ref.kind}/${ref.namespace ?? ''}/${ref.name}#${refIdx}`}
+                  refForLink={memberRef(issue, ref)}
+                  resourceHref={resourceHref}
+                  onResourceClick={onResourceClick}
+                  ResourceLinkIcon={ResourceLinkIcon}
+                />
+              ))}
+            </ul>
+          ) : null}
+        </CardSection>
+      ) : null}
+
       {hasNextStep ? (
         <CardSection
           icon={sourceNextStep && SourceIcon ? SourceIcon : ArrowRight}
@@ -869,10 +932,26 @@ function Diagnosis({
   );
 }
 
+// Older Radar backends (e.g. v1.25.0 under Radar Hub) sent one shared caution
+// referencing both kubectl and the hidden MCP patch_resource command. Keep the
+// browser caution aligned with the kubectl-only view without dropping any risk
+// or re-read warnings.
+const BROWSER_CLEANUP_CAUTION =
+  "Removing a finalizer skips its controller's cleanup, so Kubernetes or external resources can remain and dependents with their own finalizers can stay stuck deleting. Each kubectl command is a dry run — review its output, then re-run without --dry-run=server. If removing multiple finalizers, re-check the object between removals because finalizer positions shift.";
+
+function browserCleanupCaution(caution: string | undefined): string | null {
+  if (!caution) return null;
+  if (caution.includes('dry_run=') || caution.includes('Both commands')) {
+    return BROWSER_CLEANUP_CAUTION;
+  }
+  return caution;
+}
+
 // A step that is right only under its condition. It stays closed behind the
 // condition so the row's next step remains the default path, and it is not
 // toned as a fix.
 function ConditionalCleanup({ cleanup }: { cleanup: IssueConditionalCleanup }) {
+  const caution = browserCleanupCaution(cleanup.caution);
   return (
     <CardSection icon={Eraser} label="Conditional cleanup">
       <Disclosure
@@ -880,13 +959,12 @@ function ConditionalCleanup({ cleanup }: { cleanup: IssueConditionalCleanup }) {
         summaryClassName="items-baseline text-theme-text-primary hover:text-theme-text-secondary"
       >
         <div className="flex flex-col gap-2 pt-2">
-          {cleanup.caution ? <p className="text-xs leading-relaxed text-theme-text-secondary">{cleanup.caution}</p> : null}
+          {caution ? <p className="text-xs leading-relaxed text-theme-text-secondary">{caution}</p> : null}
           {cleanup.removals.map((removal) => (
             <div key={removal.finalizer} className="flex flex-col gap-1.5">
               <p className="text-xs text-theme-text-tertiary">
                 Finalizer <code className="inline-code">{removal.finalizer}</code>
               </p>
-              <TerminalBlock label="patch_resource · dry run">{JSON.stringify(removal.patch_resource)}</TerminalBlock>
               <TerminalBlock label="kubectl · server dry run">{removal.kubectl}</TerminalBlock>
             </div>
           ))}
@@ -913,7 +991,12 @@ function DiagnosticContext({
   ResourceLinkIcon: ComponentType<{ className?: string }>;
 }) {
   const ctx = issue.diagnostic_context;
-  const facts = ctx?.facts?.filter((fact) => fact.message || fact.refs?.length || fact.related_issues?.length) ?? [];
+  const facts =
+    ctx?.facts?.filter(
+      (fact) =>
+        fact.type !== 'active_chaos_experiment' &&
+        (fact.message || fact.refs?.length || fact.related_issues?.length),
+    ) ?? [];
   if (!ctx || facts.length === 0) return null;
 
   return (

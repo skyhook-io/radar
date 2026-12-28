@@ -569,9 +569,10 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 		case entry := <-logCh:
 			key := entry.Pod + "/" + entry.Container
 			cursor := cursors[key]
-			if cursor != nil && !cursor.Admit(entry) {
+			if !cursor.Admit(entry) {
 				continue
 			}
+			cursor.Redact(&entry)
 			sendSSEEvent(w, flusher, "log", entry)
 
 		case result := <-resultCh:
@@ -707,6 +708,7 @@ func shouldWaitForPodsInLogStream(kind string, metadata workloadLogMetadata) boo
 // A clean EOF returns true. Node notices return their error instead of being
 // emitted as application output. Failed opens, reads and cancellations return
 // false so they cannot certify a successful read of a completed container.
+// What it sends is not redacted yet: see StreamCursor.Redact.
 func streamPodLogs(ctx context.Context, client kubernetes.Interface, namespace, podName string, opts corev1.PodLogOptions, follow int, logCh chan<- podlogs.Entry, onOpen func()) (bool, error) {
 	containerName := opts.Container
 	stream, err := client.CoreV1().Pods(namespace).GetLogs(podName, &opts).Stream(ctx)

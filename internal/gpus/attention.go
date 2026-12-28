@@ -160,14 +160,29 @@ func (b *workspaceBuilder) foldAttention() {
 		matchedPodsByID[key] = seenPods
 		matchedOrder = append(matchedOrder, key)
 	}
+	nodeFaults := map[string][]AttentionItem{}
+	affectedPods := map[string][]AttentionAffectedPod{}
+	podSeverity := map[string]issuesapi.Severity{}
+	isGPUNode := func(iss AttentionItem) bool {
+		return iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" && (b.gpuNodeNames[iss.Name] || b.attentionGPUNodeNames[iss.Name])
+	}
+	faultedNodes := map[string]bool{}
+	for _, inp := range b.in.Issues {
+		if inp.AcceleratorNodeFault && isGPUNode(inp.Item) {
+			faultedNodes[inp.Item.Name] = true
+		}
+	}
 	for _, inp := range b.in.Issues {
 		iss := inp.Item
 		dedupKey := AttentionDedupKey(iss)
 		rowKey := attentionRowKey(inp)
 		subKey := SubjectKey(iss.Group, iss.Kind, iss.Namespace, iss.Name)
-		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" && (b.gpuNodeNames[iss.Name] || b.attentionGPUNodeNames[iss.Name]) {
+		if isGPUNode(iss) {
 			iss.Category = AttentionDevice
 			inp.Item = iss
+			if inp.AcceleratorNodeFault {
+				rowKey = nodeFaultRowKey(iss.Name)
+			}
 			for cid := range b.nodeClassSets[iss.Name] {
 				countClassIssue(cid, rowKey)
 			}
@@ -177,8 +192,25 @@ func (b *workspaceBuilder) foldAttention() {
 			if _, dup := nodeIssueSeen[iss.Name][dedupKey]; !dup {
 				nodeIssueSeen[iss.Name][dedupKey] = struct{}{}
 				b.nodeIssues[iss.Name] = append(b.nodeIssues[iss.Name], iss)
+				if inp.AcceleratorNodeFault {
+					nodeFaults[iss.Name] = append(nodeFaults[iss.Name], iss)
+				}
 			}
-			recordMatched(inp)
+			if !inp.AcceleratorNodeFault {
+				recordMatched(inp)
+			}
+		} else if node := b.gpuPodNode[subKey]; inp.UnhealthyDevice && faultedNodes[node] {
+			for cid := range b.gpuPodClasses[subKey] {
+				countClassIssue(cid, nodeFaultRowKey(node))
+			}
+			affected := AttentionAffectedPod{Namespace: iss.Namespace, Name: iss.Name, Message: iss.Message}
+			if inp.OwnerKind != "" && inp.OwnerName != "" {
+				affected.Workload = &AttentionTarget{Kind: inp.OwnerKind, Group: inp.OwnerGroup, Namespace: inp.OwnerNamespace, Name: inp.OwnerName}
+			}
+			affectedPods[node] = append(affectedPods[node], affected)
+			if prev, ok := podSeverity[node]; !ok || severityRank(iss.Severity) < severityRank(prev) {
+				podSeverity[node] = iss.Severity
+			}
 		} else if iss.Group == "" && iss.Kind == "Pod" && b.gpuPodKeys[subKey] {
 			iss.Category = AttentionWorkload
 			for cid := range b.gpuPodClasses[subKey] {
@@ -195,6 +227,11 @@ func (b *workspaceBuilder) foldAttention() {
 			inp.Item = iss
 			recordMatched(inp)
 		}
+	}
+	for node, faults := range nodeFaults {
+		key := nodeFaultRowKey(node)
+		matchedByID[key] = nodeFaultRow(faults, affectedPods[node], podSeverity[node])
+		matchedOrder = append(matchedOrder, key)
 	}
 	matchedAttention := make([]AttentionItem, 0, len(matchedOrder))
 	for _, key := range matchedOrder {
@@ -271,6 +308,37 @@ func (b *workspaceBuilder) foldAttention() {
 		b.model.Attention = matchedAttention
 	}
 	b.model.AttentionLowerBound = b.in.NodesState != SourceFull || b.in.PodsState != SourceFull || !b.claimsComplete || !b.slicesComplete || b.draIncomplete || b.hasUnresolvedAttentionDRAClaims
+}
+
+func nodeFaultRowKey(node string) string {
+	return "node-fault\x00" + node
+}
+
+// nodeFaultRow is the one row for a Node with accelerator faults: headed by its
+// most severe fault, as severe as anything folded into it.
+func nodeFaultRow(faults []AttentionItem, pods []AttentionAffectedPod, podSeverity issuesapi.Severity) AttentionItem {
+	sort.Slice(faults, func(i, j int) bool {
+		if si, sj := severityRank(faults[i].Severity), severityRank(faults[j].Severity); si != sj {
+			return si < sj
+		}
+		return faults[i].Reason < faults[j].Reason
+	})
+	sort.Slice(pods, func(i, j int) bool {
+		if pods[i].Namespace != pods[j].Namespace {
+			return pods[i].Namespace < pods[j].Namespace
+		}
+		return pods[i].Name < pods[j].Name
+	})
+	row := faults[0]
+	for _, f := range faults[1:] {
+		row.MoreFaults = append(row.MoreFaults, AttentionFault{ID: f.ID, Severity: f.Severity, Reason: f.Reason, Title: f.Title})
+	}
+	row.AffectedPods = pods
+	row.AffectedCount = len(pods)
+	if len(pods) > 0 && severityRank(podSeverity) < severityRank(row.Severity) {
+		row.Severity = podSeverity
+	}
+	return row
 }
 
 // 9. Waiting summary: plain count of unbound, non-terminal, non-gated,

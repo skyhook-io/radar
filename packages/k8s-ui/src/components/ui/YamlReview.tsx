@@ -39,6 +39,8 @@ export interface YamlReviewProps {
    *  changed since the user reviewed it: the diff now shows its latest version. */
   changedSinceReview?: boolean
   applyLabel?: string
+  /** Going back offers Apply, so a create refused because the object exists can say to use it. */
+  offersApply?: boolean
   onClose?: () => void
   onBack: () => void
   onApply: () => void
@@ -99,6 +101,7 @@ export function YamlReview({
   applyError,
   changedSinceReview = false,
   applyLabel = 'Apply reviewed changes',
+  offersApply = false,
   onClose,
   onBack,
   onApply,
@@ -307,7 +310,7 @@ export function YamlReview({
                 )}
                 {selected.status === 'unavailable' ? 'Not previewable' : selected.status}
               </Badge>
-              {selected.action && selected.action !== 'unknown' && (
+              {selected.status !== 'rejected' && selected.action && selected.action !== 'unknown' && (
                 <Badge severity="neutral" size="sm">
                   Will {selected.action}
                 </Badge>
@@ -411,8 +414,10 @@ export function YamlReview({
         )}
         {rejected.length > 0 && (
           <div className="mb-2 flex items-center gap-2 text-xs text-red-600 dark:text-red-400">
-            <ShieldAlert className="h-3.5 w-3.5" />
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
             Fix the rejected document{rejected.length === 1 ? '' : 's'} before applying.
+            {offersApply && mode === 'create' && rejected.some((document) => document.action === 'update' || /already exists/i.test(document.error ?? '')) &&
+              ' A name is already taken: go back and change it, or switch to Apply to update the existing object.'}
           </div>
         )}
         <div className="flex items-center justify-between gap-3">

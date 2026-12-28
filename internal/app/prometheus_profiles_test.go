@@ -93,7 +93,9 @@ func TestLaunchOverridesWithoutContextDoNotStopStartup(t *testing.T) {
 	t.Cleanup(func() { k8s.SetTestConfig(old) })
 	t.Setenv(settings.OperatorFileEnv, "")
 	t.Cleanup(func() { settings.SetOperatorConfig(nil) })
+	t.Setenv("RADAR_ARGOCD_URL", "https://argocd.example.com")
 	t.Setenv("RADAR_ARGOCD_TOKEN", "launch-token")
+	t.Setenv("RADAR_KUBECOST_URL", "https://kubecost.example.com")
 	t.Setenv("RADAR_KUBECOST_API_KEY", "launch-key")
 	got, err := preparePrometheusConfiguration(AppConfig{PrometheusURL: "https://launch", PrometheusURLFlag: true})
 	if err != nil {

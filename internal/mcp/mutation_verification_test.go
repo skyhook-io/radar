@@ -104,13 +104,13 @@ func TestSummarizeWorkloadRolloutStatefulSetAndDaemonSet(t *testing.T) {
 }
 
 func TestApplyDocMutationTarget(t *testing.T) {
-	target, err := applyDocMutationTarget(`
+	target, err := applyDocMutationTarget(applyDocDesiredObject(`
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: frontend
   namespace: old
-`, "prod")
+`), "prod")
 	if err != nil {
 		t.Fatalf("applyDocMutationTarget: %v", err)
 	}

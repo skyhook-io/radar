@@ -48,4 +48,23 @@ test.describe('URL routing: kind in path', () => {
     expect(url.searchParams.get('ownerName')).toBe('nginx')
     expect(url.searchParams.has('kind')).toBe(false)
   })
+
+  test('owner filter survives Back but not returning to Resources', async ({ page }) => {
+    const owner = () => new URL(page.url()).searchParams.get('ownerName')
+    await page.goto('/resources/pods?ownerKind=Deployment&ownerName=nginx&ownerNamespace=default&namespaces=default')
+    await expect(page.getByText('Deployment: default/nginx')).toBeVisible({ timeout: 30000 })
+
+    await page.getByRole('button', { name: 'Timeline', exact: true }).click()
+    await expect(page).toHaveURL(/\/timeline/)
+    await page.goBack()
+    await expect(page).toHaveURL(/\/resources\/pods/)
+    expect(owner()).toBe('nginx')
+
+    await page.getByRole('button', { name: 'Timeline', exact: true }).click()
+    await expect(page).toHaveURL(/\/timeline/)
+    await page.getByRole('button', { name: 'Resources', exact: true }).click()
+    await expect(page).toHaveURL(/\/resources\/pods/)
+    expect(owner()).toBeNull()
+    await expect(page.getByText('Deployment: default/nginx')).toBeHidden()
+  })
 })

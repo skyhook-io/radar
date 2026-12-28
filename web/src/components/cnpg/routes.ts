@@ -1,4 +1,5 @@
 import { CNPG_KIND_BY_KEY, type CNPGWorkspaceKey } from '@skyhook-io/k8s-ui'
+import { isApiGroup } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import type { RadarFeatureSupport } from '../../api/radarFeatures'
 
 export type CNPGScreen = 'overview' | 'protection' | 'declarations' | 'pooling' | 'operator'
@@ -123,4 +124,23 @@ export function cnpgDetailPath(target: Omit<CNPGDetailTarget, 'group'>, ctx?: st
 
 export function cnpgScreenPath(screen: CNPGScreen): string {
   return CNPG_SCREENS.find((s) => s.id === screen)?.path ?? '/cnpg'
+}
+
+const CNPG_DETAIL_ENTRIES = Object.values(CNPG_DETAIL_KINDS)
+
+/** Resolves the CNPG API group for an object, preferring its observed apiVersion over the route group. */
+export function cnpgSummaryGroup(apiVersion: unknown, fallbackGroup: string | undefined): string | undefined {
+  if (typeof apiVersion !== 'string') return fallbackGroup
+  for (const spec of CNPG_DETAIL_ENTRIES) {
+    if (isApiGroup(apiVersion, spec.group)) return spec.group
+  }
+  return undefined
+}
+
+/** Whether a CNPG object has a composed Overview summary in CNPGSummaryHost. */
+export function hasCNPGSummary(resource: { apiVersion?: unknown; kind?: unknown } | null | undefined, fallbackGroup: string | undefined): boolean {
+  const group = cnpgSummaryGroup(resource?.apiVersion, fallbackGroup)
+  const kind = resource?.kind
+  if (!group || typeof kind !== 'string') return false
+  return CNPG_DETAIL_ENTRIES.some((spec) => spec.group === group && spec.kind === kind)
 }
