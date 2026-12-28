@@ -1668,6 +1668,19 @@ The template read and the create both run as the caller: `get workflowtemplates`
 
 The AnalysisRun drawer names the Kargo stage whose verification created the run, and says the rollout will be aborted only when a Rollout owns the run.
 
+### Issues
+
+| Detection | Trigger | Severity |
+|-----------|---------|----------|
+| `KargoPromotionFailed` ("Kargo promotion failed") | A stage's last promotion (`Stage.status.lastPromotion`) is Failed or Errored. Filed on the Promotion, with the first failing step that isn't `continueOnError`, else the promotion's message | critical |
+| `KargoVerificationFailed` ("Kargo verification failed") | The latest verification of the Freight a stage holds failed or couldn't run. Filed on the Stage, naming the AnalysisRun when there is one | critical |
+
+Both findings stay in the project namespace and also show when Issues or Home is filtered to a namespace one of the stage's Argo CD Applications deploys to (its `spec.destination.namespace`), as one row. Either way they need the right to list Stages in the project namespace; under an app namespace they also need the right to list Applications in that Application's namespace. A failed verification stops counting once the stage no longer declares verification.
+
+The rows an AnalysisRun that Kargo started for a verification files (the run, its pods and its Jobs) say "Verification check for Kargo stage <stage>" and link to the stage, when the stage's verification finding is in the same list.
+
+Older failed promotions are history, not Issues. An Aborted promotion is a person's cancellation and is never an Issue. An Errored phase on any Kargo kind reads as unhealthy. A promotion that has been running too long is not detected.
+
 ### Supported CRDs
 
 | Kind | API Group |

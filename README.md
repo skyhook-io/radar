@@ -554,7 +554,7 @@ The Helm chart grants read access to common built-in Kubernetes kinds; Secrets, 
 | **[Sveltos](docs/integrations.md#sveltos)** | ClusterProfile, Profile, ClusterSummary, ClusterReport, ClusterConfiguration, SveltosCluster, Set, ClusterSet, Classifier, ManagementClusterClassifier |
 | **Argo Rollouts** | Rollout |
 | **Argo Workflows** | Workflow, WorkflowTemplate |
-| **[Kargo](docs/integrations.md#kargo)** | Stage, Freight, Promotion, Warehouse: versions, health, verification, promotion steps; Stage to Argo CD Application links |
+| **[Kargo](docs/integrations.md#kargo)** | Stage, Freight, Promotion, Warehouse: versions, health, verification, promotion steps; failed promotions and verifications in Issues; Stage to Argo CD Application links |
 | **[Reflector](docs/integrations.md#configmap-and-secret-reflection-reflector)** | ConfigMap/Secret reflection details, source and mirror relationships, recorded copy evidence |
 | **cert-manager** | Certificate, CertificateRequest, Order, Challenge, Issuer, ClusterIssuer |
 | **Gateway API** | Gateway, GatewayClass, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute, BackendTLSPolicy, ReferenceGrant |
