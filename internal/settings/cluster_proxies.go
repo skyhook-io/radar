@@ -28,7 +28,7 @@ func clusterProxiesPath() string {
 
 // ClusterProxies returns the saved proxy URL per context binding. A missing
 // file reads as no proxies; a file that can't be read or parsed is an error,
-// so a context meant to go through a proxy never silently connects directly.
+// so callers can say so and SetClusterProxy never overwrites it.
 func ClusterProxies() (map[string]string, error) {
 	proxiesMu.Lock()
 	defer proxiesMu.Unlock()
