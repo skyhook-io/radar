@@ -381,4 +381,18 @@ describe('disruptive sync modes', () => {
     expect(document.body.textContent).toContain('Job/migrate-pre')
     expect(primary()).toBe('Sync anyway')
   })
+
+  it('warns when Apply only bypasses a failed Sync or PreSync hook blocker and drops warning on dry-run', async () => {
+    await render({
+      waveHookBlockers: [{ group: 'batch', kind: 'Job', namespace: 'shop', name: 'db-migrate' }],
+    })
+    expect(document.body.textContent).not.toContain('Apply only skips')
+    await click(toggle('Apply only'))
+    expect(document.body.textContent).toContain('Apply only skips a failed hook')
+    expect(document.body.textContent).toContain('Job/db-migrate')
+    expect(primary()).toBe('Sync anyway')
+    await click(toggle('Dry run'))
+    expect(document.body.textContent).not.toContain('Apply only skips')
+    expect(primary()).toBe('Run dry-run')
+  })
 })

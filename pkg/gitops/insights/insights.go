@@ -189,7 +189,11 @@ type Issue struct {
 	Message    string   `json:"message"`
 	RawMessage string   `json:"rawMessage,omitempty"`
 	Refs       []Ref    `json:"refs,omitempty"`
-	Action     string   `json:"action,omitempty"`
+	// HookRefs names the subset of Refs that are Argo CD sync hooks (PreSync or
+	// Sync-phase hooks) so UI actions like "Apply only" can warn accurately
+	// without inferring hook status from English prose.
+	HookRefs []Ref  `json:"hookRefs,omitempty"`
+	Action   string `json:"action,omitempty"`
 	// Presentation fields split optional guidance; Action remains complete for all consumers.
 	ActionPrimary        string   `json:"actionPrimary,omitempty"`
 	ActionSecondaryTitle string   `json:"actionSecondaryTitle,omitempty"`

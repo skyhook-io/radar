@@ -60,10 +60,10 @@ export interface SyncOptionsDialogProps {
   // When set on a selective resource sync, warns that syncing skips hooks and
   // earlier waves (including the failed prerequisite) and relabels the CTA.
   waveBlockedBy?: GitOpsInsightRef[]
-  // Failed PreSync hook(s) currently blocking the Application. When set and
-  // the user enables "Apply only" on a full-application sync, warns that
-  // Apply only skips those failed hooks and relabels the CTA.
-  wavePreSyncBlockers?: GitOpsInsightRef[]
+  // Failed sync hook(s) (PreSync or Sync-phase) currently blocking the Application.
+  // When set and the user enables "Apply only" on a full-application sync, warns
+  // that Apply only skips those failed hooks and relabels the CTA.
+  waveHookBlockers?: GitOpsInsightRef[]
   // Active Application-level sync hazard (e.g. SharedResourceWarning or
   // empty-render guard). Prevents wave-bypass guidance from recommending a
   // hazardous full-application sync.
@@ -97,7 +97,7 @@ export interface ResourceValidationResult {
   }
 }
 
-export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevision, pinsComparedRevision, resource, waveBlockedBy, wavePreSyncBlockers, syncHazard, disabledReason, applicationSyncOptions, pending, autoSyncEnabled, validationPending, operationInProgress, validationResult, validationError, validationRawError, syncError, syncRawError, onCancel, onConfirm, onValidate, onValidationReset }: SyncOptionsDialogProps) {
+export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevision, pinsComparedRevision, resource, waveBlockedBy, waveHookBlockers, syncHazard, disabledReason, applicationSyncOptions, pending, autoSyncEnabled, validationPending, operationInProgress, validationResult, validationError, validationRawError, syncError, syncRawError, onCancel, onConfirm, onValidate, onValidationReset }: SyncOptionsDialogProps) {
   const titleId = useId()
   const syncOptionsUnknown = applicationSyncOptions === undefined
   const liveAppOptions = applicationSyncOptions ?? EMPTY_OPTIONS
@@ -178,7 +178,7 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
     ? [replace && 'replace', force && 'force'].filter((mode): mode is string => !!mode)
     : []
   const hasResourceWaveBypass = !!(resource && waveBlockedBy && waveBlockedBy.length > 0)
-  const hasApplyOnlyHookBypass = !!(!resource && applyOnly && !dryRun && wavePreSyncBlockers && wavePreSyncBlockers.length > 0)
+  const hasApplyOnlyHookBypass = !!(!resource && applyOnly && !dryRun && waveHookBlockers && waveHookBlockers.length > 0)
   const hasWaveBypassRisk = hasResourceWaveBypass || hasApplyOnlyHookBypass
   const syncLabel = hasWaveBypassRisk ? 'Sync anyway' : resource ? 'Sync resource' : 'Sync now'
   const showSyncError = !!syncError && !pending
@@ -264,7 +264,7 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
         )}
         <fieldset className="space-y-2 border-t border-theme-border pt-3">
           <legend className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Advanced</legend>
-          {!resource && <Toggle label="Apply only" checked={applyOnly} onChange={setApplyOnly} disabled={optionsDisabled} hint="Skip PreSync / PostSync / SyncFail hooks." />}
+          {!resource && <Toggle label="Apply only" checked={applyOnly} onChange={setApplyOnly} disabled={optionsDisabled} hint="Skip PreSync / Sync / PostSync / SyncFail hooks." />}
           <Toggle label="Force" checked={force} onChange={(value) => updateValidationOption(setForce, value)} disabled={optionsDisabled} hint="Use kubectl --force; required for some immutable-field changes." />
           <Toggle label="Replace" checked={replace} onChange={(value) => updateSyncOption(setReplace, value)} disabled={optionsDisabled || syncOptionsUnknown} hint={`kubectl replace instead of apply (drops fields not in source).${appReplace ? FROM_APPLICATION : ''}`} />
           <Toggle label="Server-side apply" checked={serverSideApply} onChange={(value) => updateSyncOption(setServerSideApply, value)} disabled={optionsDisabled || syncOptionsUnknown} hint={`Use the K8s server-side apply mechanism for ownership tracking.${appServerSideApply ? FROM_APPLICATION : ''}`} />
@@ -299,8 +299,8 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
           <AlertBanner
             variant="warning"
             className=""
-            title="Apply only skips failed PreSync hooks"
-            message={`Apply only skips failed PreSync ${formatBlockedByNames(wavePreSyncBlockers!)} and applies the remaining resources anyway. Uncheck Apply only unless you intend to bypass it.`}
+            title={waveHookBlockers!.length === 1 ? 'Apply only skips a failed hook' : 'Apply only skips failed hooks'}
+            message={`Apply only skips failed ${formatBlockedByNames(waveHookBlockers!)} and applies the remaining resources anyway. Uncheck Apply only unless you intend to bypass it.`}
           />
         )}
         {disruptive.length > 0 && (

@@ -18,6 +18,7 @@ type waveBlockerMeta struct {
 	wave            int
 	waveKnown       bool
 	blockerMessages map[Ref]string
+	blockerHooks    map[Ref]bool
 }
 
 type waveGatingResult struct {
@@ -131,6 +132,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		phaseRank int
 		wave      int
 		waveKnown bool
+		isHook    bool
 		message   string
 	}
 	var failed []failedTask
@@ -198,6 +200,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 			ref:       ref,
 			phase:     syncPhase,
 			phaseRank: phaseRank(syncPhase),
+			isHook:    syncPhase == "PreSync" || hookKeys[key] || gitops.StringValue(m["hookType"]) != "",
 			message:   strings.TrimSpace(cleanedMsg),
 		}
 		if syncPhase == "Sync" {
@@ -263,6 +266,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 
 	blockerSeen := map[string]struct{}{}
 	blockerMessages := map[Ref]string{}
+	blockerHooks := map[Ref]bool{}
 	var blockers []Ref
 	destNS, _, _ := unstructured.NestedString(root.Object, "spec", "destination", "namespace")
 	declaredNamespaces := map[string]bool{}
@@ -289,12 +293,18 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 			if ft.message != "" && blockerMessages[ft.ref] == "" {
 				blockerMessages[ft.ref] = ft.message
 			}
+			if ft.isHook {
+				blockerHooks[ft.ref] = true
+			}
 			continue
 		}
 		blockerSeen[k] = struct{}{}
 		blockers = append(blockers, ft.ref)
 		if ft.message != "" {
 			blockerMessages[ft.ref] = ft.message
+		}
+		if ft.isHook {
+			blockerHooks[ft.ref] = true
 		}
 	}
 	sort.Slice(blockers, func(i, j int) bool {
@@ -355,6 +365,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 			wave:            bestWave,
 			waveKnown:       bestWaveKnown,
 			blockerMessages: blockerMessages,
+			blockerHooks:    blockerHooks,
 		},
 		waitingKeys: waitingKeys,
 	}
@@ -557,6 +568,8 @@ func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []Plan
 		}
 	}
 	var keptMsgs map[Ref]string
+	var keptHooks map[Ref]bool
+	var hookRefs []Ref
 	var cause string
 	for _, b := range ordered {
 		if msg := strings.TrimSpace(meta.blockerMessages[b]); msg != "" {
@@ -564,6 +577,13 @@ func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []Plan
 				keptMsgs = make(map[Ref]string, len(ordered))
 			}
 			keptMsgs[b] = msg
+		}
+		if meta.blockerHooks[b] {
+			if keptHooks == nil {
+				keptHooks = make(map[Ref]bool, len(ordered))
+			}
+			keptHooks[b] = true
+			hookRefs = append(hookRefs, b)
 		}
 	}
 	if len(ordered) > 0 {
@@ -578,6 +598,7 @@ func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []Plan
 		Message:  message,
 		Cause:    cause,
 		Refs:     ordered,
+		HookRefs: hookRefs,
 		Action:   action,
 		Hazard:   syncHazard,
 		waveBlocker: &waveBlockerMeta{
@@ -585,6 +606,7 @@ func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []Plan
 			wave:            meta.wave,
 			waveKnown:       meta.waveKnown,
 			blockerMessages: keptMsgs,
+			blockerHooks:    keptHooks,
 		},
 	}
 }

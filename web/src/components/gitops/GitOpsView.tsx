@@ -568,7 +568,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
     appKey: string
     target: ArgoSyncDialogTarget
     waveBlockedBy?: GitOpsInsightRef[]
-    wavePreSyncBlockers?: GitOpsInsightRef[]
+    waveHookBlockers?: GitOpsInsightRef[]
     syncHazard?: string
   } | null>(null)
   if (syncDialog && syncDialog.appKey !== appKey) setSyncDialog(null)
@@ -596,11 +596,11 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       ? plan.find((p) => gitOpsInsightResourceKey(p.ref) === gitOpsInsightResourceKey(target.resource))?.blockedBy
       : undefined
     const waveIssue = issuesList.find((i) => i.reason === 'SyncWaveBlocked')
-    const wavePreSyncBlockers = target.scope === 'application' && waveIssue?.message?.includes('PreSync') && waveIssue.refs?.length
-      ? waveIssue.refs
+    const waveHookBlockers = target.scope === 'application' && waveIssue?.hookRefs?.length
+      ? waveIssue.hookRefs
       : undefined
     const syncHazard = issuesList.find((i) => !!i.hazard)?.hazard
-    setSyncDialog({ appKey, target, waveBlockedBy, wavePreSyncBlockers, syncHazard })
+    setSyncDialog({ appKey, target, waveBlockedBy, waveHookBlockers, syncHazard })
   }
 
   function closeArgoSyncDialog() {
@@ -1081,7 +1081,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             pinsComparedRevision={argoInheritanceSupport === 'supported' && argoComparedRevisionCurrent(resourceQ.data)}
             resource={syncDialogTarget?.scope === 'resource' ? syncDialogTarget.resource : undefined}
             waveBlockedBy={syncDialog?.appKey === appKey ? syncDialog.waveBlockedBy : undefined}
-            wavePreSyncBlockers={syncDialog?.appKey === appKey ? syncDialog.wavePreSyncBlockers : undefined}
+            waveHookBlockers={syncDialog?.appKey === appKey ? syncDialog.waveHookBlockers : undefined}
             syncHazard={syncDialog?.appKey === appKey ? syncDialog.syncHazard : undefined}
             disabledReason={actionDisabledReasons.sync}
             comparedRevision={resourceQ.data?.status?.sync?.revision}

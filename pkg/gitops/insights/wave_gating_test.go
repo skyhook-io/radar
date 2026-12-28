@@ -137,6 +137,18 @@ func TestWaveGatingDetectsFailedSyncPhaseHookWithPersistedWave(t *testing.T) {
 	if g == nil || len(g.blockers) != 1 || g.blockers[0].Name != "db-migrate" || g.meta.wave != -1 || !g.waitingKeys[healthRefKey("apps", "Deployment", "shop", "api")] {
 		t.Fatalf("expected failed Sync-phase hook at wave -1 to gate omitted wave-0 Deployment, got %+v", g)
 	}
+	if !g.meta.blockerHooks[g.blockers[0]] {
+		t.Fatalf("expected failed Sync-phase hook to be tagged in blockerHooks, got %+v", g.meta.blockerHooks)
+	}
+	plan := []PlanItem{{Ref: Ref{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "api"}, Wave: 0, WaveSet: true, BlockedBy: g.blockers}}
+	issue := g.buildIssue(plan, "")
+	if len(issue.HookRefs) != 1 || issue.HookRefs[0].Name != "db-migrate" {
+		t.Fatalf("expected HookRefs to include failed Sync-phase hook db-migrate, got %+v", issue.HookRefs)
+	}
+	rebuilt, keep := ReconcileWaveBlockedIssue(issue, issue.Refs, plan)
+	if !keep || len(rebuilt.HookRefs) != 1 || rebuilt.HookRefs[0].Name != "db-migrate" {
+		t.Fatalf("expected ReconcileWaveBlockedIssue to preserve HookRefs for authorized blocker, got keep=%v %+v", keep, rebuilt.HookRefs)
+	}
 }
 
 func TestWaveGatingExcludesAlreadySyncedLaterWaveResources(t *testing.T) {

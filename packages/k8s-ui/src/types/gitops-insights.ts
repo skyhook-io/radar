@@ -139,6 +139,9 @@ export interface GitOpsIssue {
   message: string
   rawMessage?: string
   refs?: GitOpsInsightRef[]
+  // Subset of refs identifying Argo CD sync hooks (PreSync or Sync-phase hooks)
+  // skipped by "Apply only" sync strategy.
+  hookRefs?: GitOpsInsightRef[]
   action?: string
   /** Optional presentation split; action always retains the complete guidance. */
   actionPrimary?: string
