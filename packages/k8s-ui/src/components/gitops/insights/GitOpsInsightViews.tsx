@@ -1879,18 +1879,20 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
   const distinctHistoryRevs = new Set(historyRevItems.map((i) => i.revision)).size
   const distinctRenderableRevs = new Set(items.filter(isComparableHistoryItem).map((i) => i.revision)).size
   const hasCompare = !!renderHistoryDiff && distinctRenderableRevs >= 2
-  const compareUnavailableReason = isArgoTool && !!renderHistoryDiff && !hasCompare && distinctHistoryRevs >= 2
-    ? 'Inline Compare requires two different commits with matching current source settings (single-source, in-cluster apps).'
+  const compareUnavailableReason = isArgoTool && !!renderHistoryDiff && !!insight.capabilities?.argoDiffAvailable && !hasCompare && distinctRenderableRevs === 1 && distinctHistoryRevs >= 2
+    ? 'Inline Compare is unavailable because earlier revisions used different source settings.'
     : undefined
-  const hasOmittedCompareRevs = hasCompare && distinctHistoryRevs > distinctRenderableRevs
+  const hasOmittedCompareRevs = hasCompare && historyRevItems.some((i) => !isComparableHistoryItem(i))
   const rollbackReady = canRollback && !upgrade && !rollbackBlockedReason && !rollbackDisabledReason && !autoSyncBlocksRollback
   const headerHint = rollbackReady && hasCompare
-    ? 'Compare revisions with matching source settings, or roll back.'
+    ? 'Compare single-source revisions with matching source settings, or roll back eligible revisions.'
     : rollbackReady
-      ? 'Each revision can be rolled back to.'
+      ? 'Eligible revisions can be rolled back to.'
       : hasCompare
-        ? 'Compare revisions with matching source settings inline.'
-        : undefined
+        ? 'Compare single-source revisions with matching source settings inline.'
+        : isArgoTool && !!renderHistoryDiff && !!insight.capabilities?.argoDiffAvailable && distinctHistoryRevs >= 2
+          ? 'Inline Compare is available for in-cluster single-source Git apps with at least two revisions using matching source settings.'
+          : undefined
   const appIdentityKey = `${insight.summary.tool}/${insight.summary.kind}/${insight.summary.namespace}/${insight.summary.name}`
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
@@ -1916,7 +1918,7 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
           rollbackBlockedReason={rollbackBlockedReason || (upgrade
             ? radarUpgradeNoteText(upgrade)
             : rollbackDisabledReason || (autoSyncBlocksRollback
-              ? 'Disable auto-sync before rolling back. Otherwise Argo CD may redeploy the current revision.'
+              ? 'Disable auto-sync before rolling back. Otherwise Argo CD may sync back to the Git target revision.'
               : undefined))}
           onRollback={onRollback}
           renderHistoryDiff={renderHistoryDiff}
@@ -2244,7 +2246,7 @@ function HistoryRow({
                           : 'border-theme-border bg-theme-elevated text-theme-text-secondary opacity-40 hover:bg-theme-hover hover:text-theme-text-primary hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100'
                       )}
                     >
-                      {compareOpen && item.id ? `Roll back to #${item.id}` : 'Rollback'}
+                      Rollback
                     </button>
                   </Tooltip>
                 </>

@@ -280,13 +280,13 @@ describe('Argo Activity cross-revision Compare', () => {
       vi.advanceTimersByTime(200)
     })
     const tooltip = document.body.querySelector('[role="tooltip"]')?.textContent ?? ''
-    expect(tooltip).toBe('Compare revisions with matching source settings inline.')
+    expect(tooltip).toBe('Compare single-source revisions with matching source settings inline.')
     await act(async () => root.unmount())
     element.remove()
     vi.useRealTimers()
   })
 
-  it('labels Rollback with the row revision ID while Compare is open and explains unavailable Compare', async () => {
+  it('keeps Rollback label stable while Compare is open and explains changed source settings', async () => {
     const element = document.createElement('div')
     document.body.appendChild(element)
     const root = createRoot(element)
@@ -295,7 +295,7 @@ describe('Argo Activity cross-revision Compare', () => {
         <GitOpsActivityInsightView
           insight={{
             summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', autoSyncMode: 'Manual' },
-            capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
+            capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true, argoDiffAvailable: true },
             history: [
               { id: '2', revision: sha2, git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
               { id: '1', revision: sha1, git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
@@ -309,17 +309,19 @@ describe('Argo Activity cross-revision Compare', () => {
     })
     const compareBtn = [...element.querySelectorAll('button')].find((b) => b.textContent?.includes('Compare'))!
     await act(async () => { compareBtn.click() })
-    expect(element.textContent).toContain('Roll back to #2')
+    // Rollback keeps a stable label so opening Compare never shifts Compare left under the cursor.
+    expect([...element.querySelectorAll('button')].some((b) => b.textContent === 'Rollback')).toBe(true)
     expect(element.textContent).toContain('Only revisions matching the Application')
 
-    // Multi-source / non-renderable history explains why inline Compare is unavailable
+    // Changed source settings (1 current renderable revision + earlier non-matching revision) explains inline
     await act(async () => {
       root.render(
         <GitOpsActivityInsightView
           insight={{
-            summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'multi-src' },
+            summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'changed-src' },
+            capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: false, argoDiffAvailable: true },
             history: [
-              { id: '2', revision: sha2, git: { repoURL: 'https://github.com/acme/repo', renderable: false } },
+              { id: '2', revision: sha2, git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
               { id: '1', revision: sha1, git: { repoURL: 'https://github.com/acme/repo', renderable: false } },
             ],
           }}
@@ -327,7 +329,7 @@ describe('Argo Activity cross-revision Compare', () => {
         />,
       )
     })
-    expect(element.textContent).toContain('Inline Compare requires two different commits with matching current source settings')
+    expect(element.textContent).toContain('Inline Compare is unavailable because earlier revisions used different source settings.')
     await act(async () => root.unmount())
     element.remove()
   })

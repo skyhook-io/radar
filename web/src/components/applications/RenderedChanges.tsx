@@ -5,7 +5,7 @@ import { Badge, Disclosure as UiDisclosure, Tooltip } from "@skyhook-io/k8s-ui";
 import type { RenderedFieldChange, RenderedResourceChange, RenderedSyncDiff } from "../../api/client";
 
 const RENDERED_CHANGES_METHODOLOGY =
-  "Compares Git manifests rendered by Argo CD with the Application's current source settings — not live cluster state.";
+  "Compares Git manifests rendered by Argo CD with the Application's current source settings — not live cluster state or a rollback preview.";
 
 const deploymentAnnotations = new Set(["build.run.url", "deployment-id", "deployment-timestamp"]);
 const rolloutWorkloads = new Set(["apps/Deployment", "apps/StatefulSet", "apps/DaemonSet", "argoproj.io/Rollout"]);
@@ -238,16 +238,21 @@ export function RenderedChanges({
     }
   }
   const opCounts = { modified: 0, added: 0, removed: 0 };
-  for (const resource of diff.changes) {
+  for (const { resource } of substantive) {
     if (resource.operation === "added") opCounts.added++;
     else if (resource.operation === "removed") opCounts.removed++;
     else opCounts.modified++;
   }
-  const changeSummary = [
+  const metadataOnlyCount = groups.length - substantive.length;
+  const changeSummaryParts = [
     opCounts.modified ? `${opCounts.modified} modified` : "",
     opCounts.added ? `${opCounts.added} added` : "",
     opCounts.removed ? `${opCounts.removed} removed` : "",
-  ].filter(Boolean).join(" · ");
+    metadataOnlyCount ? `${metadataOnlyCount} metadata-only` : "",
+  ].filter(Boolean);
+  const changeSummary = changeSummaryParts.length
+    ? `${diff.partial ? "Showing " : ""}${changeSummaryParts.join(" · ")}`
+    : "";
   const buildLinkRevision = toLabel?.match(/Revision #\d+/)?.[0];
   const content = <>
     {embedded ? (
@@ -288,7 +293,7 @@ export function RenderedChanges({
         </Tooltip>
       </div>
     )}
-    {diff.partial && <p className="text-xs text-amber-700 dark:text-amber-300">Partial comparison — some resources could not be included due to permissions or unrecognized kinds.</p>}
+    {diff.partial && <p className="text-xs text-amber-700 dark:text-amber-300">Partial comparison — some resources could not be included (for example, due to permissions, namespace scope, or unsupported resource types).</p>}
     {diff.secretsMasked && <p className="text-xs text-theme-text-secondary">Secret values are masked. Changes to those values may be unavailable.</p>}
     {metadataOnlyOrEmpty && <p className="text-xs text-theme-text-secondary">{metaCount
       ? (diff.partial || diff.secretsMasked ? "The visible changes are deployment metadata." : "Only deployment metadata changed.")

@@ -120,11 +120,22 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 	project, _, _ := unstructured.NestedString(app.Object, "spec", "project")
 	localSpec, _, _ := unstructured.NestedMap(app.Object, "spec")
 	query := argoapi.ApplicationQuery{AppName: name, AppNamespace: ns, Project: project}
-	matches := func() bool {
-		uid, remoteSpec, err := client.ApplicationRenderIdentity(ctx, query)
-		return err == nil && uid == string(app.GetUID()) && gitops.SameArgoRenderSettings(localSpec, remoteSpec)
+	renderClient := client.WithContextTimeout()
+	checkIdentity := func() (bool, error) {
+		uid, remoteSpec, err := renderClient.ApplicationRenderIdentity(ctx, query)
+		if err != nil {
+			return false, err
+		}
+		return uid == string(app.GetUID()) && gitops.SameArgoRenderSettings(localSpec, remoteSpec), nil
 	}
-	if !matches() {
+	if okMatch, idErr := checkIdentity(); idErr != nil {
+		if !admissionCurrent() {
+			changed()
+			return
+		}
+		s.writeArgoSyncRenderError(w, ns, name, revision, idErr)
+		return
+	} else if !okMatch {
 		if !admissionCurrent() {
 			changed()
 			return
@@ -132,7 +143,6 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, 409, "The connected Argo CD server could not confirm this Application and its source settings.")
 		return
 	}
-	renderClient := client.WithContextTimeout()
 	before, err := renderClient.RevisionManifests(ctx, query, previous)
 	if err != nil {
 		if !admissionCurrent() {
@@ -164,10 +174,18 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, 422, err.Error())
 		return
 	}
-	stillMatches := matches()
-	if !stillMatches && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		log.Printf("[argo] sync-diff: verification timed out for %s/%s", sanitizeForLog(ns), sanitizeForLog(name))
-		s.writeError(w, http.StatusGatewayTimeout, "Argo CD timed out verifying this comparison.")
+	stillMatches, verifyErr := checkIdentity()
+	if verifyErr != nil {
+		if !admissionCurrent() {
+			changed()
+			return
+		}
+		if errors.Is(verifyErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			log.Printf("[argo] sync-diff: verification timed out for %s/%s", sanitizeForLog(ns), sanitizeForLog(name))
+			s.writeError(w, http.StatusGatewayTimeout, "Argo CD timed out verifying this comparison.")
+			return
+		}
+		s.writeArgoSyncRenderError(w, ns, name, revision, verifyErr)
 		return
 	}
 	if current, ok := manager.Get(); !stillMatches || !ok || current != client || !admissionCurrent() {

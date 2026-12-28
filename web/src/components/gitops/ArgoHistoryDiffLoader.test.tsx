@@ -99,8 +99,21 @@ describe('ArgoHistoryDiffLoader', () => {
     expect(refetch).toHaveBeenCalledTimes(1)
   })
 
-  it('omits Retry on non-retryable authorization or validation errors', async () => {
+  it('omits Retry on deterministic 400/422 errors but keeps Retry on fixable 403/502 errors', async () => {
     hooks.useArgoStatus.mockReturnValue({ isPending: false, isError: false, data: { configured: true, connected: true } })
+    const badRequest = Object.assign(new Error('Invalid revision pair.'), { status: 422 })
+    hooks.useArgoSyncDiff.mockReturnValue({
+      isError: true,
+      isFetching: false,
+      error: badRequest,
+      refetch: vi.fn(),
+    })
+    await act(async () => {
+      root.render(<ArgoHistoryDiffLoader appNamespace="argocd" appName="shop" base={base} target={target} />)
+    })
+    expect(el.textContent).toContain('Invalid revision pair.')
+    expect(el.querySelector('button')).toBeNull()
+
     const forbidden = Object.assign(new Error('Access denied.'), { status: 403 })
     hooks.useArgoSyncDiff.mockReturnValue({
       isError: true,
@@ -112,6 +125,6 @@ describe('ArgoHistoryDiffLoader', () => {
       root.render(<ArgoHistoryDiffLoader appNamespace="argocd" appName="shop" base={base} target={target} />)
     })
     expect(el.textContent).toContain('Access denied.')
-    expect(el.querySelector('button')).toBeNull()
+    expect(el.querySelector('button')?.textContent).toBe('Retry')
   })
 })

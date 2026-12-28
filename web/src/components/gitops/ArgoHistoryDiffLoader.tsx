@@ -13,10 +13,10 @@ interface ArgoHistoryDiffLoaderProps {
 
 function isRetryableCompareError(err: Error): boolean {
   const status = (err as { status?: number }).status
-  if (status === 400 || status === 401 || status === 403 || status === 422) return false
-  const msg = err.message.toLowerCase()
-  if (msg.includes('not authorized') || msg.includes('access denied') || msg.includes('forbidden')) return false
-  return true
+  // Only suppress Retry on deterministic client validation errors; keep Retry
+  // available on 401/403/502/409/5xx so operators who fix RBAC or renew the
+  // Argo CD token can retry inline without closing and reopening the panel.
+  return status !== 400 && status !== 422
 }
 
 function SyncDiffBody({
