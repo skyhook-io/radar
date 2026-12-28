@@ -775,19 +775,14 @@ export interface DashboardGitOpsControllers {
   controllers: DashboardGitOpsController[];
   // Controller namespaces whose Pods the caller can't list. Older Radars omit it.
   unreadNamespaces?: string[];
-  // Tools ("argocd", "fluxcd") whose controller namespace the caller can't list
+  // Tools ("argocd", "fluxcd", "sveltos") whose controller namespace the caller can't list
   // Pods in, including one they can't see. Older Radars omit it.
   uncheckedTools?: string[];
 }
 
 export interface DashboardGitOpsController {
   name: string;
-  // Tool vocabulary aligns with the backend `ctrlTool*` constants in
-  // internal/server/dashboard_gitops.go and the GitOps tree-builder
-  // tags in pkg/gitops/tree/graph.go (`gitopsTool`). Keep these three
-  // surfaces in sync — diverging vocabulary across surfaces was a real
-  // source of confusion until consolidated.
-  tool: "argocd" | "fluxcd";
+  tool: "argocd" | "fluxcd" | "sveltos";
   namespace: string;
   ready: number;
   total: number;
@@ -3710,7 +3705,7 @@ export function useResources<T>(
     retryDelay: (failureCount, error) =>
       isStillLoadingError(error) ? 2000 : Math.min(1000 * 2 ** failureCount, 30000),
   });
-  return { ...query, data: query.data?.items, coverage: query.data?.coverage };
+  return { ...query, data: query.data?.items, coverage: query.data?.coverage, sveltos: query.data?.sveltos };
 }
 
 // Timeline changes (unified view of changes + K8s events)
