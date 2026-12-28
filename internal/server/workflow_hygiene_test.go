@@ -176,8 +176,8 @@ func TestWorkflowHygiene(t *testing.T) {
 		// "sort -V" is the check against publishing an older release over a newer one.
 		order(publish.Steps, "helm show chart radar", "sort -V", "homebrew-tap.git")
 		order(publish.Steps, "--draft=false", "scoop-bucket.git")
-		desktop := workflows["release-desktop.yml"].Jobs["publish"].Steps
-		order(desktop, "gh release upload", "sort -V", "homebrew-tap.git")
+		desktop := workflows["release-desktop.yml"].Jobs["packages"].Steps
+		order(desktop, "sort -V", "homebrew-tap.git")
 		order(desktop, "sort -V", "scoop-bucket.git")
 	})
 	t.Run("Krew isolation", func(t *testing.T) {
