@@ -37,8 +37,11 @@ Trivy RBAC assessment reports remain readable as derived findings; this does not
 grant access to the underlying Role or ClusterRole objects.
 
 By default, the viewer, member and owner roles can read Sveltos ClusterProfiles and
-ClusterSets cluster-wide, and Profiles, ClusterSummaries, SveltosClusters and Sets in every namespace.
-This includes inline Helm values and the profile spec copied into ClusterSummaries.
+ClusterSets, Classifiers and ManagementClusterClassifiers cluster-wide, and Profiles,
+ClusterSummaries, SveltosClusters, Sets, ClassifierReports and
+ManagementClusterClassifierReports in every namespace.
+This includes inline Helm values, the profile spec copied into ClusterSummaries,
+classifier scripts and report errors.
 Set `rbac.crdGroups.sveltos=false` to exclude these grants when `rbac.crdGroups.all=false`.
 
 ## Intentional exceptions

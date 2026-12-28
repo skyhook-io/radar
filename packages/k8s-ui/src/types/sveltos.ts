@@ -39,6 +39,42 @@ export interface SveltosResumePreview {
 }
 
 export interface SveltosResourceFacts {
+  classification?: {
+    labels?: {
+      key: string
+      current?: string
+      owner?: ResourceRef
+      expected?: string
+      requests?: { classifier: ResourceRef; value: string }[]
+      omittedRequests?: number
+    }[]
+    clusters?: {
+      cluster: ResourceRef
+      verifiedLabels?: number
+      unchecked?: boolean
+      state: string
+      reason?: string
+      labels?: { key: string; current?: string; requested?: string; state: string; holder?: ResourceRef }[]
+      omittedLabels?: number
+    }[]
+    reportsIncomplete?: boolean
+    ownersIncomplete?: boolean
+    clustersIncomplete?: boolean
+    omittedClusters?: number
+    omittedLabels?: number
+    failure?: string
+  }
+  selection?: {
+    selected: number
+    limitReason?: string
+    blocker?: string
+    clusters?: { cluster: ResourceRef; state: string; reason: string }[]
+    profiles?: ResourceRef[]
+    clustersIncomplete?: boolean
+    profilesIncomplete?: boolean
+    omittedClusters?: number
+    omittedProfiles?: number
+  }
   results?: {
     resume?: SveltosResumePreview
     rows: SveltosResult[]

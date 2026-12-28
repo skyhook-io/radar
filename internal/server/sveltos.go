@@ -1,12 +1,16 @@
 package server
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -87,42 +91,12 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 	for _, ns := range namespaces {
 		loaded[ns] = false
 	}
-	list := func(resource, group string, namespaces []string) (rows []*unstructured.Unstructured) {
-		cache, gvr, err := dynamicReadHandles(conn, base, resource, group)
-		if err != nil || cache.DynamicResourceCache == nil {
-			return nil
-		}
+	list := func(resource, group string, namespaces []string) []*unstructured.Unstructured {
+		var coverage sveltos.ReadCoverage
 		if detail || reverse {
-			data.read[resource] = map[string]bool{}
+			coverage = data.read
 		}
-		if namespaces == nil {
-			namespaces = []string{""}
-			if resource != "clusterprofiles" && resource != "clustersets" && !cache.IsClusterWideSynced(gvr) {
-				namespaces = cache.Observation(gvr).Namespaces
-			}
-		}
-		for _, ns := range namespaces {
-			if !cache.IsNamespaceSynced(gvr, ns) {
-				continue
-			}
-			items, synced, err := readCachedDynamicList(cache, gvr, ns, func(bool) ([]*unstructured.Unstructured, error) {
-				if ns == "" {
-					return cache.ListWatchedReadOnly(gvr)
-				}
-				items, _, err := cache.ListWatchedNamespaceReadOnly(gvr, ns, math.MaxInt)
-				return items, err
-			})
-			if resource == "clustersummaries" {
-				loaded[ns] = synced && err == nil
-			}
-			if synced && err == nil {
-				if detail || reverse {
-					data.read[resource][ns] = true
-				}
-				rows = append(rows, items...)
-			}
-		}
-		return rows
+		return listSveltos(conn, base, resource, group, namespaces, resource != "clusterprofiles" && resource != "clustersets", coverage, loaded)
 	}
 	if detail {
 		data.targeting = &sveltos.Targeting{Read: data.read, Sets: map[resourceid.Ref]*unstructured.Unstructured{}}
@@ -165,4 +139,180 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 	}
 	data.summaries = summaries
 	return data
+}
+
+func listSveltos(conn *k8s.Connection, base *k8s.ResourceCache, resource, group string, namespaces []string, namespaced bool, coverage sveltos.ReadCoverage, loaded map[string]bool) (rows []*unstructured.Unstructured) {
+	cache, gvr, err := dynamicReadHandles(conn, base, resource, group)
+	if err != nil || cache.DynamicResourceCache == nil {
+		return nil
+	}
+	if coverage != nil {
+		coverage[resource] = map[string]bool{}
+	}
+	if namespaces == nil {
+		namespaces = []string{""}
+		if namespaced && !cache.IsClusterWideSynced(gvr) {
+			namespaces = cache.Observation(gvr).Namespaces
+		}
+	}
+	for _, ns := range namespaces {
+		if !cache.IsNamespaceSynced(gvr, ns) {
+			continue
+		}
+		items, synced, err := readCachedDynamicList(cache, gvr, ns, func(bool) ([]*unstructured.Unstructured, error) {
+			if ns == "" {
+				return cache.ListWatchedReadOnly(gvr)
+			}
+			items, _, err := cache.ListWatchedNamespaceReadOnly(gvr, ns, math.MaxInt)
+			return items, err
+		})
+		if loaded != nil && resource == "clustersummaries" {
+			loaded[ns] = synced && err == nil
+		}
+		if synced && err == nil {
+			if coverage != nil {
+				coverage[resource][ns] = true
+			}
+			rows = append(rows, items...)
+		}
+	}
+	return rows
+}
+
+type sveltosInventory struct {
+	ctx        context.Context
+	conn       *k8s.Connection
+	base       *k8s.ResourceCache
+	namespaces []string
+	incomplete bool
+	canGet     func(resource, group string) bool
+	coverage   sveltos.ReadCoverage
+	failed     bool
+}
+
+func (s *Server) sveltosInventory(r *http.Request, page *unstructured.Unstructured) *sveltosInventory {
+	conn := k8s.BoundOrCurrent(r.Context())
+	base := readCache(conn)
+	scope, code := s.requestNamespaceSelection(r, base, nil)
+	ns := scope.Namespaces
+	partial := ns != nil || len(scope.NarrowedBy) > 0 || code != ""
+	if page.GetNamespace() != "" {
+		ns = readscope.SelectNamespaces(ns, []string{page.GetNamespace()})
+		if ns == nil {
+			ns = []string{}
+		}
+		partial = len(ns) == 0 || code != ""
+	}
+	return &sveltosInventory{
+		ctx: r.Context(), conn: conn, base: base, namespaces: ns,
+		incomplete: partial, failed: code != "", coverage: sveltos.ReadCoverage{},
+		canGet: func(resource, group string) bool {
+			return s.preflightResourceGetFrom(r, base, resource, "", "", group) == nil
+		},
+	}
+}
+
+func (i *sveltosInventory) list(resource, group string, namespaced bool) []*unstructured.Unstructured {
+	if i.failed {
+		i.incomplete = true
+		return nil
+	}
+	discovery := i.conn.Discovery()
+	if discovery == nil || discovery.ResourceDiscovery == nil {
+		i.incomplete = true
+		return nil
+	}
+	gvr, served := discovery.GetGVRWithGroup(resource, group)
+	if !served {
+		i.incomplete = i.incomplete || discovery.LastRefreshFailed() || discovery.GroupHadPartialDiscovery(group)
+		return nil
+	}
+	var scope []string
+	if namespaced {
+		scope = i.namespaces
+	} else if !i.canGet(resource, group) {
+		i.incomplete = true
+		return nil
+	}
+	if scope != nil && len(scope) == 0 {
+		i.incomplete = true
+		return nil
+	}
+	// Discovery defers high-cardinality reports until a dependent page needs them.
+	if sveltos.IsClassifierReport(group, resource) {
+		cache, _, err := dynamicReadHandles(i.conn, i.base, resource, group)
+		if err != nil || cache.DynamicResourceCache == nil {
+			i.incomplete = true
+			return nil
+		}
+		switch cache.Observation(gvr).State {
+		case k8score.DynamicObservationDeferred, k8score.DynamicObservationUnwatched:
+			ctx, cancel := context.WithTimeout(i.ctx, time.Second)
+			defer cancel()
+			if err := cache.EnsureWatchingContext(ctx, gvr, ""); err != nil || !cache.WaitForSyncContext(ctx, gvr, "") {
+				i.incomplete = true
+			}
+		}
+	}
+	rows := listSveltos(i.conn, i.base, resource, group, scope, namespaced, i.coverage, nil)
+	read := i.coverage[resource]
+	if len(read) == 0 || scope == nil && !read[""] || scope != nil && len(read) != len(scope) {
+		i.incomplete = true
+	}
+	return rows
+}
+
+func (i *sveltosInventory) clusters() map[resourceid.Ref]*unstructured.Unstructured {
+	rows := i.list("sveltosclusters", sveltos.ClusterGroup, true)
+	return sveltos.IndexObjects(append(rows, i.list("clusters", "cluster.x-k8s.io", true)...))
+}
+
+func (i *sveltosInventory) classification(page *unstructured.Unstructured) *sveltos.Classification {
+	var reports, owners []*unstructured.Unstructured
+	var clusters map[resourceid.Ref]*unstructured.Unstructured
+	kinds := []string{"Classifier", "ManagementClusterClassifier"}
+	for _, kind := range kinds {
+		if sveltos.IsManagedCluster(page) || page.GetKind() == kind {
+			reports = append(reports, i.list(strings.ToLower(kind)+"reports", sveltos.ClusterGroup, true)...)
+		}
+	}
+	reportsPartial := i.incomplete
+	i.incomplete = false
+	if sveltos.IsClassifier(page.GetKind()) {
+		clusters = i.clusters()
+	}
+	clustersPartial := i.incomplete
+	i.incomplete = false
+	for _, kind := range kinds {
+		owners = append(owners, i.list(strings.ToLower(kind)+"s", sveltos.ClusterGroup, false)...)
+	}
+	result := sveltos.Classify(page, reports, sveltos.IndexObjects(owners), clusters, reportsPartial)
+	result.OwnersIncomplete = result.OwnersIncomplete || i.incomplete
+	result.ClustersIncomplete = result.ClustersIncomplete || clustersPartial
+	return result
+}
+
+func (i *sveltosInventory) selection(page *unstructured.Unstructured) *sveltos.Selection {
+	clusters := i.clusters()
+	partial := i.incomplete
+	i.incomplete = false
+	var profiles []*unstructured.Unstructured
+	if page.GetKind() == "Set" {
+		profiles = i.list("profiles", sveltos.ConfigGroup, true)
+	} else {
+		profiles = i.list("clusterprofiles", sveltos.ConfigGroup, false)
+	}
+	return sveltos.ExplainSelection(page, clusters, profiles, i.coverage, partial, i.incomplete)
+}
+
+func (s *Server) classifierCounts(r *http.Request, pages []*unstructured.Unstructured) map[types.UID]*sveltos.ClassifierCounts {
+	inventory := s.sveltosInventory(r, pages[0])
+	clusters := inventory.clusters()
+	reports := inventory.list(strings.ToLower(pages[0].GetKind())+"reports", sveltos.ClusterGroup, true)
+	counts := sveltos.CountClassifications(pages, reports, clusters, inventory.incomplete)
+	out := make(map[types.UID]*sveltos.ClassifierCounts, len(pages))
+	for _, page := range pages {
+		out[page.GetUID()] = counts[page.GetName()]
+	}
+	return out
 }

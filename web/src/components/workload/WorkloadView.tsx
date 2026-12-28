@@ -786,7 +786,7 @@ export function WorkloadView({
   const showsHPA = (apiKind === 'horizontalpodautoscalers' || apiKind === 'hpas') && (!rest.group || rest.group === 'autoscaling')
 
   const sveltosGroup = ['clusterconfigurations', 'clustersummaries', 'clusterprofiles', 'profiles'].includes(apiKind) ? 'config.projectsveltos.io'
-    : apiKind === 'sveltosclusters' ? 'lib.projectsveltos.io' : undefined
+    : ['sveltosclusters', 'classifiers', 'managementclusterclassifiers', 'sets', 'clustersets'].includes(apiKind) ? 'lib.projectsveltos.io' : undefined
 
   // Fetch resource with relationships
   const {

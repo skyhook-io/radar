@@ -367,3 +367,188 @@ func TestClusterAPIOnboarding(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifierAttribution(t *testing.T) {
+	owner := targetingObject(t, ClusterGroup, "Classifier", "region", `{"spec":{"classifierLabels":[{"key":"area","value":"north"},{"key":"zone","value":"one"}]}}`)
+	holder := targetingObject(t, ClusterGroup, "Classifier", "base", `{"spec":{"classifierLabels":[{"key":"zone","value":"two"}]}}`)
+	cluster := registeredCluster(t, "blue/edge", `{"area":"west","zone":"two"}`, `{}`)
+	report := targetingObject(t, ClusterGroup, "ClassifierReport", "blue/result", `{"spec":{"clusterType":"Sveltos","clusterNamespace":"blue","clusterName":"edge","classifierName":"region","match":true},"status":{"deploymentStatus":"Provisioned","managedLabels":["area"],"unmanagedLabels":[{"key":"zone","failureMessage":"classifier base currently manages this label"}]}}`)
+	local := targetingObject(t, ClusterGroup, "ClassifierReport", "projectsveltos/local", `{"spec":{"clusterName":"","clusterNamespace":"","classifierName":"region"}}`)
+	if result := Classify(owner, []*unstructured.Unstructured{local}, nil, nil, false); len(result.Clusters) > 0 || result.ReportsIncomplete {
+		t.Fatal("agent copy counted")
+	}
+	reports := []*unstructured.Unstructured{report}
+	clusters := IndexObjects([]*unstructured.Unstructured{cluster})
+	result := Classify(owner, reports, nil, clusters, false)
+	if len(result.Clusters) != 1 || !result.OwnersIncomplete {
+		t.Fatalf("unexpected reports: %+v", result)
+	}
+	row := result.Clusters[0]
+	if len(row.Labels) != 2 || row.Labels[0].Current == nil || *row.Labels[0].Current != "west" || row.Labels[0].State == "Managed" || row.Labels[0].Requested == nil || *row.Labels[0].Requested != "north" || row.Labels[1].Holder != nil || row.Labels[1].State != "Blocked" || row.Labels[1].Requested == nil || *row.Labels[1].Requested != "one" {
+		t.Fatalf("label claims: %+v", row)
+	}
+	cluster = cluster.DeepCopy()
+	cluster.SetLabels(map[string]string{"area": "north", "zone": "two"})
+	clusters[objectRef(cluster)] = cluster
+	partial := Classify(owner, reports, nil, clusters, false).Clusters[0]
+	if partial.VerifiedLabels != 1 || partial.State != "Label held" || len(partial.Labels) != 1 {
+		t.Fatalf("partial assignment: %+v", partial)
+	}
+	held := report.DeepCopy()
+	held.SetName("other")
+	held.Object["spec"].(map[string]any)["classifierName"] = holder.GetName()
+	held.Object["status"] = map[string]any{"managedLabels": []any{"zone"}}
+	reverse := Classify(cluster, append(reports, held), IndexObjects([]*unstructured.Unstructured{owner, holder}), nil, false)
+	if reverse.OwnersIncomplete || len(reverse.Labels) != 2 || reverse.Labels[0].Owner.Name != "region" || reverse.Labels[1].Owner.Name != "base" || len(reverse.Labels[1].Requests) != 1 || reverse.Labels[1].Requests[0].Value != "one" {
+		t.Fatalf("reverse: %+v", reverse)
+	}
+	cluster.SetLabels(map[string]string{"area": "north", "zone": "manual"})
+	conflict := Classify(owner, reports, IndexObjects([]*unstructured.Unstructured{holder}), clusters, false).Clusters[0].Labels[0]
+	if conflict.Holder == nil || conflict.Current == nil || *conflict.Current != "manual" {
+		t.Fatalf("changed contested label: %+v", conflict)
+	}
+	contested := Classify(cluster, reports, IndexObjects([]*unstructured.Unstructured{owner, holder}), nil, false).Labels[0]
+	if contested.Key != "zone" || contested.Expected == nil || *contested.Expected != "two" || contested.Current == nil || *contested.Current != "manual" {
+		t.Fatalf("conflict without holder report: %+v", contested)
+	}
+	hidden := Classify(owner, reports, nil, nil, false)
+	if !hidden.ClustersIncomplete || len(hidden.Clusters) != 1 || !hidden.Clusters[0].Unchecked || hidden.Clusters[0].Cluster.Name != "edge" || hidden.Clusters[0].Labels[0].Current != nil {
+		t.Fatalf("hidden cluster: %+v", hidden)
+	}
+	count := CountClassifications([]*unstructured.Unstructured{owner}, append(reports, report), clusters, true)["region"]
+	if count.Matched != 1 || count.Problems != 1 || !count.Incomplete {
+		t.Fatalf("counts: %+v", count)
+	}
+}
+
+func TestClassificationEvidence(t *testing.T) {
+	c := registeredCluster(t, "blue/edge", `{"tier":"gold"}`, `{}`)
+	for _, tc := range []struct{ kind, spec, status, state string }{
+		{"Classifier", `,"match":false`, `{"deploymentStatus":"Provisioning","failureMessage":"cannot proceed deploying. Either cluster is paused or not ready."}`, "Not evaluated"},
+		{"Classifier", `,"match":true`, `{"deploymentStatus":"Provisioning","managedLabels":["tier"],"failureMessage":"cannot proceed deploying. Either cluster is paused or not ready."}`, "Not evaluated"},
+		{"Classifier", `,"match":false`, `{"deploymentStatus":"Provisioned"}`, "No match reported"},
+		{"Classifier", `,"match":true`, `{"deploymentStatus":"Provisioned","managedLabels":["tier"],"agentFailureMessage":"timeout"}`, "Failed"},
+		{"ManagementClusterClassifier", "", "{}", "Matched"},
+	} {
+		page := targetingObject(t, ClusterGroup, tc.kind, "test", `{"spec":{"classifierLabels":[{"key":"tier","value":"gold"}]},"status":{"failureMessage":"cannot list namespaces"}}`)
+		report := targetingObject(t, ClusterGroup, tc.kind+"Report", "blue/hash", `{"spec":{"classifierName":"test","clusterName":"edge","clusterNamespace":"blue","clusterType":"Sveltos"`+tc.spec+`},"status":`+tc.status+`}`)
+		result := Classify(page, []*unstructured.Unstructured{report}, nil, IndexObjects([]*unstructured.Unstructured{c}), false)
+		if len(result.Clusters) != 1 || result.Clusters[0].State != tc.state || (result.Failure != "") != (tc.kind == "ManagementClusterClassifier") {
+			t.Errorf("%s: %+v", tc.state, result)
+		}
+		if stale := strings.Contains(tc.spec, "true"); stale != strings.HasPrefix(result.Clusters[0].Reason, "The last result matched") || stale != (result.Clusters[0].VerifiedLabels == 1) {
+			t.Errorf("last match for %s: %+v", tc.state, result.Clusters[0])
+		}
+		if tc.kind == "ManagementClusterClassifier" {
+			for _, reports := range [][]*unstructured.Unstructured{nil, {report}} {
+				counts := CountClassifications([]*unstructured.Unstructured{page}, reports, IndexObjects([]*unstructured.Unstructured{c}), false)["test"]
+				if !counts.Failed || counts.Problems != 0 || counts.Matched != len(reports) {
+					t.Fatalf("management failure: %+v", counts)
+				}
+			}
+		} else {
+			counts := CountClassifications([]*unstructured.Unstructured{page}, []*unstructured.Unstructured{report}, nil, false)["test"]
+			if (counts.Problems > 0) != (tc.state == "Failed") || (counts.Matched > 0) != strings.Contains(tc.spec, "true") {
+				t.Errorf("attention for %s: %+v", tc.state, counts)
+			}
+		}
+	}
+}
+
+func TestSveltosReportLimit(t *testing.T) {
+	page := targetingObject(t, ClusterGroup, "Classifier", "base", `{}`)
+	var reports, clusters []*unstructured.Unstructured
+	for n := 0; n <= detailLimit; n++ {
+		name := fmt.Sprintf("edge-%03d", n)
+		status := `{"deploymentStatus":"Provisioned"}`
+		if n == detailLimit {
+			status = `{"deploymentStatus":"Failed","failureMessage":"cannot reach cluster"}`
+		}
+		reports = append(reports, targetingObject(t, ClusterGroup, "ClassifierReport", "blue/"+name, `{"spec":{"classifierName":"base","clusterName":"`+name+`","clusterNamespace":"blue","clusterType":"Sveltos","match":false},"status":`+status+`}`))
+		clusters = append(clusters, registeredCluster(t, "blue/"+name, `{}`, `{}`))
+	}
+	out := Classify(page, reports, nil, IndexObjects(clusters), false)
+	if out.OmittedClusters != 1 || len(out.Clusters) != detailLimit || out.Clusters[0].Reason != "cannot reach cluster" {
+		t.Fatal("failure lost beyond the report limit")
+	}
+}
+
+func TestSveltosSelection(t *testing.T) {
+	page := targetingObject(t, ClusterGroup, "Set", "blue/wave", `{"spec":{"clusterSelector":{"matchLabels":{"tier":"edge"}},"clusterRefs":[{"name":"a"}]},"status":{"matchingClusterRefs":[{"name":"a"},{"name":"b"},{"name":"c"}],"selectedClusterRefs":[{"name":"a"}]}}`)
+	p := targetingObject(t, ConfigGroup, "Profile", "blue/apps", `{"spec":{"setRefs":["wave"]}}`)
+	a := registeredCluster(t, "blue/a", `{}`, `{}`)
+	b := registeredCluster(t, "blue/b", `{"tier":"edge"}`, `{}`)
+	c := registeredCluster(t, "blue/c", `{"tier":"edge"}`, `{"connectionStatus":"Down"}`)
+	clusters := IndexObjects([]*unstructured.Unstructured{a, b, c})
+	out := ExplainSelection(page, clusters, []*unstructured.Unstructured{p}, nil, false, false)
+	if len(out.Profiles) != 1 || len(out.Clusters) != 3 || !strings.Contains(out.LimitReason, "maxReplicas") {
+		t.Fatalf("missing limit: %+v", out)
+	}
+	page.Object["spec"].(map[string]any)["maxReplicas"] = int64(1)
+	out = ExplainSelection(page, clusters, nil, nil, false, true)
+	if !out.ProfilesIncomplete || out.Selected != 1 || out.Clusters[0].State != "Selected" || !strings.Contains(out.LimitReason, "limit") || !strings.Contains(out.Clusters[2].Reason, "connection") {
+		t.Fatalf("limited: %+v", out)
+	}
+	delete(clusters, objectRef(a))
+	out = ExplainSelection(page, clusters, nil, nil, true, false)
+	if out.Selected != 1 || out.Blocker != "" || len(out.Clusters) != 3 || out.Clusters[0].Cluster.Name != "a" || !strings.Contains(out.LimitReason, "limit") {
+		t.Fatalf("unreadable: %+v", out)
+	}
+	read := ReadCoverage{"sveltosclusters": {"blue": true}}
+	out = ExplainSelection(page, clusters, nil, read, false, false)
+	if out.Blocker == "" || out.Selected != 1 || out.ClustersIncomplete {
+		t.Fatalf("deleted: %+v", out)
+	}
+}
+
+func TestRepeatedSelectionUsesCapacity(t *testing.T) {
+	page := targetingObject(t, ClusterGroup, "Set", "blue/wave", `{"spec":{"clusterSelector":{"matchLabels":{"tier":"edge"}},"clusterRefs":[{"name":"a"}]},"status":{"matchingClusterRefs":[{"name":"a"},{"name":"a"},{"name":"b"}],"selectedClusterRefs":[{"name":"a"},{"name":"a"}]}}`)
+	page.Object["spec"].(map[string]any)["maxReplicas"] = int64(2)
+	a := registeredCluster(t, "blue/a", `{"tier":"edge"}`, `{}`)
+	b := registeredCluster(t, "blue/b", `{"tier":"edge"}`, `{}`)
+	out := ExplainSelection(page, IndexObjects([]*unstructured.Unstructured{a, b}), nil, nil, false, false)
+	if out.Selected != 2 || len(out.Clusters) != 2 || !strings.Contains(out.LimitReason, "Repeated") || !strings.Contains(parseSet(page).exclusion(objectRef(b), b), "limit of 2") {
+		t.Fatalf("duplicate selection: %+v", out)
+	}
+}
+
+func TestSetSelectionEvidence(t *testing.T) {
+	page := targetingObject(t, ClusterGroup, "ClusterSet", "wave", `{"spec":{"maxReplicas":2,"clusterSelector":{"matchLabels":{"tier":"edge"}},"clusterRefs":[{"kind":"Cluster","namespace":"blue","name":"gone"}]},"status":{"selectedClusterRefs":[{"name":"old","namespace":"blue"}]}}`)
+	unready := registeredCluster(t, "blue/new", `{"tier":"edge"}`, `{"ready":false}`)
+	paused := registeredCluster(t, "blue/pause", `{"tier":"edge"}`, `{"ready":true}`)
+	paused.Object["spec"] = map[string]any{"paused": true}
+	rows := ExplainSelection(page, IndexObjects([]*unstructured.Unstructured{paused, unready}), nil, allNamespaces("clusters", "sveltosclusters"), false, false)
+	if rows.Blocker != "" || len(rows.Clusters) != 4 || rows.Clusters[0].Cluster.Name != "old" || rows.Clusters[2].State != "Waiting" || rows.Clusters[3].State != "Waiting" {
+		t.Fatalf("selector-only deletion or missing Cluster API reference blocked selection: %+v", rows.Clusters)
+	}
+	if rows.Clusters[3].Reason != "Labels match, but Sveltos hasn’t added it." || !strings.Contains(rows.Clusters[2].Reason, "isn’t ready") {
+		t.Fatal(rows.Clusters)
+	}
+	profile := profileRules{sets: []setRules{parseSet(page)}}
+	_, gaps, _ := profile.check(objectRef(paused), paused)
+	if len(gaps) != 1 || gaps[0] != "ClusterSet wave hasn’t selected it." {
+		t.Fatal(gaps)
+	}
+}
+
+func TestClassifierEmptyLabelAndReportScope(t *testing.T) {
+	owner := targetingObject(t, ClusterGroup, "Classifier", "flag", `{"spec":{"classifierLabels":[{"key":"active","value":""}]}}`)
+	cluster := registeredCluster(t, "blue/edge", `{"active":""}`, `{}`)
+	report := targetingObject(t, ClusterGroup, "ClassifierReport", "blue/item", `{"spec":{"classifierName":"flag","clusterName":"edge","clusterNamespace":"blue","clusterType":"Sveltos","match":true},"status":{"deploymentStatus":"Provisioned","managedLabels":["active"]}}`)
+	reports := []*unstructured.Unstructured{report}
+	indexed := IndexObjects([]*unstructured.Unstructured{owner})
+	facts := Classify(cluster, reports, indexed, nil, false)
+	if len(facts.Labels) != 1 || facts.Labels[0].Current == nil || facts.Labels[0].Expected != nil {
+		t.Fatal(facts)
+	}
+	cluster.SetLabels(nil)
+	facts = Classify(cluster, reports, indexed, nil, false)
+	if len(facts.Labels) != 1 || facts.Labels[0].Current != nil || facts.Labels[0].Expected == nil || *facts.Labels[0].Expected != "" {
+		t.Fatal(facts)
+	}
+	report.SetNamespace("other")
+	result := Classify(owner, reports, nil, IndexObjects([]*unstructured.Unstructured{cluster}), false)
+	if len(result.Clusters) != 0 || !result.ReportsIncomplete {
+		t.Fatal(result)
+	}
+}

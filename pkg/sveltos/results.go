@@ -84,6 +84,11 @@ type Result struct {
 var clusterGroups = map[string]string{"SveltosCluster": ClusterGroup, "Cluster": "cluster.x-k8s.io"}
 
 func clusterSet(profile *unstructured.Unstructured, path ...string) sets.Set[resourceid.Ref] {
+	refs, _ := clusterRefs(profile, path...)
+	return refs
+}
+
+func clusterRefs(profile *unstructured.Unstructured, path ...string) (sets.Set[resourceid.Ref], int) {
 	raw, _, _ := unstructured.NestedFieldNoCopy(profile.Object, path...)
 	refs, _ := raw.([]any)
 	out := sets.New[resourceid.Ref]()
@@ -96,7 +101,7 @@ func clusterSet(profile *unstructured.Unstructured, path ...string) sets.Set[res
 		}
 		out.Insert(resourceid.NewRef(clusterGroups[kind], kind, cmp.Or(ns, profile.GetNamespace()), stringField(ref, "name")))
 	}
-	return out
+	return out, len(refs)
 }
 
 // A new pass can rebuild both lists without changing the profile. Equality

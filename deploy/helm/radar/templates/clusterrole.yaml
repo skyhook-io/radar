@@ -781,7 +781,7 @@ rules:
     resources: ["clusterprofiles", "profiles", "clustersummaries"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["lib.projectsveltos.io"]
-    resources: ["sveltosclusters", "sets", "clustersets"]
+    resources: ["sveltosclusters", "sets", "clustersets", "classifiers", "managementclusterclassifiers", "classifierreports", "managementclusterclassifierreports"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.tekton }}

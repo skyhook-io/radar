@@ -95,27 +95,47 @@ type setRules struct {
 	reqs                 labels.Requirements
 	invalid              bool
 	listed, pool, chosen sets.Set[resourceid.Ref]
+	selected             int
 	limit                int64
+	blocker              string
 }
 
 // A label gap outweighs everything that can clear without editing the cluster or the profile.
 const labelGap = 3
 
-// gaps says why the set hasn't selected the cluster and how far off it is.
-func (s setRules) gaps(ref resourceid.Ref, c *unstructured.Unstructured) (gaps []string, distance int) {
+func (s setRules) exclusion(ref resourceid.Ref, c *unstructured.Unstructured) string {
+	if s.chosen.Has(ref) {
+		return ""
+	}
+	switch {
+	case s.blocker != "" && s.considers(ref):
+		return "can’t update its selection until " + s.blocker + " is removed from the list or registered."
+	case !s.considers(ref):
+		return ""
+	case s.limit == 0:
+		return "selects no clusters because maxReplicas is 0 or missing."
+	case c != nil && connectionDown(c):
+		return "matches it, but skips it while its connection is down."
+	case int64(s.selected) >= s.limit:
+		return fmt.Sprintf("matches it, but is at its limit of %d.", s.limit)
+	case c == nil:
+		return ""
+	default:
+		return "hasn’t selected it."
+	}
+}
+
+func connectionDown(c *unstructured.Unstructured) bool {
 	connection, _, _ := unstructured.NestedString(c.Object, "status", "connectionStatus")
-	down, full := connection == "Down", int64(len(s.chosen)) >= s.limit
+	return c.GetKind() == "SveltosCluster" && connection == "Down"
+}
+
+func (s setRules) gaps(ref resourceid.Ref, c *unstructured.Unstructured) (gaps []string, distance int) {
 	switch {
 	case s.invalid:
 		return []string{s.title + " has an invalid selector."}, math.MaxInt
-	case s.considers(ref) && s.limit == 0:
-		return []string{s.title + " selects no clusters because maxReplicas is 0 or missing."}, 1
-	case s.considers(ref) && down:
-		return []string{s.title + " matches it, but skips it while its connection is down."}, 1
-	case s.considers(ref) && full:
-		return []string{fmt.Sprintf("%s matches it, but is at its limit of %d.", s.title, s.limit)}, 1
 	case s.considers(ref):
-		return []string{s.title + " hasn’t selected it."}, 1
+		return []string{s.title + " " + s.exclusion(ref, c)}, 1
 	case len(s.reqs) == 0:
 		return []string{s.title + " doesn’t list this cluster."}, math.MaxInt
 	}
@@ -123,7 +143,7 @@ func (s setRules) gaps(ref resourceid.Ref, c *unstructured.Unstructured) (gaps [
 		gaps = append(gaps, s.title+": l"+gap[1:])
 	}
 	distance = labelGap * len(gaps)
-	if down || full {
+	if connectionDown(c) || int64(s.selected) >= s.limit {
 		distance++
 	}
 	if notReady(c) != "" {
@@ -240,13 +260,19 @@ func (coverage ReadCoverage) readable(kind, ns string) bool {
 	return read[""] || read[ns]
 }
 
-func (t Targeting) parseSets() map[resourceid.Ref]setRules {
+func parseSet(set *unstructured.Unstructured) setRules {
+	reqs, err := selectorRequirements(set)
+	limit, _, _ := unstructured.NestedInt64(set.Object, "spec", "maxReplicas")
+	// Selector and explicit matches can occupy two slots for the same cluster.
+	chosen, selected := clusterRefs(set, "status", "selectedClusterRefs")
+	return setRules{title: set.GetKind() + " " + set.GetName(), reqs: reqs, invalid: err != nil, limit: limit, listed: clusterSet(set, "spec", "clusterRefs"),
+		pool: clusterSet(set, "status", "matchingClusterRefs"), chosen: chosen, selected: selected}
+}
+
+func (t Targeting) parseSets(clusters map[resourceid.Ref]*unstructured.Unstructured) map[resourceid.Ref]setRules {
 	out := map[resourceid.Ref]setRules{}
 	for key, set := range t.Sets {
-		reqs, err := selectorRequirements(set)
-		limit, _, _ := unstructured.NestedInt64(set.Object, "spec", "maxReplicas")
-		out[key] = setRules{title: key.Kind + " " + key.Name, reqs: reqs, invalid: err != nil, limit: limit, listed: clusterSet(set, "spec", "clusterRefs"),
-			pool: clusterSet(set, "status", "matchingClusterRefs"), chosen: clusterSet(set, "status", "selectedClusterRefs")}
+		out[key] = parseSet(set).withCoverage(clusters, t.Read)
 	}
 	return out
 }
@@ -306,7 +332,7 @@ func dependents(page resourceid.Ref, profiles map[types.UID]*unstructured.Unstru
 func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profiles map[types.UID]*unstructured.Unstructured, clusters map[resourceid.Ref]*unstructured.Unstructured) {
 	ns := page.GetNamespace()
 	pageRef := resourceid.NewRef(resourceid.GroupFromAPIVersion(page.GetAPIVersion()), page.GetKind(), ns, page.GetName())
-	parsed, required := t.parseSets(), dependents(pageRef, profiles)
+	parsed, required := t.parseSets(clusters), dependents(pageRef, profiles)
 	shown := map[resourceid.Ref][]*Result{}
 	for i := range out.Rows {
 		if row := &out.Rows[i]; row.State != "No access" {

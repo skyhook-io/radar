@@ -11,7 +11,8 @@ import { SVELTOS_CLUSTER_GROUP, sveltosLevel } from '../../gitops/sveltos-displa
 import { LabelSelectorDisplay, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { managedClusterPaused, dryRun, SVELTOS_CONFIG_GROUP, summaryOwner, syncModeLabel } from '../resource-utils-sveltos'
-import { ReportLink, ClusterList, SveltosClusterSetRenderer } from './SveltosExtraRenderers'
+import { ClassifierDetails, ClusterLabels, SetDetails } from './SveltosClassification'
+import { ReportLink, ClusterList } from './SveltosExtraRenderers'
 import { Configuration, Installed, installationWarning, installations, type Inventory } from './SveltosInstalled'
 import { ReportRows } from './SveltosReport'
 
@@ -25,7 +26,8 @@ export interface SveltosProps {
 
 export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosProps) {
   if (data.kind === 'ClusterConfiguration') return <Configuration data={data} onNavigate={onNavigate} />
-  if (data.kind === 'Set' || data.kind === 'ClusterSet') return <SveltosClusterSetRenderer data={data} onNavigate={onNavigate} />
+  if (data.kind === 'Set' || data.kind === 'ClusterSet') return <SetDetails data={data} facts={facts} onNavigate={onNavigate} />
+  if (data.kind === 'Classifier' || data.kind === 'ManagementClusterClassifier') return <ClassifierDetails data={data} facts={facts} onNavigate={onNavigate} />
   const report = data.kind === 'ClusterReport'
   const { spec = {}, status = {}, metadata } = data
   if (report || (facts && data.kind === 'ClusterSummary')) {
@@ -61,7 +63,10 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
     </>
   }
   if (!facts) return null
-  if (data.kind === 'Cluster') return facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} inventory={inventory} results={facts.results} onNavigate={onNavigate} />
+  if (data.kind === 'Cluster') return <>
+    <ClusterLabels data={data} facts={facts} onNavigate={onNavigate} />
+    {facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} inventory={inventory} results={facts.results} onNavigate={onNavigate} />}
+  </>
   if (data.kind === 'SveltosCluster') {
     return <>
       <Section title="Cluster registration" icon={Server}>
@@ -77,6 +82,7 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
           {spec.pullMode && <Property label="Last agent report" value={<TimeValue timestamp={status.agentLastReportTime} fallback="Not reported" />} />}
         </PropertyList>
       </Section>
+      <ClusterLabels data={data} facts={facts} onNavigate={onNavigate} />
       {facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} inventory={inventory} results={facts.results} onNavigate={onNavigate} />}
     </>
   }
