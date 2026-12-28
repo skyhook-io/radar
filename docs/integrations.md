@@ -1151,6 +1151,16 @@ come from Sveltos, so a paused profile can keep an old one; Radar says when the
 rules disagree with it. “No matches recorded” can also mean Sveltos hasn't
 evaluated the profile yet.
 
+In the resource API, a cluster's page also says which Helm releases each profile
+manages there: a row in `sveltos.results.rows` carries `syncMode` and
+`"releases": [{"namespace":"shop","name":"catalog"}]`. They are the releases its
+ClusterSummary lists as `Managing` in `status.helmReleaseSummaries`. A release
+stays listed when an upgrade fails, because the profile still manages it, and in a
+dry run, which leaves the earlier list alone. Radar leaves out a release that the
+same summary also reports in `Conflict`, and every release once the profile stops
+matching, its charts are being removed or the summary is being deleted. Profile
+pages don't carry the field.
+
 With an update limit, a cluster holds its rollout slot until delivery succeeds
 or the cluster is paused. A failing cluster can therefore stop the others.
 Radar shows the progress while clusters are waiting, and warns when every slot
@@ -1306,7 +1316,17 @@ On a delivered resource, **Tracked by** names the profile from the object's anno
 change, open the profile on the management cluster and update the manifest or configuration it uses.
 When managers disagree, hover to compare the annotations with the managers' status lists.
 If Radar can read a matching profile here, select the chip to inspect it.
-The profile usually lives on the management cluster. Radar checks only the current cluster.
+Standalone Radar checks only the current cluster.
+
+In Radar Hub, the chip links to the profile on its management cluster and names that
+cluster, and the edit warning links there too. Hover to see how delivery stands.
+**Managed by** means the profile keeps delivering here and its last delivery
+succeeded. Otherwise the chip stays **Tracked by**. Pods and ReplicaSets add
+**via Deployment** when their Deployment names the profile. An object from a chart
+keeps its Helm link and shows the profile that manages the release beside it. If
+profiles on two management clusters match, Radar links both. No link can mean the
+viewer can't read the profile's delivery results, or Hub couldn't tell which cluster
+this is.
 
 | Delivery | What Radar shows |
 |---|---|
@@ -1329,8 +1349,8 @@ cluster, and count each matching row once:
   match the profile's kind and name, unless `deploymentType` is `Local`: the workload was delivered to the cluster
   that answered. A Profile only reaches clusters in its own namespace, so its name is enough.
 - **Helm charts:** on the managed cluster, match `releaseNamespace` and `releaseName` in `owners.helm` to a release
-  that the profile's ClusterSummary lists as `Managing` in `status.helmReleaseSummaries`. In `Conflict`, another
-  profile manages the release. Sveltos updates this list only when it deploys, so it can be out of date, for example
+  that the profile's ClusterSummary lists as `Managing` in `status.helmReleaseSummaries`. If the same summary also
+  records `Conflict` for that release, another profile manages it. Sveltos updates this list only when it deploys, so it can be out of date, for example
   while the profile is in dry run. If two profiles list a release as `Managing`, credit neither.
 
 If a row's two owners lead to different profiles or clusters, call it ambiguous instead of counting it for both. Rows

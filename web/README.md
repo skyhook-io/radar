@@ -76,6 +76,46 @@ Host apps can override Radar's runtime behavior without passing props:
 
 Call these before mounting `<RadarApp>`.
 
+## Managers on other clusters
+
+A Sveltos profile usually lives on a management cluster and delivers to others.
+Pass `navSlots.remoteManagers` to link the resources and Helm releases on screen
+to the profiles that deliver them:
+
+```ts
+const remoteManagers = async (signal: AbortSignal): Promise<RemoteManager[]> => [{
+  ref: { group: 'config.projectsveltos.io', kind: 'Profile', namespace: 'team', name: 'baseline' },
+  clusterName: 'central',
+  href: '/clusters/central/profiles/team/baseline',
+  syncMode: 'Continuous',
+  state: 'Failed',
+  reason: 'Chart download failed.',
+  releases: [{ namespace: 'shop', name: 'catalog' }],
+}]
+```
+
+Read the page of this cluster's SveltosCluster or Cluster API Cluster on each
+management cluster, as the viewer, and return one entry per row in
+`sveltos.results.rows`:
+
+- `ref` is the row's `target`.
+- `clusterName` and `href` are the management cluster's display name and your
+  URL for the profile there. Each profile needs its own URL. Ordinary clicks go
+  to `navSlots.onHostNavigate` when you supply it.
+- Copy `syncMode`, `outsideMatch`, `state`, `reason` and `releases` unchanged,
+  and leave out what the row leaves out. Radar decides which rows count, so
+  don't filter them.
+
+Pass the signal on to your reads. If one management cluster can't answer, return
+what the others said. Reject only when none could.
+
+Radar asks when a page needs the answer, shares it for 30 seconds per API base,
+and asks again every minute while a page that uses it is open. Refresh on the
+Helm pages asks again too. If the first lookup fails, Radar shows what this
+cluster knows. If a later one fails, Radar keeps the last answer and says when it
+was checked. Use a separate API base per cluster, and clear or replace the query
+client when the user or organization changes.
+
 ## Fleet rightsizing
 
 An embedded host may return its cluster-scoped fleet URL from

@@ -32,6 +32,8 @@ export interface SveltosResult {
   rolloutNote?: string
   target: ResourceRef
   clusterSummary?: ResourceRef
+  syncMode?: string
+  releases?: { namespace: string; name: string }[]
   state: string
   reason?: string
   outsideMatch?: boolean

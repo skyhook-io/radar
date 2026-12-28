@@ -39,14 +39,45 @@ type Results struct {
 	Unavailable bool       `json:"unavailable,omitempty"`
 }
 
+type ManagedRelease struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+func managedReleases(status map[string]any) []ManagedRelease {
+	managing := sets.New[ManagedRelease]()
+	conflicts := sets.New[ManagedRelease]()
+	items, _ := status["helmReleaseSummaries"].([]any)
+	for _, item := range items {
+		entry, _ := item.(map[string]any)
+		ns, name := stringField(entry, "releaseNamespace"), stringField(entry, "releaseName")
+		if ns == "" || name == "" {
+			continue
+		}
+		release := ManagedRelease{Namespace: ns, Name: name}
+		switch entry["status"] {
+		case "Managing":
+			managing.Insert(release)
+		case "Conflict":
+			// Sveltos can retain the previous Managing entry after losing a release.
+			conflicts.Insert(release)
+		}
+	}
+	return slices.SortedFunc(maps.Keys(managing.Difference(conflicts)), func(a, b ManagedRelease) int {
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	})
+}
+
 type Result struct {
-	MatchReason    string          `json:"matchReason,omitempty"`
-	RolloutNote    string          `json:"rolloutNote,omitempty"`
-	Target         resourceid.Ref  `json:"target"`
-	ClusterSummary *resourceid.Ref `json:"clusterSummary,omitempty"`
-	State          string          `json:"state"`
-	Reason         string          `json:"reason,omitempty"`
-	OutsideMatch   bool            `json:"outsideMatch,omitempty"`
+	MatchReason    string           `json:"matchReason,omitempty"`
+	RolloutNote    string           `json:"rolloutNote,omitempty"`
+	Target         resourceid.Ref   `json:"target"`
+	ClusterSummary *resourceid.Ref  `json:"clusterSummary,omitempty"`
+	SyncMode       string           `json:"syncMode,omitempty"`
+	Releases       []ManagedRelease `json:"releases,omitempty"`
+	State          string           `json:"state"`
+	Reason         string           `json:"reason,omitempty"`
+	OutsideMatch   bool             `json:"outsideMatch,omitempty"`
 }
 
 var clusterGroups = map[string]string{"SveltosCluster": ClusterGroup, "Cluster": "cluster.x-k8s.io"}
@@ -403,11 +434,19 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		row.OutsideMatch = !matched
 		status, _ := u.Object["status"].(map[string]any)
 		facts := DescribeObject(u)
+		mode, _, _ := unstructured.NestedString(spec, "clusterProfileSpec", "syncMode")
+		if reverse {
+			row.SyncMode = mode
+			// Sveltos can retain Managing entries through teardown.
+			if matched && u.GetDeletionTimestamp() == nil && !removingFeature(facts.Features["Helm"]) {
+				row.Releases = managedReleases(status)
+			}
+		}
 		row.State = facts.State
 		reason := facts.problem.message
 		switch row.State {
 		case "Failed":
-			if mode, _, _ := unstructured.NestedString(spec, "clusterProfileSpec", "syncMode"); mode == "DryRun" {
+			if mode == "DryRun" {
 				row.State = "Dry run failed"
 			}
 		case "Not reported":

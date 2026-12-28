@@ -17,6 +17,21 @@ The Helm list shows:
 
 When `storageNamespace` is present, use it for Helm detail/API/MCP calls. Helm stores release history there even when the chart deploys resources into another namespace. Rollback, upgrade, values preview/apply, and uninstall use the release’s recorded target namespace for objects without an explicit `metadata.namespace`, while history stays in the storage namespace. Objects with an explicit namespace retain it.
 
+## Sveltos in Radar Hub
+
+A release that a Sveltos profile manages from another cluster has a **Sveltos**
+badge in the list. Hover to see the profile, its management cluster and how
+delivery stands, and select it to open the profile. If several profiles match, it
+opens the release, which links each one.
+
+Sveltos can overwrite a direct Helm upgrade, so Radar shows the available version
+and links to the profile instead of offering the upgrade. It still offers it when
+the profile delivers only once or is in dry run. If Flux or k3s on this cluster
+manages the release, Radar shows that instead.
+
+Hub supplies these links from [Sveltos delivery results](integrations.md#resources-delivered-by-sveltos).
+The Helm API and MCP tools know only the controllers on this cluster.
+
 ## Without Access To Secrets
 
 Helm stores each release as a Secret, and Kubernetes has no metadata-only permission, so someone who can't read Secrets can't read Helm's records. The Helm list then shows what it can from objects that carry Helm's metadata, and says so in a callout above the list. It reads no Secret to do this, as the caller or as Radar. A row is a claim made by those objects, not proof of a release: nothing here can confirm that Helm installed it, and anyone who can edit an object can set the same metadata.
