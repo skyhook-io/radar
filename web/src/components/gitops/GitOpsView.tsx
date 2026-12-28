@@ -440,6 +440,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         syncError={argoSync.error?.message}
         syncRawError={argoSync.error?.rawDetail}
         syncWindow={syncDialogInsightsQ.data?.summary?.syncWindow}
+        syncWindowState={syncDialogRow?.tool === 'argo'
+          ? (syncDialogInsightsQ.isPending ? 'loading' : (syncDialogInsightsQ.isError || syncDialogInsightsQ.data?.summary?.syncWindowUnknown) ? 'unknown' : 'ready')
+          : undefined}
         onCancel={() => setSyncSelection(null)}
         onConfirm={(opts) => {
           if (!syncDialogRow || syncDialogDisabledReasons.sync) return
@@ -1079,6 +1082,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             syncError={argoSync.error?.message}
             syncRawError={argoSync.error?.rawDetail}
             syncWindow={insightsQ.data?.summary?.syncWindow}
+            syncWindowState={insightsQ.isPending ? 'loading' : (insightsQ.isError || insightsQ.data?.summary?.syncWindowUnknown) ? 'unknown' : 'ready'}
             onCancel={closeArgoSyncDialog}
             onValidationReset={() => argoResourceValidation.reset()}
             onValidate={syncDialogTarget?.scope === 'resource' ? (opts) => {
@@ -1110,6 +1114,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             pending={argoRollback.isPending}
             blockedReason={argoRollbackBlockedReason || (argoRollbackUpgrade ? radarUpgradeNoteText(argoRollbackUpgrade) : undefined)}
             syncWindow={insightsQ.data?.summary?.syncWindow}
+            syncWindowState={insightsQ.isPending ? 'loading' : (insightsQ.isError || insightsQ.data?.summary?.syncWindowUnknown) ? 'unknown' : 'ready'}
             onCancel={() => setRollbackDialog(null)}
             onConfirm={(opts) => {
               const activeDialog = rollbackDialog

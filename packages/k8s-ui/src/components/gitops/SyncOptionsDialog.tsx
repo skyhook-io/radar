@@ -10,7 +10,7 @@ export { argoSyncOptionsForRequest } from './sync-options'
 import { RawErrorDetails } from '../ui/RawErrorDetails'
 import { SEVERITY_TEXT } from '../../utils/badge-colors'
 import type { GitOpsInsightRef, GitOpsSyncWindowSummary } from '../../types/gitops-insights'
-import { formatSyncWindowNextChange } from './useSyncWindowRefresh'
+import { formatSyncWindowNextChange, formatSyncWindowTimingPhrase } from './useSyncWindowRefresh'
 
 // =============================================================================
 // SyncOptionsDialog — Argo CD Sync drawer, shared between per-cluster
@@ -76,6 +76,10 @@ export interface SyncOptionsDialogProps {
   // hold it — including dry-runs — as Running while the window holds, or start
   // immediately if the window changes) and relabels the CTA to "Submit ...".
   syncWindow?: GitOpsSyncWindowSummary | null
+  // Loading / unknown state of the sync-window policy check so dialogs opened
+  // from fleet or workload views never imply "no freeze" while checking or when
+  // the AppProject policy could not be verified.
+  syncWindowState?: 'loading' | 'unknown' | 'ready'
   onCancel: () => void
   onConfirm: (opts: ArgoSyncOpts) => void
   onValidate?: (opts: ArgoSyncOpts) => void
@@ -91,7 +95,7 @@ export interface ResourceValidationResult {
   }
 }
 
-export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevision, pinsComparedRevision, resource, disabledReason, applicationSyncOptions, pending, autoSyncEnabled, validationPending, operationInProgress, validationResult, validationError, validationRawError, syncError, syncRawError, syncWindow, onCancel, onConfirm, onValidate, onValidationReset }: SyncOptionsDialogProps) {
+export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevision, pinsComparedRevision, resource, disabledReason, applicationSyncOptions, pending, autoSyncEnabled, validationPending, operationInProgress, validationResult, validationError, validationRawError, syncError, syncRawError, syncWindow, syncWindowState, onCancel, onConfirm, onValidate, onValidationReset }: SyncOptionsDialogProps) {
   const titleId = useId()
   const syncOptionsUnknown = applicationSyncOptions === undefined
   const liveAppOptions = applicationSyncOptions ?? EMPTY_OPTIONS
@@ -174,6 +178,9 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
   const manualSyncWindowBlocked = !!syncWindow?.manualBlocked
   const isApplicationDryRun = dryRun && !richResourceValidation
   const syncWindowChange = manualSyncWindowBlocked ? formatSyncWindowNextChange(syncWindow?.nextChange) : null
+  const syncWindowTiming = manualSyncWindowBlocked ? formatSyncWindowTimingPhrase(syncWindow, syncWindowChange) : null
+  const syncWindowProjects = syncWindow?.blockingProjects?.length ? syncWindow.blockingProjects.join(', ') : (syncWindow?.project || 'default')
+  const syncWindowPlural = (syncWindow?.blockingProjects?.length ?? 0) > 1
   const syncLabel = manualSyncWindowBlocked
     ? (isApplicationDryRun ? 'Submit dry-run' : resource ? 'Submit resource sync' : 'Submit sync')
     : (isApplicationDryRun ? 'Run dry-run' : resource ? 'Sync resource' : 'Sync now')
@@ -279,37 +286,57 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
             </div>
           )}
         </fieldset>
+        {!manualSyncWindowBlocked && syncWindowState === 'loading' && (
+          <p role="status" className="flex items-center gap-1.5 text-xs text-theme-text-tertiary">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+            Checking AppProject sync windows…
+          </p>
+        )}
+        {!manualSyncWindowBlocked && syncWindowState === 'unknown' && (
+          <AlertBanner
+            variant="unknown"
+            className=""
+            title="Sync window status unknown"
+            message="Radar couldn't verify this project's sync policy. Argo CD may hold the submitted operation if a freeze window applies."
+          />
+        )}
         {manualSyncWindowBlocked && (
           <AlertBanner
             variant="warning"
-            className="mb-0"
-            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window appears to be blocking manual syncs'}
+            className=""
+            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window is blocking manual syncs'}
             message={
-              <>
-                {(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'AppProjects' : 'AppProject'}{' '}
-                <span className="font-medium text-theme-text-primary">{syncWindow?.blockingProjects?.length ? syncWindow.blockingProjects.join(', ') : (syncWindow?.project || 'default')}</span>{' '}
-                {syncWindow?.invalidWindow
-                  ? 'has an invalid matching sync window blocking manual syncs until fixed'
-                  : `currently ${(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'block' : 'blocks'} manual syncs`}
-                {syncWindowChange ? ` (next change ${syncWindowChange.short})` : ''}.{' '}
-                {isApplicationDryRun
-                  ? 'A dry-run still writes an operation onto the Application. Argo CD 2.11+ holds it as Running and blocks other syncs until the window opens; older controllers, or a window that changes first, can run it immediately.'
-                  : richResourceValidation
-                    ? 'Argo CD 2.11+ holds submitted syncs and Dry-run validations as Running until the window opens; older controllers, or a window that changes first, can run them immediately.'
-                    : 'Argo CD 2.11+ holds the submitted operation as Running until the window opens; older controllers, or a window that changes first, can start it immediately.'}
-              </>
+              syncWindow?.invalidWindow ? (
+                <>
+                  {syncWindowPlural ? 'AppProjects' : 'AppProject'}{' '}
+                  <span className="font-medium text-theme-text-primary">{syncWindowProjects}</span>{' '}
+                  {syncWindowPlural ? 'have' : 'has'} an invalid matching sync window with no scheduled reopening time. Submitting may leave a pending operation blocking other syncs until a project admin fixes it, or start immediately if not enforced.
+                </>
+              ) : (
+                <>
+                  {syncWindowPlural ? 'AppProjects' : 'AppProject'}{' '}
+                  <span className="font-medium text-theme-text-primary">{syncWindowProjects}</span>{' '}
+                  {syncWindowPlural ? 'block' : 'blocks'} manual syncs
+                  {syncWindowTiming ? (syncWindowTiming === 'rechecking…' ? ' (rechecking…)' : ` ${syncWindowTiming}`) : ''}.{' '}
+                  {isApplicationDryRun
+                    ? 'Even a dry run writes a pending operation that can block other syncs until the window opens, or run immediately if the window changes.'
+                    : richResourceValidation
+                      ? 'Submitting a sync or Dry-run may hold it as Running — blocking other syncs until the window opens — or run immediately if the window changes.'
+                      : 'Submitting may hold the sync as Running — blocking other syncs until it runs automatically when allowed — or start immediately if the window changes.'}
+                </>
+              )
             }
           >
             <Disclosure
               className="mt-1.5"
               chevronClassName="h-3 w-3 shrink-0"
               summaryClassName="text-[11px] font-medium text-theme-text-tertiary hover:text-theme-text-secondary"
-              summary={richResourceValidation ? 'Termination & timeout details' : 'Termination details'}
+              summary="How Argo CD handles this"
             >
               <p className="mt-1 text-[11px] leading-relaxed text-theme-text-secondary">
                 {richResourceValidation
-                  ? 'Older Argo CD versions may also hold operation termination until the window opens, and Dry-run may time out while leaving the operation pending.'
-                  : 'Older Argo CD versions may also hold operation termination until the window opens.'}
+                  ? 'Argo CD 2.11+ holds submitted syncs and Dry-run validations as Running until syncing is allowed. Older controllers may run them immediately or hold operation termination, and Dry-run may time out while leaving the operation pending.'
+                  : 'Argo CD 2.11+ holds submitted operations as Running until syncing is allowed. Older controllers may execute them immediately or hold operation termination until the window opens.'}
               </p>
             </Disclosure>
           </AlertBanner>

@@ -3738,4 +3738,60 @@ func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
 			t.Fatalf("confirmed StuckDriftLoop with active full deny + missing global project must keep StuckDriftLoop + SyncWindowBlocked, got %+v", gotMissingConfirmed.Issues)
 		}
 	})
+
+	t.Run("populates SyncWindowUnknown only when policy is indeterminate and sets NextState accurately", func(t *testing.T) {
+		// Evaluated project with zero syncWindows → SyncWindowUnknown must be false!
+		emptyProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+			"spec":       map[string]any{},
+		}}
+		gotEmpty := buildAt(mkApp("Synced", "", true), nil, &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": emptyProj}}, now)
+		if gotEmpty.Summary.SyncWindow != nil || gotEmpty.Summary.SyncWindowUnknown {
+			t.Fatalf("evaluated project with no windows must leave SyncWindow=nil and SyncWindowUnknown=false, got %+v", gotEmpty.Summary)
+		}
+
+		// Indeterminate policy (missing AppProject / global config denied) → SyncWindowUnknown must be true!
+		gotMissingProj := buildAt(mkApp("Synced", "", true), nil, &fakeAppProjectResolver{}, now)
+		if gotMissingProj.Summary.SyncWindow != nil || !gotMissingProj.Summary.SyncWindowUnknown {
+			t.Fatalf("indeterminate policy must set SyncWindowUnknown=true, got %+v", gotMissingProj.Summary)
+		}
+
+		// Active full deny ending in allow → NextState="allow".
+		gotAllow := buildAt(mkApp("OutOfSync", "", true), nil, &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)}}, now)
+		if gotAllow.Summary.SyncWindow == nil || gotAllow.Summary.SyncWindow.NextState != "allow" || gotAllow.Summary.SyncWindowUnknown {
+			t.Fatalf("expected NextState=allow and SyncWindowUnknown=false, got %+v", gotAllow.Summary)
+		}
+
+		// Active full deny transitioning to manual-only → NextState="manual_only".
+		overlapProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+			"spec": map[string]any{"syncWindows": []any{
+				map[string]any{"kind": "deny", "schedule": "0 10 * * *", "duration": "2h", "applications": []any{"billing"}, "manualSync": false},
+				map[string]any{"kind": "deny", "schedule": "0 10 * * *", "duration": "7h", "applications": []any{"billing"}, "manualSync": true},
+			}},
+		}}
+		gotManualOnly := buildAt(mkApp("OutOfSync", "", true), nil, &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": overlapProj}}, now)
+		if gotManualOnly.Summary.SyncWindow == nil || gotManualOnly.Summary.SyncWindow.NextState != "manual_only" {
+			t.Fatalf("expected NextState=manual_only, got %+v", gotManualOnly.Summary.SyncWindow)
+		}
+
+		// Active manual-only deny transitioning to stricter full deny → NextState="deny".
+		stricterProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+			"spec": map[string]any{"syncWindows": []any{
+				map[string]any{"kind": "deny", "schedule": "0 10 * * *", "duration": "7h", "applications": []any{"billing"}, "manualSync": true},
+				map[string]any{"kind": "deny", "schedule": "0 12 * * *", "duration": "2h", "applications": []any{"billing"}, "manualSync": false},
+			}},
+		}}
+		gotDeny := buildAt(mkApp("OutOfSync", "", true), nil, &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": stricterProj}}, now)
+		if gotDeny.Summary.SyncWindow == nil || gotDeny.Summary.SyncWindow.NextState != "deny" {
+			t.Fatalf("expected NextState=deny, got %+v", gotDeny.Summary.SyncWindow)
+		}
+	})
 }

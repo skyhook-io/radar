@@ -670,6 +670,9 @@ function useActionsBarProps(
     argoSyncDialog: {
       pinsComparedRevision: argoInheritanceSupport === 'supported',
       syncWindow: argoSyncInsightsQ.data?.summary?.syncWindow,
+      syncWindowState: isArgoApplication
+        ? (argoSyncInsightsQ.isPending ? 'loading' : (argoSyncInsightsQ.isError || argoSyncInsightsQ.data?.summary?.syncWindowUnknown) ? 'unknown' : 'ready')
+        : undefined,
       onOpenChange: setArgoSyncDialogOpen,
     },
     onArgoRefresh: (params: Parameters<typeof argoRefreshMutation.mutate>[0]) =>

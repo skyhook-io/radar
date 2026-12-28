@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitOpsSyncWindowSummary } from '../../types/gitops-insights'
-import { formatSyncWindowNextChange, useSyncWindowRefresh } from './useSyncWindowRefresh'
+import { formatSyncWindowNextChange, formatSyncWindowTimingPhrase, useSyncWindowRefresh } from './useSyncWindowRefresh'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -208,5 +208,27 @@ describe('formatSyncWindowNextChange', () => {
     const now = Date.parse('2026-06-01T15:00:00Z')
     const out = formatSyncWindowNextChange('2026-06-01T15:59:30Z', now)
     expect(out?.short).toMatch(/^in 1h \(.+\)$/)
+  })
+
+  it('marks overdue timestamps (>5s past) as rechecking instead of shortly', () => {
+    const now = Date.parse('2026-06-01T15:00:10Z')
+    const out = formatSyncWindowNextChange('2026-06-01T15:00:00Z', now)
+    expect(out?.isOverdue).toBe(true)
+    expect(out?.short).toBe('rechecking…')
+    expect(out?.relative).toBe('rechecking')
+  })
+})
+
+describe('formatSyncWindowTimingPhrase', () => {
+  it('uses explicit transition labels without nested parentheses', () => {
+    const now = Date.parse('2026-06-01T15:00:00Z')
+    const future = formatSyncWindowNextChange('2026-06-01T17:15:00Z', now)
+    expect(formatSyncWindowTimingPhrase({ manualBlocked: true, nextState: 'allow' }, future)).toMatch(/^until .+ \(in 2h 15m\)$/)
+    expect(formatSyncWindowTimingPhrase({ manualBlocked: true, nextState: 'manual_only' }, future)).toMatch(/^manual opens .+ \(in 2h 15m\)$/)
+    expect(formatSyncWindowTimingPhrase({ manualBlocked: false, nextState: 'deny' }, future)).toMatch(/^manual closes .+ \(in 2h 15m\)$/)
+    expect(formatSyncWindowTimingPhrase({ manualBlocked: true }, future)).toMatch(/^changes .+ \(in 2h 15m\)$/)
+
+    const overdue = formatSyncWindowNextChange('2026-06-01T14:59:00Z', now)
+    expect(formatSyncWindowTimingPhrase({ manualBlocked: true, nextState: 'allow' }, overdue)).toBe('rechecking…')
   })
 })

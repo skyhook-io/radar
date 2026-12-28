@@ -110,6 +110,12 @@ type Summary struct {
 	// least one matching window. Nil means unknown, RBAC-denied, Flux, older
 	// Radar, or no matching windows — never assume nil means "allowed".
 	SyncWindow *SyncWindowSummary `json:"syncWindow,omitempty"`
+	// SyncWindowUnknown is true for an Argo CD Application when Radar could not
+	// verify its governing AppProject sync-window policy (e.g. RBAC denial,
+	// unready cache, missing controllerNamespace, or ambiguous destination
+	// selector). False/omitted when policy was evaluated (including when no
+	// matching sync windows exist).
+	SyncWindowUnknown bool `json:"syncWindowUnknown,omitempty"`
 	// SyncWindowRecheckAt is an optional RFC3339Nano UTC refresh hint populated
 	// only when SyncWindow is nil (overall policy currently indeterminate) yet a
 	// readable AppProject defines an upcoming full-deny window that will settle
@@ -136,7 +142,11 @@ type SyncWindowSummary struct {
 	ManualBlocked    bool     `json:"manualBlocked,omitempty"`
 	InvalidWindow    bool     `json:"invalidWindow,omitempty"`
 	NextChange       string   `json:"nextChange,omitempty"`
-	RecheckAt        string   `json:"recheckAt,omitempty"`
+	// NextState names the verified sync permission state beginning at NextChange:
+	// "allow" (auto+manual allowed), "manual_only" (auto blocked, manual allowed),
+	// or "deny" (both auto and manual blocked). Omitted when NextChange is empty.
+	NextState string `json:"nextState,omitempty"`
+	RecheckAt string `json:"recheckAt,omitempty"`
 }
 
 // IgnoredDifferencesSummary is the comparison-coverage disclosure for an Argo
@@ -539,8 +549,17 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 	}
 	if sw.Evaluated && sw.HasMatchingWindows {
 		nextChange := ""
+		nextState := ""
 		if !sw.NextChange.IsZero() {
 			nextChange = sw.NextChange.UTC().Format(time.RFC3339Nano)
+			switch {
+			case sw.NextAutoAllowed:
+				nextState = "allow"
+			case sw.NextManualAllowed:
+				nextState = "manual_only"
+			default:
+				nextState = "deny"
+			}
 		}
 		recheckAt := ""
 		if nextChange == "" && !sw.RecheckAt.IsZero() {
@@ -553,10 +572,14 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 			ManualBlocked:    !sw.ManualAllowed,
 			InvalidWindow:    sw.InvalidWindowError != "",
 			NextChange:       nextChange,
+			NextState:        nextState,
 			RecheckAt:        recheckAt,
 		}
-	} else if !sw.Evaluated && !sw.RecheckAt.IsZero() {
-		out.Summary.SyncWindowRecheckAt = sw.RecheckAt.UTC().Format(time.RFC3339Nano)
+	} else if tool == gitops.ToolArgoCD && root.GetKind() == "Application" && !sw.Evaluated {
+		out.Summary.SyncWindowUnknown = true
+		if !sw.RecheckAt.IsZero() {
+			out.Summary.SyncWindowRecheckAt = sw.RecheckAt.UTC().Format(time.RFC3339Nano)
+		}
 	}
 	if tool == gitops.ToolFluxCD {
 		applyFluxChain(&out.Summary, root, resourceTree)

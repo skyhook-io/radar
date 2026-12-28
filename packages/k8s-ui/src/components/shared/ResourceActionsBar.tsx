@@ -225,6 +225,7 @@ interface ResourceActionsBarProps {
   argoSyncDialog?: {
     pinsComparedRevision: boolean
     syncWindow?: GitOpsSyncWindowSummary | null
+    syncWindowState?: 'loading' | 'unknown' | 'ready'
     onOpenChange?: (open: boolean) => void
   }
   onArgoRefresh?: (params: { namespace: string; name: string; hard: boolean }) => void
@@ -1388,6 +1389,7 @@ function ArgoActions({ disabledReasons, resource, data, onSync, isSyncing, syncD
   syncDialog?: {
     pinsComparedRevision: boolean
     syncWindow?: GitOpsSyncWindowSummary | null
+    syncWindowState?: 'loading' | 'unknown' | 'ready'
     onOpenChange?: (open: boolean) => void
   }
   onRefresh?: (params: { namespace: string; name: string; hard: boolean }) => void; isRefreshing?: boolean
@@ -1471,6 +1473,7 @@ function ArgoActions({ disabledReasons, resource, data, onSync, isSyncing, syncD
           syncError={syncError?.message}
           syncRawError={syncError?.rawDetail}
           syncWindow={syncDialog.syncWindow}
+          syncWindowState={syncDialog.syncWindowState}
           disabledReason={disabledReasons?.sync}
           onCancel={() => setSyncSelection(null)}
           onConfirm={(opts) => {

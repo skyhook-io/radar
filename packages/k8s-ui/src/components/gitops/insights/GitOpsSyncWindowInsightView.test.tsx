@@ -98,13 +98,41 @@ describe('sync-window insights', () => {
       clone.querySelectorAll('[inert]').forEach((el) => el.remove())
       return clone.textContent ?? ''
     }
-    expect(visibleDialogText()).toContain('Sync window appears to be blocking manual syncs')
-    expect(visibleDialogText()).toContain('Argo CD 2.11+')
-    expect(visibleDialogText()).toContain('can start it immediately')
-    expect(document.body.textContent).toContain('Termination details')
-    expect(document.body.textContent).toContain('Older Argo CD versions')
+    expect(visibleDialogText()).toContain('Sync window is blocking manual syncs')
+    expect(visibleDialogText()).not.toContain('Argo CD 2.11+')
+    expect(visibleDialogText()).toContain('start immediately if the window changes')
+    expect(document.body.textContent).toContain('How Argo CD handles this')
+    expect(document.body.textContent).toContain('Argo CD 2.11+ holds submitted operations as Running')
     expect(visibleDialogText()).toContain('Submit sync')
     expect(visibleDialogText()).not.toContain('Queue sync')
+
+    // Loading and unknown sync-window states give honest feedback before policy resolves.
+    await act(async () => {
+      root.render(
+        <SyncOptionsDialog
+          open
+          appLabel="argocd/billing"
+          syncWindowState="loading"
+          onCancel={() => {}}
+          onConfirm={() => {}}
+        />,
+      )
+    })
+    expect(visibleDialogText()).toContain('Checking AppProject sync windows…')
+
+    await act(async () => {
+      root.render(
+        <SyncOptionsDialog
+          open
+          appLabel="argocd/billing"
+          syncWindowState="unknown"
+          onCancel={() => {}}
+          onConfirm={() => {}}
+        />,
+      )
+    })
+    expect(visibleDialogText()).toContain('Sync window status unknown')
+    expect(visibleDialogText()).toContain("Radar couldn't verify this project's sync policy")
 
     // Inherited global blockingProjects names the owning global project(s) accurately.
     await act(async () => {
@@ -118,9 +146,9 @@ describe('sync-window insights', () => {
         />,
       )
     })
-    expect(document.body.textContent).toContain('AppProjects global-freeze, team-a currently block manual syncs')
+    expect(document.body.textContent).toContain('AppProjects global-freeze, team-a block manual syncs')
 
-    // Invalid inherited window explains configuration repair and names owning global project.
+    // Invalid inherited window explains configuration repair with no false reopening time.
     await act(async () => {
       root.render(
         <SyncOptionsDialog
@@ -133,7 +161,7 @@ describe('sync-window insights', () => {
       )
     })
     expect(document.body.textContent).toContain('Invalid sync window is blocking manual syncs')
-    expect(document.body.textContent).toContain('AppProject global-broken has an invalid matching sync window')
+    expect(document.body.textContent).toContain('AppProject global-broken has an invalid matching sync window with no scheduled reopening time')
 
     // Restore single-project window for the dry-run toggle check below.
     await act(async () => {
@@ -153,8 +181,8 @@ describe('sync-window insights', () => {
       .find((l) => l.textContent?.startsWith('Dry run'))!
       .querySelector('input')!
     await act(async () => { dryRunToggle.click() })
-    expect(visibleDialogText()).toContain('Sync window appears to be blocking manual syncs')
-    expect(visibleDialogText()).toContain('can run it immediately')
+    expect(visibleDialogText()).toContain('Sync window is blocking manual syncs')
+    expect(visibleDialogText()).toContain('run immediately if the window changes')
     expect(visibleDialogText()).toContain('Submit dry-run')
     expect(visibleDialogText()).not.toContain('Run dry-run')
 
@@ -190,7 +218,7 @@ describe('sync-window insights', () => {
           appLabel="argocd/billing"
           revision="abc1234"
           historyId="2"
-          syncWindow={{ project: 'prod', autoBlocked: true, manualBlocked: true, nextChange: new Date(Date.now() + 3600_000).toISOString() }}
+          syncWindow={{ project: 'prod', autoBlocked: true, manualBlocked: true, nextChange: new Date(Date.now() + 3600_000).toISOString(), nextState: 'allow' }}
           onCancel={() => {}}
           onConfirm={() => {}}
         />,
@@ -199,11 +227,11 @@ describe('sync-window insights', () => {
     const clone = document.body.querySelector('[role="dialog"]')!.cloneNode(true) as HTMLElement
     clone.querySelectorAll('[inert]').forEach((el) => el.remove())
     const visibleRollbackText = clone.textContent ?? ''
-    expect(visibleRollbackText).toContain('Sync window appears to be blocking manual syncs')
-    expect(visibleRollbackText).toContain('Argo CD 2.11+')
-    expect(visibleRollbackText).toContain('can run it immediately')
+    expect(visibleRollbackText).toContain('Sync window is blocking manual syncs')
+    expect(visibleRollbackText).not.toContain('Argo CD 2.11+')
+    expect(visibleRollbackText).toContain('start immediately if the window changes')
     expect(visibleRollbackText).toContain('Submit rollback')
-    expect(document.body.textContent).toContain('Termination details')
+    expect(document.body.textContent).toContain('How Argo CD handles this')
     const dialogEl = document.body.querySelector('[role="dialog"]')!
     expect(dialogEl.className).toContain('max-h-[calc(100vh-2rem)]')
     expect(dialogEl.querySelector('.overflow-y-auto')).not.toBeNull()
@@ -225,11 +253,12 @@ describe('sync-window insights', () => {
         onRemediate={() => {}}
       />,
     )
-    expect(html).toContain('Create namespace payments')
-    expect(html).toContain('Sync window blocks manual syncs: the follow-on sync waits on Argo CD 2.11+')
+    expect(html).toContain('Create namespace payments &amp; submit sync')
+    expect(html).toContain('Creates the namespace, then submits a sync — Argo CD may hold it until the window opens')
+    expect(html).not.toContain('Argo CD 2.11+')
   })
 
-  it('hides Auto-sync paused header chip on manual-only apps while keeping Syncs blocked', () => {
+  it('hides Auto-sync paused header chip on manual-only apps while keeping Syncs blocked with transition-aware timing', () => {
     const baseProps = {
       identity: { kind: 'applications', group: 'argoproj.io', namespace: 'argocd', name: 'billing', kindLabel: 'Application', toolLabel: 'ArgoCD' },
       status: { sync: 'Synced' as const, health: 'Healthy' as const, suspended: false },
@@ -260,15 +289,29 @@ describe('sync-window insights', () => {
     expect(autoOnlyHtml).toContain('Auto-sync off')
     expect(autoOnlyHtml).not.toContain('Auto-sync paused')
 
+    const future = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
     const fullBlockHtml = renderToString(
       <GitOpsDetailLayout
         {...baseProps}
         insight={{
-          summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'billing', autoSyncMode: 'Manual', syncWindow: { project: 'prod', autoBlocked: true, manualBlocked: true } },
+          summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'billing', autoSyncMode: 'Manual', syncWindow: { project: 'prod', autoBlocked: true, manualBlocked: true, nextChange: future, nextState: 'allow' } },
           issues: [], changes: [], plan: [], history: [],
         }}
       />,
     )
     expect(fullBlockHtml).toContain('Syncs blocked')
+    expect(fullBlockHtml).toContain('until ')
+    expect(fullBlockHtml).not.toContain('((')
+
+    const manualOpensHtml = renderToString(
+      <GitOpsDetailLayout
+        {...baseProps}
+        insight={{
+          summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'billing', autoSyncMode: 'Auto', syncWindow: { project: 'prod', autoBlocked: true, manualBlocked: true, nextChange: future, nextState: 'manual_only' } },
+          issues: [], changes: [], plan: [], history: [],
+        }}
+      />,
+    )
+    expect(manualOpensHtml).toContain('manual opens ')
   })
 })

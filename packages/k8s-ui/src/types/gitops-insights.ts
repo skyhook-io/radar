@@ -121,6 +121,11 @@ export interface GitOpsInsightSummary {
   // windows, or the cluster Radar predates sync-window evaluation — never
   // interpret absence as "syncs are allowed".
   syncWindow?: GitOpsSyncWindowSummary
+  // True for an Argo CD Application when Radar could not verify the governing
+  // AppProject sync-window policy (RBAC denial, unready cache, ambiguous
+  // selector, or missing controller namespace). Distinct from an evaluated app
+  // with no matching sync windows.
+  syncWindowUnknown?: boolean
   // Optional RFC3339Nano UTC wake-up hint set only when syncWindow is absent
   // (policy indeterminate) yet a readable AppProject has a future full-deny
   // window start. Preserves the nil-syncWindow contract while letting idle UI
@@ -149,6 +154,8 @@ export interface GitOpsSyncWindowSummary {
   // (auto or manual permission change) so the UI can refresh across boundaries.
   // Mutually exclusive with `recheckAt`; absent when unbounded or unverified.
   nextChange?: string
+  // Verified sync permission state beginning at nextChange.
+  nextState?: 'allow' | 'manual_only' | 'deny'
   // RFC3339Nano UTC wake-up hint set instead of `nextChange` when overlapping
   // schedules exhausted the bounded transition search or when an active full
   // deny coexists with an indeterminate sibling window. Does not promise a

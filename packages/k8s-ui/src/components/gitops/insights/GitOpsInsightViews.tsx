@@ -611,7 +611,12 @@ function GitOpsFailureCard({
                 recognized a fix pattern. Placed first so the operator's eye
                 lands on the action, not the diagnostic affordances below. */}
             {issue.remediation && onRemediate && (
-              <RemediationButton remediation={issue.remediation} pending={!!remediationPending} onClick={() => onRemediate(issue.remediation!)} />
+              <RemediationButton
+                remediation={issue.remediation}
+                pending={!!remediationPending}
+                syncWindowBlocked={!!syncWindow?.manualBlocked}
+                onClick={() => onRemediate(issue.remediation!)}
+              />
             )}
             {onSelect && ref && (
               <button
@@ -633,7 +638,7 @@ function GitOpsFailureCard({
           </div>
           {issue.remediation && onRemediate && syncWindow?.manualBlocked && (
             <p className="mt-1.5 text-[11px] text-warning-text">
-              Sync window blocks manual syncs: the follow-on sync waits on Argo CD 2.11+, but older controllers or a window change can run it immediately.
+              Creates the namespace, then submits a sync — Argo CD may hold it until the window opens, or run immediately if the window changes.
             </p>
           )}
           <Collapse open={showRaw}>
@@ -655,16 +660,20 @@ function GitOpsFailureCard({
 function RemediationButton({
   remediation,
   pending,
+  syncWindowBlocked = false,
   onClick,
 }: {
   remediation: GitOpsRemediation
   pending: boolean
+  syncWindowBlocked?: boolean
   onClick: () => void
 }) {
   let label = 'Apply suggested fix'
   let Icon: typeof Plus = Plus
   if (remediation.kind === 'create-namespace' && remediation.target) {
-    label = `Create namespace ${remediation.target}`
+    label = syncWindowBlocked
+      ? `Create namespace ${remediation.target} & submit sync`
+      : `Create namespace ${remediation.target}`
     Icon = Plus
   }
   const button = (
@@ -700,6 +709,7 @@ function refText(ref: GitOpsInsightRef | undefined): string {
 function issueReasonLabel(reason: string): string {
   if (reason === 'SyncWindowBlocked') return 'Sync window blocked'
   if (reason === 'SyncWaveBlocked') return 'Sync wave blocked'
+  if (reason === 'AutoSyncBlockedEmpty') return 'Auto-sync blocked'
   return reason
 }
 

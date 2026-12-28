@@ -181,12 +181,14 @@ export function useSyncWindowRefresh({ appKey, syncWindow, recheckAt, refetch }:
 }
 
 export interface FormattedSyncWindowChange {
-  /** Compact local display, e.g. "in 2h 15m (5:00 PM)" or "shortly (5:00 PM)". */
+  /** Compact local display, e.g. "in 2h 15m (5:00 PM)", "shortly (5:00 PM)", or "rechecking…". */
   short: string
-  /** Relative countdown only, e.g. "in 2h 15m" or "shortly". */
+  /** Relative countdown only, e.g. "in 2h 15m", "shortly", or "rechecking". */
   relative: string
   /** Local wall clock time only, e.g. "5:00 PM" or "Mon, 5:00 PM". */
   local: string
+  /** True when the boundary timestamp has already passed without a fresh read. */
+  isOverdue: boolean
   /** Full local + UTC tooltip for precision across time zones. */
   tooltip: string
 }
@@ -201,13 +203,16 @@ export function formatSyncWindowNextChange(iso?: string, nowMs = Date.now()): Fo
   if (!Number.isFinite(targetMs)) return null
   const date = new Date(targetMs)
   const diffMs = targetMs - nowMs
+  const isOverdue = diffMs <= -5_000
   const includeDate = Math.abs(diffMs) >= 20 * 60 * 60 * 1000
   const local = includeDate
     ? date.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })
     : date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 
   let relative: string
-  if (diffMs <= 60_000) {
+  if (isOverdue) {
+    relative = 'rechecking'
+  } else if (diffMs <= 60_000) {
     relative = 'shortly'
   } else if (diffMs < 60 * 60 * 1000) {
     const mins = Math.ceil(diffMs / 60_000)
@@ -233,9 +238,35 @@ export function formatSyncWindowNextChange(iso?: string, nowMs = Date.now()): Fo
   const utc = date.toISOString().replace(/\.\d{3}Z$/, 'Z')
   const fullLocal = date.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
   return {
-    short: `${relative} (${local})`,
+    short: isOverdue ? 'rechecking…' : `${relative} (${local})`,
     relative,
     local,
+    isOverdue,
     tooltip: `${fullLocal} (${utc})`,
+  }
+}
+
+/**
+ * Formats a concise, non-nested-parentheses timing phrase describing what
+ * changes next at `syncWindow.nextChange` (e.g. "until 6:00 PM (in 1h 27m)",
+ * "manual opens 6:00 PM (in 1h 27m)", "manual closes 6:00 PM (in 1h 27m)", or
+ * "rechecking…").
+ */
+export function formatSyncWindowTimingPhrase(
+  syncWindow: Pick<GitOpsSyncWindowSummary, 'manualBlocked' | 'nextState'> | null | undefined,
+  change: FormattedSyncWindowChange | null,
+): string | null {
+  if (!change) return null
+  if (change.isOverdue) return 'rechecking…'
+  const suffix = `${change.local} (${change.relative})`
+  switch (syncWindow?.nextState) {
+    case 'allow':
+      return `until ${suffix}`
+    case 'manual_only':
+      return syncWindow.manualBlocked ? `manual opens ${suffix}` : `changes ${suffix}`
+    case 'deny':
+      return `manual closes ${suffix}`
+    default:
+      return `changes ${suffix}`
   }
 }

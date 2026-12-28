@@ -6,7 +6,7 @@ import { AlertBanner } from '../ui/drawer-components'
 import { Disclosure } from '../ui/Disclosure'
 import { Tooltip } from '../ui/Tooltip'
 import type { GitOpsSyncWindowSummary } from '../../types/gitops-insights'
-import { formatSyncWindowNextChange } from './useSyncWindowRefresh'
+import { formatSyncWindowNextChange, formatSyncWindowTimingPhrase } from './useSyncWindowRefresh'
 
 // =============================================================================
 // RollbackDialog — Argo CD Application rollback confirmation. Shared
@@ -35,16 +35,20 @@ export interface RollbackDialogProps {
   pending?: boolean
   blockedReason?: string
   syncWindow?: GitOpsSyncWindowSummary | null
+  syncWindowState?: 'loading' | 'unknown' | 'ready'
   onCancel: () => void
   onConfirm: (opts: { prune: boolean; dryRun: boolean }) => void
 }
 
-export function RollbackDialog({ open, appLabel, revision, historyId, source, multiSourceWarning, disabledReason, pending, blockedReason, syncWindow, onCancel, onConfirm }: RollbackDialogProps) {
+export function RollbackDialog({ open, appLabel, revision, historyId, source, multiSourceWarning, disabledReason, pending, blockedReason, syncWindow, syncWindowState, onCancel, onConfirm }: RollbackDialogProps) {
   const titleId = useId()
   const [prune, setPrune] = useState(false)
   const [dryRun, setDryRun] = useState(false)
   const manualSyncWindowBlocked = !!syncWindow?.manualBlocked
   const syncWindowChange = manualSyncWindowBlocked ? formatSyncWindowNextChange(syncWindow?.nextChange) : null
+  const syncWindowTiming = manualSyncWindowBlocked ? formatSyncWindowTimingPhrase(syncWindow, syncWindowChange) : null
+  const syncWindowProjects = syncWindow?.blockingProjects?.length ? syncWindow.blockingProjects.join(', ') : (syncWindow?.project || 'default')
+  const syncWindowPlural = (syncWindow?.blockingProjects?.length ?? 0) > 1
 
   useEffect(() => {
     if (open) {
@@ -71,31 +75,53 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           </p>
         )}
         {blockedReason && <p className="text-xs text-theme-text-secondary">{blockedReason}</p>}
+        {!manualSyncWindowBlocked && syncWindowState === 'loading' && (
+          <p role="status" className="flex items-center gap-1.5 text-xs text-theme-text-tertiary">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+            Checking AppProject sync windows…
+          </p>
+        )}
+        {!manualSyncWindowBlocked && syncWindowState === 'unknown' && (
+          <AlertBanner
+            variant="unknown"
+            className=""
+            title="Sync window status unknown"
+            message="Radar couldn't verify this project's sync policy. Argo CD may hold the submitted rollback if a freeze window applies."
+          />
+        )}
         {manualSyncWindowBlocked && (
           <AlertBanner
             variant="warning"
-            className="mb-0"
-            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window appears to be blocking manual syncs'}
+            className=""
+            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window is blocking manual syncs'}
             message={
-              <>
-                {(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'AppProjects' : 'AppProject'}{' '}
-                <span className="font-medium text-theme-text-primary">{syncWindow?.blockingProjects?.length ? syncWindow.blockingProjects.join(', ') : (syncWindow?.project || 'default')}</span>{' '}
-                {syncWindow?.invalidWindow
-                  ? 'has an invalid matching sync window blocking manual syncs until fixed'
-                  : `currently ${(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'block' : 'blocks'} manual syncs`}
-                {syncWindowChange ? ` (next change ${syncWindowChange.short})` : ''}.{' '}
-                Argo CD 2.11+ holds the submitted {dryRun ? 'dry-run' : 'rollback'} as Running until the window opens; older controllers, or a window that changes first, can run it immediately.
-              </>
+              syncWindow?.invalidWindow ? (
+                <>
+                  {syncWindowPlural ? 'AppProjects' : 'AppProject'}{' '}
+                  <span className="font-medium text-theme-text-primary">{syncWindowProjects}</span>{' '}
+                  {syncWindowPlural ? 'have' : 'has'} an invalid matching sync window with no scheduled reopening time. Submitting may leave a pending operation blocking other syncs until a project admin fixes it, or run immediately if not enforced.
+                </>
+              ) : (
+                <>
+                  {syncWindowPlural ? 'AppProjects' : 'AppProject'}{' '}
+                  <span className="font-medium text-theme-text-primary">{syncWindowProjects}</span>{' '}
+                  {syncWindowPlural ? 'block' : 'blocks'} manual syncs
+                  {syncWindowTiming ? (syncWindowTiming === 'rechecking…' ? ' (rechecking…)' : ` ${syncWindowTiming}`) : ''}.{' '}
+                  {dryRun
+                    ? 'Even a dry run writes a pending operation that can block other syncs until the window opens, or run immediately if the window changes.'
+                    : 'Submitting may hold the rollback as Running — blocking other syncs until it runs automatically when allowed — or start immediately if the window changes.'}
+                </>
+              )
             }
           >
             <Disclosure
               className="mt-1.5"
               chevronClassName="h-3 w-3 shrink-0"
               summaryClassName="text-[11px] font-medium text-theme-text-tertiary hover:text-theme-text-secondary"
-              summary="Termination details"
+              summary="How Argo CD handles this"
             >
               <p className="mt-1 text-[11px] leading-relaxed text-theme-text-secondary">
-                Older Argo CD versions may also hold operation termination until the window opens.
+                Argo CD 2.11+ holds submitted rollbacks as Running until syncing is allowed. Older controllers may run them immediately or hold operation termination until the window opens.
               </p>
             </Disclosure>
           </AlertBanner>

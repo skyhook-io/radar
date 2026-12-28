@@ -11,7 +11,7 @@ import { GitOpsDetailFact, GitOpsDetailHeader, GitOpsDetailTabBar, type GitOpsDe
 import { GitOpsIssuesBand, GitOpsStatusStrip } from './insights/GitOpsInsightViews'
 import { gitOpsSummaryParts } from './insights/GitOpsInsightViews'
 import { compactSource } from './insights/insights-helpers'
-import { formatSyncWindowNextChange } from './useSyncWindowRefresh'
+import { formatSyncWindowNextChange, formatSyncWindowTimingPhrase } from './useSyncWindowRefresh'
 import { GitOpsHealthSourceNotice } from './GitOpsHealthSourceNotice'
 import { Tooltip } from '../ui/Tooltip'
 import { RadarUpgradeNote, radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
@@ -528,7 +528,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
             {argo.autoSyncEnabled ? (
               <ActionButton
                 label="Disable auto-sync"
-                description={`Stop Argo from automatically syncing Git changes.${argoSyncDisabled ? '' : ' Manual Sync still works.'}${argoAutoSyncControllerNote(argo.autoSyncController)}`}
+                description={`Stop Argo from automatically syncing Git changes.${argoSyncDisabled || insight?.summary?.syncWindow?.manualBlocked ? '' : ' Manual Sync still works.'}${argoAutoSyncControllerNote(argo.autoSyncController)}`}
                 icon={Pause}
                 loading={argo.suspending}
                 onClick={argo.onSuspend}
@@ -730,10 +730,11 @@ function AppMetadata({ detail, revision, syncWindow }: { detail?: GitOpsDetailMe
   const isManualApp = detail?.autoSyncMode === 'Manual'
   const activeSyncWindow = syncWindow && (syncWindow.manualBlocked || (syncWindow.autoBlocked && !isManualApp)) ? syncWindow : undefined
   const formattedWindowChange = activeSyncWindow ? formatSyncWindowNextChange(activeSyncWindow.nextChange) : null
+  const windowTimingPhrase = activeSyncWindow ? formatSyncWindowTimingPhrase(activeSyncWindow, formattedWindowChange) : null
   const syncWindowValue = activeSyncWindow
     ? [
         activeSyncWindow.manualBlocked ? 'Syncs blocked' : 'Auto-sync paused',
-        formattedWindowChange ? `changes ${formattedWindowChange.short}` : null,
+        windowTimingPhrase,
       ].filter(Boolean).join(' · ')
     : undefined
   const syncWindowProjects = activeSyncWindow?.blockingProjects?.length
@@ -743,10 +744,9 @@ function AppMetadata({ detail, revision, syncWindow }: { detail?: GitOpsDetailMe
     ? `AppProjects ${syncWindowProjects.join(', ')}`
     : `AppProject ${syncWindowProjects[0]}`
   const syncWindowTooltip = activeSyncWindow
-    ? [
-        `${syncWindowProjectLabel}: ${activeSyncWindow.invalidWindow ? 'an invalid matching sync window currently blocks syncs until its configuration is fixed.' : activeSyncWindow.manualBlocked ? 'automated and manual syncs are currently blocked by sync windows.' : 'automated syncs are currently blocked by sync windows; manual sync is allowed.'}`,
-        formattedWindowChange ? `Next change: ${formattedWindowChange.tooltip}` : null,
-      ].filter(Boolean).join(' ')
+    ? activeSyncWindow.invalidWindow
+      ? `${syncWindowProjectLabel} has an invalid sync window blocking syncs.`
+      : `${syncWindowProjectLabel} blocks ${activeSyncWindow.manualBlocked ? 'all syncs' : 'auto-sync (manual allowed)'}${windowTimingPhrase && windowTimingPhrase !== 'rechecking…' ? ` ${windowTimingPhrase}` : ''}.`
     : undefined
   return (
     <div className="min-w-0 flex-[1_1_28rem] text-[11px] text-theme-text-tertiary">
