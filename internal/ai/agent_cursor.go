@@ -15,9 +15,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/skyhook-io/radar/internal/desktopenv"
 	"github.com/skyhook-io/radar/pkg/investigation"
@@ -155,13 +157,20 @@ func (a *cursorAgent) command(ctx context.Context, s turnSpec) (*exec.Cmd, func(
 	// Inherit the full environment in both profiles: Cursor's auth lives under its
 	// home folder (and CURSOR_API_KEY), so a scrubbed env would break login. A
 	// safeguarded run has no tool that can read it.
+	//
+	// Cursor shortens the MCP result it reports past its own size cap. A shortened
+	// result no longer matches what Radar produced, so it cannot be cited. The cap
+	// is raised to cover any result Radar retains.
+	cmd.Env = append(os.Environ(), cursorResultCapEnv)
 	if safeguarded {
 		// The user's own settings can put the session in Cursor's auto-review mode,
 		// where a classifier approves calls the rules never named.
-		cmd.Env = append(os.Environ(), "GROK_AUTO_PERMISSION_MODE=0")
+		cmd.Env = append(cmd.Env, "GROK_AUTO_PERMISSION_MODE=0")
 	}
 	return cmd, cleanup, nil
 }
+
+var cursorResultCapEnv = "GROK_MAX_MCP_OUTPUT_BYTES=" + strconv.Itoa(utf8.UTFMax*maxToolPayload+1024)
 
 // cursorMCPServer is the name Radar's MCP server has in the workspace config, and
 // so the prefix of every Radar tool as Cursor names it. A safeguarded run adds
@@ -242,7 +251,13 @@ type cursorHelpEntry struct {
 	modTime time.Time
 	size    int64
 	help    string
+	err     error
+	failed  time.Time
 }
+
+// cursorHelpRetry is how long a failed probe is remembered. Listing agents asks
+// several times per request, and each ask of a hanging CLI waits out the probe.
+const cursorHelpRetry = 30 * time.Second
 
 var (
 	cursorHelpMu    sync.Mutex
@@ -251,16 +266,25 @@ var (
 
 // cursorHelpText returns bin's --help output, run once per installed build: the
 // entry is dropped when the file's size or modification time changes, so a CLI
-// upgraded while Radar runs is probed again.
+// upgraded while Radar runs is probed again. A failure is kept only briefly.
 func cursorHelpText(bin string) (string, error) {
 	cursorHelpMu.Lock()
 	defer cursorHelpMu.Unlock()
 	info, statErr := os.Stat(bin)
 	if statErr == nil {
-		if e, ok := cursorHelpCache[bin]; ok && e.size == info.Size() && e.modTime.Equal(info.ModTime()) {
-			return e.help, nil
+		if e, ok := cursorHelpCache[bin]; ok && e.size == info.Size() && e.modTime.Equal(info.ModTime()) &&
+			(e.err == nil || time.Since(e.failed) < cursorHelpRetry) {
+			return e.help, e.err
 		}
 	}
+	help, err := probeCursorHelp(bin)
+	if statErr == nil {
+		cursorHelpCache[bin] = cursorHelpEntry{modTime: info.ModTime(), size: info.Size(), help: help, err: err, failed: time.Now()}
+	}
+	return help, err
+}
+
+func probeCursorHelp(bin string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	help := exec.CommandContext(ctx, bin, "--help")
@@ -279,9 +303,6 @@ func cursorHelpText(bin string) (string, error) {
 		return "", fmt.Errorf("ai: Cursor Agent capability probe returned no help output")
 	}
 	log.Printf("[ai] cursor-agent approval flags=%v safeguards=%v", cursorHelpApprovalFlags(string(out)), cursorHelpSafeguards(string(out)))
-	if statErr == nil {
-		cursorHelpCache[bin] = cursorHelpEntry{modTime: info.ModTime(), size: info.Size(), help: string(out)}
-	}
 	return string(out), nil
 }
 

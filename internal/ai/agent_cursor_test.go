@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -330,8 +331,8 @@ func TestCursorCommandFlags(t *testing.T) {
 	if cmd.Dir != dir {
 		t.Errorf("cmd.Dir = %q, want the per-run workdir %q", cmd.Dir, dir)
 	}
-	if cmd.Env != nil {
-		t.Error("cursor must inherit the full env (auth lives under ~/.cursor); cmd.Env should be nil")
+	if want := append(os.Environ(), cursorResultCapEnv); !slices.Equal(cmd.Env, want) {
+		t.Error("cursor must inherit the full env (auth lives under ~/.cursor), plus only the result cap")
 	}
 
 	// The workspace-local MCP config must point Cursor at radar's mount.
@@ -543,6 +544,9 @@ func TestCursorCommandSafeguarded(t *testing.T) {
 			t.Errorf("a safeguarded run must not pass %s; got %q", grant, args)
 		}
 	}
+	if !slices.Contains(cmd.Env, cursorResultCapEnv) {
+		t.Error("Cursor's MCP result cap must cover any result Radar retains")
+	}
 	if !slices.Contains(cmd.Env, "GROK_AUTO_PERMISSION_MODE=0") {
 		t.Error("a safeguarded run must switch off Cursor's auto-review mode")
 	}
@@ -577,8 +581,8 @@ func TestCursorCommandFullLocalOnModernCLI(t *testing.T) {
 			t.Errorf("full-local on this CLI must not pass %s; got %q", flag, args)
 		}
 	}
-	if cmd.Env != nil {
-		t.Error("full-local must inherit the environment unchanged")
+	if want := append(os.Environ(), cursorResultCapEnv); !slices.Equal(cmd.Env, want) {
+		t.Error("full-local must inherit the environment, plus only the result cap")
 	}
 }
 
@@ -754,5 +758,31 @@ func TestCursorSafeguardsAvailableFollowsTheProbe(t *testing.T) {
 				t.Errorf("cursorSafeguardsAvailable() = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestCursorHelpTextRemembersAFailedProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script shim")
+	}
+	dir := t.TempDir()
+	bin, calls := filepath.Join(dir, "cursor-agent"), filepath.Join(dir, "calls")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho x >> '"+calls+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := cursorHelpText(bin); err == nil {
+			t.Fatal("a failing probe must report an error")
+		}
+	}
+	if got, _ := os.ReadFile(calls); strings.Count(string(got), "x") != 1 {
+		t.Errorf("the CLI was asked %d times, want once", strings.Count(string(got), "x"))
+	}
+}
+
+func TestCursorResultCapCoversRetainedResults(t *testing.T) {
+	_, v, _ := strings.Cut(cursorResultCapEnv, "=")
+	if n, err := strconv.Atoi(v); err != nil || n < 4*maxToolPayload {
+		t.Errorf("cap = %q, want at least the bytes of the largest result Radar retains", v)
 	}
 }
