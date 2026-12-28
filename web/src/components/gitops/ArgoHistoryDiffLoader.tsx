@@ -11,6 +11,14 @@ interface ArgoHistoryDiffLoaderProps {
   onOpenSettings?: () => void
 }
 
+function isRetryableCompareError(err: Error): boolean {
+  const status = (err as { status?: number }).status
+  if (status === 400 || status === 401 || status === 403 || status === 422) return false
+  const msg = err.message.toLowerCase()
+  if (msg.includes('not authorized') || msg.includes('access denied') || msg.includes('forbidden')) return false
+  return true
+}
+
 function SyncDiffBody({
   appNamespace,
   appName,
@@ -34,16 +42,22 @@ function SyncDiffBody({
     renderKey,
   )
   if (query.isError) {
+    const retryable = isRetryableCompareError(query.error)
     return (
       <p role="status" className="text-xs text-theme-text-secondary">
-        Rendered changes unavailable. {query.error.message}{' '}
-        <button
-          type="button"
-          className="font-medium text-accent-text hover:underline"
-          onClick={() => { void query.refetch() }}
-        >
-          Retry
-        </button>
+        Rendered changes unavailable. {query.error.message}
+        {retryable && (
+          <>
+            {' '}
+            <button
+              type="button"
+              className="font-medium text-accent-text hover:underline"
+              onClick={() => { void query.refetch() }}
+            >
+              Retry
+            </button>
+          </>
+        )}
       </p>
     )
   }

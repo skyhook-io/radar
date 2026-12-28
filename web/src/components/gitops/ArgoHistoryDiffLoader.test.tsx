@@ -98,4 +98,20 @@ describe('ArgoHistoryDiffLoader', () => {
     await act(async () => { retryBtn.click() })
     expect(refetch).toHaveBeenCalledTimes(1)
   })
+
+  it('omits Retry on non-retryable authorization or validation errors', async () => {
+    hooks.useArgoStatus.mockReturnValue({ isPending: false, isError: false, data: { configured: true, connected: true } })
+    const forbidden = Object.assign(new Error('Access denied.'), { status: 403 })
+    hooks.useArgoSyncDiff.mockReturnValue({
+      isError: true,
+      isFetching: false,
+      error: forbidden,
+      refetch: vi.fn(),
+    })
+    await act(async () => {
+      root.render(<ArgoHistoryDiffLoader appNamespace="argocd" appName="shop" base={base} target={target} />)
+    })
+    expect(el.textContent).toContain('Access denied.')
+    expect(el.querySelector('button')).toBeNull()
+  })
 })

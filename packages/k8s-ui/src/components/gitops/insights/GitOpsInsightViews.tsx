@@ -1848,6 +1848,18 @@ interface GitOpsActivityInsightViewProps {
   renderHistoryDiff?: (params: { base: GitOpsComparableHistoryItem; target: GitOpsComparableHistoryItem }) => ReactNode
 }
 
+function formatCompareOptionTime(iso?: string): string {
+  if (!iso) return ''
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return ''
+  const age = formatRelativeAgeTime(iso)
+  if (Date.now() - ms >= 24 * 60 * 60 * 1000) {
+    const shortDate = new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    return ` (${shortDate} · ${age})`
+  }
+  return ` (${age})`
+}
+
 function isComparableHistoryItem(item: GitOpsHistoryItem): item is GitOpsComparableHistoryItem {
   return item.kind !== 'event' && item.kind !== 'condition' && !!item.id && !!item.revision && !!item.git?.renderable
 }
@@ -1855,6 +1867,7 @@ function isComparableHistoryItem(item: GitOpsHistoryItem): item is GitOpsCompara
 export function GitOpsActivityInsightView({ insight, error, onRollback, rollbackDisabledReason, rollbackUpgrade, rollbackBlockedReason, renderHistoryDiff }: GitOpsActivityInsightViewProps) {
   if (error && !insight) return <InsightErrorState error={error} />
   if (!insight) return <PaneLoader label="Loading GitOps activity…" className="h-full" />
+  const isArgoTool = insight.summary.tool === 'argocd'
   const canRollback = !!insight.capabilities?.rollback && !!onRollback
   const upgrade = canRollback ? rollbackUpgrade ?? null : null
   // Auto-sync makes rollback futile — the controller would re-sync to HEAD
@@ -1862,15 +1875,21 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
   // by autoSyncMode prefix so "Auto · prune", "Auto · self-heal", etc. all match.
   const autoSyncBlocksRollback = (insight.summary?.autoSyncMode ?? '').toLowerCase().startsWith('auto')
   const items = insight.history ?? []
+  const historyRevItems = items.filter((i) => i.kind !== 'event' && i.kind !== 'condition' && !!i.id && !!i.revision)
+  const distinctHistoryRevs = new Set(historyRevItems.map((i) => i.revision)).size
   const distinctRenderableRevs = new Set(items.filter(isComparableHistoryItem).map((i) => i.revision)).size
   const hasCompare = !!renderHistoryDiff && distinctRenderableRevs >= 2
+  const compareUnavailableReason = isArgoTool && !!renderHistoryDiff && !hasCompare && distinctHistoryRevs >= 2
+    ? 'Inline Compare requires two different commits with matching current source settings (single-source, in-cluster apps).'
+    : undefined
+  const hasOmittedCompareRevs = hasCompare && distinctHistoryRevs > distinctRenderableRevs
   const rollbackReady = canRollback && !upgrade && !rollbackBlockedReason && !rollbackDisabledReason && !autoSyncBlocksRollback
   const headerHint = rollbackReady && hasCompare
-    ? 'Eligible revisions can be compared or rolled back to.'
+    ? 'Compare revisions with matching source settings, or roll back.'
     : rollbackReady
       ? 'Each revision can be rolled back to.'
       : hasCompare
-        ? 'Eligible revisions can be compared inline.'
+        ? 'Compare revisions with matching source settings inline.'
         : undefined
   const appIdentityKey = `${insight.summary.tool}/${insight.summary.kind}/${insight.summary.namespace}/${insight.summary.name}`
   return (
@@ -1886,16 +1905,18 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
         />
         {upgrade && <RadarUpgradeNote requirement={upgrade} className="border-b border-theme-border px-4 py-2.5" />}
         {canRollback && rollbackBlockedReason && <p className="border-b border-theme-border px-4 py-2.5 text-xs text-theme-text-secondary">{rollbackBlockedReason}</p>}
+        {compareUnavailableReason && <p className="border-b border-theme-border px-4 py-2 text-xs text-theme-text-tertiary">{compareUnavailableReason}</p>}
         <HistoryRows
           key={appIdentityKey}
           items={items}
-          isArgoTool={insight.summary.tool === 'argocd'}
+          isArgoTool={isArgoTool}
+          hasOmittedCompareRevs={hasOmittedCompareRevs}
           canRollback={canRollback}
           // A newer Radar comes first, then the role: without patch access, disabling auto-sync is not an option either.
           rollbackBlockedReason={rollbackBlockedReason || (upgrade
             ? radarUpgradeNoteText(upgrade)
             : rollbackDisabledReason || (autoSyncBlocksRollback
-              ? 'Auto-sync is enabled. Disable it to enable rollback — otherwise the controller will sync forward to HEAD again.'
+              ? 'Disable auto-sync before rolling back. Otherwise Argo CD may redeploy the current revision.'
               : undefined))}
           onRollback={onRollback}
           renderHistoryDiff={renderHistoryDiff}
@@ -1956,6 +1977,7 @@ function defaultCompareSelection(
 function HistoryRows({
   items,
   isArgoTool = false,
+  hasOmittedCompareRevs = false,
   canRollback = false,
   rollbackBlockedReason,
   onRollback,
@@ -1963,6 +1985,7 @@ function HistoryRows({
 }: {
   items: GitOpsHistoryItem[]
   isArgoTool?: boolean
+  hasOmittedCompareRevs?: boolean
   canRollback?: boolean
   // When set, the Rollback button renders disabled with this string as the
   // tooltip explaining why. Null/undefined means rollback is enabled normally.
@@ -2018,6 +2041,7 @@ function HistoryRows({
             rowKey={rowKey}
             item={item}
             isArgoTool={isArgoTool}
+            hasOmittedCompareRevs={hasOmittedCompareRevs}
             isLast={isLast}
             canRollback={canRollback}
             rollbackBlockedReason={rollbackBlockedReason}
@@ -2036,10 +2060,14 @@ function HistoryRows({
                 return
               }
               const candidates = renderableItems.filter((other) => other.id !== item.id && other.revision !== item.revision)
-              const initial = defaultCompareSelection(item, candidates)
-              if (initial) {
-                setOtherByRow((prev) => ({ ...prev, [item.id!]: { id: initial.other.id, revision: initial.other.revision } }))
-                setSwappedByRow((prev) => ({ ...prev, [item.id!]: initial.swapped }))
+              const existing = otherByRow[item.id]
+              const existingStillValid = existing && candidates.some((c) => c.id === existing.id && c.revision === existing.revision)
+              if (!existingStillValid) {
+                const initial = defaultCompareSelection(item, candidates)
+                if (initial) {
+                  setOtherByRow((prev) => ({ ...prev, [item.id!]: { id: initial.other.id, revision: initial.other.revision } }))
+                  setSwappedByRow((prev) => ({ ...prev, [item.id!]: initial.swapped }))
+                }
               }
               setOpenCompare({ id: item.id, revision: item.revision })
             }}
@@ -2065,6 +2093,7 @@ function HistoryRow({
   rowKey,
   item,
   isArgoTool,
+  hasOmittedCompareRevs,
   isLast,
   canRollback,
   rollbackBlockedReason,
@@ -2084,6 +2113,7 @@ function HistoryRow({
   rowKey: string
   item: GitOpsHistoryItem
   isArgoTool: boolean
+  hasOmittedCompareRevs: boolean
   isLast: boolean
   canRollback: boolean
   rollbackBlockedReason?: string
@@ -2163,7 +2193,13 @@ function HistoryRow({
             <span className="font-mono text-xs text-theme-text-primary">{heading || item.phase || '-'}</span>
           )}
           <PhaseChip phase={item.phase} message={item.message} />
-          <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
+          {item.deployedAt && Number.isFinite(Date.parse(item.deployedAt)) ? (
+            <Tooltip content={new Date(item.deployedAt).toLocaleString()} delay={300}>
+              <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
+            </Tooltip>
+          ) : (
+            <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
+          )}
           {item.duration && <span className="text-[11px] text-theme-text-tertiary">took {formatFluxDuration(item.duration)}</span>}
           {item.kind === 'revision' && item.runs ? <span className="text-[11px] text-theme-text-tertiary">{item.runs} {item.runs === 1 ? 'run' : 'runs'}</span> : null}
           {item.firstAt && item.firstAt !== item.deployedAt && <span className="text-[11px] text-theme-text-tertiary">first {formatRelativeAgeTime(item.firstAt)}</span>}
@@ -2208,7 +2244,7 @@ function HistoryRow({
                           : 'border-theme-border bg-theme-elevated text-theme-text-secondary opacity-40 hover:bg-theme-hover hover:text-theme-text-primary hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100'
                       )}
                     >
-                      Rollback
+                      {compareOpen && item.id ? `Roll back to #${item.id}` : 'Rollback'}
                     </button>
                   </Tooltip>
                 </>
@@ -2254,7 +2290,7 @@ function HistoryRow({
                   )}
                   {activeCompare.candidates.map((c) => (
                     <option key={c.id} value={c.id}>
-                      #{c.id} · {shortRevisionForCommit(c.revision)}{c.deployedAt ? ` (${formatRelativeAgeTime(c.deployedAt)})` : ''}
+                      #{c.id} · {shortRevisionForCommit(c.revision)}{formatCompareOptionTime(c.deployedAt)}
                     </option>
                   ))}
                 </select>
@@ -2297,6 +2333,11 @@ function HistoryRow({
                       </div>
                     )}
                   </div>
+                  {hasOmittedCompareRevs && (
+                    <p className="text-[11px] text-theme-text-tertiary">
+                      Only revisions matching the Application&apos;s current source settings are listed.
+                    </p>
+                  )}
                   {fromItem && toItem ? (
                     renderHistoryDiff?.({ base: fromItem, target: toItem })
                   ) : activeCompare.evictedOtherId ? (

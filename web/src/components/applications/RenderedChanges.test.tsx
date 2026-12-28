@@ -181,13 +181,29 @@ describe("rendered resource changes", () => {
     expect(region).not.toBeNull();
     expect(region?.className).not.toContain("border-theme-border");
     expect(region?.textContent).toContain("Rendered with current settings");
+    expect(region?.textContent).toContain("1 removed");
     expect(region?.querySelector('[role="img"]')?.getAttribute("aria-label")).toContain("current source settings");
+    expect(region?.querySelector('[role="img"]')?.getAttribute("aria-label")).toContain("not live cluster state");
     expect(container.textContent).toContain("HorizontalPodAutoscaler");
     expect(container.textContent).toContain("Removed");
     expect(container.textContent).toContain("Show 2 removed fields");
     expect(container.textContent).not.toContain("spec.maxReplicas");
     await open(findDisclosure("Show 2 removed fields"));
     expect(container.textContent).toContain("spec.maxReplicas");
+  });
+
+  it("shows 3 modified fields inline instead of hiding 1 leftover field and names build run revision", async () => {
+    const changes = [resource([
+      { path: ["spec", "replicas"], before: 1, after: 2 },
+      { path: ["spec", "minReadySeconds"], before: 0, after: 10 },
+      { path: ["spec", "revisionHistoryLimit"], before: 10, after: 5 },
+      { ...annotation("build.run.url"), after: "https://ci.example/build/17" },
+    ])];
+    await render(<RenderedChanges diff={{ changes }} fromLabel="Revision #26 (0d7dccf)" toLabel="Revision #17 (e71f84d)" embedded />);
+    expect(container.textContent).toContain("1 modified");
+    expect(container.textContent).toContain("spec.revisionHistoryLimit");
+    expect(container.textContent).not.toContain("1 more field change");
+    expect(container.querySelector("a")?.textContent).toContain("View build run (Revision #17)");
   });
 
   it("offers Argo settings when disconnected, keeps stale or denied results hidden and skips same-revision comparisons", async () => {

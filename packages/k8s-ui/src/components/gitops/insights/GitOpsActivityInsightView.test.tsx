@@ -158,7 +158,7 @@ describe('Argo Activity cross-revision Compare', () => {
     const compareButtons = [...element.querySelectorAll('button')].filter((b) => b.textContent?.includes('Compare'))
     expect(compareButtons).toHaveLength(3)
 
-    // Open Compare on row #2 → defaults to previous older revision #1.
+    // Open Compare on row #2 → defaults to previous older revision #1, and labels Rollback with target ID.
     await act(async () => { compareButtons[0]!.click() })
     expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
     expect(element.innerHTML).toContain(`https://github.com/acme/repo/compare/${sha1}..${sha2}`)
@@ -173,12 +173,15 @@ describe('Argo Activity cross-revision Compare', () => {
     await act(async () => { swapBtn.click() })
     expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
 
-    // Switch base to #0 (non-adjacent 0 → 2).
+    // Switch base to #0 (non-adjacent 0 → 2), then collapse & reopen to confirm selection persists.
     const select = element.querySelector('select') as HTMLSelectElement
     await act(async () => {
       select.value = '0'
       select.dispatchEvent(new Event('change', { bubbles: true }))
     })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('0->2:0000->2222')
+    await act(async () => { compareButtons[0]!.click() })
+    await act(async () => { compareButtons[0]!.click() })
     expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('0->2:0000->2222')
 
     // A new row arrives at index 0: stable keys preserve open panel & #0 base selection!
@@ -277,10 +280,56 @@ describe('Argo Activity cross-revision Compare', () => {
       vi.advanceTimersByTime(200)
     })
     const tooltip = document.body.querySelector('[role="tooltip"]')?.textContent ?? ''
-    expect(tooltip).toBe('Eligible revisions can be compared inline.')
+    expect(tooltip).toBe('Compare revisions with matching source settings inline.')
     await act(async () => root.unmount())
     element.remove()
     vi.useRealTimers()
+  })
+
+  it('labels Rollback with the row revision ID while Compare is open and explains unavailable Compare', async () => {
+    const element = document.createElement('div')
+    document.body.appendChild(element)
+    const root = createRoot(element)
+    await act(async () => {
+      root.render(
+        <GitOpsActivityInsightView
+          insight={{
+            summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', autoSyncMode: 'Manual' },
+            capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
+            history: [
+              { id: '2', revision: sha2, git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+              { id: '1', revision: sha1, git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+              { id: '0', revision: sha0, git: { repoURL: 'https://github.com/acme/repo', renderable: false } },
+            ],
+          }}
+          onRollback={() => {}}
+          renderHistoryDiff={() => <div data-testid="diff" />}
+        />,
+      )
+    })
+    const compareBtn = [...element.querySelectorAll('button')].find((b) => b.textContent?.includes('Compare'))!
+    await act(async () => { compareBtn.click() })
+    expect(element.textContent).toContain('Roll back to #2')
+    expect(element.textContent).toContain('Only revisions matching the Application')
+
+    // Multi-source / non-renderable history explains why inline Compare is unavailable
+    await act(async () => {
+      root.render(
+        <GitOpsActivityInsightView
+          insight={{
+            summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'multi-src' },
+            history: [
+              { id: '2', revision: sha2, git: { repoURL: 'https://github.com/acme/repo', renderable: false } },
+              { id: '1', revision: sha1, git: { repoURL: 'https://github.com/acme/repo', renderable: false } },
+            ],
+          }}
+          renderHistoryDiff={() => <div />}
+        />,
+      )
+    })
+    expect(element.textContent).toContain('Inline Compare requires two different commits with matching current source settings')
+    await act(async () => root.unmount())
+    element.remove()
   })
 
   it('hides Compare when fewer than two distinct renderable revisions exist', () => {

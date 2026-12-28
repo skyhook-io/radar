@@ -115,7 +115,7 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 		return k8s.StillBound(ctx) && conn.ResourceCache() == cache && connectionruntime.SetFor(conn).ArgoCD == manager
 	}
 	changed := func() {
-		s.writeError(w, 409, "The Application or connection changed during comparison. Retry to compare again.")
+		s.writeError(w, 409, "The Application or connection changed during comparison. Try comparing again.")
 	}
 	project, _, _ := unstructured.NestedString(app.Object, "spec", "project")
 	localSpec, _, _ := unstructured.NestedMap(app.Object, "spec")

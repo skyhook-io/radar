@@ -5,7 +5,7 @@ import { Badge, Disclosure as UiDisclosure, Tooltip } from "@skyhook-io/k8s-ui";
 import type { RenderedFieldChange, RenderedResourceChange, RenderedSyncDiff } from "../../api/client";
 
 const RENDERED_CHANGES_METHODOLOGY =
-  "Desired resources rendered by Argo CD at both Git revisions using the Application's current source settings, destination namespace, and renderer.";
+  "Compares Git manifests rendered by Argo CD with the Application's current source settings — not live cluster state.";
 
 const deploymentAnnotations = new Set(["build.run.url", "deployment-id", "deployment-timestamp"]);
 const rolloutWorkloads = new Set(["apps/Deployment", "apps/StatefulSet", "apps/DaemonSet", "argoproj.io/Rollout"]);
@@ -237,24 +237,44 @@ export function RenderedChanges({
       if (url) builds.add(url);
     }
   }
+  const opCounts = { modified: 0, added: 0, removed: 0 };
+  for (const resource of diff.changes) {
+    if (resource.operation === "added") opCounts.added++;
+    else if (resource.operation === "removed") opCounts.removed++;
+    else opCounts.modified++;
+  }
+  const changeSummary = [
+    opCounts.modified ? `${opCounts.modified} modified` : "",
+    opCounts.added ? `${opCounts.added} added` : "",
+    opCounts.removed ? `${opCounts.removed} removed` : "",
+  ].filter(Boolean).join(" · ");
+  const buildLinkRevision = toLabel?.match(/Revision #\d+/)?.[0];
   const content = <>
     {embedded ? (
-      <div className="flex items-center gap-1.5 text-[11px] text-theme-text-tertiary">
-        <span>Rendered with current settings</span>
-        <Tooltip content={RENDERED_CHANGES_METHODOLOGY} delay={200}>
-          <span
-            role="img"
-            tabIndex={0}
-            aria-label={RENDERED_CHANGES_METHODOLOGY}
-            className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
-          >
-            <Info className="h-3.5 w-3.5" aria-hidden="true" />
-          </span>
-        </Tooltip>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-theme-text-tertiary">
+        {changeSummary && !metadataOnlyOrEmpty && (
+          <span className="font-medium text-theme-text-secondary">{changeSummary}</span>
+        )}
+        <span className="inline-flex items-center gap-1">
+          <span>Rendered with current settings</span>
+          <Tooltip content={RENDERED_CHANGES_METHODOLOGY} delay={200}>
+            <span
+              role="img"
+              tabIndex={0}
+              aria-label={RENDERED_CHANGES_METHODOLOGY}
+              className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
+            >
+              <Info className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </Tooltip>
+        </span>
       </div>
     ) : (
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
         <h3 className="font-semibold text-theme-text-primary">Rendered changes</h3>
+        {changeSummary && !metadataOnlyOrEmpty && (
+          <span className="text-[11px] font-medium text-theme-text-secondary">{changeSummary}</span>
+        )}
         <span className="text-[11px] text-theme-text-tertiary">Rendered with current settings</span>
         <Tooltip content={RENDERED_CHANGES_METHODOLOGY} delay={200}>
           <span
@@ -268,7 +288,7 @@ export function RenderedChanges({
         </Tooltip>
       </div>
     )}
-    {diff.partial && <p className="text-xs text-amber-700 dark:text-amber-300">Partial comparison. Some resources could not be included.</p>}
+    {diff.partial && <p className="text-xs text-amber-700 dark:text-amber-300">Partial comparison — some resources could not be included due to permissions or unrecognized kinds.</p>}
     {diff.secretsMasked && <p className="text-xs text-theme-text-secondary">Secret values are masked. Changes to those values may be unavailable.</p>}
     {metadataOnlyOrEmpty && <p className="text-xs text-theme-text-secondary">{metaCount
       ? (diff.partial || diff.secretsMasked ? "The visible changes are deployment metadata." : "Only deployment metadata changed.")
@@ -278,7 +298,11 @@ export function RenderedChanges({
     </p>}
     {substantive.map(({ resource, fields, images, key }, index) => {
       const wholeResource = resource.operation !== "modified";
-      const previewCount = wholeResource ? 0 : (index < 4 ? Math.min(fields.length, 2) : 0);
+      const basePreview = wholeResource ? 0 : (index < 4 ? Math.min(fields.length, 2) : 0);
+      // Avoid hiding a single leftover row behind a "1 more field change" click.
+      const previewCount = !wholeResource && basePreview > 0 && fields.length - basePreview === 1
+        ? fields.length
+        : basePreview;
       const remaining = fields.length - previewCount;
       const disclosureLabel = wholeResource
         ? `Show ${remaining} ${resource.operation === "added" ? "added" : "removed"} ${remaining === 1 ? "field" : "fields"}`
@@ -315,7 +339,7 @@ export function RenderedChanges({
       </Disclosure>
       {builds.size > 0 && <div className="flex flex-wrap gap-x-3 gap-y-1">
         {[...builds].map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="inline-flex min-w-0 items-center gap-1 break-all text-xs font-medium text-accent-text hover:underline">
-          {builds.size === 1 ? "View build run" : url} <ExternalLink aria-hidden className="h-3 w-3 shrink-0" />
+          {builds.size === 1 ? (buildLinkRevision ? `View build run (${buildLinkRevision})` : "View build run") : url} <ExternalLink aria-hidden className="h-3 w-3 shrink-0" />
         </a>)}
       </div>}
     </div>}
