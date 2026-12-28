@@ -70,7 +70,7 @@ describe('Sveltos resource details', () => {
   it('links a disputed label and folds the management script only for Sveltos', () => {
     const data = { apiVersion: lib + '/v1beta1', kind: 'ManagementClusterClassifier', metadata,
       spec: { matchResources: [{ kind: 'Pod', namespace: 'fleet', version: 'v1' }], classificationLua: 'function evaluate() end', classifierLabels: [{ key: 'tier', value: 'blue' }, { key: 'zone', value: 'east' }] } }
-    const html = render('managementclusterclassifiers', data, { state: '', classification: { reportsIncomplete: true, clusters: [{
+    const html = render('managementclusterclassifiers', data, { state: '', classification: { reportsIncomplete: true, omittedClusters: 1, clusters: [{
       cluster: { kind: 'Cluster', namespace: 'fleet', name: 'edge' }, state: 'Label held', verifiedLabels: 1,
       labels: [{ key: 'tier', current: 'manual', requested: 'blue', state: 'Blocked', holder: { kind: 'Classifier', namespace: '', name: 'base' } }],
     }] } })
@@ -83,6 +83,7 @@ describe('Sveltos resource details', () => {
     expect(html).toContain('base')
     expect(html).toContain('aria-expanded="false"')
     expect(html).toContain('function evaluate')
+    expect(html).not.toContain('Sveltos agent logs')
     expect(render('managementclusterclassifiers', { ...data, apiVersion: 'other.' + data.apiVersion })).not.toContain('tier=blue')
   })
 

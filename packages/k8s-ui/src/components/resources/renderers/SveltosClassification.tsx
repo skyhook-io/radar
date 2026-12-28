@@ -153,7 +153,7 @@ export function ClusterLabels({ data, facts, onNavigate }: Pick<SveltosProps, 'f
 export function ClassifierDetails({ data, facts, onNavigate }: SveltosProps) {
   const result = facts?.classification
   const constraint = data.spec?.deployedResourceConstraint
-  const scripted = data.spec?.classificationLua || constraint?.aggregatedClassification
+  const scripted = constraint?.aggregatedClassification
     || constraint?.resourceSelectors?.some((r: { evaluate?: string; evaluateCEL?: unknown[] }) => r.evaluate || r.evaluateCEL?.length)
   const clusters = result?.clusters
   const total = (clusters?.length ?? 0) + (result?.omittedClusters ?? 0)
