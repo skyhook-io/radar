@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,11 +116,36 @@ func TestSetContextProxyRefusesBadOrUnreachableProxy(t *testing.T) {
 		t.Fatalf("unknown context status = %d", w.Code)
 	}
 	w := putContextProxy(t, s, "127.0.0.1:9280", "prod", `{"proxyUrl":"http://dead:3128"}`)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "proxy_unreachable") {
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "proxy_test_failed") {
 		t.Fatalf("unreachable proxy: status = %d, body %s", w.Code, w.Body)
 	}
 	if len(savedProxies(t)) != 0 {
 		t.Fatal("a proxy that failed its probe must not be saved")
+	}
+}
+
+// The message blames the proxy or the sign-in only on an error that proves
+// it; the shapes are the ones client-go returns for each failure.
+func TestProxyTestFailureNamesTheCauseOnlyWhenTheErrorProvesIt(t *testing.T) {
+	probe := func(inner error) error {
+		return fmt.Errorf("cluster unreachable: %w", &url.Error{Op: "Get", URL: "https://10.0.0.1:6443/version", Err: inner})
+	}
+	refused := errors.New("connect: connection refused")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"proxy down", probe(&net.OpError{Op: "proxyconnect", Net: "tcp", Err: refused}), "couldn't connect to the proxy"},
+		{"HTTP proxy rejects the login", probe(errors.New("Proxy Authentication Required")), "rejected the user or password"},
+		{"SOCKS5 proxy rejects the login", probe(&net.OpError{Op: "socks connect", Net: "tcp", Err: errors.New("username/password authentication failed")}), "rejected the user or password"},
+		{"credential plugin fails", probe(errors.New("getting credentials: exec: executable aws failed with exit code 255")), "signing in to the cluster failed first"},
+		{"cluster down behind a working SOCKS5 proxy", probe(&net.OpError{Op: "socks connect", Net: "tcp", Err: errors.New("EOF")}), "test request to the cluster failed"},
+		{"timeout", fmt.Errorf("cluster unreachable: %w", context.DeadlineExceeded), "test request to the cluster failed"},
+	} {
+		if got := proxyTestFailure(tc.err); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want it to contain %q", tc.name, got, tc.want)
+		}
 	}
 }
 
