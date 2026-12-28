@@ -16,6 +16,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -123,8 +124,8 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 			entry["dry_run"] = true
 			entry["status"] = "previewed"
 		}
-		if len(result.Warnings) > 0 {
-			entry["warnings"] = mcpApplyWarnings(result.Kind, input.DryRun, result.Warnings)
+		if warnings := mcpApplyWarnings(result, input.DryRun); len(warnings) > 0 {
+			entry["warnings"] = warnings
 		}
 		if verify {
 			if targetErr != nil {
@@ -201,15 +202,28 @@ func applyFailureEntry(document int, err error) map[string]any {
 	return entry
 }
 
-func mcpApplyWarnings(kind string, dryRun bool, raw []string) []string {
-	warnings := make([]string, len(raw))
-	for i, w := range raw {
-		if !dryRun && (kind == "ConfigMap" || kind == "Secret") && strings.Contains(w, "don't reload") {
-			w += " Use manage_workload (action=restart) to restart referencing workloads."
-		}
-		warnings[i] = w
+func mcpApplyWarnings(result *k8s.ApplyResourceResult, dryRun bool) []string {
+	if result == nil || len(result.Warnings) == 0 {
+		return nil
+	}
+	warnings := append([]string(nil), result.Warnings...)
+	if !dryRun && (hasRestartableConsumer(result.ConsumerRefs) || result.ConsumersPartial) {
+		warnings = append(warnings, "For referencing Deployments, StatefulSets, or DaemonSets that need a restart, use manage_workload (action=restart).")
 	}
 	return warnings
+}
+
+func hasRestartableConsumer(refs []string) bool {
+	for _, ref := range refs {
+		kind, _, ok := strings.Cut(ref, "/")
+		if !ok {
+			continue
+		}
+		if normalized := normalizeWorkloadKind(kind); normalized != "" && k8score.SupportsWorkloadRestart(normalized) {
+			return true
+		}
+	}
+	return false
 }
 
 func formatApplyResourceError(err error) error {

@@ -932,10 +932,26 @@ function Diagnosis({
   );
 }
 
+// Older Radar backends (e.g. v1.25.0 under Radar Hub) sent one shared caution
+// referencing both kubectl and the hidden MCP patch_resource command. Keep the
+// browser caution aligned with the kubectl-only view without dropping any risk
+// or re-read warnings.
+const BROWSER_CLEANUP_CAUTION =
+  "Removing a finalizer skips its controller's cleanup, so Kubernetes or external resources can remain and dependents with their own finalizers can stay stuck deleting. Each kubectl command is a dry run — review its output, then re-run without --dry-run=server. If removing multiple finalizers, re-check the object between removals because finalizer positions shift.";
+
+function browserCleanupCaution(caution: string | undefined): string | null {
+  if (!caution) return null;
+  if (caution.includes('dry_run=') || caution.includes('Both commands')) {
+    return BROWSER_CLEANUP_CAUTION;
+  }
+  return caution;
+}
+
 // A step that is right only under its condition. It stays closed behind the
 // condition so the row's next step remains the default path, and it is not
 // toned as a fix.
 function ConditionalCleanup({ cleanup }: { cleanup: IssueConditionalCleanup }) {
+  const caution = browserCleanupCaution(cleanup.caution);
   return (
     <CardSection icon={Eraser} label="Conditional cleanup">
       <Disclosure
@@ -943,7 +959,7 @@ function ConditionalCleanup({ cleanup }: { cleanup: IssueConditionalCleanup }) {
         summaryClassName="items-baseline text-theme-text-primary hover:text-theme-text-secondary"
       >
         <div className="flex flex-col gap-2 pt-2">
-          {cleanup.caution ? <p className="text-xs leading-relaxed text-theme-text-secondary">{cleanup.caution}</p> : null}
+          {caution ? <p className="text-xs leading-relaxed text-theme-text-secondary">{caution}</p> : null}
           {cleanup.removals.map((removal) => (
             <div key={removal.finalizer} className="flex flex-col gap-1.5">
               <p className="text-xs text-theme-text-tertiary">

@@ -1385,7 +1385,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 			case rolloutLookupForbidden:
 				message += "; Radar doesn't have permission to list Argo Rollouts — if the backing workload is a Rollout scaled to 0 on purpose, this is expected"
 			case rolloutLookupTransient:
-				message += "; couldn't verify the backing workload yet (cache still syncing) - re-check shortly"
+				message += "; couldn't verify the backing workload yet (still loading) — re-check shortly"
 			case rolloutLookupScopeUnverifiable:
 				message += "; Radar can't read all workloads in this namespace, so scale-to-zero couldn't be confirmed — check the backing workload directly"
 			case rolloutLookupRefUnresolved:

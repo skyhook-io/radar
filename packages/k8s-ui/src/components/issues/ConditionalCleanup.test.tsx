@@ -81,3 +81,25 @@ it('renders no cleanup section when the issue has none', async () => {
   expect(element.textContent).not.toContain('Conditional cleanup')
   await act(async () => root.unmount())
 })
+
+it('rewrites older Radar cautions that mention both commands and dry_run=false for the kubectl-only browser view', async () => {
+  const legacyCaution =
+    "Removing a finalizer skips its controller's cleanup. Kubernetes and external resources can remain; dependents with their own finalizers can stay stuck deleting. Both commands are dry runs: after reviewing, apply with dry_run=false or without --dry-run=server. Re-read the object after each removal before preparing the next patch: finalizer indices change."
+  const element = document.createElement('div')
+  const root = createRoot(element)
+  await act(async () => {
+    root.render(
+      <IssueRow
+        issue={{ ...issue, conditional_cleanup: { ...issue.conditional_cleanup!, caution: legacyCaution } }}
+        open
+        onToggle={() => {}}
+      />,
+    )
+  })
+  expect(element.textContent).toContain('--dry-run=server')
+  expect(element.textContent).toContain('finalizer positions shift')
+  expect(element.textContent).toContain('external resources can remain')
+  expect(element.textContent).not.toContain('Both commands')
+  expect(element.textContent).not.toContain('dry_run=false')
+  await act(async () => root.unmount())
+})

@@ -217,7 +217,7 @@ func TestOperatorFactsExplainUnreadDeployments(t *testing.T) {
 	}{
 		{integration.KindCoverageSyncing, "still syncing"},
 		{integration.KindCoverageError, "could not load Deployments"},
-		{integration.KindCoverageUncached, "outside Radar's namespace access"},
+		{integration.KindCoverageUncached, "outside Radar's access"},
 		{integration.KindCoverageDenied, "cannot list Deployments"},
 	} {
 		t.Run(string(tc.state), func(t *testing.T) {

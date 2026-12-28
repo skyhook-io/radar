@@ -224,7 +224,7 @@ func (p *CacheProvider) templateCandidates(pod *corev1.Pod, differences []templa
 		case p.cache.LimitRanges() == nil:
 			coverage = append(coverage, "LimitRange defaults were not inspected: Radar can't read LimitRanges in this cluster.")
 		case !p.cache.AssessKindRead("limitranges", []string{pod.Namespace}).Complete:
-			coverage = append(coverage, "LimitRange defaults were not inspected: Radar has not finished loading LimitRanges for this namespace.")
+			coverage = append(coverage, "LimitRange defaults were not inspected: Radar can't read LimitRanges or hasn't finished loading them for this namespace.")
 		}
 		unreadable := false
 		for _, lr := range p.templateLimitRanges(pod.Namespace) {

@@ -503,7 +503,7 @@ func volumeReferences(v map[string]any, refKind, refName string) bool {
 func formatConsumerWarning(refKind, refName string, consumers []string, partial bool) string {
 	if len(consumers) == 0 {
 		if partial {
-			return fmt.Sprintf("Could not check all workloads referencing %s (some list calls failed). Verify which workloads mount it and restart any that don't reload changes automatically.", refName)
+			return fmt.Sprintf("Could not check all workloads referencing %s (some list calls failed). Verify which workloads reference it and restart any that read it via environment variables or don't reload mounted files automatically.", refName)
 		}
 		return ""
 	}
@@ -517,5 +517,5 @@ func formatConsumerWarning(refKind, refName string, consumers []string, partial 
 	if partial {
 		incomplete = " (consumer list may be incomplete — some list calls failed)"
 	}
-	return fmt.Sprintf("%s changes typically reach pod filesystems within ~60s, but most apps need a restart to pick up the edit. %d workload(s) reference %s: %s%s%s. Restart any that don't reload automatically.", refKind, len(consumers), refName, strings.Join(preview, ", "), tail, incomplete)
+	return fmt.Sprintf("%s updates do not reload environment variables in running pods; mounted files update after kubelet sync only if the app watches them. %d workload(s) reference %s: %s%s%s. Restart any that need the update.", refKind, len(consumers), refName, strings.Join(preview, ", "), tail, incomplete)
 }
