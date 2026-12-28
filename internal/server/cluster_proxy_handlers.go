@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -89,8 +90,7 @@ func (s *Server) handleSetContextProxy(w http.ResponseWriter, r *http.Request) {
 			case k8s.IsClientSetupFailed(err):
 				s.writeError(w, http.StatusBadRequest, err.Error())
 			default:
-				s.writeErrorCode(w, http.StatusBadRequest, "proxy_unreachable",
-					"Radar couldn't reach the cluster through this proxy, so it wasn't saved: "+err.Error())
+				s.writeErrorCode(w, http.StatusBadRequest, "proxy_test_failed", proxyTestFailure(err)+": "+err.Error())
 			}
 			return
 		}
@@ -110,6 +110,27 @@ func (s *Server) handleSetContextProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, contextProxyResponse{Context: name, ProxyURL: prom.SafeAddress(proxyURL), Current: name == k8s.BoundOrCurrent(r.Context()).ContextName()})
+}
+
+// proxyTestFailure says why the proxy wasn't saved. It names the proxy or the
+// sign-in only when the error proves it: a proxy that is up reports an
+// unreachable cluster in its own way, and a timeout can be either side, so
+// everything else is reported without blame.
+func proxyTestFailure(err error) string {
+	var op *net.OpError
+	detail := err.Error()
+	switch {
+	case strings.Contains(detail, "getting credentials:"):
+		return "The proxy wasn't tested or saved, because signing in to the cluster failed first"
+	case errors.As(err, &op) && op.Op == "proxyconnect":
+		return "Radar couldn't connect to the proxy, so it wasn't saved. Check the address and that the proxy is running"
+	case strings.Contains(detail, "Proxy Authentication Required"),
+		strings.Contains(detail, "username/password authentication failed"),
+		strings.Contains(detail, "no acceptable authentication methods"):
+		return "The proxy rejected the user or password, so it wasn't saved"
+	default:
+		return "The test request to the cluster failed, so the proxy wasn't saved"
+	}
 }
 
 var (
