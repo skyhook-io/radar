@@ -26,6 +26,14 @@ Radar checks controller Pods in `argocd`, `flux-system` and, when either profile
 
 ## Sveltos profiles
 
+Open the row menu for a ClusterProfile or Profile to choose **Pause…** or **Resume…**.
+Before you confirm Resume, check which clusters could lose resources, which now
+match, and which edits are waiting. Removing a source can delete resources
+even on clusters that still match. The same [review](integrations.md#sveltos)
+appears on the paused profile. A cluster with its own pause stays paused.
+Resume waits for the check to finish. If Radar cannot read the reviewed version,
+the dialog warns you and lets you decide.
+
 **Sync** shows the most urgent delivery result for current matches. **Failed** with **1 of 2** means delivery failed on one of two clusters. The **Failed** tile selects confirmed failures and conflicts. It shows a lower bound when some results are missing and disappears when none are readable. **Suspended** includes paused profiles. **Delivered** counts as Synced. Sveltos doesn’t report workload health. **Unknown** means this cluster’s Radar is too old to report delivery.
 
 A namespace selection filters profiles. A ClusterProfile still covers all its matching clusters. **No access** and **Unavailable** count results you or Radar can’t read. Open a row to see the result for each cluster.

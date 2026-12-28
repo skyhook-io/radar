@@ -618,3 +618,236 @@ func BenchmarkClusterRollups(b *testing.B) {
 		ClusterRollups(pages, nil, map[string]bool{"ns": true}, profiles, nil)
 	}
 }
+
+func TestResumePreview(t *testing.T) {
+	page, summary, cluster := resultFixture(t)
+	page.SetAnnotations(map[string]string{PauseAnnotation: "false"})
+	page.Object["spec"] = map[string]any{"syncMode": "Continuous", "helmCharts": []any{map[string]any{"releaseName": "db"}, map[string]any{"releaseName": "ui", "chartVersion": "2"}}}
+	summary.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"syncMode": "Continuous", "helmCharts": []any{map[string]any{"releaseName": "db"}, map[string]any{"releaseName": "ui", "chartVersion": "1"}}}
+	summary.Object["status"] = map[string]any{"pendingFeatures": []any{
+		map[string]any{"featureID": "Helm", "reason": "ConfigurationChanged", "itemsTruncated": true, "items": []any{
+			map[string]any{"kind": "HelmChart", "name": "ui", "change": "Changed", "detail": "values changed"},
+			map[string]any{"kind": "HelmChart", "name": "db", "change": "Added", "detail": "hidden-holder"}}},
+		map[string]any{"featureID": "Resources", "reason": "EvaluationFailed", "message": "error executing template hidden-input"},
+	}}
+	var summaries []*unstructured.Unstructured
+	clusters := map[resourceid.Ref]*unstructured.Unstructured{}
+	for _, name := range []string{"east", "north", "held"} {
+		if name != "east" {
+			status := page.Object["status"].(map[string]any)
+			status["matchingClusters"] = append(status["matchingClusters"].([]any), map[string]any{"name": name, "namespace": "ns", "kind": "SveltosCluster"})
+		}
+		u := summary.DeepCopy()
+		u.SetName(name)
+		u.Object["spec"].(map[string]any)["clusterName"] = name
+		summaries = append(summaries, u)
+		c := cluster.DeepCopy()
+		c.SetName(name)
+		if name == "held" {
+			c.Object["spec"] = map[string]any{"paused": true}
+		}
+		clusters[summaryCluster(u)] = c
+	}
+	review := func() *ResumePreview {
+		return ResultsFor(page, summaries, map[string]bool{"ns": true}, nil, clusters).Resume
+	}
+	got := review()
+	if !slices.Equal(got.ChangedFields, []string{"helmCharts"}) || len(got.Pending) != 3 || !got.Truncated || got.Unreadable != 1 || got.StillPaused != 1 {
+		t.Fatalf("%+v", got)
+	}
+	for _, change := range got.Pending {
+		if change.Clusters != 2 || strings.Contains(fmt.Sprint(change), "hidden-") {
+			t.Fatal(change)
+		}
+	}
+	page.Object["spec"] = map[string]any{"syncMode": "Continuous", "helmCharts": []any{map[string]any{"releaseName": "db"}, map[string]any{"releaseName": "ui", "chartVersion": "1"}}}
+	if identical := review(); len(identical.ChangedFields) != 0 {
+		t.Fatal(identical)
+	}
+	spec := page.Object["spec"].(map[string]any)
+	spec["syncMode"] = "DryRun"
+	if got := review(); len(got.Pending) != 0 || !slices.Equal(got.ChangedFields, []string{"syncMode"}) {
+		t.Fatal(got)
+	}
+	spec["syncMode"] = "OneTime"
+	spec["helmCharts"] = []any{map[string]any{"releaseName": "db"}, map[string]any{"releaseName": "ui", "chartVersion": "3"}}
+	for _, u := range summaries {
+		u.Object["spec"].(map[string]any)["clusterProfileSpec"].(map[string]any)["syncMode"] = "OneTime"
+		u.Object["status"].(map[string]any)["featureSummaries"] = []any{map[string]any{"featureID": "Helm", "status": "Provisioned"}}
+	}
+	if got := review(); len(got.ChangedFields) != 0 || len(got.Pending) != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestNamespacedResumeComparison(t *testing.T) {
+	current := map[string]any{"helmCharts": []any{map[string]any{"releaseNamespace": "apps", "valuesFrom": []any{map[string]any{"name": "values"}}}}}
+	page := targetingObject(t, ConfigGroup, "Profile", "team/demo", "{}")
+	page.Object["spec"] = current
+	page.SetAnnotations(map[string]string{PauseAnnotation: ""})
+	r := newResumeChanges(page)
+	summary := targetingObject(t, ConfigGroup, "ClusterSummary", "team/item", `{"spec":{"clusterProfileSpec":{"clusterSelector":{},"helmCharts":[{"releaseNamespace":"apps","valuesFrom":[{"name":"values","namespace":"team"}]}]}}}`)
+	r.collect(resourceid.Ref{}, summary)
+	r.finish(nil, nil)
+	if len(r.ChangedFields)+len(r.Pending) != 0 {
+		t.Fatal(r.ResumePreview)
+	}
+}
+
+func TestResumeRemovals(t *testing.T) {
+	page := targetingObject(t, ConfigGroup, "ClusterProfile", "demo", `{"spec":{"stopMatchingBehavior":"LeavePolicies","policyRefs":[{"kind":"ConfigMap","name":"new"}]}}`)
+	page.SetAnnotations(map[string]string{PauseAnnotation: ""})
+	summary := targetingObject(t, ConfigGroup, "ClusterSummary", "lab/demo", `{
+ "spec":{"clusterProfileSpec":{
+   "helmCharts":[{"releaseName":"store","releaseNamespace":"app"}],
+   "policyRefs":[{"kind":"ConfigMap","name":"old","deploymentType":"Local"}],
+   "kustomizationRefs":[{"kind":"Secret","name":"bundle"}]
+ }},
+ "status":{"pendingFeatures":[
+   {"featureID":"Helm","items":[{"kind":"HelmChart","name":"store","namespace":"app","change":"Changed"}]},
+   {"featureID":"Resources","items":[{"kind":"ConfigMap","name":"old","namespace":"lab","change":"Removed"}]}
+ ]}
+}`)
+	review := newResumeChanges(page)
+	review.collect(resourceid.Ref{Namespace: "lab", Name: "a"}, summary)
+	review.collect(resourceid.Ref{Namespace: "lab", Name: "c"}, summary)
+	other := summary.DeepCopy()
+	other.Object["spec"].(map[string]any)["clusterProfileSpec"] = page.Object["spec"]
+	other.Object["status"].(map[string]any)["pendingFeatures"] = []any{
+		map[string]any{"featureID": "Resources", "items": []any{
+			map[string]any{"kind": "ConfigMap", "name": "new", "namespace": "lab", "change": "Changed"},
+		}},
+	}
+	review.collect(resourceid.Ref{Namespace: "lab", Name: "b"}, other)
+	review.finish(nil, nil)
+	if len(review.Removals) != 3 || !review.Removals[0].Local || len(review.Pending) != 1 || review.Pending[0].Name != "new" || review.Pending[0].Clusters != 1 {
+		t.Fatal(review.ResumePreview)
+	}
+	for _, change := range review.Removals {
+		if change.Clusters != 2 || len(change.Targets) != 2 || change.Targets[0].Name != "a" || change.Targets[1].Name != "c" {
+			t.Fatal(change)
+		}
+	}
+}
+
+func TestOneTimeResume(t *testing.T) {
+	page := targetingObject(t, ConfigGroup, "ClusterProfile", "demo", `{"spec":{"syncMode":"OneTime"}}`)
+	page.SetAnnotations(map[string]string{PauseAnnotation: ""})
+	summary := targetingObject(t, ConfigGroup, "ClusterSummary", "lab/demo", `{
+ "spec":{"clusterProfileSpec":{"syncMode":"OneTime",
+    "helmCharts":[{"releaseName":"store","releaseNamespace":"app"}],
+    "policyRefs":[{"kind":"Secret","name":"bundle"}]}},
+ "status":{
+   "featureSummaries":[{"featureID":"Helm","status":"Provisioned"},{"featureID":"Resources","status":"Failed"}],
+   "pendingFeatures":[{"featureID":"Helm","items":[{"kind":"HelmChart","name":"store","namespace":"app","change":"Changed"}]}]
+ }
+}`)
+	r := newResumeChanges(page)
+	r.collect(resourceid.Ref{}, summary)
+	r.finish(nil, nil)
+	if len(r.Pending) != 1 || len(r.Removals) != 0 {
+		t.Fatal(r.ResumePreview)
+	}
+}
+
+func TestResumeReleaseIdentity(t *testing.T) {
+	page := targetingObject(t, ConfigGroup, "ClusterProfile", "demo", `{"spec":{"helmCharts":[
+  {"releaseNamespace":"apps","releaseName":"catalog","helmChartAction":"Uninstall"}
+ ]}}`)
+	page.SetAnnotations(map[string]string{PauseAnnotation: ""})
+	summary := targetingObject(t, ConfigGroup, "ClusterSummary", "lab/demo", `{
+  "spec":{"clusterProfileSpec":{"helmCharts":[{"releaseNamespace":"apps","releaseName":"catalog"}]}},
+  "status":{"pendingFeatures":[{"featureID":"Helm","items":[
+   {"kind":"HelmChart","namespace":"apps","name":"catalog","change":"Removed"},
+   {"kind":"HelmChart","namespace":"apps","name":"archive","change":"Removed"}
+  ]}]}
+ }`)
+	review := newResumeChanges(page)
+	for _, name := range []string{"a", "b"} {
+		review.collect(resourceid.Ref{Namespace: "lab", Name: name}, summary)
+	}
+	review.finish(nil, nil)
+	if len(review.Pending) != 0 || len(review.Removals) != 2 || review.Removals[0].Clusters != 2 || review.Removals[1].Clusters != 2 {
+		t.Fatal(review.ResumePreview)
+	}
+	page.Object["spec"] = map[string]any{"helmCharts": []any{map[string]any{"releaseName": "{{ .Cluster.metadata.name }}"}}}
+	uncertain := newResumeChanges(page)
+	uncertain.collect(resourceid.Ref{}, summary)
+	uncertain.finish(nil, nil)
+	if !uncertain.ComparisonIncomplete || len(uncertain.Removals) != 2 {
+		t.Fatal(uncertain.ResumePreview)
+	}
+	summary.Object["status"] = map[string]any{}
+	unreported := newResumeChanges(page)
+	unreported.collect(resourceid.Ref{}, summary)
+	unreported.finish(nil, nil)
+	if !unreported.ComparisonIncomplete || len(unreported.Removals) != 1 || unreported.Removals[0].Name != "catalog" {
+		t.Fatal(unreported.ResumePreview)
+	}
+}
+
+func TestResumeUninstallsReleaseItNeverInstalled(t *testing.T) {
+	page := targetingObject(t, ConfigGroup, "ClusterProfile", "demo", `{"spec":{"helmCharts":[
+  {"releaseNamespace":"apps","releaseName":"legacy","helmChartAction":"Uninstall"},
+  {"releaseNamespace":"apps","releaseName":"gone","helmChartAction":"Uninstall"}
+ ]}}`)
+	page.SetAnnotations(map[string]string{PauseAnnotation: ""})
+	summary := targetingObject(t, ConfigGroup, "ClusterSummary", "lab/demo", `{"spec":{"clusterProfileSpec":{"helmCharts":[
+  {"releaseNamespace":"apps","releaseName":"gone","helmChartAction":"Uninstall"}
+ ]}}}`)
+	r := newResumeChanges(page)
+	r.collect(resourceid.Ref{Namespace: "lab", Name: "a"}, summary)
+	r.finish(nil, nil)
+	if len(r.Removals) != 1 || r.Removals[0].Name != "legacy" {
+		t.Fatal(r.ResumePreview)
+	}
+}
+
+func TestUneditedTemplatesCompare(t *testing.T) {
+	const spec = `
+  "policyRefs":[{"kind":"ConfigMap","name":"rules-{{ .Cluster.metadata.name }}"},{"remoteURL":{"url":"https://example.com/rules.yaml"}}],
+  "helmCharts":[{"releaseNamespace":"apps","releaseName":"shop-{{ .Cluster.metadata.labels.tier }}"}%s]`
+	page := targetingObject(t, ConfigGroup, "ClusterProfile", "demo", `{"spec":{`+fmt.Sprintf(spec, "")+`}}`)
+	page.SetAnnotations(map[string]string{PauseAnnotation: ""})
+	review := func(extra string) *resumeChanges {
+		summary := targetingObject(t, ConfigGroup, "ClusterSummary", "lab/demo", `{
+  "spec":{"clusterProfileSpec":{`+fmt.Sprintf(spec, extra)+`}},
+  "status":{"pendingFeatures":[{"featureID":"Helm","items":[
+   {"kind":"HelmChart","namespace":"apps","name":"shop-gold","change":"Added"},
+   {"kind":"HelmChart","namespace":"apps","name":"shop-silver","change":"Removed"}
+  ]}]}}`)
+		r := newResumeChanges(page)
+		r.collect(resourceid.Ref{Namespace: "lab", Name: "a"}, summary)
+		r.finish(nil, nil)
+		return r
+	}
+	same := review("")
+	if same.ComparisonIncomplete || len(same.Pending) != 1 || same.Pending[0].Name != "shop-gold" || len(same.Removals) != 1 || same.Removals[0].Name != "shop-silver" {
+		t.Fatal(same.ResumePreview)
+	}
+	dropped := review(`,{"releaseNamespace":"apps","releaseName":"cache"}`)
+	if dropped.ComparisonIncomplete || len(dropped.Removals) != 2 || dropped.Removals[0].Name != "cache" {
+		t.Fatal(dropped.ResumePreview)
+	}
+}
+
+func TestResumeCountsOmittedRemovalsApart(t *testing.T) {
+	r := newResumeChanges(func() *unstructured.Unstructured {
+		page := targetingObject(t, ConfigGroup, "ClusterProfile", "demo", `{"spec":{}}`)
+		page.SetAnnotations(map[string]string{PauseAnnotation: ""})
+		return page
+	}())
+	for i := range previewLimit + 5 {
+		for cluster := range removalTargetsLimit + 2 {
+			r.remove(sourceKey{kind: "HelmChart", namespace: "apps", name: fmt.Sprint(i)}, resourceid.Ref{Namespace: "lab", Name: fmt.Sprint(cluster)})
+		}
+	}
+	r.add(PendingChange{FeatureID: "Resources"}, resourceid.Ref{})
+	r.finish(nil, nil)
+	if len(r.Removals) != previewLimit || r.OmittedRemovals != 5 || r.OmittedChanges != 1 {
+		t.Fatal(len(r.Removals), r.OmittedRemovals, r.OmittedChanges)
+	}
+	if first := r.Removals[0]; first.Clusters != removalTargetsLimit+2 || len(first.Targets) != removalTargetsLimit {
+		t.Fatal(first)
+	}
+}

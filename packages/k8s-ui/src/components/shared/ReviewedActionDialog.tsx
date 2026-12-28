@@ -436,6 +436,7 @@ export function useReviewedActionSession(
 export interface ReviewedActionDialogProps {
   session: ReviewedActionSession
   adapter: ResourceActionClientAdapter | undefined
+  effect?: ReactNode
   fallbackEffect?: string
   disruptive?: boolean
   incompleteReason?: string
@@ -461,6 +462,7 @@ export interface ReviewedActionContentProps extends ReviewedActionDialogProps {
 export function ReviewedActionContent({
   session,
   adapter,
+  effect,
   fallbackEffect,
   disruptive,
   incompleteReason: callerIncompleteReason,
@@ -520,7 +522,7 @@ export function ReviewedActionContent({
       title={config.title}
       subject={{ kind: config.subjectKind, namespace: config.namespace, name: config.name }}
       context={adapter?.context}
-      effect={draft.preview?.summary || fallbackEffect || config.fallbackEffect}
+      effect={effect ?? (draft.preview?.summary || fallbackEffect || config.fallbackEffect)}
       warnings={warnings}
       notes={notes}
       guard={guard}

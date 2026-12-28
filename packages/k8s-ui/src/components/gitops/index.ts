@@ -1,3 +1,4 @@
+export { SveltosResume } from './SveltosResume'
 export { SveltosClusterTable, managedCluster } from './SveltosClusterTable'
 export { GitOpsStatusBadge, SyncStatusBadge, HealthStatusBadge } from './GitOpsStatusBadge'
 export { SyncCountdown, IntervalDisplay } from './SyncCountdown'

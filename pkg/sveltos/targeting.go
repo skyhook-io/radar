@@ -184,30 +184,30 @@ func (p profileRules) check(ref resourceid.Ref, c *unstructured.Unstructured) (b
 	return by, gaps, distance
 }
 
-func (p profileRules) matched(ref resourceid.Ref, c *unstructured.Unstructured, required []string) string {
+func (p profileRules) matched(ref resourceid.Ref, c *unstructured.Unstructured, required []string) (string, bool) {
 	by, gaps, _ := p.check(ref, c)
 	switch last := len(by) - 1; {
 	case p.stop != "":
-		return p.stop
+		return p.stop, false
 	case last >= 0 && len(p.listed)+len(p.sets) == 0:
-		return ""
+		return "", false
 	case last > 0:
-		return "Matched by " + strings.Join(by[:last], ", ") + " and " + by[last] + "."
+		return "Matched by " + strings.Join(by[:last], ", ") + " and " + by[last] + ".", false
 	case last == 0:
-		return "Matched by " + by[0] + "."
+		return "Matched by " + by[0] + ".", false
 	case len(required) > 0:
-		return "Required by " + strings.Join(required, ", ") + "."
+		return "Required by " + strings.Join(required, ", ") + ".", false
 	case c == nil || p.unsure:
-		return ""
+		return "", false
 	}
-	return strings.Join(append([]string{"No longer matches, but Sveltos hasn’t removed it."}, gaps...), " ")
+	return strings.Join(append([]string{"No longer matches, but Sveltos hasn’t removed it."}, gaps...), " "), true
 }
 
-func (p profileRules) missing(ref resourceid.Ref, c *unstructured.Unstructured, required []string) (string, int) {
+func (p profileRules) missing(ref resourceid.Ref, c *unstructured.Unstructured, required []string) (string, int, bool) {
 	by, gaps, distance := p.check(ref, c)
 	switch gaps = append(gaps, p.problems...); {
 	case p.stop != "":
-		return p.stop, math.MaxInt
+		return p.stop, math.MaxInt, false
 	case len(by) > 0:
 		gaps, distance = []string{"Matches now, but Sveltos hasn’t added it."}, 0
 		if ref.Kind == "Cluster" && by[0] == "labels" {
@@ -219,16 +219,16 @@ func (p profileRules) missing(ref resourceid.Ref, c *unstructured.Unstructured, 
 			gaps = append(gaps, "Automatic dependency deployment may be off.")
 		}
 	case len(gaps) > 0:
-		return strings.Join(gaps, " "), distance
+		return strings.Join(gaps, " "), distance, false
 	case len(p.listed) > 0:
-		return "This cluster isn’t listed.", distance
+		return "This cluster isn’t listed.", distance, false
 	default:
-		return "This profile selects no clusters by itself.", distance
+		return "This profile selects no clusters by itself.", distance, false
 	}
 	if p.hold != "" {
 		gaps = append(gaps, p.hold)
 	}
-	return strings.Join(gaps, " "), distance
+	return strings.Join(gaps, " "), distance, len(by) > 0
 }
 
 func (coverage ReadCoverage) allProfiles(ns string) bool {
@@ -316,10 +316,19 @@ func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profil
 	explain := func(rules profileRules, target, ref resourceid.Ref, c *unstructured.Unstructured) {
 		rows := shown[target]
 		reason, distance := "", 0
+		var leaving, joining bool
 		if len(rows) > 0 && !rows[0].OutsideMatch {
-			reason = rules.matched(ref, c, required[target])
-		} else if reason, distance = rules.missing(ref, c, required[target]); len(rows) == 0 {
+			reason, leaving = rules.matched(ref, c, required[target])
+		} else if reason, distance, joining = rules.missing(ref, c, required[target]); len(rows) == 0 {
 			out.NotMatching = append(out.NotMatching, NonMatch{target, reason, distance})
+		}
+		if preview := out.Resume; preview != nil && c != nil && !pausedTarget(c) {
+			if leaving {
+				preview.Leaving = append(preview.Leaving, LeavingCluster{Ref: ref})
+			}
+			if joining {
+				preview.Joining = append(preview.Joining, ref)
+			}
 		}
 		for _, row := range rows {
 			row.MatchReason = reason
@@ -334,6 +343,9 @@ func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profil
 		}
 	} else {
 		rules := t.rules(page, parsed)
+		if out.Resume != nil {
+			out.Resume.MatchesIncomplete = rules.unsure || rules.stop != "" || len(rules.problems) > 0
+		}
 		if rules.stop != "" {
 			out.MatchNotes = []string{rules.stop}
 			return
@@ -348,7 +360,22 @@ func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profil
 			out.MatchNotes = append(out.MatchNotes, "A Profile only reaches clusters in its own namespace ("+ns+").")
 		}
 		if rules.scans() && (!t.Read.readable("SveltosCluster", ns) || t.Read["clusters"] != nil && !t.Read.readable("Cluster", ns)) {
+			if out.Resume != nil {
+				out.Resume.MatchesIncomplete = true
+			}
 			out.MatchNotes = append(out.MatchNotes, "Radar couldn’t check all clusters.")
+		}
+		if out.Resume != nil {
+			for ref := range rules.listed {
+				if clusters[ref] == nil && !t.Read.readable(ref.Kind, ref.Namespace) {
+					out.Resume.MatchesIncomplete = true
+				}
+			}
+			for _, row := range out.Rows {
+				if !row.OutsideMatch && clusters[row.Target] == nil && !t.Read.readable(row.Target.Kind, row.Target.Namespace) {
+					out.Resume.MatchesIncomplete = true
+				}
+			}
 		}
 		for ref, c := range clusters {
 			if rules.scans() || rules.listed.Has(ref) || len(shown[ref])+len(required[ref]) > 0 {
@@ -366,6 +393,10 @@ func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profil
 				}
 			}
 		}
+	}
+	if preview := out.Resume; preview != nil {
+		slices.SortFunc(preview.Leaving, func(a, b LeavingCluster) int { return compareClusters(a.Ref, b.Ref) })
+		slices.SortFunc(preview.Joining, compareClusters)
 	}
 	slices.SortFunc(out.NotMatching, func(a, b NonMatch) int {
 		return cmp.Or(cmp.Compare(a.distance, b.distance), cmp.Compare(a.Target.Name, b.Target.Name), cmp.Compare(a.Target.Namespace, b.Target.Namespace), cmp.Compare(a.Target.Kind, b.Target.Kind))

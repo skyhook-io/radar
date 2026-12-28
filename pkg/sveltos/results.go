@@ -32,11 +32,12 @@ type NonMatch struct {
 }
 
 type Results struct {
-	NotMatching []NonMatch `json:"notMatching,omitempty"`
-	MatchNotes  []string   `json:"matchNotes,omitempty"`
-	Rollout     *Rollout   `json:"rollout,omitempty"`
-	Rows        []Result   `json:"rows"`
-	Unavailable bool       `json:"unavailable,omitempty"`
+	Resume      *ResumePreview `json:"resume,omitempty"`
+	NotMatching []NonMatch     `json:"notMatching,omitempty"`
+	MatchNotes  []string       `json:"matchNotes,omitempty"`
+	Rollout     *Rollout       `json:"rollout,omitempty"`
+	Rows        []Result       `json:"rows"`
+	Unavailable bool           `json:"unavailable,omitempty"`
 }
 
 type ManagedRelease struct {
@@ -329,7 +330,22 @@ func LatestDrifts(summary *unstructured.Unstructured) map[string]DriftReport {
 
 // ResultsFor joins reads authorized by the caller. A missing key denies access, false means unsynced, and "" covers all namespaces.
 func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, loaded map[string]bool, profiles map[types.UID]*unstructured.Unstructured, clusters map[resourceid.Ref]*unstructured.Unstructured) *Results {
-	return resultsFor(page, summaries, loaded, indexProfiles(profiles), clusters)
+	return (*Targeting)(nil).ResultsFor(page, summaries, loaded, profiles, clusters)
+}
+
+func (t *Targeting) ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, loaded map[string]bool, profiles map[types.UID]*unstructured.Unstructured, clusters map[resourceid.Ref]*unstructured.Unstructured) *Results {
+	changes := newResumeChanges(page)
+	out := resultsFor(page, summaries, loaded, indexProfiles(profiles), clusters, changes)
+	if changes != nil {
+		out.Resume = changes.ResumePreview
+	}
+	if t != nil && !out.Unavailable {
+		t.Explain(out, page, profiles, clusters)
+	}
+	if changes != nil {
+		changes.finish(out.Rows, clusters)
+	}
+	return out
 }
 
 type reverseIndex struct {
@@ -367,7 +383,7 @@ func IsManagedCluster(page *unstructured.Unstructured) bool {
 	return ok && resourceid.GroupFromAPIVersion(page.GetAPIVersion()) == group
 }
 
-func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, loaded map[string]bool, idx reverseIndex, clusters map[resourceid.Ref]*unstructured.Unstructured) *Results {
+func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, loaded map[string]bool, idx reverseIndex, clusters map[resourceid.Ref]*unstructured.Unstructured, changes *resumeChanges) *Results {
 	out := &Results{Rows: []Result{}}
 	reverse := IsManagedCluster(page)
 	pending := map[resourceid.Ref]Result{}
@@ -432,6 +448,9 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			}
 		}
 		row.OutsideMatch = !matched
+		if changes != nil && matched && u.GetDeletionTimestamp() == nil {
+			changes.summaries[target] = u
+		}
 		status, _ := u.Object["status"].(map[string]any)
 		facts := DescribeObject(u)
 		mode, _, _ := unstructured.NestedString(spec, "clusterProfileSpec", "syncMode")
@@ -549,7 +568,7 @@ func ClusterRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 	out := make(map[types.UID]DeliveryRollup, len(pages))
 	for _, page := range pages {
 		target := resourceid.NewRef(clusterGroups[page.GetKind()], page.GetKind(), page.GetNamespace(), page.GetName())
-		results := resultsFor(page, byCluster[target], loaded, idx, nil)
+		results := resultsFor(page, byCluster[target], loaded, idx, nil, nil)
 		entry := DeliveryRollup{}
 		if facts := DescribeObject(page); facts != nil {
 			entry.State = facts.State
@@ -585,7 +604,7 @@ func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 	out := make(map[types.UID]DeliveryRollup, len(pages))
 	for _, page := range pages {
 		entry := DeliveryRollup{State: DescribeObject(page).State}
-		entry.Counts, entry.Worst = ResultsFor(page, byOwner[page.GetUID()], loaded, nil, clusters).Rollup()
+		entry.Counts, entry.Worst = resultsFor(page, byOwner[page.GetUID()], loaded, reverseIndex{}, clusters, nil).Rollup()
 		out[page.GetUID()] = entry
 	}
 	return out

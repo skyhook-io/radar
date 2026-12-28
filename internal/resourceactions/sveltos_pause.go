@@ -1,8 +1,6 @@
 package resourceactions
 
 import (
-	"fmt"
-
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -36,30 +34,25 @@ func prepareSveltosPause(def ActionDefinition, live *unstructured.Unstructured, 
 	case pause && paused:
 		summary = "This profile is already paused."
 	case pause && spec["syncMode"] == "DryRun":
-		summary = "In DryRun, Sveltos stops checking for new matches and deploys nothing. Before Sveltos 1.19, previews for existing clusters can still refresh."
+		summary = "Sveltos stops checking for new matches. Deployed resources stay in place."
 	case pause && spec["syncMode"] == "OneTime":
-		summary = "Sveltos stops deploying to newly matching clusters. What is already deployed stays. Before Sveltos 1.19, deployments already in progress can still finish."
+		summary = "Sveltos stops new deployments. Deployments in progress may still finish."
 	case pause:
-		summary = "Sveltos stops deploying this profile's changes and leaves deployed resources in place. Before Sveltos 1.19, clusters that already have the profile can still apply changes from its ConfigMaps, Secrets and Flux sources, retry failures and correct drift if drift detection is enabled."
+		summary = "Deployed resources stay in place. Sveltos stops rolling out profile edits."
 	case paused && deleting:
-		summary = "This profile is being deleted. Before Sveltos 1.19, resuming lets the deletion finish, which can remove what the profile deployed."
+		summary = "This profile is being deleted. Resuming can let cleanup remove deployed resources."
 	case paused && spec["syncMode"] == "DryRun":
-		summary = "Sveltos previews changes again for every matching cluster. In DryRun it deploys nothing."
+		summary = "Sveltos refreshes previews without deploying changes."
 	case paused && spec["syncMode"] == "OneTime":
-		summary = "Sveltos can start or finish OneTime deployments right away but skips completed ones on clusters that still match. Clusters that no longer match can lose what the profile deployed."
+		summary = "Sveltos can start or finish deployments right away. Clusters that no longer match may lose deployed resources."
 	case paused:
-		summary = "Changes made while paused can reach every matching cluster right away. Clusters that no longer match can lose what the profile deployed."
+		summary = "Changes can reach matching clusters right away."
+		if spec["stopMatchingBehavior"] != "LeavePolicies" {
+			summary += " Clusters that no longer match may lose deployed resources."
+		}
 	}
 	if !pause && paused && !deleting && spec["syncMode"] == "ContinuousWithDriftDetection" {
 		summary += " Changes made directly on the clusters can be overwritten."
-	}
-	raw, _, _ := unstructured.NestedFieldNoCopy(live.Object, "status", "matchingClusters")
-	if matches, ok := raw.([]any); ok {
-		if len(matches) == 1 {
-			summary += " This profile last matched 1 cluster."
-		} else {
-			summary += fmt.Sprintf(" This profile last matched %d clusters.", len(matches))
-		}
 	}
 	return &PreparedAction{
 		Target:        target,

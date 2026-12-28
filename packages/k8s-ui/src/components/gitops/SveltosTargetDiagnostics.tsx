@@ -1,3 +1,4 @@
+import { formatPendingItem, formatPendingFeature } from './SveltosResume'
 import { Boxes, Package, Timer } from 'lucide-react'
 import type { SveltosResourceFacts } from '../../types/sveltos'
 import { formatResourceActionObject } from '../../utils/resource-actions'
@@ -83,8 +84,8 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
     </Section>}
     {facts.paused && pendingFeatures.length > 0 && <Section title="Pending changes" icon={Timer}>
       {pendingFeatures.map((feature: any, i: number) => <div key={i}>
-        <strong>{feature.featureID}</strong> {[feature.reason, feature.message].filter(Boolean).join(' · ')}
-        {feature.items?.map((item: any, j: number) => <p key={j}>{[item.change, item.kind, [item.namespace, item.name].filter(Boolean).join('/'), item.detail].filter(Boolean).join(' ')}</p>)}
+        <strong>{feature.featureID}</strong> {formatPendingFeature(feature)}
+        {feature.items?.map((item: any, j: number) => <p key={j}>{formatPendingItem(item)}</p>)}
         {feature.itemsTruncated && <p>Sveltos omitted additional changes.</p>}
       </div>)}
     </Section>}

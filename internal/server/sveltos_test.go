@@ -58,7 +58,7 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	hidden := &unstructured.Unstructured{}
 	if err := hidden.UnmarshalJSON([]byte(`{"kind":"ClusterSummary","apiVersion":"config.projectsveltos.io/v1beta1","metadata":{"namespace":"beta","name":"hidden",
  "ownerReferences":[{"kind":"ClusterProfile","name":"base","apiVersion":"config.projectsveltos.io/v1beta1","uid":"parent"}]},
- "spec":{"clusterNamespace":"beta","clusterName":"b","clusterType":"Sveltos"},"status":{"failureMessage":"private error"}}`)); err != nil {
+ "spec":{"clusterNamespace":"beta","clusterName":"b","clusterType":"Sveltos"},"status":{"failureMessage":"private error","pendingFeatures":[{"featureID":"Resources","reason":"EvaluationFailed","message":"private error"}]}}`)); err != nil {
 		t.Fatal(err)
 	}
 	owners := gvr
@@ -133,7 +133,12 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	page.Object["spec"] = map[string]any{"clusterSelector": map[string]any{"matchLabels": map[string]any{"team": "qa"}}, "setRefs": []any{"private-set"}}
+	page.SetAnnotations(map[string]string{sveltos.PauseAnnotation: ""})
 	got := s.sveltosResults(r, page)
+	if got.Resume == nil || got.Resume.Unreadable != 1 || !got.Resume.MatchesIncomplete || len(got.Resume.Pending) > 0 || len(got.Resume.Leaving) > 0 {
+		t.Fatalf("partial resume preview: %+v", got.Resume)
+	}
+	page.SetAnnotations(nil)
 	if len(got.Rows) != 2 || len(got.NotMatching) != 1 || got.NotMatching[0].Target.Name != "visible" || strings.Contains(got.NotMatching[0].Reason, "hidden-value") {
 		t.Fatal(got)
 	}
@@ -256,6 +261,11 @@ func TestSveltosPermissionCheckFailure(t *testing.T) {
 	}
 	if rows := s.sveltosResults(r, page).Rows; len(rows) != 1 || rows[0].State != "Unavailable" {
 		t.Fatalf("%+v", rows)
+	}
+	page.SetAnnotations(map[string]string{sveltos.PauseAnnotation: ""})
+	delete(page.Object, "status")
+	if preview := s.sveltosResults(r, page).Resume; preview == nil || !preview.MatchesIncomplete {
+		t.Fatal(preview)
 	}
 }
 

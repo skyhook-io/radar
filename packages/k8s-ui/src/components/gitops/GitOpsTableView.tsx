@@ -286,6 +286,8 @@ export interface GitOpsTableViewProps {
   // entirely — keeps Hub and other consumers' layout unchanged until they
   // opt in.
   onRowAction?: (row: GitOpsRow, action: GitOpsRowAction) => void
+  /** Sveltos uses reviewed resource actions, supplied separately by hosts that support them. */
+  renderSveltosActions?: (row: GitOpsRow) => ReactNode
   renderRowActions?: (row: GitOpsRow, items: RowActionItem[]) => ReactNode
   // In-flight action state, keyed by `row.id`. Drives the per-item
   // spinner so the user can tell which Sync/Refresh is still running.
@@ -373,6 +375,7 @@ export function GitOpsTableView({
   onClearNamespaces,
   onRowAction,
   renderRowActions,
+  renderSveltosActions,
   pendingRowActions,
   argoResumeUpgrade,
   argoResumeBlockedReason,
@@ -873,6 +876,7 @@ export function GitOpsTableView({
               onDestinationClick={onDestinationClick}
               destinationHrefFor={destinationHrefFor}
               renderRowActions={renderRowActions}
+              renderSveltosActions={renderSveltosActions}
               onRowAction={onRowAction}
               pendingRowActions={pendingRowActions}
               argoResumeUpgrade={argoResumeUpgrade}
@@ -1296,6 +1300,7 @@ function GitOpsTable({
   destinationHrefFor,
   onRowAction,
   renderRowActions,
+  renderSveltosActions,
   pendingRowActions,
   argoResumeUpgrade,
   argoResumeBlockedReason,
@@ -1310,13 +1315,14 @@ function GitOpsTable({
   showDestination?: boolean
   onDestinationClick?: (row: GitOpsRow, destination: FleetDestinationStamp) => void
   destinationHrefFor?: (row: GitOpsRow, destination: FleetDestinationStamp) => string
-  renderRowActions?: (row: GitOpsRow, items: RowActionItem[]) => ReactNode
+  renderSveltosActions?: GitOpsTableViewProps['renderSveltosActions']
+  renderRowActions?: GitOpsTableViewProps['renderRowActions']
   onRowAction?: (row: GitOpsRow, action: GitOpsRowAction) => void
   pendingRowActions?: Map<string, Set<GitOpsRowAction>>
   argoResumeUpgrade?: RadarUpgradeRequirement | null
   argoResumeBlockedReason?: string
 }) {
-  const showActions = !!onRowAction && !profilesOnly
+  const showActions = (!!onRowAction && !profilesOnly) || (hasProfiles && !!renderSveltosActions)
   return (
     <table className={clsx('w-full table-fixed border-separate border-spacing-0 text-sm', profilesOnly ? 'min-w-[760px]' : showDestination ? 'min-w-[1040px]' : 'min-w-[880px]')}>
       <thead className="sticky top-0 z-10 bg-theme-base">
@@ -1419,12 +1425,16 @@ function GitOpsTable({
                   ? <span className="text-orange-400/80">{pendingFor(row.terminationStartedAt)}</span>
                   : <ActivityTime row={row} />}
               </TableCell>
-              {showActions && onRowAction && (
+              {showActions && (
                 <td
                   className={clsx(ROW_ACTIONS_STICKY, 'overflow-visible border-b border-theme-border px-2 py-2 text-right align-middle group-hover/row:bg-theme-hover has-[[role=menu]]:z-20')}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {row.tool !== 'sveltos' && (renderRowActions ? renderRowActions(row, buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)) : <RowActionMenu portal items={buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)} />)}
+                  {row.tool === 'sveltos' ? renderSveltosActions?.(row) : onRowAction && (
+                    renderRowActions
+                      ? renderRowActions(row, buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason))
+                      : <RowActionMenu portal items={buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)} />
+                  )}
                 </td>
               )}
             </tr>
@@ -2015,7 +2025,9 @@ export function normalizeSveltosProfile(resource: any, rollup?: SveltosDeliveryR
   const destination = matched === 'Not evaluated' ? matched
     : matched === '-' ? 'None reported' : `${matched} cluster${matched === '1' ? '' : 's'}`
   const result = rollup?.worst
-  const header = rollup ? profileDelivery(resource, rollup.state, result) : 'Unknown'
+  const reconciliation = getSveltosColumnValue(resource, 'sveltosReconciliation')
+  const header = reconciliation === 'Resume requested' || reconciliation === 'Pause requested'
+    ? reconciliation : rollup ? profileDelivery(resource, rollup.state, result) : 'Unknown'
   const text = header === 'Active' ? result || 'No matches' : header
   const severity = sveltosLevel(result ?? '')
   const outcome = result && (severity === 'unhealthy' || (text === 'Dry run' && severity === 'degraded')) ? result : text

@@ -1101,16 +1101,39 @@ in Resources. Profiles and summaries can include inline Helm values.
 - **ClusterProfile and Profile** show the sources, sync mode, reconciliation state
   and last recorded matches. A missing match list is not a count. A profile
   paused before its first evaluation has no recorded targets.
-  Choose **Pause…** or **Resume…** in the drawer or on the full page.
+  Choose **Pause…** or **Resume…** in the GitOps row menu, drawer or full page.
   Pausing leaves deployed resources in place. Before Sveltos 1.19, clusters that
   already have the profile can still apply changes from referenced ConfigMaps,
   Secrets and Flux sources, retry failures and correct drift if drift detection
   is enabled. On those versions, resume a paused profile to let deletion proceed.
   Resuming can roll out pending changes immediately and remove resources from
-  clusters that no longer match. OneTime skips completed deployments on clusters
-  that still match. DryRun previews changes without deploying them. Before 1.19,
+  clusters that no longer match. OneTime can retry all configured features if any
+  are unfinished. DryRun previews changes without deploying them. Before 1.19,
   previews for existing clusters can still refresh during a pause, and a change
   to the sync mode reaches those clusters only after you resume.
+  **On resume** compares the profile with the copy each readable ClusterSummary
+  received. It names sections that differ, including edits made before the pause.
+  A namespaced Profile pins its management references to its namespace. OneTime
+  skips later edits for existing matches. Radar checks current matches against
+  the last recorded list and excludes clusters it can see are paused.
+  Sveltos 1.19 and later also record pending changes to sources and Helm releases
+  while paused. Radar counts clusters with the same change together. New changes
+  can take several seconds to appear or go unreported. DryRun records no
+  pending deployments.
+  The review uses the same access as delivery results. Radar reports gaps and
+  lists up to 50 distinct changes, with removals first. Counts and edits exclude
+  departing clusters.
+  On clusters that still match, dropping a Helm release, policy or Kustomization
+  can uninstall the release or remove resources even with LeavePolicies. Radar
+  names the release or source and the clusters affected. Setting a chart to
+  Uninstall removes the release even if this profile never installed it. Local
+  sources deploy on the management cluster. Radar says so when an edited template
+  or remote URL can't be compared. Another profile can take over a release.
+  OneTime cleanup follows each departing summary’s saved policy. A missing
+  required source can block deployment. Open a ClusterSummary for individual changes.
+  The dialog reads the profile again after the action preview. Sources and matches
+  can still change before confirmation.
+
 - **ClusterSummary** shows what one cluster received. Follow the profile and
   cluster references, inspect failures by feature, see who manages a conflicting
   Helm release and read dependency messages. Pending changes appear only while

@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Badge } from '../../ui/Badge'
 import { Disclosure } from '../../ui/Disclosure'
-import { Layers, Server, Settings2 } from 'lucide-react'
+import { CirclePlay, Layers, Server, Settings2 } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
 import type { SveltosMatch, SveltosResourceFacts } from '../../../types/sveltos'
+import { SveltosResume } from '../../gitops/SveltosResume'
 import { SveltosTargetDiagnostics } from '../../gitops/SveltosTargetDiagnostics'
 import { HEALTH_BADGE_COLORS } from '../../../utils/badge-colors'
 import { SVELTOS_CLUSTER_GROUP, sveltosLevel } from '../../gitops/sveltos-display'
@@ -126,6 +127,9 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
         <Property label="Cluster selector" value={<LabelSelectorDisplay selector={spec.clusterSelector} emptyText="No label selector specified" />} />
       </PropertyList>
     </Section>
+    {facts.results?.resume && <Section title="On resume" icon={CirclePlay}>
+      <SveltosResume preview={facts.results.resume} spec={spec} />
+    </Section>}
     {facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} results={facts.results} onNavigate={onNavigate} />}
     {spec.clusterRefs?.length > 0 && <ClusterList title="Explicit clusters" refs={spec.clusterRefs} namespace={metadata.namespace} onNavigate={onNavigate} />}
     {!facts.results && <ClusterList title="Matching clusters" refs={status.matchingClusters} profile={spec.syncMode === 'DryRun' ? data : undefined} namespace={metadata.namespace} onNavigate={onNavigate}

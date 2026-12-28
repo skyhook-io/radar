@@ -94,6 +94,65 @@ func TestLabelGaps(t *testing.T) {
 	}
 }
 
+func TestResumeMatches(t *testing.T) {
+	page := targetingObject(t, ConfigGroup, "ClusterProfile", "base", `{"spec":{"clusterRefs":[{"name":"north","namespace":"lab"}]},"status":{"matchingClusters":[{"name":"south","namespace":"lab"}]}}`)
+	page.SetAnnotations(map[string]string{PauseAnnotation: ""})
+	clusters := map[resourceid.Ref]*unstructured.Unstructured{}
+	for _, name := range []string{"north", "south"} {
+		clusters[resourceid.NewRef(ClusterGroup, "SveltosCluster", "lab", name)] = registeredCluster(t, "lab/"+name, "{}", "{}")
+	}
+	_, summary, _ := resultFixture(t)
+	page.SetUID("new")
+	spec := page.Object["spec"].(map[string]any)
+	spec["policyRefs"] = []any{map[string]any{"kind": "ConfigMap", "namespace": "lab", "name": "required"}}
+	status := page.Object["status"].(map[string]any)
+	status["matchingClusters"] = append(status["matchingClusters"].([]any), map[string]any{"namespace": "lab", "name": "east"})
+	spec["clusterRefs"] = append(spec["clusterRefs"].([]any), map[string]any{"namespace": "lab", "name": "east"}, map[string]any{"namespace": "lab", "name": "absent"})
+	clusters[resourceid.NewRef(ClusterGroup, "SveltosCluster", "lab", "east")] = registeredCluster(t, "lab/east", "{}", "{}")
+	summary.SetNamespace("lab")
+	snapshot := summary.Object["spec"].(map[string]any)
+	snapshot["clusterNamespace"] = "lab"
+	snapshot["clusterProfileSpec"] = map[string]any{"policyRefs": spec["policyRefs"]}
+	summary.Object["status"] = map[string]any{"pendingFeatures": []any{map[string]any{"featureID": "Resources", "items": []any{
+		map[string]any{"kind": "ConfigMap", "namespace": "lab", "name": "required", "change": "Removed"},
+		map[string]any{"kind": "HelmChart", "namespace": "lab", "name": "release", "change": "Removed"},
+	}}}}
+	departing := summary.DeepCopy()
+	departing.SetName("old")
+	departing.Object["spec"].(map[string]any)["clusterName"] = "south"
+	departing.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"helmCharts": []any{"old"}}
+	targeting := Targeting{Read: allNamespaces("clusterprofiles", "sveltosclusters")}
+	review := func() *ResumePreview {
+		return targeting.ResultsFor(page, []*unstructured.Unstructured{summary, departing}, map[string]bool{"": true}, nil, clusters).Resume
+	}
+	got := review()
+	if len(got.ChangedFields) != 0 || len(got.Pending) != 1 || !got.Pending[0].Required || got.Pending[0].Clusters != 1 || len(got.Removals) != 1 || got.Leaving[0].KeepsResources {
+		t.Fatalf("%+v", got)
+	}
+	clusters[summaryCluster(summary)].SetAnnotations(map[string]string{"cluster.x-k8s.io/paused": ""})
+	if len(review().Pending) != 1 {
+		t.Fatal("SveltosCluster ignores the Cluster API pause annotation")
+	}
+	departing.SetAnnotations(map[string]string{"cluster.x-k8s.io/paused": ""})
+	spec["stopMatchingBehavior"] = "LeavePolicies"
+	if held := review(); held.StillPaused != 0 || len(held.Leaving) != 1 || !held.Leaving[0].KeepsResources {
+		t.Fatal(held)
+	}
+	spec["syncMode"] = "OneTime"
+	spec["stopMatchingBehavior"] = "LeavePolicies"
+	if review().Leaving[0].KeepsResources {
+		t.Fatal("existing summary withdraws policies")
+	}
+	spec["stopMatchingBehavior"] = "WithdrawPolicies"
+	departing.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"stopMatchingBehavior": "LeavePolicies"}
+	if !review().Leaving[0].KeepsResources {
+		t.Fatal("existing summary leaves policies")
+	}
+	if len(got.Leaving) != 1 || got.Leaving[0].Name != "south" || len(got.Joining) != 1 || got.Joining[0].Name != "north" || got.MatchesIncomplete {
+		t.Fatal(got)
+	}
+}
+
 func TestExplainProfile(t *testing.T) {
 	const ready, east, west = `{"ready":true}`, `{"namespace":"fleet","name":"east"}`, `{"namespace":"fleet","name":"west"}`
 	const pending = "Sveltos hasn’t recorded a result yet."
