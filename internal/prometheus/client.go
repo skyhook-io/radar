@@ -557,6 +557,7 @@ func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {
 			if current {
 				forward.Stop()
 				c.forward = nil
+				c.serviceProxy = nil
 				c.baseURL = ""
 				c.basePath = ""
 				c.prom = nil

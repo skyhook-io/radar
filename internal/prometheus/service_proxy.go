@@ -159,7 +159,10 @@ func (c *Client) connectViaServiceProxy(ctx context.Context, candidates []prom.C
 	}
 	c.mu.RLock()
 	headers := copyHeaders(c.headers)
-	timeout := c.httpClient.Timeout
+	var timeout time.Duration
+	if c.httpClient != nil {
+		timeout = c.httpClient.Timeout
+	}
 	c.mu.RUnlock()
 
 	for _, candidate := range candidates {
