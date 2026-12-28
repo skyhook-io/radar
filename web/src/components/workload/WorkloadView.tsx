@@ -57,7 +57,9 @@ import {
   type SetImageSelection,
   type WorkloadImageTarget,
   kargoAuthorizedStages,
+  type KargoStageRef,
 } from '@skyhook-io/k8s-ui'
+import { kargoPipelinePath } from '../kargo/routes'
 import type { ServicePortRenderProps } from '@skyhook-io/k8s-ui/components/resources/renderers/ServiceRenderer'
 import { KedaPauseNotice } from '@skyhook-io/k8s-ui/components/resources/renderers/KedaPauseNotice'
 import { getKedaPause } from '@skyhook-io/k8s-ui/components/resources/resource-utils-keda'
@@ -1264,6 +1266,10 @@ export function WorkloadView({
     [navigateRouter, searchParams],
   )
   const managerKargoStages = useMemo(() => kargoAuthorizedStages(gitopsOwnerObject), [gitopsOwnerObject])
+  const handleOpenKargoStage = useCallback(
+    (stage: KargoStageRef) => navigateRouter(withCrossViewParams(kargoPipelinePath(stage.project, stage.stage), searchParams.toString())),
+    [navigateRouter, searchParams],
+  )
   // Offered for the kinds the traffic map draws as one node, and only once a
   // traffic source is known to be available on this cluster. A Job something
   // controls (a CronJob, a JobSet) is not one: the map groups its pods under
@@ -1926,6 +1932,7 @@ export function WorkloadView({
         onOpenHelmRelease={handleOpenHelmRelease}
         onNavigateGitOpsPath={handleNavigateGitOpsPath}
         managerKargoStages={managerKargoStages}
+        onOpenKargoStage={handleOpenKargoStage}
         onOpenLiveTraffic={offerLiveTraffic ? openLiveTraffic : undefined}
       />
       <CreateResourceDialog

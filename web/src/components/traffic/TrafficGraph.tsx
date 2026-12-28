@@ -16,6 +16,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import type { ELK } from 'elkjs/lib/elk.bundled.js'
+import { loadElk } from '../../utils/elk'
 import type { AggregatedFlow, TrafficPortSource } from '../../types'
 import { clsx } from 'clsx'
 import { X, ArrowRight, Globe, Server, Activity, Puzzle, Crosshair } from 'lucide-react'
@@ -27,21 +28,6 @@ import { Tooltip } from '../ui/Tooltip'
 import { TrafficData } from './TrafficData'
 import { describeTrafficNode } from './traffic-export'
 import { dataByProtocol, protocolsOf, throughputLabel, totalDataByProtocol, protocolName, isRateBasedSource, reportsVolumeCounts, flowsHaveL7, isExternalKind, requestRateOf, errorRateOf, formatRate, formatConnections, formatVolume, MAX_VISIBLE_PORTS, displayVolume, latencyWeightOf, edgesOnPort, protocolLabel, portLabel, type TrafficFocus } from './trafficFilters'
-
-// ELK is 1.5 MB; load it with the first traffic layout, not with the app.
-let elkPromise: Promise<ELK> | null = null
-function loadElk(): Promise<ELK> {
-  elkPromise ??= import('elkjs/lib/elk.bundled.js')
-    .then(({ default: ELKImpl }) => new ELKImpl({ algorithms: ['layered'] }))
-    .catch((err) => {
-      // Let a later layout try again where the browser refetches failed
-      // modules. Chromium caches the failure until reload, so there the
-      // graph stays unavailable until the user reloads.
-      elkPromise = null
-      throw err
-    })
-  return elkPromise
-}
 
 // ELK layout options for traffic graph
 const elkOptions = {

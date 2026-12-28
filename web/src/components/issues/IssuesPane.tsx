@@ -60,6 +60,8 @@ import { ClusterSchedulingBlockerRow } from "./ClusterSchedulingBlockerRow";
 import { SinceLastVisitRow } from "./SinceLastVisitRow";
 import { ShareLinkButton } from "../share/ShareLinkButton";
 import { issueSharePath } from "../share/shareLink";
+import { KARGO_GROUP, kargoPipelinePath } from "../kargo/routes";
+import { withCrossViewParams } from "../../utils/navigation";
 
 // A capacity-relevant issue links to its Karpenter diagnosis. Karpenter is
 // always single-cluster (unlike Argo hub-and-spoke), so the issue and the
@@ -147,6 +149,18 @@ export function capacityActionForIssue(
     }
     return { href: "/capacity/demand", label: "View in Capacity →" };
   }
+  return null;
+}
+
+/**
+ * The Kargo pipeline page for a Kargo finding: a Stage's at that Stage's card,
+ * a Promotion's at its project, since the row doesn't name the Promotion's
+ * Stage, and a Warehouse's at its project, which lists it. Null for any other issue.
+ */
+export function kargoPipelineHrefForIssue(issue: Issue): string | null {
+  if (issue.group !== KARGO_GROUP || !issue.namespace) return null;
+  if (issue.kind === "Stage") return kargoPipelinePath(issue.namespace, issue.name);
+  if (issue.kind === "Promotion" || issue.kind === "Warehouse") return kargoPipelinePath(issue.namespace);
   return null;
 }
 
@@ -679,6 +693,7 @@ export function IssuesPane({
           onVisibleIssuesChange={rowNotes.onVisibleIssuesChange}
           renderActions={({ issue, open }) => {
             const capacityAction = capacityActionForIssue(issue, hasKarpenter, canListNodes);
+            const pipelineHref = kargoPipelineHrefForIssue(issue);
             return (
               <div className="flex items-center gap-2">
                 {/* Only on the open issue: a link icon on every row would be noise. */}
@@ -688,6 +703,18 @@ export function IssuesPane({
                     subject={{ kind: issue.kind, group: issue.group, namespace: issue.namespace, name: issue.name }}
                     size="sm"
                   />
+                )}
+                {pipelineHref && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      recordUsageEvent({ type: "ui", name: "issue_action:pipeline" });
+                      navigate(withCrossViewParams(pipelineHref, location.search));
+                    }}
+                    className="rounded-md border border-theme-border px-2 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-theme-hover"
+                  >
+                    Open in pipeline →
+                  </button>
                 )}
                 {capacityAction && (
                   <button

@@ -9,6 +9,7 @@ import { veleroResourceHost } from '../components/velero/host'
 import { substrateResourceHost } from '../components/substrate/host'
 import { agentSandboxResourceHost } from '../components/agentsandbox/host'
 import { kagentResourceHost } from '../components/kagent/host'
+import { kargoResourceHost } from '../components/kargo/host'
 import { crdResourceHost } from '../components/resources/crd/host'
 import { externalSecretsResourceHost } from '../components/external-secrets/host'
 import {
@@ -84,6 +85,7 @@ export const resourceHosts: readonly ResourceHost[] = [
   { id: 'rollouts', renderers: { RolloutRenderer } },
   { id: 'kyverno', renderers: { KyvernoPolicyCoverage, KyvernoPolicyQueued } },
   veleroResourceHost,
+  kargoResourceHost,
   { id: 'longhorn', renderers: { LonghornVolumeRenderer } },
   substrateResourceHost,
   agentSandboxResourceHost,
