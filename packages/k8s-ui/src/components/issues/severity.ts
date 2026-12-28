@@ -218,7 +218,6 @@ const REASON_TITLE: Record<string, string> = {
   KagentModelConfigReferenceMissing: 'ModelConfig reference missing',
   KagentToolDiscoveryFailed: 'Tool discovery failed',
   SyncWindowBlocked: 'Sync window active',
-  AutoSyncBlockedEmpty: 'Auto-sync blocked',
 };
 
 /** The title a reason has wherever it is shown, when its category's label would name the wrong operation. */

@@ -711,7 +711,6 @@ function refText(ref: GitOpsInsightRef | undefined): string {
 function issueReasonLabel(reason: string): string {
   if (reason === 'SyncWindowBlocked') return 'Sync window blocked'
   if (reason === 'SyncWaveBlocked') return 'Sync wave blocked'
-  if (reason === 'AutoSyncBlockedEmpty') return 'Auto-sync blocked'
   return reason
 }
 
