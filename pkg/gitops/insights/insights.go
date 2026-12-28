@@ -492,12 +492,12 @@ type ResourceProblem struct {
 // We strip everything that's not useful at a glance — count + type + reason
 // + message + age is what an operator scans first.
 type EventSummary struct {
-	Type               string `json:"type"`                      // Normal | Warning
-	Reason             string `json:"reason"`                    // FailedScheduling, ImagePullBackOff, etc.
-	Message            string `json:"message"`                   // human-readable detail
-	Count              int32  `json:"count,omitempty"`           // event aggregation count (>1 indicates repetition)
-	FirstTimestamp     string `json:"firstTimestamp,omitempty"`  // RFC3339 of earliest occurrence when distinct from LastTimestamp
-	LastTimestamp      string `json:"lastTimestamp"`             // RFC3339 of most recent occurrence
+	Type               string `json:"type"`                     // Normal | Warning
+	Reason             string `json:"reason"`                   // FailedScheduling, ImagePullBackOff, etc.
+	Message            string `json:"message"`                  // human-readable detail
+	Count              int32  `json:"count,omitempty"`          // event aggregation count (>1 indicates repetition)
+	FirstTimestamp     string `json:"firstTimestamp,omitempty"` // RFC3339 of earliest occurrence when distinct from LastTimestamp
+	LastTimestamp      string `json:"lastTimestamp"`            // RFC3339 of most recent occurrence
 	ReportingComponent string `json:"reportingComponent,omitempty"`
 }
 

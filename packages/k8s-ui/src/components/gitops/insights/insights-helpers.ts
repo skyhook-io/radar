@@ -147,7 +147,44 @@ export interface EntryTone {
   label?: string
 }
 
-const ARGO_STATUS_TRANSITION_RE = /^Updated (health|sync) status:\s*(.*?)\s*->\s*([^\s,.;]+)(.*)$/
+function parseArgoStatusTransition(message: string): { axis: 'Health' | 'Sync'; from: string; to: string; tail: string } | null {
+  const trimmed = message.trim()
+  let axis: 'Health' | 'Sync'
+  let rest: string
+  if (trimmed.startsWith('Updated health status:')) {
+    axis = 'Health'
+    rest = trimmed.slice('Updated health status:'.length)
+  } else if (trimmed.startsWith('Updated sync status:')) {
+    axis = 'Sync'
+    rest = trimmed.slice('Updated sync status:'.length)
+  } else {
+    return null
+  }
+  const arrowIdx = rest.indexOf('->')
+  if (arrowIdx < 0) return null
+  const from = rest.slice(0, arrowIdx).trim()
+  const afterArrow = rest.slice(arrowIdx + 2).trimStart()
+  if (!afterArrow) return null
+  let end = 0
+  while (end < afterArrow.length) {
+    const ch = afterArrow[end]
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',' || ch === '.' || ch === ';') break
+    end++
+  }
+  if (end === 0) return null
+  const to = afterArrow.slice(0, end)
+  let tailStart = end
+  while (tailStart < afterArrow.length) {
+    const ch = afterArrow[tailStart]
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',' || ch === ';' || ch === ':' || ch === '.' || ch === '-') {
+      tailStart++
+    } else {
+      break
+    }
+  }
+  const tail = afterArrow.slice(tailStart).trim()
+  return { axis, from, to, tail }
+}
 
 export interface FormattedActivityEventHeading {
   heading: string
@@ -169,20 +206,16 @@ export function formatActivityEventHeading(item: GitOpsHistoryItem): FormattedAc
   if (item.kind !== 'event' || rawReason !== 'ResourceUpdated' || !item.message) {
     return { heading: rawReason, humanReadable: false, detailMessage: item.message }
   }
-  const m = ARGO_STATUS_TRANSITION_RE.exec(item.message.trim())
-  if (!m) {
+  const parsed = parseArgoStatusTransition(item.message)
+  if (!parsed) {
     return { heading: rawReason, humanReadable: false, detailMessage: item.message }
   }
-  const axis = m[1] === 'health' ? 'Health' : 'Sync'
-  const from = (m[2] ?? '').trim()
-  const to = (m[3] ?? '').trim()
-  const tail = (m[4] ?? '').replace(/^\s*[,;:. -]+\s*/, '').trim()
-  const heading = from ? `${axis}: ${from} → ${to}` : `${axis}: ${to}`
+  const heading = parsed.from ? `${parsed.axis}: ${parsed.from} → ${parsed.to}` : `${parsed.axis}: ${parsed.to}`
   return {
     heading,
     humanReadable: true,
     rawReason,
-    detailMessage: tail || undefined,
+    detailMessage: parsed.tail || undefined,
   }
 }
 
@@ -199,10 +232,9 @@ export function entryTone(item: GitOpsHistoryItem): EntryTone {
   // degradations stand out visually without false-positiving on routine prose.
   if (item.kind === 'event') {
     if ((item.reason || item.id) === 'ResourceUpdated' && item.message) {
-      const m = ARGO_STATUS_TRANSITION_RE.exec(item.message.trim())
-      const to = m?.[3]
-      if (to === 'Degraded' || to === 'Missing') {
-        return { dot: SEVERITY_DOT.warning, label: to === 'Missing' ? 'Resource missing' : 'Health degraded' }
+      const parsed = parseArgoStatusTransition(item.message)
+      if (parsed?.to === 'Degraded' || parsed?.to === 'Missing') {
+        return { dot: SEVERITY_DOT.warning, label: parsed.to === 'Missing' ? 'Resource missing' : 'Health degraded' }
       }
     }
     return { dot: SEVERITY_DOT.neutral }

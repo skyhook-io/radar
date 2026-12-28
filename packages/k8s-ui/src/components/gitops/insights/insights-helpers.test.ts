@@ -186,6 +186,16 @@ describe('formatActivityEventHeading', () => {
     })
     expect(formatActivityEventHeading({
       kind: 'event',
+      reason: 'ResourceUpdated',
+      message: 'Updated health status: Healthy -> Degraded, pod crashed',
+    })).toEqual({
+      heading: 'Health: Healthy → Degraded',
+      humanReadable: true,
+      rawReason: 'ResourceUpdated',
+      detailMessage: 'pod crashed',
+    })
+    expect(formatActivityEventHeading({
+      kind: 'event',
       reason: 'SyncError',
       message: 'repo unreachable',
     })).toEqual({
