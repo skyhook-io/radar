@@ -122,7 +122,7 @@ import { VIEW_SHORTCUT_KEYS, viewShortcutViews, type AppMainView } from './utils
 import { createViewMemory } from './utils/viewMemory'
 import { createKindFilterStore } from './utils/kindFilterStore'
 import { kindToPluralWithGroup, pluralToKind, openExternal, apiVersionToGroup, relatedResourcePath, runGroupHistoryPath, searchHitToSelectedResource, withCrossViewParams, writeViewParams, CROSS_VIEW_PARAMS, namespacesFromSearch } from './utils/navigation'
-import { findSelectedTopologyNode } from './utils/topology-selection'
+import { findSelectedTopologyNode, isVirtualPodGroup, pickedPodGroupAfter } from './utils/topology-selection'
 import {
   buildArchitectureReturnSearch,
   buildScopedResourcesSearch,
@@ -746,6 +746,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   )
   // Topology node-search → canvas focus request (nonce lets the same node re-focus)
   const [topologyFocus, setTopologyFocus] = useState<{ id: string; nonce: number } | null>(null)
+  const [pickedPodGroupId, setPickedPodGroupId] = useState<string>()
   // Architecture → Resources neighborhood scope lives in React Router `location.state`
   // so Browser Back/Forward navigates seamlessly between Architecture and scoped K8s objects.
   // Scoped to the active cluster so Browser Back/Forward can never resurrect Cluster A's
@@ -1726,11 +1727,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       return
     }
 
+    setPickedPodGroupId(current => pickedPodGroupAfter(current, node, displayedTopology))
+    if (isVirtualPodGroup(node)) return
+
     const nodeGroup = apiVersionToGroup(node.data.apiVersion as string | undefined)
     const resourceKind = topologyNodeResourceKind(node)
-    // Radar's topology PodGroup is a virtual pod aggregate. A Kubernetes
-    // scheduling.k8s.io PodGroup carries apiVersion and is a real resource.
-    if (node.kind === 'PodGroup' && !nodeGroup) return
 
     const namespace = (node.data.namespace as string) || ''
     // GitOps CRs (Application/Kustomization/HelmRelease/etc.) have a dedicated
@@ -1749,7 +1750,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       name: node.name,
       group: nodeGroup,
     })
-  }, [navigateToPath, navigateToResource])
+  }, [navigateToPath, navigateToResource, displayedTopology])
 
   // Serialize namespaces for stable dependency tracking
   const namespacesKey = namespaces.join(',')
@@ -2301,8 +2302,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     const keep = new Set<string>()
     if (selectedNodeId) keep.add(selectedNodeId)
     if (focusedNodeId) keep.add(focusedNodeId)
+    if (pickedPodGroupId) keep.add(pickedPodGroupId)
     return keep
-  }, [selectedNodeId, focusedNodeId])
+  }, [selectedNodeId, focusedNodeId, pickedPodGroupId])
 
   // Fleet mode overrides visible kinds to show only CAPI resources + Node
   const effectiveKinds = topologyMode === 'fleet' ? FLEET_MODE_KINDS : visibleKinds

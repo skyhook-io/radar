@@ -38,3 +38,22 @@ export function findSelectedTopologyNode(
   // highlighting a resource from another API group.
   return candidates.some(node => topologyNodeGroup(node) !== undefined) ? undefined : candidates[0]
 }
+
+/** Radar's topology PodGroup is a virtual pod aggregate. A Kubernetes
+ *  scheduling.k8s.io PodGroup carries apiVersion and is a real resource. */
+export function isVirtualPodGroup(node: TopologyNode): boolean {
+  return node.kind === 'PodGroup' && !node.data.apiVersion
+}
+
+/** The pod group to keep drawn after `node` is picked. A pod group opens no
+ *  drawer, so nothing else says the user is still looking at it. The Pods of an
+ *  expanded group are drawn by the graph and aren't in `topology`: picking one
+ *  keeps its group. */
+export function pickedPodGroupAfter(
+  current: string | undefined,
+  node: TopologyNode,
+  topology: Topology | null,
+): string | undefined {
+  if (isVirtualPodGroup(node)) return node.id
+  return topology?.nodes.some(({ id }) => id === node.id) ? undefined : current
+}
