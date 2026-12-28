@@ -230,6 +230,19 @@ describe('GitOps coverage', () => {
     expect(out).toContain('some delivery results couldn’t be read')
   })
 
+  it('ignores a missing or unchecked Sveltos controller when there are no profiles', () => {
+    const resources = [{ name: 'profiles', group: 'config.projectsveltos.io' }, { name: 'applications', group: 'argoproj.io' }]
+    const controller = (total: number, crashReason?: string) => ({ name: 'addon-controller', tool: 'sveltos', namespace: 'projectsveltos', ready: 0, total, status: crashReason ? 'crashing' : 'degraded', crashReason })
+    const card = (gitopsControllers: object) => renderToStaticMarkup(<GitOpsCard namespaces={[]} apiResources={resources as never} onNavigate={() => {}} data={dashboard({ gitopsControllers } as never)} />)
+    state.lists.applications = { data: [{ metadata: { name: 'fern' }, status: { sync: { status: 'Synced' }, health: { status: 'Healthy' } } }] }
+    state.lists.profiles = { data: [] }
+    expect(card({ status: 'degraded', controllers: [controller(0)] })).toContain('synced and healthy')
+    expect(card({ status: 'unknown', controllers: [], uncheckedTools: ['sveltos'] })).toContain('synced and healthy')
+    expect(card({ status: 'crashing', controllers: [controller(1, 'CrashLoopBackOff')] })).toContain('addon-controller CrashLoopBackOff')
+    state.lists.profiles = { data: [profile], sveltos: { p: { state: 'Active', worst: 'Delivered', counts: { Delivered: 1 } } } }
+    expect(card({ status: 'degraded', controllers: [controller(0)] })).toContain('addon-controller not running')
+  })
+
   it('reports an unchecked controller beside another tool’s crash', () => {
     const resources = [{ name: 'profiles', group: 'config.projectsveltos.io' }, { name: 'applications', group: 'argoproj.io' }]
     state.lists.applications = { data: [{ metadata: { name: 'fern' }, status: { sync: { status: 'Synced' }, health: { status: 'Healthy' } } }] }

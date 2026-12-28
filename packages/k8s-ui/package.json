@@ -47,6 +47,7 @@
       "./src/components/ui/*.ts"
     ],
     "./components/gitops/gitops-count-group": "./src/components/gitops/gitops-count-group.ts",
+    "./components/gitops/sveltos-display": "./src/components/gitops/sveltos-display.ts",
     "./components/gitops/sync-options": "./src/components/gitops/sync-options.ts",
     "./components/gitops/*": [
       "./src/components/gitops/*.tsx",

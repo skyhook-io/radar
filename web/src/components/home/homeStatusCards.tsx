@@ -495,7 +495,10 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
   const unknownHealth = rows.some(r => r.level === 'neutral' || r.level === 'unknown')
   const unhealthy = rows.filter((r) => r.level === 'unhealthy').length
   const degraded = rows.filter((r) => r.level === 'degraded' || r.level === 'alert').length
-  const controllers = data.gitopsControllers?.controllers.filter(c => c.tool !== 'sveltos' || sveltos)
+  // Uninstalling Sveltos can leave its CRDs and namespace behind. Without
+  // profiles, a missing or unchecked controller holds nothing up.
+  const noProfiles = profileSources.every(s => s.q.data?.length === 0 && !s.q.isError)
+  const controllers = data.gitopsControllers?.controllers.filter(c => c.tool !== 'sveltos' || (sveltos && !(noProfiles && c.total === 0)))
   const crashing = controllers?.find(c => c.status === 'crashing')
   const controllerDown = controllers?.find(c => c.status === 'degraded' || c.status === 'pending')
   const bad = rows.filter(r => r.level !== 'healthy' && r.level !== 'neutral' && r.level !== 'unknown')
@@ -536,7 +539,7 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
   // Only the tools this card shows, including a controller namespace the
   // caller can't see, which stays unnamed.
   const unchecked = data.gitopsControllers?.uncheckedTools ?? []
-  const uncheckedNamespaces = tools.filter(tool => unchecked.includes(tool)).map(tool => gitOpsTools[tool].namespace)
+  const uncheckedNamespaces = tools.filter(tool => unchecked.includes(tool) && !(tool === 'sveltos' && noProfiles)).map(tool => gitOpsTools[tool].namespace)
   const controllersUnread = uncheckedNamespaces.length
     ? (data.gitopsControllers?.unreadNamespaces ?? []).filter(ns => uncheckedNamespaces.includes(ns))
     : undefined
