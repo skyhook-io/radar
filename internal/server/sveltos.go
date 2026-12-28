@@ -102,9 +102,6 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 		data.targeting = &sveltos.Targeting{Read: data.read, Sets: map[resourceid.Ref]*unstructured.Unstructured{}}
 	}
 	summaries := list("clustersummaries", sveltos.ConfigGroup, namespaces)
-	if reverse && detail && !loaded[""] && !loaded[pages[0].GetNamespace()] {
-		return data
-	}
 	if detail || reverse {
 		var owners, groups []*unstructured.Unstructured
 		if reverse || pages[0].GetKind() == "Profile" {
@@ -130,9 +127,7 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 	}
 	if !reverse {
 		items := list("sveltosclusters", sveltos.ClusterGroup, namespaces)
-		if detail {
-			items = append(items, list("clusters", "cluster.x-k8s.io", namespaces)...)
-		}
+		items = append(items, list("clusters", "cluster.x-k8s.io", namespaces)...)
 		for _, c := range items {
 			clusters[resourceid.NewRef(resourceid.GroupFromAPIVersion(c.GetAPIVersion()), c.GetKind(), c.GetNamespace(), c.GetName())] = c
 		}

@@ -120,9 +120,11 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
         {!configured.length && <Property label="Sources" value="No sources configured" />}
         {configured.map(([label, refs]) => <Property key={label} label={`${label} (${refs.length})`} value={
           <ul>{refs.map((ref, i) => <li key={i}>
-            {ref.chartName
-              ? <>{ref.chartName} {ref.chartVersion} → release {[ref.releaseNamespace, ref.releaseName].filter(Boolean).join('/')}</>
-              : [ref.kind, [ref.namespace, ref.name].filter(Boolean).join('/')].filter(Boolean).join(' ') || 'Name not reported'}
+            {ref.helmChartAction === 'Uninstall'
+              ? <>Uninstall release {[ref.releaseNamespace, ref.releaseName].filter(Boolean).join('/')}</>
+              : ref.chartName
+                ? <>{ref.chartName} {ref.chartVersion} → release {[ref.releaseNamespace, ref.releaseName].filter(Boolean).join('/')}</>
+                : [ref.kind, [ref.namespace, ref.name].filter(Boolean).join('/')].filter(Boolean).join(' ') || 'Name not reported'}
           </li>)}</ul>
         } />)}
         {spec.setRefs?.length > 0 && <Property label={setKind === 'Set' ? 'Sets' : 'Cluster sets'} value={
@@ -162,9 +164,11 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
         {inventory.notice || 'No installations recorded yet.'}
       </p>}
       {matchNotes?.map(note => <p key={note} className="mb-2 text-sm text-theme-text-secondary [overflow-wrap:anywhere]">{note}</p>)}
-      {results.unavailable ? <p className="text-sm">Radar couldn’t load delivery results for this cluster.</p>
-        : !rows.length ? <p className="text-sm">No matches recorded.</p>
-        : <>
+      {results.unavailable && <p className="mb-2 text-sm text-theme-text-secondary">
+        {rows.length ? 'Radar couldn’t load all delivery results. Only failures reported by profiles are shown.' : 'Radar couldn’t load delivery results for this cluster.'}
+      </p>}
+      {!rows.length && !results.unavailable && <p className="text-sm">No matches recorded.</p>}
+      {rows.length > 0 && <>
           {reverse && clusterIssue && <p className="mb-2 text-sm text-warning-text">{clusterIssue} Results reflect the last report.</p>}
           {!reverse && data.spec?.syncMode === 'OneTime' && <p className="mb-2 text-sm">Later edits don’t reach clusters that already received this profile.</p>}
           {rollout && <p className="mb-2 text-sm">Rollout: {rollout.limit} at a time · {rollout.updated} updated · {rollout.updating} updating · {rollout.waiting} waiting

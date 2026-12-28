@@ -1052,7 +1052,8 @@ On a managed cluster, `counts` include readable results and pending profiles
 that list this cluster as a match and have no ClusterSummary yet. Radar excludes
 former matches from counts when it can verify them against the owning profile.
 An empty `counts` means no results to count in scope. If Radar couldn’t read
-the summaries, it returns `unavailable: true` and omits `counts`.
+the summaries, it returns `unavailable: true`. Only failures recorded on readable
+profiles for current matches contribute rows and counts in that case.
 
 **Delivered** means Sveltos recorded delivery. Check workload health separately.
 For more failure details, call `get_resource` with the `kind`, `group`,

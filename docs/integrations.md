@@ -1204,12 +1204,17 @@ With constrained impersonation, the ceiling also needs `edit` in the Profile nam
 needs patch access through `rbac.additionalRules`.
 
 A profile's **Matching clusters** and a managed cluster's **Profiles on this
-cluster** show each delivery result, problems first. They are joined from the
-ClusterSummaries the viewer can read. Results for former matches are listed
-separately. **Delivered earlier** marks a past success Radar can't confirm for
-the current profile: the profile is paused, suspended or unreadable, the
-SveltosCluster is paused, down or not ready, or the cluster may still be waiting
-for a profile edit. Radar doesn't judge delivery by the readiness of Cluster API clusters.
+cluster** show each delivery result, problems first. Radar uses readable
+ClusterSummaries and the profile’s own record of failed writes. A failed write
+takes precedence for a current match unless the summary is being deleted. When
+another write got there first, Sveltos retries within seconds and the result
+reads **Pending**. Results for former matches are listed separately.
+
+**Delivered earlier** marks a past success Radar can't confirm for the current
+profile: the profile is paused, suspended or unreadable, the
+SveltosCluster is paused, down or not ready, all features were last applied
+before this registration, or the cluster may still be waiting for a profile edit.
+Radar doesn't judge delivery by the readiness of Cluster API clusters.
 **Dry run failed** means the preview failed; nothing was deployed.
 
 **Clusters not matched** and **Profiles not on this cluster** explain what is in the
@@ -1231,9 +1236,10 @@ pages don't carry the field.
 With an update limit, a cluster holds its rollout slot until delivery succeeds
 or the cluster is paused. A failing cluster can therefore stop the others.
 Radar shows the progress while clusters are waiting, and warns when every slot
-is held by a cluster that needs attention. **Updated** counts clusters that
-received the current profile, even if a delivery failed since. The limit doesn't
-cover changes inside a referenced ConfigMap, Secret or Flux source.
+is held by a cluster that needs attention and a waiting cluster may be ready.
+**Updated** counts clusters that received the current profile, even if a
+delivery failed since. The limit doesn't cover changes inside a referenced
+ConfigMap, Secret or Flux source.
 
 MCP exposes the same [delivery results and profile counts](mcp.md#sveltos-delivery).
 
