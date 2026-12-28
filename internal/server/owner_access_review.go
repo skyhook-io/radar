@@ -28,6 +28,7 @@ func readOwnerAccessSetup() *k8s.OwnerAccessSetup {
 	}
 	switch setup.Mode {
 	case "standard", "custom-owner", "kubernetes", "owner-disabled":
+		setup.NamespaceScoped = len(k8s.RBACNamespaces()) > 0
 		return &setup
 	default:
 		return nil
@@ -35,9 +36,10 @@ func readOwnerAccessSetup() *k8s.OwnerAccessSetup {
 }
 
 type ownerGrantPermission struct {
-	resource    string
-	subresource string
-	verbs       []string
+	resource      string
+	clusterScoped bool
+	subresource   string
+	verbs         []string
 }
 
 type ownerGrantPermissions struct {
@@ -60,6 +62,10 @@ var ownerAccessReviewPermissions = map[string]ownerGrantPermissions{
 	"keda": {group: "keda.sh", permissions: []ownerGrantPermission{
 		{resource: "scaledobjects", verbs: []string{"get", "patch"}},
 		{resource: "scaledjobs", verbs: []string{"get", "patch"}},
+	}},
+	"sveltos": {group: "config.projectsveltos.io", permissions: []ownerGrantPermission{
+		{resource: "profiles", verbs: []string{"get", "patch"}},
+		{resource: "clusterprofiles", clusterScoped: true, verbs: []string{"get", "patch"}},
 	}},
 	"velero": {group: "velero.io", permissions: []ownerGrantPermission{
 		{resource: "schedules", verbs: []string{"get", "patch"}},
@@ -293,6 +299,10 @@ func reviewOwnerGrant(ctx context.Context, client kubernetes.Interface, username
 		verdict = ownerAccessAlready
 	}
 	for _, permission := range grant.permissions {
+		// A RoleBinding can pass a namespaced review for a cluster resource even though the real request has no namespace.
+		if permission.clusterScoped && namespace != "" {
+			continue
+		}
 		for _, verb := range permission.verbs {
 			attrs := authv1.ResourceAttributes{
 				Group: grant.group, Resource: permission.resource, Subresource: permission.subresource,

@@ -11,7 +11,7 @@ import { useCurrentConnectionId } from '../../api/connectionBinding'
 import { checkResourceActionAccess, resourceActionAccessKey } from '../../api/resourceActions'
 import { useSharedServiceAccount } from '../../contexts/CapabilitiesContext'
 import { ACCESS_STALE_MS } from './KueueWorkloadActiveAction'
-import { pauseAccessReason, usePauseGuard } from './pauseAction'
+import { pauseAccessReason, useOwnerGrantHint, usePauseGuard } from './pauseAction'
 
 export interface SveltosProfile {
   kind?: string
@@ -44,6 +44,7 @@ function ProfileButton({ kind, metadata, adapter, actionId, resume }: {
 }) {
   const { namespace = '', name = '', uid = '', deletionTimestamp } = metadata ?? {}
   const resource = kind === 'Profile' ? 'profiles' : 'clusterprofiles'
+  const hint = useOwnerGrantHint('sveltos', 'Sveltos', `get and patch on ${resource}.${group}`, kind === 'ClusterProfile' ? 'Profiles' : undefined)
   const shared = useSharedServiceAccount()
   const apiBase = getApiBase()
   const current = useCurrentConnectionId(apiBase)
@@ -63,7 +64,7 @@ function ProfileButton({ kind, metadata, adapter, actionId, resume }: {
   const label = resume ? 'Resume' : 'Pause'
   const Icon = resume ? CirclePlay : CirclePause
   const blocked = deletionTimestamp && !resume ? `This ${kind} is being deleted.`
-    : pauseAccessReason(access.isSuccess ? access.data : undefined, access.isError, shared, verb, kind, resource, group)
+    : pauseAccessReason(access.isSuccess ? access.data : undefined, access.isError, shared, verb, kind, resource, group, hint)
   const start = () => {
     if (!identity || blocked) return
     session.start({

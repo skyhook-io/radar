@@ -179,7 +179,7 @@ export interface Capabilities {
   /** Integration permissions this install's Helm chart lets Radar Cloud Owners have. Radar Cloud only. */
   ownerAccess?: string[]
   /** Who decides Owners' access, and why the chart leaves out each integration it knows. An older chart leaves out newer integrations, or reports nothing. */
-  ownerAccessSetup?: { mode: 'standard' | 'custom-owner' | 'kubernetes' | 'owner-disabled'; blocked?: Record<string, string> }
+  ownerAccessSetup?: { mode: 'standard' | 'custom-owner' | 'kubernetes' | 'owner-disabled'; blocked?: Record<string, string>; namespaceScoped?: boolean }
   // Which Cloud-connect lane this deployment gets. Optional on the wire:
   // older backends don't advertise it — consumers fall back to wizard links.
   cloudConnect?: CloudConnectCapability

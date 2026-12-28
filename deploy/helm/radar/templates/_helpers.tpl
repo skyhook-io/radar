@@ -297,7 +297,7 @@ The roles and the agent admission list must come from the same chart gates.
 {{- $_ := set $blocked $entry.capability "collection" -}}
 {{- else if not (index $enabled $entry.capability) -}}
 {{- $_ := set $blocked $entry.capability "helm" -}}
-{{- else -}}
+{{- else if not (and (eq ($entry.scope | default "") "Cluster") $.Values.rbac.namespaces) -}}
 {{- $rule := dict "apiGroups" (list $entry.group) "resources" $entry.resources "verbs" $entry.verbs -}}
 {{- $_ := set $grants $entry.capability (append (index $grants $entry.capability | default list) $rule) -}}
 {{- end -}}

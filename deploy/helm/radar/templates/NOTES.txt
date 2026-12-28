@@ -167,6 +167,13 @@ This chart gives Radar Cloud owners these integration permissions:
 Owners turn them on or off under Clusters > Manage access. To leave one out of the
 chart, set cloud.defaultRbac.integrationWrite.<name>.owner=false. Access your own
 bindings give isn't affected.
+{{- if hasKey $ownerGrants "sveltos" }}
+Owners can change what Sveltos installs with its own credentials on every target
+cluster and on the management cluster (deploymentType: Local).
+{{- end }}
+{{- if and (hasKey $ownerGrants "sveltos") .Values.rbac.namespaces }}
+Sveltos covers Profiles in the listed namespaces only. It grants no ClusterProfile access.
+{{- end }}
 {{- end }}
 {{- if and $signIn (not $restricted) }}
 
