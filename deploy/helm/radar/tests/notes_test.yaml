@@ -699,7 +699,29 @@ tests:
         existingSecret: radar-cloud-config
     asserts:
       - matchRegexRaw:
-          pattern: "This chart gives Radar Cloud owners these integration permissions:\n  argocd, cnpg, keda, velero\n"
+          pattern: "This chart gives Radar Cloud owners these integration permissions:\n  argocd, cnpg, keda, sveltos, velero\n"
+
+      - matchRegexRaw:
+          pattern: "Owners can change what Sveltos installs with its own credentials"
+      - notMatchRegexRaw:
+          pattern: "Sveltos covers Profiles"
+
+  - it: with namespace bindings, explains how far a Profile edit reaches
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+      rbac:
+        namespaces: [fleet]
+    asserts:
+      - matchRegexRaw:
+          pattern: "Owners can change what Sveltos installs with its own credentials"
+      - matchRegexRaw:
+          pattern: "Sveltos covers Profiles in the listed namespaces only. It grants no ClusterProfile access."
 
   - it: names only the integrations this install lets owners change
     templates:
@@ -715,6 +737,9 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: "owners these integration permissions:\n  argocd\n"
+
+      - notMatchRegexRaw:
+          pattern: "Sveltos"
 
   - it: leaves the owner integrations out when the install allows none
     templates:

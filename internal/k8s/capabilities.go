@@ -115,8 +115,9 @@ func (r *PermissionCheckResult) CredentialRejectedNamespaces(resource string, na
 }
 
 type OwnerAccessSetup struct {
-	Mode    string            `json:"mode"`
-	Blocked map[string]string `json:"blocked,omitempty"`
+	NamespaceScoped bool              `json:"namespaceScoped"`
+	Mode            string            `json:"mode"`
+	Blocked         map[string]string `json:"blocked,omitempty"`
 }
 
 // Capabilities represents the features available based on RBAC permissions

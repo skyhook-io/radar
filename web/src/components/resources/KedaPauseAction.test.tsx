@@ -243,6 +243,29 @@ describe('KedaPauseAction', () => {
     await vi.waitFor(async () => expect(await reason()).toBe(`You don’t have permission to pause this ScaledObject. ${want}`))
   })
 
+  const wide = { ownerAccess: ['sveltos'], ownerAccessSetup: { mode: 'standard', namespaceScoped: false } }
+  const scoped = { ownerAccess: ['sveltos'], ownerAccessSetup: { mode: 'standard', namespaceScoped: true } }
+  const checkSwitch = 'Check the Sveltos switch in Clusters → Manage access.'
+  const profilesOnly = 'With rbac.namespaces set, the Sveltos switch covers only Profiles. Ask a cluster admin to grant get and patch on clusterprofiles.config.projectsveltos.io cluster-wide.'
+  const unknownScope = 'A Helm chart upgrade can give Owners Sveltos access to this resource only if rbac.namespaces is unset. Ask a cluster admin to grant get and patch on clusterprofiles.config.projectsveltos.io cluster-wide.'
+  it.each([
+    ['Profile', 'owner', wide, checkSwitch],
+    ['Profile', 'owner', scoped, checkSwitch],
+    ['ClusterProfile', 'owner', wide, checkSwitch],
+    ['ClusterProfile', 'owner', scoped, profilesOnly],
+    ['ClusterProfile', 'member', scoped, profilesOnly],
+    ['ClusterProfile', 'owner', standard([]), unknownScope],
+    ['ClusterProfile', 'member', standard([]), unknownScope],
+    ['ClusterProfile', 'owner', { impersonation: {} }, unknownScope],
+  ] as const)('explains %s access for %s with %j', async (kind, role, caps, want) => {
+    access = { access: 'denied' }
+    cloud.role = role
+    cloud.caps = { deployment: { mode: 'cloud' }, ...caps }
+    const data = profile()
+    await render(kind === 'Profile' ? data : { ...data, kind, metadata: { name: 'web-scaler', uid: 'cp' } })
+    await vi.waitFor(async () => expect(await reason()).toBe(`You don’t have permission to pause this ${kind}. ${want}`))
+  })
+
   it('names the action each button is off for', async () => {
     access = { access: 'denied' }
     await render(scaler({ [PAUSED]: 'true' }))

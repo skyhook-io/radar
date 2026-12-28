@@ -841,6 +841,10 @@ cloud:
       # role. Set owner to true or false to decide it yourself.
       cnpg: {}
       keda: {}
+      # Owners can change what Sveltos installs with its own credentials on every target
+      # cluster and on the management cluster (deploymentType: Local).
+      # With rbac.namespaces set, this grants access only to Profiles in those namespaces.
+      sveltos: {}
       # Approving backup data gives Owners access to archives whenever Velero is on in Hub.
       velero-download:
         owner: false

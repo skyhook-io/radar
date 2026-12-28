@@ -1130,8 +1130,11 @@ in Resources. Profiles and summaries can include inline Helm values.
 
 With normal signed-in impersonation, your Kubernetes identity needs `get` and
 `patch` on `profiles.config.projectsveltos.io` in its namespace or on
-`clusterprofiles.config.projectsveltos.io` cluster-wide. With constrained
-impersonation, the ceiling also needs `edit` in the Profile namespace or
+`clusterprofiles.config.projectsveltos.io` cluster-wide. In Radar Cloud, Owners with the built-in
+`admin` or `cluster-admin` role get both by default through the
+[managed Sveltos grant](../deploy/helm/radar/README.md#cloud-owner-permissions).
+With `rbac.namespaces` set, it covers only Profiles in those namespaces.
+With constrained impersonation, the ceiling also needs `edit` in the Profile namespace or
 `{resource: clusterprofiles.config.projectsveltos.io, verbs: [patch]}` under
 `auth.impersonation.clusterScoped`. In shared mode without sign-in, the chart's ServiceAccount
 needs patch access through `rbac.additionalRules`.

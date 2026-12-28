@@ -564,6 +564,13 @@
                     "owner": { "type": "boolean" }
                   }
                 },
+                "sveltos": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                },
                 "velero-download": {
                   "type": "object",
                   "additionalProperties": false,
