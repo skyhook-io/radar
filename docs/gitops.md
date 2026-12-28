@@ -20,7 +20,7 @@ The hard part of GitOps tooling isn't sync — it's diagnosis. Radar surfaces dr
 
 ## Home
 
-The Home card counts each Application, Kustomization, HelmRelease and Sveltos profile once. It takes its name from the only tool present, or says **GitOps** for a mix. Select it to open the fleet view. The sync bar covers Argo CD applications only. The health bar covers Argo CD and Flux. The delivery bar counts delivered Sveltos profiles and names failed, conflicting or blocked profiles with the number of affected targets. Paused profiles and missing results stay out of the delivered count.
+The Home card counts each Application, Kustomization, HelmRelease and Sveltos profile once. With one tool, the title names it, as in **GitOps · Argo CD**. With several, it's just **GitOps**. Select it to open the fleet view. The sync bar covers Argo CD applications only. The health bar covers Argo CD and Flux. The delivery bar counts delivered Sveltos profiles and names failed, conflicting or blocked profiles with the number of affected targets. Paused profiles and missing results stay out of the delivered count.
 
 Radar checks controller Pods in `argocd`, `flux-system` and, when either profile API is served, `projectsveltos`, even outside the picked namespaces. It needs permission to list Pods there. A skipped check prevents an all-clear. Radar names the namespace only if you can see it. All `addon-controller` shards share one ready count. Radar flags a missing `addon-controller` only when profiles exist and it can see `projectsveltos` or a `sc-manager` Pod there. Radar also flags an unhealthy `sc-manager` when present because it updates SveltosCluster readiness. Pod counts alone can’t identify an absent shard.
 

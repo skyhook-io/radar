@@ -113,6 +113,7 @@ describe('GitOps card states', () => {
 
   it('shows no count before the list loads', () => {
     const out = gitops()
+    expect(out).toContain('GitOps · Argo CD')
     expect(out).toContain('Reading applications')
     expect(out).not.toContain('0 apps')
     expect(out).not.toContain('Partly checked')

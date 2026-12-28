@@ -480,7 +480,7 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
   }
   const tools = [...new Set(sources.map(s => s.tool))]
   const single = tools.length === 1 ? gitOpsTools[tools[0]] : undefined
-  const title = single?.title ?? 'GitOps'
+  const title = single ? `GitOps · ${single.title}` : 'GitOps'
   const noun = sources.length === 1 ? sources[0].noun : single?.noun ?? 'GitOps object'
   const what = new Intl.ListFormat('en', { type: 'disjunction' }).format(tools.map(tool => gitOpsTools[tool].objects))
   const sveltos = tools.includes('sveltos')

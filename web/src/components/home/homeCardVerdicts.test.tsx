@@ -151,7 +151,7 @@ describe('GitOps coverage', () => {
 
   it('counts a delivered profile once across its targets', () => {
     const out = renderProfile({ Delivered: 3 })
-    expect(out).toContain('Sveltos')
+    expect(out).toContain('GitOps · Sveltos')
     expect(out).toContain('1 profile</span> delivered.')
   })
 
@@ -163,6 +163,7 @@ describe('GitOps coverage', () => {
     expect(out).toContain('1 of 3')
     if (withArgo) {
       expect(out).toContain('GitOps')
+      expect(out).not.toContain('GitOps ·')
       expect(out).toContain('1/1')
       expect(out).toContain('Health')
       expect(out).toContain('Delivery')
