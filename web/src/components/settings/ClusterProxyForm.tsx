@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { AlertBanner, ConfirmDialog, Input, pluralize } from '@skyhook-io/k8s-ui'
-import { Collapse } from '@skyhook-io/k8s-ui/components/ui/Collapse'
+import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { fetchSessionCounts, useContexts, useSetContextProxy } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
 import { useDock } from '../dock/DockContext'
@@ -13,6 +13,36 @@ function ProxyStoreError({ error }: { error: string }) {
       <p className="text-xs break-words">Clusters connect without a saved proxy until this is fixed. {error}</p>
     </AlertBanner>
   )
+}
+
+const fieldClass = 'px-3 py-1.5 text-sm bg-theme-elevated border border-theme-border rounded-md text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500'
+
+function decodePart(part: string): string {
+  try {
+    return decodeURIComponent(part)
+  } catch {
+    return part
+  }
+}
+
+/** Splits `scheme://user:password@host` so the password can leave the visible address field. */
+export function splitProxySignIn(url: string): { address: string; user: string; password: string } | null {
+  const match = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)@(.*)$/i.exec(url)
+  if (!match) return null
+  const [, scheme, signIn, rest] = match
+  const colon = signIn.indexOf(':')
+  return {
+    address: scheme + rest,
+    user: decodePart(colon < 0 ? signIn : signIn.slice(0, colon)),
+    password: colon < 0 ? '' : decodePart(signIn.slice(colon + 1)),
+  }
+}
+
+/** The single URL the server takes, with the sign-in percent-encoded so `@`, `:` or `/` in it can't break the address. */
+export function joinProxySignIn(address: string, user: string, password: string): string {
+  if (!user && !password) return address
+  const signIn = encodeURIComponent(user) + (password ? ':' + encodeURIComponent(password) : '')
+  return address.replace(/^([a-z][a-z0-9+.-]*:\/\/)?/i, (scheme) => `${scheme}${signIn}@`)
 }
 
 /**
@@ -32,15 +62,32 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
 }) {
   const inputId = useId()
   const [value, setValue] = useState('')
+  const [user, setUser] = useState('')
+  const [password, setPassword] = useState('')
+  const [signInOpen, setSignInOpen] = useState(false)
   const save = useSetContextProxy()
   const submit = async (proxyUrl: string) => {
     if (confirmBeforeSave && !(await confirmBeforeSave())) return
     save.mutate({ name: context, proxyUrl }, {
       onSuccess: (result) => {
         setValue('')
+        setUser('')
+        setPassword('')
         onSaved?.(result)
       },
     })
+  }
+  // A pasted or typed sign-in moves to its own fields, where the password is masked.
+  const changeAddress = (next: string) => {
+    const split = splitProxySignIn(next)
+    if (!split) {
+      setValue(next)
+      return
+    }
+    setValue(split.address)
+    setUser(split.user)
+    setPassword(split.password)
+    setSignInOpen(true)
   }
 
   if (storeError) return <ProxyStoreError error={storeError} />
@@ -58,18 +105,18 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
         className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault()
-          if (value.trim()) submit(value.trim())
+          if (value.trim()) submit(joinProxySignIn(value.trim(), user.trim(), password))
         }}
       >
         <Input
           id={inputId}
           value={value}
           disabled={save.isPending}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => changeAddress(e.target.value)}
           placeholder="socks5://127.0.0.1:1080 or http://proxy:3128"
           autoComplete="off"
           spellCheck={false}
-          className="flex-1 min-w-0 px-3 py-1.5 text-sm bg-theme-elevated border border-theme-border rounded-md text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
+          className={`flex-1 min-w-0 ${fieldClass}`}
         />
         <button type="submit" disabled={save.isPending || !value.trim()} className="btn-brand px-3 py-1.5 text-xs rounded-md">
           {save.isPending ? 'Checking…' : savedProxyUrl ? 'Replace' : 'Save'}
@@ -84,6 +131,43 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
             Remove
           </button>
         )}
+        <div className="w-full">
+          <button
+            type="button"
+            aria-expanded={signInOpen}
+            aria-controls={`${inputId}-sign-in`}
+            onClick={() => setSignInOpen(!signInOpen)}
+            className="flex items-center gap-1 text-xs text-theme-text-secondary hover:text-theme-text-primary"
+          >
+            <CollapseChevron open={signInOpen} className="h-3 w-3" />
+            Proxy needs a sign-in
+          </button>
+          <Collapse open={signInOpen} id={`${inputId}-sign-in`}>
+            <div className="flex flex-wrap items-center gap-2 pt-2">
+              <Input
+                aria-label="Proxy user"
+                value={user}
+                disabled={save.isPending}
+                onChange={(e) => setUser(e.target.value)}
+                placeholder="User"
+                autoComplete="off"
+                spellCheck={false}
+                className={`flex-1 min-w-0 ${fieldClass}`}
+              />
+              <Input
+                aria-label="Proxy password"
+                type="password"
+                value={password}
+                disabled={save.isPending}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Password"
+                autoComplete="new-password"
+                spellCheck={false}
+                className={`flex-1 min-w-0 ${fieldClass}`}
+              />
+            </div>
+          </Collapse>
+        </div>
       </form>
     </div>
   )

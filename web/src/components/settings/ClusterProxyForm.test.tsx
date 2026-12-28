@@ -15,7 +15,7 @@ vi.mock('../../api/client', () => ({
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ retry: state.retry }) }))
 vi.mock('../dock/DockContext', () => ({ useDock: () => ({ tabs: Array.from({ length: state.terminals }, () => ({ type: 'terminal' })) }) }))
 
-const { ClusterProxyList } = await import('./ClusterProxyForm')
+const { ClusterProxyList, joinProxySignIn, splitProxySignIn } = await import('./ClusterProxyForm')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 let host: HTMLDivElement
@@ -39,6 +39,25 @@ async function submit(name: string, url: string) {
   })
   await act(async () => { li.querySelector('form')!.requestSubmit() })
 }
+
+describe('proxy sign-in', () => {
+  it('moves a pasted sign-in out of the address and masks the password', async () => {
+    act(() => root.render(<ClusterProxyList />))
+    await submit('staging', 'socks5://tunnel:p%40ss@bastion:1080')
+    const li = row('staging')
+    const [address, user, password] = [...li.querySelectorAll('input')]
+    expect([address.value, user.value, password.value]).toEqual(['socks5://bastion:1080', 'tunnel', 'p@ss'])
+    expect(password.type).toBe('password')
+    expect(state.mutate).toHaveBeenCalledWith({ name: 'staging', proxyUrl: 'socks5://tunnel:p%40ss@bastion:1080' }, expect.anything())
+  })
+
+  it('encodes characters that would break the address', () => {
+    expect(joinProxySignIn('http://proxy:3128', 'me@corp', 'a:b/c#d')).toBe('http://me%40corp:a%3Ab%2Fc%23d@proxy:3128')
+    expect(joinProxySignIn('http://proxy:3128', '', '')).toBe('http://proxy:3128')
+    expect(splitProxySignIn('http://proxy:3128/path@x')).toBeNull()
+    expect(splitProxySignIn('socks5://user@host:1080')).toEqual({ address: 'socks5://host:1080', user: 'user', password: '' })
+  })
+})
 
 describe('ClusterProxyList', () => {
   it('shows why the saved proxies cannot be read instead of forms that would fail', () => {
