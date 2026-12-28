@@ -32,7 +32,7 @@ Grouped by who holds each grant. The last table lists features you can turn off 
 | **Create, change and delete any resource**, exec and port-forward included, only with `rbac.helm: true` while auth and Radar Cloud are off: Radar installs Helm releases as itself | `rbac.helm: false` | Helm release install, upgrade, rollback and uninstall |
 | **Wildcard read of every API group**, only with `rbac.crdGroups.all: true` | `rbac.crdGroups.all: false` (default) | Collection of CRDs outside the named groups |
 
-The kinds that can hold credentials, read with the Secret grant: VictoriaMetrics VMAgents, VMClusters and VMSingles; MetalLB BGPPeers; kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates; Agentgateway backends, policies and parameters; External Secrets Fakes, GeneratorStates, ClusterGenerators and Webhooks; Logging operator outputs; Sveltos ClusterReports; and ClickHouse installations, templates and operator configurations.
+The kinds that can hold credentials, read with the Secret grant: VictoriaMetrics VMAgents, VMClusters and VMSingles; MetalLB BGPPeers; kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates; Kargo ProjectConfigs and ClusterConfigs; Agentgateway backends, policies and parameters; External Secrets Fakes, GeneratorStates, ClusterGenerators and Webhooks; Logging operator outputs; Sveltos ClusterReports; and ClickHouse installations, templates and operator configurations.
 
 ### Radar Cloud people
 

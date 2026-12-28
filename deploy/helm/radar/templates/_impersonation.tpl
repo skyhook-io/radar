@@ -102,7 +102,8 @@ capability, and the bindings the grants ask for.
 {{- $groups := list -}}
 {{- $credentialGroups := list -}}
 {{- range $collection, $collectionGroups := $data.collections -}}
-{{- if eq (toString (index $.Values.rbac.crdGroups $collection)) "true" -}}
+{{- $collectionOn := eq (toString (index $.Values.rbac.crdGroups $collection)) "true" -}}
+{{- if $collectionOn -}}
 {{- range $collectionGroups -}}
 {{- if hasKey $data.credentialKinds . }}{{ $credentialGroups = append $credentialGroups . -}}
 {{- else if not (has . $data.builtinGroups) }}{{ $groups = append $groups . }}{{ end -}}

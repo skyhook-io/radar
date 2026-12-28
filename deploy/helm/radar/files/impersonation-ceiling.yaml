@@ -519,6 +519,7 @@ collections:
   kaiScheduler: ["scheduling.run.ai", "kai.scheduler"]
   kagent: ["api.kagent.dev"]
   kaito: ["kaito.sh"]
+  kargo: ["kargo.akuity.io"]
   karpenter: ["karpenter.sh", "karpenter.k8s.aws", "karpenter.azure.com", "karpenter.k8s.gcp", "eks.amazonaws.com"]
   keda: ["keda.sh"]
   knative: ["serving.knative.dev", "eventing.knative.dev", "sources.knative.dev", "messaging.knative.dev", "flows.knative.dev", "networking.internal.knative.dev", "sinks.knative.dev"]
@@ -590,6 +591,9 @@ credentialKinds:
   generators.external-secrets.io:
     credential: ["fakes", "generatorstates", "clustergenerators", "webhooks"]
     other: ["acraccesstokens", "beyondtrustworkloadcredentialsdynamicsecrets", "cloudsmithaccesstokens", "ecrauthorizationtokens", "gcraccesstokens", "githubaccesstokens", "gitlabdeploytokens", "grafanas", "mfas", "passwords", "quayaccesstokens", "sshkeys", "stssessiontokens", "uuids", "vaultdynamicsecrets"]
+  kargo.akuity.io:
+    credential: ["projectconfigs", "clusterconfigs"]
+    other: ["freights", "promotionrequests", "promotions", "promotiontasks", "stages", "targets", "warehouses", "projects", "clusterpromotiontasks"]
   lib.projectsveltos.io:
     credential: ["configurationbundles", "healthcheckreports", "eventreports"]
     other: ["sveltosclusters", "sets", "clustersets", "classifiers", "managementclusterclassifiers", "classifierreports", "managementclusterclassifierreports"]

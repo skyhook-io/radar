@@ -141,6 +141,7 @@ var ceilingCredentialGroupKinds = map[string][]string{
 	"clickhouse.altinity.com":        {"clickhousebackups", "clickhousebackupschedules", "clickhouserestores"},
 	"config.projectsveltos.io":       {"clusterprofiles", "profiles", "clustersummaries"},
 	"generators.external-secrets.io": {"acraccesstokens", "beyondtrustworkloadcredentialsdynamicsecrets", "cloudsmithaccesstokens", "ecrauthorizationtokens", "gcraccesstokens", "githubaccesstokens", "gitlabdeploytokens", "grafanas", "mfas", "passwords", "quayaccesstokens", "sshkeys", "stssessiontokens", "uuids", "vaultdynamicsecrets"},
+	"kargo.akuity.io":                {"freights", "promotionrequests", "promotions", "promotiontasks", "stages", "targets", "warehouses", "projects", "clusterpromotiontasks"},
 	"lib.projectsveltos.io":          {"sveltosclusters", "sets", "clustersets", "classifiers", "managementclusterclassifiers", "classifierreports", "managementclusterclassifierreports"},
 	"logging.banzaicloud.io":         {"loggings", "flows", "clusterflows", "syslogngflows", "syslogngclusterflows", "fluentbitagents", "fluentdconfigs", "syslogngconfigs", "axosyslogs", "loggingroutes"},
 	"metallb.io":                     {"ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates", "servicel2statuses", "servicebgpstatuses"},

@@ -19,7 +19,9 @@ var loggingOutputKinds = map[string]bool{
 //   - every value of a GeneratorState's spec.state, and its spec.resource by
 //     the rule for the generator it records;
 //   - the literal value of a Logging operator output's credential fields
-//     ({value, valueFrom, mountFrom}).
+//     ({value, valueFrom, mountFrom});
+//   - the URL and path of each webhook receiver in a Kargo ProjectConfig's or
+//     ClusterConfig's status, which work as that receiver's shared secret.
 //
 // Keys, header names and Secret references stay, so the model still sees
 // what is configured and where a credential comes from. kubectl's
@@ -98,6 +100,17 @@ func redactCredentialCRDs(obj map[string]any) {
 			return
 		}
 		redactSecretFieldValues(spec)
+	case "kargo.akuity.io":
+		if kind != "ProjectConfig" && kind != "ClusterConfig" {
+			return
+		}
+		status, _ := obj["status"].(map[string]any)
+		receivers, _ := status["webhookReceivers"].([]any)
+		for _, receiver := range receivers {
+			fields, _ := receiver.(map[string]any)
+			redactAllStringsAt(fields, "url")
+			redactAllStringsAt(fields, "path")
+		}
 	case "agentgateway.dev":
 		switch kind {
 		case "AgentgatewayBackend", "AgentgatewayPolicy":
