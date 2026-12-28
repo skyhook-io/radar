@@ -1189,10 +1189,13 @@ const recentEventsCap = 5
 // transitions while keeping response payloads bounded.
 const rootActivityEventsCap = 20
 
-// normalEventCoalesceWindow bounds how close consecutive identical Normal
-// events must be to merge, so repeated status transitions across separate
-// deploys remain distinct in chronology.
-const normalEventCoalesceWindow = 2 * time.Minute
+// rootActivityReservedNormalSlots guarantees recent Normal status transitions
+// (e.g. Degraded -> Healthy) remain visible even when >15 distinct Warnings exist.
+const rootActivityReservedNormalSlots = 5
+
+// normalEventCoalesceWindow bounds how close consecutive identical non-transition
+// Normal events must be to merge (measured from the group's latest timestamp, not sliding).
+const normalEventCoalesceWindow = 15 * time.Second
 
 func (r *insightsResolver) GetLive(group, kind, namespace, name string) *unstructured.Unstructured {
 	if r == nil || r.cache == nil || name == "" || kind == "" {
@@ -1494,6 +1497,7 @@ func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, filter gi
 	events, truncated := filterRootEventBucket(bucket, group, ns, uid, filter)
 	return gitopsinsights.RootEventsResult{
 		Events:    events,
+		Evaluated: true,
 		Truncated: truncated,
 		Cap:       rootActivityEventsCap,
 	}
@@ -1528,9 +1532,11 @@ func eventFirstTime(ev k8score.EventView) time.Time {
 		}
 		consider(coreEv.FirstTimestamp.Time)
 		consider(coreEv.EventTime.Time)
-		consider(coreEv.CreationTimestamp.Time)
 		if !earliest.IsZero() {
 			return earliest
+		}
+		if !coreEv.CreationTimestamp.Time.IsZero() {
+			return coreEv.CreationTimestamp.Time
 		}
 	}
 	return ev.LastTimestamp()
@@ -1589,16 +1595,21 @@ func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid str
 
 	truncated := len(mergedWarnings)+len(mergedNormals) > rootActivityEventsCap
 	selected := make([]coalescedRootEvent, 0, rootActivityEventsCap)
-	if len(mergedWarnings) >= rootActivityEventsCap {
-		selected = append(selected, mergedWarnings[:rootActivityEventsCap]...)
-	} else {
+	// Reserve up to rootActivityReservedNormalSlots for newest Normal transitions
+	// when both Warnings and Normals exceed the cap, so 20 older Warnings never
+	// hide a fresh recovery (e.g. Degraded -> Healthy).
+	reservedNormals := min(len(mergedNormals), rootActivityReservedNormalSlots)
+	maxWarnings := rootActivityEventsCap - reservedNormals
+	if len(mergedWarnings) <= maxWarnings {
 		selected = append(selected, mergedWarnings...)
-		rem := rootActivityEventsCap - len(selected)
-		if len(mergedNormals) > rem {
-			mergedNormals = mergedNormals[:rem]
-		}
-		selected = append(selected, mergedNormals...)
+	} else {
+		selected = append(selected, mergedWarnings[:maxWarnings]...)
 	}
+	rem := rootActivityEventsCap - len(selected)
+	if len(mergedNormals) > rem {
+		mergedNormals = mergedNormals[:rem]
+	}
+	selected = append(selected, mergedNormals...)
 	sort.SliceStable(selected, func(i, j int) bool {
 		return selected[i].lastTime.After(selected[j].lastTime)
 	})
@@ -1606,7 +1617,7 @@ func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid str
 	out := make([]gitopsinsights.EventSummary, 0, len(selected))
 	for _, ev := range selected {
 		summary := ev.summary
-		if !ev.firstTime.IsZero() && !ev.lastTime.IsZero() && ev.firstTime.Before(ev.lastTime) {
+		if summary.Count > 1 && !ev.firstTime.IsZero() && !ev.lastTime.IsZero() && ev.firstTime.Before(ev.lastTime) {
 			summary.FirstTimestamp = ev.firstTime.UTC().Format(time.RFC3339)
 		}
 		out = append(out, summary)
@@ -1669,10 +1680,10 @@ func coalesceRootEventViews(events []k8score.EventView) []coalescedRootEvent {
 	return out
 }
 
-// coalesceNormalRootEventViews merges consecutive identical Normal events only
-// when they occur within `window` of each other, preserving distinct state
-// transitions separated by real time (e.g. Healthy -> Degraded after deploy A
-// and again after deploy B).
+// coalesceNormalRootEventViews keeps discrete ResourceUpdated status
+// transitions un-merged so chronology across deploys is preserved, while
+// merging identical non-transition Normal bursts within a fixed `window` of
+// the group's latest timestamp (never sliding).
 func coalesceNormalRootEventViews(events []k8score.EventView, window time.Duration) []coalescedRootEvent {
 	if len(events) == 0 {
 		return nil
@@ -1685,14 +1696,10 @@ func coalesceNormalRootEventViews(events []k8score.EventView, window time.Durati
 		}
 		evLast := ev.LastTimestamp()
 		evFirst := eventFirstTime(ev)
-		if len(out) > 0 {
+		if len(out) > 0 && ev.Reason() != "ResourceUpdated" {
 			prev := &out[len(out)-1]
 			same := prev.summary.Type == ev.Type() && prev.summary.Reason == ev.Reason() && prev.summary.Message == ev.Message()
-			anchor := prev.firstTime
-			if anchor.IsZero() {
-				anchor = prev.lastTime
-			}
-			withinWindow := !anchor.IsZero() && !evLast.IsZero() && anchor.Sub(evLast) >= 0 && anchor.Sub(evLast) <= window
+			withinWindow := !prev.lastTime.IsZero() && !evLast.IsZero() && prev.lastTime.Sub(evLast) >= 0 && prev.lastTime.Sub(evLast) <= window
 			if same && withinWindow {
 				sum := int64(prev.summary.Count) + int64(occ)
 				if sum > math.MaxInt32 {

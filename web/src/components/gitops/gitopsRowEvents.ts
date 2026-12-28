@@ -117,7 +117,12 @@ export function createGitOpsInsightsInvalidator(): GitOpsInsightsInvalidator {
         const runTrailing = () => {
           if (generation !== gen) return
           if (!trailingHashes.delete(q.queryHash)) return
-          if (!q.isActive()) return
+          if (!q.isActive()) {
+            // Query unmounted while fetching: re-mark stale after the older
+            // response settled so a quick remount fetches post-event data.
+            void queryClient.invalidateQueries({ queryKey: q.queryKey, exact: true, refetchType: 'none' })
+            return
+          }
           void queryClient.refetchQueries({ queryKey: q.queryKey, exact: true }, { cancelRefetch: false })
         }
         void inFlight.then(runTrailing, runTrailing)

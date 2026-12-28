@@ -165,9 +165,9 @@ describe('Argo Activity events', () => {
     })
     await act(async () => { root.render(<GitOpsActivityInsightView insight={mixed('app-a')} onRollback={() => {}} />) })
     const filterButtons = () => [...element.querySelectorAll('[aria-label="Filter activity"] button')].map((b) => b.textContent)
-    expect(filterButtons()).toEqual(['All (2)', 'Syncs (1)', 'Events (1)'])
+    expect(filterButtons()).toEqual(['All', 'Syncs', 'Events (1)'])
 
-    const syncsBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Syncs (1)')!
+    const syncsBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Syncs')!
     await act(async () => { syncsBtn.click() })
     expect(element.textContent).toContain(sha1)
     expect(element.textContent).not.toContain('SyncError')
@@ -209,7 +209,7 @@ describe('Argo Activity events', () => {
         />,
       )
     })
-    expect(filterButtons()).toEqual(['All (2)', 'History (1)', 'Events (1)'])
+    expect(filterButtons()).toEqual(['All', 'History', 'Events (1)'])
 
     await act(async () => root.unmount())
     element.remove()
@@ -233,10 +233,25 @@ describe('Argo Activity events', () => {
     expect(pendingEmptyHtml).toContain('Loading Kubernetes events…')
 
     const truncatedHtml = render({
-      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', rootEventsTruncated: true, rootEventsCap: 20 },
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', rootEventsStatus: 'ok', rootEventsTruncated: true, rootEventsCap: 20 },
       history: [{ kind: 'event', reason: 'SyncError', phase: 'Warning', message: 'boom', deployedAt: '2026-11-10T11:30:00Z' }],
     })
-    expect(truncatedHtml).toContain('Showing the 20 most recent notable events for this Application')
+    expect(truncatedHtml).toContain('Showing 20 notable events for this Application (warnings prioritized)')
+
+    // Flux and remote Argo apps must not claim managed-resource events appear under Resources.
+    const fluxFooterHtml = render({
+      summary: { tool: 'fluxcd', kind: 'Kustomization', namespace: 'flux-system', name: 'apps', rootEventsStatus: 'ok' },
+      history: [{ kind: 'event', id: 'HealthCheckFailed', phase: 'Warning', message: 'timeout', deployedAt: '2026-11-10T11:30:00Z' }],
+    })
+    expect(fluxFooterHtml).toContain("events for managed resources aren&#x27;t shown here")
+    expect(fluxFooterHtml).not.toContain('appear under Resources')
+
+    // Older Radar backend omitting rootEventsStatus with zero events must not claim event coverage.
+    const legacyHtml = render({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook' },
+      history: [{ id: '1', revision: sha1, deployedAt: '2026-11-10T11:00:00Z' }],
+    })
+    expect(legacyHtml).not.toContain('Includes recent Kubernetes events')
 
     const onRetry = vi.fn()
     const element = document.createElement('div')

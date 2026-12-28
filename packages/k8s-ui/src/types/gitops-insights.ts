@@ -118,9 +118,10 @@ export interface GitOpsInsightSummary {
   // The cluster's Events informer is still completing its initial sync;
   // ask again shortly so Activity events populate once ready.
   rootEventsPending?: boolean
-  // Activity-local root Kubernetes events coverage gap, rendered inline inside
-  // the Activity tab instead of a page-wide warning banner.
-  rootEventsStatus?: 'denied' | 'pending' | 'unavailable'
+  // Activity-local root Kubernetes events coverage state: 'ok' confirms the
+  // backend evaluated root events cleanly; 'pending' | 'denied' | 'unavailable'
+  // renders inline inside Activity instead of a page-wide warning banner.
+  rootEventsStatus?: 'ok' | 'denied' | 'pending' | 'unavailable'
   // True when notable root events exceeded rootEventsCap.
   rootEventsTruncated?: boolean
   // Selection limit applied when rootEventsTruncated is true.

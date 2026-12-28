@@ -1908,8 +1908,16 @@ export function GitOpsActivityInsightView({ insight, error, onRetry, onRollback,
       : supportsRootEvents
         ? 'No recorded activity yet.'
         : 'No deployments yet.'
-  const showEventsCoverageNote = activeFilter !== 'syncs' && !!rootEventsStatus && !(visibleItems.length === 0 && rootEventsStatus === 'pending')
-  const showEventsScopeFooter = supportsRootEvents && activeFilter !== 'syncs' && !rootEventsStatus && (insight.summary?.rootEventsTruncated || eventCount > 0 || allItems.length > 0)
+  const showEventsCoverageNote = activeFilter !== 'syncs' && !!rootEventsStatus && rootEventsStatus !== 'ok' && !(visibleItems.length === 0 && rootEventsStatus === 'pending')
+  const showEventsScopeFooter = supportsRootEvents && activeFilter !== 'syncs' && (!rootEventsStatus || rootEventsStatus === 'ok') && (rootEventsStatus === 'ok' || eventCount > 0) && (insight.summary?.rootEventsTruncated || eventCount > 0 || allItems.length > 0)
+  const hasManagedResourceEvents = tool === 'argocd' && !insight.summary?.remoteDestination
+  const errorStatus = (error as { status?: number } | null)?.status
+  const refreshErrorTerminal = errorStatus === 401 || errorStatus === 403 || errorStatus === 404
+  const refreshErrorMessage = errorStatus === 401 || errorStatus === 403
+    ? "Activity couldn't refresh — access denied. Showing last loaded data."
+    : errorStatus === 404
+      ? "Activity couldn't refresh — resource not found. Showing last loaded data."
+      : "Activity couldn't refresh — showing last loaded data."
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
       {/* Activity is the only section here. The current operation surfaces as
@@ -1922,8 +1930,8 @@ export function GitOpsActivityInsightView({ insight, error, onRetry, onRollback,
           right={showFilter ? (
             <div role="group" aria-label="Filter activity" className="inline-flex rounded-md border border-theme-border bg-theme-base p-0.5 text-[11px]">
               {([
-                { id: 'all', label: `All (${allItems.length})` },
-                { id: 'syncs', label: `${nonEventFilterLabel} (${nonEventCount})` },
+                { id: 'all', label: 'All' },
+                { id: 'syncs', label: nonEventFilterLabel },
                 { id: 'events', label: `Events (${eventCount})` },
               ] as const).map((opt) => (
                 <button
@@ -1948,9 +1956,9 @@ export function GitOpsActivityInsightView({ insight, error, onRetry, onRollback,
           <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/[0.06] px-4 py-2 text-xs text-warning-text">
             <span className="inline-flex items-center gap-1.5">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span>Activity couldn't refresh — showing last loaded data.</span>
+              <span>{refreshErrorMessage}</span>
             </span>
-            {onRetry && (
+            {onRetry && !refreshErrorTerminal && (
               <button
                 type="button"
                 onClick={onRetry}
@@ -2003,8 +2011,10 @@ export function GitOpsActivityInsightView({ insight, error, onRetry, onRollback,
         {showEventsScopeFooter && (
           <p className="border-t border-theme-border px-4 py-2 text-[11px] text-theme-text-tertiary">
             {insight.summary?.rootEventsTruncated
-              ? `Showing the ${insight.summary.rootEventsCap || 20} most recent notable events for this ${rootKindLabel}. Older events may also have expired after Kubernetes retention.`
-              : `Includes recent Kubernetes events for this ${rootKindLabel} (older events expire after Kubernetes retention; managed-resource events appear under Resources).`}
+              ? `Showing ${insight.summary.rootEventsCap || 20} notable events for this ${rootKindLabel} (warnings prioritized); some events are not shown, and older events may have expired after Kubernetes retention.`
+              : hasManagedResourceEvents
+                ? `Includes recent Kubernetes events for this ${rootKindLabel} (older events expire after Kubernetes retention; managed-resource events appear under Resources).`
+                : `Includes recent Kubernetes events for this ${rootKindLabel} (older events expire after Kubernetes retention; events for managed resources aren't shown here).`}
           </p>
         )}
       </section>
@@ -2108,7 +2118,7 @@ function HistoryRows({
           <li key={rowKey} className="group relative grid grid-cols-[16px_minmax(0,1fr)] gap-3 pb-4 last:pb-0">
             <div className="relative flex justify-center">
               {!isLast && <span className="absolute left-1/2 top-3 h-full w-[2px] -translate-x-1/2 bg-theme-text-tertiary/30" />}
-              <Tooltip content={item.phase || tone.inferredFrom || 'unknown'} delay={120}>
+              <Tooltip content={tone.label || item.phase || tone.inferredFrom || 'unknown'} delay={120}>
                 <span className={clsx('relative mt-1 h-2.5 w-2.5 rounded-full ring-2 ring-theme-surface', tone.dot)} />
               </Tooltip>
             </div>

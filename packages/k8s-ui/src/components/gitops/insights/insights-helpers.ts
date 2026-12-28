@@ -143,6 +143,8 @@ export function messageToPhase(message?: string): string | undefined {
 export interface EntryTone {
   dot: string
   inferredFrom?: string
+  /** Optional explicit tooltip label when dot severity differs from `item.phase`. */
+  label?: string
 }
 
 const ARGO_STATUS_TRANSITION_RE = /^Updated (health|sync) status:\s*(.*?)\s*->\s*([^\s,.;]+)(.*)$/
@@ -200,7 +202,7 @@ export function entryTone(item: GitOpsHistoryItem): EntryTone {
       const m = ARGO_STATUS_TRANSITION_RE.exec(item.message.trim())
       const to = m?.[3]
       if (to === 'Degraded' || to === 'Missing') {
-        return { dot: SEVERITY_DOT.warning }
+        return { dot: SEVERITY_DOT.warning, label: to === 'Missing' ? 'Resource missing' : 'Health degraded' }
       }
     }
     return { dot: SEVERITY_DOT.neutral }

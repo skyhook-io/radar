@@ -457,6 +457,7 @@ type RootEventsFilter struct {
 // cache-coverage gap that prevented reading them.
 type RootEventsResult struct {
 	Events      []EventSummary
+	Evaluated   bool
 	Truncated   bool
 	Cap         int
 	Denied      bool
@@ -532,6 +533,8 @@ func Build(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTre
 		out.Summary.RootEventsStatus = "pending"
 	} else if eventsResult.Unavailable {
 		out.Summary.RootEventsStatus = "unavailable"
+	} else if eventsResult.Evaluated {
+		out.Summary.RootEventsStatus = "ok"
 	}
 	if eventsResult.Truncated {
 		out.Summary.RootEventsTruncated = true

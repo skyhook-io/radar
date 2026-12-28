@@ -1036,8 +1036,17 @@ func TestFilterRootEventBucketCoalescesRepeatedArgoWarningsBeforeCap(t *testing.
 
 	// Argo CD audit_logger creates uniquely named Count=1 events for repeated warnings.
 	// 6 identical warnings must coalesce into 1 row with Count=6 and earliest FirstTimestamp,
-	// while separate Normal status transitions across deploys (>2m apart) remain distinct
-	// in chronology and rapid Normal duplicates (<2m) coalesce.
+	// while Normal ResourceUpdated transitions stay un-merged to preserve chronology, and
+	// a single Count=1 event with an earlier CreationTimestamp must NOT emit FirstTimestamp.
+	evWithEarlyCreation := k8score.NewEventView(&corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "ev-single-skew", Namespace: "argocd", CreationTimestamp: metav1.NewTime(base.Add(-5 * time.Minute))},
+		Type:           "Warning",
+		Reason:         "OperationCompleted",
+		Message:        "Sync operation to abc123 failed: webhook denied",
+		Count:          1,
+		LastTimestamp:  metav1.NewTime(base),
+		InvolvedObject: corev1.ObjectReference{APIVersion: "argoproj.io/v1alpha1", Kind: "Application", Namespace: "argocd", Name: "billing", UID: "uid-1"},
+	})
 	bucket := []k8score.EventView{
 		mkEv("ev-dup-6", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(6*time.Minute)),
 		mkEv("ev-dup-5", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(5*time.Minute)),
@@ -1045,9 +1054,8 @@ func TestFilterRootEventBucketCoalescesRepeatedArgoWarningsBeforeCap(t *testing.
 		mkEv("ev-dup-3", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(3*time.Minute)),
 		mkEv("ev-dup-2", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(2*time.Minute)),
 		mkEv("ev-dup-1", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(1*time.Minute)),
-		mkEv("ev-distinct-warn", "Warning", "OperationCompleted", "Sync operation to abc123 failed: webhook denied", base),
+		evWithEarlyCreation,
 		mkEv("ev-health-new", "Normal", "ResourceUpdated", "Updated health status: Healthy -> Degraded", base.Add(-1*time.Minute)),
-		mkEv("ev-health-new-burst", "Normal", "ResourceUpdated", "Updated health status: Healthy -> Degraded", base.Add(-90*time.Second)),
 		mkEv("ev-health-old", "Normal", "ResourceUpdated", "Updated health status: Healthy -> Degraded", base.Add(-20*time.Minute)),
 	}
 
@@ -1056,12 +1064,15 @@ func TestFilterRootEventBucketCoalescesRepeatedArgoWarningsBeforeCap(t *testing.
 		t.Fatalf("expected truncated=false, got true")
 	}
 	if len(got) != 4 {
-		t.Fatalf("expected 4 events (6 warnings merged + distinct warning + recent burst Normal + earlier separate Normal), got %d: %+v", len(got), got)
+		t.Fatalf("expected 4 events (6 warnings merged + single warning + 2 separate Normal transitions), got %d: %+v", len(got), got)
 	}
 	if got[0].Reason != "StatusRefreshed" || got[0].Count != 6 || got[0].FirstTimestamp != base.Add(1*time.Minute).Format(time.RFC3339) || got[0].LastTimestamp != base.Add(6*time.Minute).Format(time.RFC3339) {
 		t.Fatalf("expected newest coalesced warning with Count=6 and FirstTimestamp=+1m, got %+v", got[0])
 	}
-	if got[1].Reason != "OperationCompleted" || got[2].Reason != "ResourceUpdated" || got[2].Count != 2 || got[3].Reason != "ResourceUpdated" || got[3].Count != 1 {
-		t.Fatalf("expected distinct warning + coalesced burst Normal + preserved older Normal transition, got %+v", got)
+	if got[1].Reason != "OperationCompleted" || got[1].Count != 1 || got[1].FirstTimestamp != "" {
+		t.Fatalf("single Count=1 event must not emit FirstTimestamp from CreationTimestamp clock skew, got %+v", got[1])
+	}
+	if got[2].Reason != "ResourceUpdated" || got[2].Count != 1 || got[3].Reason != "ResourceUpdated" || got[3].Count != 1 {
+		t.Fatalf("expected both Normal ResourceUpdated transitions preserved separately, got %+v", got)
 	}
 }
