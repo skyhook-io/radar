@@ -4,9 +4,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // classifyTimelineHealth maps a changed resource to the timeline HealthState
@@ -16,6 +19,62 @@ import (
 // owns the classification and the timeline just stores the result.
 func classifyTimelineHealth(kind string, obj any, now time.Time) timeline.HealthState {
 	switch kind {
+	case "ClusterReport":
+		u, _ := obj.(*unstructured.Unstructured)
+		if u == nil || u.GetKind() != kind || resourceid.GroupFromAPIVersion(u.GetAPIVersion()) != sveltos.ConfigGroup {
+			return timeline.HealthUnknown
+		}
+		level := timeline.HealthUnknown
+		for _, field := range reportFields {
+			raw, _, _ := unstructured.NestedFieldNoCopy(u.Object, "status", field)
+			rows, _ := raw.([]any)
+			for _, item := range rows {
+				row, _ := item.(map[string]any)
+				switch row["action"] {
+				case "Error":
+					return timeline.HealthUnhealthy
+				case "Conflict":
+					level = timeline.HealthDegraded
+				default:
+					if level == timeline.HealthUnknown {
+						level = timeline.HealthNeutral
+					}
+				}
+			}
+		}
+		return level
+	case "ClusterProfile", "Profile", "ClusterSummary", "SveltosCluster":
+		u, _ := obj.(*unstructured.Unstructured)
+		facts := sveltos.DescribeObject(u)
+		if facts == nil || u.GetKind() != kind {
+			return timeline.HealthUnknown
+		}
+		switch facts.State {
+		case "Suspended", "Blocked", "Would conflict":
+			return timeline.HealthDegraded
+		case "Down", "In conflict", "Not ready":
+			return timeline.HealthUnhealthy
+		case "Failed":
+			mode, _, _ := unstructured.NestedString(u.Object, "spec", "clusterProfileSpec", "syncMode")
+			if mode == "DryRun" {
+				return timeline.HealthDegraded
+			}
+			return timeline.HealthUnhealthy
+		case "Connected", "Delivered":
+			if sveltos.ReconciliationOnHold(u, facts) {
+				return timeline.HealthNeutral
+			}
+			return timeline.HealthHealthy
+		case "Active":
+			if sveltos.ReconciliationOnHold(u, facts) {
+				return timeline.HealthNeutral
+			}
+			if len(sveltos.FailedTargets(u)) > 0 {
+				return timeline.HealthUnhealthy
+			}
+		case "Paused", "Pause requested", "Resume requested", "Cleaning up", "In progress", "Dry run":
+			return timeline.HealthNeutral
+		}
 	case "Pod":
 		pod, ok := obj.(*corev1.Pod)
 		if !ok {

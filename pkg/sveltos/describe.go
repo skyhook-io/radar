@@ -6,9 +6,14 @@ import (
 )
 
 const (
-	PauseAnnotation = "profile.projectsveltos.io/paused"
-	ConfigGroup     = "config.projectsveltos.io"
-	ClusterGroup    = "lib.projectsveltos.io"
+	RedeployAnnotation = "profile.projectsveltos.io/redeploy"
+	PauseAnnotation    = "profile.projectsveltos.io/paused"
+	// Sveltos deploys as this account when both are set, and stops deploying when only one is.
+	ServiceAccountNamespaceLabel = "projectsveltos.io/serviceaccount-namespace"
+	ServiceAccountNameLabel      = "projectsveltos.io/serviceaccount-name"
+
+	ConfigGroup  = "config.projectsveltos.io"
+	ClusterGroup = "lib.projectsveltos.io"
 )
 
 func IsWatchedResource(group, resource string) bool {

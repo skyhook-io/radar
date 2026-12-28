@@ -41,6 +41,10 @@ func featureStatus(f map[string]any, dryRun bool) string {
 	return status
 }
 
+func (r *ResourceFacts) IsRemoving(id string) bool {
+	return removingFeature(r.Features[id])
+}
+
 func removingFeature(status string) bool {
 	return status == "Removing" || status == "AgentRemoving" || status == "Removed"
 }
@@ -132,11 +136,11 @@ func summaryFailures(status map[string]any, reported []any, features map[string]
 		}
 		if r["status"] == "Conflict" {
 			line := "cannot manage chart " + stringField(r, "releaseNamespace") + "/" + stringField(r, "releaseName") + "."
-			if !p.failed && p.message == "" {
-				p.message = line
-			}
 			if msg := strings.TrimSpace(stringField(r, "conflictMessage")); msg != "" {
 				line += " " + msg
+			}
+			if !p.failed && p.message == "" {
+				p.message = line
 			}
 			conflicts[strings.TrimSuffix(line, ".")] = true
 		}

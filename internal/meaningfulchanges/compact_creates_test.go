@@ -145,7 +145,7 @@ func TestCompactCreatesKeepsFullRows(t *testing.T) {
 			c.ConsumedByWithheld = &issuesapi.Withheld{Count: 2, Reason: readreason.UserForbidden}
 		}},
 	}
-	for _, kind := range []string{"NetworkPolicy", "ResourceQuota", "LimitRange", "HorizontalPodAutoscaler", "PodDisruptionBudget", "ReferenceGrant", "Application", "Kustomization", "HelmRelease"} {
+	for _, kind := range []string{"NetworkPolicy", "ResourceQuota", "LimitRange", "HorizontalPodAutoscaler", "PodDisruptionBudget", "ReferenceGrant", "Application", "Kustomization", "HelmRelease", "Profile", "ClusterProfile"} {
 		kind := kind
 		tests = append(tests, struct {
 			name   string

@@ -1395,18 +1395,53 @@ as the resource pages for profiles, summaries and cluster registrations.
 
 | Resource | Timeline updates |
 |---|---|
-| ClusterProfile, Profile | Match counts with a preview of added and removed targets, pause and resume, spec edits (inline values hidden) |
-| ClusterSummary | Changes detected on the cluster (latest objects per feature), delivery and feature state changes, including when Sveltos marks a failure non-retriable. A copied profile edit, a retry or a new error message alone adds no row. |
+| ClusterProfile, Profile | Matches, clusters starting and finishing updates, targets where setup failed, pause, resume, forced redeploys, the service account labels, spec edits (inline values hidden) |
+| ClusterSummary | Changes detected on the cluster (latest objects per feature), delivery and feature states, requested chart versions per release, redeploy requests, changes waiting for resume, and profiles holding up delivery or deletion. |
 | ClusterReport (on demand) | Dry run plan changed, without values. Timestamp updates alone add no row. |
-| SveltosCluster | Connection state, Kubernetes version and spec field changes |
+| SveltosCluster | Connection state, Kubernetes version, labels and spec edits |
+
+Radar records when deletion starts. For a rollout with an update limit, it shows
+up to three names per list and counts the rest. Sveltos clears its progress lists
+when it sends the last batch. Open the ClusterSummaries to check how that batch
+finished. A requested version on a summary shows when the target received the
+request. Check the next delivery result to see whether it succeeded. Radar skips
+other copied profile settings, retry counts,
+repeated errors, hashes and timers.
+
+Timeline colors follow the registration and delivery states. A paused profile or
+successful dry run is neutral. A planned conflict or suspended rollout is amber.
+A report error or failed cleanup is red. An empty report or an active profile
+without delivery results leaves health unknown.
+Recent changes beside Issues and in AI tools include profile edits, pause and
+resume requests, forced redeploys, changes to a profile’s service account labels, and registration label edits that can change which profiles match.
+To see delivery on a target, filter recent changes by ClusterSummary. The default
+list shows the initiating profile edit once. A summary only records selected
+delivery changes, so Radar can’t rule out a recent profile edit from its history alone.
 
 | Issue | Severity |
 |---|---|
 | Sveltos marked the cluster down | Critical when `status.connectionStatus` is `Down` |
+| SveltosCluster is not ready | Warning 15 minutes after registration if Sveltos reports a readiness problem or a pull-mode cluster has yet to report. Down takes priority. |
+| The latest profile didn’t reach a cluster | One warning per profile for current matches in `status.failedClusters`. The Issue names up to three targets and quotes the first target’s error. |
 | Sveltos delivery failed | Critical after three consecutive failures of a feature or when Sveltos marks the failure non-retriable. Warning otherwise, including summary and chart errors without a feature count. |
 | Sveltos profiles are in conflict | Warning when profiles claim the same resource or Helm release |
 
-Radar groups summaries by profile and reason when you can read the owner. A conflict
+The grace period gives you time to install `sveltos-applier` on the managed
+cluster in pull mode. An empty status leaves timeline health unknown in both
+modes. In push mode, Radar waits for a readiness result or error before warning.
+
+A reader limited to one namespace sees the registrations, Profiles and summaries
+they can read there. A ClusterProfile’s own history and setup errors require
+cluster-wide access to that kind. Radar reads target names from the visible
+object’s status. A pause or dry run suppresses Issues on that object.
+
+Radar skips a ClusterSummary awaiting deletion and the API server’s concurrent
+update retry. When setup errors appear and clear repeatedly, history records
+the first failure and recovery. If the same targets keep switching, Radar adds
+the final change at the end of the minute when needed. Edits and rollout steps still appear.
+
+Radar groups summaries by profile and reason when you can read the owner.
+Each group lists up to three cluster names from visible summaries and counts the rest. A conflict
 and a failed delivery on different summaries of a profile have separate rows. A summary
 with both counts as failed until the failure is fixed, and its page shows both. If the owner
 is hidden, you see each readable summary separately. Open a summary for the target cluster and the

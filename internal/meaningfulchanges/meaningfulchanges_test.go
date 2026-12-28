@@ -17,6 +17,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 func TestShouldAttachIssueChanges(t *testing.T) {
@@ -849,10 +850,13 @@ func TestCanonicalKindCoversFeedKinds(t *testing.T) {
 	}
 }
 
-// Every kind the change feed tracks must participate in recreate-join —
+// Every spec or config kind in the default feed must participate in recreate-join —
 // otherwise a delete+recreate of that kind surfaces as a contentless
 // delete+add pair instead of one diff-bearing change.
 func TestFeedKindsHaveRecreateJoin(t *testing.T) {
+	if k8s.RecreateJoinKind("ClusterSummary") {
+		t.Error("controller copies can evict workload edits from the recreate stash")
+	}
 	for _, kind := range append(append([]string{}, configKinds...), specKinds...) {
 		if !k8s.RecreateJoinKind(kind) {
 			t.Errorf("feed kind %s missing from the recreate stash", kind)
@@ -1697,17 +1701,18 @@ func TestRecentSurfacesNewlyDiffedKindsWithoutKindFilter(t *testing.T) {
 		t.Fatalf("InitStore: %v", err)
 	}
 	store := timeline.GetStore()
-	kinds := []string{"CronJob", "PodDisruptionBudget", "HTTPRoute", "Gateway", "ReferenceGrant"}
+	kinds := []string{"CronJob", "PodDisruptionBudget", "HTTPRoute", "Gateway", "ReferenceGrant", "Profile", "ClusterProfile", "SveltosCluster"}
 	for i, kind := range kinds {
-		if err := store.Append(context.Background(), timeline.TimelineEvent{
+		event := timeline.TimelineEvent{
 			ID: fmt.Sprintf("u%d", i), Timestamp: time.Now(), Source: timeline.SourceInformer,
-			ClusterContext: k8s.ActiveClusterContext(), Kind: kind, Namespace: "shop", Name: "web",
+			ClusterContext: k8s.ActiveClusterContext(), Kind: kind, Namespace: "shop", Name: "web", APIVersion: trackedKindGroups[kind] + "/v1",
 			EventType: timeline.EventTypeUpdate,
 			Diff: &timeline.DiffInfo{
 				Fields:  []timeline.FieldChange{{Path: "spec.x", OldValue: 1, NewValue: 2}},
 				Summary: "other spec changes: x",
 			},
-		}); err != nil {
+		}
+		if err := store.Append(context.Background(), event); err != nil {
 			t.Fatalf("append: %v", err)
 		}
 	}
@@ -1721,7 +1726,77 @@ func TestRecentSurfacesNewlyDiffedKindsWithoutKindFilter(t *testing.T) {
 	}
 	for _, kind := range kinds {
 		if !seen[kind] {
-			t.Errorf("%s spec change missing from an unfiltered query: %+v", kind, result.Changes)
+			t.Errorf("%s change missing from an unfiltered query: %+v", kind, result.Changes)
 		}
+	}
+}
+
+func TestSveltosDeliveryFeed(t *testing.T) {
+	timeline.ResetStore()
+	t.Cleanup(timeline.ResetStore)
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 50}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	store := timeline.GetStore()
+	for i := range 14 {
+		kind := "ClusterSummary"
+		switch i {
+		case 0:
+			kind = "Profile"
+		case 1:
+			kind = "Deployment"
+		}
+		e := timeline.TimelineEvent{ID: fmt.Sprint(i),
+			ClusterContext: k8s.ActiveClusterContext(), Timestamp: time.Now().Add(time.Duration(i-15) * time.Second),
+			Source: timeline.SourceInformer, Kind: kind, APIVersion: trackedKindGroups[kind] + "/v1",
+			Namespace: "shop", Name: fmt.Sprint(i), EventType: timeline.EventTypeUpdate,
+			Diff: &timeline.DiffInfo{
+				Fields:  []timeline.FieldChange{{Path: "spec.x", OldValue: 1, NewValue: 2}},
+				Summary: "edit",
+			},
+		}
+		if kind == "ClusterSummary" {
+			e.APIVersion = sveltos.ConfigGroup + "/v1beta1"
+			e.Owner = &timeline.OwnerInfo{Kind: "Profile", Name: "logging"}
+			e.Diff.Fields[0].Path = "spec.clusterProfileSpec.helmCharts[0].chartVersion"
+		}
+		if err := store.Append(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := Query{Namespaces: []string{"shop"}, Limit: 5}
+	result, err := Recent(ctx, q)
+	if err != nil || result.FetchSaturated || len(result.Changes) != 2 {
+		t.Fatalf("default: %+v %v", result, err)
+	}
+	q.Kinds = []string{"ClusterSummary"}
+	q.Groups = []string{sveltos.ConfigGroup}
+	result, err = Recent(ctx, q)
+	if err != nil || len(result.Changes) == 0 || result.Changes[0].ChangeCategory != issuesapi.ChangeCategoryRuntimeStatus {
+		t.Fatalf("target: %+v %v", result, err)
+	}
+}
+
+func TestSveltosChanges(t *testing.T) {
+	for _, tc := range []struct{ kind, group, path string }{
+		{"Profile", sveltos.ConfigGroup, "metadata.annotations." + sveltos.PauseAnnotation},
+		{"ClusterProfile", sveltos.ConfigGroup, "spec.helmCharts"},
+		{"ClusterProfile", sveltos.ConfigGroup, "metadata.labels[" + sveltos.ServiceAccountNameLabel + "]"},
+		{"Profile", sveltos.ConfigGroup, "metadata.annotations." + sveltos.RedeployAnnotation},
+		{"ClusterSummary", sveltos.ConfigGroup, "status.featureSummaries.Helm"},
+		{"SveltosCluster", sveltos.ClusterGroup, "metadata.labels.team"},
+	} {
+		e := timeline.TimelineEvent{Kind: tc.kind, APIVersion: tc.group + "/v1beta1", Source: timeline.SourceInformer, EventType: timeline.EventTypeUpdate, Diff: &timeline.DiffInfo{Fields: []timeline.FieldChange{{Path: tc.path}}}}
+		want := issuesapi.ChangeCategorySpecConfig
+		if tc.kind == "ClusterSummary" {
+			want = issuesapi.ChangeCategoryRuntimeStatus
+		}
+		if got, _ := classify(e); got != want || TrackedKindForGroup(tc.kind, tc.group) != (tc.kind != "ClusterSummary") {
+			t.Fatalf("%s: %s", tc.kind, got)
+		}
+	}
+	if TrackedKindForGroup("Profile", "kubeflow.org") || len(filterTrackedGroupEvents([]timeline.TimelineEvent{{Kind: "Profile", APIVersion: "kubeflow.org/v1"}})) != 0 {
+		t.Fatal("unrelated Profile entered the Sveltos feed")
 	}
 }

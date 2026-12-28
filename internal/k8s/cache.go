@@ -20,6 +20,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/utils/lru"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -33,6 +34,7 @@ import (
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -437,8 +439,10 @@ type connectionCache struct {
 	initialSyncComplete atomic.Bool
 
 	// Late events can arrive after the subject has left the live informer.
-	tombstones *timeline.TombstoneCache
-	recreates  recreateStash
+	tombstones    *timeline.TombstoneCache
+	recreates     recreateStash
+	profileMu     sync.Mutex
+	profileErrors *lru.Cache
 }
 
 // connection is the connection that built c, or the installed one for a cache
@@ -460,7 +464,10 @@ func (c *ResourceCache) connectionFor(ctx context.Context) *Connection {
 }
 
 func newConnectionCache() *connectionCache {
-	return &connectionCache{tombstones: timeline.NewTombstoneCache(15*time.Minute, 4000)}
+	return &connectionCache{
+		profileErrors: lru.New(1024),
+		tombstones:    timeline.NewTombstoneCache(15*time.Minute, 4000),
+	}
 }
 
 func (c *Connection) cacheState() *connectionCache {
@@ -830,6 +837,9 @@ func (conn *Connection) closeResourceCache() {
 	promoted := s.promoted.Swap(nil)
 	s.initialSyncComplete.Store(false)
 	s.recreates.clear()
+	s.profileMu.Lock()
+	s.profileErrors.Clear()
+	s.profileMu.Unlock()
 	s.tombstones.Clear()
 	s.mu.Unlock()
 	if syncing != nil {
@@ -1289,6 +1299,13 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 		}
 	}
 
+	if kind == "ClusterSummary" && apiGroup == sveltos.ConfigGroup && healthState == timeline.HealthHealthy &&
+		diff != nil && slices.ContainsFunc(diff.Fields, func(f timeline.FieldChange) bool {
+		return strings.HasPrefix(f.Path, "spec.clusterProfileSpec.") || f.Path == "metadata.annotations."+sveltos.RedeployAnnotation
+	}) {
+		// Provisioned still describes the previous request until the controller responds.
+		healthState = timeline.HealthNeutral
+	}
 	event := timeline.NewInformerEvent(
 		kind, apiVersion, namespace, name, uid, resourceVersion,
 		timeline.OperationToEventType(op),
@@ -1305,7 +1322,21 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 	}
 
 	var events []timeline.TimelineEvent
-	if op == "add" && newObj != nil {
+	if apiGroup == sveltos.ConfigGroup && (kind == "Profile" || kind == "ClusterProfile") {
+		pending, suppressed := state.coalesceProfileErrors(event, oldObj, newObj, binding)
+		if suppressed {
+			binding.RecordDrop(kind, namespace, name, timeline.DropReasonNoisyFilter, op, clusterContext)
+			return
+		}
+		if pending != nil {
+			events = append(events, *pending)
+		}
+	}
+
+	syncAdd := op == "add" && state.isSyncAdd(obj)
+	// A live Sveltos add already records creation. Backfill it only for sync adds.
+	sveltosObject := apiGroup == sveltos.ConfigGroup || apiGroup == sveltos.ClusterGroup
+	if op == "add" && newObj != nil && (syncAdd || !sveltosObject) {
 		historicalEvents := extractTimelineHistoricalEvents(clusterContext, kind, apiVersion, namespace, name, newObj, owner, labels)
 		for i := range historicalEvents {
 			historicalEvents[i].ClusterContext = event.ClusterContext
@@ -1318,7 +1349,7 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 	}
 
 	if op == "add" {
-		if state.isSyncAdd(obj) {
+		if syncAdd {
 			if DebugEvents {
 				log.Printf("[DEBUG] Skipping sync add event: %s/%s/%s (extracted %d historical events)", kind, namespace, name, len(events))
 			}
