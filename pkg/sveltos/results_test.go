@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,6 +36,85 @@ func resultFixture(t testing.TB) (*unstructured.Unstructured, *unstructured.Unst
  "status":{"featureSummaries":[{"featureID":"Resources","status":"Provisioned"}]}}`)
 	cluster := object(`{"kind":"SveltosCluster","apiVersion":"lib.projectsveltos.io/v1beta1","metadata":{"namespace":"ns","name":"east"},"status":{"ready":true}}`)
 	return profile, summary, cluster
+}
+
+func TestManagedReleasesOnClusterOnly(t *testing.T) {
+	profile, summary, cluster := resultFixture(t)
+	status := summary.Object["status"].(map[string]any)
+	status["failureMessage"] = "upgrade failed"
+	status["helmReleaseSummaries"] = []any{
+		map[string]any{"releaseNamespace": "shop", "releaseName": "web", "status": "Managing", "failureMessage": "upgrade failed"},
+		map[string]any{"releaseNamespace": "apps", "releaseName": "web", "status": "Conflict"},
+		map[string]any{"releaseNamespace": "apps", "releaseName": "web", "status": "Managing"},
+		map[string]any{"releaseNamespace": "shop", "releaseName": "api", "status": "Conflict"},
+		map[string]any{"releaseNamespace": "shop", "releaseName": "api", "status": "Managing"},
+		map[string]any{"releaseNamespace": "apps", "releaseName": "cache", "status": "Managing"},
+		map[string]any{"releaseName": "partial", "status": "Managing"},
+		map[string]any{"releaseNamespace": "shop", "releaseName": "cache", "status": "Managing"},
+	}
+	for _, page := range []*unstructured.Unstructured{cluster, profile} {
+		rows := ResultsFor(page, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, nil, nil).Rows
+		if len(rows) == 0 {
+			t.Fatal("no results")
+		}
+		for _, row := range rows {
+			if page == profile {
+				if row.Releases != nil {
+					t.Fatal(row)
+				}
+				continue
+			}
+			want := []ManagedRelease{{"apps", "cache"}, {"shop", "cache"}, {"shop", "web"}}
+			if row.State != "Failed" || !slices.Equal(row.Releases, want) {
+				t.Fatal(row)
+			}
+		}
+	}
+	status["helmReleaseSummaries"] = []any{map[string]any{"status": "Conflict", "releaseName": "api", "releaseNamespace": "shop"}}
+	rows := ResultsFor(cluster, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, nil, nil).Rows
+	got, err := json.Marshal(rows)
+	if err != nil || strings.Contains(string(got), `"releases"`) {
+		t.Fatal(string(got), err)
+	}
+}
+
+func TestReleaseLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		mode, helm              string
+		outside, deleting, want bool
+	}{
+		{"Continuous", "Removing", false, false, false},
+		{"Continuous", "AgentRemoving", false, false, false},
+		{"Continuous", "Removed", false, false, false},
+		{"Continuous", "Provisioned", false, true, false},
+		{"Continuous", "Provisioned", true, false, false},
+		{"DryRun", "Provisioning", false, false, true},
+		{"OneTime", "Provisioned", false, false, true},
+	} {
+		profile, summary, cluster := resultFixture(t)
+		if tc.outside {
+			delete(profile.Object, "status")
+		}
+		if tc.deleting {
+			summary.Object["metadata"].(map[string]any)["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+		}
+		if err := unstructured.SetNestedField(summary.Object, tc.mode, "spec", "clusterProfileSpec", "syncMode"); err != nil {
+			t.Fatal(err)
+		}
+		if tc.mode == "OneTime" {
+			profile.Object["spec"] = map[string]any{"syncMode": tc.mode}
+			if err := unstructured.SetNestedField(summary.Object, "Continuous", "spec", "clusterProfileSpec", "syncMode"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		status := summary.Object["status"].(map[string]any)
+		status["featureSummaries"] = []any{map[string]any{"featureID": "Helm", "status": tc.helm}}
+		status["helmReleaseSummaries"] = []any{map[string]any{"releaseNamespace": "shop", "releaseName": "web", "status": "Managing"}}
+		rows := ResultsFor(cluster, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, map[types.UID]*unstructured.Unstructured{profile.GetUID(): profile}, nil).Rows
+		if len(rows) != 1 || rows[0].SyncMode != tc.mode || rows[0].OutsideMatch != tc.outside || (len(rows[0].Releases) > 0) != tc.want {
+			t.Fatalf("%+v: %+v", tc, rows)
+		}
+	}
 }
 
 func TestResultIdentityAndCoverage(t *testing.T) {

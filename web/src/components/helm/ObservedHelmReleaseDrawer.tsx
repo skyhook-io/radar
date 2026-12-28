@@ -12,6 +12,7 @@ import { Tooltip } from '../ui/Tooltip'
 import { formatDate } from './helm-utils'
 import { ObservedHelmDrawerNote } from './ObservedHelmNotice'
 import { OwnedResources } from './OwnedResources'
+import { canHaveRemoteManager, RemoteManagerLinks, releaseManagers, useRemoteManagers } from '../gitops/RemoteManagers'
 import { ReleaseControllerNote, otherController as otherControllerOf } from './releaseController'
 
 type TabId = 'overview' | 'history' | 'resources'
@@ -53,10 +54,12 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNa
   const navigate = useWorkspaceNavigate()
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const { data, isLoading, error, refetch: refetchRelease } = useObservedHelmRelease(release.namespace, release.name)
-  const [refetch, isRefreshAnimating] = useRefreshAnimation(refetchRelease)
+  const { index: managerIndex, refresh } = useRemoteManagers(!!data && canHaveRemoteManager(data))
+  const [refetch, isRefreshAnimating] = useRefreshAnimation(() => Promise.all([refetchRelease(), refresh()]))
   useEffect(() => setActiveTab('overview'), [release.namespace, release.name])
 
   const flux = data?.managedByFluxHelmRelease
+  const managers = data && releaseManagers(managerIndex, data)
   const otherController = data ? otherControllerOf(data) : undefined
   const tabs = TABS.filter((tab) => tab.id !== 'history' || data?.fluxHistory?.length)
   const shownTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : 'overview'
@@ -110,6 +113,7 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNa
               </button>
             </Tooltip>
           )}
+          {managers && <RemoteManagerLinks managers={managers} variant="note" />}
           {otherController && <ReleaseControllerNote controller={otherController} onNavigateToResource={onNavigateToResource} />}
         </div>
 

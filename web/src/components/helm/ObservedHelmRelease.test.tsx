@@ -7,6 +7,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HelmInventory, ObservedHelmRelease } from '../../types'
 import { ApiError, fetchJSON, isHelmReleaseNotCollected, isHelmReleaseReadDenied } from '../../api/client'
 import { SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE } from '@skyhook-io/k8s-ui/utils/secret-collection'
+import { KeyboardShortcutProvider, RemoteManagerViewContext, GitOpsWriteWarning, ManagedByChip, HelmManagedByChip, evaluateGitOpsWriteGuard, type ManagerAnswer } from '@skyhook-io/k8s-ui'
+import { NavCustomizationProvider, type RemoteManager } from '../../context/NavCustomization'
+import { RemoteManagerSlot } from '../gitops/RemoteManagers'
 import { HelmView, sortRows } from './HelmView'
 import { ObservedHelmNotice } from './ObservedHelmNotice'
 
@@ -21,7 +24,6 @@ vi.mock('../../api/client', async (importOriginal) => ({
   useHelmBatchUpgradeInfo: () => ({ data: undefined, isLoading: false, error: null, refetch: inventoryState.refetchUpgrades }),
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected' } }) }))
-vi.mock('../../hooks/useKeyboardShortcuts', () => ({ useRegisterShortcuts: () => undefined }))
 vi.mock('./ChartBrowser', () => ({ ChartBrowser: () => null }))
 vi.mock('@skyhook-io/k8s-ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@skyhook-io/k8s-ui')>()),
@@ -64,7 +66,7 @@ function renderView(state: Partial<typeof inventoryState.current>, onReleaseClic
   return mount(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
-        <HelmView namespaces={[]} onReleaseClick={onReleaseClick} />
+        <KeyboardShortcutProvider><HelmView namespaces={[]} onReleaseClick={onReleaseClick} /></KeyboardShortcutProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -75,6 +77,204 @@ function row(container: HTMLElement, name: string): string {
   expect(match).toBeDefined()
   return match!.textContent ?? ''
 }
+
+describe('management cluster links', () => {
+  const lead = { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'baseline' }
+  const object = { group: '', kind: 'ConfigMap', name: 'settings', namespace: 'shop' }
+  const manager: ManagerAnswer = { state: 'claimed', lead, direct: { object, claims: [{ manager: lead, source: 'sveltos-profile', check: 'missing' }] } }
+  const east: RemoteManager = { ref: lead, clusterName: 'east', href: '/east/base', state: 'Delivered', releases: [observed] }
+
+  function renderManagers(remoteManagers: () => Promise<RemoteManager[]>, children: ReactElement, onHostNavigate = vi.fn(), client = new QueryClient()) {
+    return mount(
+      <QueryClientProvider client={client}>
+        <NavCustomizationProvider value={{ remoteManagers, onHostNavigate }}>
+          <RemoteManagerViewContext.Provider value={RemoteManagerSlot}>
+            <MemoryRouter><KeyboardShortcutProvider>{children}</KeyboardShortcutProvider></MemoryRouter>
+          </RemoteManagerViewContext.Provider>
+        </NavCustomizationProvider>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('replaces the claim once and links both possible managers in the warning and chip', async () => {
+    const onHostNavigate = vi.fn()
+    const guard = evaluateGitOpsWriteGuard({ target: object, owner: null, manager, writes: [{ scope: 'spec' }] })
+    const view = renderManagers(async () => [east, { ...east, clusterName: 'west', href: '/west/base' }], <>
+      <ManagedByChip manager={manager} />
+      <GitOpsWriteWarning guard={guard} acknowledged={false} onAcknowledgedChange={() => {}} />
+    </>, onHostNavigate)
+    expect(view.textContent).toContain('Tracked by')
+    await vi.waitFor(() => expect(view.querySelector('a')?.textContent).toContain('ClusterProfile baseline on east'))
+    expect(view.textContent).not.toMatch(/Tracked by|Sveltos management cluster/)
+    expect(view.querySelectorAll('a[href="/west/base"]')).toHaveLength(2)
+    const link = view.querySelector('a')!
+    link.click()
+    expect(onHostNavigate).toHaveBeenCalledWith('/east/base')
+    const modified = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })
+    const browserClick = vi.fn((event: Event) => {
+      expect(event.defaultPrevented).toBe(false)
+      event.preventDefault()
+    })
+    view.addEventListener('click', browserClick, { once: true })
+    link.dispatchEvent(modified)
+    expect(browserClick).toHaveBeenCalledOnce()
+    expect(onHostNavigate).toHaveBeenCalledTimes(1)
+  })
+
+  it('links the delivering profile through the controller and keeps it after a failed refresh', async () => {
+    const client = new QueryClient()
+    const lookup = vi.fn().mockResolvedValueOnce([east]).mockRejectedValue(new Error('offline'))
+    const inherited = { ...manager, direct: { object }, via: { ...manager.direct, object: { ...object, kind: 'Deployment', group: 'apps' } } }
+    const guard = evaluateGitOpsWriteGuard({ target: object, owner: null, manager, writes: [{ scope: 'spec' }] })
+    const view = renderManagers(lookup, <>
+      <ManagedByChip manager={inherited} />
+      <GitOpsWriteWarning guard={guard} acknowledged={false} onAcknowledgedChange={() => {}} />
+    </>, vi.fn(), client)
+    await vi.waitFor(() => expect(view.querySelector('a')?.textContent).toContain('via Deployment'))
+    await act(async () => { await client.invalidateQueries() })
+    await vi.waitFor(() => expect(view.textContent).toContain('Refresh failed. Last successful check:'))
+    expect(lookup).toHaveBeenCalledTimes(2)
+    expect(view.querySelector('a')?.getAttribute('href')).toBe('/east/base')
+  })
+
+  it('skips the host for a local profile and an unrelated resource', () => {
+    const lookup = vi.fn()
+    const local: ManagerAnswer = { ...manager, direct: { object, claims: [{ manager: lead, source: 'sveltos-profile', check: 'not-recording' }] } }
+    const view = renderManagers(lookup, <>
+      <ManagedByChip manager={local} onNavigate={vi.fn()} />
+      <ManagedByChip manager={{ state: 'none', direct: { object } }} />
+    </>)
+    expect(view.querySelector('button')?.textContent).toContain('ClusterProfile baseline')
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it('leaves the tracking chip in place on failure', async () => {
+    const lookup = vi.fn().mockRejectedValue(new Error('offline'))
+    const view = renderManagers(lookup, <ManagedByChip manager={manager} />)
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce())
+    await act(async () => { await lookup.mock.results[0].value.catch(() => {}) })
+    expect(view.textContent).toContain('Tracked by')
+    expect(view.querySelector('a')).toBeNull()
+  })
+
+  it('matches a Profile only in the namespace named by the object', async () => {
+    const profile = { ...lead, kind: 'Profile', namespace: 'team' }
+    const answer: ManagerAnswer = {
+      ...manager, lead: profile,
+      direct: { object, claims: [{ manager: profile, source: 'sveltos-profile', check: 'missing' }] },
+    }
+    const view = renderManagers(async () => [
+      east,
+      { ...east, ref: { ...profile, namespace: 'tenant' }, href: '/east/tenant' },
+      { ...east, ref: profile, href: '/east/team' },
+    ], <ManagedByChip manager={answer} />)
+    await vi.waitFor(() => expect(view.querySelector('a')?.href).toContain('/east/team'))
+    expect(view.querySelectorAll('a')).toHaveLength(1)
+  })
+
+  it('keeps uncertain object links qualified and excludes previews and former matches', async () => {
+    const rows = [
+      { ...east, outsideMatch: true },
+      { ...east, state: 'Dry run' },
+      { ...east, state: 'Dry run failed' },
+      { ...east, state: 'Would conflict' },
+      { ...east, state: 'Pending' },
+      { ...east, state: 'No access' },
+      { ...east, state: 'Unavailable' },
+      { ...east, state: 'Not reported' },
+      { ...east, state: 'Cleaning up' },
+    ]
+    const guard = evaluateGitOpsWriteGuard({ target: object, owner: null, manager, writes: [{ scope: 'spec' }] })
+    const view = renderManagers(async () => [
+      ...rows.map((m, i) => ({ ...m, href: '/ignored/' + i })),
+      { ...east, state: undefined },
+      { ...east, clusterName: 'west', href: '/west/base', state: 'In conflict' },
+      { ...east, clusterName: 'north', href: '/north/base', syncMode: 'OneTime' },
+    ], <>
+      <ManagedByChip manager={manager} />
+      <GitOpsWriteWarning guard={guard} acknowledged={false} onAcknowledgedChange={() => {}} />
+    </>)
+    await vi.waitFor(() => expect(view.querySelectorAll('a')).toHaveLength(6))
+    expect(view.textContent).toContain('on east. Delivery status unknown.')
+    expect(view.textContent).toContain('on west. Delivery to this cluster: In conflict.')
+    expect(view.textContent).toContain('Check delivery before editing')
+    expect(view.textContent).not.toContain('Managed by')
+    expect(view.textContent).toContain('Tracked by')
+  })
+
+  it('refreshes the open list and leaves Enter to the focused profile', async () => {
+    const open = vi.fn()
+    const lookup = vi.fn().mockResolvedValueOnce([east])
+      .mockResolvedValueOnce([{ ...east, clusterName: 'west', href: '/west/base' }])
+      .mockResolvedValue([])
+    inventoryState.current = { data: denied([{ ...observed, name: 'aaa' }, observed]), isPending: false, error: null }
+    const view = renderManagers(lookup, <HelmView namespaces={[]} onReleaseClick={open} />)
+    await vi.waitFor(() => expect(view.querySelector('a[href="/east/base"]')).toBeTruthy())
+    const refresh = [...view.querySelectorAll('button')].find(b => b.textContent === 'Refresh')!
+    act(() => refresh.click())
+    await vi.waitFor(() => expect(view.querySelector('a[href="/west/base"]')).toBeTruthy())
+    const link = view.querySelector<HTMLAnchorElement>('tbody a')!
+    const first = view.querySelector<HTMLTableRowElement>('tbody tr')!
+    first.scrollIntoView = vi.fn()
+    act(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })))
+    expect(first.scrollIntoView).toHaveBeenCalled()
+    link.focus()
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    act(() => link.dispatchEvent(enter))
+    expect(enter.defaultPrevented).toBe(false)
+    expect(open).not.toHaveBeenCalled()
+    act(() => refresh.click())
+    await vi.waitFor(() => expect(row(view, observed.name)).not.toContain('Sveltos'))
+    expect(lookup).toHaveBeenCalledTimes(3)
+  })
+
+  it('renders standalone inventory without a missing query function', () => {
+    const errors = vi.spyOn(console, 'error')
+    try {
+      expect(row(renderView({ data: denied([observed]) }), 'api')).not.toContain('Sveltos')
+      expect(errors.mock.calls.flat().join(' ')).not.toContain('No queryFn')
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it('opens the release once from one badge when two clusters report the same release', async () => {
+    const open = vi.fn()
+    inventoryState.current = { data: denied([observed]), isPending: false, error: null }
+    const view = renderManagers(async () => [east, { ...east, clusterName: 'west', href: '/west/base' }],
+      <HelmView namespaces={[]} onReleaseClick={open} />)
+    await vi.waitFor(() => expect(row(view, 'api').match(/Sveltos/g)).toHaveLength(1))
+    const badge = view.querySelector<HTMLButtonElement>('tbody button[aria-label*="Sveltos"]')!
+    act(() => badge.click())
+    expect(open).toHaveBeenCalledOnce()
+    expect(open).toHaveBeenCalledWith(observed.namespace, observed.name, undefined, true, false)
+  })
+
+  it('shares one lookup across inventory and chart objects and respects local controllers', async () => {
+    const releases = [observed, { ...observed, name: 'store' }, { ...observed, name: 'gateway' }, { ...observed, name: 'batch' }]
+    const lookup = vi.fn().mockResolvedValue([{ ...east, releases }])
+    inventoryState.current = { data: denied([
+      observed, releases[1],
+      { ...releases[2], managedByFluxHelmRelease: 'ops/router' },
+      { ...releases[3], controller: { tool: 'k3s', kind: 'HelmChart', group: 'helm.cattle.io', namespace: 'ops', name: 'jobs' } },
+      { ...observed, name: 'other', namespace: 'shop' },
+    ]), isPending: false, error: null }
+    const view = renderManagers(lookup, <>
+      <HelmView namespaces={[]} />
+      <HelmManagedByChip owner={observed} />
+      <HelmManagedByChip owner={{ ...observed, namespace: 'shop' }} />
+    </>)
+    await vi.waitFor(() => expect(row(view, 'api')).toContain('Sveltos'))
+    expect(row(view, 'store')).toContain('Sveltos')
+    expect(row(view, 'api')).not.toContain('baseline')
+    expect(row(view, 'gateway')).toContain('Flux')
+    expect(row(view, 'batch')).toContain('k3s')
+    expect(view.querySelectorAll('a[href="/east/base"]')).toHaveLength(3)
+    expect(view.textContent).toContain('Managed by Helm')
+    expect(view.textContent).toContain('Release managed by')
+    expect(lookup).toHaveBeenCalledOnce()
+  })
+})
 
 describe('Helm list without Secret access', () => {
   it('never shows a status, revision or update time for an observed row', () => {
