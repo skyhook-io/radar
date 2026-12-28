@@ -34,6 +34,7 @@ import {
   argoResumeSettings,
   isArgoOperationInProgress,
   isArgoSuspendedByRadar,
+  gitOpsInsightResourceKey,
   resolveGitOpsIssueSelection,
   kindToPluralWithGroup,
   normalizeArgoApplication,
@@ -849,8 +850,14 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
         const target = resolveGitOpsIssueSelection(issue, insightsQ.data?.changes ?? [])
         if (!target) return
         if (target.kind === 'open-resource') {
-          openResourceFromTree(target.ref)
-          return
+          const targetKey = gitOpsInsightResourceKey(target.ref)
+          const confirmedAbsent = tree?.nodes?.some(
+            (n) => gitOpsInsightResourceKey(n.ref) === targetKey && (n.missing || n.health === 'Missing'),
+          )
+          if (!confirmedAbsent) {
+            openResourceFromTree(target.ref)
+            return
+          }
         }
         setAppView('changes')
         if (target.kind === 'focus-change') {
@@ -1043,6 +1050,9 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             multiSource={isArgoMultiSource(resourceQ.data)}
             pinsComparedRevision={argoInheritanceSupport === 'supported' && argoComparedRevisionCurrent(resourceQ.data)}
             resource={syncDialogTarget?.scope === 'resource' ? syncDialogTarget.resource : undefined}
+            waveBlockedBy={syncDialogTarget?.scope === 'resource'
+              ? insightsQ.data?.plan?.find((p) => gitOpsInsightResourceKey(p.ref) === gitOpsInsightResourceKey(syncDialogTarget.resource))?.blockedBy
+              : undefined}
             disabledReason={actionDisabledReasons.sync}
             comparedRevision={resourceQ.data?.status?.sync?.revision}
             applicationSyncOptions={appSyncOptions}

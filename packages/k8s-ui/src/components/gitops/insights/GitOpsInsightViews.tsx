@@ -420,6 +420,12 @@ function MetaFact({ label, value, mono = false, tooltip }: { label: string; valu
 // the non-lifecycle paths fold into a default-collapsed disclosure since
 // pre-deletion operation failures are forensic-only — the controller
 // stopped reconciling once deletion started.
+function isGenericArgoOpFailure(issue: GitOpsIssue): boolean {
+  if (issue.cause || issue.remediation || issue.refs?.length) return false
+  const msg = (issue.message || '').trim().toLowerCase()
+  return msg.startsWith('one or more synchronization tasks completed unsuccessfully')
+}
+
 export function GitOpsIssuesBand({
   issues,
   onSelectIssue,
@@ -437,8 +443,32 @@ export function GitOpsIssuesBand({
   if (list.length === 0) return null
   const lifecycle = list.find((i) => i.scope === 'lifecycle')
   const nonLifecycle = lifecycle ? list.filter((i) => i !== lifecycle) : list
-  const operationFailure = nonLifecycle.find((i) => i.severity === 'critical' && i.scope === 'operation')
-  const rawOthers = operationFailure ? nonLifecycle.filter((i) => i !== operationFailure) : nonLifecycle
+  const rawOperationFailure = nonLifecycle.find((i) => i.severity === 'critical' && i.scope === 'operation')
+  const afterOpFailure = rawOperationFailure ? nonLifecycle.filter((i) => i !== rawOperationFailure) : nonLifecycle
+  const waveBlocked = afterOpFailure.find((i) => i.reason === 'SyncWaveBlocked')
+  // When Argo's operation failure is only its generic boilerplate wrapper and
+  // we have a confident SyncWaveBlocked diagnosis, fold the causal diagnosis
+  // into the primary red failure card so operators get one clear narrative and
+  // direct blocker navigation instead of two competing banners.
+  const foldWaveIntoFailureCard = !!(rawOperationFailure && waveBlocked && isGenericArgoOpFailure(rawOperationFailure))
+  const operationFailure: GitOpsIssue | undefined = foldWaveIntoFailureCard
+    ? {
+        ...rawOperationFailure!,
+        reason: waveBlocked!.reason,
+        message: waveBlocked!.message,
+        cause: waveBlocked!.cause || undefined,
+        action: waveBlocked!.action || rawOperationFailure!.action,
+        actionPrimary: waveBlocked!.actionPrimary,
+        actionSecondary: waveBlocked!.actionSecondary,
+        actionSecondaryTitle: waveBlocked!.actionSecondaryTitle,
+        refs: waveBlocked!.refs,
+        hazard: rawOperationFailure!.hazard || waveBlocked!.hazard,
+        rawMessage: rawOperationFailure!.rawMessage || rawOperationFailure!.message,
+      }
+    : rawOperationFailure
+  const rawOthers = foldWaveIntoFailureCard
+    ? afterOpFailure.filter((i) => i !== waveBlocked)
+    : afterOpFailure
   // Promote SyncWaveBlocked ahead of per-resource symptom issues (Degraded/Missing)
   // so wave causality stays visible instead of hiding behind "+N more", without
   // displacing independent application/operation conditions (e.g. InvalidSpecError).
@@ -569,14 +599,21 @@ function GitOpsFailureCard({
   // get the bare phase ("Failed") which alone tells the user nothing — fall
   // back to the first sentence of the raw message in that case so something
   // useful is always at title weight.
-  const title = issue.cause
-    ? firstSentence(issue.cause)
-    : firstSentence(issue.message) || issue.reason
+  const isWaveFailure = issue.reason === 'SyncWaveBlocked'
+  const title = isWaveFailure
+    ? firstSentence(issue.message) || issueReasonLabel(issue.reason)
+    : issue.cause
+      ? firstSentence(issue.cause)
+      : firstSentence(issue.message) || issue.reason
   // The body sentence is the parsed cause's full text minus the first
   // sentence (which is in the title), or the rest of the message if we
   // didn't recognize the pattern. Either way the operator gets one
   // meaningful sentence at body weight, not a tempfile path prefix.
-  const body = issue.cause ? remainderAfterFirstSentence(issue.cause) : remainderAfterFirstSentence(issue.message)
+  const body = isWaveFailure
+    ? (issue.cause || remainderAfterFirstSentence(issue.message))
+    : issue.cause
+      ? remainderAfterFirstSentence(issue.cause)
+      : remainderAfterFirstSentence(issue.message)
   return (
     <div
       className={clsx(
@@ -609,7 +646,7 @@ function GitOpsFailureCard({
           {ref && (
             <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[12px]">
               <div className="flex gap-1.5">
-                <dt className="text-theme-text-tertiary">Affected</dt>
+                <dt className="text-theme-text-tertiary">{isWaveFailure ? 'Blocked by' : 'Affected'}</dt>
                 <dd className="font-medium text-theme-text-primary">{ref.kind} · <span className="font-mono">{ref.name}</span></dd>
               </div>
             </dl>
@@ -627,7 +664,7 @@ function GitOpsFailureCard({
                 onClick={() => onSelect(issue)}
                 className="inline-flex items-center gap-1 rounded border border-red-500/40 bg-theme-base px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-500/10 dark:text-red-300"
               >
-                View affected resource <ChevronRight className="h-3 w-3" />
+                {isWaveFailure ? 'Inspect blocker' : 'View affected resource'} <ChevronRight className="h-3 w-3" />
               </button>
             )}
             <button
@@ -703,6 +740,7 @@ function refText(ref: GitOpsInsightRef | undefined): string {
 function issueReasonLabel(reason: string): string {
   if (reason === 'SyncWaveBlocked') return 'Sync wave blocked'
   if (reason === 'SyncWindowBlocked') return 'Sync window blocked'
+  if (reason === 'AutoSyncBlockedEmpty') return 'Auto-sync blocked'
   return reason
 }
 
@@ -770,6 +808,15 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
             {canExpand && <CollapseChevron open={expanded} className="h-3.5 w-3.5" />}
           </div>
         </button>
+        {headline.reason === 'SyncWaveBlocked' && canExpand && headlineActionable && headlineRef && (
+          <button
+            type="button"
+            onClick={() => onSelectIssue?.(headline)}
+            className="shrink-0 text-[11px] font-medium text-warning-text underline decoration-warning-text/60 underline-offset-2 hover:decoration-warning-text"
+          >
+            Inspect blocker →
+          </button>
+        )}
         {showDetails && (
           <button
             type="button"
@@ -1335,7 +1382,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                                     <button
                                       type="button"
                                       onClick={() => onOpenResource(ref)}
-                                      className="font-medium underline-offset-2 hover:underline"
+                                      className="font-medium underline decoration-warning-text/60 underline-offset-2 hover:decoration-warning-text"
                                     >
                                       {label}
                                     </button>
@@ -1607,9 +1654,9 @@ function explainChangeStatus(
   }
   if (context?.blockedBy && context.blockedBy.length > 0 && (sync === 'OutOfSync' || health === 'Missing')) {
     if (context.waveHeaderNamesBlocker) {
-      return 'Did not run — waiting on the blocker above.'
+      return 'Did not run — blocked by failed step above.'
     }
-    return `Did not run — waiting on ${formatBlockedByNames(context.blockedBy)} to succeed.`
+    return `Did not run after ${formatBlockedByNames(context.blockedBy)} failed.`
   }
   if (context?.rolledBack && health === 'Missing') return missingResourceMessage(sync, context)
   const isAuto = (summary.autoSyncMode ?? '').toLowerCase().startsWith('auto')
@@ -1735,13 +1782,17 @@ function ChangeRow({
   const hookLabel = change.hookPhase || hook
   const canSyncResource = !!onSyncResource && isArgoResourceSyncEligible(change, declared, hookLabel)
   const syncDisabledReasonId = useId()
+  const isWaveBlockedRow = !!(blockedBy && blockedBy.length > 0)
   const syncResourceButton = canSyncResource ? (
     <button
       type="button"
       onClick={() => { if (!syncResourceDisabledReason) onSyncResource(change.ref) }}
       aria-disabled={!!syncResourceDisabledReason}
       aria-describedby={syncResourceDisabledReason ? syncDisabledReasonId : undefined}
-      className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded border border-theme-border bg-theme-base px-2 py-1 text-[11px] font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+      className={clsx(
+        'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded border border-theme-border bg-theme-base px-2 py-1 text-[11px] font-medium transition-colors hover:bg-theme-hover hover:text-theme-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
+        isWaveBlockedRow ? 'text-theme-text-tertiary' : 'text-theme-text-secondary',
+      )}
     >
       <RefreshCw className="h-3 w-3" />
       Sync resource
@@ -1780,10 +1831,8 @@ function ChangeRow({
               </Tooltip>
             )}
             {showRowWaveBlocker && blockedBy && blockedBy.length > 0 && (
-              <Tooltip content={`Waiting on: ${formatBlockedByNames(blockedBy)}`} delay={200} wrapperClassName="shrink-0">
-                <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
-                  Waiting on wave
-                </span>
+              <Tooltip content={`Blocked by failed ${formatBlockedByNames(blockedBy)}`} delay={200} wrapperClassName="shrink-0">
+                <Badge severity="warning" size="sm">Blocked by wave</Badge>
               </Tooltip>
             )}
             {/* Detail badges: surface that there's something to see in
@@ -1853,6 +1902,10 @@ function ChangeRow({
                 {syncResourceButton}
               </Tooltip>
             </>
+          ) : syncResourceButton && isWaveBlockedRow ? (
+            <Tooltip preserveWords content="Skips failed blocker — runs selective sync without hooks." delay={200} wrapperClassName="block">
+              {syncResourceButton}
+            </Tooltip>
           ) : syncResourceButton}
           {/* Three affordance states:
               - Live resource (not Missing): "Open resource →" opens the

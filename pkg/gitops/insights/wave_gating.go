@@ -9,13 +9,15 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/gitops/diagnose"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 type waveBlockerMeta struct {
-	phase     string
-	wave      int
-	waveKnown bool
+	phase           string
+	wave            int
+	waveKnown       bool
+	blockerMessages map[Ref]string
 }
 
 type waveGatingResult struct {
@@ -129,6 +131,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		phaseRank int
 		wave      int
 		waveKnown bool
+		message   string
 	}
 	var failed []failedTask
 
@@ -184,15 +187,18 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		if status != "SyncFailed" && hookPhase != "Failed" && hookPhase != "Error" {
 			continue
 		}
-		msgLower := strings.ToLower(strings.TrimSpace(gitops.StringValue(m["message"])))
+		rawMsg := strings.TrimSpace(gitops.StringValue(m["message"]))
+		msgLower := strings.ToLower(rawMsg)
 		if strings.Contains(msgLower, "(dry run)") || msgLower == "terminated" {
 			continue
 		}
 
+		cleanedMsg, _ := diagnose.CleanArgoControllerMessageWithRaw(rawMsg)
 		ft := failedTask{
 			ref:       ref,
 			phase:     syncPhase,
 			phaseRank: phaseRank(syncPhase),
+			message:   strings.TrimSpace(cleanedMsg),
 		}
 		if syncPhase == "Sync" {
 			// Prune tasks run in reversed wave order (or last with PruneLast),
@@ -256,6 +262,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 	}
 
 	blockerSeen := map[string]struct{}{}
+	blockerMessages := map[Ref]string{}
 	var blockers []Ref
 	destNS, _, _ := unstructured.NestedString(root.Object, "spec", "destination", "namespace")
 	declaredNamespaces := map[string]bool{}
@@ -279,10 +286,16 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		}
 		k := healthRefKey(ft.ref.Group, ft.ref.Kind, ft.ref.Namespace, ft.ref.Name)
 		if _, dup := blockerSeen[k]; dup {
+			if ft.message != "" && blockerMessages[ft.ref] == "" {
+				blockerMessages[ft.ref] = ft.message
+			}
 			continue
 		}
 		blockerSeen[k] = struct{}{}
 		blockers = append(blockers, ft.ref)
+		if ft.message != "" {
+			blockerMessages[ft.ref] = ft.message
+		}
 	}
 	sort.Slice(blockers, func(i, j int) bool {
 		if blockers[i].Kind != blockers[j].Kind {
@@ -338,9 +351,10 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 	return &waveGatingResult{
 		blockers: blockers,
 		meta: waveBlockerMeta{
-			phase:     bestPhase,
-			wave:      bestWave,
-			waveKnown: bestWaveKnown,
+			phase:           bestPhase,
+			wave:            bestWave,
+			waveKnown:       bestWaveKnown,
+			blockerMessages: blockerMessages,
 		},
 		waitingKeys: waitingKeys,
 	}
@@ -519,15 +533,34 @@ func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []Plan
 	if syncHazard != "" {
 		action = syncHazard
 	}
+	var keptMsgs map[Ref]string
+	var cause string
+	for _, b := range blockers {
+		if msg := strings.TrimSpace(meta.blockerMessages[b]); msg != "" {
+			if keptMsgs == nil {
+				keptMsgs = make(map[Ref]string, len(blockers))
+			}
+			keptMsgs[b] = msg
+			if cause == "" {
+				cause = fmt.Sprintf("%s %s: %s", b.Kind, b.Name, msg)
+			}
+		}
+	}
 	return Issue{
-		Severity:    SeverityWarning,
-		Scope:       ScopeOperation,
-		Reason:      ReasonSyncWaveBlocked,
-		Message:     message,
-		Refs:        append([]Ref(nil), blockers...),
-		Action:      action,
-		Hazard:      syncHazard,
-		waveBlocker: &waveBlockerMeta{phase: meta.phase, wave: meta.wave, waveKnown: meta.waveKnown},
+		Severity: SeverityWarning,
+		Scope:    ScopeOperation,
+		Reason:   ReasonSyncWaveBlocked,
+		Message:  message,
+		Cause:    cause,
+		Refs:     append([]Ref(nil), blockers...),
+		Action:   action,
+		Hazard:   syncHazard,
+		waveBlocker: &waveBlockerMeta{
+			phase:           meta.phase,
+			wave:            meta.wave,
+			waveKnown:       meta.waveKnown,
+			blockerMessages: keptMsgs,
+		},
 	}
 }
 

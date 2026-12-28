@@ -61,9 +61,9 @@ export function missingResourceMessage(
   if (context?.hazard) return 'Not present in the cluster. See the sync warning above before syncing this Application.'
   if (context?.blockedBy && context.blockedBy.length > 0) {
     if (context.waveHeaderNamesBlocker) {
-      return 'Not present — waiting on the blocker above.'
+      return 'Not present — blocked by failed step above.'
     }
-    return `Not present in the cluster — did not run while waiting on ${formatBlockedByNames(context.blockedBy)} to succeed.`
+    return `Not present in the cluster — did not run after ${formatBlockedByNames(context.blockedBy)} failed.`
   }
   return context?.rolledBack
     ? 'Declared in Git but not present in the cluster after a rollback. Sync can recreate it and undo the rollback.'

@@ -347,14 +347,14 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(onOpenResource).toHaveBeenCalledWith(dbRef)
     // Blocked Wave 1 row (api) uses compact copy under the Wave 1 header instead of repeating the blocker name.
     const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
-    expect(apiRow?.textContent).toContain('Did not run — waiting on the blocker above.')
+    expect(apiRow?.textContent).toContain('Did not run — blocked by failed step above.')
     expect(apiRow?.textContent).not.toContain('the last sync operation failed')
 
     // Sorting by Name hides wave headers, so the row badge + full blocker name preserve wave-gating context.
     const sortByName = [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Sort by Resource')!
     await act(async () => { sortByName.click() })
-    expect(container.textContent).toContain('Waiting on wave')
-    expect(container.textContent).toContain('Did not run — waiting on Deployment/db to succeed.')
+    expect(container.textContent).toContain('Blocked by wave')
+    expect(container.textContent).toContain('Did not run after Deployment/db failed.')
   })
 
   it('shows Wave 0 (default) header for unwaved apps gated by a PreSync hook without dead-end links for absent hooks', async () => {
@@ -374,7 +374,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(container.textContent).toContain('Wave 0 (default)')
     expect(container.textContent).toContain('Blocked by')
     expect(container.textContent).toContain('Job/migrate')
-    expect(container.textContent).toContain('Did not run — waiting on the blocker above.')
+    expect(container.textContent).toContain('Did not run — blocked by failed step above.')
     // Hook is absent from live changes/tree so it renders as text, not a dead-end drawer link.
     expect([...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Job/migrate')).toBeUndefined()
 
@@ -430,7 +430,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(container.textContent).toContain('Wave 0')
     expect(container.textContent).not.toContain('Wave 0 (default)')
     const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
-    expect(apiRow?.textContent).toContain('Not present — waiting on the blocker above.')
+    expect(apiRow?.textContent).toContain('Not present — blocked by failed step above.')
   })
 
   it('resolves issue clicks with group-aware focus and safe fallback for namespace-less operation errors', () => {
@@ -500,8 +500,8 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
 
     const steadyRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / steady'))
     const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
-    expect(steadyRow?.textContent).not.toContain('Waiting on wave')
-    expect(apiRow?.textContent).toContain('Waiting on wave')
+    expect(steadyRow?.textContent).not.toContain('Blocked by wave')
+    expect(apiRow?.textContent).toContain('Blocked by wave')
   })
 
   it('groups generated tree resources under Generated resources in All mode without splitting declared Wave 0 or skewing counts', async () => {

@@ -83,12 +83,12 @@ describe('confirmed missing resources', () => {
   it('explains wave-gated missing resources while preserving Synced and hazard precedence', () => {
     const blockedBy = [{ group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'db' }]
     expect(missingResourceMessage('OutOfSync', { blockedBy })).toBe(
-      'Not present in the cluster — did not run while waiting on Deployment/db to succeed.',
+      'Not present in the cluster — did not run after Deployment/db failed.',
     )
     expect(missingResourceMessage('OutOfSync', { blockedBy, waveHeaderNamesBlocker: true })).toBe(
-      'Not present — waiting on the blocker above.',
+      'Not present — blocked by failed step above.',
     )
-    expect(missingResourceMessage('OutOfSync', { blockedBy, rolledBack: true })).toContain('waiting on Deployment/db')
+    expect(missingResourceMessage('OutOfSync', { blockedBy, rolledBack: true })).toContain('after Deployment/db failed')
     expect(missingResourceMessage('OutOfSync', { hazard: 'Resolve shared ownership.', blockedBy })).toContain('See the sync warning above')
     expect(missingResourceMessage('Synced', { blockedBy })).toContain('Refresh')
   })

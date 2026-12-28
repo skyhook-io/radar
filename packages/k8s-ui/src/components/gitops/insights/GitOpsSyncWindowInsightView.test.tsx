@@ -57,4 +57,40 @@ describe('sync-window insights', () => {
     expect(withConditionHtml.indexOf('InvalidSpecError')).toBeLessThan(withConditionHtml.indexOf('Sync wave blocked'))
     expect(withConditionHtml.indexOf('Sync wave blocked')).toBeLessThan(withConditionHtml.indexOf('Degraded'))
   })
+
+  it('folds SyncWaveBlocked into a generic Argo operation failure card with Inspect blocker action and cause', () => {
+    const genericOp: GitOpsIssue = {
+      reason: 'Failed',
+      scope: 'operation',
+      severity: 'critical',
+      message: 'one or more synchronization tasks completed unsuccessfully',
+      action: 'Open Activity for operation details.',
+    }
+    const waveBlocked: GitOpsIssue = {
+      reason: 'SyncWaveBlocked',
+      scope: 'operation',
+      severity: 'warning',
+      message: '3 resources in waves 0–1 did not run after PreSync Job migrate-pre failed.',
+      cause: 'Job migrate-pre: Job has reached the specified backoff limit',
+      action: 'Fix PreSync Job migrate-pre, then retry the sync to run the remaining resources.',
+      refs: [{ group: 'batch', kind: 'Job', namespace: 'shop', name: 'migrate-pre' }],
+    }
+    const degraded: GitOpsIssue = {
+      reason: 'Degraded',
+      scope: 'resource',
+      severity: 'critical',
+      message: 'Job migrate-pre is Degraded',
+    }
+    const html = renderToString(<GitOpsIssuesBand issues={[genericOp, degraded, waveBlocked]} onSelectIssue={() => {}} />)
+    expect(html).toContain('3 resources in waves 0–1 did not run after PreSync Job migrate-pre failed.')
+    expect(html).toContain('Job migrate-pre: Job has reached the specified backoff limit')
+    expect(html).toContain('Inspect blocker')
+    expect(html).not.toContain('Open Activity for operation details.')
+    expect(html).not.toContain('>Sync wave blocked<')
+
+    // AutoSyncBlockedEmpty renders humanized as well.
+    const emptyGuardHtml = renderToString(<GitOpsIssuesBand issues={[{ reason: 'AutoSyncBlockedEmpty', scope: 'operation', severity: 'warning', message: 'Empty render blocked.' }]} />)
+    expect(emptyGuardHtml).toContain('>Auto-sync blocked<')
+    expect(emptyGuardHtml).not.toContain('>AutoSyncBlockedEmpty<')
+  })
 })

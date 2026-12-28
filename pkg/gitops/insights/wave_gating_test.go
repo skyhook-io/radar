@@ -799,3 +799,50 @@ func TestWaveGatingPlanPreservesLiveHookWaveAndMultiPhaseHookOrdering(t *testing
 		t.Fatalf("expected api second and blocked by migrate, got %+v", got.Plan[1])
 	}
 }
+
+func TestWaveGatingBlockerCauseAndRBACRedaction(t *testing.T) {
+	resources := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+	}
+	syncResults := []any{
+		map[string]any{
+			"group":     "batch",
+			"kind":      "Job",
+			"namespace": "shop",
+			"name":      "migrate-pre",
+			"hookType":  "PreSync",
+			"hookPhase": "Failed",
+			"syncPhase": "PreSync",
+			"message":   "rpc error: code = Unknown desc = Job has reached the specified backoff limit",
+		},
+	}
+	tree := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{
+		{ID: "api", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "api"}},
+	}}
+	got := Build(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults), tree, nil)
+	var waveIssue *Issue
+	for i := range got.Issues {
+		if got.Issues[i].Reason == ReasonSyncWaveBlocked {
+			waveIssue = &got.Issues[i]
+			break
+		}
+	}
+	if waveIssue == nil {
+		t.Fatalf("expected SyncWaveBlocked issue, got %+v", got.Issues)
+	}
+	wantCause := "Job migrate-pre: Job has reached the specified backoff limit"
+	if waveIssue.Cause != wantCause {
+		t.Fatalf("waveIssue.Cause = %q, want %q", waveIssue.Cause, wantCause)
+	}
+
+	// ReconcileWaveBlockedIssue preserves Cause when blocker + waiter survive RBAC...
+	rebuilt, keep := ReconcileWaveBlockedIssue(*waveIssue, waveIssue.Refs, got.Plan)
+	if !keep || rebuilt.Cause != wantCause {
+		t.Fatalf("expected rebuilt SyncWaveBlocked to keep Cause %q, got keep=%v cause=%q", wantCause, keep, rebuilt.Cause)
+	}
+	// ...and fails closed (drops issue + cause + BlockedBy) when the blocker is filtered by RBAC.
+	planCopy := append([]PlanItem(nil), got.Plan...)
+	if dropped, keepDropped := ReconcileWaveBlockedIssue(*waveIssue, nil, planCopy); keepDropped || dropped.Cause != "" || len(planCopy[0].BlockedBy) != 0 {
+		t.Fatalf("expected filtered blocker to drop issue and Cause, got keep=%v dropped=%+v plan=%+v", keepDropped, dropped, planCopy)
+	}
+}
