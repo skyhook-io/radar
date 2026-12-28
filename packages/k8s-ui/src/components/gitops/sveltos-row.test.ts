@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { FilterLocationProvider } from '../../filter-state'
 import { GitOpsTableView, hasSyncPolicy, normalizeSveltosProfile, normalizeArgoApplication, normalizeFluxKustomization } from './GitOpsTableView'
-import { managedCluster } from './SveltosClusterTable'
+import { managedCluster, SveltosClusterTable } from './SveltosClusterTable'
 import { controllerText } from './sveltos-source'
 import { getSveltosStatus } from './sveltos-display'
 
@@ -101,6 +102,20 @@ describe('Sveltos delivery', () => {
   it('keeps the cluster a fleet host stamped on the profile', () => {
     const cluster = { id: 'central', name: 'central' }
     expect(normalizeSveltosProfile({ ...profile, _cluster: cluster })._cluster).toEqual(cluster)
+  })
+
+  it('names and finds the management cluster of a registration in a fleet list', () => {
+    const render = (_cluster?: object) => {
+      const row = managedCluster({ kind: 'SveltosCluster', metadata: { name: 'shop', namespace: 'fleet', uid: 'a' }, _cluster })
+      return { row, html: renderToStaticMarkup(createElement(FilterLocationProvider, {
+        value: { searchParams: new URLSearchParams(), update: () => {} },
+        children: createElement(SveltosClusterTable, { rows: [row], viewSlot: null, scoped: false, open: () => {}, link: r => r.name }),
+      })) }
+    }
+    const fleet = render({ id: 'c1', name: 'central' })
+    expect(fleet.html).toContain('fleet<span title="central"> · on central</span>')
+    expect(fleet.row.search).toContain('central')
+    expect(render().html).not.toContain(' · on ')
   })
 
   it('filters and searches mixed tools, including fleet rows without delivery', async () => {
