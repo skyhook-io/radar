@@ -106,6 +106,14 @@ type Summary struct {
 	// RootEventsPending: the cluster's Events informer is still completing its
 	// initial sync; ask again shortly so Activity events fill in once ready.
 	RootEventsPending bool `json:"rootEventsPending,omitempty"`
+	// RootEventsStatus reports an Activity-local event coverage gap ("pending",
+	// "denied", or "unavailable") so the Activity tab can disclose it inline
+	// without raising a page-wide warning banner across Topology and Resources.
+	RootEventsStatus string `json:"rootEventsStatus,omitempty"`
+	// RootEventsTruncated is true when notable root events exceeded RootEventsCap.
+	RootEventsTruncated bool `json:"rootEventsTruncated,omitempty"`
+	// RootEventsCap is the root events selection limit when RootEventsTruncated is true.
+	RootEventsCap int `json:"rootEventsCap,omitempty"`
 }
 
 // IgnoredDifferencesSummary is the comparison-coverage disclosure for an Argo
@@ -449,6 +457,8 @@ type RootEventsFilter struct {
 // cache-coverage gap that prevented reading them.
 type RootEventsResult struct {
 	Events      []EventSummary
+	Truncated   bool
+	Cap         int
 	Denied      bool
 	Pending     bool
 	Unavailable bool
@@ -481,11 +491,12 @@ type ResourceProblem struct {
 // We strip everything that's not useful at a glance — count + type + reason
 // + message + age is what an operator scans first.
 type EventSummary struct {
-	Type               string `json:"type"`            // Normal | Warning
-	Reason             string `json:"reason"`          // FailedScheduling, ImagePullBackOff, etc.
-	Message            string `json:"message"`         // human-readable detail
-	Count              int32  `json:"count,omitempty"` // event aggregation count (>1 indicates repetition)
-	LastTimestamp      string `json:"lastTimestamp"`   // RFC3339 of most recent occurrence
+	Type               string `json:"type"`                      // Normal | Warning
+	Reason             string `json:"reason"`                    // FailedScheduling, ImagePullBackOff, etc.
+	Message            string `json:"message"`                   // human-readable detail
+	Count              int32  `json:"count,omitempty"`           // event aggregation count (>1 indicates repetition)
+	FirstTimestamp     string `json:"firstTimestamp,omitempty"`  // RFC3339 of earliest occurrence when distinct from LastTimestamp
+	LastTimestamp      string `json:"lastTimestamp"`             // RFC3339 of most recent occurrence
 	ReportingComponent string `json:"reportingComponent,omitempty"`
 }
 
@@ -515,12 +526,16 @@ func Build(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTre
 		out.History, eventsResult = buildArgoActivity(root, resolver)
 	}
 	if eventsResult.Denied {
-		out.Warnings = append(out.Warnings, "Kubernetes events for this resource are hidden by RBAC.")
+		out.Summary.RootEventsStatus = "denied"
 	} else if eventsResult.Pending {
 		out.Summary.RootEventsPending = true
-		out.Warnings = append(out.Warnings, "Kubernetes events are still loading.")
+		out.Summary.RootEventsStatus = "pending"
 	} else if eventsResult.Unavailable {
-		out.Warnings = append(out.Warnings, "Kubernetes events for this resource are currently unavailable.")
+		out.Summary.RootEventsStatus = "unavailable"
+	}
+	if eventsResult.Truncated {
+		out.Summary.RootEventsTruncated = true
+		out.Summary.RootEventsCap = eventsResult.Cap
 	}
 	out.Summary.PartialReason = "Radar shows the controller's drift assessment plus a per-resource field diff and recent events (when available). For the canonical line-by-line diff against Git, use the Argo CD UI or `argocd app diff`."
 	if resourceTree != nil {

@@ -95,11 +95,16 @@ func buildArgoActivity(root *unstructured.Unstructured, resolver Resolver) (rows
 	out := make([]HistoryItem, 0, len(rows)+len(eventsStatus.Events))
 	out = append(out, rows...)
 	for _, ev := range eventsStatus.Events {
+		firstAt := ""
+		if ev.FirstTimestamp != "" && ev.FirstTimestamp != ev.LastTimestamp {
+			firstAt = ev.FirstTimestamp
+		}
 		out = append(out, HistoryItem{
 			Kind:       "event",
 			Reason:     ev.Reason,
 			Phase:      ev.Type,
 			Message:    ev.Message,
+			FirstAt:    firstAt,
 			DeployedAt: ev.LastTimestamp,
 			Runs:       int64(ev.Count),
 		})

@@ -52,7 +52,11 @@ func buildFluxActivityWithAccess(root *unstructured.Unstructured, resolver Resol
 			// Populate both Reason (canonical event reason across Argo and Flux)
 			// and ID (compatibility mirror for older UIs; safe because Flux has
 			// Capabilities.Rollback=false).
-			rows = append(rows, HistoryItem{Kind: "event", ID: ev.Reason, Reason: ev.Reason, Phase: ev.Type, Message: ev.Message, DeployedAt: ev.LastTimestamp, Runs: int64(ev.Count)})
+			firstAt := ""
+			if ev.FirstTimestamp != "" && ev.FirstTimestamp != ev.LastTimestamp {
+				firstAt = ev.FirstTimestamp
+			}
+			rows = append(rows, HistoryItem{Kind: "event", ID: ev.Reason, Reason: ev.Reason, Phase: ev.Type, Message: ev.Message, FirstAt: firstAt, DeployedAt: ev.LastTimestamp, Runs: int64(ev.Count)})
 		}
 	} else if resolver != nil {
 		group := resourceid.GroupFromAPIVersion(root.GetAPIVersion())

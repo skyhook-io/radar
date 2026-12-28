@@ -1184,6 +1184,16 @@ func (r *insightsResolver) prefetchLive(rows []gitopsinsights.ManagedResourceRow
 // the headline cause inline, not be a full event log.
 const recentEventsCap = 5
 
+// rootActivityEventsCap bounds notable root Kubernetes events merged into the
+// Activity timeline so repeated warnings don't crowd out health/sync
+// transitions while keeping response payloads bounded.
+const rootActivityEventsCap = 20
+
+// normalEventCoalesceWindow bounds how close consecutive identical Normal
+// events must be to merge, so repeated status transitions across separate
+// deploys remain distinct in chronology.
+const normalEventCoalesceWindow = 2 * time.Minute
+
 func (r *insightsResolver) GetLive(group, kind, namespace, name string) *unstructured.Unstructured {
 	if r == nil || r.cache == nil || name == "" || kind == "" {
 		return nil
@@ -1481,10 +1491,15 @@ func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, filter gi
 			return gitopsinsights.RootEventsResult{Unavailable: true}
 		}
 	}
-	return gitopsinsights.RootEventsResult{Events: filterRootEventBucket(bucket, group, ns, uid, filter)}
+	events, truncated := filterRootEventBucket(bucket, group, ns, uid, filter)
+	return gitopsinsights.RootEventsResult{
+		Events:    events,
+		Truncated: truncated,
+		Cap:       rootActivityEventsCap,
+	}
 }
 
-func filterRootEventViews(index map[string][]k8score.EventView, group, kind, namespace, name, uid string, filter gitopsinsights.RootEventsFilter) []gitopsinsights.EventSummary {
+func filterRootEventViews(index map[string][]k8score.EventView, group, kind, namespace, name, uid string, filter gitopsinsights.RootEventsFilter) ([]gitopsinsights.EventSummary, bool) {
 	return filterRootEventBucket(index[kind+"|"+name], group, namespace, uid, filter)
 }
 
@@ -1503,9 +1518,27 @@ func eventViewSummaryHeader(ev k8score.EventView) gitopsinsights.EventSummary {
 	}
 }
 
-func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid string, filter gitopsinsights.RootEventsFilter) []gitopsinsights.EventSummary {
+func eventFirstTime(ev k8score.EventView) time.Time {
+	if coreEv := ev.ToCoreEvent(); coreEv != nil {
+		var earliest time.Time
+		consider := func(t time.Time) {
+			if !t.IsZero() && (earliest.IsZero() || t.Before(earliest)) {
+				earliest = t
+			}
+		}
+		consider(coreEv.FirstTimestamp.Time)
+		consider(coreEv.EventTime.Time)
+		consider(coreEv.CreationTimestamp.Time)
+		if !earliest.IsZero() {
+			return earliest
+		}
+	}
+	return ev.LastTimestamp()
+}
+
+func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid string, filter gitopsinsights.RootEventsFilter) ([]gitopsinsights.EventSummary, bool) {
 	if uid == "" || len(bucket) == 0 {
-		return nil
+		return nil, false
 	}
 	var warnings, normals []k8score.EventView
 	for _, ev := range bucket {
@@ -1546,19 +1579,21 @@ func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid str
 		}
 	}
 
-	// Coalesce identical (Type, Reason, Message) events before capping: Argo CD's
-	// audit_logger creates uniquely named Count=1 events per occurrence, so without
-	// coalescing five repeated identical warnings would fill all 5 slots and hide
-	// older distinct warnings or health/sync transitions.
+	// Coalesce repeated identical Warning events before capping (preserving the
+	// earliest occurrence timestamp so operators can distinguish a brief burst
+	// from an ongoing loop). For Normal events (such as health/sync transitions),
+	// only merge consecutive duplicates within a short burst window so separate
+	// transitions across deploys stay at their real timestamps in chronology.
 	mergedWarnings := coalesceRootEventViews(warnings)
-	mergedNormals := coalesceRootEventViews(normals)
+	mergedNormals := coalesceNormalRootEventViews(normals, normalEventCoalesceWindow)
 
-	selected := make([]coalescedRootEvent, 0, recentEventsCap)
-	if len(mergedWarnings) >= recentEventsCap {
-		selected = append(selected, mergedWarnings[:recentEventsCap]...)
+	truncated := len(mergedWarnings)+len(mergedNormals) > rootActivityEventsCap
+	selected := make([]coalescedRootEvent, 0, rootActivityEventsCap)
+	if len(mergedWarnings) >= rootActivityEventsCap {
+		selected = append(selected, mergedWarnings[:rootActivityEventsCap]...)
 	} else {
 		selected = append(selected, mergedWarnings...)
-		rem := recentEventsCap - len(selected)
+		rem := rootActivityEventsCap - len(selected)
 		if len(mergedNormals) > rem {
 			mergedNormals = mergedNormals[:rem]
 		}
@@ -1570,14 +1605,19 @@ func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid str
 
 	out := make([]gitopsinsights.EventSummary, 0, len(selected))
 	for _, ev := range selected {
-		out = append(out, ev.summary)
+		summary := ev.summary
+		if !ev.firstTime.IsZero() && !ev.lastTime.IsZero() && ev.firstTime.Before(ev.lastTime) {
+			summary.FirstTimestamp = ev.firstTime.UTC().Format(time.RFC3339)
+		}
+		out = append(out, summary)
 	}
-	return out
+	return out, truncated
 }
 
 type coalescedRootEvent struct {
-	lastTime time.Time
-	summary  gitopsinsights.EventSummary
+	lastTime  time.Time
+	firstTime time.Time
+	summary   gitopsinsights.EventSummary
 }
 
 func coalesceRootEventViews(events []k8score.EventView) []coalescedRootEvent {
@@ -1590,7 +1630,8 @@ func coalesceRootEventViews(events []k8score.EventView) []coalescedRootEvent {
 		message string
 	}
 	// events is already sorted newest-first, so the first seen entry for each
-	// key carries the newest timestamp and reporting component.
+	// key carries the newest timestamp and reporting component, while later
+	// entries extend firstTime backward to the earliest observed occurrence.
 	byKey := make(map[dedupeKey]int, len(events))
 	out := make([]coalescedRootEvent, 0, len(events))
 	for _, ev := range events {
@@ -1599,12 +1640,16 @@ func coalesceRootEventViews(events []k8score.EventView) []coalescedRootEvent {
 		if occ < 1 {
 			occ = 1
 		}
+		evFirst := eventFirstTime(ev)
 		if idx, exists := byKey[key]; exists {
 			sum := int64(out[idx].summary.Count) + int64(occ)
 			if sum > math.MaxInt32 {
 				sum = math.MaxInt32
 			}
 			out[idx].summary.Count = int32(sum)
+			if !evFirst.IsZero() && (out[idx].firstTime.IsZero() || evFirst.Before(out[idx].firstTime)) {
+				out[idx].firstTime = evFirst
+			}
 			continue
 		}
 		summary := eventViewSummaryHeader(ev)
@@ -1616,8 +1661,61 @@ func coalesceRootEventViews(events []k8score.EventView) []coalescedRootEvent {
 		}
 		byKey[key] = len(out)
 		out = append(out, coalescedRootEvent{
-			lastTime: ev.LastTimestamp(),
-			summary:  summary,
+			lastTime:  ev.LastTimestamp(),
+			firstTime: evFirst,
+			summary:   summary,
+		})
+	}
+	return out
+}
+
+// coalesceNormalRootEventViews merges consecutive identical Normal events only
+// when they occur within `window` of each other, preserving distinct state
+// transitions separated by real time (e.g. Healthy -> Degraded after deploy A
+// and again after deploy B).
+func coalesceNormalRootEventViews(events []k8score.EventView, window time.Duration) []coalescedRootEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]coalescedRootEvent, 0, len(events))
+	for _, ev := range events {
+		occ := ev.OccurrenceCount()
+		if occ < 1 {
+			occ = 1
+		}
+		evLast := ev.LastTimestamp()
+		evFirst := eventFirstTime(ev)
+		if len(out) > 0 {
+			prev := &out[len(out)-1]
+			same := prev.summary.Type == ev.Type() && prev.summary.Reason == ev.Reason() && prev.summary.Message == ev.Message()
+			anchor := prev.firstTime
+			if anchor.IsZero() {
+				anchor = prev.lastTime
+			}
+			withinWindow := !anchor.IsZero() && !evLast.IsZero() && anchor.Sub(evLast) >= 0 && anchor.Sub(evLast) <= window
+			if same && withinWindow {
+				sum := int64(prev.summary.Count) + int64(occ)
+				if sum > math.MaxInt32 {
+					sum = math.MaxInt32
+				}
+				prev.summary.Count = int32(sum)
+				if !evFirst.IsZero() && (prev.firstTime.IsZero() || evFirst.Before(prev.firstTime)) {
+					prev.firstTime = evFirst
+				}
+				continue
+			}
+		}
+		summary := eventViewSummaryHeader(ev)
+		if summary.Count < 1 {
+			summary.Count = 1
+		}
+		if coreEv := ev.ToCoreEvent(); coreEv != nil {
+			summary.ReportingComponent = coreEv.ReportingController
+		}
+		out = append(out, coalescedRootEvent{
+			lastTime:  evLast,
+			firstTime: evFirst,
+			summary:   summary,
 		})
 	}
 	return out

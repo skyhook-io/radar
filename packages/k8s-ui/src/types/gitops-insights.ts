@@ -118,6 +118,13 @@ export interface GitOpsInsightSummary {
   // The cluster's Events informer is still completing its initial sync;
   // ask again shortly so Activity events populate once ready.
   rootEventsPending?: boolean
+  // Activity-local root Kubernetes events coverage gap, rendered inline inside
+  // the Activity tab instead of a page-wide warning banner.
+  rootEventsStatus?: 'denied' | 'pending' | 'unavailable'
+  // True when notable root events exceeded rootEventsCap.
+  rootEventsTruncated?: boolean
+  // Selection limit applied when rootEventsTruncated is true.
+  rootEventsCap?: number
 }
 
 export interface GitOpsIgnoredDifferences {
@@ -233,6 +240,7 @@ export interface GitOpsEventSummary {
   reason: string
   message: string
   count?: number
+  firstTimestamp?: string // RFC3339
   lastTimestamp: string // RFC3339
   reportingComponent?: string
 }

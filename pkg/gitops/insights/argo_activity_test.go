@@ -10,6 +10,8 @@ import (
 type fakeRootEventsResolver struct {
 	fakeResolver
 	rootEvents  []EventSummary
+	truncated   bool
+	cap         int
 	denied      bool
 	pending     bool
 	unavailable bool
@@ -29,6 +31,8 @@ func (f *fakeRootEventsResolver) RootEvents(_ *unstructured.Unstructured, filter
 	}
 	return RootEventsResult{
 		Events:      out,
+		Truncated:   f.truncated,
+		Cap:         f.cap,
 		Denied:      f.denied,
 		Pending:     f.pending,
 		Unavailable: f.unavailable,
@@ -350,23 +354,36 @@ func TestBuildArgoActivityPinsRunningAndTerminatingOperationsAboveNewerEvents(t 
 	}
 }
 
-func TestBuildActivityPropagatesEventsWarningsForArgoAndFlux(t *testing.T) {
+func TestBuildActivityPropagatesEventsStatusWithoutPageWarnings(t *testing.T) {
 	argo := argoApp(map[string]any{
 		"history": []any{
 			map[string]any{"id": int64(1), "revision": "aaa111", "deployedAt": "2026-11-10T10:00:00Z"},
 		},
 	})
 	argoRes := Build(argo, nil, &fakeRootEventsResolver{denied: true})
-	if len(argoRes.Warnings) == 0 || !strings.Contains(argoRes.Warnings[0], "hidden by RBAC") {
-		t.Fatalf("expected RBAC events warning on Argo, got %+v", argoRes.Warnings)
+	if argoRes.Summary.RootEventsStatus != "denied" || len(argoRes.Warnings) != 0 {
+		t.Fatalf("expected RootEventsStatus=denied without page-wide warning on Argo, got status=%q warnings=%+v", argoRes.Summary.RootEventsStatus, argoRes.Warnings)
 	}
 	argoUnavail := Build(argo, nil, &fakeRootEventsResolver{unavailable: true})
-	if len(argoUnavail.Warnings) == 0 || !strings.Contains(argoUnavail.Warnings[0], "currently unavailable") || argoUnavail.Summary.RootEventsPending {
-		t.Fatalf("expected unavailable events warning on Argo, got warnings=%+v pending=%v", argoUnavail.Warnings, argoUnavail.Summary.RootEventsPending)
+	if argoUnavail.Summary.RootEventsStatus != "unavailable" || argoUnavail.Summary.RootEventsPending || len(argoUnavail.Warnings) != 0 {
+		t.Fatalf("expected RootEventsStatus=unavailable without page-wide warning on Argo, got status=%q warnings=%+v pending=%v", argoUnavail.Summary.RootEventsStatus, argoUnavail.Warnings, argoUnavail.Summary.RootEventsPending)
 	}
 	argoPending := Build(argo, nil, &fakeRootEventsResolver{pending: true})
-	if !argoPending.Summary.RootEventsPending || len(argoPending.Warnings) == 0 || !strings.Contains(argoPending.Warnings[0], "still loading") {
-		t.Fatalf("expected pending events flag and warning on Argo, got warnings=%+v pending=%v", argoPending.Warnings, argoPending.Summary.RootEventsPending)
+	if !argoPending.Summary.RootEventsPending || argoPending.Summary.RootEventsStatus != "pending" || len(argoPending.Warnings) != 0 {
+		t.Fatalf("expected RootEventsPending + RootEventsStatus=pending without page-wide warning on Argo, got status=%q warnings=%+v pending=%v", argoPending.Summary.RootEventsStatus, argoPending.Warnings, argoPending.Summary.RootEventsPending)
+	}
+	argoTrunc := Build(argo, nil, &fakeRootEventsResolver{
+		rootEvents: []EventSummary{
+			{Type: "Warning", Reason: "SyncError", Message: "boom", FirstTimestamp: "2026-11-10T11:00:00Z", LastTimestamp: "2026-11-10T12:00:00Z", Count: 4},
+		},
+		truncated: true,
+		cap:       20,
+	})
+	if !argoTrunc.Summary.RootEventsTruncated || argoTrunc.Summary.RootEventsCap != 20 {
+		t.Fatalf("expected RootEventsTruncated=true cap=20, got %+v", argoTrunc.Summary)
+	}
+	if argoTrunc.History[0].FirstAt != "2026-11-10T11:00:00Z" {
+		t.Fatalf("expected FirstAt propagated to Argo event row, got %+v", argoTrunc.History[0])
 	}
 
 	flux := &unstructured.Unstructured{Object: map[string]any{
@@ -376,20 +393,20 @@ func TestBuildActivityPropagatesEventsWarningsForArgoAndFlux(t *testing.T) {
 		"status":     map[string]any{},
 	}}
 	fluxDenied := Build(flux, nil, &fakeRootEventsResolver{denied: true})
-	if len(fluxDenied.Warnings) == 0 || !strings.Contains(fluxDenied.Warnings[0], "hidden by RBAC") {
-		t.Fatalf("expected RBAC events warning on Flux, got %+v", fluxDenied.Warnings)
+	if fluxDenied.Summary.RootEventsStatus != "denied" || len(fluxDenied.Warnings) != 0 {
+		t.Fatalf("expected RootEventsStatus=denied without page-wide warning on Flux, got status=%q warnings=%+v", fluxDenied.Summary.RootEventsStatus, fluxDenied.Warnings)
 	}
 	fluxUnavail := Build(flux, nil, &fakeRootEventsResolver{unavailable: true})
-	if len(fluxUnavail.Warnings) == 0 || !strings.Contains(fluxUnavail.Warnings[0], "currently unavailable") {
-		t.Fatalf("expected unavailable events warning on Flux, got %+v", fluxUnavail.Warnings)
+	if fluxUnavail.Summary.RootEventsStatus != "unavailable" || len(fluxUnavail.Warnings) != 0 {
+		t.Fatalf("expected RootEventsStatus=unavailable without page-wide warning on Flux, got status=%q warnings=%+v", fluxUnavail.Summary.RootEventsStatus, fluxUnavail.Warnings)
 	}
 
 	fluxWithEvents := Build(flux, nil, &fakeRootEventsResolver{
 		rootEvents: []EventSummary{
-			{Type: "Warning", Reason: "ReconciliationFailed", Message: "kustomize build failed", LastTimestamp: "2026-11-10T12:00:00Z", Count: 2},
+			{Type: "Warning", Reason: "ReconciliationFailed", Message: "kustomize build failed", FirstTimestamp: "2026-11-10T11:30:00Z", LastTimestamp: "2026-11-10T12:00:00Z", Count: 2},
 		},
 	})
-	if len(fluxWithEvents.History) != 1 || fluxWithEvents.History[0].Kind != "event" || fluxWithEvents.History[0].Reason != "ReconciliationFailed" || fluxWithEvents.History[0].ID != "ReconciliationFailed" {
-		t.Fatalf("expected Flux event row with both Reason and ID populated, got %+v", fluxWithEvents.History)
+	if len(fluxWithEvents.History) != 1 || fluxWithEvents.History[0].Kind != "event" || fluxWithEvents.History[0].Reason != "ReconciliationFailed" || fluxWithEvents.History[0].ID != "ReconciliationFailed" || fluxWithEvents.History[0].FirstAt != "2026-11-10T11:30:00Z" {
+		t.Fatalf("expected Flux event row with Reason, ID, and FirstAt populated, got %+v", fluxWithEvents.History)
 	}
 }

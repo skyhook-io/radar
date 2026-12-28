@@ -145,6 +145,45 @@ export interface EntryTone {
   inferredFrom?: string
 }
 
+const ARGO_STATUS_TRANSITION_RE = /^Updated (health|sync) status:\s*(.*?)\s*->\s*([^\s,.;]+)(.*)$/
+
+export interface FormattedActivityEventHeading {
+  heading: string
+  /** True when the heading uses regular body weight/font instead of monospace identifiers. */
+  humanReadable: boolean
+  /** Original Kubernetes reason when promoted to a human-readable heading. */
+  rawReason?: string
+  /** Remaining message text when the main message was already promoted into the heading. */
+  detailMessage?: string
+}
+
+/**
+ * Promotes Argo CD's fixed `ResourceUpdated` status-transition events
+ * ("Updated health status: Healthy -> Degraded", "Updated sync status: -> OutOfSync")
+ * into scannable headings while keeping the original Kubernetes reason available.
+ */
+export function formatActivityEventHeading(item: GitOpsHistoryItem): FormattedActivityEventHeading {
+  const rawReason = item.reason || item.id || item.phase || '-'
+  if (item.kind !== 'event' || rawReason !== 'ResourceUpdated' || !item.message) {
+    return { heading: rawReason, humanReadable: false, detailMessage: item.message }
+  }
+  const m = ARGO_STATUS_TRANSITION_RE.exec(item.message.trim())
+  if (!m) {
+    return { heading: rawReason, humanReadable: false, detailMessage: item.message }
+  }
+  const axis = m[1] === 'health' ? 'Health' : 'Sync'
+  const from = (m[2] ?? '').trim()
+  const to = (m[3] ?? '').trim()
+  const tail = (m[4] ?? '').replace(/^\s*[,;:. -]+\s*/, '').trim()
+  const heading = from ? `${axis}: ${from} → ${to}` : `${axis}: ${to}`
+  return {
+    heading,
+    humanReadable: true,
+    rawReason,
+    detailMessage: tail || undefined,
+  }
+}
+
 // Pick a dot color via the canonical SEVERITY_DOT palette. Argo only
 // populates phase on the most recent revision; older entries fall back to
 // inference from the message string so the timeline still encodes outcome
@@ -152,10 +191,18 @@ export interface EntryTone {
 export function entryTone(item: GitOpsHistoryItem): EntryTone {
   const explicit = phaseToTone(item.phase)
   if (explicit) return { dot: explicit }
-  // Kubernetes event rows already carry an authoritative Event.type (Normal vs
-  // Warning) in `phase`. Inferring error/success from message substrings on a
-  // Normal event would falsely paint routine status transitions red or green.
+  // Kubernetes event rows carry an authoritative Event.type (Normal vs Warning)
+  // in `phase`. Never infer from arbitrary message substrings, EXCEPT Argo CD's
+  // fixed ResourceUpdated status transition into Degraded or Missing so real
+  // degradations stand out visually without false-positiving on routine prose.
   if (item.kind === 'event') {
+    if ((item.reason || item.id) === 'ResourceUpdated' && item.message) {
+      const m = ARGO_STATUS_TRANSITION_RE.exec(item.message.trim())
+      const to = m?.[3]
+      if (to === 'Degraded' || to === 'Missing') {
+        return { dot: SEVERITY_DOT.warning }
+      }
+    }
     return { dot: SEVERITY_DOT.neutral }
   }
   const inferred = phaseToTone(messageToPhase(item.message))

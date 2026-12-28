@@ -26,6 +26,7 @@ import {
   changeSync,
   compactSource,
   entryTone,
+  formatActivityEventHeading,
   gitopsToSeverity,
   healthStatusRank,
   historyRollbackBlockedReason,
@@ -1831,6 +1832,7 @@ function RecentEventsPanel({ events }: { events: NonNullable<GitOpsChange['recen
 interface GitOpsActivityInsightViewProps {
   insight?: GitOpsInsight | null
   error?: Error | null
+  onRetry?: () => void
   // Optional rollback callback. When provided AND insight.capabilities.rollback
   // is true, history rows with an ID expose a Rollback button that fires this
   // with the target entry. The consumer is responsible for the confirmation
@@ -1845,7 +1847,24 @@ interface GitOpsActivityInsightViewProps {
 
 type ActivityFilter = 'all' | 'syncs' | 'events'
 
-export function GitOpsActivityInsightView({ insight, error, onRollback, rollbackDisabledReason, rollbackUpgrade, rollbackBlockedReason }: GitOpsActivityInsightViewProps) {
+function formatExactActivityTime(iso?: string): string | undefined {
+  if (!iso) return undefined
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return undefined
+  const date = new Date(ms)
+  const local = date.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+    timeZoneName: 'short',
+  })
+  const utc = date.toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return `${local} (${utc})`
+}
+
+export function GitOpsActivityInsightView({ insight, error, onRetry, onRollback, rollbackDisabledReason, rollbackUpgrade, rollbackBlockedReason }: GitOpsActivityInsightViewProps) {
   const [filter, setFilter] = useState<ActivityFilter>('all')
   const appKey = insight?.summary
     ? `${insight.summary.tool}:${insight.summary.kind}:${insight.summary.namespace ?? ''}:${insight.summary.name}`
@@ -1870,13 +1889,27 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
     : activeFilter === 'events'
       ? allItems.filter((item) => item.kind === 'event')
       : allItems.filter((item) => item.kind !== 'event')
-  const nonEventFilterLabel = insight.summary?.tool === 'argocd' ? 'Syncs' : 'History'
+  const tool = insight.summary?.tool
+  const supportsRootEvents = tool === 'argocd' || tool === 'fluxcd'
+  const nonEventFilterLabel = tool === 'argocd' ? 'Syncs' : 'History'
+  const rootEventsStatus = insight.summary?.rootEventsStatus ?? (insight.summary?.rootEventsPending ? 'pending' : undefined)
+  const rootKindLabel = insight.summary?.kind || 'resource'
+  const rootNamespace = insight.summary?.namespace
   const canRollback = !!insight.capabilities?.rollback && !!onRollback
   const upgrade = canRollback ? rollbackUpgrade ?? null : null
   // Auto-sync makes rollback futile — the controller would re-sync to HEAD
   // immediately. Argo's own Web UI disables the button in this state. Detect
   // by autoSyncMode prefix so "Auto · prune", "Auto · self-heal", etc. all match.
   const autoSyncBlocksRollback = (insight.summary?.autoSyncMode ?? '').toLowerCase().startsWith('auto')
+  const emptyLabel = rootEventsStatus === 'pending' && activeFilter !== 'syncs'
+    ? 'Loading Kubernetes events…'
+    : activeFilter === 'events'
+      ? 'No recent Kubernetes events.'
+      : supportsRootEvents
+        ? 'No recorded activity yet.'
+        : 'No deployments yet.'
+  const showEventsCoverageNote = activeFilter !== 'syncs' && !!rootEventsStatus && !(visibleItems.length === 0 && rootEventsStatus === 'pending')
+  const showEventsScopeFooter = supportsRootEvents && activeFilter !== 'syncs' && !rootEventsStatus && (insight.summary?.rootEventsTruncated || eventCount > 0 || allItems.length > 0)
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
       {/* Activity is the only section here. The current operation surfaces as
@@ -1885,14 +1918,13 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
       <section className="rounded-md border border-theme-border bg-theme-surface">
         <SectionHeader
           icon={Clock3}
-          title={eventCount > 0 ? 'Activity' : 'History'}
-          hint={canRollback && !upgrade && !rollbackBlockedReason && !rollbackDisabledReason ? 'Each revision can be rolled back to.' : undefined}
+          title={supportsRootEvents || eventCount > 0 ? 'Activity' : 'History'}
           right={showFilter ? (
             <div role="group" aria-label="Filter activity" className="inline-flex rounded-md border border-theme-border bg-theme-base p-0.5 text-[11px]">
               {([
-                { id: 'all', label: 'All' },
-                { id: 'syncs', label: nonEventFilterLabel },
-                { id: 'events', label: 'Events' },
+                { id: 'all', label: `All (${allItems.length})` },
+                { id: 'syncs', label: `${nonEventFilterLabel} (${nonEventCount})` },
+                { id: 'events', label: `Events (${eventCount})` },
               ] as const).map((opt) => (
                 <button
                   key={opt.id}
@@ -1912,10 +1944,53 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
             </div>
           ) : undefined}
         />
+        {error && (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/[0.06] px-4 py-2 text-xs text-warning-text">
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>Activity couldn't refresh — showing last loaded data.</span>
+            </span>
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-theme-surface px-2 py-0.5 text-[11px] font-medium text-theme-text-primary hover:bg-theme-hover"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Retry
+              </button>
+            )}
+          </div>
+        )}
         {upgrade && <RadarUpgradeNote requirement={upgrade} className="border-b border-theme-border px-4 py-2.5" />}
         {canRollback && rollbackBlockedReason && <p className="border-b border-theme-border px-4 py-2.5 text-xs text-theme-text-secondary">{rollbackBlockedReason}</p>}
+        {showEventsCoverageNote && (
+          <div role="status" className="flex items-center gap-2 border-b border-theme-border bg-theme-well/40 px-4 py-2 text-xs text-theme-text-secondary">
+            {rootEventsStatus === 'pending' ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-theme-text-tertiary" />
+                <span>Loading Kubernetes events…</span>
+              </>
+            ) : rootEventsStatus === 'denied' ? (
+              <>
+                <Info className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary" />
+                <span>
+                  Kubernetes events unavailable — requires permission to list events
+                  {rootNamespace ? <> in <code className="font-mono text-[11px] text-theme-text-primary">{rootNamespace}</code></> : ''}.
+                </span>
+              </>
+            ) : (
+              <>
+                <Info className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary" />
+                <span>Kubernetes events are currently unavailable.</span>
+              </>
+            )}
+          </div>
+        )}
         <HistoryRows
           items={visibleItems}
+          emptyLabel={emptyLabel}
+          hideEventTag={activeFilter === 'events'}
           canRollback={canRollback}
           // A newer Radar comes first, then the role: without patch access, disabling auto-sync is not an option either.
           rollbackBlockedReason={rollbackBlockedReason || (upgrade
@@ -1925,6 +2000,13 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
               : undefined))}
           onRollback={onRollback}
         />
+        {showEventsScopeFooter && (
+          <p className="border-t border-theme-border px-4 py-2 text-[11px] text-theme-text-tertiary">
+            {insight.summary?.rootEventsTruncated
+              ? `Showing the ${insight.summary.rootEventsCap || 20} most recent notable events for this ${rootKindLabel}. Older events may also have expired after Kubernetes retention.`
+              : `Includes recent Kubernetes events for this ${rootKindLabel} (older events expire after Kubernetes retention; managed-resource events appear under Resources).`}
+          </p>
+        )}
       </section>
     </div>
   )
@@ -1952,11 +2034,15 @@ function stableHistoryRowKeys(items: GitOpsHistoryItem[]): string[] {
 // Vertical timeline; left-gutter dot color encodes outcome at a glance.
 function HistoryRows({
   items,
+  emptyLabel = 'No deployments yet.',
+  hideEventTag = false,
   canRollback = false,
   rollbackBlockedReason,
   onRollback,
 }: {
   items: GitOpsHistoryItem[]
+  emptyLabel?: string
+  hideEventTag?: boolean
   canRollback?: boolean
   // When set, the Rollback button renders disabled with this string as the
   // tooltip explaining why. Null/undefined means rollback is enabled normally.
@@ -1968,7 +2054,7 @@ function HistoryRows({
     return (
       <div className="flex items-center gap-3 px-4 py-6 text-sm text-theme-text-tertiary">
         <span className="h-2 w-2 rounded-full border border-dashed border-theme-text-tertiary" />
-        <span>No deployments yet.</span>
+        <span>{emptyLabel}</span>
       </div>
     )
   }
@@ -1987,11 +2073,35 @@ function HistoryRows({
         const showRollback = canRollback && !isNonRevision && !!item.id && !!onRollback
         const blockedReason = historyRollbackBlockedReason(item, rollbackBlockedReason)
         const descriptionId = blockedReason ? `${rollbackDescriptionId}-${rowKey}` : undefined
-        const heading = item.kind === 'event'
-          ? (item.reason || item.id)
+        const formattedEvent = item.kind === 'event' ? formatActivityEventHeading(item) : null
+        const heading = formattedEvent
+          ? formattedEvent.heading
           : item.kind === 'condition' && item.id
             ? `${item.id} condition`
             : item.revision
+        const bodyMessage = formattedEvent ? formattedEvent.detailMessage : item.message
+        const exactLastTime = formatExactActivityTime(item.deployedAt)
+        const exactFirstTime = item.firstAt && item.firstAt !== item.deployedAt ? formatExactActivityTime(item.firstAt) : undefined
+        const showFirstSpan = !!item.firstAt && item.firstAt !== item.deployedAt
+        const eventMetaParts: ReactNode[] = []
+        if (item.kind === 'event') {
+          if (!hideEventTag) {
+            eventMetaParts.push(<span key="tag" className="text-[10px] font-medium uppercase tracking-wide">Event</span>)
+          }
+          if (formattedEvent?.rawReason) {
+            eventMetaParts.push(<span key="reason" className="font-mono text-[10px]">{formattedEvent.rawReason}</span>)
+          }
+          if (item.runs && item.runs > 1) {
+            eventMetaParts.push(<span key="runs" className="font-mono text-[10px]">×{item.runs}</span>)
+          }
+          if (item.deployedAt) {
+            eventMetaParts.push(
+              <Tooltip key="last" content={exactLastTime ?? ''} disabled={!exactLastTime} delay={200}>
+                <span>{showFirstSpan ? `last ${formatRelativeAgeTime(item.deployedAt)}` : formatRelativeAgeTime(item.deployedAt)}</span>
+              </Tooltip>,
+            )
+          }
+        }
         return (
           // `group` enables the Rollback button's hover-reveal; baseline
           // opacity-40 keeps it touch-discoverable.
@@ -2004,30 +2114,36 @@ function HistoryRows({
             </div>
             <div className="min-w-0 text-sm">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="font-mono text-xs text-theme-text-primary">{heading || item.phase || '-'}</span>
+                <span className={clsx(
+                  'text-xs text-theme-text-primary',
+                  formattedEvent?.humanReadable ? 'font-medium' : 'font-mono',
+                )}>
+                  {heading || item.phase || '-'}
+                </span>
                 <PhaseChip phase={item.phase} message={item.message} isEvent={item.kind === 'event'} />
                 {item.kind === 'event' ? (
-                  <span className="inline-flex items-baseline gap-1 text-[11px] text-theme-text-tertiary">
-                    <span className="text-[10px] font-medium uppercase tracking-wide">Event</span>
-                    {item.runs && item.runs > 1 ? (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono text-[10px]">×{item.runs}</span>
-                      </>
-                    ) : null}
-                    {item.deployedAt && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatRelativeAgeTime(item.deployedAt)}</span>
-                      </>
-                    )}
-                  </span>
+                  eventMetaParts.length > 0 && (
+                    <span className="inline-flex flex-wrap items-baseline gap-1 text-[11px] text-theme-text-tertiary">
+                      {eventMetaParts.map((part, i) => (
+                        <Fragment key={i}>
+                          {i > 0 && <span aria-hidden="true">·</span>}
+                          {part}
+                        </Fragment>
+                      ))}
+                    </span>
+                  )
                 ) : (
-                  <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
+                  <Tooltip content={exactLastTime ?? ''} disabled={!exactLastTime} delay={200}>
+                    <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
+                  </Tooltip>
                 )}
                 {item.duration && <span className="text-[11px] text-theme-text-tertiary">took {formatFluxDuration(item.duration)}</span>}
                 {item.kind === 'revision' && item.runs ? <span className="text-[11px] text-theme-text-tertiary">{item.runs} {item.runs === 1 ? 'run' : 'runs'}</span> : null}
-                {item.firstAt && item.firstAt !== item.deployedAt && <span className="text-[11px] text-theme-text-tertiary">first {formatRelativeAgeTime(item.firstAt)}</span>}
+                {showFirstSpan && (
+                  <Tooltip content={exactFirstTime ?? ''} disabled={!exactFirstTime} delay={200}>
+                    <span className="text-[11px] text-theme-text-tertiary">first {formatRelativeAgeTime(item.firstAt)}</span>
+                  </Tooltip>
+                )}
                 {item.initiatedBy && (
                   <span className="text-[11px] text-theme-text-tertiary">by {item.initiatedBy}</span>
                 )}
@@ -2067,9 +2183,9 @@ function HistoryRows({
                   <span className="block truncate text-xs text-theme-text-secondary">{sourceDisplay}</span>
                 </Tooltip>
               )}
-              {item.message && (
+              {bodyMessage && (
                 <Tooltip content={item.rawMessage || item.message} delay={400} wrapperClassName="mt-0.5 block max-w-full">
-                  <div className={clsx('line-clamp-2 text-[11px]', sourceDisplay ? 'text-theme-text-tertiary' : 'text-theme-text-secondary')}>{item.message}</div>
+                  <div className={clsx('line-clamp-2 text-[11px]', sourceDisplay ? 'text-theme-text-tertiary' : 'text-theme-text-secondary')}>{bodyMessage}</div>
                 </Tooltip>
               )}
             </div>
@@ -2094,7 +2210,7 @@ function PhaseChip({ phase, message, isEvent }: { phase?: string; message?: stri
   if (severity === 'neutral') return null
   const label = effective.charAt(0).toUpperCase() + effective.slice(1).toLowerCase()
   return (
-    <span className={clsx('badge-sm', SEVERITY_BADGE[severity])}>{label}</span>
+    <Badge severity={severity} size="sm">{label}</Badge>
   )
 }
 

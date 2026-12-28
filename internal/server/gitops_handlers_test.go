@@ -642,6 +642,9 @@ func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
 			},
 		}),
 	}
+	for i := 0; i < rootActivityEventsCap; i++ {
+		views = append(views, mkEv(fmt.Sprintf("ru-extra-%d", i), "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", time.Duration(1+i)*30*time.Second))
+	}
 	idx := indexEventViewsByInvolvedObject(views)
 	skip := func(reason string) bool {
 		switch reason {
@@ -650,39 +653,38 @@ func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
 		}
 		return false
 	}
-	got := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "uid-current", gitopsinsights.RootEventsFilter{SkipNormal: skip})
-	if len(got) != recentEventsCap {
-		t.Fatalf("len(filterRootEventViews) = %d, want %d: %+v", len(got), recentEventsCap, got)
+	got, truncated := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "uid-current", gitopsinsights.RootEventsFilter{SkipNormal: skip})
+	if len(got) != rootActivityEventsCap || !truncated {
+		t.Fatalf("len(filterRootEventViews) = %d (truncated=%v), want %d (truncated=true): %+v", len(got), truncated, rootActivityEventsCap, got)
 	}
-	if got[0].Reason != "SeriesWarning" || got[0].Count != 7 {
-		t.Fatalf("expected newest SeriesWarning (count 7) first, got %+v", got[0])
+	if got[0].Reason != "SeriesWarning" || got[0].Count != 7 || got[0].FirstTimestamp != base.Add(-1*time.Hour).Format(time.RFC3339) {
+		t.Fatalf("expected newest SeriesWarning (count 7, first=-1h) first, got %+v", got[0])
 	}
-	// Both Warnings must survive ahead of older Normal ResourceUpdated events.
-	if got[4].Reason != "SyncError" || got[4].Type != "Warning" {
-		t.Fatalf("expected older Warning SyncError preserved over 5 newer Normal events, got %+v", got)
+	// Both Warnings must survive ahead of >20 newer Normal ResourceUpdated events.
+	if got[len(got)-1].Reason != "SyncError" || got[len(got)-1].Type != "Warning" {
+		t.Fatalf("expected older Warning SyncError preserved over newer Normal events, got %+v", got)
 	}
 	// Empty UID must return nil (never match across recreated objects).
-	if emptyUID := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "", gitopsinsights.RootEventsFilter{SkipNormal: skip}); len(emptyUID) != 0 {
+	if emptyUID, emptyTrunc := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "", gitopsinsights.RootEventsFilter{SkipNormal: skip}); len(emptyUID) != 0 || emptyTrunc {
 		t.Fatalf("empty root UID must return nil, got %+v", emptyUID)
 	}
 
 	// Pre-cap SkipDuplicate must suppress at most one matching duplicate Warning
-	// before capping so a duplicate OperationCompleted never displaces a 5th distinct Warning.
+	// before capping so a duplicate OperationCompleted never displaces a distinct Warning.
 	dupViews := []k8score.EventView{
 		mkEv("w-dup-1", "Warning", "OperationCompleted", "argoproj.io/v1alpha1", "uid-current", 30*time.Minute),
 		mkEv("w-dup-2", "Warning", "OperationCompleted", "argoproj.io/v1alpha1", "uid-current", 29*time.Minute),
-		mkEv("w1", "Warning", "Warn1", "argoproj.io/v1alpha1", "uid-current", 25*time.Minute),
-		mkEv("w2", "Warning", "Warn2", "argoproj.io/v1alpha1", "uid-current", 24*time.Minute),
-		mkEv("w3", "Warning", "Warn3", "argoproj.io/v1alpha1", "uid-current", 23*time.Minute),
-		mkEv("w4", "Warning", "Warn4", "argoproj.io/v1alpha1", "uid-current", 22*time.Minute),
 	}
-	gotDedup := filterRootEventViews(indexEventViewsByInvolvedObject(dupViews), "argoproj.io", "Application", "argocd", "billing", "uid-current", gitopsinsights.RootEventsFilter{
+	for i := 1; i <= rootActivityEventsCap-1; i++ {
+		dupViews = append(dupViews, mkEv(fmt.Sprintf("w%d", i), "Warning", fmt.Sprintf("Warn%d", i), "argoproj.io/v1alpha1", "uid-current", time.Duration(25-i)*time.Minute))
+	}
+	gotDedup, dedupTrunc := filterRootEventViews(indexEventViewsByInvolvedObject(dupViews), "argoproj.io", "Application", "argocd", "billing", "uid-current", gitopsinsights.RootEventsFilter{
 		SkipDuplicate: func(ev gitopsinsights.EventSummary) bool {
 			return ev.Reason == "OperationCompleted"
 		},
 	})
-	if len(gotDedup) != 5 || gotDedup[0].Reason != "OperationCompleted" || gotDedup[4].Reason != "Warn4" {
-		t.Fatalf("expected at most one duplicate suppressed and remaining 5 Warnings preserved, got %+v", gotDedup)
+	if len(gotDedup) != rootActivityEventsCap || dedupTrunc || gotDedup[0].Reason != "OperationCompleted" || gotDedup[len(gotDedup)-1].Reason != fmt.Sprintf("Warn%d", rootActivityEventsCap-1) {
+		t.Fatalf("expected at most one duplicate suppressed and remaining %d Warnings preserved without truncation, got len=%d trunc=%v %+v", rootActivityEventsCap, len(gotDedup), dedupTrunc, gotDedup)
 	}
 }
 
@@ -1033,8 +1035,9 @@ func TestFilterRootEventBucketCoalescesRepeatedArgoWarningsBeforeCap(t *testing.
 	}
 
 	// Argo CD audit_logger creates uniquely named Count=1 events for repeated warnings.
-	// 6 identical warnings must coalesce into 1 row with Count=6, leaving cap room for
-	// older distinct warnings and Normal health transitions.
+	// 6 identical warnings must coalesce into 1 row with Count=6 and earliest FirstTimestamp,
+	// while separate Normal status transitions across deploys (>2m apart) remain distinct
+	// in chronology and rapid Normal duplicates (<2m) coalesce.
 	bucket := []k8score.EventView{
 		mkEv("ev-dup-6", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(6*time.Minute)),
 		mkEv("ev-dup-5", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(5*time.Minute)),
@@ -1043,17 +1046,22 @@ func TestFilterRootEventBucketCoalescesRepeatedArgoWarningsBeforeCap(t *testing.
 		mkEv("ev-dup-2", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(2*time.Minute)),
 		mkEv("ev-dup-1", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(1*time.Minute)),
 		mkEv("ev-distinct-warn", "Warning", "OperationCompleted", "Sync operation to abc123 failed: webhook denied", base),
-		mkEv("ev-health", "Normal", "ResourceUpdated", "Updated health status: Healthy -> Degraded", base.Add(-1*time.Minute)),
+		mkEv("ev-health-new", "Normal", "ResourceUpdated", "Updated health status: Healthy -> Degraded", base.Add(-1*time.Minute)),
+		mkEv("ev-health-new-burst", "Normal", "ResourceUpdated", "Updated health status: Healthy -> Degraded", base.Add(-90*time.Second)),
+		mkEv("ev-health-old", "Normal", "ResourceUpdated", "Updated health status: Healthy -> Degraded", base.Add(-20*time.Minute)),
 	}
 
-	got := filterRootEventBucket(bucket, "argoproj.io", "argocd", "uid-1", gitopsinsights.RootEventsFilter{})
-	if len(got) != 3 {
-		t.Fatalf("expected 3 coalesced events (6 identical warnings merged + distinct warning + health transition), got %d: %+v", len(got), got)
+	got, truncated := filterRootEventBucket(bucket, "argoproj.io", "argocd", "uid-1", gitopsinsights.RootEventsFilter{})
+	if truncated {
+		t.Fatalf("expected truncated=false, got true")
 	}
-	if got[0].Reason != "StatusRefreshed" || got[0].Count != 6 || got[0].LastTimestamp != base.Add(6*time.Minute).Format(time.RFC3339) {
-		t.Fatalf("expected newest coalesced warning with Count=6, got %+v", got[0])
+	if len(got) != 4 {
+		t.Fatalf("expected 4 events (6 warnings merged + distinct warning + recent burst Normal + earlier separate Normal), got %d: %+v", len(got), got)
 	}
-	if got[1].Reason != "OperationCompleted" || got[2].Reason != "ResourceUpdated" {
-		t.Fatalf("expected older distinct warning and Normal transition preserved after coalescing, got %+v", got)
+	if got[0].Reason != "StatusRefreshed" || got[0].Count != 6 || got[0].FirstTimestamp != base.Add(1*time.Minute).Format(time.RFC3339) || got[0].LastTimestamp != base.Add(6*time.Minute).Format(time.RFC3339) {
+		t.Fatalf("expected newest coalesced warning with Count=6 and FirstTimestamp=+1m, got %+v", got[0])
+	}
+	if got[1].Reason != "OperationCompleted" || got[2].Reason != "ResourceUpdated" || got[2].Count != 2 || got[3].Reason != "ResourceUpdated" || got[3].Count != 1 {
+		t.Fatalf("expected distinct warning + coalesced burst Normal + preserved older Normal transition, got %+v", got)
 	}
 }
