@@ -3739,8 +3739,8 @@ func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
 		}
 	})
 
-	t.Run("populates SyncWindowUnknown only when policy is indeterminate and sets NextState accurately", func(t *testing.T) {
-		// Evaluated project with zero syncWindows → SyncWindowUnknown must be false!
+	t.Run("populates SyncWindowStatus evaluated vs unknown and sets NextState accurately", func(t *testing.T) {
+		// Evaluated project with zero syncWindows → SyncWindowStatus="evaluated".
 		emptyProj := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "argoproj.io/v1alpha1",
 			"kind":       "AppProject",
@@ -3748,20 +3748,20 @@ func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
 			"spec":       map[string]any{},
 		}}
 		gotEmpty := buildAt(mkApp("Synced", "", true), nil, &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": emptyProj}}, now)
-		if gotEmpty.Summary.SyncWindow != nil || gotEmpty.Summary.SyncWindowUnknown {
-			t.Fatalf("evaluated project with no windows must leave SyncWindow=nil and SyncWindowUnknown=false, got %+v", gotEmpty.Summary)
+		if gotEmpty.Summary.SyncWindow != nil || gotEmpty.Summary.SyncWindowStatus != "evaluated" {
+			t.Fatalf("evaluated project with no windows must leave SyncWindow=nil and SyncWindowStatus=evaluated, got %+v", gotEmpty.Summary)
 		}
 
-		// Indeterminate policy (missing AppProject / global config denied) → SyncWindowUnknown must be true!
+		// Indeterminate policy (missing AppProject / global config denied) → SyncWindowStatus="unknown".
 		gotMissingProj := buildAt(mkApp("Synced", "", true), nil, &fakeAppProjectResolver{}, now)
-		if gotMissingProj.Summary.SyncWindow != nil || !gotMissingProj.Summary.SyncWindowUnknown {
-			t.Fatalf("indeterminate policy must set SyncWindowUnknown=true, got %+v", gotMissingProj.Summary)
+		if gotMissingProj.Summary.SyncWindow != nil || gotMissingProj.Summary.SyncWindowStatus != "unknown" {
+			t.Fatalf("indeterminate policy must set SyncWindowStatus=unknown, got %+v", gotMissingProj.Summary)
 		}
 
-		// Active full deny ending in allow → NextState="allow".
+		// Active full deny ending in allow → NextState="allow" and SyncWindowStatus="evaluated".
 		gotAllow := buildAt(mkApp("OutOfSync", "", true), nil, &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)}}, now)
-		if gotAllow.Summary.SyncWindow == nil || gotAllow.Summary.SyncWindow.NextState != "allow" || gotAllow.Summary.SyncWindowUnknown {
-			t.Fatalf("expected NextState=allow and SyncWindowUnknown=false, got %+v", gotAllow.Summary)
+		if gotAllow.Summary.SyncWindow == nil || gotAllow.Summary.SyncWindow.NextState != "allow" || gotAllow.Summary.SyncWindowStatus != "evaluated" {
+			t.Fatalf("expected NextState=allow and SyncWindowStatus=evaluated, got %+v", gotAllow.Summary)
 		}
 
 		// Active full deny transitioning to manual-only → NextState="manual_only".

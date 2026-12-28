@@ -982,6 +982,9 @@ func durationFromTimestamp(now time.Time, ts string) (time.Duration, bool) {
 // app stays an ordinary OutOfSync row) — Argo writes RFC3339, so this is a
 // shouldn't-happen guard, not a swallowed error.
 func isArgoStuckDriftLoop(app *unstructured.Unstructured, now time.Time) bool {
+	if dryRun, _, _ := unstructured.NestedBool(app.Object, "status", "operationState", "operation", "sync", "dryRun"); dryRun {
+		return false
+	}
 	phase, _, _ := unstructured.NestedString(app.Object, "status", "operationState", "phase")
 	if !strings.EqualFold(phase, "Succeeded") || !gitops.ArgoAppliedCurrentComparison(app) {
 		return false

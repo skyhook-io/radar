@@ -270,3 +270,66 @@ export function formatSyncWindowTimingPhrase(
       return `changes ${suffix}`
   }
 }
+
+/**
+ * Formats a grammatical inline suffix for dialog prose immediately following
+ * "blocks manual syncs" (e.g. " until 6:00 PM (in 1h)",
+ * " (manual sync opens at 6:00 PM, in 1h)", or " (rechecking…)").
+ */
+export function formatSyncWindowSentenceTiming(
+  syncWindow: Pick<GitOpsSyncWindowSummary, 'manualBlocked' | 'nextState'> | null | undefined,
+  change: FormattedSyncWindowChange | null,
+): string {
+  if (!change) return ''
+  if (change.isOverdue) return ' (rechecking…)'
+  switch (syncWindow?.nextState) {
+    case 'allow':
+      return ` until ${change.local} (${change.relative})`
+    case 'manual_only':
+      return syncWindow.manualBlocked
+        ? ` (manual sync opens at ${change.local}, ${change.relative})`
+        : ` (changes at ${change.local}, ${change.relative})`
+    case 'deny':
+      return ` (manual sync closes at ${change.local}, ${change.relative})`
+    default:
+      return ` (next change at ${change.local}, ${change.relative})`
+  }
+}
+
+export type SyncWindowDialogState = 'loading' | 'unknown' | 'ready'
+
+/**
+ * Shared state derivation for SyncOptionsDialog and RollbackDialog across fleet
+ * table, detail page, and workload drawer. Distinguishes:
+ *   - dialog closed (`undefined`, avoiding closing spinner flashes)
+ *   - initial load or uncached fetch (`'loading'`)
+ *   - fetch error, backend `'unknown'`, or older Radar omitting `syncWindowStatus` (`'unknown'`)
+ *   - authoritative evaluation (`'ready'`)
+ */
+export function deriveArgoSyncWindowState(
+  query: {
+    isPending?: boolean
+    isFetching?: boolean
+    isError?: boolean
+    data?: {
+      summary?: {
+        tool?: string
+        kind?: string
+        syncWindow?: GitOpsSyncWindowSummary | null
+        syncWindowStatus?: 'evaluated' | 'unknown'
+      }
+    } | null
+  },
+  open: boolean,
+): SyncWindowDialogState | undefined {
+  if (!open) return undefined
+  if (query.isPending || (query.isFetching && !query.data)) return 'loading'
+  if (query.isError) return 'unknown'
+  const summary = query.data?.summary
+  if (!summary) return 'unknown'
+  if (summary.syncWindowStatus === 'unknown') return 'unknown'
+  if (summary.tool === 'argocd' && summary.kind === 'Application' && !summary.syncWindow && summary.syncWindowStatus !== 'evaluated') {
+    return 'unknown'
+  }
+  return 'ready'
+}

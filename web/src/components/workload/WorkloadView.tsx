@@ -52,6 +52,7 @@ import {
   isCertificateIssuing,
   type AccessReason,
   offeredWorkloadWrites,
+  deriveArgoSyncWindowState,
   useSyncWindowRefresh,
   type SetImageSelection,
   type WorkloadImageTarget,
@@ -669,9 +670,9 @@ function useActionsBarProps(
     isArgoSyncing: argoSyncMutation.isPending,
     argoSyncDialog: {
       pinsComparedRevision: argoInheritanceSupport === 'supported',
-      syncWindow: argoSyncInsightsQ.data?.summary?.syncWindow,
+      syncWindow: argoSyncInsightsQ.isError ? undefined : argoSyncInsightsQ.data?.summary?.syncWindow,
       syncWindowState: isArgoApplication
-        ? (argoSyncInsightsQ.isPending ? 'loading' : (argoSyncInsightsQ.isError || argoSyncInsightsQ.data?.summary?.syncWindowUnknown) ? 'unknown' : 'ready')
+        ? deriveArgoSyncWindowState(argoSyncInsightsQ, argoSyncDialogOpen)
         : undefined,
       onOpenChange: setArgoSyncDialogOpen,
     },

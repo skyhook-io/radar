@@ -100,7 +100,7 @@ describe('sync-window insights', () => {
     }
     expect(visibleDialogText()).toContain('Sync window is blocking manual syncs')
     expect(visibleDialogText()).not.toContain('Argo CD 2.11+')
-    expect(visibleDialogText()).toContain('start immediately if the window changes')
+    expect(visibleDialogText()).toContain("run it immediately on controllers that don't enforce manual sync windows")
     expect(document.body.textContent).toContain('How Argo CD handles this')
     expect(document.body.textContent).toContain('Argo CD 2.11+ holds submitted operations as Running')
     expect(visibleDialogText()).toContain('Submit sync')
@@ -182,7 +182,7 @@ describe('sync-window insights', () => {
       .querySelector('input')!
     await act(async () => { dryRunToggle.click() })
     expect(visibleDialogText()).toContain('Sync window is blocking manual syncs')
-    expect(visibleDialogText()).toContain('run immediately if the window changes')
+    expect(visibleDialogText()).toContain("run immediately on controllers that don't enforce manual sync windows")
     expect(visibleDialogText()).toContain('Submit dry-run')
     expect(visibleDialogText()).not.toContain('Run dry-run')
 
@@ -229,7 +229,7 @@ describe('sync-window insights', () => {
     const visibleRollbackText = clone.textContent ?? ''
     expect(visibleRollbackText).toContain('Sync window is blocking manual syncs')
     expect(visibleRollbackText).not.toContain('Argo CD 2.11+')
-    expect(visibleRollbackText).toContain('start immediately if the window changes')
+    expect(visibleRollbackText).toContain("run it immediately on controllers that don't enforce manual sync windows")
     expect(visibleRollbackText).toContain('Submit rollback')
     expect(document.body.textContent).toContain('How Argo CD handles this')
     const dialogEl = document.body.querySelector('[role="dialog"]')!

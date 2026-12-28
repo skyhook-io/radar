@@ -6,7 +6,7 @@ import { AlertBanner } from '../ui/drawer-components'
 import { Disclosure } from '../ui/Disclosure'
 import { Tooltip } from '../ui/Tooltip'
 import type { GitOpsSyncWindowSummary } from '../../types/gitops-insights'
-import { formatSyncWindowNextChange, formatSyncWindowTimingPhrase } from './useSyncWindowRefresh'
+import { formatSyncWindowNextChange, formatSyncWindowSentenceTiming } from './useSyncWindowRefresh'
 
 // =============================================================================
 // RollbackDialog — Argo CD Application rollback confirmation. Shared
@@ -46,7 +46,7 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
   const [dryRun, setDryRun] = useState(false)
   const manualSyncWindowBlocked = !!syncWindow?.manualBlocked
   const syncWindowChange = manualSyncWindowBlocked ? formatSyncWindowNextChange(syncWindow?.nextChange) : null
-  const syncWindowTiming = manualSyncWindowBlocked ? formatSyncWindowTimingPhrase(syncWindow, syncWindowChange) : null
+  const syncWindowTiming = manualSyncWindowBlocked ? formatSyncWindowSentenceTiming(syncWindow, syncWindowChange) : ''
   const syncWindowProjects = syncWindow?.blockingProjects?.length ? syncWindow.blockingProjects.join(', ') : (syncWindow?.project || 'default')
   const syncWindowPlural = (syncWindow?.blockingProjects?.length ?? 0) > 1
 
@@ -105,11 +105,10 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
                 <>
                   {syncWindowPlural ? 'AppProjects' : 'AppProject'}{' '}
                   <span className="font-medium text-theme-text-primary">{syncWindowProjects}</span>{' '}
-                  {syncWindowPlural ? 'block' : 'blocks'} manual syncs
-                  {syncWindowTiming ? (syncWindowTiming === 'rechecking…' ? ' (rechecking…)' : ` ${syncWindowTiming}`) : ''}.{' '}
+                  {syncWindowPlural ? 'block' : 'blocks'} manual syncs{syncWindowTiming}.{' '}
                   {dryRun
-                    ? 'Even a dry run writes a pending operation that can block other syncs until the window opens, or run immediately if the window changes.'
-                    : 'Submitting may hold the rollback as Running — blocking other syncs until it runs automatically when allowed — or start immediately if the window changes.'}
+                    ? 'Even a dry run writes a pending operation that can block other syncs until the window opens, or run immediately on controllers that don\'t enforce manual sync windows.'
+                    : 'Submitting may hold the rollback as Running — blocking other syncs until it runs automatically when allowed — or run it immediately on controllers that don\'t enforce manual sync windows.'}
                 </>
               )
             }
@@ -121,7 +120,9 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
               summary="How Argo CD handles this"
             >
               <p className="mt-1 text-[11px] leading-relaxed text-theme-text-secondary">
-                Argo CD 2.11+ holds submitted rollbacks as Running until syncing is allowed. Older controllers may run them immediately or hold operation termination until the window opens.
+                {syncWindow?.invalidWindow
+                  ? 'Argo CD 2.11+ holds submitted rollbacks as Running until a project admin fixes the invalid sync window. Older controllers may run them immediately or hold operation termination until the AppProject is fixed.'
+                  : 'Argo CD 2.11+ holds submitted rollbacks as Running until syncing is allowed. Older controllers may run them immediately or hold operation termination until the window opens.'}
               </p>
             </Disclosure>
           </AlertBanner>

@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitOpsSyncWindowSummary } from '../../types/gitops-insights'
-import { formatSyncWindowNextChange, formatSyncWindowTimingPhrase, useSyncWindowRefresh } from './useSyncWindowRefresh'
+import { deriveArgoSyncWindowState, formatSyncWindowNextChange, formatSyncWindowSentenceTiming, formatSyncWindowTimingPhrase, useSyncWindowRefresh } from './useSyncWindowRefresh'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -230,5 +230,26 @@ describe('formatSyncWindowTimingPhrase', () => {
 
     const overdue = formatSyncWindowNextChange('2026-06-01T14:59:00Z', now)
     expect(formatSyncWindowTimingPhrase({ manualBlocked: true, nextState: 'allow' }, overdue)).toBe('rechecking…')
+  })
+})
+
+describe('formatSyncWindowSentenceTiming & deriveArgoSyncWindowState', () => {
+  it('produces grammatical dialog prose suffixes for every nextState', () => {
+    const now = Date.parse('2026-06-01T15:00:00Z')
+    const future = formatSyncWindowNextChange('2026-06-01T17:15:00Z', now)
+    expect(formatSyncWindowSentenceTiming({ manualBlocked: true, nextState: 'allow' }, future)).toMatch(/^ until .+ \(in 2h 15m\)$/)
+    expect(formatSyncWindowSentenceTiming({ manualBlocked: true, nextState: 'manual_only' }, future)).toMatch(/^ \(manual sync opens at .+, in 2h 15m\)$/)
+    expect(formatSyncWindowSentenceTiming({ manualBlocked: false, nextState: 'deny' }, future)).toMatch(/^ \(manual sync closes at .+, in 2h 15m\)$/)
+    expect(formatSyncWindowSentenceTiming({ manualBlocked: true }, future)).toMatch(/^ \(next change at .+, in 2h 15m\)$/)
+  })
+
+  it('distinguishes closed, loading, error, older-Radar unknown, and evaluated ready states', () => {
+    expect(deriveArgoSyncWindowState({ isPending: true }, false)).toBeUndefined()
+    expect(deriveArgoSyncWindowState({ isPending: true }, true)).toBe('loading')
+    expect(deriveArgoSyncWindowState({ isError: true, data: { summary: { tool: 'argocd', kind: 'Application', syncWindowStatus: 'evaluated' } } }, true)).toBe('unknown')
+    // Older Radar omits syncWindowStatus on an Argo Application -> must treat as unknown, never ready!
+    expect(deriveArgoSyncWindowState({ data: { summary: { tool: 'argocd', kind: 'Application' } } }, true)).toBe('unknown')
+    expect(deriveArgoSyncWindowState({ data: { summary: { tool: 'argocd', kind: 'Application', syncWindowStatus: 'unknown' } } }, true)).toBe('unknown')
+    expect(deriveArgoSyncWindowState({ data: { summary: { tool: 'argocd', kind: 'Application', syncWindowStatus: 'evaluated' } } }, true)).toBe('ready')
   })
 })

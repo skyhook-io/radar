@@ -22,6 +22,7 @@ import {
   buildFluxSourceUrlMap,
   buildTreeFacets,
   describeGitOpsTerminating,
+  deriveArgoSyncWindowState,
   formatGitOpsDestination,
   formatGitOpsSourceUrl,
   getGitOpsResourceStatus,
@@ -439,9 +440,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         pending={argoSync.isPending}
         syncError={argoSync.error?.message}
         syncRawError={argoSync.error?.rawDetail}
-        syncWindow={syncDialogInsightsQ.data?.summary?.syncWindow}
+        syncWindow={syncDialogInsightsQ.isError ? undefined : syncDialogInsightsQ.data?.summary?.syncWindow}
         syncWindowState={syncDialogRow?.tool === 'argo'
-          ? (syncDialogInsightsQ.isPending ? 'loading' : (syncDialogInsightsQ.isError || syncDialogInsightsQ.data?.summary?.syncWindowUnknown) ? 'unknown' : 'ready')
+          ? deriveArgoSyncWindowState(syncDialogInsightsQ, !!syncDialogRow)
           : undefined}
         onCancel={() => setSyncSelection(null)}
         onConfirm={(opts) => {
@@ -901,7 +902,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
                     () => showSuccess(
                       `Created namespace ${nsName}`,
                       windowBlocksManual
-                        ? 'Sync submitted — Argo CD 2.11+ holds it while the sync window is active.'
+                        ? 'Sync submitted — Argo CD may hold it while the sync window is active, or run it immediately depending on controller version.'
                         : 'Sync triggered to retry the apply.',
                     ),
                     (error: Error) => {
@@ -1081,8 +1082,8 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             validationRawError={validationStale ? undefined : argoResourceValidation.error?.rawDetail}
             syncError={argoSync.error?.message}
             syncRawError={argoSync.error?.rawDetail}
-            syncWindow={insightsQ.data?.summary?.syncWindow}
-            syncWindowState={insightsQ.isPending ? 'loading' : (insightsQ.isError || insightsQ.data?.summary?.syncWindowUnknown) ? 'unknown' : 'ready'}
+            syncWindow={insightsQ.isError ? undefined : insightsQ.data?.summary?.syncWindow}
+            syncWindowState={deriveArgoSyncWindowState(insightsQ, !!syncDialogTarget)}
             onCancel={closeArgoSyncDialog}
             onValidationReset={() => argoResourceValidation.reset()}
             onValidate={syncDialogTarget?.scope === 'resource' ? (opts) => {
@@ -1113,8 +1114,8 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             multiSourceWarning={rollbackTarget?.rollbackMultiSourceWarning}
             pending={argoRollback.isPending}
             blockedReason={argoRollbackBlockedReason || (argoRollbackUpgrade ? radarUpgradeNoteText(argoRollbackUpgrade) : undefined)}
-            syncWindow={insightsQ.data?.summary?.syncWindow}
-            syncWindowState={insightsQ.isPending ? 'loading' : (insightsQ.isError || insightsQ.data?.summary?.syncWindowUnknown) ? 'unknown' : 'ready'}
+            syncWindow={insightsQ.isError ? undefined : insightsQ.data?.summary?.syncWindow}
+            syncWindowState={deriveArgoSyncWindowState(insightsQ, !!rollbackTarget)}
             onCancel={() => setRollbackDialog(null)}
             onConfirm={(opts) => {
               const activeDialog = rollbackDialog

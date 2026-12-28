@@ -110,12 +110,10 @@ type Summary struct {
 	// least one matching window. Nil means unknown, RBAC-denied, Flux, older
 	// Radar, or no matching windows — never assume nil means "allowed".
 	SyncWindow *SyncWindowSummary `json:"syncWindow,omitempty"`
-	// SyncWindowUnknown is true for an Argo CD Application when Radar could not
-	// verify its governing AppProject sync-window policy (e.g. RBAC denial,
-	// unready cache, missing controllerNamespace, or ambiguous destination
-	// selector). False/omitted when policy was evaluated (including when no
-	// matching sync windows exist).
-	SyncWindowUnknown bool `json:"syncWindowUnknown,omitempty"`
+	// SyncWindowStatus is "evaluated" when AppProject sync windows were
+	// authoritatively checked for this Argo Application (even when no windows
+	// matched), or "unknown" when RBAC/missing projects prevented verification.
+	SyncWindowStatus string `json:"syncWindowStatus,omitempty"`
 	// SyncWindowRecheckAt is an optional RFC3339Nano UTC refresh hint populated
 	// only when SyncWindow is nil (overall policy currently indeterminate) yet a
 	// readable AppProject defines an upcoming full-deny window that will settle
@@ -547,6 +545,16 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 		Capabilities: buildCapabilities(root, tool),
 		Partial:      true,
 	}
+	if tool == gitops.ToolArgoCD && root.GetKind() == "Application" {
+		if sw.Evaluated {
+			out.Summary.SyncWindowStatus = "evaluated"
+		} else {
+			out.Summary.SyncWindowStatus = "unknown"
+			if !sw.RecheckAt.IsZero() {
+				out.Summary.SyncWindowRecheckAt = sw.RecheckAt.UTC().Format(time.RFC3339Nano)
+			}
+		}
+	}
 	if sw.Evaluated && sw.HasMatchingWindows {
 		nextChange := ""
 		nextState := ""
@@ -574,11 +582,6 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 			NextChange:       nextChange,
 			NextState:        nextState,
 			RecheckAt:        recheckAt,
-		}
-	} else if tool == gitops.ToolArgoCD && root.GetKind() == "Application" && !sw.Evaluated {
-		out.Summary.SyncWindowUnknown = true
-		if !sw.RecheckAt.IsZero() {
-			out.Summary.SyncWindowRecheckAt = sw.RecheckAt.UTC().Format(time.RFC3339Nano)
 		}
 	}
 	if tool == gitops.ToolFluxCD {
@@ -886,7 +889,8 @@ func buildIssuesAt(
 				// if the current comparison was already applied (live cluster drift
 				// that will remain even after the window opens) or a syncHazard is
 				// active — not for an unapplied new Git revision waiting on the window.
-				if !windowAutoBlocked || gitops.ArgoAppliedCurrentComparison(root) || syncHazard != "" {
+				dryRunOp, _, _ := unstructured.NestedBool(root.Object, "status", "operationState", "operation", "sync", "dryRun")
+				if !windowAutoBlocked || (!dryRunOp && gitops.ArgoAppliedCurrentComparison(root)) || syncHazard != "" {
 					out = append(out, *drift)
 				}
 			}

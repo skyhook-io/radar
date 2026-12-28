@@ -11,7 +11,7 @@ import { GitOpsDetailFact, GitOpsDetailHeader, GitOpsDetailTabBar, type GitOpsDe
 import { GitOpsIssuesBand, GitOpsStatusStrip } from './insights/GitOpsInsightViews'
 import { gitOpsSummaryParts } from './insights/GitOpsInsightViews'
 import { compactSource } from './insights/insights-helpers'
-import { formatSyncWindowNextChange, formatSyncWindowTimingPhrase } from './useSyncWindowRefresh'
+import { formatSyncWindowNextChange, formatSyncWindowSentenceTiming, formatSyncWindowTimingPhrase } from './useSyncWindowRefresh'
 import { GitOpsHealthSourceNotice } from './GitOpsHealthSourceNotice'
 import { Tooltip } from '../ui/Tooltip'
 import { RadarUpgradeNote, radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
@@ -528,7 +528,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
             {argo.autoSyncEnabled ? (
               <ActionButton
                 label="Disable auto-sync"
-                description={`Stop Argo from automatically syncing Git changes.${argoSyncDisabled || insight?.summary?.syncWindow?.manualBlocked ? '' : ' Manual Sync still works.'}${argoAutoSyncControllerNote(argo.autoSyncController)}`}
+                description={`Stop Argo from automatically syncing Git changes.${argoSyncDisabled || insight?.summary?.syncWindow?.manualBlocked || insight?.summary?.syncWindowStatus === 'unknown' ? '' : ' Manual Sync still works.'}${argoAutoSyncControllerNote(argo.autoSyncController)}`}
                 icon={Pause}
                 loading={argo.suspending}
                 onClick={argo.onSuspend}
@@ -743,10 +743,11 @@ function AppMetadata({ detail, revision, syncWindow }: { detail?: GitOpsDetailMe
   const syncWindowProjectLabel = syncWindowProjects.length > 1
     ? `AppProjects ${syncWindowProjects.join(', ')}`
     : `AppProject ${syncWindowProjects[0]}`
+  const syncWindowSentenceTiming = activeSyncWindow ? formatSyncWindowSentenceTiming(activeSyncWindow, formattedWindowChange) : ''
   const syncWindowTooltip = activeSyncWindow
     ? activeSyncWindow.invalidWindow
       ? `${syncWindowProjectLabel} has an invalid sync window blocking syncs.`
-      : `${syncWindowProjectLabel} blocks ${activeSyncWindow.manualBlocked ? 'all syncs' : 'auto-sync (manual allowed)'}${windowTimingPhrase && windowTimingPhrase !== 'rechecking…' ? ` ${windowTimingPhrase}` : ''}.`
+      : `${syncWindowProjectLabel} blocks ${activeSyncWindow.manualBlocked ? 'all syncs' : 'auto-sync (manual allowed)'}${syncWindowSentenceTiming}.${formattedWindowChange ? ` (${formattedWindowChange.tooltip})` : ''}`
     : undefined
   return (
     <div className="min-w-0 flex-[1_1_28rem] text-[11px] text-theme-text-tertiary">

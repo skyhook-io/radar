@@ -638,7 +638,9 @@ function GitOpsFailureCard({
           </div>
           {issue.remediation && onRemediate && syncWindow?.manualBlocked && (
             <p className="mt-1.5 text-[11px] text-warning-text">
-              Creates the namespace, then submits a sync — Argo CD may hold it until the window opens, or run immediately if the window changes.
+              {syncWindow.invalidWindow
+                ? 'Creates the namespace, then submits a sync — Argo CD may hold it until a project admin fixes the AppProject, or run it immediately on controllers that don\'t enforce manual sync windows.'
+                : 'Creates the namespace, then submits a sync — Argo CD may hold it until the window opens, or run it immediately on controllers that don\'t enforce manual sync windows.'}
             </p>
           )}
           <Collapse open={showRaw}>
@@ -1504,6 +1506,9 @@ function explainChangeStatus(
     }
     if (isAuto && summary.syncWindow?.autoBlocked) {
       return 'Live state differs from Git. Auto-sync is paused by an AppProject sync window (manual sync is allowed).'
+    }
+    if (isAuto && summary.syncWindowStatus === 'unknown') {
+      return 'Live state differs from Git. Review the desired changes and AppProject sync windows before deciding whether to sync.'
     }
     if (isAuto) return 'Live state differs from Git. Auto-sync should reconcile this within a few minutes; click Sync to force it.'
     return 'Live state differs from Git. Review the desired changes and sync policy before deciding whether to sync.'

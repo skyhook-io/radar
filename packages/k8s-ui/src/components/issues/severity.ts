@@ -217,7 +217,7 @@ const REASON_TITLE: Record<string, string> = {
   KagentAPIKeySecretMissing: 'API key Secret or key missing',
   KagentModelConfigReferenceMissing: 'ModelConfig reference missing',
   KagentToolDiscoveryFailed: 'Tool discovery failed',
-  SyncWindowBlocked: 'Sync blocked by sync window',
+  SyncWindowBlocked: 'Sync window active',
   AutoSyncBlockedEmpty: 'Auto-sync blocked',
 };
 

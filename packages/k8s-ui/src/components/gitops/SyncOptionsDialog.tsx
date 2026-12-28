@@ -10,7 +10,7 @@ export { argoSyncOptionsForRequest } from './sync-options'
 import { RawErrorDetails } from '../ui/RawErrorDetails'
 import { SEVERITY_TEXT } from '../../utils/badge-colors'
 import type { GitOpsInsightRef, GitOpsSyncWindowSummary } from '../../types/gitops-insights'
-import { formatSyncWindowNextChange, formatSyncWindowTimingPhrase } from './useSyncWindowRefresh'
+import { formatSyncWindowNextChange, formatSyncWindowSentenceTiming } from './useSyncWindowRefresh'
 
 // =============================================================================
 // SyncOptionsDialog — Argo CD Sync drawer, shared between per-cluster
@@ -178,7 +178,7 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
   const manualSyncWindowBlocked = !!syncWindow?.manualBlocked
   const isApplicationDryRun = dryRun && !richResourceValidation
   const syncWindowChange = manualSyncWindowBlocked ? formatSyncWindowNextChange(syncWindow?.nextChange) : null
-  const syncWindowTiming = manualSyncWindowBlocked ? formatSyncWindowTimingPhrase(syncWindow, syncWindowChange) : null
+  const syncWindowTiming = manualSyncWindowBlocked ? formatSyncWindowSentenceTiming(syncWindow, syncWindowChange) : ''
   const syncWindowProjects = syncWindow?.blockingProjects?.length ? syncWindow.blockingProjects.join(', ') : (syncWindow?.project || 'default')
   const syncWindowPlural = (syncWindow?.blockingProjects?.length ?? 0) > 1
   const syncLabel = manualSyncWindowBlocked
@@ -316,13 +316,12 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
                 <>
                   {syncWindowPlural ? 'AppProjects' : 'AppProject'}{' '}
                   <span className="font-medium text-theme-text-primary">{syncWindowProjects}</span>{' '}
-                  {syncWindowPlural ? 'block' : 'blocks'} manual syncs
-                  {syncWindowTiming ? (syncWindowTiming === 'rechecking…' ? ' (rechecking…)' : ` ${syncWindowTiming}`) : ''}.{' '}
+                  {syncWindowPlural ? 'block' : 'blocks'} manual syncs{syncWindowTiming}.{' '}
                   {isApplicationDryRun
-                    ? 'Even a dry run writes a pending operation that can block other syncs until the window opens, or run immediately if the window changes.'
+                    ? 'Even a dry run writes a pending operation that can block other syncs until the window opens, or run immediately on controllers that don\'t enforce manual sync windows.'
                     : richResourceValidation
-                      ? 'Submitting a sync or Dry-run may hold it as Running — blocking other syncs until the window opens — or run immediately if the window changes.'
-                      : 'Submitting may hold the sync as Running — blocking other syncs until it runs automatically when allowed — or start immediately if the window changes.'}
+                      ? 'Submitting a sync or Dry-run may hold it as Running — blocking other syncs until the window opens — or run it immediately on controllers that don\'t enforce manual sync windows.'
+                      : 'Submitting may hold the sync as Running — blocking other syncs until it runs automatically when allowed — or run it immediately on controllers that don\'t enforce manual sync windows.'}
                 </>
               )
             }
@@ -334,9 +333,11 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
               summary="How Argo CD handles this"
             >
               <p className="mt-1 text-[11px] leading-relaxed text-theme-text-secondary">
-                {richResourceValidation
-                  ? 'Argo CD 2.11+ holds submitted syncs and Dry-run validations as Running until syncing is allowed. Older controllers may run them immediately or hold operation termination, and Dry-run may time out while leaving the operation pending.'
-                  : 'Argo CD 2.11+ holds submitted operations as Running until syncing is allowed. Older controllers may execute them immediately or hold operation termination until the window opens.'}
+                {syncWindow?.invalidWindow
+                  ? 'Argo CD 2.11+ holds submitted operations as Running until a project admin fixes the invalid sync window. Older controllers may run them immediately or hold operation termination until the AppProject is fixed.'
+                  : richResourceValidation
+                    ? 'Argo CD 2.11+ holds submitted syncs and Dry-run validations as Running until syncing is allowed. Older controllers may run them immediately or hold operation termination, and Dry-run may time out while leaving the operation pending.'
+                    : 'Argo CD 2.11+ holds submitted operations as Running until syncing is allowed. Older controllers may execute them immediately or hold operation termination until the window opens.'}
               </p>
             </Disclosure>
           </AlertBanner>
