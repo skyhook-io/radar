@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# An older release must not finish after a newer one and move everything back.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 env:
   DOCKER_REPO: ghcr.io/skyhook-io/radar
 
