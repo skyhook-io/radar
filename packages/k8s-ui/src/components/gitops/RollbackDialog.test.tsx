@@ -51,7 +51,7 @@ describe('RollbackDialog confirmation', () => {
     expect(label?.nextElementSibling?.classList.contains('break-words')).toBe(true)
   })
 
-  it.each([true, false])('tucks controller compatibility behind a collapsed disclosure when either the current Application or entry uses multiple sources (%s)', async (multiSourceWarning) => {
+  it.each([true, false])('shows controller compatibility when either the current Application or entry uses multiple sources (%s)', async (multiSourceWarning) => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     root = createRoot(host)
@@ -60,21 +60,7 @@ describe('RollbackDialog confirmation', () => {
     ))
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     const note = 'On Argo CD before 2.12, rolling back across a single-source/multi-source change or to a multi-source entry can deploy the wrong revisions or render nothing; with prune, it can delete resources.'
-    const toggle = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Older Argo CD (< 2.12) compatibility note'))
-    if (!multiSourceWarning) {
-      expect(toggle).toBeUndefined()
-      expect(dialog.textContent).not.toContain(note)
-      return
-    }
-    expect(toggle).toBeDefined()
-    expect(toggle!.getAttribute('aria-expanded')).toBe('false')
-    const panel = document.getElementById(toggle!.getAttribute('aria-controls')!)!
-    expect(panel.querySelector('[inert]')).not.toBeNull()
-    expect(toggle!.className).not.toContain('text-warning-text')
-    await act(async () => toggle!.click())
-    expect(toggle!.getAttribute('aria-expanded')).toBe('true')
-    expect(panel.querySelector('[inert]')).toBeNull()
-    expect(panel.textContent).toContain(note)
+    expect(dialog.textContent?.includes(note)).toBe(multiSourceWarning)
   })
 
 })

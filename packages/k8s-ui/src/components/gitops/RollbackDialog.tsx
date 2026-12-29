@@ -2,7 +2,6 @@ import { useState, useEffect, useId } from 'react'
 import { History, Loader2 } from 'lucide-react'
 
 import { DialogPortal } from '../ui/DialogPortal'
-import { Disclosure } from '../ui/Disclosure'
 import { AlertBanner } from '../ui/drawer-components'
 import { Tooltip } from '../ui/Tooltip'
 import type { GitOpsSyncWindowSummary } from '../../types/gitops-insights'
@@ -44,14 +43,12 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
   const titleId = useId()
   const [prune, setPrune] = useState(false)
   const [dryRun, setDryRun] = useState(false)
-  const [multiSourceOpen, setMultiSourceOpen] = useState(false)
   const manualSyncWindowBlocked = !!syncWindow?.manualBlocked
 
   useEffect(() => {
     if (open) {
       setPrune(false)
       setDryRun(false)
-      setMultiSourceOpen(false)
     }
   }, [open])
 
@@ -68,17 +65,9 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
             : 'Argo will sync this application to a previous revision. Auto-sync is off. Later changes can still cause drift. Syncing or enabling auto-sync deploys the current revision and can undo the rollback.'}
         </div>
         {multiSourceWarning && (
-          <Disclosure
-            open={multiSourceOpen}
-            onOpenChange={setMultiSourceOpen}
-            summary="Older Argo CD (< 2.12) compatibility note"
-            summaryClassName="text-xs font-medium text-theme-text-tertiary hover:text-theme-text-secondary"
-            chevronClassName="h-3 w-3 shrink-0"
-          >
-            <p className="mt-1.5 pl-4 text-xs leading-relaxed text-theme-text-secondary">
-              On Argo CD before 2.12, rolling back across a single-source/multi-source change or to a multi-source entry can deploy the wrong revisions or render nothing; with prune, it can delete resources.
-            </p>
-          </Disclosure>
+          <p className="text-xs text-warning-text">
+            On Argo CD before 2.12, rolling back across a single-source/multi-source change or to a multi-source entry can deploy the wrong revisions or render nothing; with prune, it can delete resources.
+          </p>
         )}
         {blockedReason && <p className="text-xs text-theme-text-secondary">{blockedReason}</p>}
         <SyncWindowDialogNotice

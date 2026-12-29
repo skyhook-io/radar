@@ -460,7 +460,7 @@ func BuildTraceWithOptions(ctx context.Context, deps Deps, kind, namespace, name
 			Upstreams:    []Hop{},
 			Verdict:      VerdictUnknown,
 			BrokenAt:     -1,
-			Reason:       "Cluster data is still loading — try again in a few seconds",
+			Reason:       "Service data is not available yet — if this persists, check Radar's access to Services",
 			UnknownClass: UnknownClassInvestigate,
 		}, nil
 	}

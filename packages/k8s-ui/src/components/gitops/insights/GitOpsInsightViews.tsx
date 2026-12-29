@@ -634,11 +634,13 @@ function GitOpsFailureCard({
   // back to the first sentence of the raw message in that case so something
   // useful is always at title weight.
   const isWaveFailure = issue.reason === 'SyncWaveBlocked'
+  const reasonLabel = issueReasonLabel(issue.reason)
   const title = isWaveFailure
-    ? firstSentence(issue.message) || issueReasonLabel(issue.reason)
+    ? firstSentence(issue.message) || reasonLabel
     : issue.cause
       ? firstSentence(issue.cause)
-      : firstSentence(issue.message) || issueReasonLabel(issue.reason)
+      : firstSentence(issue.message) || reasonLabel
+  const titleRawReason = title === reasonLabel && reasonLabel !== issue.reason ? issue.reason : undefined
   // The body sentence is the parsed cause's full text minus the first
   // sentence (which is in the title), or the rest of the message if we
   // didn't recognize the pattern. Either way the operator gets one
@@ -659,7 +661,7 @@ function GitOpsFailureCard({
         <CircleAlert className={clsx('mt-0.5 h-4 w-4 shrink-0', stuck ? 'text-red-700 dark:text-red-300' : 'text-red-600 dark:text-red-400')} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <h3 className={clsx('text-sm font-semibold', stuck ? 'text-red-700 dark:text-red-200' : 'text-red-600 dark:text-red-300')}>{title}</h3>
+            <h3 title={titleRawReason} className={clsx('text-sm font-semibold', stuck ? 'text-red-700 dark:text-red-200' : 'text-red-600 dark:text-red-300')}>{title}</h3>
             {/* Low-key retry count for non-stuck failures so the operator
                 knows whether to wait or dig. Stuck failures get the
                 prominent FAILED · STUCK chip in the status strip instead. */}
@@ -830,6 +832,12 @@ function issueReasonLabel(reason: string): string {
   return ISSUE_REASON_LABELS[reason] ?? reason
 }
 
+function stripDuplicateReasonPrefix(label: string, message: string, stripBareSpace = false): string {
+  if (message.startsWith(`${label}: `)) return message.slice(label.length + 2)
+  if (stripBareSpace && message.startsWith(`${label} `)) return message.slice(label.length + 1)
+  return message
+}
+
 const SYNC_WINDOW_UTC_RE = /\b\d{2}:\d{2} UTC \(\d{4}-\d{2}-\d{2}\)/
 
 function localizeSyncWindowMessage(
@@ -857,6 +865,8 @@ function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues
     ? formatSyncWindowNextChange(syncWindow?.nextChange)
     : null
   const localizedHeadline = localizeSyncWindowMessage(headline.reason, headline.message, syncWindowLocal)
+  const headlineLabel = issueReasonLabel(headline.reason)
+  const headlineDisplayText = stripDuplicateReasonPrefix(headlineLabel, localizedHeadline.text, true)
   const remaining = issues.length - 1
   const tone = severityTone(headline.severity)
   const headlineRef = headline.refs?.[0]
@@ -888,12 +898,17 @@ function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues
         >
           <div className="flex w-full items-center gap-2 @max-[1200px]/issue-headline:items-start">
             {tone.icon}
-            <span className={clsx('shrink-0 font-semibold', tone.text)}>{issueReasonLabel(headline.reason)}</span>
+            <span
+              title={headlineLabel !== headline.reason ? headline.reason : undefined}
+              className={clsx('shrink-0 font-semibold', tone.text)}
+            >
+              {headlineLabel}
+            </span>
             <span
               title={localizedHeadline.localizedInline && syncWindowLocal ? `Next window change: ${syncWindowLocal.tooltip}` : (wrapHeadline ? undefined : headline.message)}
               className={clsx('min-w-0 flex-1 text-theme-text-secondary', wrapHeadline ? 'whitespace-normal break-words' : 'truncate @max-[1200px]/issue-headline:line-clamp-2 @max-[1200px]/issue-headline:whitespace-normal @max-[1200px]/issue-headline:[overflow-wrap:anywhere]')}
             >
-              {localizedHeadline.text}
+              {headlineDisplayText}
             </span>
             {headline.reason === 'SyncWindowBlocked' && syncWindowLocal && !localizedHeadline.localizedInline && (
               <Tooltip content={`Next window change: ${syncWindowLocal.tooltip}`} delay={250} wrapperClassName="shrink-0">
@@ -965,6 +980,11 @@ function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues
             const ref = issue.refs?.[0]
             const actionable = !!(onSelectIssue && ref)
             const rawMessage = issue.rawMessage && issue.rawMessage !== issue.message ? issue.rawMessage : ''
+            const rowLabel = issueReasonLabel(issue.reason)
+            const rowText = stripDuplicateReasonPrefix(
+              rowLabel,
+              localizeSyncWindowMessage(issue.reason, issue.message, syncWindowLocal).text,
+            )
             return (
               <div key={`${issue.reason}-${index}`}>
                 <button
@@ -979,11 +999,16 @@ function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues
                   {t.icon}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className={clsx('font-semibold', t.text)}>{issueReasonLabel(issue.reason)}</span>
+                      <span
+                        title={rowLabel !== issue.reason ? issue.reason : undefined}
+                        className={clsx('font-semibold', t.text)}
+                      >
+                        {rowLabel}
+                      </span>
                       <span className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">{issue.scope}</span>
                     </div>
                     <p className="mt-0.5 text-theme-text-secondary">
-                      {localizeSyncWindowMessage(issue.reason, issue.message, syncWindowLocal).text}
+                      {rowText}
                     </p>
                     {issue.cause && <p className="mt-0.5 text-[11px] text-theme-text-tertiary">{issue.cause}</p>}
                     {rawMessage && <p className="mt-0.5 break-words font-mono text-[11px] text-theme-text-tertiary">{rawMessage}</p>}

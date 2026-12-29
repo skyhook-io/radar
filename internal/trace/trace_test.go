@@ -393,8 +393,8 @@ func TestBuildTrace_CacheNotReadyReturnsUnknown(t *testing.T) {
 	if trace.Verdict != VerdictUnknown {
 		t.Errorf("verdict=%q, want unknown when cache not ready", trace.Verdict)
 	}
-	if !strings.Contains(trace.Reason, "still loading") || strings.Contains(trace.Reason, "informer") {
-		t.Errorf("reason=%q, want plain-English loading message", trace.Reason)
+	if !strings.Contains(trace.Reason, "Service data is not available yet") || strings.Contains(trace.Reason, "informer") {
+		t.Errorf("reason=%q, want plain-English unavailable message", trace.Reason)
 	}
 	for _, tt := range []struct {
 		kind, group string

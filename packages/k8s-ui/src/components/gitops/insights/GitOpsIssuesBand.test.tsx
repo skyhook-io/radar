@@ -54,30 +54,48 @@ describe('GitOpsIssuesBand headline', () => {
     expect(html.match(/pl-\[22px\]/g)).toBeNull()
   })
 
-  it('humanizes GitOps issue reasons while leaving standard Kubernetes reasons intact', () => {
+  it('humanizes GitOps issue reasons with raw reason on hover while leaving standard Kubernetes reasons intact', () => {
     const html = renderToString(
       <GitOpsIssuesBand
         issues={[
-          { severity: 'critical', scope: 'condition', reason: 'AutoSyncBlockedEmpty', message: 'empty' },
+          { severity: 'critical', scope: 'condition', reason: 'AutoSyncBlockedEmpty', message: 'Auto-sync blocked: no managed resources' },
           { severity: 'warning', scope: 'condition', reason: 'SharedResourceWarning', message: 'shared' },
           { severity: 'critical', scope: 'condition', reason: 'HealthCheckFailed', message: 'timeout' },
           { severity: 'critical', scope: 'resource', reason: 'CrashLoopBackOff', message: 'restarting' },
         ]}
       />,
     )
+    expect(html).toContain('title="AutoSyncBlockedEmpty"')
     expect(html).toContain('>Auto-sync blocked<')
     expect(html).not.toContain('>AutoSyncBlockedEmpty<')
+    expect(html).toContain('>no managed resources<')
+    expect(html).not.toContain('>Auto-sync blocked: no managed resources<')
+    expect(html).toContain('title="SharedResourceWarning"')
     expect(html).toContain('>Shared resource<')
     expect(html).not.toContain('>SharedResourceWarning<')
+    expect(html).toContain('title="HealthCheckFailed"')
     expect(html).toContain('>Health check failed<')
     expect(html).not.toContain('>HealthCheckFailed<')
     expect(html).toContain('>CrashLoopBackOff<')
+    expect(html).not.toContain('title="CrashLoopBackOff"')
+  })
+
+  it('strips a bare duplicate label prefix from the inline headline without repeating Auto-sync blocked', () => {
+    const html = renderToString(
+      <GitOpsIssuesBand
+        issues={[{ severity: 'critical', scope: 'condition', reason: 'AutoSyncBlockedEmpty', message: 'Auto-sync blocked to prevent deleting managed resources' }]}
+      />,
+    )
+    expect(html).toContain('>Auto-sync blocked<')
+    expect(html).toContain('>to prevent deleting managed resources<')
+    expect(html).not.toContain('>Auto-sync blocked to prevent deleting managed resources<')
   })
 
   it('humanizes the operation failure card fallback title when cause and message are empty', () => {
     const html = renderToString(
       <GitOpsIssuesBand issues={[{ severity: 'critical', scope: 'operation', reason: 'UpgradeFailed', message: '' }]} />,
     )
+    expect(html).toContain('title="UpgradeFailed"')
     expect(html).toContain('>Upgrade failed<')
     expect(html).not.toContain('>UpgradeFailed<')
   })

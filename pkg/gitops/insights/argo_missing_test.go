@@ -171,7 +171,7 @@ func TestFailedComparisonKeepsReportedPruneHazard(t *testing.T) {
 		if issue.Scope != ScopeOperation {
 			continue
 		}
-		if !strings.Contains(issue.Hazard, "last reported resource list marks every listed resource for pruning, and its latest comparison failed") || strings.HasPrefix(issue.Hazard, "Check the source path") {
+		if !strings.Contains(issue.Hazard, "marked every listed resource for pruning, and a comparison error is present") || strings.HasPrefix(issue.Hazard, "A sync with Prune enabled") {
 			t.Fatalf("hazard = %q, want the last-reported-list wording", issue.Hazard)
 		}
 		if issue.Remediation != nil {

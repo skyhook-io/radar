@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { FluxReportCard } from './FluxReportCard'
-import type { FluxReportSummary } from '../../utils/flux-report'
+import { summarizeFluxReport, type FluxReportSummary } from '../../utils/flux-report'
 
 const summary = (patch: Partial<FluxReportSummary> = {}): FluxReportSummary => ({
   version: 'v2.7.5', operatorVersion: 'v0.62.1', managedBy: 'flux-operator',
@@ -51,13 +51,18 @@ describe('FluxReportCard', () => {
     }
   })
 
-  it('shows a brief HelmRelease inventory note only on Flux < 2.8', () => {
+  it('shows a brief HelmRelease inventory note only when summarizeFluxReport flags Flux < 2.8', () => {
     const legacy = render(summary({ needsInventoryNote: true }))
     expect(legacy).toContain('Flux v2.7.5 does not record HelmRelease inventories; Radar maps HelmRelease resources from Flux labels.')
     expect(legacy).not.toContain('Tracked by')
-    expect(render(summary({ version: 'v2.8.1', needsInventoryNote: true }))).not.toContain('inventory')
-    expect(render(summary({ version: 'v2.8.1', needsInventoryNote: true }))).not.toContain('inventories')
-    expect(render(summary({ version: 'dev', needsInventoryNote: true }))).not.toContain('inventories')
+    const modern = summarizeFluxReport({
+      spec: {
+        distribution: { version: 'v2.8.1' },
+        reconcilers: [{ kind: 'HelmRelease', stats: { running: 2 } }],
+      },
+    }, 1)
+    expect(render(modern)).not.toContain('inventory')
+    expect(render(modern)).not.toContain('inventories')
     expect(render(summary())).not.toContain('inventories')
   })
 

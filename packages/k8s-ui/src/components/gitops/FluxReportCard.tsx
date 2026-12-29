@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { fluxVersionAtLeast, type FluxReportSummary } from '../../utils/flux-report'
+import type { FluxReportSummary } from '../../utils/flux-report'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { StatusDot } from '../ui/status-tone'
 
@@ -75,7 +75,7 @@ export function FluxReportCard({
               </span>
             )}
           </div>
-          {summary.needsInventoryNote && fluxVersionAtLeast(summary.version, 2, 8) === false && (
+          {summary.needsInventoryNote && (
             <p className="text-xs text-theme-text-tertiary">
               Flux {version} does not record HelmRelease inventories; Radar maps HelmRelease resources from Flux labels.
             </p>

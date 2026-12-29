@@ -2287,7 +2287,7 @@ func TestBuildIssuesArgoEmptyAutoSyncAdvice(t *testing.T) {
 			for _, d := range got {
 				if d.Reason == "AutoSyncBlockedEmpty" {
 					found = true
-					if d.Scope != ScopeCondition || !strings.Contains(d.Cause, "halted auto-sync") || !strings.Contains(d.Action, "a sync with Prune enabled") || !strings.Contains(d.Action, "allowEmpty") || strings.Contains(d.Action, "retry") || d.Remediation != nil {
+					if d.Scope != ScopeCondition || !strings.Contains(d.Cause, "lists none of this Application's managed resources") || !strings.Contains(d.Action, "A sync with Prune enabled") || !strings.Contains(d.Action, "allowEmpty") || strings.Contains(d.Action, "retry") || d.Remediation != nil {
 						t.Fatalf("expected condition-only safe advice, got %+v", d)
 					}
 					if !strings.HasPrefix(d.Message, "Auto-sync blocked") || d.RawMessage != message {
@@ -2386,7 +2386,7 @@ func TestBuildIssuesArgoDriftAdviceRespectsSyncHazards(t *testing.T) {
 	}{
 		{"manual, shared", "ManualDrift", "also tracked by Application payments", nil, map[string]any{"conditions": shared}},
 		{"self-heal off, shared", "SelfHealDisabled", "also tracked by Application payments", map[string]any{"prune": true}, map[string]any{"conditions": shared}},
-		{"manual, empty render", "ManualDrift", "Every managed resource is marked for pruning, so a sync with Prune enabled could delete all of them (Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation). Pruning a rendered Namespace deletes its contents regardless of their Prune options.", nil, map[string]any{"resources": prunedResources()}},
+		{"manual, empty render", "ManualDrift", "A sync with Prune enabled could delete every listed resource (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation.", nil, map[string]any{"resources": prunedResources()}},
 		{"manual, plain drift", "ManualDrift", "before deciding whether to sync", nil, map[string]any{}},
 	} {
 		status := map[string]any{"sync": map[string]any{"status": "OutOfSync"}}
@@ -2525,11 +2525,11 @@ func TestBuildIssuesArgoSyncHazardDisarmsRetryAdvice(t *testing.T) {
 			"sync": map[string]any{"status": "OutOfSync"}, "resources": prunedResources(),
 			"operationState": map[string]any{"phase": "Failed", "message": `namespaces "demo" not found`},
 			"conditions":     []any{guard},
-		}, "Every managed resource is marked for pruning, so a sync with Prune enabled could delete all of them (Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation). Pruning a rendered Namespace deletes its contents regardless of their Prune options."},
+		}, "A sync with Prune enabled could delete every listed resource (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."},
 		{"failed namespace sync, everything else extraneous", map[string]any{
 			"sync": map[string]any{"status": "Synced"}, "resources": prunedResources(),
 			"operationState": map[string]any{"phase": "Failed", "message": `namespaces "demo" not found`},
-		}, "Every managed resource is marked for pruning, so a sync with Prune enabled could delete all of them (Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation). Pruning a rendered Namespace deletes its contents regardless of their Prune options."},
+		}, "A sync with Prune enabled could delete every listed resource (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."},
 		{"failed namespace sync with shared resources", map[string]any{
 			"sync":           map[string]any{"status": "OutOfSync"},
 			"operationState": map[string]any{"phase": "Failed", "message": `namespaces "demo" not found`},
