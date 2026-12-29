@@ -2119,7 +2119,7 @@ export function normalizeSveltosProfile(resource: any, rollup?: SveltosDeliveryR
   const severity = sveltosLevel(result ?? '')
   const outcome = result && (severity === 'unhealthy' || (text === 'Dry run' && severity === 'degraded')) ? result : text
   const suspended = text === 'Paused' || text === 'Suspended'
-  const reconciling = ['Pending', 'In progress', 'Cleaning up', 'Pause requested', 'Resume requested'].includes(outcome)
+  const reconciling = ['Pending', 'In progress', 'Cleaning up', 'Deleting', 'Pause requested', 'Resume requested'].includes(outcome)
   const source = profileSource(spec, kind === 'Profile' ? metadata.namespace : undefined)
   const reason = rollup && profileReason(rollup, spec.syncMode)
   return {

@@ -10,6 +10,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // toolRequiredCRDs maps CRD-backed tools to the API kinds that make them
@@ -23,6 +24,8 @@ var toolRequiredCRDs = buildToolRequiredCRDs()
 
 func buildToolRequiredCRDs() map[string][]schema.GroupKind {
 	gitopsKinds := []schema.GroupKind{
+		{Group: sveltos.ConfigGroup, Kind: "Profile"},
+		{Group: sveltos.ConfigGroup, Kind: "ClusterProfile"},
 		{Group: "argoproj.io", Kind: "Application"},
 	}
 	for _, entry := range gitops.FluxKinds() {

@@ -324,6 +324,16 @@ func (r *resumeChanges) collect(ref resourceid.Ref, u *unstructured.Unstructured
 	}
 }
 
+// begin covers a cluster with no saved spec, where only an explicit uninstall can take something away.
+func (r *resumeChanges) begin(ref resourceid.Ref) {
+	if r.spec["syncMode"] == "DryRun" {
+		return
+	}
+	for key := range removedSources(resumeSources{}, indexResumeSources(r.spec, ref.Namespace)) {
+		r.remove(key, ref)
+	}
+}
+
 func requiredSource(spec map[string]any, change PendingChange, clusterNamespace string) bool {
 	for _, field := range []string{"policyRefs", "kustomizationRefs", "templateResourceRefs"} {
 		refs, _ := spec[field].([]any)
@@ -397,7 +407,12 @@ func (r *resumeChanges) finish(rows []Result, clusters map[resourceid.Ref]*unstr
 		}
 		if u != nil {
 			r.collect(row.Target, u)
+		} else {
+			r.begin(row.Target)
 		}
+	}
+	for _, ref := range r.Joining {
+		r.begin(ref)
 	}
 	r.fields.Delete("clusterRefs", "clusterSelector", "setRefs")
 	r.ChangedFields = sets.List(r.fields)

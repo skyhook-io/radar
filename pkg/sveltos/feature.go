@@ -1,6 +1,7 @@
 package sveltos
 
 import (
+	"cmp"
 	"regexp"
 	"strings"
 
@@ -193,4 +194,73 @@ func summaryFailures(status map[string]any, reported []any, features map[string]
 	}
 	p.conflict = p.conflict || len(conflicts) > 0
 	return p
+}
+
+type Failure struct {
+	Feature             string `json:"feature"`
+	State               string `json:"state"`
+	Message             string `json:"message,omitempty"`
+	ConsecutiveFailures *int64 `json:"consecutiveFailures,omitempty"`
+}
+
+const maxReleaseConflicts = 10
+
+type ReleaseConflict struct {
+	ManagedRelease
+	Message string `json:"message,omitempty"`
+}
+
+func (r *Result) ExplainFailures(u *unstructured.Unstructured) {
+	facts := DescribeObject(u)
+	status, _ := u.Object["status"].(map[string]any)
+	features, _ := status["featureSummaries"].([]any)
+	for _, item := range features {
+		f, _ := item.(map[string]any)
+		id := stringField(f, "featureID")
+		state := facts.Features[id]
+		if state != "Failed" && state != retrying && state != nonRetriable {
+			continue
+		}
+		failure := Failure{Feature: id, State: state, Message: resultReason(stringField(f, "failureMessage"))}
+		if count, ok, _ := unstructured.NestedInt64(f, "consecutiveFailures"); ok {
+			failure.ConsecutiveFailures = &count
+		}
+		if r.Reason != "" && (strings.HasPrefix(failure.Message, r.Reason) || strings.HasPrefix(id+": "+failure.Message, r.Reason)) {
+			r.Reason = ""
+		}
+		r.Failures = append(r.Failures, failure)
+	}
+	for _, item := range currentReleases(status, facts.Features["Helm"]) {
+		release, _ := item.(map[string]any)
+		if release["status"] == "Conflict" {
+			if len(r.Conflicts) >= maxReleaseConflicts {
+				r.ConflictsOmitted++
+				continue
+			}
+			r.Conflicts = append(r.Conflicts, ReleaseConflict{
+				ManagedRelease: ManagedRelease{Namespace: stringField(release, "releaseNamespace"), Name: stringField(release, "releaseName")},
+				Message:        resultReason(stringField(release, "conflictMessage")),
+			})
+		}
+	}
+}
+
+func (facts *ResourceFacts) SummaryResult(u *unstructured.Unstructured) (string, string) {
+	status, _ := u.Object["status"].(map[string]any)
+	mode, _, _ := unstructured.NestedString(u.Object, "spec", "clusterProfileSpec", "syncMode")
+	state := facts.State
+	reason := facts.problem.message
+	switch state {
+	case "Failed":
+		if mode == "DryRun" {
+			state = "Dry run failed"
+		}
+	case "Not reported":
+		reason = "Sveltos hasn’t reported a result for every feature yet."
+	case "Blocked":
+		reason = cmp.Or(facts.Dependencies, "Sveltos hasn’t reported what is blocking delivery.")
+	case "Paused":
+		reason = stringField(status, "suspensionReason")
+	}
+	return state, resultReason(reason)
 }

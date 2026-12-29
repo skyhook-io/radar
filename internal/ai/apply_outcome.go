@@ -116,9 +116,8 @@ func (s applyMutationStep) evidence() mutationStepEvidence {
 
 	switch s.tool {
 	case "manage_gitops":
-		// Unlike apply_resource and patch_resource, manage_gitops does not echo
-		// dry_run in its result. Its current input contract is authoritative, so
-		// an absent/unparseable running payload cannot safely become confirmed.
+		// Argo CD and Flux omit dry_run from results, so confirming a write
+		// requires the running arguments.
 		var input struct {
 			Action string `json:"action"`
 			Tool   string `json:"tool"`

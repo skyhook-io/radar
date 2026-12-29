@@ -21,6 +21,7 @@ import (
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 type stubDiscoveryClient struct {
@@ -127,6 +128,15 @@ func TestFilterToolsByClusterCapabilities_CRDMatrix(t *testing.T) {
 		}
 	})
 
+	for _, kind := range []string{"Profile", "ClusterProfile"} {
+		t.Run("Sveltos "+kind, func(t *testing.T) {
+			installStubDiscovery(t, []*metav1.APIResourceList{{GroupVersion: sveltos.ConfigGroup + "/v1beta1", APIResources: []metav1.APIResource{{Name: strings.ToLower(kind) + "s", Kind: kind, Namespaced: kind == "Profile"}}}}, nil)
+			want := []string{"list_resources", "manage_gitops"}
+			if got := filteredToolNames(t); !slices.Equal(got, want) {
+				t.Fatalf("%s: got %v, want %v", kind, got, want)
+			}
+		})
+	}
 	for _, entry := range gitops.FluxKinds() {
 		t.Run("flux kind "+entry.Kind, func(t *testing.T) {
 			installStubDiscovery(t, []*metav1.APIResourceList{{

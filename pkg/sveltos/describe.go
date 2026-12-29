@@ -66,6 +66,15 @@ func DescribeObject(u *unstructured.Unstructured) *ResourceFacts {
 	return nil
 }
 
+// DescribeForDisplay shows a profile being deleted as Deleting. DescribeObject keeps saying whether it's on hold, which results and history need.
+func DescribeForDisplay(u *unstructured.Unstructured) *ResourceFacts {
+	facts := DescribeObject(u)
+	if facts != nil && u.GetDeletionTimestamp() != nil && (u.GetKind() == "Profile" || u.GetKind() == "ClusterProfile") {
+		facts.State = "Deleting"
+	}
+	return facts
+}
+
 func profileState(status map[string]any, requested bool) string {
 	if status["reconciliationSuspended"] == true {
 		switch status["suspensionReason"] {

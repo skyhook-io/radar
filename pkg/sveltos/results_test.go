@@ -324,6 +324,12 @@ func TestProfileReasons(t *testing.T) {
 	if got := read(summary); got.State != "Paused" || !got.PreviousResult || got.Reason != "denied" || got.Target == nil || got.Target.Name != "east" {
 		t.Fatal(got)
 	}
+	now := metav1.Now()
+	p.SetDeletionTimestamp(&now)
+	if got := read(summary); got.State != "Deleting" || !got.PreviousResult {
+		t.Fatal(got)
+	}
+	p.SetDeletionTimestamp(nil)
 	p.SetAnnotations(nil)
 	delete(status, "reconciliationSuspended")
 	p.Object["spec"] = map[string]any{"syncMode": "DryRun"}
@@ -1132,6 +1138,28 @@ func TestResumeUninstallsReleaseItNeverInstalled(t *testing.T) {
 	r.finish(nil, nil, nil)
 	if len(r.Removals) != 1 || r.Removals[0].Name != "legacy" {
 		t.Fatal(r.ResumePreview)
+	}
+}
+
+func TestResumeUninstallsOnNewClusters(t *testing.T) {
+	page := targetingObject(t, ConfigGroup, "ClusterProfile", "demo", `{"spec":{"helmCharts":[
+  {"releaseNamespace":"apps","releaseName":"legacy","helmChartAction":"Uninstall"},
+  {"releaseNamespace":"apps","releaseName":"shop"}
+ ]}}`)
+	page.SetAnnotations(map[string]string{PauseAnnotation: ""})
+	waiting, joining := resourceid.Ref{Namespace: "lab", Name: "a"}, resourceid.Ref{Namespace: "lab", Name: "b"}
+	assess := func() *ResumePreview {
+		r := newResumeChanges(page)
+		r.Joining = []resourceid.Ref{joining}
+		r.finish([]Result{{Target: waiting, State: "Pending"}}, nil, summaryCoverage{"": true})
+		return r.ResumePreview
+	}
+	if got := assess(); len(got.Removals) != 1 || got.Removals[0].Name != "legacy" || got.Removals[0].Clusters != 2 {
+		t.Fatal(got)
+	}
+	page.Object["spec"].(map[string]any)["syncMode"] = "DryRun"
+	if got := assess(); len(got.Removals) != 0 {
+		t.Fatal(got)
 	}
 }
 

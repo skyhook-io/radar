@@ -22,8 +22,9 @@ type ReadCoverage map[string]map[string]bool
 
 // Targeting is what explains the matches beyond the results themselves. Read holds, per resource, the namespaces that were loaded; "" is all of them.
 type Targeting struct {
-	Read ReadCoverage
-	Sets map[resourceid.Ref]*unstructured.Unstructured
+	Requested resourceid.Ref
+	Read      ReadCoverage
+	Sets      map[resourceid.Ref]*unstructured.Unstructured
 }
 
 func selectorRequirements(u *unstructured.Unstructured) (labels.Requirements, error) {
@@ -397,7 +398,7 @@ func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profil
 			}
 		}
 		for ref, c := range clusters {
-			if rules.scans() || rules.listed.Has(ref) || len(shown[ref])+len(required[ref]) > 0 {
+			if ref == t.Requested || rules.scans() || rules.listed.Has(ref) || len(shown[ref])+len(required[ref]) > 0 {
 				explain(rules, ref, ref, c)
 			}
 		}

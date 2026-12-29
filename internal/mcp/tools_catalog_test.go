@@ -652,7 +652,7 @@ func TestReadOnlyDiagnoseRejectsHandCraftedInClusterArgument(t *testing.T) {
 	if !strings.Contains(text, "unexpected additional properties") || !strings.Contains(text, "in_cluster") {
 		t.Fatalf("read-only diagnose returned an unclear refusal: %s", text)
 	}
-	for _, want := range []string{"diagnose accepts:", "kind, namespace, name (required)", "tail_lines"} {
+	for _, want := range []string{"diagnose accepts:", "kind, name (required)", "namespace, target", "tail_lines"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("read-only diagnose refusal is missing server-local parameter help %q: %s", want, text)
 		}

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"go/ast"
 	"go/types"
 	"slices"
@@ -182,6 +183,7 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 	for verb := range fluxCases {
 		wantGitOpsIDs = append(wantGitOpsIDs, resourceactions.FluxActionIDs(verb)...)
 	}
+	wantGitOpsIDs = append(wantGitOpsIDs, pkgactions.ActionSveltosProfilePause, pkgactions.ActionSveltosProfileResume, pkgactions.ActionSveltosClusterProfilePause, pkgactions.ActionSveltosClusterProfileResume)
 	slices.Sort(wantGitOpsIDs)
 	if !slices.Equal(boundTools["manage_gitops"].ActionIDs, wantGitOpsIDs) {
 		t.Errorf("manage_gitops ActionIDs = %v, want %v", boundTools["manage_gitops"].ActionIDs, wantGitOpsIDs)
