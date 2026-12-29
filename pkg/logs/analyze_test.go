@@ -875,6 +875,76 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 			t.Fatalf("bare numeric message was wrongly demoted as teardown: %q", got.CrashLine)
 		}
 	})
+
+	t.Run("ECS error.message, stderr, object cause, secondary unparsed error, and dotted failed-services detail are not demoted", func(t *testing.T) {
+		cases := []struct {
+			name string
+			line string
+			want string
+		}{
+			{
+				"ECS error.message with generic exiting message",
+				`{"log.level":"error","message":"exiting","error.message":"invalid license"}`,
+				"invalid license",
+			},
+			{
+				"stderr payload with received SIGTERM msg",
+				`{"level":"error","msg":"received SIGTERM","stderr":"failed to flush WAL: corrupt checksum"}`,
+				"corrupt checksum",
+			},
+			{
+				"object cause with received SIGTERM msg",
+				`{"level":"error","msg":"received SIGTERM","cause":{"code":"WAL_CORRUPT"}}`,
+				"WAL_CORRUPT",
+			},
+			{
+				"secondary unparsed error object alongside generic err",
+				`{"level":"error","msg":"received SIGTERM","err":"exiting","error":{"code":"WAL_CORRUPT"}}`,
+				"WAL_CORRUPT",
+			},
+			{
+				"dotted token after failed services is not treated as a Go stack frame",
+				"level=error msg=\"error running application\" err=\"failed services\\ntenant.limit.exceeded\"",
+				"tenant.limit.exceeded",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := strings.Join([]string{
+					`level=warn msg="earlier warning"`,
+					`level=error msg="earlier non-fatal cache miss"`,
+					tc.line,
+				}, "\n")
+				if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, tc.want) {
+					t.Fatalf("got %q, want concrete error containing %q", got.CrashLine, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("wrapped dskit context-canceled cascade yields to earlier concrete cascade on truncated tail, and caught SIGTERM shutting down demotes", func(t *testing.T) {
+		rawCascade := strings.Join([]string{
+			`level=error msg="module failed" module=server err="failed to start server, because it depends on module sanity-check, which has failed: blocks storage: dial tcp 172.20.34.175:9000: connect: connection refused"`,
+			`level=error msg="module failed" module=memberlist-kv err="failed to start memberlist-kv, because it depends on module sanity-check, which has failed: invalid service state: Failed, expected: Running, failure: starting module sanity-check: context canceled."`,
+		}, "\n")
+		if got := AnalyzeLogs(rawCascade); !strings.Contains(got.CrashLine, "connection refused") {
+			t.Fatalf("wrapped generic cancellation cascade overwrote concrete cascade: %q", got.CrashLine)
+		}
+
+		for _, line := range []string{
+			`Warning: caught SIGTERM, shutting down`,
+			`WARN: received SIGTERM signal`,
+			`{"level":"warn","msg":"received SIGTERM","note":"kubelet reason: rollout"}`,
+		} {
+			raw := strings.Join([]string{
+				`level=warn msg="upstream health check failed: 503 Service Unavailable"`,
+				line,
+			}, "\n")
+			if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, "503 Service Unavailable") {
+				t.Fatalf("got %q, want earlier warning instead of %q", got.CrashLine, line)
+			}
+		}
+	})
 }
 
 func BenchmarkAnalyzeLogs_1000LinesJSON(b *testing.B) {

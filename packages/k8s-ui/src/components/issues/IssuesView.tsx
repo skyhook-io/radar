@@ -772,29 +772,35 @@ function Diagnosis({
   onResourceClick?: (ref: IssueResourceRef) => void;
   ResourceLinkIcon: ComponentType<{ className?: string }>;
 }) {
-  const loopExitCode = issue.restart_loop?.last_exit_code;
+  const loop = issue.restart_loop;
+  const loopExitCode = loop?.last_exit_code;
   const exitCodeAlreadyInProse =
     loopExitCode !== undefined &&
     !source?.cause &&
-    Boolean(issue.cause?.includes(`exit code ${loopExitCode}`));
-  const lastExitMeta = issue.last_terminated_reason
+    causeMentionsExitCode(issue.cause, loopExitCode);
+  // When restart_loop is present, keep reason and exit code paired from the
+  // same looping container rather than mixing pod-wide last_terminated_reason
+  // (which on multi-container structural probe issues can name another container).
+  const lastReason = loop ? loop.last_reason : issue.last_terminated_reason;
+  const lastExitMeta = lastReason
     ? loopExitCode !== undefined && !exitCodeAlreadyInProse
-      ? `last exit: ${issue.last_terminated_reason} (exit ${loopExitCode})`
-      : `last exit: ${issue.last_terminated_reason}`
+      ? `last exit: ${lastReason} (exit ${loopExitCode})`
+      : `last exit: ${lastReason}`
     : loopExitCode !== undefined && !exitCodeAlreadyInProse
-      ? `last exit: exit ${loopExitCode}`
+      ? `last exit code ${loopExitCode}`
       : null;
   const crash =
     issue.restart_count || lastExitMeta
       ? [
+          loop?.container && source?.cause ? `container ${loop.container}` : null,
           issue.restart_count ? `${issue.restart_count} restart${issue.restart_count === 1 ? '' : 's'}` : null,
           lastExitMeta,
-          issue.restart_loop?.workload_pods && issue.restart_loop.workload_pods > 1
-            ? `${issue.restart_loop.looping_pods} of ${issue.restart_loop.workload_pods} pods looping`
+          loop?.workload_pods && loop.workload_pods > 1
+            ? `${loop.looping_pods} of ${loop.workload_pods} pods looping`
             : null,
-          issue.restart_loop?.startup_probe_failure ? 'startup probe failures seen' : null,
-          issue.restart_loop?.liveness_probe_failure ? 'liveness probe failures seen' : null,
-          issue.restart_loop?.readiness_probe_failure ? 'readiness probe failures seen' : null,
+          loop?.startup_probe_failure ? 'startup probe failures seen' : null,
+          loop?.liveness_probe_failure ? 'liveness probe failures seen' : null,
+          loop?.readiness_probe_failure ? 'readiness probe failures seen' : null,
         ]
           .filter(Boolean)
           .join(' · ')
@@ -1018,6 +1024,11 @@ function ConditionalCleanup({ cleanup }: { cleanup: IssueConditionalCleanup }) {
   );
 }
 
+function causeMentionsExitCode(cause: string | undefined, code: number): boolean {
+  if (!cause) return false;
+  return new RegExp(`\\bexit code ${code}\\b`).test(cause);
+}
+
 function IssueCrashEvidenceSection({
   issue,
   crashEvidence,
@@ -1070,7 +1081,7 @@ function IssueCrashEvidenceSection({
     alreadyNamedContainer &&
     entry.exitCode !== undefined &&
     issue.restart_loop?.last_exit_code === entry.exitCode &&
-    Boolean(issue.cause?.includes(`exit code ${entry.exitCode}`));
+    causeMentionsExitCode(issue.cause, entry.exitCode);
   const containerLabel = isSidecar
     ? `sidecar container ${entry.container}`
     : isInit

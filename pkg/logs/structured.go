@@ -38,11 +38,13 @@ type structuredRecord struct {
 	hintFatal    bool
 	softFatal    bool // alert/crit (nginx, supervisord) that yields to emerg/FATAL/hard crashes
 
-	msg       string
-	err       string
-	stack     string
-	signal    string
-	hasRawErr bool // non-empty error/err/exception field present (even if non-string JSON)
+	msg            string
+	err            string
+	stack          string
+	signal         string
+	hasRawErr      bool // non-empty error/err/exception field present (even if non-string JSON)
+	hasUnparsedErr bool // non-empty error key whose value could not be decoded as text (e.g. JSON object)
+	hasExtraCause  bool // additional non-empty cause/reason/detail or secondary error field present
 }
 
 // parsedLine is the immutable Stage 1 representation of a single redacted log line.
@@ -57,10 +59,11 @@ type parsedLine struct {
 }
 
 var (
-	diagMsgKeys    = []string{"msg", "message", "event", "body", "short_message"}
-	diagErrKeys    = []string{"error", "err", "exception"}
-	diagStackKeys  = []string{"exc_info", "traceback", "stack", "stacktrace", "stack_trace", "stderr"}
-	diagSignalKeys = []string{"signal", "sig"}
+	diagMsgKeys        = []string{"msg", "message", "event", "body", "short_message"}
+	diagErrKeys        = []string{"error", "err", "exception", "error.message", "error_message"}
+	diagExtraCauseKeys = []string{"reason", "detail"}
+	diagStackKeys      = []string{"exc_info", "traceback", "stack", "stacktrace", "stack_trace", "stderr"}
+	diagSignalKeys     = []string{"signal", "sig"}
 
 	// Case-insensitive severity hint keys consulted only when detectLogLevel
 	// returned unknown/none (keeps Go<->TS log_level.go parity untouched).
@@ -258,13 +261,18 @@ func extractJSONRecord(obj map[string]json.RawMessage, detected detectedLogLevel
 		}
 	}
 	// On explicit error/fatal records, also accept `cause` as error text if `err` is empty.
+	// Any non-empty `cause` that was not consumed into `rec.err` (including structured objects)
+	// marks `hasExtraCause` so demotion rules never hide it.
 	effLevel := detected.Level
 	if effLevel == logLevelUnknown && rec.hintLevel != "" {
 		effLevel = rec.hintLevel
 	}
-	if rec.err == "" && effLevel == logLevelError {
-		if cause := decodeJSONText(obj["cause"]); cause != "" && !isEmptyErrorSentinel(cause) {
-			rec.err = cause
+	if causeRaw := obj["cause"]; len(causeRaw) > 0 && isNonEmptyJSONErrorRaw(causeRaw) {
+		causeText := decodeJSONErrorField(causeRaw)
+		if rec.err == "" && effLevel == logLevelError && causeText != "" && !isEmptyErrorSentinel(causeText) {
+			rec.err = causeText
+		} else if causeText == "" || !isEmptyErrorSentinel(causeText) {
+			rec.hasExtraCause = true
 		}
 	}
 	return rec
@@ -390,19 +398,31 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 			}
 		}
 	}
-	if rec.err == "" {
-		for _, k := range diagErrKeys {
-			raw := obj[k]
-			if len(raw) == 0 {
-				continue
-			}
-			if isNonEmptyJSONErrorRaw(raw) {
-				rec.hasRawErr = true
-			}
-			if text := decodeJSONErrorField(raw); text != "" && !isEmptyErrorSentinel(text) {
+	for _, k := range diagErrKeys {
+		raw := obj[k]
+		if len(raw) == 0 || !isNonEmptyJSONErrorRaw(raw) {
+			continue
+		}
+		rec.hasRawErr = true
+		text := decodeJSONErrorField(raw)
+		if text != "" && !isEmptyErrorSentinel(text) {
+			if rec.err == "" {
 				rec.err = text
-				break
+			} else if text != rec.err {
+				rec.hasExtraCause = true
 			}
+		} else {
+			rec.hasUnparsedErr = true
+		}
+	}
+	for _, k := range diagExtraCauseKeys {
+		raw := obj[k]
+		if len(raw) == 0 || !isNonEmptyJSONErrorRaw(raw) {
+			continue
+		}
+		text := decodeJSONErrorField(raw)
+		if text == "" || !isEmptyErrorSentinel(text) {
+			rec.hasExtraCause = true
 		}
 	}
 	if rec.stack == "" {
@@ -569,11 +589,16 @@ func extractLogfmtRecord(body string, detected detectedLogLevel) structuredRecor
 		if p := keyPriority(lowKey, diagMsgKeys); p >= 0 && p < msgPrio && val != "" {
 			rec.msg = val
 			msgPrio = p
-		} else if p := keyPriority(lowKey, diagErrKeys); p >= 0 && p < errPrio {
+		} else if p := keyPriority(lowKey, diagErrKeys); p >= 0 {
 			if !isEmptyErrorSentinel(val) {
-				rec.err = val
-				rec.hasRawErr = true
-				errPrio = p
+				if rec.err != "" && rec.err != val {
+					rec.hasExtraCause = true
+				}
+				if p < errPrio {
+					rec.err = val
+					rec.hasRawErr = true
+					errPrio = p
+				}
 			}
 		} else if p := keyPriority(lowKey, diagStackKeys); p >= 0 && p < stackPrio && val != "" {
 			rec.stack = val
@@ -581,6 +606,8 @@ func extractLogfmtRecord(body string, detected detectedLogLevel) structuredRecor
 		} else if p := keyPriority(lowKey, diagSignalKeys); p >= 0 && p < sigPrio && val != "" {
 			rec.signal = val
 			sigPrio = p
+		} else if (lowKey == "reason" || lowKey == "cause" || lowKey == "detail") && val != "" && !isEmptyErrorSentinel(val) {
+			rec.hasExtraCause = true
 		}
 	})
 	if picked, ok := hintSel.result(); ok {

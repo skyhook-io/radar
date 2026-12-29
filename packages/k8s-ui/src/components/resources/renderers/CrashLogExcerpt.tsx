@@ -234,7 +234,7 @@ export function CrashLogExcerpt({
           tabIndex={0}
           role="group"
           aria-label={`${heading}, container ${entry.container}, ${run}`}
-          className="m-0 max-h-28 cursor-text overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] leading-relaxed text-theme-text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+          className="m-0 max-h-28 cursor-text overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] leading-relaxed text-theme-text-primary focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-accent"
         >
           {entry.logLine}
         </pre>

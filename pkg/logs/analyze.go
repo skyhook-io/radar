@@ -272,7 +272,7 @@ func SelectCrashLogLine(lines []string, fallbackOnly bool) (string, string) {
 // deduplicated runs using the unified evidenceRank ladder:
 //  1. rankFatal: highest fatalStrength, earliest tie-break (fatal_pattern).
 //  2. rankError: latest standalone concrete error (last_matched_line).
-//  3. rankCascadeCause: latest dependency cascade quoting a concrete OS/DNS cause (last_matched_line).
+//  3. rankCascadeCause: latest dependency cascade quoting a substantive cause (last_matched_line).
 //  4. rankWrapper: latest bare wrapper/recovered panic/app-exit line (last_matched_line).
 //  5. rankWarn: latest warning — only beats a bare traceback header when it
 //     appears after the header (last_matched_line).

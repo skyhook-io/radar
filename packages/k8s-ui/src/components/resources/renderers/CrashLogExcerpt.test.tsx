@@ -550,6 +550,32 @@ describe('IssuesView expanded crash-log evidence', () => {
     const startErrorHeading = startErrorRow.host.querySelector('[data-crash-evidence]')?.parentElement?.querySelector('h4')?.textContent ?? ''
     expect(startErrorHeading).toContain('exit 128')
 
+    // On structural probe issues where pod-wide last_terminated_reason differs
+    // from restart_loop.last_reason, pair reason and exit code strictly from
+    // restart_loop (never fabricating "OOMKilled (exit 1)").
+    const mixedContainerProbeIssue: Issue = {
+      ...baseIssue,
+      reason: 'LivenessProbeInvalid',
+      cause: 'liveness probe targets missing port "admin".',
+      last_terminated_reason: 'OOMKilled',
+      restart_loop: {
+        container: 'vllm',
+        restart_count: 8,
+        last_exit_code: 1,
+        last_reason: 'Error',
+      },
+    }
+    const mixedRow = mount(
+      <IssueRow
+        issue={mixedContainerProbeIssue}
+        open={true}
+        onToggle={() => {}}
+        expandedIssue={expansion}
+      />,
+    )
+    expect(mixedRow.host.textContent).toContain('last exit: Error (exit 1)')
+    expect(mixedRow.host.textContent).not.toContain('OOMKilled (exit 1)')
+
     act(() => {
       root.render(
         <IssuesView
