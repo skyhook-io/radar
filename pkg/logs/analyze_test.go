@@ -1389,6 +1389,7 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 		for _, line := range []string{
 			`2026-12-29 15:25:06,334 error running application`,
 			`[main] error running application`,
+			`error running application: failed services`,
 		} {
 			raw := strings.Join([]string{
 				`level=error msg="blocks storage unavailable: dial tcp 10.0.0.1:9000: connect: connection refused"`,
@@ -1397,6 +1398,34 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 			if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, "connection refused") {
 				t.Fatalf("%q hid root error: %q", line, got.CrashLine)
 			}
+		}
+
+		// Long single-sentence primary error with no msg preserves its opening prefix,
+		// concrete msg prefix before "error running application: failed services" stays substantive,
+		// failed-services msg with promoted cause anchors the cause past padding, and
+		// cascade with reason="exiting" skips exiting in favor of detail="invalid ring config".
+		rawLongNoMsg := `{"level":"error","error":"admission webhook validate.kyverno.svc denied the request for pod api-1 in namespace prod because container app must set runAsNonRoot true and drop ALL Linux capabilities before scheduling"}`
+		gotLongNoMsg := AnalyzeLogs(rawLongNoMsg)
+		if ex := CrashExcerptWithAnchor(gotLongNoMsg.CrashLine, gotLongNoMsg.CrashAnchor, 180); !strings.Contains(ex, "admission webhook") {
+			t.Fatalf("long primary error with empty msg chopped off opening prefix: %q (anchor=%q)", ex, gotLongNoMsg.CrashAnchor)
+		}
+
+		rawPrefixedFS := `{"level":"error","msg":"invalid ring configuration: error running application: failed services","padding":"` + strings.Repeat("p", 260) + `","reason":"context canceled"}`
+		gotPrefixedFS := AnalyzeLogs(rawPrefixedFS)
+		if ex := CrashExcerptWithAnchor(gotPrefixedFS.CrashLine, gotPrefixedFS.CrashAnchor, 180); !strings.Contains(ex, "invalid ring configuration") {
+			t.Fatalf("prefixed failed-services msg was wrongly treated as generic: %q (anchor=%q)", ex, gotPrefixedFS.CrashAnchor)
+		}
+
+		rawMsgFSCause := `{"level":"error","msg":"error running application: failed services","padding":"` + strings.Repeat("p", 260) + `","cause":"invalid ring config"}`
+		gotMsgFSCause := AnalyzeLogs(rawMsgFSCause)
+		if ex := CrashExcerptWithAnchor(gotMsgFSCause.CrashLine, gotMsgFSCause.CrashAnchor, 180); !strings.Contains(ex, "invalid ring config") {
+			t.Fatalf("failed-services msg with promoted cause clipped cause: %q (anchor=%q)", ex, gotMsgFSCause.CrashAnchor)
+		}
+
+		rawCascadeExitingReason := `{"level":"error","msg":"module failed","err":"failed to start ring, because it depends on module sanity-check, which has failed: context canceled","reason":"exiting","padding":"` + strings.Repeat("p", 260) + `","detail":"invalid ring config"}`
+		gotCascExiting := AnalyzeLogs(rawCascadeExitingReason)
+		if ex := CrashExcerptWithAnchor(gotCascExiting.CrashLine, gotCascExiting.CrashAnchor, 180); !strings.Contains(ex, "invalid ring config") {
+			t.Fatalf("cascade reason=exiting shadowed detail=invalid ring config: %q (anchor=%q)", ex, gotCascExiting.CrashAnchor)
 		}
 	})
 }

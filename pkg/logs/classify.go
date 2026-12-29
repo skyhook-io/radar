@@ -144,7 +144,7 @@ var (
 	// Examples: Grafana/dskit `msg="error running application|loki|tempo" err="failed services\n<stack>"`,
 	// `failed to start X, because it depends on module Y, which has failed: ...`,
 	// or bare downstream `context canceled` errors with generic lifecycle messages.
-	failedServicesUnstructuredRe = regexp.MustCompile(`(?i)\berror running [\w-]+(?::\s*|\s+(?:err=)?|\s*-\s*)failed services\s*$`)
+	failedServicesUnstructuredRe = regexp.MustCompile(`(?i)^error running [\w-]+(?::\s*|\s+(?:err=)?|\s*-\s*)failed services$`)
 	cascadeDependencyRe          = regexp.MustCompile(`(?is)\bbecause it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed(?::\s*(.*)|[.;!\s]*$)`)
 	cascadeLeadingWrapperRe      = regexp.MustCompile(`(?i)^(?:invalid service state:\s*failed(?:,\s*expected:\s*running)?(?:,\s*failure:)?|(?:starting|stopping)\s+(?:module|service|component)\s+[^:\n]+:|(?:failed to start\s+[^,\n]+,\s*)?because it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed(?::|\s*$))\s*`)
 	cascadeGenericTailRe         = regexp.MustCompile(`(?i)^(?:context cancel(?:ed|led)|failed services|invalid service state:\s*failed(?:,\s*expected:\s*running)?)$`)
@@ -279,7 +279,7 @@ func classifyLine(p parsedLine, inTrailingWindow bool) lineEvidence {
 					ev.anchor = anchorForCascadeTail(p.structured.extraReasons[0])
 				}
 			} else if p.structured.kind != structuredNone && p.structured.err != "" && isGenericOrTeardownMsg(p.structured.msg) {
-				ev.anchor = anchorForCascadeTail(p.structured.err)
+				ev.anchor = firstLine(p.structured.err)
 			}
 		}
 	}
@@ -782,12 +782,25 @@ func anchorForCascadeTail(tail string) string {
 	return anchor
 }
 
+func isUnstructuredFailedServices(text string) bool {
+	if !containsASCIIFold(text, "failed services") {
+		return false
+	}
+	s := strings.TrimSpace(stripDedupSuffix(text))
+	s = strings.Trim(strings.TrimSpace(teardownLeadPrefixRe.ReplaceAllString(s, "")), ".!:; ")
+	if failedServicesUnstructuredRe.MatchString(s) {
+		return true
+	}
+	s = strings.Trim(strings.TrimSpace(teardownLevelPrefixRe.ReplaceAllString(s, "")), ".!:; ")
+	return failedServicesUnstructuredRe.MatchString(s)
+}
+
 func isGenericOrTeardownMsg(msg string) bool {
 	trimmed := strings.Trim(strings.TrimSpace(stripDedupSuffix(msg)), ".!:; ")
 	if trimmed == "" {
 		return true
 	}
-	return isGenericAppExitMsg(trimmed) || isPureTeardownText(trimmed) || signalReceiptMsgRe.MatchString(trimmed)
+	return isGenericAppExitMsg(trimmed) || isPureTeardownText(trimmed) || signalReceiptMsgRe.MatchString(trimmed) || isUnstructuredFailedServices(msg)
 }
 
 func anchorInPrimaryFields(p parsedLine, anchor string) bool {
@@ -799,10 +812,20 @@ func anchorInPrimaryFields(p parsedLine, anchor string) bool {
 		strings.Contains(p.structured.stack, anchor)
 }
 
+func substantiveCascadeTail(v string) (string, bool) {
+	if isFailedServicesStackOnly(v) {
+		return "", false
+	}
+	tail := normalizeCascadeTail(v)
+	if tail == "" || cascadeGenericTailRe.MatchString(tail) || isGenericOrTeardownMsg(tail) {
+		return "", false
+	}
+	return tail, true
+}
+
 func firstSubstantiveExtra(vals []string) string {
 	for _, v := range vals {
-		tail := normalizeCascadeTail(v)
-		if tail != "" && !cascadeGenericTailRe.MatchString(tail) && !isFailedServicesStackOnly(v) && !isGenericOrTeardownMsg(v) {
+		if _, ok := substantiveCascadeTail(v); ok {
 			return v
 		}
 	}
@@ -819,9 +842,7 @@ func isPrimaryGenericOrTeardown(p parsedLine) bool {
 		isFailedServicesStackOnly(errTrimmed) ||
 		strings.EqualFold(normErr, "context canceled") ||
 		strings.EqualFold(normErr, "context cancelled")
-	msgTrimmed := strings.TrimSpace(stripDedupSuffix(p.structured.msg))
-	msgGeneric := isGenericOrTeardownMsg(p.structured.msg) ||
-		(errTrimmed == "" && containsASCIIFold(msgTrimmed, "failed services") && failedServicesUnstructuredRe.MatchString(msgTrimmed))
+	msgGeneric := isGenericOrTeardownMsg(p.structured.msg)
 	return errGeneric && msgGeneric
 }
 
@@ -857,8 +878,7 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 						if other.role == fieldMsg && isGenericOrTeardownMsg(other.text) {
 							continue
 						}
-						otherTail := normalizeCascadeTail(other.text)
-						if otherTail != "" && !cascadeGenericTailRe.MatchString(otherTail) && !isFailedServicesStackOnly(other.text) {
+						if otherTail, ok := substantiveCascadeTail(other.text); ok {
 							hasSubstantiveTail = true
 							anchor = anchorForCascadeTail(otherTail)
 							break
@@ -866,8 +886,7 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 					}
 					if !hasSubstantiveTail {
 						for _, reason := range p.structured.extraReasons {
-							extraTail := normalizeCascadeTail(reason)
-							if extraTail != "" && !cascadeGenericTailRe.MatchString(extraTail) && !isFailedServicesStackOnly(reason) {
+							if extraTail, ok := substantiveCascadeTail(reason); ok {
 								hasSubstantiveTail = true
 								anchor = anchorForCascadeTail(extraTail)
 								break
@@ -890,8 +909,7 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 		if isFailedServicesStackOnly(fullErr) && isGenericAppExitMsg(p.structured.msg) {
 			return true, false, ""
 		}
-		if fullErr == "" && containsASCIIFold(p.structured.msg, "failed services") &&
-			failedServicesUnstructuredRe.MatchString(strings.TrimSpace(stripDedupSuffix(p.structured.msg))) {
+		if fullErr == "" && isUnstructuredFailedServices(p.structured.msg) {
 			return true, false, ""
 		}
 		normErr := normalizeCascadeTail(fullErr)
@@ -907,7 +925,7 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 		return false, false, ""
 	}
 	strippedBody := strings.TrimSpace(stripDedupSuffix(p.body))
-	if containsASCIIFold(strippedBody, "failed services") && failedServicesUnstructuredRe.MatchString(strippedBody) {
+	if isUnstructuredFailedServices(strippedBody) {
 		return true, false, ""
 	}
 	afterLead := strings.Trim(strings.TrimSpace(teardownLeadPrefixRe.ReplaceAllString(strippedBody, "")), ".!:; ")
