@@ -1,7 +1,6 @@
 package tree
 
 import (
-	"math"
 	"strconv"
 	"strings"
 
@@ -61,25 +60,12 @@ func parseArgoManagedResources(root *unstructured.Unstructured) []managedResourc
 	return out
 }
 
-// formatSyncWave extracts Argo CD's status.resources[].syncWave, which is an
-// int64 in the CRD (decoded as int64 by client-go or float64 by encoding/json)
-// and occasionally written as a string in synthetic inputs.
+// formatSyncWave extracts Argo CD's status.resources[].syncWave into string form.
 func formatSyncWave(v any) string {
-	switch val := v.(type) {
-	case int64:
-		return strconv.FormatInt(val, 10)
-	case int:
-		return strconv.Itoa(val)
-	case float64:
-		if !math.IsNaN(val) && !math.IsInf(val, 0) && val >= math.MinInt32 && val <= math.MaxInt32 && math.Trunc(val) == val {
-			return strconv.FormatInt(int64(val), 10)
-		}
-		return ""
-	case string:
-		return strings.TrimSpace(val)
-	default:
-		return ""
+	if wave, ok := gitops.ParseArgoSyncWave(v); ok {
+		return strconv.Itoa(wave)
 	}
+	return ""
 }
 
 // argoHealthMode reads where the Application keeps per-resource health.

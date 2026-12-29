@@ -16,7 +16,6 @@ import (
 type waveBlockerMeta struct {
 	phase           string
 	wave            int
-	waveKnown       bool
 	blockerMessages map[Ref]string
 	blockerHooks    map[Ref]bool
 }
@@ -85,16 +84,11 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		if !ok {
 			continue
 		}
-		ref := normalizeWaveRef(Ref{
-			Group:     gitops.StringValue(m["group"]),
-			Kind:      gitops.StringValue(m["kind"]),
-			Namespace: gitops.StringValue(m["namespace"]),
-			Name:      gitops.StringValue(m["name"]),
-		})
-		if ref.Kind == "" || ref.Name == "" {
+		ref, ok := parseArgoWaveRef(m)
+		if !ok {
 			continue
 		}
-		wave, waveExplicit := parseArgoSyncWave(m["syncWave"])
+		wave, waveExplicit := gitops.ParseArgoSyncWave(m["syncWave"])
 		key := healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)
 		if isHook, _ := m["hook"].(bool); isHook {
 			hookKeys[key] = true
@@ -146,13 +140,8 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		if syncPhase == "SyncFail" || syncPhase == "PostDelete" {
 			continue
 		}
-		ref := normalizeWaveRef(Ref{
-			Group:     gitops.StringValue(m["group"]),
-			Kind:      gitops.StringValue(m["kind"]),
-			Namespace: gitops.StringValue(m["namespace"]),
-			Name:      gitops.StringValue(m["name"]),
-		})
-		if ref.Kind == "" || ref.Name == "" {
+		ref, ok := parseArgoWaveRef(m)
+		if !ok {
 			continue
 		}
 		key := healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)
@@ -243,7 +232,6 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 	var bestPhaseRank = math.MaxInt
 	var bestWave = math.MaxInt
 	var bestPhase string
-	var bestWaveKnown bool
 	var candidates []failedTask
 	for _, ft := range failed {
 		if ft.phaseRank > 1 {
@@ -257,7 +245,6 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 			bestPhaseRank = ft.phaseRank
 			bestWave = ft.wave
 			bestPhase = ft.phase
-			bestWaveKnown = ft.waveKnown
 		}
 	}
 	if len(candidates) == 0 {
@@ -324,7 +311,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 	if hasPostSyncResult || (bestPhaseRank == 0 && hasSyncPhaseResult) {
 		return nil
 	}
-	if bestPhaseRank == 1 && bestWaveKnown {
+	if bestPhaseRank == 1 {
 		for key, decl := range declaredByKey {
 			if !decl.requiresPruning && !isArgoPromotableDependency(decl.ref) && decl.wave > bestWave && seenSyncPhaseResult[key] {
 				return nil
@@ -350,7 +337,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		if seenAnyPhaseResult[key] {
 			continue
 		}
-		if bestPhaseRank < 1 || (bestPhaseRank == 1 && bestWaveKnown && decl.wave > bestWave) {
+		if bestPhaseRank < 1 || (bestPhaseRank == 1 && decl.wave > bestWave) {
 			waitingKeys[key] = true
 		}
 	}
@@ -363,12 +350,21 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		meta: waveBlockerMeta{
 			phase:           bestPhase,
 			wave:            bestWave,
-			waveKnown:       bestWaveKnown,
 			blockerMessages: blockerMessages,
 			blockerHooks:    blockerHooks,
 		},
 		waitingKeys: waitingKeys,
 	}
+}
+
+func parseArgoWaveRef(m map[string]any) (Ref, bool) {
+	ref := normalizeWaveRef(Ref{
+		Group:     gitops.StringValue(m["group"]),
+		Kind:      gitops.StringValue(m["kind"]),
+		Namespace: gitops.StringValue(m["namespace"]),
+		Name:      gitops.StringValue(m["name"]),
+	})
+	return ref, ref.Kind != "" && ref.Name != ""
 }
 
 func normalizeWaveRef(ref Ref) Ref {
@@ -406,16 +402,11 @@ func argoDeclaredWaves(root *unstructured.Unstructured) map[string]argoDeclaredW
 		if !ok {
 			continue
 		}
-		ref := normalizeWaveRef(Ref{
-			Group:     gitops.StringValue(m["group"]),
-			Kind:      gitops.StringValue(m["kind"]),
-			Namespace: gitops.StringValue(m["namespace"]),
-			Name:      gitops.StringValue(m["name"]),
-		})
-		if ref.Kind == "" || ref.Name == "" {
+		ref, ok := parseArgoWaveRef(m)
+		if !ok {
 			continue
 		}
-		wave, explicit := parseArgoSyncWave(m["syncWave"])
+		wave, explicit := gitops.ParseArgoSyncWave(m["syncWave"])
 		isHook, _ := m["hook"].(bool)
 		out[healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)] = argoDeclaredWave{wave: wave, explicit: explicit, isHook: isHook}
 	}
@@ -483,13 +474,8 @@ func argoOperationSyncPhases(root *unstructured.Unstructured, declaredWaves map[
 		if phase == "" {
 			continue
 		}
-		ref := normalizeWaveRef(Ref{
-			Group:     gitops.StringValue(m["group"]),
-			Kind:      gitops.StringValue(m["kind"]),
-			Namespace: gitops.StringValue(m["namespace"]),
-			Name:      gitops.StringValue(m["name"]),
-		})
-		if ref.Kind == "" || ref.Name == "" {
+		ref, ok := parseArgoWaveRef(m)
+		if !ok {
 			continue
 		}
 		key := healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)
@@ -560,34 +546,22 @@ func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []Plan
 		}
 	} else {
 		waitingSummary := formatWaitingWavesSummary(waiting)
-		message = fmt.Sprintf("%s did not run after %s in wave %d failed.", capitalizeFirst(waitingSummary), blockerLabel, meta.wave)
+		message = fmt.Sprintf("%s did not run after %s in wave %d failed.", capitalize(waitingSummary), blockerLabel, meta.wave)
 		if syncHazard != "" {
 			action = fmt.Sprintf("Fix %s in wave %d first, then resolve the sync warning above before syncing.", blockerLabel, meta.wave)
 		} else {
 			action = fmt.Sprintf("Fix %s in wave %d, then retry the sync to unblock later waves.", blockerLabel, meta.wave)
 		}
 	}
-	var keptMsgs map[Ref]string
-	var keptHooks map[Ref]bool
 	var hookRefs []Ref
-	var cause string
 	for _, b := range ordered {
-		if msg := strings.TrimSpace(meta.blockerMessages[b]); msg != "" {
-			if keptMsgs == nil {
-				keptMsgs = make(map[Ref]string, len(ordered))
-			}
-			keptMsgs[b] = msg
-		}
 		if meta.blockerHooks[b] {
-			if keptHooks == nil {
-				keptHooks = make(map[Ref]bool, len(ordered))
-			}
-			keptHooks[b] = true
 			hookRefs = append(hookRefs, b)
 		}
 	}
+	var cause string
 	if len(ordered) > 0 {
-		if msg := keptMsgs[ordered[0]]; msg != "" {
+		if msg := strings.TrimSpace(meta.blockerMessages[ordered[0]]); msg != "" {
 			cause = fmt.Sprintf("%s %s: %s", ordered[0].Kind, ordered[0].Name, truncateBlockerCauseMessage(msg, 240))
 		}
 	}
@@ -604,24 +578,14 @@ func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []Plan
 		waveBlocker: &waveBlockerMeta{
 			phase:           meta.phase,
 			wave:            meta.wave,
-			waveKnown:       meta.waveKnown,
-			blockerMessages: keptMsgs,
-			blockerHooks:    keptHooks,
+			blockerMessages: meta.blockerMessages,
+			blockerHooks:    meta.blockerHooks,
 		},
 	}
 }
 
-func formatPreSyncWaitingSubject(waiting []PlanItem) string {
-	if len(waiting) == 0 {
-		return "Later Sync resources"
-	}
-	resWord := "resources"
-	if len(waiting) == 1 {
-		resWord = "resource"
-	}
-	anyWaveSet := false
-	minWave := waiting[0].Wave
-	maxWave := waiting[0].Wave
+func waitingWaveRange(waiting []PlanItem) (minWave, maxWave int, anyWaveSet bool) {
+	minWave, maxWave = waiting[0].Wave, waiting[0].Wave
 	for _, w := range waiting {
 		if w.WaveSet {
 			anyWaveSet = true
@@ -633,6 +597,18 @@ func formatPreSyncWaitingSubject(waiting []PlanItem) string {
 			maxWave = w.Wave
 		}
 	}
+	return minWave, maxWave, anyWaveSet
+}
+
+func formatPreSyncWaitingSubject(waiting []PlanItem) string {
+	if len(waiting) == 0 {
+		return "Later Sync resources"
+	}
+	resWord := "resources"
+	if len(waiting) == 1 {
+		resWord = "resource"
+	}
+	minWave, maxWave, anyWaveSet := waitingWaveRange(waiting)
 	if !anyWaveSet {
 		return fmt.Sprintf("%d %s", len(waiting), resWord)
 	}
@@ -673,20 +649,17 @@ func ReconcileWaveBlockedIssue(issue Issue, keptRefs []Ref, visiblePlan []PlanIt
 	for _, ref := range keptRefs {
 		keptSet[ref] = struct{}{}
 	}
-	verifiedBlockers := make([]Ref, 0, len(issue.Refs))
 	for _, orig := range issue.Refs {
 		if _, ok := keptSet[orig]; !ok {
 			clearPlanBlockedBy(visiblePlan)
 			return Issue{}, false
 		}
-		verifiedBlockers = append(verifiedBlockers, orig)
 	}
 	waiting := collectBlockedPlanItems(visiblePlan)
 	if len(waiting) == 0 {
-		clearPlanBlockedBy(visiblePlan)
 		return Issue{}, false
 	}
-	return formatWaveBlockedIssue(verifiedBlockers, *issue.waveBlocker, waiting, issue.Hazard), true
+	return formatWaveBlockedIssue(issue.Refs, *issue.waveBlocker, waiting, issue.Hazard), true
 }
 
 func formatBlockerRefs(refs []Ref) string {
@@ -707,16 +680,7 @@ func formatWaitingWavesSummary(waiting []PlanItem) string {
 	if len(waiting) == 0 {
 		return "later waves"
 	}
-	minWave := waiting[0].Wave
-	maxWave := waiting[0].Wave
-	for _, w := range waiting[1:] {
-		if w.Wave < minWave {
-			minWave = w.Wave
-		}
-		if w.Wave > maxWave {
-			maxWave = w.Wave
-		}
-	}
+	minWave, maxWave, _ := waitingWaveRange(waiting)
 	resWord := "resources"
 	if len(waiting) == 1 {
 		resWord = "resource"
@@ -727,31 +691,6 @@ func formatWaitingWavesSummary(waiting []PlanItem) string {
 	return fmt.Sprintf("waves %d–%d (%d %s)", minWave, maxWave, len(waiting), resWord)
 }
 
-func capitalizeFirst(s string) string {
-	if s == "" {
-		return ""
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
-}
-
-func parseArgoSyncWave(v any) (int, bool) {
-	switch val := v.(type) {
-	case int64:
-		return int(val), true
-	case int:
-		return val, true
-	case float64:
-		if !math.IsNaN(val) && !math.IsInf(val, 0) && val >= math.MinInt32 && val <= math.MaxInt32 && math.Trunc(val) == val {
-			return int(val), true
-		}
-		return 0, false
-	case string:
-		return parseWave(strings.TrimSpace(val))
-	default:
-		return 0, false
-	}
-}
-
 func normalizeArgoSyncPhase(phase string) string {
 	if phase == "" {
 		return "Sync"
@@ -759,17 +698,8 @@ func normalizeArgoSyncPhase(phase string) string {
 	return phase
 }
 
-type selectiveTargetKey struct {
-	group, kind, namespace, name string
-}
-
-type selectiveAnyNSKey struct {
-	group, kind, name string
-}
-
 type selectiveSyncIndex struct {
-	exact map[selectiveTargetKey]struct{}
-	anyNS map[selectiveAnyNSKey]struct{}
+	targets map[Ref]struct{}
 }
 
 func argoOperationSelectiveIndex(root *unstructured.Unstructured) *selectiveSyncIndex {
@@ -778,48 +708,36 @@ func argoOperationSelectiveIndex(root *unstructured.Unstructured) *selectiveSync
 	if len(raw) == 0 {
 		return nil
 	}
-	idx := &selectiveSyncIndex{
-		exact: make(map[selectiveTargetKey]struct{}, len(raw)),
-		anyNS: make(map[selectiveAnyNSKey]struct{}),
-	}
-	count := 0
+	targets := make(map[Ref]struct{}, len(raw))
 	for _, item := range raw {
 		m, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		kind := gitops.StringValue(m["kind"])
-		name := gitops.StringValue(m["name"])
-		if kind == "" || name == "" {
+		ref, ok := parseArgoWaveRef(m)
+		if !ok {
 			continue
 		}
-		ref := normalizeWaveRef(Ref{
-			Group:     gitops.StringValue(m["group"]),
-			Kind:      kind,
-			Namespace: gitops.StringValue(m["namespace"]),
-			Name:      name,
-		})
-		if ref.Namespace == "" {
-			idx.anyNS[selectiveAnyNSKey{group: ref.Group, kind: ref.Kind, name: ref.Name}] = struct{}{}
-		} else {
-			idx.exact[selectiveTargetKey{group: ref.Group, kind: ref.Kind, namespace: ref.Namespace, name: ref.Name}] = struct{}{}
-		}
-		count++
+		targets[ref] = struct{}{}
 	}
-	if count == 0 {
+	if len(targets) == 0 {
 		return nil
 	}
-	return idx
+	return &selectiveSyncIndex{targets: targets}
 }
 
 // matches follows Argo CD's SyncOperationResource.Compare: an omitted selector
 // namespace matches any namespace in O(1).
 func (idx *selectiveSyncIndex) matches(ref Ref) bool {
-	if _, ok := idx.exact[selectiveTargetKey{group: ref.Group, kind: ref.Kind, namespace: ref.Namespace, name: ref.Name}]; ok {
+	if _, ok := idx.targets[ref]; ok {
 		return true
 	}
-	_, ok := idx.anyNS[selectiveAnyNSKey{group: ref.Group, kind: ref.Kind, name: ref.Name}]
-	return ok
+	if ref.Namespace != "" {
+		ref.Namespace = ""
+		_, ok := idx.targets[ref]
+		return ok
+	}
+	return false
 }
 
 func argoOperationApplyOutOfSyncOnly(root *unstructured.Unstructured) bool {

@@ -3,10 +3,9 @@ import { History, Loader2 } from 'lucide-react'
 
 import { DialogPortal } from '../ui/DialogPortal'
 import { AlertBanner } from '../ui/drawer-components'
-import { Disclosure } from '../ui/Disclosure'
 import { Tooltip } from '../ui/Tooltip'
 import type { GitOpsSyncWindowSummary } from '../../types/gitops-insights'
-import { formatSyncWindowNextChange, formatSyncWindowSentenceTiming } from './useSyncWindowRefresh'
+import { SyncWindowDialogNotice } from './SyncWindowDialogNotice'
 
 // =============================================================================
 // RollbackDialog — Argo CD Application rollback confirmation. Shared
@@ -45,10 +44,6 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
   const [prune, setPrune] = useState(false)
   const [dryRun, setDryRun] = useState(false)
   const manualSyncWindowBlocked = !!syncWindow?.manualBlocked
-  const syncWindowChange = manualSyncWindowBlocked ? formatSyncWindowNextChange(syncWindow?.nextChange) : null
-  const syncWindowTiming = manualSyncWindowBlocked ? formatSyncWindowSentenceTiming(syncWindow, syncWindowChange) : ''
-  const syncWindowProjects = syncWindow?.blockingProjects?.length ? syncWindow.blockingProjects.join(', ') : (syncWindow?.project || 'default')
-  const syncWindowPlural = (syncWindow?.blockingProjects?.length ?? 0) > 1
 
   useEffect(() => {
     if (open) {
@@ -75,58 +70,12 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           </p>
         )}
         {blockedReason && <p className="text-xs text-theme-text-secondary">{blockedReason}</p>}
-        {!manualSyncWindowBlocked && syncWindowState === 'loading' && (
-          <p role="status" className="flex items-center gap-1.5 text-xs text-theme-text-tertiary">
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-            Checking AppProject sync windows…
-          </p>
-        )}
-        {!manualSyncWindowBlocked && syncWindowState === 'unknown' && (
-          <AlertBanner
-            variant="unknown"
-            className=""
-            title="Sync window status unknown"
-            message="Radar couldn't verify this project's sync policy. Argo CD may hold the submitted rollback if a freeze window applies."
-          />
-        )}
-        {manualSyncWindowBlocked && (
-          <AlertBanner
-            variant="warning"
-            className=""
-            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window is blocking manual syncs'}
-            message={
-              syncWindow?.invalidWindow ? (
-                <>
-                  {syncWindowPlural ? 'AppProjects' : 'AppProject'}{' '}
-                  <span className="font-medium text-theme-text-primary">{syncWindowProjects}</span>{' '}
-                  {syncWindowPlural ? 'have' : 'has'} an invalid matching sync window with no scheduled reopening time. Submitting may leave a pending operation blocking other syncs until a project admin fixes it, or run immediately if not enforced.
-                </>
-              ) : (
-                <>
-                  {syncWindowPlural ? 'AppProjects' : 'AppProject'}{' '}
-                  <span className="font-medium text-theme-text-primary">{syncWindowProjects}</span>{' '}
-                  {syncWindowPlural ? 'block' : 'blocks'} manual syncs{syncWindowTiming}.{' '}
-                  {dryRun
-                    ? 'Even a dry run writes a pending operation that can block other syncs until the window opens, or run immediately on controllers that don\'t enforce manual sync windows.'
-                    : 'Submitting may hold the rollback as Running — blocking other syncs until it runs automatically when allowed — or run it immediately on controllers that don\'t enforce manual sync windows.'}
-                </>
-              )
-            }
-          >
-            <Disclosure
-              className="mt-1.5"
-              chevronClassName="h-3 w-3 shrink-0"
-              summaryClassName="text-[11px] font-medium text-theme-text-tertiary hover:text-theme-text-secondary"
-              summary="How Argo CD handles this"
-            >
-              <p className="mt-1 text-[11px] leading-relaxed text-theme-text-secondary">
-                {syncWindow?.invalidWindow
-                  ? 'Argo CD 2.11+ holds submitted rollbacks as Running until a project admin fixes the invalid sync window. Older controllers may run them immediately or hold operation termination until the AppProject is fixed.'
-                  : 'Argo CD 2.11+ holds submitted rollbacks as Running until syncing is allowed. Older controllers may run them immediately or hold operation termination until the window opens.'}
-              </p>
-            </Disclosure>
-          </AlertBanner>
-        )}
+        <SyncWindowDialogNotice
+          operation="rollback"
+          syncWindow={syncWindow}
+          syncWindowState={syncWindowState}
+          dryRun={dryRun}
+        />
         <dl className="grid grid-cols-[80px_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
           <dt className="text-theme-text-tertiary">Revision</dt>
           <dd className="min-w-0">

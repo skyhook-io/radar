@@ -201,7 +201,7 @@ function parseArgoStatusTransition(message: string): { axis: 'Health' | 'Sync'; 
   return { axis, from, to, tail }
 }
 
-export interface FormattedActivityEventHeading {
+interface FormattedActivityEventHeading {
   heading: string
   /** True when the heading uses regular body weight/font instead of monospace identifiers. */
   humanReadable: boolean

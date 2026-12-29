@@ -96,14 +96,14 @@ describe("gitopsInsightsRefetchInterval", () => {
   it("asks every 5s while root Kubernetes events are still loading and backs off to 30s if prolonged", () => {
     expect(
       gitopsInsightsRefetchInterval(
-        insight("success", { summary: { rootEventsPending: true } }),
+        insight("success", { summary: { rootEventsStatus: "pending" } }),
       ),
     ).toBe(5000);
     expect(
       gitopsInsightsRefetchInterval({
         state: {
           status: "success",
-          data: { summary: { rootEventsPending: true } },
+          data: { summary: { rootEventsStatus: "pending" } },
           error: null,
           dataUpdateCount: 12,
         },
@@ -111,12 +111,12 @@ describe("gitopsInsightsRefetchInterval", () => {
     ).toBe(30_000);
     expect(
       gitopsInsightsRefetchInterval(
-        insight("error", { summary: { rootEventsPending: true } }),
+        insight("error", { summary: { rootEventsStatus: "pending" } }),
       ),
     ).toBe(30_000);
     expect(
       gitopsInsightsRefetchInterval(
-        insight("error", { summary: { rootEventsPending: true } }, gone),
+        insight("error", { summary: { rootEventsStatus: "pending" } }, gone),
       ),
     ).toBe(false);
   });

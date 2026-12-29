@@ -75,11 +75,10 @@ export function useSyncWindowRefresh({ appKey, syncWindow, recheckAt, refetch }:
       }
     }
 
-    const isVisible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
+    const isVisible = () => document.visibilityState !== 'hidden'
 
     const scheduleNextRetry = () => {
-      if (cancelled || stoppedTerminal) return
-      if (!isVisible()) return
+      if (cancelled || stoppedTerminal || !isVisible()) return
       clearTimer()
       if (fastRetries < MAX_FAST_RETRIES) {
         fastRetries += 1
@@ -89,36 +88,27 @@ export function useSyncWindowRefresh({ appKey, syncWindow, recheckAt, refetch }:
       }
     }
 
+    const onRefetchSettled = (err: unknown) => {
+      inFlight = false
+      if (cancelled) return
+      if (isTerminalHttpError(err)) {
+        stoppedTerminal = true
+        return
+      }
+      scheduleNextRetry()
+    }
+
     const triggerRefetch = () => {
       if (cancelled || stoppedTerminal || inFlight) return
       clearTimer()
       inFlight = true
       Promise.resolve()
         .then(() => refetchRef.current({ cancelRefetch: false }))
-        .then(
-          (result) => {
-            inFlight = false
-            if (cancelled) return
-            if (isTerminalHttpError(extractRefetchError(result))) {
-              stoppedTerminal = true
-              return
-            }
-            scheduleNextRetry()
-          },
-          (err) => {
-            inFlight = false
-            if (cancelled) return
-            if (isTerminalHttpError(err)) {
-              stoppedTerminal = true
-              return
-            }
-            scheduleNextRetry()
-          },
-        )
+        .then((result) => onRefetchSettled(extractRefetchError(result)), onRefetchSettled)
     }
 
     const schedule = () => {
-      if (cancelled || stoppedTerminal) return
+      if (cancelled || stoppedTerminal || !isVisible()) return
       clearTimer()
       const remainingMs = targetMs - Date.now() + BOUNDARY_SLACK_MS
       if (remainingMs <= 0) {
@@ -132,50 +122,32 @@ export function useSyncWindowRefresh({ appKey, syncWindow, recheckAt, refetch }:
       }
     }
 
-    const reconcileOnWake = () => {
-      if (cancelled || stoppedTerminal || !isVisible()) return
-      const remainingMs = targetMs - Date.now() + BOUNDARY_SLACK_MS
-      if (remainingMs <= 0) {
-        triggerRefetch()
-      } else {
-        schedule()
-      }
-    }
-
     const handleVisibilityChange = () => {
       if (isVisible()) {
-        reconcileOnWake()
+        schedule()
       } else {
         clearTimer()
       }
     }
 
-    const initialRemainingMs = targetMs - Date.now() + BOUNDARY_SLACK_MS
-    if (initialRemainingMs <= 0) {
+    if (targetMs - Date.now() + BOUNDARY_SLACK_MS <= 0) {
       // Response arrived with a boundary already in the past (e.g. browser clock
       // skew ahead of server): wait one retry tick instead of tight-looping.
-      if (isVisible()) {
-        fastRetries = 1
-        timerId = window.setTimeout(triggerRefetch, FAST_RETRY_MS)
-      }
-    } else if (isVisible()) {
+      scheduleNextRetry()
+    } else {
       schedule()
     }
 
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityChange)
-    }
-    window.addEventListener('pageshow', reconcileOnWake)
-    window.addEventListener('online', reconcileOnWake)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('pageshow', schedule)
+    window.addEventListener('online', schedule)
 
     return () => {
       cancelled = true
       clearTimer()
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange)
-      }
-      window.removeEventListener('pageshow', reconcileOnWake)
-      window.removeEventListener('online', reconcileOnWake)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.removeEventListener('pageshow', schedule)
+      window.removeEventListener('online', schedule)
     }
   }, [appKey, wakeAt])
 }

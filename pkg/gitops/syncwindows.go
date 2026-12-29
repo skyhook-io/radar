@@ -98,26 +98,15 @@ func cachedArgoGlob(pattern string) (glob.Glob, error) {
 // Argo CD Application at a single instant. This is an internal Go evaluation
 // result; JSON wire projection belongs to pkg/gitops/insights.SyncWindowSummary.
 //
-// Four (Evaluated, Indeterminate) states are possible:
-//   - Evaluated=false, Indeterminate=false: missing app or project input; no verdict.
-//   - Evaluated=false, Indeterminate=true: at least one potentially relevant window
-//     had an ambiguous selector (e.g. cluster name vs server URL) and no active full
-//     deny settled the result; no verdict.
-//   - Evaluated=true, Indeterminate=false: definitive current verdict (including
-//     HasMatchingWindows=false when no windows match, or InvalidWindowError!=""
-//     when a matching window has an unparseable schedule/duration — which causes
-//     upstream Argo CD's CanSync to block all syncs).
-//   - Evaluated=true, Indeterminate=true: a known active full deny settles the
-//     current verdict (AutoAllowed=false, ManualAllowed=false) despite an
-//     indeterminate sibling window; NextChange is zero and RecheckAt gives the
-//     earliest useful re-evaluation time.
-//
 // Callers must read AutoAllowed, ManualAllowed, and HasMatchingWindows only
-// when Evaluated is true, and NextAutoAllowed / NextManualAllowed only when
-// !NextChange.IsZero().
+// when Evaluated is true (otherwise the policy could not be evaluated — e.g.
+// missing input or an ambiguous selector with no active full deny settling the
+// verdict), and NextAutoAllowed / NextManualAllowed only when !NextChange.IsZero().
+// When an active full deny settles the current verdict despite an indeterminate
+// sibling window, Evaluated=true with NextChange zero and RecheckAt set to the
+// earliest useful re-evaluation time.
 type SyncWindowStatus struct {
 	Evaluated          bool
-	Indeterminate      bool
 	Project            string
 	HasMatchingWindows bool
 	AutoAllowed        bool
@@ -340,30 +329,15 @@ func ArgoStuckLoopEstablishedBeforeWindow(confirmed bool, outOfSyncAt, now time.
 	return false
 }
 
-// EvaluateArgoSyncWindows evaluates project.spec.syncWindows against app at
-// now using Argo CD's selector (gobwas/glob, positive-only, optional
-// andOperator), 5-field cron schedule, Go duration, and allow/deny/manualSync
-// precedence rules.
-//
-// Callers are responsible for supplying the Application's governing AppProject
-// (normally resolved via ArgoAppProjectLocation). Returns zero SyncWindowStatus
-// (Evaluated=false) when app or project is nil. Unrecognized timeZone names
-// fall back to UTC (matching upstream syncWindowLocation), while unparseable
-// schedule/duration/kind on a matching window block both auto and manual syncs
-// with InvalidWindowError populated (matching upstream CanSync). Ambiguous
-// cluster selectors fail conservatively to Indeterminate unless an active full
-// deny already settles the current verdict.
-func EvaluateArgoSyncWindows(app, project *unstructured.Unstructured, now time.Time) SyncWindowStatus {
-	return EvaluateArgoSyncWindowsWithInherited(app, project, nil, false, now)
-}
-
 // EvaluateArgoSyncWindowsWithInherited evaluates project.spec.syncWindows
 // combined with any inherited global AppProjects' spec.syncWindows (as Argo CD
-// merges globalProjects from argocd-cm). When hasUnknownInherited is true
+// merges globalProjects from argocd-cm) using Argo CD's selector (gobwas/glob,
+// positive-only, optional andOperator), 5-field cron schedule, Go duration, and
+// allow/deny/manualSync precedence rules. When hasUnknownInherited is true
 // (e.g. argocd-cm or a matching global AppProject could not be read or parsed),
 // any known active full deny still settles the current verdict with RecheckAt
 // set to when that full deny ceases to hold; all other verdicts fail
-// conservatively to Indeterminate rather than ignoring unknown inherited rules.
+// conservatively (Evaluated=false) rather than ignoring unknown inherited rules.
 func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructured, inherited []*unstructured.Unstructured, hasUnknownInherited bool, now time.Time) SyncWindowStatus {
 	if app == nil || project == nil {
 		return SyncWindowStatus{}
@@ -392,7 +366,7 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 	}
 	if len(rawWindows) == 0 {
 		if hasUnknownInherited {
-			return SyncWindowStatus{Indeterminate: true, Project: projectName}
+			return SyncWindowStatus{Project: projectName}
 		}
 		return SyncWindowStatus{
 			Evaluated:     true,
@@ -472,7 +446,6 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 		}
 		return SyncWindowStatus{
 			Evaluated:            true,
-			Indeterminate:        hasIndeterminate,
 			Project:              projectName,
 			HasMatchingWindows:   true,
 			AutoAllowed:          false,
@@ -485,7 +458,7 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 
 	if len(matched) == 0 {
 		if hasIndeterminate {
-			return SyncWindowStatus{Indeterminate: true, Project: projectName}
+			return SyncWindowStatus{Project: projectName}
 		}
 		return SyncWindowStatus{
 			Evaluated:     true,
@@ -510,7 +483,6 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 			recheckAt := findActiveFullDenyEnd(matched, nowUTC)
 			return SyncWindowStatus{
 				Evaluated:          true,
-				Indeterminate:      true,
 				Project:            projectName,
 				HasMatchingWindows: true,
 				AutoAllowed:        false,
@@ -521,9 +493,8 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 			}
 		}
 		return SyncWindowStatus{
-			Indeterminate: true,
-			Project:       projectName,
-			RecheckAt:     findNextFullDenyStart(matched, nowUTC),
+			Project:   projectName,
+			RecheckAt: findNextFullDenyStart(matched, nowUTC),
 		}
 	}
 

@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GitOpsChange, GitOpsInsight } from '../../../types'
 import { resolveGitOpsIssueSelection } from '../detail-helpers'
-import { GitOpsChangesView } from './GitOpsInsightViews'
+import { GitOpsChangesView, GitOpsIssuesBand } from './GitOpsInsightViews'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -575,5 +575,48 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(wave0Headers[0]).toContain('1 of 2 blocked by')
     expect(wave0Headers[0]).toContain('Job/migrate')
     expect(headers.some((h) => h === 'Generated resources')).toBe(true)
+  })
+
+  it('hides derivative wave-blocker and waiting-wave Missing resource rows under unified SyncWaveBlocked card while preserving unrelated issues and RBAC fallback', async () => {
+    const blockerRef = { group: 'batch', kind: 'Job', namespace: 'shop', name: 'migrate-pre' }
+    const waitingRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web-api' }
+    const unrelatedRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'legacy-worker' }
+    const plan = [
+      { ref: blockerRef, phase: 'PreSync', wave: -1, waveSet: true, order: 0 },
+      { ref: waitingRef, phase: 'Sync', wave: 1, waveSet: true, order: 1, blockedBy: [blockerRef] },
+    ]
+    const resourceIssues = [
+      { severity: 'critical' as const, scope: 'resource' as const, reason: 'Error', message: 'Job migrate-pre is Degraded', refs: [blockerRef] },
+      { severity: 'critical' as const, scope: 'resource' as const, reason: 'ImagePullBackOff', message: 'Job migrate-pre image pull failed', cause: 'Back-off pulling image', refs: [blockerRef] },
+      { severity: 'critical' as const, scope: 'resource' as const, reason: 'Missing', message: 'Deployment web-api is Missing', refs: [waitingRef] },
+      { severity: 'critical' as const, scope: 'resource' as const, reason: 'Degraded', message: 'Deployment legacy-worker is Degraded', refs: [unrelatedRef] },
+    ]
+    const withWave = await mount(
+      <GitOpsIssuesBand
+        plan={plan}
+        issues={[
+          { severity: 'critical', scope: 'operation', reason: 'Failed', message: 'one or more synchronization tasks completed unsuccessfully' },
+          { severity: 'warning', scope: 'operation', reason: 'SyncWaveBlocked', message: '1 resource in wave 1 did not run after PreSync Job migrate-pre failed.', refs: [blockerRef] },
+          ...resourceIssues,
+        ]}
+      />,
+    )
+    expect(withWave.textContent).toContain('PreSync Job migrate-pre failed')
+    expect(withWave.textContent).not.toContain('Job migrate-pre is Degraded')
+    expect(withWave.textContent).toContain('Job migrate-pre image pull failed')
+    expect(withWave.textContent).not.toContain('Deployment web-api is Missing')
+    expect(withWave.textContent).toContain('Deployment legacy-worker is Degraded')
+
+    // When SyncWaveBlocked is withheld (e.g. caller RBAC), per-resource issues remain visible.
+    const withoutWave = await mount(
+      <GitOpsIssuesBand
+        plan={plan}
+        issues={[
+          { severity: 'critical', scope: 'operation', reason: 'Failed', message: 'one or more synchronization tasks completed unsuccessfully' },
+          ...resourceIssues,
+        ]}
+      />,
+    )
+    expect(withoutWave.textContent).toContain('Job migrate-pre is Degraded')
   })
 })
