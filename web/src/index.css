@@ -134,7 +134,7 @@ a,
 label,
 select,
 summary,
-[tabindex]:not([tabindex="-1"]) {
+[tabindex]:not([tabindex="-1"]):not(pre) {
   cursor: pointer;
 }
 

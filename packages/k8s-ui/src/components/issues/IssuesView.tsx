@@ -772,11 +772,23 @@ function Diagnosis({
   onResourceClick?: (ref: IssueResourceRef) => void;
   ResourceLinkIcon: ComponentType<{ className?: string }>;
 }) {
+  const loopExitCode = issue.restart_loop?.last_exit_code;
+  const exitCodeAlreadyInProse =
+    loopExitCode !== undefined &&
+    !source?.cause &&
+    Boolean(issue.cause?.includes(`exit code ${loopExitCode}`));
+  const lastExitMeta = issue.last_terminated_reason
+    ? loopExitCode !== undefined && !exitCodeAlreadyInProse
+      ? `last exit: ${issue.last_terminated_reason} (exit ${loopExitCode})`
+      : `last exit: ${issue.last_terminated_reason}`
+    : loopExitCode !== undefined && !exitCodeAlreadyInProse
+      ? `last exit: exit ${loopExitCode}`
+      : null;
   const crash =
-    issue.restart_count || issue.last_terminated_reason
+    issue.restart_count || lastExitMeta
       ? [
           issue.restart_count ? `${issue.restart_count} restart${issue.restart_count === 1 ? '' : 's'}` : null,
-          issue.last_terminated_reason ? `last exit: ${issue.last_terminated_reason}` : null,
+          lastExitMeta,
           issue.restart_loop?.workload_pods && issue.restart_loop.workload_pods > 1
             ? `${issue.restart_loop.looping_pods} of ${issue.restart_loop.workload_pods} pods looping`
             : null,
@@ -1055,7 +1067,10 @@ function IssueCrashEvidenceSection({
   );
   const alreadyNamedContainer = loopDiagnosisShown && issue.restart_loop?.container === entry.container;
   const alreadyNamedExitCode =
-    alreadyNamedContainer && issue.restart_loop?.last_exit_code === entry.exitCode;
+    alreadyNamedContainer &&
+    entry.exitCode !== undefined &&
+    issue.restart_loop?.last_exit_code === entry.exitCode &&
+    Boolean(issue.cause?.includes(`exit code ${entry.exitCode}`));
   const containerLabel = isSidecar
     ? `sidecar container ${entry.container}`
     : isInit

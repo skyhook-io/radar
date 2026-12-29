@@ -515,6 +515,41 @@ describe('IssuesView expanded crash-log evidence', () => {
     expect(overriddenHeading).toContain('container vllm')
     expect(overriddenHeading).toContain('exit 1')
 
+    // StartError diagnoses do not state an exit code in WHAT'S WRONG, so keep
+    // exit N visible in both the meta line and the crash-log eyebrow.
+    const startErrorIssue: Issue = {
+      ...baseIssue,
+      cause: 'container "vllm" keeps failing to start (StartError): the runtime could not start its process.',
+      last_terminated_reason: 'StartError',
+      restart_loop: {
+        container: 'vllm',
+        restart_count: 5,
+        last_exit_code: 128,
+        last_reason: 'StartError',
+      },
+    }
+    const startErrorExpansion: IssueExpansion = {
+      ...expansion,
+      crashEvidence:
+        expansion.crashEvidence?.status === 'ok'
+          ? {
+              ...expansion.crashEvidence,
+              entry: { ...expansion.crashEvidence.entry, exitCode: 128 },
+            }
+          : expansion.crashEvidence,
+    }
+    const startErrorRow = mount(
+      <IssueRow
+        issue={startErrorIssue}
+        open={true}
+        onToggle={() => {}}
+        expandedIssue={startErrorExpansion}
+      />,
+    )
+    expect(startErrorRow.host.textContent).toContain('last exit: StartError (exit 128)')
+    const startErrorHeading = startErrorRow.host.querySelector('[data-crash-evidence]')?.parentElement?.querySelector('h4')?.textContent ?? ''
+    expect(startErrorHeading).toContain('exit 128')
+
     act(() => {
       root.render(
         <IssuesView

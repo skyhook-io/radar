@@ -415,12 +415,30 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 	}
 	if rec.signal == "" {
 		for _, k := range diagSignalKeys {
-			if s, ok := decodeJSONString(obj[k]); ok && s != "" {
+			raw := obj[k]
+			if s, ok := decodeJSONString(raw); ok && s != "" {
 				rec.signal = strings.TrimSpace(s)
+				break
+			}
+			if n, ok := decodeJSONIntSignal(raw); ok {
+				rec.signal = n
 				break
 			}
 		}
 	}
+}
+
+func decodeJSONIntSignal(raw json.RawMessage) (string, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || len(trimmed) > 3 {
+		return "", false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < '0' || trimmed[i] > '9' {
+			return "", false
+		}
+	}
+	return trimmed, true
 }
 
 func decodeJSONText(raw json.RawMessage) string {

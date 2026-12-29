@@ -785,6 +785,96 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 			t.Fatalf("recovered panic was downgraded below WARN: %q", got.CrashLine)
 		}
 	})
+
+	t.Run("truncated cascade with non-OS substantive cause beats bare failed services", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			detail string
+		}{
+			{"invalid config", "invalid ring config"},
+			{"x509 tls", "x509: certificate signed by unknown authority"},
+			{"deadline exceeded", "context deadline exceeded"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := strings.Join([]string{
+					`level=error msg="module failed" module=server err="failed to start server, because it depends on module ring, which has failed: ` + tc.detail + `"`,
+					`ERROR: error running application: failed services`,
+				}, "\n")
+				if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, tc.detail) {
+					t.Fatalf("got %q, want cascade carrying %q over bare failed services", got.CrashLine, tc.detail)
+				}
+			})
+		}
+	})
+
+	t.Run("unparsed JSON error object, extra reason key, and multiline non-stack failed services are not demoted", func(t *testing.T) {
+		cases := []struct {
+			name string
+			line string
+			want string
+		}{
+			{
+				"non-string JSON error object with SIGTERM msg",
+				`{"level":"error","msg":"received SIGTERM","error":{"code":"WAL_CORRUPT"}}`,
+				"WAL_CORRUPT",
+			},
+			{
+				"extra reason field with generic exiting msg",
+				`level=error msg="exiting" reason="invalid license"`,
+				"invalid license",
+			},
+			{
+				"multiline failed services with concrete detail line",
+				"level=error msg=\"error running application\" err=\"failed services\\ninvalid tenant configuration\"",
+				"invalid tenant configuration",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := strings.Join([]string{
+					`level=warn msg="earlier warning"`,
+					`level=error msg="earlier non-fatal cache miss"`,
+					tc.line,
+				}, "\n")
+				if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, tc.want) {
+					t.Fatalf("got %q, want concrete error containing %q", got.CrashLine, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("klog header, numeric JSON signal, interrupt, and shutting-down teardown err demote cleanly without matching bare numbers", func(t *testing.T) {
+		demoteCases := []struct {
+			name string
+			line string
+		}{
+			{"klog SIGTERM warning", `W1229 15:25:06.334 1 main.go:55] caught SIGTERM`},
+			{"numeric JSON signal 15", `{"level":"warn","msg":"received signal","signal":15}`},
+			{"shutting down on interrupt", `WARN: shutting down on interrupt`},
+			{"structured generic msg with teardown err", `{"level":"error","msg":"shutting down","err":"received SIGTERM"}`},
+		}
+		for _, tc := range demoteCases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := strings.Join([]string{
+					`level=warn msg="upstream health check failed: 503 Service Unavailable"`,
+					tc.line,
+				}, "\n")
+				if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, "503 Service Unavailable") {
+					t.Fatalf("got %q, want earlier substantive warning instead of %s", got.CrashLine, tc.name)
+				}
+			})
+		}
+
+		// Bare number without "signal" must not be misclassified as teardown.
+		rawBareNum := strings.Join([]string{
+			`level=warn msg="earlier advisory"`,
+			`level=error msg="stopping after 2"`,
+		}, "\n")
+		if got := AnalyzeLogs(rawBareNum); !strings.Contains(got.CrashLine, "stopping after 2") {
+			t.Fatalf("bare numeric message was wrongly demoted as teardown: %q", got.CrashLine)
+		}
+	})
 }
 
 func BenchmarkAnalyzeLogs_1000LinesJSON(b *testing.B) {

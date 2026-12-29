@@ -67,7 +67,7 @@ export function CardSection({
               </span>
             ) : null}
           </h4>
-          {action ? <div className="shrink-0">{action}</div> : null}
+          {action ? <div className="ml-auto shrink-0">{action}</div> : null}
         </div>
         {children}
       </div>
