@@ -324,6 +324,12 @@ export interface InvestigationRankingRow {
   name: string;
   cpu: string;
   memory: string;
+  /** A node figure's share of allocatable, which node rankings are ordered by. */
+  cpuShare?: string;
+  memoryShare?: string;
+  /** Pods on the node without a limit, which its summed limits leave out. */
+  cpuUnlimited?: string;
+  memoryUnlimited?: string;
   cpuLimit?: string;
   memoryLimit?: string;
   restarts?: number;

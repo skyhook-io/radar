@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
+import { GitOpsDetailTabBar } from './GitOpsDetailHeader'
 import { GitOpsDetailLayout, type GitOpsDetailLayoutProps } from './GitOpsDetailLayout'
 
 const noop = () => {}
@@ -152,6 +153,26 @@ describe('GitOpsDetailLayout', () => {
     expect(none).not.toContain('changed outside Flux')
     expect(flux({})).toContain('>Outside Flux<')
     expect(flux({ count: 1, attention: 1 })).toContain('1 object changed outside Flux')
+  })
+
+  it('renders GitOpsDetailTabBar as an underlined tablist matching DetailShell tabs', () => {
+    const html = renderToString(
+      <GitOpsDetailTabBar
+        ariaLabel="Detail view"
+        tabs={[
+          { id: 'clusters', label: 'Clusters', count: 3 },
+          { id: 'yaml', label: 'YAML' },
+        ]}
+        activeTab="clusters"
+        onTabChange={noop}
+        center={<span>Summary</span>}
+        right={<button type="button">Explain</button>}
+      />,
+    )
+    expect(html).toContain('aria-selected="false"')
+    expect(html).not.toContain('aria-pressed')
+    expect(html).not.toContain('<nav')
+    expect(html).toContain('focus-visible:ring-accent')
   })
 
   it('renders the Topology, Resources and Activity tabs as an underlined tablist', () => {

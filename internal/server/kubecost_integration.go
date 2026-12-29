@@ -15,7 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	internalopencost "github.com/skyhook-io/radar/internal/opencost"
 	"github.com/skyhook-io/radar/internal/portforward"
-	"github.com/skyhook-io/radar/pkg/urlutil"
+	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 )
 
 type kubecostServiceRef struct {
@@ -26,6 +26,7 @@ type kubecostServiceRef struct {
 }
 
 type costSourceApplyResponse struct {
+	// Source is the selected backend, even for an Automatic request.
 	Source    string              `json:"source"`
 	Address   string              `json:"address,omitempty"`
 	Service   *kubecostServiceRef `json:"service,omitempty"`
@@ -51,6 +52,8 @@ func (s *Server) handleApplyCostSource(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusConflict, "Cost source is configured from the environment — edit the deployment to change it.")
 		return
 	}
+	// PUT replaces the URL and cluster filter. Only an omitted API key
+	// preserves its saved value. An empty key explicitly removes it.
 	var body struct {
 		Source    string  `json:"source"`
 		URL       string  `json:"url"`
@@ -77,13 +80,30 @@ func (s *Server) handleApplyCostSource(w http.ResponseWriter, r *http.Request) {
 	if body.APIKey != nil {
 		apiKey = *body.APIKey
 		apiKeyContext = ""
-	} else if apiKey != "" && !sameServerOrigin(rawURL, previous.KubecostURL) {
-		apiKey = ""
-		apiKeyContext = ""
+	} else if apiKey != "" && !sameIntegrationOrigin(rawURL, previous.KubecostURL) {
+		s.writeError(w, http.StatusBadRequest,
+			"Changing or clearing the Kubecost URL requires replacing or removing the saved API key. To keep a key bound to a server, send its URL unchanged. In Settings → Cost, select Automatic or Kubecost to edit the key.")
+		return
 	}
-	if apiKey != "" && rawURL == "" && apiKeyContext == "" {
-		apiKeyContext = conn.ContextName()
-	} else if rawURL != "" {
+	// A switch to OpenCost metrics can leave an inactive legacy key alone.
+	// An explicitly submitted key always needs a destination.
+	credential := pkgopencost.Connection{URL: rawURL, APIKey: apiKey}
+	if err := credential.Validate(); err != nil {
+		switch {
+		case !errors.Is(err, pkgopencost.ErrAPIKeyRequiresURL):
+			message := err.Error()
+			if source == internalopencost.SourcePrometheus {
+				message += ". In Settings → Cost, select Automatic or Kubecost to replace or remove the key."
+			}
+			s.writeError(w, http.StatusBadRequest, message)
+			return
+		case body.APIKey != nil || source != internalopencost.SourcePrometheus:
+			s.writeError(w, http.StatusBadRequest,
+				"A Kubecost API key requires an explicit Aggregator URL. In Settings → Cost, select Automatic or Kubecost to enter the trusted URL or remove the key.")
+			return
+		}
+	}
+	if rawURL != "" {
 		apiKeyContext = ""
 	}
 	clusterID := strings.TrimSpace(body.ClusterID)
@@ -163,15 +183,6 @@ func (s *Server) handleApplyCostSource(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func sameServerOrigin(a, b string) bool {
-	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
-		return strings.TrimSpace(a) == strings.TrimSpace(b)
-	}
-	left, leftOK := urlutil.NormalizeOrigin(a)
-	right, rightOK := urlutil.NormalizeOrigin(b)
-	return leftOK && rightOK && left == right
-}
-
 func kubecostConnectionGuidance(err error, apiKeySet bool) string {
 	message := strings.ToLower(err.Error())
 	switch {
@@ -184,8 +195,10 @@ func kubecostConnectionGuidance(err error, apiKeySet bool) string {
 			return "Kubecost requires authentication — add a service-account API key or use the deployment's intended internal API endpoint."
 		}
 		return "Kubecost rejected the API key — check the service-account key or use the deployment's intended API endpoint."
+	case errors.Is(err, pkgopencost.ErrAPIKeyRequiresURL):
+		return "Kubecost API key requires an explicit Aggregator URL — enter the trusted Kubecost Aggregator URL, or remove the API key to use credential-free discovery."
 	case errors.Is(err, internalopencost.ErrKubecostContextMismatch):
-		return "The configured Kubecost cluster ID or local API key is not bound to the current kubeconfig context — clear or update it in Settings."
+		return "The configured Kubecost cluster ID is not bound to the current kubeconfig context — clear or update it in Settings."
 	case errors.Is(err, internalopencost.ErrKubecostClusterID):
 		return "Kubecost cluster ID could not be determined — enter the CLUSTER_ID configured on this cluster's FinOps Agent."
 	case errors.Is(err, internalopencost.ErrKubecostNoData):
@@ -193,6 +206,6 @@ func kubecostConnectionGuidance(err error, apiKeySet bool) string {
 	case strings.Contains(message, "access to services") || strings.Contains(message, "no active kubecost"):
 		return "Kubecost could not be auto-discovered — enter the central Aggregator URL manually."
 	default:
-		return "Kubecost Aggregator is unreachable or did not return its allocation API — check the URL, network path, and authentication."
+		return "Kubecost Aggregator is unreachable or did not return its allocation API — check the URL, network path, and authentication. Enter the final URL directly if the server redirects to a different scheme, host or port."
 	}
 }

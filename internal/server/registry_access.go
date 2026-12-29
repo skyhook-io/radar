@@ -8,6 +8,7 @@ import (
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -15,8 +16,10 @@ import (
 // into mounted handlers (such as MCP) that enforce the same registry credential
 // and network-guard policy as REST.
 type WorkloadSourcePolicy struct {
-	AuthEnabled    bool
-	SharedListener bool
+	RequiresIdentity bool
+	CollectFacts     resourceactions.FactsCollector
+	AuthEnabled      bool
+	SharedListener   bool
 }
 
 type workloadSourcePolicyKey struct{}
@@ -37,8 +40,10 @@ func (s *Server) wrapMCPHandler(h http.Handler) http.Handler {
 	wrapped := s.refreshIntegrationProfiles(h)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := WithWorkloadSourcePolicy(r.Context(), WorkloadSourcePolicy{
-			AuthEnabled:    s.authConfig.Enabled(),
-			SharedListener: s.sharedListener() || cloud.IsAuthenticatedTunnelRequest(r.Context()),
+			AuthEnabled:      s.authConfig.Enabled(),
+			RequiresIdentity: s.requiresAuthenticatedIdentity(r),
+			CollectFacts:     s.previewFactsCollector(r),
+			SharedListener:   s.sharedListener() || cloud.IsAuthenticatedTunnelRequest(r.Context()),
 		})
 		wrapped.ServeHTTP(w, r.WithContext(ctx))
 	})

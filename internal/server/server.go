@@ -71,7 +71,9 @@ import (
 	"github.com/skyhook-io/radar/internal/vulnerabilities"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/conditions"
+	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/hpadiag"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/ownership"
@@ -79,6 +81,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/rbac"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	topology "github.com/skyhook-io/radar/pkg/topology"
@@ -93,6 +96,7 @@ type Server struct {
 	// advisory read (tests).
 	gpuFleetSnapshot        func(context.Context) (prometheuspkg.GPUFleetSnapshot, error)
 	router                  *chi.Mux
+	tunnelHandler           http.Handler
 	broadcaster             *SSEBroadcaster
 	portForwards            *PortForwardManager
 	execSessions            *execSessionManager
@@ -450,20 +454,34 @@ func (s *Server) applyAdmissionEffect(event k8s.AdmissionEvent, recordLastContex
 }
 
 func (s *Server) setupRoutes() {
+	root := s.router
+	if k8s.RemoteClusterConfigured() {
+		// The hosting cluster probes the pod. Only the Hub gets routes
+		// backed by the target cluster, including detailed diagnostics.
+		s.router.With(s.protectUnauthenticatedHost, s.requireSameOrigin).Get("/api/health", s.handleRemoteProbe)
+		root = chi.NewRouter()
+		s.tunnelHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !cloud.IsAuthenticatedTunnelRequest(r.Context()) {
+				http.NotFound(w, r)
+				return
+			}
+			root.ServeHTTP(w, r)
+		})
+	}
 	if s.basePath != "" {
 		if s.mcpOAuth != nil {
-			s.mountMCPOAuthMetadata(s.router, s.basePath)
+			s.mountMCPOAuthMetadata(root, s.basePath)
 		}
 		appRouter := chi.NewRouter()
 		s.setupAppRoutes(appRouter)
-		s.router.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		root.Get("/", func(w http.ResponseWriter, r *http.Request) {
 			s.hintRootRequestUnderBasePath()
 			http.Redirect(w, r, s.basePath+"/"+querySuffix(r), http.StatusFound)
 		})
-		s.router.Mount(s.basePath, s.basePathHandler(appRouter))
+		root.Mount(s.basePath, s.basePathHandler(appRouter))
 		return
 	}
-	s.setupAppRoutes(s.router)
+	s.setupAppRoutes(root)
 }
 
 // basePathHandler adapts the prefixed public URL space to the app router, which
@@ -614,6 +632,9 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 		// Outside the 60s timeout group because a large upload over a slow
 		// cluster link takes longer.
 		s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/files/upload", resourceactions.ActionPodUploadFile, s.bindWrite(s.handlePodFileUpload))
+		// A save is two execs (re-read, then write); it carries its own bound,
+		// podFileEditTimeout, like the upload beside it.
+		s.bindAction(r, http.MethodPut, "/pods/{namespace}/{name}/files/content", resourceactions.ActionPodEditFile, s.bindWrite(s.handlePodFileEdit))
 		r.Get("/workloads/{kind}/{namespace}/{name}/logs/stream", s.handleWorkloadLogsStream)
 		r.Get("/cnpg/clusters/{namespace}/{name}/logs/stream", s.handleCNPGClusterLogsStream)
 		// AI investigation event stream via SSE — long-lived; lives outside the
@@ -677,6 +698,8 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Post("/cloud/install/dismiss", s.handleCloudInstallDismiss)
 			r.Get("/cloud/connect/self", s.handleCloudConnectSelf)
 			r.Get("/topology", s.handleTopology)
+			r.Get("/architecture", s.handleArchitecture)
+			r.Get("/architecture/endpoints", s.handleArchitectureEndpoints)
 			r.Get("/gitops/capabilities/{kind}/{namespace}/{name}", s.handleGitOpsCapabilities)
 			r.Get("/gitops/tree/{kind}/{namespace}/{name}", s.handleGitOpsTree)
 			r.Get("/gitops/destination/{kind}/{namespace}/{name}", s.handleGitOpsDestination)
@@ -766,10 +789,15 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// POST: creates a DeleteBackupRequest, the way Velero deletes a backup.
 			s.bindAction(r, http.MethodPost, "/velero/backups/{namespace}/{name}/delete", resourceactions.ActionVeleroBackupDelete, s.bindWrite(s.handleVeleroDeleteBackup))
 			r.Get("/velero/backups/{namespace}/{name}/deletion", s.handleVeleroBackupDeletion)
+			// Bound, unlike the tab's reads: a schedule names its backups alike in
+			// every cluster, and a saved file outlives the tab that asked for it.
+			s.bindActions(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/log/download", resourceactions.VeleroRunArtifactActionIDs("log"), s.bindWrite(s.handleVeleroRunLogDownload))
 			r.Get("/gpus/workspace", s.handleGPUsWorkspace)
+			r.Get("/gpus/fleet-summary", s.handleGPUsFleetSummary)
 			r.Get("/gpus/devices", s.handleGPUsDevices)
 			r.Get("/gpus/workloads", s.handleGPUsWorkloads)
 			r.Get("/gpus/advisories", s.handleGPUsAdvisories)
+			r.Get("/gpus/telemetry", s.handleGPUsTelemetry)
 
 			r.Get("/namespaces", s.handleNamespaces)
 			r.Get("/api-resources", s.handleAPIResources)
@@ -865,10 +893,12 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/environment/reveal", resourceactions.ActionPodRevealEnvironment, s.handleRevealPodEnvironment)
 
 			r.Get("/services/{namespace}/{name}/endpointslices", s.handleServiceEndpointSlices)
+			r.Get("/gateways/{namespace}/{name}/routes", s.handleGatewayRoutes)
 
 			// Pod debug (ephemeral container)
 			r.Get("/pods/{namespace}/{name}/debug-access", s.bindWrite(s.handlePodDebugAccess))
 			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/debug", resourceactions.ActionPodDebug, s.execWrite(s.handleCreateDebugContainer))
+			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/debug/stop", resourceactions.ActionPodDebugStop, s.execWrite(s.handleStopDebugContainer))
 
 			// Node debug (privileged debug pod)
 			s.bindAction(r, http.MethodPost, "/nodes/{name}/debug", resourceactions.ActionNodeDebug, s.execWrite(s.handleNodeDebug))
@@ -939,6 +969,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/workloads/{kind}/{namespace}/{name}/history", s.handleWorkloadHistory)
 			r.Get("/workloads/{kind}/{namespace}/{name}/pods", s.handleWorkloadPods)
 			r.Get("/workloads/{kind}/{namespace}/{name}/source", s.handleWorkloadSource)
+			r.Get("/workloads/managed-health", s.handleManagedHealth)
 			r.Get("/jobsets/{namespace}/{name}/resources", s.handleJobSetResources)
 			r.Get("/jobsets/{namespace}/{name}/logs", s.handleJobSetLogs)
 			r.Get("/kueue/admission/{kind}/{namespace}/{name}", s.handleKueueAdmission)
@@ -1002,6 +1033,8 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/rollouts/{namespace}/{name}/capabilities", s.handleRolloutCapabilities)
 			r.Get("/rollouts/{namespace}/{name}/analysisruns", s.handleRolloutAnalysisRuns)
 			s.bindActions(r, http.MethodPost, "/rollouts/{namespace}/{name}/{action}", resourceactions.Default().FamilyActionIDs(resourceactions.FamilyRolloutDelivery), s.bindWrite(s.handleRolloutOperation))
+
+			r.Get("/sveltos/destinations", s.handleSveltosDestinations)
 
 			// ArgoCD routes
 			r.Get("/argo/destinations", s.handleArgoDestinations)
@@ -1103,6 +1136,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Put("/integrations/connections", s.handleUpdateLocalConnection)
 			r.Get("/integrations/openobserve", s.handleOpenObserveSetupView)
 			r.Delete("/integrations/openobserve", s.handleOpenObserveRemoveAll)
+			r.Get("/integrations/openobserve/links", s.handleOpenObserveLinks)
 			r.Post("/integrations/openobserve/setup", s.handleOpenObserveSetup)
 			r.Delete("/integrations/openobserve/cluster", s.handleOpenObserveRemoveCluster)
 
@@ -1466,7 +1500,7 @@ func (s *Server) StartWithReady(ready chan<- struct{}) error {
 		close(ready)
 	}
 
-	return http.Serve(ln, localTCPHandler(s.router, cloudManagedPage(cloud.CurrentJoinStatus, s.cloudConnectCfg.frontendLookup(), s.cloudConnectCfg.cloudManagedLink(), s.staticFS)))
+	return http.Serve(ln, localTCPHandler(s.router, cloudManagedPage(cloud.CurrentJoinStatus, s.cloudConnectCfg.hubName(), s.cloudConnectCfg.frontendLookup(), s.cloudConnectCfg.cloudManagedLink(), s.staticFS)))
 }
 
 // listenPreferringPort binds port, or with fallback set and port taken, an
@@ -1492,7 +1526,7 @@ func shouldWarnUnauthenticatedListener(listenAddress string, authEnabled bool) b
 // could reach the ClusterIP Service could spoof the Hub's forwarded identity
 // headers and use Radar as a Kubernetes impersonation deputy.
 func localTCPHandler(next, cloudManaged http.Handler) http.Handler {
-	if !cloud.Mode() {
+	if !cloud.Mode() && !k8s.RemoteClusterConfigured() {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1552,6 +1586,9 @@ func (s *Server) SetSaveFileStreamFunc(fn func(defaultFilename string, r io.Read
 // tunnel and httptest. In Cloud mode, Start exposes only the health-only wrapper
 // on the ordinary TCP listener.
 func (s *Server) Handler() http.Handler {
+	if s.tunnelHandler != nil {
+		return s.tunnelHandler
+	}
 	return s.router
 }
 
@@ -1583,13 +1620,20 @@ func (s *Server) Stop() {
 
 // Handlers
 
+func cacheHealth(cache *k8s.ResourceCache) string {
+	if cache == nil {
+		return "degraded"
+	}
+	return "healthy"
+}
+
+func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, map[string]string{"status": cacheHealth(k8s.BoundOrCurrent(r.Context()).ResourceCache())})
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	conn := k8s.BoundOrCurrent(r.Context())
 	cache := conn.ResourceCache()
-	status := "healthy"
-	if cache == nil {
-		status = "degraded"
-	}
 
 	// Timeline store status is informational only and doesn't affect overall status.
 	var timelineStats map[string]any
@@ -1627,7 +1671,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.writeJSON(w, map[string]any{
-		"status":        status,
+		"status":        cacheHealth(cache),
 		"resourceCount": cache.GetResourceCount(),
 		"timeline":      timelineStats,
 		"runtime":       runtimeStats,
@@ -1658,12 +1702,16 @@ func (s *Server) handleClusterInfo(w http.ResponseWriter, r *http.Request) {
 // an older binary simply lacks it.
 func advertisedFeatures() k8s.FeatureCapabilities {
 	return k8s.FeatureCapabilities{
+		Architecture:                 true,
+		ArchitectureSignals:          true,
+		ArchitectureEndpoints:        true,
 		ApplicationEvidence:          true,
 		DatadogAgentPresence:         true,
 		DatadogRightsizing:           true,
 		SealedSecretsController:      true,
 		TraefikRoutes:                true,
 		SealedSecretsCert:            true,
+		SveltosInventory:             true,
 		ResourceReadCoverage:         true,
 		SearchCoverage:               true,
 		SearchEventContent:           true,
@@ -1680,6 +1728,8 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ResourceActiveChaos:          true,
 		IssueCorrelation:             true,
 		PodDebugAccess:               true,
+		PodDebugProfiles:             true,
+		PodDebugStop:                 true,
 		PodEnvironment:               true,
 		PolicyResource:               true,
 		WorkloadHistory:              true,
@@ -1699,7 +1749,9 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ResourceActions:              true,
 		VeleroRunVolumes:             true,
 		VeleroRunArtifacts:           true,
+		VeleroLogDownload:            true,
 		ServiceEndpointSlices:        true,
+		GatewayRoutes:                true,
 		TrafficRecords:               true,
 		GitOpsWriteEvidence:          true,
 		GitOpsActionCapabilities:     true,
@@ -1721,6 +1773,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		KueueQueueWorkloads:          true,
 		CapacityKueueAdmission:       true,
 		PodFileUpload:                true,
+		PodFileEdit:                  true,
 		Vulnerabilities:              true,
 		VulnerabilitiesExport:        true,
 		RuntimeAdvisoryChecks:        true,
@@ -1730,18 +1783,29 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		WorkflowStop:                 true,
 		AgentSandboxWorkspace:        true,
 		WorkflowTemplateSubmit:       true,
+		KedaPause:                    true,
 
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
+		ManagedWorkloadHealth:        true,
+		ManagedWorkloadHealthSveltos: true,
+		SveltosDestinations:          true,
+		OpenObserveLinks:             true,
 		ConstrainedImpersonation:     true,
 		ResourceDeleteAccess:         true,
 		NodeAllocatedResources:       true,
+		TopNodesCoverage:             true,
+		NodeLimits:                   true,
 		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
 		GPUAdvisoryFleet:             true,
 		GitOpsOutsideChanges:         true,
 		GitOpsFieldWriters:           true,
+		GPUHistory:                   true,
+		GPUFleetTelemetry:            true,
+		GPUTelemetrySort:             true,
+		ServingMetrics:               true,
 	}
 }
 
@@ -1762,7 +1826,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		caps = &k8s.Capabilities{HelmWriteUnavailable: true}
 	} else if user := auth.UserFromContext(r.Context()); user != nil {
 		// When auth is enabled, check capabilities for the specific user
-		caps, err = k8s.CheckCapabilitiesForUser(r.Context(), user.Username, user.Groups)
+		caps, err = k8s.CheckCapabilitiesForUser(r.Context(), user)
 	} else {
 		caps, err = k8s.CheckCapabilities(r.Context())
 	}
@@ -1790,13 +1854,18 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.Features = advertisedFeatures()
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,
-		Actions:         s.resourceActionEngine().ActionIDs(),
+		Actions:         s.offeredResourceActionIDs(r),
 	}
-	// handlePodFileUpload refuses in Radar Cloud; hide the control to match.
+	// handlePodFileUpload and handlePodFileEdit refuse in Radar Cloud; hide
+	// the controls to match.
 	caps.Features.PodFileUpload = !cloudMode()
+	caps.Features.PodFileEdit = !cloudMode()
 	caps.SubstrateLocalConnection = s.substrateLocal()
 	caps.AuthEnabled = s.authConfig.Enabled()
 	caps.ConfigManagement = s.configManagement()
+	if s.nodeDebugNeedsSignIn() {
+		caps.NodeDebug = new(bool)
+	}
 	status, _ := s.localTerminalUnavailable(r)
 	caps.LocalTerminal = status == 0
 	caps.LocalShell = "posix"
@@ -1814,7 +1883,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	if ns := r.URL.Query().Get("namespace"); ns != "" && connected {
 		var nsCaps *k8s.NamespaceCapabilities
 		if user := auth.UserFromContext(r.Context()); user != nil {
-			nsCaps, err = k8s.CheckNamespaceCapabilitiesForUser(r.Context(), user.Username, user.Groups, ns)
+			nsCaps, err = k8s.CheckNamespaceCapabilitiesForUser(r.Context(), user, ns)
 		} else {
 			nsCaps, err = k8s.CheckNamespaceCapabilities(r.Context(), ns)
 		}
@@ -1828,6 +1897,14 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			if nsCaps.Errors != (k8s.NamespaceCapabilityErrors{}) {
 				caps.ChecksIncomplete = true
 			}
+		}
+	}
+
+	if ns := r.URL.Query().Get("namespace"); ns != "" {
+		if _, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), ns, "get", "", "secrets", "", ""); refused {
+			caps.Secrets, caps.SecretsUpdate, caps.NamespaceProtected = false, false, true
+			caps.Exec, caps.PodExecUID, caps.PodDebug, caps.HelmWrite = false, false, false, false
+			caps.WorkloadWrites = k8s.WorkloadWritePermissions{}
 		}
 	}
 
@@ -2122,6 +2199,10 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 	if user == nil || s.permCache == nil {
 		return true, true
 	}
+	// Blocked namespaces refuse these whatever Kubernetes allows.
+	if _, refused := k8s.BlockedRefusal(user, namespace, verb, group, resource, "", ""); refused {
+		return false, true
+	}
 	perms := k8s.PermissionCacheFor(ctx, s.permCache).Get(user.Username, user.Groups)
 	// Keyed by connection generation, not context name: a reconnect under the
 	// same name can reach a different cluster, and the review must run on the
@@ -2156,6 +2237,10 @@ func canReadUserSARWith(ctx context.Context, client *kubernetes.Clientset, user 
 		// serving from the cache.
 		log.Printf("[auth] canReadUserSAR: K8s client unavailable, denying %s on %s/%s for %s", k8s.SanitizeForLog(verb), k8s.SanitizeForLog(group), k8s.SanitizeForLog(resource), k8s.SanitizeForLog(user.Username))
 		return false, false
+	}
+	// Blocked namespaces refuse these whatever Kubernetes allows.
+	if _, refused := k8s.BlockedRefusal(user, namespace, verb, group, resource, "", ""); refused {
+		return false, true
 	}
 	allowed, err := auth.SubjectCanI(ctx, client, user.Username, user.Groups, namespace, group, resource, verb)
 	if err != nil {
@@ -2235,28 +2320,37 @@ func (s *Server) deniedClusterScopedTopoKinds(r *http.Request) map[topology.Node
 	return deny
 }
 
+func (s *Server) authorizedNamespacedTopoTuples(r *http.Request, tuples []topology.SARTuple, group, resource string) map[topology.SARTuple]bool {
+	allowed := map[topology.SARTuple]bool{}
+	if len(tuples) == 0 {
+		return allowed
+	}
+	if s.canRead(r, group, resource, "", "list") {
+		// A cluster-wide grant doesn't reach protected namespaces.
+		protected := k8s.BlockedSecretNamespaces(auth.UserFromContext(r.Context()), group, resource)
+		for _, tuple := range tuples {
+			if !slices.Contains(protected, tuple.Namespace) {
+				allowed[tuple] = true
+			}
+		}
+		return allowed
+	}
+	namespaces := make([]string, 0, len(tuples))
+	for _, tuple := range tuples {
+		namespaces = append(namespaces, tuple.Namespace)
+	}
+	for _, ns := range s.filterNamespacesByCanRead(r, group, resource, "list", namespaces) {
+		allowed[topology.SARTuple{Group: group, Resource: resource, Namespace: ns}] = true
+	}
+	return allowed
+}
+
 func (s *Server) applyClusterScopedTopologyRBAC(r *http.Request, topo *topology.Topology) {
 	if topo == nil {
 		return
 	}
-	allowedSecrets := map[topology.SARTuple]bool{}
-	tuples := topo.SecretRBACTuples()
-	if len(tuples) > 0 {
-		if s.canRead(r, "", "secrets", "", "list") {
-			for _, tuple := range tuples {
-				allowedSecrets[tuple] = true
-			}
-		} else {
-			namespaces := make([]string, 0, len(tuples))
-			for _, tuple := range tuples {
-				namespaces = append(namespaces, tuple.Namespace)
-			}
-			for _, ns := range s.filterNamespacesByCanRead(r, "", "secrets", "list", namespaces) {
-				allowedSecrets[topology.SARTuple{Resource: "secrets", Namespace: ns}] = true
-			}
-		}
-	}
-	topo.StripSecretsExcept(allowedSecrets)
+	topo.StripSecretsExcept(s.authorizedNamespacedTopoTuples(r, topo.SecretRBACTuples(), "", "secrets"))
+	topo.StripKueueWorkloadsExcept(s.authorizedNamespacedTopoTuples(r, topo.KueueWorkloadRBACTuples(), kueueGroup, "workloads"))
 	if deny := s.deniedClusterScopedTopoKinds(r); len(deny) > 0 {
 		topo.StripNodeKinds(deny)
 	}
@@ -2327,13 +2421,9 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, map[string]any{"nodes": []any{}, "edges": []any{}})
 		return
 	}
-	viewMode := r.URL.Query().Get("view")
-
+	// Legacy ?view=traffic bookmarks fall through to the default resources view.
 	opts := topology.DefaultBuildOptions()
 	opts.Namespaces = namespaces
-	if viewMode == "traffic" {
-		opts.ViewMode = topology.ViewModeTraffic
-	}
 	if r.URL.Query().Get("policyEffect") == "true" {
 		opts.ShowPolicyEffect = true
 	}
@@ -2641,11 +2731,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		if !s.checkResourceListSize(w, len(list.rows), limit, target, list.gaps) {
 			return
 		}
-		var result any = list.rows
-		if includeSummary {
-			result = applySummaryStrip(result)
-		}
-		s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage)
+		s.writeResourceList(w, r, cache, tableMode, kind, group, list.rows, coverage, includeSummary)
 		return
 	}
 	if liveSecretRead(r, kind, group) {
@@ -3028,7 +3114,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
-	s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage)
+	s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage, false)
 }
 
 // normalizeKind converts K8s kind names to lowercase for case-insensitive matching
@@ -3174,12 +3260,50 @@ func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter, r *http.Reques
 	return false
 }
 
-func hpaDiagnosisFor(resource any) *hpadiag.Diagnosis {
+func hpaDiagnosisFor(ctx context.Context, cache *k8s.ResourceCache, resource any) *hpadiag.Diagnosis {
 	hpa, ok := resource.(*autoscalingv2.HorizontalPodAutoscaler)
 	if !ok {
 		return nil
 	}
-	return hpadiag.Analyze(hpa)
+	spec, source := hpaPodSpec(ctx, cache, hpa)
+	return hpadiag.AnalyzeWithPodSpec(hpa, spec, source)
+}
+
+// hpaPodSpec is the pod spec an HPA's metrics are compared with: the scale
+// target's newest live pod, as the controller reads requests from pods, or the
+// target's template when there is none. Both are read from the cache in the
+// HPA's own namespace, which the caller was admitted to. Nil for other target
+// kinds, while that pod is being resized, or when the target or its pods can't
+// be read.
+func hpaPodSpec(ctx context.Context, cache *k8s.ResourceCache, hpa *autoscalingv2.HorizontalPodAutoscaler) (*corev1.PodSpec, hpadiag.SpecSource) {
+	target, ok := configrefs.HPAScaleTarget(hpa)
+	if !ok || target.Ref.Group != "apps" || !slices.Contains([]string{"Deployment", "StatefulSet", "ReplicaSet"}, target.Ref.Kind) {
+		return nil, ""
+	}
+	kind, name := target.Ref.Kind, target.Ref.Name
+	var newest *corev1.Pod
+	pods, err := k8s.WorkloadPods(ctx, cache, kind, hpa.Namespace, name)
+	if err != nil {
+		return nil, ""
+	}
+	for _, p := range pods {
+		live := p.DeletionTimestamp == nil && p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed
+		if live && (newest == nil || p.CreationTimestamp.After(newest.CreationTimestamp.Time)) {
+			newest = p
+		}
+	}
+	if newest != nil {
+		if k8s.PodHasResizeSignal(newest) {
+			// The spec already has the new limit; the container may still run with the old one.
+			return nil, ""
+		}
+		return &newest.Spec, hpadiag.SpecFromPod
+	}
+	if kind == "ReplicaSet" {
+		// The cache strips resources from the template of one scaled to zero.
+		return nil, ""
+	}
+	return k8s.WorkloadTemplateSpec(cache, kind, hpa.Namespace, name), hpadiag.SpecFromTemplate
 }
 
 func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
@@ -3335,14 +3459,15 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		if !objectOnly {
 			read.Relationships = s.relationshipsFor(r, resource)
 			read.RelatedFindings = issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
-			read.HPADiagnosis = hpaDiagnosisFor(resource)
+			read.HPADiagnosis = hpaDiagnosisFor(r.Context(), cache, resource)
 		}
+		out := s.resourceReadResponseFor(r, read)
 		if readCache(conn) != cache {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 			return
 		}
 
-		s.writeJSON(w, s.resourceReadResponseFor(r, read))
+		s.writeJSON(w, out)
 		return
 	}
 
@@ -3583,7 +3708,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		RelatedFindings: issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
 		Resource:        resource,
 		Relationships:   s.relationshipsFor(r, resource),
-		HPADiagnosis:    hpaDiagnosisFor(resource),
+		HPADiagnosis:    hpaDiagnosisFor(r.Context(), cache, resource),
 	}
 
 	if secret, ok := resource.(*corev1.Secret); ok {
@@ -3591,11 +3716,12 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		response.Resource = withoutSecretValues(secret)
 	}
 
+	out := s.resourceReadResponseFor(r, response)
 	if readCache(conn) != cache {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
-	s.writeJSON(w, s.resourceReadResponseFor(r, response))
+	s.writeJSON(w, out)
 }
 
 // servedSecret returns a cached Secret as it may be served: without values
@@ -4124,90 +4250,9 @@ func (s *Server) handleTopPods(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, result)
 }
 
-// handleTopNodes returns the latest metrics for all nodes (bulk endpoint for table view)
-func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnected(w) {
-		return
-	}
-	if !s.canRead(r, "", "nodes", "", "list") {
-		s.writeJSON(w, []k8s.TopNodeMetrics{})
-		return
-	}
-
-	conn := k8s.BoundOrCurrent(r.Context())
-	// Build metrics lookup (may be empty if metrics-server is unavailable)
-	metricsMap := make(map[string]*k8s.TopNodeMetrics)
-	if store := conn.MetricsHistory(); store != nil {
-		raw := store.GetAllNodeMetricsLatest()
-		for i := range raw {
-			metricsMap[raw[i].Name] = &raw[i]
-		}
-	}
-
-	// Count running pods per node
-	cache := conn.ResourceCache()
-	podCounts := make(map[string]int)
-	if cache != nil {
-		if podLister := cache.Pods(); podLister != nil {
-			pods, err := podLister.List(labels.Everything())
-			if err != nil {
-				log.Printf("[metrics] Failed to list pods for node pod counts: %v", err)
-			} else {
-				for _, pod := range pods {
-					if pod.Spec.NodeName != "" && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
-						podCounts[pod.Spec.NodeName]++
-					}
-				}
-			}
-		}
-	}
-
-	// List all nodes from cache
-	var nodes []*corev1.Node
-	if cache != nil {
-		if nodeLister := cache.Nodes(); nodeLister != nil {
-			var err error
-			nodes, err = nodeLister.List(labels.Everything())
-			if err != nil {
-				log.Printf("[metrics] Failed to list nodes: %v", err)
-				s.writeError(w, http.StatusInternalServerError, "Failed to list nodes")
-				return
-			}
-		}
-	}
-	if len(nodes) == 0 {
-		s.writeJSON(w, []k8s.TopNodeMetrics{})
-		return
-	}
-
-	result := make([]k8s.TopNodeMetrics, 0, len(nodes))
-	for _, node := range nodes {
-		entry := k8s.TopNodeMetrics{Name: node.Name}
-
-		if m, ok := metricsMap[node.Name]; ok {
-			entry.CPU = m.CPU
-			entry.Memory = m.Memory
-			entry.ObservedAt = m.ObservedAt
-		}
-
-		entry.PodCount = podCounts[node.Name]
-
-		if cpu := node.Status.Allocatable[corev1.ResourceCPU]; !cpu.IsZero() {
-			entry.CPUAllocatable = cpu.MilliValue() * 1000000 // millicores to nanocores
-		}
-		if mem := node.Status.Allocatable[corev1.ResourceMemory]; !mem.IsZero() {
-			entry.MemoryAllocatable = mem.Value()
-		}
-
-		result = append(result, entry)
-	}
-
-	s.writeJSON(w, result)
-}
-
 // handleTopResources returns ranked live metrics for agents and compact
 // diagnostics. It is intentionally separate from /metrics/top/{pods,nodes},
-// which back UI tables and preserve their unsorted array shape.
+// which back UI tables and answer unsorted.
 func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
@@ -4234,6 +4279,8 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		cache := readCache(conn)
+		opts.AllPodsVisible = cache != nil && s.planNodePodRead(r, cache).Certainty == capacityapi.CertaintyExact
 		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
@@ -5364,6 +5411,10 @@ func (s *Server) handleCAPIClusterKubeconfig(w http.ResponseWriter, r *http.Requ
 
 	// CAPI stores workload cluster kubeconfig in a Secret named "{cluster-name}-kubeconfig"
 	secretName := name + "-kubeconfig"
+	if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), ns, "get", "", "secrets", "", secretName); refused {
+		s.writeError(w, http.StatusForbidden, msg)
+		return
+	}
 	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
 		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
 		return
@@ -5430,6 +5481,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusBadRequest, "cannot connect to a workload cluster: this Radar reads one remote cluster, set at startup")
 		return
 	}
+	if k8s.UserTokenServerSet() {
+		s.writeError(w, http.StatusBadRequest, k8s.ErrUserTokenServerPinsContext.Error())
+		return
+	}
 
 	client, managementBinding := s.getClientSafetySnapshotForRequest(r)
 	if client == nil {
@@ -5446,6 +5501,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 
 	// Fetch the kubeconfig Secret
 	secretName := name + "-kubeconfig"
+	if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), ns, "get", "", "secrets", "", secretName); refused {
+		s.writeError(w, http.StatusForbidden, msg)
+		return
+	}
 	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
 		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
 		return
@@ -5566,6 +5625,40 @@ func normalizeNilSlice(data any) any {
 const jsonResponseRetainedCap = 16 << 20
 
 var jsonResponseBuffers = make(chan *bytes.Buffer, 4)
+
+// writeRedactedJSON hides the secrets in data, as MCP does in every result.
+// keep is that of redaction.RedactJSON.
+func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any, keep ...string) {
+	// One item of a list at a time, as a copy of a whole list can be large.
+	items, isList := data.([]any)
+	if !isList {
+		items = []any{normalizeNilSlice(data)}
+	}
+	var out bytes.Buffer
+	if isList {
+		out.WriteByte('[')
+	}
+	for i, item := range items {
+		raw, err := json.Marshal(item)
+		if err != nil {
+			log.Printf("Failed to encode JSON response: %v", err)
+			s.writeError(w, http.StatusInternalServerError, "failed to encode the response")
+			return
+		}
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		out.Write(redaction.RedactJSON(raw, keep...))
+	}
+	if isList {
+		out.WriteByte(']')
+	}
+	out.WriteByte('\n')
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := w.Write(out.Bytes()); err != nil {
+		log.Printf("Failed to write JSON response: %v", err)
+	}
+}
 
 func (s *Server) writeJSON(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -6270,15 +6363,18 @@ type configResponse struct {
 	PrometheusHeadersManaged bool     `json:"prometheusHeadersManaged"`
 	PrometheusURLFromFlag    bool     `json:"prometheusUrlFromFlag"`
 	// ArgoCDTokenSet tells the UI a token is configured without exposing it.
-	ArgoCDTokenSet     bool   `json:"argoCdTokenSet,omitempty"`
-	KubecostAPIKeySet  bool   `json:"kubecostApiKeySet,omitempty"`
-	KubecostEnvManaged bool   `json:"kubecostEnvManaged,omitempty"`
-	KubecostEnvError   string `json:"kubecostEnvError,omitempty"`
+	ArgoCDTokenSet    bool `json:"argoCdTokenSet,omitempty"`
+	KubecostAPIKeySet bool `json:"kubecostApiKeySet,omitempty"`
+	// Any cost environment override, including the source alone, owns cost settings.
+	KubecostEnvManaged bool `json:"kubecostEnvManaged,omitempty"`
+	// In local mode this also describes invalid saved cost settings.
+	KubecostEnvError string `json:"kubecostEnvError,omitempty"`
 	// ArgoCDEnvManaged marks the integration as provisioned from the environment
-	// (RADAR_ARGOCD_TOKEN / _TOKEN_FILE) — the UI renders it read-only, since the
+	// (RADAR_ARGOCD_TOKEN, RADAR_ARGOCD_TOKEN_FILE or RADAR_ARGOCD_URL) — the UI renders it read-only, since the
 	// PUT handler refuses changes to a declaratively-configured integration.
 	ArgoCDEnvManaged bool `json:"argoCdEnvManaged,omitempty"`
-	// ArgoCDEnvError is set when environment provisioning was attempted but failed
+	// ArgoCDEnvError also reports saved profile errors in local mode.
+	// For operator settings it reports an environment provisioning failure
 	// (bad token file, invalid URL, …) — the read-only card shows the reason so a
 	// misconfigured declarative credential isn't invisible behind one startup log.
 	ArgoCDEnvError string `json:"argoCdEnvError,omitempty"`

@@ -220,6 +220,16 @@ func TestRejectedSecretPreviewDoesNotEchoSensitiveError(t *testing.T) {
 		t.Fatalf("Secret error was not fail-closed: %q", doc.Error)
 	}
 
+	existing := rejectedPreviewDocument(
+		yamlPreviewDocument{Kind: "Secret", Name: "credentials"},
+		"kind: Secret\ndata:\n  password: c2VjcmV0\n",
+		fmt.Errorf("failed to create resource: %w", apierrors.NewAlreadyExists(schema.GroupResource{Resource: "secrets"}, "credentials")),
+		"create",
+	)
+	if existing.Status != "rejected" || existing.Error != "A Secret with this name already exists." {
+		t.Fatalf("existing Secret = %q %q, want rejected with the reason", existing.Status, existing.Error)
+	}
+
 	malformed := rejectedPreviewDocument(
 		yamlPreviewDocument{},
 		"kind: Secret\nstringData: plain-text-secret: broken\n",

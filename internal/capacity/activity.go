@@ -23,8 +23,9 @@ type ActivityRecord struct {
 	Episode capacityapi.ActivityEpisode
 	MaxSeq  int64
 
-	terminalAt         *time.Time
-	terminalReasonCode string
+	terminalAt               *time.Time
+	terminalReasonCode       string
+	startedFromRepeatedEvent bool
 }
 
 type activityClassification struct {
@@ -110,24 +111,36 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 		activityType := classification.activityType
 		state := classification.state
 		uid := event.UID
+		resourceKey := activityResourceKey(event)
 		if uid == "" {
-			uid = uidByResource[activityResourceKey(event)]
+			uid = uidByResource[resourceKey]
 		}
-		correlationKey := activityCorrelationKey(event, uid, activityType, state)
+		ambiguous := uid == "" && ambiguousUID[resourceKey]
+		correlationKey := activityCorrelationKey(event, uid, classification, ambiguous)
 		record := records[correlationKey]
 		startedAt := activityEventStart(event, activityType, state)
+		repeated := isRepeatedK8sEvent(event)
 		if record == nil {
 			episode := capacityapi.NewActivityEpisode()
 			episode.ID = stableActivityID(correlationKey)
 			episode.Type = activityType
 			episode.State = state
 			episode.StartedAt = startedAt
-			record = &ActivityRecord{Episode: episode}
+			record = &ActivityRecord{
+				Episode:                  episode,
+				startedFromRepeatedEvent: repeated,
+			}
 			records[correlationKey] = record
 		}
 		attachActivitySubjects(&record.Episode, event, uid)
 		if startedAt.Before(record.Episode.StartedAt) {
 			record.Episode.StartedAt = startedAt
+			record.startedFromRepeatedEvent = repeated
+		} else if startedAt.Equal(record.Episode.StartedAt) && repeated {
+			// A repeated K8s Event carries LastTimestamp rather than FirstTimestamp,
+			// so if any repeated event ties for the earliest timestamp the true start
+			// is earlier and unknown.
+			record.startedFromRepeatedEvent = true
 		}
 		if state == capacityapi.ActivityCompleted || state == capacityapi.ActivityFailed {
 			// Failed→completed stays allowed — recovery IS the provisioning
@@ -144,6 +157,18 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 				record.terminalAt = &terminalAt
 				record.terminalReasonCode = classification.reasonCode
 			}
+		} else if activityType == capacityapi.ActivityTermination &&
+			state == capacityapi.ActivityOpen &&
+			record.Episode.State == capacityapi.ActivityFailed {
+			// A later direct open termination signal (e.g. AwaitingVolumeDetachment
+			// or TerminationGracePeriodExpiring after FailedTermination) means the
+			// subject is still actively terminating; reopen from failed while
+			// preserving the earlier failure in Evidence. Completed terminations
+			// are never reopened.
+			record.Episode.State = state
+			record.Episode.Type = activityType
+			record.terminalAt = nil
+			record.terminalReasonCode = ""
 		} else if activityStateRank(state) > activityStateRank(record.Episode.State) {
 			record.Episode.State = state
 			record.Episode.Type = activityType
@@ -213,21 +238,25 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 
 	result := make([]ActivityRecord, 0, len(records))
 	for _, record := range records {
-		sort.Slice(record.Episode.Evidence, func(i, j int) bool {
-			left, right := record.Episode.Evidence[i], record.Episode.Evidence[j]
-			if !left.At.Equal(right.At) {
-				return left.At.Before(right.At)
-			}
-			return left.ReasonCode < right.ReasonCode
+		// Preserve input (Timestamp, Seq, ID) order on equal timestamps so
+		// PrimaryReasonCode reflects the final sequence state (e.g. an open
+		// signal that reopened a failure within the same second).
+		sort.SliceStable(record.Episode.Evidence, func(i, j int) bool {
+			return record.Episode.Evidence[i].At.Before(record.Episode.Evidence[j].At)
 		})
 		if record.terminalAt != nil {
 			endedAt := *record.terminalAt
 			record.Episode.EndedAt = &endedAt
-			duration := endedAt.Sub(record.Episode.StartedAt).Seconds()
-			if duration < 0 {
-				duration = 0
+			// Repeated Kubernetes Events carry LastTimestamp rather than FirstTimestamp,
+			// so a termination episode whose earliest evidence is a repeated Event cannot
+			// report an accurate total drain/termination duration.
+			if !(record.Episode.Type == capacityapi.ActivityTermination && record.startedFromRepeatedEvent) {
+				duration := endedAt.Sub(record.Episode.StartedAt).Seconds()
+				if duration < 0 {
+					duration = 0
+				}
+				record.Episode.DurationSeconds = &duration
 			}
-			record.Episode.DurationSeconds = &duration
 		}
 		if record.terminalReasonCode != "" {
 			record.Episode.PrimaryReasonCode = record.terminalReasonCode
@@ -489,7 +518,10 @@ var karpenterEventClassifications = func() map[string]activityClassification {
 		"InstanceTerminating":         directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_terminating"),
 		"InstanceUnhealthy":           directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_unhealthy"),
 
-		"FailedDraining":                 directActivity(capacityapi.ActivityTermination, capacityapi.ActivityFailed, "draining_failed"),
+		// Karpenter emits FailedDraining continuously on a Node while pods are
+		// still draining — it reflects active drain progress rather than a
+		// terminal failure.
+		"FailedDraining":                 directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "draining_failed"),
 		"FailedTermination":              directActivity(capacityapi.ActivityTermination, capacityapi.ActivityFailed, "termination_failed"),
 		"TerminationGracePeriodExpiring": directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "grace_period_expiring"),
 		// An open termination wait — the node cannot finish terminating until its
@@ -621,9 +653,25 @@ func activityResourceIdentity(event timeline.TimelineEvent, uid string) capacity
 	}
 }
 
-func activityCorrelationKey(event timeline.TimelineEvent, uid string, activityType capacityapi.ActivityType, state capacityapi.ActivityState) string {
+func isRepeatedK8sEvent(event timeline.TimelineEvent) bool {
+	return event.Source == timeline.SourceK8sEvent && event.Count > 1
+}
+
+func activityCorrelationKey(event timeline.TimelineEvent, uid string, classification activityClassification, ambiguous bool) string {
+	activityType := classification.activityType
+	state := classification.state
 	if !activityAttemptScoped(activityType, state) {
 		return provisionCorrelationKey(event, uid)
+	}
+	// Only fold direct termination lifecycle evidence with an unambiguous subject
+	// identity; inferred substring matches and UID-less events on reused names
+	// stay attempt-scoped so they cannot pollute a real deletion's start time or
+	// merge across incarnations.
+	if activityType == capacityapi.ActivityTermination &&
+		event.Kind != karpenter.NodePoolKind &&
+		classification.relationship == capacityapi.EvidenceDirect &&
+		!ambiguous {
+		return terminationCorrelationKey(event, uid)
 	}
 	identity := uid
 	if identity == "" {
@@ -652,8 +700,21 @@ func provisionCorrelationKey(event timeline.TimelineEvent, uid string) string {
 	return string(capacityapi.ActivityProvision) + "\x00" + identity
 }
 
+// terminationCorrelationKey folds a single NodeClaim's or Node's termination
+// lifecycle (e.g. TerminationGracePeriodExpiring, AwaitingVolumeDetachment,
+// FailedDraining, and the final deletion) into one episode so deletion closes
+// open termination evidence instead of leaving a phantom in-progress row.
+func terminationCorrelationKey(event timeline.TimelineEvent, uid string) string {
+	identity := uid
+	if identity == "" {
+		identity = activityResourceKey(event)
+	}
+	return string(capacityapi.ActivityTermination) + "\x00" + identity
+}
+
 func activityResourceKey(event timeline.TimelineEvent) string {
-	return event.APIVersion + "\x00" + event.Kind + "\x00" + activitySubjectNamespace(event) + "\x00" + event.Name
+	group := schema.FromAPIVersionAndKind(event.APIVersion, event.Kind).Group
+	return group + "\x00" + event.Kind + "\x00" + activitySubjectNamespace(event) + "\x00" + event.Name
 }
 
 func activitySubjectNamespace(event timeline.TimelineEvent) string {

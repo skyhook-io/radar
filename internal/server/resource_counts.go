@@ -198,6 +198,8 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 			if failure = noAccessFailure(failure, countTarget(authz.gaps, clusterScoped), accessCheckFailed); failure.code == readreason.UserPermissionCheckFailed {
 				markUnavailable(kl.CountKey())
 				reasons[kl.CountKey()] = string(failure.code)
+			} else if failure.code == readreason.RadarNamespaceProtected {
+				markForbidden(kl.CountKey(), "blocked-in-radar")
 			} else {
 				markForbidden(kl.CountKey(), reasonRBACDenied)
 			}
@@ -384,18 +386,16 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 				// kind: an ExposedSecretReport quotes the leaked credential.
 				var denied []string
 				if crd.namespaced && k8s.RequiresExactNamespaceAccess(crd.gvr) {
-					readable, all, complete := trivyAccess.scope(crd.gvr, namespaces)
+					readable, deniedNamespaces, complete := trivyAccess.scope(crd.gvr, namespaces)
 					switch {
 					case !complete:
 						markUnavailable(key)
 						continue
-					case !all && len(readable) == 0:
+					case len(readable) == 0 && len(deniedNamespaces) > 0:
 						markForbidden(key, reasonRBACDenied)
 						continue
-					case !all:
-						denied = slices.DeleteFunc(slices.Clone(namespaces), func(ns string) bool { return slices.Contains(readable, ns) })
-						target = readable
 					}
+					denied, target = deniedNamespaces, readable
 				}
 				inventory := readplan.ForInventory(readplan.Dynamic(observations, crd.gvr, target, !crd.namespaced), target, requestTarget.explicit, !crd.namespaced)
 				read := inventory.Namespaces

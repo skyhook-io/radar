@@ -493,7 +493,10 @@ func evaluateGPUDevice(dev GPUDeviceTelemetry, cache *k8s.ResourceCache, now tim
 	if dev.Pod != nil {
 		if pod := cachedPod(cache, dev.Pod.Namespace, dev.Pod.Name); pod != nil {
 			in.LivePodUID = string(pod.UID)
-			in.Serving = servingPod(pod)
+			if in.Serving = servingPod(pod); !in.Serving {
+				selected, known := cache.SelectedByInferencePool(pod)
+				in.Serving, in.ServingUnknown = selected, !known
+			}
 			created = pod.CreationTimestamp.Time
 			// A claim's device can be shared with other Pods or partitioned
 			// through opaque driver config, which the readings never show.

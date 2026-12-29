@@ -1,15 +1,20 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/logsafe"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // agentLogFields is the fixed shape of the agent-context log line emitted
@@ -135,12 +140,21 @@ func logToolCall[In any](
 			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m", name)
 		} else {
 			loggedInput := any(input)
-			if deletion, ok := loggedInput.(deleteResourceInput); ok {
-				deletion.Confirm = ""
-				loggedInput = deletion
+			// Manifests and patch bodies can carry Secret values and other
+			// credentials; the target and flags are enough to follow a write.
+			switch in := loggedInput.(type) {
+			case deleteResourceInput:
+				in.Confirm = ""
+				loggedInput = in
+			case applyResourceInput:
+				in.YAML = appliedTargets(in)
+				loggedInput = in
+			case patchResourceInput:
+				in.Patch = fmt.Sprintf("[%d bytes]", len(in.Patch))
+				loggedInput = in
 			}
 			args, _ := json.Marshal(loggedInput)
-			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m %s", name, string(args))
+			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m %s", name, redaction.RedactToolArgs(args))
 		}
 
 		start := time.Now()
@@ -159,9 +173,9 @@ func logToolCall[In any](
 		} else if toolErr != nil && sensitive {
 			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[31mERROR\033[0m (%s)", name, dur.Round(time.Millisecond))
 		} else if toolErr != nil {
-			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[31mERROR\033[0m (%s) %v", name, dur.Round(time.Millisecond), toolErr)
+			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[31mERROR\033[0m (%s) %v", name, dur.Round(time.Millisecond), redaction.RedactKnownSecrets(toolErr.Error()))
 			if cause := collectorCause(err); cause != nil {
-				log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m collector response: %v", name, cause)
+				log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m collector response: %s", name, redaction.RedactKnownSecrets(cause.Error()))
 			}
 		} else {
 			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[32mOK\033[0m (%s)", name, dur.Round(time.Millisecond))
@@ -185,4 +199,25 @@ func logToolCall[In any](
 
 		return result, extra, err
 	}
+}
+
+// appliedTargets names what an apply_resource call targets, one Kind
+// namespace/name per document, without the manifest itself.
+func appliedTargets(in applyResourceInput) string {
+	docs := k8s.SplitYAMLDocuments(strings.TrimSpace(in.YAML))
+	targets := make([]string, 0, len(docs))
+	for _, doc := range docs {
+		obj := applyDocDesiredObject(doc)
+		if obj == nil {
+			targets = append(targets, "unparseable document")
+			continue
+		}
+		// The namespace argument overrides the document's, as the apply does.
+		name := obj.GetName()
+		if ns := cmp.Or(in.Namespace, obj.GetNamespace()); ns != "" {
+			name = ns + "/" + name
+		}
+		targets = append(targets, obj.GetKind()+" "+name)
+	}
+	return fmt.Sprintf("[%d bytes: %s]", len(in.YAML), strings.Join(targets, ", "))
 }

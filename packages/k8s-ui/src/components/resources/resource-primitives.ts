@@ -162,8 +162,13 @@ export function parseColumnFilterExcludes(filtersParam: string | null): Record<s
   return Object.assign(Object.create(null) as Record<string, boolean>, Object.fromEntries(excludes))
 }
 
+/** The parts of a `filters` param that name no column or no value, such as a cut-off link's last one. */
+export function unreadableColumnFilters(filtersParam: string | null): string[] {
+  return (filtersParam ?? '').split('|').filter((pair) => pair.trim() && !parseColumnFilterPair(pair))
+}
+
 /** The Resources list's own filter params in the URL (the kind is in the path, `apiGroup` beside it). */
-export const RESOURCE_LIST_FILTER_PARAMS = ['search', 'regex', 'filters', 'problems', 'labels', 'ownerKind', 'ownerName', 'showInactive'] as const
+export const RESOURCE_LIST_FILTER_PARAMS = ['search', 'regex', 'filters', 'problems', 'labels', 'ownerGroup', 'ownerKind', 'ownerName', 'ownerNamespace', 'showInactive'] as const
 
 /** The per-kind filters in a query string: what a kind switch resets or restores. */
 export function kindFiltersFromSearch(search: string | undefined) {
@@ -206,16 +211,19 @@ export function cronToHuman(cron: string): string {
   if (!cron) return '-'
   const parts = cron.split(' ')
   if (parts.length !== 5) return cron
-  const [minute, hour, dayOfMonth, month, dayOfWeek] = parts
+  // The Quartz "?" means "*" in any field, as in pkg/cronsched.
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = parts.map(p => (p === '?' ? '*' : p))
+  // A literal time is a plain number: a list, range or step ("1,13", "9-17",
+  // "9/2") is several times, so those shapes fall through to the raw cron.
+  const literal = (v: string, max: number) => /^\d{1,2}$/.test(v) && Number(v) <= max
   if (minute === '0' && hour === '0' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') return 'Daily at midnight'
   if (minute === '0' && hour.startsWith('*/') && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
     const interval = hour.slice(2)
     return interval === '1' ? 'Every hour' : `Every ${interval} hours`
   }
-  if (minute === '0' && hour !== '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') return `Daily at ${hour}:00`
   // Exclude step-minute ("*/N") so it falls through to the interval branch
   // ("Every N minutes"); a literal minute like "30" reads "Every hour at :30".
-  if (minute !== '*' && !minute.startsWith('*/') && hour === '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
+  if (literal(minute, 59) && hour === '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
     return `Every hour at :${minute.padStart(2, '0')}`
   }
   if (minute === '*' && hour === '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') return 'Every minute'
@@ -227,21 +235,11 @@ export function cronToHuman(cron: string): string {
     const interval = minute.slice(2)
     return interval === '1' ? 'Every minute' : `Every ${interval} minutes`
   }
-  // Weekday phrasing needs a literal hour:minute — a wildcard/step in either field
-  // (e.g. "*/5 * * * 1-5") would render "Weekdays at *:*/5", so let it fall to raw.
-  if (
-    (dayOfWeek === '1-5' || dayOfWeek === 'MON-FRI') &&
-    hour !== '*' && !hour.startsWith('*/') &&
-    minute !== '*' && !minute.startsWith('*/')
-  ) {
-    return `Weekdays at ${hour}:${minute.padStart(2, '0')}`
-  }
-  // A literal time on every day, or on one day of the week. Literal means a
-  // plain number: a list or range ("1,13", "9-17") is not one time.
-  const literal = (v: string, max: number) => /^\d{1,2}$/.test(v) && Number(v) <= max
+  // A literal time on every day, on weekdays, or on one day of the week.
   if (literal(minute, 59) && literal(hour, 23) && dayOfMonth === '*' && month === '*') {
     const at = `${hour}:${minute.padStart(2, '0')}`
     if (dayOfWeek === '*') return `Daily at ${at}`
+    if (dayOfWeek === '1-5' || dayOfWeek === 'MON-FRI') return `Weekdays at ${at}`
     const day = CRON_WEEKDAYS[dayOfWeek.toUpperCase()]
     if (day) return `Weekly on ${day} at ${at}`
   }

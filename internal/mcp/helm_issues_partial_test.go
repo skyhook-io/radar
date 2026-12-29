@@ -54,7 +54,7 @@ func TestIssuesToolSaysWhichNamespacesHelmWasNotCheckedIn(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if strings.Contains(r.URL.Path, "/namespaces/team-a/") {
+		if strings.Contains(r.URL.Path, "/namespaces/team-a/") || r.URL.Path == "/api/v1/secrets" {
 			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"SecretList","items":[]}`)
 			return
 		}
@@ -96,5 +96,16 @@ func TestIssuesToolSaysWhichNamespacesHelmWasNotCheckedIn(t *testing.T) {
 	want := []map[string]any{{"source": "helm", "reason": "caller_access_denied", "namespaces": []any{"team-b"}}}
 	if !reflect.DeepEqual(helmEntries, want) {
 		t.Fatalf("helm unchecked = %v, want %v", helmEntries, want)
+	}
+
+	t.Cleanup(k8s.SetTestProtectedNamespace(storage.URL, "team-b"))
+	all := &pkgauth.UserPermissions{}
+	all.SetCanI("list", "", "secrets", "", true)
+	seedTestPermCache("owner", nil, all)
+	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), getPermCache()).Set("owner", nil, all)
+	ctx = pkgauth.ContextWithUser(t.Context(), &pkgauth.User{Username: "owner"})
+	_, unread, err := helmRecentChangesForContext(ctx, getChangesInput{}, time.Hour)
+	if err != nil || !reflect.DeepEqual(unread, []string{"team-b"}) {
+		t.Fatalf("Helm history unread = %v, err = %v", unread, err)
 	}
 }

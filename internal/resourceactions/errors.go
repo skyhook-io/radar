@@ -6,9 +6,11 @@ import (
 	"net/http"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/gitops"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
@@ -230,6 +232,11 @@ func ClassifyPreconditionedWriteError(err error, targetDesc string) *Error {
 	// API server rejected the write before persistence.
 	if apierrors.IsUnexpectedServerError(err) {
 		return ErrDispatchUnknown("write outcome is unknown; inspect "+targetDesc+" before retrying", err)
+	}
+	// Admission refusals usually arrive as 403, like a missing permission.
+	var admission *gitops.AdmissionDenied
+	if errors.As(gitops.ClassifyPermissionError(err, "patch", schema.GroupVersionResource{}, "", ""), &admission) {
+		return ErrActionNotApplicable("An admission webhook or policy rejected the change for "+targetDesc, err)
 	}
 	switch {
 	case apierrors.IsNotFound(err):

@@ -569,9 +569,10 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 		case entry := <-logCh:
 			key := entry.Pod + "/" + entry.Container
 			cursor := cursors[key]
-			if cursor != nil && !cursor.Admit(entry) {
+			if !cursor.Admit(entry) {
 				continue
 			}
+			cursor.Redact(&entry)
 			sendSSEEvent(w, flusher, "log", entry)
 
 		case result := <-resultCh:
@@ -707,6 +708,7 @@ func shouldWaitForPodsInLogStream(kind string, metadata workloadLogMetadata) boo
 // A clean EOF returns true. Node notices return their error instead of being
 // emitted as application output. Failed opens, reads and cancellations return
 // false so they cannot certify a successful read of a completed container.
+// What it sends is not redacted yet: see StreamCursor.Redact.
 func streamPodLogs(ctx context.Context, client kubernetes.Interface, namespace, podName string, opts corev1.PodLogOptions, follow int, logCh chan<- podlogs.Entry, onOpen func()) (bool, error) {
 	containerName := opts.Container
 	stream, err := client.CoreV1().Pods(namespace).GetLogs(podName, &opts).Stream(ctx)
@@ -977,7 +979,7 @@ func (s *Server) getWorkloadRuns(ctx context.Context, kind, namespace, name stri
 		}
 		runs = append(runs, run)
 	case "workflow", "workflows":
-		workflow, err := cache.GetDynamicWithGroup(ctx, "Workflow", namespace, name, "argoproj.io")
+		workflow, err := cache.GetDynamicWithGroupCached(ctx, "Workflow", namespace, name, "argoproj.io")
 		if err != nil {
 			return nil, workloadParentGetError("workflow", namespace, name, err)
 		}
@@ -1248,13 +1250,14 @@ func listJobRuns(cache *k8s.ResourceCache, namespaces []string) ([]*batchv1.Job,
 	return out, nil
 }
 
+// listWorkflowRuns returns cached objects; callers must not modify them.
 func listWorkflowRuns(ctx context.Context, cache *k8s.ResourceCache, namespaces []string) ([]*unstructured.Unstructured, error) {
 	if len(namespaces) == 0 {
-		return cache.ListDynamicWithGroup(ctx, "Workflow", "", "argoproj.io")
+		return cache.ListDynamicReadOnlyWithGroup(ctx, "Workflow", "", "argoproj.io")
 	}
 	var out []*unstructured.Unstructured
 	for _, ns := range namespaces {
-		items, err := cache.ListDynamicWithGroup(ctx, "Workflow", ns, "argoproj.io")
+		items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Workflow", ns, "argoproj.io")
 		if err != nil {
 			return nil, err
 		}
@@ -1462,10 +1465,8 @@ func workflowLauncher(workflow *unstructured.Unstructured) *WorkloadRunResourceR
 }
 
 func applyWorkflowPodCounts(run *WorkloadRun, workflow *unstructured.Unstructured) {
-	nodes, found, _ := unstructured.NestedMap(workflow.Object, "status", "nodes")
-	if !found {
-		return
-	}
+	raw, _, _ := unstructured.NestedFieldNoCopy(workflow.Object, "status", "nodes")
+	nodes, _ := raw.(map[string]any)
 	for _, raw := range nodes {
 		node, ok := raw.(map[string]any)
 		if !ok {
@@ -1606,7 +1607,7 @@ func (s *Server) describeWorkflowLogEmpty(ctx context.Context, namespace, name s
 	if cache == nil {
 		return metadata
 	}
-	workflow, err := cache.GetDynamicWithGroup(ctx, "Workflow", namespace, name, "argoproj.io")
+	workflow, err := cache.GetDynamicWithGroupCached(ctx, "Workflow", namespace, name, "argoproj.io")
 	if err != nil {
 		return metadata
 	}

@@ -104,7 +104,7 @@ func TestIntegrationReadBaselineCatalogCoverage(t *testing.T) {
 		"infrastructure.cluster.x-k8s.io/azuremachines", "infrastructure.cluster.x-k8s.io/azuremachinetemplates",
 		"infrastructure.cluster.x-k8s.io/gcpmachines", "infrastructure.cluster.x-k8s.io/gcpmachinetemplates",
 		"traefik.containo.us/serverstransporttcps",
-		"external-secrets.io/secretstores", "external-secrets.io/clustersecretstores",
+		"external-secrets.io/secretstores", "external-secrets.io/clustersecretstores", "external-secrets.io/pushsecrets",
 		"keda.sh/triggerauthentications", "keda.sh/clustertriggerauthentications", "kyverno.io/updaterequests",
 		"bootstrap.cluster.x-k8s.io/kubeadmconfigs", "bootstrap.cluster.x-k8s.io/kubeadmconfigtemplates",
 		"controlplane.cluster.x-k8s.io/kubeadmcontrolplanes", "kubernetes.crossplane.io/objects",

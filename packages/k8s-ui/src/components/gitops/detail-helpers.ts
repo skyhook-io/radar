@@ -1,4 +1,5 @@
 import { argoApplicationSetConditionsToGitOpsStatus, argoStatusToGitOpsStatus, fluxConditionsToGitOpsStatus, type FluxCondition, type GitOpsStatus } from '../../types/gitops'
+import type { GitOpsChange, GitOpsInsightRef, GitOpsIssue } from '../../types/gitops-insights'
 import type { GitOpsResourceTree } from '../../types/gitops-tree'
 import { formatCompactAge } from '../../utils/format'
 import { apiVersionToGroup } from '../../utils/navigation'
@@ -43,12 +44,75 @@ export function formatGitOpsDestination(server: string | undefined, namespace: s
   return namespace ? `${host}, Namespace: ${namespace}` : host
 }
 
-// gitOpsInsightChangeKey produces the stable string GitOpsChangesView
-// matches against to scroll-and-highlight a row when the user clicks an
-// issue alert in IssuesBand. Kept here so both pages key their focus
-// state identically.
+// gitOpsInsightChangeKey produces the legacy 3-part key (without API group)
+// retained for callers whose refs omit group.
 export function gitOpsInsightChangeKey(ref: { kind: string; namespace?: string; name: string }): string {
   return `${ref.kind}/${ref.namespace || ''}/${ref.name}`
+}
+
+// gitOpsInsightResourceKey produces the group-aware key so same-named
+// resources from distinct API groups never collide in plan or focus lookups.
+export function gitOpsInsightResourceKey(ref: { group?: string; kind: string; namespace?: string; name: string }): string {
+  return `${ref.group || ''}/${ref.kind}/${ref.namespace || ''}/${ref.name}`
+}
+
+export type GitOpsIssueSelectResolution =
+  | { kind: 'focus-change'; focusKey: string }
+  | { kind: 'open-resource'; ref: GitOpsInsightRef }
+  | { kind: 'show-changes' }
+
+// resolveGitOpsIssueSelection maps a clicked issue in GitOpsIssuesBand to a
+// safe UI navigation target:
+//   - Prefer focusing a matching row in the Resources table, honoring API group
+//     when authoritative (explicitly populated or SyncWaveBlocked, where empty
+//     group denotes the core API group).
+//   - Operation-error refs parsed from controller text omit namespace; retry
+//     matching by kind + name before assuming the resource is absent so clicks
+//     focus the namespaced row instead of opening an empty-namespace drawer.
+//   - Fall back to opening the resource drawer directly only for operation-only
+//     refs with complete identity (explicit namespace, or SyncWaveBlocked whose
+//     refs come directly from syncResult).
+export function resolveGitOpsIssueSelection(
+  issue: Pick<GitOpsIssue, 'reason' | 'refs'> & { scope?: GitOpsIssue['scope'] },
+  changes: ReadonlyArray<Pick<GitOpsChange, 'ref'>>,
+): GitOpsIssueSelectResolution | null {
+  const ref = issue.refs?.[0]
+  if (!ref) return null
+  const hasGroup = ref.group !== undefined && ref.group !== ''
+  const groupAuthoritative = hasGroup || issue.reason === 'SyncWaveBlocked' || issue.scope === 'resource'
+  const hasNamespace = !!ref.namespace
+
+  const exactMatches = changes.filter((c) =>
+    c.ref.kind === ref.kind &&
+    c.ref.name === ref.name &&
+    (c.ref.namespace || '') === (ref.namespace || '') &&
+    (!groupAuthoritative || (c.ref.group || '') === (ref.group || '')),
+  )
+  if (exactMatches.length === 1) {
+    return { kind: 'focus-change', focusKey: gitOpsInsightResourceKey(exactMatches[0]!.ref) }
+  }
+  if (exactMatches.length > 1) {
+    return { kind: 'show-changes' }
+  }
+
+  if (!hasNamespace) {
+    const looseMatches = changes.filter((c) =>
+      c.ref.kind === ref.kind &&
+      c.ref.name === ref.name &&
+      (!groupAuthoritative || (c.ref.group || '') === (ref.group || '')),
+    )
+    if (looseMatches.length === 1) {
+      return { kind: 'focus-change', focusKey: gitOpsInsightResourceKey(looseMatches[0]!.ref) }
+    }
+    if (looseMatches.length > 1) {
+      return { kind: 'show-changes' }
+    }
+  }
+
+  if (hasNamespace || issue.reason === 'SyncWaveBlocked') {
+    return { kind: 'open-resource', ref }
+  }
+  return { kind: 'show-changes' }
 }
 
 // parseArgoRollbackID parses an Argo HistoryItem.id into the int64 the

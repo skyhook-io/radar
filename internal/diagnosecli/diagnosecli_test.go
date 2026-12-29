@@ -253,19 +253,26 @@ func TestInterleavedFlagParsing(t *testing.T) {
 }
 
 func TestExecutionProfile(t *testing.T) {
+	both := []ai.ExecutionProfile{ai.ExecutionProfileSafeguarded, ai.ExecutionProfileFullLocal}
+	fullOnly := []ai.ExecutionProfile{ai.ExecutionProfileFullLocal}
 	cases := []struct {
 		agent, requested string
+		offered          []ai.ExecutionProfile
 		want             string
 		wantErr          bool
 	}{
-		{"codex", "", "safeguarded", false},
-		{"codex", "full-local", "full-local", false},
-		{"claude", "full-local", "full-local", false},
-		{"cursor-agent", "", "full-local", false},
-		{"", "", "", true},
+		{"codex", "", both, "safeguarded", false},
+		{"codex", "full-local", both, "full-local", false},
+		{"claude", "full-local", both, "full-local", false},
+		// Cursor's profiles are whatever the Radar that runs it offers.
+		{"cursor-agent", "", fullOnly, "full-local", false},
+		{"cursor-agent", "", both, "safeguarded", false},
+		{"cursor-agent", "safeguarded", fullOnly, "", true},
+		{"cursor-agent", "", nil, "", true},
+		{"", "", both, "", true},
 	}
 	for _, tc := range cases {
-		got, err := executionProfile(tc.agent, tc.requested)
+		got, err := executionProfile(tc.agent, tc.requested, tc.offered)
 		if tc.wantErr {
 			if err == nil {
 				t.Errorf("executionProfile(%q, %q) succeeded, want error", tc.agent, tc.requested)

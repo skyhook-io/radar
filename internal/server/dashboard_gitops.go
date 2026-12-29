@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	controllerhealth "github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // DashboardGitOpsControllers is the Home dashboard summary of in-cluster
@@ -25,11 +26,10 @@ import (
 type DashboardGitOpsControllers struct {
 	Status      string                      `json:"status"`
 	Controllers []DashboardGitOpsController `json:"controllers"`
-	// UnreadNamespaces are controller namespaces (argocd, flux-system) the
-	// caller can see but may not list Pods in, so any controllers there are
-	// neither listed nor counted.
+	// UnreadNamespaces names only controller namespaces the caller
+	// can see but can't list Pods in.
 	UnreadNamespaces []string `json:"unreadNamespaces,omitempty"`
-	// UncheckedTools are the tools ("argocd", "fluxcd") whose controller
+	// UncheckedTools are the tools ("argocd", "fluxcd", "sveltos") whose controller
 	// namespace the caller may not list Pods in, named or not. It follows the
 	// caller's access and Radar's own Pod collection, never whether the
 	// namespace exists, so a caller who can't see it learns nothing from it.
@@ -60,8 +60,9 @@ const (
 	ctrlStatusPending  = "pending"
 	ctrlStatusUnknown  = "unknown"
 
-	ctrlToolArgoCD = "argocd"
-	ctrlToolFluxCD = "fluxcd"
+	ctrlToolArgoCD  = "argocd"
+	ctrlToolFluxCD  = "fluxcd"
+	ctrlToolSveltos = "sveltos"
 )
 
 // gitopsControllerProbe is a label selector + namespace pair to look up.
@@ -112,6 +113,10 @@ var gitopsControllerProbes = []gitopsControllerProbe{
 	{Name: "helm-controller", Tool: ctrlToolFluxCD, Namespace: "flux-system", LabelKey: "app", LabelVal: "helm-controller", ReconcilesKind: "HelmRelease", ReconcilesGroup: "helm.toolkit.fluxcd.io"},
 	{Name: "notification-controller", Tool: ctrlToolFluxCD, Namespace: "flux-system", LabelKey: "app", LabelVal: "notification-controller"},
 	{Name: "image-reflector-controller", Tool: ctrlToolFluxCD, Namespace: "flux-system", LabelKey: "app", LabelVal: "image-reflector-controller"},
+	// All addon-controller shards share the Pod label. sc-manager supplies
+	// readiness for SveltosClusters, but Cluster API targets don't require it.
+	{Name: "addon-controller", Tool: ctrlToolSveltos, Namespace: "projectsveltos", LabelKey: "control-plane", LabelVal: "addon-controller", Reconciler: true},
+	{Name: "sc-manager", Tool: ctrlToolSveltos, Namespace: "projectsveltos", LabelKey: "control-plane", LabelVal: "sc-manager"},
 }
 
 // getDashboardGitOpsControllers walks the static probe catalog, queries
@@ -119,7 +124,7 @@ var gitopsControllerProbes = []gitopsControllerProbe{
 // into a single response. Returns nil when no controllers are detected and
 // the caller could check every controller namespace.
 //
-// The controllers' health bears on every Argo CD or Flux object the caller can
+// The controllers' health bears on every GitOps object the caller can
 // see, so their namespaces are probed whatever the namespace picker narrowed
 // the request to, each behind the caller's own list pods check. A controller
 // namespace that check doesn't admit (denied or errored), or whose Pods Radar
@@ -131,6 +136,8 @@ func (s *Server) getDashboardGitOpsControllers(r *http.Request, cache *k8s.Resou
 		return nil
 	}
 	discovery := k8s.BoundOrCurrent(r.Context()).Discovery()
+	profilesServed := discovery != nil && (discovery.HasKindInGroup("ClusterProfile", sveltos.ConfigGroup) ||
+		discovery.HasKindInGroup("Profile", sveltos.ConfigGroup))
 	reconciler := func(probe gitopsControllerProbe) bool {
 		if probe.Reconciler {
 			return true
@@ -171,6 +178,9 @@ func (s *Server) getDashboardGitOpsControllers(r *http.Request, cache *k8s.Resou
 	out := &DashboardGitOpsControllers{}
 	var absentReconcilers []gitopsControllerProbe
 	for _, probe := range gitopsControllerProbes {
+		if probe.Tool == ctrlToolSveltos && !profilesServed {
+			continue
+		}
 		if !podReadable(probe.Namespace) {
 			if !slices.Contains(out.UncheckedTools, probe.Tool) {
 				out.UncheckedTools = append(out.UncheckedTools, probe.Tool)
@@ -211,7 +221,10 @@ func (s *Server) getDashboardGitOpsControllers(r *http.Request, cache *k8s.Resou
 		out.Controllers = append(out.Controllers, ctrl)
 	}
 	for _, probe := range absentReconcilers {
-		if slices.ContainsFunc(out.Controllers, func(c DashboardGitOpsController) bool { return c.Tool == probe.Tool }) {
+		// Profile CRDs can outlive an uninstall. Only infer a stopped controller
+		// when we can place the installation in the namespace we checked.
+		peerRunning := slices.ContainsFunc(out.Controllers, func(c DashboardGitOpsController) bool { return c.Tool == probe.Tool })
+		if peerRunning || (probe.Tool == ctrlToolSveltos && reportable(probe.Namespace)) {
 			out.Controllers = append(out.Controllers, DashboardGitOpsController{Name: probe.Name, Tool: probe.Tool, Namespace: probe.Namespace, Status: ctrlStatusDegraded})
 		}
 	}

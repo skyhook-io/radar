@@ -12,6 +12,10 @@ import { useLocation } from 'react-router-dom'
 import { clsx } from 'clsx'
 import { ChevronRight } from 'lucide-react'
 import { formatCompactAge } from '@skyhook-io/k8s-ui/utils/format'
+import { normalizeSveltosProfile } from '@skyhook-io/k8s-ui/components/gitops/GitOpsTableView'
+import { sveltosLevel } from '@skyhook-io/k8s-ui/components/gitops/sveltos-display'
+import { SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
+import type { SveltosDeliveryRollup } from '@skyhook-io/k8s-ui/types/sveltos'
 import { getArgoApplicationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-argo'
 import { getFluxHelmReleaseStatus, getKustomizationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-flux'
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
@@ -407,120 +411,209 @@ function fluxObservedStatus<T extends { level: string; text: string }>(obj: any,
   return status
 }
 
+type GitOpsStatus = {
+  level: string
+  text: string
+  sync?: string
+  deliveryState?: string
+  unread?: boolean
+}
+
 // An object being deleted keeps the last sync and health it reported, which
 // say nothing about what its finalizers are still waiting on.
-function terminating<T extends { level: string; text: string }>(obj: any, status: T): T | { text: string; level: 'unknown' } {
-  return obj?.metadata?.deletionTimestamp ? { ...status, text: 'Terminating', level: 'unknown' } : status
+function terminating(obj: any, status: GitOpsStatus): GitOpsStatus {
+  return obj?.metadata?.deletionTimestamp ? { ...status, text: 'Terminating', level: 'unknown', deliveryState: 'Terminating' } : status
+}
+
+function profileStatus(profile: any, rollup?: SveltosDeliveryRollup) {
+  const { delivery, suspended } = normalizeSveltosProfile(profile, rollup)
+  const { outcome, detail, text, partial } = delivery!
+  const level = sveltosLevel(outcome)
+  const unread = !rollup || !!rollup.partial || !!rollup.counts['No access'] || !!rollup.counts.Unavailable
+  const paused = suspended && level !== 'unhealthy'
+  const incomplete = partial && level === 'healthy'
+  const deliveryState = incomplete && !unread ? 'Not reported' : outcome
+  return {
+    level: paused ? 'neutral' : incomplete ? 'unknown' : level,
+    deliveryState: paused ? 'Paused' : deliveryState,
+    text: text !== outcome ? detail : detail ? `${outcome} · ${detail}` : outcome,
+    unread,
+  }
+}
+
+const gitOpsTools = {
+  argocd: { title: 'Argo CD', namespace: 'argocd', reading: 'applications', objects: 'Argo CD applications', noun: 'application', short: 'app' },
+  fluxcd: { title: 'Flux', namespace: 'flux-system', reading: 'Flux objects', objects: 'Flux objects', noun: 'Flux object', short: 'object' },
+  sveltos: { title: 'Sveltos', namespace: 'projectsveltos', reading: 'profiles', objects: 'Sveltos profiles', noun: 'profile', short: 'profile' },
+}
+
+function useGitOpsSource(
+  resources: APIResource[] | undefined, namespaces: string[], tool: keyof typeof gitOpsTools,
+  kind: string, group: string, noun: string,
+  status: (obj: any, rollup?: SveltosDeliveryRollup) => GitOpsStatus,
+) {
+  const enabled = has(resources, group, kind)
+  const q = useResources<any>(kind, namespaces, group, { enabled, summary: true })
+  const rows = (q.data ?? []).map(obj => ({
+    id: `${kind}/${obj.metadata.namespace}/${obj.metadata.name}`,
+    name: obj.metadata.name,
+    ...terminating(obj, status(obj, q.sveltos?.[obj.metadata.uid])),
+  }))
+  return { enabled, tool, kind, noun, q, rows }
 }
 
 export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onNavigate }: { data: DashboardResponse; namespaces: string[]; apiResources?: APIResource[]; showWhenAbsent?: boolean; onNavigate: () => void }) {
-  const argo = has(apiResources, 'argoproj.io', 'applications')
-  const fluxKs = has(apiResources, 'kustomize.toolkit.fluxcd.io', 'kustomizations')
-  const fluxHr = has(apiResources, 'helm.toolkit.fluxcd.io', 'helmreleases')
-  const flux = fluxKs || fluxHr
-  const appsQ = useResources<any>('applications', namespaces, 'argoproj.io', { enabled: argo, summary: true })
-  const kssQ = useResources<any>('kustomizations', namespaces, 'kustomize.toolkit.fluxcd.io', { enabled: fluxKs, summary: true })
-  const hrsQ = useResources<any>('helmreleases', namespaces, 'helm.toolkit.fluxcd.io', { enabled: fluxHr, summary: true })
-  const { data: apps } = appsQ
-  const { data: kss } = kssQ
-  const { data: hrs } = hrsQ
-  if (!argo && !flux) {
+  const sources = [
+    useGitOpsSource(apiResources, namespaces, 'argocd', 'applications', 'argoproj.io', 'application', a => ({
+      ...getArgoApplicationStatus(a), sync: a.status?.sync?.status,
+    })),
+    useGitOpsSource(apiResources, namespaces, 'fluxcd', 'kustomizations', 'kustomize.toolkit.fluxcd.io', 'Kustomization', k => fluxObservedStatus(k, getKustomizationStatus(k))),
+    useGitOpsSource(apiResources, namespaces, 'fluxcd', 'helmreleases', 'helm.toolkit.fluxcd.io', 'HelmRelease', h => fluxObservedStatus(h, getFluxHelmReleaseStatus(h))),
+    useGitOpsSource(apiResources, namespaces, 'sveltos', 'clusterprofiles', SVELTOS_CONFIG_GROUP, 'profile', profileStatus),
+    useGitOpsSource(apiResources, namespaces, 'sveltos', 'profiles', SVELTOS_CONFIG_GROUP, 'profile', profileStatus),
+  ].filter(s => s.enabled)
+  if (!sources.length) {
     if (!showWhenAbsent || !apiResources) return null
     return (
-      <HomeCard title="GitOps" art="gitops" tone="quiet" status="Not found" calm calmText="No Argo CD or Flux in this cluster. When one is installed, its apps, sync state and drift show here." onNavigate={onNavigate} />
+      <HomeCard title="GitOps" art="gitops" tone="quiet" status="Not found" calm calmText="No Argo CD, Flux or Sveltos in this cluster. When you install one, its sync or delivery status appears here." onNavigate={onNavigate} />
     )
   }
-  const rows = [
-    ...(apps ?? []).map((a) => ({ id: `a/${a.metadata.namespace}/${a.metadata.name}`, name: a.metadata.name, sync: a.status?.sync?.status as string | undefined, ...terminating(a, getArgoApplicationStatus(a)) })),
-    ...(kss ?? []).map((k) => ({ id: `k/${k.metadata.namespace}/${k.metadata.name}`, name: k.metadata.name, sync: undefined, ...terminating(k, fluxObservedStatus(k, getKustomizationStatus(k))) })),
-    ...(hrs ?? []).map((h) => ({ id: `h/${h.metadata.namespace}/${h.metadata.name}`, name: h.metadata.name, sync: undefined, ...terminating(h, fluxObservedStatus(h, getFluxHelmReleaseStatus(h))) })),
-  ]
-  // Argo applications come first in rows; only they have a sync status.
-  const argoRows = rows.slice(0, (apps ?? []).length)
+  const tools = [...new Set(sources.map(s => s.tool))]
+  const single = tools.length === 1 ? gitOpsTools[tools[0]] : undefined
+  const title = single ? `GitOps · ${single.title}` : 'GitOps'
+  const noun = sources.length === 1 ? sources[0].noun : single?.noun ?? 'GitOps object'
+  const what = new Intl.ListFormat('en', { type: 'disjunction' }).format(tools.map(tool => gitOpsTools[tool].objects))
+  const sveltos = tools.includes('sveltos')
+  const reading = single?.reading ?? (sveltos ? 'GitOps objects' : 'applications')
+  const profileSources = sources.filter(s => s.tool === 'sveltos')
+  const profiles = profileSources.flatMap(s => s.rows)
+  const apps = sources.filter(s => s.tool !== 'sveltos').flatMap(s => s.rows)
+  const rows = [...apps, ...profiles]
+  const argoRows = sources.find(s => s.tool === 'argocd')?.rows ?? []
   const synced = argoRows.filter((r) => r.sync === 'Synced').length
   const outOfSync = argoRows.filter((r) => r.sync === 'OutOfSync').length
-  const unknownHealth = rows.filter((r) => r.level === 'neutral' || r.level === 'unknown').length
-  const healthy = rows.filter((r) => r.level === 'healthy').length
+  const unknownHealth = rows.some(r => r.level === 'neutral' || r.level === 'unknown')
   const unhealthy = rows.filter((r) => r.level === 'unhealthy').length
   const degraded = rows.filter((r) => r.level === 'degraded' || r.level === 'alert').length
-  const crashing = data.gitopsControllers?.controllers.find((c) => c.status === 'crashing')
-  const controllerDown = data.gitopsControllers?.controllers.find((c) => c.status === 'degraded' || c.status === 'pending')
-  const bad = rows.filter((r) => r.level !== 'healthy' && r.level !== 'neutral' && r.level !== 'unknown').sort((a, b) => (a.level === 'unhealthy' ? -1 : 0) - (b.level === 'unhealthy' ? -1 : 0))
-  const title = argo && flux ? 'GitOps' : argo ? 'Argo CD' : 'Flux'
-  const sources = [
-    { on: argo, q: appsQ, name: 'Argo CD' },
-    { on: fluxKs, q: kssQ, name: 'Flux' },
-    { on: fluxHr, q: hrsQ, name: 'Flux' },
-  ].filter((s) => s.on)
-  const queries = sources.map((s) => s.q)
-  const neverLoaded = (q: typeof appsQ) => q.isError && !q.data
+  // Uninstalling Sveltos can leave its CRDs and namespace behind. Without
+  // profiles, a missing or unchecked controller holds nothing up.
+  const noProfiles = profileSources.every(s => s.q.data?.length === 0 && !s.q.isError)
+  const controllers = data.gitopsControllers?.controllers.filter(c => c.tool !== 'sveltos' || (sveltos && !(noProfiles && c.total === 0)))
+  const crashing = controllers?.find(c => c.status === 'crashing')
+  const controllerDown = controllers?.find(c => c.status === 'degraded' || c.status === 'pending')
+  const bad = rows.filter(r => r.level !== 'healthy' && r.level !== 'neutral' && r.level !== 'unknown')
+    .sort((a, b) => Number(b.level === 'unhealthy') - Number(a.level === 'unhealthy') || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+  const queries = sources.map(s => s.q)
+  const neverLoaded = (q: typeof queries[number]) => q.isError && !q.data
   // A source whose list never loaded is named; the rest still count.
-  const failedSources = [...new Set(sources.filter((s) => neverLoaded(s.q)).map((s) => s.name))]
+  const listNames = (matches: typeof sources) => {
+    const split = matches.filter(s => s.tool === 'sveltos').length === 1 && profileSources.length === 2
+    return [...new Set(matches.map(s => s.tool === 'sveltos' && split
+      ? (s.kind === 'clusterprofiles' ? 'ClusterProfiles' : 'namespaced Profiles')
+      : gitOpsTools[s.tool].title))]
+  }
+  const failedSources = listNames(sources.filter(s => neverLoaded(s.q)))
   const loaded = queries.every((q) => q.data || q.isError)
   // A crashing or stopped controller is news whether or not the lists loaded.
   if (queries.every(neverLoaded) && !crashing && !controllerDown) {
     return (
       <HomeCard title={title} art="gitops" tone="quiet" status="Couldn't check" onNavigate={onNavigate}>
-        <div className="text-xs text-theme-text-secondary">Radar couldn’t read the {argo ? 'applications' : 'Flux objects'}, so this isn’t a health verdict.</div>
+        <div className="text-xs text-theme-text-secondary">Radar couldn’t read the {reading}, so this isn’t a health verdict.</div>
       </HomeCard>
     )
   }
   if (!loaded && !crashing && !controllerDown) {
     return (
       <HomeCard title={title} art="gitops" tone="quiet" onNavigate={onNavigate}>
-        <div className="text-xs text-theme-text-tertiary">Reading {argo ? 'applications' : 'Flux objects'}…</div>
+        <div className="text-xs text-theme-text-tertiary">Reading {reading}…</div>
       </HomeCard>
     )
   }
   // A list that read only part of its scope, or that Radar's collection
   // narrowed, can't certify the rest; neither can a failed refresh. An older
   // Radar's unknown coverage is no evidence of a gap.
-  const partlyRead = failedSources.length > 0 || queries.some((q) => q.isError || lowerBound(q.coverage))
+  const partlyRead = queries.some(q => q.isError || lowerBound(q.coverage))
   // Cached lists whose latest refresh failed are stale, not namespace gaps.
-  const staleSources = [...new Set(sources.filter((s) => s.q.isError && s.q.data).map((s) => s.name))]
+  const staleSources = listNames(sources.filter(s => s.q.isError && s.q.data))
   // Controllers Radar couldn't read can't vouch for the apps they reconcile.
   // Only the tools this card shows, including a controller namespace the
   // caller can't see, which stays unnamed.
   const unchecked = data.gitopsControllers?.uncheckedTools ?? []
-  const toolNamespaces = [...(argo ? ['argocd'] : []), ...(flux ? ['flux-system'] : [])]
-  const controllersUnread = ((argo && unchecked.includes('argocd')) || (flux && unchecked.includes('fluxcd'))) && !crashing && !controllerDown ? (data.gitopsControllers?.unreadNamespaces ?? []).filter((ns) => toolNamespaces.includes(ns)) : undefined
-  // A complete, empty read is an answer, not a gap.
-  const noun = argo && !flux ? 'applications' : 'objects'
+  const uncheckedNamespaces = tools.filter(tool => unchecked.includes(tool) && !(tool === 'sveltos' && noProfiles)).map(tool => gitOpsTools[tool].namespace)
+  const controllersUnread = uncheckedNamespaces.length
+    ? (data.gitopsControllers?.unreadNamespaces ?? []).filter(ns => uncheckedNamespaces.includes(ns))
+    : undefined
+  const unreadResults = profiles.some(row => row.unread)
+  const deliveryCounts = new Map<string, number>()
+  for (const row of profiles) {
+    if (!row.deliveryState || row.unread || (row.level !== 'neutral' && row.level !== 'unknown')) continue
+    deliveryCounts.set(row.deliveryState, (deliveryCounts.get(row.deliveryState) ?? 0) + 1)
+  }
+  const deliveryNote = [...deliveryCounts].sort(([a], [b]) => a.localeCompare(b))
+    .map(([state, n]) => `${n} ${state.toLowerCase()}`).join(' · ')
+  const summary = profiles.length > 0 && apps.length > 0
+    ? <>{pluralize(apps.length, argoRows.length === apps.length ? 'application' : 'object')} synced and healthy. {pluralize(profiles.length, 'profile')} delivered.</>
+    : <><span className="font-medium text-theme-text-primary">{pluralize(rows.length, profiles.length ? 'profile' : noun)}</span> {profiles.length ? 'delivered.' : 'synced and healthy.'}</>
+  const objects = single && single !== gitOpsTools.fluxcd ? single.reading : 'objects'
   // A complete read of only what the user may see doesn't say the cluster has none.
   const narrowedByAccess = queries.some((q) => q.coverage && q.coverage.status !== 'unknown' && !!q.coverage.narrowedBy?.includes('user_access'))
   if (rows.length === 0 && !partlyRead && !crashing && !controllerDown && !controllersUnread) {
-    const what = argo && flux ? 'Argo CD applications or Flux objects' : argo ? 'Argo CD applications' : 'Flux objects'
     return (
-      <HomeCard title={title} art="gitops" tone="quiet" status={namespaces.length ? 'None in the picked namespaces' : narrowedByAccess ? 'None you can see' : `No ${noun}`} calm calmText={namespaces.length ? `No ${what} in the picked namespaces.` : narrowedByAccess ? `No ${what} in the namespaces you can read.` : `No ${what} yet.`} onNavigate={onNavigate} />
+      <HomeCard title={title} art="gitops" tone="quiet" status={namespaces.length ? 'None in the picked namespaces' : narrowedByAccess ? 'None you can see' : `No ${objects}`} calm calmText={namespaces.length ? `No ${what} in the picked namespaces.` : narrowedByAccess ? `No ${what} in the namespaces you can read.` : `No ${what} yet.`} onNavigate={onNavigate} />
     )
   }
+  const complete = !unknownHealth && !partlyRead && !controllersUnread && !unreadResults
+  const gaps = [
+    failedSources.length && `${failedSources.join(' and ')} couldn’t be read`,
+    staleSources.length && `${staleSources.join(' and ')} didn’t refresh`,
+    partlyRead && !failedSources.length && !staleSources.length && 'some namespaces weren’t read',
+    controllersUnread && `controller health not checked${controllersUnread.length ? ` (${controllersUnread.join(', ')})` : ''}`,
+    unreadResults && 'some delivery results couldn’t be read',
+  ].filter(Boolean).join(' · ')
+  const count = pluralize(rows.length, single?.short ?? 'object')
+  const missed = failedSources.length > 0 || unreadResults || queries.some(q => lowerBound(q.coverage))
+  const status = bad.length ? needAttention(bad.length, missed) : rows.length ? count : 'None you can see'
   return (
     <HomeCard
       title={title}
       art="gitops"
-      tone={crashing || unhealthy ? 'crit' : controllerDown || degraded || outOfSync ? 'warn' : rows.length ? 'ok' : 'quiet'}
-      status={crashing ? `${crashing.name} ${crashing.crashReason ?? 'crashing'}` : controllerDown ? `${controllerDown.name} ${controllerDown.total ? `${controllerDown.ready}/${controllerDown.total} ready` : 'not running'}` : bad.length ? needAttention(bad.length) : rows.length ? (argo && !flux ? pluralize(rows.length, 'app') : `${rows.length} ${noun}`) : 'None you can see'}
-      calm={rows.length > 0 && bad.length === 0 && !crashing && !controllerDown && outOfSync === 0 && unknownHealth === 0 && !partlyRead && !controllersUnread}
-      partial={failedSources.length ? `${failedSources.join(' and ')} couldn’t be read` : staleSources.length ? `${staleSources.join(' and ')} didn’t refresh` : partlyRead ? 'some namespaces weren’t read' : controllersUnread ? `controller health not checked${controllersUnread.length ? ` (${controllersUnread.join(', ')})` : ''}` : undefined}
-      partialDetail={partlyRead && !failedSources.length && !staleSources.length ? unreadNamespacesText([appsQ.coverage, kssQ.coverage, hrsQ.coverage]) : undefined}
-      calmText={<><span className="font-medium text-theme-text-primary">{rows.length} {(() => { const one = rows.length === 1; return argo && flux ? (one ? 'GitOps object' : 'GitOps objects') : argo ? (one ? 'application' : 'applications') : fluxKs && fluxHr ? (one ? 'Flux object' : 'Flux objects') : fluxKs ? (one ? 'Kustomization' : 'Kustomizations') : one ? 'HelmRelease' : 'HelmReleases' })()}</span> synced and healthy.</>}
+      tone={crashing || unhealthy ? 'crit' : controllerDown || degraded || outOfSync ? 'warn' : rows.length && (!sveltos || complete) ? 'ok' : 'quiet'}
+      status={crashing ? `${crashing.name} ${crashing.crashReason ?? 'crashing'}` : controllerDown ? `${controllerDown.name} ${controllerDown.total ? `${controllerDown.ready}/${controllerDown.total} ready` : 'not running'}` : status}
+      calm={rows.length > 0 && bad.length === 0 && !crashing && !controllerDown && outOfSync === 0 && complete}
+      partial={gaps || undefined}
+      partialDetail={partlyRead && !failedSources.length && !staleSources.length ? unreadNamespacesText(queries.map(q => q.coverage)) : undefined}
+      calmText={summary}
       onNavigate={onNavigate}
     >
       {/* Empty but not a complete read: the rest may be where Radar couldn't look. */}
-      {rows.length === 0 && !crashing && !controllerDown && <div className="text-xs text-theme-text-secondary">No {argo && flux ? 'Argo CD applications or Flux objects' : argo ? 'Argo CD applications' : 'Flux objects'} in what Radar could read here.</div>}
+      {rows.length === 0 && !crashing && !controllerDown && <div className="text-xs text-theme-text-secondary">No {what} in what Radar could read here.</div>}
       {rows.length > 0 && <div className="space-y-2">
-        {argo && argoRows.length > 0 && (
+        {argoRows.length > 0 && (
           <BarRow label="Sync" value={`${synced}/${argoRows.length}`} parts={[{ value: synced, tone: 'ok' }, { value: outOfSync, tone: 'warn' }, { value: argoRows.length - synced - outOfSync, tone: 'quiet' }]} />
         )}
-        <BarRow label="Health" value={`${healthy}/${rows.length}`} parts={[{ value: healthy, tone: 'ok' }, { value: degraded, tone: 'warn' }, { value: unhealthy, tone: 'crit' }, { value: rows.length - healthy - degraded - unhealthy, tone: 'quiet' }]} />
+        {apps.length > 0 && <GitOpsBar label="Health" rows={apps} />}
+        {profiles.length > 0 && <GitOpsBar label="Delivery" rows={profiles} />}
       </div>}
       <div className="space-y-1 pt-3">
+        {deliveryNote && <div className="text-xs text-theme-text-secondary">{deliveryNote}</div>}
         {bad.slice(0, 2).map((r) => (
           <AttentionLine key={r.id} tone={levelTone(r.level)} name={r.name} keepReason reason={r.text} />
         ))}
       </div>
     </HomeCard>
   )
+}
+
+function GitOpsBar({ label, rows }: { label: string; rows: GitOpsStatus[] }) {
+  const healthy = rows.filter(r => r.level === 'healthy').length
+  const degraded = rows.filter(r => r.level === 'degraded' || r.level === 'alert').length
+  const unhealthy = rows.filter(r => r.level === 'unhealthy').length
+  return <BarRow label={label} value={`${healthy}/${rows.length}`} parts={[
+    { value: healthy, tone: 'ok' },
+    { value: degraded, tone: 'warn' },
+    { value: unhealthy, tone: 'crit' },
+    { value: rows.length - healthy - degraded - unhealthy, tone: 'quiet' },
+  ]} />
 }
 
 function BarRow({ label, value, parts }: { label: string; value: string; parts: { value: number; tone: CardTone }[] }) {

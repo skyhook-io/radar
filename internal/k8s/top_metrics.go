@@ -9,6 +9,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 const (
@@ -26,6 +29,10 @@ type TopMetricsOptions struct {
 	Namespace string
 	Sort      string
 	Limit     int
+	// AllPodsVisible says the caller may read every Pod. Without it, or while
+	// Radar's own Pod store is loading or covers only some namespaces, node rows
+	// omit podCount rather than report other people's Pods or an undercount.
+	AllPodsVisible bool
 }
 
 type TopMetricsResponse struct {
@@ -64,7 +71,7 @@ type TopMetricsItem struct {
 	CPUAllocatableMilli int64         `json:"cpuAllocatableMilli,omitempty"`
 	MemoryAllocatable   int64         `json:"memoryAllocatable,omitempty"`
 	MemoryAllocatableMi int64         `json:"memoryAllocatableMi,omitempty"`
-	PodCount            int           `json:"podCount,omitempty"`
+	PodCount            *int          `json:"podCount,omitempty"` // nil: not every Pod is readable
 	Ready               string        `json:"ready,omitempty"`
 	Status              string        `json:"status,omitempty"`
 	Restarts            int32         `json:"restarts,omitempty"`
@@ -138,7 +145,7 @@ func BuildTopMetrics(conn *Connection, opts TopMetricsOptions) TopMetricsRespons
 
 	switch opts.Kind {
 	case TopMetricsKindNodes:
-		resp.Items, resp.SkippedNoMetrics = buildTopNodeItems(store, cache)
+		resp.Items, resp.SkippedNoMetrics = buildTopNodeItems(store, cache, opts.AllPodsVisible && cache != nil && cache.IsKindReady(k8score.Pods) && cache.KindNamespaces(k8score.Pods) == nil)
 	case TopMetricsKindWorkloads:
 		resp.Workloads = buildTopWorkloadItems(store, cache, opts.Namespace)
 	case TopMetricsKindPods:
@@ -226,12 +233,15 @@ func buildTopPodItems(store *MetricsHistoryStore, cache *ResourceCache, namespac
 	return items, skippedNoMetrics
 }
 
-func buildTopNodeItems(store *MetricsHistoryStore, cache *ResourceCache) (items []TopMetricsItem, skippedNoMetrics int) {
+func buildTopNodeItems(store *MetricsHistoryStore, cache *ResourceCache, allPods bool) (items []TopMetricsItem, skippedNoMetrics int) {
 	metricsMap := map[string]TopNodeMetrics{}
 	for _, m := range store.GetAllNodeMetricsLatest() {
 		metricsMap[m.Name] = m
 	}
-	podCounts := nodePodCounts(cache)
+	podCounts := map[string]int{}
+	if allPods {
+		podCounts = nodePodCounts(cache)
+	}
 
 	if cache == nil || cache.Nodes() == nil {
 		out := make([]TopMetricsItem, 0, len(metricsMap))
@@ -263,10 +273,13 @@ func buildTopNodeItems(store *MetricsHistoryStore, cache *ResourceCache) (items 
 			continue
 		}
 		entry := TopMetricsItem{
-			Kind:     "Node",
-			Name:     node.Name,
-			PodCount: podCounts[node.Name],
-			Status:   nodeReadyStatus(node),
+			Kind:   "Node",
+			Name:   node.Name,
+			Status: nodeReadyStatus(node),
+		}
+		if allPods {
+			count := podCounts[node.Name]
+			entry.PodCount = &count
 		}
 		entry.CPU = m.CPU
 		entry.CPUMilli = nanoToMilli(m.CPU)
@@ -381,7 +394,6 @@ func topNodeMetricsOnly(m TopNodeMetrics) TopMetricsItem {
 		CPUMilli: nanoToMilli(m.CPU),
 		Memory:   m.Memory,
 		MemoryMi: bytesToMi(m.Memory),
-		PodCount: m.PodCount,
 		Status:   "Unknown",
 	}
 }
@@ -553,10 +565,8 @@ func nodePodCounts(cache *ResourceCache) map[string]int {
 	if err != nil {
 		return counts
 	}
-	for _, pod := range pods {
-		if pod.Spec.NodeName != "" && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
-			counts[pod.Spec.NodeName]++
-		}
+	for name, node := range capacitymodel.CountScheduledByNode(pods) {
+		counts[name] = node.Pods
 	}
 	return counts
 }

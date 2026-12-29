@@ -147,3 +147,39 @@ it('does not count records from before an empty reset when pausing and receiving
     expect(buffer().retainedLineCount).toBe(20_000)
   }
 })
+
+describe('a buffer shared by several containers', () => {
+  const from = (pod: string, count: number, container = 'app') => Array.from({ length: count }, (_, i) => ({ content: `${pod} ${i}`, container, pod, timestamp: '' }))
+  const add = (batch: ReturnType<typeof from>) => act(async () => { buffer().appendBatch(batch); flush?.(0) })
+  const kept = (pod: string, container = 'app') => buffer().entries.filter(entry => entry.pod === pod && entry.container === container).map(entry => entry.content)
+
+  it('drops the oldest lines of the busiest containers and keeps every line of the quiet ones', async () => {
+    await add(from('quiet', 10))
+    await add(from('busy', 9_000))
+    await add(from('busy', 9_000, 'proxy'))
+    await add(from('busy', 20_000))
+    expect(kept('quiet')).toHaveLength(10)
+    expect(kept('busy')).toHaveLength(4_995)
+    expect(kept('busy').at(-1)).toBe('busy 19999')
+    expect(kept('busy', 'proxy')).toEqual(from('busy', 9_000, 'proxy').slice(-4_995).map(line => line.content))
+    const ids = buffer().entries.map(entry => entry.id)
+    expect(ids).toEqual([...ids].sort((a, b) => a - b))
+  })
+
+  it('counts and exports the lines around a paused reader', async () => {
+    await add(from('quiet', 10))
+    await add(from('busy', 9_990))
+    await act(async () => buffer().setFollowing(false))
+    const reading = buffer().entries
+    await add(from('busy', 500))
+    await add(from('busy', 20_000))
+    expect(buffer().entries).toBe(reading)
+    expect(buffer().pendingLineCount).toBe(20_500)
+    const retained = buffer().getRetainedEntries()
+    expect(buffer().retainedLineCount).toBe(retained.length)
+    expect(retained).toHaveLength(19_990)
+    expect(new Set(retained.map(entry => entry.id)).size).toBe(19_990)
+    expect(buffer().missingLineCount).toBe(10_510)
+    expect(buffer().missingLineCount + retained.length).toBe(30_500)
+  })
+})

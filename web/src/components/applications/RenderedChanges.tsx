@@ -1,7 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { diffArrays } from "diff";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Info } from "lucide-react";
+import { Badge, Disclosure as UiDisclosure, Tooltip } from "@skyhook-io/k8s-ui";
 import type { RenderedFieldChange, RenderedResourceChange, RenderedSyncDiff } from "../../api/client";
+
+const RENDERED_CHANGES_METHODOLOGY =
+  "Compares Git manifests rendered by Argo CD with the Application's current source settings — not live cluster state or a rollback preview.";
 
 const deploymentAnnotations = new Set(["build.run.url", "deployment-id", "deployment-timestamp"]);
 const rolloutWorkloads = new Set(["apps/Deployment", "apps/StatefulSet", "apps/DaemonSet", "argoproj.io/Rollout"]);
@@ -31,13 +35,17 @@ function isContainerImage(path: string[], template: string[] | undefined): boole
     matchesPath(path.slice(0, -3), [...template, "spec"]);
 }
 
-function fieldPath(path: string[]) {
+function pathSegments(path: string[]): string[] {
   return path.map((part, i) => {
     if (part === "[order]" || /^\[(name|mountPath)=.+\]$/.test(part)) return part;
     if (/^\d+$/.test(part)) return `[${part}]`;
     if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(part)) return `[${JSON.stringify(part)}]`;
     return i ? `.${part}` : part;
-  }).join("");
+  });
+}
+
+function fieldPath(path: string[]) {
+  return pathSegments(path).join("");
 }
 
 function buildURL(value: unknown) {
@@ -55,7 +63,19 @@ function displayValue(value: unknown, other: unknown): string | undefined {
   return JSON.stringify(value, null, 2);
 }
 
-function ValueDiff({ before, after, inline = false }: { before: unknown; after: unknown; inline?: boolean }) {
+function ValueDiff({
+  before,
+  after,
+  inline = false,
+  fromLabel = "Previous sync",
+  toLabel = "Selected sync",
+}: {
+  before: unknown;
+  after: unknown;
+  inline?: boolean;
+  fromLabel?: string;
+  toLabel?: string;
+}) {
   const previous = displayValue(before, after);
   const selected = displayValue(after, before);
   // Keep numeric runs together: the useful units in image tags and build URLs are version components and IDs.
@@ -75,7 +95,7 @@ function ValueDiff({ before, after, inline = false }: { before: unknown; after: 
       const content = part.value.join("");
       return (added ? part.added : part.removed) ? <Mark className={markClass} key={i}>{content}</Mark> : content;
     }) : <Mark className={markClass}>{text}</Mark>}</code>;
-    const label = <span className="sr-only">{added ? "Selected sync: " : "Previous sync: "}</span>;
+    const label = <span className="sr-only">{added ? `${toLabel}: ` : `${fromLabel}: `}</span>;
     if (inline) return <>{label}{value}</>;
     return <span className="flex items-baseline gap-2">
       <span aria-hidden="true" className={`w-3 shrink-0 select-none text-center font-mono font-bold ${added ? "text-green-700 dark:text-green-300" : "text-red-700 dark:text-red-300"}`}>{added ? "+" : "−"}</span>
@@ -87,17 +107,39 @@ function ValueDiff({ before, after, inline = false }: { before: unknown; after: 
   return <div className="space-y-0.5">{side(previous, false)}{side(selected, true)}</div>;
 }
 
-function ChangeValues({ fields, images = false }: { fields: RenderedFieldChange[]; images?: boolean }) {
-  return <div className="overflow-x-auto rounded border border-theme-border bg-theme-surface">
+function FieldPath({ path }: { path: string[] }) {
+  const segments = pathSegments(path);
+  return <>
+    {segments.map((seg, i) => (
+      <Fragment key={i}>
+        {i > 0 && <wbr />}
+        {seg}
+      </Fragment>
+    ))}
+  </>;
+}
+
+function ChangeValues({
+  fields,
+  images = false,
+  fromLabel,
+  toLabel,
+}: {
+  fields: RenderedFieldChange[];
+  images?: boolean;
+  fromLabel?: string;
+  toLabel?: string;
+}) {
+  return <div className="overflow-x-auto rounded-md border border-theme-border-subtle bg-theme-surface">
     <table className="w-full table-fixed text-left text-xs">
-      <thead className="border-b border-theme-border text-theme-text-secondary">
+      <thead className="border-b border-theme-border-subtle bg-theme-base/30 text-[11px] text-theme-text-tertiary">
         <tr>
-          <th scope="col" className="w-1/3 px-3 py-1.5 font-medium sm:w-64">{images ? "Container" : "Field"}</th>
+          <th scope="col" className={images ? "w-1/3 px-3 py-1.5 font-medium sm:w-56" : "w-[42%] px-3 py-1.5 font-medium sm:w-[44%]"}>{images ? "Container" : "Field"}</th>
           <th scope="col" className="px-3 py-1.5 font-medium">{images ? "Image change" : "Change"}</th>
         </tr>
       </thead>
-      <tbody>{fields.map(field => <tr key={JSON.stringify(field.path)} className="border-b border-theme-border align-top last:border-0">
-        <th scope="row" className="break-all px-3 py-2 text-left font-mono font-normal" aria-label={images ? fieldPath(field.path) : undefined}>
+      <tbody className="divide-y divide-theme-border-subtle">{fields.map(field => <tr key={JSON.stringify(field.path)} className="align-top">
+        <th scope="row" className="break-words [overflow-wrap:anywhere] px-3 py-2 text-left font-mono font-normal text-theme-text-primary" aria-label={images ? fieldPath(field.path) : undefined}>
           {images ? <>
             {field.path.at(-2)!.slice("[name=".length, -1)}
             <span className="block font-sans text-theme-text-secondary">
@@ -105,20 +147,23 @@ function ChangeValues({ fields, images = false }: { fields: RenderedFieldChange[
               {field.path.at(-3) === "ephemeralContainers" && "Ephemeral container "}
               {field.before === undefined && "Image added"}{field.after === undefined && "Image removed"}
             </span>
-          </> : fieldPath(field.path)}
+          </> : <FieldPath path={field.path} />}
         </th>
-        <td className="px-3 py-2"><ValueDiff before={field.before} after={field.after} /></td>
+        <td className="px-3 py-2"><ValueDiff before={field.before} after={field.after} fromLabel={fromLabel} toLabel={toLabel} /></td>
       </tr>)}</tbody>
     </table>
   </div>;
 }
 
 function Disclosure({ label, children }: { label: ReactNode; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="cursor-pointer py-1 text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary">{label}</summary>
-    {open && <div className="mt-1 space-y-2">{children}</div>}
-  </details>;
+  return <UiDisclosure
+    mountLazily
+    summary={<span className="min-w-0">{label}</span>}
+    chevronClassName="h-3 w-3 shrink-0"
+    summaryClassName="py-1 text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary"
+  >
+    <div className="mt-1 space-y-2">{children}</div>
+  </UiDisclosure>;
 }
 
 function resourceName(resource: RenderedResourceChange) {
@@ -126,14 +171,26 @@ function resourceName(resource: RenderedResourceChange) {
 }
 
 function ResourceTitle({ resource }: { resource: RenderedResourceChange }) {
-  return <p className="flex flex-wrap items-baseline gap-x-2">
-    <span className="break-all font-medium text-theme-text-primary">{resource.kind} <span className="font-mono">{resourceName(resource)}</span></span>
-    {resource.group && <span className="text-xs text-theme-text-tertiary">{resource.group}</span>}
-    {resource.operation !== "modified" && <span className="text-xs font-medium">{resource.operation === "added" ? "Added" : "Removed"}</span>}
-  </p>;
+  return <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <Badge kind={resource.kind} size="sm">{resource.kind}</Badge>
+    <span className="break-all font-mono text-xs font-medium text-theme-text-primary">{resourceName(resource)}</span>
+    {resource.group && <span className="text-[11px] text-theme-text-tertiary">{resource.group}</span>}
+    {resource.operation === "added" && <Badge severity="success" size="sm">Added</Badge>}
+    {resource.operation === "removed" && <Badge severity="error" size="sm">Removed</Badge>}
+  </div>;
 }
 
-export function RenderedChanges({ diff }: { diff: RenderedSyncDiff }) {
+export function RenderedChanges({
+  diff,
+  fromLabel,
+  toLabel,
+  embedded = false,
+}: {
+  diff: RenderedSyncDiff;
+  fromLabel?: string;
+  toLabel?: string;
+  embedded?: boolean;
+}) {
   type VersionChange = { resource: RenderedResourceChange; field: RenderedFieldChange };
   const versions = new Map<string, VersionChange[]>();
   for (const resource of diff.changes) {
@@ -179,28 +236,81 @@ export function RenderedChanges({ diff }: { diff: RenderedSyncDiff }) {
       if (url) builds.add(url);
     }
   }
-  return <section aria-label="Rendered changes" className="space-y-3 rounded-lg border border-theme-border bg-theme-surface p-3">
-    <div>
-      <h3 className="font-semibold text-theme-text-primary">Rendered changes</h3>
-      <p className="text-xs text-theme-text-secondary">Desired resources rendered by Argo CD at both Git revisions.</p>
-    </div>
-    {diff.partial && <p className="text-xs text-amber-700 dark:text-amber-300">Partial comparison. Some resources could not be included.</p>}
+  const opCounts = { modified: 0, added: 0, removed: 0 };
+  for (const { resource } of substantive) {
+    if (resource.operation === "added") opCounts.added++;
+    else if (resource.operation === "removed") opCounts.removed++;
+    else opCounts.modified++;
+  }
+  const metadataOnlyCount = groups.length - substantive.length;
+  const changeSummaryParts = [
+    opCounts.modified ? `${opCounts.modified} modified` : "",
+    opCounts.added ? `${opCounts.added} added` : "",
+    opCounts.removed ? `${opCounts.removed} removed` : "",
+    metadataOnlyCount ? `${metadataOnlyCount} metadata-only` : "",
+  ].filter(Boolean);
+  const changeSummary = changeSummaryParts.length
+    ? `${diff.partial ? "Showing " : ""}${changeSummaryParts.join(" · ")}`
+    : "";
+  const buildLinkRevision = toLabel?.match(/Revision #\d+/)?.[0];
+  const methodologyTooltip = (
+    <Tooltip content={RENDERED_CHANGES_METHODOLOGY} delay={200}>
+      <span
+        role="img"
+        tabIndex={0}
+        aria-label={RENDERED_CHANGES_METHODOLOGY}
+        className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
+      >
+        <Info className="h-3.5 w-3.5" aria-hidden="true" />
+      </span>
+    </Tooltip>
+  );
+  const content = <>
+    {embedded ? (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-theme-text-tertiary">
+        {changeSummary && !metadataOnlyOrEmpty && (
+          <span className="font-medium text-theme-text-secondary">{changeSummary}</span>
+        )}
+        <span className="inline-flex items-center gap-1">
+          <span>Rendered with current settings</span>
+          {methodologyTooltip}
+        </span>
+      </div>
+    ) : (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <h3 className="font-semibold text-theme-text-primary">Rendered changes</h3>
+        {changeSummary && !metadataOnlyOrEmpty && (
+          <span className="text-[11px] font-medium text-theme-text-secondary">{changeSummary}</span>
+        )}
+        <span className="text-[11px] text-theme-text-tertiary">Rendered with current settings</span>
+        {methodologyTooltip}
+      </div>
+    )}
+    {diff.partial && <p className="text-xs text-amber-700 dark:text-amber-300">Partial comparison — some resources could not be included (for example, due to permissions, namespace scope, or unsupported resource types).</p>}
     {diff.secretsMasked && <p className="text-xs text-theme-text-secondary">Secret values are masked. Changes to those values may be unavailable.</p>}
-    {metadataOnlyOrEmpty && <p>{metaCount
+    {metadataOnlyOrEmpty && <p className="text-xs text-theme-text-secondary">{metaCount
       ? (diff.partial || diff.secretsMasked ? "The visible changes are deployment metadata." : "Only deployment metadata changed.")
       : (diff.partial || diff.secretsMasked ? "No visible field changes." : "No rendered resource changes.")}</p>}
     {metadataOnlyOrEmpty && rolloutTemplateChanged && <p className="text-xs text-theme-text-secondary">
       Pod template annotations changed and can trigger a rollout.
     </p>}
     {substantive.map(({ resource, fields, images, key }, index) => {
-      const previewCount = index < 4 ? Math.min(fields.length, 2) : 0;
+      const wholeResource = resource.operation !== "modified";
+      const basePreview = wholeResource ? 0 : (index < 4 ? Math.min(fields.length, 2) : 0);
+      // Avoid hiding a single leftover row behind a "1 more field change" click.
+      const previewCount = !wholeResource && basePreview > 0 && fields.length - basePreview === 1
+        ? fields.length
+        : basePreview;
       const remaining = fields.length - previewCount;
+      const disclosureLabel = wholeResource
+        ? `Show ${remaining} ${resource.operation === "added" ? "added" : "removed"} ${remaining === 1 ? "field" : "fields"}`
+        : `${remaining} ${previewCount || images.length ? "more " : ""}field ${remaining === 1 ? "change" : "changes"}`;
       return <div key={key} className="space-y-1.5">
         <ResourceTitle resource={resource} />
-        {!!images.length && <ChangeValues fields={images} images />}
-        {previewCount > 0 && <ChangeValues fields={fields.slice(0, previewCount)} />}
-        {remaining > 0 && <Disclosure label={`${remaining} ${previewCount || images.length ? "more " : ""}field ${remaining === 1 ? "change" : "changes"}`}>
-          <ChangeValues fields={fields.slice(previewCount)} />
+        {!!images.length && <ChangeValues fields={images} images fromLabel={fromLabel} toLabel={toLabel} />}
+        {previewCount > 0 && <ChangeValues fields={fields.slice(0, previewCount)} fromLabel={fromLabel} toLabel={toLabel} />}
+        {remaining > 0 && <Disclosure label={disclosureLabel}>
+          <ChangeValues fields={fields.slice(previewCount)} fromLabel={fromLabel} toLabel={toLabel} />
         </Disclosure>}
       </div>;
     })}
@@ -208,26 +318,32 @@ export function RenderedChanges({ diff }: { diff: RenderedSyncDiff }) {
       const { before, after } = entries[0].field;
       const resources = new Set(entries.map(entry => entry.resource)).size;
       return <Disclosure key={JSON.stringify([before, after])} label={<>
-        Version label <ValueDiff before={before} after={after} inline /> on {resources} {resources === 1 ? "resource" : "resources"}
+        Version label <ValueDiff before={before} after={after} inline fromLabel={fromLabel} toLabel={toLabel} /> on {resources} {resources === 1 ? "resource" : "resources"}
       </>}>
         <ul className="space-y-1">
           {entries.map(({ resource, field }) => <li key={JSON.stringify([resource.kind, resource.group, resource.namespace, resource.name, field.path])} className="text-xs">
             <span className="font-medium">{resource.kind} {resourceName(resource)}{resource.group && ` (${resource.group})`}</span>
-            {" · "}<code className="break-all">{fieldPath(field.path)}</code>
+            {" · "}<code className="break-words [overflow-wrap:anywhere]"><FieldPath path={field.path} /></code>
           </li>)}
         </ul>
       </Disclosure>;
     })}
-    {!!metaCount && <div className="border-t border-theme-border pt-2">
+    {!!metaCount && <div className="space-y-1.5 border-t border-theme-border-subtle pt-2">
       <Disclosure label={`Deployment metadata (${metaCount} ${metaCount === 1 ? "change" : "changes"})`}>
         {metadataGroups.map(({ resource, metadata, key }) => <div className="space-y-1" key={key}>
           <ResourceTitle resource={resource} />
-          <ChangeValues fields={metadata} />
+          <ChangeValues fields={metadata} fromLabel={fromLabel} toLabel={toLabel} />
         </div>)}
       </Disclosure>
-      {[...builds].map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="mr-3 inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline">
-        {builds.size === 1 ? "View build run" : url} <ExternalLink aria-hidden className="h-3 w-3" />
-      </a>)}
+      {builds.size > 0 && <div className="flex flex-wrap gap-x-3 gap-y-1">
+        {[...builds].map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="inline-flex min-w-0 items-center gap-1 break-all text-xs font-medium text-accent-text hover:underline">
+          {builds.size === 1 ? (buildLinkRevision ? `View build run (${buildLinkRevision})` : "View build run") : url} <ExternalLink aria-hidden className="h-3 w-3 shrink-0" />
+        </a>)}
+      </div>}
     </div>}
-  </section>;
+  </>;
+  return <section
+    aria-label="Rendered changes"
+    className={embedded ? "space-y-3" : "space-y-3 rounded-lg border border-theme-border bg-theme-surface p-3"}
+  >{content}</section>;
 }

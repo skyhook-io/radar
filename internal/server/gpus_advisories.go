@@ -265,6 +265,9 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 		if pod == nil || pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
+		if accelerators.IsKAIReservationPod(pod) {
+			continue
+		}
 		if len(selected) > 0 && !slices.Contains(selected, pod.Namespace) {
 			continue
 		}

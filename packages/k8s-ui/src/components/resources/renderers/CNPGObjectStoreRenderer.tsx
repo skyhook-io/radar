@@ -55,7 +55,7 @@ export function CNPGObjectStoreRenderer({
           title={`Backups failing for ${failing.length === 1 ? failing[0].server : `${failing.length} servers`}`}
           message={
             neverSucceeded.length > 0
-              ? `No successful base backup is recorded for ${neverSucceeded.join(', ')}, so recoverability is not established.`
+              ? `No successful base backup is recorded for ${neverSucceeded.join(', ')}. Check the failed backup before relying on this archive.`
               : archiveStopped.length > 0
                 ? `A base backup failure is recorded after the last recorded success, and WAL archiving has stopped for ${archiveStopped.join(', ')}: nothing written since the last archived WAL can be recovered.`
                 : 'A base backup failure is recorded after the last recorded success. While WAL archiving works, recovery from that backup can still replay archived WAL written since.'
@@ -68,7 +68,7 @@ export function CNPGObjectStoreRenderer({
           // Configured but empty is NOT the same as healthy. Saying nothing here
           // would read as "backups are fine" on a store holding nothing.
           <div className="text-sm text-theme-text-secondary">
-            No server has recorded a backup in this store's status, so recoverability is not established.
+            No server has reported a recovery window, so no restorable backup is recorded here.
           </div>
         ) : (
           <div className="space-y-2">
@@ -236,7 +236,7 @@ function RecoveryWindowRow({
         <div className="mt-2 pt-2 border-t border-theme-border text-xs text-theme-text-secondary">
           {w.lastSuccessfulBackupTime
             ? 'A backup failure is recorded after the last recorded success. Restoring from that success replays the WAL archived since, which takes longer the longer this lasts.'
-            : 'No successful backup is recorded for this server, so recoverability is not established.'}
+            : 'No successful base backup is recorded for this server yet.'}
         </div>
       )}
     </div>

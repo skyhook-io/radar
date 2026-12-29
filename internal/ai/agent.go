@@ -27,6 +27,12 @@ type Agent interface {
 	parseStream(r io.Reader, onEvent func(StreamEvent)) Diagnosis
 }
 
+// turnStreamParser is for a backend whose output can only be read knowing the
+// turn that produced it.
+type turnStreamParser interface {
+	parseTurnStream(s turnSpec, r io.Reader, onEvent func(StreamEvent)) Diagnosis
+}
+
 // ExecutionProfile describes how Radar starts a local agent. It is a product
 // contract, not a claim about a particular CLI flag: safeguarded is available
 // only when Radar can enforce the restrictions for that agent.

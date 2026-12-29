@@ -124,7 +124,18 @@ func TestCompareArgoRendersTransientDenialOmitsBothSides(t *testing.T) {
 
 func TestArgoSyncDiffIdentityAndReadScope(t *testing.T) {
 	previous, selected := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	source := map[string]any{"repoURL": "https://git.example/demo", "path": "deploy"}
+	// Include integer fields in helm.valuesObject and kustomize.replicas so the
+	// handler test exercises K8s unstructured int64 vs HTTP JSON decoding.
+	source := map[string]any{
+		"repoURL": "https://git.example/demo",
+		"path":    "deploy",
+		"helm": map[string]any{
+			"valuesObject": map[string]any{"replicaCount": int64(3), "port": int64(8080)},
+		},
+		"kustomize": map[string]any{
+			"replicas": []any{map[string]any{"name": "web", "count": int64(2)}},
+		},
+	}
 	app := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
 		"metadata": map[string]any{"name": "demo", "namespace": "default", "uid": "local-app", "generation": int64(3)},
@@ -162,7 +173,7 @@ func TestArgoSyncDiffIdentityAndReadScope(t *testing.T) {
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
 
-	var wrongApp, changeDuringRender, readmitDuringRender atomic.Bool
+	var wrongApp, changeDuringRender, statusOnlyBump, readmitDuringRender, renderUnauthorized atomic.Bool
 	var identityReads, renderReads atomic.Int32
 	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -177,11 +188,22 @@ func TestArgoSyncDiffIdentityAndReadScope(t *testing.T) {
 				uid = "different-app"
 			}
 			gen := 3
-			if changeDuringRender.Load() && read == 2 {
+			srcPath := "deploy"
+			if statusOnlyBump.Load() && read == 2 {
+				// Routine Argo status write bumps metadata.generation without changing spec.
 				gen = 4
 			}
-			fmt.Fprintf(w, `{"metadata":{"uid":%q,"generation":%d}}`, uid, gen)
+			if changeDuringRender.Load() && read == 2 {
+				gen = 4
+				srcPath = "changed-path"
+			}
+			fmt.Fprintf(w, `{"metadata":{"uid":%q,"generation":%d},"spec":{"project":"sample","source":{"repoURL":"https://git.example/demo","path":%q,"helm":{"valuesObject":{"replicaCount":3,"port":8080}},"kustomize":{"replicas":[{"name":"web","count":2}]}},"destination":{"name":"in-cluster","namespace":"default"}}}`, uid, gen, srcPath)
 		case "/api/v1/applications/demo/manifests":
+			if renderUnauthorized.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"message":"permission denied"}`)
+				return
+			}
 			read := renderReads.Add(1)
 			sha := r.URL.Query().Get("revision")
 			want := previous
@@ -232,14 +254,191 @@ func TestArgoSyncDiffIdentityAndReadScope(t *testing.T) {
 		t.Fatalf("wrong instance returned %d after %d renders", w.Code, renderReads.Load())
 	}
 	wrongApp.Store(false)
+	statusOnlyBump.Store(true)
+	if w := request(query); w.Code != 200 || !strings.Contains(w.Body.String(), `"name":"site"`) {
+		t.Fatalf("status-only generation bump must succeed: %d %s", w.Code, w.Body)
+	}
+	statusOnlyBump.Store(false)
 	changeDuringRender.Store(true)
 	if w := request(query); w.Code != 409 || strings.Contains(w.Body.String(), "site") {
-		t.Fatalf("changed identity: %d %s", w.Code, w.Body)
+		t.Fatalf("changed render settings: %d %s", w.Code, w.Body)
 	}
 	changeDuringRender.Store(false)
+	renderUnauthorized.Store(true)
+	if w := request(query); w.Code != 502 || !strings.Contains(w.Body.String(), "not authorized") {
+		t.Fatalf("unauthorized render should report authorization failure: %d %s", w.Code, w.Body)
+	}
+	renderUnauthorized.Store(false)
 	readmitDuringRender.Store(true)
 	if w := request(query); w.Code != 409 || strings.Contains(w.Body.String(), "site") {
 		t.Fatalf("changed admission: %d %s", w.Code, w.Body)
+	}
+}
+
+func setupPermissiveArgoSyncDiffKube(t *testing.T, app *unstructured.Unstructured) {
+	t.Helper()
+	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var review authv1.SelfSubjectAccessReview
+		_ = json.NewDecoder(r.Body).Decode(&review)
+		review.Status.Allowed = true
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(review)
+	}))
+	t.Cleanup(kube.Close)
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: kube.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.SetTestInformerClient(client, testFakeClient))
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{argoApplicationGVR: "ApplicationList"}, app)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: "argoproj.io", Version: "v1alpha1", Kind: "Application", Name: "applications", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Version: "v1", Kind: "ConfigMap", Name: "configmaps", Namespaced: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+}
+
+func TestArgoSyncDiffArbitraryRevisionsAndIDZero(t *testing.T) {
+	sha0, sha1, sha2 := strings.Repeat("0", 40), strings.Repeat("1", 40), strings.Repeat("2", 40)
+	source := map[string]any{"repoURL": "https://git.example/demo", "path": "deploy"}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+		"metadata": map[string]any{"name": "demo", "namespace": "default", "uid": "local-app", "generation": int64(3)},
+		"spec":     map[string]any{"source": source, "project": "sample", "destination": map[string]any{"name": "in-cluster", "namespace": "default"}},
+		"status": map[string]any{"history": []any{
+			map[string]any{"id": int64(0), "revision": sha0, "source": source},
+			map[string]any{"id": int64(1), "revision": sha1, "source": source},
+			map[string]any{"id": int64(2), "revision": sha2, "source": source},
+			// Rollback back to sha0 at ID 4 (gap at ID 3).
+			map[string]any{"id": int64(4), "revision": sha0, "source": source},
+		}},
+	}}
+	setupPermissiveArgoSyncDiffKube(t, app)
+
+	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/version":
+			fmt.Fprint(w, `{"Version":"v3.3.0"}`)
+		case "/api/v1/session/userinfo":
+			fmt.Fprint(w, `{"loggedIn":true,"username":"example"}`)
+		case "/api/v1/applications/demo":
+			fmt.Fprint(w, `{"metadata":{"uid":"local-app","generation":3},"spec":{"project":"sample","source":{"repoURL":"https://git.example/demo","path":"deploy"},"destination":{"name":"in-cluster","namespace":"default"}}}`)
+		case "/api/v1/applications/demo/manifests":
+			sha := r.URL.Query().Get("revision")
+			_ = json.NewEncoder(w).Encode(map[string][]string{"manifests": {
+				fmt.Sprintf(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"site"},"data":{"version":%q}}`, sha),
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(argo.Close)
+	connectArgo(t, argo.URL)
+
+	req := func(query string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		(&Server{}).handleArgoSyncDiff(w, newDiffRequest("default", "demo", query))
+		return w
+	}
+
+	// Non-adjacent forward compare starting from ID 0 (0 → 2).
+	if w := req("previousSyncID=0&syncID=2&previous=" + sha0 + "&revision=" + sha2); w.Code != 200 || !strings.Contains(w.Body.String(), sha0) || !strings.Contains(w.Body.String(), sha2) {
+		t.Fatalf("0 -> 2 failed: %d %s", w.Code, w.Body)
+	}
+	// Reverse compare ending at ID 0 (2 → 0).
+	if w := req("previousSyncID=2&syncID=0&previous=" + sha2 + "&revision=" + sha0); w.Code != 200 {
+		t.Fatalf("2 -> 0 failed: %d %s", w.Code, w.Body)
+	}
+	// Across a history ID gap (2 → 4).
+	if w := req("previousSyncID=2&syncID=4&previous=" + sha2 + "&revision=" + sha0); w.Code != 200 {
+		t.Fatalf("2 -> 4 across gap failed: %d %s", w.Code, w.Body)
+	}
+	// Repeated SHA after rollback (0 → 4, both sha0) rejected with 400.
+	if w := req("previousSyncID=0&syncID=4&previous=" + sha0 + "&revision=" + sha0); w.Code != 400 {
+		t.Fatalf("identical SHA should return 400, got %d", w.Code)
+	}
+	// Same syncID rejected with 400.
+	if w := req("previousSyncID=2&syncID=2&previous=" + sha2 + "&revision=" + sha0); w.Code != 400 {
+		t.Fatalf("same syncID should return 400, got %d", w.Code)
+	}
+	// Legacy adjacent call without previousSyncID still rejects syncID=0 with 400.
+	if w := req("syncID=0&previous=" + sha1 + "&revision=" + sha0); w.Code != 400 {
+		t.Fatalf("legacy syncID=0 should return 400, got %d", w.Code)
+	}
+	// Mismatched SHA for recorded previousSyncID rejected with 409.
+	if w := req("previousSyncID=0&syncID=2&previous=" + sha1 + "&revision=" + sha2); w.Code != 409 {
+		t.Fatalf("mismatched previous SHA should return 409, got %d", w.Code)
+	}
+	// Present but empty previousSyncID must be rejected with 400 (never fall back to adjacent mode).
+	if w := req("previousSyncID=&syncID=1&previous=" + sha0 + "&revision=" + sha1); w.Code != 400 {
+		t.Fatalf("empty previousSyncID should return 400, got %d", w.Code)
+	}
+	// Identical SHAs in adjacent mode also return 400 consistently.
+	if w := req("syncID=1&previous=" + sha1 + "&revision=" + sha1); w.Code != 400 {
+		t.Fatalf("identical SHAs in adjacent mode should return 400, got %d", w.Code)
+	}
+}
+
+func TestArgoSyncDiffNamespaceScopePin(t *testing.T) {
+	sha0, sha1 := strings.Repeat("0", 40), strings.Repeat("1", 40)
+	source := map[string]any{"repoURL": "https://git.example/demo", "path": "deploy"}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+		"metadata": map[string]any{"name": "demo", "namespace": "default", "uid": "local-app", "generation": int64(2)},
+		"spec":     map[string]any{"source": source, "project": "sample", "destination": map[string]any{"name": "in-cluster", "namespace": "default"}},
+		"status": map[string]any{"history": []any{
+			map[string]any{"id": int64(0), "revision": sha0, "source": source},
+			map[string]any{"id": int64(1), "revision": sha1, "source": source},
+		}},
+	}}
+	setupPermissiveArgoSyncDiffKube(t, app)
+
+	var argoCalls atomic.Int32
+	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/version":
+			fmt.Fprint(w, `{"Version":"v3.3.0"}`)
+		case "/api/v1/session/userinfo":
+			fmt.Fprint(w, `{"loggedIn":true,"username":"example"}`)
+		case "/api/v1/applications/demo":
+			argoCalls.Add(1)
+			fmt.Fprint(w, `{"metadata":{"uid":"local-app","generation":2},"spec":{"project":"sample","source":{"repoURL":"https://git.example/demo","path":"deploy"},"destination":{"name":"in-cluster","namespace":"default"}}}`)
+		case "/api/v1/applications/demo/manifests":
+			argoCalls.Add(1)
+			sha := r.URL.Query().Get("revision")
+			_ = json.NewEncoder(w).Encode(map[string][]string{"manifests": {
+				fmt.Sprintf(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"in-pin","namespace":"default"},"data":{"v":%q}}`, sha),
+				fmt.Sprintf(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"out-of-pin","namespace":"kube-system"},"data":{"v":%q}}`, sha),
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(argo.Close)
+	connectArgo(t, argo.URL)
+
+	oldForce, oldTarget := k8s.ForceNamespaceScope, k8s.GetNamespaceScopeTarget()
+	k8s.ForceNamespaceScope = true
+	k8s.SetFallbackNamespace("default")
+	t.Cleanup(func() {
+		k8s.ForceNamespaceScope = oldForce
+		k8s.SetFallbackNamespace(oldTarget)
+	})
+
+	query := "previousSyncID=0&syncID=1&previous=" + sha0 + "&revision=" + sha1
+	// Root Application outside the namespace pin is refused with 409 before Argo is contacted.
+	w := httptest.NewRecorder()
+	(&Server{}).handleArgoSyncDiff(w, newDiffRequest("kube-system", "demo", query))
+	if w.Code != 409 || argoCalls.Load() != 0 {
+		t.Fatalf("root outside pin: status=%d argoCalls=%d body=%s", w.Code, argoCalls.Load(), w.Body)
+	}
+	// Root inside pin succeeds, keeps in-pin resources, and withholds out-of-pin rendered targets with partial=true.
+	w = httptest.NewRecorder()
+	(&Server{}).handleArgoSyncDiff(w, newDiffRequest("default", "demo", query))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"partial":true`) || !strings.Contains(w.Body.String(), `"in-pin"`) || strings.Contains(w.Body.String(), "out-of-pin") {
+		t.Fatalf("rendered target pin filter failed: status=%d body=%s", w.Code, w.Body)
 	}
 }
 

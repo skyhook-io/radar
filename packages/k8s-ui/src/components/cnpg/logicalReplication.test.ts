@@ -36,10 +36,14 @@ describe('cnpgLogicalPaths', () => {
     expect(p.publication.dbname).toBe('app')
     expect(p.slot.name).toBe('orders_sub')
   })
-  it('says when the external cluster is not declared or the publication is not a CNPG object', () => {
+  it('says when the external cluster is not declared, subscriber is unreadable, or the publication is not a CNPG object', () => {
     const [missing] = cnpgLogicalPaths([sub({ externalClusterName: 'nope' })], [synced(17), subscriber('src-rw.src.svc')], [pub], [])
     expect(missing.publisher.kind).toBe('external')
     expect(missing.externalCluster.declared).toBe(false)
+    expect(missing.externalCluster.subscriberVisible).toBe(true)
+    const [unreadable] = cnpgLogicalPaths([sub({ externalClusterName: 'src' })], [synced(17)], [pub], [])
+    expect(unreadable.externalCluster.declared).toBe(false)
+    expect(unreadable.externalCluster.subscriberVisible).toBe(false)
     const [sqlOnly] = cnpgLogicalPaths([sub({ publicationName: 'made_in_sql' })], [synced(17), subscriber('src-rw.src.svc')], [pub], [])
     expect(sqlOnly.publication.object).toBeUndefined()
   })
@@ -64,8 +68,15 @@ describe('slot failover', () => {
     expect(f.tone).toBe('degraded')
     expect(f.text).toContain('synchronizeLogicalDecoding is off')
   })
-  it('on PostgreSQL 17 needs the subscription to request failover', () => {
-    expect(failoverOf(synced(17)).tone).toBe('degraded')
+  it('on PostgreSQL 17+ needs the subscription to request failover and moves raw config paths to detail', () => {
+    const pg17 = failoverOf(synced(17))
+    expect(pg17.tone).toBe('degraded')
+    expect(pg17.text).toContain('PostgreSQL 17+')
+    expect(pg17.source).toBe('Declared config')
+    expect(pg17.detail).toContain('spec.replicationSlots.highAvailability')
+    expect(pg17.detail).toContain('/pg/status')
+    expect(failoverOf(synced(18)).text).toContain('PostgreSQL 17+')
+    expect(failoverOf(synced(18), { failover: 'true' }).tone).toBe('healthy')
     expect(failoverOf(synced(17), { failover: 'true' }).tone).toBe('healthy')
   })
   it('is lost when HA slots are disabled, whatever synchronizeLogicalDecoding says', () => {
@@ -75,7 +86,9 @@ describe('slot failover', () => {
     expect(f.text).toContain('HA replication slots are disabled')
   })
   it('is unknown before 17 (pg_failover_slots), without a major, or outside Radar', () => {
-    expect(failoverOf(synced(16)).tone).toBe('unknown')
+    const pg16 = failoverOf(synced(16))
+    expect(pg16.tone).toBe('unknown')
+    expect(pg16.text).toContain('pg_failover_slots')
     expect(failoverOf(cluster('src', 'src', { replicationSlots: { highAvailability: { synchronizeLogicalDecoding: true } } })).tone).toBe('unknown')
     expect(cnpgLogicalPaths([sub({})], [subscriber('db.example.com')], [], [])[0].failover.tone).toBe('unknown')
   })
@@ -91,6 +104,8 @@ describe('cnpgLogicalSlotFact', () => {
     const ok = cnpgLogicalSlotFact(path, { state: 'ok', slots: [{ name: 'orders_sub', type: 'logical', active: true, retainedBytes: 2048, walStatus: 'reserved' }] })
     expect(ok.text).toBe('Slot orders_sub · logical · active · retains 2.0 KiB of WAL · WAL reserved')
     expect(ok.tone).toBe('healthy')
+    expect(ok.source).toBe('Publisher primary')
+    expect(ok.detail).toContain('/pg/status replicationSlotsInfo')
     expect(cnpgLogicalSlotFact(path, { state: 'ok', slots: [{ name: 'orders_sub', active: false }] }).tone).toBe('degraded')
     const capped = cnpgLogicalSlotFact(path, { state: 'partial', reason: '250 replication slots; the first 200 are shown', slots: [] })
     expect(capped.text).toContain('not in the reported slots (report incomplete: 250 replication slots')

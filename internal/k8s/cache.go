@@ -1851,7 +1851,16 @@ func (c *ResourceCache) GetDynamic(ctx context.Context, kind string, namespace s
 
 // GetDynamicWithGroup returns a single resource, using the group to disambiguate
 func (c *ResourceCache) GetDynamicWithGroup(ctx context.Context, kind string, namespace string, name string, group string) (*unstructured.Unstructured, error) {
-	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, false, false)
+	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, readDefault)
+}
+
+// GetDynamicWithGroupCached is GetDynamicWithGroup, except that a kind whose
+// cached copy omits fields (k8score.TransformOmitsFields) is read from the
+// cache when Radar already watches it, not from the API server. Only for
+// callers that read what the cache keeps; never for an object that is shown or
+// written back.
+func (c *ResourceCache) GetDynamicWithGroupCached(ctx context.Context, kind, namespace, name, group string) (*unstructured.Unstructured, error) {
+	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, readCached)
 }
 
 // GetDynamicWithGroupVerified confirms cache misses with a direct API read.
@@ -1863,21 +1872,31 @@ func (c *ResourceCache) GetDynamicWithGroupVerified(ctx context.Context, kind, n
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, false, true)
+	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, readDirect)
 }
 
 // GetDynamicWithGroupPreserveLastApplied returns a single resource while
 // preserving kubectl last-applied for internal drift computation. Do not use
 // for API/UI/MCP responses.
 func (c *ResourceCache) GetDynamicWithGroupPreserveLastApplied(ctx context.Context, kind string, namespace string, name string, group string) (*unstructured.Unstructured, error) {
-	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, true, false)
+	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, readPreserveLastApplied)
 }
 
-func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, namespace string, name string, group string, preserveLastApplied, forceDirect bool) (*unstructured.Unstructured, error) {
-	// preserveLastApplied must never take the typed route: the typed cache
+// dynamicRead says where getDynamicWithGroup reads from.
+type dynamicRead int
+
+const (
+	readDefault             dynamicRead = iota // the cache, or the API server for a ShouldGetDirect kind
+	readCached                                 // readDefault, but the cache also for a watched kind it trims
+	readDirect                                 // the API server
+	readPreserveLastApplied                    // the API server, keeping kubectl's last-applied annotation
+)
+
+func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, namespace string, name string, group string, read dynamicRead) (*unstructured.Unstructured, error) {
+	// readPreserveLastApplied must never take the typed route: the typed cache
 	// strips kubectl last-applied at ingestion, so serving drift reads from it
 	// would silently return "no drift" for every built-in kind.
-	if !preserveLastApplied && !forceDirect {
+	if read == readDefault || read == readCached {
 		if gvr, ok := typedRouteGVR(kind, group); ok {
 			if u, handled, err := c.getTypedAsUnstructured(ctx, gvr, kind, namespace, name); handled {
 				return u, err
@@ -1929,11 +1948,16 @@ func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, na
 	// cluster-wide just to power a per-page-load drift diff.
 	var u *unstructured.Unstructured
 	var err error
-	if preserveLastApplied {
+	direct := read == readDirect || ShouldGetDirect(gvr)
+	if read == readCached && k8score.TransformOmitsFields(gvr) && dynamicCache.HasCoveringInformer(gvr, namespace) {
+		direct = false
+	}
+	switch {
+	case read == readPreserveLastApplied:
 		u, err = dynamicCache.GetDirectPreserveLastApplied(ctx, gvr, namespace, name)
-	} else if forceDirect || ShouldGetDirect(gvr) {
+	case direct:
 		u, err = dynamicCache.GetDirect(ctx, gvr, namespace, name)
-	} else {
+	default:
 		u, err = dynamicCache.Get(gvr, namespace, name)
 	}
 	if err != nil {

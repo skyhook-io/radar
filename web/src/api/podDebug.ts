@@ -5,10 +5,14 @@ import { getApiBase } from './config'
 import { fetchJSON, useRadarFeature } from './client'
 import { connectionHeaders, connectionHeaderValue, useCurrentConnectionId } from './connectionBinding'
 
+/** Leaving the profile out is Automatic. */
+export type DebugProfile = 'general' | 'restricted'
+
 export function createPodDebugContainer(namespace: string, podName: string, connection: string | undefined, request: {
   targetContainer: string
   uid: string
   image?: string
+  profile?: DebugProfile
 }) {
   return fetchJSON<{ containerName: string; image: string; status: 'running' | 'pending' }>(
     `/pods/${namespace}/${podName}/debug`, {
@@ -17,6 +21,17 @@ export function createPodDebugContainer(namespace: string, podName: string, conn
       body: JSON.stringify({ ...request, returnImmediately: true }),
     },
   )
+}
+
+/** Set when Radar stopped the container, so a terminal still open in it can say so. */
+export const debugContainerStoppedKey = (podUID: string, container: string) => ['pod-debug-stopped', podUID, container]
+
+export function stopPodDebugContainer(namespace: string, podName: string, connection: string | undefined, request: { uid: string; container: string }) {
+  return fetchJSON<{ container: string; status: 'terminated' }>(`/pods/${namespace}/${podName}/debug/stop`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...connectionHeaders(connection) },
+    body: JSON.stringify(request),
+  })
 }
 
 interface RefusedAttempt { message: string; rechecked: boolean }

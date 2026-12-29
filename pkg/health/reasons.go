@@ -163,6 +163,15 @@ func containerHasReadinessProbe(containers []corev1.Container, name string) bool
 	return false
 }
 
+func containerHasStartupProbe(containers []corev1.Container, name string) bool {
+	for i := range containers {
+		if containers[i].Name == name {
+			return containers[i].StartupProbe != nil
+		}
+	}
+	return false
+}
+
 func restartableInitContainer(pod *corev1.Pod, name string) bool {
 	for i := range pod.Spec.InitContainers {
 		c := &pod.Spec.InitContainers[i]
@@ -295,6 +304,10 @@ func podHasReadinessProbeFailure(pod *corev1.Pod, now time.Time) bool {
 	for i := range pod.Status.ContainerStatuses {
 		cs := &pod.Status.ContainerStatuses[i]
 		if cs.Ready || cs.State.Running == nil {
+			continue
+		}
+		// The kubelet runs no readiness probe until the startup probe passes.
+		if (cs.Started == nil || !*cs.Started) && containerHasStartupProbe(pod.Spec.Containers, cs.Name) {
 			continue
 		}
 		if containerHasReadinessProbe(pod.Spec.Containers, cs.Name) {

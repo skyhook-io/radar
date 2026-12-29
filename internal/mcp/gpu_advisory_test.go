@@ -20,8 +20,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	fakediscovery "k8s.io/client-go/discovery/fake"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // gpuAdvisoryProm serves one Pod's quiet, uid-verified GPU over the advisory
@@ -52,6 +58,7 @@ func TestGetResourceGPUAdvisory_ParityToggleAndGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestState)
+	withCoreDiscovery(t)
 	client, queries := gpuAdvisoryProm(t)
 
 	ctx := withRestrictedUser(t, "scoped", []string{"ml"})
@@ -198,6 +205,7 @@ func TestGetResourceGPUAdvisory_NodeParityAndGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestState)
+	withCoreDiscovery(t)
 	url, queries := quietGPUProm(t, "ml/train-0/uid-train", "secret/hidden-0/uid-hidden")
 	client := installTestMetrics(t, url)
 
@@ -262,6 +270,7 @@ func TestGetResourceGPUAdvisory_NodeHonoursRadarNamespaceLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestState)
+	withCoreDiscovery(t)
 	url, _ := quietGPUProm(t, "team-a/alpha-0/uid-a", "team-b/bravo-0/uid-b")
 	installTestMetrics(t, url)
 
@@ -316,6 +325,7 @@ func TestGetResourceGPUAdvisory_ScalePointerParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestState)
+	withCoreDiscovery(t)
 	url, _ := quietGPUProm(t, "ml/trainer-rs-0/uid-0")
 	client := installTestMetrics(t, url)
 
@@ -335,6 +345,40 @@ func TestGetResourceGPUAdvisory_ScalePointerParity(t *testing.T) {
 	if !strings.Contains(body, `"reviewedActions":[{"action_id":"apps/Deployment/scale","target":{"namespace":"ml","name":"trainer"},"evidence":["gpu_advisory:compute_quiet","gpu_device:n1/GPU-0"]}]`) {
 		t.Fatalf("advisory = %s", body)
 	}
+
+	// The same quiet Deployment behind an InferencePool is an inference server.
+	gvr := schema.GroupVersionResource{Group: "inference.networking.k8s.io", Version: "v1", Resource: "inferencepools"}
+	pool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "inference.networking.k8s.io/v1", "kind": "InferencePool",
+		"metadata": map[string]any{"namespace": "ml", "name": "llm-pool"},
+		"spec":     map[string]any{"selector": map[string]any{"matchLabels": map[string]any{"app": "trainer"}}},
+	}}
+	if err := k8s.InitTestDynamicResourceCache(
+		dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "InferencePoolList"}, pool),
+		[]k8s.APIResource{{Group: gvr.Group, Version: gvr.Version, Kind: "InferencePool", Name: gvr.Resource, Namespaced: true, Verbs: []string{"get", "list", "watch"}}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.GetDynamicResourceCache().EnsureWatching(gvr); err != nil || !k8s.GetDynamicResourceCache().WaitForSync(gvr, 5*time.Second) {
+		t.Fatalf("InferencePool watch did not sync: %v", err)
+	}
+	attachGPUAdvisory(admin, got, "Deployment", "apps", "ml", "trainer")
+	_, rest = restAdvisory(t, client, func(*http.Request, string, string, string, string) bool { return true }, "/prometheus/gpu/workloads/Deployment/ml/trainer/advisory")
+	body = sameAdvisory(t, got["gpuAdvisory"], rest)
+	if !strings.Contains(body, `"reason":"serving"`) || strings.Contains(body, "reviewedActions") || strings.Contains(body, "llm-pool") {
+		t.Fatalf("advisory behind an InferencePool = %s", body)
+	}
+}
+
+// withCoreDiscovery serves no CRDs, so InferencePools read as not installed
+// rather than unknown.
+func withCoreDiscovery(t *testing.T) {
+	t.Helper()
+	restore, err := k8s.SetTestResourceDiscovery(&fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
 }
 
 func TestGetResourceGPUAdvisory_PrometheusUnavailableParity(t *testing.T) {

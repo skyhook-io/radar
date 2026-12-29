@@ -1,8 +1,10 @@
 package k8s
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -741,6 +743,9 @@ func TestFindEnvServiceRefChecks_SplitHostPort(t *testing.T) {
 		if c.EnvName != "FLAGD_HOST" {
 			t.Errorf("EnvName = %q, want FLAGD_HOST", c.EnvName)
 		}
+		if c.PortEnv != "FLAGD_PORT" || c.Value != "flagd:8013" || !strings.Contains(c.Message, "FLAGD_HOST=flagd and FLAGD_PORT=8013") {
+			t.Errorf("split source lost: %+v", c)
+		}
 		if c.ServiceName != "flagd" {
 			t.Errorf("ServiceName = %q, want flagd", c.ServiceName)
 		}
@@ -903,8 +908,8 @@ func TestContainerPortIndex(t *testing.T) {
 	}
 	for _, tc := range cases {
 		got, ok := idx[tc.prefix]
-		if ok != tc.found || got != tc.want {
-			t.Errorf("containerPortIndex[%q] = (%q, %v), want (%q, %v)", tc.prefix, got, ok, tc.want, tc.found)
+		if ok != tc.found || got.value != tc.want {
+			t.Errorf("containerPortIndex[%q] = (%q, %v), want (%q, %v)", tc.prefix, got.value, ok, tc.want, tc.found)
 		}
 	}
 }
@@ -3535,5 +3540,63 @@ func TestDetectProblems_PodResizeInfeasibleAndError(t *testing.T) {
 		if hasProblem(problems, "Pod", skip, PodResizeInfeasibleReason) || hasProblem(problems, "Pod", skip, PodResizeErrorReason) {
 			t.Errorf("%s should not raise a resize failure issue, got %+v", skip, problems)
 		}
+	}
+}
+
+// The claim's page runs the same cases in pvc-changes.test.ts.
+func TestPVCResizeProblemReportsOnlyTheCurrentError(t *testing.T) {
+	raw, err := os.ReadFile("testdata/pvc_changes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shared struct {
+		Cases []struct {
+			Name    string                       `json:"name"`
+			Claim   corev1.PersistentVolumeClaim `json:"claim"`
+			Failing string                       `json:"failing"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &shared); err != nil {
+		t.Fatal(err)
+	}
+	if len(shared.Cases) == 0 {
+		t.Fatal("no cases")
+	}
+	for _, tc := range shared.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			got := pvcResizeProblem(&tc.Claim)
+			if got.reason != tc.Failing {
+				t.Fatalf("reason = %q, want %q", got.reason, tc.Failing)
+			}
+			if tc.Failing != "" && (got.severity != "critical" || got.message != tc.Failing+" message") {
+				t.Errorf("got %+v, want the condition's message at critical", got)
+			}
+		})
+	}
+}
+
+func TestEnvServiceRefSplitAttribution(t *testing.T) {
+	if err := InitTestResourceCache(fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ResetTestState)
+	for _, tc := range []struct {
+		name  string
+		extra []corev1.EnvVar
+		want  string
+	}{
+		{"normalized", nil, "B_PORT"},
+		{"duplicate host", []corev1.EnvVar{{Name: "B_HOST", ValueFrom: &corev1.EnvVarSource{}}}, ""},
+		{"duplicate port", []corev1.EnvVar{{Name: "B_PORT", ValueFrom: &corev1.EnvVarSource{}}}, ""},
+		{"alias", []corev1.EnvVar{{Name: "B_port", Value: "8040"}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := []corev1.EnvVar{{Name: "B_HOST", Value: "bank.prod.svc."}, {Name: "B_PORT", Value: "080"}}
+			dep := duplicateEnvTestDeployment([]corev1.Container{{Name: "client", Env: append(env, tc.extra...)}}, nil)
+			checks := FindEnvServiceRefChecksForObject(GetResourceCache(), dep)
+			if len(checks) != 1 || checks[0].PortEnv != tc.want || strings.Contains(checks[0].Message, "B_HOST=") || (tc.want == "" && !strings.Contains(checks[0].Message, "Ambiguous host/port pair for B_HOST")) {
+				t.Fatalf("unexpected attribution: %+v", checks)
+			}
+		})
 	}
 }

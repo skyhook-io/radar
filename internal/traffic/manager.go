@@ -811,6 +811,28 @@ func (m *Manager) GetConnectionInfo() *portforward.ConnectionInfo {
 	return &portforward.ConnectionInfo{}
 }
 
+// GetConnectionInfoPassive reports the active source's connection status without
+// triggering background health probes (such as unavailable relay probes).
+func (m *Manager) GetConnectionInfoPassive() *portforward.ConnectionInfo {
+	m.mu.RLock()
+	source := m.activeSource
+	m.mu.RUnlock()
+
+	if source == nil {
+		return &portforward.ConnectionInfo{Connected: false}
+	}
+	type passiveConnectionReporter interface {
+		connectionInfoPassive() *portforward.ConnectionInfo
+	}
+	if reporter, ok := source.(passiveConnectionReporter); ok {
+		return reporter.connectionInfoPassive()
+	}
+	if reporter, ok := source.(ConnectionReporter); ok {
+		return reporter.ConnectionInfo()
+	}
+	return &portforward.ConnectionInfo{}
+}
+
 // SetContextName updates the current context name
 func (m *Manager) SetContextName(name string) {
 	m.mu.Lock()

@@ -643,7 +643,7 @@ export type RestoreBackupDeclared = 'walArchiving' | 'archiverWithoutDestination
 
 const BACKUP_STEP: Record<RestoreBackupDeclared | 'unread', Pick<RestoreNextStep, 'state' | 'note'>> = {
   unread: { state: 'unknown', note: 'Its backup configuration was not read' },
-  walArchiving: { state: 'partial', note: 'WAL archiving is configured. Verify uploads and complete a new base backup; configuration alone does not prove protection.' },
+  walArchiving: { state: 'partial', note: 'WAL archiving is configured. Verify WAL uploads and complete a new base backup.' },
   archiverWithoutDestination: {
     state: 'partial',
     note: 'The Barman plugin is set as WAL archiver but names no ObjectStore (parameters.barmanObjectName), so WAL has nowhere to go',

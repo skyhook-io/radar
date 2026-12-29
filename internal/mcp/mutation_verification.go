@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -41,13 +42,13 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 		out["mode"] = "dry_run_preview"
 	}
 
+	gvr := opts.GVR
 	post := opts.Post
 	if post == nil {
 		if dynClient == nil {
 			out["error"] = "post-mutation object unavailable and dynamic client is nil"
 			return out
 		}
-		gvr := opts.GVR
 		if gvr.Empty() {
 			resolved, _, err := resolveMutationGVR(ctx, opts.Kind, opts.Group)
 			if err != nil {
@@ -63,12 +64,23 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 		}
 		got, err := ri.Get(ctx, opts.Name, metav1.GetOptions{})
 		if err != nil {
-			out["error"] = fmt.Sprintf("post-mutation get failed: %v", err)
+			if gvr.Group == "" && gvr.Resource == "secrets" {
+				out["error"] = "Radar could not read the Secret after the write"
+			} else {
+				out["error"] = fmt.Sprintf("post-mutation get failed: %v", err)
+			}
 			return out
 		}
 		post = got
 	}
 
+	if gvr.Group == "" && gvr.Resource == "secrets" && !aicontext.IsCoreSecret(post) {
+		out["error"] = "Cannot verify Secret because the response has an unexpected resource type"
+		return out
+	}
+	if opts.BeforeErr != "" && aicontext.IsCoreSecret(post) {
+		opts.BeforeErr = "Radar could not read the Secret before the write"
+	}
 	if len(opts.JSONPatchOps) > 0 {
 		out["operations"] = verifyJSONPatchOperations(opts.Before, post, opts.JSONPatchOps, opts.BeforeErr)
 	}
@@ -78,7 +90,7 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 			"error":  opts.BeforeErr,
 		}
 	}
-	if opts.PreviewDiff {
+	if opts.PreviewDiff && opts.BeforeErr == "" {
 		if diff := beforeAfterPreviewDiff(opts.Before, post); len(diff) > 0 {
 			out["previewDiff"] = diff
 		}
@@ -127,15 +139,58 @@ func beforeAfterPreviewDiff(before, after *unstructured.Unstructured) map[string
 	}
 	beforeObj := mutationPreviewObject(before)
 	afterObj := mutationPreviewObject(after)
+	// Collect one extra change so an exactly full preview stays distinguishable
+	// from a partial one, even if metadata follows the last data key.
+	const limit = 12
 	var differences []map[string]any
-	collectValueDiffs("", beforeObj, afterObj, &differences, 12)
+	if aicontext.IsCoreSecret(after) {
+		// A Secret can only be made immutable once. Always show that
+		// transition, even if the data changes alone fill the preview.
+		old, _ := nestedValue(before, "immutable")
+		next, _ := nestedValue(after, "immutable")
+		collectValueDiffs("/immutable", old, next, &differences, limit+1)
+		differences = append(differences, secretKeyDiffs(before, after, limit+1-len(differences))...)
+	}
+	collectValueDiffs("", beforeObj, afterObj, &differences, limit+1)
 	if len(differences) == 0 {
 		return nil
 	}
-	return map[string]any{
-		"mode":        "before_after",
-		"differences": differences,
+	preview := map[string]any{"mode": "before_after"}
+	if len(differences) > limit {
+		preview["truncated"] = true
+		differences = differences[:limit]
 	}
+	// A value alone does not tell that it is the one of DB_PASSWORD.
+	cleanBefore, cleanAfter := redactedCopy(before), redactedCopy(after)
+	for _, entry := range differences {
+		path := entry["path"].(string)
+		if strings.HasPrefix(path, "/data/") && aicontext.IsCoreSecret(after) {
+			continue // secretKeyDiffs already replaced both values
+		}
+		for side, obj := range map[string]*unstructured.Unstructured{"before": cleanBefore, "after": cleanAfter} {
+			if _, ok := entry[side]; !ok {
+				continue
+			}
+			if clean, ok := getJSONPointerValue(obj, path); ok {
+				entry[side] = previewValue(path, clean)
+			} else {
+				entry[side] = redaction.HiddenValue
+			}
+		}
+	}
+	preview["differences"] = differences
+	return preview
+}
+
+func redactedCopy(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	if obj == nil {
+		return nil
+	}
+	clean := obj.DeepCopy()
+	redaction.RedactObject(clean.Object)
+	unstructured.RemoveNestedField(clean.Object, "metadata", "annotations", corev1.LastAppliedConfigAnnotation)
+	unstructured.RemoveNestedField(clean.Object, "metadata", "annotations", "objectset.rio.cattle.io/applied")
+	return clean
 }
 
 func mutationPreviewObject(obj *unstructured.Unstructured) any {
@@ -149,11 +204,68 @@ func mutationPreviewObject(obj *unstructured.Unstructured) any {
 		{"data"},
 		{"spec"},
 	} {
+		if path[0] == "data" && aicontext.IsCoreSecret(obj) {
+			continue
+		}
 		if val, ok := nestedValue(obj, path...); ok {
 			setNestedPreviewValue(out, val, path...)
 		}
 	}
 	return out
+}
+
+// secretKeyDiffs names the Secret data keys a mutation adds, removes or
+// changes, never their values. The API server folds stringData into data, so
+// data is the only map to compare.
+func secretKeyDiffs(before, after *unstructured.Unstructured, limit int) []map[string]any {
+	beforeData := secretDataMap(before)
+	afterData := secretDataMap(after)
+	keys := make([]string, 0, len(beforeData)+len(afterData))
+	for key := range beforeData {
+		keys = append(keys, key)
+	}
+	for key := range afterData {
+		if _, ok := beforeData[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	var differences []map[string]any
+	for _, key := range keys {
+		if len(differences) >= limit {
+			break
+		}
+		beforeVal, inBefore := beforeData[key]
+		afterVal, inAfter := afterData[key]
+		var kind string
+		switch {
+		case !inBefore:
+			kind = "added"
+		case !inAfter:
+			kind = "removed"
+		case !reflect.DeepEqual(beforeVal, afterVal):
+			kind = "changed"
+		default:
+			continue
+		}
+		entry := map[string]any{"type": kind, "path": jsonPathAppend("/data", key)}
+		if inBefore {
+			entry["before"] = redaction.HiddenValue
+		}
+		if inAfter {
+			entry["after"] = redaction.HiddenValue
+		}
+		differences = append(differences, entry)
+	}
+	return differences
+}
+
+func secretDataMap(obj *unstructured.Unstructured) map[string]any {
+	if obj == nil {
+		return nil
+	}
+	data, _ := obj.Object["data"].(map[string]any)
+	return data
 }
 
 func setNestedPreviewValue(root map[string]any, val any, fields ...string) {
@@ -244,9 +356,9 @@ func jsonPathAppend(path, key string) string {
 func previewValue(path string, val any) any {
 	switch v := val.(type) {
 	case string:
-		redacted := aicontext.RedactSecrets(v)
+		redacted := redaction.RedactSecrets(v)
 		if isSensitivePreviewPath(path) && redacted == v {
-			return "[redacted]"
+			return redaction.HiddenValue
 		}
 		if len(redacted) > 160 {
 			return redacted[:160] + "..."

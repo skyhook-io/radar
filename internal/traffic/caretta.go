@@ -21,6 +21,7 @@ import (
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
+	promclient "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -277,6 +278,9 @@ func (c *CarettaSource) resultFromPods(pods []corev1.Pod, result *DetectionResul
 
 // GetFlows retrieves flows from Caretta via Prometheus metrics
 func (c *CarettaSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsResponse, error) {
+	if opts.NoReconnect {
+		ctx = promclient.WithoutReconnect(withCarettaNoReconnect(ctx))
+	}
 	if err := c.metrics.settingsError(); err != nil {
 		return nil, err
 	}
@@ -284,13 +288,22 @@ func (c *CarettaSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsR
 	connected := c.isConnected
 	c.mu.RUnlock()
 
-	if !connected {
+	if opts.NoReconnect {
+		if !connected {
+			return &FlowsResponse{
+				Source:      "caretta",
+				Timestamp:   time.Now(),
+				Flows:       []Flow{},
+				Warning:     "Not connected to Caretta yet.",
+				WarningKind: WarningTransient,
+			}, nil
+		}
+	} else if !connected {
 		result, err := c.Detect(ctx)
 		if err != nil || !result.Available {
 			return nil, fmt.Errorf("Caretta not available: %s", result.Message)
 		}
 	}
-
 	endpoint := c.metricsEndpoint(ctx)
 	if endpoint.url == "" {
 		log.Printf("[caretta] Prometheus not found, returning empty flows")
@@ -1516,6 +1529,17 @@ type carettaEndpoint struct {
 	forward *portforward.Handle
 }
 
+type carettaNoReconnectKey struct{}
+
+func withCarettaNoReconnect(ctx context.Context) context.Context {
+	return context.WithValue(ctx, carettaNoReconnectKey{}, true)
+}
+
+func isCarettaNoReconnect(ctx context.Context) bool {
+	v, _ := ctx.Value(carettaNoReconnectKey{}).(bool)
+	return v
+}
+
 func (c *CarettaSource) metricsEndpoint(ctx context.Context) carettaEndpoint {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1524,6 +1548,12 @@ func (c *CarettaSource) metricsEndpoint(ctx context.Context) carettaEndpoint {
 	}
 	if time.Now().Before(c.reconnectAfter) {
 		return carettaEndpoint{}
+	}
+	if isCarettaNoReconnect(ctx) {
+		if c.prometheusAddr == "" || !c.reconnectAfter.IsZero() || (c.forward != nil && !c.forward.Alive()) {
+			return carettaEndpoint{}
+		}
+		return carettaEndpoint{c.prometheusAddr + c.metricsBasePath, c.forward}
 	}
 	if !c.reconnectAfter.IsZero() || (c.forward != nil && !c.forward.Alive()) {
 		info := c.connectLocked(ctx, c.currentContext)
@@ -1559,6 +1589,9 @@ func (c *CarettaSource) queryMetrics(ctx context.Context, endpoint carettaEndpoi
 			return nil, err
 		}
 		if endpoint.forward != nil && !endpoint.forward.Alive() {
+			if isCarettaNoReconnect(ctx) {
+				return nil, fmt.Errorf("prometheus forward closed")
+			}
 			endpoint = c.metricsEndpoint(ctx)
 			continue
 		}

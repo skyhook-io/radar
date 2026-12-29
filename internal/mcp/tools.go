@@ -18,12 +18,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 
+	archsvc "github.com/skyhook-io/radar/internal/architecture"
 	"github.com/skyhook-io/radar/internal/filter"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/issues"
@@ -36,15 +38,19 @@ import (
 	"github.com/skyhook-io/radar/internal/search"
 	"github.com/skyhook-io/radar/internal/summarycontext"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/architecture"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/executioninsight"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	radarlogs "github.com/skyhook-io/radar/pkg/logs"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 	"github.com/skyhook-io/radar/pkg/servinginsight"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
@@ -98,10 +104,11 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "top_resources",
 		Description: "Use when investigating high CPU, memory pressure, OOMKills, " +
 			"slow services, noisy pods, or uneven node load. Returns live metrics " +
-			"ranked like `kubectl top pods|nodes | sort`, joined with Kubernetes " +
+			"ranked like `kubectl top pods | sort`, joined with Kubernetes " +
 			"context: pod status, readiness, restarts, owner workload, requests, and " +
 			"limits. kind=pods ranks individual Pods, kind=workloads aggregates Pods " +
-			"to Deployments/StatefulSets/DaemonSets/Jobs, and kind=nodes ranks Nodes. " +
+			"to Deployments/StatefulSets/DaemonSets/Jobs, and kind=nodes ranks by share of allocatable, with Pod requests and " +
+			"summed limits (not a cap); certainty lower_bound: at least, these rank by amount. " +
 			"This is live usage, not recommendations — for whether requests/limits should " +
 			"change, use get_rightsizing. " +
 			"Use before reading logs when the symptom mentions CPU, memory, GC, OOM, " +
@@ -154,17 +161,10 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_topology",
-		Description: "Use to map a multi-service incident or dependency graph, preferably " +
-			"scoped to a namespace. " +
-			"Returns Kubernetes resource nodes and edges (Services, workloads, Pods, " +
-			"Ingresses, ConfigMaps, Secrets, owners) so you can see service-to-workload " +
-			"routing and ownership relationships instead of inspecting resources one by one. " +
-			"Use view=traffic for routing/connectivity questions and view=resources for " +
-			"ownership/deployment hierarchy. view=traffic is routing derived from specs " +
-			"(Ingress→Service→Pod declarations) — it does not show observed traffic, " +
-			"request rates, or live connections. Always specify namespace unless you " +
-			"specifically need a cross-namespace graph. If you already know the suspicious " +
-			"root, use get_neighborhood for a smaller focused graph.",
+		Description: "Map a multi-service incident or dependency graph (scope to a namespace when possible). " +
+			"Views: resources (default) for K8s ownership hierarchy; " +
+			"architecture for grouped business services folding platform infra with routes, static inference, and best-effort 15m traffic (no lens signals; capped at 300 nodes / 60 summary links). " +
+			"Use get_neighborhood when you already know the suspicious root.",
 		Annotations: readOnly,
 	}, logToolCall("get_topology", handleGetTopology))
 
@@ -201,7 +201,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_pod_logs",
 		Description: "Use only after narrowing to a specific Pod/container. Returns " +
-			"diagnostically relevant log lines (errors, panics, stack traces, warnings) " +
+			"diagnostically relevant log lines (errors, panics, stack traces, warnings; " +
+			"when capped at 50 lines, prioritizes higher-severity lines and marks omitted ranges) " +
 			"or falls back to recent tail lines. When grep is set, it replaces diagnostic " +
 			"filtering and returns only regex matches, like `kubectl logs | grep PATTERN`. " +
 			"Use it when you know an error string, request path, " +
@@ -222,9 +223,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		autoInstrumentationContract + " " +
 		"Warning events are a capped sample for the observed resource and Pods; an event without a UID may belong to an earlier object of the same name. Use get_events for a broader, dedicated event read, including history. " +
 		"`crashCause` is evidence, not a root-cause verdict. `logLineSelection` ranks " +
-		"`" + crashLineFatalPattern + "`, `" + crashLineHeaderOnly + "`, `" +
-		crashLineLastMatchedLine + "`, then `" + crashLineLogTail + "`. Inspect source logs for low-confidence " +
-		"selections; `traceback_header_only` means the informative line was not captured. " +
+		"`" + crashLineFatalPattern + "` (highest-priority crash marker; may be handled), `" + crashLineLastMatchedLine + "` (preferred non-fatal diagnostic match; may be warning/wrapper), `" +
+		crashLineHeaderOnly + "` (exception not captured), then `" + crashLineLogTail + "`. For low-confidence or inconclusive selections, call `get_pod_logs` " +
+		"with `container`, `previous=true` if `logSource`=\"previous\", and larger `tail_lines` or targeted `grep`. " +
 		"`auditSummary.highestSeverity` uses critical|high|medium|low (built-ins high|medium), posture-remediation priority " +
 		"on a separate scale from live `issueSummary` critical|warning. `application_configuration_change: true` marks " +
 		"an application configuration edit; it is a ranking hint, not proof of cause, and unflagged changes may still matter. Application, Kustomization and Flux HelmRelease return " +
@@ -600,9 +601,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "get_workload_logs",
 		Description: "Get aggregated logs from all pods of a workload (Deployment, StatefulSet, " +
 			"DaemonSet, Argo Rollout, Job, or Argo Workflow). Logs are collected from all matching pods concurrently, then " +
-			"server-side filtered to errors, warnings, panics, and stack traces using " +
-			"deterministic regex patterns and deduplicated. When grep is set, it replaces " +
-			"diagnostic filtering and returns only regex matches, like `kubectl logs --timestamps | grep PATTERN`. " +
+			"server-side filtered to errors, panics, stack traces, and warnings (when capped at 50 lines per stream, " +
+			"prioritizes higher-severity lines and marks omitted ranges) and deduplicated. When grep is set, it replaces " +
+			"diagnostic filtering with capped, deduplicated regex matches. " +
 			"More useful than get_pod_logs when you need logs across all replicas of a workload. " +
 			"If the target is a config value, feature flag, CRD field, env ref, or YAML/spec " +
 			"content, use search rather than logs.",
@@ -642,7 +643,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "manage_workload",
 		Description: "Perform operations on a Kubernetes workload (Deployment, StatefulSet, DaemonSet, or Argo Rollout). " +
 			"Supported actions: 'restart' triggers a rolling restart, 'scale' changes the replica count " +
-			"(requires 'replicas' parameter), 'rollback' reverts to a previous revision " +
+			"(requires 'replicas' parameter; scaling a StatefulSet down also deletes the removed pods' PVCs when its " +
+			"persistentVolumeClaimRetentionPolicy.whenScaled is Delete, so check it with get_resource first), 'rollback' reverts to a previous revision " +
 			"(requires 'revision'; enumerate valid numbers with get_resource include=revisions), " +
 			"'pause' holds a Deployment's rollouts until 'resume' (Deployments only; rollback is refused while paused). " +
 			"Use list_resources or get_cluster_overview first to identify the target. " +
@@ -689,36 +691,32 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	}, manageGitOpsActionBinding(), logToolCall("manage_gitops", handleManageGitOps))
 
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
+		Name:        "manage_sveltos",
+		Description: "Pause or resume a Sveltos Profile or ClusterProfile. Resume can remove deployed resources. Preview first with dry_run=true, then pass previewDigest as preview_digest to resume.",
+		Annotations: writeTool,
+	}, manageSveltosActionBinding(), logToolCall("manage_sveltos", handleManageSveltos))
+
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "apply_resource",
-		Description: "Create or update a Kubernetes resource from a YAML manifest. " +
-			"In 'apply' mode (default), performs a server-side apply with FieldManager=radar " +
-			"and reports field ownership conflicts instead of taking ownership by default. " +
-			"Set force=true only when you intend to take field ownership from other managers " +
-			"(Helm, Flux, GitOps controllers, kubectl). " +
-			"In 'create' mode, performs a strict create that fails if the resource already exists. " +
-			"Supports multi-document YAML separated by '---'. " +
-			"Use dry_run to validate without persisting changes and preview the server-side result. " +
-			"Multi-document failures return per-document status because earlier documents may already be applied. " +
-			"By default returns compact " +
-			"post-mutation state, submitted-vs-live spec differences, rollout/pod status " +
-			"for workloads, and current related issues; " +
-			"set verify=false only when you need a terse write result.",
+		Description: "Create or update Kubernetes resources from YAML. Separate documents with '---'. " +
+			"Default 'apply' uses server-side apply (FieldManager=radar) and reports ownership conflicts. " +
+			"Use force=true only to take ownership from other managers (Helm, Flux, GitOps controllers, kubectl). " +
+			"Mode 'create' fails if the object exists. Check each document's status after partial failure. " +
+			"Use dry_run to preview without saving. Previews show up to 12 changes and set previewDiff.truncated if more exist. " +
+			"Secret values are hidden. By default, writes return compact state, submitted-vs-live spec differences, " +
+			"workload rollout/pod status and related issues. Set verify=false for a terse result.",
 		Annotations: writeTool,
 	}, singleMCPActionBinding(resourceactions.ActionResourceApply), logToolCall("apply_resource", handleApplyResource))
 
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "patch_resource",
-		Description: "Patch one existing Kubernetes resource with JSON Patch, JSON Merge Patch, or strategic merge patch. " +
-			"Use this for precise field/list mutations such as removing a bad dnsConfig, hostPort, " +
-			"initContainers field, sidecar container, nodeSelector, or replacing one scalar value. " +
-			"Prefer this over apply_resource when you know the exact field to mutate and do not want " +
-			"to rewrite the full manifest or take broad server-side-apply ownership. " +
-			"For patch_type=json, patch must be an RFC 6902 JSON Patch array. For patch_type=merge, " +
-			"patch must be a JSON object. For patch_type=strategic, use a JSON object against built-in " +
-			"Kubernetes kinds when you need name-keyed list merging, such as editing one container. " +
-			"By default returns compact post-patch state and " +
-			"dry-run preview diffs; JSON Patch calls also include per-operation field checks. Set " +
-			"verify=false only when you need a terse write result.",
+		Description: "Patch one existing Kubernetes resource. Prefer this over apply_resource for precise field or list edits " +
+			"without rewriting a manifest or taking broad field ownership. " +
+			"Use patch_type=json (default) for an RFC 6902 array, merge for a JSON Merge Patch object, " +
+			"or strategic for name-keyed list edits on built-in kinds only. " +
+			"Returns compact state and JSON Patch field checks. Secret values are hidden. " +
+			"Use dry_run to preview up to 12 changes without saving. More changes set previewDiff.truncated. " +
+			"Set verify=false for a terse result.",
 		Annotations: writeTool,
 	}, singleMCPActionBinding(resourceactions.ActionResourcePatch), logToolCall("patch_resource", handlePatchResource))
 
@@ -763,7 +761,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 type topResourcesInput struct {
 	Kind      string `json:"kind,omitempty" jsonschema:"what to rank: pods (default), workloads, or nodes"`
 	Namespace string `json:"namespace,omitempty" jsonschema:"filter pods/workloads to a namespace. Required for namespace-restricted users unless they have cluster-wide namespace access."`
-	Sort      string `json:"sort,omitempty" jsonschema:"sort by cpu (default) or memory"`
+	Sort      string `json:"sort,omitempty" jsonschema:"cpu (default) or memory; nodes also cpu_requested, memory_requested, cpu_limits, memory_limits"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"max rows returned, default 20, max 100"`
 }
 
@@ -784,12 +782,15 @@ type getResourceInput struct {
 	Include      string `json:"include,omitempty" jsonschema:"comma-separated: events, metrics, changes, revisions, issues, scheduling-blocker (local issues with verified blocker membership), drain-plan, identity (observed uid + resourceVersion), source (repo/commit, GitOps rev), gpu (DCGM readings for GPU Pods/workloads/Nodes; check gpu.status), gpu-advisory (GPU compute-quiet, if on). Before manage_workload rollback, get revisions for Deployment/StatefulSet/DaemonSet/Rollout; isStable is the Rollout abort target. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Independent of context. Logs: get_pod_logs, get_workload_logs or diagnose."`
 	Relationship string `json:"relationship,omitempty" jsonschema:"a field a partial-preview warning named, e.g. dependents: returns up to 200 of it"`
 	Context      string `json:"context,omitempty" jsonschema:"resourceContext tier: 'basic' (default; attaches relationships and available resource-specific summaries) or 'none' (bare minified resource, wrapped as {resource, ...} when warnings note Pod/template divergence or staleEnv lists env holding a pre-write Secret/ConfigMap value). For full diagnostic tier with logs + events bundled, use the diagnose tool for supported kinds."`
+
+	sveltosDiagnostic bool
 }
 
 type topologyInput struct {
-	Namespace string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace for a multi-service incident map; recommended unless you need cross-namespace topology"`
-	View      string `json:"view,omitempty" jsonschema:"view mode: resources (default) for ownership hierarchy, or traffic for service routing/connectivity"`
-	Format    string `json:"format,omitempty" jsonschema:"output format: graph (default, full node/edge data) or summary (text description of resource chains)"`
+	Namespace      string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace (recommended unless you need cross-namespace topology)"`
+	View           string `json:"view,omitempty" jsonschema:"resources (default) or architecture (grouped services + routes/inferred/15m traffic)"`
+	Format         string `json:"format,omitempty" jsonschema:"graph (default) or summary (text chains, or domain/connection JSON for architecture)"`
+	IncludeTraffic *bool  `json:"include_traffic,omitempty" jsonschema:"for view=architecture, include passive live traffic enrichment (default true)"`
 }
 
 type eventsInput struct {
@@ -849,6 +850,9 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 	})
 	switch opts.Kind {
 	case k8s.TopMetricsKindPods, k8s.TopMetricsKindWorkloads:
+		if sortBy := strings.ToLower(strings.TrimSpace(input.Sort)); sortBy != "" && sortBy != k8s.TopMetricsSortCPU && sortBy != k8s.TopMetricsSortMemory {
+			return nil, nil, fmt.Errorf("unknown sort %q for %s (want cpu or memory; the requested and limits sorts are for nodes)", input.Sort, opts.Kind)
+		}
 	case k8s.TopMetricsKindNodes:
 		if !canReadClusterScopedKind(ctx, "nodes", "", "list") {
 			return toJSONResult(k8s.TopMetricsResponse{
@@ -857,6 +861,11 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 				Reason: "no access to nodes (cluster-scoped resource requires explicit RBAC)",
 			})
 		}
+		answer, err := handleTopNodes(ctx, input)
+		if err != nil {
+			return nil, nil, err
+		}
+		return toJSONResult(answer)
 	default:
 		return nil, nil, fmt.Errorf("unknown kind %q (want pods, workloads, or nodes)", input.Kind)
 	}
@@ -900,20 +909,7 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 			resp.SkippedNoMetrics, opts.Kind,
 		))
 	}
-	if len(hints) > 0 {
-		return toJSONResult(topResourcesResponseMCP{
-			TopMetricsResponse: resp,
-			NarrowHint:         strings.Join(hints, "; "),
-		})
-	}
-	return toJSONResult(resp)
-}
-
-// topResourcesResponseMCP embeds TopMetricsResponse so the JSON shape stays
-// identical except for the added narrowHint field.
-type topResourcesResponseMCP struct {
-	k8s.TopMetricsResponse
-	NarrowHint string `json:"narrowHint,omitempty"`
+	return toJSONResult(compactTopResources(resp, strings.Join(hints, "; ")))
 }
 
 func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input listResourcesInput) (*mcp.CallToolResult, any, error) {
@@ -1324,6 +1320,23 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		}
 	}
 
+	var responseContext any = resourceCtx
+	if page, ok := rawObj.(*unstructured.Unstructured); ok {
+		if resourceCtx != nil && (tier == resourcecontext.TierBasic || input.sveltosDiagnostic) {
+			responseContext = sveltosContext(ctx, cache, page, resourceCtx, input.sveltosDiagnostic)
+		}
+		if resourceCtx != nil && page.GroupVersionKind().Group == sveltos.ConfigGroup && (page.GetKind() == "Profile" || page.GetKind() == "ClusterProfile") {
+			if detail, ok := resourceData.(map[string]any); ok {
+				status, _ := detail["status"].(map[string]any)
+				for _, key := range []string{"matchingClusters", "updatedClusters", "updatingClusters", "failedClusters"} {
+					delete(status, key)
+				}
+				if len(status) == 0 {
+					delete(detail, "status")
+				}
+			}
+		}
+	}
 	if !resourceReadCacheIsCurrent(conn, cache) {
 		return nil, nil, errConnectionChanged()
 	}
@@ -1338,7 +1351,9 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	}
 
 	result := map[string]any{"resource": resourceData}
-	if tier == resourcecontext.TierDiagnostic {
+	if input.sveltosDiagnostic {
+		result["coverage"] = "Delivery shows the last report. Check workloads for current health."
+	} else if tier == resourcecontext.TierDiagnostic {
 		result["coverage"] = "Cached resource and Issues evidence, with a bounded sample of this resource's events. Pods, runtime logs and metrics were not collected. An empty Issues list does not establish runtime health. Follow Workload references with get_resource or diagnose for admission context, and Pod references with diagnose for runtime evidence."
 	}
 	if nodeCertificateReport != nil {
@@ -1348,7 +1363,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		attachRelatedIssueDetails(result, issueRows)
 	}
 	if resourceCtx != nil {
-		result["resourceContext"] = resourceCtx
+		result["resourceContext"] = responseContext
 	}
 	if len(warnings) > 0 {
 		result["warnings"] = warnings
@@ -1461,7 +1476,7 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 
 	opts := resourcecontext.Options{
 		RelatedFindings: issues.CachedStrimziEvidence(conn, obj, issueRelatedResourceAccess(ctx), func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) }),
-		Reflections:     k8s.ReflectionLookup{Cache: cache},
+		Reflections:     k8s.ReflectionLookup{Cache: cache, User: pkgauth.UserFromContext(ctx)},
 		Tier:            tier,
 		AccessChecker:   newMCPRequestScopedChecker(ctx),
 		IssueSummary:    issueSummary,
@@ -1923,11 +1938,102 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 		// Namespace-restricted user with no explicit pick — scope to their allowed set.
 		opts.Namespaces = allowed
 	}
-	if input.View == "traffic" {
-		opts.ViewMode = topology.ViewModeTraffic
-	}
 
 	conn := k8s.BoundOrCurrent(ctx)
+	viewMode := strings.ToLower(strings.TrimSpace(input.View))
+	switch viewMode {
+	case "", "resources", "architecture":
+	case "traffic":
+		return nil, nil, fmt.Errorf("unknown view %q: expected resources or architecture (for spec routing around a Service or Ingress, use get_neighborhood)", input.View)
+	default:
+		return nil, nil, fmt.Errorf("unknown view %q: expected resources or architecture", input.View)
+	}
+	if viewMode == "architecture" {
+		includeTraffic := true
+		if input.IncludeTraffic != nil {
+			includeTraffic = *input.IncludeTraffic
+		}
+		canReadRBAC := canReadClusterScopedKind(ctx, "clusterrolebindings", "rbac.authorization.k8s.io", "list") &&
+			canReadClusterScopedKind(ctx, "clusterroles", "rbac.authorization.k8s.io", "list")
+		arch, err := archsvc.Build(ctx, conn, opts.Namespaces, includeTraffic, 15*time.Minute, nil, canReadRBAC)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to build architecture: %w", err)
+		}
+		// Keep MCP payloads bounded for agents: drop folded platform nodes & their
+		// raw edges (stats.platformNodes retains the count), honor format="summary",
+		// and cap default graph output at 300 non-platform nodes so huge clusters don't dump MBs.
+		filtered := filterArchitectureForMCP(arch)
+		if strings.EqualFold(input.Format, "summary") {
+			return toJSONResult(buildArchitectureSummaryMCP(filtered, scope))
+		}
+		const maxMCPArchNodes = 300
+		totalNonPlatformNodes := len(filtered.Nodes)
+		truncated := false
+		var warning string
+		if totalNonPlatformNodes > maxMCPArchNodes {
+			truncated = true
+			kept := make(map[string]bool, maxMCPArchNodes)
+			cappedNodes := make([]architecture.Node, 0, maxMCPArchNodes)
+			for _, n := range filtered.Nodes[:maxMCPArchNodes] {
+				kept[n.ID] = true
+				cappedNodes = append(cappedNodes, n)
+			}
+			cappedEdges := make([]architecture.Edge, 0, len(filtered.Edges))
+			for _, e := range filtered.Edges {
+				if kept[e.Source] && kept[e.Target] {
+					cappedEdges = append(cappedEdges, e)
+				}
+			}
+			cappedDomains := make([]architecture.Domain, 0, len(filtered.Domains))
+			keptDomains := make(map[string]bool, len(filtered.Domains))
+			for _, d := range filtered.Domains {
+				var keptIDs []string
+				for _, nid := range d.NodeIDs {
+					if kept[nid] {
+						keptIDs = append(keptIDs, nid)
+					}
+				}
+				if len(keptIDs) == 0 {
+					continue
+				}
+				dc := d
+				dc.NodeIDs = keptIDs
+				cappedDomains = append(cappedDomains, dc)
+				keptDomains[dc.ID] = true
+			}
+			cappedDomainEdges := make([]architecture.DomainEdge, 0, len(filtered.DomainEdges))
+			for _, de := range filtered.DomainEdges {
+				srcOK := keptDomains[de.Source] || kept[de.Source]
+				dstOK := keptDomains[de.Target] || kept[de.Target]
+				if srcOK && dstOK {
+					cappedDomainEdges = append(cappedDomainEdges, de)
+				}
+			}
+			capped := *filtered
+			capped.Nodes = cappedNodes
+			capped.Edges = cappedEdges
+			capped.Domains = cappedDomains
+			capped.DomainEdges = cappedDomainEdges
+			filtered = &capped
+			warning = fmt.Sprintf("Architecture graph truncated to %d of %d non-platform nodes. Narrow namespace=\"<ns>\" or use format=\"summary\" for domain-level aggregates.", maxMCPArchNodes, totalNonPlatformNodes)
+		}
+		if !scope.PartialScope && !truncated {
+			return toJSONResult(filtered)
+		}
+		return toJSONResult(struct {
+			topologyScopeMCP
+			Truncated             bool   `json:"truncated,omitempty"`
+			TotalNonPlatformNodes int    `json:"totalNonPlatformNodes,omitempty"`
+			Warning               string `json:"warning,omitempty"`
+			*architecture.Graph
+		}{
+			topologyScopeMCP:      scope,
+			Truncated:             truncated,
+			TotalNonPlatformNodes: totalNonPlatformNodes,
+			Warning:               warning,
+			Graph:                 filtered,
+		})
+	}
 	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(conn.ResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
 	topo, err := builder.Build(opts)
 	if err != nil {
@@ -1969,6 +2075,111 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 type topologyScopeMCP struct {
 	PartialScope    bool     `json:"partialScope,omitempty"`
 	ScopeNamespaces []string `json:"scopeNamespaces,omitempty"`
+}
+
+func filterArchitectureForMCP(g *architecture.Graph) *architecture.Graph {
+	if g == nil {
+		return nil
+	}
+	kept := make(map[string]bool, len(g.Nodes))
+	nodes := make([]architecture.Node, 0, len(g.Nodes))
+	for _, n := range g.Nodes {
+		if n.Layer == architecture.LayerPlatform {
+			continue
+		}
+		kept[n.ID] = true
+		nodes = append(nodes, n)
+	}
+	edges := make([]architecture.Edge, 0, len(g.Edges))
+	for _, e := range g.Edges {
+		if kept[e.Source] && kept[e.Target] {
+			edges = append(edges, e)
+		}
+	}
+	out := *g
+	out.Nodes = nodes
+	out.Edges = edges
+	return &out
+}
+
+func buildArchitectureSummaryMCP(g *architecture.Graph, scope topologyScopeMCP) any {
+	type domainSummary struct {
+		ID         string                   `json:"id"`
+		Name       string                   `json:"name"`
+		Namespaces []string                 `json:"namespaces,omitempty"`
+		Counts     architecture.LayerCounts `json:"counts"`
+		Status     string                   `json:"status"`
+	}
+	domains := make([]domainSummary, 0, len(g.Domains))
+	for _, d := range g.Domains {
+		domains = append(domains, domainSummary{
+			ID:         d.ID,
+			Name:       d.Name,
+			Namespaces: d.Namespaces,
+			Counts:     d.Counts,
+			Status:     d.Status,
+		})
+	}
+	edges := make([]string, 0, min(len(g.Edges), 60))
+	nodeName := make(map[string]string, len(g.Nodes))
+	for _, n := range g.Nodes {
+		if n.Namespace != "" {
+			nodeName[n.ID] = n.Namespace + "/" + n.Name
+		} else {
+			nodeName[n.ID] = n.Name
+		}
+	}
+	for _, e := range g.Edges {
+		if len(edges) >= 60 {
+			break
+		}
+		arrow := "->"
+		dirNote := ""
+		if e.DirectionUnknown {
+			arrow = "--"
+			dirNote = " direction-unknown"
+		}
+		line := fmt.Sprintf("%s %s %s [%s", nodeName[e.Source], arrow, nodeName[e.Target], e.Kind)
+		if e.Protocol != "" {
+			line += " " + e.Protocol
+		}
+		line += dirNote + "]"
+		edges = append(edges, line)
+	}
+	const maxMCPDomainEdges = 60
+	domainEdges := append([]architecture.DomainEdge(nil), g.DomainEdges...)
+	if len(domainEdges) > maxMCPDomainEdges {
+		sort.Slice(domainEdges, func(i, j int) bool {
+			if domainEdges[i].LinkCount != domainEdges[j].LinkCount {
+				return domainEdges[i].LinkCount > domainEdges[j].LinkCount
+			}
+			return domainEdges[i].ID < domainEdges[j].ID
+		})
+		domainEdges = domainEdges[:maxMCPDomainEdges]
+	}
+	return struct {
+		topologyScopeMCP
+		Stats            architecture.GraphStats     `json:"stats"`
+		Coverage         *architecture.GraphCoverage `json:"coverage,omitempty"`
+		TrafficSource    string                      `json:"trafficSource,omitempty"`
+		TrafficActive    bool                        `json:"trafficActive"`
+		Domains          []domainSummary             `json:"domains"`
+		DomainEdges      []architecture.DomainEdge   `json:"domainEdges,omitempty"`
+		TotalDomainEdges int                         `json:"totalDomainEdges,omitempty"`
+		Links            []string                    `json:"links"`
+		TotalLinks       int                         `json:"totalLinks"`
+	}{
+		topologyScopeMCP: scope,
+		Stats:            g.Stats,
+		Coverage:         g.Coverage,
+		TrafficSource:    g.TrafficSource,
+		TrafficActive:    g.TrafficActive,
+		Domains:          domains,
+		DomainEdges:      domainEdges,
+		TotalDomainEdges: len(g.DomainEdges),
+		Links:            edges,
+		TotalLinks:       len(g.Edges),
+	}
 }
 
 // topologyWithScope is a graph plus its scope marker. topology.Topology has
@@ -2023,28 +2234,37 @@ func deniedClusterScopedTopoKinds(ctx context.Context) map[topology.NodeKind]boo
 	return deny
 }
 
+func authorizedNamespacedTopoTuples(ctx context.Context, tuples []topology.SARTuple, group, resource string) map[topology.SARTuple]bool {
+	allowed := map[topology.SARTuple]bool{}
+	if len(tuples) == 0 {
+		return allowed
+	}
+	if canReadInNamespace(ctx, group, resource, "", "list") {
+		// A cluster-wide grant doesn't reach protected namespaces.
+		protected := k8s.BlockedSecretNamespaces(pkgauth.UserFromContext(ctx), group, resource)
+		for _, tuple := range tuples {
+			if !slices.Contains(protected, tuple.Namespace) {
+				allowed[tuple] = true
+			}
+		}
+		return allowed
+	}
+	namespaces := make([]string, 0, len(tuples))
+	for _, tuple := range tuples {
+		namespaces = append(namespaces, tuple.Namespace)
+	}
+	for _, ns := range filterNamespacesByCanRead(ctx, group, resource, "list", namespaces) {
+		allowed[topology.SARTuple{Group: group, Resource: resource, Namespace: ns}] = true
+	}
+	return allowed
+}
+
 func applyClusterScopedTopologyRBAC(ctx context.Context, topo *topology.Topology) {
 	if topo == nil {
 		return
 	}
-	allowedSecrets := map[topology.SARTuple]bool{}
-	tuples := topo.SecretRBACTuples()
-	if len(tuples) > 0 {
-		if canReadInNamespace(ctx, "", "secrets", "", "list") {
-			for _, tuple := range tuples {
-				allowedSecrets[tuple] = true
-			}
-		} else {
-			namespaces := make([]string, 0, len(tuples))
-			for _, tuple := range tuples {
-				namespaces = append(namespaces, tuple.Namespace)
-			}
-			for _, ns := range filterNamespacesByCanRead(ctx, "", "secrets", "list", namespaces) {
-				allowedSecrets[topology.SARTuple{Resource: "secrets", Namespace: ns}] = true
-			}
-		}
-	}
-	topo.StripSecretsExcept(allowedSecrets)
+	topo.StripSecretsExcept(authorizedNamespacedTopoTuples(ctx, topo.SecretRBACTuples(), "", "secrets"))
+	topo.StripKueueWorkloadsExcept(authorizedNamespacedTopoTuples(ctx, topo.KueueWorkloadRBACTuples(), "kueue.x-k8s.io", "workloads"))
 	nodesBefore, edgesBefore := len(topo.Nodes), len(topo.Edges)
 	if deny := deniedClusterScopedTopoKinds(ctx); len(deny) > 0 {
 		topo.StripNodeKinds(deny)
@@ -2467,7 +2687,7 @@ func handleGetPodLogs(ctx context.Context, req *mcp.CallToolRequest, input podLo
 	// Warning and narrowing heuristics operate on the fetched stream,
 	// independently of response filtering.
 	rawLines := countLines(string(data))
-	filtered, err := aicontext.FilterLogsByPattern(string(data), input.Grep)
+	filtered, err := radarlogs.FilterLogsByPattern(string(data), input.Grep)
 	if err != nil {
 		return nil, nil, formatLogGrepError(err)
 	}
@@ -2616,7 +2836,7 @@ func countLines(s string) int {
 // podLogsResponseMCP embeds FilteredLogs so the JSON shape stays identical
 // except for stream identity, narrowing hints, and warnings.
 type podLogsResponseMCP struct {
-	aicontext.FilteredLogs
+	radarlogs.FilteredLogs
 	Container  string   `json:"container,omitempty"`
 	NarrowHint string   `json:"narrowHint,omitempty"`
 	Warnings   []string `json:"warnings,omitempty"`
@@ -2893,6 +3113,13 @@ func mcpSearchKindRBAC(ctx context.Context) func([]string, string, string) ([]st
 		user, perms := resolveUserPerms(ctx)
 		if user == nil {
 			return namespaces, nil, nil
+		}
+		rest, blocked, narrowed := k8s.WithoutBlockedSecretNamespaces(k8s.BoundOrCurrent(ctx), user, group, resource, namespaces)
+		// Search only reads cached Secrets. With collection disabled,
+		// leave its collection gap intact.
+		if narrowed && rest != nil {
+			defer func() { denied = append(denied, blocked...) }()
+			namespaces = rest
 		}
 		return readscope.ClusterFirstNamespaceAccess(ctx, namespaces, budget,
 			func(ns string) (bool, bool) {

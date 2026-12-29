@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/rolloutdiag"
 )
 
@@ -243,7 +243,7 @@ func templateLabelValue(key, v string, ok bool) any {
 	if envNameLooksSecret(key) {
 		return "[REDACTED]"
 	}
-	return aicontext.RedactSecrets(v)
+	return redaction.RedactSecrets(redaction.RedactField(key, v))
 }
 
 func mapKeyVerb(oldOK, newOK bool) string {
@@ -1171,7 +1171,8 @@ var safeStringSuffixes = []string{"Policy", "Name", "ClassName", "Type", "Mode",
 var freeFormMaps = map[string]bool{
 	"labels": true, "annotations": true, "matchLabels": true, "nodeSelector": true,
 	"parameters": true, "data": true, "stringData": true, "options": true, "config": true,
-	"plugins": true, "args": true, "valuesObject": true, "commonLabels": true, "commonAnnotations": true,
+	"plugins": true, "args": true, "values": true, "valuesObject": true, "commonLabels": true, "commonAnnotations": true,
+	"extraLabels": true, "extraAnnotations": true,
 }
 
 func inFreeFormMap(path string) bool {
@@ -1209,7 +1210,7 @@ func safeStringField(path string) bool {
 
 func untrackedScalar(v any) any {
 	if s, ok := v.(string); ok {
-		return truncateConfigScalar(aicontext.RedactSecrets(s), 200)
+		return truncateConfigScalar(redaction.RedactSecrets(s), 200)
 	}
 	return v
 }

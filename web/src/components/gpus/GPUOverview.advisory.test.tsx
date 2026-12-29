@@ -94,6 +94,12 @@ describe('GPUOverview advisory split', () => {
     expect(noDCGM).not.toContain('Efficiency')
   })
 
+  it('words a GPU whose Pod could not be ruled out as an inference server', () => {
+    expect(text(advisoryFixture({
+      classes: [{ classId: ADVISORY_CLASS, requested: 7, active: 1, computeQuiet: 2, notJudged: 4, notJudgedByReason: { serving_unknown: 4 }, lowerBound: false }],
+    }))).toContain("4 not judged(4 couldn't be checked for an inference server)")
+  })
+
   it('labels the split and the count kept while Prometheus is unreachable as last known', () => {
     const held = { status: 'prometheus_unavailable', coverage: { judged: 3, total: 7, oldestEvaluatedAt: Math.floor(Date.now() / 1000) - 12 * 60 } }
     expect(text(advisoryFixture(held))).toContain('4 not judged(3 under 24h of readings, 1 inference server)· Last known, 12m ago · Prometheus unreachable')

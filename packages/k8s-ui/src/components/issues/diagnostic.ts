@@ -79,6 +79,8 @@ export function diagnosticFactLabel(type: string): string {
     case 'karpenter_pool_provisioning':
     case 'karpenter_pinned_pool':
       return 'Karpenter NodePool';
+    case 'certificate_issuance_blocker':
+      return 'Stopped at';
     case 'active_chaos_experiment':
       return 'Chaos experiment';
     default:

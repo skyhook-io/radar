@@ -25,12 +25,17 @@ const (
 	// impersonationModeHeader reports the configured impersonation mode:
 	// what the chart set, not proof that the cluster enforces it.
 	impersonationModeHeader = "X-Radar-Impersonation-Mode"
+	// admissionMessagesHeader tells the Hub this Radar reads admission
+	// messages (admission.go). A Hub must not send them without it: an older
+	// Radar would feed them to the tunnel as data.
+	admissionMessagesHeader = "X-Radar-Admission-Messages"
 )
 
 // dial establishes a WebSocket to Radar Cloud, authenticates with the
 // cluster bearer token, and returns a yamux session with this side as the
 // *server*. Cloud opens streams (one per browser request); we accept them.
-func dial(ctx context.Context, cfg Config, selfUpgrade bool) (*yamux.Session, error) {
+// onText receives the Hub's text messages; nil drops them.
+func dial(ctx context.Context, cfg Config, selfUpgrade bool, onText func([]byte) error) (*yamux.Session, error) {
 	u, err := url.Parse(cfg.URL)
 	if err != nil {
 		// url.Error quotes the whole URL, whose path or query can carry a
@@ -58,14 +63,16 @@ func dial(ctx context.Context, cfg Config, selfUpgrade bool) (*yamux.Session, er
 			if cfg.Enrolled && resp.StatusCode == http.StatusUnauthorized {
 				return nil, &handshakeStatusError{err: errEnrolledTokenRejected, status: resp.StatusCode}
 			}
-			return nil, handshakeRejectionError(resp.StatusCode, err)
+			return nil, handshakeRejectionError(HubName(cfg.hubOrigin()), resp.StatusCode, err)
 		}
 		return nil, fmt.Errorf("ws dial: %w", err)
 	}
 
 	// We are the yamux *server* (accepts streams). Cloud is the client
 	// (opens streams when browser requests arrive).
-	mux, err := yamux.Server(newWSConn(ws), tunnelYamuxConfig())
+	conn := newWSConn(ws)
+	conn.onText = onText
+	mux, err := yamux.Server(conn, tunnelYamuxConfig())
 	if err != nil {
 		ws.Close()
 		return nil, fmt.Errorf("yamux server setup: %w", err)
@@ -82,6 +89,7 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	headers.Set("Authorization", "Bearer "+cfg.Token)
 	headers.Set("X-Radar-Version", Version)
 	headers.Set(selfUpgradeAvailableHeader, strconv.FormatBool(selfUpgrade))
+	headers.Set(admissionMessagesHeader, "1")
 	headers.Set(kubernetesCredentialsHeader, string(pkgauth.CurrentCredentialMode()))
 	if !pkgauth.UserTokenMode() {
 		headers.Set(impersonationModeHeader, string(pkgauth.CurrentImpersonationConfig().Mode))
@@ -91,6 +99,9 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	}
 	if cfg.Release != "" {
 		headers.Set("X-Radar-Release", cfg.Release)
+	}
+	if cfg.ChartVersion != "" {
+		headers.Set("X-Radar-Chart-Version", cfg.ChartVersion)
 	}
 	// Validate before send — the value comes from a ConfigMap on the
 	// cluster, and a corrupted ConfigMap shouldn't be able to inject
@@ -145,11 +156,11 @@ func tunnelYamuxConfig() *yamux.Config {
 // self-hosted Hubs, where the gateway in front may be an authenticating one:
 // there a 403 IS a credential verdict, just not on the cluster token. So 403
 // says where to look, never what is fine.
-func handshakeRejectionError(statusCode int, dialErr error) error {
+func handshakeRejectionError(hubName string, statusCode int, dialErr error) error {
 	var explained error
 	switch {
 	case statusCode == http.StatusUnauthorized:
-		explained = fmt.Errorf("Radar Cloud rejected the cluster token (401). Check --cloud-token: it may have been rotated or revoked")
+		explained = fmt.Errorf("%s rejected the cluster token (401). Check --cloud-token: it may have been rotated or revoked", hubName)
 	case statusCode == http.StatusForbidden:
 		explained = fmt.Errorf("Cloud tunnel refused with 403. A bad cluster token answers 401, so look at the proxy or gateway in front and any credentials it requires")
 	case statusCode == http.StatusNotFound:

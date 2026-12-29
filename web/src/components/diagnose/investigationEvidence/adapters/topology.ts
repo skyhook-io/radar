@@ -164,15 +164,85 @@ export function adaptTopology(
     return;
   }
 
+  // Architecture view summary format ({ domains, connections, stats, totalEdges })
+  if (
+    stats &&
+    Array.isArray(value.domains) &&
+    Array.isArray(value.connections) &&
+    typeof value.totalEdges === "number"
+  ) {
+    const connections = stringArray(value.connections);
+    if (!connections) {
+      invalidPayload(builder, source, "Architecture connections");
+      return;
+    }
+    const problems = value.domains.flatMap((raw) => {
+      const dom = record(raw);
+      return dom &&
+        nonEmptyString(dom.name) &&
+        (dom.status === "unhealthy" || dom.status === "degraded")
+        ? [`Domain ${dom.name}: ${dom.status}`]
+        : [];
+    });
+    addTopologyLimitations(builder, source, partiality);
+    const cov = record(value.coverage);
+    const partialReasons = cov?.partialReasons ? stringArray(cov.partialReasons) : null;
+    if (partialReasons) {
+      for (const reason of partialReasons) {
+        builder.limit(source, "Architecture", reason, "unknown");
+      }
+    }
+    const nodeTotal =
+      typeof stats.businessNodes === "number"
+        ? stats.businessNodes + (typeof stats.externalNodes === "number" ? stats.externalNodes : 0)
+        : value.domains.length;
+    builder.observe(
+      `topology:${source.args ?? scopeFromArgs(source)}`,
+      "topology",
+      source,
+      {
+        tier: "context",
+        relevance: "broader",
+        tone: problems.length > 0 ? "warning" : "info",
+        title: "Architecture topology",
+        summary: `${value.domains.length} domains · ${value.totalEdges} links`,
+        data: {
+          type: "topology",
+          stats: { nodes: nodeTotal, edges: value.totalEdges },
+          namespaces: [{ namespace: "architecture", chains: connections }],
+          problems,
+          warnings: partiality.warnings,
+        },
+      },
+    );
+    return;
+  }
+
   if (!Array.isArray(value.nodes) || !Array.isArray(value.edges)) {
     invalidPayload(builder, source);
     return;
   }
+  // Architecture view graph format uses edge.kind instead of edge.type
+  const isArchGraph = Array.isArray(value.domains) && Boolean(record(value.stats));
   const nodes = value.nodes
     .map(topologyNode)
     .filter((item): item is InvestigationTopologyNode => Boolean(item));
   const edges = value.edges
-    .map(topologyEdge)
+    .map((raw) => {
+      if (isArchGraph) {
+        const edge = record(raw);
+        if (!edge) return null;
+        return topologyEdge({
+          ...edge,
+          type: nonEmptyString(edge.type)
+            ? edge.type
+            : nonEmptyString(edge.kind)
+              ? edge.kind
+              : "inferred",
+        });
+      }
+      return topologyEdge(raw);
+    })
     .filter((item): item is InvestigationTopologyEdge => Boolean(item));
   if (
     nodes.length !== value.nodes.length ||
@@ -185,6 +255,25 @@ export function adaptTopology(
     .filter((node) => node.status === "unhealthy" || node.status === "degraded")
     .map((node) => `${node.kind} ${node.name}: ${node.status}`);
   addTopologyLimitations(builder, source, partiality);
+  if (isArchGraph) {
+    if (value.truncated === true) {
+      builder.limit(
+        source,
+        "Architecture",
+        nonEmptyString(value.warning)
+          ? value.warning
+          : "Architecture graph was truncated to the node cap.",
+        "truncated",
+      );
+    }
+    const cov = record(value.coverage);
+    const partialReasons = cov?.partialReasons ? stringArray(cov.partialReasons) : null;
+    if (partialReasons) {
+      for (const reason of partialReasons) {
+        builder.limit(source, "Architecture", reason, "unknown");
+      }
+    }
+  }
   builder.observe(
     `topology:${source.args ?? scopeFromArgs(source)}`,
     "topology",

@@ -432,6 +432,35 @@ it.each([[404, 'Resource not found'], [403, 'Access denied']])('falls back to Ov
   act(() => root.unmount())
 })
 
+it('keeps the Logs tab of a Deployment with no Pods when its logs are stored elsewhere', () => {
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const deployment = { kind: 'Deployment', apiVersion: 'apps/v1', metadata: { name: 'web', namespace: 'shop' }, spec: { replicas: 0 } }
+  const tabs = () => [...host.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)
+  const render = (hasStoredLogs: boolean) => act(() => root.render(
+    <WorkloadView kind="deployments" group="apps" namespace="shop" name="web" resource={deployment} onBack={() => {}} activeTab="overview" renderLogsTab={() => <div>Logs viewer</div>} hasStoredLogs={hasStoredLogs} />))
+  render(false)
+  expect(tabs()).not.toContain('Logs')
+  render(true)
+  expect(tabs()).toContain('Logs')
+  act(() => root.unmount())
+})
+
+it.each([[true, 'Logs', 0], [false, 'Overview', 1]])('waits for stored logs before giving up a requested Logs tab (found: %s)', (found, tab, tabChanges) => {
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const onTabChange = vi.fn()
+  const deployment = { kind: 'Deployment', apiVersion: 'apps/v1', metadata: { name: 'web', namespace: 'shop' }, spec: { replicas: 0 } }
+  const render = (stored: { storedLogsLoading?: boolean; hasStoredLogs?: boolean }) => act(() => root.render(
+    <WorkloadView kind="deployments" group="apps" namespace="shop" name="web" resource={deployment} onBack={() => {}} activeTab="logs" onTabChange={onTabChange} renderLogsTab={() => <div>Logs viewer</div>} {...stored} />))
+  render({ storedLogsLoading: true })
+  expect(onTabChange).not.toHaveBeenCalled()
+  render({ hasStoredLogs: found })
+  expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(tab)
+  expect(onTabChange).toHaveBeenCalledTimes(tabChanges)
+  act(() => root.unmount())
+})
+
 it('opens a requested Pod Logs tab when the Pod loads and keeps it after deletion', () => {
   const host = document.createElement('div')
   const root = createRoot(host)

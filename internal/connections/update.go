@@ -16,11 +16,20 @@ import (
 	"github.com/skyhook-io/radar/pkg/urlutil"
 )
 
+// SecretEdit keeps, sets or clears a token or key. Only set takes a value.
+// A missing or empty set value has the same effect as clear.
 type SecretEdit struct {
 	Action string `json:"action"`
 	Value  string `json:"value,omitempty"`
 }
 
+// Update edits the selected context. Save starts with current settings,
+// copy with the source settings, adopt with valid previous global settings,
+// and replace with an empty connection. Omitting URL keeps that starting URL.
+// Omitting Secret keeps its credential unless UseCLIToken selects a CLI import.
+// An explicit cost URL defaults automatic selection to Kubecost. A mode
+// supplied by the caller overrides this default. Action auto resets the
+// connection and may select OpenCost metrics for cost.
 type Update struct {
 	Target         k8s.ProfileTarget             `json:"target"`
 	Revision       string                        `json:"revision"`
@@ -349,12 +358,8 @@ func editSettings(c *config.IntegrationSettings, req Update) error {
 			if edit.Value != "" {
 				return errors.New("keep must not include a secret value")
 			}
-			if token != "" && previousURL != newURL {
-				before, ok := urlutil.NormalizeOrigin(previousURL)
-				after, valid := urlutil.NormalizeOrigin(newURL)
-				if !ok || !valid || before != after {
-					return errors.New("changing servers requires replacing or clearing the saved credential")
-				}
+			if token != "" && previousURL != newURL && !urlutil.SameOrigin(previousURL, newURL) {
+				return errors.New("changing servers requires replacing or clearing the saved credential")
 			}
 		case "set":
 			token = edit.Value

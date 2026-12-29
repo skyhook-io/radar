@@ -796,24 +796,5 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
 }
 
 function firstBatchSignal(rows: AppRow[]) {
-  let best = null as ReturnType<typeof batchSignalForApp>
-  const rank = (tone: string | undefined) => {
-    switch (tone) {
-      case 'rose':
-        return 5
-      case 'amber':
-        return 4
-      case 'sky':
-        return 3
-      case 'emerald':
-        return 2
-      default:
-        return 0
-    }
-  }
-  for (const row of rows) {
-    const signal = batchSignalForApp(row)
-    if (signal && rank(signal.tone) > rank(best?.tone)) best = signal
-  }
-  return best
+  return batchSignalForApp({ workloads: rows.flatMap((row) => row.workloads ?? []) })
 }

@@ -40,6 +40,14 @@ func proxyConfig() Config {
 	}
 }
 
+func oidcConfig() Config {
+	return Config{
+		Mode:      "oidc",
+		Secret:    "test-secret",
+		CookieTTL: 1 * time.Hour,
+	}
+}
+
 func TestMiddleware_ExemptPaths(t *testing.T) {
 	mw := Authenticate(proxyConfig())
 	handler := mw(http.HandlerFunc(echoUser))
@@ -97,16 +105,9 @@ func TestMiddleware_ProxyHeaders(t *testing.T) {
 		t.Errorf("groups = %v, want [devs admins]", user.Groups)
 	}
 
-	// Should also set a session cookie
-	cookies := rec.Result().Cookies()
-	found := false
-	for _, c := range cookies {
-		if c.Name == DefaultCookieName {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("proxy auth should set session cookie")
+	// Proxy mode must not mint or refresh a session cookie
+	if values := rec.Header().Values("Set-Cookie"); len(values) != 0 {
+		t.Error("proxy auth must not emit Set-Cookie")
 	}
 }
 
@@ -164,7 +165,7 @@ func TestMiddleware_ProxyHeaders_NoUser(t *testing.T) {
 }
 
 func TestMiddleware_SessionCookie(t *testing.T) {
-	cfg := proxyConfig()
+	cfg := oidcConfig()
 	mw := Authenticate(cfg)
 	handler := mw(http.HandlerFunc(echoUser))
 
@@ -245,7 +246,7 @@ func TestMiddleware_ProxyHeaders_ConstrainedModeNamesUnsupportedIdentities(t *te
 }
 
 func TestMiddleware_SessionCookie_RejectsReservedPrincipal(t *testing.T) {
-	cfg := proxyConfig()
+	cfg := oidcConfig()
 	handler := Authenticate(cfg)(http.HandlerFunc(echoUser))
 
 	user := &User{Username: "bob", Groups: []string{"ops", "system:masters"}}
@@ -271,26 +272,105 @@ func TestMiddleware_SessionCookie_RejectsReservedPrincipal(t *testing.T) {
 	}
 }
 
-func TestMiddleware_SessionCookie_TakesPrecedence(t *testing.T) {
+func TestMiddleware_Proxy_CurrentIdentity(t *testing.T) {
 	cfg := proxyConfig()
-	mw := Authenticate(cfg)
-	handler := mw(http.HandlerFunc(echoUser))
+	handler := Authenticate(cfg)(http.HandlerFunc(echoUser))
+	// An older deployment issued this cookie. It is still valid and old
+	// enough to trigger a sliding refresh if the session is consulted.
+	cookie := makeCookieWithExpiry(&User{Username: "alice", Groups: []string{"devs", "admins"}},
+		NewSessionID(), cfg.Secret, time.Now().Add(10*time.Minute))
 
-	// Cookie says "bob", proxy header says "alice"
-	cookie := CreateSessionCookie(&User{Username: "bob"}, NewSessionID(), "", cfg.Secret, cfg.CookieTTL, false)[0]
-
-	req := httptest.NewRequest("GET", "/api/topology", nil)
-	req.AddCookie(cookie)
-	req.Header.Set("X-Forwarded-User", "alice")
-	rec := httptest.NewRecorder()
-
-	handler.ServeHTTP(rec, req)
-
-	var parsed User
-	json.NewDecoder(rec.Body).Decode(&parsed)
-	if parsed.Username != "bob" {
-		t.Errorf("cookie should take precedence: got %q, want %q", parsed.Username, "bob")
+	for _, tc := range []struct {
+		name, path, user, groups string
+		status                   int
+		wantGroups               []string
+	}{
+		{"initial identity", "/api/topology", "alice", "devs, admins", 200, []string{"devs", "admins"}},
+		{"group removed", "/api/topology", "alice", "devs", 200, []string{"devs"}},
+		{"all groups removed", "/api/topology", "alice", "", 200, nil},
+		{"switch users", "/api/topology", "bob", "viewers, team-a", 200, []string{"viewers", "team-a"}},
+		{"reserved group", "/api/topology", "alice", "system:masters", 403, nil},
+		{"signed out", "/api/topology", "", "", 401, nil},
+		{"empty user", "/api/topology", "   ", "", 401, nil},
+		{"anonymous soft auth", "/api/auth/me", "", "", 204, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.AddCookie(cookie)
+			if tc.user != "" {
+				req.Header.Set(cfg.UserHeader, tc.user)
+			}
+			if tc.groups != "" {
+				req.Header.Set(cfg.GroupsHeader, tc.groups)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.status)
+			}
+			if len(rec.Header().Values("Set-Cookie")) != 0 {
+				t.Error("proxy auth must not issue or refresh session cookies")
+			}
+			switch tc.status {
+			case http.StatusOK:
+				var got User
+				if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Username != tc.user || !slices.Equal(got.Groups, tc.wantGroups) {
+					t.Errorf("identity = %+v, want %q with %v", got, tc.user, tc.wantGroups)
+				}
+			case http.StatusUnauthorized:
+				var body map[string]string
+				if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				if body["error"] != "authentication required" || body["authMode"] != "proxy" {
+					t.Errorf("unexpected authentication error: %v", body)
+				}
+			}
+		})
 	}
+}
+
+func TestMiddleware_OIDC_IgnoresProxyHeaders(t *testing.T) {
+	cfg := oidcConfig()
+	handler := Authenticate(cfg)(http.HandlerFunc(echoUser))
+
+	t.Run("cookie identity wins over spoofed proxy headers", func(t *testing.T) {
+		cookie := CreateSessionCookie(&User{Username: "bob", Groups: []string{"ops"}}, NewSessionID(), "", cfg.Secret, cfg.CookieTTL, false)[0]
+		req := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+		req.AddCookie(cookie)
+		req.Header.Set("X-Forwarded-User", "alice")
+		req.Header.Set("X-Forwarded-Groups", "admins")
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var got User
+		if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Username != "bob" || !slices.Equal(got.Groups, []string{"ops"}) {
+			t.Errorf("OIDC mode should ignore proxy headers: got %+v, want bob/[ops]", got)
+		}
+	})
+
+	t.Run("proxy headers without cookie rejected in OIDC mode", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+		req.Header.Set("X-Forwarded-User", "alice")
+		req.Header.Set("X-Forwarded-Groups", "admins")
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
+		}
+	})
 }
 
 func TestMiddleware_CloudProxyHeadersOverrideSessionWithoutSettingCookie(t *testing.T) {
@@ -384,27 +464,54 @@ func TestMiddleware_SoftAuthPath(t *testing.T) {
 }
 
 func TestMiddleware_SoftAuthPath_WithUser(t *testing.T) {
-	cfg := proxyConfig()
-	mw := Authenticate(cfg)
-	handler := mw(http.HandlerFunc(echoUser))
+	t.Run("oidc session cookie", func(t *testing.T) {
+		cfg := oidcConfig()
+		handler := Authenticate(cfg)(http.HandlerFunc(echoUser))
 
-	// /api/auth/me with valid cookie should include user
-	cookie := CreateSessionCookie(&User{Username: "carol"}, NewSessionID(), "", cfg.Secret, cfg.CookieTTL, false)[0]
-	req := httptest.NewRequest("GET", "/api/auth/me", nil)
-	req.AddCookie(cookie)
-	rec := httptest.NewRecorder()
+		// /api/auth/me with valid cookie should include user in OIDC mode
+		cookie := CreateSessionCookie(&User{Username: "carol"}, NewSessionID(), "", cfg.Secret, cfg.CookieTTL, false)[0]
+		req := httptest.NewRequest("GET", "/api/auth/me", nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
 
-	handler.ServeHTTP(rec, req)
+		handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
 
-	var parsed User
-	json.NewDecoder(rec.Body).Decode(&parsed)
-	if parsed.Username != "carol" {
-		t.Errorf("username = %q, want %q", parsed.Username, "carol")
-	}
+		var parsed User
+		json.NewDecoder(rec.Body).Decode(&parsed)
+		if parsed.Username != "carol" {
+			t.Errorf("username = %q, want %q", parsed.Username, "carol")
+		}
+	})
+
+	t.Run("proxy headers", func(t *testing.T) {
+		cfg := proxyConfig()
+		handler := Authenticate(cfg)(http.HandlerFunc(echoUser))
+
+		// /api/auth/me with current proxy headers should include user without setting a cookie
+		req := httptest.NewRequest("GET", "/api/auth/me", nil)
+		req.Header.Set("X-Forwarded-User", "carol")
+		req.Header.Set("X-Forwarded-Groups", "devs")
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+
+		var parsed User
+		json.NewDecoder(rec.Body).Decode(&parsed)
+		if parsed.Username != "carol" || !slices.Equal(parsed.Groups, []string{"devs"}) {
+			t.Errorf("got user %+v, want carol/[devs]", parsed)
+		}
+		if values := rec.Header().Values("Set-Cookie"); len(values) != 0 {
+			t.Error("proxy soft-auth must not emit Set-Cookie")
+		}
+	})
 }
 
 func TestMiddleware_OIDCMode_NoCookie(t *testing.T) {
@@ -619,7 +726,7 @@ func makeCookieWithExpiry(user *User, sid, secret string, expiresAt time.Time) *
 }
 
 func TestMiddleware_SlidingTTL_ReissuesPastHalfLife(t *testing.T) {
-	cfg := proxyConfig() // CookieTTL = 1h
+	cfg := oidcConfig() // CookieTTL = 1h
 	mw := Authenticate(cfg)
 	handler := mw(http.HandlerFunc(echoUser))
 
@@ -654,7 +761,7 @@ func TestMiddleware_SlidingTTL_ReissuesPastHalfLife(t *testing.T) {
 }
 
 func TestMiddleware_SlidingTTL_NoReissueWhenFresh(t *testing.T) {
-	cfg := proxyConfig() // CookieTTL = 1h
+	cfg := oidcConfig() // CookieTTL = 1h
 	mw := Authenticate(cfg)
 	handler := mw(http.HandlerFunc(echoUser))
 
@@ -681,7 +788,7 @@ func TestMiddleware_SlidingTTL_NoReissueWhenFresh(t *testing.T) {
 }
 
 func TestMiddleware_SlidingTTL_ReissuesOnTTLDowngrade(t *testing.T) {
-	cfg := proxyConfig()
+	cfg := oidcConfig()
 	cfg.CookieTTL = 4 * time.Hour // simulate downgrade to 4h
 	mw := Authenticate(cfg)
 	handler := mw(http.HandlerFunc(echoUser))
@@ -718,7 +825,7 @@ func TestMiddleware_SlidingTTL_ReissuesOnTTLDowngrade(t *testing.T) {
 }
 
 func TestMiddleware_SlidingTTL_PreservesSID(t *testing.T) {
-	cfg := proxyConfig()
+	cfg := oidcConfig()
 	mw := Authenticate(cfg)
 	handler := mw(http.HandlerFunc(echoUser))
 
@@ -751,7 +858,7 @@ func TestMiddleware_SlidingTTL_PreservesSID(t *testing.T) {
 }
 
 func TestMiddleware_SlidingTTL_PreservesIDToken(t *testing.T) {
-	cfg := proxyConfig()
+	cfg := oidcConfig()
 	mw := Authenticate(cfg)
 	handler := mw(http.HandlerFunc(echoUser))
 
@@ -786,7 +893,7 @@ func TestMiddleware_SlidingTTL_PreservesIDToken(t *testing.T) {
 }
 
 func TestMiddleware_SlidingTTL_LegacyCookieMintsSID(t *testing.T) {
-	cfg := proxyConfig()
+	cfg := oidcConfig()
 	mw := Authenticate(cfg)
 	handler := mw(http.HandlerFunc(echoUser))
 
@@ -848,7 +955,7 @@ func makeLegacyCookie(username, secret string, expiresAt time.Time) *http.Cookie
 }
 
 func TestMiddleware_NoReissueOnExpiredCookie(t *testing.T) {
-	cfg := proxyConfig()
+	cfg := oidcConfig()
 	mw := Authenticate(cfg)
 	handler := mw(http.HandlerFunc(echoUser))
 
@@ -870,7 +977,7 @@ func TestMiddleware_NoReissueOnExpiredCookie(t *testing.T) {
 // --- Revocation tests ---
 
 func TestMiddleware_RevokedSession_Returns401(t *testing.T) {
-	cfg := proxyConfig()
+	cfg := oidcConfig()
 	revoker := NewMemoryRevoker()
 	defer revoker.Stop()
 	cfg.Revoker = revoker
@@ -912,7 +1019,7 @@ func TestMiddleware_RevokedSession_Returns401(t *testing.T) {
 }
 
 func TestMiddleware_NonRevokedSession_PassesThrough(t *testing.T) {
-	cfg := proxyConfig()
+	cfg := oidcConfig()
 	revoker := NewMemoryRevoker()
 	defer revoker.Stop()
 	cfg.Revoker = revoker
@@ -936,7 +1043,7 @@ func TestMiddleware_NonRevokedSession_PassesThrough(t *testing.T) {
 }
 
 func TestMiddleware_NoRevoker_SkipsCheck(t *testing.T) {
-	cfg := proxyConfig()
+	cfg := oidcConfig()
 	// No revoker configured (backchannel logout not enabled)
 	cfg.Revoker = nil
 
@@ -966,27 +1073,30 @@ func TestAuditLogActionOptionalFieldsAreGeneric(t *testing.T) {
 	base := `[audit] user="local-kubeconfig" groups=[] action="example" path="/api/example" kind="ConfigMap" api_group="" ns="shop" name="web" container="app" variable="TOKEN" source="test" outcome="done"`
 	code := 0
 	for _, tc := range []struct {
-		name          string
-		executable    string
-		argumentCount int
-		commandHash   string
-		code          *int
-		duration      time.Duration
-		dir           string
-		file          string
-		bytes         int64
-		suffix        string
+		name           string
+		executable     string
+		argumentCount  int
+		commandHash    string
+		code           *int
+		duration       time.Duration
+		dir            string
+		file           string
+		bytes          int64
+		profile        string
+		debugContainer string
+		suffix         string
 	}{
 		{name: "unset"},
 		{name: "command metadata", executable: "printf", argumentCount: 1, commandHash: "digest", suffix: ` executable="printf" argumentCount=1 commandHash="digest"`},
 		{name: "zero exit", code: &code, suffix: ` exitCode=0`},
 		{name: "duration", duration: time.Second, suffix: ` duration=1s`},
 		{name: "file", dir: "/data", file: "a.txt", bytes: 3, suffix: ` dir="/data" file="a.txt" bytes=3`},
+		{name: "profile", profile: "general", debugContainer: "debug-1", suffix: ` debugContainer="debug-1" profile="general"`},
 		{name: "all", executable: "true", commandHash: "digest", code: &code, duration: time.Second, suffix: ` executable="true" argumentCount=0 commandHash="digest" exitCode=0 duration=1s`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			output.Reset()
-			AuditLogAction(request, AuditActionDetails{Kind: "ConfigMap", Action: "example", Namespace: "shop", Name: "web", Container: "app", Variable: "TOKEN", Source: "test", Outcome: "done", Executable: tc.executable, ArgumentCount: tc.argumentCount, CommandHash: tc.commandHash, ExitCode: tc.code, Duration: tc.duration, Directory: tc.dir, File: tc.file, Bytes: tc.bytes})
+			AuditLogAction(request, AuditActionDetails{Kind: "ConfigMap", Action: "example", Namespace: "shop", Name: "web", Container: "app", Variable: "TOKEN", Source: "test", Outcome: "done", Executable: tc.executable, ArgumentCount: tc.argumentCount, CommandHash: tc.commandHash, ExitCode: tc.code, Duration: tc.duration, Directory: tc.dir, File: tc.file, Bytes: tc.bytes, Profile: tc.profile, DebugContainer: tc.debugContainer})
 			_, line, found := strings.Cut(output.String(), "[audit]")
 			if !found || "[audit]"+strings.TrimSuffix(line, "\n") != base+tc.suffix {
 				t.Fatalf("line=%q want=%q", output.String(), base+tc.suffix)

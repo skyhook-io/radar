@@ -50,6 +50,14 @@ describe('describeTopologyNode', () => {
     expect(inner.map(c => c.count)).toEqual([4, 2, 3])
   })
 
+  it('names a run group box by the runs it stands for', () => {
+    const box = describeTopologyNode({
+      id: 'rungroup/workflowtemplate/ci/build/ci', type: 'k8sResource',
+      data: { kind: 'RunGroup', name: 'build', status: 'neutral', nodeData: { hiddenRuns: 796, failedRuns: 80 } },
+    })
+    expect(box).toMatchObject({ shape: 'resource', name: '796 more runs', kindLabel: 'Runs', detail: '80 failed', status: 'neutral' })
+  })
+
   it('draws the Internet node as its own shape', () => {
     expect(describeTopologyNode({ id: 'internet', type: 'k8sResource', data: { kind: 'Internet', name: 'internet', nodeData: {} } })?.shape).toBe('internet')
   })
