@@ -221,7 +221,7 @@ describe('CoverageNotices consolidation', () => {
     const visibleSummary = summaryMatch![1]
     expect(visibleSummary).toContain('Partial coverage:')
     expect(visibleSummary).toContain('Some live resources were unavailable')
-    expect(visibleSummary).toContain('Scoped to 1 namespace')
+    expect(visibleSummary).toContain('Workload checks limited to 1 namespace')
     expect(visibleSummary).toContain('Partial namespace coverage for 1 resource type')
     expect(visibleSummary).toContain('Coverage ends at Kubernetes 1.38')
     expect(html).toContain('Coverage details (4)')

@@ -324,7 +324,7 @@ var CheckRegistry = map[string]CheckMeta{
 		Title:       "PVC with no consumer observed",
 		Category:    CategoryEfficiency,
 		Description: "A Bound PVC without a controller owner has no observed Pod, workload template, or Pending clone referencing it. CRD consumers, snapshots, or retained data may still depend on it.",
-		Remediation: "Confirm whether an operator, VM, snapshot, external consumer, or recovery plan still needs the data, and check the bound volume's reclaim policy and backups. If nothing needs the data, delete the claim — with reclaim policy Delete, this permanently erases the backing disk and its data; with Retain, reclaim the PV separately.",
+		Remediation: "Confirm whether an operator, VM, snapshot, external consumer, or recovery plan still needs the data, and check the bound volume's reclaim policy and backups. If nothing needs the data, delete the claim — with reclaim policy Delete, this can permanently destroy the underlying storage and its data; with Retain, reclaim the PV separately.",
 		References:  []Reference{refPV},
 	},
 	"pvcLongPending": {
@@ -340,7 +340,7 @@ var CheckRegistry = map[string]CheckMeta{
 		Title:       "Released or Failed persistent volume",
 		Category:    CategoryEfficiency,
 		Description: "A PersistentVolume is Released past the cleanup window (or, for Retain, with unknown release time), failed to delete, or Failed. Capacity reflects provisioned storage, not a cost estimate.",
-		Remediation: "For Retain, verify your data retention and recovery plan first — deleting a Retain PV keeps the backing disk. To reclaim a dynamically provisioned volume, set spec.persistentVolumeReclaimPolicy to Delete (this permanently deletes the backing disk and its data); otherwise delete the PV, then remove the disk in your cloud provider. For Delete failures or Failed volumes, inspect the storage controller and provider permissions. Never remove finalizers without understanding what cleanup they protect.",
+		Remediation: "For Retain, verify your data retention and recovery plan first — deleting a Retain PV keeps the backing disk. To reclaim a dynamically provisioned volume, set spec.persistentVolumeReclaimPolicy to Delete (this can permanently destroy the underlying storage and its data); otherwise delete the PV, then remove the disk in your cloud provider. For Delete failures or Failed volumes, inspect the storage controller and provider permissions. Never remove finalizers without understanding what cleanup they protect.",
 		References:  []Reference{refPV},
 	},
 
@@ -438,7 +438,7 @@ var CheckRegistry = map[string]CheckMeta{
 		Title:       "PostgreSQL cluster has no declarative backup schedule",
 		Category:    CategoryReliability,
 		Description: "No ScheduledBackup targets this CloudNativePG cluster, so no backup schedule is declared in the cluster. Backups may still run on demand or via an external scheduler.",
-		Remediation: "Create a ScheduledBackup in the same namespace referencing spec.cluster.name with the matching method (barmanObjectStore, volumeSnapshot, or plugin for barman-cloud). CNPG uses six-field cron expressions with leading seconds.",
+		Remediation: "Create a ScheduledBackup in the same namespace referencing spec.cluster.name with the matching method (barmanObjectStore, volumeSnapshot, or plugin with spec.pluginConfiguration.name set to the configured backup plugin). CNPG uses six-field cron expressions with leading seconds.",
 		References:  []Reference{refCNPGBackup},
 	},
 	// Same posture grading: these report what the Cluster declares to CNPG.
@@ -447,8 +447,8 @@ var CheckRegistry = map[string]CheckMeta{
 		ID:          checkCNPGNoBackupDestination,
 		Title:       "PostgreSQL cluster has no backup destination",
 		Category:    CategoryReliability,
-		Description: "The CloudNativePG cluster declares no backup destination (barman-cloud plugin, barmanObjectStore, or volumeSnapshot), so CNPG cannot take backups. External dump jobs or storage snapshots are not visible here.",
-		Remediation: "Configure a destination via the barman-cloud plugin with an ObjectStore (spec.plugins with barmanObjectName) or spec.backup.volumeSnapshot, then verify any existing ScheduledBackups use it or create one if needed.",
+		Description: "The CloudNativePG cluster declares no usable backup destination (barman-cloud plugin with an ObjectStore, barmanObjectStore with a destinationPath, or volumeSnapshot), so CNPG cannot take backups. External dump jobs or storage snapshots are not visible here.",
+		Remediation: "Configure a destination via the barman-cloud plugin with an ObjectStore (spec.plugins with parameters.barmanObjectName) or spec.backup.volumeSnapshot, then verify any existing ScheduledBackups use it or create one if needed.",
 		References:  []Reference{refCNPGBackup, refCNPGBarmanPlugin},
 	},
 	checkCNPGNoWALArchiving: {
@@ -456,7 +456,7 @@ var CheckRegistry = map[string]CheckMeta{
 		Title:       "PostgreSQL cluster has a backup destination but no WAL archiving",
 		Category:    CategoryReliability,
 		Description: "The CloudNativePG cluster has a backup destination, but CNPG is not configured to archive WAL (commonly when using only volume snapshots). Without CNPG WAL archiving, CNPG point-in-time recovery is unavailable and online CNPG backups may not be restorable; CNPG may still report ContinuousArchiving as True, and external WAL archiving is not visible here.",
-		Remediation: "Add the barman-cloud plugin to spec.plugins with an ObjectStore (barmanObjectName) and isWALArchiver: true. Volume snapshots alone do not archive WAL.",
+		Remediation: "Add or update the barman-cloud plugin in spec.plugins with an ObjectStore (parameters.barmanObjectName) and isWALArchiver: true. Volume snapshots alone do not archive WAL.",
 		References:  []Reference{refCNPGBackup, refCNPGBarmanPlugin},
 	},
 	checkCNPGSingleInstance: {
@@ -472,7 +472,7 @@ var CheckRegistry = map[string]CheckMeta{
 		Title:       "PostgreSQL cluster uses the deprecated in-tree Barman backup",
 		Category:    CategoryReliability,
 		Description: "This CloudNativePG cluster uses spec.backup.barmanObjectStore, which CNPG deprecated in 1.26 and plans to remove in favor of the barman-cloud plugin. Migrate before upgrading to a CNPG release that removes it.",
-		Remediation: "Create an ObjectStore from barmanObjectStore, moving any spec.backup.retentionPolicy to ObjectStore.spec.retentionPolicy. In a single Cluster update, remove spec.backup.barmanObjectStore and spec.backup.retentionPolicy and add the barman-cloud plugin with barmanObjectName and isWALArchiver: true (CNPG rejects an archiver plugin alongside barmanObjectStore). Finally, switch any existing in-tree ScheduledBackups to method: plugin with pluginConfiguration.name: barman-cloud.cloudnative-pg.io.",
+		Remediation: "Create an ObjectStore from barmanObjectStore, moving any spec.backup.retentionPolicy to ObjectStore.spec.retentionPolicy. In a single Cluster update, remove spec.backup.barmanObjectStore and spec.backup.retentionPolicy and add or update the barman-cloud plugin with parameters.barmanObjectName and isWALArchiver: true (CNPG rejects an archiver plugin alongside barmanObjectStore). Finally, switch any existing in-tree ScheduledBackups to method: plugin with pluginConfiguration.name: barman-cloud.cloudnative-pg.io.",
 		References:  []Reference{refCNPGBarmanPlugin, refCNPGBackup},
 	},
 

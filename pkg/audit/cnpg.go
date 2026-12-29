@@ -89,8 +89,8 @@ func cnpgNoScheduleMessage(d cnpg.BackupDeclaration) string {
 	const base = "No ScheduledBackup targets this PostgreSQL cluster (on-demand or external backups may still exist)."
 	switch {
 	case hasBarmanPlugin(d):
-		return base + " Add a ScheduledBackup with spec.method: plugin for barman-cloud."
-	case d.InTreeConfigured:
+		return base + " Add a ScheduledBackup with spec.method: plugin and spec.pluginConfiguration.name set for barman-cloud."
+	case d.InTreeDestination != "":
 		return base + " spec.backup.barmanObjectStore is configured, but nothing schedules it."
 	default:
 		return base

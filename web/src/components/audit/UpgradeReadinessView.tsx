@@ -476,7 +476,7 @@ export function buildCoverageNotices(
   if ((data.coverage.scopedNamespaces?.length ?? 0) > 0) {
     const count = data.coverage.scopedNamespaces!.length
     items.push({
-      headline: `Scoped to ${count} ${count === 1 ? 'namespace' : 'namespaces'}`,
+      headline: `Workload checks limited to ${count} ${count === 1 ? 'namespace' : 'namespaces'}`,
       body: `Workload checks are limited to ${formatNamespaceScope(data.coverage.scopedNamespaces!)}. Most checks did not cover namespaced resources outside this scope.`,
       gap: true,
     })

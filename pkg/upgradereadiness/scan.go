@@ -392,7 +392,7 @@ func scanDeprecatedAPIRequests(input *Input, target *utilversion.Version) Check 
 			check.Summary = "API usage metrics are too large; Radar could not inspect deprecated API requests."
 			check.Caveat = fmt.Sprintf("The API server /metrics response exceeded Radar's size limit: %d MiB for the full response or %d KiB for a metric line.", APIMetricsResponseLimit>>20, APIMetricsLineLimit>>10)
 		case APIMetricsRadarCeiling:
-			check.Caveat = "Not enabled for Radar on this cluster: Radar's constrained impersonation permissions don't allow reading API server /metrics. Upgrade the Radar Helm chart to enable it."
+			check.Caveat = "Not enabled for Radar on this cluster: Radar's constrained impersonation permissions don't allow reading API server /metrics. Update Radar's impersonation permissions using the latest Helm chart rules."
 		case APIMetricsForbidden:
 			check.Caveat = "Grant get on the API server /metrics non-resource URL to the current identity to enable this evidence. Radar Cloud's default role intentionally omits this broader read."
 			check.References = append(check.References, cloudMetricsPermissionReference)
