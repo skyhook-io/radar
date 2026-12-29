@@ -181,7 +181,7 @@ describe('cnpgPDBFact', () => {
       const f = fact(primary({ protection: 'blocking', protectionReason: reason }))
       expect(f.tone).toBe('degraded')
       expect(f.text).toBe(`primary: 0 disruptions allowed (1/1 healthy · drain may stall: ${reason})`)
-      expect(f.detail).toBe("A drain of the primary's node may wait while this holds. If the node is already cordoned for a drain, leave it cordoned and check for a ready standby on another schedulable node; otherwise, address the reason shown first. Relaxing this budget by hand doesn't fix it.")
+      expect(f.detail).toBe("A drain of the primary's node may wait while this holds. Address the reason shown; if the node is already cordoned for a drain, leave it cordoned and check for a ready standby on another schedulable node. Relaxing this budget by hand doesn't fix it.")
     }
   })
   it('summarises a blocking primary budget as a drain risk, not a missing budget', () => {

@@ -107,7 +107,7 @@ export function CNPGCreateScheduleDialog({
         onCreated={(result) => {
           onCreated()
           showSuccess(
-            `${result.kind} ${result.name} created. Verify WAL uploads and watch the next scheduled backup succeed.`,
+            `${result.kind} ${result.name} created. Check the saved settings and verify the first backup run.`,
           )
         }}
       />
