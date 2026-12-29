@@ -72,15 +72,15 @@ describe('Crossplane operation context', () => {
   })
   it('retains own-controller context while independent failures exist', () => {
     const data = { ...mr, status: { conditions: [{ type: 'Ready', status: 'False', reason: 'Unavailable' }] } }
-    expect(html(<CrossplaneApplyNotice resources={[data]} />)).toContain('Other resources&#x27; controllers may continue independently')
+    expect(html(<CrossplaneApplyNotice resources={[data]} />)).toContain('other resources&#x27; controllers continue independently')
     expect(data.status.conditions[0].reason).toBe('Unavailable')
   })
   it('uses conditional wording when an apply draft omits a pause owned by another manager', () => {
     const after = { ...mr, metadata: { ...mr.metadata, annotations: {} } }
     const result = html(<CrossplaneYamlApplyNotice yaml={stringify(after)} baselineYaml={stringify(mr)} />)
-    expect(result).toContain('Kubernetes can accept edits')
-    expect(result).toContain('requests resumption')
-    expect(result).toContain('Omitting the annotation from server-side apply YAML does not guarantee its removal')
+    expect(result).toContain('Kubernetes accepts edits')
+    expect(result).toContain('requests resumption and may allow pending work, including deletion')
+    expect(result).toContain('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause.')
     expect(result).not.toContain('will resume')
   })
   it('detects pause added by the submitted or predicted manifest', () => {
@@ -91,16 +91,33 @@ describe('Crossplane operation context', () => {
     const yaml = stringify(unpausedDraft)
     const result = html(<CrossplaneYamlApplyNotice yaml={yaml} baselineUnavailable />)
     expect(result).toContain('Existing pause state is unknown')
-    expect(result).toContain('Omitting the annotation from server-side apply YAML does not guarantee its removal')
+    expect(result).toContain('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause.')
     expect(result).not.toContain('Pause affects reconciliation')
     expect(html(<CrossplaneYamlApplyNotice yaml={yaml} />)).toBe('')
     expect(html(<CrossplaneYamlApplyNotice yaml="kind: ConfigMap" baselineUnavailable />)).toBe('')
   })
-  it('retains explicit submitted pause context alongside unknown live state', () => {
+  it('retains explicit submitted pause context alongside unknown live state without duplication', () => {
     const result = html(<CrossplaneYamlApplyNotice yaml={stringify(mr)} baselineUnavailable />)
     expect(result).toContain('Pause affects reconciliation')
-    expect(result).toContain('Live pause state is unverified')
-    expect(result).toContain('requests resumption')
+    expect(result).toContain('live pause state is unverified')
+    expect(result).toContain('requests resumption and may allow pending work, including deletion')
+    expect(result.match(/Bucket archive/g)).toHaveLength(1)
+    expect(result.match(/deferred/g)).toHaveLength(1)
+    expect(result).not.toContain('Omitting')
+  })
+  it('never duplicates resource names, deferral text, or the server-side apply omission note on overlap', () => {
+    const after = { ...mr, metadata: { ...mr.metadata, annotations: {} } }
+    const overlap = html(<CrossplaneYamlApplyNotice yaml={stringify(after)} baselineYaml={stringify(mr)} baselineUnavailable />)
+    expect(overlap.match(/Bucket archive/g)).toHaveLength(1)
+    expect(overlap.match(/deferred/g)).toHaveLength(1)
+    expect(overlap.match(/does not guarantee removing a live pause/g)).toHaveLength(1)
+
+    const other = { ...after, metadata: { ...after.metadata, name: 'other' } }
+    const batch = html(<CrossplaneYamlApplyNotice yaml={`${stringify(mr)}\n---\n${stringify(other)}`} baselineUnavailable />)
+    expect(batch.match(/Bucket archive/g)).toHaveLength(1)
+    expect(batch.match(/Bucket other/g)).toHaveLength(1)
+    expect(batch.match(/deferred/g)).toHaveLength(1)
+    expect(batch.match(/does not guarantee removing a live pause/g)).toHaveLength(1)
   })
   it('recognizes acknowledged ref-less objects without broadening annotation-only detection', () => {
     const raw = { ...mr, kind: 'Claim', spec: {}, status: { conditions: [{ type: 'Synced', status: 'False', reason: 'ReconcilePaused' }] } }

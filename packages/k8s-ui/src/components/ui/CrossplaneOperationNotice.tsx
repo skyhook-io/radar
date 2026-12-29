@@ -59,25 +59,105 @@ export function CrossplaneDeleteNotice({ resources, force = false }: { resources
   />
 }
 
-export function CrossplaneApplyNotice({ resources, unknownResources = [], children }: { resources: any[]; unknownResources?: any[]; children?: ReactNode }) {
+function targetIdentity(data: any): string {
+  const group = typeof data?.apiVersion === 'string' ? apiVersionToGroup(data.apiVersion) : ''
+  return resourceKey(group, data?.kind ?? '', data?.metadata?.namespace ?? '', data?.metadata?.name ?? '')
+}
+
+interface ApplyPreviewSummary {
+  kept: any[]
+  requested: any[]
+  cleared: any[]
+}
+
+function ApplyNoticeBody({
+  resources,
+  unknownResources = [],
+  omissionUnverified = false,
+  preview,
+  children,
+}: {
+  resources: any[]
+  unknownResources?: any[]
+  omissionUnverified?: boolean
+  preview?: ApplyPreviewSummary
+  children?: ReactNode
+}) {
   const paused = resources.filter(isAnnotatedCrossplanePause)
   if (paused.length === 0 && unknownResources.length === 0) return null
+
+  const pausedKeys = new Set(paused.map(targetIdentity))
+  const unknownKeys = new Set(unknownResources.map(targetIdentity))
+  const previewKeys = new Set([
+    ...(preview?.kept ?? []),
+    ...(preview?.requested ?? []),
+    ...(preview?.cleared ?? []),
+  ].map(targetIdentity))
+
+  // Deduplicate overlapping resources so each resource, the deferral rule,
+  // and the server-side apply omission caveat appear at most once.
+  const unlistedPaused = paused.filter(data => !previewKeys.has(targetIdentity(data)))
+  const pausedVerified = unlistedPaused.filter(data => !unknownKeys.has(targetIdentity(data)))
+  const pausedUnverified = unlistedPaused.filter(data => unknownKeys.has(targetIdentity(data)))
+  const previewedUnverified = paused.filter(data => previewKeys.has(targetIdentity(data)) && unknownKeys.has(targetIdentity(data)))
+  const additionalUnknown = unknownResources.filter(data => !pausedKeys.has(targetIdentity(data)))
+
+  const showOmissionCaveat = Boolean(
+    omissionUnverified || unknownResources.some(data => !isCrossplanePaused(data)),
+  )
+
+  const hasPreview = Boolean(preview && (preview.kept.length > 0 || preview.requested.length > 0 || preview.cleared.length > 0))
+  const hasPausedLine = pausedVerified.length > 0 || pausedUnverified.length > 0
+  const hasLeadingLine = hasPreview || hasPausedLine
+
   return <AlertBanner
     variant="info"
     className="mb-2"
-    title={paused.length ? 'Pause affects reconciliation' : 'Existing pause state is unknown'}
+    title={paused.length > 0 ? 'Pause affects reconciliation' : 'Existing pause state is unknown'}
     message={<>
-      {paused.length > 0 && <>
-        <p>{resourceNames(paused)}.</p>
-        <p className="mt-1">Kubernetes can accept edits. While <code>crossplane.io/paused</code> remains <code>&quot;true&quot;</code>, {paused.length === 1 ? 'this resource’s controller will' : 'these resources’ controllers will'} defer reconciliation. Removing the annotation requests resumption and may allow pending work, including deletion. Other resources&apos; controllers may continue independently.</p>
-      </>}
-      {unknownResources.length > 0 && <>
-        <p className="mt-1">Live pause state is unverified for {resourceNames(unknownResources)}.</p>
-        <p className="mt-1">If <code>crossplane.io/paused</code> remains <code>&quot;true&quot;</code> on an existing resource, its controller defers reconciliation. Omitting the annotation from server-side apply YAML does not guarantee its removal.</p>
-      </>}
+      {preview?.kept.length ? <p>Server preview keeps the pause request on {resourceNames(preview.kept)}.</p> : null}
+      {preview?.requested.length ? <p className={preview.kept.length ? 'mt-1' : undefined}>Server preview requests a pause on {resourceNames(preview.requested)}.</p> : null}
+      {preview?.cleared.length ? <p className={preview.kept.length || preview.requested.length ? 'mt-1' : undefined}>Server preview clears the pause request on {resourceNames(preview.cleared)}.</p> : null}
+      {hasPausedLine && (
+        <p className={hasPreview ? 'mt-1' : undefined}>
+          {pausedVerified.length > 0 && pausedUnverified.length > 0
+            ? `${resourceNames(pausedVerified)}; ${resourceNames(pausedUnverified)} (live pause state is unverified).`
+            : pausedUnverified.length > 0
+              ? `${resourceNames(pausedUnverified)} (live pause state is unverified).`
+              : `${resourceNames(pausedVerified)}.`}
+        </p>
+      )}
+      {previewedUnverified.length > 0 && (
+        <p className="mt-1">Live pause state is unverified against a baseline.</p>
+      )}
+      {additionalUnknown.length > 0 && (
+        <p className={hasLeadingLine || previewedUnverified.length > 0 ? 'mt-1' : undefined}>
+          {pausedUnverified.length > 0 || previewedUnverified.length > 0
+            ? `Also unverified: ${resourceNames(additionalUnknown)}.`
+            : `Live pause state is unverified for ${resourceNames(additionalUnknown)}.`}
+        </p>
+      )}
+      {paused.length > 0 ? (
+        <p className="mt-1">
+          Kubernetes accepts edits, but reconciliation is deferred while <code>crossplane.io/paused</code> is <code>&quot;true&quot;</code> (other resources&apos; controllers continue independently). Removing <code>crossplane.io/paused</code> requests resumption and may allow pending work, including deletion.
+        </p>
+      ) : (
+        <p className="mt-1">
+          If <code>crossplane.io/paused</code> is <code>&quot;true&quot;</code> on an existing resource, reconciliation stays deferred.
+        </p>
+      )}
+      {showOmissionCaveat && (
+        <p className="mt-1">
+          Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause.
+        </p>
+      )}
       {children}
     </>}
   />
+}
+
+export function CrossplaneApplyNotice({ resources, unknownResources = [], children }: { resources: any[]; unknownResources?: any[]; children?: ReactNode }) {
+  return <ApplyNoticeBody resources={resources} unknownResources={unknownResources}>{children}</ApplyNoticeBody>
 }
 
 function yamlObjects(yaml: string): any[] {
@@ -130,10 +210,12 @@ export function CrossplaneYamlApplyNotice({ yaml, baselineYaml = '', baselineUna
     const omissionUnverified = pairs.some(pair => !pair.preview?.predictedYaml && hasPause(pair.before) && pair.after?.metadata?.annotations?.['crossplane.io/paused'] === undefined)
     return { resources, unknownResources, kept, requested, cleared, omissionUnverified }
   }, [yaml, baselineYaml, baselineUnavailable, previewDocuments, mode, resourceData])
-  return <CrossplaneApplyNotice resources={context.resources} unknownResources={context.unknownResources}>
-    {context.kept.length > 0 && <p className="mt-1">Server preview keeps the pause request on {resourceNames(context.kept)}.</p>}
-    {context.requested.length > 0 && <p className="mt-1">Server preview requests a pause on {resourceNames(context.requested)}.</p>}
-    {context.cleared.length > 0 && <p className="mt-1">Server preview clears the pause request on {resourceNames(context.cleared)}.</p>}
-    {context.omissionUnverified && <p className="mt-1">Omitting the annotation from server-side apply YAML does not guarantee its removal.</p>}
-  </CrossplaneApplyNotice>
+  return (
+    <ApplyNoticeBody
+      resources={context.resources}
+      unknownResources={context.unknownResources}
+      omissionUnverified={context.omissionUnverified}
+      preview={{ kept: context.kept, requested: context.requested, cleared: context.cleared }}
+    />
+  )
 }

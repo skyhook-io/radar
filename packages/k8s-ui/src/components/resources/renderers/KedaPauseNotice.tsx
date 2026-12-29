@@ -1,5 +1,6 @@
 import { Clock, PauseCircle } from 'lucide-react'
 import { AlertBanner } from '../../ui/drawer-components'
+import { Disclosure } from '../../ui/Disclosure'
 import {
   getKedaPause,
   kedaCheckFailed,
@@ -11,12 +12,16 @@ import {
 } from '../resource-utils-keda'
 
 const OPERATOR_RUNS = 'check that the KEDA operator (usually keda-operator in the keda namespace) is running and watches this namespace.'
-const CHECK_OPERATOR = `This normally takes seconds. If it stays, ${OPERATOR_RUNS}`
-const stuckOrOperator = (sign: string, otherwise: string) => `This normally takes seconds. If it stays while ${sign}, KEDA has resumed and its Paused condition is out of date, a known KEDA bug. ${otherwise}, ${OPERATOR_RUNS}`
+const CHECK_OPERATOR = 'Check that the KEDA operator (usually keda-operator in the keda namespace) is running and watches this namespace.'
+const SWITCHED_WARNING = 'If a one-way pause was set first, KEDA 2.18/2.19 can keep scaling until all pause annotations are removed and you pause again.'
+const MIN_REPLICA_DETAILS = 'KEDA can still raise the workload to its minimum, except from 0 while a trigger is active or when idleReplicaCount is set.'
 
 interface Notice {
   title: string
   message: string
+  warning?: string
+  detailsTitle?: string
+  details?: string[]
   variant?: 'warning'
 }
 
@@ -40,25 +45,53 @@ function resumeStep(data: any): string {
 }
 
 function pauseRequested(data: any, consequence: string): string {
-  return `KEDA hasn't confirmed ${annotationNames(kedaPauseAnnotations(data))} yet, so it may still ${consequence}. ${CHECK_OPERATOR}`
+  return `KEDA hasn't confirmed ${annotationNames(kedaPauseAnnotations(data))} yet, so it may still ${consequence}. This normally takes seconds.`
 }
 
-function resumeHint(data: any): string {
-  if (data.kind === 'ScaledJob') return stuckOrOperator('new Jobs keep appearing', 'If a trigger is active but no new Jobs appear')
-  return data.status?.lastActiveTime ? stuckOrOperator('Last Active keeps updating', 'Otherwise') : CHECK_OPERATOR
+function resumeDetails(data: any): string[] {
+  if (data.kind === 'ScaledJob') {
+    return [
+      'If new Jobs keep appearing, KEDA has resumed and its Paused condition is out of date (a known KEDA bug).',
+      `If a trigger is active but no new Jobs appear, ${OPERATOR_RUNS}`,
+    ]
+  }
+  if (data.status?.lastActiveTime) {
+    return [
+      'If Last Active keeps updating, KEDA has resumed and its Paused condition is out of date (a known KEDA bug).',
+      `Otherwise, ${OPERATOR_RUNS}`,
+    ]
+  }
+  return [CHECK_OPERATOR]
 }
 
 function resumeRequested(data: any, consequence: string): Notice {
-  const next = KEDA_PAUSED_ANNOTATION in (data.metadata?.annotations ?? {})
-    ? `Some older KEDA versions pause on the ${KEDA_PAUSED_ANNOTATION} annotation whatever its value, so remove it. ${CHECK_OPERATOR}`
-    : `No annotation pauses scaling any more. ${resumeHint(data)}`
-  return { title: 'Resume requested', message: `KEDA still reports a pause, so it may not ${consequence}. ${next}` }
+  if (KEDA_PAUSED_ANNOTATION in (data.metadata?.annotations ?? {})) {
+    return {
+      title: 'Resume requested',
+      message: `KEDA still reports a pause, so it may not ${consequence}. Remove ${KEDA_PAUSED_ANNOTATION} completely — older KEDA versions pause regardless of its value.`,
+      detailsTitle: 'If this does not clear',
+      details: [`This normally takes seconds. If it stays, ${OPERATOR_RUNS}`],
+    }
+  }
+  return {
+    title: 'Resume requested',
+    message: `No pause annotations remain, but KEDA still reports a pause and may not ${consequence}. This normally clears within seconds.`,
+    detailsTitle: 'If this does not clear',
+    details: resumeDetails(data),
+  }
 }
 
 function scaledJobNotice(data: any, pause: KedaPause): Notice | null {
   if (pause.resumeRequested) return resumeRequested(data, 'start Jobs')
   if (!pause.full) return null
-  if (!pause.reported) return { title: 'Pause requested', message: pauseRequested(data, 'start Jobs') }
+  if (!pause.reported) {
+    return {
+      title: 'Pause requested',
+      message: pauseRequested(data, 'start Jobs'),
+      detailsTitle: 'If this does not clear',
+      details: [CHECK_OPERATOR],
+    }
+  }
   return { title: 'Paused', message: `KEDA starts no new Jobs. Jobs already running continue. ${resumeStep(data)}` }
 }
 
@@ -72,29 +105,39 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
         title: "KEDA can't read the paused replica count",
         message: `${KEDA_PAUSED_REPLICAS_ANNOTATION} is "${data.metadata.annotations[KEDA_PAUSED_REPLICAS_ANNOTATION]}", but it must be a whole number, 0 or more. ${kedaScalingStopped(data)
           ? 'Scaling is paused at the current replica count.'
-          : "KEDA hasn't confirmed a pause yet, so it may still be scaling."} Correct the number to hold that many replicas. ${resumeStep(data)}`,
+          : "KEDA hasn't confirmed a pause yet, so it may still be scaling."} Correct the value to hold that many replicas. ${resumeStep(data)}`,
       }
     }
     const held = pause.replicas
     if (!pause.reported) {
-      const pending = pauseRequested(data, 'be scaling')
-      return held === undefined
-        ? { title: 'Pause requested', message: `${pending} KEDA older than 2.12 ignores ${KEDA_PAUSED_ANNOTATION}.` }
-        : { title: `Pause requested at ${replicaCount(held)}`, message: pending }
+      return {
+        title: held === undefined ? 'Pause requested' : `Pause requested at ${replicaCount(held)}`,
+        message: pauseRequested(data, 'be scaling'),
+        detailsTitle: 'If this does not clear',
+        details: [
+          CHECK_OPERATOR,
+          ...(held === undefined ? [`KEDA older than 2.12 ignores ${KEDA_PAUSED_ANNOTATION}.`] : []),
+        ],
+      }
     }
-    const switched = pause.scaleIn || pause.scaleOut
-      ? 'If the one-way pause was set first, KEDA 2.18 and 2.19 keep scaling until every pause annotation is removed and you pause again. '
-      : ''
+    const warning = pause.scaleIn || pause.scaleOut ? SWITCHED_WARNING : undefined
     if (held === undefined) {
       return {
         title: 'Autoscaling paused',
-        message: `KEDA isn't scaling this workload, so its replica count stays as it is, even at 0. ${switched}${resumeStep(data)}`,
+        message: `KEDA isn't scaling this workload — replicas stay as they are, even at 0. ${resumeStep(data)}`,
+        warning,
       }
     }
     if (!pause.replicasReported) {
       return {
         title: `Autoscaling paused, ${replicaCount(held)} requested`,
-        message: `KEDA isn't scaling this workload, but it hasn't recorded the requested count yet. This normally takes seconds. Some KEDA versions, including 2.18 and 2.19, can leave out a count the workload already runs. Otherwise, if this stays, check that the KEDA operator is running and watches this namespace. ${switched}${resumeStep(data)}`,
+        message: `KEDA isn't scaling this workload${held === 0 ? " (triggers can't start Pods at 0)" : ''}, though it hasn't recorded the requested count yet. ${resumeStep(data)}`,
+        warning,
+        detailsTitle: 'If the count does not appear',
+        details: [
+          'This normally takes seconds. Some KEDA versions, including 2.18 and 2.19, omit status.pausedReplicaCount when the workload already runs that count.',
+          `Otherwise, ${OPERATOR_RUNS}`,
+        ],
       }
     }
     return {
@@ -105,17 +148,29 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
 
   if (!pause.scaleIn && !pause.scaleOut) return null
   if (!pause.reported) {
-    return { title: 'Pause requested', message: `${pauseRequested(data, 'scale both ways')} KEDA older than 2.18 ignores one-way pauses.` }
+    return {
+      title: 'Pause requested',
+      message: pauseRequested(data, 'scale both ways'),
+      detailsTitle: 'If this does not clear',
+      details: [CHECK_OPERATOR, 'KEDA older than 2.18 ignores one-way pauses.'],
+    }
   }
   if (pause.scaleIn && pause.scaleOut) {
     return {
       title: 'Scale-in/out paused',
-      message: `KEDA neither adds nor removes replicas in response to load, and triggers can't start Pods from 0. It can still raise the workload to its minimum, but not from 0 while a trigger is active or when idleReplicaCount is set. ${resumeStep(data)}`,
+      message: `KEDA won't add or remove replicas for load, and triggers can't start Pods from 0 (it may still enforce minReplicaCount). ${resumeStep(data)}`,
+      detailsTitle: 'Minimum replica details',
+      details: [MIN_REPLICA_DETAILS],
     }
   }
   return pause.scaleIn
     ? { title: 'Scale-in paused', message: `KEDA can add replicas but won't remove them in response to load. ${resumeStep(data)}` }
-    : { title: 'Scale-out paused', message: `KEDA can remove replicas but won't add them in response to load, and triggers can't start Pods from 0. It can still raise the workload to its minimum, but not from 0 while a trigger is active or when idleReplicaCount is set. ${resumeStep(data)}` }
+    : {
+        title: 'Scale-out paused',
+        message: `KEDA can remove replicas but won't add them for load, and triggers can't start Pods from 0 (it may still enforce minReplicaCount). ${resumeStep(data)}`,
+        detailsTitle: 'Minimum replica details',
+        details: [MIN_REPLICA_DETAILS],
+      }
 }
 
 /** Explains a ScaledObject's or ScaledJob's pause state. Renders nothing when there is none. */
@@ -127,14 +182,35 @@ export function KedaPauseNotice({ data, className }: { data: any; className?: st
     notice.message = pause.resumeRequested
       ? "KEDA's last check failed, so the resume may not be in effect. The Ready condition has the reason."
       : `KEDA's last check failed, so the pause may not be in effect. The Ready condition has the reason. ${resumeStep(data)}`
+    notice.warning = undefined
+    notice.detailsTitle = undefined
+    notice.details = undefined
   }
   return (
     <AlertBanner
       variant={notice.variant ?? 'info'}
       icon={notice.variant ? undefined : pause.reported ? PauseCircle : Clock}
       title={notice.title}
-      message={notice.message}
+      message={notice.warning ? (
+        <>
+          <p>{notice.message}</p>
+          <p className="mt-1 font-medium text-theme-text-primary">{notice.warning}</p>
+        </>
+      ) : notice.message}
       className={className}
-    />
+    >
+      {notice.details && notice.details.length > 0 && (
+        <Disclosure
+          className="mt-1.5"
+          chevronClassName="h-3 w-3 shrink-0"
+          summaryClassName="text-[11px] font-medium text-theme-text-secondary hover:text-theme-text-primary"
+          summary={notice.detailsTitle ?? 'Details'}
+        >
+          <div className="mt-1 space-y-1 text-[11px] leading-relaxed text-theme-text-secondary">
+            {notice.details.map((line) => <p key={line}>{line}</p>)}
+          </div>
+        </Disclosure>
+      )}
+    </AlertBanner>
   )
 }

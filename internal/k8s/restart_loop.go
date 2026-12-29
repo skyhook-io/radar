@@ -456,7 +456,7 @@ func (l restartLoop) diagnosis() (cause, action string) {
 				"Check the node's memory pressure and what else runs there, set a memory request that reflects real usage so the scheduler places it with room, and look for a leak or spike in this container."
 		case l.podMemoryLimit:
 			return fmt.Sprintf("%s keeps being OOMKilled. It has its own memory limit, and the pod's memory limit (spec.resources) also caps all its containers together, so either limit can trigger the kill.", ref),
-				"Compare the container's memory use before each kill with its own limit, and the pod's total use with the pod's memory limit: raise whichever limit was reached if that much memory is legitimate (a container limit can't exceed the pod's, so raising it past the pod limit means raising spec.resources.limits.memory too), or find the leak or spike (heap settings, caches, request bursts). If both stayed under their limits, check the node for memory pressure."
+				"Compare container memory usage against its limit and total pod usage against the pod limit, then raise whichever limit was hit or check for memory leaks and spikes. Raising a container limit above the pod limit also requires raising spec.resources.limits.memory. If neither limit was reached, check the node for memory pressure."
 		}
 		return fmt.Sprintf("%s keeps being OOMKilled.", ref),
 			"Compare the container's memory use before each kill with its limit: raise the limit if the working set is legitimate, or find the leak or spike (heap settings, caches, request bursts). If it stayed under its limit, the node was under memory pressure: check the node."
