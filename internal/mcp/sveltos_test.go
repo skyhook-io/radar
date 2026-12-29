@@ -11,6 +11,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -268,5 +269,53 @@ func TestSveltosResourceTools(t *testing.T) {
 	input.Context, query.Context = "none", "none"
 	if strings.Contains(get(ctx, input), "resourceContext") || strings.Contains(list(ctx, query), "clusterResults") {
 		t.Fatal("context=none enriched the response")
+	}
+}
+
+func TestSveltosDryRunPrioritizesDeletes(t *testing.T) {
+	page := &unstructured.Unstructured{}
+	page.SetKind("ClusterProfile")
+	page.SetName("db")
+	page.SetUID("db")
+	page.Object["spec"] = map[string]any{"syncMode": "DryRun"}
+	results := &sveltos.Results{}
+	var reports []*unstructured.Unstructured
+	for i := range 30 {
+		name := fmt.Sprintf("edge-%02d", i)
+		action := "Conflict"
+		if i == 29 {
+			action = "Delete"
+		}
+		results.Rows = append(results.Rows, sveltos.Result{Target: resourceid.Ref{Namespace: "ns", Kind: "SveltosCluster", Name: name}, State: "Pending"})
+		report := &unstructured.Unstructured{}
+		report.SetName("db--sveltos--" + name)
+		report.SetNamespace("ns")
+		report.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: sveltos.ConfigGroup + "/v1beta1", Kind: "ClusterProfile", Name: "db", UID: "db"}})
+		report.SetLabels(map[string]string{"projectsveltos.io/cluster-type": "Sveltos"})
+		report.Object["spec"] = map[string]any{"clusterName": name, "clusterNamespace": "ns"}
+		report.Object["status"] = map[string]any{"releaseReports": []any{map[string]any{"action": action, "chartName": name}}}
+		reports = append(reports, report)
+	}
+	results.AddPlans(page, nil, func(string) ([]*unstructured.Unstructured, string) { return reports, "" }, nil)
+	answer := sveltosDelivery{Results: results}
+	answer.limit()
+	top := answer.Rows[0]
+	if answer.RowsOmitted != 5 || top.Target.Name != "edge-29" || answer.Plans[top.Preview.Plan].Releases["Delete"] != 1 {
+		t.Fatalf("first result: %+v", top)
+	}
+}
+
+func TestDryRunContextLimit(t *testing.T) {
+	results := &sveltos.Results{Plans: map[string]sveltos.Plan{}, PartialSummaries: true}
+	for i := range 40 {
+		key := fmt.Sprint(i)
+		results.Rows = append(results.Rows, sveltos.Result{Preview: &sveltos.Preview{Plan: key}})
+		results.Plans[key] = sveltos.Plan{Counts: map[string]int{"Delete": 1}, Objects: []sveltos.PlanObject{{Name: "private"}}}
+	}
+	answer := sveltosDelivery{Results: results}
+	answer.limit()
+	body, err := json.Marshal(answer)
+	if err != nil || len(answer.Plans) != 25 || !strings.Contains(string(body), `"partialSummaries":true`) || answer.RowsOmitted != 15 || strings.Contains(string(body), "private") || strings.Contains(string(body), `"25":`) {
+		t.Fatal(err, string(body))
 	}
 }

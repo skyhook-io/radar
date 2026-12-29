@@ -165,6 +165,19 @@ func TestPausedProfileKeepsPreviousSuccess(t *testing.T) {
 	}
 }
 
+func TestDryRunPriorDelivery(t *testing.T) {
+	p, s, c := resultFixture(t)
+	p.Object["spec"] = map[string]any{"syncMode": "DryRun"}
+	summaries := []*unstructured.Unstructured{s}
+	loaded := map[string]bool{"": true}
+	if ProfileRollups([]*unstructured.Unstructured{p}, summaries, loaded, nil)[p.GetUID()].Counts["Delivered earlier"] != 1 {
+		t.Fatal("profile")
+	}
+	if ClusterRollups([]*unstructured.Unstructured{c}, summaries, loaded, map[types.UID]*unstructured.Unstructured{p.GetUID(): p}, nil)[c.GetUID()].Counts["Delivered earlier"] != 1 {
+		t.Fatal("cluster")
+	}
+}
+
 func TestDeliveryEvidence(t *testing.T) {
 	for _, tc := range []struct{ name, profileStatus, summaryStatus, cluster, mode, want, reason string }{
 		{"no rollout", `"updatedClusters":{}`, "", "", "", "Delivered", ""},
@@ -429,8 +442,18 @@ func TestProfileWriteFailure(t *testing.T) {
 	}
 	failure["failureMessage"] = `Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "web": the object has been modified; please apply your changes to the latest version and try again`
 	for _, page := range []*unstructured.Unstructured{p, cluster} {
-		if row := ResultsFor(page, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, owners, nil).Rows[0]; row.State != "Pending" || !strings.Contains(row.Reason, "retrying") {
-			t.Fatal(row)
+		for hold, want := range map[string]string{"": "Pending", "Down": "Delivered earlier"} {
+			target := cluster.DeepCopy()
+			if hold != "" {
+				target.Object["status"] = map[string]any{"connectionStatus": hold}
+			}
+			view := page
+			if page == cluster {
+				view = target
+			}
+			if row := ResultsFor(view, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, owners, map[resourceid.Ref]*unstructured.Unstructured{resourceid.NewRef(ClusterGroup, target.GetKind(), target.GetNamespace(), target.GetName()): target}).Rows[0]; row.State != want || strings.Contains(row.Reason, "retrying") != (hold == "") {
+				t.Fatal(want, row)
+			}
 		}
 		if got := ResultsFor(page, nil, nil, owners, nil); got.Rollout != nil || len(got.Rows) > 0 && got.Rows[0].State == "Failed" {
 			t.Fatal(got)
@@ -613,6 +636,13 @@ func TestLimitedRollout(t *testing.T) {
 	}
 	if got := read(summary); !strings.Contains(got.Rollout.Message, "preview them all") || got.Rows[0].RolloutNote != "Holding a rollout slot." {
 		t.Fatal("missing dry run advice")
+	}
+	dry := read(summary)
+	dry.AddPlans(profile, []*unstructured.Unstructured{summary}, func(string) ([]*unstructured.Unstructured, string) { return nil, "" }, clusters)
+	for _, row := range dry.Rows {
+		if row.Target.Name == "west" && row.Preview.State != "Waiting" {
+			t.Fatalf("missing slot wait: %+v", row)
+		}
 	}
 	spec["syncMode"] = "Continuous"
 	other := summary.DeepCopy()
@@ -1342,7 +1372,8 @@ func TestDepartureRule(t *testing.T) {
 		{"Continuous", "default", "remove installed", true},
 		{"OneTime", "WithdrawPolicies", "remove installed", true},
 		{"DryRun", "LeavePolicies", "", true},
-		{"DryRun", "WithdrawPolicies", "dry run", false},
+		{"DryRun", "WithdrawPolicies", "LeavePolicies keeps", false},
+		{"DryRun", "default", "remove installed resources", false},
 		{"Continuous", "LeavePolicies", "", false},
 		{"paused", "WithdrawPolicies", "", false},
 		{"paused", "WithdrawPolicies", "", true},

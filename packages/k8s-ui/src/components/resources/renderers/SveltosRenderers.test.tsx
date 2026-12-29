@@ -129,7 +129,8 @@ describe('Sveltos resource details', () => {
     expect(detail({ maxUpdate: '2' })).toContain('2% at a time')
     expect(detail({}, 'Paused')).toContain('Clusters that haven’t received the latest version follow the rule they got.')
     expect(detail({ syncMode: 'OneTime' })).toContain('Clusters that already have this profile keep the rule they got.')
-    expect(detail({ ...data.spec, syncMode: 'DryRun' })).not.toMatch(/Cleanup|at once/)
+    expect(detail({ ...data.spec, syncMode: 'DryRun' })).toContain('can wait until it leaves dry run')
+    expect(detail({ ...data.spec, syncMode: 'DryRun' })).not.toContain('at once')
     expect(detail({ maxUpdate: 1, patchesFrom: [{ kind: 'Secret', name: 'patch' }] })).toContain('at once')
     expect(detail({ maxUpdate: 1, helmCharts: [{ repositoryURL: 'gitrepository://fleet/source/chart' }] })).toContain('at once')
     expect(detail({ maxUpdate: 1, helmCharts: [{ repositoryURL: 'https://example.org' }] })).not.toContain('at once')
@@ -645,6 +646,93 @@ describe('Sveltos dry runs', () => {
     spec: { clusterNamespace: 'fleet', clusterName: 'east' },
   }
 
+  it('keeps partial, empty and failed reports out of unchanged groups', () => {
+    const data = { metadata, kind: 'Profile', apiVersion: config + '/v1beta1', spec: { syncMode: 'DryRun' } }
+    const rows = ['Partial', 'Empty', 'Failed'].map((state, i) => ({
+      target: { namespace: 'fleet', kind: 'Cluster', name: 'cluster-' + i }, state: 'Dry run',
+      preview: { state, plan: i === 1 ? undefined : 'retained' },
+    }))
+    const plans = { retained: { counts: { 'No Action': 1 } } }
+    const html = render('profiles', data, { state: 'Active', results: { rows, plans } })
+    for (const label of ['Preview failed', 'Empty report', 'Some features have no entries', 'cluster-1']) expect(html).toContain(label)
+    expect(html).not.toContain('No changes')
+  })
+
+  it('groups only equal outlines, prioritizes risk and names gaps separately', () => {
+    const data = { metadata, kind: 'ClusterProfile', apiVersion: config + '/v1beta1', spec: { syncMode: 'DryRun' } }
+    const rows = Array.from({ length: 40 }, (_, i) => ({
+      target: { namespace: 'fleet', kind: 'SveltosCluster', name: String(i) }, state: 'Dry run',
+      preview: { plan: i < 38 ? 'normal' : 'removal', report: 'demo--sveltos--' + i },
+    }))
+    const plans = { normal: { counts: { Update: 2 } }, removal: { counts: { Delete: 1, Conflict: 1 } } }
+    const page = (items: SveltosResourceFacts['results']) => render('clusterprofiles', data, { state: 'Active', results: items })
+    const html = page({ rows, plans })
+    expect(html).toContain('2 clusters · 1 conflict · 1 delete')
+    expect(html.indexOf('1 delete')).toBeLessThan(html.indexOf('38 clusters · 2 updates'))
+    expect(page({ rows: rows.slice(0, 2), plans })).not.toContain('Groups share')
+    expect(page({ rows: rows.slice(0, 1), plans })).toContain('2 updates')
+    const denied = page({ rows: [{ ...rows[0], preview: { state: 'Unreadable' } }] })
+    expect(denied).toContain('Can’t read ClusterReports')
+    expect(denied).not.toContain('View dry run')
+    expect(page({ rows: [rows[1]], plans: undefined })).not.toContain('2 updates')
+    const former = page({ rows: [{ ...rows[39], outsideMatch: true }], plans })
+    expect(former).toContain('View dry run')
+    expect(former).toContain('1 delete')
+    expect(denied).not.toContain('Before deleting')
+    expect(page({ rows: [] })).toContain('can wait until it leaves dry run')
+    expect(page({ rows: [], partialSummaries: true })).toContain('Former matches and removals may be missing')
+  })
+
+  it.each(['Unreadable', 'Unavailable'])('separates failures and previous modes when reports are %s', state => {
+    const data = { metadata, kind: 'ClusterProfile', apiVersion: config + '/v1beta1', spec: { syncMode: 'DryRun' } }
+    const rows = Array.from({ length: 40 }, (_, i) => ({
+      target: { namespace: 'fleet', kind: 'SveltosCluster', name: 'edge-' + i },
+      state: i === 11 ? 'Dry run failed' : 'Dry run', preview: { state, previousMode: i === 23 },
+    }))
+    const html = render('clusterprofiles', data, { state: 'Active', results: { rows } })
+    const issue = state === 'Unreadable' ? 'Can’t read ClusterReports' : 'Report data unavailable'
+    expect(html).toContain('edge-11 · Preview failed · ' + issue)
+    expect(html).toContain('edge-23 · Previous mode still recorded · changes may go live · ' + issue)
+    expect(html).toContain('38 clusters · ' + issue)
+    expect(html).not.toContain('Groups share')
+    expect(html).not.toContain('View dry run')
+  })
+
+  it('shows both the failed preview and stale removal evidence', () => {
+    const data = { metadata, kind: 'ClusterProfile', apiVersion: config + '/v1beta1', spec: { syncMode: 'DryRun', stopMatchingBehavior: 'LeavePolicies' } }
+    const rows = Array.from({ length: 3 }, (_, i) => ({
+      target: { namespace: 'fleet', kind: 'SveltosCluster', name: 'edge-' + i },
+      state: i ? 'Dry run' : 'Dry run failed', outsideMatch: true,
+      preview: { state: 'Removal unconfirmed', plan: 'mixed', report: 'report-' + i },
+    }))
+    const plans = { mixed: { counts: { Delete: 1, Create: 1 } } }
+    const html = render('clusterprofiles', data, { state: 'Active', results: { rows, plans } })
+    expect(html).toContain('No longer matched · Keeps resources still in the profile · Preview failed · No clear removal preview · 1 delete · 1 create')
+    expect(html).toContain('2 clusters · No longer matched')
+    const conflict = render('clusterprofiles', data, { state: 'Active', results: {
+      rows: rows.map(row => ({ ...row, state: 'Dry run', outsideMatch: false,
+        preview: { state: 'Different settings', plan: 'conflict' } })),
+      plans: { conflict: { counts: { Conflict: 1, Create: 2 } } },
+    } })
+    expect(conflict).toContain('ClusterSummary differs from this profile · 1 conflict · 2 creates')
+  })
+
+  it('shows missing former matches, Helm ambiguity and the cleanup rule on a short preview', () => {
+    const data = { metadata, kind: 'ClusterProfile', apiVersion: config + '/v1beta1',
+      spec: { syncMode: 'DryRun', stopMatchingBehavior: 'LeavePolicies' } }
+    const rows = [{ target: { namespace: 'fleet', kind: 'SveltosCluster', name: 'removed' }, outsideMatch: true,
+      state: 'Dry run', preview: { report: 'report', plan: 'combined', pullUpgrade: true },
+      reason: 'LeavePolicies keeps resources still in the profile.' }]
+    const plans = { combined: { counts: { Upgrade: 1, Create: 3 }, releases: { Upgrade: 1 } } }
+    const html = render('clusterprofiles', data, { state: 'Active', results: { rows, plans, partialSummaries: true } })
+    for (const text of ['Reported releases: 1 upgrade', 'Objects: 3 creates', 'first install', 'Former matches', 'LeavePolicies keeps']) expect(html).toContain(text)
+    const push = render('clusterprofiles', data, { state: 'Active', results: { rows: [{ ...rows[0], preview: { plan: 'combined' } }], plans } })
+    expect(push).not.toContain('In pull mode')
+    const deleting = render('clusterprofiles', { ...data, metadata: { ...metadata, deletionTimestamp: '2026-01-22T00:00:00Z' } }, { state: 'Active' })
+    expect(deleting).toContain('To finish deletion')
+    expect(deleting).not.toContain('deploy pending')
+  })
+
   it('keeps only plain Secret keys on changed lines', () => {
     expect(secretDiff(`--- deployed
 +++ proposed
@@ -750,7 +838,7 @@ describe('Sveltos installation records', () => {
     expect(html).toMatch(/<button[^>]*>ops\/settings<\/button>/)
     expect(html).not.toMatch(/<button[^>]*>(remote|ops\/other)<\/button>/)
     expect(html).toContain('may omit items still on the cluster')
-    expect(detail('Dry run', { clusterProfileSpec: { syncMode: 'DryRun' } })).toContain('before the profile switched to dry run')
+    expect(detail('Dry run', { clusterProfileSpec: { syncMode: 'DryRun' } })).toContain('Sveltos recorded these items earlier')
   })
 
   it('warns after an empty failed attempt and omits an absent chart version', () => {
@@ -786,7 +874,7 @@ describe('Sveltos installation records', () => {
     const html = renderToStaticMarkup(<SveltosRenderer data={{ kind: 'SveltosCluster', metadata }}
       facts={{ state: 'Connected', results: { rows } }} inventory={{ entries: installations(status) }} />)
     expect(html).toContain('1 object recorded · list may be incomplete')
-    expect(html).toContain('1 Helm release · 3 objects · before dry run')
+    expect(html).toContain('1 Helm release · 3 objects recorded · check the cluster')
     expect(html.match(/recorded · list may be incomplete/g)).toHaveLength(1)
     expect(html).not.toContain('ops/settings')
   })

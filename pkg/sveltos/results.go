@@ -35,12 +35,14 @@ type NonMatch struct {
 }
 
 type Results struct {
-	Resume      *ResumePreview `json:"resume,omitempty"`
-	NotMatching []NonMatch     `json:"notMatching,omitempty"`
-	MatchNotes  []string       `json:"matchNotes,omitempty"`
-	Rollout     *Rollout       `json:"rollout,omitempty"`
-	Rows        []Result       `json:"rows"`
-	Unavailable bool           `json:"unavailable,omitempty"`
+	PartialSummaries bool            `json:"partialSummaries,omitempty"`
+	Plans            map[string]Plan `json:"plans,omitempty"`
+	Resume           *ResumePreview  `json:"resume,omitempty"`
+	NotMatching      []NonMatch      `json:"notMatching,omitempty"`
+	MatchNotes       []string        `json:"matchNotes,omitempty"`
+	Rollout          *Rollout        `json:"rollout,omitempty"`
+	Rows             []Result        `json:"rows"`
+	Unavailable      bool            `json:"unavailable,omitempty"`
 }
 
 type ManagedRelease struct {
@@ -80,6 +82,8 @@ type Blocker struct {
 }
 
 type Result struct {
+	waitingForSlot bool
+	Preview        *Preview         `json:"preview,omitempty"`
 	Blockers       []Blocker        `json:"blockers,omitempty"`
 	MatchReason    string           `json:"matchReason,omitempty"`
 	RolloutNote    string           `json:"rolloutNote,omitempty"`
@@ -153,7 +157,7 @@ func failedClusters(profile *unstructured.Unstructured) map[resourceid.Ref]Targe
 // describe explains a failed write on row. oldMode is what the cluster still runs with, or empty when Radar can't tell.
 func (f TargetFailure) describe(row *Result, profile *unstructured.Unstructured, oldMode string) {
 	if f.retrying {
-		if row.State == "Delivered" || row.State == "Delivered earlier" || row.State == "Dry run" {
+		if row.State == "Delivered" || row.State == "Dry run" {
 			row.State, row.Reason = "Pending", "Sveltos is retrying the latest profile changes."
 		}
 		return
@@ -324,12 +328,14 @@ func (w *rolloutPass) position(target resourceid.Ref, cluster, summary *unstruct
 			w.Updated++
 			return
 		}
+		row.waitingForSlot = true
 		row.RolloutNote = "Waiting for its turn. This result may be from the previous version."
 		row.earlier = true
 		if row.State == "Delivered" {
 			row.State = "Delivered earlier"
 		}
 	} else {
+		row.waitingForSlot = true
 		row.Reason = strings.TrimSpace(clusterHold(target.Kind, cluster) + " Waiting for its turn.")
 	}
 	w.Waiting++
@@ -667,12 +673,16 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			if row.State == "Dry run" {
 				break
 			}
+			var desired string
+			if profile != nil {
+				desired, _, _ = unstructured.NestedString(profile.Object, "spec", "syncMode")
+			}
 			if appliedBeforeRegistration(cluster, status) {
 				row.State = "Delivered earlier"
 				reason = strings.TrimSpace("Last applied before this cluster was registered again. Check that it’s still installed. " + reason)
-			} else if !matched || shown != "" || reason != "" {
+			} else if !matched || shown != "" || reason != "" || desired == "DryRun" {
 				row.State = "Delivered earlier"
-			} else if mode, _, _ := unstructured.NestedString(profile.Object, "spec", "syncMode"); reverse && mode == "OneTime" {
+			} else if reverse && desired == "OneTime" {
 				reason = "Later profile edits don’t reach this cluster."
 			}
 		}

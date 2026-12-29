@@ -1,10 +1,11 @@
+import { DryRunOverview, PreviewDetails } from './SveltosDryRun'
 import { SveltosContents, sourceField } from './SveltosContents'
 import { controllerText, fluxChart, fluxKinds, isClusterTemplate } from '../../gitops/sveltos-source'
-import { resultLabel, scanLimit, SveltosList } from './SveltosList'
+import { scanLimit, SveltosList } from './SveltosList'
 import { Badge } from '../../ui/Badge'
 import { CirclePlay, Layers, Server, Settings2 } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
-import type { SveltosMatch, SveltosResourceFacts } from '../../../types/sveltos'
+import type { SveltosPlan, SveltosMatch, SveltosResourceFacts } from '../../../types/sveltos'
 import { SveltosResume } from '../../gitops/SveltosResume'
 import { SveltosTargetDiagnostics } from '../../gitops/SveltosTargetDiagnostics'
 import { HEALTH_BADGE_COLORS } from '../../../utils/badge-colors'
@@ -103,6 +104,9 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
         <Property label="State" value={facts.state} />
         {status.suspensionReason && <Property label="Reason" value={controllerText(status.suspensionReason)} />}
         <Property label="Sync mode" value={syncModeLabel(spec.syncMode)} />
+        {spec.syncMode === 'DryRun' && <Property label="Cleanup" value={metadata.deletionTimestamp
+          ? <span className="text-warning-text">To finish deletion, switch to Continuous. This can remove installed resources.</span>
+          : 'Deleting this profile can wait until it leaves dry run.'} />}
         {spec.syncMode !== 'DryRun' && <Property label="Cleanup" value={<>
           {spec.stopMatchingBehavior === 'LeavePolicies' ? 'Leaves what it installed in place' : 'Removes what it installed'} when a cluster stops matching or the profile is deleted.
           {spec.syncMode === 'OneTime'
@@ -144,7 +148,7 @@ function resultSummary(rows: SveltosMatch[]) {
   for (const { state } of rows) {
     if (state) counts.set(state, (counts.get(state) ?? 0) + 1)
   }
-  return Array.from(counts, ([state, n]) => resultLabel(state, n)).join(' · ')
+  return Array.from(counts, ([state, n]) => `${n} ${state === 'No access' ? 'inaccessible' : state.toLowerCase()}`).join(' · ')
 }
 
 function Results({ data, state, results, inventory, onNavigate }: SveltosProps & { state: string; results: NonNullable<SveltosResourceFacts['results']> }) {
@@ -153,12 +157,25 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
   const { rollout, matchNotes, notMatching = [] } = results
   const rows = results.rows.filter(row => !row.outsideMatch)
   const others = results.rows.filter(row => row.outsideMatch)
+  const plans = !reverse && data.spec?.syncMode === 'DryRun' && (results.partialSummaries || results.rows.some(row => row.preview)) ? results.plans ?? {} : undefined
+  const grouped = plans && results.rows.length > 2
   const entries = inventory?.entries ?? []
-  const summary = rows.length <= scanLimit && !results.unavailable ? resultSummary(rows) : ''
+  const summary = (!plans || grouped) && rows.length <= scanLimit && !results.unavailable ? resultSummary(rows) : ''
   const clusterIssue = reverse && managedClusterPaused(data) ? 'The cluster is paused.' : state === 'Not reported' ? 'Radar couldn’t confirm cluster readiness.'
     : ['Down', 'Not ready'].includes(state) ? `The cluster is ${state.toLowerCase()}.` : ''
+  const caveats = plans && <div className="mb-2 space-y-1 text-sm text-theme-text-secondary">
+    {results.partialSummaries && <p className="text-warning-text">Radar can’t check all ClusterSummaries. Former matches and removals may be missing.</p>}
+    {results.rows.some(row => row.preview?.plan) && <p>Reports can lag edits or omit changes.</p>}
+    {results.rows.some(row => row.preview?.pullUpgrade) && <p>In pull mode, Sveltos can report an upgrade for a first install or downgrade.</p>}
+    {[data.spec.policyRefs, data.spec.kustomizationRefs].some(refs => Array.isArray(refs) && refs.some(ref => ref?.deploymentType === 'Local')) && <p>Reports can omit changes on the management cluster.</p>}
+  </div>
   return <>
+    {grouped && <Section title="Dry run" icon={Layers}>
+      {caveats}
+      <DryRunOverview rows={results.rows} plans={plans} keepsResources={data.spec.stopMatchingBehavior === 'LeavePolicies'} onNavigate={onNavigate} />
+    </Section>}
     <Section title={reverse ? profiles + ' on this cluster' : 'Matching clusters'} icon={Server}>
+      {!grouped && caveats}
       {summary && <p className="mb-2 text-sm font-medium">{summary}</p>}
       {inventory && (inventory.notice || (!entries.length && results.rows.length > 0)) && <p className="mb-2 text-sm text-theme-text-secondary">
         {inventory.notice || 'No installations recorded yet.'}
@@ -175,7 +192,7 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
             {!!rollout.unreadable && ` · ${rollout.unreadable} with unknown position`}
           </p>}
           {rollout?.message && <p className="mb-2 text-sm text-warning-text [overflow-wrap:anywhere]">{controllerText(rollout.message)}</p>}
-          <ResultRows entries={entries} data={data} rows={rows} onNavigate={onNavigate} />
+          <ResultRows plans={grouped ? undefined : plans} entries={entries} data={data} rows={rows} onNavigate={onNavigate} />
         </>}
     </Section>
     {notMatching.length > 0 && <Section icon={Server} defaultExpanded={data.kind !== 'Cluster' && !rows.length} mountLazily
@@ -183,12 +200,12 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
       <ResultRows entries={[]} data={data} rows={notMatching} onNavigate={onNavigate} />
     </Section>}
     {others.length > 0 && <Section title={reverse ? profiles + ' that no longer match this cluster' : 'Clusters that no longer match'} icon={Layers}>
-      <ResultRows entries={entries} data={data} rows={others} onNavigate={onNavigate} />
+      <ResultRows plans={grouped ? undefined : plans} entries={entries} data={data} rows={others} onNavigate={onNavigate} />
     </Section>}
   </>
 }
 
-function ResultRows({ data, rows, entries, onNavigate }: SveltosProps & { rows: SveltosMatch[]; entries: ReturnType<typeof installations> }) {
+function ResultRows({ data, rows, entries, onNavigate, plans }: SveltosProps & { plans?: Record<string, SveltosPlan>; rows: SveltosMatch[]; entries: ReturnType<typeof installations> }) {
   const render = (row: SveltosMatch) => {
     const { target, clusterSummary, state } = row
     const { namespace, kind, name } = target
@@ -205,10 +222,11 @@ function ResultRows({ data, rows, entries, onNavigate }: SveltosProps & { rows: 
         {state && <Badge colorClass={HEALTH_BADGE_COLORS[sveltosLevel(state)]}>{state}</Badge>}
         <Badge kind={kind}>{kind}</Badge>
         <ResourceLink className="min-w-0 text-left" {...target} label={[namespace, name].filter(Boolean).join('/')} onNavigate={onNavigate} />
-        {state && !reverse && data.spec?.syncMode === 'DryRun' && !row.outsideMatch && <>· <ReportLink owner={{ kind: data.kind, name: data.metadata.name }}
+        {state && !reverse && data.spec?.syncMode === 'DryRun' && (row.preview ? row.preview.report : !row.outsideMatch) && <>· <ReportLink owner={{ kind: data.kind, name: data.metadata.name }}
           type={kind === 'Cluster' ? 'Capi' : 'Sveltos'} namespace={namespace} cluster={name} onNavigate={onNavigate} /></>}
         {clusterSummary && <>· <ResourceLink {...clusterSummary} label={clusterSummary.kind} title={clusterSummary.name} onNavigate={onNavigate} /></>}
       </div>
+      {row.preview && data.spec?.syncMode === 'DryRun' && plans && <PreviewDetails row={row} plans={plans} />}
       {row.matchReason && <p className="text-theme-text-secondary">{row.matchReason}</p>}
       {state && entry && <Installed entry={entry} state={state} dry={state.startsWith('Dry run') || state === 'Would conflict'} onNavigate={onNavigate} />}
       {row.rolloutNote && <p>{row.rolloutNote}</p>}

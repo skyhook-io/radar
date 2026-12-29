@@ -188,8 +188,21 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	apiSummary.SetNamespace("capi")
 	apiSummary.Object["spec"] = map[string]any{"clusterNamespace": "capi", "clusterName": "api", "clusterType": "Capi"}
 	apiSummary.Object["status"] = map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioned", "lastAppliedTime": "1970-01-01T00:00:01Z"}}}
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{capi: "ClusterList", profiles: "ProfileList", gvr: "ClusterSummaryList", owners: "ClusterProfileList", registrations: "SveltosClusterList", groups: "ClusterSetList"}, apiCluster, apiSummary, group, visible, private, hidden, owner, success, former, preview)
+	reports := gvr
+	reports.Resource = "clusterreports"
+	report := success.DeepCopy()
+	report.SetKind("ClusterReport")
+	report.SetName("base--sveltos--c")
+	report.SetLabels(map[string]string{"projectsveltos.io/cluster-type": "Sveltos"})
+	report.Object["status"] = map[string]any{"resourceReports": []any{map[string]any{"action": "Delete", "resource": map[string]any{"kind": "Secret", "name": "sensitive"}}}}
+	alpha := report.DeepCopy()
+	alpha.SetName("base--sveltos--a")
+	alpha.SetNamespace("alpha")
+	alpha.Object["spec"] = map[string]any{"clusterNamespace": "alpha", "clusterName": "a"}
+	alpha.Object["status"] = map[string]any{"releaseReports": []any{map[string]any{"action": "Upgrade", "chartName": "visible"}}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{reports: "ClusterReportList", capi: "ClusterList", profiles: "ProfileList", gvr: "ClusterSummaryList", owners: "ClusterProfileList", registrations: "SveltosClusterList", groups: "ClusterSetList"}, report, alpha, apiCluster, apiSummary, group, visible, private, hidden, owner, success, former, preview)
 	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: reports.Group, Version: reports.Version, Name: reports.Resource, Kind: "ClusterReport", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 		{Group: capi.Group, Version: capi.Version, Name: capi.Resource, Kind: "Cluster", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 		{Group: profiles.Group, Version: profiles.Version, Name: profiles.Resource, Kind: "Profile", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
 		{Group: groups.Group, Version: gvr.Version, Name: groups.Resource, Kind: "ClusterSet", IsCRD: true, Verbs: []string{"get", "list", "watch"}},
@@ -348,6 +361,44 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 		t.Fatalf("picker narrowed delivery: %+v", rows)
 	}
 	checkList(both, "Failed", "Failed", "private error")
+	t.Run("report permission by namespace", func(t *testing.T) {
+		dry := page.DeepCopy()
+		dry.Object["spec"] = map[string]any{"syncMode": "DryRun"}
+		limited := dry.DeepCopy()
+		limited.Object["status"] = map[string]any{"matchingClusters": []any{map[string]any{"namespace": "alpha", "name": "a"}}}
+		current := s.sveltosResults(r, limited)
+		if !current.PartialSummaries || len(current.Rows) != 1 || current.Rows[0].Target.Name != "a" || current.Rows[0].OutsideMatch {
+			t.Fatalf("partial former matches: %+v", current)
+		}
+		for _, allow := range []bool{false, true} {
+			user := &auth.User{Username: fmt.Sprintf("report-%t", allow)}
+			perms := &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta"}}
+			perms.SetCanI("get", sveltos.ConfigGroup, "clusterreports", "alpha", allow)
+			perms.SetCanI("get", sveltos.ConfigGroup, "clusterreports", "beta", false)
+			s.seedUserPerms(user.Username, nil, perms)
+			req := requestWithUser(http.MethodGet, "/", user)
+			results := s.sveltosResults(req, dry)
+			if !results.PartialSummaries {
+				t.Fatal("restricted coverage")
+			}
+			for _, row := range results.Rows {
+				if row.Preview == nil {
+					t.Fatal(row)
+				}
+				if row.Target.Namespace == "alpha" && allow {
+					if row.Preview.Report != alpha.GetName() {
+						t.Fatalf("allowed: %+v", row.Preview)
+					}
+				} else if row.Preview.State != "Unreadable" || row.Preview.Plan != "" || row.Preview.Report != "" {
+					t.Fatalf("denied: %+v", row.Preview)
+				}
+			}
+			body, _ := json.Marshal(results)
+			if len(results.Rows) != 3 || strings.Contains(string(body), "sensitive") || (len(results.Plans) > 0) != allow {
+				t.Fatal(string(body))
+			}
+		}
+	})
 	t.Run("reverse profile access", func(t *testing.T) {
 		cluster := &unstructured.Unstructured{}
 		if err := cluster.UnmarshalJSON([]byte(`{"apiVersion":"lib.projectsveltos.io/v1beta1","kind":"SveltosCluster","metadata":{"namespace":"beta","name":"c"},"status":{"ready":true}}`)); err != nil {

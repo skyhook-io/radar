@@ -5,11 +5,8 @@ import { FilterPill } from '../../ui/FilterPill'
 export const scanLimit = 10
 const pageSize = 25
 
-export function resultLabel(state: string, count: number) {
-  return `${count} ${state === 'No access' ? 'inaccessible' : state.toLowerCase()}`
-}
-
 interface ListProps<T> {
+  filterLabel?: string
   items: T[]
   search: (item: T) => string
   placeholder: string
@@ -21,7 +18,7 @@ export function SveltosList<T>(props: ListProps<T>) {
   return props.items.length <= scanLimit ? props.children(props.items) : <PagedList {...props} />
 }
 
-function PagedList<T>({ items, search, placeholder, result, children }: ListProps<T>) {
+function PagedList<T>({ filterLabel = 'Delivery results', items, search, placeholder, result, children }: ListProps<T>) {
   const id = useId()
   const rows = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
@@ -54,7 +51,7 @@ function PagedList<T>({ items, search, placeholder, result, children }: ListProp
     setPage(0)
   }
   return <>
-    {counts.size > 0 && <div role="group" aria-label="Delivery results" className="mb-2 flex flex-wrap gap-1">
+    {counts.size > 0 && <div role="group" aria-label={filterLabel} className="mb-2 flex flex-wrap gap-1">
       <FilterPill label="All" count={items.length} active={!selected} onClick={() => choose('')} />
       {Array.from(counts, ([state, count]) => <FilterPill key={state} label={state} count={count}
         active={selected === state} onClick={() => choose(selected === state ? '' : state)} />)}

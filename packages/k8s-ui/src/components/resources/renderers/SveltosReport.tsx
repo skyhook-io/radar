@@ -21,18 +21,23 @@ function rowKey({ resource, releaseNamespace, chartName, action }: ReportEntry) 
   return [resource?.group, resource?.kind, resource?.namespace, resource?.name, releaseNamespace, chartName, action].join('/')
 }
 
+export function ReportAction({ row }: { row: ReportEntry }) {
+  const { action, resource, releaseNamespace, chartName, chartVersion } = row
+  const severity = action === 'Error' ? 'error' : action === 'Conflict' ? 'warning' : action === 'Delete' ? 'alert' : 'neutral'
+  return <div className="flex flex-wrap items-center gap-2">
+    <Badge severity={severity}>{action || 'Unknown'}</Badge>
+    <span className="break-all font-medium">{resource
+      ? [resource.kind, [resource.namespace, resource.name].filter(Boolean).join('/')].join(' ')
+      : ['Helm release', [releaseNamespace, chartName].filter(Boolean).join('/'), chartVersion].filter(Boolean).join(' ')}</span>
+  </div>
+}
+
 function PlanRow({ row, initial }: { row: ReportEntry; initial: boolean }) {
-  const { action, message, resource, chartName, releaseNamespace, chartVersion } = row
+  const { action, message, resource } = row
   const secret = resource?.kind === 'Secret' && !resource.group
   const values = action === 'Update Values'
-  const severity = action === 'Error' ? 'error' : action === 'Conflict' ? 'warning' : action === 'Delete' ? 'alert' : 'neutral'
   return <div className="space-y-1 py-2 text-sm">
-    <div className="flex flex-wrap items-center gap-2">
-      <Badge severity={severity}>{action || 'Unknown'}</Badge>
-      <span className="break-all font-medium">{resource
-        ? [resource.kind, [resource.namespace, resource.name].filter(Boolean).join('/')].join(' ')
-        : ['Helm release', [releaseNamespace, chartName].filter(Boolean).join('/'), chartVersion].filter(Boolean).join(' ')}</span>
-    </div>
+    <ReportAction row={row} />
     {message && hasDiff(row) ? <Disclosure mountLazily defaultOpen={initial && !values}
       summary={values ? 'Show Helm diff · may contain Secret values' : secret ? 'Changed keys · values hidden' : 'Diff'}>
       <ReportDiff message={message} secret={secret} />

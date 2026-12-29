@@ -3,6 +3,7 @@ import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { SveltosRenderer } from './SveltosRenderers'
+import { DryRunOverview } from './SveltosDryRun'
 import { Installed } from './SveltosInstalled'
 
 let root: ReturnType<typeof createRoot>
@@ -39,6 +40,71 @@ const metadata = { name: 'sveltos--east', namespace: 'fleet' }
 const target = { kind: 'SveltosCluster', namespace: 'fleet', name: 'east', group: 'lib.projectsveltos.io' }
 const profile = { kind: 'Profile', name: 'gateway', namespace: 'fleet', group: 'config.projectsveltos.io' }
 const summary = { ...profile, kind: 'ClusterSummary', name: 'gateway-east' }
+
+it('keeps a group open when its actions change and a cluster joins', async () => {
+  const overview = (action: string, size: number) => {
+    const rows = Array.from({ length: size }, (_, i) => ({
+      target: { ...target, name: 'edge-' + i }, state: 'Dry run', preview: { plan: action, report: 'plan-' + i },
+    }))
+    const plans = { [action]: { counts: { [action]: 1 }, objects: [
+      { source: 'resourceReports', action, kind: 'Secret', name: 'db' },
+    ] } }
+    return <DryRunOverview rows={rows} plans={plans} />
+  }
+  await mount(overview('Create', 38))
+  await click('38 clusters · 1 create')
+  expect(container.textContent).toContain('Secret db')
+  await act(async () => root.render(overview('Delete', 39)))
+  expect(container.textContent).toContain('39 clusters · 1 delete')
+  expect(container.textContent).toContain('Secret db')
+  await search('edge-38')
+  expect(container.textContent).toContain('fleet/edge-38')
+  expect(container.textContent).not.toContain('fleet/edge-11')
+})
+
+it('lists deletes ahead of a page of conflicts', async () => {
+  const plans: Record<string, { counts: Record<string, number> }> = {}
+  const rows = Array.from({ length: 28 }, (_, i) => {
+    const key = i < 26 ? 'Conflict' + i : 'pair'
+    plans[key] = { counts: { [i < 26 ? 'Conflict' : 'Delete']: 12 } }
+    return { target: { ...target, name: 'edge-' + i }, state: 'Dry run', preview: { plan: key } }
+  })
+  await mount(<DryRunOverview rows={rows} plans={plans} />)
+  expect(container.textContent).toContain('2 clusters report deletes')
+  expect(container.querySelector('[aria-expanded]')?.textContent).toBe('2 clusters · 12 deletes')
+  expect(container.textContent).toContain('1–25 of 27')
+})
+
+it('pages through the clusters of one group', async () => {
+  const rows = Array.from({ length: 40 }, (_, i) => ({
+    target: { ...target, name: 'edge-' + i }, state: 'Dry run', preview: { plan: 'a', report: 'report-' + i },
+  }))
+  const view = () => <DryRunOverview rows={rows} plans={{ a: { counts: { Create: 1 } } }} />
+  await mount(view())
+  await click('40 clusters · 1 create')
+  const next = [...container.querySelectorAll('button')].find(b => b.textContent === 'Next')!
+  await act(async () => { next.focus(); next.click() })
+  await act(async () => root.render(view()))
+  expect(container.textContent).toContain('26–40 of 40')
+  expect(container.textContent).toContain('fleet/edge-39')
+})
+
+it('keeps a split member from opening a closed group and shows the failure reason', async () => {
+  const overview = (split: boolean) => {
+    const rows = Array.from({ length: 4 }, (_, i) => ({
+      target: { ...target, name: 'edge-' + i }, state: 'Dry run',
+      reason: i === 3 ? 'Missing ConfigMap' : undefined,
+      preview: i === 3 ? { state: 'Failed', report: 'failure' } : { plan: i === 2 && split ? 'b' : i ? 'a' : 'b' },
+    }))
+    return <DryRunOverview rows={rows} plans={{ a: { counts: { Create: 1 } }, b: { counts: { Update: 1 } } }} />
+  }
+  await mount(overview(false))
+  await click('2 clusters · 1 create')
+  await act(async () => root.render(overview(true)))
+  expect(container.querySelectorAll('[aria-expanded="true"]')).toHaveLength(1)
+  await click('SveltosCluster fleet/edge-3 · Preview failed')
+  expect(container.textContent).toContain('Missing ConfigMap')
+})
 
 it('pages 300 results and keeps total failures visible through filters and search', async () => {
   const rows = Array.from({ length: 300 }, (_, i) => ({

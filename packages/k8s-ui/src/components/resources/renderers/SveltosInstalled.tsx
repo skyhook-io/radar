@@ -40,7 +40,7 @@ export function installationWarning(state?: string, dry?: boolean, empty = false
   if (empty) return !dry && failed
     ? 'Nothing recorded. The last attempt failed, so earlier items may still be on the cluster.'
     : 'Nothing recorded yet.'
-  if (dry) return 'These items were installed before the profile switched to dry run.'
+  if (dry) return 'Sveltos recorded these items earlier. Check the cluster to see what’s installed.'
   if (failed) return 'The last attempt failed, so this list may omit items still on the cluster.'
 }
 
@@ -80,7 +80,7 @@ export function Installed({ entry, state, dry, onNavigate, profile, expanded = f
   return expanded ? <><p className="text-sm font-medium">{counts}</p>{warning && <p className="text-sm">{warning}</p>}{list}</>
     : <Disclosure mountLazily summaryClassName={summaryClassName}
         summary={<>{counts}
-          {dry ? ' · before dry run' : warning ? ' recorded · list may be incomplete' : !profile && ' recorded'}
+          {dry ? ' recorded · check the cluster' : warning ? ' recorded · list may be incomplete' : !profile && ' recorded'}
         </>}><div className="pl-5">{list}</div></Disclosure>
 }
 

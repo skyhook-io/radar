@@ -13,8 +13,8 @@ import (
 
 func readSveltos(ctx context.Context, cache *k8s.ResourceCache, pages []*unstructured.Unstructured, detail bool) server.SveltosRead {
 	scope, code := resourceNamespaceSelection(ctx, cache, nil)
-	return server.ReadSveltos(k8s.BoundOrCurrent(ctx), cache, pages, scope, code, detail, func(resource, group string) bool {
-		return canReadInNamespace(ctx, group, resource, "", "list")
+	return server.ReadSveltos(ctx, k8s.BoundOrCurrent(ctx), cache, pages, scope, code, detail, func(verb, resource, group, ns string) bool {
+		return canReadInNamespace(ctx, group, resource, ns, verb)
 	})
 }
 
@@ -84,4 +84,16 @@ func (d *sveltosDelivery) limit() {
 	d.NotMatching = d.NotMatching[:len(d.NotMatching)-d.NotMatchingOmitted]
 	d.RowsOmitted = max(0, len(d.Rows)-25)
 	d.Rows = d.Rows[:len(d.Rows)-d.RowsOmitted]
+	plans := d.Plans
+	d.Plans = nil
+	for _, row := range d.Rows {
+		if row.Preview != nil && row.Preview.Plan != "" {
+			if d.Plans == nil {
+				d.Plans = map[string]sveltos.Plan{}
+			}
+			plan := plans[row.Preview.Plan]
+			plan.Objects = nil
+			d.Plans[row.Preview.Plan] = plan
+		}
+	}
 }

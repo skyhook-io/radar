@@ -1381,12 +1381,29 @@ from the registration itself.
 
 ### Dry runs
 
-Open **View dry run** beside a matching cluster on a dry-run profile or on its
-ClusterSummary. Each ClusterReport lists what Sveltos would change on one cluster.
-Compare action counts in Resources, then open the report for release and resource
-diffs, errors and conflicts. On push-mode clusters, Helm reports releases only.
-An empty report can mean the controller has yet to record a result or has nothing
-to report.
+On a DryRun Profile or ClusterProfile, expand a group to see the clusters
+and objects behind its counts. For one or two clusters, expand the counts
+on each row. Groups share actions, sources and object identities, including
+Helm chart versions where Sveltos reports them. Open a cluster’s report for its diffs. Large previews keep
+counts and link to reports when the object lists exceed 256 KiB.
+
+On push-mode clusters, Helm reports releases only. Open **View dry run** on a
+ClusterSummary for its report.
+
+Reports can be empty, partial or left over from earlier settings. Sveltos writes
+each feature separately and records no profile revision. A matching ClusterSummary
+can’t date a report. Pull-mode agents report objects separately from Helm releases.
+A pull-mode release can report Upgrade even on first install. An explicit
+uninstall can report just a release delete without any Helm objects. Local sources can
+be absent. Object ages use resource.lastAppliedTime where present, excluding
+deletes and releases. They date individual checks. Former matches retain their
+reports even on failure. Mixed actions can include an old install preview.
+
+If you want to discard pending changes, request deletion first. Switching to
+Continuous beforehand can deploy them. In dry run Sveltos retains ClusterSummaries
+for removal previews, blocking deletion while any remain. Once deletion is pending,
+switching to Continuous lets Sveltos use the profile’s cleanup rule.
+LeavePolicies can keep resources despite reported deletes. OneTime can keep an older rule because it skips the usual summary refresh.
 
 The chart grants the ServiceAccount read access to ClusterReports with
 `rbac.crdGroups.sveltos` enabled and `rbac.secretAccess=auto` when sign-in,
@@ -1450,7 +1467,7 @@ and classifiers at startup. Classifier reports follow normal CRD discovery.
 A collection above the eager limit (100 objects) starts its watch on demand when
 a classifier list, classifier detail or cluster detail needs it. The first read
 can show incomplete results while the cache fills.
-Opening the ClusterReport list starts its watch. AI summaries use the same status
+A dry-run profile or the ClusterReport list starts the report watch. AI summaries use the same status
 as the resource pages for profiles, summaries and cluster registrations.
 
 | Resource | Timeline updates |

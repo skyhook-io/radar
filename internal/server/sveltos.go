@@ -26,7 +26,12 @@ func (s *Server) sveltosResults(r *http.Request, page *unstructured.Unstructured
 }
 
 func (data SveltosRead) Results(page *unstructured.Unstructured) *sveltos.Results {
-	return data.targeting.ResultsFor(page, data.summaries, data.loaded, data.profiles, data.clusters)
+	results := data.targeting.ResultsFor(page, data.summaries, data.loaded, data.profiles, data.clusters)
+	if data.reports != nil {
+		results.PartialSummaries = data.partialSummaries
+		results.AddPlans(page, data.summaries, data.reports, data.clusters)
+	}
+	return results
 }
 
 func (data SveltosRead) Rollups(pages []*unstructured.Unstructured) map[types.UID]sveltos.DeliveryRollup {
@@ -37,20 +42,22 @@ func (data SveltosRead) Rollups(pages []*unstructured.Unstructured) map[types.UI
 }
 
 type SveltosRead struct {
-	read      sveltos.ReadCoverage
-	targeting *sveltos.Targeting
-	summaries []*unstructured.Unstructured
-	loaded    map[string]bool
-	profiles  map[types.UID]*unstructured.Unstructured
-	clusters  map[resourceid.Ref]*unstructured.Unstructured
+	partialSummaries bool
+	reports          sveltos.ReportReader
+	read             sveltos.ReadCoverage
+	targeting        *sveltos.Targeting
+	summaries        []*unstructured.Unstructured
+	loaded           map[string]bool
+	profiles         map[types.UID]*unstructured.Unstructured
+	clusters         map[resourceid.Ref]*unstructured.Unstructured
 }
 
 func (s *Server) readSveltos(r *http.Request, pages []*unstructured.Unstructured, detail bool) SveltosRead {
 	conn := k8s.BoundOrCurrent(r.Context())
 	base := readCache(conn)
 	scope, code := s.requestNamespaceSelection(r, base, nil)
-	return ReadSveltos(conn, base, pages, scope, code, detail, func(resource, group string) bool {
-		return s.canRead(r, group, resource, "", "list")
+	return ReadSveltos(r.Context(), conn, base, pages, scope, code, detail, func(verb, resource, group, ns string) bool {
+		return s.canRead(r, group, resource, ns, verb)
 	})
 }
 
@@ -66,7 +73,7 @@ func SveltosClusterPage(conn *k8s.Connection, page *unstructured.Unstructured) b
 }
 
 // ReadSveltos uses the caller's resource GET namespace ceiling, independent of list filters.
-func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstructured.Unstructured, scope readscope.Selection, code readreason.Code, detail bool, canList func(resource, group string) bool) SveltosRead {
+func ReadSveltos(ctx context.Context, conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstructured.Unstructured, scope readscope.Selection, code readreason.Code, detail bool, can func(verb, resource, group, ns string) bool) SveltosRead {
 	profiles := map[types.UID]*unstructured.Unstructured{}
 	clusters := map[resourceid.Ref]*unstructured.Unstructured{}
 	loaded := map[string]bool{}
@@ -76,7 +83,13 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 		slices.Equal(scope.NarrowedBy, []resourceapi.Narrowing{resourceapi.NarrowedByNamespacePin}) {
 		loaded[""] = false
 	}
+	spec, _ := pages[0].Object["spec"].(map[string]any)
+	dry := detail && spec["syncMode"] == "DryRun" && (pages[0].GetKind() == "Profile" || pages[0].GetKind() == "ClusterProfile")
 	if code != "" {
+		data.partialSummaries = true
+		if dry {
+			data.reports = func(string) ([]*unstructured.Unstructured, string) { return nil, "Unreadable" }
+		}
 		return data
 	}
 	namespaces := scope.Namespaces
@@ -108,10 +121,10 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 		if detail && (reverse || pages[0].GetKind() == "Profile") {
 			groups = list("sets", sveltos.ClusterGroup, namespaces)
 		}
-		if canList("clusterprofiles", sveltos.ConfigGroup) {
+		if can("list", "clusterprofiles", sveltos.ConfigGroup, "") {
 			owners = append(owners, list("clusterprofiles", sveltos.ConfigGroup, nil)...)
 		}
-		if detail && (reverse || pages[0].GetKind() == "ClusterProfile") && canList("clustersets", sveltos.ClusterGroup) {
+		if detail && (reverse || pages[0].GetKind() == "ClusterProfile") && can("list", "clustersets", sveltos.ClusterGroup, "") {
 			groups = append(groups, list("clustersets", sveltos.ClusterGroup, nil)...)
 		}
 		for _, p := range owners {
@@ -126,6 +139,39 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 		items = append(items, list("clusters", "cluster.x-k8s.io", namespaces)...)
 		for _, c := range items {
 			clusters[resourceid.NewRef(resourceid.GroupFromAPIVersion(c.GetAPIVersion()), c.GetKind(), c.GetNamespace(), c.GetName())] = c
+		}
+	}
+	if dry {
+		if pages[0].GetKind() == "ClusterProfile" {
+			data.partialSummaries = namespaces != nil || !loaded[""]
+		} else {
+			data.partialSummaries = !loaded[pages[0].GetNamespace()]
+		}
+
+		visible := sets.New(namespaces...)
+		var syncDeadline time.Time
+		data.reports = func(ns string) ([]*unstructured.Unstructured, string) {
+			if ns == "" || namespaces != nil && !visible.Has(ns) {
+				return nil, "Unreadable"
+			}
+			if !can("get", "clusterreports", sveltos.ConfigGroup, ns) {
+				return nil, "Unreadable"
+			}
+			if cache, gvr, err := dynamicReadHandles(conn, base, "clusterreports", sveltos.ConfigGroup); err == nil && cache.DynamicResourceCache != nil && !cache.IsNamespaceSynced(gvr, ns) {
+				if syncDeadline.IsZero() {
+					syncDeadline = time.Now().Add(dynamicSyncWait)
+				}
+				syncCtx, cancel := context.WithDeadline(ctx, syncDeadline)
+				if cache.EnsureWatchingContext(syncCtx, gvr, ns) == nil {
+					cache.WaitForSyncContext(syncCtx, gvr, ns)
+				}
+				cancel()
+			}
+			items := list("clusterreports", sveltos.ConfigGroup, []string{ns})
+			if !data.read["clusterreports"][ns] {
+				return nil, "Unavailable"
+			}
+			return items, ""
 		}
 	}
 	data.summaries = summaries
