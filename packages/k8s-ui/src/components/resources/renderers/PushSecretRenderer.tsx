@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { CloudUpload, KeyRound, RefreshCw } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, LabelSelectorDisplay, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
+import { Disclosure } from '../../ui/Disclosure'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { pluralize } from '../../../utils/pluralize'
 import { SyncRequestedProperty } from './SyncRequestedProperty'
@@ -75,11 +76,12 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
   const sourceDeleted = readyCond?.reason === 'SourceDeleted'
   const failed = readyCond?.status === 'False' && !sourceDeleted
   const keepsExisting = data.spec?.updatePolicy === 'IfNotExists'
-  const whenSourceIsGone = source?.type === 'secret'
+  const deletesRemote = data.spec?.deletionPolicy === 'Delete'
+  const sourceDeletionCaveat = source?.type === 'secret'
     ? isPushedOnce(data)
-      ? ' Once the source Secret is gone, operator 2.4.1 or newer also asks for removal at the next requested sync or change to this PushSecret.'
-      : ' Operator 2.4.1 or newer also asks for removal when the source Secret is gone.'
-    : source?.type === 'selector' ? ' If no Secret matches the labels at the next sync, the entries stay, and deleting this PushSecret no longer removes them.' : ''
+      ? 'Removal when the source Secret is deleted requires External Secrets Operator 2.4.1+ and runs at the next requested sync or change to this PushSecret.'
+      : 'Removal when the source Secret is deleted requires External Secrets Operator 2.4.1+.'
+    : null
 
   return (
     <>
@@ -135,9 +137,41 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
           <Property label="Update Policy" value={keepsExisting
             ? "IfNotExists: writes an entry only if the provider doesn't have it yet. Later changes to the source don't update it."
             : "Replace: overwrites entries that already exist in the provider. Some providers refuse entries that the operator didn't create."} />
-          <Property label="Deletion Policy" value={data.spec?.deletionPolicy === 'Delete'
-            ? `Delete: the operator asks the provider to remove recorded entries, even ones older than this PushSecret, when this PushSecret is deleted or no longer produces them; some providers keep entries the operator didn't create.${whenSourceIsGone}`
-            : 'None: pushed entries stay in the provider when this PushSecret or its source is deleted'} />
+          <Property label="Deletion Policy" value={deletesRemote ? (
+            <div>
+              <div>Delete</div>
+              <p className="mt-0.5 text-xs text-warning-text">
+                {source?.type === 'secret'
+                  ? isPushedOnce(data)
+                    ? 'Asks the provider to remove tracked entries — including pre-existing ones — when this PushSecret is deleted or stops producing them. Deleting the source Secret may also request removal depending on operator version, at the next requested sync or change.'
+                    : 'Asks the provider to remove tracked entries — including pre-existing ones — when this PushSecret is deleted or stops producing them. Deleting the source Secret may also request removal depending on operator version.'
+                  : 'Asks the provider to remove tracked entries — including pre-existing ones — when this PushSecret is deleted or stops producing them.'}
+              </p>
+              {source?.type === 'selector' && (
+                <p className="mt-0.5 text-xs text-theme-text-secondary">
+                  If no Secret matches the labels at the next sync, entries stay and deleting this PushSecret no longer removes them.
+                </p>
+              )}
+              <Disclosure
+                className="mt-1"
+                chevronClassName="h-3 w-3 shrink-0"
+                summaryClassName="text-[11px] font-medium text-theme-text-tertiary hover:text-theme-text-secondary"
+                summary={sourceDeletionCaveat ? 'Version & provider caveats' : 'Provider caveats'}
+              >
+                <div className="mt-1 space-y-1 text-[11px] leading-relaxed text-theme-text-secondary">
+                  <p>Some providers keep entries that the operator did not create.</p>
+                  {sourceDeletionCaveat && <p>{sourceDeletionCaveat}</p>}
+                </div>
+              </Disclosure>
+            </div>
+          ) : (
+            <div>
+              <div>None</div>
+              <p className="mt-0.5 text-xs text-theme-text-secondary">
+                Pushed entries stay in the provider when this PushSecret or its source is deleted.
+              </p>
+            </div>
+          )} />
         </PropertyList>
       </Section>
 

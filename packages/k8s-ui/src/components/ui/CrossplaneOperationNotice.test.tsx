@@ -72,15 +72,15 @@ describe('Crossplane operation context', () => {
   })
   it('retains own-controller context while independent failures exist', () => {
     const data = { ...mr, status: { conditions: [{ type: 'Ready', status: 'False', reason: 'Unavailable' }] } }
-    expect(html(<CrossplaneApplyNotice resources={[data]} />)).toContain('Other resources&#x27; controllers may continue independently')
+    expect(html(<CrossplaneApplyNotice resources={[data]} />)).toContain('other resources&#x27; controllers may continue independently')
     expect(data.status.conditions[0].reason).toBe('Unavailable')
   })
   it('uses conditional wording when an apply draft omits a pause owned by another manager', () => {
     const after = { ...mr, metadata: { ...mr.metadata, annotations: {} } }
     const result = html(<CrossplaneYamlApplyNotice yaml={stringify(after)} baselineYaml={stringify(mr)} />)
-    expect(result).toContain('Kubernetes can accept edits')
-    expect(result).toContain('requests resumption')
-    expect(result).toContain('Omitting the annotation from server-side apply YAML does not guarantee its removal')
+    expect(result).toContain('Kubernetes can still accept edits')
+    expect(result).toContain('requests resumption and may allow pending work, including deletion')
+    expect(result).toContain('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause — and if applying does remove it, pending work (including deletion) may proceed.')
     expect(result).not.toContain('will resume')
   })
   it('detects pause added by the submitted or predicted manifest', () => {
@@ -91,16 +91,91 @@ describe('Crossplane operation context', () => {
     const yaml = stringify(unpausedDraft)
     const result = html(<CrossplaneYamlApplyNotice yaml={yaml} baselineUnavailable />)
     expect(result).toContain('Existing pause state is unknown')
-    expect(result).toContain('Omitting the annotation from server-side apply YAML does not guarantee its removal')
+    expect(result).toContain('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause — and if applying does remove it, pending work (including deletion) may proceed.')
     expect(result).not.toContain('Pause affects reconciliation')
     expect(html(<CrossplaneYamlApplyNotice yaml={yaml} />)).toBe('')
     expect(html(<CrossplaneYamlApplyNotice yaml="kind: ConfigMap" baselineUnavailable />)).toBe('')
   })
-  it('retains explicit submitted pause context alongside unknown live state', () => {
+  it('retains explicit submitted pause context alongside unknown live state without duplication', () => {
     const result = html(<CrossplaneYamlApplyNotice yaml={stringify(mr)} baselineUnavailable />)
     expect(result).toContain('Pause affects reconciliation')
-    expect(result).toContain('Live pause state is unverified')
-    expect(result).toContain('requests resumption')
+    expect(result).toContain('live pause state is unverified')
+    expect(result).toContain('requests resumption and may allow pending work, including deletion')
+    expect(result.match(/Bucket archive/g)).toHaveLength(1)
+    expect(result.match(/defers/g)).toHaveLength(1)
+    expect(result).not.toContain('Omitting')
+  })
+  it('never duplicates resource names, deferral text, or the server-side apply omission note on overlap or duplicate targets', () => {
+    const after = { ...mr, metadata: { ...mr.metadata, annotations: {} } }
+    const overlap = html(<CrossplaneYamlApplyNotice yaml={stringify(after)} baselineYaml={stringify(mr)} baselineUnavailable />)
+    expect(overlap.match(/Bucket archive/g)).toHaveLength(1)
+    expect(overlap.match(/defers/g)).toHaveLength(1)
+    expect(overlap.match(/does not guarantee removing a live pause/g)).toHaveLength(1)
+
+    const other = { ...after, metadata: { ...after.metadata, name: 'other' } }
+    const batch = html(<CrossplaneYamlApplyNotice yaml={`${stringify(mr)}\n---\n${stringify(other)}`} baselineUnavailable />)
+    expect(batch.match(/Bucket archive/g)).toHaveLength(1)
+    expect(batch.match(/Bucket other/g)).toHaveLength(1)
+    expect(batch.match(/defers/g)).toHaveLength(1)
+    expect(batch.match(/does not guarantee removing a live pause/g)).toHaveLength(1)
+
+    const duplicated = html(<CrossplaneYamlApplyNotice yaml={`${stringify(mr)}\n---\n${stringify(after)}`} baselineUnavailable />)
+    expect(duplicated.match(/Bucket archive/g)).toHaveLength(1)
+    expect(duplicated.match(/defers/g)).toHaveLength(1)
+    expect(duplicated.match(/does not guarantee removing a live pause/g)).toHaveLength(1)
+  })
+  it('never deduplicates unnamed generateName documents in create mode', () => {
+    const first = { ...mr, metadata: { generateName: 'alpha-', annotations: { 'crossplane.io/paused': 'true' } } }
+    const second = { ...mr, metadata: { generateName: 'beta-', annotations: { 'crossplane.io/paused': 'true' } } }
+    const result = html(<CrossplaneYamlApplyNotice yaml={`${stringify(first)}\n---\n${stringify(second)}`} mode="create" />)
+    expect(result).toContain('Pause affects reconciliation')
+    expect(result).toContain('Bucket alpha-, Bucket beta-')
+    expect(result).not.toContain('Unnamed')
+
+    const samePrefix = html(<CrossplaneYamlApplyNotice yaml={`${stringify(first)}\n---\n${stringify(first)}`} mode="create" />)
+    expect(samePrefix).toContain('Bucket alpha-, Bucket alpha-')
+  })
+  it('warns about lifting a live pause instead of SSA omission when paused is explicitly false without a baseline', () => {
+    const explicitFalse = { ...mr, metadata: { ...mr.metadata, annotations: { 'crossplane.io/paused': 'false' } } }
+    const result = html(<CrossplaneYamlApplyNotice yaml={stringify(explicitFalse)} baselineUnavailable />)
+    expect(result).toContain('Existing pause state is unknown')
+    expect(result).toContain('If Bucket archive is currently paused, applying this change can lift the pause and allow pending work, including deletion.')
+    expect(result).not.toContain('Omitting')
+    expect(result).not.toContain('does not guarantee removing a live pause')
+
+    const dryRunUnavailable = html(<CrossplaneYamlApplyNotice
+      yaml={stringify(explicitFalse)}
+      previewDocuments={[{ index: 0, status: 'unavailable', action: 'unknown', predictedYaml: stringify(explicitFalse) }]}
+    />)
+    expect(dryRunUnavailable).toContain('Existing pause state is unknown')
+    expect(dryRunUnavailable).toContain('If Bucket archive is currently paused, applying this change can lift the pause and allow pending work, including deletion.')
+    expect(dryRunUnavailable).not.toContain('Omitting')
+  })
+  it('names exact paused and explicit-unpause targets in a mixed unavailable-baseline batch', () => {
+    const pausedAlpha = { ...mr, metadata: { ...mr.metadata, name: 'alpha', annotations: { 'crossplane.io/paused': 'true' } } }
+    const unpausedBeta = { ...mr, metadata: { ...mr.metadata, name: 'beta', annotations: { 'crossplane.io/paused': 'false' } } }
+    const result = html(<CrossplaneYamlApplyNotice yaml={`${stringify(pausedAlpha)}\n---\n${stringify(unpausedBeta)}`} baselineUnavailable />)
+    expect(result).toContain('Pause affects reconciliation')
+    expect(result).toContain('A pause defers reconciliation for Bucket alpha (live pause state is unverified).')
+    expect(result).toContain('Also unverified: Bucket beta.')
+    expect(result).toContain('If Bucket beta is currently paused, applying this change can lift the pause and allow pending work, including deletion.')
+    expect(result.match(/Bucket alpha/g)).toHaveLength(1)
+    expect(result).not.toContain('Omitting')
+  })
+  it('reports conflicting server preview outcomes instead of printing contradictory verdicts for one target', () => {
+    const baselineYaml = stringify(mr)
+    const clearedYaml = stringify({ ...mr, metadata: { ...mr.metadata, annotations: { 'crossplane.io/paused': 'false' } } })
+    const result = html(<CrossplaneYamlApplyNotice
+      yaml={`${baselineYaml}\n---\n${clearedYaml}`}
+      baselineYaml={`${baselineYaml}\n---\n${baselineYaml}`}
+      previewDocuments={[
+        { index: 0, status: 'accepted', action: 'update', baselineYaml, predictedYaml: baselineYaml },
+        { index: 1, status: 'accepted', action: 'update', baselineYaml, predictedYaml: clearedYaml },
+      ]}
+    />)
+    expect(result).toContain('Server preview has conflicting pause outcomes for Bucket archive.')
+    expect(result).not.toContain('Server preview keeps')
+    expect(result).not.toContain('Server preview clears')
   })
   it('recognizes acknowledged ref-less objects without broadening annotation-only detection', () => {
     const raw = { ...mr, kind: 'Claim', spec: {}, status: { conditions: [{ type: 'Synced', status: 'False', reason: 'ReconcilePaused' }] } }

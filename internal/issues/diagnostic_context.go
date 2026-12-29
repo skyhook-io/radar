@@ -492,9 +492,9 @@ func rewriteSealedSecretProducerActions(out []Issue) {
 		parent := byID[p.ID]
 		decrypt := parent != nil && strings.Contains(strings.ToLower(parent.Message), "no key could decrypt")
 		if decrypt {
-			sym.Action = fmt.Sprintf("This Secret is produced by SealedSecret %q, which can't be decrypted (Synced=False), so the Secret isn't created. Fix it at the SealedSecret: confirm its name and namespace still match how it was sealed and that the controller still holds the key that sealed it — otherwise re-seal it from the plaintext with the current controller key. As a temporary workaround, restore Secret %q manually to unblock the workload — this does not fix reconciliation, and the controller may not adopt a Secret it doesn't own once decryption is fixed.", name, name)
+			sym.Action = fmt.Sprintf("SealedSecret %q can't be decrypted, so this Secret isn't created. Confirm its name and namespace still match how it was sealed and that the controller still holds the sealing key — otherwise re-seal from plaintext with the current controller key. As a temporary workaround, create Secret %q manually to unblock the workload; this won't fix reconciliation, and the controller may not adopt an unowned Secret once decryption is fixed.", name, name)
 		} else {
-			sym.Action = fmt.Sprintf("This Secret is produced by SealedSecret %q, which is failing to reconcile (Synced=False) — see its row. As a temporary workaround, restore Secret %q manually to unblock the workload (temporary; may need cleanup once reconciliation is fixed).", name, name)
+			sym.Action = fmt.Sprintf("SealedSecret %q produces this Secret and is failing to reconcile (Synced=False) — inspect its issue. As a temporary workaround, restore Secret %q manually to unblock the workload (it may need cleanup once reconciliation recovers).", name, name)
 		}
 	}
 }
