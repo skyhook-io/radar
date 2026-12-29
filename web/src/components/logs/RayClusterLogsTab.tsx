@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { AlertBanner, PaneLoader, RadarUpgradeNote } from '@skyhook-io/k8s-ui'
+import { AlertBanner, Disclosure, PaneLoader, RadarUpgradeNote } from '@skyhook-io/k8s-ui'
 import { logsContainer, podLogsUnavailableReason } from '@skyhook-io/k8s-ui/components/resources/resource-utils-ray'
 import { isStableClientError, useRadarFeature, useWorkloadPods } from '../../api/client'
 import type { ResourceRef } from '../../types'
@@ -67,31 +67,112 @@ export function RayClusterLogsTab({
   const refreshError = owned && query.error ? rayClusterPodsError(query.error, support) : undefined
   const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 
+  type ListProvenance = {
+    variant: 'warning' | 'info'
+    title: string
+    summary: string
+    detail?: string
+  }
+  const listProvenance: ListProvenance | undefined = !owned && !unsupported && (historyPods.length > 0 || reason)
+    ? {
+        variant: 'warning',
+        title: 'Current Pods unavailable',
+        summary: historyPods.length > 0
+          ? 'Showing Pods Radar has recorded for this RayCluster, which can include deleted ones.'
+          : 'Could not read current Pods for this RayCluster.',
+        detail: reason ? sentence(reason) : undefined,
+      }
+    : !owned && unsupported && historyPods.length > 0
+      ? {
+          variant: 'info',
+          title: 'Showing recorded Pods',
+          summary: 'Showing Pods Radar has recorded for this RayCluster, which can include deleted ones.',
+        }
+      : refreshError
+        ? {
+            variant: 'info',
+            title: 'Pod list not refreshed',
+            summary: 'Showing the last list Radar read.',
+            detail: sentence(refreshError),
+          }
+        : undefined
+
+  const capNotice = owned?.truncated
+    ? {
+        title: 'Pod list capped',
+        message: `Showing the ${owned.pods.length} least healthy of ${owned.total} Pods. Runtime Pods on Overview can narrow to the head or one worker group (each view is capped at 200).${logsDenied ? '' : ' Open logs from Overview for Pods with available output.'}`,
+      }
+    : undefined
+
+  const secondaryNotices: { title: string; message: string }[] = []
+  let primaryNotice: { variant: 'warning' | 'info'; title: string; message: string } | undefined
+
+  if (logsDenied) {
+    const deniedBase = 'Reading a Pod\'s logs in this namespace needs get on pods/log, which you don\'t have.'
+    primaryNotice = {
+      variant: 'warning',
+      title: 'Pod logs not readable',
+      message: listProvenance ? `${deniedBase} ${listProvenance.summary}` : deniedBase,
+    }
+    if (listProvenance?.detail) {
+      secondaryNotices.push({ title: listProvenance.title, message: listProvenance.detail })
+    }
+    if (capNotice) secondaryNotices.push(capNotice)
+  } else if (listProvenance) {
+    primaryNotice = {
+      variant: listProvenance.variant,
+      title: listProvenance.title,
+      message: listProvenance.detail ? `${listProvenance.summary} ${listProvenance.detail}` : listProvenance.summary,
+    }
+    if (capNotice) secondaryNotices.push(capNotice)
+  } else if (capNotice) {
+    primaryNotice = {
+      variant: 'info',
+      title: capNotice.title,
+      message: capNotice.message,
+    }
+  }
+  const upgradeRequirement = unsupported && upgrade ? upgrade : null
+
   return (
     <div className="flex h-full flex-col">
-      {unsupported && upgrade && <div className="shrink-0 px-4 pt-3"><RadarUpgradeNote requirement={upgrade} /></div>}
-      {owned?.truncated && (
+      {primaryNotice ? (
         <div className="shrink-0 px-4 pt-3">
-          <AlertBanner variant="info" title="Pod list capped" message={`Showing the ${owned.pods.length} least healthy of ${owned.total} Pods. Runtime Pods on Overview can narrow to the head or one worker group (each view is capped at 200), with a Logs button on each Pod.`} />
+          <AlertBanner
+            variant={primaryNotice.variant}
+            title={primaryNotice.title}
+            message={primaryNotice.message}
+            className="mb-0"
+          >
+            {upgradeRequirement && (
+              <RadarUpgradeNote requirement={upgradeRequirement} className="mt-2" />
+            )}
+            {secondaryNotices.length > 0 && (
+              <Disclosure
+                className="mt-2"
+                summary={
+                  secondaryNotices.length === 1
+                    ? `1 more note: ${secondaryNotices[0].title}`
+                    : `${secondaryNotices.length} more notes: ${secondaryNotices.map(note => note.title).join(', ')}`
+                }
+                summaryClassName="text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary"
+              >
+                <ul className="mt-1.5 space-y-1 text-xs text-theme-text-secondary">
+                  {secondaryNotices.map(note => (
+                    <li key={note.title}>
+                      <span className="font-medium text-theme-text-primary">{note.title}:</span> {note.message}
+                    </li>
+                  ))}
+                </ul>
+              </Disclosure>
+            )}
+          </AlertBanner>
         </div>
-      )}
-      {readability !== 'allowed' && (
+      ) : upgradeRequirement ? (
         <div className="shrink-0 px-4 pt-3">
-          {logsDenied
-            ? <AlertBanner variant="warning" title="Pod logs not readable" message="Reading a Pod's logs in this namespace needs get on pods/log, which you don't have. The Pods are listed so you can see which exist." />
-            : <AlertBanner variant="info" title="Permissions not checked" message="Radar hasn't confirmed whether you can read Pod logs here; a Pod's logs say so if you can't." />}
+          <RadarUpgradeNote requirement={upgradeRequirement} />
         </div>
-      )}
-      {refreshError && (
-        <div className="shrink-0 px-4 pt-3">
-          <AlertBanner variant="info" title="Pod list not refreshed" message={`Showing the last list Radar read. ${sentence(refreshError)}`} />
-        </div>
-      )}
-      {!owned && (historyPods.length > 0 || reason) && (
-        <div className="shrink-0 px-4 pt-3">
-          <AlertBanner variant={unsupported ? 'info' : 'warning'} title={unsupported ? 'Showing recorded Pods' : 'Current Pods unavailable'} message={`Showing Pods Radar has recorded for this RayCluster, which can include deleted ones.${reason ? ` ${sentence(reason)}` : ''}`} />
-        </div>
-      )}
+      ) : null}
       <div className="min-h-0 flex-1">
         <MultiPodLogsTab
           pods={pods}
