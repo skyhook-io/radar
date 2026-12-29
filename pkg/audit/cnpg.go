@@ -86,13 +86,12 @@ func checkCNPGDeclarativeBackup(tr *evalTracker, input *CheckInput) []Finding {
 }
 
 func cnpgNoScheduleMessage(d cnpg.BackupDeclaration) string {
-	const base = "No ScheduledBackup targets this PostgreSQL cluster, so no backup schedule is declared in the cluster. " +
-		"On-demand Backups or an external scheduler may still cover it — this reports what is declared, not whether backups exist."
+	const base = "No ScheduledBackup targets this PostgreSQL cluster (on-demand or external backups may still exist)."
 	switch {
 	case hasBarmanPlugin(d):
-		return base + " Backup for this cluster runs through the barman-cloud plugin; a ScheduledBackup with spec.method: plugin is what schedules it."
+		return base + " Add a ScheduledBackup with spec.method: plugin for barman-cloud."
 	case d.InTreeConfigured:
-		return base + " A backup destination is configured (spec.backup.barmanObjectStore), but nothing triggers it on a schedule."
+		return base + " spec.backup.barmanObjectStore is configured, but nothing schedules it."
 	default:
 		return base
 	}
@@ -123,8 +122,7 @@ func checkCNPGClusterPosture(tr *evalTracker, input *CheckInput) []Finding {
 
 		tr.record(checkCNPGNoBackupDestination, ns)
 		if !d.HasDestination() {
-			emit(checkCNPGNoBackupDestination, "This PostgreSQL cluster declares no backup destination, so CNPG can't take a backup of it, on demand or on a schedule. "+
-				"A dump job or storage snapshots outside CNPG may still cover it; this reports what CNPG is configured to do.")
+			emit(checkCNPGNoBackupDestination, "No backup destination is declared on this PostgreSQL cluster, so CNPG cannot run backups (backups outside CNPG are not visible here).")
 		} else if !d.WALArchiverUnknown() {
 			// Only a Cluster with a destination is evaluated: without one,
 			// WAL archiving has nowhere to go and the destination finding
@@ -132,15 +130,13 @@ func checkCNPGClusterPosture(tr *evalTracker, input *CheckInput) []Finding {
 			// isWALArchiver may still archive, so that Cluster isn't judged.
 			tr.record(checkCNPGNoWALArchiving, ns)
 			if !d.ArchivesWAL() {
-				emit(checkCNPGNoWALArchiving, "This PostgreSQL cluster has a backup destination, but CNPG archives no WAL for it, so there is no point-in-time recovery, "+
-					"and an online backup may not be restorable at all: restoring one needs the WAL written while it ran. "+
-					"WAL shipped by a tool outside CNPG isn't visible here; this reports what CNPG is configured to do.")
+				emit(checkCNPGNoWALArchiving, "Backup destination is configured without CNPG WAL archiving: point-in-time recovery is unavailable via CNPG and online CNPG backups may not be restorable (external WAL archiving is not visible here).")
 			}
 		}
 
 		tr.record(checkCNPGSingleInstance, ns)
 		if cnpgDesiredInstances(c) <= 1 {
-			emit(checkCNPGSingleInstance, "This PostgreSQL cluster runs one instance, so CNPG has no standby to fail over to: while its node or volume is down, the database is down.")
+			emit(checkCNPGSingleInstance, "Runs a single PostgreSQL instance, so CNPG has no standby for failover.")
 		}
 
 		tr.record(checkCNPGInTreeBackupDeprecated, ns)
@@ -148,8 +144,7 @@ func checkCNPGClusterPosture(tr *evalTracker, input *CheckInput) []Finding {
 		// plugin beside the in-tree block only when it isn't marked
 		// isWALArchiver, so the in-tree block stays the designated archiver.
 		if d.InTreeDestination != "" {
-			emit(checkCNPGInTreeBackupDeprecated, "This PostgreSQL cluster is configured with CNPG's in-tree spec.backup.barmanObjectStore, which CNPG deprecated in 1.26 in favour of the barman-cloud plugin and plans to remove. "+
-				"Its backups keep running for now; this reports the configuration, not a failure.")
+			emit(checkCNPGInTreeBackupDeprecated, "Uses deprecated spec.backup.barmanObjectStore (deprecated in CNPG 1.26); migrate to the barman-cloud plugin. The deprecated integration remains supported for now.")
 		}
 	}
 	return findings
@@ -170,6 +165,6 @@ func cnpgDesiredInstances(c *unstructured.Unstructured) int64 {
 }
 
 func hasBarmanPlugin(d cnpg.BackupDeclaration) bool {
-	_, present := d.BarmanPlugin()
-	return present
+	p, present := d.BarmanPlugin()
+	return present && p.ObjectStore != ""
 }
