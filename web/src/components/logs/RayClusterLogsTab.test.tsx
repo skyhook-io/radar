@@ -148,9 +148,10 @@ describe('RayClusterLogsTab', () => {
     expect(html).toContain('2 more notes: Pod list not refreshed, Pod list capped')
     expect(html).toContain('Cluster connection changed')
     expect(html).toContain('Showing the 2 least healthy of 250 Pods')
+    expect(html).not.toContain('with a Logs button on each Pod')
   })
 
-  it('keeps recorded-Pod provenance visible in the primary banner when logs are denied', () => {
+  it('keeps recorded-Pod provenance visible in the primary banner when logs are denied, and does not claim recorded Pods when none exist', () => {
     state.canViewLogs = false
     state.query = { error: new ApiError('Reading RayCluster Pods requires get rayclusters and list pods', 403), data: owned }
     const deniedBoth = render()
@@ -159,6 +160,12 @@ describe('RayClusterLogsTab', () => {
     expect(deniedBoth).not.toContain('see which exist')
     expect(deniedBoth).toContain('1 more note: Current Pods unavailable')
     expect(deniedBoth).toContain('requires get rayclusters and list pods')
+
+    const deniedEmptyHistory = renderToStaticMarkup(
+      <RayClusterLogsTab namespace="ml" name="cluster" uid="uid-1" suspendRequested={false} rootLoading={false} rootError={null} historyPods={[]} selectedPod={null} onSelectPod={() => {}} />,
+    )
+    expect(deniedEmptyHistory).toContain('Could not read current Pods for this RayCluster.')
+    expect(deniedEmptyHistory).not.toContain('Showing Pods Radar has recorded')
 
     state.support = 'unsupported'
     const deniedUnsupported = render()

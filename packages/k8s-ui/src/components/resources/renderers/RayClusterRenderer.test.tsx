@@ -9,11 +9,13 @@ const root = { apiVersion: 'ray.io/v1', kind: 'RayCluster', metadata: { name: 'c
 describe('RayCluster detail evidence boundaries', () => {
   it('renders reconciled zeros, declared configuration and in-tree autoscaling without healthy-state disclaimer walls', () => {
     const html = renderToStaticMarkup(<RayClusterRenderer data={root} />)
-    for (const text of ['Runtime Health', 'ready workers', 'In-tree Autoscaling', 'Disabled', 'Declared replicas', 'zero', 'Hosts per Replica', 'aria-label="About worker counts"', 'aria-label="About running workers"']) expect(html).toContain(text)
-    for (const removed of ['Running does not mean ready', 'Observed generation is not reported', 'initial provisioning', 'Declared sizing']) expect(html).not.toContain(removed)
+    for (const text of ['Runtime Health', 'ready workers', 'In-tree Autoscaling', 'Disabled', 'Declared replicas', 'zero', 'Hosts per Replica', 'role="img"', 'aria-label="About worker counts"', 'aria-label="About running workers"', 'aria-label="About hosts per replica"']) expect(html).toContain(text)
+    for (const removed of ['Running does not mean ready', 'Observed generation is not reported', 'initial provisioning', 'Declared sizing', 'Status freshness unknown']) expect(html).not.toContain(removed)
     expect(rayClusterConditionTone({ type: 'RayClusterProvisioned', status: 'True' })).toBe('unknown')
     const autoscale = renderToStaticMarkup(<RayClusterRenderer data={{ ...root, spec: { ...root.spec, enableInTreeAutoscaling: true } }} />)
     expect(autoscale).toContain('Enabled')
+    const missingObservedGen = renderToStaticMarkup(<RayClusterRenderer data={{ ...root, status: { conditions: [{ type: 'HeadPodReady', status: 'True' }] } }} />)
+    expect(missingObservedGen).toContain('Status freshness unknown')
   })
   it('does not show cached Pod evidence as current when a refresh failed', () => {
     const html = renderToStaticMarkup(<RayClusterRenderer data={root} onSelectPods={() => {}} podsError="Access denied" podEvidence={{ pods: [{ name: 'STALE-POD', ready: true, containers: [] }], total: 1, truncated: false }} />)

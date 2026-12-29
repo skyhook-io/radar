@@ -27,11 +27,16 @@ describe('Strimzi snapshot parity with canonical Issues', () => {
     expect(html).not.toContain('condition-trace-sentinel')
     expect(html).toContain('Message hidden in summary view to avoid exposing config')
     expect(html).toContain('status.conditions in YAML')
-    // Top degraded AlertBanner already tells the user where to inspect failure details;
-    // don't duplicate the footnote underneath tasks when the banner is shown.
-    expect(html).not.toContain('Inspect task traces in YAML and worker Pod logs via KafkaConnect.')
+    // Failed tasks keep the task-trace + KafkaConnect pointer in the degraded banner once (not duplicated).
+    expect(html.match(/Inspect task traces in YAML and worker Pod logs via KafkaConnect\./g)).toHaveLength(1)
     const withIssuesShown = renderToStaticMarkup(<OperationalIssuesShownContext.Provider value={true}><StrimziConnectorRenderer data={data} /></OperationalIssuesShownContext.Provider>)
-    expect(withIssuesShown).toContain('Inspect task traces in YAML and worker Pod logs via KafkaConnect.')
+    expect(withIssuesShown.match(/Inspect task traces in YAML and worker Pod logs via KafkaConnect\./g)).toHaveLength(1)
+    // Plain NotReady config rejection (no failed connector/tasks) points to conditions & operator logs, not task traces.
+    const configRejected = structuredClone(cases[0].resource) as any
+    configRejected.status.conditions = [{ type: 'NotReady', status: 'True', reason: 'InvalidConfig' }]
+    const configHtml = renderToStaticMarkup(<StrimziConnectorRenderer data={configRejected} />)
+    expect(configHtml).toContain('Inspect status.conditions in YAML and operator logs.')
+    expect(configHtml).not.toContain('Inspect task traces in YAML')
   })
   it('omits healthy-state epistemic disclaimers and failure pointers on healthy connectors', () => {
     const data = structuredClone(cases[0].resource) as any

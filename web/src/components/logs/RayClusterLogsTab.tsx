@@ -77,7 +77,9 @@ export function RayClusterLogsTab({
     ? {
         variant: 'warning',
         title: 'Current Pods unavailable',
-        summary: 'Showing Pods Radar has recorded for this RayCluster, which can include deleted ones.',
+        summary: historyPods.length > 0
+          ? 'Showing Pods Radar has recorded for this RayCluster, which can include deleted ones.'
+          : 'Could not read current Pods for this RayCluster.',
         detail: reason ? sentence(reason) : undefined,
       }
     : !owned && unsupported && historyPods.length > 0
@@ -98,7 +100,7 @@ export function RayClusterLogsTab({
   const capNotice = owned?.truncated
     ? {
         title: 'Pod list capped',
-        message: `Showing the ${owned.pods.length} least healthy of ${owned.total} Pods. Runtime Pods on Overview can narrow to the head or one worker group (each view is capped at 200), with a Logs button on each Pod.`,
+        message: `Showing the ${owned.pods.length} least healthy of ${owned.total} Pods. Runtime Pods on Overview can narrow to the head or one worker group (each view is capped at 200)${logsDenied ? '.' : ', with a Logs button on each Pod.'}`,
       }
     : undefined
 

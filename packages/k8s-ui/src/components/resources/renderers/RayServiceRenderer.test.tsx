@@ -9,8 +9,9 @@ const render = (data: any) => renderToStaticMarkup(<RayServiceRenderer data={dat
 describe('RayService detail', () => {
   it('keeps proxy readiness, upgrade and rollback independent', () => {
     const html = render(root({ conditions: [condition('Ready'), condition('UpgradeInProgress'), condition('RollbackInProgress')], numServeEndpoints: 2 }))
-    for (const text of ['Proxy Readiness', 'Ready', 'UpgradeInProgress', 'RollbackInProgress', 'Reported Serve Endpoints', 'aria-label="About proxy readiness"', 'aria-label="About Serve endpoint count"']) expect(html).toContain(text)
+    for (const text of ['Proxy Readiness', 'Ready', 'UpgradeInProgress', 'RollbackInProgress', 'Reported Serve Endpoints', 'role="img"', 'aria-label="About proxy readiness"', 'aria-label="About Serve endpoint count"', 'aria-label="About suspension"']) expect(html).toContain(text)
     expect(html).not.toContain('not that every application')
+    expect(html).not.toContain('Status freshness unknown')
   })
   it('shows suspension intent separately from acknowledgement and retains observed teardown after intent changes', () => {
     expect(render(root({}, { suspend: true }))).toContain('Suspension Requested')
@@ -25,6 +26,7 @@ describe('RayService detail', () => {
     expect(html).not.toContain('Applications (0)')
     expect(html.match(/Serve Target Capacity/g)).toHaveLength(1)
     expect(html.match(/Configured Traffic Share/g)).toHaveLength(1)
+    expect(html).toContain('aria-label="About target capacity"')
     expect(html).toContain('aria-label="About configured traffic share"')
   })
   it('supports traffic-only incremental observations and strategy None without inventing pending slots', () => {
@@ -53,6 +55,9 @@ describe('RayService detail', () => {
     expect(missingObs).not.toContain('Observed generation differs')
     expect(missingObs).not.toContain('(stale)')
     expect(missingObs).not.toContain('not reported an observed generation')
+    expect(missingObs).not.toContain('Status freshness unknown')
+    const missingObsReady = render(root({ observedGeneration: undefined, conditions: [condition('Ready')] }))
+    expect(missingObsReady).toContain('Status freshness unknown')
     expect(render(root({ conditions: [condition('Ready', 'True', { observedGeneration: 2 })] }))).not.toContain('(stale)')
     expect(rayServiceConditionTone(condition('Ready', 'True', { observedGeneration: 2 }))).toBe('ok')
     for (const entry of [condition('Suspending'), condition('Ready', 'False', { reason: 'ValidationFailed' }), condition('Ready', 'False', { reason: 'InitializingTimeout' })]) {

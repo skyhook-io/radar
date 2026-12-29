@@ -71,12 +71,14 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
   const status = data.status ?? {}
   const conditions = status.conditions ?? []
   const generation = data.metadata?.generation
+  const hasObservedGeneration = status.observedGeneration != null
   const suspended = data.spec?.suspend === true && conditions.some((condition: any) => condition.type === 'Suspended' && condition.status === 'True')
   const behind = isRayObservationStale(generation, status.observedGeneration)
   const ready = conditions.find((condition: any) => condition.type === 'Ready')
   const readyStale = isRayServiceConditionStale(data, ready)
   const readyLabel = ready?.status === 'True' ? 'Ready' : ready?.status === 'False' ? 'Not ready' : ready ? 'Unknown' : 'Not reported'
   const slots = (['active', 'pending'] as const).filter(slot => status[`${slot}ServiceStatus`]?.rayClusterName)
+  const hasPositiveObservation = ready?.status === 'True' || (status.numServeEndpoints != null && status.numServeEndpoints > 0) || slots.length > 0 || conditions.some((condition: any) => condition.type === 'Suspended' && condition.status === 'True')
   return <>
     {behind && !suspended && <AlertBanner variant="info" title="Observed generation differs" message={`Specification generation ${generation}; controller reports observed generation ${status.observedGeneration}. KubeRay can retain this value during suspension or terminal failure; conditions below preserve its reported state.`} />}
     {behind && suspended && <p className="mb-3 text-sm text-theme-text-secondary">Reconciliation is paused while suspended; the controller may retain an earlier observed generation.</p>}
@@ -87,9 +89,9 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
             <span className="inline-flex items-center gap-1">
               <span>Proxy Readiness</span>
               <Tooltip content="Ready means Serve proxy endpoints are reported. Individual applications may still be deploying or failing." delay={150}>
-                <button type="button" className="inline-flex rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About proxy readiness">
+                <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About proxy readiness">
                   <Info className="h-3 w-3" aria-hidden="true" />
-                </button>
+                </span>
               </Tooltip>
             </span>
           }
@@ -102,19 +104,40 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
               <span className="inline-flex items-center gap-1">
                 <span>Reported Serve Endpoints</span>
                 <Tooltip content="Counts span active and pending revisions." delay={150}>
-                  <button type="button" className="inline-flex rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About Serve endpoint count">
+                  <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About Serve endpoint count">
                     <Info className="h-3 w-3" aria-hidden="true" />
-                  </button>
+                  </span>
                 </Tooltip>
               </span>
             }
             value={status.numServeEndpoints}
           />
         )}
-        <Property label="Suspension Requested" value={data.spec?.suspend === true ? 'Yes' : 'No'} />
+        <Property
+          label={
+            <span className="inline-flex items-center gap-1">
+              <span>Suspension Requested</span>
+              <Tooltip content="Suspension is complete only when the controller reports Suspended." delay={150}>
+                <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About suspension">
+                  <Info className="h-3 w-3" aria-hidden="true" />
+                </span>
+              </Tooltip>
+            </span>
+          }
+          value={data.spec?.suspend === true ? 'Yes' : 'No'}
+        />
         <Property label="Declared Upgrade Strategy" value={data.spec?.upgradeStrategy?.type || 'Not specified'} />
         {conditions.filter((condition: any) => ['UpgradeInProgress', 'RollbackInProgress', 'Suspending', 'Suspended'].includes(condition.type) && condition.status === 'True').map((condition: any) => <Property key={condition.type} label={condition.type} value={<Badge severity={isRayServiceConditionStale(data, condition) ? 'neutral' : condition.type === 'Suspended' ? 'info' : 'warning'}>{condition.reason || 'True'}{isRayServiceConditionStale(data, condition) ? ' (stale)' : ''}</Badge>} />)}
       </PropertyList>
+      {!behind && !hasObservedGeneration && hasPositiveObservation && (
+        <div className="mt-2">
+          <Tooltip content="Controller did not report observedGeneration, so status cannot be verified against the current spec." delay={150}>
+            <span tabIndex={0} className="inline-flex cursor-help rounded focus:outline-none focus:ring-1 focus:ring-accent">
+              <Badge severity="neutral" size="sm">Status freshness unknown</Badge>
+            </span>
+          </Tooltip>
+        </div>
+      )}
       {ready?.message && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-theme-text-secondary">{ready.message}</p>}
     </Section>
     {slots.length === 0 && <Section title="Runtime Revisions" icon={GitBranch} defaultExpanded><p className="text-sm text-theme-text-secondary">No named runtime revision is reported.</p></Section>}
@@ -125,16 +148,30 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
         {runtimeEvidence?.[role] ?? <p className="mt-2 text-sm text-theme-text-secondary">Open the RayCluster for its directly observed runtime status.</p>}
         {(slot.targetCapacity != null || slot.trafficRoutedPercent != null) && <div className="mt-3">
           <PropertyList>
-            {slot.targetCapacity != null && <Property label="Serve Target Capacity" value={`${slot.targetCapacity}%`} />}
+            {slot.targetCapacity != null && (
+              <Property
+                label={
+                  <span className="inline-flex items-center gap-1">
+                    <span>Serve Target Capacity</span>
+                    <Tooltip content="Scales Serve replica targets." delay={150}>
+                      <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About target capacity">
+                        <Info className="h-3 w-3" aria-hidden="true" />
+                      </span>
+                    </Tooltip>
+                  </span>
+                }
+                value={`${slot.targetCapacity}%`}
+              />
+            )}
             {slot.trafficRoutedPercent != null && (
               <Property
                 label={
                   <span className="inline-flex items-center gap-1">
                     <span>Configured Traffic Share</span>
                     <Tooltip content="Configured route weight across revisions, not measured requests." delay={150}>
-                      <button type="button" className="inline-flex rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About configured traffic share">
+                      <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About configured traffic share">
                         <Info className="h-3 w-3" aria-hidden="true" />
-                      </button>
+                      </span>
                     </Tooltip>
                   </span>
                 }

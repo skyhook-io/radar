@@ -18,8 +18,11 @@ export function StrimziConnectorRenderer({ data, onNavigate }: { data: any; onNa
   const tasks: any[] = Array.isArray(runtime.tasks) ? [...runtime.tasks].sort((a, b) => (a?.state === 'FAILED' ? 0 : a?.state === 'RUNNING' ? 2 : 1) - (b?.state === 'FAILED' ? 0 : b?.state === 'RUNNING' ? 2 : 1)) : []
   const cluster = data.metadata?.labels?.['strimzi.io/cluster']
   const historical = !state.snapshotCurrent
-  const hasFailure = state.level === 'degraded' || runtime.connector?.state === 'FAILED' || tasks.some(task => task?.state === 'FAILED')
+  const hasRuntimeFailure = runtime.connector?.state === 'FAILED' || tasks.some(task => task?.state === 'FAILED')
   const showDegradedBanner = !operationalIssuesShown && state.level === 'degraded'
+  const degradedBannerMessage = hasRuntimeFailure
+    ? 'Strimzi reports a failure in this operator snapshot. Inspect task traces in YAML and worker Pod logs via KafkaConnect.'
+    : 'Strimzi reports a failure in this operator snapshot. Inspect status.conditions in YAML and operator logs.'
   return <>
     <Section title="Connector" defaultExpanded>
       <PropertyList>
@@ -29,7 +32,7 @@ export function StrimziConnectorRenderer({ data, onNavigate }: { data: any; onNa
         <Property label="Desired state" value={spec.state ?? (data.apiVersion === 'kafka.strimzi.io/v1beta2' && spec.pause === true ? 'paused (spec.pause)' : 'running (default)')} />
         <Property label="Maximum tasks" value={spec.tasksMax ?? 'Not specified'} />
       </PropertyList>
-      {showDegradedBanner && <AlertBanner variant="warning" title={state.text} message="Strimzi reports a failure in this operator snapshot. Inspect task states, condition details in YAML, and worker logs." />}
+      {showDegradedBanner && <AlertBanner variant="warning" title={state.text} message={degradedBannerMessage} />}
     </Section>
     <Section title="Reported Runtime" defaultExpanded>
       {historical && <p className="mb-3 text-xs text-theme-text-secondary">Historical or unassessed status — runtime state may be out of date.</p>}
@@ -46,7 +49,7 @@ export function StrimziConnectorRenderer({ data, onNavigate }: { data: any; onNa
         {tasks.length > 5 && <button type="button" className="mt-2 text-sm text-accent-text hover:underline" onClick={() => setShowAll(!showAll)}>{showAll ? 'Show fewer tasks' : `Show ${Math.min(tasks.length, 100)} tasks`}</button>}
         {tasks.length > 100 && <p className="mt-2 text-xs text-theme-text-secondary">Task preview is limited to 100 of {tasks.length}. Inspect YAML for the full reported list.</p>}
       </>}
-      {hasFailure && !showDegradedBanner && <p className="mt-3 text-xs text-theme-text-tertiary">Inspect task traces in YAML and worker Pod logs via KafkaConnect.</p>}
+      {hasRuntimeFailure && !showDegradedBanner && <p className="mt-3 text-xs text-theme-text-tertiary">Inspect task traces in YAML and worker Pod logs via KafkaConnect.</p>}
     </Section>
     {(spec.autoRestart || status.autoRestart) && <Section title="Automatic Restart" defaultExpanded>
       <PropertyList>

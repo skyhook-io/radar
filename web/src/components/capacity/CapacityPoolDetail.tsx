@@ -576,9 +576,9 @@ function PoolSummaryTab({
           >
             <p className="pt-2 text-[11px] leading-relaxed text-theme-text-tertiary">
               Sources: NodePool spec/status · node allocatable · pod list
-              requests · metrics API. Unallocated is aggregate subtraction
-              across nodes, <b>not bin-packed</b>, so headroom here may be
-              fragmented across nodes. Certainty glyphs:{" "}
+              requests · metrics API. Unallocated capacity is summed across
+              nodes, <b>not bin-packed</b>. A Pod may still be too large to fit
+              on any one node. Certainty glyphs:{" "}
               <span className="font-mono">=</span> exact ·{" "}
               <span className="font-mono">≥</span> lower bound ·{" "}
               <span className="font-mono">≤</span> upper bound (a difference

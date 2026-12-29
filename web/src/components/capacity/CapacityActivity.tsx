@@ -604,10 +604,7 @@ function ActivityEpisodeCard({
             ))}
             {episode.primaryReasonCode && (
               <WithTooltip tip={`Reason code: ${episode.primaryReasonCode}`}>
-                <span
-                  tabIndex={0}
-                  className="cursor-help rounded text-[11px] text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent"
-                >
+                <span className="cursor-help text-[11px] text-theme-text-tertiary">
                   Reason: {activityReasonLabel(episode.primaryReasonCode)}
                 </span>
               </WithTooltip>

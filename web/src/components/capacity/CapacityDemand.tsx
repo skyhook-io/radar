@@ -374,19 +374,18 @@ export function CapacityDemand({
           {poolFilter && (
             <WithTooltip tip="Showing this NodePool's evaluation perspective — states and counts stay fleet-wide.">
               <CapacityFilterChip
-                label={`Evaluating against: ${poolFilter}`}
+                label={`NodePool: ${poolFilter}`}
                 onRemove={clearPoolFilter}
               />
             </WithTooltip>
           )}
           {poolFilter && subjectScoped ? (
             <span className="text-xs text-theme-text-tertiary">
-              Evaluating {poolFilter} only · state counts reflect all observed
-              demand and NodePools.
+              State counts reflect all observed demand and NodePools.
             </span>
           ) : poolFilter ? (
             <span className="text-xs text-theme-text-tertiary">
-              Evaluating {poolFilter} only · state counts reflect all NodePools.
+              State counts reflect all NodePools.
             </span>
           ) : subjectScoped ? (
             <span className="text-xs text-theme-text-tertiary">
@@ -410,8 +409,33 @@ export function CapacityDemand({
           ))}
         </div>
       ) : coverageHasObservations(response.coverage.pods) ? (
-        subjectScoped ? (
-          stateFilter ? (
+        podFilter ? (
+          <InlineEmpty
+            title="No matching demand found for this pod link"
+            detail="The pod may have been scheduled, replaced, or removed. Its workload may still have other pending pods."
+            action={
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {stateFilter && (
+                  <LinkButton onClick={() => changeFilter(undefined)}>
+                    Clear state filter
+                  </LinkButton>
+                )}
+                <LinkButton onClick={clearPodFilter}>Show all demand</LinkButton>
+              </div>
+            }
+          />
+        ) : ownerFilter ? (
+          stateFilter && countsAreLowerBound ? (
+            <InlineEmpty
+              title={`No ${demandStateLabel(stateFilter).toLowerCase()} demand observed for ${subjectFilterLabel}`}
+              detail={`No ${demandStateLabel(stateFilter).toLowerCase()} demand observed for ${subjectFilterLabel} in the namespaces you can read.`}
+              action={
+                <LinkButton onClick={() => changeFilter(undefined)}>
+                  Clear state filter
+                </LinkButton>
+              }
+            />
+          ) : stateFilter ? (
             <InlineEmpty
               title={`No ${demandStateLabel(stateFilter).toLowerCase()} demand for ${subjectFilterLabel}`}
               detail={`No ${demandStateLabel(stateFilter).toLowerCase()} demand for ${subjectFilterLabel}. It may be pending in another state.`}
@@ -426,34 +450,32 @@ export function CapacityDemand({
               title={`No pending demand observed for ${subjectFilterLabel}`}
               detail={`No pending demand observed for ${subjectFilterLabel} in the namespaces you can read.`}
             />
-          ) : podFilter ? (
-            <InlineEmpty
-              title={`No pending demand for ${subjectFilterLabel}`}
-              detail={`No matching pending demand found for ${subjectFilterLabel}.`}
-            />
           ) : (
             <InlineEmpty
               title={`No pending demand for ${subjectFilterLabel}`}
               detail="Its pods may have scheduled or been removed since this link was created."
             />
           )
+        ) : stateFilter && countsAreLowerBound ? (
+          <InlineEmpty
+            title={`No groups observed in “${demandStateLabel(stateFilter)}”`}
+            detail="No groups in this state were observed in the namespaces you can read — pending demand may exist in other states or unread namespaces."
+          />
+        ) : stateFilter ? (
+          <InlineEmpty
+            title={`No groups in “${demandStateLabel(stateFilter)}”`}
+            detail="Pending demand, if any, is in other states — the pills above carry the counts."
+          />
+        ) : countsAreLowerBound ? (
+          <InlineEmpty
+            title="No pending demand observed"
+            detail="Nothing is pending in the namespaces you can read — pods outside them are not visible here."
+          />
         ) : (
-          stateFilter ? (
-            <InlineEmpty
-              title={`No groups in “${demandStateLabel(stateFilter)}”`}
-              detail="Pending demand, if any, is in other states — the pills above carry the counts."
-            />
-          ) : countsAreLowerBound ? (
-            <InlineEmpty
-              title="No pending demand observed"
-              detail="Nothing is pending in the namespaces you can read — pods outside them are not visible here."
-            />
-          ) : (
-            <InlineEmpty
-              title="Nothing is pending"
-              detail="Every pod the scheduler knows about is placed."
-            />
-          )
+          <InlineEmpty
+            title="Nothing is pending"
+            detail="Every pod the scheduler knows about is placed."
+          />
         )
       ) : (
         <InlineEmpty
@@ -594,7 +616,7 @@ function DemandGroupCard({
         </div>
       </button>
 
-      <Collapse open={expanded}>
+      <Collapse open={expanded} mountLazily>
         <div className="border-t border-theme-border">
           <div className="px-4 pt-3 text-xs text-theme-text-tertiary">
             Pools:{" "}
@@ -907,7 +929,7 @@ function PoolEvaluationCard({
           {evaluation.evidenceMeta.truncated ? " · truncated" : ""}
         </span>
       </button>
-      <Collapse open={expanded}>
+      <Collapse open={expanded} mountLazily>
         <div className="border-t border-theme-border">
           {evaluation.evidence.length > 0 ||
           evaluation.unknownPredicates.length > 0 ? (

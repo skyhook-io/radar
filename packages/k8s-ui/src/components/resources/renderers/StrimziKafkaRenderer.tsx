@@ -132,9 +132,9 @@ export function StrimziKafkaNodePoolRenderer({ data, onNavigate }: { data: any; 
             <span className="inline-flex items-center gap-1">
               <span>Replicas (assigned / desired)</span>
               <Tooltip content="Node IDs Strimzi assigned to this pool, not the number of running broker Pods." delay={150}>
-                <button type="button" className="inline-flex rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About assigned replicas">
+                <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About assigned replicas">
                   <Info className="h-3 w-3" aria-hidden="true" />
-                </button>
+                </span>
               </Tooltip>
             </span>
           }
