@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -66,9 +65,6 @@ func sveltosDiagnosis(ctx context.Context, in diagnoseInput) (getResourceInput, 
 		group = "cluster.x-k8s.io"
 	}
 
-	if in.Target != "" && kind != "Profile" && kind != "ClusterProfile" {
-		return getResourceInput{}, false, fmt.Errorf("target requires a Sveltos Profile or ClusterProfile")
-	}
 	if kind == "" {
 		return getResourceInput{}, false, nil
 	}
@@ -79,21 +75,7 @@ func sveltosDiagnosis(ctx context.Context, in diagnoseInput) (getResourceInput, 
 		return getResourceInput{}, false, fmt.Errorf("diagnose does not support %s in group %q. Use get_resource instead", kind, in.Group)
 	}
 	if (in.Namespace == "") != (kind == "ClusterProfile") {
-		return getResourceInput{}, false, fmt.Errorf("supply namespace for namespaced resources and omit it for ClusterProfile")
-	}
-	var target resourceid.Ref
-	if in.Target != "" {
-		parts := strings.Split(in.Target, "/")
-		if len(parts) != 3 || (parts[0] != "Cluster" && parts[0] != "SveltosCluster") || parts[1] == "" || parts[2] == "" {
-			return getResourceInput{}, false, fmt.Errorf("use target SveltosCluster/namespace/name or Cluster/namespace/name")
-		}
-		if kind == "Profile" && parts[1] != in.Namespace {
-			return getResourceInput{}, false, fmt.Errorf("a Profile can only select clusters in its namespace")
-		}
-		target = resourceid.NewRef(sveltos.ClusterGroup, parts[0], parts[1], parts[2])
-		if parts[0] == "Cluster" {
-			target.Group = "cluster.x-k8s.io"
-		}
+		return getResourceInput{}, false, fmt.Errorf("supply namespace for namespaced resources and use an empty namespace for ClusterProfile")
 	}
 	if kind == "Cluster" {
 		if _, ok := k8s.BoundOrCurrent(ctx).ServedGVR(sveltos.ClusterGroup, "sveltosclusters"); !ok {
@@ -103,7 +85,7 @@ func sveltosDiagnosis(ctx context.Context, in diagnoseInput) (getResourceInput, 
 	if in.Name == "" {
 		return getResourceInput{}, false, fmt.Errorf("name is required")
 	}
-	return getResourceInput{Kind: kind, Group: group, Name: in.Name, Namespace: in.Namespace, Include: "issues", sveltosDiagnostic: true, sveltosTarget: target}, true, nil
+	return getResourceInput{Kind: kind, Group: group, Name: in.Name, Namespace: in.Namespace, Include: "issues", sveltosDiagnostic: true}, true, nil
 }
 
 const maxDeliveryRows = 25
@@ -123,7 +105,7 @@ type sveltosDelivery struct {
 	JoiningOmitted     int `json:"joiningOmitted,omitempty"`
 }
 
-func sveltosContext(ctx context.Context, cache *k8s.ResourceCache, page *unstructured.Unstructured, rc *resourcecontext.ResourceContext, diagnostic bool, target resourceid.Ref) any {
+func sveltosContext(ctx context.Context, cache *k8s.ResourceCache, page *unstructured.Unstructured, rc *resourcecontext.ResourceContext, diagnostic bool) any {
 	switch page.GetKind() {
 	case "Profile", "ClusterProfile", "SveltosCluster", "Cluster", "ClusterSummary":
 	default:
@@ -151,26 +133,12 @@ func sveltosContext(ctx context.Context, cache *k8s.ResourceCache, page *unstruc
 		return deliveryContext(rc, d)
 	}
 	data := readSveltos(ctx, cache, []*unstructured.Unstructured{page}, true)
-	results := data.ResultsForTarget(page, target)
+	results := data.Results(page)
 	var counts map[string]int
 	if !results.Unavailable || len(results.Rows) > 0 {
 		counts, _ = results.Rollup()
 	}
 	delivery := sveltosDelivery{Results: results, State: facts.State, Counts: counts}
-	if target.Name != "" {
-		delivery.Rows = slices.DeleteFunc(delivery.Rows, func(row sveltos.Result) bool { return row.Target != target })
-		delivery.NotMatching = slices.DeleteFunc(delivery.NotMatching, func(row sveltos.NonMatch) bool { return row.Target != target })
-		if len(delivery.Rows)+len(delivery.NotMatching) == 0 {
-			switch {
-			case page.GetDeletionTimestamp() != nil:
-				delivery.Explanation = "The profile is being deleted. Sveltos has stopped selecting clusters."
-			case pinExcludesVisible(ctx, []string{target.Namespace}):
-				delivery.Explanation = "The target is outside Radar’s namespace scope."
-			default:
-				delivery.Explanation = "Radar couldn’t find " + target.Kind + "/" + target.Namespace + "/" + target.Name + " in the clusters it could read. Check the kind, namespace, name and access."
-			}
-		}
-	}
 	delivery.ResumeNote = resumeNote(delivery.Resume)
 	if diagnostic {
 		if len(delivery.Rows) > 0 && delivery.Rows[0].State == "No access" {
@@ -191,7 +159,7 @@ func sveltosContext(ctx context.Context, cache *k8s.ResourceCache, page *unstruc
 				wanted[*row.ClusterSummary] = row
 			} else if row.HasDeliveryProblem() {
 				if delivery.DetailOmitted == 0 {
-					firstOmitted = row.Target
+					firstOmitted = *row.ClusterSummary
 				}
 				delivery.DetailOmitted++
 			}
@@ -207,11 +175,7 @@ func sveltosContext(ctx context.Context, cache *k8s.ResourceCache, page *unstruc
 			}
 		}
 		if delivery.DetailOmitted > 0 {
-			next := "List ClusterSummaries and diagnose one by name."
-			if page.GetKind() == "Profile" || page.GetKind() == "ClusterProfile" {
-				next = "Check one cluster with target=" + firstOmitted.Kind + "/" + firstOmitted.Namespace + "/" + firstOmitted.Name + "."
-			}
-			delivery.Explanation = fmt.Sprintf("Radar omitted details for %d more failing or conflicting summaries. %s", delivery.DetailOmitted, next)
+			delivery.Explanation = fmt.Sprintf("Radar omitted details for %d more failing or conflicting summaries. Diagnose ClusterSummary %s/%s.", delivery.DetailOmitted, firstOmitted.Namespace, firstOmitted.Name)
 		}
 	}
 	delivery.limit()

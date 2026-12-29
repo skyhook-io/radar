@@ -803,7 +803,7 @@ func TestSveltosApplyEvidence(t *testing.T) {
 		{"repeat", `{"status":"ok","outcome":"noop","noChange":true}`, ApplyMutationFailed},
 		{"apply", `{"status":"ok","outcome":"applied"}`, ApplyMutationConfirmed},
 	} {
-		tracker.observe(StreamEvent{Type: "step", Step: &StepInfo{ID: step.id, Tool: "manage_gitops", Summary: `{"tool":"sveltos","action":"pause"}`, Status: "done", IsError: boolPointer(false), Result: step.result}})
+		tracker.observe(StreamEvent{Type: "step", Step: &StepInfo{ID: step.id, Tool: "manage_sveltos", Summary: `{"action":"pause"}`, Status: "done", IsError: boolPointer(false), Result: step.result}})
 		if got := tracker.outcome(ExecutionProfileSafeguarded); got != step.want {
 			t.Fatalf("%s: got %s, want %s", step.id, got, step.want)
 		}

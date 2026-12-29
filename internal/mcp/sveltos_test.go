@@ -51,7 +51,7 @@ func TestSveltosActions(t *testing.T) {
 			t.Cleanup(func() { k8s.ForceNamespaceScope = false; k8s.SetFallbackNamespace("") })
 			k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
 			if ns != "" {
-				_, _, err := handleManageGitOps(context.WithValue(context.Background(), runtimeLocalCallerKey{}, true), nil, manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: kind, Namespace: "beta", Name: "base"})
+				_, _, err := handleManageSveltos(context.WithValue(context.Background(), runtimeLocalCallerKey{}, true), nil, manageSveltosInput{Action: "pause", Kind: kind, Namespace: "beta", Name: "base"})
 				if err == nil || !strings.Contains(err.Error(), "scope") {
 					t.Fatal(err)
 				}
@@ -59,7 +59,7 @@ func TestSveltosActions(t *testing.T) {
 			limited := withRestrictedUser(t, "reader", []string{"alpha"})
 			if ns != "" {
 				preview := true
-				_, _, err := handleManageGitOps(limited, nil, manageGitOpsInput{Tool: "sveltos", Action: "pause", Kind: kind, Namespace: "beta", Name: "base", DryRun: &preview})
+				_, _, err := handleManageSveltos(limited, nil, manageSveltosInput{Action: "pause", Kind: kind, Namespace: "beta", Name: "base", DryRun: &preview})
 				if err == nil || strings.Contains(err.Error(), "scope") {
 					t.Fatalf("pin exposed to denied caller: %v", err)
 				}
@@ -85,7 +85,7 @@ func TestSveltosActions(t *testing.T) {
 			})})
 			t.Cleanup(func() { k8s.SetTestConfig(previous) })
 			for _, action := range []string{"pause", "resume"} {
-				in := manageGitOpsInput{Tool: "sveltos", Kind: kind, Namespace: ns, Name: "base", Action: action}
+				in := manageSveltosInput{Kind: kind, Namespace: ns, Name: "base", Action: action}
 				if action == "resume" {
 					in.Kind = strings.ToLower(kind) + "s"
 				}
@@ -94,10 +94,10 @@ func TestSveltosActions(t *testing.T) {
 				preview := true
 				in.DryRun = &preview
 				tunnel := server.WithWorkloadSourcePolicy(ctx, server.WorkloadSourcePolicy{RequiresIdentity: true})
-				if _, _, err := handleManageGitOps(tunnel, nil, in); err == nil || !strings.Contains(err.Error(), "identity") {
+				if _, _, err := handleManageSveltos(tunnel, nil, in); err == nil || !strings.Contains(err.Error(), "identity") {
 					t.Fatalf("unsigned request: %v", err)
 				}
-				dry, _, err := handleManageGitOps(ctx, nil, in)
+				dry, _, err := handleManageSveltos(ctx, nil, in)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -116,26 +116,26 @@ func TestSveltosActions(t *testing.T) {
 				}
 				in.DryRun = nil
 				if action == "resume" {
-					if _, _, err := handleManageGitOps(ctx, nil, in); err == nil || !strings.Contains(err.Error(), "previewDigest") {
+					if _, _, err := handleManageSveltos(ctx, nil, in); err == nil || !strings.Contains(err.Error(), "previewDigest") {
 						t.Fatalf("resumed without review: %v", err)
 					}
 					in.PreviewDigest = decodeToolResult(t, dry)["previewDigest"].(string)
 				}
 				k8s.SetTestAPIUnreachable(true)
-				_, _, offline := handleManageGitOps(ctx, nil, in)
+				_, _, offline := handleManageSveltos(ctx, nil, in)
 				k8s.SetTestAPIUnreachable(false)
 				if offline != k8s.ErrClusterUnreachable {
 					t.Fatalf("offline apply: %v", offline)
 				}
 				restore := k8s.SnapshotTestConnection()
 				retire.Store(true)
-				_, _, retired := handleManageGitOps(limited, nil, in)
+				_, _, retired := handleManageSveltos(limited, nil, in)
 				restore()
 				if retired == nil || !strings.Contains(retired.Error(), "connection changed") {
 					t.Fatalf("retired connection: %v", retired)
 				}
 				sent := patches.Load()
-				if _, _, err := handleManageGitOps(limited, nil, in); err == nil || patches.Load() != sent+1 {
+				if _, _, err := handleManageSveltos(limited, nil, in); err == nil || patches.Load() != sent+1 {
 					t.Fatalf("wanted patch denial, got %v", err)
 				}
 				if action == "resume" {
@@ -149,7 +149,7 @@ func TestSveltosActions(t *testing.T) {
 						if _, err := client.Resource(gvr).Namespace(ns).Update(ctx, changed, metav1.UpdateOptions{}); err != nil {
 							t.Fatal(err)
 						}
-						if _, _, err := handleManageGitOps(ctx, nil, in); err == nil || !strings.Contains(err.Error(), "changed") {
+						if _, _, err := handleManageSveltos(ctx, nil, in); err == nil || !strings.Contains(err.Error(), "changed") {
 							t.Fatalf("accepted stale %s: %v", field, err)
 						}
 						if _, err := client.Resource(gvr).Namespace(ns).Update(ctx, before, metav1.UpdateOptions{}); err != nil {
@@ -157,7 +157,7 @@ func TestSveltosActions(t *testing.T) {
 						}
 					}
 				}
-				result, _, err := handleManageGitOps(ctx, nil, in)
+				result, _, err := handleManageSveltos(ctx, nil, in)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -170,13 +170,13 @@ func TestSveltosActions(t *testing.T) {
 				}
 				in.PreviewDigest = ""
 				in.DryRun = &preview
-				dry, _, err = handleManageGitOps(ctx, nil, in)
+				dry, _, err = handleManageSveltos(ctx, nil, in)
 				if err != nil {
 					t.Fatal(err)
 				}
 				in.DryRun = nil
 				in.PreviewDigest = decodeToolResult(t, dry)["previewDigest"].(string)
-				noop, _, err := handleManageGitOps(ctx, nil, in)
+				noop, _, err := handleManageSveltos(ctx, nil, in)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -226,7 +226,7 @@ func TestSveltosInput(t *testing.T) {
 	for _, q := range []diagnoseCommonInput{
 		{Kind: "Cluster", Group: "postgresql.cnpg.io", Namespace: "db", Name: "store"},
 		{Kind: "Profile", Group: "kubeflow.org", Name: "alice"},
-		{Kind: "Profile", Name: "app", Target: "Cluster/team/east"},
+		{Kind: "Profile", Name: "app"},
 	} {
 		_, _, err := handleDiagnose(context.Background(), nil, diagnoseInput{diagnoseCommonInput: q})
 		if err == nil || q.Group != "" && !strings.Contains(err.Error(), "get_resource") || q.Group == "" && !strings.Contains(err.Error(), "namespace") {
@@ -317,13 +317,6 @@ func TestSveltosFleet(t *testing.T) {
 	if !strings.Contains(body, `"Failed":40`) || !strings.Contains(body, `"rowsOmitted":275`) || strings.Contains(body, "matchingClusters") {
 		t.Fatal("profile counts or truncation incorrect")
 	}
-	diagnose := func(target string) string {
-		r, _, err := handleDiagnose(ctx, nil, diagnoseInput{diagnoseCommonInput: diagnoseCommonInput{Kind: "ClusterProfile", Name: "base", Target: target}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return extractText(t, r)
-	}
 	down, _, err := handleListResources(ctx, nil, listResourcesInput{Kind: "sveltosclusters", Namespace: "other"})
 	if err != nil {
 		t.Fatal(err)
@@ -344,13 +337,14 @@ func TestSveltosFleet(t *testing.T) {
 	if !foundDown {
 		t.Fatal("missing down cluster")
 	}
-	diagnostic := diagnose("")
-	t.Log("diagnose", len(diagnostic))
-	if !strings.Contains(diagnostic, "admission denied") || !strings.Contains(diagnostic, "target=SveltosCluster/alpha/east-025") || !strings.Contains(diagnostic, `"detailOmitted":15`) || !strings.Contains(diagnostic, `"Failed":40`) || strings.Contains(diagnostic, "matchingClusters") || strings.Count(diagnostic, `"feature":"Resources"`) != 25 || len(diagnostic) > 30000 || len(body) > 15000 {
-		t.Fatal("fleet response lost evidence or exceeded budget")
+	reply, _, err := handleDiagnose(ctx, nil, diagnoseInput{diagnoseCommonInput: diagnoseCommonInput{Kind: "ClusterProfile", Name: "base"}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := diagnose("SveltosCluster/alpha/east-039"); !strings.Contains(got, "admission denied") || !strings.Contains(got, "base-east-039") || !strings.Contains(got, "managed by ClusterProfile checkout") || !strings.Contains(got, `"consecutiveFailures":4`) {
-		t.Fatal(got[max(0, len(got)-750):])
+	diagnostic := extractText(t, reply)
+	t.Log("diagnose", len(diagnostic))
+	if !strings.Contains(diagnostic, "admission denied") || !strings.Contains(diagnostic, "Diagnose ClusterSummary alpha/base-east-025") || !strings.Contains(diagnostic, `"detailOmitted":15`) || !strings.Contains(diagnostic, `"Failed":40`) || strings.Contains(diagnostic, "matchingClusters") || strings.Count(diagnostic, `"feature":"Resources"`) != 25 || len(diagnostic) > 30000 || len(body) > 15000 {
+		t.Fatal("fleet response lost evidence or exceeded budget")
 	}
 	for _, q := range []diagnoseCommonInput{{Kind: "ClusterSummary", Name: "base-east-039", Namespace: "alpha"}, {Kind: "SveltosCluster", Name: "east-039", Namespace: "alpha"}} {
 		r, _, err := handleDiagnose(ctx, nil, diagnoseInput{diagnoseCommonInput: q})
@@ -363,21 +357,8 @@ func TestSveltosFleet(t *testing.T) {
 			t.Fatal(answer)
 		}
 	}
-	if _, _, err := handleDiagnose(ctx, nil, diagnoseInput{diagnoseCommonInput: diagnoseCommonInput{Kind: "SveltosCluster", Namespace: "alpha", Name: "east-039", Target: "Cluster/alpha/east-039"}}); err == nil || !strings.Contains(err.Error(), "target") {
-		t.Fatalf("invalid target accepted: %v", err)
-	}
 	if _, _, err := handleDiagnose(ctx, nil, diagnoseInput{diagnoseCommonInput: diagnoseCommonInput{Kind: "Cluster", Namespace: "alpha", Name: "east-039"}}); err != nil {
 		t.Fatal(err)
-	}
-	for _, target := range []string{"Cluster/alpha/east-039", "SveltosCluster/other/missing-label-14"} {
-		answer := diagnose(target)
-
-		if !strings.Contains(answer, "notMatching") || !strings.Contains(answer, strings.Split(target, "/")[2]) || strings.Contains(answer, "base-east-039") {
-			t.Fatal(answer)
-		}
-	}
-	if got := diagnose("SveltosCluster/alpha/missing"); !strings.Contains(got, "couldn’t find") {
-		t.Fatal(got)
 	}
 	for _, kind := range []string{"clusterprofiles", "sveltosclusters", "clustersummaries"} {
 		r, _, err := handleListResources(ctx, nil, listResourcesInput{Kind: kind, Namespace: map[string]string{"clustersummaries": "alpha", "sveltosclusters": "alpha"}[kind]})
@@ -607,16 +588,16 @@ func TestSveltosResourceTools(t *testing.T) {
 		}
 	}
 	const resultRef = `"clusterSummary":{"group":"config.projectsveltos.io","kind":"ClusterSummary","namespace":"beta","name":"result"}`
-	deleting, _, err := handleDiagnose(ctx, nil, diagnoseInput{diagnoseCommonInput: diagnoseCommonInput{Kind: "ClusterProfile", Name: "other", Target: "SveltosCluster/alpha/empty"}})
+	deleting, _, err := handleDiagnose(ctx, nil, diagnoseInput{diagnoseCommonInput: diagnoseCommonInput{Kind: "ClusterProfile", Name: "other"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text := extractText(t, deleting); !strings.Contains(text, "Deleting") || !strings.Contains(text, "being deleted") {
+	if text := extractText(t, deleting); !strings.Contains(text, "Deleting") {
 		t.Fatal(text)
 	}
 	limited := withRestrictedUser(t, "limited", []string{"alpha"})
 	grantClusterRead(t, "limited", sveltos.ConfigGroup+"/clusterprofiles")
-	restrictedAnswer, _, err := handleDiagnose(limited, nil, diagnoseInput{diagnoseCommonInput: diagnoseCommonInput{Kind: "ClusterProfile", Name: "base", Target: "SveltosCluster/beta/west"}})
+	restrictedAnswer, _, err := handleDiagnose(limited, nil, diagnoseInput{diagnoseCommonInput: diagnoseCommonInput{Kind: "ClusterProfile", Name: "base"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -715,21 +696,8 @@ func TestSveltosResourceTools(t *testing.T) {
 	if got := list(ctx, query); !strings.Contains(got, `"clusterResults":{"Pending":25,"Unavailable":1}`) {
 		t.Fatal(got)
 	}
-	for _, ns := range []string{"alpha", "beta"} {
-		_, _, err := handleDiagnose(restricted, nil, diagnoseInput{diagnoseCommonInput: diagnoseCommonInput{Kind: "ClusterProfile", Name: "base", Target: "SveltosCluster/" + ns + "/missing"}})
-		if err == nil || strings.Contains(err.Error(), "scope") {
-			t.Fatalf("pin exposed to denied caller: %v", err)
-		}
-	}
 	both := withRestrictedUser(t, "both", []string{"alpha", "beta"})
 	grantClusterRead(t, "both", sveltos.ConfigGroup+"/clusterprofiles")
-	reply, _, err := handleDiagnose(both, nil, diagnoseInput{diagnoseCommonInput: diagnoseCommonInput{Kind: "clusterprofiles", Name: "listed", Target: "SveltosCluster/alpha/empty"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if text := extractText(t, reply); !strings.Contains(text, "isn’t listed") {
-		t.Fatal(text)
-	}
 	if got := list(both, query); !strings.Contains(got, `"clusterResults":{"No access":1,"Pending":25}`) {
 		t.Fatal(got)
 	}

@@ -48,7 +48,6 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
-	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 	"github.com/skyhook-io/radar/pkg/servinginsight"
 	"github.com/skyhook-io/radar/pkg/sveltos"
@@ -213,10 +212,10 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Annotations: readOnly,
 	}, logToolCall("get_pod_logs", handleGetPodLogs))
 
-	diagnoseDescription := "Get a bounded, point-in-time evidence bundle in one round-trip. " +
-		"It does not run an agent and is not an authoritative root-cause verdict. " +
+	diagnoseDescription := "Get a bounded, point-in-time evidence bundle in one round-trip; " +
+		"it does not run an agent and is not an authoritative root-cause verdict. " +
 		"Use for CrashLoopBackOff, OOMKilled, image-pull, readiness, scheduling, GitOps sync/health, " +
-		"Sveltos delivery, or traffic not reaching a service, route or ingress. Pod, Deployment, StatefulSet, DaemonSet and Argo Rollout " +
+		"or traffic not reaching a service, route or ingress. Pod, Deployment, StatefulSet, DaemonSet and Argo Rollout " +
 		"bundle resource context, selected/capped current and previous logs, Warning events, startup blockers, " +
 		"related issues and recent workload/ConfigMap changes. Workloads (and Pods, scoped to the owning workload's cohorts) include cached runningCode and GitOps configRevision. OpenTelemetryCollector and Flagger Canary return root reconciliation and owned-workload evidence. Canary separates its `declaredTarget`. " +
 		"For sidecar Collectors, diagnose application Pods. " +
@@ -682,14 +681,19 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_gitops",
-		Description: "Manage Argo CD, Flux and Sveltos resources. " +
-			"Argo CD: 'sync' (deploy), 'refresh', 'terminate', 'rollback', " +
+		Description: "Perform operations on GitOps resources (Argo CD or Flux). " +
+			"For Argo CD: actions are 'sync' (trigger deployment), 'refresh', 'terminate', 'rollback', " +
 			"'suspend' (disable auto-sync), 'resume' (re-enable auto-sync). Resource kind is always Application. " +
-			"Flux: 'reconcile' (trigger sync), 'sync-with-source', 'suspend', 'resume'. " +
-			"Set kind (e.g. kustomization or helmrelease). " +
-			"Sveltos resume can remove deployed resources: review diagnose and dry_run=true, then pass preview_digest to apply.",
+			"For Flux: actions are 'reconcile' (trigger sync), 'sync-with-source', 'suspend', 'resume'. " +
+			"Requires 'kind' parameter (kustomization, helmrelease, gitrepository, etc.).",
 		Annotations: writeTool,
 	}, manageGitOpsActionBinding(), logToolCall("manage_gitops", handleManageGitOps))
+
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
+		Name:        "manage_sveltos",
+		Description: "Pause or resume a Sveltos Profile or ClusterProfile. Resume can remove deployed resources. Preview first with dry_run=true, then pass previewDigest as preview_digest to resume.",
+		Annotations: writeTool,
+	}, manageSveltosActionBinding(), logToolCall("manage_sveltos", handleManageSveltos))
 
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "apply_resource",
@@ -778,7 +782,6 @@ type getResourceInput struct {
 	Relationship string `json:"relationship,omitempty" jsonschema:"a field a partial-preview warning named, e.g. dependents: returns up to 200 of it"`
 	Context      string `json:"context,omitempty" jsonschema:"resourceContext tier: 'basic' (default; attaches relationships and available resource-specific summaries) or 'none' (bare minified resource, wrapped as {resource, ...} when warnings note Pod/template divergence or staleEnv lists env holding a pre-write Secret/ConfigMap value). For full diagnostic tier with logs + events bundled, use the diagnose tool for supported kinds."`
 
-	sveltosTarget     resourceid.Ref
 	sveltosDiagnostic bool
 }
 
@@ -1319,7 +1322,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	var responseContext any = resourceCtx
 	if page, ok := rawObj.(*unstructured.Unstructured); ok {
 		if resourceCtx != nil && (tier == resourcecontext.TierBasic || input.sveltosDiagnostic) {
-			responseContext = sveltosContext(ctx, cache, page, resourceCtx, input.sveltosDiagnostic, input.sveltosTarget)
+			responseContext = sveltosContext(ctx, cache, page, resourceCtx, input.sveltosDiagnostic)
 		}
 		if resourceCtx != nil && page.GroupVersionKind().Group == sveltos.ConfigGroup && (page.GetKind() == "Profile" || page.GetKind() == "ClusterProfile") {
 			if detail, ok := resourceData.(map[string]any); ok {
@@ -1349,9 +1352,6 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	result := map[string]any{"resource": resourceData}
 	if input.sveltosDiagnostic {
 		result["coverage"] = "Delivery shows the last report. Check workloads for current health."
-		if input.sveltosTarget.Name != "" {
-			result["coverage"] = "Rows and non-matches cover the target. Counts, rollout, resume and Issues cover the whole profile."
-		}
 	} else if tier == resourcecontext.TierDiagnostic {
 		result["coverage"] = "Cached resource and Issues evidence, with a bounded sample of this resource's events. Pods, runtime logs and metrics were not collected. An empty Issues list does not establish runtime health. Follow Workload references with get_resource or diagnose for admission context, and Pod references with diagnose for runtime evidence."
 	}

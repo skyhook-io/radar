@@ -94,6 +94,10 @@ func manageRolloutActionBinding() mcpToolActionBinding {
 	}
 }
 
+func manageSveltosActionBinding() mcpToolActionBinding {
+	return mcpToolActionBinding{ActionIDs: resourceactions.Default().FamilyActionIDs(resourceactions.FamilySveltos)}
+}
+
 func manageCronJobActionBinding() mcpToolActionBinding {
 	return mcpToolActionBinding{ActionIDs: sortedActionIDsFromMap(cronJobActionIDs)}
 }
@@ -108,7 +112,6 @@ func manageHelmActionBinding() mcpToolActionBinding {
 
 func manageGitOpsActionBinding() mcpToolActionBinding {
 	ids := sortedActionIDsFromMap(argoCDActionIDs)
-	ids = append(ids, sortedActionIDsFromMap(sveltosActions)...)
 	for _, verb := range fluxActionVerbs {
 		ids = append(ids, resourceactions.FluxActionIDs(verb)...)
 	}

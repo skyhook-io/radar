@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"go/ast"
 	"go/types"
 	"slices"
@@ -89,6 +88,7 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 	for _, wantTool := range []string{
 		"manage_workload",
 		"manage_rollout",
+		"manage_sveltos",
 		"manage_cronjob",
 		"manage_node",
 		"manage_gitops",
@@ -149,6 +149,9 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 		"argoproj.io/Rollout/retry",
 		"argoproj.io/Rollout/skip-step",
 	}
+	if !slices.Equal(boundTools["manage_sveltos"].ActionIDs, sortedActionIDsFromMap(sveltosActions)) {
+		t.Errorf("manage_sveltos ActionIDs = %v, want %v", boundTools["manage_sveltos"].ActionIDs, sortedActionIDsFromMap(sveltosActions))
+	}
 	if !slices.Equal(boundTools["manage_rollout"].ActionIDs, wantRolloutIDs) {
 		t.Errorf("manage_rollout ActionIDs = %v, want %v", boundTools["manage_rollout"].ActionIDs, wantRolloutIDs)
 	}
@@ -183,7 +186,6 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 	for verb := range fluxCases {
 		wantGitOpsIDs = append(wantGitOpsIDs, resourceactions.FluxActionIDs(verb)...)
 	}
-	wantGitOpsIDs = append(wantGitOpsIDs, pkgactions.ActionSveltosProfilePause, pkgactions.ActionSveltosProfileResume, pkgactions.ActionSveltosClusterProfilePause, pkgactions.ActionSveltosClusterProfileResume)
 	slices.Sort(wantGitOpsIDs)
 	if !slices.Equal(boundTools["manage_gitops"].ActionIDs, wantGitOpsIDs) {
 		t.Errorf("manage_gitops ActionIDs = %v, want %v", boundTools["manage_gitops"].ActionIDs, wantGitOpsIDs)

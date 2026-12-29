@@ -24,8 +24,6 @@ var toolRequiredCRDs = buildToolRequiredCRDs()
 
 func buildToolRequiredCRDs() map[string][]schema.GroupKind {
 	gitopsKinds := []schema.GroupKind{
-		{Group: sveltos.ConfigGroup, Kind: "Profile"},
-		{Group: sveltos.ConfigGroup, Kind: "ClusterProfile"},
 		{Group: "argoproj.io", Kind: "Application"},
 	}
 	for _, entry := range gitops.FluxKinds() {
@@ -38,6 +36,10 @@ func buildToolRequiredCRDs() map[string][]schema.GroupKind {
 		"list_vulnerabilities": {{Group: aicontext.TrivyGroup, Kind: "VulnerabilityReport"}},
 		"manage_rollout":       {{Group: "argoproj.io", Kind: "Rollout"}},
 		"manage_gitops":        gitopsKinds,
+		"manage_sveltos": {
+			{Group: sveltos.ConfigGroup, Kind: "Profile"},
+			{Group: sveltos.ConfigGroup, Kind: "ClusterProfile"},
+		},
 	}
 }
 

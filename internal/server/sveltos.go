@@ -25,15 +25,6 @@ func (s *Server) sveltosResults(r *http.Request, page *unstructured.Unstructured
 	return data.Results(page)
 }
 
-func (data SveltosRead) ResultsForTarget(page *unstructured.Unstructured, target resourceid.Ref) *sveltos.Results {
-	if data.targeting != nil {
-		targeting := *data.targeting
-		targeting.Requested = target
-		data.targeting = &targeting
-	}
-	return data.Results(page)
-}
-
 func (data SveltosRead) Summaries() []*unstructured.Unstructured { return data.summaries }
 
 func (data SveltosRead) Results(page *unstructured.Unstructured) *sveltos.Results {
