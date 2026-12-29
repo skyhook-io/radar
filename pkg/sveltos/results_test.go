@@ -40,7 +40,7 @@ func resultFixture(t testing.TB) (*unstructured.Unstructured, *unstructured.Unst
 	return profile, summary, cluster
 }
 
-func TestManagedReleasesOnClusterOnly(t *testing.T) {
+func TestManagedReleasesOnClusterAndOptInTargets(t *testing.T) {
 	profile, summary, cluster := resultFixture(t)
 	status := summary.Object["status"].(map[string]any)
 	status["failureMessage"] = "upgrade failed"
@@ -54,6 +54,32 @@ func TestManagedReleasesOnClusterOnly(t *testing.T) {
 		map[string]any{"releaseName": "partial", "status": "Managing"},
 		map[string]any{"releaseNamespace": "shop", "releaseName": "cache", "status": "Managing"},
 	}
+	want := []ManagedRelease{{"apps", "cache"}, {"shop", "cache"}, {"shop", "web"}}
+	targets := func() []DeliveryTarget {
+		return ProfileRollups([]*unstructured.Unstructured{profile}, []*unstructured.Unstructured{summary}, map[string]bool{"ns": true}, nil, true)[profile.GetUID()].Targets
+	}
+	if got := targets(); len(got) != 2 || got[0].Cluster.Kind != "SveltosCluster" || got[0].Cluster.Name != "east" || !slices.Equal(got[0].Releases, want) {
+		t.Fatal(got)
+	}
+	profile.Object["spec"] = map[string]any{"syncMode": "DryRun"}
+	if got := targets(); len(got) != 0 {
+		t.Fatal(got)
+	}
+	delete(profile.Object, "spec")
+	summary.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
+	if got := targets(); len(got) != 1 || got[0].Cluster.Kind != "Cluster" {
+		t.Fatal(got)
+	}
+	summary.SetDeletionTimestamp(nil)
+	many := profile.DeepCopy()
+	matching := make([]any, 20_000)
+	for i := range matching {
+		matching[i] = map[string]any{"kind": "SveltosCluster", "namespace": "ns", "name": fmt.Sprint("edge-", i)}
+	}
+	many.Object["status"] = map[string]any{"matchingClusters": matching}
+	if got := ProfileRollups([]*unstructured.Unstructured{many}, nil, map[string]bool{"ns": true}, nil, true)[many.GetUID()]; got.Targets != nil || got.Counts["Pending"] != len(matching) {
+		t.Fatal(len(got.Targets), got.Counts)
+	}
 	for _, page := range []*unstructured.Unstructured{cluster, profile} {
 		rows := ResultsFor(page, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, nil, nil).Rows
 		if len(rows) == 0 {
@@ -66,7 +92,6 @@ func TestManagedReleasesOnClusterOnly(t *testing.T) {
 				}
 				continue
 			}
-			want := []ManagedRelease{{"apps", "cache"}, {"shop", "cache"}, {"shop", "web"}}
 			if row.State != "Failed" || !slices.Equal(row.Releases, want) {
 				t.Fatal(row)
 			}
@@ -170,7 +195,7 @@ func TestDryRunPriorDelivery(t *testing.T) {
 	p.Object["spec"] = map[string]any{"syncMode": "DryRun"}
 	summaries := []*unstructured.Unstructured{s}
 	loaded := map[string]bool{"": true}
-	if ProfileRollups([]*unstructured.Unstructured{p}, summaries, loaded, nil)[p.GetUID()].Counts["Delivered earlier"] != 1 {
+	if ProfileRollups([]*unstructured.Unstructured{p}, summaries, loaded, nil, false)[p.GetUID()].Counts["Delivered earlier"] != 1 {
 		t.Fatal("profile")
 	}
 	if ClusterRollups([]*unstructured.Unstructured{c}, summaries, loaded, map[types.UID]*unstructured.Unstructured{p.GetUID(): p}, nil)[c.GetUID()].Counts["Delivered earlier"] != 1 {
@@ -284,7 +309,7 @@ func TestProfileRollups(t *testing.T) {
 	old := summary.DeepCopy()
 	old.Object["spec"].(map[string]any)["clusterName"] = "removed"
 	old.Object["status"] = map[string]any{"failureMessage": "old"}
-	got := ProfileRollups([]*unstructured.Unstructured{p, other}, []*unstructured.Unstructured{old, summary}, map[string]bool{"ns": true}, map[resourceid.Ref]*unstructured.Unstructured{resourceid.NewRef(ClusterGroup, "SveltosCluster", "ns", "east"): c})
+	got := ProfileRollups([]*unstructured.Unstructured{p, other}, []*unstructured.Unstructured{old, summary}, map[string]bool{"ns": true}, map[resourceid.Ref]*unstructured.Unstructured{resourceid.NewRef(ClusterGroup, "SveltosCluster", "ns", "east"): c}, false)
 	entry := got[p.GetUID()]
 	if entry.Reason != "" || entry.State != "Active" || entry.Worst != "Pending" || len(entry.Counts) != 3 || entry.Counts["Delivered"] != 1 || entry.Counts["Pending"] != 1 || entry.Counts["No access"] != 1 {
 		t.Fatal(entry)
@@ -302,7 +327,7 @@ func TestProfileReasons(t *testing.T) {
 	other.Object["status"] = map[string]any{"failureMessage": "chart missing"}
 	summary.Object["status"] = map[string]any{"failureMessage": "denied"}
 	read := func(items ...*unstructured.Unstructured) DeliveryRollup {
-		return ProfileRollups([]*unstructured.Unstructured{p}, items, map[string]bool{"ns": true}, nil)[p.GetUID()]
+		return ProfileRollups([]*unstructured.Unstructured{p}, items, map[string]bool{"ns": true}, nil, false)[p.GetUID()]
 	}
 	if got := read(summary); got.Reason != "denied" || got.Target == nil || got.Target.Name != "east" || got.Counts["No access"] != 1 {
 		t.Fatal(got)
@@ -376,7 +401,7 @@ func TestProfileWriteFailure(t *testing.T) {
 					t.Fatal(got.Rows)
 				}
 			}
-			forward := ProfileRollups([]*unstructured.Unstructured{p}, tc.summaries, tc.loaded, nil)[p.GetUID()]
+			forward := ProfileRollups([]*unstructured.Unstructured{p}, tc.summaries, tc.loaded, nil, false)[p.GetUID()]
 			reverse := ClusterRollups([]*unstructured.Unstructured{cluster}, tc.summaries, tc.loaded, owners, nil)[cluster.GetUID()]
 			if !strings.Contains(forward.Reason, "This profile") || strings.Contains(forward.Reason, "private") || forward.Counts["Failed"] != 1 || reverse.Counts["Failed"] != 1 || reverse.Worst != "Failed" {
 				t.Fatal(forward, reverse)
@@ -405,7 +430,7 @@ func TestProfileWriteFailure(t *testing.T) {
 		{[]*unstructured.Unstructured{summary}, true, "Failed", "changes can still go live"},
 		{nil, false, "Failed", "latest version"},
 	} {
-		entry := ProfileRollups([]*unstructured.Unstructured{p}, tc.summaries, map[string]bool{"": tc.loaded}, nil)[p.GetUID()]
+		entry := ProfileRollups([]*unstructured.Unstructured{p}, tc.summaries, map[string]bool{"": tc.loaded}, nil, false)[p.GetUID()]
 		if entry.PreviousResult || entry.Worst != tc.state || !strings.Contains(entry.Reason, tc.reason) {
 			t.Fatal(entry)
 		}
@@ -557,12 +582,12 @@ func TestLimitedRollout(t *testing.T) {
 	}
 	spec["maxUpdate"] = "50%"
 	list := func() DeliveryRollup {
-		return ProfileRollups([]*unstructured.Unstructured{profile}, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, clusters)[profile.GetUID()]
+		return ProfileRollups([]*unstructured.Unstructured{profile}, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, clusters, false)[profile.GetUID()]
 	}
 	if entry := list(); !entry.RolloutStuck || entry.Reason != "health check failed" {
 		t.Fatal(entry)
 	}
-	if hidden := ProfileRollups([]*unstructured.Unstructured{profile}, nil, nil, clusters)[profile.GetUID()]; hidden.RolloutStuck || hidden.Reason != "" {
+	if hidden := ProfileRollups([]*unstructured.Unstructured{profile}, nil, nil, clusters, false)[profile.GetUID()]; hidden.RolloutStuck || hidden.Reason != "" {
 		t.Fatal(hidden)
 	}
 	spec["maxUpdate"] = int64(2)
@@ -653,12 +678,12 @@ func TestLimitedRollout(t *testing.T) {
 		t.Fatal(got.Rows)
 	}
 	summary.Object["status"] = map[string]any{"dependencies": "waiting"}
-	if entry := ProfileRollups([]*unstructured.Unstructured{profile}, []*unstructured.Unstructured{summary, other}, map[string]bool{"": true}, clusters)[profile.GetUID()]; !entry.RolloutStuck || entry.Target == nil || entry.Target.Name != "east" || entry.Worst != "Failed" || entry.TargetState != "Blocked" || entry.Reason != "waiting" || entry.Counts["Failed"] != 1 || entry.Counts["Blocked"] != 1 {
+	if entry := ProfileRollups([]*unstructured.Unstructured{profile}, []*unstructured.Unstructured{summary, other}, map[string]bool{"": true}, clusters, false)[profile.GetUID()]; !entry.RolloutStuck || entry.Target == nil || entry.Target.Name != "east" || entry.Worst != "Failed" || entry.TargetState != "Blocked" || entry.Reason != "waiting" || entry.Counts["Failed"] != 1 || entry.Counts["Blocked"] != 1 {
 		t.Fatal(entry)
 	}
 	summary.Object["status"] = map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}}}
 	rollup := func() DeliveryRollup {
-		return ProfileRollups([]*unstructured.Unstructured{profile}, []*unstructured.Unstructured{other, summary}, map[string]bool{"": true}, clusters)[profile.GetUID()]
+		return ProfileRollups([]*unstructured.Unstructured{profile}, []*unstructured.Unstructured{other, summary}, map[string]bool{"": true}, clusters, false)[profile.GetUID()]
 	}
 	if entry := rollup(); entry.RolloutStuck || !entry.PreviousResult || entry.Reason != "older error" || entry.Target.Name != "west" {
 		t.Fatal(entry)
@@ -780,7 +805,7 @@ func TestRolloutHolders(t *testing.T) {
 			if got.Rollout.Updating != 1 || got.Rollout.Waiting != 1 || strings.Contains(got.Rollout.Message, "ns/east") != tc.stuck {
 				t.Fatal(got.Rollout)
 			}
-			entry := ProfileRollups([]*unstructured.Unstructured{profile}, items, map[string]bool{"": true}, nil)[profile.GetUID()]
+			entry := ProfileRollups([]*unstructured.Unstructured{profile}, items, map[string]bool{"": true}, nil, false)[profile.GetUID()]
 			if entry.RolloutStuck != tc.stuck || (!tc.stuck && entry.Reason != "") {
 				t.Fatal(entry)
 			}

@@ -38,10 +38,11 @@ func (data SveltosRead) Rollups(pages []*unstructured.Unstructured) map[types.UI
 	if sveltos.IsManagedCluster(pages[0]) {
 		return sveltos.ClusterRollups(pages, data.summaries, data.loaded, data.profiles, data.read)
 	}
-	return sveltos.ProfileRollups(pages, data.summaries, data.loaded, data.clusters)
+	return sveltos.ProfileRollups(pages, data.summaries, data.loaded, data.clusters, data.targets)
 }
 
 type SveltosRead struct {
+	targets          bool
 	partialSummaries bool
 	reports          sveltos.ReportReader
 	read             sveltos.ReadCoverage

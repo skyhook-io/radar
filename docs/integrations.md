@@ -1444,6 +1444,11 @@ Drift detection can undo a manual change. Continuous can overwrite it on the nex
 the resource. OneTime leaves the change alone. The annotations don't say which mode applies.
 See [ownership](ownership.md#what-manages-an-object) for the metadata and local checks.
 
+For ClusterProfile and Profile lists, `?include=summary&targets=1` adds
+`sveltos[uid].targets` to the delivery results. Each matching target with readable results includes
+a cluster reference and any managed Helm releases (namespace and name).
+Dry runs and targets being removed are excluded. If the targets take more than 1.5 MiB, the list leaves them all out.
+
 A delivered workload can still be failing. For a profile and one of its clusters, read
 [`GET /api/workloads/managed-health`](helm.md#workload-health-per-release) on that cluster and on the management
 cluster, and count each matching row once:
