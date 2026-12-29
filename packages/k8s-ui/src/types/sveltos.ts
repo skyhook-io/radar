@@ -1,6 +1,7 @@
 import type { ResourceRef } from './core'
 
 export interface SveltosDeliveryRollup {
+  lastApplied?: string
   state: string
   /** A cluster whose profiles or results weren't all readable. */
   partial?: boolean

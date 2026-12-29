@@ -5,6 +5,12 @@ import { dryRun, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '../resource
 
 export { SVELTOS_CLUSTER_GROUP } from '../resources/resource-utils-sveltos'
 
+export function nextWindowChange({ kind, spec, status }: any) {
+  if (kind !== 'SveltosCluster' || !spec?.activeWindow) return
+  const next = new Date(spec.paused ? status?.nextUnpause : status?.nextPause)
+  if (next.getTime() > Date.now()) return next.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+}
+
 export function isSveltosResource(kind: string, data: any, facts?: SveltosResourceFacts): boolean {
   switch (kind) {
     case 'classifiers':

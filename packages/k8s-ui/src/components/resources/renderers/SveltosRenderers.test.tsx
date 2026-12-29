@@ -24,6 +24,17 @@ function render(kind: string, data: any, sveltos?: SveltosResourceFacts, expande
 }
 
 describe('Sveltos resource details', () => {
+  it('shows the next update window transition only while it is ahead', () => {
+    const future = new Date(Date.now() + 3600000).toISOString()
+    const registration = (paused: boolean, next: string) => render('sveltosclusters', {
+      kind: 'SveltosCluster', apiVersion: lib + '/v1beta1', metadata, spec: { paused, activeWindow: {} },
+      status: { nextUnpause: next, nextPause: next },
+    }, { state: 'Ready' })
+    expect(registration(true, future)).toMatch(/Opens [^<]*\d/)
+    expect(registration(false, future)).toMatch(/Closes [^<]*\d/)
+    expect(registration(true, '2020-01-01T00:00:00Z')).toContain('Scheduled')
+  })
+
   it('passes only cluster registrations to the host across delivery and registration pages', () => {
     const spoke = { group: lib, kind: 'SveltosCluster', namespace: 'fleet', name: 'demo' }
     const capi = { ...spoke, group: 'cluster.x-k8s.io', kind: 'Cluster' }
@@ -848,6 +859,16 @@ describe('Sveltos installation records', () => {
   const data = { metadata: { ...metadata, ownerReferences: [{ kind: 'Profile', apiVersion, name: 'base' }] }, kind: 'ClusterSummary', spec: {} }
   const detail = (state: string, spec = {}, record = status) => renderToStaticMarkup(<SveltosRenderer data={{ ...data, spec }}
     facts={{ state }} inventory={{ entries: installations(record).filter(e => e.kind === 'Profile') }} onNavigate={() => {}} />)
+
+  it('shows applied times only for installed items that report one', () => {
+    const lastAppliedTime = '2026-01-01T00:00:00Z'
+    const Features = [
+      { resources: [local, { ...local, name: 'timed', lastAppliedTime }] },
+      { charts: [{ namespace: 'apps', releaseName: 'demo', chartVersion: '1', repoURL: '', lastAppliedTime }] },
+    ]
+    const html = detail('Delivered', {}, { ...status, profileResources: [{ profileName: 'base', Features }] })
+    expect(html.match(/ Applied /g)).toHaveLength(2)
+  })
 
   it('orders Helm first, and links only local objects', () => {
     expect(configurationName('Capi', 'east')).toBe('capi--east')

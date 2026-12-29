@@ -225,7 +225,7 @@ func (r *Result) ExplainFailures(u *unstructured.Unstructured) {
 		if count, ok, _ := unstructured.NestedInt64(f, "consecutiveFailures"); ok {
 			failure.ConsecutiveFailures = &count
 		}
-		if r.Reason != "" && (strings.HasPrefix(failure.Message, r.Reason) || strings.HasPrefix(id+": "+failure.Message, r.Reason)) {
+		if r.Reason != "" && (strings.HasPrefix(failure.Message, r.Reason) || strings.HasPrefix(resultReason(id+": "+failure.Message), r.Reason)) {
 			r.Reason = ""
 		}
 		r.Failures = append(r.Failures, failure)
