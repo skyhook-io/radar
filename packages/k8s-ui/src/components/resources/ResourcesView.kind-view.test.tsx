@@ -198,6 +198,7 @@ it.each(['Classifier', 'ManagementClusterClassifier'])('shows late %s counts and
 
 const checkboxKey = 'radar-resource-checkboxes'
 const key = (value: string) => act(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true })))
+const press = (target: Element, value: string) => act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true })) })
 const required = <T extends Element>(selector: string, parent: ParentNode = host): T => {
   const element = parent.querySelector<T>(selector)
   if (!element) throw new Error(`Missing element: ${selector}`)
@@ -307,12 +308,46 @@ it('does not change the selection from the keyboard behind an open confirmation'
   key('j'); key('j')
   clickButton('Delete')
   const dialog = required<HTMLElement>('[role="dialog"]', document)
-  act(() => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true })) })
+  press(dialog, 'x'); press(dialog, ']')
   expect(dialog.textContent).toContain('Delete 1 Pod?')
   clickButton('Delete 1 resource', dialog)
   expect(remove.mock.calls[0][0].map(item => item.name)).toEqual(['one'])
   key('x')
   expect(host.textContent).toContain('2 selected')
+})
+
+it('keeps the table keys working after a row is ticked with the mouse', () => {
+  const { render } = renderBulkTable()
+  render(pods, [named('one'), named('two')])
+  const one = required<HTMLInputElement>('input[aria-label="Select one"]')
+  act(() => one.click())
+  press(one, 'j'); press(one, 'j'); press(one, 'x')
+  expect(host.textContent).toContain('2 selected')
+})
+
+it('lets Enter press the focused selection bar button instead of opening the highlighted row', () => {
+  const { selected } = renderBulkTable()
+  key('j'); key('x')
+  press(required('[aria-label="Clear selection"]'), 'Enter')
+  expect(selected).not.toHaveBeenCalled()
+  key('Enter')
+  expect(selected).toHaveBeenCalledOnce()
+})
+
+it('never lets a hidden selected row join an open confirmation', () => {
+  const { render, remove } = renderBulkTable()
+  const onNode = (name: string, nodeName: string) => ({ ...named(name), spec: { ...pod.spec, nodeName } })
+  render(pods, [onNode('one', 'east'), onNode('two', 'west')])
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  act(() => required<HTMLButtonElement>('button[aria-label="Filter by Node"]').click())
+  act(() => required<HTMLElement>('button span[title="east"]').click())
+  expect(host.textContent).toContain('1 selected')
+  clickButton('Delete')
+  render(pods, [onNode('one', 'east'), onNode('two', 'east')])
+  const dialog = required<HTMLElement>('[role="dialog"]', document)
+  expect(dialog.textContent).toContain('Delete 1 Pod?')
+  clickButton('Delete 1 resource', dialog)
+  expect(remove.mock.calls[0][0].map(item => item.name)).toEqual(['one'])
 })
 
 it('lists an exact filter match first, however many longer values contain it', () => {

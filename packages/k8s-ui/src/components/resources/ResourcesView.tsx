@@ -5115,7 +5115,7 @@ export function ResourcesView({
     category: 'Search',
     scope: 'resources',
     handler: () => searchInputRef.current?.focus(),
-    enabled: tableActive && !kindsDrawerOpen,
+    enabled: tableActive && !kindsDrawerOpen && !bulkDialogOpen,
   })
 
   // Keyboard navigation: highlighted row state
@@ -5465,7 +5465,7 @@ export function ResourcesView({
         onKindChange?.()
       },
     },
-  ] as KeyboardShortcut[]).map((sc) => ({ ...sc, enabled: !kindsDrawerOpen && (sc.enabled ?? true) })))
+  ] as KeyboardShortcut[]).map((sc) => ({ ...sc, enabled: !kindsDrawerOpen && !bulkDialogOpen && (sc.enabled ?? true) })))
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -6684,6 +6684,12 @@ export function ResourcesView({
     return filteredResources.filter(r => checkedResources.has(getResourceKey(r)))
   }, [filteredResources, checkedResources, getResourceKey])
 
+  // A confirmation covers only what it lists: checked rows a filter hides are
+  // dropped as it opens, so a live update can't bring one back into it.
+  const dropHiddenSelection = useCallback(() => {
+    setCheckedResources(new Set(checkedItems.map(getResourceKey)))
+  }, [checkedItems, getResourceKey])
+
   const checkedBulkItems = useMemo<BulkResourceItem[]>(() => {
     return checkedItems.map(r => ({
       kind: selectedKind.name,
@@ -6744,8 +6750,9 @@ export function ResourcesView({
       })
       return
     }
+    dropHiddenSelection()
     setShowBulkRestartConfirm(true)
-  }, [bulkRestartUnknown, useReviewedBulkRestart, bulkRestartActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems])
+  }, [bulkRestartUnknown, useReviewedBulkRestart, bulkRestartActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems, dropHiddenSelection])
 
   const openBulkScaleDialog = useCallback(() => {
     if (bulkScaleUnknown) return
@@ -6764,8 +6771,9 @@ export function ResourcesView({
       return
     }
     setBulkScaleReplicas(initialReplicas)
+    dropHiddenSelection()
     setShowBulkScaleDialog(true)
-  }, [bulkScaleUnknown, checkedItems, useReviewedBulkScale, bulkScaleActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems, commonBulkScaleReplicas])
+  }, [bulkScaleUnknown, checkedItems, useReviewedBulkScale, bulkScaleActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems, commonBulkScaleReplicas, dropHiddenSelection])
 
   const allVisibleChecked = filteredResources.length > 0 && checkedItems.length === filteredResources.length
 
@@ -7871,6 +7879,8 @@ export function ResourcesView({
                 role="region"
                 aria-label="Selected rows"
                 inert={!bulkBar.isOpen}
+                // Enter presses the focused button, not the table's "open highlighted row".
+                onKeyDown={e => { if (e.key === 'Enter') e.stopPropagation() }}
                 style={overlayTransitionStyle(bulkBar.isOpen, 'menu')}
                 className={clsx(
                   'flex items-center gap-2 pl-5 pr-2 py-2 rounded-full whitespace-nowrap bg-theme-floating shadow-floating origin-bottom',
@@ -7910,7 +7920,7 @@ export function ResourcesView({
                 {onBulkDelete && (
                   <button
                     type="button"
-                    onClick={() => setShowBulkDeleteConfirm(true)}
+                    onClick={() => { dropHiddenSelection(); setShowBulkDeleteConfirm(true) }}
                     disabled={checkedItems.length === 0 || isBulkMutating}
                     className={BULK_BAR_BUTTON}
                   >
