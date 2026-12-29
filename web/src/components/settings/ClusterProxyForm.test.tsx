@@ -3,13 +3,17 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const state = vi.hoisted(() => ({ portForwards: 0, terminals: 0, countsFail: false, unused: [] as { id: string; proxyUrl: string }[], removeUnused: vi.fn(), showError: vi.fn(), proxyError: undefined as string | undefined, saveError: undefined as Error | undefined, mutate: vi.fn(), retry: vi.fn() }))
+const state = vi.hoisted(() => ({ portForwards: 0, terminals: 0, countsFail: false, unused: [] as { id: string; proxyUrl: string }[], removeUnused: vi.fn(), showError: vi.fn(), proxyError: undefined as string | undefined, saveError: undefined as Error | undefined, mutate: vi.fn(), settle: null as null | { resolve: (v: { context: string; current: boolean }) => void; reject: (e: Error) => void }, retry: vi.fn(), isRetrying: false, prod: {} as Record<string, unknown> }))
+class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly data?: Record<string, unknown>) { super(message) }
+}
 vi.mock('../../api/client', () => ({
+  ApiError,
   useContexts: () => ({ data: [
     { name: 'staging', cluster: 'c', user: 'u', namespace: '', isCurrent: false, proxyError: state.proxyError },
-    { name: 'prod', cluster: 'c', user: 'u', namespace: '', isCurrent: true, proxyUrl: 'socks5://bastion:1080' },
+    { name: 'prod', cluster: 'c', user: 'u', namespace: '', isCurrent: true, proxyUrl: 'socks5://bastion:1080', ...state.prod },
   ] }),
-  useSetContextProxy: () => ({ mutate: state.mutate, isPending: false, error: state.saveError, reset: () => { state.saveError = undefined } }),
+  useSetContextProxy: () => ({ mutateAsync: state.mutate, isPending: false, error: state.saveError, reset: () => { state.saveError = undefined } }),
   fetchSessionCounts: async () => {
     if (state.countsFail) throw new Error('down')
     return { portForwards: state.portForwards, execSessions: state.terminals, total: state.portForwards + state.terminals }
@@ -17,7 +21,7 @@ vi.mock('../../api/client', () => ({
   useUnusedClusterProxies: () => ({ data: state.unused }),
   useRemoveUnusedClusterProxy: () => ({ mutate: state.removeUnused, isPending: false, error: null, reset: () => {} }),
 }))
-vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ retry: state.retry }) }))
+vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ retry: state.retry, isRetrying: state.isRetrying, connection: { state: 'connected' } }) }))
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ showError: state.showError }) }))
 
 const { ClusterProxyList, joinProxySignIn, splitProxySignIn } = await import('./ClusterProxyForm')
@@ -26,7 +30,8 @@ const { ClusterProxyList, joinProxySignIn, splitProxySignIn } = await import('./
 let host: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 beforeEach(() => {
-  state.portForwards = 0; state.terminals = 0; state.countsFail = false; state.unused = []; state.removeUnused.mockReset(); state.showError.mockReset(); state.proxyError = undefined; state.saveError = undefined; state.mutate.mockReset(); state.retry.mockReset()
+  state.portForwards = 0; state.terminals = 0; state.countsFail = false; state.unused = []; state.removeUnused.mockReset(); state.showError.mockReset(); state.proxyError = undefined; state.saveError = undefined; state.mutate.mockReset(); state.retry.mockReset(); state.isRetrying = false; state.prod = {}
+  state.mutate.mockImplementation(() => new Promise((resolve, reject) => { state.settle = { resolve, reject } }))
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
 })
 afterEach(() => { act(() => root.unmount()); host.remove() })
@@ -56,7 +61,7 @@ describe('proxy sign-in', () => {
     // Save comes after the last field, so it is where a top-to-bottom fill ends.
     const submitButton = [...li.querySelectorAll('form button')].find((b) => b.textContent === 'Save changes')!
     expect(password.compareDocumentPosition(submitButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(state.mutate).toHaveBeenCalledWith({ name: 'staging', proxyUrl: 'socks5://tunnel:p%40ss@bastion:1080' }, expect.anything())
+    expect(state.mutate).toHaveBeenCalledWith({ name: 'staging', proxyUrl: 'socks5://tunnel:p%40ss@bastion:1080', acknowledgeInsecureTls: false })
   })
 
   it('encodes characters that would break the address', () => {
@@ -88,14 +93,60 @@ describe('ClusterProxyList', () => {
     state.portForwards = 2
     act(() => root.render(<ClusterProxyList />))
     await submit('staging', 'http://proxy:3128')
-    expect(state.mutate).toHaveBeenCalledWith({ name: 'staging', proxyUrl: 'http://proxy:3128' }, expect.anything())
+    expect(state.mutate).toHaveBeenCalledWith({ name: 'staging', proxyUrl: 'http://proxy:3128', acknowledgeInsecureTls: false })
     expect(document.body.textContent).not.toContain('Reconnect to use the proxy?')
-    await act(async () => { state.mutate.mock.calls[0][1].onSuccess({ context: 'staging', current: false }) })
+    await act(async () => { state.settle!.resolve({ context: 'staging', current: false }) })
     expect(state.retry).not.toHaveBeenCalled()
     // The row stays open and its save row reports the result; there is no toast.
     const li = row('staging')
-    expect(li.querySelector('[role="status"]')!.textContent).toBe('Saved')
+    // It also says when a cluster Radar isn't connected to starts using it.
+    expect(li.querySelector('[role="status"]')!.textContent).toBe('Saved. Radar uses it the next time it connects to this cluster.')
     expect(li.querySelector('input')!.value).toBe('')
+  })
+
+  it('reconnects after a save that finishes once Settings is closed', async () => {
+    act(() => root.render(<ClusterProxyList />))
+    await submit('prod', 'http://proxy:3128')
+    act(() => root.render(<div />))
+    await act(async () => { state.settle!.resolve({ context: 'prod', current: true }) })
+    expect(state.retry).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks before testing a proxy for a cluster that does not verify its certificate, then sends the answer', async () => {
+    act(() => root.render(<ClusterProxyList />))
+    await submit('staging', 'http://proxy:3128')
+    await act(async () => { state.settle!.reject(new ApiError('refused', 409, { error_code: 'insecure_tls_unconfirmed' })) })
+    expect(document.body.textContent).toContain('staging skips certificate checks, so this proxy can read what Radar sends to it, including a sign-in token.')
+    expect(state.mutate).toHaveBeenCalledTimes(1)
+    await act(async () => { [...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Test and save')!.click() })
+    expect(state.mutate).toHaveBeenLastCalledWith({ name: 'staging', proxyUrl: 'http://proxy:3128', acknowledgeInsecureTls: true })
+    await act(async () => { state.settle!.resolve({ context: 'staging', current: false }) })
+    expect(row('staging').querySelector('[role="status"]')!.textContent).toContain('Saved')
+  })
+
+  it('says when Radar does not use the saved proxy, and why', () => {
+    state.prod = { proxyIssue: 'server_changed' }
+    act(() => root.render(<ClusterProxyList />))
+    expect(row('prod').querySelector('[role="alert"]')!.textContent).toBe("Radar isn't using this proxy: this cluster's server address changed since it was saved. Save it again or remove it.")
+    state.prod = { proxyIssue: 'invalid' }
+    act(() => root.render(<ClusterProxyList />))
+    expect(row('prod').querySelector('[role="alert"]')!.textContent).toContain("its saved address isn't valid")
+  })
+
+  it('offers a reconnect when the connection does not use what is saved, and not while one is running', async () => {
+    state.prod = { proxyPending: true }
+    state.portForwards = 1
+    act(() => root.render(<ClusterProxyList />))
+    expect(row('prod').textContent).toContain("The current connection still uses the previous setting.")
+    await act(async () => { [...row('prod').querySelectorAll('button')].find((b) => b.textContent === 'Reconnect')!.click() })
+    expect(state.retry).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Radar reconnects to this cluster to use what is saved, which ends 1 port forward.')
+    await act(async () => { [...document.body.querySelectorAll('button')].filter((b) => b.textContent === 'Reconnect').at(-1)!.click() })
+    expect(state.retry).toHaveBeenCalledTimes(1)
+
+    state.isRetrying = true
+    act(() => root.render(<ClusterProxyList />))
+    expect(row('prod').textContent).not.toContain("The current connection still uses the previous setting.")
   })
 
   it('asks before a save for the current context would end open sessions', async () => {
@@ -112,7 +163,7 @@ describe('ClusterProxyList', () => {
     const confirm = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.includes('Save and reconnect'))!
     await act(async () => { confirm.click() })
     expect(state.mutate).toHaveBeenCalledTimes(1)
-    await act(async () => { state.mutate.mock.calls[0][1].onSuccess({ context: 'prod', current: true }) })
+    await act(async () => { state.settle!.resolve({ context: 'prod', current: true }) })
     expect(state.retry).toHaveBeenCalledTimes(1)
   })
 
@@ -151,7 +202,7 @@ describe('ClusterProxyList', () => {
     expect(state.mutate).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('Remove the saved proxy?')
     await act(async () => { [...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Remove proxy')!.click() })
-    expect(state.mutate).toHaveBeenCalledWith({ name: 'prod', proxyUrl: '' }, expect.anything())
+    expect(state.mutate).toHaveBeenCalledWith({ name: 'prod', proxyUrl: '', acknowledgeInsecureTls: false })
   })
 
   it('says so when open sessions cannot be counted, instead of reading it as none', async () => {

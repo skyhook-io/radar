@@ -8638,16 +8638,17 @@ export interface ContextProxyResult {
 // context. The server saves a proxy only after the cluster answered through it.
 export function useSetContextProxy() {
   const queryClient = useQueryClient();
-  return useMutation<ContextProxyResult, Error, { name: string; proxyUrl: string }>({
-    mutationFn: async ({ name, proxyUrl }) => {
+  return useMutation<ContextProxyResult, Error, { name: string; proxyUrl: string; acknowledgeInsecureTls?: boolean }>({
+    mutationFn: async ({ name, proxyUrl, acknowledgeInsecureTls }) => {
       const resp = await apiFetch(`${getApiBase()}/contexts/${encodeURIComponent(name)}/proxy`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ proxyUrl }),
+        body: JSON.stringify({ proxyUrl, acknowledgeInsecureTls }),
       });
       if (!resp.ok) {
         const body = await readErrorBody(resp);
-        throw new Error(body.error || `HTTP ${resp.status}`);
+        // The body carries error_code: the form asks before an unverified cluster.
+        throw new ApiError(body.error || `HTTP ${resp.status}`, resp.status, body as Record<string, unknown>);
       }
       return resp.json();
     },

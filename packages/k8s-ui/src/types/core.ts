@@ -735,6 +735,10 @@ export interface ContextInfo {
   proxyUrl?: string
   /** Why Radar can't read its saved proxies; it then connects without one. */
   proxyError?: string
+  /** Why Radar doesn't use the proxy saved for this context; it connects without it. */
+  proxyIssue?: 'invalid' | 'server_changed'
+  /** The connection to this context doesn't use what is saved now: reconnecting applies it. */
+  proxyPending?: boolean
 }
 
 // Namespace

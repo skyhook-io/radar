@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 import { AlertBanner, ConfirmDialog, Input, pluralize } from '@skyhook-io/k8s-ui'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
-import { fetchSessionCounts, useContexts, useRemoveUnusedClusterProxy, useSetContextProxy, useUnusedClusterProxies, type UnusedClusterProxy } from '../../api/client'
+import { ApiError, fetchSessionCounts, useContexts, useRemoveUnusedClusterProxy, useSetContextProxy, useUnusedClusterProxies, type UnusedClusterProxy } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
 import { useToast } from '../ui/Toast'
 import { Tooltip } from '../ui/Tooltip'
@@ -46,15 +46,24 @@ export function joinProxySignIn(address: string, user: string, password: string)
   return address.replace(/^([a-z][a-z0-9+.-]*:\/\/)?/i, (scheme) => `${scheme}${signIn}@`)
 }
 
+/** Why Radar isn't using a saved proxy, and what to do about it. */
+export function proxyIssueText(issue: 'invalid' | 'server_changed'): string {
+  return issue === 'invalid'
+    ? "Radar isn't using this proxy: its saved address isn't valid. Save it again or remove it."
+    : "Radar isn't using this proxy: this cluster's server address changed since it was saved. Save it again or remove it."
+}
+
 /**
  * Edits the proxy Radar uses to reach one context's API server, without
  * touching the kubeconfig. The server saves a proxy only after the cluster
  * answered through it; `onSaved` then reconnects.
  */
-export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, confirmBeforeSave }: {
+export function ClusterProxyForm({ context, savedProxyUrl, issue, storeError, onSaved, confirmBeforeSave }: {
   context: string
   /** The saved proxy without credentials, as the context list reports it. */
   savedProxyUrl?: string
+  /** Why Radar doesn't use the saved proxy, where the caller doesn't say so itself. */
+  issue?: 'invalid' | 'server_changed'
   /** Why Radar can't read its saved proxies, as the context list reports it. */
   storeError?: string
   onSaved?: (result: { current: boolean }) => void
@@ -71,7 +80,9 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
   const [confirming, setConfirming] = useState(false)
   const busy = save.isPending || confirming
   const [confirmingRemove, setConfirmingRemove] = useState(false)
-  const [done, setDone] = useState<'Saved' | 'Removed'>()
+  const [done, setDone] = useState<string>()
+  // The address waiting for the user to accept a cluster that doesn't verify its certificate.
+  const [unverified, setUnverified] = useState<string | null>(null)
   const dirty = !!(value.trim() || user || password)
   const clear = () => {
     setValue('')
@@ -86,13 +97,21 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
       const confirmed = await confirmBeforeSave(!proxyUrl).finally(() => setConfirming(false))
       if (!confirmed) return
     }
-    save.mutate({ name: context, proxyUrl }, {
-      onSuccess: (result) => {
-        clear()
-        setDone(proxyUrl ? 'Saved' : 'Removed')
-        onSaved?.(result)
-      },
-    })
+    await send(proxyUrl, false)
+  }
+  // Awaited here, not in the mutation's per-call callbacks: those are dropped
+  // when Settings closes mid-save, and the reconnect in onSaved must still run.
+  const send = async (proxyUrl: string, acknowledgeInsecureTls: boolean) => {
+    let result
+    try {
+      result = await save.mutateAsync({ name: context, proxyUrl, acknowledgeInsecureTls })
+    } catch (err) {
+      if (err instanceof ApiError && err.data?.error_code === 'insecure_tls_unconfirmed') setUnverified(proxyUrl)
+      return
+    }
+    clear()
+    setDone(!proxyUrl ? 'Removed' : result.current ? 'Saved' : 'Saved. Radar uses it the next time it connects to this cluster.')
+    onSaved?.(result)
   }
   // A pasted or typed sign-in moves to its own fields, where the password is masked.
   const changeAddress = (next: string) => {
@@ -111,6 +130,7 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
   if (storeError) return <ProxyStoreError error={storeError} />
   return (
     <div className="space-y-2 text-left">
+      {issue && <p role="alert" className="text-xs text-warning-text">{proxyIssueText(issue)}</p>}
       {savedProxyUrl && (
         <p className="text-xs text-theme-text-secondary">
           Saved: <span className="inline-code break-all">{savedProxyUrl}</span>
@@ -184,7 +204,7 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
             save.reset()
           }}
           feedback={done ? { tone: 'success', message: done } : undefined}
-          error={save.error?.message}
+          error={unverified == null ? save.error?.message : undefined}
         />
         {savedProxyUrl && (
           <button type="button" disabled={busy} onClick={() => setConfirmingRemove(true)} className="text-xs text-accent-text hover:underline">
@@ -204,37 +224,64 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
         confirmLabel="Remove proxy"
         showWarning={false}
       />
+      <ConfirmDialog
+        open={unverified != null}
+        onClose={() => {
+          setUnverified(null)
+          save.reset()
+        }}
+        onConfirm={() => {
+          const proxyUrl = unverified
+          setUnverified(null)
+          if (proxyUrl != null) send(proxyUrl, true)
+        }}
+        title="This cluster doesn't verify its certificate"
+        message={`${context} skips certificate checks, so this proxy can read what Radar sends to it, including a sign-in token. Radar tests the proxy before saving, which already sends it.`}
+        confirmLabel="Test and save"
+        variant="warning"
+        showWarning={false}
+      />
     </div>
   )
+}
+
+type ReconnectAction = 'save' | 'remove' | 'reconnect'
+
+const reconnectCopy: Record<ReconnectAction, { title: string; how: string; confirm: string; anyway: string }> = {
+  save: { title: 'Reconnect to use the proxy?', how: 'to use the new proxy', confirm: 'Save and reconnect', anyway: 'Saving' },
+  remove: { title: 'Reconnect without the proxy?', how: 'without the proxy', confirm: 'Remove and reconnect', anyway: 'Removing' },
+  reconnect: { title: 'Reconnect now?', how: 'to use what is saved', confirm: 'Reconnect', anyway: 'Reconnecting' },
 }
 
 /**
  * Every kubeconfig context with its saved proxy, so a cluster can get one
  * before Radar ever connects to it. Saving for the active context reconnects,
  * which ends port forwards and terminals like a context switch does, so it
- * asks first; other contexts use the proxy on the next switch. Saved proxies
- * whose context is gone are listed below, since they can only be removed.
+ * asks first; other contexts use the proxy on the next switch. A row also says
+ * when Radar doesn't use what is saved, or when the connection hasn't picked
+ * it up. Saved proxies whose context is gone are listed below, since they can
+ * only be removed.
  */
 export function ClusterProxyList() {
   const { data: contexts } = useContexts()
-  const { retry } = useConnection()
+  const { retry, connection, isRetrying } = useConnection()
   const { showError } = useToast()
   const [editing, setEditing] = useState<string | null>(null)
-  const [pending, setPending] = useState<{ sessions: string; removing: boolean; resolve: (ok: boolean) => void } | null>(null)
+  const [pending, setPending] = useState<{ sessions: string; action: ReconnectAction; resolve: (ok: boolean) => void } | null>(null)
   // A leftover can outlive every context, so it stays removable with none left.
   if (!contexts?.length) return contexts ? <UnusedClusterProxies /> : null
   const storeError = contexts.find((c) => c.proxyError)?.proxyError
   if (storeError) return <ProxyStoreError error={storeError} />
   const sorted = [...contexts].sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent))
 
-  const confirmBeforeSave = async (removing: boolean) => {
+  const confirmReconnect = async (action: ReconnectAction) => {
     // Like the context switch: the server's counts cover every tab, and an
     // unknown count doesn't block saving but is never read as "nothing open".
     let counts
     try {
       counts = await fetchSessionCounts()
     } catch {
-      showError('Could not check active sessions', `${removing ? 'Removing' : 'Saving'} anyway. Reconnecting ends any open port forwards or terminals.`)
+      showError('Could not check active sessions', `${reconnectCopy[action].anyway} anyway. Reconnecting ends any open port forwards or terminals.`)
       return true
     }
     if (counts.portForwards + counts.execSessions === 0) return true
@@ -242,12 +289,13 @@ export function ClusterProxyList() {
       counts.portForwards > 0 && pluralize(counts.portForwards, 'port forward'),
       counts.execSessions > 0 && pluralize(counts.execSessions, 'terminal session'),
     ].filter(Boolean).join(' and ')
-    return new Promise<boolean>((resolve) => setPending({ sessions, removing, resolve }))
+    return new Promise<boolean>((resolve) => setPending({ sessions, action, resolve }))
   }
   const close = (ok: boolean) => {
     pending?.resolve(ok)
     setPending(null)
   }
+  const copy = reconnectCopy[pending?.action ?? 'save']
 
   return (
     <>
@@ -269,12 +317,28 @@ export function ClusterProxyList() {
                 {editing === c.name ? 'Close' : c.proxyUrl ? 'Change' : 'Set proxy'}
               </button>
             </div>
+            {c.proxyIssue && <p role="alert" className="pt-1 text-xs text-warning-text">{proxyIssueText(c.proxyIssue)}</p>}
+            {/* Hidden while Radar reconnects: a save for this cluster is briefly pending by design. */}
+            {c.isCurrent && c.proxyPending && connection.state === 'connected' && !isRetrying && (
+              <p className="pt-1 text-xs text-warning-text">
+                The current connection still uses the previous setting.{' '}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (await confirmReconnect('reconnect')) retry()
+                  }}
+                  className="text-accent-text hover:underline"
+                >
+                  Reconnect
+                </button>
+              </p>
+            )}
             <Collapse open={editing === c.name}>
               <div className="pt-2">
                 <ClusterProxyForm
                   context={c.name}
                   savedProxyUrl={c.proxyUrl}
-                  confirmBeforeSave={c.isCurrent ? confirmBeforeSave : undefined}
+                  confirmBeforeSave={c.isCurrent ? (removing) => confirmReconnect(removing ? 'remove' : 'save') : undefined}
                   onSaved={({ current }) => {
                     if (current) retry()
                   }}
@@ -289,9 +353,9 @@ export function ClusterProxyList() {
         open={pending != null}
         onClose={() => close(false)}
         onConfirm={() => close(true)}
-        title={pending?.removing ? 'Reconnect without the proxy?' : 'Reconnect to use the proxy?'}
-        message={`Radar reconnects to this cluster ${pending?.removing ? 'without the proxy' : 'to use the new proxy'}, which ends ${pending?.sessions ?? 'open sessions'}.`}
-        confirmLabel={pending?.removing ? 'Remove and reconnect' : 'Save and reconnect'}
+        title={copy.title}
+        message={`Radar reconnects to this cluster ${copy.how}, which ends ${pending?.sessions ?? 'open sessions'}.`}
+        confirmLabel={copy.confirm}
         variant="warning"
       />
     </>

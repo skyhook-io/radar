@@ -619,7 +619,7 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
               </button>
               <Collapse open={proxyOpen} id="connection-proxy">
                 <div className="mt-3">
-                  <ClusterProxyForm key={connection.context} context={connection.context} savedProxyUrl={savedProxyUrl} storeError={proxyStoreError} onSaved={onRetry} />
+                  <ClusterProxyForm key={connection.context} context={connection.context} savedProxyUrl={savedProxyUrl} issue={matchedContext?.proxyIssue} storeError={proxyStoreError} onSaved={onRetry} />
                 </div>
               </Collapse>
             </div>
