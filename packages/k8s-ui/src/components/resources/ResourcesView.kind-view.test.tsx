@@ -462,6 +462,17 @@ it('confirms bulk deletion and clears successful selection without hiding checkb
   expect(localStorage.getItem(checkboxKey)).toBe('true')
 })
 
+it.each([
+  ['Namespace', '', 'namespaces', 'Everything in this namespace is deleted too.'],
+  ['CustomResourceDefinition', 'apiextensions.k8s.io', 'customresourcedefinitions', 'Every resource of this kind is deleted too, across the cluster.'],
+])('says what else goes when deleting a %s in bulk', (kind, group, name, warning) => {
+  const { render } = renderBulkTable()
+  render({ ...pods, kind, group, name, namespaced: false }, [{ ...pod, kind }])
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  clickButton('Delete')
+  expect(required('[role="dialog"]', document).textContent).toContain(warning)
+})
+
 it('requires a new bulk confirmation after submission without clearing uncertain selection', async () => {
   const { remove, render } = renderBulkTable()
   const other = { ...pod, metadata: { ...pod.metadata, name: 'remaining', uid: 'remaining-id' } }
