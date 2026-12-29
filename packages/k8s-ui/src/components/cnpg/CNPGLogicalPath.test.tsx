@@ -19,4 +19,12 @@ describe('CNPGLogicalPathView', () => {
     expect(html).toContain('database unknown')
     expect(html).not.toMatch(/upstream<\/span>\/\?|\/\?/)
   })
+
+  it('keeps raw CRD host paths and pg_stat_subscription details out of inline copy', () => {
+    const html = renderToStaticMarkup(<CNPGLogicalPathView path={path} />)
+    expect(html).toContain('From external cluster upstream')
+    expect(html).toContain('Apply errors and replication lag are not reported')
+    expect(html).not.toContain('spec.externalClusters[')
+    expect(html).not.toContain('pg_stat_subscription')
+  })
 })

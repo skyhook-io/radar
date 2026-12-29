@@ -6,6 +6,7 @@ import { cnpgBackupDeclaration, cnpgBarmanPlugin, cnpgWALArchiverUnknown } from 
 import { backupsForScheduledBackup, cnpgScheduleDestinationBlocker, cnpgBackupMatchesCluster, cnpgArchiveMatchesCluster, targetCluster } from './relations'
 import { cnpgRoleState } from './databaseRole'
 import { formatAge, summarizeSchedulerMessage, type HealthLevel } from '../resources/resource-primitives'
+import { formatRelativeAgeTime } from '../../utils/format'
 import { worseTone } from '../ui/status-tone'
 import { type Fact } from '../facts'
 import { type ProblemOrigin, type ProblemDetails, type ProblemProvenance } from '../problems'
@@ -761,12 +762,14 @@ function restoreValidationFact(
     .sort((a, b) => Date.parse(b.note.recordedAt) - Date.parse(a.note.recordedAt))[0]
   if (noted) {
     const rname = noted.c.metadata?.name
-    const by = noted.note.recordedBy ? `by ${noted.note.recordedBy}` : 'by a user Radar could not identify'
+    const by = noted.note.recordedBy ? `by ${noted.note.recordedBy}` : 'by an unidentified user'
+    const checked = noted.note.checked.length > 140 ? `${noted.note.checked.slice(0, 140)}…` : noted.note.checked
     return {
       text: 'Validation recorded',
       tone: 'neutral',
       at: noted.note.recordedAt,
-      source: `Recorded ${by} on ${rname}${noted.note.targetTime ? ` (target ${noted.note.targetTime})` : ''}: ${noted.note.checked.length > 140 ? `${noted.note.checked.slice(0, 140)}…` : noted.note.checked}. A person's note, not a check Radar ran.`,
+      source: `Recorded ${by} on ${rname}${noted.note.targetTime ? ` (target ${noted.note.targetTime})` : ''}: ${checked}`,
+      detail: 'Recorded note (not verified by Radar)',
       restoredInto: { namespace: noted.c.metadata?.namespace, name: rname },
     }
   }
@@ -789,10 +792,12 @@ function restoreValidationFact(
       restoredInto: { namespace: restored.metadata?.namespace, name: rname },
     }
   }
+  const created = restored.metadata?.creationTimestamp
   return {
     text: `${fromArchive ? 'Archive restored' : 'Restored'} into ${rname}`,
     tone: 'neutral',
-    source: `Cluster ${rname} bootstrapped from ${sourceDescription} and has ready instances · created ${restored.metadata?.creationTimestamp ?? 'unknown'}. No validation note is recorded on it; this proves one recovery, not that today's backups restore.`,
+    source: `From ${sourceDescription}${created ? ` · created ${formatRelativeAgeTime(created)}` : ''}`,
+    detail: 'No validation note recorded; proves one past recovery, not current backups',
     restoredInto: { namespace: restored.metadata?.namespace, name: rname },
   }
 }

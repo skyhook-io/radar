@@ -81,7 +81,11 @@ function truthy(v: unknown): boolean | undefined {
   return undefined
 }
 
-const FAILOVER_SOURCE = "Publisher's spec.replicationSlots.highAvailability (enabled and synchronizeLogicalDecoding), its PostgreSQL major and the Subscription's failover parameter; /pg/status does not report a slot's failover flag"
+const FAILOVER_PROVENANCE = {
+  source: 'Declared config',
+  detail:
+    "Publisher's spec.replicationSlots.highAvailability (enabled and synchronizeLogicalDecoding), PostgreSQL major version, and Subscription failover parameter; /pg/status does not report a slot's failover flag",
+} as const
 
 /**
  * Whether the publisher's slot for this subscription is kept on its standbys,
@@ -90,11 +94,11 @@ const FAILOVER_SOURCE = "Publisher's spec.replicationSlots.highAvailability (ena
  */
 export function cnpgSlotFailover(publisher: CNPGPublisher, subscription: any): Fact {
   if (publisher.kind !== 'cluster') {
-    return { text: 'Unknown: the publisher is not a CloudNativePG Cluster Radar can see', tone: 'unknown', source: FAILOVER_SOURCE }
+    return { text: 'Unknown: the publisher is not a CloudNativePG Cluster Radar can see', tone: 'unknown', ...FAILOVER_PROVENANCE }
   }
   const c = publisher.cluster
   if ((c?.spec?.instances ?? 1) <= 1) {
-    return { text: 'No standby to fail over to: a single-instance publisher', tone: 'neutral', source: FAILOVER_SOURCE }
+    return { text: 'No standby to fail over to: a single-instance publisher', tone: 'neutral', ...FAILOVER_PROVENANCE }
   }
   const ha = c?.spec?.replicationSlots?.highAvailability
   // GetEnabled defaults to true; the operator enables sync only with both.
@@ -102,7 +106,7 @@ export function cnpgSlotFailover(publisher: CNPGPublisher, subscription: any): F
     return {
       text: 'Lost on failover: synchronizeLogicalDecoding is on, but HA replication slots are disabled, so standbys have no physical slot to synchronize through',
       tone: 'degraded',
-      source: FAILOVER_SOURCE,
+      ...FAILOVER_PROVENANCE,
     }
   }
   const sync = ha?.synchronizeLogicalDecoding === true
@@ -110,28 +114,28 @@ export function cnpgSlotFailover(publisher: CNPGPublisher, subscription: any): F
     return {
       text: 'Lost on failover: the publisher does not synchronize logical slots to standbys (synchronizeLogicalDecoding is off)',
       tone: 'degraded',
-      source: FAILOVER_SOURCE,
+      ...FAILOVER_PROVENANCE,
     }
   }
   const major = getCNPGPostgresMajor(c)
   if (major === undefined) {
-    return { text: 'Unknown: synchronization is on, but the publisher\'s PostgreSQL major is not reported', tone: 'unknown', source: FAILOVER_SOURCE }
+    return { text: 'Unknown: synchronization is on, but the publisher\'s PostgreSQL major is not reported', tone: 'unknown', ...FAILOVER_PROVENANCE }
   }
   if (major < 17) {
     return {
       text: 'Synchronized only if pg_failover_slots is loaded on the publisher (PostgreSQL < 17); Radar cannot tell',
       tone: 'unknown',
-      source: FAILOVER_SOURCE,
+      ...FAILOVER_PROVENANCE,
     }
   }
   const failover = truthy(subscription?.spec?.parameters?.failover)
   if (failover === true) {
-    return { text: 'Kept on standbys (declared): synchronization is on and the subscription requests failover', tone: 'healthy', source: FAILOVER_SOURCE }
+    return { text: 'Kept on standbys (declared): synchronization is on and the subscription requests failover', tone: 'healthy', ...FAILOVER_PROVENANCE }
   }
   return {
-    text: "Lost on failover: PostgreSQL 17 synchronizes only slots created with failover = true, and the subscription's parameters do not set it",
+    text: "Lost on failover: PostgreSQL 17+ synchronizes only slots created with failover = true, and the subscription's parameters do not set it",
     tone: 'degraded',
-    source: FAILOVER_SOURCE,
+    ...FAILOVER_PROVENANCE,
   }
 }
 
@@ -212,28 +216,31 @@ export interface CNPGPublisherSlots {
   slots?: { name: string; type?: string; active?: boolean; walStatus?: string; retainedBytes?: number; database?: string }[]
 }
 
-const SLOT_SOURCE = "Publisher primary's instance manager (/pg/status replicationSlotsInfo) and exporter (retained WAL)"
+const SLOT_PROVENANCE = {
+  source: 'Publisher primary',
+  detail: 'Instance manager (/pg/status replicationSlotsInfo) and exporter (retained WAL)',
+} as const
 
 export function cnpgLogicalSlotFact(path: CNPGLogicalPath, observed: CNPGPublisherSlots): Fact {
   if (!path.slot.name) return { text: path.slot.reason ?? 'No slot', tone: 'neutral' }
   if (path.publisher.kind !== 'cluster') return { text: `Slot ${path.slot.name}: not observable (publisher outside this cluster's view)`, tone: 'unknown' }
-  if (observed.state === 'denied') return { text: `Slot ${path.slot.name}: no access (needs get pods/proxy on the publisher)`, tone: 'unknown', source: SLOT_SOURCE }
+  if (observed.state === 'denied') return { text: `Slot ${path.slot.name}: no access (needs get pods/proxy on the publisher)`, tone: 'unknown', ...SLOT_PROVENANCE }
   if ((observed.state !== 'ok' && observed.state !== 'partial') || !observed.slots) {
-    return { text: `Slot ${path.slot.name}: not read${observed.reason ? ` (${observed.reason})` : ''}`, tone: 'unknown', source: SLOT_SOURCE }
+    return { text: `Slot ${path.slot.name}: not read${observed.reason ? ` (${observed.reason})` : ''}`, tone: 'unknown', ...SLOT_PROVENANCE }
   }
   const s = observed.slots.find((x) => x.name === path.slot.name)
   if (!s && (observed.state === 'partial' || observed.stale)) {
     return {
       text: `Slot ${path.slot.name}: not in the reported slots (${observed.stale ? 'from an earlier read; the latest refresh failed' : `report incomplete${observed.reason ? `: ${observed.reason}` : ''}`})`,
       tone: 'unknown',
-      source: SLOT_SOURCE,
+      ...SLOT_PROVENANCE,
     }
   }
   if (!s) {
     return {
       text: `Slot ${path.slot.name} not found on the publisher primary${path.slot.reason ? `: ${path.slot.reason}` : ''}`,
       tone: path.subscription.applied === true ? 'degraded' : 'unknown',
-      source: SLOT_SOURCE,
+      ...SLOT_PROVENANCE,
     }
   }
   const parts = [`Slot ${s.name}`, s.type ?? 'type unknown', s.active === undefined ? 'activity unknown' : s.active ? 'active' : 'inactive']
@@ -241,9 +248,9 @@ export function cnpgLogicalSlotFact(path: CNPGLogicalPath, observed: CNPGPublish
   if (s.walStatus) parts.push(`WAL ${s.walStatus}`)
   const bad = s.active === false || s.walStatus === 'lost' || s.walStatus === 'unreserved'
   if (observed.stale) {
-    return { text: `${parts.join(' · ')} (from an earlier read; the latest refresh failed)`, tone: 'unknown', source: SLOT_SOURCE }
+    return { text: `${parts.join(' · ')} (from an earlier read; the latest refresh failed)`, tone: 'unknown', ...SLOT_PROVENANCE }
   }
-  return { text: parts.join(' · '), tone: s.walStatus === 'lost' ? 'unhealthy' : bad ? 'degraded' : 'healthy', source: SLOT_SOURCE }
+  return { text: parts.join(' · '), tone: s.walStatus === 'lost' ? 'unhealthy' : bad ? 'degraded' : 'healthy', ...SLOT_PROVENANCE }
 }
 
 /** "cluster/database", with an unknown database said in words rather than as "?". */

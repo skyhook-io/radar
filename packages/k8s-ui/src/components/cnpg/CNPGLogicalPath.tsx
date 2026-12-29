@@ -4,6 +4,7 @@ import { CNPG_GROUP } from '../resources/resource-utils-cnpg'
 import { type Fact } from '../facts'
 import { cnpgLogicalLocation, type CNPGLogicalPath } from './logicalReplication'
 import { type NavigateToRef, RefLink } from '../ui/RefLink'
+import { Tooltip } from '../ui/Tooltip'
 import { toneTextClass } from '../ui/status-tone'
 import { FactGrid, FactRow, FactSource, FactValue } from '../facts'
 
@@ -104,9 +105,15 @@ export function CNPGLogicalPathView({
             <span className="text-theme-text-secondary">Outside Radar's view: {publisher.reason}</span>
           )}
           <div className="mt-0.5 text-[11.5px] text-theme-text-tertiary">
-            {path.externalCluster.name
-              ? `From the subscriber's spec.externalClusters[${path.externalCluster.name}].connectionParameters.host`
-              : "The subscriber's spec.externalClusterName is not set, so no external cluster names the host"}
+            {path.externalCluster.name ? (
+              <Tooltip content={`Subscriber spec.externalClusters[${path.externalCluster.name}].connectionParameters.host`}>
+                <span>From external cluster {path.externalCluster.name}</span>
+              </Tooltip>
+            ) : (
+              <Tooltip content="Subscriber spec.externalClusterName is not set">
+                <span>No external cluster configured on the subscriber</span>
+              </Tooltip>
+            )}
           </div>
         </FactRow>
         <FactRow label="Publication object">
@@ -126,11 +133,27 @@ export function CNPGLogicalPathView({
         </FactRow>
         <FactRow label="Slot">
           <FactValue fact={slotFact} />
-          <FactSource fact={slotFact} />
+          {slotFact.detail ? (
+            <div>
+              <Tooltip content={slotFact.detail}>
+                <FactSource fact={slotFact} />
+              </Tooltip>
+            </div>
+          ) : (
+            <FactSource fact={slotFact} />
+          )}
         </FactRow>
         <FactRow label="Survives failover">
           <FactValue fact={path.failover} />
-          <FactSource fact={path.failover} />
+          {path.failover.detail ? (
+            <div>
+              <Tooltip content={path.failover.detail}>
+                <FactSource fact={path.failover} />
+              </Tooltip>
+            </div>
+          ) : (
+            <FactSource fact={path.failover} />
+          )}
         </FactRow>
         <FactRow label="Subscription status">
           {s.applied === false ? (
@@ -141,7 +164,9 @@ export function CNPGLogicalPathView({
             <span className="text-theme-text-tertiary">Pending</span>
           )}
           <div className="mt-0.5 text-[11.5px] text-theme-text-tertiary">
-            Subscription status. Apply errors and lag are not reported: CloudNativePG's default exporter has no pg_stat_subscription query.
+            <Tooltip content="CloudNativePG's default exporter does not query pg_stat_subscription">
+              <span>Apply errors and replication lag are not reported</span>
+            </Tooltip>
           </div>
         </FactRow>
       </FactGrid>

@@ -88,3 +88,13 @@ it('keeps each Job reason and scheduler disclosure inside its own block', () => 
     expect(blocks[i].textContent).not.toContain(jobs[1 - i].name)
   }
 })
+
+it('omits the raw status.certificates.expirations path from inline certificate rows', () => {
+  const ha: CNPGClusterHA = {
+    ...noInstances,
+    certificates: [{ secret: 'pg-server', raw: '2026-12-31T00:00:00Z', expiresAt: '2026-12-31T00:00:00Z', renewal: 'operator' }],
+  }
+  const html = renderToStaticMarkup(<CNPGClusterHASection ha={ha} />)
+  expect(html).toContain('pg-server')
+  expect(html).not.toContain('status.certificates.expirations')
+})

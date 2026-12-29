@@ -240,8 +240,8 @@ function ProtectionGuide({
       </div>
       <div className="max-h-[70vh] space-y-4 overflow-y-auto p-4 text-sm text-theme-text-primary">
         <p>
-          Connect existing storage, establish a matching schedule, then verify the results. Each change has its own
-          review; saving configuration alone does not prove protection.
+          Connect existing storage, create a matching schedule, then verify WAL uploads and run a base backup. Each
+          step has its own review.
         </p>
         {changed && (
           <AlertBanner
@@ -413,8 +413,8 @@ function ProtectionGuide({
                 </FactRow>
               </FactGrid>
               <p className="text-xs text-theme-text-secondary">
-                Confirm uploads resumed, then complete a new base backup for this configuration. Older successful
-                backups do not prove a new attachment works. Restore validation is a separate task.
+                Confirm WAL uploads are succeeding, then run a fresh base backup to verify this archive target. Test a
+                restore separately when ready.
               </p>
               <button
                 type="button"

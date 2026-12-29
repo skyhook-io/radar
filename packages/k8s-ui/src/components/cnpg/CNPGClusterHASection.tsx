@@ -293,7 +293,7 @@ export function CNPGClusterCertificates({ ha, onNavigate }: { ha: CNPGClusterHA;
   return (
     <FoldSection title="Certificates" summary={certSummary.text} attention={certSummary.attention}>
       <FactGrid>
-        <FactRow label="Expiry">
+        <FactRow label={<Tooltip content="From Cluster status.certificates.expirations"><span>Expiry</span></Tooltip>}>
           {certs.length === 0 ? (
             <Unknown text="No expiry reported by the operator" />
           ) : (
@@ -321,7 +321,6 @@ export function CNPGClusterCertificates({ ha, onNavigate }: { ha: CNPGClusterHA;
                     ))}
                 </div>
               ))}
-              <div className="text-[11.5px] text-theme-text-tertiary">status.certificates.expirations</div>
             </div>
           )}
         </FactRow>

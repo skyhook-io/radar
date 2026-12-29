@@ -264,7 +264,7 @@ function SwitchoverContext({ ha, haLoading, target }: { ha?: CNPGClusterHA; haLo
       </div>
       <div>
         <span className="text-theme-text-tertiary">Disruption budgets: </span>
-        {pdb.text}
+        <Tooltip content={pdb.detail}><span>{pdb.text}</span></Tooltip>
       </div>
       <div className="text-theme-text-tertiary">
         The operator restarts the old primary itself rather than evicting it, so disruption budgets do not gate the switchover; the primary’s budget follows the new

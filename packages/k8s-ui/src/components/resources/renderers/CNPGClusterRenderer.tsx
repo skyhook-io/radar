@@ -1,7 +1,8 @@
 import type React from 'react'
 import { Database, HardDrive, Activity, Clock, Shield, KeyRound } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
-import { pluralize } from '../../../utils/pluralize'
+import { Disclosure } from '../../ui/Disclosure'
+import { pluralize, pluralNoun } from '../../../utils/pluralize'
 import {
   getCNPGClusterInstances,
   getCNPGClusterPhase,
@@ -60,10 +61,11 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
   const reportedState = getCNPGClusterInstancesReportedState(data)
   const certExpirations = getCNPGClusterCertificateExpirations(data)
 
-  // Primary mismatch detection
+  // Primary mismatch detection. Suppressed during an active switchover or
+  // failover because those banners already report the transition.
   const targetPrimary = data.status?.targetPrimary
   const currentPrimary = data.status?.currentPrimary
-  const primaryMismatch = targetPrimary && currentPrimary && targetPrimary !== currentPrimary
+  const primaryMismatch = Boolean(targetPrimary && currentPrimary && targetPrimary !== currentPrimary)
 
   // Split-brain detection: multiple instances report isPrimary
   const primariesReported = reportedState.filter(i => i.isPrimary)
@@ -111,122 +113,181 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
     isDown || isDegraded || primaryMismatch || hasSplitBrain
     || (phaseBucket !== 'healthy' && phaseBucket !== 'unknown')
 
+  // Consolidate expiring/expired certs into one alert at the worst severity.
+  const expiringCerts = [...expiredCerts, ...criticalCerts, ...warningCerts]
+    .sort((a, b) => a.daysUntilExpiry - b.daysUntilExpiry)
+  const certAlert = expiringCerts.length > 0
+    ? {
+        key: 'certificates',
+        variant: (expiredCerts.length > 0 || criticalCerts.length > 0 ? 'error' : 'warning') as 'error' | 'warning',
+        title:
+          expiredCerts.length > 0 && (criticalCerts.length > 0 || warningCerts.length > 0)
+            ? 'Certificates Expired or Expiring Soon'
+            : expiredCerts.length > 0
+              ? expiredCerts.length === 1 ? 'Certificate Expired' : 'Certificates Expired'
+              : criticalCerts.length > 0
+                ? criticalCerts.length === 1 ? 'Certificate Expiring Soon' : 'Certificates Expiring Soon'
+                : 'Certificate Expiry Warning',
+        items: expiringCerts.map(c =>
+          c.daysUntilExpiry < 0
+            ? `${c.secretName} expired ${pluralize(Math.abs(c.daysUntilExpiry), 'day')} ago (${c.expiryDate})`
+            : `${c.secretName} expires in ${pluralize(c.daysUntilExpiry, 'day')} (${c.expiryDate})`
+        ),
+      }
+    : null
+
+  // Collect active problem alerts in severity/urgency order so catastrophic
+  // issues (split-brain, terminal, down) always sit at the top and at most 2
+  // banners stack directly above the first section.
+  const alerts: Array<{
+    key: string
+    variant: 'error' | 'warning'
+    title: string
+    message?: string
+    items?: string[]
+  }> = []
+
+  if (hasSplitBrain) {
+    alerts.push({
+      key: 'split-brain',
+      variant: 'error',
+      title: 'Potential Split-Brain Detected',
+      message: `Multiple instances report as primary: ${primariesReported.map(i => i.podName).join(', ')}. Immediate investigation required.`,
+    })
+  }
+  if (isTerminal) {
+    alerts.push({
+      key: 'terminal',
+      variant: 'error',
+      title: blocked.title,
+      message: blocked.message,
+    })
+  }
+  if (isDown) {
+    alerts.push({
+      key: 'down',
+      variant: 'error',
+      title: 'Cluster Down',
+      message: `All ${instances} instances are not ready.`,
+    })
+  }
+  if (volumeHealth && volumeHealth.unusable.length > 0) {
+    alerts.push({
+      key: 'unusable-volumes',
+      variant: 'error',
+      title: 'Unusable storage volume',
+      message: `${volumeHealth.unusable.join(', ')} cannot be used because a paired volume is missing. An instance backed by it will not start, and the cluster cannot return to full size until the volume is restored or removed.`,
+    })
+  }
+  if (walArchivingFailure) {
+    // Precision matters here. The condition proves the last archival attempt
+    // failed and has stayed False since its transition — not an exact RPO.
+    // The "otherwise serving normally" note is gated on no other cluster
+    // problem banner being present.
+    alerts.push({
+      key: 'wal-archiving',
+      variant: 'error',
+      title: 'WAL archiving is failing',
+      message:
+        `Last WAL archival failed${walArchivingFailure.lastTransitionTime ? ` (failing for ${formatAge(walArchivingFailure.lastTransitionTime)})` : ''}. ` +
+        'Check the backup destination before relying on point-in-time recovery.' +
+        (hasOtherProblemBanner ? '' : ' The cluster is otherwise serving normally.') +
+        (walArchivingFailure.message ? ` Operator: ${walArchivingFailure.message}` : ''),
+    })
+  }
+  if (certAlert?.variant === 'error') {
+    alerts.push(certAlert)
+  }
+  if (isFailover) {
+    // Warning, not error: the badge renders failover at the alert tier and
+    // the issue detector reports it as a warning. A failover that has also
+    // taken every instance down still gets the red "Cluster Down" banner
+    // above, so severity is not lost.
+    alerts.push({
+      key: 'failover',
+      variant: 'warning',
+      title: 'Failover in Progress',
+      message: primaryMismatch
+        ? `Failing over from ${currentPrimary} to ${targetPrimary}. Current phase: ${phase}`
+        : `Cluster is performing a failover. Current phase: ${phase}`,
+    })
+  }
+  if (isDegraded) {
+    alerts.push({
+      key: 'degraded',
+      variant: 'warning',
+      title: 'Degraded Cluster',
+      message: `Only ${readyInstances} of ${instances} instances are ready.`,
+    })
+  }
+  if (isSwitchover) {
+    alerts.push({
+      key: 'switchover',
+      variant: 'warning',
+      title: 'Switchover in Progress',
+      message: primaryMismatch
+        ? `Switching primary from ${currentPrimary} to ${targetPrimary}.`
+        : `Cluster is performing a switchover. Current phase: ${phase}`,
+    })
+  }
+  if (primaryMismatch && !isSwitchover && !isFailover) {
+    alerts.push({
+      key: 'primary-mismatch',
+      variant: 'warning',
+      title: 'Switchover Pending',
+      message: `Target primary is ${targetPrimary} but current primary is ${currentPrimary}.`,
+    })
+  }
+  if (lastBackupFailure) {
+    // Warning, not error: matches the badge's degraded tier and Go SeverityWarning.
+    alerts.push({
+      key: 'last-backup',
+      variant: 'warning',
+      title: 'Last backup failed',
+      message:
+        `The most recent backup attempt failed${lastBackupFailure.lastTransitionTime ? ` ${formatRelativeAgeTime(lastBackupFailure.lastTransitionTime)}` : ''}.` +
+        (lastBackupFailure.message ? ` Operator reported: ${lastBackupFailure.message}` : ''),
+    })
+  }
+  if (certAlert?.variant === 'warning') {
+    alerts.push(certAlert)
+  }
+
+  const primaryAlerts = alerts.slice(0, 2)
+  const overflowAlerts = alerts.slice(2)
+
   return (
     <>
       {/* Problem alerts */}
-      {isTerminal && (
-        <AlertBanner variant="error" title={blocked.title} message={blocked.message} />
-      )}
-      {hasSplitBrain && (
+      {primaryAlerts.map((alert, i) => (
         <AlertBanner
-          variant="error"
-          title="Potential Split-Brain Detected"
-          message={`Multiple instances report as primary: ${primariesReported.map(i => i.podName).join(', ')}. Immediate investigation required.`}
+          key={alert.key}
+          variant={alert.variant}
+          title={alert.title}
+          message={alert.message}
+          items={alert.items}
+          className={overflowAlerts.length > 0 && i === primaryAlerts.length - 1 ? 'mb-2' : undefined}
         />
-      )}
-      {isDown && (
-        <AlertBanner
-          variant="error"
-          title="Cluster Down"
-          message={`All ${instances} instances are not ready.`}
-        />
-      )}
-      {isDegraded && (
-        <AlertBanner
-          variant="warning"
-          title="Degraded Cluster"
-          message={`Only ${readyInstances} of ${instances} instances are ready.`}
-        />
-      )}
-      {isFailover && (
-        // Warning, not error: the badge renders failover at the alert tier and
-        // the issue detector reports it as a warning. A failover that has also
-        // taken every instance down still gets the red "Cluster Down" banner
-        // above, so severity is not lost — this just stops one surface shouting
-        // louder than the other two about the same event.
-        <AlertBanner
-          variant="warning"
-          title="Failover in Progress"
-          message={`Cluster is performing a failover. Current phase: ${phase}`}
-        />
-      )}
-      {isSwitchover && (
-        <AlertBanner
-          variant="warning"
-          title="Switchover in Progress"
-          message={`Cluster is performing a switchover. Current phase: ${phase}`}
-        />
-      )}
-      {primaryMismatch && (
-        <AlertBanner
-          variant="warning"
-          title="Switchover Pending"
-          message={`Target primary is ${targetPrimary} but current primary is ${currentPrimary}.`}
-        />
-      )}
-      {walArchivingFailure && (
-        <AlertBanner
-          variant="error"
-          title="WAL archiving is failing"
-          message={
-            // Precision matters here. The condition proves the last archival
-            // attempt did not complete and has stayed False since its
-            // transition — it does not prove a continuous run of failures, and
-            // it says nothing about an exact RPO. The "still serving" framing
-            // is gated on the cluster actually being up: asserting it next to a
-            // Cluster Down banner would be plainly false.
-            `CNPG reports that the last WAL archival did not complete${walArchivingFailure.lastTransitionTime ? `, and archiving has been in this state for ${formatAge(walArchivingFailure.lastTransitionTime)}` : ''}. ` +
-            'Recovery-point advancement is uncertain — check the backup destination before relying on point-in-time recovery.' +
-            (hasOtherProblemBanner
-              ? ''
-              : ' The cluster is otherwise serving normally, so nothing else here will look wrong.') +
-            (walArchivingFailure.message ? ` Operator reported: ${walArchivingFailure.message}` : '')
-          }
-        />
-      )}
-      {lastBackupFailure && (
-        // Warning, not error: the badge renders this at the degraded tier and
-        // the issue detector reports SeverityWarning. One failed attempt puts
-        // the recovery window at risk and CNPG will retry — unlike the
-        // archiving failure above, which is continuous and stays red on all
-        // three surfaces.
-        <AlertBanner
-          variant="warning"
-          title="Last backup failed"
-          message={
-            `The most recent backup attempt failed${lastBackupFailure.lastTransitionTime ? ` ${formatRelativeAgeTime(lastBackupFailure.lastTransitionTime)}` : ''}.` +
-            (lastBackupFailure.message ? ` Operator reported: ${lastBackupFailure.message}` : '')
-          }
-        />
-      )}
-      {expiredCerts.length > 0 && (
-        <AlertBanner
-          variant="error"
-          title="Certificate Expired"
-          items={expiredCerts.map(c => `${c.secretName} expired ${pluralize(Math.abs(c.daysUntilExpiry), 'day')} ago (${c.expiryDate})`)}
-        />
-      )}
-      {criticalCerts.length > 0 && (
-        <AlertBanner
-          variant="error"
-          title="Certificate Expiring Soon"
-          items={criticalCerts.map(c => `${c.secretName} expires in ${pluralize(c.daysUntilExpiry, 'day')} (${c.expiryDate})`)}
-        />
-      )}
-      {warningCerts.length > 0 && (
-        <AlertBanner
-          variant="warning"
-          title="Certificate Expiry Warning"
-          items={warningCerts.map(c => `${c.secretName} expires in ${c.daysUntilExpiry} days (${c.expiryDate})`)}
-        />
-      )}
-
-      {volumeHealth && volumeHealth.unusable.length > 0 && (
-        <AlertBanner
-          variant="error"
-          title="Unusable storage volume"
-          message={`${volumeHealth.unusable.join(', ')} cannot be used because a paired volume is missing. An instance backed by it will not start, and the cluster cannot return to full size until the volume is restored or removed.`}
-        />
+      ))}
+      {overflowAlerts.length > 0 && (
+        <Disclosure
+          className="mb-4"
+          summaryClassName="text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary"
+          summary={`${overflowAlerts.length} more ${pluralNoun(overflowAlerts.length, 'alert')}`}
+        >
+          <div className="mt-2 space-y-2">
+            {overflowAlerts.map((alert) => (
+              <AlertBanner
+                key={alert.key}
+                variant={alert.variant}
+                title={alert.title}
+                message={alert.message}
+                items={alert.items}
+                className="mb-0"
+              />
+            ))}
+          </div>
+        </Disclosure>
       )}
 
       {/* Cluster Overview */}

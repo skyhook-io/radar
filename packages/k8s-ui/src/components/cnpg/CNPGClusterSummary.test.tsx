@@ -2,7 +2,7 @@
 import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CNPGClusterSummary, CNPGDimensionMark, CNPGDimensionVerdict, CNPGServingStatus } from './CNPGClusterSummary'
+import { CNPGClusterBackupFacts, CNPGClusterSummary, CNPGDimensionMark, CNPGDimensionVerdict, CNPGServingStatus } from './CNPGClusterSummary'
 import type { CNPGFleetRow, CNPGProblem } from './workspace'
 import type { CNPGDimension } from './ha'
 import { OpenIssueContext } from '../problems'
@@ -280,4 +280,33 @@ it('compacts only the scheduler disclosure inside the CNPG problem callout', () 
   expect(callout?.contains(disclosure)).toBe(true)
   expect(disclosure.getAttribute('aria-expanded')).toBe('false')
   act(() => root.unmount())
+})
+
+it('shows restore validation detail on hover when restoredInto renders a RefLink', () => {
+  vi.useFakeTimers()
+  try {
+    const r = row({
+      protection: {
+        ...row().protection,
+        restoreValidation: {
+          text: 'Archive restored into pg-restore',
+          tone: 'neutral',
+          source: 'From the same archive currently configured for this Cluster · created 2d ago',
+          detail: 'No validation note recorded; proves one past recovery, not current backups',
+          restoredInto: { namespace: 'db', name: 'pg-restore' },
+        },
+      },
+    })
+    const root = render(<CNPGClusterBackupFacts row={r} />)
+    const link = [...document.body.querySelectorAll('span')].find((el) => el.textContent === 'Archive restored into pg-restore')!
+    expect(document.body.textContent).not.toContain('proves one past recovery')
+    act(() => {
+      link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      vi.advanceTimersByTime(350)
+    })
+    expect(document.body.textContent).toContain('No validation note recorded; proves one past recovery, not current backups')
+    act(() => root.unmount())
+  } finally {
+    vi.useRealTimers()
+  }
 })

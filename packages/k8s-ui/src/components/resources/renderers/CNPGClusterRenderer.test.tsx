@@ -106,6 +106,102 @@ describe('the WAL banner must not claim nothing else looks wrong when something 
   it.each(['Waiting for user action', 'Upgrading cluster', 'Failing over'])('drops it during %s', (phase) => {
     expect(html(walFailing(phase, 2))).not.toContain(CLAIM)
   })
+
+  it('includes operator message and transition age in tightened WAL archiving copy', () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
+    const out = html(cluster('Cluster in healthy state', 3, {
+      conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing', message: 's3 upload denied', lastTransitionTime: twoHoursAgo }],
+    }))
+    expect(out).toContain('Last WAL archival failed')
+    expect(out).toContain('failing for 2h')
+    expect(out).toContain('otherwise serving normally')
+    expect(out).toContain('Operator: s3 upload denied')
+  })
+})
+
+describe('CNPGClusterRenderer — banner deduplication, cert consolidation, and overflow disclosure', () => {
+  it.each(['Switchover in progress', 'Failing over'])('suppresses Switchover Pending during %s when targetPrimary differs', (phase) => {
+    const out = html(cluster(phase, 2, { currentPrimary: 'pg-1', targetPrimary: 'pg-2' }))
+    expect(out).not.toContain('Switchover Pending')
+    expect(out).toContain('pg-1')
+    expect(out).toContain('pg-2')
+  })
+
+  it('still shows Switchover Pending when targetPrimary differs outside active switchover or failover', () => {
+    const out = html(cluster('Cluster in healthy state', 3, { currentPrimary: 'pg-1', targetPrimary: 'pg-2' }))
+    expect(out).toContain('Switchover Pending')
+  })
+
+  it('consolidates expired, critical, and warning certificates into one banner at worst severity', () => {
+    const daysFromNow = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+    const mixed = cluster('Cluster in healthy state', 3, {
+      certificates: {
+        expirations: {
+          'pg-ca': daysFromNow(-2),
+          'pg-server': daysFromNow(3),
+          'pg-replication': daysFromNow(15),
+        },
+      },
+    })
+    const out = html(mixed)
+    const beforeSection = out.slice(0, out.indexOf('Cluster Overview'))
+    expect(beforeSection.match(/Certificates? Expir/g)).toHaveLength(1)
+    expect(beforeSection).toContain('text-red-')
+    expect(beforeSection).toContain('pg-ca')
+    expect(beforeSection).toContain('pg-server')
+    expect(beforeSection).toContain('pg-replication')
+
+    const warnOnly = cluster('Cluster in healthy state', 3, {
+      certificates: {
+        expirations: {
+          'pg-server': daysFromNow(15),
+          'pg-replication': daysFromNow(20),
+        },
+      },
+    })
+    const warnBeforeSection = html(warnOnly).slice(0, html(warnOnly).indexOf('Cluster Overview'))
+    expect(warnBeforeSection).toContain('Certificate Expiry Warning')
+    expect(warnBeforeSection).toContain('text-amber-')
+    expect(warnBeforeSection).not.toContain('text-red-')
+  })
+
+  it('caps visible banners above Cluster Overview at 2, prioritises catastrophic alerts, and tucks the rest in a collapsed Disclosure', () => {
+    const daysFromNow = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+    const catastrophic = cluster('Cluster is unrecoverable and needs manual intervention', 0, {
+      currentPrimary: 'pg-1',
+      instancesReportedState: {
+        'pg-1': { isPrimary: true },
+        'pg-2': { isPrimary: true },
+      },
+      conditions: [
+        { type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' },
+        { type: 'LastBackupSucceeded', status: 'False', reason: 'LastBackupFailed' },
+      ],
+      certificates: {
+        expirations: { 'pg-server': daysFromNow(15) },
+      },
+    })
+    const out = html(catastrophic)
+    const beforeSection = out.slice(0, out.indexOf('Cluster Overview'))
+    const disclosureStart = beforeSection.indexOf('aria-expanded="false"')
+    expect(disclosureStart).toBeGreaterThan(-1)
+    const visiblePart = beforeSection.slice(0, disclosureStart)
+    const overflowPart = beforeSection.slice(disclosureStart)
+
+    // Split-brain and terminal sit at the very top (top 2 directly rendered).
+    expect(visiblePart).toContain('Potential Split-Brain Detected')
+    expect(visiblePart).toContain('Cluster is unrecoverable')
+    expect(visiblePart).not.toContain('WAL archiving is failing')
+    expect(visiblePart).not.toContain('Last backup failed')
+
+    // Remaining alerts are collapsed inside Disclosure.
+    expect(overflowPart).toContain('4 more alerts')
+    expect(overflowPart).toContain('inert=""')
+    expect(overflowPart).toContain('Cluster Down')
+    expect(overflowPart).toContain('WAL archiving is failing')
+    expect(overflowPart).toContain('Last backup failed')
+    expect(overflowPart).toContain('Certificate Expiry Warning')
+  })
 })
 
 describe('recovery points must be readable as ages, not raw machine timestamps', () => {

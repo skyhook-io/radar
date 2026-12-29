@@ -414,14 +414,28 @@ export function CNPGStorage({ namespace, name, primary, runtime, clusterObject, 
   return (
     <div className="@container/cnpg-storage space-y-4">
       <RefreshFailedNotice queries={runtime ? [q, runtime, caps] : [q, caps]} />
-      {data.findings.map((f) => (
+      {data.findings.length === 1 && (
         <AlertBanner
-          key={f.claim}
-          variant={f.severity === 'critical' ? 'error' : 'warning'}
-          title={f.message}
-          message={`Claim ${f.claim}; measured from ${CNPG_DISK_SOURCE}. Check volume expansion below, or find what is growing (WAL held for the archive or by a slot is shown per instance).`}
+          variant={data.findings[0].severity === 'critical' ? 'error' : 'warning'}
+          title={data.findings[0].message}
+          message={`Claim ${data.findings[0].claim}; measured from ${CNPG_DISK_SOURCE}. Check volume expansion below, or find what is growing (WAL held for the archive or by a slot is shown per instance).`}
         />
-      ))}
+      )}
+      {data.findings.length > 1 && (
+        <AlertBanner
+          variant={data.findings.some((f) => f.severity === 'critical') ? 'error' : 'warning'}
+          title={`${data.findings.length} volumes low on space`}
+          items={data.findings.map((f) => (
+            <>
+              <span className="font-mono">{f.claim}</span> — {f.message}
+            </>
+          ))}
+        >
+          <div className="mt-1.5 text-xs text-theme-text-secondary">
+            Measured from {CNPG_DISK_SOURCE}. Check volume expansion below, or check WAL held per instance.
+          </div>
+        </AlertBanner>
+      )}
       {notes.length > 0 && (
         <Notice>
           {notes.map((n) => (

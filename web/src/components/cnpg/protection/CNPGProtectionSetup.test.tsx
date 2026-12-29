@@ -77,6 +77,8 @@ it('presents the whole task without treating a declaration or an unread fact as 
   expect(html).toContain('You need create backups in namespace db')
   expect(html).toContain('Not reported')
   expect(html).not.toContain('Protection complete')
+  expect(html).not.toContain('does not prove protection')
+  expect(html).not.toContain('do not prove')
 })
 
 it('makes a suspended matching schedule reachable rather than presenting active protection', () => {
