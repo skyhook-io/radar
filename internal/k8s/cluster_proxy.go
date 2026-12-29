@@ -22,6 +22,10 @@ const (
 	// ProxyIssueServerChanged: the kubeconfig entry points at another API
 	// server than the one the proxy was saved for.
 	ProxyIssueServerChanged = "server_changed"
+	// ProxyIssueInsecureTLS: the kubeconfig entry stopped verifying the API
+	// server's certificate after the proxy was saved, so the proxy could now
+	// read what Radar sends and nobody accepted that.
+	ProxyIssueInsecureTLS = "insecure_tls"
 )
 
 // ErrProxyInsecureTLS means the context doesn't verify the API server's
@@ -107,9 +111,9 @@ func proxyServerKey(server string) string {
 }
 
 // clusterProxyFor returns the proxy saved for a binding whose kubeconfig entry
-// points at server now: what is saved, the URL Radar uses ("" when nothing is
+// points at server now, verifying its certificate or not: what is saved, the URL Radar uses ("" when nothing is
 // saved or it can't be used) and, for a saved proxy Radar doesn't use, why.
-func clusterProxyFor(binding, server string) (saved settings.ClusterProxy, use, issue string, err error) {
+func clusterProxyFor(binding, server string, insecureTLS bool) (saved settings.ClusterProxy, use, issue string, err error) {
 	saved, err = savedClusterProxy(binding)
 	if err != nil || saved.URL == "" {
 		return settings.ClusterProxy{}, "", "", err
@@ -119,6 +123,9 @@ func clusterProxyFor(binding, server string) (saved settings.ClusterProxy, use, 
 	}
 	if saved.Server != proxyServerKey(server) {
 		return saved, "", ProxyIssueServerChanged, nil
+	}
+	if insecureTLS && !saved.InsecureTLS {
+		return saved, "", ProxyIssueInsecureTLS, nil
 	}
 	return saved, saved.URL, "", nil
 }
@@ -133,7 +140,7 @@ func clusterProxyFor(binding, server string) (saved settings.ClusterProxy, use, 
 // the Settings screen that fixes it. The context list reports the problem
 // (ContextInfo.ProxyError, ContextInfo.ProxyIssue).
 func applyClusterProxy(config *rest.Config, binding, contextName string) string {
-	_, use, issue, err := clusterProxyFor(binding, config.Host)
+	_, use, issue, err := clusterProxyFor(binding, config.Host, config.Insecure)
 	switch {
 	case err != nil:
 		log.Printf("[k8s] Can't read the proxies saved in Radar, connecting to context %q without one: %v", contextName, err)
@@ -143,6 +150,9 @@ func applyClusterProxy(config *rest.Config, binding, contextName string) string 
 		return ""
 	case issue == ProxyIssueServerChanged:
 		log.Printf("[k8s] The proxy saved in Radar for context %q was saved for another API server, connecting without it", contextName)
+		return ""
+	case issue == ProxyIssueInsecureTLS:
+		log.Printf("[k8s] Context %q stopped verifying its certificate after its proxy was saved in Radar, connecting without it", contextName)
 		return ""
 	case use == "":
 		return ""
@@ -163,7 +173,7 @@ func AnnotateContextProxies(contexts []ContextInfo) error {
 	clientMu.RUnlock()
 	for i := range contexts {
 		c := &contexts[i]
-		saved, use, issue, err := clusterProxyFor(ContextBindingFor(c.Name), c.Server)
+		saved, use, issue, err := clusterProxyFor(ContextBindingFor(c.Name), c.Server, c.InsecureTLS)
 		if err != nil {
 			for j := range contexts {
 				contexts[j].ProxyURL, contexts[j].ProxyIssue, contexts[j].ProxyPending = "", "", false
@@ -184,6 +194,8 @@ func AnnotateContextProxies(contexts []ContextInfo) error {
 type ProxyTarget struct {
 	Binding string
 	Server  string
+	// InsecureTLS: the context doesn't verify the API server's certificate.
+	InsecureTLS bool
 }
 
 // TestContextProxy checks that a context's API server answers through
@@ -209,7 +221,7 @@ func TestContextProxy(ctx context.Context, name, proxyURL string, allowInsecureT
 	if err != nil {
 		return ProxyTarget{}, fmt.Errorf("%w for %q: %s", errKubeconfigClientSetupFailed, name, kubeconfigDiagnosticError(err))
 	}
-	target := ProxyTarget{Binding: sourceContextBinding(loadingRules.ExplicitPath, inFileName), Server: proxyServerKey(config.Host)}
+	target := ProxyTarget{Binding: sourceContextBinding(loadingRules.ExplicitPath, inFileName), Server: proxyServerKey(config.Host), InsecureTLS: config.Insecure}
 	if config.Insecure && !allowInsecureTLS {
 		return target, ErrProxyInsecureTLS
 	}

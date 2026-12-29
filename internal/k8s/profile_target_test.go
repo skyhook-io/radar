@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"k8s.io/client-go/rest"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 func TestProfileTargetIdentity(t *testing.T) {
@@ -74,6 +75,25 @@ func TestProfileTargetIdentity(t *testing.T) {
 		t.Fatal("a proxy address change missed")
 	}
 	setProxy("")
+
+	// A proxy-url written in the kubeconfig stays in the fingerprint as
+	// written: stripping its sign-in would change the fingerprint saved with
+	// the integration settings of everyone who has one.
+	setKubeconfigProxy := func(proxy string) string {
+		clientMu.Lock()
+		activeSourceConfig.Contexts["dev"].Cluster = "c"
+		activeSourceConfig.Clusters["c"] = &clientcmdapi.Cluster{ProxyURL: proxy}
+		clientMu.Unlock()
+		target, err := CurrentProfileTarget()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return target.Fingerprint
+	}
+	if setKubeconfigProxy("socks5://user:first@bastion:1080") == setKubeconfigProxy("socks5://bastion:1080") {
+		t.Fatal("the sign-in of a kubeconfig proxy-url was dropped from the fingerprint")
+	}
+	setKubeconfigProxy("")
 	for _, host := range []string{"10.0.0.1:6443", "localhost:6443"} {
 		schemeless := rest.CopyConfig(cfg)
 		schemeless.Host = host

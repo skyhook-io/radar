@@ -25,7 +25,7 @@ func TestSetClusterProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, _ := ClusterProxies(); got["prod"].URL != "socks5://user:secret@bastion:1080" {
-		t.Fatalf("prod proxy = %q", got)
+		t.Fatalf("prod proxy = %+v", got)
 	}
 	info, err := os.Stat(clusterProxiesPath())
 	if err != nil {

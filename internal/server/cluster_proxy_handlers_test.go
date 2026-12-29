@@ -55,7 +55,7 @@ func isolateProxyTest(t *testing.T) *[]string {
 	var probed []string
 	orig := testContextProxy
 	testContextProxy = func(_ context.Context, name, proxyURL string, allowInsecureTLS bool) (k8s.ProxyTarget, error) {
-		target := k8s.ProxyTarget{Binding: k8s.ContextBindingFor(name), Server: "https://prod.example:6443"}
+		target := k8s.ProxyTarget{Binding: k8s.ContextBindingFor(name), Server: "https://prod.example:6443", InsecureTLS: strings.Contains(proxyURL, "unverified")}
 		if strings.Contains(proxyURL, "unverified") && !allowInsecureTLS {
 			return target, k8s.ErrProxyInsecureTLS
 		}
@@ -144,8 +144,41 @@ func TestSetContextProxyAsksBeforeTestingAnUnverifiedCluster(t *testing.T) {
 	}
 
 	w = putContextProxy(t, s, "127.0.0.1:9280", "prod", `{"proxyUrl":"http://unverified:3128","acknowledgeInsecureTls":true}`)
-	if w.Code != http.StatusOK || len(*probed) != 1 || savedProxies(t)[k8s.ContextBindingFor("prod")].URL != "http://unverified:3128" {
+	saved := savedProxies(t)[k8s.ContextBindingFor("prod")]
+	if w.Code != http.StatusOK || len(*probed) != 1 || saved.URL != "http://unverified:3128" {
 		t.Fatalf("status = %d, probes = %v, body %s", w.Code, *probed, w.Body)
+	}
+	// Remembered, so a cluster that stops verifying later is told apart from
+	// one the user already agreed to.
+	if !saved.InsecureTLS {
+		t.Fatal("the user's agreement was not saved with the proxy")
+	}
+	w = putContextProxy(t, s, "127.0.0.1:9280", "prod", `{"proxyUrl":"http://proxy:3128"}`)
+	if w.Code != http.StatusOK || savedProxies(t)[k8s.ContextBindingFor("prod")].InsecureTLS {
+		t.Fatalf("status = %d: a verified cluster's proxy must not carry the agreement", w.Code)
+	}
+}
+
+// The UI reconnects when the save was for the connected cluster. A switch
+// during the test must not make it reconnect the cluster switched to.
+func TestSetContextProxyReportsTheClusterConnectedWhenTheSaveEnds(t *testing.T) {
+	isolateProxyTest(t)
+	t.Cleanup(k8s.SetTestProfileSource("/kube/prod.yaml", "prod", "dev"))
+	probe := testContextProxy
+	testContextProxy = func(ctx context.Context, name, proxyURL string, allowInsecureTLS bool) (k8s.ProxyTarget, error) {
+		t.Cleanup(k8s.SetTestProfileSource("/kube/other.yaml", "other", "dev"))
+		return probe(ctx, name, proxyURL, allowInsecureTLS)
+	}
+	s := &Server{listenAddress: DefaultListenAddress}
+	router := chi.NewRouter()
+	router.Use(bindRequestConnection)
+	router.Put("/api/contexts/{name}/proxy", s.handleSetContextProxy)
+	req := httptest.NewRequest(http.MethodPut, "/api/contexts/prod/proxy", strings.NewReader(`{"proxyUrl":"http://proxy:3128"}`))
+	req.Host = "127.0.0.1:9280"
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"current":false`) {
+		t.Fatalf("status = %d, body %s: prod is no longer the connected cluster", w.Code, w.Body)
 	}
 }
 

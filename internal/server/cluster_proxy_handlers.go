@@ -116,12 +116,15 @@ func (s *Server) handleSetContextProxy(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusConflict, fmt.Sprintf("kubeconfig context %q changed while Radar tested the proxy; try again", name))
 		return
 	}
-	if err := settings.SetClusterProxy(binding, settings.ClusterProxy{URL: proxyURL, Server: probed.Server}); err != nil {
+	if err := settings.SetClusterProxy(binding, settings.ClusterProxy{URL: proxyURL, Server: probed.Server, InsecureTLS: probed.InsecureTLS}); err != nil {
 		log.Printf("[proxy] Failed to save proxy for context %q: %v", name, err)
 		s.writeError(w, http.StatusInternalServerError, "failed to save the proxy: "+err.Error())
 		return
 	}
-	s.writeJSON(w, contextProxyResponse{Context: name, ProxyURL: prom.SafeAddress(proxyURL), Current: name == k8s.BoundOrCurrent(r.Context()).ContextName()})
+	// Not current when the connection changed during the test: the caller
+	// reconnects on current, and would reconnect whatever is connected now.
+	current := k8s.StillBound(r.Context()) && name == k8s.BoundOrCurrent(r.Context()).ContextName()
+	s.writeJSON(w, contextProxyResponse{Context: name, ProxyURL: prom.SafeAddress(proxyURL), Current: current})
 }
 
 type unusedClusterProxy struct {
