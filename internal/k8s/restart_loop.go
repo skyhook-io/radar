@@ -85,15 +85,39 @@ type restartLoop struct {
 	startup     *probeFailure
 }
 
-// ActiveRestartLoopContainer returns the container currently classified as an
-// active restart loop on pod (covering exit-0 loops and the 30m hysteresis
-// window used by Issues), or ("", false) when none qualifies.
-func ActiveRestartLoopContainer(pod *corev1.Pod, now time.Time) (string, bool) {
-	loop, ok := activeRestartLoop(pod, nil, now)
-	if !ok {
-		return "", false
+// ActiveRestartLoopContainers returns the set of all containers currently
+// classified as active restart loops on pod (covering exit-0 loops and the 30m
+// hysteresis window used by Issues).
+func ActiveRestartLoopContainers(pod *corev1.Pod, now time.Time) map[string]bool {
+	if pod == nil || pod.DeletionTimestamp != nil || (pod.Status.Phase != corev1.PodRunning && pod.Status.Phase != corev1.PodPending) {
+		return nil
 	}
-	return loop.container, true
+	var out map[string]bool
+	add := func(name string) {
+		if out == nil {
+			out = make(map[string]bool)
+		}
+		out[name] = true
+	}
+	for i := range pod.Status.ContainerStatuses {
+		cs := &pod.Status.ContainerStatuses[i]
+		if containerRestartsAlways(pod, cs.Name) {
+			if _, ok := containerRestartLoop(cs, now); ok {
+				add(cs.Name)
+			}
+		}
+	}
+	for i := range pod.Status.InitContainerStatuses {
+		cs := &pod.Status.InitContainerStatuses[i]
+		loop, ok := containerRestartLoop(cs, now)
+		if !isNativeSidecarName(pod, cs.Name) {
+			ok = ok && pod.Status.Phase == corev1.PodPending && loop.lastExitCode != 0
+		}
+		if ok {
+			add(cs.Name)
+		}
+	}
+	return out
 }
 
 // activeRestartLoop reports the container keeping this pod in a restart loop.

@@ -63,13 +63,16 @@ export function resolveIssueCrashTarget(issue: Issue | null): IssueCrashTarget |
   if (!podName) return null;
 
   const preferredContainer = issue.restart_loop?.container || undefined;
-  const expectedRestartCount = issue.restart_loop?.restart_count ?? issue.restart_count;
+  // Use only container-specific restart_loop.restart_count for exact matching:
+  // issue.restart_count is a pod-wide sum across all main + init containers.
+  const expectedRestartCount = issue.restart_loop?.restart_count;
   const expectedFinishedAt = issue.restart_loop?.last_finished_at;
+  // Identify previous runs by last_finished_at when present (not restart_count)
+  // so Waiting(N) -> Running(N+1) keeps the same cache key while lastState is unchanged.
   const fingerprint = [
     podName,
     preferredContainer ?? "",
-    expectedRestartCount ?? issue.restart_count ?? "",
-    expectedFinishedAt ?? "",
+    expectedFinishedAt ? expectedFinishedAt : (expectedRestartCount ?? issue.restart_count ?? ""),
     issueOccurrence(issue),
   ].join("|");
 
@@ -99,9 +102,6 @@ function matchesTargetRun(
   target: IssueCrashTarget,
   entry: PodCrashEvidenceResponse["evidence"][number],
 ): boolean {
-  if (target.expectedRestartCount !== undefined && entry.restartCount !== target.expectedRestartCount) {
-    return false;
-  }
   if (target.expectedFinishedAt) {
     if (!entry.finishedAt) return false;
     const a = Date.parse(target.expectedFinishedAt);
@@ -109,6 +109,10 @@ function matchesTargetRun(
     if (!Number.isFinite(a) || !Number.isFinite(b) || Math.trunc(a / 1000) !== Math.trunc(b / 1000)) {
       return false;
     }
+    return true;
+  }
+  if (target.expectedRestartCount !== undefined && entry.restartCount !== target.expectedRestartCount) {
+    return false;
   }
   return true;
 }

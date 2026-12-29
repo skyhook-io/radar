@@ -565,7 +565,7 @@ export function PodRenderer({
         </div>
       )
     }
-    if (crashEvidenceMatchesPod && crashEvidence?.truncated) {
+    if (!entry && crashEvidenceMatchesPod && crashEvidence?.truncated) {
       const openPrevious = !status?.state?.terminated
       const logSource = openPrevious ? 'previous' : 'current'
       return (

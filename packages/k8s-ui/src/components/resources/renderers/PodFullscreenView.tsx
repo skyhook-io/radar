@@ -355,7 +355,11 @@ export function PodFullscreenOverview({
                 {restartSummary.lastExit && onOpenLogs && (
                   <button
                     type="button"
-                    onClick={() => onOpenLogs(podName, restartSummary.lastExit!.containerName)}
+                    onClick={() =>
+                      onOpenLogs(podName, restartSummary.lastExit!.containerName, {
+                        previous: Boolean(restartSummary.lastExit!.previous),
+                      })
+                    }
                     className="text-[11px] font-medium text-accent-text hover:underline"
                   >
                     Logs →

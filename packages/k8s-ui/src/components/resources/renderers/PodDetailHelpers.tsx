@@ -301,6 +301,8 @@ export interface PodRestartSummary {
     reason?: string
     exitCode?: number
     finishedAt?: string
+    /** True when the reported exit comes from `lastState.terminated` (previous run). */
+    previous?: boolean
   } | null
 }
 
@@ -323,6 +325,7 @@ export function getPodRestartSummary(data: any): PodRestartSummary {
 
   for (const st of allStatuses) {
     totalRestarts += st.restartCount || 0
+    const previous = Boolean(st.lastState?.terminated)
     const term = st.lastState?.terminated || st.state?.terminated
     if (term && (term.exitCode !== 0 || (st.restartCount || 0) > 0)) {
       const ms = term.finishedAt ? new Date(term.finishedAt).getTime() : 0
@@ -333,6 +336,7 @@ export function getPodRestartSummary(data: any): PodRestartSummary {
           reason: term.reason,
           exitCode: term.exitCode,
           finishedAt: term.finishedAt,
+          previous,
         }
       }
     }

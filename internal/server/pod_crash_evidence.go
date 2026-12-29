@@ -214,7 +214,7 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 
 	slots := s.crashEvidenceReadSlots()
 	evidence := make([]ContainerCrashEvidence, len(targets))
-	forbidden := make([]bool, len(targets))
+	forbiddenErrs := make([]error, len(targets))
 	notFound := make([]bool, len(targets))
 
 	// Cap each request to at most crashEvidenceMaxPerRequestConcurrency global
@@ -266,15 +266,15 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 
 		raw, overflowed, err := fetchCrashEvidenceLogBytes(readCtx, client, namespace, podName, tgt.container, tgt.logSource == crashEvidenceSourcePrevious)
 		if err != nil {
-			if apierrors.IsForbidden(err) {
-				forbidden[idx] = true
+			if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+				forbiddenErrs[idx] = err
 				return
 			}
-			if apierrors.IsNotFound(err) {
+			if isPodNotFoundError(err) {
 				notFound[idx] = true
 				return
 			}
-			if errors.Is(err, k8score.ErrLogsUnavailable) || podlogs.IsNoPreviousRun(err) || podlogs.IsContainerNotStarted(err) {
+			if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrLogsUnavailable) || podlogs.IsNoPreviousRun(err) || podlogs.IsContainerNotStarted(err) {
 				entry.Status = crashEvidenceStatusUnavailable
 			} else {
 				if r.Context().Err() == nil {
@@ -311,9 +311,13 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 	}
 	wg.Wait()
 
-	for _, isForbidden := range forbidden {
-		if isForbidden {
-			s.writeError(w, http.StatusForbidden, "no access to pod logs in namespace "+namespace+": requires get pods/log")
+	for _, forbErr := range forbiddenErrs {
+		if forbErr != nil {
+			// Return HTTP 403 (even on upstream 401 cluster-token rejection, matching
+			// pod_environment.go and workload_logs.go so browser apiFetch does not
+			// reload-loop) while preserving the underlying error text for writeError's
+			// user-token / ceiling / impersonation classification.
+			s.writeError(w, http.StatusForbidden, forbErr.Error())
 			return
 		}
 	}
@@ -386,7 +390,7 @@ func selectCrashEvidenceTargets(pod *corev1.Pod, now time.Time) ([]crashEvidence
 	for _, cs := range health.ActiveCrashLoopContainerStatuses(pod, now) {
 		activeCrashLoops[cs.Name] = true
 	}
-	activeLoopContainer, hasActiveLoop := k8s.ActiveRestartLoopContainer(pod, now)
+	activeLoops := k8s.ActiveRestartLoopContainers(pod, now)
 
 	nativeSidecars := make(map[string]bool)
 	for _, c := range pod.Spec.InitContainers {
@@ -410,7 +414,7 @@ func selectCrashEvidenceTargets(pod *corev1.Pod, now time.Time) ([]crashEvidence
 			// main containers finish; not a crash.
 			return
 		}
-		target, eligible := buildCrashEvidenceTarget(cs, isInit, activeCrashLoops[name], hasActiveLoop && name == activeLoopContainer)
+		target, eligible := buildCrashEvidenceTarget(cs, isInit, activeCrashLoops[name], activeLoops[name])
 		if eligible {
 			targets = append(targets, target)
 		}
@@ -565,25 +569,46 @@ func validatePostReadCrashEvidence(afterPod *corev1.Pod, expectedUID types.UID, 
 	}
 }
 
-func matchesCrashRunIdentity(cs corev1.ContainerStatus, logSource string, want crashRunIdentity) bool {
-	if cs.RestartCount != want.restartCount {
+func isPodNotFoundError(err error) bool {
+	if !apierrors.IsNotFound(err) {
 		return false
 	}
+	var statusErr apierrors.APIStatus
+	if errors.As(err, &statusErr) {
+		if details := statusErr.Status().Details; details != nil && details.Kind != "" {
+			return strings.EqualFold(details.Kind, "pods")
+		}
+	}
+	return true
+}
+
+func matchesCrashRunIdentity(cs corev1.ContainerStatus, logSource string, want crashRunIdentity) bool {
 	var term *corev1.ContainerStateTerminated
 	if logSource == crashEvidenceSourceCurrent {
 		term = cs.State.Terminated
-	} else {
-		term = cs.LastTerminationState.Terminated
+		if cs.RestartCount != want.restartCount {
+			return false
+		}
+		return termIdentityOf(term) == want.term
 	}
-	return termIdentityOf(term) == want.term
+	// For previous-run reads, kubelet increments RestartCount when starting the
+	// next attempt while LastTerminationState.Terminated still points to the
+	// exact same previous crash run. Match by termination containerID +
+	// finishedAt when present; fall back to RestartCount only when no
+	// termination metadata was reported.
+	term = cs.LastTerminationState.Terminated
+	if want.term.present {
+		return termIdentityOf(term) == want.term
+	}
+	return cs.RestartCount == want.restartCount && !termIdentityOf(term).present
 }
 
 func fetchCrashEvidenceLogBytes(ctx context.Context, client kubernetes.Interface, namespace, podName, container string, previous bool) ([]byte, bool, error) {
 	tailLines := crashEvidenceTailLines
 	// Omit LimitBytes so Kubernetes does not truncate from the newest end of
 	// the 500-line tail; readCrashLogStreamBounded enforces a single 1 MiB cap
-	// without head-clipping inside the window so multiline redaction context
-	// (e.g. Kubernetes Secret manifests or PEM blocks) stays intact for Stage 0.
+	// without sub-window clipping inside the returned tail (note TailLines=500
+	// itself may start mid-document, matching get_pod_logs).
 	stream, err := k8score.GetContainerLogs(ctx, client, namespace, podName, container, k8score.LogOptions{
 		TailLines:  &tailLines,
 		Previous:   previous,

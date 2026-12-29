@@ -4252,6 +4252,7 @@ export function usePodCrashEvidence(
   fingerprint: string,
   enabled = true,
   refetchIntervalMs?: number,
+  shouldPoll?: (data: PodCrashEvidenceResponse | undefined) => boolean,
 ) {
   const { support, guard, gatedKey } = useRadarFeature('podCrashEvidence')
   const apiBase = getApiBase()
@@ -4282,6 +4283,9 @@ export function usePodCrashEvidence(
         }
       }
       if (query.state.data && query.state.data.evidence.length === 0) {
+        return false
+      }
+      if (shouldPoll && !shouldPoll(query.state.data)) {
         return false
       }
       return refetchIntervalMs

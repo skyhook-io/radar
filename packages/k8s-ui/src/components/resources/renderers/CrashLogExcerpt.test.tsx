@@ -158,7 +158,7 @@ describe('podCrashEvidenceFingerprint', () => {
     ).toBe(false)
   })
 
-  it('stays stable across CrashLoopBackOff <-> Running blips and changes on a new restart', () => {
+  it('stays stable across Waiting(N) -> Running(N+1) with identical lastState and changes on a new crash', () => {
     const waiting = {
       metadata: { uid: 'u6' },
       status: {
@@ -171,19 +171,36 @@ describe('podCrashEvidenceFingerprint', () => {
         }],
       },
     }
-    const runningBlip = {
+    // Kubelet increments restartCount (4 -> 5) as the next attempt starts Running,
+    // while lastState.terminated still points to run c4.
+    const runningNextAttempt = {
       ...waiting,
       status: {
         ...waiting.status,
         containerStatuses: [{
           ...waiting.status.containerStatuses[0],
+          restartCount: 5,
           state: { running: { startedAt: '2026-12-29T10:09:30Z' } },
         }],
       },
     }
-    expect(podCrashEvidenceFingerprint(waiting, nowMs)).toBe(podCrashEvidenceFingerprint(runningBlip, nowMs))
+    expect(podCrashEvidenceFingerprint(waiting, nowMs)).toBe(podCrashEvidenceFingerprint(runningNextAttempt, nowMs))
+    expect(
+      crashEvidenceMatchesContainerStatus(
+        {
+          container: 'vllm',
+          logSource: 'previous',
+          restartCount: 4,
+          finishedAt: '2026-12-29T10:08:00Z',
+          status: 'ok',
+          logLine: 'RuntimeError: from c4',
+          logLineSelection: 'fatal_pattern',
+        },
+        runningNextAttempt.status.containerStatuses[0],
+      ),
+    ).toBe(true)
 
-    const nextRestart = {
+    const nextCrash = {
       ...waiting,
       status: {
         ...waiting.status,
@@ -194,7 +211,7 @@ describe('podCrashEvidenceFingerprint', () => {
         }],
       },
     }
-    expect(podCrashEvidenceFingerprint(waiting, nowMs)).not.toBe(podCrashEvidenceFingerprint(nextRestart, nowMs))
+    expect(podCrashEvidenceFingerprint(waiting, nowMs)).not.toBe(podCrashEvidenceFingerprint(nextCrash, nowMs))
   })
 })
 
@@ -354,6 +371,50 @@ describe('PodRenderer crash-log evidence', () => {
     expect(prevBtns[1].textContent).toContain('View previous logs')
     act(() => { prevBtns[1].click() })
     expect(onOpenLogs).toHaveBeenCalledWith('vllm-0', 'vllm', { previous: true })
+
+    // A run-mismatched entry that WAS analyzed must NOT fall through to the 4-container truncation notice.
+    const skewedButAnalyzed: PodCrashEvidenceResponse = {
+      podName: 'vllm-0',
+      namespace: 'ml',
+      podUID: 'uid-1',
+      containers: ['init-cfg', 'vllm'],
+      initContainers: ['init-cfg'],
+      truncated: true,
+      evidence: [
+        {
+          container: 'init-cfg',
+          logSource: 'previous',
+          restartCount: 1,
+          finishedAt: '2026-12-29T10:00:00Z',
+          status: 'ok',
+          logLine: 'FATAL: init',
+          logLineSelection: 'fatal_pattern',
+        },
+        {
+          container: 'vllm',
+          logSource: 'previous',
+          restartCount: 5,
+          finishedAt: '2026-12-29T09:55:00Z', // stale finish time
+          status: 'ok',
+          logLine: 'RuntimeError: old crash',
+          logLineSelection: 'fatal_pattern',
+        },
+      ],
+    }
+    act(() => {
+      root.render(
+        <PodRenderer
+          data={crashingPod}
+          onCopy={() => {}}
+          copied={null}
+          canViewLogs={true}
+          onOpenLogs={onOpenLogs}
+          crashEvidence={skewedButAnalyzed}
+        />,
+      )
+    })
+    expect(host.textContent).not.toContain('Previews are limited to 4 failing containers.')
+    expect(host.textContent).not.toContain('RuntimeError: old crash')
   })
 })
 
@@ -526,6 +587,51 @@ describe('LogsViewer initialPrevious and runRequest transitions', () => {
     await act(async () => { await Promise.resolve() })
     expect(createStream).not.toHaveBeenCalled()
     expect(fetchLogs).toHaveBeenCalledWith(expect.objectContaining({ container: 'app', previous: true }))
+  })
+
+  it('clears userStopped latch when manually clicking Stream after initialPrevious so container switch streams', async () => {
+    const fetchLogs = vi.fn(async () => ({ app: '2026-12-29T10:00:00Z RuntimeError: boom\n' }))
+    const createStream = vi.fn(() => fakeStream())
+
+    const { host } = mount(
+      <ToastProvider>
+        <LogsViewer
+          namespace="ml"
+          podName="vllm-0"
+          containers={['app', 'sidecar']}
+          initialContainer="app"
+          initialPrevious={true}
+          autoStream={true}
+          fetchLogs={fetchLogs}
+          createStream={createStream}
+        />
+      </ToastProvider>,
+    )
+
+    await act(async () => { await Promise.resolve() })
+    expect(createStream).not.toHaveBeenCalled()
+
+    // Click Stream button manually to leave Previous mode.
+    const streamBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Stream')
+    expect(streamBtn).toBeTruthy()
+    await act(async () => {
+      streamBtn!.click()
+      await Promise.resolve()
+    })
+    expect(createStream).toHaveBeenCalledTimes(1)
+    expect(createStream).toHaveBeenLastCalledWith(expect.objectContaining({ container: 'app' }))
+
+    // Switch container via select — must auto-stream `sidecar` instead of falling back to snapshot.
+    const select = host.querySelector<HTMLSelectElement>('select')
+    expect(select).toBeTruthy()
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
+      setter.call(select, 'sidecar')
+      select!.dispatchEvent(new Event('change', { bubbles: true }))
+      await Promise.resolve()
+    })
+    expect(createStream).toHaveBeenCalledTimes(2)
+    expect(createStream).toHaveBeenLastCalledWith(expect.objectContaining({ container: 'sidecar' }))
   })
 
   it('clears buffer, bumps <500 range, handles repeated identical clicks, and returns cleanly to live stream', async () => {

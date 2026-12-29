@@ -270,12 +270,19 @@ export function useOpenIssueNotice(
   // The subject and representative crash target are part of the key: a grouped
   // issue can move to another member (a Job series when its oldest run is
   // deleted) or advance to a newer pod/restart while the row stays open.
+  const soleMember =
+    open?.members?.length === 1
+      ? `${open.members[0].kind}/${open.members[0].namespace ?? ''}/${open.members[0].name}`
+      : String(open?.members?.length ?? 0);
   const noticeKey = open
     ? [
         rowKey(open),
         issueOccurrence(open),
         `${open.kind}/${open.namespace}/${open.name}`,
         open.representative_pod ?? '',
+        open.members_truncated ? '1' : '0',
+        soleMember,
+        open.last_terminated_reason ?? '',
         open.restart_count ?? '',
         open.restart_loop?.container ?? '',
         open.restart_loop?.restart_count ?? '',

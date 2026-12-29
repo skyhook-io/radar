@@ -337,5 +337,63 @@ describe('useIssueExpansion crash evidence', () => {
     await act(async () => { skewedFinish.captured.open!(workloadCrashIssue) })
     await skewedFinish.settle()
     expect(skewedFinish.captured.expansion?.crashEvidence).toBeUndefined()
+
+    // Waiting(6) -> Running(7) with identical last_finished_at stays accepted.
+    const tickedRestartSameCrash = await setup({
+      evidenceBody: {
+        podName: 'vllm-zz-rep',
+        namespace: 'ml',
+        podUID: 'uid-rep',
+        containers: ['vllm'],
+        evidence: [{
+          container: 'vllm',
+          logSource: 'previous',
+          restartCount: 7,
+          finishedAt: '2026-12-29T10:00:00Z',
+          status: 'ok',
+          logLine: 'RuntimeError: same crash while attempt 7 runs',
+          logLineSelection: 'fatal_pattern',
+        }],
+      },
+    })
+    await act(async () => { tickedRestartSameCrash.captured.open!(workloadCrashIssue) })
+    await tickedRestartSameCrash.settle()
+    expect(tickedRestartSameCrash.captured.expansion?.crashEvidence).toMatchObject({
+      status: 'ok',
+      entry: { logLine: 'RuntimeError: same crash while attempt 7 runs' },
+    })
+
+    // Without restart_loop, pod-wide issue.restart_count (e.g. init=1 + app=2 = 3)
+    // must NOT reject valid single-container evidence whose container restartCount is 2.
+    const noRestartLoopIssue: Issue = {
+      ...workloadCrashIssue,
+      restart_loop: undefined,
+      restart_count: 3,
+    }
+    const multiContainerSum = await setup({
+      issue: noRestartLoopIssue,
+      evidenceBody: {
+        podName: 'vllm-zz-rep',
+        namespace: 'ml',
+        podUID: 'uid-rep',
+        containers: ['init-cfg', 'vllm'],
+        initContainers: ['init-cfg'],
+        evidence: [{
+          container: 'vllm',
+          logSource: 'previous',
+          restartCount: 2,
+          finishedAt: '2026-12-29T10:00:00Z',
+          status: 'ok',
+          logLine: 'RuntimeError: container restarted twice',
+          logLineSelection: 'fatal_pattern',
+        }],
+      },
+    })
+    await act(async () => { multiContainerSum.captured.open!(noRestartLoopIssue) })
+    await multiContainerSum.settle()
+    expect(multiContainerSum.captured.expansion?.crashEvidence).toMatchObject({
+      status: 'ok',
+      entry: { logLine: 'RuntimeError: container restarted twice' },
+    })
   })
 })

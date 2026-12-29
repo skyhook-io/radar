@@ -497,6 +497,40 @@ func TestHandlePodCrashEvidence_RejectsSameUIDRestartAndPodReplacement(t *testin
 		}
 	}
 
+	t.Run("Waiting(N) to Running(N+1) with identical lastState preserves previous-run evidence", func(t *testing.T) {
+		var fakeClient *fake.Clientset
+		_, router, fc := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			// Kubelet starts attempt 6 (RestartCount increments 5 -> 6) while
+			// LastTerminationState still points to run-5's crash.
+			updated := makePod("uid-same", 6, "containerd://run-5")
+			updated.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+			_, _ = fakeClient.CoreV1().Pods("prod").UpdateStatus(context.Background(), updated, metav1.UpdateOptions{})
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				if p := cachedPod(context.Background(), "prod", "api-0"); p != nil && len(p.Status.ContainerStatuses) > 0 && p.Status.ContainerStatuses[0].RestartCount == 6 {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			_, _ = w.Write([]byte("RuntimeError: from run 5\n"))
+		}, makePod("uid-same", 5, "containerd://run-5"))
+		fakeClient = fc
+
+		req := httptest.NewRequest(http.MethodGet, "/api/pods/prod/api-0/crash-evidence", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp PodCrashEvidenceResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.Evidence) != 1 || resp.Evidence[0].Status != crashEvidenceStatusOK || !strings.Contains(resp.Evidence[0].LogLine, "from run 5") {
+			t.Fatalf("expected OK evidence when restartCount increments while lastState is unchanged, got %#v", resp.Evidence)
+		}
+	})
+
 	t.Run("same-UID container restart during read yields unavailable", func(t *testing.T) {
 		var fakeClient *fake.Clientset
 		_, router, fc := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -684,11 +718,26 @@ func TestHandlePodCrashEvidence_RBACAndErrorStatuses(t *testing.T) {
 		}
 	})
 
+	t.Run("apiserver 401 on pods/log maps to HTTP 403 preserving error message", func(t *testing.T) {
+		_, router, _ := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"Unauthorized","reason":"Unauthorized","code":401}`))
+		}, crashPod)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/pods/secret-ns/api-0/crash-evidence", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status=%d, want 403: %s", rec.Code, rec.Body.String())
+		}
+	})
+
 	t.Run("apiserver 404 on deleted pod propagates HTTP 404 instead of 503", func(t *testing.T) {
 		_, router, _ := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"pods \"api-0\" not found","reason":"NotFound","code":404}`))
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"pods \"api-0\" not found","reason":"NotFound","details":{"name":"api-0","kind":"pods"},"code":404}`))
 		}, crashPod)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/pods/secret-ns/api-0/crash-evidence", nil)
@@ -696,6 +745,28 @@ func TestHandlePodCrashEvidence_RBACAndErrorStatuses(t *testing.T) {
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("status=%d, want 404: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("apiserver 404 for missing node returns unavailable instead of hiding the pod with 404", func(t *testing.T) {
+		_, router, _ := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"nodes \"spot-1\" not found","reason":"NotFound","details":{"name":"spot-1","kind":"nodes"},"code":404}`))
+		}, crashPod)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/pods/secret-ns/api-0/crash-evidence", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d, want 200 unavailable: %s", rec.Code, rec.Body.String())
+		}
+		var resp PodCrashEvidenceResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.Evidence) != 1 || resp.Evidence[0].Status != crashEvidenceStatusUnavailable {
+			t.Fatalf("got %#v, want unavailable", resp.Evidence)
 		}
 	})
 

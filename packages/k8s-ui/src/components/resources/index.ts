@@ -68,6 +68,7 @@ export {
   CrashLogExcerpt,
   podCrashEvidenceFingerprint,
   podHasRecoveringCrashCandidate,
+  podRecoveringCrashContainers,
   crashEvidenceMatchesContainerStatus,
   crashSelectionHeading,
   crashRunLabel,

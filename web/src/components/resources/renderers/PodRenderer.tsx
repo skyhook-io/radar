@@ -8,8 +8,8 @@ import { hasPrometheusCharts } from '../../../api/prometheusCharts'
 import { PodRenderer as BasePodRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/PodRenderer'
 import type { CopyHandler } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { getPodNetworks, uniqueNetworkAttachmentRefs } from '@skyhook-io/k8s-ui/utils/multus'
-import { podCrashEvidenceFingerprint, podHasRecoveringCrashCandidate, type PodEnvironmentRevealResponse, type PodOpenLogsOptions, type Relationships, type ResolvedEnvFrom, type TimelineEvent } from '@skyhook-io/k8s-ui'
-import { useMemo, type ReactNode } from 'react'
+import { podCrashEvidenceFingerprint, podHasRecoveringCrashCandidate, podRecoveringCrashContainers, type PodCrashEvidenceResponse, type PodEnvironmentRevealResponse, type PodOpenLogsOptions, type Relationships, type ResolvedEnvFrom, type TimelineEvent } from '@skyhook-io/k8s-ui'
+import { useCallback, useMemo, type ReactNode } from 'react'
 import { PodOverviewPrometheusCharts, PodRecentLogsPreview, getLatestSeriesSample } from './PodOverviewWidgets'
 import { useNavigate } from 'react-router-dom'
 import { useOpenTerminal, useOpenLogs } from '../../dock'
@@ -105,6 +105,16 @@ export function PodRenderer({
   // Lazy server-analyzed crash-log excerpts for actively failing containers.
   const crashFingerprint = useMemo(() => podCrashEvidenceFingerprint(data), [data])
   const isRecoveringCrash = useMemo(() => podHasRecoveringCrashCandidate(data), [data])
+  const shouldPollCrashEvidence = useCallback(
+    (resp: PodCrashEvidenceResponse | undefined) => {
+      const recovering = podRecoveringCrashContainers(data, Date.now())
+      if (recovering.length === 0) return false
+      if (!resp) return true
+      const evidenceContainers = new Set(resp.evidence.map((e) => e.container))
+      return recovering.some((name) => evidenceContainers.has(name))
+    },
+    [data],
+  )
   const crashEvidenceEnabled = Boolean(crashFingerprint) && !(expanded && view === 'config') && canViewLogs && !logsUnknown
   const crashEvidenceQuery = usePodCrashEvidence(
     namespace ?? '',
@@ -112,6 +122,7 @@ export function PodRenderer({
     crashFingerprint,
     crashEvidenceEnabled,
     isRecoveringCrash ? 60_000 : undefined,
+    isRecoveringCrash ? shouldPollCrashEvidence : undefined,
   )
   const crashEvidenceStatus = (crashEvidenceQuery.error as { status?: unknown } | null)?.status
   const crashEvidenceRevokedOrMissing =

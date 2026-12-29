@@ -479,6 +479,10 @@ function PodLogsViewer({
         return
       }
       console.error('Failed to fetch logs:', err)
+      if (isAuthError(err)) {
+        resetRangeCap()
+        set([])
+      }
       setFetchError(err instanceof Error ? err.message : 'Failed to fetch logs')
     } finally {
       if (seq === loadSeqRef.current) setIsLoading(false)
@@ -639,6 +643,7 @@ function PodLogsViewer({
   const handleStartStreaming = useCallback(() => openStream(logRangeRef.current), [openStream])
 
   const handleManualStartStreaming = useCallback(() => {
+    userStoppedRef.current = false
     if (autoPrevious) {
       userDismissedRef.current.add(selectedContainer)
     }

@@ -81,9 +81,14 @@ export function podCrashEvidenceFingerprint(pod: any, nowMs = Date.now()): strin
     if (mode) {
       hasCandidate = true
       const activeTerm = mode === 'c' ? term : lastTerm
-      parts.push(
-        `${cs.name}:${mode}:${restarts}:${activeTerm?.containerID ?? ''}:${activeTerm?.finishedAt ?? ''}`,
-      )
+      // Identify previous runs by termination containerID + finishedAt when
+      // present (NOT restartCount) so Waiting(N) -> Running(N+1) keeps the
+      // exact same cache key while lastState still describes run N.
+      const runIdentity =
+        mode === 'p' && (activeTerm?.containerID || activeTerm?.finishedAt)
+          ? `${activeTerm?.containerID ?? ''}:${activeTerm?.finishedAt ?? ''}`
+          : `${restarts}:${activeTerm?.containerID ?? ''}:${activeTerm?.finishedAt ?? ''}`
+      parts.push(`${cs.name}:${mode}:${runIdentity}`)
     }
   }
 
@@ -93,21 +98,31 @@ export function podCrashEvidenceFingerprint(pod: any, nowMs = Date.now()): strin
   return hasCandidate ? parts.join('|') : ''
 }
 
-/** True when a Pod currently has a Running container with a recent non-OOM
- *  restart (so an open drawer can re-check once the settle/loop window ages out). */
-export function podHasRecoveringCrashCandidate(pod: any, nowMs = Date.now()): boolean {
+/** Returns the names of Running containers with a recent (<35m) non-OOM
+ *  restart (used to poll recovering containers until the settle window ends). */
+export function podRecoveringCrashContainers(pod: any, nowMs = Date.now()): string[] {
   if (!pod || pod.metadata?.deletionTimestamp || pod.status?.phase === 'Succeeded') {
-    return false
+    return []
   }
   const allStatuses = [
     ...(pod.status?.initContainerStatuses ?? []),
     ...(pod.status?.containerStatuses ?? []),
   ]
-  return allStatuses.some((cs: any) => {
-    if (!cs?.state?.running || (cs.restartCount ?? 0) <= 0) return false
+  const names: string[] = []
+  for (const cs of allStatuses) {
+    if (!cs?.state?.running || (cs.restartCount ?? 0) <= 0) continue
     const lastTerm = cs.lastState?.terminated
-    return Boolean(lastTerm && lastTerm.reason !== 'OOMKilled' && isRecentTermination(lastTerm.finishedAt, nowMs))
-  })
+    if (lastTerm && lastTerm.reason !== 'OOMKilled' && isRecentTermination(lastTerm.finishedAt, nowMs)) {
+      names.push(cs.name)
+    }
+  }
+  return names
+}
+
+/** True when a Pod currently has a Running container with a recent non-OOM
+ *  restart (so an open drawer can re-check once the settle/loop window ages out). */
+export function podHasRecoveringCrashCandidate(pod: any, nowMs = Date.now()): boolean {
+  return podRecoveringCrashContainers(pod, nowMs).length > 0
 }
 
 /** Verifies that a returned entry matches the container run currently displayed. */
@@ -116,10 +131,14 @@ export function crashEvidenceMatchesContainerStatus(
   status: any,
 ): boolean {
   if (!status) return false
-  if (entry.restartCount !== (status.restartCount ?? 0)) return false
   const displayedTerm =
     entry.logSource === 'current' ? status.state?.terminated : status.lastState?.terminated
-  if (entry.logSource === 'current' && !displayedTerm) return false
+  if (entry.logSource === 'current') {
+    if (!displayedTerm) return false
+    if (entry.restartCount !== (status.restartCount ?? 0)) return false
+  } else if (!entry.finishedAt) {
+    if (entry.restartCount !== (status.restartCount ?? 0)) return false
+  }
   if (entry.finishedAt) {
     if (!displayedTerm?.finishedAt) return false
     const a = Date.parse(entry.finishedAt)
@@ -166,7 +185,7 @@ export interface CrashLogExcerptProps {
   /** True when the container is currently failing (CrashLoopBackOff or non-zero
    *  Terminated) — shows compact muted notes for empty/unavailable/too_large states. */
   activelyFailing?: boolean
-  /** Use neutral "Log excerpt" heading and omit error border (e.g. exit-0 / probe kills). */
+  /** Use neutral "Log excerpt" heading and omit error border (e.g. exit-0 loops). */
   neutralHeading?: boolean
   canViewLogs?: boolean
   onOpenLogs?: (previous: boolean) => void
