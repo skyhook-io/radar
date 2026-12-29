@@ -39,6 +39,13 @@ var (
 	// ErrTokenInvalid means the server responded but rejected the configured
 	// token (or no token is configured and the server requires one).
 	ErrTokenInvalid = errors.New("argocd: token invalid")
+	// ErrTokenRequiresURL means a token is configured without an explicit
+	// trusted server URL. Radar never sends credentials to discovered Services.
+	ErrTokenRequiresURL = argoapi.ErrTokenRequiresURL
+	// ErrEnvConfigInvalid means environment provisioning was attempted but
+	// failed, so the integration fails closed without falling back to discovery
+	// or stale on-disk credentials.
+	ErrEnvConfigInvalid = errors.New("argocd: environment configuration invalid")
 )
 
 const managedResourcesTTL = 15 * time.Second
@@ -119,9 +126,7 @@ type appHealthEntry struct {
 	expires time.Time
 }
 
-// In-cluster mode cannot switch clusters, so a process-local sentinel is a
-// complete boundary. Requiring a cluster UID here would add a startup API read
-// that can fail under restricted RBAC and permanently strand env-provided tokens.
+// InClusterTokenBinding identifies legacy in-cluster token metadata only.
 const InClusterTokenBinding = "kcb1_incluster"
 
 // Manager holds the Argo CD connection state.
@@ -218,19 +223,8 @@ type Manager struct {
 	// re-hit argocd-server on every 2s insights poll. Reset on reconnect/switch.
 	repoRetryAfter time.Time
 
-	// tokenContext is the readable kubeconfig context recorded alongside the stored
-	// token. A non-empty value without tokenBinding identifies a legacy config that
-	// must be confirmed again before its token can be used for auto-discovery.
-	// tokenBinding is the authorization boundary for auto-discovery: it identifies
-	// the source entry independently of mutable switcher labels. It does not detect
-	// edits that repoint the same context entry to a different cluster.
-	//
-	// When the URL is empty, auto-discovery resolves whatever
-	// argocd-server exists in the CURRENT cluster — and the in-cluster Service
-	// DNS is identical across clusters — so a token must never be sent to a
-	// discovered server in a DIFFERENT cluster than it was configured for.
-	// Empty means "not bound" (explicit-URL mode, where the origin guard
-	// governs instead).
+	// Preserve stored binding metadata when loading or rolling back a profile.
+	// A binding never authorizes using a token for discovery.
 	tokenContext string
 	tokenBinding string
 
@@ -268,10 +262,16 @@ const (
 	envArgoInsecure  = "RADAR_ARGOCD_INSECURE_TLS"
 )
 
+// EnvironmentConfiguration resolves Argo CD at startup. A token, file or
+// URL claims the integration, even on failure. TLS alone does not. An invalid
+// attempt returns an empty connection and blocks saved credentials.
 func EnvironmentConfiguration() (argoapi.Connection, bool, error) {
 	url, token, insecure, ok, err := resolveEnvArgo(os.Getenv, os.ReadFile)
 	attempted := ok || envArgoAttempted(os.Getenv)
 	if err != nil {
+		if errors.Is(err, argoapi.ErrTokenRequiresURL) {
+			return argoapi.Connection{}, attempted, err
+		}
 		return argoapi.Connection{}, attempted, errors.New(sanitizeEnvErr(err))
 	}
 	if attempted && !ok {
@@ -324,7 +324,7 @@ func resolveEnvArgo(getenv func(string) string, readFile func(string) ([]byte, e
 		// A URL or TLS flag without a token can't authenticate the deep-diff — warn
 		// so a half-set env config doesn't silently do nothing.
 		if rawURL != "" || rawInsecure != "" {
-			log.Printf("[argocd] %s/%s is set but no token (%s or %s) — ignoring the environment Argo CD config",
+			log.Printf("[argocd] %s/%s is set but no token (%s or %s) — provide a token and URL together or unset the Argo CD overrides",
 				envArgoURL, envArgoInsecure, envArgoToken, envArgoTokenFile)
 		}
 		return "", "", false, false, nil
@@ -337,6 +337,10 @@ func resolveEnvArgo(getenv func(string) string, readFile func(string) ([]byte, e
 		if verr := validateEnvArgoURL(rawURL); verr != nil {
 			return "", "", false, false, fmt.Errorf("argocd: invalid %s: %w", envArgoURL, verr)
 		}
+	}
+	// Never send an env-provisioned token to an auto-discovered Service.
+	if argoapi.TokenRequiresURL(rawURL, token) {
+		return "", "", false, false, argoapi.ErrTokenRequiresURL
 	}
 
 	if rawInsecure != "" {
@@ -375,15 +379,8 @@ func CLISession() (*argoapi.CLISession, error) {
 	return argoapi.CLISessionFromConfig("")
 }
 
-// SetConfig re-points the manager immediately: connection state and cache are
-// dropped so the next Probe/Get resolves against the new settings. Empty url
-// enables auto-discovery. tokenIsFresh must be true ONLY when the token was
-// explicitly provided by the user (typed or CLI-adopted) — a genuine "this
-// token is for this cluster" action — and false when it's the stored token
-// being carried forward. That distinction is load-bearing: re-saving other
-// settings after a context switch must NOT rebind a preserved token to the new
-// source (which would defeat the auto-discovery guard), so the binding is only
-// re-stamped for a fresh token.
+// SetConfig drops the previous connection and cache. Only fresh credentials
+// replace binding metadata. Discovery is permitted only without a token.
 func (m *Manager) SetConfig(url, token string, insecureTLS bool, tokenIsFresh bool) {
 	normalizedURL := strings.TrimRight(strings.TrimSpace(url), "/")
 	tokenContext := ""
@@ -412,8 +409,7 @@ func (m *Manager) SetConfig(url, token string, insecureTLS bool, tokenIsFresh bo
 	m.bumpAndReset()
 }
 
-// SeedFromEnv uses the binding captured at launch, since a replacement manager
-// can belong to a different cluster. Explicit URLs use the origin guard.
+// SeedFromEnv installs operator settings. Context and binding are metadata only.
 func (m *Manager) SeedFromEnv(url, token string, insecureTLS bool, tokenContext, tokenBinding string) {
 	m.mu.Lock()
 	m.seeded = true
@@ -427,14 +423,8 @@ func (m *Manager) SeedFromEnv(url, token string, insecureTLS bool, tokenContext,
 	m.bumpAndReset()
 }
 
-// SeedFromEnvFailed marks the manager environment-managed but errored: the
-// operator set the Argo CD env vars, but they didn't resolve to a usable token
-// (unreadable/empty file, invalid URL, non-boolean TLS, or a URL with no token).
-// It seeds NO credential and sets m.seeded so the lazy config load can't fall
-// back to a stale on-disk token — the operator declared the environment as the
-// source of truth, so honoring old disk creds would be wrong (potentially the
-// wrong Argo, with the UI silently editable). The integration is left unconfigured
-// (fails closed to annotation drift) with the reason surfaced for the UI.
+// SeedFromEnvFailed records a configuration failure without loading a
+// credential from disk. This includes tokens with no explicit URL.
 func (m *Manager) SeedFromEnvFailed(reason string) {
 	m.mu.Lock()
 	m.seeded = true
@@ -448,21 +438,11 @@ func (m *Manager) SeedFromEnvFailed(reason string) {
 	m.bumpAndReset()
 }
 
-// RestoreConfig rolls the manager back to a previously-captured state, INCLUDING
-// the token's source binding. It exists for the connect-rollback path: the
-// candidate SetConfig may have re-stamped the binding for a fresh token, and a
-// plain SetConfig(fresh=false) rollback leaves that stamp in place — which would
-// mark the restored (older) token as valid for the wrong cluster and defeat the
-// auto-discovery cross-cluster guard. Restoring both stamps explicitly keeps the
-// guard intact.
+// RestoreConfig loads resolved settings and legacy binding metadata without
+// changing environment ownership. A binding never permits a token with discovery.
 func (m *Manager) RestoreConfig(url, token string, insecureTLS bool, tokenContext, tokenBinding string) {
 	m.mu.Lock()
 	m.seeded = true
-	// A rollback restores a previously-captured state faithfully; it must not
-	// change env-managed-ness. (It's only reached from the apply handler, which
-	// refuses the PUT while env-managed, so this only ever runs with it already
-	// false — but hard-coding false here would be a latent way to drop the
-	// read-only marker if that ever changed.)
 	m.manualURL = strings.TrimRight(strings.TrimSpace(url), "/")
 	m.token = token
 	m.insecureTLS = insecureTLS
@@ -653,12 +633,31 @@ type backgroundProbe struct {
 	cancel context.CancelFunc
 }
 
+// EnvConfigInvalid reports invalid operator settings without exposing their contents.
+func (m *Manager) EnvConfigInvalid() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.envError != ""
+}
+
+// TokenRequiresURL reports whether a token is configured without an explicit
+// server URL. Radar never sends credentials to auto-discovered Services.
+func (m *Manager) TokenRequiresURL() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ensureSeededLocked()
+	return argoapi.TokenRequiresURL(m.manualURL, m.token)
+}
+
 // Connecting reports that a configured integration has no connection yet,
 // no failure to report, and a background probe is making one.
 func (m *Manager) Connecting() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ensureSeededLocked()
+	if m.envError != "" || argoapi.TokenRequiresURL(m.manualURL, m.token) {
+		return false
+	}
 	configured := m.manualURL != "" || m.token != ""
 	return configured && m.client == nil && m.lastProbeErr == nil && m.probingLocked()
 }
@@ -684,6 +683,13 @@ func (m *Manager) startBackgroundProbeLocked(allowUnconfigured bool) {
 		return
 	}
 	m.ensureSeededLocked()
+	if m.envError != "" {
+		return
+	}
+	if argoapi.TokenRequiresURL(m.manualURL, m.token) {
+		m.lastProbeErr = ErrTokenRequiresURL
+		return
+	}
 	if !allowUnconfigured && m.manualURL == "" && m.token == "" {
 		return
 	}
@@ -938,33 +944,20 @@ func (m *Manager) acquireProbeSlot(ctx context.Context) (func(), error) {
 
 // probeHoldingSlot runs one probe. The caller holds the probe slot.
 func (m *Manager) probeHoldingSlot(ctx context.Context) error {
-	bindingBefore := m.currentContextBinding(ctx)
 	m.mu.Lock()
 	m.ensureSeededLocked()
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
-	bindingAfter := m.currentContextBinding(ctx)
 
-	// Auto-discovery (empty URL) resolves whatever argocd-server the CURRENT
-	// cluster exposes. A token bound to a different source must NOT be sent to
-	// it — the in-cluster Service DNS is identical across clusters, so the URL
-	// can't distinguish them. When the configured token isn't bound to the
-	// captured context (or a switch raced the capture), refuse to connect at all
-	// rather than connect unauthenticated: an unauthenticated "connected" state
-	// would light the deep-diff capability while every managed-resource call
-	// 403s. Stay disconnected until the user re-confirms the token for this
-	// cluster. Explicit-URL tokens are governed by the origin guard instead.
-	if snap.manualURL == "" && snap.token != "" {
-		if snap.tokenBinding == "" {
-			if snap.tokenContext != "" {
-				return ErrTokenBindingUpgrade
-			}
-			return errTokenContextMismatch
-		}
-		bindingStable := bindingBefore != "" && bindingBefore == bindingAfter
-		if !bindingStable || snap.tokenBinding != bindingAfter {
-			return errTokenContextMismatch
-		}
+	if snap.envError != "" {
+		return fmt.Errorf("%w: %s", ErrEnvConfigInvalid, snap.envError)
+	}
+	// Never send an Argo CD token to an auto-discovered Service. Auto-discovery
+	// matches Services by label, so any credentialed connection requires an
+	// explicit trusted server URL. Credential-free discovery (empty URL and
+	// empty token) remains allowed.
+	if argoapi.TokenRequiresURL(snap.manualURL, snap.token) {
+		return ErrTokenRequiresURL
 	}
 
 	// All network I/O below uses `snap` — a single coherent (url-intent, token,
@@ -1074,6 +1067,7 @@ type probeSnapshot struct {
 	manualURL    string
 	token        string
 	insecureTLS  bool
+	envError     string
 	tokenContext string
 	tokenBinding string
 	probeCluster
@@ -1103,6 +1097,7 @@ func (m *Manager) snapshotLocked() probeSnapshot {
 		manualURL:    m.manualURL,
 		token:        m.token,
 		insecureTLS:  m.insecureTLS,
+		envError:     m.envError,
 		tokenContext: m.tokenContext,
 		tokenBinding: m.tokenBinding,
 		probeCluster: cluster,
@@ -1122,19 +1117,6 @@ func (m *Manager) staleLocked(snap probeSnapshot) bool {
 // a Probe as "not connected yet" and retry.
 var errStaleProbe = errors.New("argocd: probe superseded by a config change")
 
-// errTokenContextMismatch means the configured token is bound to a different
-// kubeconfig context than the current one (auto-discovery mode), so the probe
-// refused to connect rather than send the token to another cluster or connect
-// unauthenticated. It wraps ErrTokenInvalid: to every downstream error mapper
-// this is effectively "the token isn't valid for this cluster", so it surfaces
-// as a re-authenticate prompt instead of a misleading 502/"unreachable".
-var errTokenContextMismatch = fmt.Errorf("argocd: token not valid for the current cluster context: %w", ErrTokenInvalid)
-
-// ErrTokenBindingUpgrade is returned when a persisted auto-discovery token has
-// only a mutable context-name stamp. The token is never sent until the operator
-// re-enters it, which records the source-scoped binding.
-var ErrTokenBindingUpgrade = fmt.Errorf("argocd: re-confirm this token for this kubeconfig source: %w", ErrTokenInvalid)
-
 // connectedClient returns the live client and the generation it belongs
 // to. It never waits for a probe: with no client it starts one in the
 // background and answers ErrConnecting, or, while the last failed probe's
@@ -1152,6 +1134,13 @@ func (m *Manager) connectedClient(allowUnconfigured bool) (*argoapi.Client, uint
 		return m.client, gen, nil
 	}
 	m.ensureSeededLocked()
+	if m.envError != "" {
+		return nil, gen, fmt.Errorf("%w: %s", ErrEnvConfigInvalid, m.envError)
+	}
+	if argoapi.TokenRequiresURL(m.manualURL, m.token) {
+		m.lastProbeErr = ErrTokenRequiresURL
+		return nil, gen, ErrTokenRequiresURL
+	}
 	if m.failureUnread && !m.probingLocked() {
 		// No page has asked since that connect failed; this one is the first
 		// to need it, so try again now rather than when the interval ends.
@@ -1774,9 +1763,7 @@ func (m *Manager) ensureSeededLocked() {
 	m.tokenBinding = c.ArgoCDTokenBinding
 }
 
-// TokenContext returns the readable kubeconfig context recorded with the token.
-// It is persisted as a diagnostic and legacy-config marker; authorization uses
-// TokenBinding.
+// TokenContext returns the optional context name stored with a legacy token.
 func (m *Manager) TokenContext() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1784,20 +1771,12 @@ func (m *Manager) TokenContext() string {
 	return m.tokenContext
 }
 
-// TokenBinding returns the source identity the current token is bound to.
+// TokenBinding returns the optional source metadata stored with a legacy token.
 func (m *Manager) TokenBinding() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ensureSeededLocked()
 	return m.tokenBinding
-}
-
-// TokenBindingUpgradeRequired reports whether source-bound confirmation is missing.
-func (m *Manager) TokenBindingUpgradeRequired() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.ensureSeededLocked()
-	return m.manualURL == "" && m.token != "" && m.tokenBinding == "" && m.tokenContext != ""
 }
 
 // redactToken masks the bearer token if it appears verbatim in a string

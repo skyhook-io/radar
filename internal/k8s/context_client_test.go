@@ -2,8 +2,12 @@ package k8s
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
@@ -125,5 +129,33 @@ func TestDynamicClientFromContext_FailsClosedOnNoConfig(t *testing.T) {
 	}
 	if cfg := ConfigFromContext(ctx); cfg != nil {
 		t.Error("ConfigFromContext must return nil when base config is missing (fail-closed)")
+	}
+}
+
+type capturedSecretWarnings []string
+
+func (w *capturedSecretWarnings) HandleWarningHeaderWithContext(_ context.Context, _ int, agent, text string) {
+	*w = append(*w, agent+":"+text)
+}
+
+func TestSecretWriteWarningScope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Warning", `299 webhook "private message"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"}}`))
+	}))
+	defer server.Close()
+	var warnings capturedSecretWarnings
+	client, err := dynamic.NewForConfig(dynamicWriteConfig(&rest.Config{Host: server.URL, WarningHandlerWithContext: &warnings}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ctx := range []context.Context{WithSecretWrite(context.Background()), context.Background()} {
+		if _, err := client.Resource(secretGVR).Namespace("prod").Get(ctx, "db", metav1.GetOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(warnings) != 2 || warnings[0] != ":Secret write warning omitted" || warnings[1] != "webhook:private message" {
+		t.Fatalf("warnings: %q", warnings)
 	}
 }

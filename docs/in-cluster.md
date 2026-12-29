@@ -74,7 +74,7 @@ scaling workloads still follow their existing permissions.
 |---|---|
 | Prometheus-compatible backend | `traffic.prometheusUrl`, `traffic.prometheusHeadersFromEnv` plus Secret-backed `env` entries |
 | Agent Substrate API | `substrate.api.enabled`, `substrate.api.endpoint`, `substrate.api.serverName`, `substrate.api.caConfigMap`, `substrate.api.atespaces` (sign-in and caller token-mint access required) |
-| Argo CD API | `argocd.url`, `argocd.existingSecret`, `argocd.insecureTls` |
+| Argo CD API | `argocd.url` (required with a token), `argocd.existingSecret`, `argocd.insecureTls` |
 | Cost data | `cost.source`, `cost.kubecost.url`, `cost.kubecost.clusterId`, `cost.kubecost.existingSecret`, `cost.currency` |
 | Audit policy | `audit.ignoredNamespaces`, `audit.disabledChecks` |
 | Helm OCI chart sources | `helm.ociSources` |
@@ -162,6 +162,19 @@ Before upgrading, review the [release notes](https://github.com/skyhook-io/radar
 between your current and target versions, especially for a major-version update.
 The Radar version shown on the Home page matches the published Helm chart
 version.
+
+**Check integration credentials before updating the image.** Set `argocd.url`
+with `argocd.token` or `argocd.existingSecret`. Set `cost.kubecost.url`
+with `cost.kubecost.existingSecret`, or remove an unused Secret reference.
+For a mounted Argo CD token file, set `RADAR_ARGOCD_TOKEN_FILE` and
+`RADAR_ARGOCD_URL` together in `env`. Use endpoints reachable from Radar.
+A Service name resolves in the cluster running Radar, which can differ from
+the cluster it monitors. Automatic port-forwarding only supports discovery
+without credentials for these integrations.
+
+Radar Cloud image-only upgrades reuse the existing pod configuration.
+Use Helm or the deployment's GitOps source to add the URLs before upgrading.
+Missing URLs can disable Argo CD or cost data even when the pod is healthy.
 
 ### Helm
 
@@ -473,7 +486,7 @@ Radar uses its ServiceAccount to access the Kubernetes API. The Helm chart creat
 
 ### Opt-in Permissions
 
-Some features require additional permissions. Most are disabled by default for security:
+Some features require additional permissions. Most are disabled by default for security. To limit Secret access, impersonation and writes, and to check what Radar can do, see [Hardening Radar's permissions](security-hardening.md).
 
 | Feature | Value | Default | Description |
 |---------|-------|---------|-------------|
@@ -710,9 +723,9 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `timeline.postgres.existingSecret` | Name of a Secret holding the PostgreSQL DSN (required when `storage=postgres`) | `""` |
 | `timeline.postgres.secretKey` | Key within the Secret holding the DSN | `dsn` |
 | `cost.source` | Cost source: `auto`, `prometheus`, or `kubecost`; controls stay editable only when this and the Kubecost URL, cluster ID, and Secret are empty | `""` (Auto) |
-| `cost.kubecost.url` | Kubecost 3 Aggregator URL; blank discovers local port 9004 and may fall back to the named SAML/OIDC bypass port 9008 without a key; required for clusters running the FinOps Agent without a local Aggregator | `""` (discover local) |
+| `cost.kubecost.url` | Kubecost 3 Aggregator URL (required with an API key). Blank discovers local port 9004 and may fall back to the named SAML/OIDC bypass port 9008 without a key; required for clusters running the FinOps Agent without a local Aggregator | `""` (discover local) |
 | `cost.kubecost.clusterId` | Cluster ID filter for a central Aggregator | `""` (detect literal `CLUSTER_ID`) |
-| `cost.kubecost.existingSecret` | Secret containing an optional Kubecost API key; setting it disables automatic port-9008 auth bypass | `""` |
+| `cost.kubecost.existingSecret` | Secret containing a Kubecost API key. Requires `cost.kubecost.url` and disables fallback to port 9008 | `""` |
 | `traffic.prometheusUrl` | Manual PromQL-compatible query URL (Prometheus, VictoriaMetrics, Thanos, Mimir). Required whenever headers are set | `""` (auto-discover) |
 | `traffic.prometheusHeadersFromEnv` | Prometheus headers sourced from environment variables, for secret-backed auth headers. Requires `traffic.prometheusUrl` — credentials are never sent to auto-discovered endpoints | `{}` |
 | `persistence.enabled` | Enable PVC for SQLite storage | `false` |

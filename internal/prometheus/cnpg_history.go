@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/prom"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // CNPG history reads only server-built PromQL over the CloudNativePG exporter
@@ -398,7 +398,7 @@ func runCNPGHistoryChart(ctx context.Context, q seriesQuerier, d cnpgHistoryDef,
 }
 
 func truncate(s string, n int) string {
-	s = aicontext.BeforeCut(s, n)
+	s = redaction.BeforeCut(s, n)
 	if len(s) <= n {
 		return s
 	}

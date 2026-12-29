@@ -34,6 +34,7 @@ func TestEnrollJoinStatus(t *testing.T) {
 		err  error
 		want JoinStatus
 	}{
+		{"ServiceAccount token file unusable", &serviceAccountTokenFileError{err: errors.New("ServiceAccount token file /var/run/token is empty")}, JoinStatus{Phase: JoinServiceAccountTokenRejected, Refusal: RefusalTokenFile}},
 		{"key file unusable", &keyFileError{err: errors.New("enrollment key file is empty")}, JoinStatus{Phase: JoinKeyRejected}},
 		{"no answer", &HubUnreachableError{HubBase: hub, Err: errors.New("dial tcp: lookup hub.example.com: no such host")}, JoinStatus{Phase: JoinUnreachable, Host: "hub.example.com:8443"}},
 		{"key unknown", &EnrollError{StatusCode: 401, Code: "key_unknown"}, JoinStatus{Phase: JoinKeyRejected}},
@@ -42,6 +43,7 @@ func TestEnrollJoinStatus(t *testing.T) {
 		{"removed", &EnrollError{StatusCode: 403, Code: "cluster_removed"}, JoinStatus{Phase: JoinRemoved}},
 		{"pending approval", &EnrollError{StatusCode: 403, Code: "pending_approval"}, JoinStatus{Phase: JoinPendingApproval}},
 		{"other 403", &EnrollError{StatusCode: 403}, refused(RefusalUnexpected)},
+		{"404", &EnrollError{StatusCode: 404}, refused(RefusalUnexpected)},
 		{"key full", &EnrollError{StatusCode: 409, Code: "key_full"}, JoinStatus{Phase: JoinKeyFull}},
 		{"already connected", &EnrollError{StatusCode: 409, Code: "already_connected"}, refused(RefusalAlreadyConnected)},
 		{"no agent address", &EnrollError{StatusCode: 409, Code: "no_agent_address"}, refused(RefusalNoAgentAddress)},
@@ -54,8 +56,58 @@ func TestEnrollJoinStatus(t *testing.T) {
 		{"unusable answer", errors.New("enroll: decode Hub response: unexpected EOF"), refused(RefusalUnexpected)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := enrollJoinStatus(tc.err, hub); got != tc.want {
+			if got := enrollJoinStatus(tc.err, hub, false); got != tc.want {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A Radar joining with its ServiceAccount token has no key: a refusal is
+// shown with the Hub's own reason, and every other answer as for a key.
+func TestEnrollJoinStatusWithServiceAccountToken(t *testing.T) {
+	const hub = "https://hub.example.com"
+	const said = "Radar Hub does not know this cluster's signing key."
+	for _, tc := range []struct {
+		name string
+		err  error
+		want JoinStatus
+	}{
+		{"refused with a reason", &EnrollError{StatusCode: 401, Code: "cluster_token_rejected", Message: "Radar's rewrite for the log.", HubMessage: said}, JoinStatus{Phase: JoinServiceAccountTokenRejected, HubMessage: said}},
+		{"refused without a reason", &EnrollError{StatusCode: 401}, JoinStatus{Phase: JoinServiceAccountTokenRejected}},
+		{"removed", &EnrollError{StatusCode: 403, Code: "cluster_removed"}, JoinStatus{Phase: JoinRemoved}},
+		{"pending approval", &EnrollError{StatusCode: 403, Code: "pending_approval"}, JoinStatus{Phase: JoinPendingApproval}},
+		{"no answer", &HubUnreachableError{HubBase: hub, Err: errors.New("dial tcp: i/o timeout")}, JoinStatus{Phase: JoinUnreachable, Host: "hub.example.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := enrollJoinStatus(tc.err, hub, true); got != tc.want {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Every refusal of a ServiceAccount token join carries the Hub's reason to
+// the page, not only a 401.
+func TestEnrollJoinStatusServiceAccountTokenRefusalsKeepTheHubsReason(t *testing.T) {
+	const hub = "https://hub.example.com"
+	for _, tc := range []struct {
+		name string
+		err  *EnrollError
+		want JoinRefusal
+	}{
+		{"identity taken", &EnrollError{StatusCode: 403, Code: "identity_mismatch", HubMessage: "Radar Hub already has a cluster with this identity."}, RefusalIdentityTaken},
+		{"token from before the cutoff", &EnrollError{StatusCode: 403, Code: "token_issued_before_cutoff", HubMessage: "This cluster was let back in after its current token was issued."}, RefusalTokenBeforeCutoff},
+		{"join not set up", &EnrollError{StatusCode: 409, Code: "cluster_api_join_unavailable", HubMessage: "The hub's admin needs to set clusterAPIJoin.organization."}, RefusalJoinNotSetUp},
+		{"join off", &EnrollError{StatusCode: 404}, RefusalJoinOff},
+		{"unreadable request", &EnrollError{StatusCode: 400, Code: "bad_request", HubMessage: "Radar Hub could not read this enroll request."}, RefusalUnexpected},
+		{"other 403", &EnrollError{StatusCode: 403}, RefusalUnexpected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := enrollJoinStatus(tc.err, hub, true)
+			want := JoinStatus{Phase: JoinServiceAccountTokenRejected, HubMessage: tc.err.HubMessage, Refusal: tc.want}
+			if got != want {
+				t.Fatalf("got %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -70,11 +122,11 @@ func TestTunnelJoinStatus(t *testing.T) {
 		want     JoinStatus
 	}{
 		{"no answer", errors.New("ws dial: dial tcp 10.0.0.1:443: i/o timeout"), false, JoinStatus{Phase: JoinUnreachable, Host: "agent.example.com"}},
-		{"token rejected", handshakeRejectionError(401, nil), false, JoinStatus{Phase: JoinTokenRejected}},
+		{"token rejected", handshakeRejectionError("Radar Cloud", 401, nil), false, JoinStatus{Phase: JoinTokenRejected}},
 		{"enrolled token rejected joins again", &handshakeStatusError{err: errEnrolledTokenRejected, status: 401}, true, JoinStatus{Phase: JoinConnecting}},
-		{"proxy refused", handshakeRejectionError(403, nil), false, refused(RefusalUnexpected)},
-		{"wrong URL", handshakeRejectionError(404, nil), false, refused(RefusalUnexpected)},
-		{"hub down", handshakeRejectionError(502, errors.New("bad handshake")), false, refused(RefusalHubError)},
+		{"proxy refused", handshakeRejectionError("Radar Cloud", 403, nil), false, refused(RefusalUnexpected)},
+		{"wrong URL", handshakeRejectionError("Radar Cloud", 404, nil), false, refused(RefusalUnexpected)},
+		{"hub down", handshakeRejectionError("Radar Cloud", 502, errors.New("bad handshake")), false, refused(RefusalHubError)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tunnelJoinStatus(tc.err, agent, tc.enrolled); got != tc.want {
@@ -91,7 +143,7 @@ func TestUntrustedCertificateJoinStatus(t *testing.T) {
 	defer hub.Close()
 	c, _ := NewEnrollClient(hub.URL, writeKeyFile(t, testKey), nil)
 	_, err := c.Enroll(context.Background(), EnrollRequest{})
-	got := enrollJoinStatus(err, hub.URL)
+	got := enrollJoinStatus(err, hub.URL, false)
 	if got.Phase != JoinUnreachable || !got.UntrustedCert || got.Host != strings.TrimPrefix(hub.URL, "https://") {
 		t.Fatalf("enroll: %+v", got)
 	}
@@ -255,7 +307,7 @@ func TestEnrollRedirectIsNotUnreachable(t *testing.T) {
 	defer redirect.Close()
 	c, _ := NewEnrollClient(redirect.URL, writeKeyFile(t, testKey), nil)
 	_, err := c.Enroll(context.Background(), EnrollRequest{})
-	if got := enrollJoinStatus(err, redirect.URL); got != refused(RefusalUnexpected) {
+	if got := enrollJoinStatus(err, redirect.URL, false); got != refused(RefusalUnexpected) {
 		t.Fatalf("redirect = %+v, want an unexpected answer", got)
 	}
 }

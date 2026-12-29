@@ -503,6 +503,26 @@ func foldGroup(members []Issue) Issue {
 	// Precomposed RelatedIssuesFrom callers that skip that enrichment (the GitOps
 	// insights resolver) get rows without the pointer.
 
+	if rep.Kind == "ClusterSummary" && len(members) > 1 && (rep.Reason == "SveltosDeliveryFailed" || rep.Reason == "SveltosDeliveryConflict") {
+		// Summary names in Members identify the delivery objects. Each visible
+		// summary quotes its target before the controller error.
+		var targets []string
+		for _, member := range members {
+			if target, _, ok := strings.Cut(member.Message, ": "); ok {
+				targets = append(targets, target)
+			}
+		}
+		slices.Sort(targets)
+		targets = slices.Compact(targets)
+		if len(targets) > 0 {
+			g.Cause += " Affected clusters: " + strings.Join(targets[:min(3, len(targets))], ", ")
+			if len(targets) > 3 {
+				g.Cause += fmt.Sprintf(" +%d more", len(targets)-3)
+			}
+			g.Cause += "."
+		}
+	}
+
 	// Count is the affected-resource fan-out — the non-subject members under
 	// this subject (the subject is shown separately as the header, not under
 	// "Affected resources"). Matches the UI/TS contract; captured before the

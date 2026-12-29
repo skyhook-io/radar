@@ -200,6 +200,8 @@ const REASON_TITLE: Record<string, string> = {
   KueueInvalidWorkload: "Kueue can't admit the run's spec",
   AgentSandboxTemplateNotFound: 'Warm pool template not found',
   AgentSandboxNotReported: 'Controller has not reported on it',
+  SveltosClusterNotReady: 'SveltosCluster is not ready',
+  SveltosProfileFailed: 'The latest profile didn’t reach a cluster',
   SveltosClusterDown: 'Sveltos marked the cluster down',
   SveltosDeliveryFailed: 'Sveltos delivery failed',
   SveltosDeliveryConflict: 'Sveltos profiles are in conflict',

@@ -175,7 +175,7 @@ export const EVIDENCE_KIND_TRAITS: Readonly<
     fullRow: true,
     icon: BarChart3,
     caveat:
-      "Ranked by live metrics at the moment of the read; a position is not a cause.",
+      "Ranked at the moment of the read; a position is not a cause.",
   },
   // Posture findings are configuration checks, never an active failure; they
   // stay in their own lane so a check is not read as an outage.

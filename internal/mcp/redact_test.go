@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // Tools that know nothing about secrets return one in every way there is.
@@ -159,7 +159,7 @@ func TestCutOutputHasNoHalfSecrets(t *testing.T) {
 			result := map[string]any{}
 			addTruncation(result, "stdout", b)
 			cut := result["stdout"].(string)
-			got := aicontext.RedactKnownSecrets(cut)
+			got := redaction.RedactKnownSecrets(cut)
 			if strings.Contains(got, "hunter") || !strings.HasSuffix(got, "last line\n") || len(cut) > limit {
 				t.Fatalf("%s, %d bytes: %q", name, limit, got)
 			}
@@ -184,7 +184,7 @@ func TestCutOutputKeepsLongLines(t *testing.T) {
 }
 
 func TestEveryWithheldMarkIsRefused(t *testing.T) {
-	for _, mark := range []string{"[REDACTED]", "[REDACTED script]", "[REDACTED-changed]", "[redacted: may hold a credential]", "[omitted]", "[values omitted]", "[12 lines omitted]", "[3 top-level keys omitted]", "[chart archive omitted]", "(value hidden)", `{"note":"(set)"}`, "note: (set)", "abc\n…[truncated by radar: value is 90000 bytes, showing first 4096]"} {
+	for _, mark := range []string{"[REDACTED]", "[REDACTED script]", "[REDACTED-changed]", "[redacted: may hold a credential]", "[omitted]", "[values omitted]", "[12 lines omitted]", "[42 bytes omitted]", "[3 top-level keys omitted]", "[chart archive omitted]", "(value hidden)", `{"note":"(set)"}`, "note: (set)", "abc\n…[truncated by radar: value is 90000 bytes, showing first 4096]"} {
 		if refuseHiddenValues("yaml", "a: b\nc: "+mark) == nil {
 			t.Errorf("%s was accepted", mark)
 		}
@@ -233,7 +233,7 @@ func TestRedactionDoesNotExceedTheOutputLimit(t *testing.T) {
 	_, _ = b.Write([]byte(strings.Repeat("pwd=a1b2c3 ", (limit-5)/11)))
 	result := map[string]any{}
 	addTruncation(result, "stdout", b)
-	if got := result["stdout"].(string); len(aicontext.RedactKnownSecrets(got)) > limit || result["stdoutTruncated"] != true || !strings.Contains(got, "[REDACTED]") {
+	if got := result["stdout"].(string); len(redaction.RedactKnownSecrets(got)) > limit || result["stdoutTruncated"] != true || !strings.Contains(got, "[REDACTED]") {
 		t.Errorf("%d bytes, truncated %v: %.80s", len(got), result["stdoutTruncated"], got)
 	}
 }

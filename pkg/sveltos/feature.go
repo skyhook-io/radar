@@ -7,7 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-var resourceConflictPattern = regexp.MustCompile(`The Sveltos profile currently deploying this resource is (ClusterProfile|Profile) [a-z0-9][a-z0-9.-]*(?:;|[[:space:]]|$)`)
+var resourceConflictPattern = regexp.MustCompile(`The Sveltos profile currently deploying this resource is ((?:[A-Za-z0-9]+ [a-z0-9][a-z0-9.-]*;)+|(?:ClusterProfile|Profile) [a-z0-9][a-z0-9.-]*(?:[[:space:]]|$))`)
 
 const (
 	retrying     = "Failed · retrying"
@@ -41,6 +41,14 @@ func featureStatus(f map[string]any, dryRun bool) string {
 	return status
 }
 
+func (r *ResourceFacts) IsRemoving(id string) bool {
+	return removingFeature(r.Features[id])
+}
+
+func removingFeature(status string) bool {
+	return status == "Removing" || status == "AgentRemoving" || status == "Removed"
+}
+
 func describeSummary(u *unstructured.Unstructured, spec, status map[string]any) *ResourceFacts {
 	profile, _ := spec["clusterProfileSpec"].(map[string]any)
 	dryRun := profile["syncMode"] == "DryRun"
@@ -52,7 +60,7 @@ func describeSummary(u *unstructured.Unstructured, spec, status map[string]any) 
 			features[id] = featureStatus(f, dryRun)
 		}
 	}
-	for field, id := range map[string]string{"policyRefs": "Resources", "helmCharts": "Helm", "kustomizationRefs": "Kustomize"} {
+	for field, id := range deliveryFields {
 		if entries, _ := profile[field].([]any); len(entries) > 0 && features[id] == "" {
 			features[id] = "Not reported"
 		}
@@ -70,7 +78,7 @@ func describeSummary(u *unstructured.Unstructured, spec, status map[string]any) 
 	missing := len(features) == 0
 	delivered := true
 	for _, state := range features {
-		cleaning = cleaning || state == "Removing" || state == "AgentRemoving" || state == "Removed"
+		cleaning = cleaning || removingFeature(state)
 		blocked = blocked || state == "Blocked"
 		provisioning = provisioning || state == "Provisioning"
 		missing = missing || state == "Not reported"
@@ -104,35 +112,39 @@ func describeSummary(u *unstructured.Unstructured, spec, status map[string]any) 
 	return facts
 }
 
+func currentReleases(status map[string]any, state string) []any {
+	releases, _ := status["helmReleaseSummaries"].([]any)
+	// Sveltos rewrites release summaries only when it attempts a deployment, so here they describe an older one.
+	switch state {
+	case "Blocked", "Provisioning", "Dry run", "Removing", "AgentRemoving", "Removed":
+		return nil
+	}
+	return releases
+}
+
 func summaryFailures(status map[string]any, reported []any, features map[string]string) (p deliveryProblem) {
 	message := stringField(status, "failureMessage")
 	if match := resourceConflictPattern.FindStringIndex(message); match != nil {
 		p.conflict = true
-		p.message = message[:match[0]]
+		p.message = strings.TrimSuffix(message[:match[1]], ";")
 	} else if strings.TrimSpace(message) != "" {
 		p.failed = true
 		p.message = message
 	}
 	var releaseError string
 	conflicts := map[string]bool{}
-	releases, _ := status["helmReleaseSummaries"].([]any)
-	// Sveltos rewrites release summaries only when it attempts a deployment, so here they describe an older one.
-	switch features["Helm"] {
-	case "Blocked", "Provisioning", "Dry run", "Removing", "AgentRemoving", "Removed":
-		releases = nil
-	}
-	for _, item := range releases {
+	for _, item := range currentReleases(status, features["Helm"]) {
 		r, _ := item.(map[string]any)
 		if msg := strings.TrimSpace(stringField(r, "failureMessage")); msg != "" {
 			releaseError = msg
 		}
 		if r["status"] == "Conflict" {
 			line := "cannot manage chart " + stringField(r, "releaseNamespace") + "/" + stringField(r, "releaseName") + "."
-			if !p.failed && p.message == "" {
-				p.message = line
-			}
 			if msg := strings.TrimSpace(stringField(r, "conflictMessage")); msg != "" {
 				line += " " + msg
+			}
+			if !p.failed && p.message == "" {
+				p.message = line
 			}
 			conflicts[strings.TrimSuffix(line, ".")] = true
 		}
@@ -147,7 +159,7 @@ func summaryFailures(status map[string]any, reported []any, features map[string]
 		if match := resourceConflictPattern.FindStringIndex(message); match != nil {
 			p.conflict = true
 			if !p.failed {
-				p.message = message[:match[0]]
+				p.message = strings.TrimSuffix(message[:match[1]], ";")
 			}
 			continue
 		}

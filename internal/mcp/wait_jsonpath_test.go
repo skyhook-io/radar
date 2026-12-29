@@ -87,3 +87,22 @@ func TestWaitJSONPathDoesNotSeeSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitJSONPathHidesSveltosRepositoryURL(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterConfiguration",
+		"status": map[string]any{"profileResources": []any{map[string]any{"Features": []any{map[string]any{
+			"charts": []any{map[string]any{"releaseName": "app", "repoURL": "https://token@example.org"}},
+		}}}}},
+	}}
+	chart := `.status.profileResources[0].Features[0].charts[0]`
+	for field, wantMissing := range map[string]bool{".releaseName": false, ".repoURL": true} {
+		j, err := parseWaitJSONPath(chart + field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, observed, missing, err := j.evaluate(obj); err != nil || missing != wantMissing {
+			t.Errorf("%s: missing=%v observed=%q err=%v", field, missing, observed, err)
+		}
+	}
+}

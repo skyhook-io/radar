@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString, renderToStaticMarkup } from 'react-dom/server'
 import { NodeRenderer } from './NodeRenderer'
+import type { ResourceReadCoverage } from '../../../types/resource-coverage'
 
 const node = {
   metadata: { name: 'kind-worker', labels: {} },
@@ -1538,5 +1539,79 @@ describe('NodeRenderer accelerators not allocatable', () => {
     const html = renderToStaticMarkup(<NodeRenderer data={data} />)
     expect(html).toContain(' · 8 of 8 not allocatable')
     expect(html).toContain(' · 3 of 7 not allocatable')
+  })
+})
+
+describe('NodeRenderer Pod limits', () => {
+  const exactCoverage: ResourceReadCoverage = { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] }
+  const partialCoverage: ResourceReadCoverage = {
+    status: 'partial',
+    scope: { type: 'all_namespaces' },
+    narrowedBy: ['user_access'],
+    read: { type: 'namespaces', namespaces: { count: 1, names: ['team-a'] } },
+    gaps: [{ code: 'user_forbidden', namespaces: { count: 2, names: ['secret-a', 'secret-b'] } }],
+  }
+  const render = (props: Partial<React.ComponentProps<typeof NodeRenderer>>) => renderToStaticMarkup(
+    <NodeRenderer data={node} metrics={{ usage: { cpu: '500m', memory: '1Gi' } }} showLimits {...props} />,
+  )
+
+  it('shows exact limits with their share of allocatable, over 100% without a warning, and Pods with no limit', () => {
+    const html = render({
+      allocated: {
+        node: 'kind-worker', nodeUid: '', certainty: 'exact', generatedAt: '2026-12-06T00:00:00Z', podCoverage: exactCoverage,
+        requests: { cpu: '1', memory: '2Gi' },
+        limits: { cpu: '10', memory: '3584Mi' },
+        unlimitedPods: { cpu: 2, memory: 0 },
+      },
+    })
+    expect(html).toContain('>Limits</span>')
+    expect(html).toContain('aria-label="CPU limits: 10 cores (Summed Pod limits. Limits can exceed allocatable; they are not enforced per node. 250% of allocatable.)"')
+    expect(html).toContain('aria-label="Memory limits: 3.50 GiB (Summed Pod limits. Limits can exceed allocatable; they are not enforced per node. 50% of allocatable.)"')
+    expect(html).toContain('2 Pods have no limit')
+    expect(html.match(/no limit/g)).toHaveLength(1)
+    const limitsRow = html.slice(html.indexOf('>Limits</span>'), html.indexOf('2 Pods have no limit'))
+    expect(limitsRow).not.toMatch(/red|amber|orange|warning|danger|alert/)
+    // The usage bars keep only the requests line.
+    expect(html.match(/data-marker-percent/g)).toHaveLength(2)
+  })
+
+  it('shows a lower bound with ≥, None visible for zero, and at least N Pods with no limit', () => {
+    const html = render({
+      allocated: {
+        node: 'kind-worker', nodeUid: '', certainty: 'lower_bound', generatedAt: '2026-12-06T00:00:00Z', podCoverage: partialCoverage,
+        requests: { cpu: '1', memory: '2Gi' },
+        limits: { cpu: '2', memory: '0' },
+        unlimitedPods: { cpu: 1, memory: 3 },
+      },
+    })
+    expect(html).toContain('CPU limits: at least 2 cores.')
+    expect(html).not.toContain('(50%)')
+    expect(html).toContain('Memory limits: none visible.')
+    expect(html).toContain('At least 1 Pod has no limit')
+    expect(html).toContain('At least 3 Pods have no limit')
+  })
+
+  it('shows Unavailable when Pods cannot be read or the request fails, and a placeholder while loading', () => {
+    const unknown = render({
+      allocated: { node: 'kind-worker', nodeUid: '', certainty: 'unknown', generatedAt: '2026-12-06T00:00:00Z', podCoverage: { status: 'partial', scope: { type: 'all_namespaces' }, gaps: [{ code: 'user_forbidden' }] } },
+    })
+    expect(unknown.match(/>Limits</g)).toHaveLength(2)
+    expect(unknown.match(/Unavailable/g)?.length).toBeGreaterThanOrEqual(4)
+    expect(render({ allocatedUnavailable: true, allocatedError: 'boom' })).toContain('Pod limits unavailable: boom')
+    const loading = render({ allocatedLoading: true })
+    expect(loading).toContain('<span class="sr-only">CPU limits: loading</span>')
+    expect(loading).toContain('<span class="sr-only">Memory limits: loading</span>')
+  })
+
+  it('shows no limits row for an older Radar, its payload, or an unsupported endpoint', () => {
+    const allocated = {
+      node: 'kind-worker', nodeUid: '', certainty: 'exact' as const, generatedAt: '2026-12-06T00:00:00Z', podCoverage: exactCoverage,
+      requests: { cpu: '1', memory: '2Gi' },
+      limits: { cpu: '10', memory: '1Gi' },
+    }
+    expect(render({ allocated, showLimits: false })).not.toContain('Limits')
+    expect(render({ allocated: { ...allocated, limits: undefined } })).not.toContain('Limits')
+    expect(render({ allocated: { ...allocated, limits: undefined } })).toContain('Requested')
+    expect(render({ allocatedLoading: true, allocatedUnsupported: true })).not.toContain('Limits')
   })
 })

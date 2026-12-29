@@ -213,8 +213,9 @@ do not make the next integration inherit another controller's semantics.
   different fact, not evidence the referenced object exists or was read.
   Live logs and protected resources have their own checks.
 - [ ] Check existing resource-tool output in `pkg/ai/context/summary_crd.go`,
-  `detail.go` and `redact.go`. Preserve reasons and useful references, not raw
-  configuration dumps; enrich summaries before considering a new tool.
+  `pkg/ai/context/detail.go` and `pkg/redaction/redact.go`. Preserve reasons and
+  useful references, not raw configuration dumps; enrich summaries before
+  considering a new tool.
 - [ ] Verify redaction at the output paths you touch. Non-Secret resources can
   contain TLS keys, connector credentials or cloud-init; neither a new summarizer
   nor the generic fallback is automatically safe.

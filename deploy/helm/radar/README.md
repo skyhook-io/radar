@@ -277,6 +277,7 @@ there removes it.
 | `cloud.hubURL` | The Hub's address, with its path when the Hub is served under one (`https://example.com/hub`). `https://`, or `http://` for localhost only. |
 | `cloud.enrollment.existingSecret` / `existingSecretKey` | The Secret holding the key (key `key` by default). |
 | `cloud.enrollment.key` | The key (`rhe_...`) inline, for trials. It ends up in the Helm release; prefer `existingSecret`. |
+| `cloud.enrollment.serviceAccountToken.enabled` | Join with Radar's own ServiceAccount token instead of a key. Only for Cluster API workload clusters on a Hub with Cluster API join turned on. Needs Radar 1.25.1 or later. See [docs/service-account-token-enrollment.md](../../../docs/service-account-token-enrollment.md). |
 | `cloud.clusterName` | The exact name shown in the Hub. |
 | `cloud.clusterNamePrefix` / `clusterNameSuffix` | Text put before or after the name Radar picks. Ignored when `clusterName` is set. |
 | `cloud.caBundle` | Extra CA certificates (PEM) for a Hub with a self-signed or private certificate. Used for joining and for the tunnel. Read once at startup; a `helm upgrade` with a new bundle restarts Radar. |
@@ -405,6 +406,8 @@ serves the Velero API separately from whether the install approves Velero grants
 |---|---|---|
 | Argo CD (`argocd`) | On | Refresh, sync and edit Argo CD Applications |
 | CloudNativePG (`cnpg`) | On for built-in Owners | Administer existing clusters, backups, schedules and poolers. Creating a cluster for a restore requires separate permission |
+| KEDA (`keda`) | On for built-in Owners | Pause, resume and edit ScaledObjects and ScaledJobs, and set the replicas of a paused ScaledObject |
+| Sveltos (`sveltos`) | On for built-in Owners | Pause, resume and edit Profiles and ClusterProfiles. Owners can choose what Sveltos installs with its own credentials on every target cluster and on the management cluster (`deploymentType: Local`). Set `cloud.defaultRbac.integrationWrite.sveltos.owner=false` to leave this out. |
 | Velero backups and schedules (`velero`) | On for cluster-wide built-in Owners | Start backups and manage schedules |
 | Velero backup data (`velero-download`) | Helm opt-in | Read logs and full backup archives, which can include Secrets |
 
@@ -419,8 +422,8 @@ Velero namespace. Bind the role to the users or identity provider groups who
 should be able to delete backups.
 If Access says the cluster does not accept a
 permission, check that chart-managed Owner RBAC and the matching collection
-(`rbac.crdGroups.argo`, `rbac.crdGroups.cloudnativePg` or
-`rbac.crdGroups.velero`) are enabled. `rbac.crdGroups.all=true` also enables them.
+(`rbac.crdGroups.argo`, `rbac.crdGroups.cloudnativePg`, `rbac.crdGroups.keda`,
+`rbac.crdGroups.sveltos` or `rbac.crdGroups.velero`) are enabled. `rbac.crdGroups.all=true` also enables them.
 
 If Access can change a grant but cannot verify it on an older Radar version,
 update Radar. If the cluster already approves the grant and Kubernetes
@@ -429,9 +432,13 @@ You can also give people access directly through Kubernetes role bindings.
 Access switches apply only to the managed grants.
 
 **Check the scope.** Argo CD defaults on for chart-managed Owner roles,
-including custom roles. CloudNativePG defaults on for the built-in `admin` and
-`cluster-admin` Owner roles. For a custom Owner role, approve CloudNativePG with
-`cloud.defaultRbac.integrationWrite.cnpg.owner=true`. `rbac.namespaces` limits
+including custom roles. CloudNativePG, KEDA and Sveltos default on for the built-in
+`admin` and `cluster-admin` Owner roles. For a custom Owner role, approve them
+with `cloud.defaultRbac.integrationWrite.cnpg.owner=true`,
+`cloud.defaultRbac.integrationWrite.keda.owner=true` or
+`cloud.defaultRbac.integrationWrite.sveltos.owner=true`. With `rbac.namespaces` set,
+the Sveltos grant and its access check cover only Profiles in those namespaces.
+A Profile can still deploy outside its namespace. `rbac.namespaces` limits
 the objects these grants can change. The grants apply to whole Kubernetes objects,
 including writes through the resource editor and direct MCP. Argo CD deploys
 with its controller’s credentials and can reach other namespaces or clusters. See
@@ -484,7 +491,7 @@ CA needs no restart.
 The proxy must pass requests on as the person, forwarding the token or
 impersonating them, with no access rules of its own. If the proxy is down or
 its certificate doesn't check out, the call fails; Radar never retries it on
-the API server. Needs Radar 1.24.2 or later. Details: [API servers that accept the token only through a
+the API server. Needs Radar 1.25.0 or later. Details: [API servers that accept the token only through a
 proxy](../../../docs/authentication.md#user-token-mode).
 
 ### Radar Cloud background services (`radar:system`)
@@ -542,14 +549,17 @@ kubectl create secret generic radar-argocd-token -n radar \
   --from-literal=token=$ARGOCD_TOKEN \
   --dry-run=client -o yaml | kubectl apply -f -
 helm upgrade --install radar skyhook/radar -n radar \
+  --set argocd.url=https://argocd.example.com \
   --set argocd.existingSecret=radar-argocd-token
 ```
 
-Leave `argocd.url` unset to auto-discover the in-cluster `argocd-server`, or set
-it to pin an explicit endpoint. Providing a token makes the integration
+Set `argocd.url` whenever you supply a token, including on upgrade. Providing a token makes the integration
 **environment-managed**: read-only in the Settings UI, never written to disk.
 Prefer `argocd.existingSecret` over the inline `argocd.token` so the token never
-lands in the Helm release state. Rotation requires a pod restart. See
+lands in the Helm release state. Rotation requires a pod restart.
+If you mount a token file yourself, set both `RADAR_ARGOCD_TOKEN_FILE` and
+`RADAR_ARGOCD_URL` in `env`. The chart only emits `argocd.url` and
+`argocd.insecureTls` alongside a chart-managed token. See
 [docs/gitops.md](../../../docs/gitops.md#provisioning-the-token-per-deployment-shape).
 
 ### Connecting to Kubecost 3
@@ -558,8 +568,14 @@ Auto mode uses working OpenCost-compatible Prometheus metrics first, then a
 Kubecost 3 Aggregator in the connected cluster. Radar tries the Aggregator's
 named `tcp-api` port 9004 first. Without an API key, an authentication rejection
 can fall back to the same Service's `tcp-api-rbac` port 9008 for SAML/OIDC-enabled
-Kubecost. Configuring a key disables that bypass. A federated cluster without a local Aggregator
-has no local Aggregator, so configure its central endpoint and cluster ID:
+Kubecost. An API key requires an explicit URL. For a federated cluster, configure
+the central endpoint and cluster ID as shown below.
+Before upgrading, supply `cost.kubecost.url` or remove an unused Secret
+reference. This includes deployments pinned to OpenCost metrics. An image-only
+upgrade with `RADAR_COST_SOURCE=prometheus` ignores an unpaired key and logs
+a warning. Automatic mode stops on an unpaired key before checking OpenCost.
+Keep explicit URLs paired with credentials during rollback too. Older images
+can resume credentialed discovery if you restore the previous values.
 
 ```bash
 kubectl create secret generic radar-kubecost -n radar \
@@ -605,11 +621,14 @@ cluster it reads.
 The pod's `/api/health` probe returns only `status` (`healthy` or `degraded`).
 Radar Cloud can request detailed runtime and cluster diagnostics over the tunnel.
 
-Radar then reaches that cluster only through its API server:
+Discovery uses the remote cluster's API server. Explicit integration URLs
+are dialed directly from the Radar pod. For credentialed Argo CD and Kubecost,
+use a trusted endpoint reachable from that pod for the intended cluster.
+If no such route exists, remove the credential to use anonymous discovery.
 
-- It never dials the other cluster's Service names, ClusterIPs or Pod IPs. From
+- Discovery never dials the other cluster's Service names, ClusterIPs or Pod IPs. From
   this pod those names resolve in this cluster, so they would reach the wrong
-  cluster. Prometheus, Argo CD, Hubble, Kubecost, Caretta and Calico are reached
+  cluster. Discovered Prometheus, Argo CD, Hubble, Kubecost, Caretta and Calico are reached
   by port-forward, the sealed-secrets certificate through the API server's
   Service proxy, and the Agent Substrate API by port-forward when
   `substrate.api.endpoint` keeps its default. Network traces reach Services
@@ -618,7 +637,7 @@ Radar then reaches that cluster only through its API server:
 - The identity in the kubeconfig needs Radar's permissions in the other
   cluster, plus `pods/portforward` there for metrics, Argo CD, Kubecost and
   live traffic, the rule `rbac.portForward: true` grants. Without it those
-  integrations can't connect. Grant all of this with RBAC in the other
+  integrations cannot connect through discovery. Grant all of this with RBAC in the other
   cluster: `rbac.portForward` on this release grants it in this cluster, not
   the one Radar reads.
 - Network trace probes of Services and Pods go through the API server's proxy.
@@ -681,7 +700,7 @@ refuses to render.
 | `persistence.enabled` | Enable PVC for SQLite | `false` |
 | `cost.source` | Cost source: `auto`, `prometheus`, or `kubecost`; controls stay editable only when this and the Kubecost URL, cluster ID, and Secret are empty | `""` |
 | `cost.currency` | Optional ISO 4217 override for OpenCost/Kubecost values; empty auto-detects, then uses USD | `""` |
-| `cost.kubecost.url` | Kubecost 3 Aggregator URL; blank discovers local `tcp-api:9004` and may fall back to `tcp-api-rbac:9008` without a key; clusters without a local Aggregator need the central URL | `""` |
+| `cost.kubecost.url` | Kubecost 3 Aggregator URL (required with an API key). Blank discovers local `tcp-api:9004` and may fall back to `tcp-api-rbac:9008` without a key; clusters without a local Aggregator need the central URL | `""` |
 | `cost.kubecost.clusterId` | Cluster ID filter; blank detects literal `CLUSTER_ID` from the local FinOps Agent/Aggregator | `""` |
 | `cost.kubecost.existingSecret` | Secret holding an optional Kubecost service-account API key; setting it disables automatic port-9008 auth bypass | `""` |
 | `cost.kubecost.existingSecretKey` | Key within `cost.kubecost.existingSecret`; sent as `X-API-KEY` | `api-key` |
@@ -694,7 +713,7 @@ refuses to render.
 | `argocd.existingSecret` | Name of a Secret holding the Argo CD API token (recommended — keeps it out of the release) | `""` |
 | `argocd.existingSecretKey` | Key within `argocd.existingSecret` holding the token | `token` |
 | `argocd.token` | Inline Argo CD API token (dev only — lands in the release state) | `""` |
-| `argocd.url` | Explicit `argocd-server` URL; blank auto-discovers in-cluster | `""` |
+| `argocd.url` | Explicit `argocd-server` URL, required with either token source | `""` |
 | `argocd.insecureTls` | Skip TLS verification for a self-signed `argocd-server` | `false` |
 | `auth.impersonation.mode` | `legacy` or `constrained`: whether Kubernetes holds Radar to a ceiling when it acts as a signed-in person. See [Constrained impersonation](#constrained-impersonation) for `grants` | `legacy` |
 | `showSecretsInLogs` | Show logs as they are, without hiding the passwords, keys and tokens Radar recognizes in them. What AI agents read, Helm hook evidence and reports made for sharing are redacted either way | `false` |
@@ -785,6 +804,36 @@ read at startup and keeps serving objects it already cached after a grant is
 removed. `helm upgrade` rolls the pod whenever `rbac` values change. If you change
 Radar's RBAC outside Helm, restart Radar.
 
+### Sveltos registration Secrets
+
+Anyone who sees a registration in Radar’s resource list can see its API host, path hash and CA
+fingerprints. Without sign-in this includes anyone who can reach Radar.
+Registration editors can point Radar at any Secret it can read in the same namespace.
+Lookup results can reveal whether a Secret has several keys, whether a selected key
+contains a kubeconfig and which certificates a CA bundle contains. Limit Radar’s
+Secret grants in namespaces where editors should have no such access.
+`rbac.secretAccess: none` stops these lookups along with every other Secret read by
+Radar itself.
+See [registration destinations](../../../docs/integrations.md#which-cluster-a-registration-points-to).
+
+With `rbac.secretAccess: manual`, bind a Role like this one to Radar's
+ServiceAccount in each registration namespace. Use the actual Secret names.
+Radar can fetch each by name without list or watch permission. A named grant
+allows Radar to read the entire Secret. Keep these grants outside the chart.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radar-registration-reader
+  namespace: fleet
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+    resourceNames: ["spoke-a-sveltos-kubeconfig", "spoke-b-kubeconfig", "spoke-c-ca"]
+```
+
 ### What each access setting grants
 
 <!-- Radar Hub links to this heading's anchor; keep the heading or update the link there. -->
@@ -826,6 +875,10 @@ and the timeline, with Secret read under `rbac.secretAccess: auto`, and
 [Radar Cloud background services](#radar-cloud-background-services-radarsystem).
 
 ### Values the chart refuses
+
+The application deployment requires `argocd.url` with either `argocd.token` or
+`argocd.existingSecret`, and `cost.kubecost.url` with `cost.kubecost.existingSecret`.
+Custom environment variables are validated by Radar at startup.
 
 The chart refuses to render values it can't honour, and lists every problem in
 one message. The checks for `auth.impersonation.mode: constrained` (see
@@ -974,7 +1027,7 @@ Set `rbac.namespaces` and `rbac.secretAccess` to the same values in both
 installs: the first install turns them into permissions, the second into Radar's
 own settings.
 
-Radar reaches Prometheus, Argo CD and Kubecost in the cluster it reads by
+Radar reaches discovered Prometheus, Argo CD and Kubecost services by
 port-forwarding through that cluster's API server, so set `rbac.portForward: true`
 on the `rbacOnly` install. Without it, metrics show "port-forward denied". The
 install where the pod runs creates no RBAC, so setting it there does nothing.
@@ -1070,10 +1123,10 @@ Some custom resources can hold a password, token or key in their own spec, so ch
 | `externalSecrets` | `fakes`, `generatorstates`, `webhooks`, `clustergenerators` (`generators.external-secrets.io`) | The other generators Radar reads, such as `passwords` and `ecrauthorizationtokens` |
 | `loggingOperator` | `outputs`, `clusteroutputs`, `syslogngoutputs`, `syslogngclusteroutputs` (`logging.banzaicloud.io`) | `loggings`, the flow kinds, `fluentbitagents`, `fluentdconfigs`, `syslogngconfigs`, `axosyslogs`, `loggingroutes` |
 | `clickhouse` | `clickhouseinstallations`, `clickhouseinstallationtemplates`, `clickhouseoperatorconfigurations` (`clickhouse.altinity.com`) | `clickhousebackups`, `clickhousebackupschedules`, `clickhouserestores` |
-| `sveltos` | `clusterreports`, `clusterconfigurations` (`config.projectsveltos.io`), `configurationbundles`, `healthcheckreports`, `eventreports` (`lib.projectsveltos.io`) | `clusterprofiles`, `profiles`, `clustersummaries` (config), `sveltosclusters`, `sets`, `clustersets` (lib) |
+| `sveltos` | `clusterreports`, `clusterconfigurations` (`config.projectsveltos.io`), `configurationbundles`, `healthcheckreports`, `eventreports` (`lib.projectsveltos.io`) | `clusterprofiles`, `profiles`, `clustersummaries` (config), `sveltosclusters`, `sets`, `clustersets`, `classifiers`, `managementclusterclassifiers`, `classifierreports`, `managementclusterclassifierreports` (lib) |
 | `trivy` | `exposedsecretreports` (`aquasecurity.github.io`) | Every other Trivy report |
 
-Sveltos `clusterconfigurations` need the same protection because they list other teams’ deployments. Of those five kinds, the chart grants the collector only ClusterReports, and only with the Secrets grant.
+Sveltos `clusterconfigurations` need the same protection because they list other teams’ deployments. The collector gets single ClusterConfigurations with the Sveltos group enabled and reads ClusterReports only with the Secrets grant. Signed-in viewers need their own access to each kind.
 
 In these API groups `edit` covers only the kinds in the last column, not every kind in the group: Kubernetes RBAC can't allow a whole group and leave one kind out. A kind in neither column, such as a MetalLB `Community`, can't be changed through Radar in constrained mode unless you add it with `extraRules`, which apply in every namespace. Their subresources, such as `/status`, are left out too. `clustergenerators` is cluster-scoped, so a grant in a namespace doesn't reach it. The other API groups of these collections, such as `external-secrets.io`, are covered by `edit` as a whole.
 
@@ -1246,7 +1299,7 @@ Disabled by default for security:
 
 | Feature | Value | Description |
 |---------|-------|-------------|
-| Secrets | `rbac.secrets: true` | View secrets in resource list without auth or Radar Cloud. Also granted by `rbac.helm` (Helm stores releases in Secrets). With auth or Radar Cloud this setting does nothing: under `rbac.secretAccess: auto` the ServiceAccount gets cluster-wide `get/list/watch` on all Secrets anyway, and every Secret read is re-checked against the requesting user's own RBAC. `rbac.secretAccess: none` or `manual` removes it. |
+| Secrets | `rbac.secrets: true` | View secrets in resource list without auth or Radar Cloud. Also granted by `rbac.helm` (Helm stores releases in Secrets). With auth or Radar Cloud this setting does nothing: under `rbac.secretAccess: auto` the ServiceAccount gets cluster-wide `get/list/watch` on all Secrets anyway, and every Secret read is re-checked against the requesting user's own RBAC, except the connection facts Radar reports for Argo CD clusters and [Sveltos registrations](#sveltos-registration-secrets). `rbac.secretAccess: none` or `manual` removes it. |
 | Terminal | `rbac.podExec: true` | Shell access to pods without auth. With auth or Radar Cloud on, shells run as each signed-in person and need their own `pods/exec`, not this |
 | Pod Debug | A namespaced grant to `update` core `pods/ephemeralcontainers`, in addition to terminal access and `get pods` | Add an ephemeral toolbox container and open its terminal, as root with process tracing if Radar has sign-in, the person chooses it and no policy refuses |
 | Port Forward | `rbac.portForward: true` | Radar's own tunnels to services it reads. Radar running in a pod tunnels only to Hubble and Calico Goldmane, when a NetworkPolicy or routing blocks their Service; a Radar reading this cluster through a kubeconfig (`rbacOnly`) also tunnels to Prometheus, Caretta, Argo CD, Kubecost and Agent Substrate. People can't port-forward through Radar running in a pod |
@@ -1370,6 +1423,10 @@ setting only affects Radar: anyone Kubernetes RBAC allows can still use
 
 ### In-app Radar upgrades (opt-in, for Radar Cloud users)
 
+Image-only upgrades keep the existing manifest. Before upgrading, use Helm
+or GitOps to pair any Argo CD token and Kubecost key with their respective URLs.
+Chart validation does not run during an image-only upgrade.
+
 `rbac.selfUpgrade: true` lets a Radar Cloud organization owner trigger one-click upgrades from the web UI — no terminal or cloud credentials needed. It does not upgrade anything automatically. Disabled by default; only needed when connecting to Radar Cloud (the install wizard sets this automatically).
 
 It creates a namespace-scoped Role (not a ClusterRole) with `get` + `patch` on this Deployment only, enforced via `resourceNames`. The endpoint requires an explicitly attributed Cloud `owner` role and validates the requested Radar tag. It preserves the repository already configured on the live container, including private mirrors.
@@ -1459,7 +1516,7 @@ retain their finite grants.
 | `sealedSecrets` | `bitnami.com` |
 | `secretsStoreCsi` | `secrets-store.csi.x-k8s.io` (`secretproviderclasses`, `secretproviderclasspodstatuses` only) |
 | `strimzi` | `strimzi.io`, `kafka.strimzi.io`, `core.strimzi.io` (`strimzipodsets` only) |
-| `sveltos` | `config.projectsveltos.io` (ClusterProfile, Profile, ClusterSummary, plus ClusterReport when Secrets are granted), `lib.projectsveltos.io` (SveltosCluster, Set, ClusterSet). Read-only, on by default. |
+| `sveltos` | `config.projectsveltos.io` (ClusterProfile, Profile, ClusterSummary, ClusterConfiguration (get only), plus ClusterReport when Secrets are granted), `lib.projectsveltos.io` (SveltosCluster, Set, ClusterSet). Read-only, on by default. |
 | `systemUpgrade` | `upgrade.cattle.io` (`plans` only); **off by default**, because Plan env can carry values. Enable `rbac.crdGroups.systemUpgrade=true` on Rancher/k3s/RKE2 for the Plan drawer and per-node upgrade progress. |
 | `tekton` | `tekton.dev` |
 | `traefik` | `traefik.io`, `traefik.containo.us` |

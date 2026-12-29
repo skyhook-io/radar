@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/karpenter"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 const (
@@ -435,7 +435,7 @@ func truncateFailureMessage(msg string) string {
 		return ""
 	}
 	msg = strings.Join(strings.Fields(msg), " ")
-	msg = aicontext.BeforeCut(msg, maxLaunchFailureMessageLen)
+	msg = redaction.BeforeCut(msg, maxLaunchFailureMessageLen)
 	runes := []rune(msg)
 	if len(runes) <= maxLaunchFailureMessageLen {
 		return msg

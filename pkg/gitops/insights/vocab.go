@@ -82,4 +82,7 @@ const (
 	// is holding a Running/Terminating operation) or proactively
 	// (Source="radar", Radar evaluated AppProject spec.syncWindows locally).
 	ReasonSyncWindowBlocked = "SyncWindowBlocked"
+	// ReasonSyncWaveBlocked marks a failed Argo CD sync operation that halted
+	// in an earlier sync phase or declared sync wave before later waves ran.
+	ReasonSyncWaveBlocked = "SyncWaveBlocked"
 )

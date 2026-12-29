@@ -131,6 +131,17 @@ export interface GitOpsInsightSummary {
   // window start. Preserves the nil-syncWindow contract while letting idle UI
   // views refresh when the known freeze begins.
   syncWindowRecheckAt?: string
+  // The cluster's Events informer is still completing its initial sync;
+  // ask again shortly so Activity events populate once ready.
+  rootEventsPending?: boolean
+  // Activity-local root Kubernetes events coverage state: 'ok' confirms the
+  // backend evaluated root events cleanly; 'pending' | 'denied' | 'unavailable'
+  // renders inline inside Activity instead of a page-wide warning banner.
+  rootEventsStatus?: 'ok' | 'denied' | 'pending' | 'unavailable'
+  // True when notable root events exceeded rootEventsCap.
+  rootEventsTruncated?: boolean
+  // Selection limit applied when rootEventsTruncated is true.
+  rootEventsCap?: number
 }
 
 export interface GitOpsSyncWindowSummary {
@@ -185,6 +196,9 @@ export interface GitOpsIssue {
   message: string
   rawMessage?: string
   refs?: GitOpsInsightRef[]
+  // Subset of refs identifying Argo CD sync hooks (PreSync or Sync-phase hooks)
+  // skipped by "Apply only" sync strategy.
+  hookRefs?: GitOpsInsightRef[]
   action?: string
   /** Optional presentation split; action always retains the complete guidance. */
   actionPrimary?: string
@@ -276,6 +290,7 @@ export interface GitOpsEventSummary {
   reason: string
   message: string
   count?: number
+  firstTimestamp?: string // RFC3339
   lastTimestamp: string // RFC3339
   reportingComponent?: string
 }
@@ -285,35 +300,90 @@ export type GitOpsEventType = 'Normal' | 'Warning'
 export interface GitOpsPlanItem {
   ref: GitOpsInsightRef
   phase?: string
+  // Explicit sync wave when `waveSet` is true. Because zero values may be
+  // omitted on the wire when `waveSet` is true, consumers default
+  // `waveSet ? (wave ?? 0) : undefined`.
   wave?: number
+  // True when a parseable sync wave was recorded; false/omitted means default wave.
   waveSet?: boolean
   order: number
   hook?: string
   relationship?: string
   status?: string
+  // Up to 3 earlier-phase/wave blocker refs that halted execution before this
+  // item ran (the SyncWaveBlocked issue holds the full blocker list). Absence
+  // does not guarantee execution succeeded (may be omitted or RBAC-withheld).
   blockedBy?: GitOpsInsightRef[]
   notes?: string[]
 }
 
+// Git source metadata recorded for a single-Git-source Argo CD sync entry.
+// Shared across `/api/applications/.../history` (adjacent Deploys comparison)
+// and `/api/gitops/insights/...` (arbitrary Activity comparison).
+export interface GitOpsHistoryGit {
+  // Repository URL recorded on the history entry's source.
+  repoURL: string
+  // Source path within repoURL (used by Applications → Deploys).
+  path?: string
+  // Immediately preceding retained history entry's SHA (exact ID - 1) when both
+  // syncs used the same repoURL and path (used by Applications → Deploys).
+  previousRevision?: string
+  // Current entry's history ID ONLY when `(id - 1, id)` forms a renderable
+  // adjacent pair for Applications → Deploys. Absent on ID 0 and after ID gaps
+  // even when `renderable` is true.
+  historyID?: string
+  // True when this single history entry's full 40-hex Git SHA and source
+  // settings match the current local single-source Application and can
+  // participate in an arbitrary `/sync-diff?previousSyncID=...` comparison.
+  renderable?: boolean
+}
+
+// Narrowed history entry guaranteed by GitOpsActivityInsightView when invoking
+// `renderHistoryDiff` — both `id` and `revision` are non-empty and `git.renderable` is true.
+export type GitOpsComparableHistoryItem = GitOpsHistoryItem & {
+  id: string
+  revision: string
+  git: GitOpsHistoryGit
+}
+
 export interface GitOpsHistoryItem {
+  // Row identifier (producer-dependent): decimal history ID on Argo revision
+  // rows; empty on Argo event and current-operation rows; manifest digest or
+  // Helm release version on Flux revision rows; condition type on Flux
+  // condition rows; legacy event reason mirror on Flux event rows.
   id?: string
+  // Kubernetes event reason on `kind === 'event'` rows (populated on Argo and
+  // Flux event rows; Argo leaves `id` empty so older UIs never offer Rollback
+  // on an event row).
+  reason?: string
   revision?: string
+  // RFC3339 operation start time (`status.operationState.startedAt`) or Argo
+  // history `deployStartedAt`; absent on events and older entries.
+  startedAt?: string
   deployedAt?: string
   phase?: string
   message?: string
   rawMessage?: string
   source?: string
   initiatedBy?: string
+  // Recorded single-Git-source metadata for Argo revision rows; absent on Flux,
+  // multi-source, Helm charts, events, current operations, and older Radars.
+  git?: GitOpsHistoryGit
   // Whether an Argo CD history entry has an ID and recorded source(s), independently
   // of auto-sync, lifecycle, in-flight operations and RBAC. Absent where not
   // applicable (current-operation and Flux rows), or not supplied by Radar.
   rollbackable?: boolean
   // Compatibility warning: the current Application or history entry uses plural sources.
   rollbackMultiSourceWarning?: boolean
-  // Flux Activity: deployedAt is the last time, firstAt the first.
+  // Activity fields: `deployedAt` is the latest time, `firstAt` the first.
+  // `runs` holds Flux reconcile count on `kind === 'revision'` rows and K8s
+  // event occurrence count on `kind === 'event'` rows.
   firstAt?: string
   runs?: number
   duration?: string
+  // Row variant: `'revision'` (Flux), `'event'` (Argo/Flux K8s events),
+  // `'condition'` (Flux conditions), or omitted (`undefined`) for Argo recorded
+  // sync history entries and the current Argo operation row.
   kind?: 'revision' | 'event' | 'condition'
 }
 

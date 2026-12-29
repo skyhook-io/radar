@@ -514,10 +514,10 @@ All fields are optional — omitted fields use built-in defaults.
 | `costSource` | `auto` (default), `prometheus`, or `kubecost`, shown in Settings as **Automatic**, **OpenCost metrics** and **Kubecost**. Automatic prefers usable OpenCost metrics, then tries Kubecost 3. Local Settings saves the choice per context. See [fallback and retry behavior](integrations.md#opencost-and-kubecost) and the connection checks below. |
 | `kubecostUrl` | Optional Kubecost 3 Aggregator base URL. Empty discovers an active local Aggregator Service and tries its named `tcp-api` port (9004). When that port requires SAML/OIDC and no API key is configured, Radar can fall back to the same Service's exact `tcp-api-rbac` port (9008). Federated agent-only clusters need the central URL; root API URLs and URLs ending in `/model` are accepted. |
 | `kubecostClusterId` | Cluster ID used to filter a central Aggregator. Empty detects one distinct literal `CLUSTER_ID` from an active FinOps Agent or Aggregator; indirect or conflicting values require an override. Local Settings stores the override with this context's Cost settings; copying another cluster's backend never copies its cluster ID. |
-| `kubecostApiKey` | Optional Kubecost service-account key sent as `X-API-KEY`. Values are redacted from settings responses. An explicit key is never bypassed through an auto-discovered unauthenticated port: authentication failure remains visible. Local CLI/Desktop stores new keys in `clusters.json`, with explicit reuse and origin-change protection described below; this `config.json` field is only an import source locally. In Helm, provision a Kubernetes Secret with `cost.kubecost.existingSecret`; Settings is read-only. |
+| `kubecostApiKey` | Requires `kubecostUrl` when set. Optional Kubecost service-account key sent as `X-API-KEY`. Values are redacted from settings responses. An explicit key is never bypassed through an auto-discovered unauthenticated port: authentication failure remains visible. Local CLI/Desktop stores new keys in `clusters.json`, with explicit reuse and origin-change protection described below; this `config.json` field is only an import source locally. In Helm, provision a Kubernetes Secret with `cost.kubecost.existingSecret`; Settings is read-only. |
 | `prometheusHeaders` | HTTP headers sent with every Prometheus request. Required for auth-protected backends — e.g. `{"X-Scope-OrgID": "my-org"}`. Equivalent CLI: `--prometheus-header Key=Value` (repeatable). Stored in plain text in `config.json` — protect the file accordingly. **Requires `prometheusUrl`**: headers carry credentials, and auto-discovery probes every Service that looks like Prometheus, so with headers configured and no URL Radar refuses to discover (the Metrics status names the rule) rather than send them to endpoints you never named. Settings rejects saving that combination. |
 | `argoCdUrl` | Manual argocd-server URL for the Argo CD API integration — skips auto-discovery. |
-| `argoCdToken` | Argo CD API token (get-only account recommended). Stored in plain text — the file is written `0600`; the token is redacted from `GET /api/config`. |
+| `argoCdToken` | Argo CD API token (get-only account recommended). Requires `argoCdUrl`. Stored in plain text — the file is written `0600`; the token is redacted from `GET /api/config`. |
 | `argoCdInsecureTls` | Skip TLS verification for argocd-server (self-signed default installs). Scoped to the Argo CD client only. |
 | `prometheusHeadersFromEnv` | Header values read from environment variables at startup — e.g. `{"Authorization": "PROMETHEUS_TOKEN"}`. Equivalent CLI: `--prometheus-header-from-env Key=ENV_VAR` (repeatable). Use this with Kubernetes Secret-backed env vars in Helm deployments. Same rule as `prometheusHeaders`: requires `prometheusUrl`. |
 | `mcpExecTools` | Opt in to `exec_pod` (`--mcp-exec-tools`, default false) |
@@ -532,7 +532,13 @@ For declarative deployments, `RADAR_COST_SOURCE`, `RADAR_KUBECOST_URL`,
 source fields. When any is set, the source controls are read-only in Settings;
 edit the deployment and restart Radar. `RADAR_KUBECOST_URL` does not carry an
 API key over from the config file; set `RADAR_KUBECOST_API_KEY` explicitly when
-the environment-managed endpoint requires one. The currency override remains separate.
+the environment-managed endpoint requires one. Pair that key with
+`RADAR_KUBECOST_URL` in the environment. A saved URL does not qualify.
+Automatic and Kubecost selection stop on an unpaired key, even when OpenCost
+metrics are available. If `RADAR_COST_SOURCE=prometheus` is explicitly set,
+Radar discards an unpaired key and logs a warning so image-only upgrades
+can continue to use metrics. Remove unused Secret references before upgrading
+the chart. The currency override remains separate.
 
 For workload charts, see [Workload metrics](workload-metrics.md)
 for the per-chart data requirements, automatic endpoint discovery and attribution,
@@ -674,9 +680,9 @@ If the cluster's API server stops answering while Radar is connected (a VPN drop
 | Setting | Local CLI / Desktop scope |
 |---|---|
 | Metrics URL, authentication and tenant headers | Stored directly for this kubeconfig context |
-| Argo CD URL, token and TLS verification | Stored directly for this context, including discovery credentials |
+| Argo CD URL, token and TLS verification | Stored directly for this context, credentials require an explicit URL |
 | Cost source (Automatic / OpenCost metrics / Kubecost) | Context-specific |
-| Kubecost URL and API key | Stored directly for this context, including discovery credentials |
+| Kubecost URL and API key | Stored directly for this context, credentials require an explicit URL |
 | Kubecost cluster ID | Context-specific, **never** inherited from another cluster's settings |
 | Prometheus-based costs | Use this context's metrics connection |
 | Workload-metrics scope evidence / assertion | Rechecked; process-local assertions are not stored in a connection |
@@ -689,6 +695,27 @@ In **Settings → Metrics / Argo CD / Cost**, configure the selected context and
 choose **Save changes**. **Discard** resets the form without changing saved settings.
 Switching A → B → A restores A's settings. A context with no saved settings uses
 discovery. Local CLI and Desktop share `~/.radar/clusters.json`.
+
+**Upgrading from discovery with an Argo CD token or Kubecost API key**
+
+1. Choose an explicit server or Aggregator URL reachable from the machine running Radar.
+   For a ClusterIP-only Service, use a trusted endpoint or maintain your own port-forward
+   to the intended cluster. Verify the target and TLS certificate before entering
+   credentials. Stop the forward when switching clusters and avoid reusing its
+   local address for another service while the saved connection is active.
+2. In the affected context, open **Settings → Argo CD** or **Settings → Cost**.
+   If the saved connection shows **Settings unavailable**, choose **Use a different connection**.
+   Enter the URL and supply the token or key again. Check the Kubecost cluster ID
+   before saving. Radar keeps a valid mapping for the same cluster. If the target
+   changed or cannot be verified, enter the correct ID or leave it blank for
+   automatic detection. Save and confirm replacement.
+3. For anonymous discovery, choose **Use auto-discovery** or **Reset to Automatic**
+   in the replacement form, then save. Check that the service permits anonymous access.
+
+If only the previous global file has a credential without a URL, Radar skips
+that import and can use anonymous discovery. Review the notice in **Settings →
+Overview** and enter the connection again on its tab. No saved credential is
+sent to the discovered service.
 
 Saving replaces the affected integration on the current connection and cancels its in-flight requests and automatic port-forwards. Open views cancel affected fetches and refetch. Metrics saves also refresh cost, traffic and charts that use the metrics backend, including when Settings reports that the saved backend is unreachable.
 
@@ -713,9 +740,10 @@ Choosing another source replaces the draft without saving it.
 requires confirmation when saving. This makes an independent copy, not a shared reference. Later edits
 affect only the selected cluster.
 Another context appears as a source only when it has a saved explicit endpoint
-(URL) for that integration; its discovery-only credentials cannot be copied, so
-enter them again on each context. Previous global settings are listed separately
-and can include URL-less sources.
+(URL) for that integration. A local save or copy that omits the URL keeps
+the draft's starting URL. A missing secret edit keeps its current value.
+A replacement starts empty. An invalid profile with a changed or unknown
+cluster identity does not prefill its old Kubecost mapping when you copy.
 
 Only copy a backend that serves the destination cluster. A reachable endpoint
 does not prove it contains that cluster's data. Authentication and tenant headers
@@ -752,8 +780,8 @@ discovery.
 this context's previous credentials.
 Other contexts are unchanged. Missing kubeconfigs never trigger automatic deletion.
 **Settings → Connection → Integration settings by cluster** lets you explicitly remove an
-integration for a kubeconfig entry no longer loaded, including discovery
-credentials and mappings. For the current context, use its integration tab.
+integration for a kubeconfig entry no longer loaded, including old credentials
+and mappings. For the current context, use its integration tab.
 An entry marked **Kubeconfig not loaded** comes from a kubeconfig file this Radar
 run didn't load; it may still be in use by another Radar process.
 
@@ -846,7 +874,8 @@ now serve a different cluster's data. **Review changes** asks whether the
 settings still apply and lets you keep selected integrations together. To
 decline instead, **Use auto-discovery instead** (Cost: **Reset to Automatic**)
 removes that integration's saved endpoint and credentials after a confirmation,
-including a saved token or key with no URL. Anonymous discovery without a saved
+when the profile is otherwise valid. An invalid profile shows **Settings unavailable**
+instead. Use **Use a different connection** to replace it. Anonymous discovery without a saved
 mapping needs no confirmation. Token rotation alone does not prompt. Replacing
 a cluster behind identical endpoint, trust and user reference is not detectable
 by this fingerprint.
@@ -916,12 +945,11 @@ are left alone. With several
 contexts, **Copy settings from… → Previous global settings** in each integration
 tab fills an editable draft; **Save changes** imports it for the current cluster,
 while **Discard** leaves its connection unchanged. Picker entries describe
-URL-less sources (for example, auto-discovery with a saved API key), and invalid
-previous settings stay listed with their error. Saved credentials remain hidden.
-An explicit endpoint is imported once per integration, then reused by copying
-from that context; URL-less previous settings stay available to every context.
-Discovery-bound credentials and Kubecost mappings respect their original context
-binding, and the draft names anything left behind. Settings → Overview explains
+sources without an endpoint, such as a cost source preference. A previous
+token or key without a URL prevents importing that integration. The disabled
+entry explains why. Saved credentials remain hidden. An explicit endpoint
+can be imported once per integration, then copied from that context.
+Kubecost mappings stay with their original context. Settings → Overview explains
 the change and links to the affected tabs until you choose **Don’t show again**,
 which silences these reminders everywhere without removing the picker entry.
 The old file stays as a recovery copy, never a fallback; removal does not
@@ -1746,7 +1774,8 @@ none containing your resources, logs or events. They go to Skyhook unless noted:
   release-only lookups when fetching release metadata.
   When that host can't be reached, or the newest release has no file for your
   Radar Desktop install, Radar reads the releases from `api.github.com`.
-  **Update Now** in Radar Desktop downloads from GitHub.
+  In Radar Desktop, **Download update** downloads from GitHub. Choose
+  **Install and restart** when you're ready to restart Radar.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
   current terms shown in it. It names which kind of setup footer the dialog

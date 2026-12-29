@@ -239,6 +239,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // so its Nodes table needs a Pod count under the limit and no namespace filter.
   const viewingNodes = selectedKindName === 'nodes' && !selectedKind?.group
   const topNodesCoverage = useRadarFeature('topNodesCoverage').support === 'supported'
+  const nodeLimits = useRadarFeature('nodeLimits').support === 'supported'
   const topNodeMetricsEnabled = viewingNodes
     ? topNodesCoverage || (namespaces.length === 0 && podCountAllowsBulkMetrics)
     : selectedKindName === 'pods' && podCountAllowsBulkMetrics
@@ -310,6 +311,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       resourceName: selectedKind.name,
       group: selectedKind.group,
       coverage: selectedKindQuery.data?.coverage,
+      sveltosClassifications: selectedKindQueryBlocked ? undefined : selectedKindQuery.data?.sveltosClassifications,
       data: selectedKindQueryBlocked ? [] : selectedKindQuery.data?.items,
       isLoading: waitingForGuardCount || selectedKindQuery.isLoading,
       error: selectedKindQueryBlocked ? undefined : selectedKindQuery.error,
@@ -318,7 +320,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
         : refetchSelectedKind,
       dataUpdatedAt: selectedKindQuery.dataUpdatedAt,
     }
-  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, refetchSelectedKind, selectedKindQuery.dataUpdatedAt, selectedKindReadLive, refetchCertExpiry])
+  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.sveltosClassifications, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, refetchSelectedKind, selectedKindQuery.dataUpdatedAt, selectedKindReadLive, refetchCertExpiry])
 
   // An empty filtered list reads as "there are none" unless it says what the
   // filter hides. Under --namespace-scope the cache holds no other namespace,
@@ -470,6 +472,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       topNodeMetrics={topNodes?.data?.nodes}
       nodePodSumCoverage={topNodes?.data?.sumCoverage}
       nodeMetricsFailure={nodeMetricsFailure}
+      nodeLimits={nodeLimits}
       certExpiry={certExpiry}
       storeProviders={storeProviders}
       certExpiryError={certExpiryError}

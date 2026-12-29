@@ -78,7 +78,7 @@ function UsedBy({ usedBy, gatewayRoutes, group, onNavigate }: { usedBy: TraefikM
 }
 
 // Keys whose value is inline credential MATERIAL — redacted in the generic
-// config view. Mirrors the backend's value-key set (pkg/ai/context/redact.go)
+// config view. Mirrors the backend's value-key set (pkg/redaction/redact.go)
 // plus `users` (basicAuth htpasswd). Deliberately excludes reference keys like
 // `secret`/`secretName` (the NAME of a Secret, which is safe and useful to show).
 const SECRET_VALUE_KEYS = new Set([

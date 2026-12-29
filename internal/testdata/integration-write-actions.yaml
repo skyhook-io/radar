@@ -79,6 +79,24 @@ entries:
     source: "internal/resourceactions/certificate_renew.go"
     actions:
       - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=cert-manager.io/Certificate/renew"
+  - group: "config.projectsveltos.io"
+    resources: ["clusterprofiles"]
+    verbs: ["get", "patch"]
+    scope: Cluster
+    reason: "Patching a ClusterProfile can change what Sveltos deploys to every matching cluster."
+    source: "internal/resourceactions/sveltos_pause.go"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=config.projectsveltos.io/ClusterProfile/pause"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=config.projectsveltos.io/ClusterProfile/resume"
+  - group: "config.projectsveltos.io"
+    resources: ["profiles"]
+    verbs: ["get", "patch"]
+    scope: Namespaced
+    reason: "Patching a Profile can change what Sveltos deploys to every matching cluster."
+    source: "internal/resourceactions/sveltos_pause.go"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=config.projectsveltos.io/Profile/pause"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=config.projectsveltos.io/Profile/resume"
   - group: "keda.sh"
     resources: ["scaledobjects", "scaledjobs"]
     verbs: ["get", "patch"]

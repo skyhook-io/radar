@@ -54,8 +54,9 @@ type resourceTableResponse struct {
 	// metadata.uid -> one value per entry in Columns, same order. Nil whenever
 	// Columns is nil. A column that does not resolve for a given object yields
 	// a null in that slot rather than being omitted.
-	Cells   map[string][]any                    `json:"cells"`
-	Sveltos map[types.UID]sveltos.ProfileRollup `json:"sveltos,omitempty"`
+	Cells       map[string][]any                        `json:"cells"`
+	Classifiers map[types.UID]*sveltos.ClassifierCounts `json:"sveltosClassifications,omitempty"`
+	Sveltos     map[types.UID]sveltos.DeliveryRollup    `json:"sveltos,omitempty"`
 }
 
 // minSubstantivePrinterColumns is the eligibility gate. Radar already renders
@@ -348,10 +349,16 @@ func coerceUnstructured(result any) []*unstructured.Unstructured {
 // writeResourceList keeps coverage beside its rows in every successful list.
 func (s *Server) writeResourceList(w http.ResponseWriter, r *http.Request, listCache *k8s.ResourceCache, tableMode bool, kind, group string, result any, coverage resourceapi.Coverage, dynamicSummary bool) {
 	resp := resourceTableResponse{Items: normalizeNilSlice(result), Coverage: coverage, Kind: kind, Group: group}
+	if group == sveltos.ClusterGroup {
+		if pages := coerceUnstructured(result); len(pages) > 0 && sveltos.IsClassifier(pages[0].GetKind()) {
+			resp.Classifiers = s.classifierCounts(r, pages)
+		}
+	}
 	if dynamicSummary {
-		if group == sveltos.ConfigGroup && (kind == "clusterprofiles" || kind == "profiles") {
-			if pages := coerceUnstructured(result); len(pages) > 0 {
-				data := s.readSveltos(r, pages)
+		profiles := group == sveltos.ConfigGroup && (kind == "clusterprofiles" || kind == "profiles")
+		if profiles || kind == "sveltosclusters" || kind == "clusters" {
+			if pages := coerceUnstructured(result); len(pages) > 0 && (profiles || SveltosClusterPage(k8s.BoundOrCurrent(r.Context()), pages[0])) {
+				data := s.readSveltos(r, pages, false)
 				resp.Sveltos = data.Rollups(pages)
 			}
 		}
@@ -360,7 +367,7 @@ func (s *Server) writeResourceList(w http.ResponseWriter, r *http.Request, listC
 	if tableMode {
 		resp.Columns, resp.Cells = buildResourceTable(r.Context(), listCache, kind, group, coerceUnstructured(result))
 	}
-	if tableMode || resp.Sveltos != nil {
+	if tableMode || resp.Sveltos != nil || resp.Classifiers != nil {
 		// Resolving the columns or delivery results can outlast the connection the rows came from.
 		if listCache != readCache(k8s.BoundOrCurrent(r.Context())) {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)

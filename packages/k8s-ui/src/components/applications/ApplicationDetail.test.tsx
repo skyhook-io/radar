@@ -494,7 +494,7 @@ describe("ApplicationDetail shell", () => {
     expect(local).not.toContain('the retained window exceeded')
     // Local can be ring-truncated too (the binary's 10k ring) - same warning,
     // source-appropriate copy.
-    expect(local).toContain('ring is full, so the oldest activity is not loaded')
+    expect(local).toContain('recent-event buffer reached its limit, so the oldest activity is not shown')
   })
 
   it('shows the host history-limit note beside the history, and nothing without one', () => {

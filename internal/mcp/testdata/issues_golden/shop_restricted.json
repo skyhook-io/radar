@@ -374,6 +374,6 @@
     ],
     "window_seconds": 3600,
     "changes": [],
-    "incomplete": "MutatingWebhookConfiguration changes are not readable by the caller. ValidatingWebhookConfiguration changes are not readable by the caller."
+    "incomplete": "MutatingWebhookConfiguration changes could not be checked with your permissions. ValidatingWebhookConfiguration changes could not be checked with your permissions."
   }
 }

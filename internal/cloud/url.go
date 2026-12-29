@@ -8,6 +8,24 @@ import (
 	"strings"
 )
 
+// HubName is what Radar calls the Hub at origin when it names it to people:
+// "Radar Cloud" for the hosted service on radarhq.io, "Radar Hub" for a
+// self-hosted one. An empty origin is the hosted default.
+func HubName(origin string) string {
+	if origin == "" {
+		return "Radar Cloud"
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return "Radar Hub"
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "radarhq.io" || strings.HasSuffix(host, ".radarhq.io") {
+		return "Radar Cloud"
+	}
+	return "Radar Hub"
+}
+
 // IsLoopbackHostname reports whether hostname is an explicit local-only host.
 // It intentionally does not resolve arbitrary DNS names: allowing plaintext
 // based on DNS resolution would make the transport policy vulnerable to DNS
@@ -98,6 +116,22 @@ func NormalizeHubOrigin(raw string) (string, error) {
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawPath = ""
 	return u.String(), nil
+}
+
+// NormalizeEnrollmentOrigin is NormalizeHubOrigin for a Hub that a
+// ServiceAccount token names: ASCII only, lower case, no default port. An
+// international domain must be given in punycode. A Hub served under a path
+// keeps that path, since Radar calls the Hub there; the token itself is issued
+// for the scheme and host only.
+func NormalizeEnrollmentOrigin(raw string) (string, error) {
+	if len(raw) > 512 || strings.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return "", errors.New("Hub enrollment address must use ASCII characters; use a punycode hostname for an international domain")
+	}
+	origin, err := NormalizeHubOrigin(raw)
+	if err != nil {
+		return "", err
+	}
+	return enrollmentHubOrigin(origin), nil
 }
 
 // enrollmentHubOrigin returns origin, already normalized, with the host

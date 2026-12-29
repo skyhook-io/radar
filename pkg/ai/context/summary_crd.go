@@ -140,7 +140,7 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 		return summarizeMetalLBBGPPeer(obj)
 	case group == metalLBGroup && kind == "ConfigurationState":
 		return summarizeMetalLBConfigurationState(obj)
-	case group == kagentGroup && kagent.ReportsStatus(kind):
+	case group == kagent.Group && kagent.ReportsStatus(kind):
 		return summarizeKagent(obj)
 	case group == kaiSchedulingGroup && kind == "Queue":
 		return summarizeKaiQueue(obj)

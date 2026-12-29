@@ -188,7 +188,8 @@ cloud.existingSecret wins, so a token install renders exactly as before.
 {{- define "radar.cloudEnrollmentMode" -}}
 {{- $c := .Values.cloud -}}
 {{- $e := $c.enrollment | default dict -}}
-{{- if and $c.enabled $c.hubURL (or $e.key $e.existingSecret) (not (or $c.token $c.existingSecret)) -}}
+{{- $t := include "radar.cloudServiceAccountToken" . | fromJson -}}
+{{- if and $c.enabled $c.hubURL (or $e.key $e.existingSecret $t.enabled) (not (or $c.token $c.existingSecret)) -}}
 true
 {{- else -}}
 false
@@ -277,7 +278,7 @@ The roles and the agent admission list must come from the same chart gates.
 {{- if or (kindIs "invalid" $switch) (kindIs "map" $switch) -}}
 {{- $owner := index ($switch | default dict) "owner" -}}
 {{- if kindIs "invalid" $owner -}}
-{{- $owner = and $spec.default (or (ne $capability "cnpg") $builtInOwner) -}}
+{{- $owner = and $spec.default (or (not $spec.defaultForBuiltInOwnerOnly) $builtInOwner) -}}
 {{- end -}}
 {{- $_ := set $enabled $capability (and (kindIs "bool" $owner) $owner) -}}
 {{- end -}}
@@ -297,7 +298,7 @@ The roles and the agent admission list must come from the same chart gates.
 {{- $_ := set $blocked $entry.capability "collection" -}}
 {{- else if not (index $enabled $entry.capability) -}}
 {{- $_ := set $blocked $entry.capability "helm" -}}
-{{- else -}}
+{{- else if not (and (eq ($entry.scope | default "") "Cluster") $.Values.rbac.namespaces) -}}
 {{- $rule := dict "apiGroups" (list $entry.group) "resources" $entry.resources "verbs" $entry.verbs -}}
 {{- $_ := set $grants $entry.capability (append (index $grants $entry.capability | default list) $rule) -}}
 {{- end -}}
@@ -309,3 +310,35 @@ The roles and the agent admission list must come from the same chart gates.
 {{- define "radar.ownerAccessGrants" -}}
 {{- toJson ((include "radar.ownerAccessPolicy" . | fromJson).grants) -}}
 {{- end -}}
+
+{{/*
+cloud.enrollment.serviceAccountToken as JSON, with its defaults filled in.
+Values reused from a release that predates it (helm upgrade --reuse-values)
+have no serviceAccountToken block, or no enrollment block at all.
+*/}}
+{{- define "radar.cloudServiceAccountToken" -}}
+{{- $c := .Values.cloud -}}
+{{- $c = ternary $c dict (kindIs "map" $c) -}}
+{{- $e := dig "enrollment" dict $c -}}
+{{- $e = ternary $e dict (kindIs "map" $e) -}}
+{{- $t := dig "serviceAccountToken" dict $e -}}
+{{- $t = ternary $t dict (kindIs "map" $t) -}}
+{{- toJson (dict "enabled" (eq (toString (dig "enabled" false $t)) "true")) -}}
+{{- end -}}
+
+{{/*
+The audience of the ServiceAccount token Radar presents to the Hub: the
+scheme and host of cloud.hubURL in lower case, without a default port or a
+path. The Hub accepts a token only when this equals its own address.
+*/}}
+{{- define "radar.cloudHubAudience" -}}
+{{- $hub := urlParse (toString .Values.cloud.hubURL) -}}
+{{- $scheme := lower $hub.scheme -}}
+{{- $host := lower $hub.host -}}
+{{- if eq $scheme "https" -}}
+{{- $host = trimSuffix ":443" $host -}}
+{{- else if eq $scheme "http" -}}
+{{- $host = trimSuffix ":80" $host -}}
+{{- end -}}
+{{- printf "%s://%s" $scheme $host -}}
+{{- end }}

@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // Large ConfigMaps (init scripts, bundled JSON configs) can dominate a
@@ -204,7 +204,7 @@ func truncateLargeConfigMapData(resourceData any) (any, string) {
 			if !ok || len(s) <= valueCap {
 				continue
 			}
-			s = aicontext.RedactField(k, s) // the cut could leave half a secret, or half a JSON document
+			s = redaction.RedactField(k, s) // the cut could leave half a secret, or half a JSON document
 			if len(s) <= valueCap {
 				section[k] = s
 				continue

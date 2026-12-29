@@ -16,6 +16,7 @@ const (
 	FamilyArgoWorkflows    Family = "argo-workflows"
 	FamilyCertManager      Family = "cert-manager"
 	FamilyFluxCD           Family = "fluxcd"
+	FamilySveltos          Family = "sveltos"
 	FamilyKEDA             Family = "keda"
 	FamilyKueue            Family = "kueue"
 	FamilyExternalSecrets  Family = "external-secrets"
@@ -60,6 +61,10 @@ const (
 	ActionFluxHelmReleaseReconcile    ActionID = "helm.toolkit.fluxcd.io/HelmRelease/reconcile"
 	ActionFluxHelmReleaseResume       ActionID = "helm.toolkit.fluxcd.io/HelmRelease/resume"
 	ActionFluxHelmReleaseSuspend      ActionID = "helm.toolkit.fluxcd.io/HelmRelease/suspend"
+	ActionSveltosClusterProfilePause  ActionID = "config.projectsveltos.io/ClusterProfile/pause"
+	ActionSveltosClusterProfileResume ActionID = "config.projectsveltos.io/ClusterProfile/resume"
+	ActionSveltosProfilePause         ActionID = "config.projectsveltos.io/Profile/pause"
+	ActionSveltosProfileResume        ActionID = "config.projectsveltos.io/Profile/resume"
 	ActionScaledJobPause              ActionID = "keda.sh/ScaledJob/pause"
 	ActionScaledJobResume             ActionID = "keda.sh/ScaledJob/resume"
 	ActionScaledObjectPause           ActionID = "keda.sh/ScaledObject/pause"
@@ -148,6 +153,10 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionJobResume, actionVersion: 1, family: FamilyJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionJobSuspend, actionVersion: 1, family: FamilyJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCertificateRenew, actionVersion: 1, family: FamilyCertManager, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionSveltosClusterProfilePause, actionVersion: 1, family: FamilySveltos, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
+	{id: ActionSveltosClusterProfileResume, actionVersion: 1, family: FamilySveltos, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
+	{id: ActionSveltosProfilePause, actionVersion: 1, family: FamilySveltos, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionSveltosProfileResume, actionVersion: 1, family: FamilySveltos, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionNodeCordon, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
 	{id: ActionNodeDrain, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaDrain, observe: false},
 	{id: ActionNodeUncordon, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},

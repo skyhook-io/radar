@@ -34,6 +34,8 @@ export interface TopologyCanvasProps {
   onEnableHiddenKind: (kind: string) => void
   topologyWithAudit: Topology | null
   filteredTopology: Topology | null
+  /** What the Topology screen's search lists: the nodes in view, with the runs a run group box stands for. */
+  searchNodes: TopologyNode[]
   displayedTopology: Topology | null
   scopedTopology?: Topology | null
   archK8sScope?: ArchK8sScope | null
@@ -82,6 +84,7 @@ export function TopologyCanvas({
   onEnableHiddenKind,
   topologyWithAudit,
   filteredTopology,
+  searchNodes,
   displayedTopology,
   scopedTopology,
   archK8sScope,
@@ -436,7 +439,7 @@ export function TopologyCanvas({
                 />
               )}
               <TopologySearch
-                nodes={filteredTopology?.nodes ?? []}
+                nodes={searchNodes}
                 allNodes={displayedTopology?.nodes}
                 viewModeLabel={topologyMode === 'fleet' ? 'Fleet' : 'Resources'}
                 onNodeSelect={onNodeClick}

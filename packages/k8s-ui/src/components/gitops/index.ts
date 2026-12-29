@@ -1,3 +1,5 @@
+export { SveltosResume } from './SveltosResume'
+export { SveltosClusterTable, managedCluster } from './SveltosClusterTable'
 export { GitOpsStatusBadge, SyncStatusBadge, HealthStatusBadge } from './GitOpsStatusBadge'
 export { SyncCountdown, IntervalDisplay } from './SyncCountdown'
 export { ManagedResourcesList, InventoryCount } from './ManagedResourcesList'
@@ -37,6 +39,8 @@ export {
   formatGitOpsSourceUrl,
   formatGitOpsDestination,
   gitOpsInsightChangeKey,
+  gitOpsInsightResourceKey,
+  resolveGitOpsIssueSelection,
   parseArgoRollbackID,
   describeGitOpsTerminating,
   getGitOpsResourceStatus,
@@ -44,6 +48,7 @@ export {
   gitOpsDetailGroup,
   isDestinationRef,
 } from './detail-helpers'
+export type { GitOpsIssueSelectResolution } from './detail-helpers'
 export { SyncOptionsDialog } from './SyncOptionsDialog'
 export { argoSyncOptionsForRequest } from './sync-options'
 export type { SyncOptionsDialogProps, ArgoSyncOpts } from './SyncOptionsDialog'

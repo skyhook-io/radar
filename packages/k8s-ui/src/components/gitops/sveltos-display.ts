@@ -1,17 +1,20 @@
 import type { SveltosResourceFacts } from '../../types/sveltos'
 import { HEALTH_BADGE_COLORS } from '../../utils/badge-colors'
 import { isApiGroup } from '../resources/resource-primitives'
-import { dryRun, SVELTOS_CONFIG_GROUP } from '../resources/resource-utils-sveltos'
+import { dryRun, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '../resources/resource-utils-sveltos'
 
-export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
+export { SVELTOS_CLUSTER_GROUP } from '../resources/resource-utils-sveltos'
 
 export function isSveltosResource(kind: string, data: any, facts?: SveltosResourceFacts): boolean {
   switch (kind) {
+    case 'classifiers':
+    case 'managementclusterclassifiers':
     case 'sets':
     case 'clustersets':
       return isApiGroup(data?.apiVersion, SVELTOS_CLUSTER_GROUP)
     case 'sveltosclusters':
       return !!facts && isApiGroup(data?.apiVersion, SVELTOS_CLUSTER_GROUP)
+    case 'clusterconfigurations':
     case 'clusterreports': return isApiGroup(data?.apiVersion, SVELTOS_CONFIG_GROUP)
     case 'profiles':
     case 'clusterprofiles':
@@ -37,6 +40,11 @@ export function profileDelivery(data: any, state: string, worst?: string) {
 }
 
 export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
+  if (data.kind === 'Classifier' || data.kind === 'ManagementClusterClassifier') {
+    return data.kind === 'ManagementClusterClassifier' && data.status?.failureMessage
+      ? { text: 'Failed', level: 'unhealthy', color: HEALTH_BADGE_COLORS.unhealthy }
+      : null
+  }
   const selected = data.status?.selectedClusterRefs
   const max = data.spec?.maxReplicas
   let text = facts?.state ?? 'Not reported'
@@ -46,9 +54,12 @@ export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
     return { text: state, level, color: HEALTH_BADGE_COLORS[level] }
   }
   if (data.kind === 'ClusterSet' || data.kind === 'Set') {
-    if (Array.isArray(selected)) text = `${selected.length}${max == null ? '' : '/' + max} selected`
+    if (facts?.selection) text = `${selected?.length ?? 0}/${max ?? 0} selected`
+    else if (!max) text = selected?.length ? 'Limit now zero' : 'Selects no clusters'
+    else if (Array.isArray(selected)) text = `${selected.length}/${max} selected`
   } else if (text === 'Active') {
-    text = profileDelivery(data, text, facts?.results?.rows.find(row => !row.outsideMatch)?.state)
+    const worst = facts?.results?.rows.find(row => !row.outsideMatch)?.state
+    text = worst === 'Failed' || worst === 'Dry run failed' ? worst : profileDelivery(data, text, worst)
   }
   const level = sveltosLevel(text)
   return { text, level, color: HEALTH_BADGE_COLORS[level] }

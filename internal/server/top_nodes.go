@@ -17,7 +17,7 @@ import (
 
 // maxSummedPods is the most Pods one coverage=1 answer adds up. The Nodes list
 // polls it, and every poll adds them up again.
-var maxSummedPods = resourceListHardLimit
+var maxSummedPods = k8s.MaxSummedNodePods
 
 // topNode is one Node's usage plus what the Pods the caller can read request
 // there. PodCount and the requests are absent when certainty is unknown.
@@ -26,6 +26,12 @@ type topNode struct {
 	PodCount      *int   `json:"podCount,omitempty"`
 	CPURequest    *int64 `json:"cpuRequest,omitempty"`    // nanocores
 	MemoryRequest *int64 `json:"memoryRequest,omitempty"` // bytes
+	// Limits and the Pods without one, present exactly when the requests are;
+	// see NodeAllocatedResponse.Limits.
+	CPULimit            *int64 `json:"cpuLimit,omitempty"`    // nanocores
+	MemoryLimit         *int64 `json:"memoryLimit,omitempty"` // bytes
+	CPUUnlimitedPods    *int   `json:"cpuUnlimitedPods,omitempty"`
+	MemoryUnlimitedPods *int   `json:"memoryUnlimitedPods,omitempty"`
 }
 
 // TopNodesResponse is the coverage=1 answer. Certainty and PodCoverage qualify
@@ -84,19 +90,12 @@ func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	read := s.planNodePodRead(r, cache)
-	if withCoverage && read.certainty != capacityapi.CertaintyUnknown {
-		if count, ok := cache.ReadableCount(k8score.Pods, read.namespaces); ok && count > maxSummedPods {
-			read = read.unread(readreason.ListTooLarge)
-		}
-	}
 	var scheduled map[string]*capacity.NodeScheduled
-	if read.certainty != capacityapi.CertaintyUnknown {
-		if pods, ok := readablePods(cache, read.namespaces); !ok {
-			read = read.unread(readreason.KindSyncPending)
-		} else if withCoverage {
-			if scheduled, ok = accountWithinLimit(pods); !ok {
-				read = read.unread(readreason.ListTooLarge)
-			}
+	if withCoverage {
+		scheduled, read = k8s.SumNodePods(cache, read, maxSummedPods)
+	} else if read.Certainty != capacityapi.CertaintyUnknown {
+		if pods, ok := k8s.ReadablePods(cache, read.Namespaces); !ok {
+			read = read.Unread(readreason.KindSyncPending)
 		} else {
 			scheduled = capacity.CountScheduledByNode(pods)
 		}
@@ -121,13 +120,16 @@ func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 			if withCoverage {
 				cpu, memory := on.CPU.MilliValue()*nanocoresPerMillicore, on.Memory.Value()
 				row.CPURequest, row.MemoryRequest = &cpu, &memory
+				cpuLimit, memoryLimit := on.CPULimit.MilliValue()*nanocoresPerMillicore, on.MemoryLimit.Value()
+				row.CPULimit, row.MemoryLimit = &cpuLimit, &memoryLimit
+				row.CPUUnlimitedPods, row.MemoryUnlimitedPods = &on.CPUUnlimited, &on.MemoryUnlimited
 			}
 		}
 		rows = append(rows, row)
 	}
 
 	if withCoverage {
-		s.writeJSON(w, TopNodesResponse{Nodes: rows, Certainty: read.certainty, PodCoverage: read.coverage})
+		s.writeJSON(w, TopNodesResponse{Nodes: rows, Certainty: read.Certainty, PodCoverage: read.Coverage})
 		return
 	}
 	s.writeJSON(w, rows)
@@ -135,27 +137,7 @@ func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 
 const nanocoresPerMillicore = 1_000_000
 
-// accountWithinLimit is AccountScheduledByNode for at most maxSummedPods Pods.
-// Pods can arrive after the count that spares listing too many.
+// accountWithinLimit is k8s.AccountWithinLimit at maxSummedPods.
 func accountWithinLimit(pods []*corev1.Pod) (map[string]*capacity.NodeScheduled, bool) {
-	if len(pods) > maxSummedPods {
-		return nil, false
-	}
-	return capacity.AccountScheduledByNode(pods), true
-}
-
-// readablePods lists the cached Pods in namespaces (nil: every collected one);
-// ok is false when a store behind them has not loaded.
-func readablePods(cache *k8s.ResourceCache, namespaces []string) ([]*corev1.Pod, bool) {
-	objs, ok := cache.ReadableObjects(k8score.Pods, namespaces)
-	if !ok {
-		return nil, false
-	}
-	pods := make([]*corev1.Pod, 0, len(objs))
-	for _, obj := range objs {
-		if pod, isPod := obj.(*corev1.Pod); isPod {
-			pods = append(pods, pod)
-		}
-	}
-	return pods, true
+	return k8s.AccountWithinLimit(pods, maxSummedPods)
 }

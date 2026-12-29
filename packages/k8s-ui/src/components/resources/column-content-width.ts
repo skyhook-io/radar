@@ -292,6 +292,7 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'priorityclasses:description': text(r => r.description),
 
   // fit
+  'sveltosclassifiers:sveltosLabels': text(r => getCellFilterValue(r, 'sveltosLabels', 'sveltosclassifiers')),
   'sveltosclusterprofiles:sveltosSyncMode': text(r => getCellFilterValue(r, 'sveltosSyncMode', 'sveltosclusterprofiles')),
   'sveltosclusterprofiles:sveltosClusters': text(r => getCellFilterValue(r, 'sveltosClusters', 'sveltosclusterprofiles')),
   'sveltosclusterprofiles:sveltosReconciliation': text(r => getCellFilterValue(r, 'sveltosReconciliation', 'sveltosclusterprofiles')),

@@ -476,6 +476,98 @@ metadata:
 	})
 }
 
+func TestHandleApplyResourceAppendsMCPConsumerRestartHint(t *testing.T) {
+	deployGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	ssGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
+	dsGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}
+	jobGVR := schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
+	cjGVR := schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
+	cmGVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}
+
+	mkConsumer := func(apiVersion, kind, name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": apiVersion,
+				"kind":       kind,
+				"metadata":   map[string]any{"name": name, "namespace": "default"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{map[string]any{
+								"name":    "app",
+								"envFrom": []any{map[string]any{"configMapRef": map[string]any{"name": "app-cfg"}}},
+							}},
+						},
+					},
+				},
+			},
+		}
+	}
+	allResources := []k8s.APIResource{
+		{Group: "apps", Version: "v1", Name: "deployments", Kind: "Deployment", Namespaced: true},
+		{Group: "apps", Version: "v1", Name: "statefulsets", Kind: "StatefulSet", Namespaced: true},
+		{Group: "apps", Version: "v1", Name: "daemonsets", Kind: "DaemonSet", Namespaced: true},
+		{Group: "batch", Version: "v1", Name: "jobs", Kind: "Job", Namespaced: true},
+		{Group: "batch", Version: "v1", Name: "cronjobs", Kind: "CronJob", Namespaced: true},
+		{Group: "", Version: "v1", Name: "configmaps", Kind: "ConfigMap", Namespaced: true},
+	}
+	listKinds := map[schema.GroupVersionResource]string{
+		deployGVR: "DeploymentList",
+		ssGVR:     "StatefulSetList",
+		dsGVR:     "DaemonSetList",
+		jobGVR:    "JobList",
+		cjGVR:     "CronJobList",
+		cmGVR:     "ConfigMapList",
+	}
+
+	applyCM := func(t *testing.T, resources []k8s.APIResource, objs ...runtime.Object) string {
+		t.Helper()
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objs...)
+		if err := k8s.InitTestDynamicResourceCache(dyn, resources); err != nil {
+			t.Fatalf("InitTestDynamicResourceCache: %v", err)
+		}
+		t.Cleanup(k8s.ResetTestDynamicState)
+
+		verify := false
+		res, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+			Mode:   "create",
+			YAML:   "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app-cfg\n  namespace: default\ndata:\n  k: v\n",
+			Verify: &verify,
+		})
+		if err != nil {
+			t.Fatalf("handleApplyResource: %v", err)
+		}
+		got := decodeToolResult(t, res)
+		rawWarnings, _ := json.Marshal(got["warnings"])
+		return string(rawWarnings)
+	}
+
+	t.Run("mixed Deployment and Job includes restart hint", func(t *testing.T) {
+		raw := applyCM(t, allResources, mkConsumer("apps/v1", "Deployment", "web"), mkConsumer("batch/v1", "Job", "migrate"))
+		if !strings.Contains(raw, "Deployment/web") || !strings.Contains(raw, "Job/migrate") || !strings.Contains(raw, "manage_workload (action=restart)") {
+			t.Fatalf("expected consumer list + manage_workload hint, got warnings=%s", raw)
+		}
+	})
+
+	t.Run("Job-only consumers omit unsupported manage_workload restart hint", func(t *testing.T) {
+		raw := applyCM(t, allResources, mkConsumer("batch/v1", "Job", "migrate"))
+		if !strings.Contains(raw, "Job/migrate") {
+			t.Fatalf("expected Job/migrate in warning, got warnings=%s", raw)
+		}
+		if strings.Contains(raw, "manage_workload (action=restart)") {
+			t.Fatalf("should not suggest manage_workload restart for Job-only consumers, got warnings=%s", raw)
+		}
+	})
+
+	t.Run("partial-empty scan includes restart hint", func(t *testing.T) {
+		onlyCM := []k8s.APIResource{{Group: "", Version: "v1", Name: "configmaps", Kind: "ConfigMap", Namespaced: true}}
+		raw := applyCM(t, onlyCM)
+		if !strings.Contains(raw, "Could not check all workloads") || !strings.Contains(raw, "manage_workload (action=restart)") {
+			t.Fatalf("expected partial-empty warning + manage_workload hint, got warnings=%s", raw)
+		}
+	})
+}
+
 func setupMCPDynamicResource(t *testing.T, gvr schema.GroupVersionResource, listKind string, resource k8s.APIResource, objs ...runtime.Object) dynamic.Interface {
 	t.Helper()
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
@@ -488,18 +580,21 @@ func setupMCPDynamicResource(t *testing.T, gvr schema.GroupVersionResource, list
 	return dyn
 }
 
-func decodeToolResult(t *testing.T, res *mcpsdk.CallToolResult) map[string]any {
+func toolResultText(t *testing.T, res *mcpsdk.CallToolResult) string {
 	t.Helper()
-	if res == nil || len(res.Content) != 1 {
+	text, ok := singleText(res)
+	if !ok {
 		t.Fatalf("result content = %+v, want one text item", res)
 	}
-	text, ok := res.Content[0].(*mcpsdk.TextContent)
-	if !ok {
-		t.Fatalf("result content type = %T, want TextContent", res.Content[0])
-	}
+	return text
+}
+
+func decodeToolResult(t *testing.T, res *mcpsdk.CallToolResult) map[string]any {
+	t.Helper()
+	text := toolResultText(t, res)
 	var out map[string]any
-	if err := json.Unmarshal([]byte(text.Text), &out); err != nil {
-		t.Fatalf("unmarshal result %q: %v", text.Text, err)
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("unmarshal result %q: %v", text, err)
 	}
 	return out
 }

@@ -18,17 +18,39 @@ The hard part of GitOps tooling isn't sync — it's diagnosis. Radar surfaces dr
 | **Flux Operator** | `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider` (resource views and the Flux card; not GitOps rows) |
 | **Sveltos** | `ClusterProfile`, `Profile` |
 
+## Home
+
+The Home card counts each Application, Kustomization, HelmRelease and Sveltos profile once. With one tool, the title names it, as in **GitOps · Argo CD**. With several, it's just **GitOps**. Select it to open the fleet view. The sync bar covers Argo CD applications only. The health bar covers Argo CD and Flux. The delivery bar counts delivered Sveltos profiles and names failed, conflicting or blocked profiles with the number of affected targets. Paused profiles and missing results stay out of the delivered count.
+
+Radar checks controller Pods in `argocd`, `flux-system` and, when either profile API is served, `projectsveltos`, even outside the picked namespaces. It needs permission to list Pods there. A skipped check prevents an all-clear. Radar names the namespace only if you can see it. All `addon-controller` shards share one ready count. Radar flags a missing `addon-controller` only when profiles exist and it can see `projectsveltos` or a `sc-manager` Pod there. Radar also flags an unhealthy `sc-manager` when present because it updates SveltosCluster readiness. Pod counts alone can’t identify an absent shard.
+
 ## Sveltos profiles
+
+Open the row menu for a ClusterProfile or Profile to choose **Pause…** or **Resume…**.
+Before you confirm Resume, check which clusters could lose resources, which now
+match, and which edits are waiting. Removing a source can delete resources
+even on clusters that still match. The same [review](integrations.md#sveltos)
+appears on the paused profile. A cluster with its own pause stays paused.
+Resume waits for the check to finish. If Radar cannot read the reviewed version,
+the dialog warns you and lets you decide.
 
 **Sync** shows the most urgent delivery result for current matches. **Failed** with **1 of 2** means delivery failed on one of two clusters. The **Failed** tile selects confirmed failures and conflicts. It shows a lower bound when some results are missing and disappears when none are readable. **Suspended** includes paused profiles. **Delivered** counts as Synced. Sveltos doesn’t report workload health. **Unknown** means this cluster’s Radar is too old to report delivery.
 
+A profile with delivery problems names one affected cluster and its reason. **Rollout stuck** means other clusters are waiting for an update slot. Hover or focus to read the full message.
+
 A namespace selection filters profiles. A ClusterProfile still covers all its matching clusters. **No access** and **Unavailable** count results you or Radar can’t read. Open a row to see the result for each cluster.
+
+## Managed clusters
+
+In **GitOps → Clusters**, start with **Not connected** to find clusters Sveltos can’t reach or hasn’t marked ready. **With delivery problems** finds clusters where a profile failed, hit a conflict or reported another problem. The Delivery column shows the reason from the first problem on the cluster page. Open the cluster to see which profiles are affected. A connected cluster can still have failed deliveries.
+
+The namespace selection filters cluster registrations. Radar shows every SveltosCluster and any Cluster API cluster with a current profile result or pending match. Sveltos reports connections only for SveltosClusters. Pausing one leaves connection checks running. A ≥ count is a lower bound. **1 of 2 visible** means you or Radar can’t read every profile. The cluster may have more results, and a visible one may come from a profile that no longer matches it.
 
 ## Fleet view
 
-Open **GitOps** in the sidebar to see Argo CD, Flux and Sveltos in one table or tile view. Argo CD and Flux rows show resolved source URLs (`github.com/owner/repo`).
+Open **GitOps** in the sidebar to see Argo CD, Flux and Sveltos in one table or tile view. Search by tool name, resource name or source. Argo CD and Flux rows show resolved source URLs (`github.com/owner/repo`).
 
-- **Filters**: Sync, Health, Project, Namespace, Labels, Automation (auto-sync / manual / suspended), Lifecycle (active / terminating), Kind (Applications / ApplicationSets — Argo only, shown once a cluster has ApplicationSets)
+- **Filters**: Tool (mixed lists), Sync, Health, Project, Namespace, Labels, Automation (auto-sync / manual / suspended), Lifecycle (active / terminating), Argo CD kind (Applications / ApplicationSets, shown once a cluster has ApplicationSets)
 - **Modes**: Applications / Sources / Projects / Alerts
 - **Default sort**: smart-tiered by urgency — Failed > Terminating > Degraded > Missing > OutOfSync > Suspended > Progressing > Synced
 - **Live updates**: rows follow changes to Applications, ApplicationSets, Kustomizations, HelmReleases, Flux sources, Sveltos profiles, ClusterSummaries and SveltosClusters within about 15 seconds through the live event stream. The totals behind the empty state refresh when a GitOps object is added or deleted. A 2-minute poll is the fallback. Some spec-only edits, such as a change to a Kustomization's `interval`, produce no live event and wait for the poll
@@ -82,15 +104,19 @@ Per managed resource, in one row:
 - **Recent events** (5 most recent, namespace-RBAC-filtered) so `ImagePullBackOff`, `FailedScheduling`, webhook denials, PVC pending, etc. show up next to the resource that caused them
 - **Open** button — drops into the standard resource drawer
 
-Resource guidance helpers accept named `{ hazard?, rolledBack? }` context. A supplied sync hazard takes precedence over rollback advice for non-Synced Missing rows and OutOfSync/Missing status explanations, deferring to the sync warning above. A Missing row still reported Synced asks for a refresh.
+Resource guidance helpers accept named `{ hazard?, rolledBack?, blockedBy? }` context. A supplied sync hazard takes precedence over wave-gating and rollback advice for non-Synced Missing rows and OutOfSync/Missing status explanations, deferring to the sync warning above. A Missing row still reported Synced asks for a refresh.
 
 OutOfSync alerts in the Issues band at the top of the page are clickable — they jump to the affected row and highlight it for ~4 seconds.
 
 ### Activity tab
 
-Operation history with deploy timestamps, the git revision deployed, who initiated the sync (human user or automation), an outcome chip per row, and per-revision **Rollback** buttons for Argo. In-progress operations pin to the top of the timeline. History `rollbackable` only reports whether an entry has an ID and recorded source(s); auto-sync, lifecycle, in-flight operations and RBAC are separate checks.
+Operation history with deploy timestamps, the git revision deployed, who initiated the sync (human user or automation), an outcome chip per row, per-revision **Compare** controls (for eligible retained revisions; renders live diffs when Argo CD is connected, or links to Git commit comparison and Settings when disconnected), and per-revision **Rollback** buttons for Argo. In-progress (`Running` or `Terminating`) operations pin to the top of the timeline. History `rollbackable` only reports whether an entry has an ID and recorded source(s); auto-sync, lifecycle, in-flight operations and RBAC are separate checks.
 
-For Flux, the rows come from the object's own `status.history`, newest first. A Kustomization row is one rendered manifest set and outcome, as Flux records them: the revision it last reconciled, when it was first and last reconciled, how long the last run took (**took**), how many runs it had and whether they succeeded (**Applied** or **Failed** with Flux's status). Flux keys an entry on the manifest digest and the outcome, so a new commit that renders the same manifests updates the existing row, and the same manifests failing and succeeding are two rows. Flux keeps the last 5 entries. A HelmRelease row is one Helm release: chart version, release number and Helm status, as many as `maxHistory` keeps. The root's recent events are merged in: every Warning, and Normal events other than `ReconciliationSucceeded` and `ArtifactUpToDate`, which repeat on every interval. Radar reads at most the 5 newest events for the object, so an older one can be missing. While Ready is False or Stalled is True, that condition sits on top, so a release that fails before any Helm action still shows why. A Flux without `status.history` keeps the condition rows.
+On single-Git-source Argo CD Applications targeting the connected cluster with at least two distinct eligible retained revisions, each eligible history entry offers an inline **Compare** panel (with a direction-swap control and a Git comparison link when the host is supported) to compare rendered manifests against any other eligible retained revision whose source settings match the Application's current spec. Argo CD history does not record each revision's historical destination namespace, so both revisions are rendered with the Application's current `spec.destination.namespace`.
+
+For Argo CD Applications and ApplicationSets, Activity merges recent Kubernetes events on the root resource alongside sync history: all Warning events (omitting a duplicate single-occurrence failure event already shown by the current operation row) plus notable Normal events such as health and sync status transitions (`ResourceUpdated`), while filtering routine reconcile noise (`StatusRefreshed`, `OperationStarted`, `OperationCompleted`, `ResourceCreated`, and ApplicationSet `"created"`/`"updated"`). Repeated Warnings coalesce with occurrence counts and first/last times; Normal status transitions stay separated across deploys. Reading events requires `list events` access in the resource's namespace; when events are loading, denied, or unavailable, Activity discloses that inline rather than alerting other tabs. Up to 20 notable root events are shown (prioritizing Warnings while keeping recent status transitions visible), subject to cluster event retention; for in-cluster Applications, managed-resource events appear under **Resources**.
+
+For Flux, the rows come from the object's own `status.history`, newest first. A Kustomization row is one rendered manifest set and outcome, as Flux records them: the revision it last reconciled, when it was first and last reconciled, how long the last run took (**took**), how many runs it had and whether they succeeded (**Applied** or **Failed** with Flux's status). Flux keys an entry on the manifest digest and the outcome, so a new commit that renders the same manifests updates the existing row, and the same manifests failing and succeeding are two rows. Flux keeps the last 5 entries. A HelmRelease row is one Helm release: chart version, release number and Helm status, as many as `maxHistory` keeps. The root's recent events are merged in: every Warning, and Normal events other than `ReconciliationSucceeded` and `ArtifactUpToDate`, which repeat on every interval. Reading events requires `list events` access in the resource's namespace (disclosed inline in Activity when denied or unavailable) and shows up to 20 notable events, prioritizing Warnings. While Ready is False or Stalled is True, that condition sits on top, so a release that fails before any Helm action still shows why. A Flux without `status.history` keeps the condition rows.
 
 ### ApplicationSet health
 
@@ -107,6 +133,7 @@ The Issues band at the top of the detail page surfaces eight classes of problems
   - Healthy `Synced` Applications show the active window calmly as a header chip (with local wall-clock reopening time) rather than an Issues-band banner (unless a matching window is malformed and blocks all syncs). Manual-only Applications suppress the auto-sync pause chip when manual sync is allowed.
   - `OutOfSync` Applications (automated or manual under a full deny) and failed operations raise an advisory `SyncWindowBlocked` warning in both the detail page and cluster Issues — suppressing false `StuckDriftLoop` / `OutOfSync` / `OutOfSyncManual` noise for callers authorized to read the policy while preserving any `StuckDriftLoop` already established before the freeze began — and refresh the detail page automatically across window boundaries (including after tab sleep or network reconnect).
   - Sync-window status is advisory only and never disables actions: opening **Sync…** (from the detail page, fleet table, or resource drawer) or **Roll back** while manual syncs appear blocked warns that Radar submits the operation immediately — so Argo CD 2.11+ holds it (including dry-runs) as `Running` while the window holds, whereas controllers before 2.11 (or a window ending/changing first) can execute immediately — and labels the confirmation **Submit sync** / **Submit dry-run** / **Submit rollback**. Sync hazards (`SharedResourceWarning`, prune-all) take precedence over manual-sync advice. Unreadable `AppProject`s, missing `controllerNamespace`, unreadable or broken `globalProjects` inheritance (except when a known local active full deny settles the current verdict), or ambiguous cluster selectors are treated as unknown rather than guessing; unrecognized `timeZone` values fall back to UTC (matching Argo CD).
+- **Sync wave gating** (Argo) — when a terminal failed non-dry-run sync attempt for the current comparison stopped in an earlier sync phase or wave (for example, a `PreSync` hook or wave `-1` resource failed before `OutOfSync` wave `0` resources ran), Radar raises a `SyncWaveBlocked` warning naming the blocking phase/wave and resources, and annotates waiting wave headers (when sorted in apply order) and waiting `OutOfSync`/`Missing` resource rows in the Resources tab. Already-`Synced` resources, preflight validation failures (automatic dry-run or task validation before waves start), manually terminated operations, prune tasks (which run in reverse wave order or `PruneLast`), promoted `Namespace`/`CustomResourceDefinition` dependencies, `Sync`-phase hooks without a persisted `syncWave`, hooks whose namespace matches neither `spec.destination.namespace` nor any non-pruned declared resource, and resources skipped by selective sync or `ApplyOutOfSyncOnly` do not trigger this diagnosis (retrying `Running` operations are not diagnosed until terminal). Under `ApplyOutOfSyncOnly=true`, waiting eligibility reflects the current comparison's `OutOfSync` state because Argo CD does not record per-resource drift at operation start. When per-user RBAC is enabled, unauthorized blockers, unresolvable CRDs, and operation-only hooks on remote-destination Applications are withheld from `SyncWaveBlocked` and `blockedBy`, and unauthorized waiters are excluded from wave counts (the Application CR's own top-level `operationMessage` remains subject to `get applications` access)
 - **Stuck-drift loop** — when sync succeeded at the current desired comparison’s sources and revisions but the app is *still* OutOfSync with auto-sync on and a recent reconcile, something is mutating resources after each apply. The Issue calls out likely culprits (mutating webhook, sibling controller, schema migration). An older successful apply or rollback against different desired sources/revisions remains ordinary pending drift, including after auto-sync is re-enabled behind a sync window. Missing apply/comparison evidence does not establish a loop
 - **Manual drift without auto-sync** — drift exists but auto-sync is disabled. The Issue asks you to review the desired changes and sync policy before deciding whether to sync, unless a sync would be hazardous (see below). Auto-sync being off does not rule out another controller initiating a sync, including ApplicationSet RollingSync. The visible sync-mode label is "Auto-sync off"; API responses retain "Manual". A rollback marker in the latest operation, if successful, instead gives an informational note naming the applied revision(s) and recorded initiator; resource rows explain that Sync can undo the rollback (a current sync hazard replaces that advice, since the hazard is the more urgent consequence), including Missing rows while the current comparison is Unknown. Rows use `summary.rollbackRevision`, the revision(s) deployed by the latest successful marked rollback, only while effective auto-sync is off, independently of the OutOfSync-only informational note. Its absence does not mean no rollback happened. This records the last rollback, not the current live state: later changes can also show as drift. Syncing or enabling auto-sync deploys the current revision and can undo the rollback. A marked, completed rollback whose result sources or revisions differ from the requested ones instead gives a warning in both detail and cluster Issues, even if the app is Synced. A known requested target with no recorded applied revisions warns that the rollback target could not be verified. This operation-outcome warning uses the shared diagnosis and remains stable while that operation is latest, independently of the manual-drift timer. It belongs to the GitOps operation-failure category, with a distinct issue identity so current sync errors, operation failures or drift loops do not absorb its warning and recovery advice. Cluster Issues retains its delayed manual-drift warning after a successful rollback, with guidance to fix or revert Git before syncing again. Dry runs and failed or pending operations do not qualify. A later operation, including a dry-run, replaces the rollback evidence even if it does not move the app; Radar then returns to ordinary diagnosis. Argo's native rollback and a sync to an older revision have indistinguishable durable operation records, so Radar does not infer a rollback from old revisions or expiring audit events.
 - **Flux source and dependency failures** — when Flux reports that a Kustomization or HelmRelease is waiting on its source, chart or `dependsOn` target, the Issue links the object Flux names, so one click opens the failing GitRepository or HelmChart. A source that fails to fetch while the root is still Ready gets a warning: Flux can keep applying the last artifact it fetched, so new commits don't land while the fetch keeps failing
@@ -132,7 +159,7 @@ The health chip on each managed resource (tree node, Resources table, per-resour
 
 - **Argo CD's own verdict.** Argo evaluates every managed resource it has a health check for (built-in checks for core kinds and many CRDs, plus your `resource.customizations`) and rolls the results up into the Application's health. Up to Argo CD 2.x this per-resource result was also written into the Application object (`status.resources[].health`), and that is what Radar reads.
 - **Argo CD's verdict, read from its API server.** Argo CD 3.0 changed the default: the controller no longer persists per-resource health into the Application (`status.resourceHealthSource: appTree`, controlled by `controller.resource.health.persist` in `argocd-cmd-params-cm`). The app-level health still rolls up, but every managed resource in the object is left without one. When Radar sees that and can reach argocd-server, it asks the server for the same per-resource verdicts (the Application's `resource-tree`, which the server keeps in its own cache) and shows those. This works with the Argo CD integration connected (Settings → Argo CD), and, without any setup, on installs that allow anonymous read (`users.anonymous.enabled`); the credential-free read accepts argocd-server's default self-signed certificate, since it sends nothing that needs protecting. Once an anonymous read has succeeded, the connection counts as the integration: Settings shows it as connected with no token needed, and the Git-rendered diff works over it too. A reachable server that refuses the read (the default) stays "not connected" — reachability alone is not an integration. The answer is accepted only when it is about the same Application (matching UID) and the Application deploys to the connected cluster. With the integration configured and no usable answer (token rejected, server unreachable, a different install answering), the notice says so and why instead of quietly showing Radar's read.
-- **Radar's own read.** When Argo's verdicts are not in the object and cannot be fetched, Radar reads the live resources itself through its issues engine (crash loops, image pulls, failed `Ready` conditions and so on) and reports what it finds. Those rows carry a **Found by Radar** marker, and a notice above the Issues band says that the problems listed are Radar's findings. Radar only reports problems this way; it never marks a resource Healthy on Argo's behalf, and a resource it has nothing on is shown without a health value.
+- **Radar's own read.** When Argo's verdicts are not in the object and cannot be fetched, Radar reads the live resources itself through its issues engine (crash loops, image pulls, failed `Ready` conditions and so on) and reports what it finds. Those rows carry a **Detected by Radar** marker, and a notice above the Issues band says that the problems listed are Radar's findings. Radar only reports problems this way; it never marks a resource Healthy on Argo's behalf, and a resource it has nothing on is shown without a health value.
 
 Two things follow from that. A resource Argo has no health check for (so Argo ignores it) can still show a Radar finding if it is unhealthy: that is Radar's read, not a change in Argo's verdict, and the marker says so. And an Application that deploys to another cluster gets neither: Radar can only read the cluster it is connected to, so it derives nothing and says why.
 
@@ -297,22 +324,27 @@ diff**: desired (rendered from Git, with Argo's own normalizations and every
 `ignoreDifferences` rule applied — including jq rules Radar can't evaluate)
 vs live, per managed resource, as a full YAML line diff.
 
-The same connection lets you open a sync in an application's **Deploys** tab
-and compare the Kubernetes resources Argo renders at that Git commit and at
-the previous sync's commit. A Kustomize image override, for example, appears
-as a change to the workload's container image. Expand **Deployment metadata**
-to inspect changes to the `build.run.url`, `deployment-id`, and
-`deployment-timestamp` annotations. Other annotations and labels remain
-with their resource. A change confined to annotations on a pod template can
-still trigger a rollout.
+The same connection lets you compare the Kubernetes resources Argo renders at
+two retained Git sync revisions — both in an application's **Deploys** tab
+(against the previous sync) and inline in a GitOps Application's **Activity**
+tab (against any other eligible retained revision via `previousSyncID`). A
+Kustomize image override, for example, appears as a change to the workload's
+container image. Expand **Deployment metadata** to inspect changes to the
+`build.run.url`, `deployment-id`, and `deployment-timestamp` annotations. Other
+annotations and labels remain with their resource. A change confined to
+annotations on a pod template can still trigger a rollout.
 
-This comparison uses adjacent retained syncs for a single Git source targeting
-the connected cluster. Both history entries must match the Application's
-current rendering options. Changes to the tracked tag or branch are supported
-because Radar requests each commit by SHA. Argo renders the commits on demand using its current
-renderer and dependencies. Use workload **Revisions** to inspect the pod
-templates the controller retained. Without an Argo API connection, the sync
-can still link to the commits and their comparison on supported Git hosts.
+This comparison works for retained syncs on a single Git source targeting the
+connected cluster (adjacent by default, or any pair of distinct revisions when
+`previousSyncID` is specified). Both history entries must match the Application's
+current rendering options. Argo CD history does not record each revision's
+historical destination namespace; both commits are rendered on demand using the
+Application's current source settings, destination namespace
+(`spec.destination.namespace`), renderer, and dependencies. Changes to the
+tracked tag or branch are supported because Radar requests each commit by SHA.
+Use workload **Revisions** to inspect the pod templates the controller retained.
+Without an Argo API connection, the sync can still link to the commits and their
+comparison on supported Git hosts.
 
 Setup (Settings → Argo CD; the API is `PUT /api/integrations/connections` in
 local CLI and Desktop, and `PUT /api/integrations/argocd` in Radar Cloud):
@@ -322,56 +354,72 @@ local CLI and Desktop, and `PUT /api/integrations/argocd` in Radar Cloud):
    `argocd-rbac-cm`, then mint a token
    (`argocd account generate-token --account radar`). A project-scoped token
    works too. Don't use an admin/personal token.
-2. Paste the token in Settings. Leave the URL empty for in-cluster
-   auto-discovery (the `argocd-server` Service, port-forwarded automatically
-   when Radar runs outside the cluster), or set it explicitly for external
-   endpoints. Self-signed installs need the insecure-TLS toggle.
-   Alternatively, once an explicit URL is set, "Connect using CLI token" adopts
-   the token your local `~/.config/argocd` CLI config holds for that server —
-   an explicit action, never silent. With an empty URL (auto-discovery), paste
-   the token instead.
+2. Enter a trusted Argo CD server URL reachable from Radar, then paste the
+   token or choose **Connect using CLI token** for that server. Discovery works
+   only without a token. If you previously used discovery with a token, enter
+   the URL and supply the token again. Prefer HTTPS with a trusted certificate.
+
+For the shared `PUT /api/integrations/argocd`, send `argoCdUrl` and
+`argoCdInsecureTls` on every save. Omission resets them to an empty URL
+and false. Omit `argoCdToken` to keep the saved token on the same origin,
+or send an empty string to remove it. For CLI import, send `useCliToken: true`
+with the explicit URL and omit the token. CLI import wins over a token on
+the shared endpoint. The local profile endpoint rejects that combination.
+
+Before a Helm upgrade, set `argocd.url` if you use `argocd.token` or
+`argocd.existingSecret`. Rendering fails without the URL. For environment
+configuration, set `RADAR_ARGOCD_URL` alongside the token or token file.
+
+For Desktop or CLI with a cluster-only Service, follow the
+[local migration steps](configuration.md#local-integration-connections).
+Automatic port-forwarding through discovery is unavailable with a token.
 
 Behavior and guarantees:
 
-- The token is transport, not authorization: every diff request passes
-  Radar's own per-user RBAC (Application access + a `get` SubjectAccessReview
-  on the target resource's kind) before Argo is consulted. Users can never
-  see manifests through Radar's token that Radar's RBAC would deny.
-- **Secret manifests are structurally redacted** — `data`/`stringData` values
-  are masked per key. A value that is the same on both sides reads
-  `<redacted:unchanged>`; a value that differs reads `<redacted:desired>` and
-  `<redacted:live>`, so a rotated value still shows as a change. There is no
-  un-redact option.
+- The token is transport, not authorization: for `resource-diff`, every request
+  passes Radar's own per-user RBAC (Application access + a `get`
+  SubjectAccessReview on the target resource's kind) before Argo is consulted.
+  For `sync-diff`, Radar authorizes access to the Application (and its
+  namespace pin) before rendering, then filters every rendered object through
+  per-resource Kubernetes RBAC and namespace-pin checks before returning any
+  change (omitting unauthorized resources). Users can never see manifests
+  through Radar's token that Radar's RBAC would deny.
+- **Secret manifests are structurally redacted** — for top-level Secrets,
+  `data`/`stringData` values are masked per key: a value that is the same on
+  both sides reads `<redacted:unchanged>`, and a value that differs reads
+  `<redacted:desired>` and `<redacted:live>` in `resource-diff`, or
+  `<redacted:before>` and `<redacted:after>` in `sync-diff`, so a rotated value
+  still shows as a change. In `sync-diff`, whole `Secret` or `SecretList`
+  objects embedded inside custom resources are instead stripped to opaque
+  `{apiVersion, kind}` placeholders (reported via `secretsMasked: true`), so
+  value changes inside embedded Secrets are not shown. There is no un-redact
+  option.
 - Local CLI/Desktop tokens live in `~/.radar/clusters.json` (written `0600`)
   and are never returned by Settings APIs. Unchanged credentials are preserved;
   explicit removal deletes only this context's saved settings and credentials.
 - A token is bound to the server it was issued for: changing the Argo CD URL
   origin requires replacing or clearing the token.
-- On local CLI/Desktop, every saved token, with an explicit URL or for
-  auto-discovery, is stored for one kubeconfig context and bound to that
+- On local CLI/Desktop, every saved token is stored for one kubeconfig context and bound to that
   cluster's identity. If the identity changes, the connection pauses until you
   review it in Settings, so the token is never sent to another cluster's
   argocd-server (see [cluster identity and recovery](configuration.md#cluster-identity-and-recovery)).
   Explicit endpoints can be reused across contexts through **Copy settings
   from…**, creating independent settings whose later edits affect only that
-  context; discovery credentials cannot. Older global settings are imported
+  context. Older global settings are imported
   automatically only when kubeconfig has a single context; otherwise choose
   **Previous global settings** in the same picker.
-- In shared installations, an auto-discovery token (empty URL) is bound to its
-  kubeconfig source entry, survives restarts and display-name qualification
-  changes, and fails closed after a source switch so it is never sent to
-  another cluster's argocd-server.
 - Argo CD *core* installs have no argocd-server — Radar degrades to the
   annotation-based drift view. Same when the server is unreachable or the
   token expires; the Changes tab keeps working, only the deep diff goes away.
 
 ### When Radar connects, and what pages do while it can't
 
-With an Argo CD URL or token configured, Radar connects to argocd-server in
-the background as soon as Kubernetes is connected: at startup, after every
-context switch, and after a settings save. With an empty URL and Radar
-running outside the cluster, that includes opening a port-forward to the
-`argocd-server` Service. Page loads never wait for this connection.
+With a configured Argo CD URL, Radar connects in the background at startup,
+after a context switch and after a settings save. Use the final URL directly.
+A redirect may change the path but must keep the same scheme, host and effective port.
+With neither a URL nor a token, Radar can discover a server for anonymous
+reads, including via port-forwarding outside the cluster. Page loads never
+wait for this connection.
 
 What an Application page does meanwhile:
 
@@ -406,8 +454,8 @@ operator-controlled and read-only in Settings. Pick by how Radar runs:
 
 | Deployment | How to provision | Notes |
 |------------|------------------|-------|
-| **Local / desktop** | Settings → Argo CD (paste, or set the URL and choose "Connect using CLI token") | Interactive; per-context settings persist to `~/.radar/clusters.json`. |
-| **In-cluster** | Helm `argocd.existingSecret` (or `argocd.token`) → `RADAR_ARGOCD_TOKEN` | Declarative, survives restarts, read-only in the UI. |
+| **Local / desktop** | Settings → Argo CD (set the URL, then paste or choose "Connect using CLI token") | Interactive; per-context settings persist to `~/.radar/clusters.json`. |
+| **In-cluster** | Helm `argocd.url` with `argocd.existingSecret` (or `argocd.token`) | Declarative, survives restarts, read-only in the UI. |
 | **Radar Cloud** | The customer's in-cluster Radar carries the token (as above); the token never reaches the hub. | Same env path; the hub proxies to the binary, which holds the credential. |
 
 When a token is provided via the environment, the integration becomes
@@ -423,8 +471,12 @@ Environment variables (read once at startup):
 - `RADAR_ARGOCD_TOKEN` — the API token. `RADAR_ARGOCD_TOKEN_FILE` (a mounted-secret
   path) takes precedence and is preferred — a file isn't exposed via
   `/proc/<pid>/environ`.
-- `RADAR_ARGOCD_URL` — explicit `argocd-server` URL; omit for in-cluster
-  auto-discovery. Must be `http(s)`, with no embedded userinfo.
+- `RADAR_ARGOCD_URL` — explicit `argocd-server` URL; required with a token or
+  token file. Use HTTP or HTTPS without embedded credentials, query parameters
+  or fragments. Setting only the environment URL blocks the integration
+  until the token is provided or the override is removed. The chart emits
+  `argocd.url` only with a chart-managed token. For mounted files, set both
+  `RADAR_ARGOCD_TOKEN_FILE` and `RADAR_ARGOCD_URL` in `env`.
 - `RADAR_ARGOCD_INSECURE_TLS` — `true` to skip TLS verification (self-signed
   server). Leave unset otherwise; it exposes the token on the path to the server.
 
@@ -435,16 +487,14 @@ lands in the release state:
 argocd:
   existingSecret: radar-argocd-token   # Secret with a `token` key (recommended)
   # token: argo_xxx                    # or inline (dev only — lands in release values)
-  # url: https://argocd.example.com    # optional; blank auto-discovers in-cluster
+  url: https://argocd.example.com
   # insecureTls: false
 ```
 
 Scoping and lifecycle:
 
 - **Scope the Secret per cluster.** The token authenticates to *one* `argocd-server`;
-  auto-discovery sends it to whichever server this cluster exposes. Broadcasting one
-  Secret across clusters with a shared GitOps manifest would send the token to each
-  cluster's server. Prefer `RADAR_ARGOCD_URL` to pin the endpoint explicitly.
+  configure the matching URL and Secret together for each deployment.
 - **Rotation requires a pod restart** — env vars and Secret-backed env are read at
   startup and don't hot-reload. Roll the Deployment to pick up a new token.
 - **Invalid env config fails closed.** If the env vars are set but don't resolve to
@@ -544,7 +594,7 @@ Flux uses the caller's Kubernetes roles. For a shared Radar install with
 authentication disabled, actions use Radar's ServiceAccount. Configure that
 account's grants with `rbac.additionalRules`.
 
-The lifecycle controller-health probe (Home dashboard `GitOps Controllers` card, finalizer-owner attribution in lifecycle Issues) reads pods in `argocd` and `flux-system`. Operators with no access there still get the chip and the basic Issue; the controller-status enrichment is omitted gracefully.
+Lifecycle Issues check finalizer owners through Pods in `argocd` and `flux-system`. Without access, the Issue still appears without the controller status.
 
 ## Single-cluster scope
 

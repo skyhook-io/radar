@@ -27,8 +27,8 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
 	"github.com/skyhook-io/radar/internal/resourceactions"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	radarlogs "github.com/skyhook-io/radar/pkg/logs"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
@@ -553,7 +553,7 @@ func describeMCPWorkflowLogEmpty(ctx context.Context, cache *k8s.ResourceCache, 
 	if cache == nil {
 		return metadata
 	}
-	workflow, err := cache.GetDynamicWithGroup(ctx, "Workflow", namespace, name, "argoproj.io")
+	workflow, err := cache.GetDynamicWithGroupCached(ctx, "Workflow", namespace, name, "argoproj.io")
 	if err != nil {
 		return metadata
 	}
@@ -740,7 +740,7 @@ type podLogEntry struct {
 	Pod       string                 `json:"pod"`
 	Container string                 `json:"container"`
 	RawLines  int                    `json:"-"`
-	Logs      aicontext.FilteredLogs `json:"logs,omitempty"`
+	Logs      radarlogs.FilteredLogs `json:"logs,omitempty"`
 	Error     string                 `json:"error,omitempty"`
 	// expectedPreviousAbsence is captured from this pod/container's status,
 	// never from an apiserver error string. It stays private on each row; the
@@ -758,7 +758,7 @@ func (e podLogEntry) MarshalJSON() ([]byte, error) {
 	type alias podLogEntry
 	wire := struct {
 		alias
-		Logs *aicontext.FilteredLogs `json:"logs,omitempty"`
+		Logs *radarlogs.FilteredLogs `json:"logs,omitempty"`
 	}{
 		alias: alias(e),
 	}
@@ -866,7 +866,7 @@ func fetchPodLogs(ctx context.Context, pods []*corev1.Pod, namespace, containerF
 				// helper is exported within the package — propagate any
 				// filter error per-entry so a future caller that skips
 				// pre-validation doesn't silently lose log lines.
-				filtered, filterErr := aicontext.FilterLogsByPattern(string(data), grep)
+				filtered, filterErr := radarlogs.FilterLogsByPattern(string(data), grep)
 				if filterErr != nil {
 					entry.Error = formatLogGrepError(filterErr).Error()
 				} else {

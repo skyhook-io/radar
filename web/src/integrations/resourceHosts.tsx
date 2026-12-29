@@ -34,6 +34,7 @@ import { RoleRenderer } from '../components/resources/renderers/RoleRenderer'
 import { RoleBindingRenderer } from '../components/resources/renderers/RoleBindingRenderer'
 import { NamespaceRenderer } from '../components/resources/renderers/NamespaceRenderer'
 import { CAPIClusterRenderer } from '../components/resources/renderers/CAPIClusterRenderer'
+import { SveltosRenderer } from '../components/resources/renderers/SveltosRenderer'
 import { HPARenderer } from '../components/resources/renderers/HPARenderer'
 import { VPARenderer } from '../components/resources/renderers/VPARenderer'
 import { PVCRenderer } from '../components/resources/renderers/PVCRenderer'
@@ -58,6 +59,7 @@ import {
 } from '../components/resources/renderers/AdmissionPolicyRenderers'
 
 export const resourceHosts: readonly ResourceHost[] = [
+  { id: 'sveltos', renderers: { SveltosRenderer } },
   { id: 'kubernetes', renderers: { PodRenderer, NodeRenderer, ServiceRenderer, WorkloadRenderer, HPARenderer, VPARenderer, PVCRenderer } },
   { id: 'gateway-api', renderers: { GatewayRenderer, HTTPRouteRenderer } },
   { id: 'rbac', renderers: { ServiceAccountRenderer, RoleRenderer, RoleBindingRenderer, NamespaceRenderer } },

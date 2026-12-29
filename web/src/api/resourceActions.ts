@@ -437,6 +437,7 @@ export function actionQueryKeys(actionId: ResourceActionID, kind: string, target
             ['workload-pods', kind, namespace, name],
             ['resources', 'pods'],
           ] : []),
+          ...(parsed?.group === 'config.projectsveltos.io' ? [['gitops-rows-main']] : []),
           ...(parsed?.group === 'core' && parsed.kind === 'Node' ? [['gpus']] : []),
           ['topology'],
         ]
@@ -461,6 +462,10 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
   'Job/resume': { applied: 'Job resume requested', noop: 'Job already active' },
   'ScaledObject/pause': { applied: 'Pause requested', noop: 'Already paused' },
   'ScaledObject/resume': { applied: 'Resume requested', noop: 'Not paused' },
+  'ClusterProfile/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'ClusterProfile/resume': { applied: 'Resume requested', noop: 'Not paused' },
+  'Profile/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'Profile/resume': { applied: 'Resume requested', noop: 'Not paused' },
   'ScaledJob/pause': { applied: 'Pause requested', noop: 'Already paused' },
   'ScaledJob/resume': { applied: 'Resume requested', noop: 'Not paused' },
   'Workload/stop': { applied: 'Workload stopping', noop: 'Workload already inactive' },

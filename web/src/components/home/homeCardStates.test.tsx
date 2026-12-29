@@ -73,8 +73,47 @@ const argo = [{ name: 'applications', group: 'argoproj.io' }] as never
 const gitops = (namespaces: string[] = []) => html(<GitOpsCard namespaces={namespaces} apiResources={argo} onNavigate={() => {}} data={{} as DashboardResponse} />)
 
 describe('GitOps card states', () => {
+  it('keeps ClusterProfiles in scope when the picked namespaces contain no Profiles', () => {
+    const resources = ['clusterprofiles', 'profiles'].map(name => ({ name, group: 'config.projectsveltos.io' }))
+    const card = () => html(<GitOpsCard namespaces={['grove']} apiResources={resources as never} onNavigate={() => {}} data={{} as DashboardResponse} />)
+    state.lists.profiles = { data: [] }
+    state.lists.clusterprofiles = { data: [{ kind: 'ClusterProfile', metadata: { name: 'canopy' } }] }
+    expect(card()).toContain('1 profile')
+    expect(card()).not.toContain('delivered.')
+    state.lists.clusterprofiles = { data: [] }
+    expect(card()).toContain('No Sveltos profiles in the picked namespaces.')
+  })
+
+  it('identifies a missing list and a stale sibling separately', () => {
+    const resources = ['clusterprofiles', 'profiles'].map(name => ({ name, group: 'config.projectsveltos.io' }))
+    const card = () => html(<GitOpsCard namespaces={[]} apiResources={resources as never} onNavigate={() => {}} data={{} as DashboardResponse} />)
+    state.lists.clusterprofiles = { data: [] }
+    state.lists.profiles = { isError: true }
+    expect(card()).toContain('namespaced Profiles couldn’t be read')
+    state.lists.profiles = { data: [] }
+    state.lists.clusterprofiles = { data: [], isError: true }
+    expect(card()).toContain('ClusterProfiles didn’t refresh')
+  })
+
+  it('shows a crashing Argo CD controller alongside Flux without the application API', () => {
+    state.lists.kustomizations = { data: [] }
+    const resources = [{ name: 'kustomizations', group: 'kustomize.toolkit.fluxcd.io' }]
+    const data = { gitopsControllers: { controllers: [{ tool: 'argocd', name: 'repo-server', status: 'crashing' }] } } as unknown as DashboardResponse
+    expect(html(<GitOpsCard namespaces={[]} apiResources={resources as never} onNavigate={() => {}} data={data} />)).toContain('repo-server crashing')
+  })
+
+  it('names a failed Sveltos refresh alongside a readable list', () => {
+    state.lists.clusterprofiles = { data: [], isError: true }
+    state.lists.applications = { data: [] }
+    const resources = [{ name: 'applications', group: 'argoproj.io' }, { name: 'clusterprofiles', group: 'config.projectsveltos.io' }]
+    const out = html(<GitOpsCard namespaces={[]} apiResources={resources as never} onNavigate={() => {}} data={{} as DashboardResponse} />)
+    expect(out).toContain('Sveltos didn’t refresh')
+    expect(out).toContain('No Argo CD applications or Sveltos profiles in what Radar could read here.')
+  })
+
   it('shows no count before the list loads', () => {
     const out = gitops()
+    expect(out).toContain('GitOps · Argo CD')
     expect(out).toContain('Reading applications')
     expect(out).not.toContain('0 apps')
     expect(out).not.toContain('Partly checked')

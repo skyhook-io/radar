@@ -371,4 +371,28 @@ describe('disruptive sync modes', () => {
     await click(toggle('Force'))
     expect(primary()).toBe('Sync resource with force')
   })
+
+  it('warns explicitly and relabels CTA to Sync anyway when bypassing a failed wave blocker', async () => {
+    await render({
+      resource: { kind: 'Deployment', group: 'apps', namespace: 'guestbook', name: 'web' },
+      waveBlockedBy: [{ group: 'batch', kind: 'Job', namespace: 'guestbook', name: 'migrate-pre' }],
+    })
+    expect(document.body.textContent).toContain('This sync skips a failed prerequisite')
+    expect(document.body.textContent).toContain('Job/migrate-pre')
+    expect(primary()).toBe('Sync anyway')
+  })
+
+  it('warns when Apply only bypasses a failed Sync or PreSync hook blocker and drops warning on dry-run', async () => {
+    await render({
+      waveHookBlockers: [{ group: 'batch', kind: 'Job', namespace: 'shop', name: 'db-migrate' }],
+    })
+    expect(document.body.textContent).not.toContain('Apply only skips')
+    await click(toggle('Apply only'))
+    expect(document.body.textContent).toContain('Apply only skips a failed hook')
+    expect(document.body.textContent).toContain('Job/db-migrate')
+    expect(primary()).toBe('Sync anyway')
+    await click(toggle('Dry run'))
+    expect(document.body.textContent).not.toContain('Apply only skips')
+    expect(primary()).toBe('Run dry-run')
+  })
 })

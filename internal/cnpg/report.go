@@ -30,8 +30,8 @@ import (
 	auth "github.com/skyhook-io/radar/internal/auth"
 	integration "github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/podlogs"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/cnpg"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 const (
@@ -111,8 +111,8 @@ func (z *reportZip) add(path string, data []byte) error {
 }
 
 func (b *cnpgReportBuilder) record(item CNPGReportItem) {
-	item.Reason = aicontext.RedactKnownSecrets(item.Reason)
-	item.Note = aicontext.RedactKnownSecrets(item.Note)
+	item.Reason = redaction.RedactKnownSecrets(item.Reason)
+	item.Note = redaction.RedactKnownSecrets(item.Note)
 	b.index.Contents = append(b.index.Contents, item)
 }
 
@@ -121,7 +121,7 @@ func (b *cnpgReportBuilder) write(item CNPGReportItem, file string, v any, count
 	if err == nil {
 		// People share reports. What the cleaners above do not know is hidden
 		// here, such as a password in an annotation or a status message.
-		data, err = yaml.JSONToYAML(aicontext.RedactJSON(data))
+		data, err = yaml.JSONToYAML(redaction.RedactJSON(data))
 	}
 	if err != nil {
 		item.ReadSource = integration.ReadSource{State: cnpgReadError, Reason: err.Error()}
@@ -438,7 +438,7 @@ func (b *cnpgReportBuilder) readJSON(item, file string, value any, err error) {
 		return
 	}
 	var out bytes.Buffer
-	_ = json.Indent(&out, aicontext.RedactJSON(body), "", "  ")
+	_ = json.Indent(&out, redaction.RedactJSON(body), "", "  ")
 	b.writeBytes(CNPGReportItem{Item: item}, file, out.Bytes(), nil)
 }
 
@@ -598,7 +598,7 @@ func cnpgReportLogLine(redactor *podlogs.Redactor, line string, queryText bool) 
 	if !queryText { // before anything else: it is found by the fields of the record
 		body = cnpgRedactQueryText(body)
 	}
-	return aicontext.RedactSecrets(redactor.Text(ts + body))
+	return redaction.RedactSecrets(redactor.Text(ts + body))
 }
 
 func cnpgRedactQueryText(body string) string {
@@ -693,7 +693,7 @@ func cnpgReportRedactManifest(v any) {
 							params[key] = cnpgReportRedacted
 						}
 					}
-					aicontext.RedactInlineSecrets(params)
+					redaction.RedactInlineSecrets(params)
 				}
 			}
 			if list, ok := child.([]any); ok && (k == "command" || k == "args") {
@@ -728,10 +728,10 @@ func cnpgReportRedactManifest(v any) {
 
 func cnpgReportInlineValue(name, value string) string {
 	decoded, err := url.QueryUnescape(value)
-	if value != "" && (aicontext.IsSensitiveEnvName(name) || cnpgReportEnvPassword.MatchString(value) || err == nil && cnpgReportEnvPassword.MatchString(decoded)) {
+	if value != "" && (redaction.IsSensitiveEnvName(name) || cnpgReportEnvPassword.MatchString(value) || err == nil && cnpgReportEnvPassword.MatchString(decoded)) {
 		return cnpgReportRedacted
 	}
-	return aicontext.RedactSecrets(value)
+	return redaction.RedactSecrets(value)
 }
 
 func cnpgReportCleanContainerValues(env []corev1.EnvVar, command, args []string) {

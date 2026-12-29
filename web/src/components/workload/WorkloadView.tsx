@@ -140,6 +140,7 @@ import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, Work
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
 import { PodEvictAction, podEvictAccessKey, type PodEvictTarget } from '../resources/PodEvictAction'
 import { KueueWorkloadActiveAction, type KueueWorkloadTarget } from '../resources/KueueWorkloadActiveAction'
+import { SveltosPauseAction, type SveltosProfile } from '../resources/SveltosPauseAction'
 import { JobSuspendAction, type JobSuspendTarget } from '../resources/JobSuspendAction'
 import { KedaPauseAction, kedaPauseAccessKey, type KedaScaler } from '../resources/KedaPauseAction'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
@@ -410,6 +411,7 @@ function useActionsBarProps(
   kueueWorkload?: KueueWorkloadTarget,
   kedaScaler?: KedaScaler,
   job?: JobSuspendTarget,
+  profile?: SveltosProfile,
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
   const [argoSyncDialogOpen, setArgoSyncDialogOpen] = useState(false)
@@ -554,7 +556,9 @@ function useActionsBarProps(
     kueueWorkloadAction: kueueWorkload && <KueueWorkloadActiveAction workload={kueueWorkload} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
     integrationActions: job
       ? <JobSuspendAction job={job} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />
-      : kedaScaler && <KedaPauseAction scaler={kedaScaler} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
+      : kedaScaler
+        ? <KedaPauseAction scaler={kedaScaler} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />
+        : profile && <SveltosPauseAction profile={profile} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
     onOpenLogs: openLogs,
     onOpenWorkloadLogs: openWorkloadLogs,
     replicaSetLogs: isAppsReplicaSet && replicaSetLogSupport === 'supported',
@@ -805,8 +809,8 @@ export function WorkloadView({
   const yamlVisible = expanded ? migratedTab === 'yaml' : drawerView === 'yaml'
   const showsHPA = (apiKind === 'horizontalpodautoscalers' || apiKind === 'hpas') && (!rest.group || rest.group === 'autoscaling')
 
-  const sveltosGroup = ['clustersummaries', 'clusterprofiles', 'profiles'].includes(apiKind) ? 'config.projectsveltos.io'
-    : apiKind === 'sveltosclusters' ? 'lib.projectsveltos.io' : undefined
+  const sveltosGroup = ['clusterconfigurations', 'clustersummaries', 'clusterprofiles', 'profiles'].includes(apiKind) ? 'config.projectsveltos.io'
+    : ['sveltosclusters', 'classifiers', 'managementclusterclassifiers', 'sets', 'clustersets'].includes(apiKind) ? 'lib.projectsveltos.io' : undefined
 
   // Fetch resource with relationships
   const {
@@ -853,6 +857,7 @@ export function WorkloadView({
   const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
   const substratePodPool = apiKind === 'pods' && substrateWorkspace !== 'unsupported' ? resource?.metadata?.labels?.[SUBSTRATE_WORKER_POOL_LABEL] : undefined
   const isSubstrateWorkerPool = apiKind === 'workerpools' && effectiveGroup === SUBSTRATE_GROUP
+  const isSveltosProfile = (apiKind === 'profiles' || apiKind === 'clusterprofiles') && effectiveGroup === sveltosGroup
   const isKedaScaler = effectiveGroup === 'keda.sh' && (apiKind === 'scaledobjects' || apiKind === 'scaledjobs')
   // Substrate's node charts are asked of Prometheus only on a cluster that serves it.
   const { data: apiResources } = useAPIResources()
@@ -892,6 +897,10 @@ export function WorkloadView({
       ] : []),
       ...(isCoreBatchJob(apiKind, effectiveGroup) && resource?.metadata?.uid ? (['suspend', 'resume'] as const).map(verb =>
         queryClient.invalidateQueries({ queryKey: resourceActionAccessKey(`batch/Job/${verb}`, namespace, name, resource.metadata.uid) })) : []),
+      ...(effectiveGroup === sveltosGroup ? ({ clustersummaries: ['clusterconfigurations', 'sveltosclusters'], sveltosclusters: ['clusterconfigurations'] }[apiKind] ?? [])
+        .map(kind => queryClient.refetchQueries({ queryKey: ['resource', kind], type: 'active' })) : []),
+      ...(isSveltosProfile && resource?.metadata?.uid ? (['pause', 'resume'] as const).map(verb =>
+        queryClient.invalidateQueries({ queryKey: resourceActionAccessKey(`${effectiveGroup}/${resource.kind}/${verb}`, namespace, name, resource.metadata.uid) })) : []),
       ...(isKedaScaler && resource?.metadata?.uid ? (['pause', 'resume'] as const).map(verb =>
         queryClient.invalidateQueries({ queryKey: kedaPauseAccessKey(verb, resource.kind, namespace, name, resource.metadata.uid) })) : []),
       ...(apiKind === 'rayjobs' && effectiveGroup === 'ray.io' ? [
@@ -911,7 +920,7 @@ export function WorkloadView({
         type: 'active',
       }),
     ])
-  }, [apiKind, effectiveGroup, isKedaScaler, name, namespace, queryClient, refetchResource, resource?.kind, resource?.metadata?.uid, resource?.spec?.clusterSelector, onRefresh])
+  }, [apiKind, effectiveGroup, isKedaScaler, isSveltosProfile, name, namespace, queryClient, refetchResource, resource?.kind, resource?.metadata?.uid, resource?.spec?.clusterSelector, sveltosGroup, onRefresh])
   const podWorkloadOwner = useMemo(
     () => podWorkloadOwnerFromRelationships(apiKind, namespace, relationships, resource),
     [apiKind, namespace, relationships, resource],
@@ -1125,6 +1134,7 @@ export function WorkloadView({
     apiKind === 'workloads' && effectiveGroup === 'kueue.x-k8s.io' && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
     isKedaScaler && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
     expanded && isCoreBatchJob(apiKind, effectiveGroup) && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
+    isSveltosProfile && (resource?.metadata?.namespace ?? '') === namespace && resource?.metadata?.name === name ? resource : undefined,
   )
   const desktopDownload = useDesktopDownload()
 

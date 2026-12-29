@@ -7,7 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 func objectActivation(obj runtime.Object, kind string) (map[string]any, error) {
@@ -101,11 +101,11 @@ func sanitizedActivation(obj map[string]any, kind string) map[string]any {
 // hideFromFilter hides the secrets of obj in place: a filter that could see one
 // could be used to guess it.
 func hideFromFilter(obj map[string]any) {
-	aicontext.RedactObject(obj)
+	redaction.RedactObject(obj)
 	annotations := asMap(asMap(obj["metadata"])["annotations"])
 	for name := range appliedConfig {
 		if _, ok := annotations[name]; ok {
-			annotations[name] = aicontext.HiddenValue
+			annotations[name] = redaction.HiddenValue
 		}
 	}
 }

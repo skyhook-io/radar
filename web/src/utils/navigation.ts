@@ -1,5 +1,6 @@
 import { apiUrl, getAuthHeaders, getCredentialsMode } from '../api/config'
 import { kindToPluralWithGroup } from '@skyhook-io/k8s-ui/utils/navigation'
+import { runGroupDefinition } from '@skyhook-io/k8s-ui/utils/topology-run-folding'
 import type { GroupingMode, SelectedResource, TopologyMode } from '@skyhook-io/k8s-ui/types/core'
 import type { SearchHit } from '../api/client'
 
@@ -37,6 +38,21 @@ export function buildWorkloadPath(resource: ResourceNavigationTarget): string {
   if (resource.run) params.set('run', resource.run)
   if (resource.tab) params.set('tab', resource.tab)
   return params.size ? `${base}?${params}` : base
+}
+
+/**
+ * The page that lists every run of the definition a topology run group box
+ * stands for. Undefined when the box names no definition.
+ */
+export function runGroupHistoryPath(boxData: Record<string, unknown>): string | undefined {
+  const definition = runGroupDefinition(boxData)
+  if (!definition) return undefined
+  return buildWorkloadPath({
+    kind: kindToPluralWithGroup(definition.kind, definition.group),
+    namespace: definition.namespace,
+    name: definition.name,
+    group: definition.group,
+  })
 }
 
 /**

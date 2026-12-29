@@ -3,14 +3,14 @@ package k8s
 import (
 	"strings"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // Truncate trims a string to maxLen characters, appending "..." if truncated.
 func Truncate(s string, maxLen int) string {
 	s = strings.TrimSpace(s)
-	s = aicontext.BeforeCut(s, maxLen)
+	s = redaction.BeforeCut(s, maxLen)
 	if len(s) <= maxLen {
 		return s
 	}

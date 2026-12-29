@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom'
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { DockProvider, ToastProvider } from '@skyhook-io/k8s-ui'
+import { DockProvider, RESOURCE_ACTION_IDS, ToastProvider } from '@skyhook-io/k8s-ui'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CapabilitiesProvider } from '../../contexts/CapabilitiesContext'
 import { resourceActionAccessKey } from '../../api/resourceActions'
@@ -80,6 +80,29 @@ async function renderDeployment(canPatch: boolean, reason?: 'radar_ceiling' | 'u
 const buttonLabels = () => [...host.querySelectorAll('button')].map(button => button.textContent?.trim())
 
 describe('WorkloadView workload write actions', () => {
+  it.each([false, true])('shows the ClusterProfile action in both views (expanded=%s)', async expanded => {
+    const group = 'config.projectsveltos.io'
+    const action = RESOURCE_ACTION_IDS.sveltosClusterProfilePause
+    client.setQueryData(['capabilities'], {
+      features: { resourceActions: true },
+      reviewedActions: { contractVersion: 1, actions: [action] },
+    })
+    client.setQueryData(['resource', 'clusterprofiles', '', 'fleet', group], { resource: {
+      kind: 'ClusterProfile', apiVersion: group + '/v1beta1', metadata: { name: 'fleet', uid: 'cp-1' }, spec: {},
+    } })
+    client.setQueryData(resourceActionAccessKey(action, '', 'fleet', 'cp-1'), { access: 'allowed' })
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <CapabilitiesProvider><ToastProvider><DockProvider>
+          <MemoryRouter>
+            <WorkloadView kind="clusterprofiles" group={group} namespace="" name="fleet" expanded={expanded} onBack={() => {}} />
+          </MemoryRouter>
+        </DockProvider></ToastProvider></CapabilitiesProvider>
+      </QueryClientProvider>,
+    ))
+    expect(buttonLabels().filter(label => label === 'Pause…')).toHaveLength(1)
+  })
+
   it.each([false, true])('only checks Job access on the full page and refreshes it there (suspended=%s)', async suspended => {
     const label = suspended ? 'Resume' : 'Suspend'
     const action = 'batch/Job/' + label.toLowerCase()

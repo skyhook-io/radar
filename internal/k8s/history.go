@@ -27,10 +27,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/gitops/diagnose"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/redact"
 )
@@ -248,13 +248,13 @@ func buildDiff(changes []FieldChange, summaryParts []string) *DiffInfo {
 
 	// The timeline keeps these, and a status message can quote a secret.
 	for i := range changes {
-		changes[i].Path = aicontext.RedactKnownSecrets(changes[i].Path)
+		changes[i].Path = redaction.RedactKnownSecrets(changes[i].Path)
 		changes[i].OldValue = redactChange(changes[i].OldValue)
 		changes[i].NewValue = redactChange(changes[i].NewValue)
 	}
 	return &DiffInfo{
 		Fields:  changes,
-		Summary: aicontext.RedactKnownSecrets(summary.String()),
+		Summary: redaction.RedactKnownSecrets(summary.String()),
 	}
 }
 
@@ -270,10 +270,10 @@ func redactChange(value any) any {
 		// A map can hold a Kubernetes type, such as the list of resources.
 		raw, err := json.Marshal(value)
 		if err != nil || json.Unmarshal(raw, &value) != nil {
-			return aicontext.HiddenValue
+			return redaction.HiddenValue
 		}
 		if clean, err = redact.Object(value); err != nil {
-			return aicontext.HiddenValue
+			return redaction.HiddenValue
 		}
 		return clean
 	}
@@ -1669,7 +1669,7 @@ func (s *structuredDiffState) sanitizeConfigValue(path string, value any, depth 
 	}
 	switch typed := value.(type) {
 	case string:
-		return truncateConfigScalar(aicontext.RedactSecrets(typed), 200)
+		return truncateConfigScalar(redaction.RedactSecrets(typed), 200)
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for k, child := range typed {
@@ -1695,12 +1695,12 @@ func (s *structuredDiffState) sanitizeConfigValue(path string, value any, depth 
 }
 
 func sensitivePath(path string) bool {
-	if aicontext.IsSensitiveEnvName(path) {
+	if redaction.IsSensitiveEnvName(path) {
 		return true
 	}
 	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '.' || r == '[' || r == ']' || r == '/' || r == '-' || r == '_' })
 	for i, part := range parts {
-		if aicontext.IsSensitiveEnvName(part) || sensitiveConfigPathPart(parts, i) {
+		if redaction.IsSensitiveEnvName(part) || sensitiveConfigPathPart(parts, i) {
 			return true
 		}
 	}
@@ -1751,7 +1751,7 @@ func sensitiveConfigKeyQualifier(part string) bool {
 }
 
 func truncateConfigScalar(value string, max int) string {
-	value = aicontext.BeforeCut(value, max)
+	value = redaction.BeforeCut(value, max)
 	if len(value) <= max {
 		return value
 	}
@@ -2982,7 +2982,7 @@ func truncateRevision(rev string) string {
 
 // truncateMessage truncates a message to a reasonable display length
 func truncateMessage(msg string) string {
-	msg = aicontext.RedactKnownSecrets(msg) // before a cut that could leave half a key
+	msg = redaction.RedactKnownSecrets(msg) // before a cut that could leave half a key
 	if len(msg) > 50 {
 		return msg[:47] + "..."
 	}
@@ -3953,7 +3953,7 @@ func envVarDisplayValue(env corev1.EnvVar) string {
 	if envNameLooksSecret(env.Name) {
 		return "[REDACTED]"
 	}
-	return truncateConfigScalar(aicontext.RedactSecrets(aicontext.RedactField(env.Name, env.Value)), 200)
+	return truncateConfigScalar(redaction.RedactSecrets(redaction.RedactField(env.Name, env.Value)), 200)
 }
 
 func envValueFromDisplay(from *corev1.EnvVarSource) string {
@@ -4015,7 +4015,7 @@ func probeDisplay(normalized any) any {
 	}
 	switch handler := out["handler"].(type) {
 	case string:
-		out["handler"] = aicontext.RedactSecrets(withoutQueryValues(handler))
+		out["handler"] = redaction.RedactSecrets(withoutQueryValues(handler))
 	case map[string]any:
 		// Exec probes routinely embed credentials in forms no argument
 		// classifier can bound (curl -u, quoted scripts), so the command is
@@ -4095,7 +4095,7 @@ func valueOrNil(v string, ok bool) any {
 }
 
 func envNameLooksSecret(name string) bool {
-	return aicontext.IsSensitiveEnvName(name)
+	return redaction.IsSensitiveEnvName(name)
 }
 
 // commandDisplayValues returns the command and the args of a container as they
@@ -4149,7 +4149,7 @@ func commandArgDisplayValue(value string) (string, bool) {
 	if commandArgNameLooksSecret(trimmed) {
 		return trimmed, true
 	}
-	return truncateConfigScalar(aicontext.RedactSecrets(value), 200), false
+	return truncateConfigScalar(redaction.RedactSecrets(value), 200), false
 }
 
 func splitInlineSecretArg(value string) (string, bool) {
@@ -4182,7 +4182,7 @@ func commandArgNameLooksSecret(value string) bool {
 	if name == "key" {
 		return true
 	}
-	return aicontext.IsSensitiveEnvName(name)
+	return redaction.IsSensitiveEnvName(name)
 }
 
 func getTotalRestarts(statuses []corev1.ContainerStatus) int32 {

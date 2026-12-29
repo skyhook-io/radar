@@ -26,6 +26,9 @@ This is a deliberate tradeoff that follows from how Radar reads the cluster. Rat
 These kinds are gated more tightly, per-resource-kind, because the shared cache can hold data the user's own RBAC wouldn't grant:
 
 - **Secrets** (and Secret-derived data such as TLS certificate metadata) — shown only if the user can list Secrets in that namespace.
+  [Sveltos destinations](integrations.md#which-cluster-a-registration-points-to) are an exception.
+  Namespace visibility lets you see connection facts and lookup results without Secret access.
+  Registration editors can probe Secret names and keys in the same namespace, including whether a Secret has multiple keys. Radar uses its own Secret permissions.
 - **Roles, RoleBindings and LimitRanges** — lists, detail pages, counts, search and MCP reads require the caller’s exact permission on that kind in the namespace (`list` for inventories, `get` for a single object).
 - **Trivy Operator reports** (the `aquasecurity.github.io` group: VulnerabilityReports, ExposedSecretReports, ConfigAuditReports, SbomReports and the rest): shown only if the user can list that report kind in that namespace, and across all namespaces at once only with a cluster-wide grant. An ExposedSecretReport holds the secret Trivy found in an image, so reports are treated like Secrets in lists, detail pages, counts, search and the MCP tools.
 - **MetalLB BGPPeers** (`metallb.io`) — a peer can hold its BGP session password inline, so lists, detail pages, counts, search and MCP reads require the caller's exact permission on BGPPeers in the namespace, as for Roles. Calico's BGPPeer, in another API group, uses namespace visibility.
@@ -227,6 +230,11 @@ Two things still hold on a shared listener without authentication:
    - connecting the cluster to Radar Cloud, which outlasts the request, needs an
      explicit acknowledgement.
 
+On a Sveltos management cluster, anyone who reaches this listener can read
+[registration destinations](integrations.md#which-cluster-a-registration-points-to).
+Radar uses its own Secret permissions to report API hosts, path hashes and CA
+fingerprints. `rbac.secretAccess: none` stops these lookups.
+
 **Pod Debug** needs `create pods/exec` and `update pods/ephemeralcontainers`.
 The chart's default values don't give them to Radar's ServiceAccount; binding
 them, or `rbac.helm: true`, does, and a kubeconfig identity may already have
@@ -293,19 +301,27 @@ radar --auth-mode=proxy \
 
 Groups can arrive as one comma-separated header or as one header per group, as proxies that forward Kubernetes impersonation headers send them (`groupsHeader: Impersonate-Group`). Radar refuses Kubernetes-reserved `system:` users and groups, except the group `system:authenticated`, which every signed-in user has.
 
+In proxy mode, Radar reads identity headers on every request and ignores old Radar session cookies. Forward the current user and groups on API requests, WebSocket upgrades and event streams. A missing user returns HTTP 401 on protected routes. Missing groups can leave users signed in without group-based access.
+
 > **Security:** Radar accepts these headers from any client that can reach it. Your ingress must strip the user and groups headers Radar reads (`X-Forwarded-User` and `X-Forwarded-Groups` unless you set `userHeader` / `groupsHeader`) from external requests, and the auth proxy must replace them with its own values, to prevent spoofing. The auth proxy should be the **only** path to Radar: with the Helm chart, set `networkPolicy` so only the proxy's pods can connect (see [Limiting who can reach Radar](../deploy/helm/radar/README.md#limiting-who-can-reach-radar)). Radar logs a warning at startup as a reminder.
 
 > **Proxies:** Preserve the browser-facing `Host` header when proxying Radar. Radar accepts changes and pod exec sessions only from its own page, and it recognizes that page by comparing the browser's `Origin` with `Host` (or by `Sec-Fetch-Site`, which browsers send over HTTPS). If your proxy must rewrite `Host`, list the address users open Radar at in `trustedOrigins` (Helm) or `RADAR_TRUSTED_ORIGINS`. See [Changes fail with "Radar refused this request"](in-cluster.md#changes-fail-with-radar-refused-this-request).
 
 > **Local terminal:** The host-level local terminal requires both a loopback-bound Radar listener and a loopback URL, and is unavailable when authentication is enabled. Unlike pod exec, it runs as the Radar process's operating-system user and cannot be safely impersonated per caller.
 
+#### Check your proxy before upgrading
+
+1. Sign in with group-only access. Verify your user and groups in `/api/auth/me`, then test a live view and a pod terminal.
+2. Change group membership. Once the proxy refreshes its headers, reload open tabs and reconnect terminals to verify the new permissions. Existing streams keep their original identity.
+3. If you configured proxy sign-out, confirm **Logout** ends the upstream session.
+
 **Logout behavior:**
 
-The user menu always shows a **Logout** button. Clicking it clears Radar's session cookie. On its own, that isn't enough to switch users: your proxy re-injects the identity header on the next request and signs the same user back in.
+**Logout** clears any leftover Radar session cookie. If the upstream session stays active, the proxy signs the same user back in on the next request.
 
 To make logout actually switch users, use one or both of these:
 
-- **The proxy's sign-out URL:** `--auth-proxy-logout-url` (or `auth.proxy.logoutURL` in Helm), e.g. oauth2-proxy's `/oauth2/sign_out`. Radar redirects the browser there after clearing its own cookie, so the proxy ends its session.
+- **The proxy's sign-out URL:** `--auth-proxy-logout-url` (or `auth.proxy.logoutURL` in Helm), e.g. oauth2-proxy's `/oauth2/sign_out`. Radar redirects the browser there so the proxy ends its session.
 - **The proxy's session cookies:** `--auth-proxy-logout-cookies` (or `auth.proxy.logoutCookies` in Helm), a list of cookie names where `*` matches any characters, e.g. `_oauth2_proxy*`. Logout deletes every matching cookie the browser sends, whether it was set for Radar's host or a parent domain, at `/` or on a path down to Radar's base path. The next request then goes back through the proxy's sign-in. Use it when the proxy has no sign-out URL, or when its sign-out URL leaves cookies behind on Radar's host. Each matching cookie adds one `Set-Cookie` header per parent domain and path, so list only the proxy's session cookies: behind nginx, a long hostname, a deep base path and many matches can exceed its default 4 KB response header buffer. Radar can only delete cookies the browser sends to Radar's address, and deleting them doesn't revoke them on the proxy: a copy taken from the browser keeps working until it expires.
 
 If the proxy signs people in through a single sign-on provider that remembers them, the next sign-in can still happen without a password. Only that provider's own sign-out changes that.
@@ -461,12 +477,15 @@ MCP access tokens last 10 minutes; refresh tokens rotate with an absolute 24-hou
 
 ### Radar Cloud mode
 
+A workload cluster created by Cluster API can join a self-hosted Hub with no key
+at all: see [joining with Radar's ServiceAccount token](service-account-token-enrollment.md).
+
 If you see `RADAR_CLOUD_MODE` or `cloud.*` values in the chart, they control a specialized deployment mode used by [Radar Cloud](https://radarhq.io) — a hosted SaaS that lets a single Cloud frontend manage many in-cluster Radar instances over an outbound tunnel. You don't need to use it to run Radar standalone; leave `cloud.enabled: false` (the default).
 
 Under cloud-mode (`RADAR_CLOUD_MODE=true`, set automatically by the chart when `cloud.enabled=true`), Radar:
 
 - Forces `--auth-mode=proxy` with pinned `X-Forwarded-User` / `X-Forwarded-Groups` headers. Radar accepts those headers only on requests marked in-process by its authenticated Cloud tunnel; the ordinary pod TCP listener cannot assert Cloud identity.
-- [Protects its own namespace](../deploy/helm/radar/README.md#protecting-radars-namespace) when using its in-cluster ServiceAccount. Radar refuses changes, shells, port-forwards, Pod and Service proxy requests and Secret reads there for every role, including owners and background readers. The owner-only self-upgrade still runs as Radar.
+- [Protects its own namespace](https://radarhq.io/docs/security/namespace-protection) when using its in-cluster ServiceAccount. Radar refuses changes, shells, port-forwards, Pod and Service proxy requests and Secret reads there for every role, including owners and background readers. The owner-only self-upgrade still runs as Radar.
 - Ships three default ClusterRoleBindings mapping Cloud's `radar:owner` / `radar:member` / `radar:viewer` groups to the standard K8s `admin` / `edit` / `view` ClusterRoles. Configurable via `cloud.defaultRbac.*` in `values.yaml`.
 - Adds a **cluster-read add-on** (`cloud.defaultRbac.clusterScopedRead.{viewer,member,owner}`, each default on) granting `get/list/watch` on infrastructure the built-in `view`/`edit`/`admin` roles exclude — Nodes, PersistentVolumes, StorageClasses, IngressClasses, PriorityClasses, RuntimeClasses, Leases (namespaced; the spec is only a holder and renew times — `edit`/`admin` already include them, so only viewers and the view-based system and AI grants gain), ClusterTrustBundles, CRDs, admission webhook configurations, and ValidatingAdmissionPolicies and their bindings — plus list-only Upgrade impact evidence for CSIDrivers, CSIStorageCapacities, legacy PodSecurityPolicies, and API flow-control configuration. When the matching collection is enabled, it also grants APIServices, PrometheusRules, Karpenter kinds, and node metrics. It does not grant Secrets, RBAC objects, API-server metrics, or kubelet proxy access. It's an independent axis per tier: set a tier `false` to make it namespaced-only (e.g. `clusterScopedRead.viewer: false`). Owner node cordon/drain is a separate cluster-scoped *write*, off by default (`cloud.defaultRbac.nodeOps`).
 - Adds [managed Owner permissions](../deploy/helm/radar/README.md#cloud-owner-permissions) only for eligible Owners on direct cluster requests in impersonation mode, including MCP.
@@ -793,10 +812,10 @@ kubectl auth can-i impersonate users --as=system:serviceaccount:<namespace>:<ser
 
 ## Session Cookies
 
-Radar uses stateless HMAC-SHA256 signed cookies for sessions. The cookie contains the username and groups — no server-side session storage.
+In OIDC mode, Radar uses stateless HMAC-SHA256 signed cookies (`radar_session`) for sessions. The cookie contains the username and groups — no server-side session storage.
 
 - **Cookie TTL**: 4 hours by default (sliding), configurable with `--auth-cookie-ttl` or `auth.cookieTTL` in Helm values. Sessions auto-extend while you're active; idle sessions expire after the configured TTL. Active users won't notice — Radar's frontend polling keeps the session alive automatically.
-- **Proxy mode**: When the cookie expires, the middleware transparently re-creates the session from proxy headers on the next request, so the shorter default TTL has no UX impact.
+- **Proxy mode** uses the upstream session. Radar's cookie TTL does not apply.
 - **Session secret**: Set `auth.secret` or `RADAR_AUTH_SECRET` env var. If empty, a random key is generated at startup (sessions won't survive pod restarts)
 - **For production**: Use `auth.existingSecret` to reference a K8s Secret, so sessions survive restarts
 
@@ -805,8 +824,8 @@ Radar uses stateless HMAC-SHA256 signed cookies for sessions. The cookie contain
 | Parameter | CLI Flag | Helm Value | Default |
 |-----------|----------|------------|---------|
 | Auth mode | `--auth-mode` | `auth.mode` | `none` |
-| Session secret | `--auth-secret` | `auth.secret` | auto-generated |
-| Cookie TTL | `--auth-cookie-ttl` | `auth.cookieTTL` | `4h` (sliding) |
+| Session secret (oidc) | `--auth-secret` | `auth.secret` | auto-generated |
+| Cookie TTL (oidc) | `--auth-cookie-ttl` | `auth.cookieTTL` | `4h` (sliding) |
 | User header (proxy) | `--auth-user-header` | `auth.proxy.userHeader` | `X-Forwarded-User` |
 | Groups header (proxy) | `--auth-groups-header` | `auth.proxy.groupsHeader` | `X-Forwarded-Groups` |
 | Proxy logout URL (proxy) | `--auth-proxy-logout-url` | `auth.proxy.logoutURL` | — |

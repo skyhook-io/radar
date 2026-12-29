@@ -75,13 +75,13 @@ import { AlertBanner, getKindColorOutline, displayKindName, ExternalLinksSection
 import { SummaryDrawerContext } from '../ui/summary-drawer'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
+import { cronHint } from '../ui/ScheduleValue'
 import { midTruncate } from '../../utils/format'
 import { naturalSort } from '../../utils/natural-sort'
 import { isManagedResource, isComposite, getCrossplanePauseState } from '../resources/resource-utils-crossplane'
 import { CrossplanePauseChip } from '../resources/renderers/CrossplanePauseContext'
 import { hpaStateLabel } from '../resources/resource-utils-hpa'
 import {
-  cronToHuman,
   formatAge,
   formatDuration,
   getGatewayAddresses,
@@ -3119,7 +3119,7 @@ function buildSummaryMetrics(
       {
         label: 'Schedule',
         value: spec.schedule || '-',
-        detail: spec.schedule ? cronToHuman(spec.schedule) : 'cron unavailable',
+        detail: spec.schedule ? cronHint(spec.schedule) : 'cron unavailable',
         icon: Clock3,
         mono: Boolean(spec.schedule),
       },
@@ -3368,12 +3368,13 @@ function getScalingSummary(
   }
 
   if (k === 'cronjobs') {
+    const reading = cronHint(spec.schedule)
     return {
       label: spec.suspend ? 'Suspended' : 'Scheduled',
       detail: '',
       stats: [
         { label: 'Schedule', value: spec.schedule ?? '-' },
-        { label: 'Human', value: spec.schedule ? cronToHuman(spec.schedule) : '-' },
+        ...(reading ? [{ label: 'Human', value: reading }] : []),
         { label: 'Concurrency', value: spec.concurrencyPolicy ?? 'Allow' },
         { label: 'Starting deadline', value: spec.startingDeadlineSeconds ? `${spec.startingDeadlineSeconds}s` : 'None' },
         { label: 'Success history', value: spec.successfulJobsHistoryLimit ?? 3 },

@@ -3180,6 +3180,10 @@ func TestBuildHistoryArgoCompareOnlyAdjacentSyncsFromSameSource(t *testing.T) {
 		if item.Git == nil || item.Git.PreviousRevision != want || item.Git.HistoryID != wantID {
 			t.Errorf("sync %s git = %+v, want previous %q and history ID %q", item.ID, item.Git, want, wantID)
 		}
+		wantRenderable := item.ID == "1" || item.ID == "2" || item.ID == "4" || item.ID == "7"
+		if item.Git.Renderable != wantRenderable {
+			t.Errorf("sync %s renderable = %v, want %v", item.ID, item.Git.Renderable, wantRenderable)
+		}
 	}
 }
 

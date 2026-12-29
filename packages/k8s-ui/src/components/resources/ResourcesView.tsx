@@ -62,7 +62,7 @@ import {
 import { clsx } from 'clsx'
 import { ResourceBar, ResourceTrack, UTILIZATION_DANGER_PERCENT } from '../ui/ResourceBar'
 import { CertaintyGlyph } from '../facts/certainty'
-import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeRequestsMark, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
+import { NodeLimitsCell, NodePodsCell, NodeRequestedCell, NodeUsageCell, nodeLimitsLabel, nodeLimitsSortValue, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeRequestsMark, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 import type { SelectedResource, APIResource, Capabilities } from '../../types'
 import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
 import { isBlockedInRadarError, isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
@@ -238,7 +238,7 @@ import { KaiQueueCell, KaiPodGroupCell } from './renderers/kai-cells'
 import { KaitoWorkspaceCell, RAGEngineCell } from './renderers/kaito-cells'
 import { SandboxCell, SandboxClaimCell, SandboxWarmPoolCell, WorkerPoolCell } from './renderers/agent-runtime-cells'
 import { KagentCell } from './renderers/kagent-cells'
-import { SveltosCell } from './renderers/sveltos-cells'
+import { classifierColumns, SveltosCell } from './renderers/sveltos-cells'
 import { NIMServiceCell, NIMCacheCell, NIMPipelineCell } from './renderers/nim-cells'
 import { AMDDeviceConfigCell } from './renderers/amd-gpu-cells'
 import { PyTorchJobCell, TFJobCell, MPIJobCell, TrainJobCell } from './renderers/kubeflow-training-cells'
@@ -308,7 +308,7 @@ export const SKIP_FILTER_COLUMNS = new Set([
   // columns: their cells draw from container statuses, metrics and resource
   // requests, getCellFilterValue has no case for them, and no Pod, Node or
   // Volcano Job carries a status or spec field of those names.
-  'containers', 'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'gpu', 'pods',
+  'containers', 'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'cpuLimits', 'memoryLimits', 'gpu', 'pods',
 ])
 
 // Namespace/node cardinality scales with cluster size, not kind enum size;
@@ -448,7 +448,7 @@ const rowName = (r: any): string => `${r.metadata?.name ?? ''} ${r.metadata?.nam
 // Built-in sortable keys. Hoisted so getColumnMinWidth can reserve room for the
 // sort icon without the header render and the width math drifting apart.
 const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
-  'sveltosSyncMode', 'sveltosClusters', 'sveltosReconciliation', 'sveltosProfile', 'sveltosCluster', 'sveltosFeatures', 'sveltosResult',
+  'sveltosLabels', 'sveltosSyncMode', 'sveltosClusters', 'sveltosReconciliation', 'sveltosProfile', 'sveltosCluster', 'sveltosFeatures', 'sveltosResult',
   'connectCluster', 'connectorClass', 'connectorTasks', 'artifacts',
   'kafkaVersion', 'kafkaWarnings', 'kafkaPools', 'kafkaListeners', 'poolKafka', 'poolRoles', 'poolReplicas',
   'snapshotSource', 'restoreSize', 'snapshotClass', 'snapshotContent', 'snapshotTaken', 'snapshotRef', 'snapshotDriver', 'deletionPolicy', 'defaultClass',
@@ -456,7 +456,7 @@ const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
   'peerAddress', 'peerASN', 'myASN', 'bfdProfile', 'ebgpMultiHop', 'configComponent', 'configErrors',
   'name', 'namespace', 'age', 'status', 'ready', 'restarts', 'type', 'version',
   'desired', 'available', 'upToDate', 'lastSeen', 'lastSync', 'count', 'reason', 'object',
-  'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'containers',
+  'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'cpuLimits', 'memoryLimits', 'containers',
 ])
 
 // The header row is padded (TABLE_DENSITY.cellClass) around a `truncate` label, under table-layout:fixed with
@@ -890,8 +890,10 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'roles', label: 'Roles', width: 'w-28', tooltip: 'Node roles from node-role.kubernetes.io/* labels. A node with no role label shows as worker.', dropOrder: 1 },
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable. Sorts by the share in use. The line on the bar marks what the Pods on the node request, across all namespaces. It is left out when Radar can\'t add up every Pod. To sort by requests, use the CPU requested column.' },
     { key: 'cpuRequested', label: 'CPU requested', width: 'w-36', tooltip: 'CPU requested by the Pods on the node, across all namespaces you can read. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
+    { key: 'cpuLimits', label: 'CPU limits', width: 'w-36', tooltip: 'CPU limits of the Pods on the node, across all namespaces you can read. Limits can exceed allocatable and are not a cap on the node. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
     { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable. Sorts by the share in use. The line on the bar marks what the Pods on the node request, across all namespaces. It is left out when Radar can\'t add up every Pod. To sort by requests, turn on Memory requested under Configure columns.' },
     { key: 'memoryRequested', label: 'Memory requested', width: 'w-40', tooltip: 'Memory requested by the Pods on the node, across all namespaces you can read. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
+    { key: 'memoryLimits', label: 'Memory limits', width: 'w-40', tooltip: 'Memory limits of the Pods on the node, across all namespaces you can read. Limits can exceed allocatable and are not a cap on the node. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
     { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods on the node that have not finished / allocatable, across all namespaces you can read', dropOrder: 5 },
     { key: 'gpu', label: 'GPUs', width: 'w-28', tooltip: 'Allocatable GPUs', defaultVisible: false },
     // Drops before Pods: Status already marks the same problems.
@@ -1479,6 +1481,11 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'warmPool', label: 'Warm pool', width: 'w-40' },
     { key: 'claimedSandbox', label: 'Sandbox', width: 'w-44' },
     { key: 'expires', label: 'Expires', width: 'w-28', tooltip: 'lifecycle.shutdownTime: when the claim and its sandbox expire' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  sveltosclassifiers: [
+    { key: 'name', label: 'Name' },
+    { key: 'sveltosLabels', label: 'Labels', width: 'w-64', sizing: 'grow' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   sveltosclusterprofiles: [
@@ -3171,6 +3178,10 @@ const GROUP_QUALIFIED_COLUMN_KEYS: Record<string, Record<string, string>> = {
   sandboxclaims: { 'extensions.agents.x-k8s.io': 'agentsandboxclaims' },
   sandboxwarmpool: { 'extensions.agents.x-k8s.io': 'agentsandboxwarmpools' },
   sandboxwarmpools: { 'extensions.agents.x-k8s.io': 'agentsandboxwarmpools' },
+  classifier: { 'lib.projectsveltos.io': 'sveltosclassifiers' },
+  classifiers: { 'lib.projectsveltos.io': 'sveltosclassifiers' },
+  managementclusterclassifier: { 'lib.projectsveltos.io': 'sveltosclassifiers' },
+  managementclusterclassifiers: { 'lib.projectsveltos.io': 'sveltosclassifiers' },
   clusterprofile: { 'config.projectsveltos.io': 'sveltosclusterprofiles' },
   clusterprofiles: { 'config.projectsveltos.io': 'sveltosclusterprofiles' },
   profile: { 'config.projectsveltos.io': 'sveltosprofiles' },
@@ -3571,6 +3582,7 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   agentsandboxes: ['agents.x-k8s.io'],
   agentsandboxclaims: ['extensions.agents.x-k8s.io'],
   agentsandboxwarmpools: ['extensions.agents.x-k8s.io'],
+  sveltosclassifiers: ['lib.projectsveltos.io'],
   sveltosclusterprofiles: ['config.projectsveltos.io'],
   sveltosprofiles: ['config.projectsveltos.io'],
   sveltosclustersummaries: ['config.projectsveltos.io'],
@@ -3957,6 +3969,7 @@ interface ResourcesViewData {
 export const ResourcesViewDataContext = React.createContext<ResourcesViewData>({})
 
 export interface ResourceQueryResult {
+  sveltosClassifications?: import('../../types/resource-coverage').ResourceListResponse<unknown>['sveltosClassifications']
   coverage?: ResourceCoverage
   resourceName?: string
   group?: string
@@ -4011,6 +4024,8 @@ interface ResourcesViewProps {
   nodePodSumCoverage?: NodePodSumCoverage
   /** Why topNodeMetrics did not load or, beside it, why its figures are old. */
   nodeMetricsFailure?: string
+  /** The connected Radar reports Pod limits in topNodeMetrics; without it the limits columns are left out. */
+  nodeLimits?: boolean
   certExpiry?: Record<string, { expired?: boolean; daysLeft: number }>
   certExpiryError?: boolean
   // Provider type per SecretStore, keyed 'ns/name' and 'name' for the
@@ -4346,6 +4361,7 @@ export function ResourcesView({
   topNodeMetrics,
   nodePodSumCoverage,
   nodeMetricsFailure,
+  nodeLimits,
   certExpiry,
   certExpiryError,
   storeProviders,
@@ -4639,8 +4655,8 @@ export function ResourcesView({
         nodes.set(m.name, m)
       }
     }
-    return { pods, nodes, nodeState: { sums: nodePodSumCoverage, failure: nodeMetricsFailure } }
-  }, [topPodMetrics, topNodeMetrics, nodePodSumCoverage, nodeMetricsFailure])
+    return { pods, nodes, nodeState: { sums: nodePodSumCoverage, failure: nodeMetricsFailure, limits: nodeLimits } }
+  }, [topPodMetrics, topNodeMetrics, nodePodSumCoverage, nodeMetricsFailure, nodeLimits])
 
   // User-defined label/annotation columns materialized as self-contained
   // ExtraColumns — appended after the built-ins and wired through the same
@@ -4684,13 +4700,23 @@ export function ResourcesView({
     [printerTable, builtPrinterColumns],
   )
 
+  const classifierCounts = selectedKindQueryProp?.sveltosClassifications
+  const classificationColumns = useMemo(() => classifierColumns(classifierCounts), [classifierCounts])
+  const offeredColumns = useMemo(() => {
+    const columns = columnsForKindWithPrinter(selectedKind.name, selectedKind.group, builtPrinterColumns)
+    if (!classificationColumns.length || !columns.some(c => c.key === 'sveltosLabels')) return columns
+    return [...columns.slice(0, -1), ...classificationColumns, ...columns.slice(-1)]
+  }, [selectedKind.name, selectedKind.group, builtPrinterColumns, classificationColumns])
   const definedColumns = useMemo(() => {
-    const kindColumns = columnsForKindWithPrinter(selectedKind.name, selectedKind.group, builtPrinterColumns)
+    const allKindColumns = offeredColumns
+    const kindColumns = nodeLimits || selectedKind.name.toLowerCase() !== 'nodes' || selectedKind.group
+      ? allKindColumns
+      : allKindColumns.filter(c => c.key !== 'cpuLimits' && c.key !== 'memoryLimits')
     if (!extraLeadingColumns?.length && !builtCustomColumns.length) return kindColumns
     const builtinKeys = new Set(kindColumns.map(c => c.key))
     const filteredExtras = filterHostExtras(extraLeadingColumns, builtinKeys, selectedKind.name)
     return [...filteredExtras, ...kindColumns, ...builtCustomColumns]
-  }, [selectedKind.name, selectedKind.group, extraLeadingColumns, builtCustomColumns, builtPrinterColumns])
+  }, [selectedKind.name, selectedKind.group, extraLeadingColumns, builtCustomColumns, offeredColumns, nodeLimits])
   // The picker and table share one order, including pins that temporarily scroll.
   const fixedLeadingCount = Math.max(0, definedColumns.findIndex(column => column.key === 'name'))
   const allColumns = useMemo(() => orderResourceColumns(definedColumns, columnOrder, pinnedColumns, fixedLeadingCount), [definedColumns, columnOrder, pinnedColumns, fixedLeadingCount])
@@ -4718,10 +4744,11 @@ export function ResourcesView({
     const m = new Map<string, ExtraColumn>()
     extraLeadingColumns?.forEach(c => m.set(c.key, c))
     builtPrinterColumns.forEach(c => m.set(c.key, c))
+    classificationColumns.forEach(c => m.set(c.key, c))
     builtCustomColumns.forEach(c => m.set(c.key, c))
     filterOnlyColumns.forEach(c => m.set(c.key, c))
     return m
-  }, [extraLeadingColumns, builtCustomColumns, filterOnlyColumns, builtPrinterColumns])
+  }, [extraLeadingColumns, builtCustomColumns, filterOnlyColumns, builtPrinterColumns, classificationColumns])
 
   // Sortable columns outside KNOWN_COLUMNS, as a value-stable key list. Keyed
   // on the joined keys rather than the map itself: a host that rebuilds
@@ -4791,7 +4818,7 @@ export function ResourcesView({
       knownColumnKeys.current = new Set()
       knownColumnKeysKind.current = knownKeysIdentity
     }
-    const kindColumns = columnsForKindWithPrinter(selectedKind.name, selectedKind.group, builtPrinterColumns)
+    const kindColumns = offeredColumns
     const builtinKeys = new Set(kindColumns.map(c => c.key))
     const extras = filterHostExtras(extraLeadingColumns, builtinKeys, selectedKind.name)
     const effective = [...extras, ...kindColumns, ...savedCustom.map(buildCustomColumn)]
@@ -4860,7 +4887,7 @@ export function ResourcesView({
     // identity on every refetch, and re-running this effect would reset the
     // user's in-session column choices each time the list polls. The key only
     // changes when the kind changes or an operator upgrade changes the CRD.
-  }, [selectedKind.name, selectedKind.group, extraLeadingColumns, printerColumnsKey, tableActive])
+  }, [selectedKind.name, selectedKind.group, extraLeadingColumns, printerColumnsKey, classificationColumns.length, tableActive])
 
   // Save column settings when they change (skip the initial load of each kind)
   useEffect(() => {
@@ -6302,6 +6329,10 @@ export function ResourcesView({
         return nodeRequestedSortValue(nodeReading(metricsLookup, resource, 'cpu'))
       case 'memoryRequested':
         return nodeRequestedSortValue(nodeReading(metricsLookup, resource, 'memory'))
+      case 'cpuLimits':
+        return nodeLimitsSortValue(nodeReading(metricsLookup, resource, 'cpu'))
+      case 'memoryLimits':
+        return nodeLimitsSortValue(nodeReading(metricsLookup, resource, 'memory'))
       case 'pods': {
         if (kindLower === 'nodes') {
           return nodePodsSortValue(metricsLookup.nodes.get(meta.name))
@@ -6840,10 +6871,14 @@ export function ResourcesView({
       nodeRequestedLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatNodeMemory),
       measure,
     )
+    const limits = (kind: 'cpu' | 'memory'): CellWidth => (resource, measure) => usageLabelWidth(
+      nodeLimitsLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatNodeMemory),
+      measure,
+    )
     const hostCellWidths: Record<string, CellWidth> | undefined = kindLower === 'pods'
       ? { cpu: usage('cpu'), memory: usage('memory') }
       : kindLower === 'nodes'
-        ? { cpu: usage('cpu'), memory: usage('memory'), cpuRequested: requested('cpu'), memoryRequested: requested('memory') }
+        ? { cpu: usage('cpu'), memory: usage('memory'), cpuRequested: requested('cpu'), memoryRequested: requested('memory'), cpuLimits: limits('cpu'), memoryLimits: limits('memory') }
         : undefined
     const sized = cols.map(col => ({ key: col.key, sizing: col.sizing, growWeight: col.growWeight, getFilterValue: extras.get(col.key)?.getFilterValue }))
     const measured = measureColumnContent(rows, sized, { ...measuring.sizingKind, auditBadges: measuring.auditBadges, hostCellWidths })
@@ -6926,6 +6961,9 @@ export function ResourcesView({
       const shown = columns.some(column => column.key === requested)
       if (shown) keys.add(requested)
       if (figuresFailed || (!shown && markCertainty === 'unknown')) keys.add(usage)
+    }
+    for (const limits of ['cpuLimits', 'memoryLimits']) {
+      if (columns.some(column => column.key === limits)) keys.add(limits)
     }
     return keys
   }, [markCertainty, figuresFailed, podsCovered, columns])
@@ -9136,6 +9174,7 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
       return <SandboxClaimCell resource={resource} column={column} />
     case 'agentsandboxwarmpools':
       return <SandboxWarmPoolCell resource={resource} column={column} />
+    case 'sveltosclassifiers':
     case 'sveltosclusterprofiles':
     case 'sveltosprofiles':
     case 'sveltosclustersummaries':
@@ -10229,7 +10268,7 @@ function CronJobCell({ resource, column }: { resource: any; column: string }) {
       return (
         <div className="flex flex-col">
           <span className="text-sm text-theme-text-secondary font-mono">{cron}</span>
-          <span className="text-xs text-theme-text-tertiary">{readable}</span>
+          {readable !== cron && <span className="text-xs text-theme-text-tertiary">{readable}</span>}
         </div>
       )
     }
@@ -10639,6 +10678,10 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
       return <NodeRequestedCell label="CPU" reading={nodeReading(metrics, resource, 'cpu')} format={formatCPU} />
     case 'memoryRequested':
       return <NodeRequestedCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatNodeMemory} />
+    case 'cpuLimits':
+      return <NodeLimitsCell label="CPU" reading={nodeReading(metrics, resource, 'cpu')} format={formatCPU} />
+    case 'memoryLimits':
+      return <NodeLimitsCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatNodeMemory} />
     case 'pods': {
       // Allocatable pods is a Quantity, so a 1000-pod node reports "1k" —
       // a raw-integer read would see 1 and peg the bar at 21600%.

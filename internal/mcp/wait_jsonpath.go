@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/jsonpath"
@@ -55,7 +55,8 @@ func (j *waitJSONPath) evaluate(obj *unstructured.Unstructured) (met bool, obser
 	if k8s.RunsAsServer() {
 		k8score.HideAttachmentMetadata(&unstructured.Unstructured{Object: clean})
 	}
-	aicontext.RedactObject(clean)
+	k8score.DropSveltosRepoURLs(&unstructured.Unstructured{Object: clean})
+	redaction.RedactObject(clean)
 	results, e := j.parser.FindResults(map[string]any{"status": clean["status"]})
 	if e != nil {
 		return false, "", false, fmt.Errorf("jsonpath could not be evaluated against .status: invalid operation at path expression")
@@ -82,7 +83,7 @@ func (j *waitJSONPath) evaluate(obj *unstructured.Unstructured) (met bool, obser
 		return false, "", false, fmt.Errorf("jsonpath could not be evaluated against .status: expected exactly one scalar result")
 	}
 	value := fmt.Sprint(v.Interface())
-	return j.exists || value == j.value && !strings.Contains(value, aicontext.HiddenValue), truncateCrashLogLine(j.path+"="+value, 120), false, nil
+	return j.exists || value == j.value && !strings.Contains(value, redaction.HiddenValue), truncateCrashLogLine(j.path+"="+value, 120), false, nil
 }
 
 // Ported from kubectl v0.37.1 pkg/cmd/wait/wait.go (Apache-2.0).

@@ -8,6 +8,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // ManagedHealthResponse contains the caller-visible workload health rollups and read coverage.
@@ -27,18 +28,17 @@ type HelmOwner struct {
 
 // ManagedOwners contains the supported owner stamps recorded on a workload.
 type ManagedOwners struct {
-	Helm HelmOwner `json:"helm,omitzero"`
+	Helm    HelmOwner     `json:"helm,omitzero"`
+	Sveltos sveltos.Owner `json:"sveltos,omitzero"`
 }
 
 // WorkloadOwners reads the owner stamps from a workload's annotations.
 func WorkloadOwners(annotations map[string]string) ManagedOwners {
-	var owners ManagedOwners
-	for _, claim := range gitops.Claims(resourceid.Ref{}, nil, annotations) {
-		if claim.Source == gitops.ClaimHelmRelease {
-			owners.Helm = HelmOwner{claim.Manager.Namespace, claim.Manager.Name}
-		}
+	release := gitops.HelmReleaseFromAnnotations(annotations)
+	return ManagedOwners{
+		Helm:    HelmOwner{ReleaseNamespace: release.Namespace, ReleaseName: release.Name},
+		Sveltos: sveltos.OwnerFromAnnotations(annotations),
 	}
-	return owners
 }
 
 // ManagedWorkload pairs a graded workload with its identity and owner stamps.
@@ -129,8 +129,25 @@ func GroupManagedHealth(workloads []ManagedWorkload) []ManagedHealthRollup {
 		out = append(out, *r)
 	}
 	slices.SortFunc(out, func(a, b ManagedHealthRollup) int {
-		return cmp.Or(cmp.Compare(a.Owners.Helm.ReleaseNamespace, b.Owners.Helm.ReleaseNamespace),
-			cmp.Compare(a.Owners.Helm.ReleaseName, b.Owners.Helm.ReleaseName))
+		// Truncation drops the tail, so keep releases ahead of Sveltos-only rows.
+		x, y := a.Owners, b.Owners
+		if x.Helm.ReleaseName == "" && y.Helm.ReleaseName != "" {
+			return 1
+		}
+		if y.Helm.ReleaseName == "" && x.Helm.ReleaseName != "" {
+			return -1
+		}
+		return cmp.Or(
+			cmp.Compare(x.Helm.ReleaseNamespace, y.Helm.ReleaseNamespace),
+			cmp.Compare(x.Helm.ReleaseName, y.Helm.ReleaseName),
+			cmp.Compare(x.Sveltos.Profile.Kind, y.Sveltos.Profile.Kind),
+			cmp.Compare(x.Sveltos.Profile.Namespace, y.Sveltos.Profile.Namespace),
+			cmp.Compare(x.Sveltos.Profile.Name, y.Sveltos.Profile.Name),
+			cmp.Compare(x.Sveltos.Cluster.Kind, y.Sveltos.Cluster.Kind),
+			cmp.Compare(x.Sveltos.Cluster.Namespace, y.Sveltos.Cluster.Namespace),
+			cmp.Compare(x.Sveltos.Cluster.Name, y.Sveltos.Cluster.Name),
+			cmp.Compare(x.Sveltos.DeploymentType, y.Sveltos.DeploymentType),
+		)
 	})
 	return out
 }
