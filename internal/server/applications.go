@@ -265,6 +265,7 @@ type appWorkload struct {
 	Reason        string                          `json:"reason,omitempty"` // last-terminated reason of the worst pod (CrashLoopBackOff/OOMKilled/…)
 	Rollout       *health.WorkloadRolloutActivity `json:"rollout,omitempty"`
 	Batch         *appBatchSummary                `json:"batch,omitempty"`
+	Accelerators  []appAcceleratorRequest         `json:"accelerators,omitempty"`
 	// LatestRevisionAt is when the newest retained ReplicaSet or ControllerRevision
 	// was created. A rollback reuses an old revision, so it doesn't move this.
 	LatestRevisionAt  string `json:"latestRevisionAt,omitempty"`
@@ -827,7 +828,9 @@ func collectAppWorkloads(ctx context.Context, cache *k8s.ResourceCache, namespac
 		jobSetByName[root.GetNamespace()+"/"+root.GetName()] = root
 	}
 
+	podsSynced := informerReadyBeforeList(cache, "pods")
 	podsByNS := indexPodsByNamespace(cache, namespaces)
+	ownedActivePods := indexAppOwnedActivePods(cache, namespaces, podsSynced, podsByNS, jobSetByName)
 	eventsByObj := indexWarningEventsByObject(cache, namespaces, g.resolveEventGroup)
 	cronJobBatches := cronJobBatchSummaries(cache, namespaces)
 	scaledJobBatches := scaledJobBatchSummaries(cache, namespaces)
@@ -883,6 +886,7 @@ func collectAppWorkloads(ctx context.Context, cache *k8s.ResourceCache, namespac
 				Reason:            reason,
 				Rollout:           rollout,
 				Batch:             batch,
+				Accelerators:      buildWorkloadAcceleratorRequests(obj, cache, group, kind, ns, name, ownedActivePods),
 				LatestRevisionAt:  latestRevisionAt,
 				CreationTimestamp: workloadCreatedAt(obj),
 				envLabel:          envLabelOf(lbls),
@@ -1400,6 +1404,8 @@ func addScaledJobWorkloads(ctx context.Context, cache *k8s.ResourceCache, namesp
 		if batch == nil {
 			batch = &appBatchSummary{}
 		}
+		pause := health.KEDAPauseOf(sj)
+		batch.Suspended = pause.Full && pause.Reported
 		add(sj, "ScaledJob", sj.GetNamespace(), sj.GetName(), sj.GetLabels(), sj.GetAnnotations(),
 			scaledJobPrimaryImage(sj), batchHealth(batch, scaledJobHealth(sj)), 0, 0, nil, nil, batch)
 	}
@@ -1710,8 +1716,11 @@ func scaledJobPrimaryImage(sj *unstructured.Unstructured) string {
 }
 
 func scaledJobHealth(sj *unstructured.Unstructured) packages.Health {
+	if v, ok := health.KEDAScalerVerdict(sj); ok {
+		return levelToPackagesHealth(v.Level)
+	}
 	conditions, _, _ := unstructured.NestedSlice(sj.Object, "status", "conditions")
-	var activeCond, readyCond, pausedCond map[string]any
+	var activeCond, readyCond map[string]any
 	for _, raw := range conditions {
 		condition, ok := raw.(map[string]any)
 		if !ok {
@@ -1720,14 +1729,9 @@ func scaledJobHealth(sj *unstructured.Unstructured) packages.Health {
 		switch condition["type"] {
 		case "Active":
 			activeCond = condition
-		case "Paused":
-			pausedCond = condition
 		case "Ready":
 			readyCond = condition
 		}
-	}
-	if pausedCond != nil && pausedCond["status"] == "True" {
-		return packages.HealthNeutral
 	}
 	if readyCond != nil {
 		switch readyCond["status"] {
@@ -2847,7 +2851,7 @@ func namespaceFromKey(key string) string {
 
 // filterApplicationsForUser projects the shared rows for the caller.
 func (s *Server) filterApplicationsForUser(r *http.Request, shared *applicationsResponse) *applicationsResponse {
-	return s.filterApplicationSources(r, s.filterApplicationAuthenticationRefs(r, shared))
+	return s.filterApplicationAccelerators(r, s.filterApplicationSources(r, s.filterApplicationAuthenticationRefs(r, shared)))
 }
 
 // Applications rows are shared across callers, so authentication references are authorized on a copy after the cache.

@@ -62,7 +62,7 @@ func detectWarmPoolTemplateMissing(p Provider, poolGVR schema.GroupVersionResour
 		if sp, ok := p.(dynamicSyncProvider); ok {
 			synced = sp.DynamicNamespaceSynced(templatesGVR, ns)
 		}
-		items, err := p.ListDynamic(templatesGVR, ns)
+		items, err := p.ListDynamicReadOnly(templatesGVR, ns)
 		r := read{names: map[string]bool{}, ok: err == nil && synced}
 		for _, t := range items {
 			r.names[t.GetName()] = true

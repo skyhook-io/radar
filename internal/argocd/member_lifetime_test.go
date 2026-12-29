@@ -42,7 +42,7 @@ func TestCloseCancelsExportedArgoClient(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		_, _, err := client.ApplicationGeneration(ctx, argoapi.ApplicationQuery{AppName: "demo"})
+		_, _, err := client.ApplicationRenderIdentity(ctx, argoapi.ApplicationQuery{AppName: "demo"})
 		result <- err
 	}()
 	select {

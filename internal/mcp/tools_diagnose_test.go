@@ -20,8 +20,8 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	radarlogs "github.com/skyhook-io/radar/pkg/logs"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 )
 
@@ -491,7 +491,7 @@ func TestDiagnoseDNSSignalsKeepFailuresWhenSettingsFillTheCap(t *testing.T) {
 		{ObjectMeta: metav1.ObjectMeta{Name: "api-2"}, Spec: spec},
 		{ObjectMeta: metav1.ObjectMeta{Name: "api-3"}, Spec: spec},
 	}
-	logs := []podLogEntry{{Logs: aicontext.FilteredLogs{Lines: []string{"dial tcp: lookup payments.shop.svc.cluster.local: no such host"}}}}
+	logs := []podLogEntry{{Logs: radarlogs.FilteredLogs{Lines: []string{"dial tcp: lookup payments.shop.svc.cluster.local: no such host"}}}}
 
 	signals := diagnoseDNSSignals(pods[0], pods, logs, nil, nil)
 	if len(signals) == 0 || signals[0] != "pod logs contain DNS resolution failures" {

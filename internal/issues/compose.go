@@ -37,15 +37,16 @@ type Provider interface {
 	// Pod exists), and pods stuck post-bind (CNI/volume). Surfaced under
 	// SourceScheduling so agents/UI can isolate "why won't this run".
 	DetectScheduling(namespaces []string) []k8s.Detection
-	// CRD-condition fallback inputs.
+	// CRD-condition fallback inputs. The ReadOnly lists return cached objects,
+	// which callers must not modify.
 	WatchedDynamic() []schema.GroupVersionResource
-	ListDynamic(gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, error)
-	// ListDynamicAllNamespaces unions a namespaced CRD's objects across every
+	ListDynamicReadOnly(gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, error)
+	// ListDynamicAllNamespacesReadOnly unions a namespaced CRD's objects across every
 	// watched scope (cluster-wide and/or per-namespace informers). Used ONLY on
 	// the cluster-wide-intent path (no namespace filter ⇒ caller is cluster-wide
-	// authorized), where a plain ListDynamic(gvr,"") would read only a
+	// authorized), where a plain ListDynamicReadOnly(gvr,"") would read only a
 	// cluster-wide informer and silently drop namespace-scoped contents.
-	ListDynamicAllNamespaces(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error)
+	ListDynamicAllNamespacesReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error)
 	KindForGVR(gvr schema.GroupVersionResource) string
 }
 
@@ -193,7 +194,7 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	karpenterIssues, karpenterOwnedSubjects := detectKarpenterIssues(p, f, &unchecked)
 	out = append(out, karpenterIssues...)
 	out = append(out, detectKueueIssues(p, f, &unchecked)...)
-	out = append(out, detectGenericCRDIssues(p, f, karpenterOwnedSubjects, &unchecked)...) // generic CRD .status.conditions
+	out = append(out, detectGenericCRDIssues(p, f, karpenterOwnedSubjects, out, &unchecked)...) // generic CRD .status.conditions
 	out = foldDeletingConditions(out)
 	out = elevateAdmissionWebhookBackendSeverity(out, p)
 
@@ -201,11 +202,9 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	// RBAC gating on the underlying resource, and dedup that compares child
 	// symptoms against parent rollups across member pods — both need the flat
 	// rows, so they run BEFORE grouping and BEFORE the public filters.
-	out = applyClusterScopedAccess(out, f)
-	out = applySubjectAccess(out, f.CanReadSubject)
-	out = applyOwnerAccess(out, f)
-	out = applyEvidenceAccess(out, f.CanReadEvidence, f.AllowUnfilteredEvidence, f.OnEvidenceWithheld)
+	out = applyCallerAccess(out, f, f.OnEvidenceWithheld)
 	out = redactUnreadableRelatedRefs(out, f.CanReadRelated)
+	out = foldCertificateRequests(out)
 	out = dedupePodSchedulingOverProblem(out)
 	// Same-resource structural-root → symptom: fold a pod's runtime symptom into
 	// the dangling-ref that caused it, and an autoscaler's condition into its
@@ -246,6 +245,15 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	stats.Unchecked = unchecked.list()
 	stats.schedulingAvailability = schedulingAvailability
 	return out, stats
+}
+
+// applyCallerAccess drops the rows the caller may not see and reduces those
+// they may see only in part.
+func applyCallerAccess(list []Issue, f Filters, onWithheld func(Issue)) []Issue {
+	list = applyClusterScopedAccess(list, f)
+	list = applySubjectAccess(list, f.CanReadSubject)
+	list = applyOwnerAccess(list, f)
+	return applyEvidenceAccess(list, f.CanReadEvidence, f.AllowUnfilteredEvidence, onWithheld)
 }
 
 // MergeExternalIssues adds already-shaped issue rows from handler-owned data

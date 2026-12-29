@@ -3,6 +3,7 @@ import { act, createRef, useEffect, useImperativeHandle } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { useEventSource } from './useEventSource'
+import type { ViewMode } from '../types'
 
 class TestStream extends EventTarget {
   static opened: TestStream[] = []
@@ -28,7 +29,7 @@ const eventReceived = vi.fn()
 const connectionState = vi.fn()
 const deferredReady = vi.fn()
 const onRender = vi.fn()
-function Probe({ wantsTopology = true, viewMode = 'resources' as 'resources' | 'traffic', filter = undefined as string[] | undefined }) {
+function Probe({ wantsTopology = true, viewMode = 'resources' as ViewMode, filter = undefined as string[] | undefined }) {
   useEffect(() => {
     onRender()
   })
@@ -94,14 +95,14 @@ test('an ordered stream completion keeps its target topology when the matching p
 
 test('a tab asks for topology frames, and the view that shapes them, only while it draws the graph', () => {
   expect(TestStream.opened[0].params.get('topology')).toBe('1')
-  render({ wantsTopology: false, viewMode: 'traffic' })
+  render({ wantsTopology: false, viewMode: 'fleet' })
   const off = TestStream.opened[1]
   expect(off.params.has('topology')).toBe(false)
   expect(off.params.has('view')).toBe(false)
-  render({ wantsTopology: true, viewMode: 'traffic' })
+  render({ wantsTopology: true, viewMode: 'fleet' })
   const on = TestStream.opened[2]
   expect(on.params.get('topology')).toBe('1')
-  expect(on.params.get('view')).toBe('traffic')
+  expect(on.params.get('view')).toBe('fleet')
 })
 
 test('status comes from topology_status, and its arrival ends a switch wait', () => {
@@ -303,13 +304,13 @@ test('a failed handover clears the graph it was replacing', () => {
 test('a new stream’s first graph shows at once, not after the previous stream’s throttle', () => {
   const old = TestStream.opened[0]
   act(() => old.send('topology', { nodes: [{ id: 'resources-view' }], edges: [] }))
-  render({ wantsTopology: true, viewMode: 'traffic' })
+  render({ wantsTopology: true, viewMode: 'fleet' })
   const next = TestStream.opened[1]
   act(() => {
     next.send('connection_state', { state: 'connected', context: 'c' })
-    next.send('topology', { nodes: [{ id: 'traffic-view' }], edges: [] })
+    next.send('topology', { nodes: [{ id: 'fleet-view' }], edges: [] })
   })
-  expect(hook.current!.topology?.nodes[0].id).toBe('traffic-view')
+  expect(hook.current!.topology?.nodes[0].id).toBe('fleet-view')
 })
 
 test('a parameter change while a reconnect is still connecting is not a handover', () => {

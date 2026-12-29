@@ -40,6 +40,13 @@ type DesktopApp struct {
 	checkForUpdate func(context.Context) *versionpkg.UpdateInfo
 	execJS         func(string)
 
+	// Zoom (zoom.go), as a percentage.
+	zoomMu    sync.Mutex
+	zoom      int
+	startZoom int
+	zoomPath  string
+	applyZoom func(percent int)
+
 	// Windows title bar (titlebar.go).
 	menu            *menu.Menu
 	titleBarMenus   []titleBarMenu
@@ -53,7 +60,10 @@ func NewDesktopApp(srv *server.Server, timelineStoreCfg timeline.StoreConfig) *D
 	a := &DesktopApp{
 		srv:              srv,
 		timelineStoreCfg: timelineStoreCfg,
+		zoom:             defaultZoom,
+		startZoom:        defaultZoom,
 	}
+	a.applyZoom = a.setWebViewZoom
 	a.setWindowTitle = func(title string) {
 		if a.ctx == nil {
 			return
@@ -93,6 +103,9 @@ func (a *DesktopApp) startup(ctx context.Context) {
 	a.srv.SetSaveFileFunc(a.saveFile)
 	a.srv.SetSaveFileStreamFunc(a.saveFileStream)
 	a.installTitleBar()
+	if !pageScalesItself {
+		a.applyZoom(a.currentZoom())
+	}
 
 	// The OS titlebar must track the active kubeconfig context for the same
 	// reason the in-page selector does: a fleet UI showing the wrong cluster

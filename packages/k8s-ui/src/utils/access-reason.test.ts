@@ -17,6 +17,7 @@ describe('accessReasonCopy', () => {
     expect(accessReasonCopy('check_failed')).toBe("Couldn't check permissions")
     expect(accessReasonCopy('impersonation_unavailable')).toBe(IMPERSONATION_UNAVAILABLE_COPY)
     expect(accessReasonCopy('identity_unsupported')).toBe("Your account can't be used through Radar on this cluster")
+    expect(accessReasonCopy('radar_namespace_protected')).toContain('Radar’s protected namespace')
     expect(accessReasonCopy('radar_disabled')).toBe('Turned off on this Radar by its operator')
     expect(accessReasonCopy(undefined)).toBeUndefined()
   })

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SveltosDeliveryRollup } from '@skyhook-io/k8s-ui/types/sveltos'
 import type { DashboardResponse } from '../../api/client'
 
 const state = vi.hoisted(() => ({
@@ -8,7 +9,7 @@ const state = vi.hoisted(() => ({
   inventoryFailed: false,
   storageDenied: undefined as { count: number; names?: string[] } | undefined,
   helmPoll: undefined as boolean | undefined,
-  lists: {} as Record<string, { data?: unknown[]; coverage?: { status: string } }>,
+  lists: {} as Record<string, { data?: unknown[]; sveltos?: Record<string, SveltosDeliveryRollup>; coverage?: { status: string } }>,
 }))
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
@@ -133,6 +134,135 @@ describe('Vulnerabilities with nothing scanned', () => {
 
 describe('GitOps coverage', () => {
   const argo = [{ name: 'applications', group: 'argoproj.io' }] as never
+
+  const profile = { kind: 'Profile', metadata: { uid: 'p', name: 'orchard', namespace: 'grove' } }
+  const renderProfile = (counts: Record<string, number>, status = 'Active', withArgo = false, resource = profile) => {
+    state.lists.profiles = {
+      data: [resource],
+      sveltos: { p: { state: status, worst: Object.keys(counts)[0], counts } },
+    }
+    const resources = [{ name: 'profiles', group: 'config.projectsveltos.io' }]
+    if (withArgo) {
+      resources.push({ name: 'applications', group: 'argoproj.io' })
+      state.lists.applications = { data: [{ metadata: { name: 'fern' }, status: { sync: { status: 'Synced' }, health: { status: 'Healthy' } } }] }
+    }
+    return renderToStaticMarkup(<GitOpsCard namespaces={[]} apiResources={resources as never} onNavigate={() => {}} data={dashboard({})} />)
+  }
+
+  it('counts a delivered profile once across its targets', () => {
+    const out = renderProfile({ Delivered: 3 })
+    expect(out).toContain('GitOps · Sveltos')
+    expect(out).toContain('1 profile</span> delivered.')
+  })
+
+  it.each([['Failed', false], ['In conflict', true], ['Blocked', false]] as const)('names the profile and its %s result', (reason, withArgo) => {
+    const out = renderProfile({ [reason]: 1, Delivered: 2 }, 'Active', withArgo)
+    expect(out).toContain('orchard')
+    expect(out).toContain('1 needs attention')
+    expect(out).toContain(reason)
+    expect(out).toContain('1 of 3')
+    if (withArgo) {
+      expect(out).toContain('GitOps')
+      expect(out).not.toContain('GitOps ·')
+      expect(out).toContain('1/1')
+      expect(out).toContain('Health')
+      expect(out).toContain('Delivery')
+      expect(out).toContain('0/1')
+      expect(out).not.toContain('1/2')
+    }
+  })
+
+  it.each([['Paused', 'Failed'], ['Active', 'Dry run failed']] as const)('shows the recorded problem once for %s', (state, reason) => {
+    const resource = state === 'Active' ? { ...profile, spec: { syncMode: 'DryRun' } } : profile
+    const out = renderProfile({ [reason]: 1, Delivered: 1 }, state, false, resource)
+    expect(out).toContain(`${reason} · 1 of 2`)
+    expect(out).not.toContain(`${reason} · ${reason}`)
+  })
+
+  it('distinguishes missing reports from denied reads', () => {
+    const out = renderProfile({ 'Not reported': 1, Delivered: 1 })
+    expect(out).toContain('1 not reported')
+    expect(out).not.toContain('couldn’t be read')
+    expect(out).toContain('0/1')
+  })
+
+  it('keeps the same two failures across list reorderings', () => {
+    const resources = [{ name: 'profiles', group: 'config.projectsveltos.io' }]
+    const data = ['willow', 'ash', 'elm'].map(name => ({ ...profile, metadata: { ...profile.metadata, uid: name, name } }))
+    const sveltos = Object.fromEntries(data.map(({ metadata }) => [metadata.uid, { state: 'Active', worst: 'Failed', counts: { Failed: 1 } }]))
+    for (const order of [data, [...data].reverse()]) {
+      state.lists.profiles = { data: order, sveltos }
+      const out = renderToStaticMarkup(<GitOpsCard namespaces={[]} apiResources={resources as never} onNavigate={() => {}} data={dashboard({})} />)
+      expect(out).toContain('ash')
+      expect(out).toContain('elm')
+      expect(out).not.toContain('willow')
+    }
+  })
+
+  it('explains neutral delivery states and ignores pause during deletion', () => {
+    const resources = [{ name: 'profiles', group: 'config.projectsveltos.io' }]
+    const card = () => renderToStaticMarkup(<GitOpsCard namespaces={[]} apiResources={resources as never} onNavigate={() => {}} data={dashboard({})} />)
+    state.lists.profiles = {
+      data: ['a', 'b', 'c', 'd'].map(uid => ({ kind: 'Profile', metadata: { uid, name: uid, deletionTimestamp: uid === 'd' ? '2025-01-02T00:00:00Z' : undefined } })),
+      sveltos: {
+        a: { state: 'Active', worst: 'Dry run', counts: { 'Dry run': 1 } },
+        b: { state: 'Not reported', worst: '', counts: {} },
+        c: { state: 'Paused', worst: 'Paused', counts: { Paused: 1 } },
+        d: { state: 'Paused', worst: 'Paused', counts: { Paused: 1 } },
+      },
+    }
+    expect(card()).toContain('1 dry run · 1 not reported · 1 paused · 1 terminating')
+    state.lists.profiles.data = [profile]
+    state.lists.profiles.sveltos = { p: { state: 'Not reported', worst: '', counts: {} } }
+    expect(card()).toContain('1 not reported')
+  })
+
+  it('keeps paused delivery neutral', () => {
+    const out = renderProfile({ 'Delivered earlier': 1 }, 'Paused')
+    expect(out).toContain('1 paused')
+    expect(out).not.toContain('needs attention')
+    expect(out).toContain('0/1')
+  })
+
+  it('keeps a visible failure when another result is denied', () => {
+    const out = renderProfile({ Failed: 1, 'No access': 1 })
+    expect(out).toContain('≥1 need attention')
+    expect(out).toContain('Failed')
+    expect(out).toContain('some delivery results couldn’t be read')
+  })
+
+  it('ignores a missing or unchecked Sveltos controller when there are no profiles', () => {
+    const resources = [{ name: 'profiles', group: 'config.projectsveltos.io' }, { name: 'applications', group: 'argoproj.io' }]
+    const controller = (total: number, crashReason?: string) => ({ name: 'addon-controller', tool: 'sveltos', namespace: 'projectsveltos', ready: 0, total, status: crashReason ? 'crashing' : 'degraded', crashReason })
+    const card = (gitopsControllers: object) => renderToStaticMarkup(<GitOpsCard namespaces={[]} apiResources={resources as never} onNavigate={() => {}} data={dashboard({ gitopsControllers } as never)} />)
+    state.lists.applications = { data: [{ metadata: { name: 'fern' }, status: { sync: { status: 'Synced' }, health: { status: 'Healthy' } } }] }
+    state.lists.profiles = { data: [] }
+    expect(card({ status: 'degraded', controllers: [controller(0)] })).toContain('synced and healthy')
+    expect(card({ status: 'unknown', controllers: [], uncheckedTools: ['sveltos'] })).toContain('synced and healthy')
+    expect(card({ status: 'crashing', controllers: [controller(1, 'CrashLoopBackOff')] })).toContain('addon-controller CrashLoopBackOff')
+    state.lists.profiles = { data: [profile], sveltos: { p: { state: 'Active', worst: 'Delivered', counts: { Delivered: 1 } } } }
+    expect(card({ status: 'degraded', controllers: [controller(0)] })).toContain('addon-controller not running')
+  })
+
+  it('reports an unchecked controller beside another tool’s crash', () => {
+    const resources = [{ name: 'profiles', group: 'config.projectsveltos.io' }, { name: 'applications', group: 'argoproj.io' }]
+    state.lists.applications = { data: [{ metadata: { name: 'fern' }, status: { sync: { status: 'Synced' }, health: { status: 'Healthy' } } }] }
+    state.lists.profiles = { data: [profile], sveltos: { p: { state: 'Active', worst: 'Delivered', counts: { Delivered: 1 } } } }
+    const data = dashboard({ gitopsControllers: {
+      status: 'degraded', uncheckedTools: ['sveltos'],
+      controllers: [{ name: 'argocd-repo-server', tool: 'argocd', namespace: 'argocd', ready: 0, total: 1, status: 'crashing', crashReason: 'CrashLoopBackOff' }],
+    } })
+    const out = renderToStaticMarkup(<GitOpsCard namespaces={[]} apiResources={resources as never} onNavigate={() => {}} data={data} />)
+    expect(out).toContain('argocd-repo-server CrashLoopBackOff')
+    expect(out).toContain('controller health not checked')
+    expect(out).not.toContain('projectsveltos')
+  })
+
+  it('withholds the all-clear when results are missing', () => {
+    const out = renderProfile({ 'No access': 1, Delivered: 1 })
+    expect(out).toContain('0/1')
+    expect(out).toContain('some delivery results couldn’t be read')
+  })
 
   it('does not call a partly read list synced and healthy', () => {
     state.lists.applications = {

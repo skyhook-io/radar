@@ -74,3 +74,92 @@ func TestNodeFaultsEveryRow(t *testing.T) {
 		}
 	}
 }
+
+func TestNVSentinelQuarantineAndDrainOwnership(t *testing.T) {
+	cases := []struct {
+		name           string
+		annotations    map[string]string
+		labels         map[string]string
+		wantQuarantine bool
+		wantDrainOwned bool
+	}{
+		{name: "none"},
+		{name: "empty value", annotations: map[string]string{"quarantineHealthEvent": "  "}},
+		{name: "empty list", annotations: map[string]string{"quarantineHealthEvent": "[]"}},
+		{name: "dry run", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`, "quarantineHealthEventDryRun": "True"}},
+		{name: "active quarantine", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, wantQuarantine: true, wantDrainOwned: true},
+		{name: "active draining", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, labels: map[string]string{"dgxc.nvidia.com/nvsentinel-state": "draining"}, wantQuarantine: true, wantDrainOwned: true},
+		{name: "drain-failed releases drain ownership", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, labels: map[string]string{"dgxc.nvidia.com/nvsentinel-state": "drain-failed"}, wantQuarantine: true, wantDrainOwned: false},
+		{name: "drain-stopped releases drain ownership", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, labels: map[string]string{"dgxc.nvidia.com/nvsentinel-state": "drain-stopped"}, wantQuarantine: true, wantDrainOwned: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NVSentinelQuarantineActive(tc.annotations); got != tc.wantQuarantine {
+				t.Errorf("NVSentinelQuarantineActive = %v, want %v", got, tc.wantQuarantine)
+			}
+			if got := NVSentinelDrainOwned(tc.annotations, tc.labels); got != tc.wantDrainOwned {
+				t.Errorf("NVSentinelDrainOwned = %v, want %v", got, tc.wantDrainOwned)
+			}
+		})
+	}
+}
+
+func TestNVSentinelQuarantineTaints(t *testing.T) {
+	taint := func(key, value string, effect corev1.TaintEffect) corev1.Taint {
+		return corev1.Taint{Key: key, Value: value, Effect: effect}
+	}
+	carried := []corev1.Taint{
+		taint("a", "true", corev1.TaintEffectNoSchedule), taint("own", "true", corev1.TaintEffectNoSchedule),
+		taint("value", "good", corev1.TaintEffectNoSchedule), taint("effect", "true", corev1.TaintEffectNoExecute),
+	}
+	const applied = `[{"key":"a","value":"true","effect":"NoSchedule","preExisting":false},{"key":"own","value":"true","effect":"NoSchedule","preExisting":true},` +
+		`{"key":"value","value":"bad","effect":"NoSchedule","preExisting":false},{"key":"effect","value":"true","effect":"NoSchedule","preExisting":false},` +
+		`{"key":"gone","value":"true","effect":"NoSchedule","preExisting":false}]`
+	const event = `[{"checkName":"GpuMemWatch"}]`
+	for name, tt := range map[string]struct {
+		event, applied, dryRun string
+		want                   int
+	}{
+		"applied and carried": {event, applied, "", 1},
+		"dry run":             {event, applied, "True", 0},
+		"quarantine ended":    {"", applied, "", 0},
+		"cordon only":         {event, "", "", 0},
+		"unreadable":          {event, "{", "", 0},
+	} {
+		node := &corev1.Node{Spec: corev1.NodeSpec{Taints: carried}}
+		node.Annotations = map[string]string{nvsentinelQuarantineAnnotation: tt.event, nvsentinelAppliedTaintsAnnotation: tt.applied, nvsentinelDryRunAnnotation: tt.dryRun}
+		got := NVSentinelQuarantineTaints(node)
+		if len(got) != tt.want || (tt.want == 1 && got[0].Key != "a") {
+			t.Errorf("%s: %+v, want %d", name, got, tt.want)
+		}
+	}
+}
+
+func TestNVSentinelCordoned(t *testing.T) {
+	record := func(set map[string]string) map[string]string {
+		annotations := map[string]string{"quarantineHealthEvent": `[{"checkName":"GpuMemWatch"}]`, "quarantineHealthEventIsCordoned": "True"}
+		for k, v := range set {
+			annotations[k] = v
+		}
+		return annotations
+	}
+	for name, tt := range map[string]struct {
+		annotations map[string]string
+		schedulable bool
+		want        bool
+	}{
+		"cordoned by NVSentinel":     {annotations: record(nil), want: true},
+		"uncordoned since":           {annotations: record(nil), schedulable: true},
+		"a person's cordon":          {},
+		"quarantine by taint only":   {annotations: map[string]string{"quarantineHealthEvent": `[{"checkName":"GpuMemWatch"}]`}},
+		"quarantine ended":           {annotations: record(map[string]string{"quarantineHealthEvent": "[]"})},
+		"cordoned before NVSentinel": {annotations: record(map[string]string{"quarantineHealthEventCordonPreExisting": "True"})},
+		"dry run":                    {annotations: record(map[string]string{"quarantineHealthEventDryRun": "True"})},
+	} {
+		node := &corev1.Node{Spec: corev1.NodeSpec{Unschedulable: !tt.schedulable}}
+		node.Annotations = tt.annotations
+		if got := NVSentinelCordoned(node); got != tt.want {
+			t.Errorf("%s: %v, want %v", name, got, tt.want)
+		}
+	}
+}

@@ -45,8 +45,14 @@ const VERDICT_CONDITIONS = ['Accepted', 'Attached', 'Programmed'] as const
  */
 const TRANSIENT_REASONS = new Set(['Reconciling', 'Pending'])
 
+/** Whether a condition says the policy failed to take effect, rather than that it is still settling. */
+export function isPolicyEffectFailure(condition: any): boolean {
+  return EFFECT_CONDITIONS.includes(condition?.type) && condition?.status === 'False' &&
+    !TRANSIENT_REASONS.has(typeof condition?.reason === 'string' ? condition.reason.trim() : '')
+}
+
 /** A True condition can still be qualified: partial application is not success. */
-const QUALIFIED_SUCCESS_REASONS = new Set(['PartiallyProgrammed'])
+const QUALIFIED_SUCCESS_REASONS = new Set(['PartiallyProgrammed', 'PartiallyValid'])
 
 /** Conditions that mean trouble when True, mirroring the generic ladder's set. */
 const NEGATIVE_CONDITIONS = new Set(['Degraded', 'Warning'])
@@ -57,7 +63,7 @@ const NEGATIVE_CONDITIONS = new Set(['Degraded', 'Warning'])
  * or kind. The label carries the short parts outright; the controllerName is
  * long, so it is appended only when two labels would otherwise collide.
  */
-function ancestorLabel(ancestor: any): string {
+export function ancestorLabel(ancestor: any): string {
   const ref = ancestor?.ancestorRef
   const name = typeof ref?.name === 'string' ? ref.name : ''
   if (!name) return ''
@@ -165,7 +171,8 @@ export function getGatewayPolicyStatus(resource: any): GenericStatus | null {
     if (label) ancestorLabelCounts.set(label, (ancestorLabelCounts.get(label) ?? 0) + 1)
     const conditions = conditionsOf(ancestor)
 
-    const broken = conditions.find(
+    // A real failure wins over one that is still settling, whichever comes first.
+    const broken = conditions.find(isPolicyEffectFailure) ?? conditions.find(
       (c: any) => EFFECT_CONDITIONS.includes(c?.type) && c?.status === 'False',
     )
     if (broken) {

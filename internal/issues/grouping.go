@@ -401,6 +401,7 @@ func foldGroup(members []Issue) Issue {
 			d.Cause = ""
 			d.Action = ""
 			d.ClearRawMessage = true
+			d.RequiredReads, d.Degraded = nil, nil
 			g.Degraded = &d
 		} else if len(g.RequiredReads) > 0 {
 			allDegraded := true
@@ -501,6 +502,26 @@ func foldGroup(members []Issue) Issue {
 	// per-resource RelatedIssues path via a second enrichment over its grouped set.
 	// Precomposed RelatedIssuesFrom callers that skip that enrichment (the GitOps
 	// insights resolver) get rows without the pointer.
+
+	if rep.Kind == "ClusterSummary" && len(members) > 1 && (rep.Reason == "SveltosDeliveryFailed" || rep.Reason == "SveltosDeliveryConflict") {
+		// Summary names in Members identify the delivery objects. Each visible
+		// summary quotes its target before the controller error.
+		var targets []string
+		for _, member := range members {
+			if target, _, ok := strings.Cut(member.Message, ": "); ok {
+				targets = append(targets, target)
+			}
+		}
+		slices.Sort(targets)
+		targets = slices.Compact(targets)
+		if len(targets) > 0 {
+			g.Cause += " Affected clusters: " + strings.Join(targets[:min(3, len(targets))], ", ")
+			if len(targets) > 3 {
+				g.Cause += fmt.Sprintf(" +%d more", len(targets)-3)
+			}
+			g.Cause += "."
+		}
+	}
 
 	// Count is the affected-resource fan-out — the non-subject members under
 	// this subject (the subject is shown separately as the header, not under
@@ -613,7 +634,7 @@ func hasDiagnosis(i Issue) bool {
 }
 
 // betterRepresentative reports whether cand should replace cur as a group's
-// representative: worst severity wins, then newest last_seen, then a fully
+// representative: worst severity wins, then newest known last_seen, then a fully
 // deterministic total order over the identity-bearing fields. The representative
 // donates Source/Reason/Message/crash-context to the grouped row, so the
 // tiebreak must be total — same name with a different kind/group/source must
@@ -622,8 +643,8 @@ func betterRepresentative(cand, cur Issue) bool {
 	if c, r := SeverityRank(cand.Severity), SeverityRank(cur.Severity); c != r {
 		return c > r
 	}
-	if !cand.LastSeen.Equal(cur.LastSeen) {
-		return cand.LastSeen.After(cur.LastSeen)
+	if c, r := knownLastSeen(cand), knownLastSeen(cur); !c.Equal(r) {
+		return c.After(r)
 	}
 	ck := []string{cand.Group, cand.Kind, cand.Namespace, cand.Name, string(cand.Source), cand.Reason, cand.Message}
 	rk := []string{cur.Group, cur.Kind, cur.Namespace, cur.Name, string(cur.Source), cur.Reason, cur.Message}
@@ -633,6 +654,14 @@ func betterRepresentative(cand, cur Issue) bool {
 		}
 	}
 	return false
+}
+
+// knownLastSeen drops a last_seen that is only when Radar read the object.
+func knownLastSeen(i Issue) time.Time {
+	if i.OnsetUnknown {
+		return time.Time{}
+	}
+	return i.LastSeen
 }
 
 func affectedOf(refs []Ref) Affected {
@@ -690,6 +719,10 @@ func issueSortAnchor(i Issue) time.Time {
 func lessIssue(a, b Issue) bool {
 	if a.Severity != b.Severity {
 		return SeverityRank(a.Severity) > SeverityRank(b.Severity)
+	}
+	// A stopped operator can fill the entire result limit with missed refreshes.
+	if (a.Category == issuesapi.CategorySecretRefreshOverdue) != (b.Category == issuesapi.CategorySecretRefreshOverdue) {
+		return b.Category == issuesapi.CategorySecretRefreshOverdue
 	}
 	if issueSourceRank(a.Source) != issueSourceRank(b.Source) {
 		return issueSourceRank(a.Source) > issueSourceRank(b.Source)

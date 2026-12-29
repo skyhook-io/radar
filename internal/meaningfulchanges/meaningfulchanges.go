@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rollouts"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -24,6 +25,7 @@ import (
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 const (
@@ -215,6 +217,7 @@ var (
 	configKinds = []string{"ConfigMap"}
 	specKinds   = []string{
 		"Deployment", "StatefulSet", "DaemonSet", "Rollout", "Service", "Ingress",
+		"Profile", "ClusterProfile", "SveltosCluster",
 		"HorizontalPodAutoscaler", "Application", "Kustomization", "HelmRelease",
 		"GitRepository", "OCIRepository", "HelmRepository",
 		"ResourceQuota", "LimitRange",
@@ -1198,6 +1201,9 @@ var trackedKindGroups = map[string]string{
 	"Application":                    "argoproj.io",
 	"Kustomization":                  "kustomize.toolkit.fluxcd.io",
 	"HelmRelease":                    "helm.toolkit.fluxcd.io",
+	"Profile":                        sveltos.ConfigGroup,
+	"ClusterProfile":                 sveltos.ConfigGroup,
+	"SveltosCluster":                 sveltos.ClusterGroup,
 	"GitRepository":                  "source.toolkit.fluxcd.io",
 	"OCIRepository":                  "source.toolkit.fluxcd.io",
 	"HelmRepository":                 "source.toolkit.fluxcd.io",
@@ -1365,6 +1371,9 @@ func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
 	if e.Reason == timeline.ReasonRunningCodeChanged {
 		return issuesapi.ChangeCategoryRuntimeStatus, runningCodeRankReason
 	}
+	if e.Kind == "ClusterSummary" && resourceid.GroupFromAPIVersion(e.APIVersion) == sveltos.ConfigGroup {
+		return issuesapi.ChangeCategoryRuntimeStatus, "delivery request or status changed"
+	}
 	if hasSpecConfigField(e) {
 		return issuesapi.ChangeCategorySpecConfig, "desired-state or configuration field changed"
 	}
@@ -1385,6 +1394,12 @@ func hasSpecConfigField(e timeline.TimelineEvent) bool {
 	}
 	for _, f := range e.Diff.Fields {
 		p := strings.ToLower(f.Path)
+		if trackedGroup && (e.Kind == "Profile" || e.Kind == "ClusterProfile") && (p == "metadata.annotations."+sveltos.PauseAnnotation || p == "metadata.annotations."+sveltos.RedeployAnnotation) {
+			return true
+		}
+		if trackedGroup && (e.Kind == "SveltosCluster" || e.Kind == "Profile" || e.Kind == "ClusterProfile") && strings.HasPrefix(p, "metadata.labels") {
+			return true
+		}
 		if isNodeEvent(e) && (strings.HasPrefix(p, "metadata.labels") || strings.HasPrefix(p, "metadata.annotations")) {
 			return true
 		}
@@ -1767,6 +1782,14 @@ func canonicalKindWithDiscovery(d *k8s.ResourceDiscovery, kind string) string {
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "profile", "profiles":
+		return "Profile"
+	case "clusterprofile", "clusterprofiles":
+		return "ClusterProfile"
+	case "clustersummary", "clustersummaries":
+		return "ClusterSummary"
+	case "sveltoscluster", "sveltosclusters":
+		return "SveltosCluster"
 	case "cm", "configmap", "configmaps":
 		return "ConfigMap"
 	case "deploy", "deployment", "deployments":
@@ -1955,6 +1978,7 @@ func changeKey(c issuesapi.RecentChange) string {
 }
 
 func truncate(s string, max int) string {
+	s = redaction.BeforeCut(s, max)
 	if len(s) <= max {
 		return s
 	}

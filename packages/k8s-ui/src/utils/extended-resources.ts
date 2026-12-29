@@ -326,21 +326,37 @@ export const BUILTIN_WORKLOAD_GROUPS: Record<string, string> = {
   Pod: '', Deployment: 'apps', StatefulSet: 'apps', DaemonSet: 'apps', ReplicaSet: 'apps', Job: 'batch', CronJob: 'batch',
 }
 
-// Whether a Pod or a workload's Pod template asks for a GPU DCGM Exporter
-// can measure, fractional and shared keys included. The telemetry route reads
-// only built-in kinds, so a CRD reusing one of their Kind names never qualifies.
-export function workloadRequestsDcgmGpu(resource: any): boolean {
+function builtinWorkloadPodSpec(resource: any): any | null {
   const group = BUILTIN_WORKLOAD_GROUPS[resource?.kind]
-  if (group === undefined) return false
+  if (group === undefined) return null
   const apiVersion = resource?.apiVersion
-  if (typeof apiVersion === 'string' && (apiVersion.includes('/') ? apiVersion.slice(0, apiVersion.lastIndexOf('/')) : '') !== group) return false
-  const spec = resource?.kind === 'Pod'
+  if (typeof apiVersion === 'string' && (apiVersion.includes('/') ? apiVersion.slice(0, apiVersion.lastIndexOf('/')) : '') !== group) return null
+  return resource?.kind === 'Pod'
     ? resource.spec
     : resource?.kind === 'CronJob'
       ? resource.spec?.jobTemplate?.spec?.template?.spec
       : resource?.spec?.template?.spec
-  const containers: any[] = [...(spec?.containers || []), ...(spec?.initContainers || [])]
+}
+
+// Whether a Pod or a workload's Pod template asks for a GPU DCGM Exporter
+// can measure, fractional and shared keys included. The telemetry route reads
+// only built-in kinds, so a CRD reusing one of their Kind names never qualifies.
+export function workloadRequestsDcgmGpu(resource: any): boolean {
+  const spec = builtinWorkloadPodSpec(resource)
+  if (!spec) return false
+  const containers: any[] = [...(spec.containers || []), ...(spec.initContainers || [])]
   return containers.some((c) => Object.entries(getEffectiveResources(c?.resources)).some(([key, value]) => isDcgmGpuKey(key) && asCount(value) > 0))
+}
+
+// Whether a built-in Pod or workload template requests any recognized GPU or
+// accelerator extended resource (NVIDIA, AMD, Intel, Neuron, TPU, etc.) or
+// declares DRA resourceClaims.
+export function workloadRequestsAccelerator(resource: any): boolean {
+  const spec = builtinWorkloadPodSpec(resource)
+  if (!spec) return false
+  if (Array.isArray(spec.resourceClaims) && spec.resourceClaims.length > 0) return true
+  const containers: any[] = [...(spec.containers || []), ...(spec.initContainers || [])]
+  return containers.some((c) => Object.entries(getEffectiveResources(c?.resources)).some(([key, value]) => isAcceleratorResourceKey(key) && asCount(value) > 0))
 }
 
 // NVIDIA node labels (GPU Feature Discovery / GPU Operator, GKE) that outlive

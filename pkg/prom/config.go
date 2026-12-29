@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
+	"github.com/skyhook-io/radar/pkg/urlutil"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -21,7 +21,7 @@ var ErrHeadersRequireURL = errors.New("Prometheus headers are configured but no 
 // discovery: headers present, URL absent. Every surface that can run
 // discovery applies this one rule.
 func HeadersRequireURL(manualURL string, headers map[string]string) bool {
-	return strings.TrimSpace(manualURL) == "" && len(headers) > 0
+	return urlutil.CredentialsRequireURL(manualURL, len(headers) > 0)
 }
 
 func ValidateHeaders(headers map[string]string) error {

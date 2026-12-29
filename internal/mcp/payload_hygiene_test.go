@@ -20,8 +20,8 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/timeline"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/logs"
 )
 
 type querySpyEventStore struct {
@@ -302,7 +302,7 @@ func TestPodLogEntryMarshalJSON(t *testing.T) {
 			Pod:       "api-0",
 			Container: "app",
 			RawLines:  1,
-			Logs:      aicontext.FilteredLogs{Lines: []string{"ERROR boom"}, TotalLines: 1, MatchedLines: 1},
+			Logs:      logs.FilteredLogs{Lines: []string{"ERROR boom"}, TotalLines: 1, MatchedLines: 1},
 		}
 		raw, err := json.Marshal(entry)
 		if err != nil {

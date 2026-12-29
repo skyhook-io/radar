@@ -2,10 +2,12 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,8 +25,14 @@ func userTokenMode(t *testing.T) {
 
 func serveUserToken(t *testing.T, reviewer func(context.Context, string) (*User, error), user, groups, token string) (*httptest.ResponseRecorder, *User) {
 	t.Helper()
+	return serveUserTokenWith(t, false, reviewer, user, groups, token)
+}
+
+func serveUserTokenWith(t *testing.T, viaProxy bool, reviewer func(context.Context, string) (*User, error), user, groups, token string) (*httptest.ResponseRecorder, *User) {
+	t.Helper()
 	cfg := proxyConfig()
 	cfg.TokenReviewer = reviewer
+	cfg.TokenReviewViaProxy = viaProxy
 	var got *User
 	handler := cloud.AuthenticatedTunnelHandler(Authenticate(cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = UserFromContext(r.Context())
@@ -106,6 +114,33 @@ func TestUserToken_ReviewOutageIs503(t *testing.T) {
 	rec, got := serveUserToken(t, reviewerFor("oidc:alice@example.com"), "oidc:alice@example.com", "radar:owner", "flaky-token")
 	if rec.Code != http.StatusServiceUnavailable || got != nil {
 		t.Fatalf("status = %d, want 503 so the person isn't sent to sign in again", rec.Code)
+	}
+}
+
+// With a user-token server set, the token never reaches the API server, so
+// the errors about it name the proxy instead.
+func TestUserToken_ErrorsNameTheProxyWhenOneIsSet(t *testing.T) {
+	userTokenMode(t)
+	for _, tc := range []struct {
+		token, group, reason string
+	}{
+		{"expired-token", "", "token_rejected"},
+		{"flaky-token", "", "token_review_unavailable"},
+		{"good-token", "system:masters", "token_reserved_group"},
+	} {
+		for _, viaProxy := range []bool{false, true} {
+			rec, _ := serveUserTokenWith(t, viaProxy, reviewerFor("oidc:alice@example.com", tc.group), "oidc:alice@example.com", "radar:owner", tc.token)
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if body["reason"] != tc.reason {
+				t.Fatalf("%s via proxy %t: reason = %q", tc.token, viaProxy, body["reason"])
+			}
+			if names := strings.Contains(body["error"], "OIDC proxy"); names != viaProxy {
+				t.Errorf("%s via proxy %t: error %q names the proxy = %t", tc.reason, viaProxy, body["error"], names)
+			}
+		}
 	}
 }
 

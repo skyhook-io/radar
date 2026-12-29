@@ -8,8 +8,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	authv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
@@ -18,6 +23,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
@@ -1312,5 +1318,228 @@ func TestMountedD4NodeCordonUncordonAndLegacyParity(t *testing.T) {
 	mu.Unlock()
 	if legacyGets != 0 || len(*calls)-beforeLegacy != 2 {
 		t.Fatalf("legacy node routes issued gets=%d totalCalls=%d, want 0/2", legacyGets, len(*calls)-beforeLegacy)
+	}
+}
+
+func TestMountedD4JobSuspendResume(t *testing.T) {
+	const path = "/apis/batch/v1/namespaces/shop/jobs/import"
+	job := resourceActionFluxObject("batch/v1", "Job", "shop", "import", "uid-job", "10", nil)
+	stub := newMountedFluxStub(t, nil, map[string]map[string]any{path: job})
+	stub.server.listenAddress = "0.0.0.0"
+	cache := k8s.GetDynamicResourceCache()
+	cache.DiscoverAllCRDs()
+	waitFor(t, 5*time.Second, func() bool { return cache.GetDiscoveryStatus() == k8score.CRDDiscoveryComplete })
+	target := pkgactions.TargetRef{Namespace: "shop", Name: "import"}
+	for _, tc := range []struct {
+		verb, effect string
+		want         bool
+	}{
+		{"suspend", "unfinished work", true},
+		{"resume", "deadline", false},
+	} {
+		base := "/api/resource-actions/batch/Job/" + tc.verb
+		req := pkgactions.PreviewRequest{Target: target}
+		rec := doD4Request(t, stub.server.router, http.MethodPost, base+"/preview", req, nil)
+		if rec.Code != 200 {
+			t.Fatalf("%s preview = %d: %s", tc.verb, rec.Code, rec.Body.String())
+		}
+		var prev pkgactions.PreviewResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(prev.Summary, tc.effect) || !strings.Contains(prev.Summary, "Pods") || len(prev.Changes) != 1 {
+			t.Fatalf("preview = %+v", prev)
+		}
+		if delta := prev.Changes[0].Deltas[0]; delta.Path != "/spec/suspend" || delta.Before != !tc.want || delta.After != tc.want {
+			t.Fatalf("delta = %+v", delta)
+		}
+		rec = doD4Request(t, stub.server.router, http.MethodPost, base+"/execute", pkgactions.ExecuteRequest{
+			Target: target, ExecutionID: "job-" + tc.verb, FromPreview: &prev.FromPreview,
+		}, nil)
+		if rec.Code != 200 || job["spec"].(map[string]any)["suspend"] != tc.want {
+			t.Fatalf("%s execute = %d: %s", tc.verb, rec.Code, rec.Body.String())
+		}
+		rec = doD4Request(t, stub.server.router, http.MethodPost, base+"/preview", req, nil)
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"changes":[]`) {
+			t.Fatalf("noop = %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestMountedD4JobGuards(t *testing.T) {
+	const path = "/apis/batch/v1/namespaces/shop/jobs/import"
+	target := pkgactions.TargetRef{Namespace: "shop", Name: "import"}
+	job := &unstructured.Unstructured{Object: resourceActionFluxObject("batch/v1", "Job", "shop", "import", "uid-job", "10", map[string]any{"suspend": false, "managedBy": "kubernetes.io/job-controller"})}
+	stub := newMountedFluxStub(t, nil, map[string]map[string]any{path: job.Object})
+	cache := k8s.GetDynamicResourceCache()
+	cache.DiscoverAllCRDs()
+	waitFor(t, 5*time.Second, func() bool { return cache.GetDiscoveryStatus() == k8score.CRDDiscoveryComplete })
+	const base = "/api/resource-actions/batch/Job/"
+	preview := func(verb string) *httptest.ResponseRecorder {
+		return doD4Request(t, stub.server.router, http.MethodPost, base+verb+"/preview", pkgactions.PreviewRequest{Target: target}, nil)
+	}
+	rec := preview("suspend")
+	var prev pkgactions.PreviewResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil || rec.Code != 200 {
+		t.Fatalf("preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := prev.Facts["gitops"]; !ok {
+		t.Fatal("missing GitOps fact")
+	}
+	execute := func() *httptest.ResponseRecorder {
+		return doD4Request(t, stub.server.router, http.MethodPost, base+"suspend/execute", pkgactions.ExecuteRequest{Target: target, ExecutionID: "exec-job-stale", FromPreview: &prev.FromPreview}, nil)
+	}
+	for _, tc := range []struct{ name, field, value string }{
+		{"finished", "status", `{"conditions":[{"type":"Complete","status":"True"}]}`},
+		{"failed", "status", `{"conditions":[{"type":"Failed","status":"True"}]}`},
+		{"failing", "status", `{"conditions":[{"type":"FailureTarget","status":"True"}]}`},
+		{"finishing", "status", `{"conditions":[{"type":"SuccessCriteriaMet","status":"True"}]}`},
+		{"deleting", "metadata", `{"deletionTimestamp":"2026-01-01T00:00:00Z"}`},
+		{"queued", "metadata", `{"labels":{"kueue.x-k8s.io/queue-name":"ml"}}`},
+		{"prebuilt", "metadata", `{"annotations":{"kueue.x-k8s.io/prebuilt-workload-name":"training"}}`},
+		{"JobSet", "metadata", `{"ownerReferences":[{"controller":true,"kind":"JobSet","apiVersion":"jobset.x-k8s.io/v1alpha2"}]}`},
+		{"Workflow", "metadata", `{"ownerReferences":[{"controller":true,"kind":"Workflow","apiVersion":"argoproj.io/v1alpha1"}]}`},
+		{"collision", "metadata", `{"ownerReferences":[{"controller":true,"kind":"CronJob","apiVersion":"other.io/v1"}]}`},
+		{"external", "spec", `{"managedBy":"example.org/controller"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			updated := job.DeepCopy()
+			values, _ := updated.Object[tc.field].(map[string]any)
+			if err := json.Unmarshal([]byte(tc.value), &values); err != nil {
+				t.Fatal(err)
+			}
+			updated.Object[tc.field] = values
+			stub.objects[path] = updated.Object
+			for _, resp := range []*httptest.ResponseRecorder{preview("suspend"), preview("resume"), execute()} {
+				assertD4ErrorResponse(t, resp, 422, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
+			}
+		})
+	}
+	updated := job.DeepCopy()
+	updated.Object["metadata"].(map[string]any)["ownerReferences"] = []any{map[string]any{"controller": true, "kind": "CronJob", "apiVersion": "batch/v1", "uid": "uid-cron"}}
+	stub.objects[path] = updated.Object
+	if rec := preview("suspend"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Forbid") || !strings.Contains(rec.Body.String(), "Replace") {
+		t.Fatalf("CronJob run: %s", rec.Body.String())
+	}
+	assertD4ErrorResponse(t, execute(), 409, pkgactions.ErrCodePreviewMismatch, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched)
+	for _, call := range *stub.calls {
+		if call.Method == http.MethodPatch {
+			t.Fatalf("unexpected patch: %+v", call)
+		}
+	}
+}
+
+func TestMountedD4JobWithUnlabelledKueueWorkload(t *testing.T) {
+	job := &unstructured.Unstructured{Object: resourceActionFluxObject("batch/v1", "Job", "shop", "import", "uid-job", "10", map[string]any{"suspend": true})}
+	gvr := schema.GroupVersionResource{Group: kueueGroup, Version: "v1beta2", Resource: "workloads"}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "WorkloadList"}, job, admissionWorkload(job, "owned"))
+	s := setupMountedD4TestServer(t, Config{}, nil, dyn, kueueTestAPIResources())
+	cache := k8s.GetDynamicResourceCache()
+	cache.DiscoverAllCRDs()
+	waitFor(t, 5*time.Second, func() bool { return cache.GetDiscoveryStatus() == k8score.CRDDiscoveryComplete })
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/Job/resume/preview", `{"target":{"namespace":"shop","name":"import"}}`, nil)
+	assertD4ErrorResponse(t, rec, 422, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
+}
+
+func TestMountedD4JobQueueAccess(t *testing.T) {
+	s, _ := setupInProcessK8sStubWithResources(t, kueueTestAPIResources(), func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/workloads") {
+			_, _ = io.WriteString(w, `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"WorkloadList","items":[]}`)
+			return
+		}
+		if r.URL.Path != "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
+			http.NotFound(w, r)
+			return
+		}
+		var review authv1.SelfSubjectAccessReview
+		_ = json.NewDecoder(r.Body).Decode(&review)
+		review.Status.Allowed = true
+		_ = json.NewEncoder(w).Encode(review)
+	})
+	s.permCache = auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	cache := k8s.GetDynamicResourceCache()
+	cache.DiscoverAllCRDs()
+	waitFor(t, 5*time.Second, func() bool { return cache.GetDiscoveryStatus() == k8score.CRDDiscoveryComplete })
+	job := &unstructured.Unstructured{Object: resourceActionFluxObject("batch/v1", "Job", "shop", "import", "uid-job", "10", nil)}
+	for _, tc := range []struct {
+		access string
+		status int
+		retry  pkgactions.RetryPolicy
+	}{
+		{"allowed", 200, pkgactions.RetryNone},
+		{"denied", 403, pkgactions.RetryNone},
+		{"unknown", 503, pkgactions.RetryLater},
+	} {
+		user := &auth.User{Username: tc.access}
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"shop"}}
+		if tc.access != "unknown" {
+			perms.SetCanI("list", kueueGroup, "workloads", "shop", tc.access == "allowed")
+		}
+		s.seedUserPerms(user.Username, nil, perms)
+		rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/Job/resume/access", `{"target":{"namespace":"shop","name":"import"}}`, user)
+		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"access":"`+tc.access+`"}` {
+			t.Fatalf("want %s, got %d: %s", tc.access, rec.Code, rec.Body.String())
+		}
+		if tc.access == "allowed" {
+			continue
+		}
+		r := requestWithUser(http.MethodPost, "/", user)
+		err, ok := s.checkJobQueue(r, job).(*resourceactions.Error)
+		if !ok || err.Status != tc.status || err.Retry != tc.retry {
+			t.Fatalf("%s: got %+v, want %d with retry %s", tc.access, err, tc.status, tc.retry)
+		}
+	}
+}
+
+func TestMountedD4JobQueueDeniedToRadar(t *testing.T) {
+	s, _ := setupInProcessK8sStubWithResources(t, kueueTestAPIResources(), func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews"):
+			var review authv1.SelfSubjectAccessReview
+			_ = json.NewDecoder(r.Body).Decode(&review)
+			review.Status.Allowed = review.Spec.ResourceAttributes.Resource == "jobs"
+			_ = json.NewEncoder(w).Encode(review)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs/import"):
+			_ = json.NewEncoder(w).Encode(resourceActionFluxObject("batch/v1", "Job", "shop", "import", "uid-job", "10", nil))
+		default:
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","code":403}`)
+		}
+	})
+	cache := k8s.GetDynamicResourceCache()
+	cache.DiscoverAllCRDs()
+	waitFor(t, 5*time.Second, func() bool { return cache.GetDiscoveryStatus() == k8score.CRDDiscoveryComplete })
+	s.permCache = auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"shop"}}
+	perms.SetCanI("list", kueueGroup, "workloads", "shop", true)
+	s.seedUserPerms("operator", nil, perms)
+	for _, user := range []*auth.User{nil, {Username: "operator"}} {
+		const base = "/api/resource-actions/batch/Job/suspend/"
+		const body = `{"target":{"namespace":"shop","name":"import"}}`
+		rec := doD4Request(t, s.router, http.MethodPost, base+"access", body, user)
+		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"access":"denied"}` {
+			t.Fatalf("access = %d: %s", rec.Code, rec.Body.String())
+		}
+		rec = doD4Request(t, s.router, http.MethodPost, base+"preview", body, user)
+		assertD4ErrorResponse(t, rec, 403, pkgactions.ErrCodeForbidden, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
+	}
+}
+
+func TestMountedD4JobReadOnly(t *testing.T) {
+	s, _ := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
+		var review authv1.SelfSubjectAccessReview
+		_ = json.NewDecoder(r.Body).Decode(&review)
+		a := review.Spec.ResourceAttributes
+		if a == nil || a.Group != "batch" || a.Resource != "jobs" || a.Namespace != "shop" || a.Name != "import" || (a.Verb != "get" && a.Verb != "patch") {
+			t.Fatalf("unexpected access check: %+v", a)
+		}
+		review.Status.Allowed = a.Verb == "get"
+		_ = json.NewEncoder(w).Encode(review)
+	})
+	for _, verb := range []string{"suspend", "resume"} {
+		rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/Job/"+verb+"/access", `{"target":{"namespace":"shop","name":"import"}}`, nil)
+		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"access":"denied"}` {
+			t.Fatalf("access = %d: %s", rec.Code, rec.Body.String())
+		}
 	}
 }

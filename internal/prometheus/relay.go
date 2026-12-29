@@ -297,8 +297,10 @@ func BindTransport(lifetime context.Context, t prom.Transport) prom.Transport {
 	return memberTransport{Transport: t, lifetime: lifetime}
 }
 
-// status returns the relay's source with its latest health.
-func (st *relayState) status(lifetime context.Context) prom.MetricsSource {
+// status returns the relay's source with its latest health. When probe is true,
+// an unavailable relay queues a background health probe; passive readers pass
+// probe=false to inspect cached health without starting network traffic.
+func (st *relayState) status(lifetime context.Context, probe bool) prom.MetricsSource {
 	st.mu.Lock()
 	src := st.source
 	st.mu.Unlock()
@@ -310,7 +312,7 @@ func (st *relayState) status(lifetime context.Context) prom.MetricsSource {
 	if st.cfg.Health != nil {
 		src.Unavailable, src.Error = st.cfg.Health()
 	}
-	if src.Unavailable {
+	if src.Unavailable && probe {
 		st.probeHealth(lifetime)
 	}
 	return src

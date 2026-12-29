@@ -23,10 +23,115 @@ export function coverageIsLowerBound(
 export function humanizeCode(code: string): string {
   const words = code
     .replaceAll("_", " ")
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .trim();
   if (!words) return "Capacity signal";
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`
-    .replaceAll("Nodeclass", "NodeClass")
-    .replaceAll("Node Class", "NodeClass")
-    .replaceAll("Node Pool", "NodePool");
+    .replace(/\bNodeclass\b/gi, "NodeClass")
+    .replace(/\bNode Class\b/gi, "NodeClass")
+    .replace(/\bNodepool\b/gi, "NodePool")
+    .replace(/\bNode Pool\b/gi, "NodePool")
+    .replace(/\bNodeclaim\b/gi, "NodeClaim")
+    .replace(/\bNode Claim\b/gi, "NodeClaim")
+    .replace(/\bVcpu\b/gi, "vCPU")
+    .replace(/\bCpu\b/gi, "CPU")
+    .replace(/\bGpu\b/gi, "GPU");
+}
+
+export function resourceLabel(resource: string): string {
+  if (resource === "cpu") return "CPU";
+  if (resource === "memory") return "Memory";
+  if (resource === "ephemeral-storage") return "Ephemeral storage";
+  if (resource === "nvidia.com/gpu") return "GPU";
+  if (resource === "pods") return "Pods";
+  if (resource === "nodes") return "Nodes";
+  return resource;
+}
+
+export function activityReasonLabel(code: string): string {
+  if (code === "draining_failed") return "Still draining";
+  return humanizeCode(code);
+}
+
+const CAPACITY_PREDICATE_LABELS: Record<string, string> = {
+  nodePoolReady: "NodePool readiness",
+  "nodePool.readiness": "NodePool readiness",
+  nodeClassReady: "NodeClass readiness",
+  "nodeClass.readiness": "NodeClass readiness",
+  "nodePool.taints": "NodePool taints",
+  "nodePool.limits": "NodePool limits",
+  permanentTaint: "Permanent taint",
+  staticCapacity: "Static capacity",
+  requiredNodeAffinity: "Required node affinity",
+  "requiredNodeAffinity.matchFields": "Required node affinity (matchFields)",
+  selectorRequirement: "Node selector requirement",
+  configuredLimit: "Configured limit",
+  "toleration.operator": "Toleration operator",
+  interPodAffinity: "Inter-pod affinity",
+  interPodAntiAffinity: "Inter-pod anti-affinity",
+  topologySpreadConstraints: "Topology spread constraints",
+  persistentVolumeTopology: "Persistent volume topology",
+  hostPort: "Host port",
+  runtimeClass: "RuntimeClass",
+  schedulerName: "Scheduler name",
+  dynamicResourceAllocation: "Dynamic resource allocation",
+};
+
+export function humanizeCapacityPredicate(predicate: string): string {
+  const exact = CAPACITY_PREDICATE_LABELS[predicate];
+  if (exact) return exact;
+
+  const limitShape = /^nodePool\.limits\.(.+)\.capacityShape$/.exec(predicate);
+  if (limitShape) {
+    return `NodePool ${resourceLabel(limitShape[1])} limit (capacity shape)`;
+  }
+
+  const reqMinValues = /^nodePool\.requirements\.(.+)\.minValues$/.exec(
+    predicate,
+  );
+  if (reqMinValues) {
+    return `NodePool requirement minValues (${reqMinValues[1]})`;
+  }
+
+  if (predicate.startsWith("providerOfferings.")) {
+    return `Provider offerings (${predicate.slice("providerOfferings.".length)})`;
+  }
+  if (predicate.startsWith("providerResource.")) {
+    return `Provider resource (${predicate.slice("providerResource.".length)})`;
+  }
+  if (predicate.startsWith("nodeSelector.operator.")) {
+    return `Node selector operator (${predicate.slice("nodeSelector.operator.".length)})`;
+  }
+  if (predicate.startsWith("instanceShape.")) {
+    return "No observed node shape fits";
+  }
+
+  const dotIndex = predicate.indexOf(".");
+  if (dotIndex > 0) {
+    const head = humanizeCode(predicate.slice(0, dotIndex));
+    const tail = predicate.slice(dotIndex + 1);
+    return `${head} (${tail})`;
+  }
+  return humanizeCode(predicate);
+}
+
+export function activityCursorGapMessage(
+  cursorStatus: string,
+  gapReason?: string,
+): string {
+  if (
+    cursorStatus === "evicted" ||
+    gapReason === "timeline_cursor_evicted" ||
+    gapReason === "evicted"
+  ) {
+    return "Earlier activity is no longer retained.";
+  }
+  if (
+    cursorStatus === "epoch_changed" ||
+    gapReason === "timeline_epoch_changed" ||
+    gapReason === "epoch_changed"
+  ) {
+    return "Radar restarted or reconnected, so this page can't continue from where you were.";
+  }
+  return "Radar's activity window changed, so this page can't continue from where you were.";
 }

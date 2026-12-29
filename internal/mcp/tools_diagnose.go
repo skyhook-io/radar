@@ -35,6 +35,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/karpenter"
+	radarlogs "github.com/skyhook-io/radar/pkg/logs"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/probe"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
@@ -46,10 +47,10 @@ import (
 // endpoints. Workloads resolve to a pod set for log fan-out; GitOps reconcilers
 // take a no-pods status path.
 type diagnoseCommonInput struct {
-	Kind      string `json:"kind" jsonschema:"pod/deployment/statefulset/daemonset/Argo Rollout: logs, events and startup blockers; Job/JobSet/RayJob/Kueue Workload: cached context, related Issues and resource events only; OpenTelemetryCollector/Canary: reconciliation and owned workloads (Canary also shows target); application/kustomization/Flux HelmRelease: sync/health and failure cause; KafkaConnector/KafkaConnect: cached operator evidence; service/ingress/httproute/grpcroute/gateway: network path"`
+	Kind      string `json:"kind" jsonschema:"pod/deployment/statefulset/daemonset/Argo Rollout: logs, events and startup blockers; Job/JobSet/RayJob/Kueue Workload: cached context, related Issues and resource events only; OpenTelemetryCollector/Canary: reconciliation and owned workloads (Canary also shows target); application/kustomization/Flux HelmRelease: sync/health and failure cause; KafkaConnector/KafkaConnect: cached operator evidence; service/ingress/httproute/grpcroute/gateway: network path; Sveltos delivery: Profile/ClusterProfile/ClusterSummary/SveltosCluster or CAPI Cluster"`
 	Group     string `json:"group,omitempty" jsonschema:"target API group; set for CRDs or kind collisions (argoproj.io for Rollout); built-ins are inferred"`
 	Probe     bool   `json:"probe,omitempty" jsonschema:"active reachability test for network entry kinds: when true, augment the static trace with DNS/TCP/TLS/HTTP probes as applicable. Explicitly non-HTTP Service ports stop at TCP; Radar does not send them an unrelated HTTP request. Uses direct TCP when Radar is in-cluster, K8s API server proxy from a laptop - the same call works either way. Probes can escalate the static verdict when failures are unanimous on a hop, but never soften broken or unknown. Probe failures attributable to the vantage (e.g. NetworkPolicy blocking Radar's path) can produce false-positive escalations; the per-hop chip carries the granular signal. Costs 0-3s wall time. No effect for non-network kinds."`
-	Namespace string `json:"namespace" jsonschema:"resource namespace"`
+	Namespace string `json:"namespace" jsonschema:"resource namespace (empty for cluster-scoped kinds)"`
 	Name      string `json:"name" jsonschema:"resource name"`
 	Container string `json:"container,omitempty" jsonschema:"for targets that collect logs only: container name; defaults to all containers; diagnose a child to choose its own container"`
 	TailLines int    `json:"tail_lines,omitempty" jsonschema:"for targets that collect logs only: lines per Pod/container per stream; default 100, max 1000"`
@@ -324,6 +325,11 @@ func podTotalRestarts(p *corev1.Pod) int32 {
 }
 
 func handleDiagnose(ctx context.Context, _ *mcp.CallToolRequest, input diagnoseInput) (*mcp.CallToolResult, any, error) {
+	if call, ok, err := sveltosDiagnosis(ctx, input); err != nil {
+		return nil, nil, err
+	} else if ok {
+		return readMCPResource(ctx, call, resourcecontext.TierDiagnostic)
+	}
 	if input.Namespace == "" {
 		return nil, nil, fmt.Errorf("namespace is required")
 	}
@@ -383,7 +389,7 @@ func handleDiagnose(ctx context.Context, _ *mcp.CallToolRequest, input diagnoseI
 func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *ownership.Observation) (*diagnoseResponse, error) {
 	kindNorm := normalizeDiagnoseKind(input.Kind)
 	if kindNorm == "" {
-		return nil, fmt.Errorf("invalid kind %q: must be pod, deployment, statefulset, daemonset, Argo Rollout, Job, JobSet, RayJob, Kueue Workload, OpenTelemetryCollector, Canary, application, kustomization, Flux HelmRelease, Strimzi KafkaConnector or KafkaConnect, or a network entry kind (service, ingress, httproute, grpcroute, gateway)", input.Kind)
+		return nil, fmt.Errorf("invalid kind %q: must be pod, deployment, statefulset, daemonset, Argo Rollout, Job, JobSet, RayJob, Kueue Workload, OpenTelemetryCollector, Canary, application, kustomization, Flux HelmRelease, Strimzi KafkaConnector or KafkaConnect, Sveltos Profile, ClusterProfile, ClusterSummary or managed cluster, or a network entry kind (service, ingress, httproute, grpcroute, gateway)", input.Kind)
 	}
 	expectedGroup := workloadDiagnoseGroup(kindNorm)
 	if input.Group != "" && !strings.EqualFold(input.Group, expectedGroup) {
@@ -996,8 +1002,14 @@ func dnsConfigSignalsForPodSpec(name string, spec corev1.PodSpec) []string {
 
 func logEntriesContainDNSSymptoms(entries []podLogEntry) bool {
 	for _, e := range entries {
+		if e.analyzed {
+			if e.hasDNSSymptom || textContainsDNSSymptom(e.Error) {
+				return true
+			}
+			continue
+		}
 		for _, line := range e.Logs.Lines {
-			if textContainsDNSSymptom(line) {
+			if radarlogs.LineHasDNSSymptom(line, !e.Logs.Fallback) {
 				return true
 			}
 		}
@@ -1009,13 +1021,7 @@ func logEntriesContainDNSSymptoms(entries []podLogEntry) bool {
 }
 
 func textContainsDNSSymptom(text string) bool {
-	low := strings.ToLower(text)
-	return strings.Contains(low, "no such host") ||
-		strings.Contains(low, "nxdomain") ||
-		strings.Contains(low, "temporary failure in name resolution") ||
-		strings.Contains(low, "name or service not known") ||
-		strings.Contains(low, "server misbehaving") ||
-		strings.Contains(low, "lookup ") && strings.Contains(low, ".svc")
+	return radarlogs.TextHasDNSSymptom(text)
 }
 
 // startupBlockersAndProvisioning runs the pre-Running detectors over the
@@ -1062,9 +1068,10 @@ func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCach
 			continue
 		}
 		if len(p.RequiredReads) > 0 {
-			switch issues.ViewEvidence(p.RequiredReads, p.Degraded, p.ExpectedWhenVerified, canReadEvidence, false) {
+			view, degraded := issues.ResolveEvidence(p.RequiredReads, p.Degraded, p.ExpectedWhenVerified, canReadEvidence, false)
+			switch view {
 			case issues.EvidenceDegraded:
-				p.Message, p.Cause, p.Action = p.Degraded.Message, p.Degraded.Cause, p.Degraded.Action
+				p.Message, p.Cause, p.Action = degraded.Message, degraded.Cause, degraded.Action
 				p.KarpenterPoolProvisioning = nil
 			case issues.EvidenceWithheld, issues.EvidenceExpected:
 				continue

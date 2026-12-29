@@ -15,6 +15,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
+	"github.com/skyhook-io/radar/pkg/argoapi"
 )
 
 const serverLabelSelector = "app.kubernetes.io/name=argocd-server"
@@ -122,6 +123,9 @@ func resolveTargetPort(p *corev1.ServicePort) int {
 //     https then http on the forwarded port (argocd-server serves both on one
 //     port via cmux).
 func (m *Manager) discover(ctx context.Context, snap probeSnapshot) (string, activeForward, error) {
+	if argoapi.TokenRequiresURL(snap.manualURL, snap.token) {
+		return "", nil, ErrTokenRequiresURL
+	}
 	// The client is captured in the snapshot, NOT read live — so a context
 	// switch that swaps the live client mid-probe can't redirect this token's
 	// discovery at a different cluster's argocd-server.

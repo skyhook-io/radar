@@ -13,7 +13,7 @@ User → [Auth Layer] → Radar Backend → K8s API (as user, via impersonation)
 1. **Authentication** identifies the user (proxy headers or OIDC login)
 2. **Reads** are filtered by namespace — Radar discovers which namespaces the user can access via `SubjectAccessReview` and only returns resources from those namespaces. Cluster-scoped resources (Nodes, PersistentVolumes, StorageClasses, ClusterRoles when `rbac.viewRBAC` is on, cluster-scoped CRDs, etc.) have no namespace to filter on, so they are gated per-kind via `SubjectAccessReview`: a user sees them only if their own RBAC permits listing that kind. Cluster-wide pod visibility does **not** imply Node/PV visibility — each cluster-scoped read goes through its own check.
 3. **Writes** use K8s impersonation — Radar makes the K8s API call as the authenticated user, so K8s RBAC decides whether it's allowed
-4. **UI adapts** — capability checks run per-user, so buttons (exec, restart, scale, Helm) only appear if the user has permission
+4. **UI adapts** — capability checks run per-user, so buttons (exec, restart, scale, Helm) only appear if the user has permission. Radar normally caches capability checks for a minute. If a check fails or Kubernetes reports an evaluation error without an explicit decision, Radar caches the incomplete result for five seconds and the UI retries with backoff. An explicit allow or deny still stands.
 
 Radar doesn't have its own role/permission system. It delegates everything to K8s RBAC, which means permissions are managed with standard K8s tooling (`kubectl`, Terraform, GitOps, etc.).
 
@@ -26,16 +26,20 @@ This is a deliberate tradeoff that follows from how Radar reads the cluster. Rat
 These kinds are gated more tightly, per-resource-kind, because the shared cache can hold data the user's own RBAC wouldn't grant:
 
 - **Secrets** (and Secret-derived data such as TLS certificate metadata) — shown only if the user can list Secrets in that namespace.
+  [Sveltos destinations](integrations.md#which-cluster-a-registration-points-to) are an exception.
+  Namespace visibility lets you see connection facts and lookup results without Secret access.
+  Registration editors can probe Secret names and keys in the same namespace, including whether a Secret has multiple keys. Radar uses its own Secret permissions.
 - **Roles, RoleBindings and LimitRanges** — lists, detail pages, counts, search and MCP reads require the caller’s exact permission on that kind in the namespace (`list` for inventories, `get` for a single object).
 - **Trivy Operator reports** (the `aquasecurity.github.io` group: VulnerabilityReports, ExposedSecretReports, ConfigAuditReports, SbomReports and the rest): shown only if the user can list that report kind in that namespace, and across all namespaces at once only with a cluster-wide grant. An ExposedSecretReport holds the secret Trivy found in an image, so reports are treated like Secrets in lists, detail pages, counts, search and the MCP tools.
 - **MetalLB BGPPeers** (`metallb.io`) — a peer can hold its BGP session password inline, so lists, detail pages, counts, search and MCP reads require the caller's exact permission on BGPPeers in the namespace, as for Roles. Calico's BGPPeer, in another API group, uses namespace visibility.
 - **kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates** (`api.kagent.dev`) — their specs can hold inline credentials in request headers or runtime environment values, so lists, detail pages, counts, search, AI context, MCP reads and their Issues require the caller's exact permission on that kind in the namespace, as for Roles; they are never drawn in topology. kagent's other kinds use namespace visibility.
 - **External Secrets Fakes, GeneratorStates, ClusterGenerators and Webhooks** (`generators.external-secrets.io`), **Logging operator Outputs, ClusterOutputs, SyslogNGOutputs and SyslogNGClusterOutputs** (`logging.banzaicloud.io`) and **ClickHouse installations, installation templates and operator configurations** (`clickhouse.altinity.com`): a Fake returns its literal values, a GeneratorState stores what a generator produced, a Webhook can send literal credentials in its request headers, a ClusterGenerator can embed any of them, logging outputs take literal credential values and ClickHouse takes plaintext user passwords, so lists, detail pages, counts, search, AI context, MCP reads and their Issues require the caller's exact permission on that kind in the namespace, as for Roles; they are never drawn in topology. The other kinds in these groups use namespace visibility.
+- **Sveltos ClusterReports** (`config.projectsveltos.io`) can include Secret values in dry-run diffs. You need `list` on ClusterReports to browse them and `get` to open one in the report’s namespace.
 - **Cluster-scoped resources** (Nodes, PersistentVolumes, ClusterRoles, cluster-scoped CRDs, etc.) — shown only if the user's RBAC permits listing that kind.
 
 Issues follow the same rule: you see an issue only if you could open its resource. A namespaced resource needs namespace access, the tightly gated namespaced kinds above also need exact kind access, and a cluster-scoped resource needs list on its kind. A cluster-scoped resource's issues are composed across namespaces, so a Node's issues can draw on Pods anywhere, but only rows from namespaces you can access feed them: another namespace's Pods never appear among its members or in its blast radius. Issues roll up to a resource's owner, such as a Pod's Deployment, only if you could open the owner; otherwise the issue stays on the resource. A finding drawn from a Secret's history reaches you without that history if you can't read the Secret: a Pod still running with environment values from a Secret that changed is flagged, with the restart it needs, but not which Secret or keys changed, or when. A finding that something your resource names does not exist (an Ingress's TLS Secret or IngressClass, a PVC's StorageClass, a RoleBinding's ClusterRole) is shown with namespace access: it says only that a name you can already read is missing, and Kubernetes reports a missing StorageClass in the PVC's events too. The Home dashboard's problem list and the MCP tools follow the same rules. The per-resource Issues view says when something was withheld, rather than showing an empty list as "none".
 
-Search uses the same exact list permissions as resource reads for Secrets, Roles, RoleBindings, LimitRanges, Trivy reports, MetalLB BGPPeers, kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates, External Secrets Fakes, GeneratorStates, ClusterGenerators and Webhooks, Logging operator Outputs, ClusterOutputs, SyslogNGOutputs and SyslogNGClusterOutputs, and ClickHouse installations, installation templates and operator configurations. Ordinary namespaced kinds, including ServiceAccounts, NetworkPolicies, ResourceQuotas and dynamic CRDs, use namespace visibility, as resource lists do. Sensitive-kind checks try a cluster-wide SAR first and fan out over visible namespaces only after a denial. Your own access is the scope of a search, so its coverage response reports a denial only for a kind or namespace the query names, keeping caller denial, failed permission checks and collector limitations apart; see [Search coverage](mcp.md#search-coverage-and-cel-object-filters).
+Search uses the same exact list permissions as resource reads for Secrets, Roles, RoleBindings, LimitRanges, Trivy reports, Sveltos ClusterReports, MetalLB BGPPeers, kagent RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates, External Secrets Fakes, GeneratorStates, ClusterGenerators and Webhooks, Logging operator Outputs, ClusterOutputs, SyslogNGOutputs and SyslogNGClusterOutputs, and ClickHouse installations, installation templates and operator configurations. Ordinary namespaced kinds, including ServiceAccounts, NetworkPolicies, ResourceQuotas and dynamic CRDs, use namespace visibility, as resource lists do. Sensitive-kind checks try a cluster-wide SAR first and fan out over visible namespaces only after a denial. Your own access is the scope of a search, so its coverage response reports a denial only for a kind or namespace the query names, keeping caller denial, failed permission checks and collector limitations apart; see [Search coverage](mcp.md#search-coverage-and-cel-object-filters).
 
 **If namespace-level isn't tight enough for you**, scope the boundary at the cache instead of at read time: run a Radar instance per trust boundary and give each one a **namespace-scoped ServiceAccount** (a `Role`/`RoleBinding`, no `ClusterRole`) limited to that boundary's namespaces. Radar detects the restricted permissions at startup and only watches and caches what its ServiceAccount can list — so the instance simply never holds another team's data, and there's nothing to over-expose. Point each team at their own instance (an ingress or auth proxy can route them). With the Helm chart, set `rbac.namespaces` to that boundary's namespaces; see [In-Cluster Deployment → namespace-scoped RBAC](in-cluster.md) for this and for the `rbac.create: false` + custom `Role` setup.
 
@@ -215,6 +219,8 @@ Two things still hold on a shared listener without authentication:
 2. **Radar grants no more than its Kubernetes identity.** It gives no access to
    the machine or process it runs in:
    - Agent Substrate API reads are off: without sign-in, Radar cannot tell who is asking, and it never lends its own access;
+   - renewing a cert-manager Certificate is off: anyone who reaches Radar could use up a certificate authority's rate limit;
+   - Velero downloads open no port-forward to a store inside the cluster;
    - the host local terminal is unavailable;
    - profiling is off unless `RADAR_PPROF` turns it on;
    - in a cluster, integration settings are set by the operator (Helm values or
@@ -223,6 +229,21 @@ Two things still hold on a shared listener without authentication:
      configured for;
    - connecting the cluster to Radar Cloud, which outlasts the request, needs an
      explicit acknowledgement.
+
+On a Sveltos management cluster, anyone who reaches this listener can read
+[registration destinations](integrations.md#which-cluster-a-registration-points-to).
+Radar uses its own Secret permissions to report API hosts, path hashes and CA
+fingerprints. `rbac.secretAccess: none` stops these lookups.
+
+**Pod Debug** needs `create pods/exec` and `update pods/ephemeralcontainers`.
+The chart's default values don't give them to Radar's ServiceAccount; binding
+them, or `rbac.helm: true`, does, and a kubeconfig identity may already have
+them. Everyone who reaches Radar can then start a debug container, with the
+Automatic or Restricted profile only: Radar refuses General here, since in a Pod
+with `hostPID` it can read the node's files and trace its processes. Everyone
+who can open a terminal in a running debug container can also stop it, whoever
+started it. Radar refuses to start node debug here too. `--disable-exec` turns
+all of this off. Removing a node debug Pod works in every case.
 
 **Before turning sign-in off**, or disconnecting a release from Radar Cloud,
 check two Helm values. With sign-in and Radar Cloud off, everyone who reaches
@@ -280,19 +301,27 @@ radar --auth-mode=proxy \
 
 Groups can arrive as one comma-separated header or as one header per group, as proxies that forward Kubernetes impersonation headers send them (`groupsHeader: Impersonate-Group`). Radar refuses Kubernetes-reserved `system:` users and groups, except the group `system:authenticated`, which every signed-in user has.
 
-> **Security:** Radar accepts these headers from any client that can reach it. Your ingress must strip the user and groups headers Radar reads (`X-Forwarded-User` and `X-Forwarded-Groups` unless you set `userHeader` / `groupsHeader`) from external requests, and the auth proxy must replace them with its own values, to prevent spoofing. The auth proxy should be the **only** path to Radar. Radar logs a warning at startup as a reminder.
+In proxy mode, Radar reads identity headers on every request and ignores old Radar session cookies. Forward the current user and groups on API requests, WebSocket upgrades and event streams. A missing user returns HTTP 401 on protected routes. Missing groups can leave users signed in without group-based access.
+
+> **Security:** Radar accepts these headers from any client that can reach it. Your ingress must strip the user and groups headers Radar reads (`X-Forwarded-User` and `X-Forwarded-Groups` unless you set `userHeader` / `groupsHeader`) from external requests, and the auth proxy must replace them with its own values, to prevent spoofing. The auth proxy should be the **only** path to Radar: with the Helm chart, set `networkPolicy` so only the proxy's pods can connect (see [Limiting who can reach Radar](../deploy/helm/radar/README.md#limiting-who-can-reach-radar)). Radar logs a warning at startup as a reminder.
 
 > **Proxies:** Preserve the browser-facing `Host` header when proxying Radar. Radar accepts changes and pod exec sessions only from its own page, and it recognizes that page by comparing the browser's `Origin` with `Host` (or by `Sec-Fetch-Site`, which browsers send over HTTPS). If your proxy must rewrite `Host`, list the address users open Radar at in `trustedOrigins` (Helm) or `RADAR_TRUSTED_ORIGINS`. See [Changes fail with "Radar refused this request"](in-cluster.md#changes-fail-with-radar-refused-this-request).
 
 > **Local terminal:** The host-level local terminal requires both a loopback-bound Radar listener and a loopback URL, and is unavailable when authentication is enabled. Unlike pod exec, it runs as the Radar process's operating-system user and cannot be safely impersonated per caller.
 
+#### Check your proxy before upgrading
+
+1. Sign in with group-only access. Verify your user and groups in `/api/auth/me`, then test a live view and a pod terminal.
+2. Change group membership. Once the proxy refreshes its headers, reload open tabs and reconnect terminals to verify the new permissions. Existing streams keep their original identity.
+3. If you configured proxy sign-out, confirm **Logout** ends the upstream session.
+
 **Logout behavior:**
 
-The user menu always shows a **Logout** button. Clicking it clears Radar's session cookie. On its own, that isn't enough to switch users: your proxy re-injects the identity header on the next request and signs the same user back in.
+**Logout** clears any leftover Radar session cookie. If the upstream session stays active, the proxy signs the same user back in on the next request.
 
 To make logout actually switch users, use one or both of these:
 
-- **The proxy's sign-out URL:** `--auth-proxy-logout-url` (or `auth.proxy.logoutURL` in Helm), e.g. oauth2-proxy's `/oauth2/sign_out`. Radar redirects the browser there after clearing its own cookie, so the proxy ends its session.
+- **The proxy's sign-out URL:** `--auth-proxy-logout-url` (or `auth.proxy.logoutURL` in Helm), e.g. oauth2-proxy's `/oauth2/sign_out`. Radar redirects the browser there so the proxy ends its session.
 - **The proxy's session cookies:** `--auth-proxy-logout-cookies` (or `auth.proxy.logoutCookies` in Helm), a list of cookie names where `*` matches any characters, e.g. `_oauth2_proxy*`. Logout deletes every matching cookie the browser sends, whether it was set for Radar's host or a parent domain, at `/` or on a path down to Radar's base path. The next request then goes back through the proxy's sign-in. Use it when the proxy has no sign-out URL, or when its sign-out URL leaves cookies behind on Radar's host. Each matching cookie adds one `Set-Cookie` header per parent domain and path, so list only the proxy's session cookies: behind nginx, a long hostname, a deep base path and many matches can exceed its default 4 KB response header buffer. Radar can only delete cookies the browser sends to Radar's address, and deleting them doesn't revoke them on the proxy: a copy taken from the browser keeps working until it expires.
 
 If the proxy signs people in through a single sign-on provider that remembers them, the next sign-in can still happen without a password. Only that provider's own sign-out changes that.
@@ -448,11 +477,15 @@ MCP access tokens last 10 minutes; refresh tokens rotate with an absolute 24-hou
 
 ### Radar Cloud mode
 
+A workload cluster created by Cluster API can join a self-hosted Hub with no key
+at all: see [joining with Radar's ServiceAccount token](service-account-token-enrollment.md).
+
 If you see `RADAR_CLOUD_MODE` or `cloud.*` values in the chart, they control a specialized deployment mode used by [Radar Cloud](https://radarhq.io) — a hosted SaaS that lets a single Cloud frontend manage many in-cluster Radar instances over an outbound tunnel. You don't need to use it to run Radar standalone; leave `cloud.enabled: false` (the default).
 
 Under cloud-mode (`RADAR_CLOUD_MODE=true`, set automatically by the chart when `cloud.enabled=true`), Radar:
 
 - Forces `--auth-mode=proxy` with pinned `X-Forwarded-User` / `X-Forwarded-Groups` headers. Radar accepts those headers only on requests marked in-process by its authenticated Cloud tunnel; the ordinary pod TCP listener cannot assert Cloud identity.
+- [Protects its own namespace](https://radarhq.io/docs/security/namespace-protection) when using its in-cluster ServiceAccount. Radar refuses changes, shells, port-forwards, Pod and Service proxy requests and Secret reads there for every role, including owners and background readers. The owner-only self-upgrade still runs as Radar.
 - Ships three default ClusterRoleBindings mapping Cloud's `radar:owner` / `radar:member` / `radar:viewer` groups to the standard K8s `admin` / `edit` / `view` ClusterRoles. Configurable via `cloud.defaultRbac.*` in `values.yaml`.
 - Adds a **cluster-read add-on** (`cloud.defaultRbac.clusterScopedRead.{viewer,member,owner}`, each default on) granting `get/list/watch` on infrastructure the built-in `view`/`edit`/`admin` roles exclude — Nodes, PersistentVolumes, StorageClasses, IngressClasses, PriorityClasses, RuntimeClasses, Leases (namespaced; the spec is only a holder and renew times — `edit`/`admin` already include them, so only viewers and the view-based system and AI grants gain), ClusterTrustBundles, CRDs, admission webhook configurations, and ValidatingAdmissionPolicies and their bindings — plus list-only Upgrade impact evidence for CSIDrivers, CSIStorageCapacities, legacy PodSecurityPolicies, and API flow-control configuration. When the matching collection is enabled, it also grants APIServices, PrometheusRules, Karpenter kinds, and node metrics. It does not grant Secrets, RBAC objects, API-server metrics, or kubelet proxy access. It's an independent axis per tier: set a tier `false` to make it namespaced-only (e.g. `clusterScopedRead.viewer: false`). Owner node cordon/drain is a separate cluster-scoped *write*, off by default (`cloud.defaultRbac.nodeOps`).
 - Adds [managed Owner permissions](../deploy/helm/radar/README.md#cloud-owner-permissions) only for eligible Owners on direct cluster requests in impersonation mode, including MCP.
@@ -500,8 +533,41 @@ without a token can only read and receive an unavailable action result.
 
 - Radar Cloud mode (`cloud.enabled: true`), with `cloud.defaultRbac.create=false`. With the default bindings, the API server would apply them to any token whose IdP groups are named `radar:owner`, `radar:member` or `radar:viewer`.
 - A verified tunnel: `wss://` (`ws://` only to a loopback address) with `cloud.insecureSkipVerify=false`. The chart and the binary both refuse otherwise.
-- API servers that accept the token the control plane relays: the ID token your identity provider issues to its sign-in client, or the access token, with `auth.oidc.clusterToken: access_token`.
-- A non-empty `--oidc-groups-prefix` on the API servers. Radar refuses tokens whose groups start with `radar:`, `cloud:` or `system:` (other than `system:authenticated`), because the API server would apply the chart's `radar:system` and `radar:ai:reader` bindings, or `system:masters`, to them.
+- API servers that accept the token the control plane relays (the ID token your identity provider issues to its sign-in client, or the access token, with `auth.oidc.clusterToken: access_token`), or a proxy in front of them that does. See [API servers that accept the token only through a proxy](#api-servers-that-accept-the-token-only-through-a-proxy).
+- A non-empty groups prefix wherever the token is accepted: `--oidc-groups-prefix` on the API servers, or the proxy's own groups prefix setting. Radar refuses tokens whose groups start with `radar:`, `cloud:` or `system:` (other than `system:authenticated`), because the API server would apply the chart's `radar:system` and `radar:ai:reader` bindings, or `system:masters`, to them.
+
+<a id="api-servers-that-accept-the-token-only-through-a-proxy"></a>
+**API servers that accept the token only through a proxy:**
+
+Some clusters don't configure OIDC on the API server. They run a proxy in front of it instead, such as [kube-oidc-proxy](https://github.com/TremoloSecurity/kube-oidc-proxy), which accepts your identity provider's tokens and impersonates the user to the API server. A person's token then works only through the proxy. Sent straight to the API server it gets a 401, and Radar refuses the request with `token_rejected`.
+
+Point Radar at the proxy and it sends every call it makes with a person's token there: the token check, reads, writes, logs, terminals, Helm and MCP tools. The calls listed under "What still uses the ServiceAccount" below still go to the API server.
+
+| Setting | CLI flag | Env | Helm value |
+|---------|----------|-----|------------|
+| Proxy address, `https://` only | `--auth-k8s-user-token-server` | `RADAR_AUTH_K8S_USER_TOKEN_SERVER` | `auth.userTokenServer.url` |
+| CA certificates that signed the proxy's certificate | `--auth-k8s-user-token-ca-file` (PEM file) | `RADAR_AUTH_K8S_USER_TOKEN_CA_FILE` | `auth.userTokenServer.caBundle` (PEM text), or `caBundleExistingConfigMap` or `caBundleExistingSecret` with `caBundleExistingKey` (default `ca.crt`) |
+| Name to check the proxy's certificate against, when it differs from the host in the address | `--auth-k8s-user-token-tls-server-name` | `RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME` | `auth.userTokenServer.tlsServerName` |
+
+```yaml
+auth:
+  kubernetesCredentials: user-token
+  userTokenServer:
+    url: https://kube-oidc-proxy.auth.svc.cluster.local
+    caBundle: |
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
+```
+
+- For the proxy, Radar trusts only the CA you give it, or the system roots when you give none. It never uses the API server's CA there.
+- Radar reads the CA file again when it changes, so a renewed CA needs no restart. For a CA that rotates, such as one cert-manager issues, set `caBundleExistingSecret` (or `caBundleExistingConfigMap`) to the Secret that holds it. A long operation running at the moment the CA changes, such as a Helm install, may stop: run it again. If the file stops holding a certificate or can't be read, every call made with a person's token fails until you fix it.
+- If the proxy is down or its certificate doesn't check out, the call fails. A request whose token Radar hasn't checked yet gets a 503 (`token_review_unavailable`); a live call after that gets the connection error. Radar never retries the call on the API server or with its ServiceAccount, and it doesn't follow a redirect from the proxy to another host or to plain `http`.
+- Radar checks each token with a `SelfSubjectReview` through the proxy, so the proxy must pass that request on, and the username it maps must be the one your control plane forwards.
+- Terminals open over WebSocket and fall back to SPDY when the server refuses WebSocket, so the proxy must pass at least one of them on.
+- The proxy must pass requests on as the person, by forwarding the token or impersonating the user (as kube-oidc-proxy does), with no access rules of its own. Radar shows cached data based on the API server's RBAC, not the proxy's, so a namespace the proxy blocks still shows in Radar.
+- The proxy serves one cluster, so while it is set Radar refuses to switch to another kubeconfig context, or to reconnect after its context is edited to name another API server. Run one Radar per cluster.
+- Radar refuses to start when the address isn't `https://` or holds a query, fragment or space, the CA file holds no certificate, a setting is blank, or the credential mode isn't `user-token`.
 
 **What still uses the ServiceAccount:**
 
@@ -719,11 +785,12 @@ With sign-in on, Radar acts as each user, so by default it can do anything any u
 - Allowing workload changes in a namespace means allowing code to run there, as any service account in that namespace.
 - Patch also creates missing objects through server-side apply, so `operate` and `edit` can create the types they may change.
 - GitOps objects act with the controller's power. An Argo CD Application or Flux object that `operate` or `edit` may change in a namespace, including team namespaces under Argo CD apps-in-any-namespace or Flux tenants, deploys with the controller's account, cluster-admin by default. Lock the controller down to change that: Flux's multi-tenancy flags such as `--no-cross-namespace-refs` and `--default-service-account`, or Argo CD AppProjects that limit sources, destinations and kinds. `operate` in Argo CD's own namespace can also change Argo CD's workloads, so treat it as Argo CD's full power.
+- External Secrets objects act with the operator's access to your secret provider. Whoever may change an ExternalSecret or PushSecret in a namespace, through `operate` or `edit`, can bring into it, or write, whatever the stores available there reach. The chart value `rbac.crdGroups.externalSecrets: false` keeps both out of the ceiling.
 - Permissions granted to Radar's ServiceAccount outside the chart can undo the ceiling. A leftover plain `impersonate` grant bypasses it entirely.
 - It doesn't limit *who* Radar can act as. [User-token mode](#user-token-mode) does that.
 - Velero backup details need `operate` in Velero's namespace: they come from download requests, and a download request can also fetch the whole backup, Secrets included. See "Example: Velero backups" in the chart README's constrained impersonation section.
 
-**Grants.** The chart turns the ceiling on and renders it from named grants: each allows one or more capabilities in a list of namespaces. Reading is always on and needs no grant. The capabilities are `operate` (restart, scale, roll back, suspend, sync, run jobs, evict, probe), `edit` (create, change and delete resources; includes operate), `shell` (exec and debug containers), `secrets` (read Secret values, and custom resources that can hold credentials inline, such as MetalLB BGPPeers), `nodes` (cordon, uncordon and drain) and `node-debug` (node debug pods, root on the node). `nodes` and `node-debug` are cluster-wide, so they take no namespaces. With `disableExec` on, the chart refuses `shell` and `node-debug` grants. Helm actions need `edit` and `secrets` in the release's namespace, and so does changing one of those custom resources; `edit` alone doesn't reach them. The chart README's constrained impersonation section lists what each page needs and the use cases. The chart passes only the mode to Radar, as `RADAR_IMPERSONATION_MODE` (`legacy` or `constrained`); what the ceiling allows is the RBAC the chart rendered. Unset means legacy, today's behaviour.
+**Grants.** The chart turns the ceiling on and renders it from named grants: each allows one or more capabilities in a list of namespaces. Reading is always on and needs no grant. The capabilities are `operate` (restart, scale, roll back, suspend, sync, run jobs, evict, probe), `edit` (create, change and delete resources; includes operate), `shell` (exec and debug containers), `secrets` (read Secret values), `nodes` (cordon, uncordon and drain) and `node-debug` (node debug pods, root on the node). `nodes` and `node-debug` are cluster-wide, so they take no namespaces. With `disableExec` on, the chart refuses `shell` and `node-debug` grants. Helm actions need `edit` and `secrets` in the release's namespace, and so does changing a custom resource that can hold credentials inline, such as a MetalLB BGPPeer; `edit` alone doesn't reach them. Radar still shows those resources to anyone whose own permissions can read them, with or without `secrets`. The chart README's constrained impersonation section lists what each page needs and the use cases. The chart passes only the mode to Radar, as `RADAR_IMPERSONATION_MODE` (`legacy` or `constrained`); what the ceiling allows is the RBAC the chart rendered. Unset means legacy, today's behaviour.
 
 **Secret values.** Radar serves a Secret's values from its cache only where the ceiling would let it read Secrets for that user (`secrets` granted in the namespace). Elsewhere the Secret detail and its YAML keep the keys without values, and the response's `secretValuesWithheld` says why, with the same `error_code` and `ceiling` fields as a refusal; the Secrets list keeps its rows, also without values. Values Radar reads live as the user are refused by Kubernetes itself: pod environment rows keep the Secret's name and key and carry the refusal as their message, the Helm list falls back to the stamps on objects (see [Helm](helm.md#without-access-to-secrets)), upgrade impact's Helm manifest check reads unknown, naming `secrets` and the namespaces, and the Cluster API kubeconfig download is refused with the reason. With `rbac.secretAccess: none`, where Radar reads the Secrets list and Secret pages live as the user, those reads follow the ceiling too: a namespace without `secrets` reads as Radar's gap, naming the grant, and "All namespaces" lists only the namespaces where the ceiling allows it.
 
@@ -745,10 +812,10 @@ kubectl auth can-i impersonate users --as=system:serviceaccount:<namespace>:<ser
 
 ## Session Cookies
 
-Radar uses stateless HMAC-SHA256 signed cookies for sessions. The cookie contains the username and groups — no server-side session storage.
+In OIDC mode, Radar uses stateless HMAC-SHA256 signed cookies (`radar_session`) for sessions. The cookie contains the username and groups — no server-side session storage.
 
 - **Cookie TTL**: 4 hours by default (sliding), configurable with `--auth-cookie-ttl` or `auth.cookieTTL` in Helm values. Sessions auto-extend while you're active; idle sessions expire after the configured TTL. Active users won't notice — Radar's frontend polling keeps the session alive automatically.
-- **Proxy mode**: When the cookie expires, the middleware transparently re-creates the session from proxy headers on the next request, so the shorter default TTL has no UX impact.
+- **Proxy mode** uses the upstream session. Radar's cookie TTL does not apply.
 - **Session secret**: Set `auth.secret` or `RADAR_AUTH_SECRET` env var. If empty, a random key is generated at startup (sessions won't survive pod restarts)
 - **For production**: Use `auth.existingSecret` to reference a K8s Secret, so sessions survive restarts
 
@@ -757,8 +824,8 @@ Radar uses stateless HMAC-SHA256 signed cookies for sessions. The cookie contain
 | Parameter | CLI Flag | Helm Value | Default |
 |-----------|----------|------------|---------|
 | Auth mode | `--auth-mode` | `auth.mode` | `none` |
-| Session secret | `--auth-secret` | `auth.secret` | auto-generated |
-| Cookie TTL | `--auth-cookie-ttl` | `auth.cookieTTL` | `4h` (sliding) |
+| Session secret (oidc) | `--auth-secret` | `auth.secret` | auto-generated |
+| Cookie TTL (oidc) | `--auth-cookie-ttl` | `auth.cookieTTL` | `4h` (sliding) |
 | User header (proxy) | `--auth-user-header` | `auth.proxy.userHeader` | `X-Forwarded-User` |
 | Groups header (proxy) | `--auth-groups-header` | `auth.proxy.groupsHeader` | `X-Forwarded-Groups` |
 | Proxy logout URL (proxy) | `--auth-proxy-logout-url` | `auth.proxy.logoutURL` | — |

@@ -1,4 +1,5 @@
 import { clsx } from 'clsx'
+import { Info } from 'lucide-react'
 import { Badge } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
 import { formatAge, summarizeSchedulerMessage } from '../resources/resource-utils'
@@ -242,7 +243,27 @@ export function CNPGClusterHASection({
           </FactRow>
 
           <FactRow label="Disruption budgets">
-            <FactValue fact={cnpgPDBFact(ha.pdbs)} />
+            {(() => {
+              const pdbFact = cnpgPDBFact(ha.pdbs)
+              return (
+                <span className="inline-flex items-baseline gap-1.5">
+                  <FactValue fact={pdbFact} />
+                  {pdbFact.detail && (
+                    <Tooltip content={pdbFact.detail} position="top">
+                      <span
+                        tabIndex={0}
+                        role="img"
+                        aria-label="Disruption budget details"
+                        aria-description={pdbFact.detail}
+                        className="inline-flex cursor-help items-center self-center rounded-sm text-theme-text-tertiary hover:text-theme-text-secondary focus-visible:text-theme-text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                      >
+                        <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
+                    </Tooltip>
+                  )}
+                </span>
+              )
+            })()}
           </FactRow>
 
           <FactRow label="Primary lease">
@@ -293,7 +314,7 @@ export function CNPGClusterCertificates({ ha, onNavigate }: { ha: CNPGClusterHA;
   return (
     <FoldSection title="Certificates" summary={certSummary.text} attention={certSummary.attention}>
       <FactGrid>
-        <FactRow label="Expiry">
+        <FactRow label={<Tooltip content="From Cluster status.certificates.expirations"><span>Expiry</span></Tooltip>}>
           {certs.length === 0 ? (
             <Unknown text="No expiry reported by the operator" />
           ) : (
@@ -321,7 +342,6 @@ export function CNPGClusterCertificates({ ha, onNavigate }: { ha: CNPGClusterHA;
                     ))}
                 </div>
               ))}
-              <div className="text-[11.5px] text-theme-text-tertiary">status.certificates.expirations</div>
             </div>
           )}
         </FactRow>

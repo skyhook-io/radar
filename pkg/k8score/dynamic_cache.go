@@ -111,6 +111,8 @@ type DynamicResourceCache struct {
 	// fanoutIncomplete records that a namespace fallback walk ended before all
 	// configured candidates were classified. Guarded by mu.
 	fanoutIncomplete map[schema.GroupVersionResource]bool
+	// workflowListSlot: see newTrimmedListInformer.
+	workflowListSlot chan struct{}
 	// probeRetries tracks access checks that got no answer, which the cache
 	// re-runs itself on a bounded schedule. Guarded by mu.
 	probeRetries    map[schema.GroupVersionResource]*probeRetry
@@ -193,6 +195,7 @@ func NewDynamicResourceCache(cfg DynamicCacheConfig) (*DynamicResourceCache, err
 		probeRetries:     make(map[schema.GroupVersionResource]*probeRetry),
 		stopCtx:          stopCtx,
 		probeSlots:       make(chan struct{}, 50),
+		workflowListSlot: make(chan struct{}, 1),
 		cancelStop:       cancelStop,
 		informers:        make(map[informerKey]*informerEntry),
 		config:           cfg,
@@ -691,11 +694,25 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 }
 
 func (d *DynamicResourceCache) transformUnstructured(obj any) (any, error) {
+	d.hideAttachmentMetadata(obj)
 	return dropUnstructuredManagedFields(obj, d.interners, false)
 }
 
 func (d *DynamicResourceCache) transformUnstructuredKeysOnly(obj any) (any, error) {
+	d.hideAttachmentMetadata(obj)
 	return dropUnstructuredManagedFields(obj, d.interners, true)
+}
+
+func (d *DynamicResourceCache) hideAttachmentMetadata(obj any) {
+	if u, ok := obj.(*unstructured.Unstructured); ok && d.config.HideAttachmentMetadata {
+		HideAttachmentMetadata(u)
+	}
+}
+
+// stripDirect prepares an object read from the API server for readers.
+func (d *DynamicResourceCache) stripDirect(u *unstructured.Unstructured, preserveLastApplied bool) *unstructured.Unstructured {
+	d.hideAttachmentMetadata(u)
+	return stripUnstructuredFields(u, preserveLastApplied)
 }
 
 // startInformerLocked starts the informer for key (gvr, scopeNS), replacing
@@ -707,17 +724,21 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 		return
 	}
 	key := informerKey{gvr: gvr, ns: scopeNS}
-	factory := d.factoryForNs(scopeNS)
-	informer := factory.ForResource(gvr).Informer()
+	transform := d.transformUnstructured
+	if d.config.SkipValueInterning != nil && d.config.SkipValueInterning(gvr) {
+		transform = d.transformUnstructuredKeysOnly
+	}
+	var informer cache.SharedIndexInformer
+	if isArgoWorkflows(gvr) {
+		informer = newTrimmedListInformer(d.config.DynamicClient, gvr, scopeNS, transform, d.workflowListSlot)
+	} else {
+		informer = d.factoryForNs(scopeNS).ForResource(gvr).Informer()
+	}
 	// Apply the dynamic-cache transform BEFORE informer.Run so every
 	// object entering the store is shrunk in place. SetTransform must
 	// be called pre-Run (returns ErrRunning otherwise). If it ever
 	// fails we log and continue — the informer still functions, just
 	// with fattier cached objects.
-	transform := d.transformUnstructured
-	if d.config.SkipValueInterning != nil && d.config.SkipValueInterning(gvr) {
-		transform = d.transformUnstructuredKeysOnly
-	}
 	if err := informer.SetTransform(transform); err != nil {
 		log.Printf("Warning: SetTransform failed for %v: %v (cache will retain managedFields/CRD schemas)", gvr, err)
 	}
@@ -2580,7 +2601,7 @@ func (d *DynamicResourceCache) ListDirectSelected(ctx context.Context, gvr schem
 
 	result := make([]*unstructured.Unstructured, len(list.Items))
 	for i := range list.Items {
-		result[i] = StripUnstructuredFields(&list.Items[i])
+		result[i] = d.stripDirect(&list.Items[i], false)
 	}
 
 	return result, list.GetContinue() != "", nil
@@ -2618,11 +2639,7 @@ func (d *DynamicResourceCache) getDirect(ctx context.Context, gvr schema.GroupVe
 	if err != nil {
 		return nil, err
 	}
-
-	if preserveLastApplied {
-		return StripUnstructuredFieldsPreserveLastApplied(u), nil
-	}
-	return StripUnstructuredFields(u), nil
+	return d.stripDirect(u, preserveLastApplied), nil
 }
 
 // ---------------------------------------------------------------------------

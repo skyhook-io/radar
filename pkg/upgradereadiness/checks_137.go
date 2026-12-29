@@ -1027,7 +1027,7 @@ func scanSELinuxMountTransition(input *Input, targetAllowsOptOut bool) Check {
 	} else if eligibleUses == 0 && len(check.Findings) == 0 {
 		if len(input.CacheScopedKinds["pods"]) > 0 || len(input.CacheScopedKinds["persistentvolumeclaims"]) > 0 || len(input.CacheScopedKinds["events"]) > 0 {
 			check.Status = CheckUnknown
-			check.Summary = "No affected Linux Pod volume was found in readable cached evidence, but namespace coverage is incomplete."
+			check.Summary = "No affected Linux Pod volume was found in visible namespaces, but namespace coverage is incomplete."
 		} else {
 			check.Status = CheckNotApplicable
 			check.Summary = "No Linux Pod uses a persistent volume newly affected by the Kubernetes 1.37 SELinux mount behavior."

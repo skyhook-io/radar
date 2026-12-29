@@ -46,6 +46,9 @@ const QuestionSystemPrompt = "You are a senior Kubernetes SRE answering an engin
 // QuestionTaskPrompt opens a run that has only the engineer's question.
 func QuestionTaskPrompt(q Question, opts Options) string {
 	prompt := questionOpening(q) +
+		" For a failed request, verify what happened to that operation. If unclear, check the entry point's logs when available." +
+		" If the immediate cause is established, report it. An unknown deeper cause alone doesn't make the verdict inconclusive." +
+		" If no evidence connects a finding to the operation, return inconclusive and keep the finding as context." +
 		" Start with Radar's `issues` and `get_changes`" + changesWindow(q) + " " + whereToStart(q) + ", and `search` for any resource names in the description." +
 		" If the description is a lookup rather than a problem, answer it briefly in the summary and story, with healthy=true only for what you verified." +
 		" " + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance

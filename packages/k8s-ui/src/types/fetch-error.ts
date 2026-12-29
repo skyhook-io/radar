@@ -28,6 +28,15 @@ export function isUserTokenRequiredError(error: unknown): boolean {
   return isForbiddenError(error) && (error as { data?: { reason?: unknown } }).data?.reason === 'user_token_required'
 }
 
+/**
+ * Radar refused because the namespace is blocked in Radar for this person,
+ * not because their Kubernetes RBAC denies it. Radar marks the message the
+ * same way on every refusal (IsBlockedRefusal on the server).
+ */
+export function isBlockedInRadarError(error: unknown): boolean {
+  return isForbiddenError(error) && (error as FetchErrorShape).message.includes('Blocked in Radar: ')
+}
+
 // RadarUpgradeRequirement describes a feature the connected Radar is too old to
 // serve. An embedding host (Radar Hub) runs a newer frontend against whatever
 // Radar is installed in the cluster, so "this endpoint does not exist yet" is an

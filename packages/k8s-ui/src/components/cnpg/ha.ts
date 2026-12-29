@@ -63,16 +63,28 @@ export interface CNPGHAPDB {
   protectionReason?: string
 }
 
-function cnpgPDBProtectionText(p: CNPGHAPDB): string {
+function cnpgPDBProtectionInline(p: CNPGHAPDB): string {
   switch (p.protection) {
     case 'expected':
-      return " — expected. CloudNativePG holds the primary in place; when its node is cordoned or drained, the operator first tries to switch over to a ready standby on a schedulable node. Radar can't see replication state, so it can't confirm that a switchover will succeed."
+      return ' · expected'
     case 'singleInstance':
-      return " — a drain of this instance's node waits: there is no standby. For planned maintenance use spec.nodeMaintenanceWindow with reusePVC: true and expect downtime until the node returns."
+      return ' · no standby; drains wait, maintenance means downtime'
     case 'blocking':
-      return ` — not the normal idle state (${p.protectionReason ?? 'unknown'}); a drain of the primary's node may stall.`
+      return ` · drain may stall${p.protectionReason ? `: ${p.protectionReason}` : ''}`
   }
   return ''
+}
+
+function cnpgPDBProtectionDetail(p: CNPGHAPDB): string | undefined {
+  switch (p.protection) {
+    case 'expected':
+      return "CloudNativePG holds the primary in place; when its node is cordoned or drained, the operator first tries to switch over to a ready standby on a schedulable node. Check replication lag before draining; Radar can't confirm the switchover will succeed."
+    case 'singleInstance':
+      return 'For planned node maintenance, use a node maintenance window (spec.nodeMaintenanceWindow with reusePVC: true) and expect downtime until the node returns.'
+    case 'blocking':
+      return "A drain of the primary's node may wait while this holds. Address the reason shown; if the node is already cordoned for a drain, leave it cordoned and check for a ready standby on another schedulable node. Relaxing this budget by hand doesn't fix it."
+  }
+  return undefined
 }
 
 export interface CNPGHALease extends CNPGHASource {
@@ -266,7 +278,11 @@ export function cnpgPDBFact(pdbs: CNPGClusterHA['pdbs'] | undefined): Fact {
       ? { text: 'None found although spec.enablePDB is on', tone: 'degraded', source: 'PodDisruptionBudgets owned by the Cluster' }
       : { text: 'Disabled (spec.enablePDB: false): node drains are not held back', tone: 'neutral', source: 'Cluster spec' }
   }
-  const parts = pdbs.items.map((p) => `${p.role === 'primary' ? 'primary' : p.role === 'replicas' ? 'standbys' : p.name}: ${p.disruptionsAllowed} disruption${p.disruptionsAllowed === 1 ? '' : 's'} allowed (${p.currentHealthy}/${p.expectedPods} healthy)${cnpgPDBProtectionText(p)}`)
+  const parts = pdbs.items.map(
+    (p) =>
+      `${p.role === 'primary' ? 'primary' : p.role === 'replicas' ? 'standbys' : p.name}: ${p.disruptionsAllowed} disruption${p.disruptionsAllowed === 1 ? '' : 's'} allowed (${p.currentHealthy}/${p.expectedPods} healthy${cnpgPDBProtectionInline(p)})`,
+  )
+  const details = pdbs.items.map(cnpgPDBProtectionDetail).filter((d): d is string => !!d)
   const stale = pdbs.items.some((p) => !p.observed)
   // A single instance is posture: said in words, without a mark.
   const atRisk = pdbs.items.some((p) => p.protection === 'blocking')
@@ -274,6 +290,7 @@ export function cnpgPDBFact(pdbs: CNPGClusterHA['pdbs'] | undefined): Fact {
     text: parts.join(' · '),
     tone: stale ? 'unknown' : atRisk ? 'degraded' : 'neutral',
     source: stale ? 'PodDisruptionBudget status (not yet updated for the latest spec)' : 'PodDisruptionBudget status',
+    ...(details.length > 0 ? { detail: details.join(' ') } : {}),
   }
 }
 

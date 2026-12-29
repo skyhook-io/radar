@@ -103,4 +103,18 @@ describe("describeDrainResult", () => {
     expect(result.detail).toContain("shop/p4 (protected workload); +3 more");
     expect(result.detail).not.toContain("shop/p5");
   });
+
+  it("accounts for already-terminating pods in complete and started results", () => {
+    const done = describeDrainResult({ terminatingPods: ["shop/web-old"], waitedForDeletion: true, outcome: "complete" });
+    expect(done).toMatchObject({ title: "Drain complete: 1 pod removed", type: "success", outcome: "complete", failed: false });
+    expect(done.detail).toContain("All already-terminating pods have left the node.");
+
+    const started = describeDrainResult({ terminatingPods: ["shop/web-old"], waitedForDeletion: false, outcome: "started" });
+    expect(started).toMatchObject({ title: "Drain started: 1 terminating pod", type: "info", outcome: "started", failed: false });
+    expect(started.detail).toContain("Already-terminating pods are still leaving; pod deletion has not been confirmed.");
+
+    const mixed = describeDrainResult({ evictedPods: ["shop/web-1"], terminatingPods: ["shop/web-old"], waitedForDeletion: true, outcome: "complete" });
+    expect(mixed).toMatchObject({ title: "Drain complete: 2 pods removed", type: "success", outcome: "complete", failed: false });
+    expect(mixed.detail).toContain("All evicted and already-terminating pods have left the node.");
+  });
 });

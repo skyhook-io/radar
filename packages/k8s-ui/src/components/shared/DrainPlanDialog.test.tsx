@@ -115,6 +115,19 @@ describe('DrainPlanContent', () => {
     expect(html).toContain('bare reason')
   })
 
+  it('shows already-terminating pods separately from evictions and excludes them from emptyDir risk', () => {
+    const p = plan(
+      [pod('web-old', 'evict', { terminating: true, emptyDir: true, reason: 'already terminating; the drain waits for it to leave without sending a new eviction' })],
+      { deleteEmptyDirData: true },
+    )
+    expect(emptyDirPodsAtRisk(p)).toEqual([])
+    const html = render({ plan: p, options: emptyDirOn })
+    expect(html).toContain('0 pods to evict, 1 already terminating')
+    expect(html).toContain('>terminating<')
+    expect(html).not.toContain('>evict<')
+    expect(html).toContain('No pod that would be evicted uses emptyDir right now.')
+  })
+
   it('offers a refresh only when the host can recompute the plan', () => {
     const p = plan([pod('web', 'evict')])
     expect(render({ plan: p, onRefreshPlan: noop })).toContain('Recompute the plan')
@@ -167,5 +180,11 @@ describe('DrainPlanContent', () => {
   it('warns honestly when the estimate shows no emptyDir pod', () => {
     const html = render({ plan: plan([pod('web', 'evict')], { deleteEmptyDirData: true }), options: emptyDirOn })
     expect(html).toContain('No pod that would be evicted uses emptyDir right now')
+  })
+
+  it('uses a fixed-layout table and safe wrapping for long pod and reason identifiers', () => {
+    const html = render({ plan: plan([pod('very-long-pod-name-without-spaces-0', 'may-block', { reason: 'PDB very-long-pdb-name allows 0 disruptions' })]) })
+    expect(html).toContain('table-fixed')
+    expect(html).toContain('[overflow-wrap:anywhere]')
   })
 })

@@ -262,6 +262,7 @@ type cnpgCompletedLogRun struct {
 
 // followCNPGContainerLogs reports whether it read the stream to its end, and
 // returns a node's read/follow notice as an error rather than log output.
+// What it sends is not redacted yet: see StreamCursor.Redact.
 func followCNPGContainerLogs(ctx context.Context, client kubernetes.Interface, namespace, podName string, opts corev1.PodLogOptions, follow int, sourceLabel string, logCh chan<- podlogs.Entry, onOpen func()) (bool, error) {
 	stream, err := client.CoreV1().Pods(namespace).GetLogs(podName, &opts).Stream(ctx)
 	if err != nil {
@@ -516,7 +517,7 @@ func (target *LogTarget) Follow(parent context.Context, query LogQuery, send fun
 		})
 		for key := range cursors {
 			if strings.HasPrefix(key, podName+"/") {
-				delete(cursors, key)
+				podlogs.RetireCursor(cursors, key)
 			}
 		}
 		for key := range completed {
@@ -628,10 +629,11 @@ func (target *LogTarget) Follow(parent context.Context, query LogQuery, send fun
 		case entry := <-logCh:
 			key := entry.Pod + "/" + entry.Container
 			cursor := cursors[key]
-			fromCurrentPod := cursor != nil && cursor.FromCurrentPod(entry)
-			if cursor != nil && !cursor.Admit(entry) {
+			fromCurrentPod := cursor.FromCurrentPod(entry)
+			if !cursor.Admit(entry) {
 				continue
 			}
+			cursor.Redact(&entry)
 			if !query.keep(entry) {
 				continue
 			}

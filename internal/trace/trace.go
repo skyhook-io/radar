@@ -341,8 +341,8 @@ type Trace struct {
 	// transient API failure) - these read as warning because something
 	// merits operator attention. Empty for non-unknown verdicts.
 	UnknownClass string `json:"unknownClass,omitempty"`
-	// Truncated is set when fan-out (e.g. Gateway attached routes) exceeded
-	// the cap, so the UI can surface "showing N of M".
+	// Truncated is set when fan-out (e.g. the routes naming a Gateway) exceeded
+	// the cap, which leaves part of the path untested.
 	Truncated bool `json:"truncated,omitempty"`
 	// RunVantage names WHERE Radar itself runs, and so where its inline probes are
 	// sent from: "in-cluster" (Radar is a pod - its direct probes are real
@@ -460,7 +460,7 @@ func BuildTraceWithOptions(ctx context.Context, deps Deps, kind, namespace, name
 			Upstreams:    []Hop{},
 			Verdict:      VerdictUnknown,
 			BrokenAt:     -1,
-			Reason:       "cache syncing - initial informer sync has not completed yet",
+			Reason:       "Service data is not available yet — if this persists, check Radar's access to Services",
 			UnknownClass: UnknownClassInvestigate,
 		}, nil
 	}

@@ -6,7 +6,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // ManagerState sums up what the evidence says manages an object. It never
@@ -58,7 +60,7 @@ const (
 	// ClaimMissing: no such manager exists in this cluster.
 	ClaimMissing ClaimCheck = "missing"
 	// ClaimNotRecording: the claimed manager keeps no list, as a native Helm
-	// release.
+	// release or Sveltos profile.
 	ClaimNotRecording ClaimCheck = "not-recording"
 	// ClaimUnresolved: the claim names no namespace and no manager whose list
 	// names the object has that name.
@@ -81,7 +83,7 @@ type CheckedClaim struct {
 	// Weak: the claim doesn't stop the walk up the controller chain: it was
 	// copied from another object, or it is metadata an object a controller
 	// owns commonly inherits, an Argo CD instance label from its template or
-	// a Helm release's annotations from its Deployment. A weak claim that
+	// Helm or Sveltos annotations from its Deployment. A weak claim that
 	// isn't copied can still answer when nothing on the chain settles it.
 	Weak bool
 }
@@ -263,13 +265,13 @@ func (v *View) managerEvidence(ref resourceid.Ref) ManagerEvidence {
 
 // inherited reports whether a claim from source, checked as check, is metadata
 // a controller copied onto an object it created. Argo CD instance labels and
-// Helm annotations come from a template or a controller's own metadata. Flux
+// Helm and Sveltos annotations come from a template or a controller's own metadata. Flux
 // origin labels are copied the same way, but Flux also labels what it applies,
 // which a controller may later adopt; they count as copied only when the
 // manager they name reads as not recording the object.
 func inherited(source gitops.ClaimSource, check ClaimCheck) bool {
 	switch source {
-	case gitops.ClaimArgoInstanceLabel, gitops.ClaimHelmRelease:
+	case gitops.ClaimArgoInstanceLabel, gitops.ClaimHelmRelease, gitops.ClaimSveltosProfile:
 		return true
 	case gitops.ClaimFluxKustomization, gitops.ClaimFluxHelmRelease:
 		return check == ClaimOmitted || check == ClaimMissing
@@ -282,6 +284,10 @@ func (v *View) checkClaim(claimed resourceid.Ref, recorders []resourceid.Ref, fo
 		return ClaimRecorded
 	}
 	switch {
+	case claimed.Group == sveltos.ConfigGroup:
+		if claimed.Kind == "Profile" && claimed.Namespace == "" {
+			return ClaimUnresolved
+		}
 	case !IsRecordingManager(claimed.GroupKind()):
 		return ClaimNotRecording
 	case claimed.Namespace == "":
@@ -295,10 +301,12 @@ func (v *View) checkClaim(claimed resourceid.Ref, recorders []resourceid.Ref, fo
 	switch {
 	case subject.Access == Denied:
 		return ClaimWithheld
-	case subject.Read.State == Absent:
+	case subject.Read.State == Absent || (claimed.Group == sveltos.ConfigGroup && subject.Read.Gap.Reason == readreason.KindUnknown):
 		return ClaimMissing
 	case !subject.Present():
 		return ClaimUnchecked
+	case claimed.Group == sveltos.ConfigGroup:
+		return ClaimNotRecording
 	}
 	// Only the list's state matters here: building its members would cost
 	// as much as a large Application lists.

@@ -2141,7 +2141,7 @@ describe("honest zero and partial-result states", () => {
           not_listed: [
             "ValidatingWebhookConfiguration policy (add at 2026-09-02T09:50:00Z)",
           ],
-          incomplete: "Current webhook configurations are not cached.",
+          incomplete: "Current webhook configurations are not available.",
         },
       }),
       tool("issues", "issues", {
@@ -2196,7 +2196,7 @@ describe("honest zero and partial-result states", () => {
     const evicted =
       "Radar has evicted older change history; earlier changes in the window are unknown.";
     const denied =
-      "ValidatingWebhookConfiguration changes are not readable by the caller.";
+      "ValidatingWebhookConfiguration changes could not be checked with your permissions.";
     const failed =
       "Radar failed to record a MutatingWebhookConfiguration change at 2026-10-28T00:00:00Z; changes in the window may be missing.";
     const admission = (incomplete: string) =>
@@ -2232,7 +2232,7 @@ describe("honest zero and partial-result states", () => {
     ]);
     expect(mixed[0].presentation).toBeUndefined();
     const uncached = admission(
-      "Current ValidatingWebhookConfigurations are not cached, so their scope could not be checked; their changes are listed as may_apply.",
+      "Current ValidatingWebhookConfigurations are not available, so their scope could not be checked; their changes are marked as may apply.",
     );
     expect(uncached).toHaveLength(1);
     expect(uncached[0].presentation).toBeUndefined();

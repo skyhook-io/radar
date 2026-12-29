@@ -370,6 +370,7 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 					IssueTimingBasis:  timingR.Basis,
 				}
 				setDetectionOnset(&detection, now, availCondLTT)
+				applyDeploymentStartupProbeDiagnosis(cache, d, &detection, now, false, detection.Message)
 				problems = append(problems, detection)
 			}
 
@@ -379,14 +380,11 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				// The pod row's RollingUpdate Multi-Attach cause, when it holds,
 				// replaces the generic advice so both rows say the same thing.
 				cause := rolloutMultiAttachCause(cache, d)
+				rwoDetail := ""
 				if cause != "" {
 					action = rollingUpdateRWOFix
-				} else if detail := rolloutRWOVolumeDetail(cache, d); detail != "" {
-					if message != "" {
-						message += " " + detail
-					} else {
-						message = detail
-					}
+				} else {
+					rwoDetail = rolloutRWOVolumeDetail(cache, d)
 				}
 				// Progressing's LTT re-triggers on every rollout retry, so on a
 				// never-healthy Deployment it reads as a recent transition and the
@@ -425,6 +423,19 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 					IssueTimingBasis:  timingR.Basis,
 				}
 				setDetectionOnset(&detection, now, onsetAt)
+				if cause == "" {
+					degradedMessage := message
+					if rwoDetail != "" {
+						if degradedMessage != "" {
+							degradedMessage += " " + rwoDetail
+						} else {
+							degradedMessage = rwoDetail
+						}
+					}
+					if !applyDeploymentStartupProbeDiagnosis(cache, d, &detection, now, true, degradedMessage) {
+						detection.Message = degradedMessage
+					}
+				}
 				problems = append(problems, detection)
 			}
 		}
@@ -1372,11 +1383,11 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 		} else {
 			switch rolloutLookup {
 			case rolloutLookupForbidden:
-				message += "; couldn't check Argo Rollouts (no RBAC to list rollouts.argoproj.io) - if this is a Rollout intentionally scaled to zero, ignore this"
+				message += "; Radar doesn't have permission to list Argo Rollouts — if the backing workload is a Rollout scaled to 0 on purpose, this is expected"
 			case rolloutLookupTransient:
-				message += "; couldn't verify the backing workload yet (cache still syncing) - re-check shortly"
+				message += "; couldn't verify the backing workload yet (still loading) — re-check shortly"
 			case rolloutLookupScopeUnverifiable:
-				message += "; the backing workload is outside this session's cache scope, so a scale-to-zero couldn't be confirmed - check the workload directly"
+				message += "; Radar can't read all workloads in this namespace, so scale-to-zero couldn't be confirmed — check the backing workload directly"
 			case rolloutLookupRefUnresolved:
 				message += "; a backing Argo Rollout delegates its pod template to a workload Radar couldn't resolve, so a scale-to-zero couldn't be confirmed - check the Rollout directly"
 			}
@@ -1428,7 +1439,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 				ageDur,
 				"warning",
 				fmt.Sprintf("0/%d selected pods ready", len(selected)),
-				"no ready endpoints; the backing workload's namespace isn't covered by this session's cache scope, so we can't confirm whether it's intentionally scaled to 0 - check the workload directly",
+				"no ready endpoints; Radar can't read all workloads in this namespace, so scale-to-zero couldn't be confirmed — check the backing workload directly",
 				NoReadyEndpointsFingerprint,
 			)}
 		}
@@ -1441,14 +1452,14 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 			NoReadyEndpointsFingerprint,
 		)
 		if rolloutLookup == rolloutLookupForbidden {
-			det.Message = "no ready endpoints; couldn't check Argo Rollouts (no RBAC to list rollouts.argoproj.io) - if this workload is a Rollout intentionally scaled to zero, ignore this"
+			det.Message = "no ready endpoints; Radar doesn't have permission to list Argo Rollouts — if the backing workload is a Rollout scaled to 0 on purpose, this is expected"
 		}
 		// An unresolvable Rollout workloadRef can't confirm an intentional
 		// scale-to-zero, but it must NOT soften a real zero-ready-pods outage: an
 		// unrelated broken reference in the namespace would otherwise downgrade this
 		// Service. Keep it critical and caveat it, as with a Rollout we can't list.
 		if rolloutLookup == rolloutLookupRefUnresolved {
-			det.Message = "no ready endpoints; couldn't check an Argo Rollout that delegates its pod template to a workload Radar couldn't resolve - if this workload is a Rollout intentionally scaled to zero, ignore this"
+			det.Message = "no ready endpoints; couldn't check an Argo Rollout that delegates its pod template to a workload Radar couldn't resolve — if the backing workload is a Rollout scaled to 0 on purpose, this is expected"
 		}
 		problems = append(problems, det)
 	}
@@ -1465,7 +1476,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 	if backends := AnalyzeServiceBackends(cache, svc, selected); backends.Mismatched() {
 		det := serviceBackendDetection(svc, ageDur, "warning", ServiceMixedBackendsReason, backends.Problem(svc.Name), ServiceMixedBackendsFingerprint)
 		det.Cause = backends.Cause()
-		det.Action = "If only one of these workloads should receive this traffic, narrow the Service selector to labels only its pods carry, or remove the matching label from the other workload's pod template."
+		det.Action = "If only one workload should receive traffic, narrow the Service selector to labels unique to its Pods. Compare live Pods with current templates. A mismatch alone cannot distinguish a rollout from labels added to live Pods."
 		// The workload names and their ports come from the Pods, and from the
 		// ReplicaSets behind them for a Deployment or Rollout.
 		det.RequiredReads = []issuesapi.EvidenceRead{{Resource: "pods", Namespace: svc.Namespace, Verb: "list"}}
@@ -2091,27 +2102,71 @@ type pvcResizeDetection struct {
 
 func pvcResizeProblem(pvc *corev1.PersistentVolumeClaim) pvcResizeDetection {
 	for _, cond := range pvc.Status.Conditions {
-		if cond.Status != corev1.ConditionTrue {
+		if cond.Status != corev1.ConditionTrue || !pvcErrorIsCurrent(pvc, cond) {
 			continue
 		}
-		switch string(cond.Type) {
-		case "ControllerResizeError", "ModifyVolumeError":
-			return pvcResizeDetection{
-				reason:             string(cond.Type),
-				message:            cond.Message,
-				severity:           "critical",
-				lastTransitionTime: cond.LastTransitionTime,
-			}
-		case "NodeResizeError":
-			return pvcResizeDetection{
-				reason:             string(cond.Type),
-				message:            cond.Message,
-				severity:           "critical",
-				lastTransitionTime: cond.LastTransitionTime,
-			}
+		return pvcResizeDetection{
+			reason:             string(cond.Type),
+			message:            cond.Message,
+			severity:           "critical",
+			lastTransitionTime: cond.LastTransitionTime,
 		}
 	}
 	return pvcResizeDetection{}
+}
+
+// pvcErrorIsCurrent reports whether cond is an error from the resize or class
+// change the claim is in now. Kubernetes keeps these conditions after it moves
+// on, so the claim's status decides. pvc-changes.ts applies the same rules to
+// the claim's page, and testdata/pvc_changes.json holds the cases for both.
+func pvcErrorIsCurrent(pvc *corev1.PersistentVolumeClaim, cond corev1.PersistentVolumeClaimCondition) bool {
+	resizeStage := string(pvc.Status.AllocatedResourceStatuses[corev1.ResourceStorage])
+	switch cond.Type {
+	case corev1.PersistentVolumeClaimNodeResizeError:
+		return !strings.HasPrefix(resizeStage, "ControllerResize") && !pvcDriverRefusesAgain(pvc)
+	case corev1.PersistentVolumeClaimControllerResizeError:
+		return !strings.HasPrefix(resizeStage, "NodeResize") || pvcDriverRefusesAgain(pvc)
+	case corev1.PersistentVolumeClaimVolumeModifyVolumeError:
+		change := pvc.Status.ModifyVolumeStatus
+		if change == nil {
+			return false
+		}
+		switch change.Status {
+		case corev1.PersistentVolumeClaimModifyVolumePending:
+			return false
+		case corev1.PersistentVolumeClaimModifyVolumeInProgress:
+			// InvalidArgument on this attempt would have made the status Infeasible.
+			return cond.Reason != "InvalidArgument"
+		case corev1.PersistentVolumeClaimModifyVolumeInfeasible:
+			requested := pvc.Spec.VolumeAttributesClassName
+			return requested != nil && *requested == change.TargetVolumeAttributesClassName
+		}
+		return true
+	}
+	return false
+}
+
+// pvcDriverRefusesAgain reports whether the driver now refuses a size that a
+// node rejected. The resizer asks the driver again in that stage without
+// changing it, and renews FileSystemResizePending each time the driver accepts.
+// NodeResizeError can't be compared: the kubelet keeps the time of its first failure.
+func pvcDriverRefusesAgain(pvc *corev1.PersistentVolumeClaim) bool {
+	if pvc.Status.AllocatedResourceStatuses[corev1.ResourceStorage] != corev1.PersistentVolumeClaimNodeResizeInfeasible {
+		return false
+	}
+	var accepted, refused time.Time
+	for _, cond := range pvc.Status.Conditions {
+		if cond.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch cond.Type {
+		case corev1.PersistentVolumeClaimFileSystemResizePending:
+			accepted = cond.LastTransitionTime.Time
+		case corev1.PersistentVolumeClaimControllerResizeError:
+			refused = cond.LastTransitionTime.Time
+		}
+	}
+	return !accepted.IsZero() && refused.After(accepted)
 }
 
 // pvcAwaitsFirstConsumer reports whether a Pending PVC is bound to a

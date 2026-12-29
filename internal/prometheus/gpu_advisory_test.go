@@ -3,9 +3,11 @@ package prometheus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,10 +19,14 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceactions"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	fakediscovery "k8s.io/client-go/discovery/fake"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -219,6 +225,117 @@ func TestGPUAdvisory_PerSampleReadAndDecision(t *testing.T) {
 	}
 }
 
+// withInferencePools serves the InferencePool versions in served and watches
+// them as Radar's relationship watches do: cluster-wide, or only in namespaces
+// when the cluster-wide list is refused (none of them when it is empty).
+func withInferencePools(t *testing.T, served []string, clusterWide bool, namespaces []string, pools ...runtime.Object) {
+	t.Helper()
+	kinds := map[schema.GroupVersionResource]string{}
+	var resources []k8s.APIResource
+	for _, gv := range served {
+		group, version, _ := strings.Cut(gv, "/")
+		kinds[schema.GroupVersionResource{Group: group, Version: version, Resource: "inferencepools"}] = "InferencePoolList"
+		resources = append(resources, k8s.APIResource{Group: group, Version: version, Kind: "InferencePool", Name: "inferencepools", Namespaced: true, Verbs: []string{"get", "list", "watch"}})
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), kinds, pools...)
+	client.PrependReactor("list", "inferencepools", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if clusterWide || slices.Contains(namespaces, a.GetNamespace()) {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewForbidden(a.GetResource().GroupResource(), "", errors.New("denied"))
+	})
+	if err := k8s.InitTestDynamicResourceCacheWithFallbacks(client, resources, namespaces); err != nil {
+		t.Fatal(err)
+	}
+	cache := k8s.GetDynamicResourceCache()
+	for gvr := range kinds {
+		// A refused list is the state under test, not a failure.
+		if cache.EnsureWatching(gvr) == nil {
+			cache.WaitForSync(gvr, 5*time.Second)
+		}
+	}
+}
+
+const (
+	inferencePoolV1    = "inference.networking.k8s.io/v1"
+	inferencePoolAlpha = "inference.networking.x-k8s.io/v1alpha2"
+)
+
+func inferencePool(apiVersion, namespace string, selector map[string]any) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": apiVersion, "kind": "InferencePool",
+		"metadata": map[string]any{"namespace": namespace, "name": "llm-pool"},
+		"spec":     map[string]any{"selector": selector},
+	}}
+}
+
+func TestGPUAdvisory_InferencePool(t *testing.T) {
+	both := []string{inferencePoolV1, inferencePoolAlpha}
+	vllm := map[string]any{"app": "vllm"}
+	matchLabels := func(l map[string]any) map[string]any { return map[string]any{"matchLabels": l} }
+	quiet := podGPUSeries("ml", "vllm-0", "uid-0", "0", 0.01)
+	tests := []struct {
+		name       string
+		served     []string
+		denied     bool
+		namespaces []string
+		pools      []runtime.Object
+		series     prom.Series
+		want       gpuadvisory.Reason
+	}{
+		{name: "no CRD", series: quiet},
+		{name: "CRD without pools", served: both, series: quiet},
+		{name: "v1 pool selects the Pod", served: []string{inferencePoolV1}, pools: []runtime.Object{inferencePool(inferencePoolV1, "ml", matchLabels(vllm))}, series: quiet, want: "serving"},
+		{name: "v1alpha2 pool selects the Pod", served: []string{inferencePoolAlpha}, pools: []runtime.Object{inferencePool(inferencePoolAlpha, "ml", vllm)}, series: quiet, want: "serving"},
+		{name: "both served, only the v1alpha2 pool selects", served: both, pools: []runtime.Object{inferencePool(inferencePoolV1, "ml", matchLabels(map[string]any{"app": "other"})), inferencePool(inferencePoolAlpha, "ml", vllm)}, series: quiet, want: "serving"},
+		{name: "pool selects other Pods", served: both, pools: []runtime.Object{inferencePool(inferencePoolV1, "ml", matchLabels(map[string]any{"app": "vllm", "tier": "gold"}))}, series: quiet},
+		{name: "pool in another namespace", served: both, pools: []runtime.Object{inferencePool(inferencePoolV1, "other", matchLabels(vllm)), inferencePool(inferencePoolAlpha, "other", vllm)}, series: quiet},
+		{name: "empty selectors select nothing", served: both, pools: []runtime.Object{inferencePool(inferencePoolV1, "ml", matchLabels(map[string]any{})), inferencePool(inferencePoolAlpha, "ml", map[string]any{})}, series: quiet},
+		{name: "malformed selectors select nothing", served: both, pools: []runtime.Object{inferencePool(inferencePoolV1, "ml", vllm), inferencePool(inferencePoolAlpha, "ml", matchLabels(vllm))}, series: quiet},
+		{name: "pools denied", served: both, denied: true, series: quiet, want: "serving_unknown"},
+		{name: "pools denied, GPU busy", served: both, denied: true, series: podGPUSeries("ml", "vllm-0", "uid-0", "0", 0.6), want: gpuadvisory.ReasonActive},
+		{name: "pools readable only in another namespace", served: both, denied: true, namespaces: []string{"other"}, series: quiet, want: "serving_unknown"},
+		{name: "pools readable in the Pod's namespace", served: both, denied: true, namespaces: []string{"ml"}, series: quiet},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := gpuPod("ml", "vllm-0", "uid-0", "n1", nil, nil)
+			pod.Labels = map[string]string{"app": "vllm", "pod-template-hash": "abc"}
+			cache := initGPUCache(t, exclusiveGPUNode("n1"), pod)
+			withInferencePools(t, tt.served, !tt.denied, tt.namespaces, tt.pools...)
+			deps := gpuDeps{q: advisoryQuerier(tt.series), resolve: singleClusterScopeResolver(), cache: cache}
+
+			scope := PodScopeFromPods("Deployment", "ml", "vllm", []*corev1.Pod{pod}, 10)
+			workload, err := collectGPUAdvisory(context.Background(), deps, GPUTarget{Scope: GPUTargetScopeWorkload, Kind: "Deployment", Namespace: "ml", Name: "vllm"}, &scope, advisoryNow)
+			if err != nil || len(workload.Devices) != 1 {
+				t.Fatalf("workload = %+v err = %v", workload, err)
+			}
+			access := GPUAdvisoryNodeAccess{CanReadPod: func(string) bool { return true }}
+			node, err := collectNodeGPUAdvisory(context.Background(), deps, GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: "n1"}, access, advisoryNow)
+			if err != nil || len(node.Devices) != 1 {
+				t.Fatalf("node = %+v err = %v", node, err)
+			}
+			fleet := newTestFleet(t, cache, deps.q, longFleetSettings)
+			fleet.runPass(context.Background())
+			held, _ := fleet.node("n1")
+			if len(held.Devices) != 1 {
+				t.Fatalf("fleet = %+v", held)
+			}
+			for surface, d := range map[string]GPUAdvisoryDevice{"workload": workload.Devices[0], "node": node.Devices[0], "fleet": held.Devices[0]} {
+				if d.Reason != tt.want || d.Fire != (tt.want == "") {
+					t.Errorf("%s: fire=%v reason=%q, want reason %q", surface, d.Fire, d.Reason, tt.want)
+				}
+			}
+			if got := workload.ReviewedActions != nil; got != (tt.want == "") {
+				t.Errorf("reviewedActions = %+v, want them only when the GPU fires", workload.ReviewedActions)
+			}
+			if body, _ := json.Marshal([]any{workload, node}); strings.Contains(strings.ToLower(string(body)), "pool") {
+				t.Errorf("the response names the pool: %s", body)
+			}
+		})
+	}
+}
+
 func TestGPUAdvisory_PerSampleProvenance(t *testing.T) {
 	cache := initGPUCache(t, exclusiveGPUNode("n1"), gpuPod("ml", "train-0", "uid-train", "n1", nil, nil))
 	end := advisoryNow.Truncate(time.Minute)
@@ -328,6 +445,7 @@ func TestGPUAdvisory_HTTPRoute_ToggleAndGate(t *testing.T) {
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
 	t.Cleanup(k8s.ResetTestState)
+	withCoreDiscovery(t)
 	srv, seen := gpuAdvisoryFakeProm(t)
 	client := NewClient(nil, nil, "gpu-advisory-test", nil, false, k8s.GetResourceCache())
 	client.Configure(srv.URL, nil)
@@ -537,6 +655,7 @@ func TestGPUAdvisory_NodeHTTPRoute_ToggleAndGate(t *testing.T) {
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
 	t.Cleanup(k8s.ResetTestState)
+	withCoreDiscovery(t)
 	srv, seen := gpuAdvisoryFakeProm(t)
 	client := NewClient(nil, nil, "gpu-advisory-test", nil, false, k8s.GetResourceCache())
 	client.Configure(srv.URL, nil)

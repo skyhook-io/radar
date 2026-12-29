@@ -204,7 +204,7 @@ func (s *Server) handleRBACSubject(w http.ResponseWriter, r *http.Request) {
 	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	idx := s.buildRBACIndex(r.Context(), cache)
 	if idx == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "RBAC cache not available (informers not synced or RBAC reads disabled for the Radar SA)")
+		s.writeError(w, http.StatusServiceUnavailable, "RBAC cache not available (still loading or Radar lacks RBAC read permissions)")
 		return
 	}
 

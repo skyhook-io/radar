@@ -10,6 +10,7 @@ import { CardSection, ClusterName, Disclosure, EmptyState, KIND_CHIP_CLASS, Term
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse';
 import { Tooltip } from '../ui/Tooltip';
 import { formatCompactAge, formatRelativeAgeTime } from '../../utils/format';
+import { issueReasonLabel } from '../../utils/issue-reason-labels';
 import { diagnosticRoleLabel, diagnosticFactLabel, confidenceTitle, incidentParentLabel } from './diagnostic';
 import { issueFirstSeenTitle, issueResourceCreatedTitle, issueTimingForDisplay } from './issue-timing';
 import {
@@ -134,7 +135,18 @@ export function IssuesView({ issues, blockerRows, appForIssue: resolveAppForIssu
     if (resolvedKey) setOpenId(resolvedKey);
   }
   const linkedKey = selection.id === linkedIssueId ? selection.key : undefined;
-  const appForIssue = useMemo(() => application ? () => application : resolveAppForIssue, [application, resolveAppForIssue]);
+  const appForIssue = useMemo(() => (issue: Issue) => {
+    if (application) return application;
+    if (issue.category === 'secret_refresh_overdue') {
+      const cluster = clusterLabel?.(issue);
+      return {
+        key: 'secret_refresh_overdue:' + (issue.cluster_id ?? ''),
+        name: 'ExternalSecret refreshes overdue' + (cluster ? ' · ' + cluster : ''),
+        summaryOnly: true,
+      };
+    }
+    return resolveAppForIssue?.(issue);
+  }, [application, resolveAppForIssue, clusterLabel]);
   const layout = useAppIssueGroups({ issues: sorted, issueKey: issueRowKey, appForIssue, linkedIssueKey: linkedKey, openDetailKey: openId });
   const displayed = layout.groups.flatMap(group => group.visible);
   useOpenIssueNotice(displayed, openId, issueRowKey, onOpenIssueChange);
@@ -376,6 +388,17 @@ export function IssueRow({
   const affected = affectedSummary(issue.affected);
   const { headline } = issueMessageParts(issue);
   const schedulingCause = compact && issue.reason === 'Unschedulable' ? summarizeSchedulerMessage(issue.cause || issue.message || headline || '', { plain: true }) : undefined;
+  const reasonLabel = issue.reason ? issueReasonLabel(issue.reason) : undefined;
+  const collapsedHeadline = (() => {
+    if (!headline) return null;
+    if (reasonLabel && headline.startsWith(`${reasonLabel}: `)) {
+      return <span> — {headline.slice(reasonLabel.length + 2)}</span>;
+    }
+    if (reasonLabel && headline.startsWith(`${reasonLabel} `)) {
+      return <span> {headline.slice(reasonLabel.length + 1)}</span>;
+    }
+    return <span> — {headline}</span>;
+  })();
   const { panelId, buttonProps } = useDisclosure(open);
   const Container = as;
   const severity = normalizeIssueSeverity(issue.severity);
@@ -565,8 +588,13 @@ export function IssueRow({
               ) : issue.reason ? (
                 <Collapse open={!open} unmountOnExit>
                   <div className="pt-1 line-clamp-2 text-xs leading-relaxed text-theme-text-tertiary">
-                    <span className="font-medium text-theme-text-secondary">{issue.reason}</span>
-                    {headline ? <span> — {headline}</span> : null}
+                    <span
+                      title={reasonLabel !== issue.reason ? issue.reason : undefined}
+                      className="font-medium text-theme-text-secondary"
+                    >
+                      {reasonLabel}
+                    </span>
+                    {collapsedHeadline}
                   </div>
                 </Collapse>
               ) : null}
@@ -613,8 +641,13 @@ export function IssueRow({
                     aria-hidden={open || undefined}
                     className={`min-w-0 flex-1 truncate text-xs text-theme-text-tertiary transition-opacity duration-200 ${open ? 'opacity-0' : 'opacity-100'}`}
                   >
-                    <span className="font-medium text-theme-text-secondary">{issue.reason}</span>
-                    {headline ? <span> — {headline}</span> : null}
+                    <span
+                      title={reasonLabel !== issue.reason ? issue.reason : undefined}
+                      className="font-medium text-theme-text-secondary"
+                    >
+                      {reasonLabel}
+                    </span>
+                    {collapsedHeadline}
                   </span>
                 ) : null}
               </div>
@@ -816,9 +849,11 @@ function Diagnosis({
   const nextStepAttribution = attributionOn === 'nextStep' ? source?.attribution : null;
 
   // The reason code rides the eyebrow whenever the prose above it isn't the
-  // detector's own — true for a parsed cause and for a host's alike, since in
-  // both cases the greppable token is otherwise nowhere on an open row.
-  const reasonEyebrow = (issue.cause || sourceCause) && issue.reason ? `· ${issue.reason}` : null;
+  // detector's own — true for a parsed cause, a host's, or a humanized label,
+  // since in those cases the greppable token is otherwise nowhere on an open row.
+  const reasonLabel = issue.reason ? issueReasonLabel(issue.reason) : undefined;
+  const reasonHumanized = Boolean(issue.reason && reasonLabel && reasonLabel !== issue.reason);
+  const reasonEyebrow = (issue.cause || sourceCause || reasonHumanized) && issue.reason ? `· ${issue.reason}` : null;
   const causeLabelExtra =
     reasonEyebrow || causeAttribution ? (
       <>
@@ -854,7 +889,7 @@ function Diagnosis({
           <p className="text-sm leading-relaxed text-theme-text-primary">{issue.cause}</p>
         ) : (
           <p className="text-sm leading-relaxed text-theme-text-primary">
-            <span className="font-medium">{issue.reason}</span>
+            <span title={reasonHumanized ? issue.reason : undefined} className="font-medium">{reasonLabel}</span>
             {headline ? <span className="text-theme-text-secondary"> — {headline}</span> : null}
           </p>
         )}
@@ -921,10 +956,26 @@ function Diagnosis({
   );
 }
 
+// Older Radar backends (e.g. v1.25.0 under Radar Hub) sent one shared caution
+// referencing both kubectl and the hidden MCP patch_resource command. Keep the
+// browser caution aligned with the kubectl-only view without dropping any risk
+// or re-read warnings.
+const BROWSER_CLEANUP_CAUTION =
+  "Removing a finalizer skips its controller's cleanup, so Kubernetes or external resources can remain and dependents with their own finalizers can stay stuck deleting. Each kubectl command is a dry run — review its output, then re-run without --dry-run=server. If removing multiple finalizers, re-check the object between removals because finalizer positions shift.";
+
+function browserCleanupCaution(caution: string | undefined): string | null {
+  if (!caution) return null;
+  if (caution.includes('dry_run=') || caution.includes('Both commands')) {
+    return BROWSER_CLEANUP_CAUTION;
+  }
+  return caution;
+}
+
 // A step that is right only under its condition. It stays closed behind the
 // condition so the row's next step remains the default path, and it is not
 // toned as a fix.
 function ConditionalCleanup({ cleanup }: { cleanup: IssueConditionalCleanup }) {
+  const caution = browserCleanupCaution(cleanup.caution);
   return (
     <CardSection icon={Eraser} label="Conditional cleanup">
       <Disclosure
@@ -932,13 +983,12 @@ function ConditionalCleanup({ cleanup }: { cleanup: IssueConditionalCleanup }) {
         summaryClassName="items-baseline text-theme-text-primary hover:text-theme-text-secondary"
       >
         <div className="flex flex-col gap-2 pt-2">
-          {cleanup.caution ? <p className="text-xs leading-relaxed text-theme-text-secondary">{cleanup.caution}</p> : null}
+          {caution ? <p className="text-xs leading-relaxed text-theme-text-secondary">{caution}</p> : null}
           {cleanup.removals.map((removal) => (
             <div key={removal.finalizer} className="flex flex-col gap-1.5">
               <p className="text-xs text-theme-text-tertiary">
                 Finalizer <code className="inline-code">{removal.finalizer}</code>
               </p>
-              <TerminalBlock label="patch_resource · dry run">{JSON.stringify(removal.patch_resource)}</TerminalBlock>
               <TerminalBlock label="kubectl · server dry run">{removal.kubectl}</TerminalBlock>
             </div>
           ))}

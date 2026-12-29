@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isFetchError, isForbiddenError } from './fetch-error'
+import { isBlockedInRadarError, isFetchError, isForbiddenError } from './fetch-error'
 
 function shaped(message: string, status: number) {
   return Object.assign(new Error(message), { status })
@@ -42,5 +42,14 @@ describe('isForbiddenError', () => {
     expect(isForbiddenError(shaped('nope', 404))).toBe(false)
     expect(isForbiddenError(new Error('Failed to fetch'))).toBe(false)
     expect(isForbiddenError(null)).toBe(false)
+  })
+})
+
+describe('isBlockedInRadarError', () => {
+  const refusal = 'Blocked in Radar: you can\'t read Secrets in namespace "radar" here. Use kubectl, or ask a cluster admin.'
+  it("tells Radar's block apart from a Kubernetes RBAC refusal", () => {
+    expect(isBlockedInRadarError(shaped(refusal, 403))).toBe(true)
+    expect(isBlockedInRadarError(shaped('insufficient permissions to list secrets', 403))).toBe(false)
+    expect(isBlockedInRadarError(shaped(refusal, 500))).toBe(false)
   })
 })

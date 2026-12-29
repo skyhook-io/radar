@@ -7,7 +7,9 @@ import {
   CollapseChevron,
   StatusDot,
   Tooltip,
+  TruncatedText,
   formatUpdatedAgo,
+  pluralNoun,
 } from '@skyhook-io/k8s-ui'
 import { PodUIDSetupHint, STATE_TITLES } from '@skyhook-io/k8s-ui/components/resources/GPUTelemetryStrip'
 import type { GPUAdvisoriesResponse, GPUAdvisoryRow } from '../../api/gpus'
@@ -69,11 +71,14 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
             <span className="shrink-0 rounded bg-theme-elevated px-1.5 py-0.5 text-[10px] font-medium text-theme-text-tertiary">
               {row.workload.kind}
             </span>
-            <span className="truncate text-sm font-medium text-theme-text-primary group-hover:text-accent">
-              {row.workload.name}
-            </span>
+            <TruncatedText
+              text={row.workload.name}
+              className="min-w-0 text-sm font-medium text-theme-text-primary group-hover:text-accent"
+            />
             {row.workload.namespace && (
-              <span className="text-xs text-theme-text-tertiary">{row.workload.namespace}</span>
+              <span className="min-w-0 max-w-full text-xs text-theme-text-tertiary [overflow-wrap:anywhere]">
+                {row.workload.namespace}
+              </span>
             )}
           </span>
           <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums text-theme-text-tertiary">
@@ -168,12 +173,12 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
           <span>
             Judged {lb}
             {advisory.coverage.judged} of {lb}
-            {advisory.coverage.total} GPUs
+            {advisory.coverage.total} {pluralNoun(advisory.coverage.total, 'GPU')}
           </span>
         ) : (
           <span>
             Judged {lb}
-            {advisory.coverage.judged} GPUs
+            {advisory.coverage.judged} {pluralNoun(advisory.coverage.judged, 'GPU')}
           </span>
         )}
         {advisory.lowerBound && (
@@ -183,7 +188,10 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
           <span>· oldest reading {formatUpdatedAgo(Date.now() - advisory.coverage.oldestEvaluatedAt * 1000)}</span>
         )}
         {advisory.rowsTotal > firingRows.length && (
-          <span>· {(advisory.rowsTotal - firingRows.length).toLocaleString()} more workloads not listed</span>
+          <span>
+            · {(advisory.rowsTotal - firingRows.length).toLocaleString()} more{' '}
+            {pluralNoun(advisory.rowsTotal - firingRows.length, 'workload')} not listed
+          </span>
         )}
       </div>
     </div>

@@ -27,6 +27,9 @@ var crdGroupToChart = map[string]string{
 	// install identity.
 	"argoproj.io": "argo-cd",
 
+	"config.projectsveltos.io": "projectsveltos",
+	"lib.projectsveltos.io":    "projectsveltos",
+
 	// Flux v2 (toolkit)
 	"source.toolkit.fluxcd.io":       "flux",
 	"source.extensions.fluxcd.io":    "flux",
@@ -191,6 +194,8 @@ var crdGroupToChart = map[string]string{
 	"trainer.kubeflow.org":     "kubeflow-trainer",
 	"kaito.sh":                 "kaito",
 	"llm-d.ai":                 "llm-d",
+	"agentgateway.dev":         "agentgateway",
+	"kubeai.org":               "kubeai",
 
 	// AI agent runtimes. Agent Sandbox ships the agent-sandbox chart; Agent
 	// Substrate installs from manifests, with no chart. kagent's CRDs come

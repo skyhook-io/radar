@@ -6,6 +6,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"testing"
 
+	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -74,6 +75,15 @@ func TestManagerSummaryEligibility(t *testing.T) {
 	lead.Namespace = ""
 	if got := ManagerSummary(a); got != nil {
 		t.Fatalf("unresolved namespace: %+v", got)
+	}
+	lead.Group, lead.Kind = "config.projectsveltos.io", "ClusterProfile"
+	a.Direct.Claims[0] = ownership.CheckedClaim{Claim: gitops.Claim{Source: gitops.ClaimSveltosProfile, Manager: lead}, Check: ownership.ClaimMissing}
+	if got := ManagerSummary(a); got == nil || got.Source != "sveltos" || got.Name != lead.Name || got.Namespace != "" {
+		t.Fatalf("profile lead %+v", got)
+	}
+	a.Direct.Claims[0].Weak = true
+	if got := ManagerSummary(a); got != nil {
+		t.Fatalf("inherited profile: %+v", got)
 	}
 }
 

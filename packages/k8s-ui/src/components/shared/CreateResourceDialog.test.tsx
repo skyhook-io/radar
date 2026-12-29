@@ -7,9 +7,9 @@ vi.mock('../ui/YamlEditor', () => ({
   YamlEditor: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => <textarea value={value} onChange={(event) => onChange(event.target.value)} />,
 }))
 vi.mock('../ui/YamlReview', () => ({
-  reviewedResourceVersionsForPreview: () => ({}),
-  YamlReview: ({ onApply, onBack, applyLabel }: { onApply: () => void; onBack: () => void; applyLabel: string }) => (
-    <><button type="button" onClick={onApply}>{applyLabel}</button><button type="button" onClick={onBack}>Back to YAML</button></>
+  reviewedResourceVersionsForPreview: () => ({ 0: '' }),
+  YamlReview: ({ onApply, onBack, applyLabel, offersApply }: { onApply: () => void; onBack: () => void; applyLabel: string; offersApply?: boolean }) => (
+    <>{offersApply && 'Apply is offered'}<button type="button" onClick={onApply}>{applyLabel}</button><button type="button" onClick={onBack}>Back to YAML</button></>
   ),
 }))
 
@@ -66,6 +66,7 @@ describe('CreateResourceDialog lockMode', () => {
     expect(document.querySelector('[aria-label="Apply mode"]')).toBeNull()
 
     await act(async () => button('Review')!.click())
+    expect(document.body.textContent).not.toContain('Apply is offered')
     await act(async () => button('Create reviewed resources')!.click())
 
     expect(document.body.textContent).toContain('This dialog only creates')
@@ -112,6 +113,7 @@ it('keeps ordinary Apply, Force and unlocked partial-create recovery', async () 
   await act(async () => force.click())
   await act(async () => button('Review')!.click())
   expect(onPreview).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'apply', force: true }))
+  expect(document.body.textContent).toContain('Apply is offered')
   await act(async () => button('Back to YAML')!.click())
   await act(async () => button('create')!.click())
   await act(async () => button('Review')!.click())
@@ -341,4 +343,162 @@ it.each(['apply', 'create'] as const)('explains unknown live pause only in direc
     await act(async () => submit.click())
     expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ yaml, mode }))
   } finally { await act(async () => root.unmount()); host.remove() }
+})
+
+it('refuses a starter until its placeholders are filled, and leaves other angle brackets alone', async () => {
+  const onApply = vi.fn(async () => [])
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  const starter = 'kind: Schedule\nspec:\n  template:\n    includedNamespaces:\n      - <namespace-to-back-up>\n'
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml={starter} rejectPlaceholders onApply={onApply} isApplying={false} />))
+    await act(async () => button('Apply')!.click())
+    expect(onApply).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Replace <namespace-to-back-up> before continuing')
+    const filled = starter.replace('<namespace-to-back-up>', 'shop # was <namespace-to-back-up>') + '# <namespace-to-back-up>\nnote: <html>\n'
+    await act(async () => {
+      const editor = document.querySelector('textarea')!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, filled)
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => button('Apply')!.click())
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ yaml: filled }))
+  } finally { await act(async () => root.unmount()); host.remove() }
+})
+
+it.each([
+  { opened: 'create', lockMode: false, submitted: 'apply' },
+  { opened: 'create', lockMode: true, submitted: 'create' },
+  { opened: 'apply', lockMode: false, submitted: 'create' },
+] as const)('imports a file into a dialog opened in $opened (locked=$lockMode) as $submitted', async ({ opened, lockMode, submitted }) => {
+  vi.useFakeTimers()
+  const onPreview = vi.fn(async () => ({ documents: [], nonAtomic: true }))
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="spec: <spec>" rejectPlaceholders initialMode={opened} lockMode={lockMode} onApply={vi.fn()} isApplying={false} onPreview={onPreview} />))
+    if (opened === 'apply') await act(async () => button('create')!.click())
+    const bundle = 'kind: ConfigMap\n---\nkind: Service\nnote: <spec>\n'
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(input, 'files', { value: [{ name: 'bundle.yaml', size: bundle.length, text: async () => bundle }] })
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(100) // the import lands two animation frames later
+    })
+    expect(document.querySelector('textarea')!.value).toBe(bundle)
+    await act(async () => button('Review')!.click())
+    expect(onPreview).toHaveBeenCalledWith({ yaml: bundle, mode: submitted, force: false })
+  } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers() }
+})
+
+it.each([
+  ['name: "a # <cluster-name>"', true],
+  ['script: |\n  # <cluster-name>\n  run', true],
+  ['name: a\n---\nname: <cluster-name>', true],
+  ['name: a # <cluster-name>', false],
+  ['# <cluster-name>\nname: a', false],
+])('reads %j as unfilled: %s', async (draft, refused) => {
+  const onApply = vi.fn(async () => [])
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="name: <cluster-name>" rejectPlaceholders onApply={onApply} isApplying={false} />))
+    await act(async () => {
+      const editor = document.querySelector('textarea')!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, draft)
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => button('Apply')!.click())
+    expect(onApply).toHaveBeenCalledTimes(refused ? 0 : 1)
+  } finally { await act(async () => root.unmount()); host.remove() }
+})
+
+it.each([
+  { mode: 'create', submit: 'Create reviewed resources', reviewed: undefined },
+  { mode: 'apply', submit: 'Apply reviewed changes', reviewed: { 0: '' } },
+] as const)('asks the server to confirm what was reviewed only in Apply ($mode)', async ({ mode, submit, reviewed }) => {
+  const onApply = vi.fn(async () => [])
+  const onPreview = vi.fn(async () => ({ documents: [], nonAtomic: false, context: 'demo' }))
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="kind: ConfigMap" initialMode={mode} onApply={onApply} isApplying={false} onPreview={onPreview} />))
+    await act(async () => button('Review')!.click())
+    await act(async () => button(submit)!.click())
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ mode, reviewedResourceVersions: reviewed, reviewedContext: 'demo' }))
+  } finally { await act(async () => root.unmount()); host.remove() }
+})
+
+it('names what is still to be filled in as the user fills it in', async () => {
+  const onApply = vi.fn(async () => [])
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  const type = (draft: string) => act(async () => {
+    const editor = document.querySelector('textarea')!
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, draft)
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml={'role: <role-name>\nhost: <hostname>'} rejectPlaceholders onApply={onApply} isApplying={false} />))
+    expect(document.body.textContent).not.toContain('Replace')
+    await act(async () => button('Apply')!.click())
+    expect(document.body.textContent).toContain('Replace <role-name>, <hostname> before continuing')
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(input, 'files', { value: [{ name: 'role.json', size: 2, text: async () => '{}' }] })
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(document.body.textContent).toContain('role.json')
+    expect(document.body.textContent).not.toContain('Replace')
+    await act(async () => button('Apply')!.click())
+    await type('role: view\nhost: <hostname>')
+    expect(document.body.textContent).toContain('Replace <hostname> before continuing')
+    await type('role: view\nhost: shop.test')
+    expect(document.body.textContent).not.toContain('Replace')
+    await act(async () => button('Apply')!.click())
+    expect(onApply).toHaveBeenCalledTimes(1)
+  } finally { await act(async () => root.unmount()); host.remove() }
+})
+
+it.each([
+  { picked: false, first: 'apply' },
+  { picked: true, first: 'create' },
+] as const)('keeps a mode the user picked through an import, and says when it switches by itself (picked first: $picked)', async ({ picked, first }) => {
+  vi.useFakeTimers()
+  const onPreview = vi.fn(async () => ({ documents: [], nonAtomic: true }))
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  const load = (text: string) => act(async () => {
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(input, 'files', { configurable: true, value: [{ name: 'file.yaml', size: text.length, text: async () => text }] })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(100)
+  })
+  const reviewedMode = async () => {
+    await act(async () => button('Review')!.click())
+    await act(async () => button('Back to YAML')!.click())
+    return (onPreview.mock.lastCall as unknown as [{ yaml: string; mode: string }])[0]
+  }
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="spec: <spec>" initialMode="create" onApply={vi.fn()} isApplying={false} onPreview={onPreview} />))
+    expect(document.body.textContent).not.toContain('Switched to Apply')
+    if (picked) await act(async () => button('create')!.click())
+    await load('kind: ConfigMap\n')
+    expect(document.body.textContent?.includes('Switched to Apply for the imported file')).toBe(!picked)
+    expect(await reviewedMode()).toMatchObject({ yaml: 'kind: ConfigMap\n', mode: first })
+    await act(async () => button('create')!.click())
+    expect(document.body.textContent).not.toContain('Switched to Apply')
+    await load('kind: Service\n')
+    await act(async () => { button('Replace')!.click(); await vi.advanceTimersByTimeAsync(400) })
+    expect(await reviewedMode()).toMatchObject({ yaml: 'kind: Service\n', mode: 'create' })
+  } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers() }
+})
+
+it('keeps a mode picked while the file is still being read', async () => {
+  vi.useFakeTimers()
+  const onPreview = vi.fn(async () => ({ documents: [], nonAtomic: true }))
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  let finishReading!: (text: string) => void
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="spec: <spec>" initialMode="create" onApply={vi.fn()} isApplying={false} onPreview={onPreview} />))
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(input, 'files', { value: [{ name: 'file.yaml', size: 16, text: () => new Promise<string>(resolve => { finishReading = resolve }) }] })
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => button('create')!.click())
+    await act(async () => { finishReading('kind: ConfigMap\n'); await vi.advanceTimersByTimeAsync(100) })
+    await act(async () => button('Review')!.click())
+    expect(onPreview).toHaveBeenCalledWith({ yaml: 'kind: ConfigMap\n', mode: 'create', force: false })
+  } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers() }
 })

@@ -7,6 +7,8 @@ import {
   CollapseChevron,
   StatusDot,
   Tooltip,
+  TruncatedText,
+  pluralNoun,
   type StatusTone,
 } from '@skyhook-io/k8s-ui'
 import { prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
@@ -19,7 +21,7 @@ import type {
 } from '../../api/gpus'
 import type { SelectedResource } from '../../types'
 import { coverageLabel, type WorkspaceKindCoverage } from '../workspace/coverage'
-import { PhysicalInventorySummary, SharingBadge } from './shared'
+import { PhysicalInventorySummary, SharingBadge, formatUnitNoun } from './shared'
 import {
   advisoryAllMissingDCGM,
   advisoryLastKnownNote,
@@ -264,8 +266,10 @@ function ClassAllocationRow({
       ? n === 1
         ? 'GPU unit'
         : 'GPU units'
-      : row.unitLabel
+      : formatUnitNoun(row.unitLabel, n)
   const displayUnitLabel = unitLabelFor(alloc)
+  const reqUnitLabel = unitLabelFor(req)
+  const excessUnitLabel = unitLabelFor(excessAboveAllocatable)
   const notAllocUnitLabel = unitLabelFor(row.notAllocatable)
 
   const reqDisplay =
@@ -331,11 +335,10 @@ function ClassAllocationRow({
       <div className="grid w-full min-w-0 grid-cols-1 gap-2 @[720px]/gpus:grid-cols-[minmax(180px,1fr)_minmax(170px,1.4fr)_240px] @[720px]/gpus:items-center @[720px]/gpus:gap-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Tooltip content={`Resource key: ${row.resourceKey}`} wrapperClassName="min-w-0">
-              <span className="truncate text-sm font-medium text-theme-text-primary group-hover:text-accent">
-                {row.product}
-              </span>
-            </Tooltip>
+            <TruncatedText
+              text={row.product}
+              className="text-sm font-medium text-theme-text-primary group-hover:text-accent"
+            />
             {row.sharing !== 'exclusive' && (
               <SharingBadge
                 sharing={row.sharing}
@@ -345,7 +348,7 @@ function ClassAllocationRow({
             )}
           </div>
           <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-theme-text-tertiary">
-            <span className="min-w-0 truncate font-mono">{row.resourceKey}</span>
+            <TruncatedText text={row.resourceKey} className="min-w-0 font-mono" />
             {row.sharing !== 'dra' && row.nodes.value === 1 && row.singleNodeName && !nodesDenied && (
               <Tooltip
                 content={`Single-node class on ${row.singleNodeName} — click to open Node`}
@@ -423,7 +426,7 @@ function ClassAllocationRow({
         </Tooltip>
 
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 @[720px]/gpus:flex-nowrap @[720px]/gpus:justify-end">
-          <span className="inline-flex min-w-0 flex-wrap items-baseline gap-1 font-mono text-xs tabular-nums text-theme-text-primary">
+          <span className="inline-flex min-w-0 flex-wrap items-baseline gap-1 font-mono text-xs tabular-nums text-theme-text-primary @[720px]/gpus:justify-end">
             {verifiedOccupancy ? (
               <>
                 <span className="font-semibold">{numeratorDisplay}</span>
@@ -446,7 +449,7 @@ function ClassAllocationRow({
               <>
                 <span className="font-semibold">{reqDisplay}</span>
                 <span className="font-sans text-[11px] text-theme-text-tertiary">
-                  {`req ${displayUnitLabel}`}
+                  {`req ${reqUnitLabel}`}
                 </span>
               </>
             ) : alloc !== null ? (
@@ -510,7 +513,7 @@ function ClassAllocationRow({
           ) : null}
 
           {excessAboveAllocatable > 0 && (
-            <Tooltip content={`${excessLowerBound ? 'At least ' : ''}${excessAboveAllocatable.toLocaleString()} bound ${displayUnitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
+            <Tooltip content={`${excessLowerBound ? 'At least ' : ''}${excessAboveAllocatable.toLocaleString()} bound ${excessUnitLabel} requested beyond what their nodes currently advertise (${reqDisplay} requested total).`}>
               <span>
                 <Badge severity="warning" size="sm">
                   {excessLowerBound ? '≥' : ''}
@@ -672,7 +675,7 @@ export function GPUStackStrip({
         const inspectable = Boolean(ds && !ds.readOnly)
         const degraded = s.ready < s.desired
         const dsList = s.daemonSets.map((d) => `${d.namespace}/${d.name}`).join(', ')
-        const tip = `${s.label}: ${s.ready.toLocaleString()} of ${s.desired.toLocaleString()} Pods ready${
+        const tip = `${s.label}: ${s.ready.toLocaleString()} of ${s.desired.toLocaleString()} ${pluralNoun(s.desired, 'Pod')} ready${
           dsList ? ` · ${dsList}` : ''
         }${ds && ds.readOnly ? ' (get DaemonSet permission required to inspect)' : ''}`
         const content = (
@@ -878,8 +881,8 @@ export function GPUAllocationCard({
                 </span>
               </Tooltip>
               {primarySummary.requested !== null ? (
-                <>
-                  <span className="text-theme-text-tertiary">·</span>
+                <span className="inline-flex items-center gap-x-3">
+                  <span aria-hidden="true" className="text-theme-text-tertiary">·</span>
                   <Tooltip
                     content={
                       primaryExcessAboveAllocatable > 0
@@ -888,7 +891,7 @@ export function GPUAllocationCard({
                     }
                   >
                     <span className="inline-flex items-center gap-1.5 tabular-nums text-theme-text-primary">
-                      <span className="h-2 w-2 rounded-full bg-accent" />
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-accent" />
                       <span>
                         {primarySummary.reqLowerBound ? '≥' : ''}
                         {primarySummary.requested.toLocaleString()} requested
@@ -901,10 +904,10 @@ export function GPUAllocationCard({
                       </span>
                     </span>
                   </Tooltip>
-                </>
+                </span>
               ) : (
-                <>
-                  <span className="text-theme-text-tertiary">·</span>
+                <span className="inline-flex items-center gap-x-3">
+                  <span aria-hidden="true" className="text-theme-text-tertiary">·</span>
                   <span className="inline-flex items-center gap-1 text-xs text-theme-text-tertiary">
                     <span>requests unavailable</span>
                     <CertaintyGlyph
@@ -916,25 +919,27 @@ export function GPUAllocationCard({
                       }
                     />
                   </span>
-                </>
+                </span>
               )}
               {primarySummary.unallocated !== null ? (
                 <>
-                  <span className="text-theme-text-tertiary">·</span>
-                  <Tooltip content="Advertised allocatable GPUs minus bound requests on Ready, schedulable nodes. Free GPUs may be spread across nodes (largest single-node block may be smaller), and placement still depends on taints and selectors.">
-                    <span className="inline-flex items-center gap-1.5 tabular-nums text-theme-text-secondary">
-                      <span className="h-2 w-2 rounded-full bg-theme-border" />
-                      <span>{primarySummary.unallocated.toLocaleString()} unallocated</span>
-                    </span>
-                  </Tooltip>
+                  <span className="inline-flex items-center gap-x-3">
+                    <span aria-hidden="true" className="text-theme-text-tertiary">·</span>
+                    <Tooltip content="Advertised allocatable GPUs minus bound requests on Ready, schedulable nodes. Free GPUs may be spread across nodes (largest single-node block may be smaller), and placement still depends on taints and selectors.">
+                      <span className="inline-flex items-center gap-1.5 tabular-nums text-theme-text-secondary">
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-theme-border" />
+                        <span>{primarySummary.unallocated.toLocaleString()} unallocated</span>
+                      </span>
+                    </Tooltip>
+                  </span>
                   {primarySummary.unavailableUnallocated > 0 && (
-                    <>
-                      <span className="text-theme-text-tertiary">·</span>
+                    <span className="inline-flex items-center gap-x-3">
+                      <span aria-hidden="true" className="text-theme-text-tertiary">·</span>
                       <Tooltip content="Unrequested GPUs on cordoned or NotReady nodes; excluded from schedulable unallocated headroom.">
                         <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-theme-text-tertiary">
                           <span
                             aria-hidden="true"
-                            className="h-2 w-2 rounded-full bg-amber-500/30 ring-1 ring-inset ring-amber-500/60"
+                            className="h-2 w-2 shrink-0 rounded-full bg-amber-500/30 ring-1 ring-inset ring-amber-500/60"
                           />
                           <span>
                             {primarySummary.unavailableUnallocated.toLocaleString()} on
@@ -942,12 +947,12 @@ export function GPUAllocationCard({
                           </span>
                         </span>
                       </Tooltip>
-                    </>
+                    </span>
                   )}
                 </>
               ) : primarySummary.requested !== null ? (
-                <>
-                  <span className="text-theme-text-tertiary">·</span>
+                <span className="inline-flex items-center gap-x-3">
+                  <span aria-hidden="true" className="text-theme-text-tertiary">·</span>
                   <span className="inline-flex items-center gap-1 text-xs text-theme-text-tertiary">
                     <span>unallocated unavailable</span>
                     <CertaintyGlyph
@@ -959,7 +964,7 @@ export function GPUAllocationCard({
                       }
                     />
                   </span>
-                </>
+                </span>
               ) : null}
             </>
           ) : (
@@ -969,10 +974,10 @@ export function GPUAllocationCard({
           )}
 
           {pendingDemandBadge && (
-            <>
-              <span className="text-theme-text-tertiary">·</span>
+            <span className="inline-flex items-center gap-x-3">
+              <span aria-hidden="true" className="text-theme-text-tertiary">·</span>
               {pendingDemandBadge}
-            </>
+            </span>
           )}
         </div>
 

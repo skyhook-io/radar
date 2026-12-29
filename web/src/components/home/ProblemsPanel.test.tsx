@@ -37,6 +37,23 @@ function render(props: { issues?: Issue[]; unchecked?: IssuesResponse['unchecked
 }
 
 describe('Home Active Issues when Radar could not read Helm releases', () => {
+  const protectedHelm = { source: 'helm', reason: 'radar_namespace_protected', namespaces: ['radar'] }
+
+  it('explains an expected Helm exclusion without a failed-check warning', () => {
+    const html = render({ unchecked: [protectedHelm] })
+    expect(html).toContain('No visible active issues')
+    expect(html).toContain('Radar skips Helm checks in its protected namespace (radar).')
+    expect(html).not.toContain('text-amber-500')
+    expect(html).not.toContain('Retry')
+  })
+
+  it('still warns about a separate failure alongside namespace protection', () => {
+    const html = render({ unchecked: [protectedHelm, { source: 'resources', reason: 'read_failed' }] })
+    expect(html).toContain('Radar skips Helm checks')
+    expect(html).toContain("Some resources couldn't be checked")
+    expect(html).toContain('text-amber-500')
+  })
+
   it('gives no all-clear when nothing else was found', () => {
     const html = render({ unchecked: helm })
     expect(html).toContain('No issues found')
@@ -169,4 +186,17 @@ describe('Home Active Issues while Radar is still loading', () => {
     expect(html).not.toContain('text-amber-500')
     expect(html).not.toContain('No active issues')
   })
+})
+
+it('keeps unrelated problems visible alongside one link for overdue ExternalSecrets', () => {
+  const late = Array.from({ length: 30 }, (_, n) => ({
+    ...issue, id: 'es-' + n, name: 'es-' + n, kind: 'ExternalSecret', group: 'external-secrets.io',
+    severity: 'warning' as const, category: 'secret_refresh_overdue',
+  }))
+  const html = render({ issues: [issue, ...late] })
+  expect(html).toContain('30 ExternalSecret refreshes overdue')
+  expect(html).toContain('pod-failed')
+  expect(html).not.toContain('data-issue-id="es-')
+  expect(render({ issues: late })).not.toContain('No active issues')
+  expect(render({ issues: [late[0]] })).toContain('data-issue-id="es-0"')
 })

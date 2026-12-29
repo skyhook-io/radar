@@ -117,6 +117,7 @@ type Client struct {
 	cache            *k8s.ResourceCache
 	scans            *RightsizingScanManager
 	gpuAdvisoryFleet *gpuAdvisoryFleet
+	gpuFleet         gpuFleetMemo
 	unsubscribe      func()
 
 	// K8s clients for discovery
@@ -386,6 +387,16 @@ func (c *Client) CheckStatus(ctx context.Context) prom.Status {
 
 // GetStatus returns the current Prometheus connection status.
 func (c *Client) GetStatus() prom.Status {
+	return c.getStatus(true)
+}
+
+// GetStatusPassive returns the current Prometheus connection status without
+// queuing background relay health probes (used by strictly read-only callers).
+func (c *Client) GetStatusPassive() prom.Status {
+	return c.getStatus(false)
+}
+
+func (c *Client) getStatus(probeRelay bool) prom.Status {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.retired {
@@ -399,7 +410,7 @@ func (c *Client) GetStatus() prom.Status {
 	}
 
 	if c.relay != nil {
-		src := c.relay.status(c.lifetime)
+		src := c.relay.status(c.lifetime, probeRelay)
 		// An unavailable relay source reports not connected, so status
 		// never says "Connected" while every chart fails; Address and
 		// Source still say which backend it is and why.
@@ -465,6 +476,20 @@ func (c *Client) HasRelay() bool {
 	return c.relay != nil
 }
 
+type noReconnectKey struct{}
+
+// WithoutReconnect marks a context as strictly read-only: EnsureConnected uses an
+// existing live connection without tearing it down, probing, or starting discovery,
+// and transport failures do not schedule background rediscovery.
+func WithoutReconnect(ctx context.Context) context.Context {
+	return context.WithValue(withoutFailureReport(ctx), noReconnectKey{}, true)
+}
+
+func isNoReconnect(ctx context.Context) bool {
+	v, _ := ctx.Value(noReconnectKey{}).(bool)
+	return v
+}
+
 // EnsureConnected attempts to discover and connect to Prometheus if not
 // already connected. Returns the base URL and base path, or an error.
 func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {
@@ -481,6 +506,13 @@ func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {
 	manual := c.manualURL != ""
 	relay := c.relay != nil
 	c.mu.RUnlock()
+
+	if isNoReconnect(ctx) {
+		if base != "" && (forward == nil || forward.Alive()) {
+			return base, bp, nil
+		}
+		return "", "", fmt.Errorf("prometheus not connected")
+	}
 
 	// A relay reports its own failures per request; probing it here would
 	// spend the relay's request budget on every query.

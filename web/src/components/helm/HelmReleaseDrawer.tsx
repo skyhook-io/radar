@@ -1,7 +1,7 @@
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
-import { FetchResult, compareVersions, usePhoneLayout } from '@skyhook-io/k8s-ui'
+import { FetchResult, compareVersions, objectActionClass, usePhoneLayout } from '@skyhook-io/k8s-ui'
 import { startViewTransitionSafe } from '@skyhook-io/k8s-ui/utils/view-transition'
 import { useRefreshAnimation } from '../../hooks/useRefreshAnimation'
 import { X, Copy, Check, RefreshCw, Package, Code, History, Settings, Link2, Anchor, GitFork, BookOpen, ArrowUpCircle, Trash2, GitBranch, AlertTriangle, RotateCcw, Clock, GitCompare, ExternalLink, SlidersHorizontal, Eye, Loader2, Server } from 'lucide-react'
@@ -27,6 +27,7 @@ import { OwnedResources } from './OwnedResources'
 import { TrackChartSourceDialog } from './TrackChartSourceDialog'
 import { HelmDrawerFrame } from './HelmDrawerFrame'
 import { ObservedHelmReleaseDrawer } from './ObservedHelmReleaseDrawer'
+import { canHaveRemoteManager, RemoteManagerLinks, remoteUpgradeHint, reconciles, releaseManagers, useRemoteManagers } from '../gitops/RemoteManagers'
 import { HIDDEN_K3S_TEXT, ReleaseControllerNote, controllerManagedText, otherController as otherControllerOf } from './releaseController'
 import type { HelmReleaseController } from '@skyhook-io/k8s-ui'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
@@ -204,11 +205,13 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
     helmNamespace,
     release.name
   )
-  const [refetch, isRefreshAnimating] = useRefreshAnimation(refetchRelease)
-  // A controller other than Flux (Flux keeps its own GitOps routing below).
+  const { index: managerIndex, refresh } = useRemoteManagers(!!releaseDetail && canHaveRemoteManager(releaseDetail))
+  const [refetch, isRefreshAnimating] = useRefreshAnimation(() => Promise.all([refetchRelease(), refresh()]))
+  const managers = releaseDetail && releaseManagers(managerIndex, releaseDetail)
+  const managedByProfile = managers?.some(reconciles)
   const otherController = releaseDetail ? otherControllerOf(releaseDetail) : undefined
   const hiddenK3s = !otherController && !!releaseDetail?.managedByK3s
-  const otherManaged = !!otherController || hiddenK3s
+  const managedOutsideHelm = !!otherController || hiddenK3s || !!managedByProfile
 
   // Fetch manifest for selected revision (or latest)
   const { data: manifest, isLoading: manifestLoading } = useHelmManifest(
@@ -271,6 +274,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
   const queryClient = useQueryClient()
   const [upgradeProgress, setUpgradeProgress] = useState<{ phase: string; message: string }[]>([])
   const [isUpgrading, setIsUpgrading] = useState(false)
+  const allowUpgradeDialog = !managedByProfile || isUpgrading
   const [rollbackProgress, setRollbackProgress] = useState<{ phase: string; message: string }[]>([])
   const [isRollingBack, setIsRollingBack] = useState(false)
 
@@ -327,9 +331,8 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
     switchTab('manifest')
   }
 
-  const handleRollbackRequest = (revision: number) => {
-    setRollbackRevision(revision)
-  }
+  const handleRollbackRequest = canHelmWrite ? setRollbackRevision : undefined
+  const suggestedRevision = releaseDetail?.suggestedRollbackRevision
 
   const handleRollbackConfirm = async () => {
     if (rollbackRevision === null) return
@@ -599,18 +602,18 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
                 upgrade check failed
               </span>
               </Tooltip>
-            ) : upgradeInfo?.updateAvailable && otherManaged ? (
-              // Another controller reinstalls the release; there is no Radar view to route an upgrade to.
+            ) : upgradeInfo?.updateAvailable && (otherController || hiddenK3s) ? (
+              // The controller owns upgrades. Its source is linked below when readable.
               null
-            ) : upgradeInfo?.updateAvailable && (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
+            ) : upgradeInfo?.updateAvailable && (managedByProfile || releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
               // Route-only for GitOps-managed releases: a direct `helm upgrade`
               // may be reconciled back, so surface the available version as info.
-              <Tooltip content={releaseDetail?.managedByFluxHelmRelease
+              <Tooltip content={managers ? remoteUpgradeHint(managers, upgradeInfo.latestVersion) : releaseDetail?.managedByFluxHelmRelease
                 ? `${upgradeInfo.latestVersion} available - managed by Flux. Upgrade its HelmRelease from the GitOps view; direct Helm changes may be reconciled back.`
                 : `${upgradeInfo.latestVersion} available - managed by Flux. Ask the HelmRelease owner to upgrade it; Radar cannot show you the owning HelmRelease.`}>
               <span className={clsx('badge', SEVERITY_BADGE.warning, 'opacity-90')}>
                 <ArrowUpCircle className="w-3 h-3" />
-                {upgradeInfo.latestVersion}
+                {upgradeInfo.latestVersion ?? 'Update available'}
               </span>
               </Tooltip>
             ) : upgradeInfo?.updateAvailable ? (
@@ -634,7 +637,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
               </span>
               </Tooltip>
             ) : upgradeInfo?.error ? (
-              otherManaged ? null : (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
+              managedOutsideHelm ? null : (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
                 // Keep source changes with Flux even when its controller link is hidden.
                 <Tooltip content={releaseDetail?.managedByFluxHelmRelease
                   ? "Chart source is managed by Flux. Track upgrades from its HelmRelease in the GitOps view."
@@ -674,7 +677,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
             ) : null}
           </div>
           <div className="flex items-center gap-1">
-            {sourceFeature.support === 'supported' && !releaseDetail?.managedByFlux && !releaseDetail?.managedByFluxHelmRelease && !otherManaged && <Tooltip content="Choose chart source">
+            {sourceFeature.support === 'supported' && !releaseDetail?.managedByFlux && !releaseDetail?.managedByFluxHelmRelease && !managedOutsideHelm && <Tooltip content="Choose chart source">
               <button type="button" aria-label="Choose chart source" disabled={!canHelmWrite} onClick={() => setShowTrackSource(true)} className="p-1.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded disabled:opacity-50"><Link2 className="w-4 h-4" /></button>
             </Tooltip>}
             <Tooltip content="Refresh">
@@ -745,6 +748,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
             </button>
             </Tooltip>
           )}
+          {managers && <RemoteManagerLinks managers={managers} variant="note" />}
           {otherController && <ReleaseControllerNote controller={otherController} onNavigateToResource={onNavigateToResource} />}
           {hiddenK3s && (
             <Tooltip content={HIDDEN_K3S_TEXT} wrapperClassName="mt-1">
@@ -784,6 +788,9 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
             <HelmOperationBanner
               operation={releaseDetail.lastOperation}
               operationInsight={releaseDetail.operationInsight}
+              rollback={suggestedRevision && handleRollbackRequest && !releaseError
+                ? { revision: suggestedRevision, onRequest: handleRollbackRequest }
+                : undefined}
               releaseNamespace={releaseDetail.namespace}
               managedByFlux={releaseDetail.managedByFlux}
               managedByFluxHelmRelease={releaseDetail.managedByFluxHelmRelease}
@@ -802,7 +809,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
                 operations={mergeHelmOperations(releaseDetail.operations, releaseDetail.lastOperation)}
                 onViewRevision={handleViewRevision}
                 onCompare={handleCompareRevisions}
-                onRollback={canHelmWrite ? handleRollbackRequest : undefined}
+                onRollback={handleRollbackRequest}
               />
             )}
             {activeTab === 'manifest' && (
@@ -885,7 +892,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
 
       {/* Upgrade confirmation dialog */}
       <ConfirmDialog
-        open={showUpgradeConfirm}
+        open={showUpgradeConfirm && allowUpgradeDialog}
         onClose={() => {
           setShowUpgradeConfirm(false)
           resetUpgradeDialog()
@@ -1058,7 +1065,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
         {upgradeProgress.length > 0 && <ProgressLog entries={upgradeProgress} />}
       </ConfirmDialog>
 
-      {showUpgradePreview && upgradePreview && upgradePreviewRequest && (
+      {allowUpgradeDialog && showUpgradePreview && upgradePreview && upgradePreviewRequest && (
         <ValuesDiffPreview
           previewData={upgradePreview}
           onClose={() => setShowUpgradePreview(false)}
@@ -1088,7 +1095,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
           setShowTrackSource(false)
           setShowUpgradeConfirm(true)
         }}
-        open={showTrackSource}
+        open={showTrackSource && !managedByProfile}
         onClose={() => { setShowTrackSource(false); setSourceRetryMessage(null); setSourceRetryYaml(null) }}
         chartName={releaseDetail?.chart}
         namespace={helmNamespace}
@@ -1155,9 +1162,15 @@ function helmOperationKey(operation: HelmOperation): string {
   ].join(':')
 }
 
+interface RollbackSuggestion {
+  revision: number
+  onRequest: (revision: number) => void
+}
+
 function HelmOperationBanner({
   operation,
   operationInsight,
+  rollback,
   releaseNamespace,
   managedByFlux,
   managedByFluxHelmRelease,
@@ -1168,6 +1181,7 @@ function HelmOperationBanner({
 }: {
   operation?: HelmOperation
   operationInsight?: HelmOperationInsight
+  rollback?: RollbackSuggestion
   releaseNamespace: string
   managedByFlux?: boolean
   managedByFluxHelmRelease?: string
@@ -1240,8 +1254,12 @@ function HelmOperationBanner({
               Helm history does not record whether <code className="inline-code text-[11px]">--atomic</code> was set; the rollback is inferred from adjacent release revisions.
             </p>
           )}
+          {isPending && rollback && (
+            <p className="mt-1 text-sm text-warning-text">Check that the upgrade has stopped before rolling back.</p>
+          )}
           <OperationInsightSignals
             insight={operationInsight}
+            rollback={rollback}
             releaseNamespace={releaseNamespace}
             onCompare={onCompare}
             onNavigateToResource={onNavigateToResource}
@@ -1261,11 +1279,13 @@ function HelmOperationBanner({
 
 function OperationInsightSignals({
   insight,
+  rollback,
   releaseNamespace,
   onCompare,
   onNavigateToResource,
 }: {
   insight?: HelmOperationInsight
+  rollback?: RollbackSuggestion
   releaseNamespace: string
   onCompare?: (rev1: number, rev2: number) => void
   onNavigateToResource?: NavigateToResource
@@ -1275,8 +1295,8 @@ function OperationInsightSignals({
   const relatedCount = primaryResource
     ? Math.max(0, (insight?.signalCount ?? 0) - 1)
     : insight?.relatedResources?.length ?? 0
-  const showCompare = Boolean(compare && onCompare)
-  if (!primaryResource && !showCompare) {
+  const showCompare = compare && onCompare
+  if (!primaryResource && !showCompare && !rollback) {
     return null
   }
 
@@ -1290,17 +1310,27 @@ function OperationInsightSignals({
           onNavigateToResource={onNavigateToResource}
         />
       )}
-      {showCompare && compare && (
-        <Tooltip content={compare.reason || 'Compare the two Helm revisions'}>
-          <button
-            type="button"
-            onClick={() => onCompare?.(compare.revision1, compare.revision2)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-theme-border-light bg-theme-elevated px-2.5 py-1.5 text-xs font-medium text-theme-text-primary shadow-theme-sm transition-colors hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            <GitCompare className="h-3.5 w-3.5" />
-            Compare rev {compare.revision1} to {compare.revision2}
-          </button>
-        </Tooltip>
+      {(showCompare || rollback) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {showCompare && (
+            <Tooltip content={compare.reason || 'Compare the two Helm revisions'}>
+              <button
+                type="button"
+                onClick={() => onCompare(compare.revision1, compare.revision2)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-theme-border-light bg-theme-elevated px-2.5 py-1.5 text-xs font-medium text-theme-text-primary shadow-theme-sm transition-colors hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <GitCompare className="h-3.5 w-3.5" />
+                Compare rev {compare.revision1} to {compare.revision2}
+              </button>
+            </Tooltip>
+          )}
+          {rollback && (
+            <button type="button" onClick={() => rollback.onRequest(rollback.revision)} className={objectActionClass('write')}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              Roll back to revision {rollback.revision}
+            </button>
+          )}
+        </div>
       )}
     </div>
   )

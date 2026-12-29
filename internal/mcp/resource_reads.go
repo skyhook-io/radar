@@ -199,21 +199,25 @@ func resolveReadTarget(ctx context.Context, requested []string) (readTarget, err
 	return resolveReadTargetFrom(ctx, currentReadCache(k8s.BoundOrCurrent(ctx)), requested)
 }
 
-func resolveReadTargetFrom(ctx context.Context, cache *k8s.ResourceCache, requested []string) (readTarget, error) {
-	conn := k8s.BoundOrCurrent(ctx)
-	target := readTarget{explicit: requested != nil}
+func resourceNamespaceSelection(ctx context.Context, cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code) {
 	user, perms, checked := resolveUserPermsDecision(ctx)
 	ceiling := pkgauth.FilterNamespacesForUser(nil, user, perms)
 	var pin *string
 	if k8s.ForceNamespaceScope {
-		target := conn.NamespaceScopeTarget()
+		target := k8s.BoundOrCurrent(ctx).NamespaceScopeTarget()
 		pin = &target
 	}
 	var missing []string
 	if checked && ceiling == nil && requested != nil {
 		missing = cache.KnownMissingNamespaces(requested)
 	}
-	selection, code := readscope.ResolveNamespaces(requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: checked}, pin, missing)
+	return readscope.ResolveNamespaces(requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: checked}, pin, missing)
+}
+
+func resolveReadTargetFrom(ctx context.Context, cache *k8s.ResourceCache, requested []string) (readTarget, error) {
+	conn := k8s.BoundOrCurrent(ctx)
+	target := readTarget{explicit: requested != nil}
+	selection, code := resourceNamespaceSelection(ctx, cache, requested)
 	if currentReadCache(conn) != cache {
 		return target, errConnectionChanged()
 	}
@@ -311,6 +315,11 @@ func resourcePermissionErrorNext(ctx context.Context, checked bool, verb, group,
 		scope = fmt.Sprintf("in namespace %q", namespace)
 	}
 	name := qualifiedResource(group, resource)
+	if namespace != "" && !strings.Contains(namespace, ",") {
+		if msg, refused := k8s.BlockedRefusal(pkgauth.UserFromContext(ctx), namespace, verb, group, resource, "", ""); refused {
+			return &readError{code: readreason.RadarNamespaceProtected, err: errors.New(msg), next: next}
+		}
+	}
 	if !checked {
 		return readErrorf(readreason.UserPermissionCheckFailed, "Radar couldn't check whether you can %s %s %s, so it read nothing.", verb, name, scope)
 	}
@@ -1092,9 +1101,31 @@ func narrowByExactAccess(ctx context.Context, target []string, group, resource, 
 			return nil, gaps, resourcePermissionErrorNext(ctx, checked, verb, group, resource, "",
 				fmt.Sprintf("If you can %s %s in some namespaces, call list_resources again with namespace set to one of them.", verb, resource))
 		}
-		return nil, gaps, nil
+		rest, blocked, narrowed := k8s.WithoutBlockedSecretNamespaces(k8s.BoundOrCurrent(ctx), pkgauth.UserFromContext(ctx), group, resource, nil)
+		if !narrowed {
+			return nil, gaps, nil
+		}
+		// The cluster-wide grant already covers every other namespace.
+		// A nil scope keeps a live filtered list, an empty scope reads nothing.
+		gaps.add(readreason.RadarNamespaceProtected, resourcePermissionError(ctx, true, verb, group, resource, namespaceForError(blocked)), blocked...)
+		if rest != nil && len(rest) == 0 {
+			switch _, state := k8s.BoundOrCurrent(ctx).ReadableCacheForKind(resource); state {
+			case k8s.KindPending:
+				return nil, gaps, errKindLoading(resource)
+			case k8s.KindFailed:
+				return nil, gaps, errKindLoadFailed(resource)
+			}
+			return nil, gaps, gaps.failure()
+		}
+		return rest, gaps, nil
 	}
 	allowed, denied, unchecked := partitionNamespacesByCanRead(ctx, group, resource, verb, target)
+	if len(denied) > 0 {
+		if rest, blocked, ok := k8s.WithoutBlockedSecretNamespaces(k8s.BoundOrCurrent(ctx), pkgauth.UserFromContext(ctx), group, resource, denied); ok {
+			gaps.add(readreason.RadarNamespaceProtected, resourcePermissionError(ctx, true, verb, group, resource, namespaceForError(blocked)), blocked...)
+			denied = rest
+		}
+	}
 	if len(denied) > 0 {
 		gaps.add(readreason.UserForbidden, resourcePermissionError(ctx, true, verb, group, resource, namespaceForError(denied)), denied...)
 	}

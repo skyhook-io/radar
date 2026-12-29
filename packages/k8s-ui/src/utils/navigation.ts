@@ -1,4 +1,4 @@
-import type { SelectedResource, ResourceRef, APIResource } from '../types/core'
+import type { SelectedResource, ResourceRef, APIResource, OwnerInfo } from '../types/core'
 import { englishPlural, englishSingular, isEnglishPlural } from './pluralize'
 import { CORE_RESOURCES, isBuiltinCoreKind } from './api-resources'
 
@@ -328,6 +328,14 @@ export function objectReferenceToResourceRef(ref: {
     ?? CORE_RESOURCES.find(r => r.group === group && r.kind.toLowerCase() === kindLower)?.namespaced
   if (namespaced !== false && !ref.namespace) return null
   return { kind: ref.kind, group, namespace: namespaced === false ? '' : ref.namespace!, name: ref.name }
+}
+
+/** The owner of a timeline event in `namespace`. Older stored rows and Radar
+ *  versions omit its apiVersion; those keep the kind and name with no group. */
+export function timelineOwnerRef(owner: OwnerInfo, namespace: string): ResourceRef {
+  if (!owner.apiVersion) return { kind: owner.kind, namespace, name: owner.name }
+  return objectReferenceToResourceRef({ ...owner, namespace })
+    ?? { kind: owner.kind, group: apiVersionToGroup(owner.apiVersion), namespace, name: owner.name }
 }
 
 // -----------------------------------------------------------------------------

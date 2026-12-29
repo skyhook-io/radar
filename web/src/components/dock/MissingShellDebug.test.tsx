@@ -7,12 +7,12 @@ import { observeConnectionStatus, resetConnectionBindingForTest } from '../../ap
 import { MissingShellDebug } from './MissingShellDebug'
 
 const f = vi.hoisted(() => ({
-  pod: {} as any, installation: {} as Record<string, unknown>, checkError: undefined as Error | undefined, namedExec: false, embedded: false, support: 'supported', access: 'denied', image: undefined as string | undefined,
+  pod: {} as any, installation: {} as Record<string, unknown>, checkError: undefined as Error | undefined, namedExec: false, embedded: false, sharedAccount: false, support: 'supported', access: 'denied', image: undefined as string | undefined,
   recheck: vi.fn(), open: vi.fn(), probe: vi.fn(),
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({connection:{context:'fixture-cluster'}}) }))
 vi.mock('../../context/NavCustomization', () => ({ useNavCustomization: () => ({ embedded: f.embedded }) }))
-vi.mock('../../contexts/CapabilitiesContext', () => ({ useCapabilitiesContext: () => f.installation, useNamespacedCapabilities: () => ({ podDebugImage: f.image }) }))
+vi.mock('../../contexts/CapabilitiesContext', () => ({ useCapabilitiesContext: () => f.installation, useSharedServiceAccount: () => f.sharedAccount, useNamespacedCapabilities: () => ({ podDebugImage: f.image }) }))
 vi.mock('../../api/client', async original => ({ ...await original<typeof import('../../api/client')>(), useResource: () => ({ data: f.pod }) }))
 vi.mock('../../api/podDebug', () => ({ usePodDebugAccess: (...args: unknown[]) => {
   f.probe(...args)
@@ -29,7 +29,7 @@ const button = (label: string) => [...host.querySelectorAll('button')].find(b =>
 beforeEach(() => {
   vi.clearAllMocks()
   resetConnectionBindingForTest()
-  Object.assign(f, { installation: {}, checkError: undefined, embedded: false, namedExec: false, support: 'supported', access: 'denied', image: undefined,
+  Object.assign(f, { installation: {}, checkError: undefined, embedded: false, sharedAccount: false, namedExec: false, support: 'supported', access: 'denied', image: undefined,
     pod: { apiVersion: 'v1', kind: 'Pod', metadata: {uid:'uid-1', namespace:'payments', name:'checkout'},
       spec: {containers:[{name:'app'}]}, status:{phase:'Running',containerStatuses:[{name:'app', state:{running:{}}}] } } })
   host = document.createElement('div')
@@ -122,7 +122,7 @@ it('supplies named-only exec to the Pod header and existing terminals independen
 })
 
 it('names Radar’s ServiceAccount for a shared installation without authentication', () => {
-  f.installation = { deployment: { mode: 'in-cluster' } }
+  f.sharedAccount = true
   render()
   expect(host.textContent).toContain('Ask your cluster admin to grant Radar’s ServiceAccount access to update pods/ephemeralcontainers for Pod payments/checkout.')
 })

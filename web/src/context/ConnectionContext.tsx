@@ -621,6 +621,10 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   )
 }
 
+export function useOptionalConnection() {
+  return useContext(ConnectionContext)
+}
+
 export function useConnection() {
   const context = useContext(ConnectionContext)
   if (!context) {
