@@ -49,4 +49,19 @@ func TestEngineRightsizingUsesWholeContainerCPU(t *testing.T) {
 			}
 		})
 	}
+	perCore := map[string]string{
+		"detail": cpuUsageQueries(perCoreCPUUsage("shop", selection))["cpu_stat"],
+		"fleet":  buildRightsizingScanQueries(batch, ViewScope{})[familyPerCoreCPU],
+	}
+	for label, query := range perCore {
+		t.Run(label+" adds up cores", func(t *testing.T) {
+			r, err := requireComplete(c.QueryAt(context.Background(), query, end))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := resultByContainer(r)["shards"]; math.Abs(got-.5) > 1e-9 {
+				t.Errorf("summed cores = %v, want .5", got)
+			}
+		})
+	}
 }

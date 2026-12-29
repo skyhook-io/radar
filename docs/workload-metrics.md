@@ -405,6 +405,18 @@ different cluster labels:
   kube-state-metrics' retention, can't be told apart this way.
 - With no cluster labels anywhere, a metric showing one identity is used as
   before; several identities withhold the view.
+- One cluster can still show several identities: two agents scrape it and only
+  one adds a cluster label, or the label was removed within the last seven days.
+  Its metrics can also carry only a `location` or `project_id`. Before
+  withholding, rightsizing looks for this cluster's own Pod UIDs under every
+  identity, in `kube_pod_info` and in cAdvisor's `id` label. It uses the metrics
+  when each identity holds one, nothing currently reports from a Node this
+  cluster doesn't have, and no other cluster's `kube-system` creation time
+  (`kube_namespace_created`) appears in the window. It still marks them
+  `unlabeled`. Radar needs to see Nodes and Namespaces for this. A cluster that
+  stopped reporting and never sent `kube_namespace_created` can't be told apart.
+  Views that sum usage don't do this, because a container scraped twice would
+  count twice.
 - A metric absent for the subject (no terminations this week, for example)
   never withholds a view. Partial or warning answers do: rightsizing and costs
   read them as unavailable, charts mark them as partial data (an empty partial
@@ -523,10 +535,10 @@ VictoriaMetrics reports its requested and available memory in HTTP 422.
 Recovery is limited to four requests per failed metric family and batch,
 and 30 seconds across the scan. Other backend errors remain visible in coverage.
 
-Rightsizing CPU measurements require a whole-container counter, identified by
-`cpu="total"` or by an absent or empty `cpu` label. If only per-core counters
-are retained, CPU requests cannot be sized from that source. Memory uses its
-own observations.
+Rightsizing CPU measurements use the whole-container counter, identified by
+`cpu="total"` or by an absent or empty `cpu` label. When a query finds memory but
+no such counter for any container it covers (one workload, or one batch of a
+scan), Radar adds up the per-core counters (`cpu="cpu00"`, …) instead.
 
 When identity-checked CPU/memory charts cannot be served, the existing basic charts
 remain in a collapsed **Basic CPU / memory · identity unverified** section

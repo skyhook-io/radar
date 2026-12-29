@@ -93,6 +93,9 @@ func queryCurrentPodBatch(ctx context.Context, client rightsizingScanQuerier, wo
 		})
 	}
 	workers.Wait()
+	if cpu := &families[0]; cpu.err == nil && len(out.cpu) == 0 && len(out.memory) > 0 {
+		out.cpu, cpu.err = currentPodRangeValues(ctx, client, familyPerCoreCPU, targets, expected, start, end)
+	}
 	for _, family := range families {
 		if family.err != nil {
 			out.errors[family.name] = family.err
@@ -165,9 +168,12 @@ func sizingPodRangeQuery(family string, targets []sizingPodTarget) string {
 	slices.Sort(uids)
 	pattern, _ := prom.PodCgroupPatternForUIDs(uids)
 	matcher := "{" + labelRegexMatcher("namespace", ns) + ",id=~" + strconv.Quote(pattern) + `,container!="",container!="POD"`
-	if family == "cpu" {
+	switch family {
+	case "cpu":
 		// Per-core counters are shards, not duplicate scrapes of the full container.
 		matcher += `,cpu=~"total|"`
+	case familyPerCoreCPU:
+		matcher += `,cpu=~"cpu[0-9]+"`
 	}
 	matcher += "}"
 	rate := func(metric string) string { return "rate(" + metric + matcher + "[5m])" }
@@ -177,6 +183,8 @@ func sizingPodRangeQuery(family string, targets []sizingPodTarget) string {
 		usage = metricMemoryWorkingSet + matcher
 	case "throttle":
 		usage = rate(metricThrottledPeriods) + " / " + rate(metricCFSPeriods)
+	case familyPerCoreCPU:
+		usage = "sum without (cpu) (" + rate(metricCPUUsage) + ")"
 	default:
 		usage = rate(metricCPUUsage)
 	}

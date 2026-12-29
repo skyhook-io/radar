@@ -39,21 +39,24 @@ const (
 )
 
 const (
-	viewScopeRemedy         = "Set --prometheus-cluster-label (Helm traffic.prometheusClusterLabels)."
-	viewScopeSeveralNote    = "This metrics store holds several clusters and Radar can't tell which series are this one. " + viewScopeRemedy
-	viewScopeUnknownNote    = "Radar couldn't check which cluster these metrics belong to; try again."
-	viewScopeUnlabeledNote  = "Radar couldn't confirm these metrics belong to this exact cluster (no cluster label it could check)."
-	viewScopeConfiguredNote = "Matched by the cluster labels an operator configured."
-	viewScopeVerifiedNote   = "Matched by cluster labels confirmed against this cluster's Pods."
-	viewScopeSingleNote     = "An operator declared this metrics store single-cluster."
-	viewScopeMetricLabel    = "radar_metric"
-	viewScopeAnchorLabel    = "radar_anchor"
-	viewScopeAnchorLimit    = 50
-	viewScopeCacheLimit     = 256
-	viewScopeScopedTTL      = 5 * time.Minute
-	viewScopeUnscopedTTL    = time.Minute
-	viewScopeMinSpan        = 5 * time.Minute
-	viewScopeLiveSlack      = 2 * time.Minute
+	viewScopeSingleRemedy      = "If only this cluster writes to this store, and its metrics are collected once, start Radar with --prometheus-single-cluster (Helm traffic.prometheusSingleCluster: true)."
+	viewScopeSeveralNote       = "These metrics carry more than one cluster identity, and Radar can't tell which series are this cluster's. " + viewScopeSingleRemedy + " If it is shared, set --prometheus-cluster-label (Helm traffic.prometheusClusterLabels)."
+	viewScopeUnknownNote       = "Radar couldn't check which cluster these metrics belong to; try again."
+	viewScopeIncompleteNote    = "The metrics store answered with a warning or only part of its data, so Radar can't rely on these numbers. Check the store's health, for example a Thanos store that is down."
+	viewScopeTimeoutNote       = "The metrics store took too long to answer when Radar checked which cluster these metrics belong to; try again."
+	viewScopeOwnIdentitiesNote = "Radar found this cluster's own Pods under every cluster identity these metrics carry."
+	viewScopeUnlabeledNote     = "Radar couldn't confirm these metrics belong to this exact cluster (no cluster label it could check)."
+	viewScopeConfiguredNote    = "Matched by the cluster labels an operator configured."
+	viewScopeVerifiedNote      = "Matched by cluster labels confirmed against this cluster's Pods."
+	viewScopeSingleNote        = "An operator declared this metrics store single-cluster."
+	viewScopeMetricLabel       = "radar_metric"
+	viewScopeAnchorLabel       = "radar_anchor"
+	viewScopeAnchorLimit       = 50
+	viewScopeCacheLimit        = 256
+	viewScopeScopedTTL         = 5 * time.Minute
+	viewScopeUnscopedTTL       = time.Minute
+	viewScopeMinSpan           = 5 * time.Minute
+	viewScopeLiveSlack         = 2 * time.Minute
 	// The shared check outlives any one caller's deadline so a waiter with
 	// time left is not failed by a leader that had little; each caller still
 	// returns on its own cancellation.
@@ -178,6 +181,10 @@ type ViewScope struct {
 	Labels      map[string]string
 	Filters     map[string]string
 	Note        string
+	// CollectedTwice reports that some containers may appear under more than
+	// one cluster identity, so a query that adds Pods up must merge each
+	// container's copies first.
+	CollectedTwice bool
 }
 
 // ClusterScope is a view scope as responses carry it.
@@ -414,6 +421,12 @@ func (c *Client) resolveViewScope(ctx context.Context, req ViewScopeRequest, cac
 				errorlog.Record("prometheus", "warning", "cluster scope check for %s failed: %v", req.View, err)
 			}
 			scope.ProbeFailed = true
+			switch {
+			case isIncompleteAnswer(err):
+				scope.Note = viewScopeIncompleteNote
+			case errors.Is(err, context.DeadlineExceeded):
+				scope.Note = viewScopeTimeoutNote
+			}
 			return scope, nil
 		}
 		if !c.viewScopeConnectionCurrent(generation, epoch) {
@@ -456,7 +469,18 @@ func (c *Client) decideViewScopeFor(ctx context.Context, req ViewScopeRequest, a
 			}
 		}
 	}
-	return decideViewScope(ctx, c, req, at, clusterLabels, configured)
+	scope, err := decideViewScope(ctx, c, req, at, clusterLabels, configured)
+	if err != nil || !scope.Withheld || req.View != rightsizingScopeView || len(clusterLabels) > 0 {
+		return scope, err
+	}
+	own, ok, err := c.ownIdentitiesScope(ctx, req, at, cache)
+	if err != nil {
+		errorlog.Record("prometheus", "warning", "checking whose Pods the rightsizing metrics hold failed: %v", err)
+	}
+	if ok {
+		return own, nil
+	}
+	return scope, nil
 }
 
 func viewScopeTTL(scope ViewScope) time.Duration {
@@ -717,7 +741,7 @@ func configuredReadbackLabels(readback map[string][]map[string]string, keys []st
 
 func unverifiedClusterQualifier(metric string, labels map[string]string) ViewScope {
 	return ViewScope{State: ViewScopeLabelMissing, Withheld: true, Labels: maps.Clone(labels),
-		Note: fmt.Sprintf("Radar couldn't verify the project or location of the %s series. Set --prometheus-cluster-label to the cluster and its exact project_id or location labels.", metric)}
+		Note: fmt.Sprintf("Radar couldn't verify the project or location of the %s series. %s If it is shared, set --prometheus-cluster-label to the cluster and its exact project_id or location labels.", metric, viewScopeSingleRemedy)}
 }
 
 func hasClusterQualifier(labels map[string]string) bool {

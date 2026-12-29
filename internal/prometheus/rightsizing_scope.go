@@ -161,3 +161,21 @@ func isIncompleteAnswer(err error) bool {
 func currentPodUIDScope() ViewScope {
 	return ViewScope{State: ViewScopeCurrentPodUIDs, Note: "Only measurements matched to current Kubernetes Pod UIDs are included. Replaced Pods are excluded."}
 }
+
+// throttlingRates reads the throttled and total CFS periods of each container.
+// When a container may be collected twice, its copies are merged first: a second
+// agent that sees only the quiet replicas would otherwise dilute the throttled
+// ones. Each copy's ratio is taken before merging, because the higher total of
+// one copy must not hide the throttling the other one saw.
+func throttlingRates(scope ViewScope, matchers string) (throttled, periods string) {
+	rate := func(metric string) string {
+		return "rate(" + metric + "{" + matchers + scopeMatchers(scope, metric) + "}[5m])"
+	}
+	throttled, periods = rate(metricThrottledPeriods), rate(metricCFSPeriods)
+	if scope.CollectedTwice {
+		const perContainer = "max by (namespace,pod,container) "
+		merged := perContainer + "(" + periods + ")"
+		return "(" + perContainer + "(" + throttled + " / (" + periods + " > 0)) * " + merged + ")", merged
+	}
+	return throttled, periods
+}

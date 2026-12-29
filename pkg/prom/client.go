@@ -71,7 +71,13 @@ func (c *Client) QueryEvidence(ctx context.Context, promQL string) (*QueryResult
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, err
 	}
-	if response.Status != "success" || len(response.Warnings) != 0 || len(response.Infos) != 0 || response.IsPartial {
+	if response.IsPartial {
+		return nil, ErrPartialResponse
+	}
+	if len(response.Warnings) != 0 {
+		return nil, ErrQueryWarning
+	}
+	if response.Status != "success" || len(response.Infos) != 0 {
 		return nil, errors.New("metrics attribution probe did not return complete evidence")
 	}
 	return parseQueryResult(response.Data)

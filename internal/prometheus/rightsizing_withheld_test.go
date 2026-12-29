@@ -1,0 +1,154 @@
+package prometheus
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/prom"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+func TestRightsizingAddsUpCoresWithoutAWholeContainerCounter(t *testing.T) {
+	full := podLevelQuerier(map[string]float64{"app": 0.1}, map[string]float64{"app": 100 << 20}, 2016)
+	perCore := func(query string) bool { return strings.Contains(query, `cpu=~"cpu[0-9]+"`) }
+	for name, tc := range map[string]struct {
+		whole, wantFallback bool
+	}{"per-core only": {wantFallback: true}, "whole container": {whole: true}} {
+		t.Run("detail/"+name, func(t *testing.T) {
+			q := &recordingRightsizingQuerier{answer: func(query string) (*prom.QueryResult, error) {
+				if !tc.whole && strings.Contains(query, `cpu=~"total|"`) {
+					return &prom.QueryResult{}, nil
+				}
+				return full(query)
+			}}
+			resp := computeRightsizing(context.Background(), q, "Deployment", "payments", "api", goldenWorkload("api-1"), unlabeledRightsizingScope())
+			fellBack := false
+			for _, query := range q.queries {
+				fellBack = fellBack || perCore(query)
+			}
+			if row := rowFor(resp.Rows, "app", "cpu"); fellBack != tc.wantFallback || row.Observed == nil || row.SampleCount != 2016 {
+				t.Fatalf("fallback = %v, row = %+v", fellBack, row)
+			}
+		})
+	}
+
+	t.Run("current Pods", func(t *testing.T) {
+		workload := currentSizingWorkload()
+		now := time.Unix(60000000, 0)
+		client := &fakeScanQuerier{rangeFn: func(query string) (*prom.QueryResult, error) {
+			if strings.Contains(query, `cpu=~"total|"`) {
+				return &prom.QueryResult{}, nil
+			}
+			if strings.Contains(query, metricCPUUsage) && !strings.Contains(query, "sum without (cpu) (rate(") {
+				t.Errorf("cores are not added up: %s", query)
+			}
+			var out []prom.Series
+			for _, identity := range workload.workload.podIdentities {
+				out = append(out, currentSizingSeries(identity, now.Add(-rightsizingWindow), 4, .2))
+			}
+			return &prom.QueryResult{ResultType: "matrix", Series: out}, nil
+		}}
+		got := queryCurrentPodRightsizing(context.Background(), client, workload, now)
+		if len(got.cpu[scanKey{"apps", "Deployment", "api", "app"}]) != 4 || len(got.errors) != 0 {
+			t.Fatalf("evidence = %+v", got)
+		}
+	})
+
+	for name, fail := range map[string]bool{"answers": false, "fails": true} {
+		t.Run("scan/"+name, func(t *testing.T) {
+			workload := scanTestWorkload("StatefulSet", "shop", "db", "app")
+			series := prom.Series{Labels: map[string]string{"namespace": "shop", "workload_kind": "StatefulSet", "workload": "db", "container": "app"}, DataPoints: []prom.DataPoint{{Value: 1}}}
+			client := &fakeScanQuerier{rangeFn: func(query string) (*prom.QueryResult, error) {
+				if perCore(query) && fail {
+					return nil, errors.New("boom")
+				}
+				if perCore(query) || (strings.Contains(query, metricMemoryWorkingSet)) {
+					return &prom.QueryResult{Series: []prom.Series{series}}, nil
+				}
+				return &prom.QueryResult{}, nil
+			}}
+			got := queryRightsizingScanBatch(context.Background(), client, []scanWorkload{workload}, time.Now(), unlabeledRightsizingScope(), &scanMemoryBudget{})
+			if (got.errors["cpu"] != nil) != fail || (len(got.cpu) == 1) == fail {
+				t.Fatalf("cpu = %v, errors = %v", got.cpu, got.errors)
+			}
+		})
+	}
+}
+
+// A slow scope check must not leave the usage queries less time than they had
+// without one.
+func TestRightsizingScopeCheckHasItsOwnBudget(t *testing.T) {
+	previous := rightsizingDetailTimeout
+	rightsizingDetailTimeout = 400 * time.Millisecond
+	t.Cleanup(func() { rightsizingDetailTimeout = previous })
+	cache := initBindingTestCluster(t)
+	client := testClient(t, "binding-test", cache)
+	store, _ := bindingTestStore(t)
+	connectBindingTestClient(t, client, store.URL)
+	replaceRightsizingScopeResolver(t, func() { time.Sleep(rightsizingDetailTimeout + 50*time.Millisecond) })
+
+	resp, err := client.RightsizingForWorkload(context.Background(), "Deployment", "shop", "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Reason == ReasonRightsizingQueriesFailed || len(resp.Warnings) != 0 {
+		t.Fatalf("the check used up the queries' time: %+v", resp)
+	}
+}
+
+func TestViewScopeSaysWhyTheCheckFailed(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api-0", UID: "aaaaaaaa-0000-4000-8000-000000000001"}}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(pod)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	req := viewRequest(true, cpuMetric)
+	req.Namespace = "shop"
+	for warning, want := range map[string]string{"warnings": viewScopeIncompleteNote, "": viewScopeUnlabeledNote} {
+		store := &viewScopeStore{answer: func(string) []byte { return attributionEvidence(nil, warning) }}
+		scope, err := newViewScopeClient(t, store).ResolveViewScope(context.Background(), req, k8s.GetResourceCache())
+		if err != nil || scope.Note != want {
+			t.Errorf("%s: scope = %+v, error = %v", warning, scope, err)
+		}
+	}
+	for _, note := range []string{viewScopeSeveralNote, unverifiedClusterQualifier("m", nil).Note} {
+		if !strings.Contains(note, "--prometheus-single-cluster") || !strings.Contains(note, "--prometheus-cluster-label") {
+			t.Errorf("note names only one remedy: %s", note)
+		}
+	}
+}
+
+func TestOwnIdentityPods(t *testing.T) {
+	now := time.Now()
+	pod := func(namespace, name, uid string, age time.Duration) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: types.UID(uid), CreationTimestamp: metav1.NewTime(now.Add(-age))}}
+	}
+	pods := []*corev1.Pod{
+		pod("shop", "young", "aaaaaaaa-0000-4000-8000-000000000001", time.Hour),
+		pod("shop", "old", "aaaaaaaa-0000-4000-8000-000000000002", 48*time.Hour),
+		pod("infra", "oldest", "aaaaaaaa-0000-4000-8000-000000000003", 96*time.Hour),
+		pod("infra", "no-uid", "", 200*time.Hour),
+	}
+	got := ownIdentityPods(pods, "", []ViewMetric{{Name: "m", AnchorLabel: "pod", AnchorNamespace: "shop"}})
+	var names []string
+	for _, p := range got {
+		names = append(names, p.Name)
+	}
+	if strings.Join(names, ",") != "old,young,oldest" {
+		t.Fatalf("pods = %v", names)
+	}
+}
+
+func TestOwnIdentitiesNeedReadableNodes(t *testing.T) {
+	client := newViewScopeClient(t, &viewScopeStore{answer: func(string) []byte { t.Error("queried without Nodes"); return nil }})
+	if _, ok, err := client.ownIdentitiesScope(context.Background(), viewRequest(true, cpuMetric), time.Now(), &k8s.ResourceCache{}); ok || err != nil {
+		t.Fatalf("ok = %v, err = %v", ok, err)
+	}
+}
