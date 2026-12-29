@@ -133,7 +133,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   },
   {
     name: 'get_changes',
-    desc: 'Recent Kubernetes timeline changes, live running-code changes (with commits when available; rebuilt ReplicaSet history is excluded), and current Helm revisions, failed upgrades, and rollbacks (source=helm). Flags partial results when Helm history cannot be read.',
+    desc: 'Recent Kubernetes timeline changes, live running-code changes (with commits when available; rebuilt ReplicaSet history is excluded), and current native Helm revisions, failed upgrades, and rollbacks (source=helm). Flags partial results when Helm history cannot be read.',
     params: [
       { arg: 'namespace', desc: 'filter to a specific namespace' },
       { arg: 'kind', desc: 'filter to a resource kind (e.g. Deployment)' },
