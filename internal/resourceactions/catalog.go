@@ -12,6 +12,7 @@ import (
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rollouts"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	veleropkg "github.com/skyhook-io/radar/pkg/velero"
 )
 
@@ -30,6 +31,7 @@ const (
 	FamilyCertManager       Family = pkgactions.FamilyCertManager
 	FamilyArgoCD            Family = "argocd"
 	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
+	FamilySveltos           Family = pkgactions.FamilySveltos
 	FamilyKEDA              Family = pkgactions.FamilyKEDA
 	FamilyKueue             Family = pkgactions.FamilyKueue
 	FamilyExternalSecrets   Family = pkgactions.FamilyExternalSecrets
@@ -213,6 +215,8 @@ func registerExistingCatalog(r *Registry) error {
 	workflowTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Workflow"}
 	workflowTemplateTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "WorkflowTemplate"}
 	kueueWorkloadTarget := resourceid.GroupKind{Group: "kueue.x-k8s.io", Kind: "Workload"}
+	sveltosClusterProfileTarget := resourceid.GroupKind{Group: sveltos.ConfigGroup, Kind: "ClusterProfile"}
+	sveltosProfileTarget := resourceid.GroupKind{Group: sveltos.ConfigGroup, Kind: "Profile"}
 	scaledObjectTarget := resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledObject"}
 	scaledJobTarget := resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledJob"}
 	externalSecretTarget := resourceid.GroupKind{Group: "external-secrets.io", Kind: "ExternalSecret"}
@@ -255,6 +259,12 @@ func registerExistingCatalog(r *Registry) error {
 		// Kueue Workload activation (2).
 		catalogEntry(FamilyKueue, kueueWorkloadTarget, "stop"),
 		catalogEntry(FamilyKueue, kueueWorkloadTarget, "resume"),
+
+		// Sveltos profile pause (4).
+		catalogEntry(FamilySveltos, sveltosClusterProfileTarget, "pause"),
+		catalogEntry(FamilySveltos, sveltosClusterProfileTarget, "resume"),
+		catalogEntry(FamilySveltos, sveltosProfileTarget, "pause"),
+		catalogEntry(FamilySveltos, sveltosProfileTarget, "resume"),
 
 		// KEDA autoscaling pause (4).
 		catalogEntry(FamilyKEDA, scaledObjectTarget, "pause"),

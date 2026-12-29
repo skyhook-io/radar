@@ -229,6 +229,24 @@ func (s *Server) resolveGitOpsTree(r *http.Request, req *gitopsRequest, set conn
 	return tree, root, resolver, nil
 }
 
+// argoSettingsGuidance gives a standalone explanation for status and diff responses.
+func argoSettingsGuidance(err error) string {
+	var settingsErr *connections.SettingsError
+	if errors.As(err, &settingsErr) && !settingsErr.Launch {
+		if errors.Is(err, argocd.ErrTokenRequiresURL) {
+			return "An Argo CD token requires an explicit server URL. Set the URL in Settings → Argo CD or remove the token."
+		}
+		return "Review this cluster's saved connection in Settings → Argo CD."
+	}
+	if errors.Is(err, argocd.ErrTokenRequiresURL) {
+		return "An Argo CD token requires an explicit server URL. Set RADAR_ARGOCD_URL or Helm argocd.url, or remove the token."
+	}
+	if settingsErr != nil && settingsErr.Launch {
+		return "Argo CD configuration for this launch is invalid. Check Radar's logs."
+	}
+	return argoStartupErrorMessage
+}
+
 // argoAPIHealth asks argocd-server for an Application's per-resource health.
 // Only meaningful in appTree mode. Cached and throttled by the manager. A
 // nil health with a nil error is "no answer and nothing to tell the user":
@@ -245,14 +263,12 @@ func argoAPIHealth(ctx context.Context, set connectionruntime.Set, appNamespace,
 		return nil, nil
 	}
 	err := set.ArgoSettingsError()
-	// A settings failure leaves the manager unconfigured, so without this the
-	// page would silently fall back to Radar's read instead of saying why.
-	var settingsErr *connections.SettingsError
-	if errors.As(err, &settingsErr) {
-		if settingsErr.Launch {
-			return nil, errors.New("its startup configuration for this launch is invalid; check Radar's logs")
-		}
-		return nil, errors.New("this cluster's saved integration settings need review in Settings")
+	// A settings or env failure leaves the manager unconfigured, so without
+	// this the page would silently fall back to anonymous discovery or Radar's
+	// read instead of saying why.
+	if err != nil {
+		// The health notice adds its own final period.
+		return nil, errors.New(strings.TrimSuffix(argoSettingsGuidance(err), "."))
 	}
 	health, err := manager.ApplicationHealthCached(ctx, argoapi.ApplicationQuery{AppNamespace: appNamespace, AppName: appName})
 	if manager.Closed() || portforward.IsMemberClosed(ctx, err) {
@@ -298,6 +314,8 @@ func (p *argoHealthPending) Error() string { return p.notice }
 // read Argo's per-resource health from your Argo CD server".
 func argoAPIHealthFailure(err error, tokenSet bool) string {
 	switch {
+	case errors.Is(err, argocd.ErrTokenRequiresURL):
+		return "an Argo CD token requires an explicit server URL — set the server URL in Settings → Argo CD, or remove the token"
 	case errors.Is(err, argocd.ErrTokenInvalid), errors.Is(err, argoapi.ErrUnauthorized):
 		if tokenSet {
 			return "the token isn't accepted for this application"
@@ -856,6 +874,27 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 	canAccess := func(ref gitopsinsights.Ref) bool {
 		return remoteDeclarations[ref] || s.canAccessGitOpsRef(r, req, ref.Group, ref.Kind, ref.Namespace, ref.Name, false)
 	}
+	remoteDestination := tree != nil && tree.RemoteDestination
+	// Wave blockers come from syncResult (which can include hooks or removed
+	// CRDs absent from discovery/tree), so require positive authorization
+	// rather than treating unknown discovery as visible. For remote-destination
+	// Applications, never fall through to local-cluster RBAC for operation-only
+	// blockers absent from remoteDeclarations. Memoized per unique ref so large
+	// waves authorize each distinct blocker once.
+	blockerAccessCache := make(map[gitopsinsights.Ref]bool)
+	canAccessBlocker := func(ref gitopsinsights.Ref) bool {
+		if allowed, cached := blockerAccessCache[ref]; cached {
+			return allowed
+		}
+		var allowed bool
+		if remoteDestination {
+			allowed = remoteDeclarations[ref]
+		} else {
+			allowed = s.canAccessGitOpsRefStrict(r, req, ref.Group, ref.Kind, ref.Namespace, ref.Name)
+		}
+		blockerAccessCache[ref] = allowed
+		return allowed
+	}
 
 	// Allocate fresh slices rather than the `[:0]` in-place pattern.
 	// `insight` is value-received, so its slice *headers* are local copies,
@@ -879,15 +918,26 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 			changed = true
 			continue
 		}
-		blockedBy := make([]gitopsinsights.Ref, 0, len(item.BlockedBy))
-		for _, ref := range item.BlockedBy {
-			if canAccess(ref) {
-				blockedBy = append(blockedBy, ref)
-			} else {
+		if len(item.BlockedBy) > 0 {
+			if remoteDestination && !remoteDeclarations[item.Ref] {
+				item.BlockedBy = nil
 				changed = true
+			} else {
+				allBlockersAllowed := true
+				for _, ref := range item.BlockedBy {
+					if !canAccessBlocker(ref) {
+						allBlockersAllowed = false
+						changed = true
+						break
+					}
+				}
+				if allBlockersAllowed {
+					item.BlockedBy = append([]gitopsinsights.Ref(nil), item.BlockedBy...)
+				} else {
+					item.BlockedBy = nil
+				}
 			}
 		}
-		item.BlockedBy = blockedBy
 		plan = append(plan, item)
 	}
 	insight.Plan = plan
@@ -898,9 +948,13 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 			issues = append(issues, issue)
 			continue
 		}
+		refAllowed := canAccess
+		if issue.Reason == gitopsinsights.ReasonSyncWaveBlocked {
+			refAllowed = canAccessBlocker
+		}
 		refs := make([]gitopsinsights.Ref, 0, len(issue.Refs))
 		for _, ref := range issue.Refs {
-			if canAccess(ref) {
+			if refAllowed(ref) {
 				refs = append(refs, ref)
 			} else {
 				changed = true
@@ -915,6 +969,15 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 				issues = append(issues, issue)
 				continue
 			}
+		}
+		if issue.Reason == gitopsinsights.ReasonSyncWaveBlocked {
+			rebuilt, keep := gitopsinsights.ReconcileWaveBlockedIssue(issue, refs, insight.Plan)
+			if !keep {
+				changed = true
+				continue
+			}
+			issues = append(issues, rebuilt)
+			continue
 		}
 		if len(refs) == 0 {
 			changed = true
@@ -951,13 +1014,21 @@ func appendWarnings(existing []string, warnings ...string) []string {
 }
 
 func (s *Server) canAccessGitOpsRef(r *http.Request, req *gitopsRequest, group, kind, namespace, name string, root bool) bool {
+	return s.canAccessGitOpsRefWithDiscoveryPolicy(r, req, group, kind, namespace, name, root, true)
+}
+
+func (s *Server) canAccessGitOpsRefStrict(r *http.Request, req *gitopsRequest, group, kind, namespace, name string) bool {
+	return s.canAccessGitOpsRefWithDiscoveryPolicy(r, req, group, kind, namespace, name, false, false)
+}
+
+func (s *Server) canAccessGitOpsRefWithDiscoveryPolicy(r *http.Request, req *gitopsRequest, group, kind, namespace, name string, root, allowUnknownNamespacedDiscovery bool) bool {
 	if auth.UserFromContext(r.Context()) == nil {
 		return true
 	}
 	if root {
 		return true
 	}
-	if strings.EqualFold(kind, "Namespace") || strings.EqualFold(kind, "namespaces") {
+	if group == "" && (strings.EqualFold(kind, "Namespace") || strings.EqualFold(kind, "namespaces")) {
 		if s.canRead(r, "", "namespaces", "", "list") {
 			return true
 		}
@@ -968,6 +1039,13 @@ func (s *Server) canAccessGitOpsRef(r *http.Request, req *gitopsRequest, group, 
 		return !readscope.NoNamespaceAccess(allowed)
 	}
 	discovery := k8s.BoundOrCurrent(r.Context()).Discovery()
+	// Check cluster scope BEFORE honoring namespace != "": Argo sync tasks for
+	// cluster-scoped kinds (ClusterRole, CRD, PriorityClass, ...) can still carry
+	// the Application's destination namespace in syncResult/status, and must be
+	// authorized with a cluster-scoped SAR rather than a namespaced get.
+	if gvrGroup, gvrResource, clusterScoped, ok := discovery.ResolveChangeGVR(kind, group); ok && clusterScoped {
+		return s.canRead(r, gvrGroup, gvrResource, "", "list")
+	}
 	if namespace != "" {
 		if !namespaceAllowedForGitOps(req.AllowedNamespaces, namespace) {
 			return false
@@ -976,13 +1054,10 @@ func (s *Server) canAccessGitOpsRef(r *http.Request, req *gitopsRequest, group, 
 			return s.canRead(r, "", "pods", namespace, "get")
 		}
 		gvrGroup, resource := discovery.LookupResourceGVR(kind, group)
-		// Unknown discovery is not a permission denial. The dynamic getter
-		// returns unknown-kind rather than local metadata for an unserved kind,
-		// and remote inventory declarations must remain available for Hub merge.
-		return resource == "" || s.canRead(r, gvrGroup, resource, namespace, "get")
-	}
-	if clusterScoped, gvrGroup, gvrResource := discovery.ClassifyKindScope(kind, group); clusterScoped {
-		return s.canRead(r, gvrGroup, gvrResource, "", "list")
+		if resource == "" {
+			return allowUnknownNamespacedDiscovery
+		}
+		return s.canRead(r, gvrGroup, resource, namespace, "get")
 	}
 	return false
 }

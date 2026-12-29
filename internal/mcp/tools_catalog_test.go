@@ -291,10 +291,11 @@ func TestToolCatalogContextBudget(t *testing.T) {
 		// get_changes naming the running-code changes it returns adds 23.
 		// get_pod_logs and get_workload_logs naming Go RE2 regex (no lookahead/lookbehind) adds 92.
 		// list_resources label_selector and include_labels parameters add 215.
+		// top_resources node requests, limits, certainty and node sorts add 63.
 		// Every tool description and schema is sent to each MCP client and spends
 		// its context, so the cap makes any growth a deliberate choice.
 		// Opt-in Service curl and exec remain a separate allowance below.
-		maxCatalogBytes         = 77066
+		maxCatalogBytes         = 77129
 		maxToolDescriptionBytes = 3200
 	)
 

@@ -12,7 +12,6 @@ import {
 import type { DesktopUpdateState, VersionInfo } from '../../api/client'
 import { getApiBase } from '../../api/config'
 import { useToast } from './Toast'
-import { WithTooltip } from './Tooltip'
 import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { IN_CLUSTER_UPGRADE_URL } from '../../utils/version'
@@ -54,6 +53,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   const [expanded, setExpanded] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const titleRef = useRef<HTMLHeadingElement>(null)
   const panelId = useId()
   const queryClient = useQueryClient()
   const { showToast, dismissToast } = useToast()
@@ -61,16 +61,18 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   const deploymentMode = capabilities ? (capabilities.deployment?.mode ?? 'local') : undefined
   const { data: versionInfo } = useVersionCheck()
   const [dismissed, setDismissed] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const [copyFailed, setCopyFailed] = useState(false)
 
   // Desktop update state
-  const [desktopUpdating, setDesktopUpdating] = useState(false)
   const startUpdate = useStartDesktopUpdate()
   const applyUpdate = useApplyDesktopUpdate()
   const isDesktop = versionInfo?.installMethod === 'desktop'
   const desktopSelfUpdate = isDesktop && !versionInfo?.manualUpdate
-  const { data: updateStatus } = useDesktopUpdateStatus(desktopUpdating || (inSettings && expanded && desktopSelfUpdate))
+  // Reloading a Desktop window keeps the native updater and its staged file alive.
+  // A fresh page has no record of a withdrawal. Wait for an offer before recovering it.
+  const checkStatus = desktopSelfUpdate && deploymentMode === 'local' && (!inSettings || expanded)
+    && (versionInfo.updateAvailable || versionInfo.lastOffered === true)
+  const status = useDesktopUpdateStatus(checkStatus)
+  const updateStatus = status.data
 
   useEffect(() => {
     if (!expanded) return
@@ -153,13 +155,6 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   const cardCanShowRef = useRef(cardCanShow)
   useEffect(() => { cardCanShowRef.current = cardCanShow }, [cardCanShow])
 
-  // Stop polling when update reaches a terminal state
-  useEffect(() => {
-    if (updateStatus?.state === 'error' || updateStatus?.state === 'idle') {
-      setDesktopUpdating(false)
-    }
-  }, [updateStatus?.state])
-
   const handleDismiss = () => {
     try {
       if (versionInfo?.latestVersion) {
@@ -171,24 +166,13 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
     setDismissed(true)
   }
 
-  const handleCopyCommand = async () => {
-    if (versionInfo?.updateCommand) {
-      try {
-        await navigator.clipboard.writeText(versionInfo.updateCommand)
-        setCopied(true)
-        setTimeout(() => setCopied(false), 2000)
-      } catch (err) {
-        console.debug('[radar] Clipboard write failed:', err)
-        setCopyFailed(true)
-        setTimeout(() => setCopyFailed(false), 2000)
-      }
-    }
+  const retryStatus = () => {
+    titleRef.current?.focus()
+    void status.refetch()
   }
 
   const handleStartDesktopUpdate = () => {
-    startUpdate.mutate(undefined, {
-      onSuccess: () => setDesktopUpdating(true),
-    })
+    startUpdate.mutate()
   }
 
   // Determine what the current effective state is
@@ -225,7 +209,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
       inert={!show || undefined}
       className={clsx(
         'bg-theme-raised border border-accent/50 rounded-lg shadow-theme-lg p-4',
-        inSettings ? 'absolute top-full left-0 mt-2 z-10 w-[28rem] max-sm:left-4 max-sm:right-4 max-sm:w-auto origin-top-left' : 'fixed bottom-4 right-4 z-50 max-w-sm origin-bottom-right',
+        inSettings ? 'absolute top-full left-0 mt-2 z-10 w-[28rem] max-sm:left-4 max-sm:right-4 max-sm:w-auto origin-top-left' : 'fixed bottom-4 right-4 z-50 max-w-[min(24rem,calc(100%-2rem))] origin-bottom-right',
         TRANSITION_MENU,
         isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-1 scale-[0.97]',
         !show && 'pointer-events-none',
@@ -237,11 +221,11 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
           <UpdateIcon state={effectiveState} />
         </div>
         <div className="flex-1 min-w-0">
-          <h4 className="text-sm font-medium text-theme-text-primary pr-6">
+          <h4 ref={titleRef} tabIndex={-1} className="text-sm font-medium text-theme-text-primary pr-6">
             {failedWithoutOffer ? 'Update Failed' : <UpdateTitle state={effectiveState} />}
           </h4>
           <p className="text-xs text-theme-text-secondary mt-1">
-            {targetVersion && <>Radar {targetVersion} is available.{' '}</>}
+            {targetVersion && <>Radar {targetVersion} {effectiveState === 'ready' ? 'is ready to install.' : 'is available.'}{' '}</>}
             {!inSettings && <>You're on {versionInfo.currentVersion}.</>}
           </p>
 
@@ -263,7 +247,14 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
           )}
 
           {/* Desktop: in-app update flow */}
-          {desktopSelfUpdate && (
+          {desktopSelfUpdate && status.isLoading && <p role="status" className="mt-2 text-xs text-theme-text-secondary">Checking download status…</p>}
+          {desktopSelfUpdate && status.isError && (
+            <div role="alert" className="mt-2 text-xs text-theme-text-secondary">
+              Couldn’t read download status.{' '}
+              <button type="button" className="text-accent-text hover:underline" onClick={retryStatus}>Check again</button>
+            </div>
+          )}
+          {desktopSelfUpdate && !status.isLoading && !status.isError && (
             <DesktopUpdateControls
               state={effectiveState}
               progress={updateStatus?.progress}
@@ -278,15 +269,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
           {/* CLI: show update command with copy button for package managers */}
           {!isDesktop && versionInfo.updateCommand ? (
             <>
-              <WithTooltip tip={versionInfo.updateCommand} delay={100}>
-                <button
-                  onClick={handleCopyCommand}
-                  className="flex items-center gap-2 mt-2 px-2 py-1.5 bg-theme-elevated rounded font-mono text-theme-text-primary hover:bg-theme-surface-hover transition-colors w-full"
-                >
-                  <code className={clsx('inline-code flex-1 text-left text-[11px]', inSettings ? 'whitespace-pre-wrap break-all' : 'truncate')}>{versionInfo.updateCommand}</code>
-                  <CopyIcon copied={copied} failed={copyFailed} />
-                </button>
-              </WithTooltip>
+              <UpdateCommand key={versionInfo.updateCommand} command={versionInfo.updateCommand} direct={versionInfo.installMethod === 'direct'} />
               {/* Direct installs may have placed the binary somewhere the install
                   script won't touch — surface a download link as a fallback. */}
               {versionInfo.installMethod === 'direct' && versionInfo.releaseUrl && (
@@ -350,7 +333,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
     }}>
       <button ref={triggerRef} type="button" className={triggerClass} aria-expanded={expanded} aria-controls={panelId} onClick={() => setExpanded(value => !value)}>
         <Download aria-hidden="true" className="h-4 w-4" />
-        {failedWithoutOffer ? 'Update failed' : 'Update available'}
+        {failedWithoutOffer ? 'Update failed' : effectiveState === 'ready' ? 'Update ready' : 'Update available'}
       </button>
       {panel}
     </div>
@@ -363,10 +346,43 @@ const MANUAL_UPDATE_TEXT: Record<NonNullable<VersionInfo['manualUpdate']>, strin
   download: "Radar can't replace itself in this folder. Download the new version and copy it over this one, as an administrator if the folder needs it.",
 }
 
-function CopyIcon({ copied, failed }: { copied: boolean; failed: boolean }) {
-  if (copied) return <Check className="w-3.5 h-3.5 text-green-400 shrink-0" />
-  if (failed) return <X className="w-3.5 h-3.5 text-red-400 shrink-0" />
-  return <Copy className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
+function UpdateCommand({ command, direct }: { command: string; direct: boolean }) {
+  const commandRef = useRef<HTMLElement>(null)
+  const [result, setResult] = useState<'copied' | 'failed'>()
+
+  useEffect(() => {
+    if (result !== 'copied') return
+    const timer = window.setTimeout(() => setResult(undefined), 2000)
+    return () => window.clearTimeout(timer)
+  }, [result])
+
+  const copy = async () => {
+    const focus = document.activeElement
+    try {
+      await navigator.clipboard.writeText(command)
+      setResult('copied')
+    } catch {
+      if (commandRef.current && document.activeElement === focus) {
+        window.getSelection()?.selectAllChildren(commandRef.current)
+      }
+      setResult('failed')
+    }
+  }
+
+  return (
+    <div className="mt-2 text-xs text-theme-text-secondary">
+      <p>{direct ? 'This downloads and runs the installer. Restart Radar afterward.' : 'Run in a terminal, then restart Radar.'}</p>
+      <div className="mt-1 flex items-center gap-2 rounded bg-theme-well px-2 py-1.5">
+        <code ref={commandRef} tabIndex={-1} className="min-w-0 flex-1 select-text whitespace-pre-wrap [overflow-wrap:anywhere] text-theme-text-primary">{command}</code>
+        <button type="button" onClick={copy} aria-label="Copy update command" className="inline-flex shrink-0 items-center gap-1 rounded p-1 text-accent-text hover:bg-theme-hover">
+          {result === 'copied' ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+          <span>{result === 'copied' ? 'Copied' : 'Copy'}</span>
+        </button>
+      </div>
+      <span role="status" className="sr-only">{result === 'copied' && 'Update command copied'}</span>
+      {result === 'failed' && <p role="alert" className="mt-1 text-warning-text">Clipboard unavailable. Copy the command manually.</p>}
+    </div>
+  )
 }
 
 function UpdateIcon({ state }: { state: DesktopUpdateState }) {
@@ -414,6 +430,7 @@ function DesktopUpdateControls({
     case 'idle':
       return (
         <button
+          type="button"
           onClick={onStart}
           disabled={starting}
           className="mt-2 px-3 py-1.5 btn-brand text-xs font-medium rounded"
@@ -424,7 +441,7 @@ function DesktopUpdateControls({
               Starting...
             </span>
           ) : (
-            'Update Now'
+            'Download update'
           )}
         </button>
       )
@@ -448,10 +465,11 @@ function DesktopUpdateControls({
       return (
         <div className="mt-2 flex gap-2">
           <button
+            type="button"
             onClick={onApply}
-            className="px-3 py-1.5 bg-green-600 hover:bg-green-500 text-white text-xs font-medium rounded transition-colors"
+            className="px-3 py-1.5 btn-brand text-xs font-medium rounded"
           >
-            Restart Now
+            Install and restart
           </button>
         </div>
       )

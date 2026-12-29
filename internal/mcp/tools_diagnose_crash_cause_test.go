@@ -10,7 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/skyhook-io/radar/internal/issues"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/logs"
 )
 
 func TestCrashCauseForDiagnoseSelectsAndDeduplicatesEvidence(t *testing.T) {
@@ -20,8 +20,8 @@ func TestCrashCauseForDiagnoseSelectsAndDeduplicatesEvidence(t *testing.T) {
 		activeCrashLoopPod("api-0", "app", now),
 	}
 	previous := []podLogEntry{
-		{Pod: "api-0", Container: "app", Logs: aicontext.FilterLogs("WARN retrying\npanic: assignment to entry in nil map\nERROR cleanup failed")},
-		{Pod: "api-1", Container: "app", Logs: aicontext.FilterLogs("WARN retrying\npanic: assignment to entry in nil map\nERROR cleanup failed")},
+		{Pod: "api-0", Container: "app", Logs: logs.FilterLogs("WARN retrying\npanic: assignment to entry in nil map\nERROR cleanup failed")},
+		{Pod: "api-1", Container: "app", Logs: logs.FilterLogs("WARN retrying\npanic: assignment to entry in nil map\nERROR cleanup failed")},
 	}
 
 	got, truncated := crashCauseForDiagnose(pods, nil, previous, now)
@@ -50,8 +50,8 @@ func TestCrashCauseForDiagnoseUsesCurrentLogsForCurrentTermination(t *testing.T)
 	now := time.Now()
 	pod := activeCrashLoopPod("api-0", "app", now)
 	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 2}}
-	current := []podLogEntry{{Pod: "api-0", Container: "app", Logs: aicontext.FilterLogs("FATAL current instance failed")}}
-	previous := []podLogEntry{{Pod: "api-0", Container: "app", Logs: aicontext.FilterLogs("FATAL previous instance failed")}}
+	current := []podLogEntry{{Pod: "api-0", Container: "app", Logs: logs.FilterLogs("FATAL current instance failed")}}
+	previous := []podLogEntry{{Pod: "api-0", Container: "app", Logs: logs.FilterLogs("FATAL previous instance failed")}}
 
 	got, _ := crashCauseForDiagnose([]*corev1.Pod{pod}, current, previous, now)
 	if len(got) != 1 {
@@ -70,8 +70,8 @@ func TestCrashCauseForDiagnoseFallbackAndRedaction(t *testing.T) {
 	}
 	secret := "sk-abc123def456ghi789jkl012mno345pqr678stu901"
 	previous := []podLogEntry{
-		{Pod: "fallback", Container: "app", Logs: aicontext.FilterLogs("INFO starting\nconnection closed")},
-		{Pod: "secret", Container: "app", Logs: aicontext.FilterLogs("FATAL authentication failed with key " + secret)},
+		{Pod: "fallback", Container: "app", Logs: logs.FilterLogs("INFO starting\nconnection closed")},
+		{Pod: "secret", Container: "app", Logs: logs.FilterLogs("FATAL authentication failed with key " + secret)},
 	}
 
 	got, _ := crashCauseForDiagnose(pods, nil, previous, now)
@@ -95,7 +95,7 @@ func TestCrashCauseForDiagnoseIncludesRecentServingWarning(t *testing.T) {
 		Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now.Add(-time.Minute))},
 	}
 	previous := []podLogEntry{{
-		Pod: "recovered", Container: "app", Logs: aicontext.FilterLogs("FATAL startup dependency unavailable"),
+		Pod: "recovered", Container: "app", Logs: logs.FilterLogs("FATAL startup dependency unavailable"),
 	}}
 
 	got, truncated := crashCauseForDiagnose([]*corev1.Pod{recovered}, nil, previous, now)
@@ -119,8 +119,8 @@ func TestCrashCauseForDiagnoseKeepsRecoveringAndDownEvidenceSeparate(t *testing.
 		Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now.Add(-time.Minute))},
 	}
 	previous := []podLogEntry{
-		{Pod: "down", Container: "app", Logs: aicontext.FilterLogs("FATAL shared startup failure")},
-		{Pod: "recovering", Container: "app", Logs: aicontext.FilterLogs("FATAL shared startup failure")},
+		{Pod: "down", Container: "app", Logs: logs.FilterLogs("FATAL shared startup failure")},
+		{Pod: "recovering", Container: "app", Logs: logs.FilterLogs("FATAL shared startup failure")},
 	}
 
 	got, truncated := crashCauseForDiagnose([]*corev1.Pod{recovering, down}, nil, previous, now)
@@ -143,9 +143,9 @@ func TestCrashCauseForDiagnoseFailsClosed(t *testing.T) {
 	errored := activeCrashLoopPod("errored", "app", now)
 	empty := activeCrashLoopPod("empty", "app", now)
 	previous := []podLogEntry{
-		{Pod: "failed-once", Container: "app", Logs: aicontext.FilterLogs("FATAL not a crashloop")},
+		{Pod: "failed-once", Container: "app", Logs: logs.FilterLogs("FATAL not a crashloop")},
 		{Pod: "errored", Container: "app", Error: "previous container not found"},
-		{Pod: "empty", Container: "app", Logs: aicontext.FilterLogs("")},
+		{Pod: "empty", Container: "app", Logs: logs.FilterLogs("")},
 	}
 
 	got, truncated := crashCauseForDiagnose([]*corev1.Pod{failedOnce, missing, errored, empty}, nil, previous, now)
@@ -164,7 +164,7 @@ func TestCrashCauseForDiagnoseSupportsAlreadyFetchedInitLogs(t *testing.T) {
 			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 127}},
 		}}},
 	}
-	previous := []podLogEntry{{Pod: "api-0", Container: "migrate", Logs: aicontext.FilterLogs("FATAL migration binary missing")}}
+	previous := []podLogEntry{{Pod: "api-0", Container: "migrate", Logs: logs.FilterLogs("FATAL migration binary missing")}}
 
 	got, _ := crashCauseForDiagnose([]*corev1.Pod{pod}, nil, previous, now)
 	if len(got) != 1 || got[0].Container != "migrate" || got[0].ExitCode != 127 {
@@ -184,7 +184,7 @@ func TestCrashCauseForDiagnoseBoundsRowsAndLines(t *testing.T) {
 			State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
 			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: int32(i + 1)}},
 		})
-		previous = append(previous, podLogEntry{Pod: "many", Container: name, Logs: aicontext.FilterLogs("FATAL bounded failure")})
+		previous = append(previous, podLogEntry{Pod: "many", Container: name, Logs: logs.FilterLogs("FATAL bounded failure")})
 	}
 
 	got, truncated := crashCauseForDiagnose([]*corev1.Pod{pod}, nil, previous, now)
@@ -197,7 +197,7 @@ func TestCrashCauseForDiagnoseBoundsRowsAndLines(t *testing.T) {
 	longCauses, longTruncated := crashCauseForDiagnose(
 		[]*corev1.Pod{longPod},
 		nil,
-		[]podLogEntry{{Pod: "long", Container: "app", Logs: aicontext.FilterLogs(longLine)}},
+		[]podLogEntry{{Pod: "long", Container: "app", Logs: logs.FilterLogs(longLine)}},
 		now,
 	)
 	if longTruncated || len(longCauses) != 1 {
@@ -221,7 +221,7 @@ func TestCrashCauseForDiagnoseBoundsTotalBytes(t *testing.T) {
 			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: int32(i + 1)}},
 		})
 		line := "FATAL " + strings.Repeat("界", maxCrashCauseRunes-6)
-		previous = append(previous, podLogEntry{Pod: "many", Container: name, Logs: aicontext.FilterLogs(line)})
+		previous = append(previous, podLogEntry{Pod: "many", Container: name, Logs: logs.FilterLogs(line)})
 	}
 
 	got, truncated := crashCauseForDiagnose([]*corev1.Pod{pod}, nil, previous, now)

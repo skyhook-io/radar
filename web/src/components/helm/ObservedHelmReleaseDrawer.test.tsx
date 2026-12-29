@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { act, type ReactElement } from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../api/client'
 import type { ObservedHelmReleaseDetail, SelectedHelmRelease } from '../../types'
+import { NavCustomizationProvider } from '../../context/NavCustomization'
 import { ObservedHelmReleaseDrawer } from './ObservedHelmReleaseDrawer'
 import { SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE } from '@skyhook-io/k8s-ui/utils/secret-collection'
 
@@ -20,11 +22,15 @@ const seen = { name: 'web', namespace: 'team-a', chart: 'web', resources: [] } a
 
 let root: Root | undefined
 
-function mount(element: ReactElement): HTMLElement {
+function mount(element: ReactElement, location = '/'): HTMLElement {
   const container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
-  act(() => root!.render(<MemoryRouter>{element}</MemoryRouter>))
+  act(() => root!.render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={[location]}>{element}</MemoryRouter>
+    </QueryClientProvider>,
+  ))
   return container
 }
 
@@ -67,6 +73,23 @@ describe('a refresh that fails while the drawer shows a release', () => {
   })
 })
 
+it('links every matching profile when the viewer cannot read release storage', async () => {
+  detail.current = { data: seen }
+  const remoteManagers = async () => ['east', 'west'].map(clusterName => ({
+    ref: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'baseline' },
+    clusterName, href: `/${clusterName}/baseline`, releases: [seen],
+  }))
+  const view = mount(
+    <NavCustomizationProvider value={{ remoteManagers }}>
+      <ObservedHelmReleaseDrawer release={release} onClose={vi.fn()} />
+    </NavCustomizationProvider>,
+  )
+  await vi.waitFor(() => expect(view.querySelector('a[href="/east/baseline"]')).toBeTruthy())
+  expect(view.querySelector('a[href="/west/baseline"]')).toBeTruthy()
+  expect(view.textContent).toContain('Delivery status unknown.')
+  expect(view.textContent?.match(/A direct Helm change/g)).toHaveLength(1)
+})
+
 describe('tabs on an observed release', () => {
   const tabLabels = (container: HTMLElement) => [...container.querySelectorAll('button')].map((b) => b.textContent?.trim()).filter(Boolean)
 
@@ -106,15 +129,10 @@ describe('the link to the owning Flux HelmRelease', () => {
       url = pathname + search
       return null
     }
-    const container = document.createElement('div')
-    document.body.appendChild(container)
-    root = createRoot(container)
-    act(() => root!.render(
-      <MemoryRouter initialEntries={['/helm?namespaces=team-a']}>
-        <ObservedHelmReleaseDrawer release={release} onClose={vi.fn()} />
-        <Location />
-      </MemoryRouter>,
-    ))
+    const container = mount(<>
+      <ObservedHelmReleaseDrawer release={release} onClose={vi.fn()} />
+      <Location />
+    </>, '/helm?namespaces=team-a')
     const link = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Managed by Flux'))
     act(() => link!.click())
     expect(url).toBe('/gitops/detail/helmreleases/flux-system/web?namespaces=team-a')

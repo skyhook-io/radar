@@ -26,6 +26,8 @@ describe('changesGitOpsRow', () => {
     expect(changesGitOpsRow('ClusterSummary', group)).toBe(true)
     expect(gitopsTableChange('ClusterSummary', group, 'add').counts).toBe(false)
     expect(gitopsTableChange('SveltosCluster', 'lib.projectsveltos.io', 'update')).toEqual({ rows: true, counts: false })
+    expect(gitopsTableChange('Cluster', 'cluster.x-k8s.io', 'update')).toEqual({ rows: true, counts: false })
+    expect(changesGitOpsRow('Cluster', 'postgresql.cnpg.io')).toBe(false)
   })
 
   it('matches the Flux sources whose URLs the rows show', () => {

@@ -29,10 +29,10 @@ import (
 	"github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/readscope"
 	substrateapi "github.com/skyhook-io/radar/internal/substrate"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	model "github.com/skyhook-io/radar/pkg/substrate"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -2113,7 +2113,7 @@ func filterSubstrateLog(r io.Reader, filter model.LogFilter, tail int) (ring, ev
 					shown, stillSelected, stillEvidence := model.FilterLineWithEvidence(clean, filter, stamp)
 					if !stillSelected && !stillEvidence {
 						shown = got
-						shown.Message, shown.Text = aicontext.HiddenValue, aicontext.HiddenValue
+						shown.Message, shown.Text = redaction.HiddenValue, redaction.HiddenValue
 					}
 					got = shown
 				}

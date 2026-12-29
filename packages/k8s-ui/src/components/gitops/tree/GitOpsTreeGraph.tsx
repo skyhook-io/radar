@@ -782,7 +782,7 @@ const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<
               {radarNote && (
                 <Tooltip content={radarNote} delay={200}>
                   <span className="shrink-0 whitespace-nowrap rounded border border-theme-border bg-theme-elevated/70 px-1.5 py-0.5 text-[10px] leading-3 text-theme-text-tertiary">
-                    Found by Radar
+                    Detected by Radar
                   </span>
                 </Tooltip>
               )}

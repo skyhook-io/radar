@@ -14,8 +14,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
+	kjson "sigs.k8s.io/json"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 type patchResourceInput struct {
@@ -31,6 +33,7 @@ type patchResourceInput struct {
 
 type jsonPatchOperation struct {
 	Op    string          `json:"op"`
+	From  string          `json:"from,omitempty"`
 	Path  string          `json:"path"`
 	Value json.RawMessage `json:"value,omitempty"`
 }
@@ -90,6 +93,28 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 
 	verify := input.Verify == nil || *input.Verify
 
+	secret := gvr.Group == "" && gvr.Resource == "secrets"
+	var ops []jsonPatchOperation
+	if patchType == types.JSONPatchType && (verify || secret) {
+		if secret {
+			// Use exact field names and reject ambiguous operations before
+			// sending the original bytes to the API server.
+			problems, err := kjson.UnmarshalStrict([]byte(patchBody), &ops, kjson.DisallowDuplicateFields)
+			if err != nil || len(problems) != 0 || ops == nil {
+				return nil, nil, fmt.Errorf("expected a JSON Patch array without duplicate fields")
+			}
+			for _, op := range ops {
+				if err := validateSecretPatchOperation(op); err != nil {
+					return nil, nil, err
+				}
+			}
+		} else {
+			ops = parseJSONPatchOperations([]byte(patchBody))
+		}
+	}
+	if secret {
+		ctx = k8s.WithSecretWrite(ctx)
+	}
 	var before *unstructured.Unstructured
 	var beforeErr string
 	if verify {
@@ -107,6 +132,9 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 	}
 	patched, err := client.Patch(ctx, name, patchType, []byte(patchBody), opts)
 	if err != nil {
+		if secret {
+			err = secretWriteError(ctx, err, "patch", namespace, before, nil, input.DryRun)
+		}
 		return nil, nil, fmt.Errorf("failed to patch resource: %w", err)
 	}
 
@@ -120,6 +148,9 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 		"patch_type": patchTypeName(patchType),
 		"dry_run":    input.DryRun,
 	}
+	if input.DryRun {
+		result["message"] = fmt.Sprintf("Previewed patch to %s %s. No changes were saved.", kind, resourceDisplayName(namespace, name))
+	}
 	if rv := patched.GetResourceVersion(); rv != "" {
 		result["resourceVersion"] = rv
 	}
@@ -128,10 +159,6 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 	}
 
 	if verify {
-		var ops []jsonPatchOperation
-		if patchType == types.JSONPatchType {
-			ops = parseJSONPatchOperations([]byte(patchBody))
-		}
 		result["verification"] = buildMutationVerification(ctx, dynClient, mutationVerificationOptions{
 			Kind:         kind,
 			Group:        group,
@@ -199,6 +226,34 @@ func strategicPatchSupported(ctx context.Context, kind, group string, gvr schema
 	return false
 }
 
+// Check each operation independently, including dry runs and verify=false.
+// A Secret's protected fields must never be relocated to visible metadata.
+func validateSecretPatchOperation(op jsonPatchOperation) error {
+	if !strings.HasPrefix(op.Path, "/") {
+		return fmt.Errorf("Secret patch path must start with /")
+	}
+	if op.Op != "copy" && op.Op != "move" {
+		return nil
+	}
+	if !strings.HasPrefix(op.From, "/") {
+		return fmt.Errorf("Secret patch source must start with /")
+	}
+	data := func(path string) bool {
+		return path == "/data" || strings.HasPrefix(path, "/data/") ||
+			path == "/stringData" || strings.HasPrefix(path, "/stringData/")
+	}
+	switch op.From {
+	case "/metadata", "/metadata/annotations",
+		"/metadata/annotations/kubectl.kubernetes.io~1last-applied-configuration",
+		"/metadata/annotations/objectset.rio.cattle.io~1applied":
+		return fmt.Errorf("cannot copy or move a Secret or its applied manifest")
+	}
+	if data(op.From) && !data(op.Path) {
+		return fmt.Errorf("cannot copy or move Secret values outside data or stringData")
+	}
+	return nil
+}
+
 func parseJSONPatchOperations(raw []byte) []jsonPatchOperation {
 	var ops []jsonPatchOperation
 	if err := json.Unmarshal(raw, &ops); err != nil {
@@ -213,6 +268,12 @@ func verifyJSONPatchOperations(before, after *unstructured.Unstructured, ops []j
 		entry := map[string]any{
 			"op":   op.Op,
 			"path": op.Path,
+		}
+		if (op.Path == "/stringData" || strings.HasPrefix(op.Path, "/stringData/")) && aicontext.IsCoreSecret(after) {
+			entry["status"] = "not_checked"
+			entry["note"] = "Kubernetes merges stringData into data and does not return the original path."
+			results = append(results, entry)
+			continue
 		}
 		beforeVal, beforeFound := getJSONPointerValue(before, op.Path)
 		afterVal, afterFound := getJSONPointerValue(after, op.Path)

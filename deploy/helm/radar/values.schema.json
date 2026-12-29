@@ -557,6 +557,20 @@
                     "owner": { "type": "boolean" }
                   }
                 },
+                "keda": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                },
+                "sveltos": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                },
                 "velero-download": {
                   "type": "object",
                   "additionalProperties": false,
@@ -581,7 +595,14 @@
           "properties": {
             "key": { "type": "string" },
             "existingSecret": { "type": "string" },
-            "existingSecretKey": { "type": "string" }
+            "existingSecretKey": { "type": "string" },
+            "serviceAccountToken": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" }
+              }
+            }
           }
         },
         "clusterNamePrefix": { "type": "string" },
@@ -634,7 +655,7 @@
             "url": {
               "type": "string",
               "pattern": "^$|^https?://[^?#]+$",
-              "description": "Kubecost 3 Aggregator base URL; empty auto-discovers tcp-api:9004 and, without an API key, can fall back to the same Service's tcp-api-rbac:9008 when 9004 requires SAML/OIDC."
+              "description": "Kubecost 3 Aggregator base URL. Required with existingSecret. Empty auto-discovers tcp-api:9004 and, without an API key, can fall back to the same Service's tcp-api-rbac:9008 when 9004 requires SAML/OIDC."
             },
             "clusterId": {
               "type": "string",
@@ -642,7 +663,7 @@
             },
             "existingSecret": {
               "type": "string",
-              "description": "Name of a Secret holding an optional Kubecost service-account API key. A configured key is never bypassed through auto-discovered port 9008."
+              "description": "Name of a Secret holding a Kubecost service-account API key. Requires cost.kubecost.url even if the source is set to prometheus. A configured key is never bypassed through auto-discovered port 9008."
             },
             "existingSecretKey": {
               "type": "string",
@@ -694,10 +715,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "token": { "type": "string", "description": "Inline Argo CD API token (prefer existingSecret in production)." },
-        "existingSecret": { "type": "string", "description": "Name of a Secret holding the Argo CD token." },
+        "token": { "type": "string", "description": "Inline Argo CD API token. Requires argocd.url. Prefer existingSecret in production." },
+        "existingSecret": { "type": "string", "description": "Name of a Secret holding the Argo CD token. Requires argocd.url." },
         "existingSecretKey": { "type": "string", "description": "Key within existingSecret holding the token." },
-        "url": { "type": "string", "description": "Explicit argocd-server URL; blank auto-discovers in-cluster." },
+        "url": { "type": "string", "description": "Trusted argocd-server URL. Required with argocd.token or argocd.existingSecret. Ignored without either chart credential. For a mounted token file set RADAR_ARGOCD_URL in env." },
         "insecureTls": { "type": "boolean", "description": "Skip TLS verification for a self-signed argocd-server." }
       }
     },

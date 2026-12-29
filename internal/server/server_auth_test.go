@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -470,10 +471,10 @@ func TestProxyAuth_AuthenticatedAllowed(t *testing.T) {
 	}
 }
 
-func TestProxyAuth_SessionCookieRoundTrip(t *testing.T) {
+func TestProxyAuth_HeaderIdentityPerRequestNoSessionCookie(t *testing.T) {
 	env := newAuthTestServer(t)
 
-	// First request with proxy headers — should get a session cookie back
+	// Request with proxy headers — authenticates from headers without minting a session cookie
 	req, _ := http.NewRequest("GET", env.ts.URL+"/api/auth/me", nil)
 	req.Header.Set("X-Forwarded-User", "bob")
 	req.Header.Set("X-Forwarded-Groups", "ops")
@@ -482,37 +483,83 @@ func TestProxyAuth_SessionCookieRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 
-	// Find session cookie
-	var sessionCookie *http.Cookie
-	for _, c := range resp.Cookies() {
-		if c.Name == auth.DefaultCookieName {
-			sessionCookie = c
-			break
-		}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with proxy headers, got %d", resp.StatusCode)
 	}
-	if sessionCookie == nil {
-		t.Fatal("expected session cookie from proxy auth")
+	if values := resp.Header.Values("Set-Cookie"); len(values) != 0 {
+		t.Fatal("proxy auth must not mint session cookies")
+	}
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body["username"] != "bob" {
+		t.Errorf("username = %v, want bob", body["username"])
 	}
 
-	// Second request with just the cookie (no proxy headers) — should still work
-	req2, _ := http.NewRequest("GET", env.ts.URL+"/api/auth/me", nil)
-	req2.AddCookie(sessionCookie)
-	resp2, err := http.DefaultClient.Do(req2)
+	// Pre-existing valid session cookie without proxy headers must not authenticate
+	staleCookie := auth.CreateSessionCookie(&auth.User{Username: "bob", Groups: []string{"ops"}}, auth.NewSessionID(), "", env.srv.authConfig.Secret, time.Hour, false)[0]
+
+	reqMe, _ := http.NewRequest("GET", env.ts.URL+"/api/auth/me", nil)
+	reqMe.AddCookie(staleCookie)
+	if auth.ParseSessionCookie(reqMe, env.srv.authConfig.Secret) == nil {
+		t.Fatal("expected a valid pre-upgrade session cookie")
+	}
+	respMe, err := http.DefaultClient.Do(reqMe)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp2.Body.Close()
-
-	if resp2.StatusCode != http.StatusOK {
-		t.Errorf("expected 200 with session cookie, got %d", resp2.StatusCode)
+	defer respMe.Body.Close()
+	if respMe.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on soft-auth /api/auth/me, got %d", respMe.StatusCode)
+	}
+	var meBody map[string]any
+	if err := json.NewDecoder(respMe.Body).Decode(&meBody); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := meBody["username"]; has {
+		t.Errorf("stale session cookie must not authenticate /api/auth/me, got username=%v", meBody["username"])
 	}
 
-	var body map[string]any
-	json.NewDecoder(resp2.Body).Decode(&body)
-	if body["username"] != "bob" {
-		t.Errorf("username = %v, want bob", body["username"])
+	reqProtected, _ := http.NewRequest("GET", env.ts.URL+"/api/topology", nil)
+	reqProtected.AddCookie(staleCookie)
+	respProtected, err := http.DefaultClient.Do(reqProtected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respProtected.Body.Close()
+	if respProtected.StatusCode != http.StatusUnauthorized {
+		t.Errorf("expected 401 on protected endpoint with stale cookie only, got %d", respProtected.StatusCode)
+	}
+
+	// Current proxy headers override a valid stale cookie without setting a cookie
+	reqUpdated, _ := http.NewRequest("GET", env.ts.URL+"/api/auth/me", nil)
+	reqUpdated.AddCookie(staleCookie)
+	reqUpdated.Header.Set("X-Forwarded-User", "alice")
+	reqUpdated.Header.Set("X-Forwarded-Groups", "viewers")
+	respUpdated, err := http.DefaultClient.Do(reqUpdated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respUpdated.Body.Close()
+	if respUpdated.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with updated proxy headers, got %d", respUpdated.StatusCode)
+	}
+	if values := respUpdated.Header.Values("Set-Cookie"); len(values) != 0 {
+		t.Fatal("proxy auth must not refresh session cookies")
+	}
+	var updatedBody map[string]any
+	if err := json.NewDecoder(respUpdated.Body).Decode(&updatedBody); err != nil {
+		t.Fatal(err)
+	}
+	if updatedBody["username"] != "alice" {
+		t.Errorf("username = %v, want alice", updatedBody["username"])
+	}
+	groups, _ := updatedBody["groups"].([]any)
+	if len(groups) != 1 || groups[0] != "viewers" {
+		t.Errorf("groups = %v, want [viewers]", updatedBody["groups"])
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/pkg/argoapi"
@@ -79,21 +80,40 @@ func TestArgoCDStatus(t *testing.T) {
 }
 
 func TestArgoCDStatusExplainsNameOnlyTokenBinding(t *testing.T) {
+	t.Setenv("RADAR_CLOUD_MODE", "false")
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	s := setupArgoCDTest(t)
 	currentTestIntegrations().ArgoCD.RestoreConfig("", "legacy-token", false, "prod", "")
-	rec := httptest.NewRecorder()
-	s.handleArgoCDStatus(rec, httptest.NewRequest(http.MethodGet, "/api/integrations/argocd/status", nil))
 
 	var out struct {
 		Configured bool   `json:"configured"`
 		Connected  bool   `json:"connected"`
+		Connecting bool   `json:"connecting"`
 		Reason     string `json:"reason"`
 	}
+	rec := httptest.NewRecorder()
+	s.handleArgoCDStatus(rec, httptest.NewRequest(http.MethodGet, "/api/integrations/argocd/status", nil))
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if !out.Configured || out.Connected || !strings.Contains(out.Reason, "Re-enter the Argo CD token") {
-		t.Fatalf("status = %+v, want actionable source-binding guidance", out)
+	if !out.Configured || out.Connected || out.Connecting || !strings.Contains(out.Reason, "explicit server URL") {
+		t.Fatalf("local status = %+v, want explicit server URL guidance", out)
+	}
+
+	s.authConfig = auth.Config{Mode: "proxy"}
+	rec = httptest.NewRecorder()
+	s.handleArgoCDStatus(rec, httptest.NewRequest(http.MethodGet, "/api/integrations/argocd/status", nil))
+	out = struct {
+		Configured bool   `json:"configured"`
+		Connected  bool   `json:"connected"`
+		Connecting bool   `json:"connecting"`
+		Reason     string `json:"reason"`
+	}{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !out.Configured || out.Connected || out.Connecting || !strings.Contains(out.Reason, "RADAR_ARGOCD_URL") {
+		t.Fatalf("operator status = %+v, want RADAR_ARGOCD_URL guidance", out)
 	}
 }
 
@@ -298,6 +318,45 @@ func TestApplyArgoCDConfig_TokenInvalidDistinctMessage(t *testing.T) {
 	}
 	if got := config.Load().ArgoCDToken; got != "" {
 		t.Errorf("token persisted after failed probe: %q", got)
+	}
+}
+
+func TestApplyArgoCDConfig_RejectsTokenWithoutURL(t *testing.T) {
+	s := setupArgoCDTest(t)
+	for _, body := range []string{
+		`{"argoCdToken": "secret-token"}`,
+		`{"argoCdUrl": "   ", "argoCdToken": "secret-token"}`,
+	} {
+		w := putArgoCD(t, s, body)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("body %s: status = %d, want 400; resp = %s", body, w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "explicit server URL") {
+			t.Fatalf("body %s: resp = %s, want explicit server URL guidance", body, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "secret-token") {
+			t.Fatalf("body %s: response echoed token: %s", body, w.Body.String())
+		}
+		if saved := config.Load(); saved.ArgoCDToken != "" || saved.ArgoCDURL != "" {
+			t.Fatalf("rejected config persisted: %+v", saved)
+		}
+	}
+
+	// Clearing the URL while reusing a previously saved token must also reject
+	// without modifying the persisted config.
+	srv := fakeArgoCDServer(t)
+	if _, err := config.Update(func(c *config.Config) {
+		c.ArgoCDURL = srv.URL
+		c.ArgoCDToken = "good-token"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := putArgoCD(t, s, `{"argoCdUrl": ""}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "explicit server URL") {
+		t.Fatalf("clearing URL with retained token: status=%d body=%s", w.Code, w.Body.String())
+	}
+	if saved := config.Load(); saved.ArgoCDURL != srv.URL || saved.ArgoCDToken != "good-token" {
+		t.Fatalf("persisted config changed after rejected clear-URL: %+v", saved)
 	}
 }
 
@@ -740,5 +799,15 @@ func TestApplyArgoCDConfig_FailedSaveReconnectsThePreviousSettings(t *testing.T)
 			t.Fatal("the previous settings weren't connected again before any read asked")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestApplyArgoCDConfig_RejectsMalformedTokenBeforeProbe(t *testing.T) {
+	s := setupArgoCDTest(t)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { t.Error("unexpected probe") }))
+	defer backend.Close()
+	w := putArgoCD(t, s, `{"argoCdUrl":"`+backend.URL+`","argoCdToken":"fixture\n"}`)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "line breaks") || strings.Contains(w.Body.String(), "fixture") || config.Load().ArgoCDToken != "" {
+		t.Fatalf("expected safe refusal before persistence, got %d", w.Code)
 	}
 }

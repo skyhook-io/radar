@@ -1,5 +1,7 @@
+import type { ReactNode } from 'react'
 import type { NodePodSumCoverage, TopNodeMetrics } from '../../types'
 import { describeNodePodCoverage, formatExactRequestPercent } from '../../utils/node-requests'
+import { pluralize } from '../../utils/pluralize'
 import { CertaintyGlyph, type Certainty } from '../facts/certainty'
 import { ResourceBar } from '../ui/ResourceBar'
 import { openTooltipOnKeyboardFocusOnly, WithTooltip } from '../ui/Tooltip'
@@ -11,6 +13,8 @@ export interface NodeMetricsState {
   failure?: string
   /** Absent for a Radar that reports neither requests nor how complete its Pod counts are. */
   sums?: NodePodSumCoverage
+  /** The connected Radar reports Pod limits beside requests. */
+  limits?: boolean
 }
 
 type Requested =
@@ -27,6 +31,10 @@ export interface NodeReading {
   requested?: Requested
   /** The connected Radar doesn't report requests in this list. */
   olderRadar?: boolean
+  /** Summed Pod limits, read like requested; undefined while loading or when the Radar doesn't report them. */
+  limits?: Requested
+  /** Pods with no limit for the resource; at least this many when limits is a lower bound. */
+  unlimitedPods?: number
 }
 
 const OLDER_RADAR_NOTE = "This cluster's Radar is too old to report requests in this list. Update Radar to see them."
@@ -51,25 +59,37 @@ function floorToShownMemory(bytes: number): number {
   return Math.floor(bytes / step) * step
 }
 
+function readSum(value: number | undefined, kind: 'cpu' | 'memory', sums: NodePodSumCoverage, failure: string | undefined): Requested {
+  if (sums.certainty === 'unknown' || value === undefined) {
+    return { certainty: 'unknown', note: joinNotes(sumsNote(sums) ?? 'Pods could not be read on this cluster.', failure) }
+  }
+  const note = joinNotes(sumsNote(sums), failure)
+  if (sums.certainty === 'exact') return { certainty: 'exact', value, note }
+  const shown = kind === 'memory' ? floorToShownMemory(value) : value
+  return { certainty: 'lower_bound', value, shown, note }
+}
+
 export function readNode(m: TopNodeMetrics | undefined, kind: 'cpu' | 'memory', state: NodeMetricsState): NodeReading {
   const allocatable = (kind === 'cpu' ? m?.cpuAllocatable : m?.memoryAllocatable) ?? 0
   const used = (kind === 'cpu' ? m?.cpu : m?.memory) || undefined
   const request = kind === 'cpu' ? m?.cpuRequest : m?.memoryRequest
   const reading: NodeReading = { used, allocatable }
   if (!m) {
-    if (state.failure) reading.requested = { certainty: 'unknown', note: state.failure }
+    if (state.failure) {
+      reading.requested = { certainty: 'unknown', note: state.failure }
+      if (state.limits) reading.limits = reading.requested
+    }
     return reading
   }
   if (!state.sums) {
     return { ...reading, olderRadar: true, requested: { certainty: 'unknown', note: joinNotes(OLDER_RADAR_NOTE, state.failure) } }
   }
-  if (state.sums.certainty === 'unknown' || request === undefined) {
-    return { ...reading, requested: { certainty: 'unknown', note: joinNotes(sumsNote(state.sums) ?? 'Pods could not be read on this cluster.', state.failure) } }
+  reading.requested = readSum(request, kind, state.sums, state.failure)
+  if (state.limits) {
+    reading.limits = readSum(kind === 'cpu' ? m.cpuLimit : m.memoryLimit, kind, state.sums, state.failure)
+    if (reading.limits.certainty !== 'unknown') reading.unlimitedPods = kind === 'cpu' ? m.cpuUnlimitedPods : m.memoryUnlimitedPods
   }
-  const note = joinNotes(sumsNote(state.sums), state.failure)
-  if (state.sums.certainty === 'exact') return { ...reading, requested: { certainty: 'exact', value: request, note } }
-  const shown = kind === 'memory' ? floorToShownMemory(request) : request
-  return { ...reading, requested: { certainty: 'lower_bound', value: request, shown, note } }
+  return reading
 }
 
 /**
@@ -80,6 +100,11 @@ export function nodeRequestedSortValue({ requested, allocatable }: NodeReading):
   if (!requested || requested.certainty === 'unknown') return -1
   if (requested.certainty === 'lower_bound') return requested.value
   return allocatable > 0 ? requested.value / allocatable : -1
+}
+
+/** Orders nodes by what the limits column shows, the same way as nodeRequestedSortValue. */
+export function nodeLimitsSortValue({ limits, allocatable }: NodeReading): number {
+  return nodeRequestedSortValue({ requested: limits, allocatable })
 }
 
 /** Orders nodes by the share of allocatable they use. Unknown sorts below zero. */
@@ -117,6 +142,22 @@ export function nodeRequestedLabel({ requested, allocatable }: NodeReading, form
   if (!requested || requested.certainty === 'unknown') return null
   if (requested.certainty === 'lower_bound') return { usage: requested.value === 0 ? NONE_VISIBLE : `≥  ${format(requested.shown)}`, tag: '' }
   return { usage: formatExactRequestPercent(requested.value, allocatable) ?? '', tag: format(requested.value) }
+}
+
+/**
+ * The first line NodeLimitsCell shows, for measuring its column. The "N no
+ * limit" note sits on a second line under it, as the GPU lists do, so it never
+ * widens the column.
+ */
+export function nodeLimitsLabel({ limits, allocatable }: NodeReading, format: (n: number) => string): UsageLabel | null {
+  return nodeRequestedLabel({ requested: limits, allocatable }, format)
+}
+
+const unlimitedNote = (limits: Requested, count: number) => `${limits.certainty === 'lower_bound' ? '≥' : ''}${count} no limit`
+
+function unlimitedText(limits: Requested, count: number | undefined): string | undefined {
+  if (!count) return undefined
+  return `${limits.certainty === 'lower_bound' ? 'At least ' : ''}${pluralize(count, 'Pod')} ${count === 1 ? 'has' : 'have'} no limit.`
 }
 
 /** Why requests are missing or partial, or all figures old, for a CertaintyGlyph beside a heading. */
@@ -170,6 +211,49 @@ export function NodeRequestedCell({ label, reading, format }: { label: string; r
   )
 }
 
+const LIMITS_NOTE = 'Limits can exceed allocatable; they are not a cap on the node.'
+
+export function NodeLimitsCell({ label, reading, format }: { label: string; reading: NodeReading; format: (n: number) => string }) {
+  const { limits, allocatable, unlimitedPods } = reading
+  if (!limits) return <Missing />
+  if (limits.certainty === 'unknown') return <CertaintyGlyph certainty="unknown" title={`${label} limits: unavailable. ${limits.note}`} />
+  const unlimited = unlimitedText(limits, unlimitedPods)
+  // The note is a second line, so a narrow column truncates it instead of the figure.
+  const withNote = (figure: ReactNode) => unlimitedPods
+    ? (
+      <span className="inline-flex min-w-0 max-w-full flex-col leading-tight">
+        {figure}
+        <span className="truncate text-[10px] text-theme-text-tertiary">{unlimitedNote(limits, unlimitedPods)}</span>
+      </span>
+    )
+    : figure
+  if (limits.certainty === 'lower_bound') {
+    if (limits.value === 0) return withNote(<NoneVisible of={`${label} limits`} note={joinNotes(unlimited, limits.note)} />)
+    return withNote(
+      <span className="inline-flex min-w-0 items-center gap-1 text-sm text-theme-text-secondary">
+        <CertaintyGlyph
+          certainty="lower_bound"
+          title={joinNotes(`${label} limits: at least ${format(limits.shown)}.`, unlimited, limits.note)}
+        />
+        <span className="font-mono tabular-nums">{format(limits.shown)}</span>
+      </span>,
+    )
+  }
+  const percent = formatExactRequestPercent(limits.value, allocatable)
+  const title = joinNotes(`${format(limits.value)} in Pod limits${percent ? ` against ${format(allocatable)} allocatable` : ''}.`, unlimited, LIMITS_NOTE, limits.note)
+  return (
+    <WithTooltip tip={title}>
+      <span tabIndex={0} role="note" aria-label={`${label} limits: ${percent ? `${percent}, ` : ''}${title}`} onFocus={openTooltipOnKeyboardFocusOnly} className="inline-flex min-w-0 max-w-full flex-col leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500">
+        <span className="inline-flex items-baseline gap-1.5 font-mono tabular-nums">
+          {percent && <span className="text-sm text-theme-text-secondary">{percent}</span>}
+          <span className="text-[10px] text-theme-text-tertiary">{format(limits.value)}</span>
+        </span>
+        {unlimitedPods ? <span className="truncate text-[10px] text-theme-text-tertiary">{unlimitedNote(limits, unlimitedPods)}</span> : null}
+      </span>
+    </WithTooltip>
+  )
+}
+
 export function NodeUsageCell({ label, reading, format }: { label: string; reading: NodeReading; format: (n: number) => string }) {
   const { used, allocatable, requested } = reading
   if (!showsUsageBar(reading)) {
@@ -185,12 +269,19 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
     : requested.certainty === 'lower_bound'
       ? requested.value === 0 ? NONE_VISIBLE : `at least ${format(requested.shown)}`
       : share(format(requested.value), formatExactRequestPercent(requested.value, allocatable))
+  const { limits } = reading
+  const limitsText = !limits || limits.certainty === 'unknown'
+    ? undefined
+    : limits.certainty === 'lower_bound'
+      ? limits.value === 0 ? NONE_VISIBLE : `at least ${format(limits.shown)}`
+      : share(format(limits.value), formatExactRequestPercent(limits.value, allocatable))
   const rows = [
     [`${label} used`, used === undefined ? 'Unavailable' : share(format(used), percent === undefined ? null : `${Math.round(percent)}%`)],
     ['Requested by Pods', requestedText],
+    ...(limitsText ? [['Limits', limitsText]] : []),
     ['Allocatable', format(allocatable)],
   ]
-  const notes = [used === undefined && 'No usage reading from metrics-server.', requested?.note].filter(Boolean)
+  const notes = [used === undefined && 'No usage reading from metrics-server.', limits && unlimitedText(limits, reading.unlimitedPods), requested?.note].filter(Boolean)
   return (
     <ResourceBar
       used={used === undefined ? '–' : format(used)}

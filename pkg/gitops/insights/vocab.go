@@ -74,3 +74,10 @@ const (
 	// kubectl-create the namespace named in Remediation.Target.
 	RemediationCreateNamespace RemediationKind = "create-namespace"
 )
+
+// Well-known Issue.Reason constants for Argo CD sync-diagnosis findings.
+const (
+	// ReasonSyncWaveBlocked marks a failed Argo CD sync operation that halted
+	// in an earlier sync phase or declared sync wave before later waves ran.
+	ReasonSyncWaveBlocked = "SyncWaveBlocked"
+)

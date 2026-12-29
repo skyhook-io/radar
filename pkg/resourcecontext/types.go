@@ -352,6 +352,7 @@ type ServiceEnvReference struct {
 	Status         string     `json:"status"`
 	Container      string     `json:"container"`
 	Env            string     `json:"env"`
+	PortEnv        string     `json:"portEnv,omitempty"`
 	Value          string     `json:"value"`
 	Service        ContextRef `json:"service"`
 	ReferencedPort int32      `json:"referencedPort,omitempty"`

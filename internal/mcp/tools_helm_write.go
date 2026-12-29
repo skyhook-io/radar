@@ -19,8 +19,8 @@ import (
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
 )
@@ -109,7 +109,7 @@ func (e redactedError) Error() string {
 	if e.mask != nil {
 		return e.mask(e.err.Error())
 	}
-	return aicontext.RedactSecrets(e.err.Error())
+	return redaction.RedactSecrets(e.err.Error())
 }
 func (e redactedError) Unwrap() error { return e.err }
 
@@ -140,7 +140,7 @@ func errorMask(in manageHelmInput, err error) func(string) string {
 			secrets[secret] = true
 		}
 	}
-	return func(text string) string { return aicontext.RedactSecrets(maskKnownValues(text, secrets)) }
+	return func(text string) string { return redaction.RedactSecrets(maskKnownValues(text, secrets)) }
 }
 
 // knownValuesError carries the sensitive values stored in the release's

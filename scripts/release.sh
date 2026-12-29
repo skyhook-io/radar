@@ -5,7 +5,7 @@ set -e
 # Usage: ./scripts/release.sh
 
 readonly REPO="https://github.com/skyhook-io/radar"
-readonly DOCKER_REPO="ghcr.io/skyhook-io/radar"
+readonly STABLE_VERSION='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
 
 # Colors
 RED='\033[0;31m'
@@ -18,28 +18,16 @@ info() { echo -e "${GREEN}[INFO]${NC} $1"; }
 warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 error() { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
 
-# Get current version info
-get_version() {
-  if ! git fetch --tags 2>&1 | tee /tmp/git-fetch-output.txt | grep -q "would clobber"; then
-    # Fetch succeeded or had non-clobber issues
-    if grep -q "fatal\|error" /tmp/git-fetch-output.txt 2>/dev/null; then
-      error "Failed to fetch tags: $(cat /tmp/git-fetch-output.txt)"
+latest_stable_tag() {
+  local prefix=$1 tags tag
+  tags=$(git tag -l "${prefix}v*" --sort=-v:refname) || return 1
+  while IFS= read -r tag; do
+    if [[ $tag =~ ^${prefix}v${STABLE_VERSION}$ ]]; then
+      echo "$tag"
+      return
     fi
-  else
-    echo ""
-    warn "Tag conflict detected:"
-    grep "rejected" /tmp/git-fetch-output.txt
-    echo ""
-    echo "Your local tags are out of sync with remote."
-    echo "To fix, run one of:"
-    echo "  git fetch --tags --force    # Overwrite local tags with remote"
-    echo "  git tag -d <tag-name>       # Delete specific local tag"
-    echo ""
-    error "Please resolve tag conflicts and try again"
-  fi
-
-  LATEST_TAG=$(git tag -l 'v*' --sort=-v:refname | head -n1)
-  LATEST_TAG=${LATEST_TAG:-v0.0.0}
+  done <<< "$tags"
+  echo "${prefix}v0.0.0"
 }
 
 increment_version() {
@@ -57,44 +45,28 @@ increment_version() {
 
 choose_version() {
   echo ""
-  info "Latest release: $LATEST_TAG"
+  info "Latest known stable tag: $LATEST_TAG"
   echo ""
   echo "Choose release version:"
   echo "  1) Patch  $(increment_version "$LATEST_TAG" patch)"
   echo "  2) Minor  $(increment_version "$LATEST_TAG" minor)"
   echo "  3) Major  $(increment_version "$LATEST_TAG" major)"
-  echo "  4) Re-release $LATEST_TAG"
-  echo "  5) Custom"
+  echo "  4) Custom"
   echo ""
-  read -p "Choice (1-5): " choice
+  read -p "Choice (1-4): " choice
 
   case $choice in
     1) VERSION=$(increment_version "$LATEST_TAG" patch) ;;
     2) VERSION=$(increment_version "$LATEST_TAG" minor) ;;
     3) VERSION=$(increment_version "$LATEST_TAG" major) ;;
-    4) VERSION=$LATEST_TAG ;;
-    5) read -p "Enter version (e.g., v1.2.3): " VERSION ;;
+    4) read -p "Enter version (e.g., v1.2.3): " VERSION ;;
     *) error "Invalid choice" ;;
   esac
 
-  if [[ ! $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  if [[ ! $VERSION =~ ^v${STABLE_VERSION}$ ]]; then
     error "Invalid version format: $VERSION (expected vX.Y.Z)"
   fi
-}
-
-choose_release_mode() {
-  echo ""
-  echo "Release mode:"
-  echo "  1) Remote - Push tag, GitHub Actions builds everything (recommended)"
-  echo "  2) Local  - Run goreleaser locally"
-  echo ""
-  read -p "Choice (1-2): " choice
-
-  case $choice in
-    1) RELEASE_MODE="remote" ;;
-    2) RELEASE_MODE="local" ;;
-    *) error "Invalid choice" ;;
-  esac
+  bash .github/scripts/check-image-tag.sh release "${VERSION#v}"
 }
 
 check_prerequisites() {
@@ -112,71 +84,25 @@ check_prerequisites() {
     echo
     [[ $REPLY =~ ^[Yy]$ ]] || exit 1
   fi
-
-  # Local mode needs goreleaser and GITHUB_TOKEN
-  if [ "$RELEASE_MODE" = "local" ]; then
-    if ! command -v goreleaser &> /dev/null; then
-      error "goreleaser not found. Install with: brew install goreleaser"
-    fi
-
-    if [ -z "$GITHUB_TOKEN" ]; then
-      if command -v gh &> /dev/null && gh auth status &> /dev/null; then
-        export GITHUB_TOKEN=$(gh auth token)
-        info "Using token from gh CLI"
-      else
-        error "GITHUB_TOKEN not set. Either 'export GITHUB_TOKEN=...' or 'gh auth login'"
-      fi
-    fi
-  fi
 }
 
 create_tag() {
-  local is_rerelease=false
-
-  if git rev-parse "$VERSION" >/dev/null 2>&1; then
-    warn "Tag $VERSION already exists"
-    read -p "Delete and recreate? (y/n): " -n 1 -r
-    echo
-    if [[ $REPLY =~ ^[Yy]$ ]]; then
-      is_rerelease=true
-      info "Deleting existing release and tag..."
-      gh release delete "$VERSION" --yes 2>/dev/null || true
-      git push origin --delete "$VERSION" 2>/dev/null || true
-      git tag -d "$VERSION" 2>/dev/null || true
-    else
-      error "Aborted"
-    fi
+  local tag=$1 ref="refs/tags/$1" result
+  if git show-ref --verify --quiet "$ref"; then
+    error "Tag $tag already exists locally. Check origin with git ls-remote --refs origin $ref before choosing another version."
   fi
 
-  info "Creating tag $VERSION..."
-  git tag "$VERSION"
-  git push origin "$VERSION"
-}
-
-release_remote() {
-  create_tag
-
-  echo ""
-  info "Tag pushed! GitHub Actions will now:"
-  echo "    - Build binaries and create GitHub release"
-  echo "    - Update Homebrew tap"
-  echo "    - Build and push Docker image"
-  echo "    - Update Helm chart"
-  echo "    - Open PR to krew-index"
-  echo ""
-  info "Watch progress: gh run watch"
-}
-
-release_local() {
-  create_tag
-
-  info "Running goreleaser locally..."
-  goreleaser release --clean
-
-  info "Binaries released to GitHub + Homebrew"
-  echo ""
-  warn "Note: Docker image and Helm chart were NOT released."
-  warn "For full release, use remote mode or run manually."
+  info "Creating tag $tag..."
+  git tag "$tag"
+  # A concurrent push of the same commit succeeds as "up to date". Only a
+  # newly created remote tag should count as a successful push.
+  if ! result=$(git push --porcelain --no-follow-tags origin "$ref:$ref"); then
+    printf '%s\n' "$result" >&2
+    error "Could not push $tag. The local tag remains. Check origin with git ls-remote --refs origin $ref before retrying."
+  fi
+  if ! grep -Fq $'*\t'"$ref:$ref"$'\t' <<< "$result"; then
+    error "No new tag was pushed for $tag. Check the original release run."
+  fi
 }
 
 release_k8s_ui() {
@@ -189,16 +115,12 @@ release_k8s_ui() {
   echo "Tags use the prefix 'k8s-ui-' (e.g. k8s-ui-v0.1.0)."
   echo ""
 
-  # Fetch tags
-  git fetch --tags 2>/dev/null || true
-
-  LATEST_K8S_UI_TAG=$(git tag -l 'k8s-ui-v*' --sort=-v:refname | head -n1)
-  LATEST_K8S_UI_TAG=${LATEST_K8S_UI_TAG:-k8s-ui-v0.0.0}
+  LATEST_K8S_UI_TAG=$(latest_stable_tag "k8s-ui-")
 
   # Strip prefix for version math
   LATEST_K8S_UI_VER=${LATEST_K8S_UI_TAG#k8s-ui-}
 
-  info "Latest k8s-ui release: $LATEST_K8S_UI_TAG"
+  info "Latest known stable k8s-ui tag: $LATEST_K8S_UI_TAG"
   echo ""
   echo "Choose release version:"
   echo "  1) Patch  k8s-ui-$(increment_version "$LATEST_K8S_UI_VER" patch)"
@@ -216,7 +138,7 @@ release_k8s_ui() {
     *) error "Invalid choice" ;;
   esac
 
-  if [[ ! $K8S_UI_VERSION =~ ^k8s-ui-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  if [[ ! $K8S_UI_VERSION =~ ^k8s-ui-v${STABLE_VERSION}$ ]]; then
     error "Invalid version format: $K8S_UI_VERSION (expected k8s-ui-vX.Y.Z)"
   fi
 
@@ -236,8 +158,7 @@ release_k8s_ui() {
   echo
   [[ $REPLY =~ ^[Yy]$ ]] || exit 1
 
-  git tag "$K8S_UI_VERSION"
-  git push origin "$K8S_UI_VERSION"
+  create_tag "$K8S_UI_VERSION"
 
   echo ""
   info "Tag pushed! GitHub Actions will publish @skyhook-io/k8s-ui to GitHub Packages."
@@ -264,13 +185,10 @@ release_radar_app() {
   warn "the matching k8s-ui version FIRST (option 3)."
   echo ""
 
-  git fetch --tags 2>/dev/null || true
-
-  LATEST_RADAR_APP_TAG=$(git tag -l 'radar-app-v*' --sort=-v:refname | head -n1)
-  LATEST_RADAR_APP_TAG=${LATEST_RADAR_APP_TAG:-radar-app-v0.0.0}
+  LATEST_RADAR_APP_TAG=$(latest_stable_tag "radar-app-")
   LATEST_RADAR_APP_VER=${LATEST_RADAR_APP_TAG#radar-app-}
 
-  info "Latest radar-app release: $LATEST_RADAR_APP_TAG"
+  info "Latest known stable radar-app tag: $LATEST_RADAR_APP_TAG"
   echo ""
   echo "Choose release version:"
   echo "  1) Patch  radar-app-$(increment_version "$LATEST_RADAR_APP_VER" patch)"
@@ -288,7 +206,7 @@ release_radar_app() {
     *) error "Invalid choice" ;;
   esac
 
-  if [[ ! $RADAR_APP_VERSION =~ ^radar-app-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  if [[ ! $RADAR_APP_VERSION =~ ^radar-app-v${STABLE_VERSION}$ ]]; then
     error "Invalid version format: $RADAR_APP_VERSION (expected radar-app-vX.Y.Z)"
   fi
 
@@ -308,8 +226,7 @@ release_radar_app() {
   echo
   [[ $REPLY =~ ^[Yy]$ ]] || exit 1
 
-  git tag "$RADAR_APP_VERSION"
-  git push origin "$RADAR_APP_VERSION"
+  create_tag "$RADAR_APP_VERSION"
 
   echo ""
   info "Tag pushed! GitHub Actions will publish @skyhook-io/radar-app to npm."
@@ -331,16 +248,12 @@ release_pkg() {
   echo "Tags use the prefix 'pkg/' (e.g. pkg/v0.1.0)."
   echo ""
 
-  # Fetch tags
-  git fetch --tags 2>/dev/null || true
-
-  LATEST_PKG_TAG=$(git tag -l 'pkg/v*' --sort=-v:refname | head -n1)
-  LATEST_PKG_TAG=${LATEST_PKG_TAG:-pkg/v0.0.0}
+  LATEST_PKG_TAG=$(latest_stable_tag "pkg/")
 
   # Strip prefix for version math
   LATEST_PKG_VER=${LATEST_PKG_TAG#pkg/}
 
-  info "Latest pkg release: $LATEST_PKG_TAG"
+  info "Latest known stable pkg tag: $LATEST_PKG_TAG"
   echo ""
   echo "Choose release version:"
   echo "  1) Patch  pkg/$(increment_version "$LATEST_PKG_VER" patch)"
@@ -358,7 +271,7 @@ release_pkg() {
     *) error "Invalid choice" ;;
   esac
 
-  if [[ ! $PKG_VERSION =~ ^pkg/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  if [[ ! $PKG_VERSION =~ ^pkg/v${STABLE_VERSION}$ ]]; then
     error "Invalid version format: $PKG_VERSION (expected pkg/vX.Y.Z)"
   fi
 
@@ -378,8 +291,7 @@ release_pkg() {
   echo
   [[ $REPLY =~ ^[Yy]$ ]] || exit 1
 
-  git tag "$PKG_VERSION"
-  git push origin "$PKG_VERSION"
+  create_tag "$PKG_VERSION"
 
   echo ""
   info "Tag pushed! Go module proxy will serve pkg at $PKG_VERSION"
@@ -405,6 +317,7 @@ main() {
   echo "  4) @skyhook-io/radar-app (radar-app-v*.*.*)"
   echo ""
   read -p "Choice (1-4): " release_choice
+  git fetch --tags --no-prune origin || error "Cannot refresh tags from origin. Check the fetch error before releasing."
   case $release_choice in
     1) : ;; # continue to app release flow below
     2) release_pkg; exit 0 ;;
@@ -413,9 +326,8 @@ main() {
     *) error "Invalid choice" ;;
   esac
 
-  get_version
+  LATEST_TAG=$(latest_stable_tag "")
   choose_version
-  choose_release_mode
   check_prerequisites
   # The tag is cut from HEAD, so check the committed catalog, not the working tree.
   if ! ./scripts/check-whats-new.sh "$VERSION" HEAD; then
@@ -427,7 +339,7 @@ main() {
   echo "  Release Summary"
   echo "=========================================="
   echo "  Version: $VERSION"
-  echo "  Mode:    $RELEASE_MODE"
+  echo "  Pushing this tag starts publication through GitHub Actions."
   echo "=========================================="
   echo ""
 
@@ -435,11 +347,17 @@ main() {
   echo
   [[ $REPLY =~ ^[Yy]$ ]] || exit 1
 
-  if [ "$RELEASE_MODE" = "remote" ]; then
-    release_remote
-  else
-    release_local
-  fi
+  create_tag "$VERSION"
+
+  echo ""
+  info "Tag pushed! GitHub Actions will now:"
+  echo "    - Build binaries and create GitHub release"
+  echo "    - Update Homebrew tap"
+  echo "    - Build and push Docker image"
+  echo "    - Update Helm chart"
+  echo "    - Open PR to krew-index"
+  echo ""
+  info "Watch progress: gh run watch"
 
   echo ""
   echo "=========================================="

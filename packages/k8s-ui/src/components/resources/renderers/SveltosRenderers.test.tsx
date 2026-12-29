@@ -6,7 +6,9 @@ import type { SveltosResourceFacts } from '../../../types/sveltos'
 import { getResourceStatus, ResourceRendererDispatch } from '../../shared/ResourceRendererDispatch'
 import { hasCuratedColumns } from '../ResourcesView'
 import { getCellFilterValue } from '../resource-utils'
-import { reportName } from '../resource-utils-sveltos'
+import { installations } from './SveltosInstalled'
+import { SveltosRenderer } from './SveltosRenderers'
+import { configurationName, reportName } from '../resource-utils-sveltos'
 import { secretDiff } from './SveltosReport'
 
 const config = 'config.projectsveltos.io'
@@ -19,6 +21,63 @@ function render(kind: string, data: any, sveltos?: SveltosResourceFacts, expande
 }
 
 describe('Sveltos resource details', () => {
+  it('adds profiles after the Cluster API details only when results are present', () => {
+    const data = { metadata, kind: 'Cluster', apiVersion: 'cluster.x-k8s.io/v1beta2', spec: { topology: { version: 'v1.32.4' } } }
+    const base = render('clusters', data)
+    expect(base).toContain('v1.32.4')
+    expect(base).not.toContain('Sveltos profiles on this cluster')
+    const html = render('clusters', data, { state: '', results: { rows: [{ target: { kind: 'ClusterProfile', name: 'baseline', namespace: '', group: config }, state: 'Paused' }] } })
+    expect(html.indexOf('Sveltos profiles on this cluster')).toBeGreaterThan(html.indexOf('v1.32.4'))
+    expect(html).toContain('baseline')
+
+    const target = { kind: 'ClusterProfile', name: 'unmatched', namespace: '', group: config }
+    const notMatching = [{ target, reason: 'Label region is missing.' }]
+    const former = render('clusters', data, { state: '', results: { rows: [{ target, state: 'Delivered', outsideMatch: true }] } })
+    expect(former).toContain('Sveltos profiles that no longer match this cluster')
+    const empty = render('clusters', data, { state: '', results: { rows: [], notMatching } })
+    expect(empty).toContain('Sveltos profiles not on this cluster (1)')
+    expect(empty).not.toContain('Label region is missing.')
+  })
+
+  it.each([
+    ['ClusterProfile', 'clusterprofiles', 'SveltosCluster', 'Clusters not matched (1)'],
+    ['SveltosCluster', 'sveltosclusters', 'ClusterProfile', 'Profiles not on this cluster (1)'],
+  ])('explains what matches and what doesn’t on a %s', (kind, resource, other, title) => {
+    const data = { metadata, kind, apiVersion: (kind === 'ClusterProfile' ? config : lib) + '/v1beta1' }
+    const target = { kind: other, name: 'east', namespace: 'fleet', group: other === 'ClusterProfile' ? config : lib }
+    const notMatching = [{ target, reason: 'Label region is missing, needs north.' }]
+    const row = { target: { ...target, name: 'west' }, state: 'Delivered', matchReason: 'Matched by name.' }
+    const html = render(resource, data, { state: 'Active', results: { rows: [row], notMatching, matchNotes: ['Limited scope.'] } })
+    for (const text of [title, 'Matched by name.', 'Limited scope.']) expect(html).toContain(text)
+    expect(html).not.toContain('Label region')
+    const open = render(resource, data, { state: 'Active', results: { rows: [], notMatching } })
+    for (const text of ['No matches recorded.', 'fleet/east', 'Label region']) expect(open).toContain(text)
+  })
+
+  it('keeps rollout advice next to the failure and explains profile rules', () => {
+    const data = { metadata, kind: 'Profile', apiVersion: config + '/v1beta1',
+      spec: { maxUpdate: '50%', policyRefs: [{ kind: 'ConfigMap', name: 'rules' }], tier: 40, dependsOn: ['base'], stopMatchingBehavior: 'LeavePolicies' } }
+    const rows = [{ target: { namespace: 'fleet', kind: 'SveltosCluster', name: 'east' },
+      state: 'Failed', reason: 'Missing chart', rolloutNote: 'Holding a rollout slot.' }]
+    const rollout = { limit: 2, updated: 1, updating: 2, waiting: 1, unreadable: 1, message: 'The rollout is stuck on fleet/east.' }
+    const detail = (spec: object, state = 'Active', progress?: typeof rollout) => renderToStaticMarkup(<SveltosRenderer data={{ ...data, spec }} facts={{ state, results: { rows, rollout: progress } }} />)
+    const html = detail(data.spec, 'Active', rollout)
+    for (const text of ['50%', 'Rollout: 2 at a time · 1 updated · 2 updating · 1 waiting · 1 with unknown position', 'Holding a rollout slot.', 'Missing chart',
+      'Cleanup', 'Clusters that haven’t received the latest version follow the rule they got.', 'Leaves what it installed', 'at once', 'base', '40 · Lower numbers win']) expect(html).toContain(text)
+    expect(html.indexOf(rollout.message)).toBeLessThan(html.indexOf('Missing chart'))
+    expect(html).toContain(rollout.message)
+    expect(detail({ tier: 100 })).toContain('Removes what it installed')
+    expect(detail({ tier: 100 })).not.toMatch(/Priority|Update limit|rule they got/)
+    expect(detail({ maxUpdate: 2 })).toContain('2 at a time')
+    expect(detail({ maxUpdate: '2' })).toContain('2% at a time')
+    expect(detail({}, 'Paused')).toContain('Clusters that haven’t received the latest version follow the rule they got.')
+    expect(detail({ syncMode: 'OneTime' })).toContain('Clusters that already have this profile keep the rule they got.')
+    expect(detail({ ...data.spec, syncMode: 'DryRun' })).not.toMatch(/Cleanup|at once/)
+    expect(detail({ maxUpdate: 1, patchesFrom: [{ kind: 'Secret', name: 'patch' }] })).toContain('at once')
+    expect(detail({ maxUpdate: 1, helmCharts: [{ repositoryURL: 'gitrepository://fleet/source/chart' }] })).toContain('at once')
+    expect(detail({ maxUpdate: 1, helmCharts: [{ repositoryURL: 'https://example.org' }] })).not.toContain('at once')
+  })
+
   it('puts failed delivery in the header and keeps reconciliation visible', () => {
     const data = { metadata, kind: 'Profile', apiVersion: config + '/v1beta1', status: { matchingClusters: [{ name: 'east' }] } }
     const summary = { group: config, kind: 'ClusterSummary', namespace: 'fleet' }
@@ -49,15 +108,15 @@ describe('Sveltos resource details', () => {
     const preview = { ...down.results.rows[0], state: 'Dry run failed' }
     expect(render('sveltosclusters', cluster, { state: 'Down', results: { rows: [...down.results.rows, preview] } })).toContain('1 failed · 1 dry run failed')
     const none = render('sveltosclusters', cluster, { state: 'Down', results: { rows: [] } })
-    expect(none).toContain('No recorded results')
+    expect(none).toContain('No matches recorded.')
     expect(none).not.toContain('last report')
   })
 
-  it.each(['Dry run failed', 'Would conflict'])('keeps the Dry run header when a preview reports %s', state => {
+  it.each(['Failed', 'Dry run failed', 'Would conflict'])('shows the preview outcome for %s', state => {
     const data = { metadata, kind: 'ClusterProfile', apiVersion: config + '/v1beta1', spec: { syncMode: 'DryRun' } }
     const rows = [state, 'Dry run'].map((state, i) => ({ target: { namespace: 'fleet', kind: 'SveltosCluster', name: String(i) }, state }))
     const facts = { state: 'Active', results: { rows } }
-    expect(getResourceStatus('clusterprofiles', data, facts)?.text).toBe('Dry run')
+    expect(getResourceStatus('clusterprofiles', data, facts)?.text).toBe(state === 'Would conflict' ? 'Dry run' : state)
     const html = render('clusterprofiles', data, facts)
     expect(html).toContain(`1 ${state.toLowerCase()} · 1 dry run`)
     expect(html).toContain(state)
@@ -84,7 +143,7 @@ describe('Sveltos resource details', () => {
     const html = render('clusterprofiles', data, facts)
     expect(html).toContain('1 in progress · 2 inaccessible · 1 paused · 1 unavailable · 1 pending')
     expect(html).not.toContain('delivered')
-    expect(render('clusterprofiles', data, { state: 'Paused', results: { rows: [] } })).toContain('Not evaluated')
+    expect(render('clusterprofiles', data, { state: 'Paused', results: { rows: [] } })).toContain('No matches recorded.')
   })
 
   const vectors = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../../../pkg/sveltos/testdata/features.json', import.meta.url)), 'utf8'))
@@ -105,6 +164,66 @@ describe('Sveltos resource details', () => {
     })
   }
 
+  it('shows the detection time without names and warns about resuming a paused summary', () => {
+    const data = {
+      kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata: { ...metadata, annotations: { 'cluster.x-k8s.io/paused': '' } },
+      status: { featureSummaries: [{ featureID: 'Resources', status: 'Provisioning', driftHistory: { lastDetectedTime: '2026-01-01T10:00:00Z' } }] },
+    }
+    const html = render('clustersummaries', data, { state: 'Paused', paused: true, features: { Resources: 'Provisioning' } })
+    expect(html).toContain('record which object changed')
+    expect(html).toContain('Redeploy pending. Resuming can overwrite')
+  })
+
+  it('keeps a managed Helm release pending after feature success', () => {
+    const data = {
+      kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
+      status: {
+        featureSummaries: [{ featureID: 'Helm', status: 'Provisioned', driftHistory: { lastDetectedTime: '2026-01-01T10:00:00Z' } }],
+        helmReleaseSummaries: [{ status: 'Managing', needsRedeploy: true }],
+      },
+    }
+    const html = render('clustersummaries', data, { state: 'Delivered', features: { Helm: 'Provisioned' } })
+    expect(html).toContain('Redeploy pending.')
+    expect(html).not.toContain('Sveltos has redeployed')
+    expect(render('clustersummaries', data, { state: 'Cleaning up', features: { Helm: 'Removing' } })).not.toContain('Redeploy pending.')
+  })
+
+  it('shows profile failures with unavailable summaries', () => {
+    const data = { kind: 'SveltosCluster', apiVersion: lib + '/v1beta1', metadata }
+    const target = { kind: 'ClusterProfile', name: 'base', namespace: '', group: config }
+    const html = render('sveltosclusters', data, { state: 'Connected', results: { unavailable: true, rows: [{ target, state: 'Failed', reason: 'Admission denied' }] } })
+    expect(html).toContain('Admission denied')
+    expect(html).toContain('Only failures reported by profiles are shown.')
+    const empty = render('sveltosclusters', data, { state: 'Connected', results: { unavailable: true, rows: [] } })
+    expect(empty).toContain('Radar couldn’t load delivery results for this cluster.')
+  })
+
+  const driftCases = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../../../pkg/sveltos/testdata/drift.json', import.meta.url)), 'utf8'))
+  for (const { feature, queued, redeployed, dryRun } of driftCases) {
+    it(`shows drift for ${JSON.stringify(feature)}${dryRun ? ' in a dry run' : ''}`, () => {
+      const resources = ['web', 'api', 'worker', 'jobs'].map((name, i) => ({
+        kind: 'Deployment', namespace: 'shop', name, detectedTime: `2026-01-01T10:00:0${4-i}Z`,
+        helmReleaseName: 'store', helmReleaseNamespace: 'releases',
+      }))
+      const driftHistory = { lastDetectedTime: resources[0].detectedTime, resources, truncated: true }
+      const data = {
+        kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
+        spec: { clusterProfileSpec: { syncMode: dryRun ? 'DryRun' : 'ContinuousWithDriftDetection' } },
+        status: { featureSummaries: [{ featureID: 'Helm', ...feature, driftHistory }], suspensionReason: 'Owning Profile/ClusterProfile is paused' },
+      }
+      for (const paused of [true, false]) {
+        const html = render('clustersummaries', data, { state: 'Paused', paused, features: { Helm: feature.status } }, true)
+        expect(html).toContain('Deployment shop/web')
+        expect(html).toContain('Helm release releases/store')
+        expect(html).toContain('1 more object')
+        expect(html).toContain('Sveltos omitted')
+        expect(html.includes('Sveltos has redeployed')).toBe(!!redeployed)
+        expect(html.includes('Resuming can overwrite')).toBe(!!queued && paused)
+        expect(html.includes('Redeploy pending')).toBe(!!queued)
+      }
+    })
+  }
+
   it('shows a pause alongside the recorded failure in both layouts', () => {
     const data = {
       kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
@@ -117,17 +236,158 @@ describe('Sveltos resource details', () => {
     }
   })
 
+  it('shows the effective namespace, values and sanitized sources without printing inputs', () => {
+    const chart = {
+      chartName: 'repo/app', chartVersion: '{{ .Version }}', releaseName: 'web', releaseNamespace: 'shop',
+      repositoryURL: 'https://demo:password@charts.example.com/stable?token=private',
+      values: 'hidden-value', valuesFrom: [{ kind: 'Secret', name: 'values', namespace: 'other', optional: true }],
+    }
+    const spec = {
+      helmCharts: [chart, { ...chart, repositoryURL: 'gitrepository://other/repo/charts/app', chartName: 'ignored', chartVersion: 'ignored' }],
+      policyRefs: [{ kind: 'ConfigMap', name: 'policy', deploymentType: 'Local' },
+        { remoteURL: { url: 'https://host/{{ .Name }}/app' } }],
+      kustomizationRefs: [{ kind: 'Bucket', name: 'base', path: 'overlays/prod', components: ['logging'],
+        targetNamespace: 'apps', values: { key: 'hidden-value' }, valuesFrom: [{ kind: 'ConfigMap', name: '{{ .Name }}' }] }],
+      templateResourceRefs: [{ identifier: 'Region', resource: { kind: 'ConfigMap', name: 'input', namespace: 'elsewhere' } }],
+      patches: [{ patch: 'hidden-value' }], validateHealths: [{ name: 'ready' }], transitionFrom: ['baseline'],
+      preDeployChecks: [{ name: 'quota' }], preDeleteChecks: [{ name: 'backups' }], postDeleteChecks: [{ name: 'removed' }],
+      patchesFrom: [{ kind: 'ConfigMap', name: 'rules' }], driftExclusions: [{ paths: ['/spec/replicas'] }],
+      healthMonitoring: { enabled: true, healthChecks: ['availability'] },
+      continueOnError: true, continueOnConflict: true, maxConsecutiveFailures: 4,
+    }
+    const page = (kind: string) => renderToStaticMarkup(<SveltosRenderer data={{ kind, metadata, spec }} facts={{ state: 'Active' }} onNavigate={() => {}} />)
+    const html = page('Profile')
+    for (const text of ['https://charts.example.com/stable', 'Set per cluster', 'aria-label="{{ .Version }}"', 'GitRepository fleet/repo',
+      'charts/app', 'Secret fleet/values', 'Optional', 'ConfigMap fleet/policy', 'Management cluster', 'https://host/{{ .Name }}/app',
+      'Bucket fleet/base', 'overlays/prod', 'logging', 'apps', 'Inline values', 'Region', 'ConfigMap fleet/input', 'ready', 'baseline']) {
+      expect(html).toContain(text)
+    }
+    for (const text of ['password', 'private', 'ignored', 'hidden-value', 'other/', 'elsewhere/', 'Name not reported']) expect(html).not.toContain(text)
+    const global = page('ClusterProfile')
+    expect(global).toContain('In each matching cluster’s namespace')
+    expect(global).toContain('GitRepository other/repo')
+    for (const value of ['quota', 'backups', 'removed', 'availability', 'Inline patches', 'Drift exclusions',
+      'ConfigMap rules', 'Stop after 4 consecutive failures per feature', 'On conflict', 'On error']) expect(global).toContain(value)
+    expect(html).not.toContain('availability')
+    expect(global).toContain('Secret other/values')
+    expect(global).toContain('ConfigMap elsewhere/input')
+    expect(global).not.toMatch(/<button[^>]*>ConfigMap policy<\/button>/)
+    expect(global).toMatch(/<button[^>]*>GitRepository other\/repo<\/button>/)
+  })
+
+  it('shows only applicable reconciliation overrides and checks', () => {
+    const page = (spec: object) => render('profiles', { kind: 'Profile', metadata, apiVersion: config + '/v1beta1', spec }, { state: 'Active' })
+    expect(page({ continueOnError: false, continueOnConflict: false })).not.toMatch(/On error|On conflict/)
+    expect(page({ syncMode: 'DryRun', continueOnError: true, continueOnConflict: true })).not.toMatch(/On error|On conflict/)
+    const html = page({ healthMonitoring: { enabled: true, defaultChecks: false, healthChecks: ['custom'] } })
+    expect(html).toContain('No checks configured')
+    expect(html).toContain('Only ClusterProfiles')
+    expect(html).not.toContain('Template inputs')
+  })
+
+  it('does not infer namespace scope for arbitrary template resources', () => {
+    const spec = { templateResourceRefs: [{ identifier: 'NS', resource: { apiVersion: 'v1', kind: 'Namespace', name: 'prod' } }] }
+    const html = render('clusterprofiles', { kind: 'ClusterProfile', metadata, apiVersion: config + '/v1beta1', spec }, { state: 'Active' })
+    expect(html).toContain('Namespace prod')
+    expect(html.match(/Template inputs/g)).toHaveLength(1)
+    expect(html).toContain('Template inputs (1)')
+    expect(html).not.toContain('matching cluster’s namespace')
+  })
+
+  it('protects expressions, failed targets and pending changes in both layouts', () => {
+    const url = 'https://demo:private@host/app?token=private'
+    const message = 'failed to fetch ' + url
+    const failedTemplate = 'failed to instantiate URL https://{{ .Cluster.metadata.labels.missing }}:private@host/app?sig=private: error executing template'
+    const spec = { helmCharts: [{ repositoryURL: '{{ printf "' + url + '/%s" .Cluster.name }}', chartVersion: '{{ .Version }}' },
+      { repositoryURL: '{{ if .Cluster.spec.paused }}https://a.example{{ else }}https://u:private@b.example{{ end }}' },
+      { repositoryURL: 'gitrepository://fleet/repo/charts/app', releaseName: 'web', values: '  ' }] }
+    const profile = render('profiles', { kind: 'Profile', metadata, apiVersion: config + '/v1beta1', spec }, {
+      state: 'Paused', results: { rows: [
+        { target: { kind: 'SveltosCluster', namespace: 'fleet', name: 'east' }, state: 'Failed', reason: message },
+        { target: { kind: 'SveltosCluster', namespace: 'fleet', name: 'west' }, state: 'Failed', reason: failedTemplate },
+      ],
+        resume: { pending: [{ featureID: 'Resources', reason: 'EvaluationFailed', message, clusters: 1 }] } },
+    })
+    expect(profile).not.toContain('private')
+    expect(profile.match(/failed to fetch/g)).toHaveLength(2)
+    for (const button of profile.match(/<button[^>]*>.*?<\/button>/gs) ?? []) {
+      expect(button).not.toContain('tabindex="0"')
+    }
+    expect(profile).not.toContain('Values (1)')
+    expect(profile).toContain('Release web · charts/app')
+    const summary = render('clustersummaries', { kind: 'ClusterSummary', metadata, apiVersion: config + '/v1beta1',
+      status: { featureSummaries: [{ featureID: 'Resources', status: 'Failed', failureMessage: failedTemplate }],
+        pendingFeatures: [{ featureID: 'Resources', reason: 'EvaluationFailed', message,
+        items: [{ kind: 'ConfigMap', name: 'source', change: 'Changed', detail: message }] }] },
+    }, { state: 'Paused', paused: true, features: { Resources: 'Failed', Helm: 'Provisioned' } })
+    expect(summary.match(/failed to fetch/g)).toHaveLength(2)
+    expect(summary).not.toContain('private')
+    for (const html of [profile, summary]) expect(html).toContain('Message hidden because it may contain credentials.')
+  })
+
+  it('keeps slashes inside a Flux name expression and leaves the dynamic source unlinked', () => {
+    const repositoryURL = 'gitrepository://other/{{ index .Cluster.metadata.labels "example.org/repository" }}/charts/web'
+    const spec = { helmCharts: [{ repositoryURL, releaseName: 'web' }] }
+    const html = renderToStaticMarkup(<SveltosRenderer data={{ kind: 'Profile', metadata, spec }} facts={{ state: 'Active' }} onNavigate={() => {}} />)
+    expect(html).toContain('Release web · charts/web')
+    expect(html).toContain('aria-label="{{ index .Cluster.metadata.labels &quot;example.org/repository&quot; }}"')
+    expect(html).not.toMatch(/<button[^>]*>GitRepository/)
+  })
+
+  it('keeps a single chart open and makes values and templates visible on demand', () => {
+    const chart = {
+      chartName: 'demo/app', chartVersion: '1.2', releaseNamespace: 'apps', releaseName: 'web',
+      repositoryURL: 'https://charts.example.com/stable', valuesFrom: [{ kind: 'Secret', name: 'config' }],
+    }
+    const data = { kind: 'Profile', apiVersion: config + '/v1beta1', metadata, spec: { helmCharts: [chart] } }
+    const html = render('profiles', data, { state: 'Active' })
+    expect(html).toContain('Repository https://charts.example.com/stable')
+    expect(html).toMatch(/Values from <span[^>]*>Secret fleet\/config</)
+    expect(html).not.toContain('Values (1)')
+    expect(html).not.toContain('Template inputs, patches and checks')
+    const many = render('profiles', { ...data, spec: { helmCharts: [chart, { ...chart, helmChartAction: 'Uninstall' }] } }, { state: 'Active' })
+    expect(many).toContain('Values (1)')
+    expect(many).toContain('Uninstall release apps/web')
+    expect(many.split('charts.example.com')).toHaveLength(2)
+  })
+
+  it('reports consecutive failures only while failing and chart updates only on managed releases', () => {
+    const summary = (state: string, count: number) => render('clustersummaries', {
+      kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata, spec: {},
+      status: {
+        featureSummaries: [{ featureID: 'Helm', status: 'FailedNonRetriable', failureMessage: 'fetch https://u:private@host/index.yaml?token=private-token', consecutiveFailures: count }],
+        helmReleaseSummaries: [{ status: 'Managing', latestVersion: '3.0', latestPatchVersion: '2.1.2' },
+          { status: 'Conflict', latestVersion: 'stale' }],
+      },
+    }, { state: 'Failed', features: { Helm: state } })
+    const html = summary('Failed · non-retriable', 2)
+    expect(html).toContain('Failed 2 times in a row')
+    expect(html).toContain('retries stopped')
+    expect(html).toContain('Newer chart available · 3.0 · Patch 2.1.2')
+    expect(html).not.toContain('stale')
+    expect(html).not.toContain('private')
+    expect(html).not.toContain('token=')
+    expect(summary('Failed', 49874)).toContain((49874).toLocaleString())
+    expect(summary('Failed', 1)).not.toContain('times in a row')
+    expect(summary('Provisioned', 3)).not.toContain('times in a row')
+  })
+
   it('identifies the template input and distinguishes chart from release', () => {
     const data = {
-      kind: 'Profile', apiVersion: config + '/v1beta1', metadata,
+      kind: 'Profile', apiVersion: config + '/v1beta1', metadata: { ...metadata, namespace: 'prod' },
       spec: {
         templateResourceRefs: [{ identifier: 'Cfg', resource: { kind: 'ConfigMap', namespace: 'prod', name: 'cfg' } }],
-        helmCharts: [{ chartName: 'repo/app', chartVersion: '1.2', releaseNamespace: 'apps', releaseName: 'store' }],
+        helmCharts: [{ chartName: 'repo/app', chartVersion: '1.2', releaseNamespace: 'apps', releaseName: 'store' },
+          { chartName: 'repo/old', chartVersion: '1', releaseNamespace: 'apps', releaseName: 'old', helmChartAction: 'Uninstall' }],
       },
     }
     const html = render('profiles', data, { state: 'Active' })
     expect(html).toContain('ConfigMap prod/cfg')
+    const pinned = render('profiles', { ...data, metadata }, { state: 'Active' })
+    expect(pinned).toContain('ConfigMap fleet/cfg')
+    expect(pinned).not.toContain('ConfigMap prod/cfg')
     expect(html).toContain('repo/app 1.2 → release apps/store')
+    expect(html).toContain('Uninstall release apps/old')
   })
 
   it('shows the release holder, the dependency and the per-feature message in both layouts', () => {
@@ -220,17 +480,63 @@ describe('Sveltos resource details', () => {
     expect(getCellFilterValue(data, 'sveltosFeatures', 'clustersummaries')).toBe('Resources: Failed, Helm: Dry run')
   })
 
+  it('warns about unreadable results without claiming there are no edits', () => {
+    const html = render('profiles', { kind: 'Profile', metadata, apiVersion: config + '/v1beta1', spec: {} }, {
+      state: 'Paused', results: { rows: [], resume: { unreadable: 1 } },
+    })
+    expect(html).toContain('Radar couldn’t read results for 1 cluster.')
+    expect(html).not.toContain('No source changes recorded here.')
+  })
+
+  it('puts withdrawals before pending changes and counts omitted entries on the profile', () => {
+    const html = render('profiles', { kind: 'Profile', metadata, apiVersion: config + '/v1beta1', spec: {} }, {
+      state: 'Paused', results: { rows: [], resume: {
+        leaving: [{ kind: 'SveltosCluster', group: lib, name: 'south', namespace: 'fleet' }],
+        unreadable: 2, matchesIncomplete: true, truncated: true,
+        removals: [{ kind: 'HelmChart', namespace: 'apps', name: 'shop', clusters: 12,
+          targets: [{ kind: 'SveltosCluster', group: lib, name: 'north', namespace: 'fleet' }] }],
+        omittedRemovals: 3, omittedChanges: 2,
+        pending: Array.from({ length: 7 }, (_, i) => ({ featureID: 'Resources', reason: 'ConfigurationChanged', clusters: 2,
+          kind: 'ConfigMap', namespace: 'fleet', name: 'source-' + i, change: 'Changed' })),
+      } },
+    })
+    expect(html).toContain('fleet/south')
+    expect(html.indexOf('fleet/south')).toBeLessThan(html.indexOf('ConfigMap fleet/source-0 changed · 2 clusters'))
+    expect(html).toContain('Helm release apps/shop may be uninstalled from fleet/north, 11 more.')
+    expect(html).toContain('3 more at risk')
+    expect(html).toContain('2 more changes')
+    expect(html).toContain('Sveltos can miss changes')
+    expect(html).toContain('source-5')
+    const once = render('profiles', { kind: 'Profile', metadata, apiVersion: config + '/v1beta1',
+      spec: { syncMode: 'OneTime', stopMatchingBehavior: 'LeavePolicies' } }, {
+      state: 'Paused', results: { rows: [], resume: {
+        leaving: [{ kind: 'Cluster', group: 'cluster.x-k8s.io', namespace: 'fleet', name: 'south' },
+          { kind: 'Cluster', group: 'cluster.x-k8s.io', namespace: 'fleet', name: 'west', keepsResources: true }],
+        pending: [{ featureID: 'Resources', reason: 'ConfigurationChanged', kind: 'ConfigMap',
+          namespace: 'fleet', name: 'rules', change: 'Removed', required: true, clusters: 1 }],
+      } },
+    })
+    expect(once).toContain('fleet/south no longer matches and may lose deployed resources.')
+    expect(once).toContain('fleet/west no longer matches and will keep deployed resources.')
+    expect(once).toContain('required ConfigMap fleet/rules')
+    expect(once).toContain('deployment can fail')
+    expect(html).toContain('couldn’t read results for 2 clusters')
+  })
+
   it('hides recorded pending changes after reconciliation resumes', () => {
     const data = {
       kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
       status: {
         reconciliationSuspended: true,
         featureSummaries: [{ featureID: 'Helm', status: 'Provisioned' }],
-        pendingFeatures: [{ featureID: 'Helm', message: 'Awaiting approval' }],
+        pendingFeatures: [{ featureID: 'Helm', reason: 'ConfigurationChanged', message: 'Awaiting approval',
+          items: [{ kind: 'HelmChart', name: 'portal', namespace: 'apps', change: 'Changed', detail: 'values changed' }] }],
       },
     }
     const features = { Helm: 'Provisioned' }
-    expect(render('clustersummaries', data, { state: 'Paused', paused: true, features })).toContain('Awaiting approval')
+    const paused = render('clustersummaries', data, { state: 'Paused', paused: true, features })
+    expect(paused).toContain('Configuration changed · Awaiting approval')
+    expect(paused).toContain('Helm release apps/portal changed (values changed)')
     data.status.reconciliationSuspended = false
     const resumed = render('clustersummaries', data, { state: 'Delivered', features })
     expect(resumed).not.toContain('Pending changes')
@@ -326,5 +632,73 @@ describe('Sveltos dry runs', () => {
   it('uses the profile scope and target type in the report name', () => {
     expect(reportName({ kind: 'Profile', name: 'demo' }, 'Capi', 'east')).toBe('p--demo--capi--east')
     expect(reportName({ kind: 'ClusterProfile', name: 'demo' }, 'Sveltos', 'east')).toBe('demo--sveltos--east')
+  })
+})
+
+
+describe('Sveltos installation records', () => {
+  const apiVersion = config + '/v1beta1'
+  const local = { kind: 'ConfigMap', name: 'settings', namespace: 'ops', deploymentType: 'Local' }
+  const status = {
+    clusterProfileResources: [{ clusterProfileName: 'base', Features: [{ resources: [local] }] }, { clusterProfileName: 'gone' }],
+    profileResources: [{ profileName: 'base', Features: [
+      { resources: [{ kind: 'Service', name: 'remote' }, { ...local, name: 'other', deploymentType: 'Remote' }, local] },
+      { charts: [{ namespace: 'apps', releaseName: 'demo', chartVersion: '1.2', repoURL: 'https://secret@example.com' }] },
+    ] }, { profileName: 'empty', Features: [] }],
+  }
+  const data = { metadata: { ...metadata, ownerReferences: [{ kind: 'Profile', apiVersion, name: 'base' }] }, kind: 'ClusterSummary', spec: {} }
+  const detail = (state: string, spec = {}, record = status) => renderToStaticMarkup(<SveltosRenderer data={{ ...data, spec }}
+    facts={{ state }} inventory={{ entries: installations(record).filter(e => e.kind === 'Profile') }} onNavigate={() => {}} />)
+
+  it('orders Helm first, and links only local objects', () => {
+    expect(configurationName('Capi', 'east')).toBe('capi--east')
+    expect(configurationName('Sveltos', 'spoke-a')).toBe('sveltos--spoke-a')
+    const html = detail('Failed')
+    expect(html).toContain('1 Helm release · 3 objects')
+    expect(html).toContain('apps/demo · chart 1.2')
+    expect(html.indexOf('apps/demo')).toBeLessThan(html.indexOf('Service remote'))
+    expect(html).not.toContain('secret@example.com')
+    expect(html).toContain('Management cluster')
+    expect(html).toContain('Service remote · Target cluster')
+    expect(html).toMatch(/<button[^>]*>ops\/settings<\/button>/)
+    expect(html).not.toMatch(/<button[^>]*>(remote|ops\/other)<\/button>/)
+    expect(html).toContain('may omit items still on the cluster')
+    expect(detail('Dry run', { clusterProfileSpec: { syncMode: 'DryRun' } })).toContain('before the profile switched to dry run')
+  })
+
+  it('warns after an empty failed attempt and omits an absent chart version', () => {
+    for (const state of ['Failed', 'In conflict']) {
+      const empty = { ...status, profileResources: [] }
+      expect(detail(state, {}, empty)).toContain('Nothing recorded. The last attempt failed')
+      const preview = detail(state, { clusterProfileSpec: { syncMode: 'DryRun' } }, empty)
+      expect(preview).toContain('Nothing recorded yet.')
+      expect(preview).not.toContain('still on the cluster')
+    }
+    const html = detail('Delivered', {}, { ...status, profileResources: [{ profileName: 'base', Features: [{ charts: [{ namespace: 'apps', releaseName: 'demo', chartVersion: '', repoURL: '' }] }] }] })
+    expect(html).toContain('apps/demo</li>')
+  })
+
+  it('bounds the first page and skips empty owners', () => {
+    const many = Array.from({ length: 500 }, (_, i) => ({ ...local, name: 'obj-' + i }))
+    const html = detail('Delivered', {}, { ...status, profileResources: [{ profileName: 'base', Features: [{ resources: many }] }] })
+    expect(html).toContain('Show 490 more')
+    expect(html).not.toContain('obj-499')
+    const page = render('clusterconfigurations', { kind: 'ClusterConfiguration', metadata, apiVersion, status })
+    expect(getResourceStatus('clusterconfigurations', { kind: 'ClusterConfiguration', apiVersion, status })).toBeNull()
+    expect(page).toContain('ClusterProfile base · 1 object')
+    expect(page).toContain('Profile base · 1 Helm release')
+    expect(page).not.toMatch(/gone|Profile empty/)
+  })
+
+  it('starts collapsed and leaves unrecorded rows alone', () => {
+    const rows = ['ClusterProfile', 'Profile', 'Profile'].map((kind, i) => ({
+      state: ['Failed', 'Dry run', 'Paused'][i], target: { kind, name: i === 2 ? 'other' : 'base', namespace: kind === 'Profile' ? 'fleet' : '' },
+    }))
+    const html = renderToStaticMarkup(<SveltosRenderer data={{ kind: 'SveltosCluster', metadata }}
+      facts={{ state: 'Connected', results: { rows } }} inventory={{ entries: installations(status) }} />)
+    expect(html).toContain('1 object recorded · list may be incomplete')
+    expect(html).toContain('1 Helm release · 3 objects · before dry run')
+    expect(html.match(/recorded · list may be incomplete/g)).toHaveLength(1)
+    expect(html).not.toContain('ops/settings')
   })
 })

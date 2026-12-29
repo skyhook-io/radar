@@ -775,19 +775,14 @@ export interface DashboardGitOpsControllers {
   controllers: DashboardGitOpsController[];
   // Controller namespaces whose Pods the caller can't list. Older Radars omit it.
   unreadNamespaces?: string[];
-  // Tools ("argocd", "fluxcd") whose controller namespace the caller can't list
+  // Tools ("argocd", "fluxcd", "sveltos") whose controller namespace the caller can't list
   // Pods in, including one they can't see. Older Radars omit it.
   uncheckedTools?: string[];
 }
 
 export interface DashboardGitOpsController {
   name: string;
-  // Tool vocabulary aligns with the backend `ctrlTool*` constants in
-  // internal/server/dashboard_gitops.go and the GitOps tree-builder
-  // tags in pkg/gitops/tree/graph.go (`gitopsTool`). Keep these three
-  // surfaces in sync — diverging vocabulary across surfaces was a real
-  // source of confusion until consolidated.
-  tool: "argocd" | "fluxcd";
+  tool: "argocd" | "fluxcd" | "sveltos";
   namespace: string;
   ready: number;
   total: number;
@@ -2268,7 +2263,7 @@ export interface VersionInfo {
   /**
    * Desktop install that cannot update itself, and how the user updates instead:
    * a new AppImage, a new .deb/.rpm through the package manager, or a download
-   * because Radar can't write to its folder. Absent: Update Now works.
+   * because Radar can't write to its folder. Absent: Desktop can update in place.
    */
   manualUpdate?: 'appimage' | 'package' | 'download';
   /** A newer release with no file for this desktop install yet. */
@@ -2426,7 +2421,10 @@ export interface DesktopUpdateStatus {
   error?: string;
 }
 
+const desktopStatusKey = ["desktop-update-status"] as const;
+
 export function useStartDesktopUpdate() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async () => {
       const response = await apiFetch(`${getApiBase()}/desktop/update`, {
@@ -2438,6 +2436,7 @@ export function useStartDesktopUpdate() {
       }
       return response.json();
     },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: desktopStatusKey }),
     meta: {
       errorMessage: "Failed to start update",
     },
@@ -2446,15 +2445,21 @@ export function useStartDesktopUpdate() {
 
 export function useDesktopUpdateStatus(enabled: boolean) {
   return useQuery<DesktopUpdateStatus>({
-    queryKey: ["desktop-update-status"],
+    queryKey: desktopStatusKey,
     queryFn: () => fetchJSON("/desktop/update/status"),
+    networkMode: "always",
     enabled,
-    refetchInterval: 500, // Poll every 500ms during active update
-    staleTime: 0, // Always refetch
+    retry: false,
+    refetchInterval: query => {
+      const state = query.state.data?.state;
+      return state === "downloading" || state === "applying" ? 500 : false;
+    },
+    staleTime: 0,
   });
 }
 
 export function useApplyDesktopUpdate() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async () => {
       const response = await apiFetch(`${getApiBase()}/desktop/update/apply`, {
@@ -2466,6 +2471,7 @@ export function useApplyDesktopUpdate() {
       }
       return response.json();
     },
+    onError: () => queryClient.invalidateQueries({ queryKey: desktopStatusKey }),
     // No success toast: the update card shows the restart, in the corner a
     // toast would cover.
     meta: {
@@ -3272,9 +3278,10 @@ export function useGitOpsInsights(
 
   return useQuery<GitOpsInsight>({
     queryKey: ["gitops-insights", kind, namespace, name, group, namespaces],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchJSON(
         `/gitops/insights/${kind}/${ns}/${name}${queryString ? `?${queryString}` : ""}`,
+        signal,
       ),
     enabled: Boolean(kind && name),
     staleTime: 5000,
@@ -3357,11 +3364,32 @@ export interface RenderedSyncDiff {
   secretsMasked?: boolean;
 }
 
-export function useArgoSyncDiff(namespace: string, name: string, syncID: string, previous: string, revision: string) {
+// Compares rendered Argo CD manifests between two retained sync revisions.
+// When `previousSyncID` is omitted (undefined or ""), uses legacy adjacent mode
+// (`syncID >= 1` compared against `syncID - 1`). When `previousSyncID` is set
+// (including `"0"`), compares arbitrary distinct retained syncs (`previousSyncID`
+// → `syncID`) with their recorded 40-hex Git SHAs (`previous` → `revision`).
+// Optional `renderKey` (UID + render-relevant spec fingerprint, excluding
+// `metadata.generation` which Argo CD bumps on routine status writes) scopes
+// the query key so an open comparison re-fetches only when render settings or
+// Application identity actually change.
+export function useArgoSyncDiff(
+  namespace: string,
+  name: string,
+  syncID: string,
+  previous: string,
+  revision: string,
+  previousSyncID?: string,
+  renderKey?: string,
+) {
   const params = new URLSearchParams({ syncID, previous, revision });
+  if (previousSyncID !== undefined && previousSyncID !== "") {
+    params.set("previousSyncID", previousSyncID);
+  }
   return useQuery<RenderedSyncDiff>({
-    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision],
+    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision, previousSyncID ?? "", renderKey ?? ""],
     queryFn: ({ signal }) => fetchJSON(`/argo/applications/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/sync-diff?${params}`, signal),
+    enabled: Boolean(namespace && name && syncID !== "" && previous && revision),
     // Results depend on today's render settings and the viewer's access.
     gcTime: 0,
     staleTime: 0,
@@ -3709,7 +3737,7 @@ export function useResources<T>(
     retryDelay: (failureCount, error) =>
       isStillLoadingError(error) ? 2000 : Math.min(1000 * 2 ** failureCount, 30000),
   });
-  return { ...query, data: query.data?.items, coverage: query.data?.coverage };
+  return { ...query, data: query.data?.items, coverage: query.data?.coverage, sveltos: query.data?.sveltos };
 }
 
 // Timeline changes (unified view of changes + K8s events)

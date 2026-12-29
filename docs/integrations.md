@@ -544,7 +544,7 @@ On a ScaledJob, KEDA reads only `paused`, so Radar writes only that one.
 - `paused` needs KEDA 2.12 for a ScaledObject and 2.11 for a ScaledJob. An older KEDA pauses a ScaledObject only on `paused-replicas` and can't pause a ScaledJob.
 - When Argo CD, Flux or Helm manages the object, the dialog says whether it can revert the change.
 
-These are reviewed actions (`keda.sh/ScaledObject/pause` and `/resume`, `keda.sh/ScaledJob/pause` and `/resume`, see [Resource Actions](resource-actions.md)). They need `get` and `patch` on `scaledobjects.keda.sh` or `scaledjobs.keda.sh`. Without that the buttons stay visible, turned off, and say what is missing. The chart gives Radar's own ServiceAccount no such right; add it with `rbac.additionalRules` where Radar runs without sign-in. If KEDA's admission webhook refuses the change, Radar shows its reason.
+These are reviewed actions (`keda.sh/ScaledObject/pause` and `/resume`, `keda.sh/ScaledJob/pause` and `/resume`, see [Resource Actions](resource-actions.md)). They need `get` and `patch` on `scaledobjects.keda.sh` or `scaledjobs.keda.sh`. Without that the buttons stay visible, turned off, and say what is missing. In Radar Cloud, Owners get both by default through the [managed KEDA grant](../deploy/helm/radar/README.md#cloud-owner-permissions). The chart gives Radar's own ServiceAccount no such right; add it with `rbac.additionalRules` where Radar runs without sign-in. If KEDA's admission webhook refuses the change, Radar shows its reason.
 
 ### Supported CRDs
 
@@ -1099,8 +1099,45 @@ SveltosClusters, Sets and ClusterSets by default (`rbac.crdGroups.sveltos`). Bro
 in Resources. Profiles and summaries can include inline Helm values.
 
 - **ClusterProfile and Profile** show the sources, sync mode, reconciliation state
-  and last recorded matches. A missing match list is not a count. A profile
+  and last recorded matches. **Deployment sources** lists Helm releases, policies
+  and Kustomize inputs, including values sources and management-cluster deployments.
+  Template inputs, patches and checks appear separately. Hover over an underlined
+  **Set per cluster** to see the template. Links use the Profile namespace or, for a ClusterProfile,
+  the explicit source namespace. A missing match list is not a count. A profile
   paused before its first evaluation has no recorded targets.
+  Choose **Pause…** or **Resume…** in the GitOps row menu, drawer or full page.
+  Pausing leaves deployed resources in place. Before Sveltos 1.19, clusters that
+  already have the profile can still apply changes from referenced ConfigMaps,
+  Secrets and Flux sources, retry failures and correct drift if drift detection
+  is enabled. On those versions, resume a paused profile to let deletion proceed.
+  Resuming can roll out pending changes immediately and remove resources from
+  clusters that no longer match. OneTime can retry all configured features if any
+  are unfinished. DryRun previews changes without deploying them. Before 1.19,
+  previews for existing clusters can still refresh during a pause, and a change
+  to the sync mode reaches those clusters only after you resume.
+  **On resume** compares the profile with the copy each readable ClusterSummary
+  received. It names sections that differ, including edits made before the pause.
+  A namespaced Profile pins its management references to its namespace. OneTime
+  skips later edits for existing matches. Radar checks current matches against
+  the last recorded list and excludes clusters it can see are paused.
+  Sveltos 1.19 and later also record pending changes to sources and Helm releases
+  while paused. Radar counts clusters with the same change together. New changes
+  can take several seconds to appear or go unreported. DryRun records no
+  pending deployments.
+  The review uses the same access as delivery results. Radar reports gaps and
+  lists up to 50 distinct changes, with removals first. Counts and edits exclude
+  departing clusters.
+  On clusters that still match, dropping a Helm release, policy or Kustomization
+  can uninstall the release or remove resources even with LeavePolicies. Radar
+  names the release or source and the clusters affected. Setting a chart to
+  Uninstall removes the release even if this profile never installed it. Local
+  sources deploy on the management cluster. Radar says so when an edited template
+  or remote URL can't be compared. Another profile can take over a release.
+  OneTime cleanup follows each departing summary’s saved policy. A missing
+  required source can block deployment. Open a ClusterSummary for individual changes.
+  The dialog reads the profile again after the action preview. Sources and matches
+  can still change before confirmation.
+
 - **ClusterSummary** shows what one cluster received. Follow the profile and
   cluster references, inspect failures by feature, see who manages a conflicting
   Helm release and read dependency messages. Pending changes appear only while
@@ -1108,25 +1145,187 @@ in Resources. Profiles and summaries can include inline Helm values.
   previews changes. Real errors during a preview still appear as failures.
   A pause appears alongside recorded failures. The list and details mark each
   configured feature missing from status as **Not reported**.
+  With `ContinuousWithDriftDetection`, each feature shows the last time Sveltos
+  saw each object change on the cluster. Sveltos keeps this history after
+  redeployment. Excluded fields can keep their changed values. Paused and
+  in-progress results name the last changed object while a redeploy is pending.
+  Resuming can overwrite changes on the cluster.
 - **SveltosCluster** shows readiness, connection failures, Kubernetes version,
   push or pull mode, pause state and the kubeconfig Secret reference.
+- **Cluster API Cluster** shows the same profile results and installation records below its Cluster API details when Sveltos is installed. The status badge describes the Cluster API object.
 - **Set and ClusterSet** show the selector and the members Sveltos selected.
 
-A profile's **Matching clusters** and a SveltosCluster's **Profiles on this
-cluster** show each delivery result, problems first. They are joined from the
-ClusterSummaries the viewer can read. Results for former matches are listed
-separately. **Delivered earlier** marks a past success Radar can't confirm for
-the current profile: the profile is paused, suspended or unreadable, the
-SveltosCluster is paused, down or not ready, or a rollout is under way and
-Sveltos hasn't listed the cluster in `status.updatedClusters`. Radar doesn't
-check the readiness of Cluster API clusters. **Dry run failed** means the
-preview failed; nothing was deployed.
+With normal signed-in impersonation, your Kubernetes identity needs `get` and
+`patch` on `profiles.config.projectsveltos.io` in its namespace or on
+`clusterprofiles.config.projectsveltos.io` cluster-wide. In Radar Cloud, Owners with the built-in
+`admin` or `cluster-admin` role get both by default through the
+[managed Sveltos grant](../deploy/helm/radar/README.md#cloud-owner-permissions).
+With `rbac.namespaces` set, it covers only Profiles in those namespaces.
+With constrained impersonation, the ceiling also needs `edit` in the Profile namespace or
+`{resource: clusterprofiles.config.projectsveltos.io, verbs: [patch]}` under
+`auth.impersonation.clusterScoped`. In shared mode without sign-in, the chart's ServiceAccount
+needs patch access through `rbac.additionalRules`.
+
+A profile's **Matching clusters** and a managed cluster's **Profiles on this
+cluster** show each delivery result, problems first. Radar uses readable
+ClusterSummaries and the profile’s own record of failed writes. A failed write
+takes precedence for a current match unless the summary is being deleted. When
+another write got there first, Sveltos retries within seconds and the result
+reads **Pending**. Results for former matches are listed separately.
+
+**Delivered earlier** marks a past success Radar can't confirm for the current
+profile: the profile is paused, suspended or unreadable, the
+SveltosCluster is paused, down or not ready, all features were last applied
+before this registration, or the cluster may still be waiting for a profile edit.
+Radar doesn't judge delivery by the readiness of Cluster API clusters.
+**Dry run failed** means the preview failed; nothing was deployed.
+
+**Clusters not matched** and **Profiles not on this cluster** explain what is in the
+way, closest first: labels, readiness, a set's limit or a bad selector. Matches
+come from Sveltos, so a paused profile can keep an old one; Radar says when the
+rules disagree with it. “No matches recorded” can also mean Sveltos hasn't
+evaluated the profile yet.
+
+In the resource API, a cluster's page also says which Helm releases each profile
+manages there: a row in `sveltos.results.rows` carries `syncMode` and
+`"releases": [{"namespace":"shop","name":"catalog"}]`. They are the releases its
+ClusterSummary lists as `Managing` in `status.helmReleaseSummaries`. A release
+stays listed when an upgrade fails, because the profile still manages it, and in a
+dry run, which leaves the earlier list alone. Radar leaves out a release that the
+same summary also reports in `Conflict`, and every release once the profile stops
+matching, its charts are being removed or the summary is being deleted. Profile
+pages don't carry the field.
+
+With an update limit, a cluster holds its rollout slot until delivery succeeds
+or the cluster is paused. A failing cluster can therefore stop the others.
+Radar shows the progress while clusters are waiting, and warns when every slot
+is held by a cluster that needs attention and a waiting cluster may be ready.
+**Updated** counts clusters that received the current profile, even if a
+delivery failed since. The limit doesn't cover changes inside a referenced
+ConfigMap, Secret or Flux source.
 
 MCP exposes the same [delivery results and profile counts](mcp.md#sveltos-delivery).
 
 References and release holders reflect what Sveltos recorded. Opening a link
 reads the target with the viewer's own permissions. Sets use their own spec
 and status directly.
+
+On ClusterSummary, SveltosCluster and Cluster API Cluster, **Installed by Sveltos** and the profile rows show
+the Helm releases and objects Sveltos recorded. Radar and signed-in viewers need `get` on
+`clusterconfigurations.config.projectsveltos.io` in the cluster’s namespace. A summary for a
+SveltosCluster checks the registration for pull mode only when the profile has no items.
+Radar strips Helm repository URLs from ClusterConfiguration responses because they may contain credentials.
+Hub requests the record automatically only when Radar advertises `sveltosInventory`.
+Failed attempts can leave gaps and dry runs preserve earlier records. Radar links only
+management-cluster objects and doesn’t verify current presence or enumerate objects inside releases.
+
+### Which cluster a registration points to
+
+On a Sveltos management cluster, `GET /api/sveltos/destinations` helps you tell
+which real cluster a registration points to. It lists the SveltosClusters and
+Cluster API Clusters you can see, with the API server address and CA
+fingerprints recorded for each:
+
+```json
+{
+  "destinations": [
+    {
+      "registration": {"group": "lib.projectsveltos.io", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
+      "server": "https://gateway.example:9443",
+      "pathHash": "sha256:852d…",
+      "caFingerprints": ["sha256:424b…"]
+    },
+    {
+      "registration": {"group": "lib.projectsveltos.io", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-b"},
+      "unresolvedReason": "pull_mode"
+    }
+  ],
+  "coverage": {
+    "SveltosCluster": {"status": "complete", "scope": {"type": "all_namespaces"}, "read": {"type": "all_namespaces"}, "gaps": []},
+    "Cluster": {"status": "complete", "scope": {"type": "all_namespaces"}, "read": {"type": "all_namespaces"}, "gaps": []}
+  }
+}
+```
+
+**Rows.** Join `registration` to a profile result's `target` or an owner's
+`cluster` by group, kind, namespace and name. Check both `coverage` keys. Each
+follows the [resource list coverage](mcp.md#resource-reads-coverage-and-errors)
+rules and describes the registrations, not their Secrets. A row missing because
+of a gap or a narrower scope says nothing about that target. Once discovery
+confirms that Cluster API isn't installed, `Cluster` has no rows and no gap of
+its own. Until then it has a `kind_sync_pending` gap.
+
+**Failures.** Check `error_code`. It's `kind_unknown` (400) when the cluster
+doesn't have SveltosCluster, `kind_sync_pending` (503) while Radar can't tell
+yet, and `connection_changed` (409) when Radar switches clusters during the
+read. A Radar without this endpoint answers 404.
+
+**Who sees what.** The namespace filter (`namespaces`) and namespace pin apply.
+Locally Radar uses your kubeconfig. Signed-in callers, including Hub users, see
+the same rows as in Radar's resource lists. Namespace visibility is enough for
+both kinds. On a shared listener without sign-in, anyone who can reach Radar
+sees the registrations Radar can list.
+
+Radar reads the referenced Secrets with its own identity. A viewer needs no
+Secret grant. Radar skips Secrets in its protected installation namespace.
+Anyone who can create or edit a SveltosCluster can reference any Secret Radar
+can read in its namespace. An ambiguous key reveals that the Secret exists and
+has several keys. Selecting a key can reveal whether it holds a kubeconfig and
+where it points. A CA reference can reveal certificate fingerprints. For a
+kubeconfig, a missing Secret and a denied read give different results, which can
+reveal named grants.
+
+**Where the facts come from.** With `spec.workloadIdentity`, Radar uses its
+`endpoint` and the `ca.crt` in its optional CA Secret. With `spec.pullMode` it
+reads no Secret and answers `pull_mode`. Otherwise it uses the current context
+in the registration's kubeconfig. It never connects to the managed cluster.
+Credentials, user information, path text, query, fragment, certificates and
+parse errors stay out of the answer.
+
+**Comparing addresses.** Compare `server` and `pathHash` together, after passing
+the other address through `urlutil.SplitServer`. It lowercases the scheme and
+host, omits default ports (443 for HTTPS and 80 for HTTP), removes trailing
+slashes and hashes the remaining escaped path with SHA-256. The root path has no
+hash. A shared gateway can route each path to a different cluster. A different
+address doesn't prove a different cluster: one cluster can have public, private
+and in-cluster addresses. Treat the registration as a claim. An editor can
+supply both the address and the certificates.
+
+**Comparing certificates.** `caFingerprints` holds the SHA-256 of each distinct
+certificate in the CA bundle as `sha256:<hex>`, sorted. Compare the entire set.
+Several clusters can share even the full bundle. A single match in a partial
+inventory proves little. For a self-registration, the internal Service address
+can recur on other clusters. Rely on certificates alone only with independent
+evidence that the bundle belongs to one cluster. Leave ambiguous or conflicting
+matches unresolved.
+
+Missing fingerprints give no evidence of mismatch, and no reason goes with them.
+Radar omits them when it can't read the CA Secret, the kubeconfig has no inline
+CA or skips verification, or the bundle has no valid certificate or more than 16
+distinct ones.
+
+**Rows without an address.** `unresolvedReason` replaces `server`. The cluster
+may still be one you know. It can't be matched by address. Treat a value you
+don't know like `secret_unreadable`.
+
+| `unresolvedReason` | Meaning | Is there an address? |
+|---|---|---|
+| `pull_mode` | The agent connects back. There is no outbound address. | No |
+| `no_kubeconfig` | The Secret or key is missing, empty or malformed. | No |
+| `no_server` | The workload identity has no endpoint, or the kubeconfig's current context leads to no server. | No |
+| `invalid_server` | The address isn't HTTP or HTTPS, has no usable host or uses a port outside 1–65535. | No |
+| `ambiguous_key` | Several keys exist and the registration selects none. | Maybe |
+| `secret_unreadable` | Policy, permissions or a read failure prevented the lookup. | Maybe |
+
+Radar fetches each uncached Secret once per request. Live reads share a
+ten-second budget. When time runs out, remaining live kubeconfig lookups report
+`secret_unreadable`. A workload identity keeps its endpoint even if the CA
+lookup times out.
+
+To stop these lookups, set `rbac.secretAccess: none` in Helm or
+`--secret-access=none` on the server. Radar's own identity then reads no Secrets
+for any feature. A workload identity endpoint remains visible because it comes
+from the registration itself.
 
 ### Dry runs
 
@@ -1153,11 +1352,21 @@ On a delivered resource, **Tracked by** names the profile from the object's anno
 change, open the profile on the management cluster and update the manifest or configuration it uses.
 When managers disagree, hover to compare the annotations with the managers' status lists.
 If Radar can read a matching profile here, select the chip to inspect it.
-The profile usually lives on the management cluster. Radar checks only the current cluster.
+Standalone Radar checks only the current cluster.
+
+In Radar Hub, the chip links to the profile on its management cluster and names that
+cluster, and the edit warning links there too. Hover to see how delivery stands.
+**Managed by** means the profile keeps delivering here and its last delivery
+succeeded. Otherwise the chip stays **Tracked by**. Pods and ReplicaSets add
+**via Deployment** when their Deployment names the profile. An object from a chart
+keeps its Helm link and shows the profile that manages the release beside it. If
+profiles on two management clusters match, Radar links both. No link can mean the
+viewer can't read the profile's delivery results, or Hub couldn't tell which cluster
+this is.
 
 | Delivery | What Radar shows |
 |---|---|
-| Raw manifests or Kustomize | Sveltos ClusterProfile or Profile. Older annotations may omit the Profile namespace. |
+| Raw manifests or Kustomize | Sveltos ClusterProfile or Profile. The Profile namespace is missing on pull-mode clusters and with Sveltos before 1.17. |
 | Helm chart installed by Sveltos | The Helm release. The chart's objects carry no Sveltos attribution. |
 | Controller-generated resources | The profile through the controller that carries the annotations. |
 
@@ -1166,15 +1375,32 @@ Drift detection can undo a manual change. Continuous can overwrite it on the nex
 the resource. OneTime leaves the change alone. The annotations don't say which mode applies.
 See [ownership](ownership.md#what-manages-an-object) for the metadata and local checks.
 
-Radar watches profiles, summaries and cluster registrations at startup.
+A delivered workload can still be failing. For a profile and one of its clusters, read
+[`GET /api/workloads/managed-health`](helm.md#workload-health-per-release) on that cluster and on the management
+cluster, and count each matching row once:
+
+- **Manifests and Kustomize:** match `owners.sveltos.profile` and `owners.sveltos.cluster` to the profile and target
+  in its delivery results. Take `Remote` rows from the managed cluster and `Local` rows from the management cluster.
+- **Rows without `cluster`:** pull-mode clusters and Sveltos before 1.17 don't record it. On the managed cluster,
+  match the profile's kind and name, unless `deploymentType` is `Local`: the workload was delivered to the cluster
+  that answered. A Profile only reaches clusters in its own namespace, so its name is enough.
+- **Helm charts:** on the managed cluster, match `releaseNamespace` and `releaseName` in `owners.helm` to a release
+  that the profile's ClusterSummary lists as `Managing` in `status.helmReleaseSummaries`. If the same summary also
+  records `Conflict` for that release, another profile manages it. Sveltos updates this list only when it deploys, so it can be out of date, for example
+  while the profile is in dry run. If two profiles list a release as `Managing`, credit neither.
+
+If a row's two owners lead to different profiles or clusters, call it ambiguous instead of counting it for both. Rows
+repeat what the annotations say: a copied object keeps its marks, and two management clusters with the same profile and
+cluster names look alike. Deleted workloads and other kinds of objects aren't covered.
+
+Radar watches profiles, summaries, Sets, ClusterSets and cluster registrations at startup.
 Opening the ClusterReport list starts its watch. AI summaries use the same status
 as the resource pages for profiles, summaries and cluster registrations.
-Sets and ClusterSets are available through discovery.
 
 | Resource | Timeline updates |
 |---|---|
 | ClusterProfile, Profile | Match counts with a preview of added and removed targets, pause and resume, spec edits (inline values hidden) |
-| ClusterSummary | Delivery and feature state changes, including when Sveltos marks a failure non-retriable. A copied profile edit, a retry or a new error message alone adds no row. |
+| ClusterSummary | Changes detected on the cluster (latest objects per feature), delivery and feature state changes, including when Sveltos marks a failure non-retriable. A copied profile edit, a retry or a new error message alone adds no row. |
 | ClusterReport (on demand) | Dry run plan changed, without values. Timestamp updates alone add no row. |
 | SveltosCluster | Connection state, Kubernetes version and spec field changes |
 
@@ -2114,8 +2340,34 @@ its underlying cluster identity pauses them until you confirm. An explicit centr
 key can be copied through **Copy settings from…**. Later edits are independent, and cluster IDs
 are not copied. See [local integration connections](configuration.md#local-integration-connections).
 Shared installations bind a cluster-ID override saved in `config.json` to the active kubeconfig
-context, and also bind a saved API key when the URL is blank and Radar auto-discovers a local
-Aggregator.
+context. An API key requires an explicit Aggregator URL. To upgrade from discovery with a key,
+set the URL and re-enter the key, or clear the key for unauthenticated discovery.
+
+In shared Settings, a path change on the same server keeps the key. To change the
+scheme, host or port, enter a replacement key or choose **Remove** in **Settings → Cost**.
+If the key controls are hidden, select **Automatic** or **Kubecost** to edit them.
+For `PUT /api/integrations/cost`, omit `apiKey` to keep the saved key or send
+`"apiKey": ""` to remove it. Changing or clearing the server while implicitly
+keeping a key returns HTTP 400 before Radar contacts the new server or saves changes.
+Omitting `url` or `clusterId` clears that field. To switch to **OpenCost metrics**
+and preserve the Kubecost connection, resend the existing URL and cluster ID
+and omit the key. Substitute your current endpoint and filter in this example.
+
+```json
+{"source":"prometheus","url":"https://cost.example.com/model","clusterId":"production-a"}
+```
+
+The response names the selected backend, which can differ from the requested
+preference in Automatic mode. A newly supplied key requires an explicit URL
+even if inactive. Use the final URL directly. Radar refuses redirects to a
+different scheme, host or port. Failed connection checks leave the previous
+settings in place, including a key you tried to remove.
+
+Before a Helm upgrade, set `cost.kubecost.url` if you use
+`cost.kubecost.existingSecret`. Rendering fails without the URL. For environment
+configuration, set `RADAR_KUBECOST_URL` alongside `RADAR_KUBECOST_API_KEY`.
+Desktop and CLI users with a cluster-only Aggregator need a reachable endpoint.
+See the [local migration steps](configuration.md#local-integration-connections).
 
 OpenCost-compatible Prometheus data powers current cost and historical charts. Kubecost REST powers
 the current namespace summary, workload/application compute allocation, node costs, and the cluster

@@ -6,7 +6,7 @@
 
 // One sentence in plain words; the engine's own message follows it when
 // there is one.
-export const RADAR_HEALTH_NOTE = "Found by Radar. Argo CD's own health for this resource isn't available."
+export const RADAR_HEALTH_NOTE = "Detected by Radar. Argo CD's own health for this resource isn't available."
 
 export interface RadarHealthSubject {
   health?: string

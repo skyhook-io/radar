@@ -163,7 +163,9 @@ export function costIntegrationUnavailableMessage(
     case 'metrics_settings_error':
       return 'This cluster’s saved metrics settings need review before cost data can load. Review them in Settings → Metrics.'
     case 'cost_settings_error':
-      return 'This cluster’s saved cost settings need review before cost data can load. Review them in Settings → Cost.'
+      return settingsAvailable
+        ? 'Review this cluster’s saved cost settings in Settings → Cost.'
+        : 'Ask your operator to review this cluster’s cost settings in the host application or Radar deployment.'
     case 'cluster_scope':
       return "This metrics store holds several clusters, and Radar couldn't keep these costs to this one, so it withholds them rather than show another cluster's spend."
     case 'partial_data':
@@ -176,8 +178,8 @@ export function costIntegrationUnavailableMessage(
         : 'Kubecost rejected the configured API key. Update this cluster’s credential in the host application or Radar deployment.'
     case 'configuration_mismatch':
       return settingsAvailable
-        ? 'Saved Kubecost settings are not valid for this cluster. Update the cluster ID or local API key in Settings → Cost.'
-        : 'Kubecost settings are not valid for this cluster. Update the cluster ID or credential in the host application or Radar deployment.'
+        ? 'Saved Kubecost settings are not valid for this cluster. Check the cluster ID in Settings → Cost.'
+        : 'Kubecost settings are not valid for this cluster. Check the cluster ID in the host application or Radar deployment.'
     default:
       return undefined
   }

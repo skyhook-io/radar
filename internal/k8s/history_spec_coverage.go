@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/rolloutdiag"
 )
 
@@ -243,7 +243,7 @@ func templateLabelValue(key, v string, ok bool) any {
 	if envNameLooksSecret(key) {
 		return "[REDACTED]"
 	}
-	return aicontext.RedactSecrets(aicontext.RedactField(key, v))
+	return redaction.RedactSecrets(redaction.RedactField(key, v))
 }
 
 func mapKeyVerb(oldOK, newOK bool) string {
@@ -1210,7 +1210,7 @@ func safeStringField(path string) bool {
 
 func untrackedScalar(v any) any {
 	if s, ok := v.(string); ok {
-		return truncateConfigScalar(aicontext.RedactSecrets(s), 200)
+		return truncateConfigScalar(redaction.RedactSecrets(s), 200)
 	}
 	return v
 }

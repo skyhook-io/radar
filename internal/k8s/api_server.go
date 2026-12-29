@@ -1,9 +1,6 @@
 package k8s
 
-import (
-	"net/url"
-	"strings"
-)
+import "github.com/skyhook-io/radar/pkg/urlutil"
 
 // SameAPIServer reports whether two Kubernetes API server URLs name the same
 // endpoint. Scheme, host (case-insensitive), port (with the scheme's default
@@ -11,33 +8,15 @@ import (
 // clusters from one host, told apart only by path. Query, fragment and
 // userinfo don't identify a cluster.
 func SameAPIServer(a, b string) bool {
-	ka := apiServerKey(a)
-	return ka != "" && ka == apiServerKey(b)
-}
-
-func apiServerKey(server string) string {
-	u, err := url.Parse(strings.TrimSpace(server))
-	if err != nil || u.Host == "" {
-		return ""
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "https" && scheme != "http" {
-		return ""
-	}
-	port := u.Port()
-	if port == "" {
-		port = "443"
-		if scheme == "http" {
-			port = "80"
-		}
-	}
-	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port + strings.TrimRight(u.EscapedPath(), "/")
+	server, path := urlutil.SplitServer(a)
+	other, otherPath := urlutil.SplitServer(b)
+	return server != "" && server == other && path == otherPath
 }
 
 // ContextsForServer returns the kubeconfig contexts, other than the current
 // one, whose cluster is served at the given API server URL.
 func ContextsForServer(server string) []string {
-	if apiServerKey(server) == "" {
+	if origin, _ := urlutil.SplitServer(server); origin == "" {
 		return nil
 	}
 	contexts, err := GetAvailableContexts()

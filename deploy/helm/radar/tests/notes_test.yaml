@@ -257,6 +257,7 @@ tests:
       cloud:
         token: SHOULD-NOT-APPEAR
       argocd:
+        url: https://argocd.example.com
         token: SHOULD-NOT-APPEAR
       traffic:
         prometheusUrl: https://user:SHOULD-NOT-APPEAR@prometheus.example
@@ -687,6 +688,81 @@ tests:
       - matchRegexRaw:
           pattern: "Radar Cloud binds \\S+-helm to owners and members, and \\S+-helm-admin to\nowners, except where cloud.defaultRbac.helm or a tier switch turns one off."
 
+  - it: with Radar Cloud, names the integrations owners can change
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+    asserts:
+      - matchRegexRaw:
+          pattern: "This chart gives Radar Cloud owners these integration permissions:\n  argocd, cnpg, keda, sveltos, velero\n"
+
+      - matchRegexRaw:
+          pattern: "Owners can change what Sveltos installs with its own credentials"
+      - notMatchRegexRaw:
+          pattern: "Sveltos covers Profiles"
+
+  - it: with namespace bindings, explains how far a Profile edit reaches
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+      rbac:
+        namespaces: [fleet]
+    asserts:
+      - matchRegexRaw:
+          pattern: "Owners can change what Sveltos installs with its own credentials"
+      - matchRegexRaw:
+          pattern: "Sveltos covers Profiles in the listed namespaces only. It grants no ClusterProfile access."
+
+  - it: names only the integrations this install lets owners change
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+        defaultRbac:
+          ownerClusterRole: view
+    asserts:
+      - matchRegexRaw:
+          pattern: "owners these integration permissions:\n  argocd\n"
+
+      - notMatchRegexRaw:
+          pattern: "Sveltos"
+
+  - it: leaves the owner integrations out when the install allows none
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+        defaultRbac:
+          owner: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: owners these integration permissions
+
+  - it: leaves the owner integrations out without Radar Cloud
+    templates:
+      - NOTES.txt
+    asserts:
+      - notMatchRegexRaw:
+          pattern: owners these integration permissions
+
   - it: an rbacOnly install without Radar Cloud doesn't mention Radar Cloud people
     templates:
       - NOTES.txt
@@ -707,6 +783,8 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: "Radar Cloud people get their access in this cluster from these bindings"
+      - notMatchRegexRaw:
+          pattern: owners these integration permissions
 
   - it: an rbacOnly install for Radar Cloud without the Hub-role bindings says it binds nothing for people
     templates:

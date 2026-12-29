@@ -55,6 +55,8 @@ interface NodeRendererProps {
   allocatedError?: string
   allocatedUnsupported?: boolean
   allocatedUpgrade?: RadarUpgradeRequirement
+  /** Show summed Pod limits under requests; leave off for a Radar that doesn't report them. */
+  showLimits?: boolean
   removalPlan?: DrainPlan
   removalPlanLoading?: boolean
   removalPlanError?: string
@@ -527,6 +529,110 @@ function NodeCapacityRequestedRow({
   )
 }
 
+const LIMITS_TIP = 'Summed Pod limits. Limits can exceed allocatable; they are not enforced per node.'
+
+function NodeCapacityLimitsRow({
+  allocated,
+  allocatedLoading,
+  allocatedUnavailable,
+  allocatedError,
+  resourceKey,
+  allocValue,
+  parseValue,
+  formatValue,
+  formatLowerBound,
+}: {
+  allocated?: NodeAllocatedResources
+  allocatedLoading?: boolean
+  allocatedUnavailable?: boolean
+  allocatedError?: string
+  resourceKey: 'cpu' | 'memory'
+  allocValue: number
+  parseValue: (value: string) => number
+  formatValue: (value: string) => string
+  formatLowerBound: (value: string) => string
+}) {
+  if (!allocated && !allocatedUnavailable && !allocatedLoading) return null
+  // A payload with requests but no limits comes from a Radar that doesn't sum them.
+  if (allocated && allocated.certainty !== 'unknown' && !allocated.limits) return null
+
+  const resourceLabel = resourceKey === 'cpu' ? 'CPU' : 'Memory'
+  const coverageDetail = allocated && allocated.certainty !== 'exact'
+    ? describeNodePodCoverage(allocated.certainty, allocated.podCoverage)
+    : undefined
+  const unlimited = allocated?.certainty === 'exact' || allocated?.certainty === 'lower_bound'
+    ? allocated.unlimitedPods?.[resourceKey] ?? 0
+    : 0
+  const caption = unlimited > 0
+    ? `${allocated?.certainty === 'lower_bound' ? 'At least ' : ''}${pluralize(unlimited, 'Pod')} ${unlimited === 1 ? 'has' : 'have'} no limit`
+    : undefined
+
+  let valueNode: React.ReactNode
+  if (allocatedLoading && !allocated && !allocatedUnavailable) {
+    valueNode = (
+      <span className="font-mono font-medium text-theme-text-tertiary tabular-nums">
+        <span aria-hidden="true">–</span>
+        <span className="sr-only">{resourceLabel} limits: loading</span>
+      </span>
+    )
+  } else if (allocatedUnavailable || !allocated || allocated.certainty === 'unknown') {
+    const unavailableTitle = allocatedUnavailable
+      ? (allocatedError ? `Pod limits unavailable: ${allocatedError}` : 'Pod limits unavailable — failed to load scheduled Pods.')
+      : coverageDetail
+    valueNode = (
+      <span className="inline-flex items-center gap-1 text-theme-text-secondary">
+        <CertaintyGlyph certainty="unknown" title={unavailableTitle} />
+        <span>Unavailable</span>
+      </span>
+    )
+  } else {
+    const rawLimits = allocated.limits?.[resourceKey] ?? '0'
+    const limVal = parseValue(rawLimits)
+    if (allocated.certainty === 'lower_bound') {
+      if (!Number.isFinite(limVal) || limVal <= 0) {
+        valueNode = <NoneVisible of={`${resourceLabel} limits`} note={coverageDetail} />
+      } else {
+        const lowerFmt = formatLowerBound(rawLimits)
+        valueNode = (
+          <span className="inline-flex items-center gap-1 font-mono font-medium text-theme-text-primary tabular-nums">
+            <CertaintyGlyph certainty="lower_bound" title={`${resourceLabel} limits: at least ${lowerFmt}. ${LIMITS_TIP}${coverageDetail ? ` ${coverageDetail}` : ''}`} />
+            <span>{lowerFmt}</span>
+          </span>
+        )
+      }
+    } else {
+      const limFmt = formatValue(rawLimits)
+      const limPct = formatExactRequestPercent(limVal, allocValue)
+      const tip = `${LIMITS_TIP}${limPct !== null ? ` ${limPct} of allocatable.` : ''}`
+      valueNode = (
+        <WithTooltip tip={tip}>
+          <span
+            tabIndex={0}
+            role="note"
+            aria-label={`${resourceLabel} limits: ${limFmt} (${tip})`}
+            className="cursor-help rounded font-mono font-medium text-theme-text-primary tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500"
+          >
+            {limFmt}
+            {limPct !== null && (
+              <span className="font-normal text-theme-text-tertiary"> ({limPct})</span>
+            )}
+          </span>
+        </WithTooltip>
+      )
+    }
+  }
+
+  return (
+    <div className="text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+        <span className="text-theme-text-tertiary">Limits</span>
+        {valueNode}
+      </div>
+      {caption && <div className="text-right text-theme-text-tertiary">{caption}</div>}
+    </div>
+  )
+}
+
 function AcceleratorCapacityCard({
   row,
   nodeLabels,
@@ -717,6 +823,7 @@ export function NodeRenderer({
   allocatedError,
   allocatedUnsupported,
   allocatedUpgrade,
+  showLimits,
   removalPlan,
   removalPlanLoading,
   removalPlanError,
@@ -936,18 +1043,33 @@ export function NodeRenderer({
                 </div>
               )}
             </div>
-            <NodeCapacityRequestedRow
-              allocated={currentAllocated}
-              allocatedLoading={allocatedRefreshing}
-              allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
-              allocatedError={allocatedError}
-              allocatedUnsupported={allocatedUnsupported}
-              resourceKey="cpu"
-              allocValue={cpuAllocNano}
-              parseValue={parseCPUToNanocores}
-              formatValue={formatCPUString}
-              formatLowerBound={formatLowerBoundCPU}
-            />
+            <div className="space-y-1 empty:hidden">
+              <NodeCapacityRequestedRow
+                allocated={currentAllocated}
+                allocatedLoading={allocatedRefreshing}
+                allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
+                allocatedError={allocatedError}
+                allocatedUnsupported={allocatedUnsupported}
+                resourceKey="cpu"
+                allocValue={cpuAllocNano}
+                parseValue={parseCPUToNanocores}
+                formatValue={formatCPUString}
+                formatLowerBound={formatLowerBoundCPU}
+              />
+              {showLimits && !allocatedUnsupported && (
+                <NodeCapacityLimitsRow
+                  allocated={currentAllocated}
+                  allocatedLoading={allocatedRefreshing}
+                  allocatedUnavailable={allocatedUnavailable}
+                  allocatedError={allocatedError}
+                  resourceKey="cpu"
+                  allocValue={cpuAllocNano}
+                  parseValue={parseCPUToNanocores}
+                  formatValue={formatCPUString}
+                  formatLowerBound={formatLowerBoundCPU}
+                />
+              )}
+            </div>
           </div>
 
           {/* Memory */}
@@ -983,18 +1105,33 @@ export function NodeRenderer({
                 </div>
               )}
             </div>
-            <NodeCapacityRequestedRow
-              allocated={currentAllocated}
-              allocatedLoading={allocatedRefreshing}
-              allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
-              allocatedError={allocatedError}
-              allocatedUnsupported={allocatedUnsupported}
-              resourceKey="memory"
-              allocValue={memAllocBytes}
-              parseValue={parseMemoryToBytes}
-              formatValue={formatMemoryString}
-              formatLowerBound={formatLowerBoundMemory}
-            />
+            <div className="space-y-1 empty:hidden">
+              <NodeCapacityRequestedRow
+                allocated={currentAllocated}
+                allocatedLoading={allocatedRefreshing}
+                allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
+                allocatedError={allocatedError}
+                allocatedUnsupported={allocatedUnsupported}
+                resourceKey="memory"
+                allocValue={memAllocBytes}
+                parseValue={parseMemoryToBytes}
+                formatValue={formatMemoryString}
+                formatLowerBound={formatLowerBoundMemory}
+              />
+              {showLimits && !allocatedUnsupported && (
+                <NodeCapacityLimitsRow
+                  allocated={currentAllocated}
+                  allocatedLoading={allocatedRefreshing}
+                  allocatedUnavailable={allocatedUnavailable}
+                  allocatedError={allocatedError}
+                  resourceKey="memory"
+                  allocValue={memAllocBytes}
+                  parseValue={parseMemoryToBytes}
+                  formatValue={formatMemoryString}
+                  formatLowerBound={formatLowerBoundMemory}
+                />
+              )}
+            </div>
           </div>
 
           {/* Pods — cluster-wide non-terminal Pod count from /allocated with honest certainty */}

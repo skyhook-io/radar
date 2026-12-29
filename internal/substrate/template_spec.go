@@ -6,7 +6,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // TemplateSpec is a template's definition as the template page shows it,
@@ -94,10 +94,10 @@ func TemplateSpecOf(t *ateapi.ActorTemplate) TemplateSpec {
 		for _, e := range c.GetEnv() {
 			env := EnvSpec{Name: e.GetName()}
 			switch {
-			case e.GetValue() != "" && aicontext.IsSensitiveEnvName(e.GetName()):
+			case e.GetValue() != "" && redaction.IsSensitiveEnvName(e.GetName()):
 				env.Value, env.Redacted = redacted, true
 			default:
-				env.Value = aicontext.RedactSecrets(e.GetValue())
+				env.Value = redaction.RedactSecrets(e.GetValue())
 				env.Redacted = env.Value != e.GetValue()
 			}
 			cs.Env = append(cs.Env, env)
@@ -132,7 +132,7 @@ func redactAll(in []string) []string {
 	}
 	out := make([]string, len(in))
 	for i, s := range in {
-		out[i] = aicontext.RedactSecrets(s)
+		out[i] = redaction.RedactSecrets(s)
 	}
 	return out
 }

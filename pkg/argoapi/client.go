@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/urlutil"
 	"github.com/skyhook-io/redact"
 )
 
@@ -41,8 +42,9 @@ type Options struct {
 	// Timeout applies to the default HTTP client (default 15s). Ignored when
 	// HTTPClient is provided.
 	Timeout time.Duration
-	// HTTPClient overrides the default client entirely — useful for tests and
-	// port-forward transports. The caller owns TLS and timeout behavior.
+	// HTTPClient supplies the transport, TLS settings and timeout. New copies
+	// the client and enforces same-origin redirects. A caller's CheckRedirect
+	// can restrict redirects further. Use the final origin as BaseURL.
 	HTTPClient *http.Client
 	// Logger is optional; if set, the client emits one line per request.
 	Logger func(format string, args ...any)
@@ -74,23 +76,13 @@ func New(opts Options) *Client {
 			hc.Transport = transport
 		}
 	}
-	// Refuse redirects that change origin (scheme/host/port). Go's default policy
-	// re-sends the Authorization header to same-domain and subdomain targets, so a
-	// misconfigured or hostile Argo endpoint could redirect to http:// or another
-	// host and capture the bearer token. Same-origin path redirects stay allowed.
-	// Only set when the caller didn't supply its own policy.
-	if hc.CheckRedirect == nil {
-		hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if len(via) == 0 {
-				return nil
-			}
-			orig := via[0].URL
-			if req.URL.Scheme != orig.Scheme || req.URL.Host != orig.Host {
-				return fmt.Errorf("argoapi: refusing cross-origin redirect to %s (token would be exposed)", req.URL.Host)
-			}
-			return nil
-		}
-	}
+	// Refuse redirects that change origin (scheme/host/port) and cap redirect
+	// hops. Go's default policy re-sends Authorization to same-domain and
+	// subdomain targets, so a misconfigured or hostile endpoint could redirect
+	// to http:// or another host and capture the bearer token. Copies the client
+	// so caller-supplied HTTPClient instances are never mutated, and preserves
+	// any stricter caller CheckRedirect policy.
+	hc = urlutil.SameOriginRedirectClient(hc)
 	logf := opts.Logger
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -101,6 +93,20 @@ func New(opts Options) *Client {
 		hc:      hc,
 		logf:    logf,
 	}
+}
+
+// WithContextTimeout returns a shallow clone sharing the underlying transport
+// and redirect policy with http.Client.Timeout cleared so the caller's request
+// context deadline governs long-running calls such as RevisionManifests.
+func (c *Client) WithContextTimeout() *Client {
+	if c == nil || c.hc == nil || c.hc.Timeout == 0 {
+		return c
+	}
+	hcCopy := *c.hc
+	hcCopy.Timeout = 0
+	clone := *c
+	clone.hc = &hcCopy
+	return &clone
 }
 
 // ManagedResources returns the managed-resource diffs for an application via

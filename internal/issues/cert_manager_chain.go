@@ -12,9 +12,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/conditions"
 	"github.com/skyhook-io/radar/pkg/configrefs"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 const certificateRequestRevisionAnnotation = "cert-manager.io/certificate-revision"
@@ -592,8 +592,8 @@ func withReport(sentence, reported string) string {
 // and once joined, where a value from the next line sits beside its name.
 func quoteReport(message string) string {
 	const limit = 500
-	message = strings.Join(strings.Fields(aicontext.RedactKnownSecrets(message)), " ")
-	message = aicontext.RedactKnownSecrets(message)
+	message = strings.Join(strings.Fields(redaction.RedactKnownSecrets(message)), " ")
+	message = redaction.RedactKnownSecrets(message)
 	if runes := []rune(message); len(runes) > limit {
 		return string(runes[:limit]) + "…"
 	}

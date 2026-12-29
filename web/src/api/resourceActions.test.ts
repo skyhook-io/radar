@@ -847,6 +847,15 @@ describe('External Secrets sync copy', () => {
   })
 })
 
+describe('Sveltos profile actions', () => {
+  it('refreshes the profile, list and GitOps rows after pausing', () => {
+    const profileKeys = actionQueryKeys('config.projectsveltos.io/ClusterProfile/pause', 'clusterprofiles', { name: 'fleet' })
+    expect(profileKeys).toContainEqual(['resource', 'clusterprofiles', '', 'fleet'])
+    expect(profileKeys).toContainEqual(['resources', 'clusterprofiles'])
+    expect(profileKeys).toContainEqual(['gitops-rows-main'])
+  })
+})
+
 describe('Node action copy and refresh', () => {
   it('words applied, no-op and accepted outcomes for Node actions', () => {
     expect(actionSuccessCopy('core/Node/cordon')).toMatchObject({ applied: 'Node cordoned', noop: 'Node already cordoned' })

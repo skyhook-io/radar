@@ -43,6 +43,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/executioninsight"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	radarlogs "github.com/skyhook-io/radar/pkg/logs"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
@@ -102,10 +103,11 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "top_resources",
 		Description: "Use when investigating high CPU, memory pressure, OOMKills, " +
 			"slow services, noisy pods, or uneven node load. Returns live metrics " +
-			"ranked like `kubectl top pods|nodes | sort`, joined with Kubernetes " +
+			"ranked like `kubectl top pods | sort`, joined with Kubernetes " +
 			"context: pod status, readiness, restarts, owner workload, requests, and " +
 			"limits. kind=pods ranks individual Pods, kind=workloads aggregates Pods " +
-			"to Deployments/StatefulSets/DaemonSets/Jobs, and kind=nodes ranks Nodes. " +
+			"to Deployments/StatefulSets/DaemonSets/Jobs, and kind=nodes ranks by share of allocatable, with Pod requests and " +
+			"summed limits (not a cap); certainty lower_bound: at least, these rank by amount. " +
 			"This is live usage, not recommendations — for whether requests/limits should " +
 			"change, use get_rightsizing. " +
 			"Use before reading logs when the symptom mentions CPU, memory, GC, OOM, " +
@@ -688,35 +690,25 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "apply_resource",
-		Description: "Create or update a Kubernetes resource from a YAML manifest. " +
-			"In 'apply' mode (default), performs a server-side apply with FieldManager=radar " +
-			"and reports field ownership conflicts instead of taking ownership by default. " +
-			"Set force=true only when you intend to take field ownership from other managers " +
-			"(Helm, Flux, GitOps controllers, kubectl). " +
-			"In 'create' mode, performs a strict create that fails if the resource already exists. " +
-			"Supports multi-document YAML separated by '---'. " +
-			"Use dry_run to validate without persisting changes and preview the server-side result. " +
-			"Multi-document failures return per-document status because earlier documents may already be applied. " +
-			"By default returns compact " +
-			"post-mutation state, submitted-vs-live spec differences, rollout/pod status " +
-			"for workloads, and current related issues; " +
-			"set verify=false only when you need a terse write result.",
+		Description: "Create or update Kubernetes resources from YAML. Separate documents with '---'. " +
+			"Default 'apply' uses server-side apply (FieldManager=radar) and reports ownership conflicts. " +
+			"Use force=true only to take ownership from other managers (Helm, Flux, GitOps controllers, kubectl). " +
+			"Mode 'create' fails if the object exists. Check each document's status after partial failure. " +
+			"Use dry_run to preview without saving. Previews show up to 12 changes and set previewDiff.truncated if more exist. " +
+			"Secret values are hidden. By default, writes return compact state, submitted-vs-live spec differences, " +
+			"workload rollout/pod status and related issues. Set verify=false for a terse result.",
 		Annotations: writeTool,
 	}, singleMCPActionBinding(resourceactions.ActionResourceApply), logToolCall("apply_resource", handleApplyResource))
 
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "patch_resource",
-		Description: "Patch one existing Kubernetes resource with JSON Patch, JSON Merge Patch, or strategic merge patch. " +
-			"Use this for precise field/list mutations such as removing a bad dnsConfig, hostPort, " +
-			"initContainers field, sidecar container, nodeSelector, or replacing one scalar value. " +
-			"Prefer this over apply_resource when you know the exact field to mutate and do not want " +
-			"to rewrite the full manifest or take broad server-side-apply ownership. " +
-			"For patch_type=json, patch must be an RFC 6902 JSON Patch array. For patch_type=merge, " +
-			"patch must be a JSON object. For patch_type=strategic, use a JSON object against built-in " +
-			"Kubernetes kinds when you need name-keyed list merging, such as editing one container. " +
-			"By default returns compact post-patch state and " +
-			"dry-run preview diffs; JSON Patch calls also include per-operation field checks. Set " +
-			"verify=false only when you need a terse write result.",
+		Description: "Patch one existing Kubernetes resource. Prefer this over apply_resource for precise field or list edits " +
+			"without rewriting a manifest or taking broad field ownership. " +
+			"Use patch_type=json (default) for an RFC 6902 array, merge for a JSON Merge Patch object, " +
+			"or strategic for name-keyed list edits on built-in kinds only. " +
+			"Returns compact state and JSON Patch field checks. Secret values are hidden. " +
+			"Use dry_run to preview up to 12 changes without saving. More changes set previewDiff.truncated. " +
+			"Set verify=false for a terse result.",
 		Annotations: writeTool,
 	}, singleMCPActionBinding(resourceactions.ActionResourcePatch), logToolCall("patch_resource", handlePatchResource))
 
@@ -761,7 +753,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 type topResourcesInput struct {
 	Kind      string `json:"kind,omitempty" jsonschema:"what to rank: pods (default), workloads, or nodes"`
 	Namespace string `json:"namespace,omitempty" jsonschema:"filter pods/workloads to a namespace. Required for namespace-restricted users unless they have cluster-wide namespace access."`
-	Sort      string `json:"sort,omitempty" jsonschema:"sort by cpu (default) or memory"`
+	Sort      string `json:"sort,omitempty" jsonschema:"cpu (default) or memory; nodes also cpu_requested, memory_requested, cpu_limits, memory_limits"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"max rows returned, default 20, max 100"`
 }
 
@@ -848,6 +840,9 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 	})
 	switch opts.Kind {
 	case k8s.TopMetricsKindPods, k8s.TopMetricsKindWorkloads:
+		if sortBy := strings.ToLower(strings.TrimSpace(input.Sort)); sortBy != "" && sortBy != k8s.TopMetricsSortCPU && sortBy != k8s.TopMetricsSortMemory {
+			return nil, nil, fmt.Errorf("unknown sort %q for %s (want cpu or memory; the requested and limits sorts are for nodes)", input.Sort, opts.Kind)
+		}
 	case k8s.TopMetricsKindNodes:
 		if !canReadClusterScopedKind(ctx, "nodes", "", "list") {
 			return toJSONResult(k8s.TopMetricsResponse{
@@ -856,7 +851,11 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 				Reason: "no access to nodes (cluster-scoped resource requires explicit RBAC)",
 			})
 		}
-		opts.AllPodsVisible = scopedNamespacesForUser(ctx, nil) == nil
+		answer, err := handleTopNodes(ctx, input)
+		if err != nil {
+			return nil, nil, err
+		}
+		return toJSONResult(answer)
 	default:
 		return nil, nil, fmt.Errorf("unknown kind %q (want pods, workloads, or nodes)", input.Kind)
 	}
@@ -900,20 +899,7 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 			resp.SkippedNoMetrics, opts.Kind,
 		))
 	}
-	if len(hints) > 0 {
-		return toJSONResult(topResourcesResponseMCP{
-			TopMetricsResponse: resp,
-			NarrowHint:         strings.Join(hints, "; "),
-		})
-	}
-	return toJSONResult(resp)
-}
-
-// topResourcesResponseMCP embeds TopMetricsResponse so the JSON shape stays
-// identical except for the added narrowHint field.
-type topResourcesResponseMCP struct {
-	k8s.TopMetricsResponse
-	NarrowHint string `json:"narrowHint,omitempty"`
+	return toJSONResult(compactTopResources(resp, strings.Join(hints, "; ")))
 }
 
 func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input listResourcesInput) (*mcp.CallToolResult, any, error) {
@@ -2676,7 +2662,7 @@ func handleGetPodLogs(ctx context.Context, req *mcp.CallToolRequest, input podLo
 	// Warning and narrowing heuristics operate on the fetched stream,
 	// independently of response filtering.
 	rawLines := countLines(string(data))
-	filtered, err := aicontext.FilterLogsByPattern(string(data), input.Grep)
+	filtered, err := radarlogs.FilterLogsByPattern(string(data), input.Grep)
 	if err != nil {
 		return nil, nil, formatLogGrepError(err)
 	}
@@ -2825,7 +2811,7 @@ func countLines(s string) int {
 // podLogsResponseMCP embeds FilteredLogs so the JSON shape stays identical
 // except for stream identity, narrowing hints, and warnings.
 type podLogsResponseMCP struct {
-	aicontext.FilteredLogs
+	radarlogs.FilteredLogs
 	Container  string   `json:"container,omitempty"`
 	NarrowHint string   `json:"narrowHint,omitempty"`
 	Warnings   []string `json:"warnings,omitempty"`

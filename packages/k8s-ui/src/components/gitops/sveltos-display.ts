@@ -1,9 +1,9 @@
 import type { SveltosResourceFacts } from '../../types/sveltos'
 import { HEALTH_BADGE_COLORS } from '../../utils/badge-colors'
 import { isApiGroup } from '../resources/resource-primitives'
-import { dryRun, SVELTOS_CONFIG_GROUP } from '../resources/resource-utils-sveltos'
+import { dryRun, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '../resources/resource-utils-sveltos'
 
-export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
+export { SVELTOS_CLUSTER_GROUP } from '../resources/resource-utils-sveltos'
 
 export function isSveltosResource(kind: string, data: any, facts?: SveltosResourceFacts): boolean {
   switch (kind) {
@@ -12,6 +12,7 @@ export function isSveltosResource(kind: string, data: any, facts?: SveltosResour
       return isApiGroup(data?.apiVersion, SVELTOS_CLUSTER_GROUP)
     case 'sveltosclusters':
       return !!facts && isApiGroup(data?.apiVersion, SVELTOS_CLUSTER_GROUP)
+    case 'clusterconfigurations':
     case 'clusterreports': return isApiGroup(data?.apiVersion, SVELTOS_CONFIG_GROUP)
     case 'profiles':
     case 'clusterprofiles':
@@ -48,7 +49,8 @@ export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
   if (data.kind === 'ClusterSet' || data.kind === 'Set') {
     if (Array.isArray(selected)) text = `${selected.length}${max == null ? '' : '/' + max} selected`
   } else if (text === 'Active') {
-    text = profileDelivery(data, text, facts?.results?.rows.find(row => !row.outsideMatch)?.state)
+    const worst = facts?.results?.rows.find(row => !row.outsideMatch)?.state
+    text = worst === 'Failed' || worst === 'Dry run failed' ? worst : profileDelivery(data, text, worst)
   }
   const level = sveltosLevel(text)
   return { text, level, color: HEALTH_BADGE_COLORS[level] }

@@ -19,7 +19,7 @@ export function RadarUpgradeProvider({ children }: { children: ReactNode }) {
   // agent from the docs section that covers Helm, Argo CD and Flux installs.
   const upgradeHref = mode === 'local' && versionInfo?.releaseUrl
     ? versionInfo.releaseUrl
-    : `${IN_CLUSTER_UPGRADE_URL}#upgrading`
+    : IN_CLUSTER_UPGRADE_URL
 
   const value = useMemo<RadarUpgradeActions>(
     () => (onRequestRadarUpgrade ? { onRequestUpgrade: onRequestRadarUpgrade } : { upgradeHref }),

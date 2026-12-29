@@ -1,8 +1,7 @@
 import type { ReactNode } from 'react'
 import { Clock, Pause } from 'lucide-react'
 import { Section, PropertyList, Property, AlertBanner, ResourceLink } from '../../ui/drawer-components'
-import { cronToHuman } from '../resource-utils'
-import { TimeValue } from '../../ui/ScheduleValue'
+import { cronHint, TimeValue } from '../../ui/ScheduleValue'
 import { formatRelativeAgeTime } from '../../../utils/format'
 
 interface CronJobRendererProps {
@@ -71,7 +70,7 @@ export function CronJobRenderer({ data, onNavigate, sourceSection }: CronJobRend
       <Section title="Schedule" icon={Clock}>
         <PropertyList>
           <Property label="Schedule" value={spec.schedule} />
-          <Property label="Human" value={cronToHuman(spec.schedule ?? '')} />
+          <Property label="Human" value={cronHint(spec.schedule ?? '')} />
           <Property label="Time Zone" value={spec.timeZone ?? 'Controller local time (zone not reported)'} />
           <Property label="Suspend" value={spec.suspend ? 'Yes' : 'No'} />
           <Property label="Last Schedule" value={<TimeValue timestamp={status.lastScheduleTime} fallback="Never" />} />

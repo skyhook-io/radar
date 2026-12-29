@@ -21,10 +21,11 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 func init() {
-	registerEngineActions(registerKEDAPauseActions)
+	registerEngineActions(registerPauseActions)
 }
 
 const maxKEDARefusalLen = 300
@@ -38,19 +39,19 @@ func kedaPauseKeys(kind string) []string {
 	return []string{health.KEDAPausedAnnotation, health.KEDAPausedReplicasAnnotation}
 }
 
-// kedaPauseWrite holds the annotations to change. A nil value removes the key.
-type kedaPauseWrite map[string]*string
+// pauseWrite holds the annotations to change. A nil value removes the key.
+type pauseWrite map[string]*string
 
-type preparedKEDAPauseState struct {
+type preparedPauseState struct {
 	gvr        schema.GroupVersionResource
 	apiVersion string
 	targetUID  string
-	write      kedaPauseWrite
+	write      pauseWrite
 	// want holds every pause annotation the object should have afterwards.
 	want map[string]string
 }
 
-func registerKEDAPauseActions(e *Engine) error {
+func registerPauseActions(e *Engine) error {
 	for _, tc := range []struct {
 		id       ActionID
 		resource string
@@ -59,8 +60,12 @@ func registerKEDAPauseActions(e *Engine) error {
 		{pkgactions.ActionScaledObjectResume, "scaledobjects"},
 		{pkgactions.ActionScaledJobPause, "scaledjobs"},
 		{pkgactions.ActionScaledJobResume, "scaledjobs"},
+		{pkgactions.ActionSveltosClusterProfilePause, "clusterprofiles"},
+		{pkgactions.ActionSveltosClusterProfileResume, "clusterprofiles"},
+		{pkgactions.ActionSveltosProfilePause, "profiles"},
+		{pkgactions.ActionSveltosProfileResume, "profiles"},
 	} {
-		def, err := buildKEDAPauseAction(e, tc.id, tc.resource)
+		def, err := buildPauseAction(e, tc.id, tc.resource)
 		if err != nil {
 			return err
 		}
@@ -71,7 +76,7 @@ func registerKEDAPauseActions(e *Engine) error {
 	return nil
 }
 
-func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefinition, error) {
+func buildPauseAction(e *Engine, id ActionID, resource string) (ActionDefinition, error) {
 	def, err := e.newAction(id)
 	if err != nil {
 		return ActionDefinition{}, err
@@ -86,7 +91,8 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 			return nil, err
 		}
 		targetDesc := formatTargetDesc(def.Key.Kind, call.Target.Namespace, call.Target.Name)
-		if !live.GetDeletionTimestamp().IsZero() {
+		canFinishDeletion := def.Family == FamilySveltos && def.Key.Verb == "resume"
+		if !live.GetDeletionTimestamp().IsZero() && !canFinishDeletion {
 			return nil, ErrActionNotApplicable(targetDesc+" is terminating", nil)
 		}
 		spec, err := readOptionalMapField(live.Object, "spec")
@@ -96,6 +102,18 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 		specHash, err := canonicalSHA256(spec)
 		if err != nil {
 			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to hash target spec", err)
+		}
+
+		target := pkgactions.ResolvedTarget{
+			Namespace:  call.Target.Namespace,
+			Name:       call.Target.Name,
+			UID:        uid,
+			APIVersion: apiVersion,
+		}
+		objRef := targetObjectRef(apiVersion, def.Key.Kind, call.Target.Namespace, call.Target.Name, uid)
+		state := preparedPauseState{gvr: gvr, apiVersion: apiVersion, targetUID: uid}
+		if def.Family == FamilySveltos {
+			return prepareSveltosPause(def, live, spec, target, objRef, state, specHash), nil
 		}
 
 		var hold *int32
@@ -109,13 +127,6 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 		pause := health.KEDAPauseOf(live)
 		keys := kedaPauseKeys(def.Key.Kind)
 		write := kedaPauseWriteFor(def.Key.Verb, keys, hold, pause, annotations)
-		target := pkgactions.ResolvedTarget{
-			Namespace:  call.Target.Namespace,
-			Name:       call.Target.Name,
-			UID:        uid,
-			APIVersion: apiVersion,
-		}
-		objRef := targetObjectRef(apiVersion, def.Key.Kind, call.Target.Namespace, call.Target.Name, uid)
 		publicDeltas, digestDeltas := kedaPauseDeltas(keys, write, annotations)
 
 		// KEDA rewrites status on every poll, so the digest binds the spec and
@@ -137,6 +148,7 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 			}
 		}
 
+		state.write, state.want = write, want
 		return &PreparedAction{
 			Target:   target,
 			Summary:  kedaPauseSummary(def.Key, targetDesc, kedaTargetName(live), pause, hold, len(write) == 0),
@@ -152,14 +164,14 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 				[]pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: digestDeltas}}, inputs),
 			Noop:         len(write) == 0,
 			TargetObject: live,
-			State:        preparedKEDAPauseState{gvr: gvr, apiVersion: apiVersion, targetUID: uid, write: write, want: want},
+			State:        state,
 		}, nil
 	}
 
 	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, _ string, pres []Precondition, _ string) (*ExecuteResult, error) {
-		st := prepared.State.(preparedKEDAPauseState)
+		st := prepared.State.(preparedPauseState)
 		pre := pres[0]
-		// Both keys go in one patch: KEDA scales freely between two writes.
+		// KEDA scales freely between writes, so its two keys must change together.
 		body, err := json.Marshal(map[string]any{"metadata": map[string]any{
 			"uid":             pre.UID,
 			"resourceVersion": pre.ResourceVersion,
@@ -173,12 +185,14 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 			ctx, call.Target.Name, types.MergePatchType, body, metav1.PatchOptions{},
 		)
 		if err != nil {
-			if refusal := kedaWebhookRefusal(err); refusal != nil {
-				return nil, refusal
+			if def.Family == FamilyKEDA {
+				if refusal := kedaWebhookRefusal(err); refusal != nil {
+					return nil, refusal
+				}
 			}
 			return nil, ClassifyRVGuardedWriteError(err, targetDesc)
 		}
-		if !confirmKEDAPauseStored(updated, st) {
+		if !confirmPauseStored(updated, st) {
 			return nil, ErrDispatchUnknown("Kubernetes accepted the write for "+targetDesc+" but did not confirm the expected pause annotations", nil)
 		}
 		return &ExecuteResult{
@@ -192,8 +206,8 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 
 // kedaPauseWriteFor returns only the keys that have to change, so an empty
 // result means the object is already in the requested state.
-func kedaPauseWriteFor(verb string, keys []string, hold *int32, pause health.KEDAPause, annotations map[string]string) kedaPauseWrite {
-	want := kedaPauseWrite{}
+func kedaPauseWriteFor(verb string, keys []string, hold *int32, pause health.KEDAPause, annotations map[string]string) pauseWrite {
+	want := pauseWrite{}
 	for _, key := range keys {
 		want[key] = nil
 	}
@@ -218,7 +232,7 @@ func kedaPauseWriteFor(verb string, keys []string, hold *int32, pause health.KED
 	return want
 }
 
-func kedaPauseDeltas(keys []string, write kedaPauseWrite, annotations map[string]string) (public, digest []pkgactions.Delta) {
+func kedaPauseDeltas(keys []string, write pauseWrite, annotations map[string]string) (public, digest []pkgactions.Delta) {
 	for _, key := range keys {
 		after, changes := write[key]
 		if !changes {
@@ -385,9 +399,13 @@ func kedaWebhookRefusal(err error) *Error {
 	return ErrActionNotApplicable("KEDA refused this change: "+message, err)
 }
 
-func confirmKEDAPauseStored(updated *unstructured.Unstructured, st preparedKEDAPauseState) bool {
+func confirmPauseStored(updated *unstructured.Unstructured, st preparedPauseState) bool {
 	if updated == nil || string(updated.GetUID()) != st.targetUID {
 		return false
+	}
+	if _, ok := st.write[sveltos.PauseAnnotation]; ok {
+		_, paused := updated.GetAnnotations()[sveltos.PauseAnnotation]
+		return paused == (st.write[sveltos.PauseAnnotation] != nil)
 	}
 	return maps.Equal(kedaPauseAnnotations(updated.GetAnnotations()), st.want)
 }

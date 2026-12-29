@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // fromObject builds a candidate from a typed K8s object. Returns ok=false
@@ -67,7 +68,7 @@ func addUnstructuredContent(c *candidate, u *unstructured.Unstructured, findings
 	c.Content = contentFromUnstructured(u, kind)
 	c.clean = &cleanContent{read: func() []ContentField {
 		u := u.DeepCopy()
-		aicontext.RedactObject(u.Object)
+		redaction.RedactObject(u.Object)
 		return contentFromUnstructured(u, kind)
 	}}
 	if c.Group == trivyGroup && findings.allow() {
@@ -91,7 +92,7 @@ func contentForTyped(obj runtime.Object, kind string, redacted bool) []ContentFi
 		return nil
 	}
 	if redacted {
-		aicontext.RedactObject(m)
+		redaction.RedactObject(m)
 	}
 	if _, ok := obj.(*corev1.Event); ok {
 		return eventContent(m)

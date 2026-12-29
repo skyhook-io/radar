@@ -150,6 +150,9 @@ export interface GitOpsIssue {
   message: string
   rawMessage?: string
   refs?: GitOpsInsightRef[]
+  // Subset of refs identifying Argo CD sync hooks (PreSync or Sync-phase hooks)
+  // skipped by "Apply only" sync strategy.
+  hookRefs?: GitOpsInsightRef[]
   action?: string
   /** Optional presentation split; action always retains the complete guidance. */
   actionPrimary?: string
@@ -251,14 +254,50 @@ export type GitOpsEventType = 'Normal' | 'Warning'
 export interface GitOpsPlanItem {
   ref: GitOpsInsightRef
   phase?: string
+  // Explicit sync wave when `waveSet` is true. Because zero values may be
+  // omitted on the wire when `waveSet` is true, consumers default
+  // `waveSet ? (wave ?? 0) : undefined`.
   wave?: number
+  // True when a parseable sync wave was recorded; false/omitted means default wave.
   waveSet?: boolean
   order: number
   hook?: string
   relationship?: string
   status?: string
+  // Up to 3 earlier-phase/wave blocker refs that halted execution before this
+  // item ran (the SyncWaveBlocked issue holds the full blocker list). Absence
+  // does not guarantee execution succeeded (may be omitted or RBAC-withheld).
   blockedBy?: GitOpsInsightRef[]
   notes?: string[]
+}
+
+// Git source metadata recorded for a single-Git-source Argo CD sync entry.
+// Shared across `/api/applications/.../history` (adjacent Deploys comparison)
+// and `/api/gitops/insights/...` (arbitrary Activity comparison).
+export interface GitOpsHistoryGit {
+  // Repository URL recorded on the history entry's source.
+  repoURL: string
+  // Source path within repoURL (used by Applications → Deploys).
+  path?: string
+  // Immediately preceding retained history entry's SHA (exact ID - 1) when both
+  // syncs used the same repoURL and path (used by Applications → Deploys).
+  previousRevision?: string
+  // Current entry's history ID ONLY when `(id - 1, id)` forms a renderable
+  // adjacent pair for Applications → Deploys. Absent on ID 0 and after ID gaps
+  // even when `renderable` is true.
+  historyID?: string
+  // True when this single history entry's full 40-hex Git SHA and source
+  // settings match the current local single-source Application and can
+  // participate in an arbitrary `/sync-diff?previousSyncID=...` comparison.
+  renderable?: boolean
+}
+
+// Narrowed history entry guaranteed by GitOpsActivityInsightView when invoking
+// `renderHistoryDiff` — both `id` and `revision` are non-empty and `git.renderable` is true.
+export type GitOpsComparableHistoryItem = GitOpsHistoryItem & {
+  id: string
+  revision: string
+  git: GitOpsHistoryGit
 }
 
 export interface GitOpsHistoryItem {
@@ -272,12 +311,18 @@ export interface GitOpsHistoryItem {
   // on an event row).
   reason?: string
   revision?: string
+  // RFC3339 operation start time (`status.operationState.startedAt`) or Argo
+  // history `deployStartedAt`; absent on events and older entries.
+  startedAt?: string
   deployedAt?: string
   phase?: string
   message?: string
   rawMessage?: string
   source?: string
   initiatedBy?: string
+  // Recorded single-Git-source metadata for Argo revision rows; absent on Flux,
+  // multi-source, Helm charts, events, current operations, and older Radars.
+  git?: GitOpsHistoryGit
   // Whether an Argo CD history entry has an ID and recorded source(s), independently
   // of auto-sync, lifecycle, in-flight operations and RBAC. Absent where not
   // applicable (current-operation and Flux rows), or not supplied by Radar.

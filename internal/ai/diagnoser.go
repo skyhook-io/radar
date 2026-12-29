@@ -34,9 +34,9 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/investigationrefs"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/investigation"
 	"github.com/skyhook-io/radar/pkg/investigation/scaleverify"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // ErrNoCLI means no usable agent CLI was found on PATH — the feature stays
@@ -1087,7 +1087,7 @@ func toolArgsText(raw json.RawMessage) string {
 	if s == "" || s == "null" || s == "{}" {
 		return ""
 	}
-	args, _ := capPayload(string(aicontext.RedactToolArgs([]byte(s))))
+	args, _ := capPayload(string(redaction.RedactToolArgs([]byte(s))))
 	return args
 }
 

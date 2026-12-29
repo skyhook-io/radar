@@ -41,6 +41,7 @@ export const RADAR_FEATURES = {
   openobserveCollectorPresence: { label: 'OpenObserve collector setup hints', flag: 'openobserveCollectorPresence', flagShippedWithEndpoint: true },
   openobserveLocalSetup: { label: 'OpenObserve connections in Settings', flag: 'openobserveLocalSetup', flagShippedWithEndpoint: true },
   openobserveLinks: { label: 'Links to OpenObserve logs and traces', flag: 'openobserveLinks', flagShippedWithEndpoint: true },
+  sveltosInventory: { label: 'Sveltos installation records', flag: 'sveltosInventory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceReadCoverage: { label: 'Resource read coverage', flag: 'resourceReadCoverage', flagShippedWithEndpoint: true },
   searchCoverage: { label: 'Search coverage and object filters', flag: 'searchCoverage', flagShippedWithEndpoint: true },
   applicationEvidence: { label: 'Application evidence collection', flag: 'applicationEvidence', flagShippedWithEndpoint: true },
@@ -137,6 +138,8 @@ export const RADAR_FEATURES = {
   // Never blocks a control: without it the UI shows no impersonation status.
   constrainedImpersonation: { label: 'Constrained impersonation status notes', flag: 'constrainedImpersonation', flagShippedWithEndpoint: true },
   managedWorkloadHealth: { label: 'Managed workload health', flag: 'managedWorkloadHealth', flagShippedWithEndpoint: true },
+  managedWorkloadHealthSveltos: { label: 'Sveltos workload health reports', flag: 'managedWorkloadHealthSveltos', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  sveltosDestinations: { label: 'Sveltos registration destinations', flag: 'sveltosDestinations', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   // Never blocks a control: an older Radar keeps Delete shown, as before.
   resourceDeleteAccess: { label: 'Delete permission checks', flag: 'resourceDeleteAccess', flagShippedWithEndpoint: true },
   // A Radar with the flag answers kev=1 and carries KEV and EPSS in `intel`
@@ -148,6 +151,7 @@ export const RADAR_FEATURES = {
   // rather than fabricating 0 or hitting a 404.
   nodeAllocatedResources: { label: 'Node allocated resources', flag: 'nodeAllocatedResources', flagShippedWithEndpoint: true },
   topNodesCoverage: { label: 'Requests in the Nodes list', flag: 'topNodesCoverage', flagShippedWithEndpoint: true },
+  nodeLimits: { label: 'Limits per node', flag: 'nodeLimits', flagShippedWithEndpoint: true },
   gpuTelemetry: { label: 'GPU metrics', flag: 'gpuTelemetry', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gpuWorkspace: { label: 'GPUs workspace', flag: 'gpuWorkspace', flagShippedWithEndpoint: true },
   gpuAdvisory: { label: 'GPU efficiency advisories', flag: 'gpuAdvisory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },

@@ -219,6 +219,37 @@ it('makes room for CPU requested by hiding Conditions before Pods', () => {
   }
 })
 
+it('offers the limits columns, hidden by default, only on a Radar that reports limits', () => {
+  const limitToggles = () => {
+    act(() => { host!.querySelector<HTMLButtonElement>('button[aria-label="Configure columns"]')!.click() })
+    const found = [...document.querySelectorAll<HTMLInputElement>('[role="region"] input[type="checkbox"]')]
+      .filter(input => /(CPU|Memory) limits/.test(input.closest('label, li, div')?.textContent ?? ''))
+    return found
+  }
+  const withLimits = (nodeLimits: boolean) => render([], [node], nodes, {
+    nodeLimits,
+    topNodeMetrics: [{ name: 'n1', cpu: 1e9, memory: 0, cpuAllocatable: 4e9, memoryAllocatable: 0, cpuRequest: 3e9, memoryRequest: 0, podCount: 4, cpuLimit: 12e9, memoryLimit: 0, cpuUnlimitedPods: 2, memoryUnlimitedPods: 0 }],
+    nodePodSumCoverage: { certainty: 'exact', podCoverage: readable },
+  })
+
+  withLimits(false)
+  expect(headerKeys()).not.toContain('cpuLimits')
+  expect(limitToggles()).toHaveLength(0)
+  act(() => root!.unmount()); host!.remove(); root = undefined
+
+  withLimits(true)
+  expect(headerKeys()).not.toContain('cpuLimits')
+  expect(headerKeys()).not.toContain('memoryLimits')
+  const toggles = limitToggles()
+  expect(toggles).toHaveLength(2)
+  act(() => { toggles[0].click() })
+  expect(headerKeys()).toContain('cpuLimits')
+  expect(headerKeys().indexOf('cpuLimits')).toBe(headerKeys().indexOf('cpuRequested') + 1)
+  const cell = host!.querySelector('td[data-column-key="cpuLimits"]')!
+  expect(cell.textContent).toContain('300%')
+  expect(cell.textContent).toContain('2 no limit')
+})
+
 it('names a node problem on the Status icon for screen readers', () => {
   render([], [{ ...node, status: { conditions: [{ type: 'Ready', status: 'True' }, { type: 'DiskPressure', status: 'True' }] } }], nodes, {})
   const icon = host!.querySelector<HTMLElement>('tbody [role=img]')!
