@@ -81,6 +81,8 @@ describe('compareIssues', () => {
 
 describe('category/group label fallbacks', () => {
   it('covers both missing Secret and missing key failures in the credential Issue title', () => {
+    expect(issueTitle({ category: 'operator_condition_fail', reason: 'SveltosClusterNotReady' })).toBe('SveltosCluster is not ready')
+    expect(issueTitle({ category: 'gitops_sync_failed', reason: 'SveltosProfileFailed' })).toBe('The latest profile didn’t reach a cluster')
     expect(issueTitle({ category: 'agent_configuration', reason: 'KagentAPIKeySecretMissing' })).toBe('API key Secret or key missing')
   })
 

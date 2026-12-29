@@ -97,14 +97,23 @@ type TargetFailure struct {
 	Target  resourceid.Ref
 	Message string
 	// Another write won the race. Sveltos tries again within seconds.
-	Retrying bool
+	retrying bool
 }
 
 var deletingSummary = regexp.MustCompile(`^ClusterSummary \S+ being deleted$`)
 
+func (f TargetFailure) Name() string {
+	return f.Target.Kind + " " + f.Target.Namespace + "/" + f.Target.Name
+}
+
 // FailedTargets lists the matching clusters whose ClusterSummary Sveltos couldn't create or update.
-// Sveltos clears an entry by its full reference, so one with an outdated API version stays forever.
+// It leaves out writes that lost a race, which Sveltos repeats within seconds.
 func FailedTargets(profile *unstructured.Unstructured) []TargetFailure {
+	return slices.DeleteFunc(targetFailures(profile), func(f TargetFailure) bool { return f.retrying })
+}
+
+// Sveltos clears an entry by its full reference, so one with an outdated API version stays forever.
+func targetFailures(profile *unstructured.Unstructured) []TargetFailure {
 	status, _ := profile.Object["status"].(map[string]any)
 	failures, _ := status["failedClusters"].([]any)
 	if len(failures) == 0 {
@@ -125,14 +134,14 @@ func FailedTargets(profile *unstructured.Unstructured) []TargetFailure {
 		if !matched || target.Group == "" || version != stringField(ref, "apiVersion") || deletingSummary.MatchString(message) {
 			continue
 		}
-		out = append(out, TargetFailure{Target: target, Message: SafeControllerMessage(message), Retrying: strings.Contains(message, "the object has been modified")})
+		out = append(out, TargetFailure{Target: target, Message: SafeControllerMessage(message), retrying: strings.Contains(message, "the object has been modified")})
 	}
 	return out
 }
 
 func failedClusters(profile *unstructured.Unstructured) map[resourceid.Ref]TargetFailure {
 	out := map[resourceid.Ref]TargetFailure{}
-	for _, f := range FailedTargets(profile) {
+	for _, f := range targetFailures(profile) {
 		out[f.Target] = f
 	}
 	return out
@@ -140,7 +149,7 @@ func failedClusters(profile *unstructured.Unstructured) map[resourceid.Ref]Targe
 
 // describe explains a failed write on row. oldMode is what the cluster still runs with, or empty when Radar can't tell.
 func (f TargetFailure) describe(row *Result, profile *unstructured.Unstructured, oldMode string) {
-	if f.Retrying {
+	if f.retrying {
 		if row.State == "Delivered" || row.State == "Delivered earlier" || row.State == "Dry run" {
 			row.State, row.Reason = "Pending", "Sveltos is retrying the latest profile changes."
 		}
@@ -555,7 +564,7 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		for _, profile := range idx.byCluster[target] {
 			row := Result{Target: resourceid.NewRef(ConfigGroup, profile.GetKind(), profile.GetNamespace(), profile.GetName()), State: "Pending"}
 			failure, failed := idx.failures[profile.GetUID()][target]
-			if failed && !failure.Retrying {
+			if failed && !failure.retrying {
 				unsent(&row, profile, failure)
 			} else if out.Unavailable {
 				continue
@@ -568,7 +577,7 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 	for target := range matches {
 		row := Result{Target: target, State: "Pending", Reason: "Sveltos hasn’t recorded a result yet."}
 		_, all := loaded[""]
-		if failure, failed := failures[target]; failed && !failure.Retrying {
+		if failure, failed := failures[target]; failed && !failure.retrying {
 			unsent(&row, page, failure)
 		} else if _, allowed := loaded[target.Namespace]; !allowed && !all {
 			row.State, row.Reason = "No access", "You don’t have access to results in this namespace."

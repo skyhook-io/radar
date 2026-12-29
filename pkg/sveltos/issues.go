@@ -1,8 +1,10 @@
 package sveltos
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -26,12 +28,71 @@ func SafeControllerMessage(message string) string {
 	return message
 }
 
+func ReconciliationOnHold(u *unstructured.Unstructured, facts *ResourceFacts) bool {
+	if facts.Paused || pausedTarget(u) || u.GetDeletionTimestamp() != nil {
+		return true
+	}
+	switch facts.State {
+	case "Paused", "Suspended", "Resume requested", "Pause requested":
+		return true
+	}
+	mode, _, _ := unstructured.NestedString(u.Object, "spec", "syncMode")
+	if u.GetKind() == "ClusterSummary" {
+		mode, _, _ = unstructured.NestedString(u.Object, "spec", "clusterProfileSpec", "syncMode")
+	}
+	return mode == "DryRun"
+}
+
+const registrationGracePeriod = 15 * time.Minute
+
 func ObjectFinding(u *unstructured.Unstructured) *Finding {
 	facts := DescribeObject(u)
-	if facts == nil || facts.Paused || u.GetDeletionTimestamp() != nil {
+	if facts == nil || ReconciliationOnHold(u, facts) {
 		return nil
 	}
 	switch facts.State {
+	case "Active":
+		targets := FailedTargets(u)
+		if len(targets) == 0 {
+			return nil
+		}
+		names := make([]string, 0, 3)
+		for _, failure := range targets[:min(3, len(targets))] {
+			names = append(names, failure.Name())
+		}
+		affected := strings.Join(names, ", ")
+		if len(targets) > len(names) {
+			affected += fmt.Sprintf(" +%d more", len(targets)-len(names))
+		}
+		message := targets[0].Name() + ": " + targets[0].Message
+		if targets[0].Message == "" {
+			message = "Sveltos could not create or update the ClusterSummary for " + targets[0].Name() + "."
+		}
+		return &Finding{Reason: "SveltosProfileFailed", Message: message,
+			Cause:  "Sveltos couldn’t create or update the ClusterSummary for " + affected + ".",
+			Action: "Fix the reported error so Sveltos can create or update the ClusterSummary."}
+	case "Not ready", "Not reported":
+		if u.GetKind() != "SveltosCluster" {
+			return nil
+		}
+		created := u.GetCreationTimestamp().Time
+		if created.IsZero() || time.Since(created) < registrationGracePeriod {
+			return nil
+		}
+		status, _ := u.Object["status"].(map[string]any)
+		if facts.State == "Not reported" {
+			spec, _ := u.Object["spec"].(map[string]any)
+			if spec["pullMode"] != true || status["agentLastReportTime"] != nil {
+				return nil
+			}
+			return &Finding{Reason: "SveltosClusterNotReady", Message: "Sveltos is still waiting for this cluster to connect.",
+				Cause:  "Profile delivery is waiting for the first agent report.",
+				Action: "Check that sveltos-applier is installed on the managed cluster and can reach the management cluster."}
+		}
+		message := strings.TrimSpace("The cluster hasn’t become ready. " + SafeControllerMessage(stringField(status, "failureMessage")))
+		return &Finding{Reason: "SveltosClusterNotReady", Message: message,
+			Cause:  "Sveltos waits for the cluster to be ready before deploying profiles.",
+			Action: "Check the cluster credentials, connection and readiness checks."}
 	case "Down":
 		status, _ := u.Object["status"].(map[string]any)
 		message := stringField(status, "failureMessage")
@@ -49,10 +110,6 @@ func ObjectFinding(u *unstructured.Unstructured) *Finding {
 		return &Finding{Reason: "SveltosClusterDown", Critical: true, Message: SafeControllerMessage(message),
 			Cause: "Sveltos cannot confirm that this cluster has the requested configuration.", Action: action}
 	case "Failed", "In conflict":
-		mode, _, _ := unstructured.NestedString(u.Object, "spec", "clusterProfileSpec", "syncMode")
-		if mode == "DryRun" {
-			return nil
-		}
 		ns, _, _ := unstructured.NestedString(u.Object, "spec", "clusterNamespace")
 		name, _, _ := unstructured.NestedString(u.Object, "spec", "clusterName")
 		target := strings.TrimPrefix(ns+"/"+name, "/")
