@@ -9,13 +9,12 @@ interface BulkRestartDialogProps {
   open: boolean
   kind: 'pods' | 'jobs'
   plan: BulkRestartPlan
-  isLoading: boolean
   onClose: () => void
   onConfirm: () => void
 }
 
 /** Confirms restarting Pods (delete, and their controller replaces them) or Jobs (run again as new Jobs). */
-export function BulkRestartDialog({ open, kind, plan, isLoading, onClose, onConfirm }: BulkRestartDialogProps) {
+export function BulkRestartDialog({ open, kind, plan, onClose, onConfirm }: BulkRestartDialogProps) {
   const noun = kind === 'pods' ? 'Pod' : 'Job'
   const verb = kind === 'pods' ? 'Restart' : 'Re-run'
   const { eligible, skipped, fullyRestarted, fromCronJob } = plan
@@ -23,7 +22,7 @@ export function BulkRestartDialog({ open, kind, plan, isLoading, onClose, onConf
   const message = n === 0
     ? `None of the selected ${noun}s can be ${kind === 'pods' ? 'restarted' : 're-run'}.`
     : kind === 'pods'
-      ? 'Each Pod is deleted and its controller starts a new one. Data kept only inside a Pod is lost.'
+      ? `Each Pod is deleted and its controller starts a new one. Data kept only inside a Pod is lost.${n > 1 ? ' PodDisruptionBudgets are not checked.' : ''}`
       : `Each Job does its work again as a new Job with the same settings.${fromCronJob > 0 ? '' : ' The original stays.'}`
   const hasNotes = n === 0 || skipped.length > 0 || fullyRestarted.length > 0 || fromCronJob > 0
 
@@ -39,7 +38,6 @@ export function BulkRestartDialog({ open, kind, plan, isLoading, onClose, onConf
       confirmDisabled={n === 0}
       variant="warning"
       showWarning={false}
-      isLoading={isLoading}
       isClosable
     >
       {hasNotes && (

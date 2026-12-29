@@ -35,6 +35,7 @@ func TestRerunJobStatuses(t *testing.T) {
 		{name: "missing", path: "gone", status: finished, want: http.StatusNotFound},
 		{name: "forbidden", path: "migrate", status: finished, createErr: apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "jobs"}, "", errors.New("no")), want: http.StatusForbidden, wantCreated: true},
 		{name: "throttled", path: "migrate", status: finished, createErr: apierrors.NewTooManyRequests("slow down", 1), want: http.StatusTooManyRequests, wantCreated: true},
+		{name: "answered by a proxy", path: "migrate", status: finished, createErr: apierrors.NewGenericServerResponse(http.StatusForbidden, "post", schema.GroupResource{Group: "batch", Resource: "jobs"}, "", "<html>blocked</html>", 0, true), want: http.StatusBadGateway, wantCreated: true},
 		{name: "unknown field", path: "migrate", body: `{"name":"x"}`, status: finished, want: http.StatusBadRequest},
 		{name: "JSON null", path: "migrate", body: `null`, status: finished, want: http.StatusBadRequest},
 	} {

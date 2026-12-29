@@ -8528,9 +8528,9 @@ export function ResourcesView({
         open={tableActive && showBulkRestartConfirm}
         kind={plannedRestartKind}
         plan={bulkRestartPlan}
-        isLoading={isBulkRestarting}
         onClose={() => setShowBulkRestartConfirm(false)}
         onConfirm={() => {
+          setShowBulkRestartConfirm(false)
           onBulkRestart?.(bulkRestartPlan.eligible.map(r => ({
             kind: selectedKind.name,
             group: selectedKind.group,
@@ -8543,7 +8543,6 @@ export function ResourcesView({
               const answered = new Set([...bulkRestartPlan.eligible, ...bulkRestartPlan.skipped.map(({ resource }) => resource)].map(getResourceKey))
               for (const { uid, namespace, name } of refused ?? []) answered.delete(uid || `${namespace}/${name}`)
               setCheckedResources(current => new Set([...current].filter(key => !answered.has(key))))
-              setShowBulkRestartConfirm(false)
             },
           })
         }}

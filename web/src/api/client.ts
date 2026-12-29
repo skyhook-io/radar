@@ -5776,8 +5776,12 @@ function reportBulkRestart({ requested, failed, unconfirmed }: BulkRestartOutcom
   if (unconfirmed.length > 0) {
     // Nothing else on screen says which ones to check, so it stays until dismissed.
     showApiNotice(
-      failed.length > 0 ? partial : `Could not confirm ${unconfirmed.length} of ${things(requested)}`,
-      [...failed, "Not confirmed, check the list before trying again:", ...unconfirmed].join("\n"),
+      failed.length > 0 ? `${partial}, ${unconfirmed.length} not confirmed` : `Could not confirm ${unconfirmed.length} of ${things(requested)}`,
+      [
+        "Not confirmed, check the list before trying again:",
+        ...unconfirmed,
+        ...(failed.length > 0 ? ["Refused:", ...failed] : []),
+      ].join("\n"),
       "warning",
       { duration: 0 },
     );

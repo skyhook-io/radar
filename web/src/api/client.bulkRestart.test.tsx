@@ -73,9 +73,8 @@ it.each(['pods', 'jobs'] as const)('%s: a partial failure counts only what was a
   })
   expect(failure).toBeUndefined()
   expect(refused).toEqual(['denied'])
-  expect(text).toMatch(/Re(started|-ran) 1 of 3/)
-  expect(text).toContain('shop/denied: forbidden for you')
-  expect(text).toContain('Not confirmed, check the list before trying again:\nshop/lost (timed out)')
+  expect(text).toMatch(/Re(started|-ran) 1 of 3 (Pods|Jobs), 1 not confirmed/)
+  expect(text).toContain('Not confirmed, check the list before trying again:\nshop/lost (timed out)\nRefused:\nshop/denied: forbidden for you')
 })
 
 it.each(['pods', 'jobs'] as const)('%s: counts a request Radar never sent to the cluster as refused', async kind => {

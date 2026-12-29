@@ -392,10 +392,11 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const restartPodsMutation = useBulkRestartPods()
   const rerunJobsMutation = useBulkRerunJobs()
   const { support: jobRerunSupport } = useRadarFeature('jobRerun')
-  // Restarting a Pod is a delete, so it is offered wherever bulk delete is and
-  // the API server refuses it the same way.
+  const { support: exactDeleteSupport } = useRadarFeature('resourceDeletePreconditions')
+  // Restarting a Pod is a delete, so the API server refuses it the same way. An older
+  // Radar ignores the uid and could delete a replacement with the same name.
   const bulkRestart = selectedKind?.name === 'pods' && !selectedKind.group
-    ? restartPodsMutation
+    ? exactDeleteSupport === 'supported' ? restartPodsMutation : null
     : canRerunJobs(selectedKind, workloadWrites, jobRerunSupport === 'supported')
       ? rerunJobsMutation
       : canBulkRestartSelectedKind ? bulkRestartMutation : null

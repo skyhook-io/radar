@@ -446,6 +446,20 @@ it('keeps rows selected while a restart was running', () => {
   expect([checked('web'), checked('bare'), checked('db')]).toEqual([false, false, true])
 })
 
+it('closes the restart confirmation at once, and a late answer leaves a newer one open', () => {
+  const { render, restart } = renderBulkTable()
+  render(pods, [owned('web', 'StatefulSet'), owned('db', 'StatefulSet')])
+  act(() => required<HTMLInputElement>('input[aria-label="Select web"]').click())
+  clickButton('Restart')
+  clickButton('Restart 1 Pod', dialog())
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  act(() => required<HTMLInputElement>('input[aria-label="Select db"]').click())
+  clickButton('Restart')
+  act(() => restart.mock.calls[0][1]?.onSuccess?.([]))
+  expect(dialog().textContent).toContain('PodDisruptionBudgets are not checked.')
+  expect(dialog().textContent).toContain('Restart 2 Pods?')
+})
+
 it('offers nothing to confirm when no selected Pod would come back', () => {
   const { render } = renderBulkTable()
   render(pods, [owned('bare')])

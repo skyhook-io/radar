@@ -121,6 +121,11 @@ func (s *Server) handleRerunJob(w http.ResponseWriter, r *http.Request) {
 	result, err := k8s.RerunJobWithClient(r.Context(), namespace, name, req.UID, client)
 	if err != nil {
 		switch {
+		// A proxy answered instead of the API server, so the create may have gone
+		// through even when the status says it was refused.
+		case apierrors.IsUnexpectedServerError(err):
+			log.Printf("[job] Failed to confirm the re-run of %s/%s: %v", namespace, name, err)
+			s.writeError(w, http.StatusBadGateway, err.Error())
 		case errors.Is(err, k8score.ErrJobRerunConflict):
 			s.writeError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, k8score.ErrJobRerunUnsupported):
