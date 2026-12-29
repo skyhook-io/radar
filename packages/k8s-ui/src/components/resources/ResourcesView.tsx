@@ -646,10 +646,10 @@ const DEFAULT_COLUMNS: Column[] = [
   { key: 'age', label: 'Age', width: 'w-24' },
 ]
 
-const GATEWAY_ROUTE_STATUS_TOOLTIP = 'Controller route acceptance status; open the route to see failed Gateways or backends.'
+const GATEWAY_ROUTE_STATUS_TOOLTIP = 'Controller acceptance and reference status; open the route for rejection reasons.'
 const ACCESS_MODES_TOOLTIP = 'RWO: one node, ROX: read-only many, RWX: read-write many, RWOP: one pod.'
 const SVELTOS_CLUSTERS_TOOLTIP = 'Matching clusters Sveltos last recorded (dash if none or not yet evaluated).'
-const KYVERNO_SUBJECT_TOOLTIP = 'Target resource for this report (reports are named by resource UID).'
+const KYVERNO_SUBJECT_TOOLTIP = "Resource named in the report's scope, when provided."
 const KYVERNO_POLICY_ACTION_TOOLTIP = 'Enforce can block admission; Audit reports; Background only and Inactive skip admission.'
 const KYVERNO_RULE_TYPES_TOOLTIP = 'Rule kinds declared by this policy.'
 const KYVERNO_CLEANUP_LAST_RUN_TOOLTIP = 'Last cleanup execution time reported by Kyverno.'
@@ -658,7 +658,7 @@ const CALICO_SA_SELECTOR_TOOLTIP = 'Endpoints must match both this service-accou
 const CALICO_NS_SELECTOR_TOOLTIP = 'Adds a namespace filter to the endpoint selector (unset adds no restriction).'
 const CALICO_TIER_TOOLTIP = 'Tier precedence runs before policy Order; earlier tiers evaluate first.'
 const CALICO_TYPES_TOOLTIP = "Traffic directions governed; unmatched traffic follows the tier's default action when applicable."
-const CALICO_STAGED_ACTION_TOOLTIP = 'Preview-only staged action: Set/Learn preview, Delete stages removal, Ignore skips.'
+const CALICO_STAGED_ACTION_TOOLTIP = 'Preview only: Set (default if unset) or Learn previews rules; Delete stages removal; Ignore skips.'
 const TRAEFIK_ENTRYPOINTS_TOOLTIP = 'Entry points bound to this route (uses static defaults when unset).'
 const CAPI_OBSERVED_REPLICAS_TOOLTIP = 'Observed pool replicas reported by the provider (not a ready/desired ratio).'
 
@@ -2007,7 +2007,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   calicotiers: [
     { key: 'name', label: 'Name' },
     { key: 'order', label: 'Order', width: 'w-24', tooltip: 'Order this tier is evaluated in — lowest first. Unset runs after every ordered tier.' },
-    { key: 'defaultAction', label: 'Default Action', width: 'w-36', tooltip: 'When a policy here selects the endpoint but no rule matches: Deny or Pass.' },
+    { key: 'defaultAction', label: 'Default Action', width: 'w-36', tooltip: 'Applies when the tier covers this traffic and no rule decides its fate.' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   calicostagedkubernetesnetworkpolicies: [
@@ -2387,7 +2387,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
     { key: 'status', label: 'Status', width: 'w-32' },
     { key: 'store', label: 'Store', width: 'w-36' },
-    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'Scheduled push interval (0 stops periodic pushes; object changes or manual sync still run).' },
+    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'Push interval (0 = no periodic pushes; source Secret changes need a manual sync).' },
     { key: 'lastSync', label: 'Last Sync', width: 'w-28' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -2662,7 +2662,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   peerauthentications: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
-    { key: 'mode', label: 'mTLS Mode', width: 'w-28', tooltip: 'STRICT requires mTLS; PERMISSIVE allows plaintext; DISABLE turns it off; UNSET inherits.' },
+    { key: 'mode', label: 'mTLS Mode', width: 'w-28', tooltip: 'Declared mTLS mode (ports can override; ambient mode does not support DISABLE).' },
     { key: 'selector', label: 'Selector', width: 'w-48', tooltip: 'Workload selector (empty = namespace default, or mesh default in root namespace).' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],

@@ -936,7 +936,7 @@ export function NodeRenderer({
           title={lifecycle.delayed ? `${lifecycle.label} — taking longer than expected` : lifecycle.label}
           message={lifecycle.delayed
             ? 'Check remaining pods, disruption budgets, and controller events. Do not uncordon during removal.'
-            : 'This node is being removed; check remaining pods below.'}
+            : 'This node is being removed.'}
         >
           <div className="mt-2 space-y-2 text-xs">
             <p>{lifecycle.startedAt !== undefined ? `Marked for removal ${formatRelativeAgeTime(new Date(lifecycle.startedAt).toISOString())}.` : 'Removal start time is not reported.'}</p>
@@ -951,7 +951,7 @@ export function NodeRenderer({
                   <div className="rounded border border-amber-500/30 bg-theme-surface px-2.5 py-2 space-y-1">
                     <p className="flex items-center gap-1.5 font-medium text-warning-text">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                      Disruption budgets may block removal ({possibleBlockers.length})
+                      Disruption budgets may block removal of {pluralize(possibleBlockers.length, 'pod')}
                     </p>
                     <ul className="max-h-32 overflow-y-auto list-disc pl-4 space-y-0.5 text-theme-text-secondary">
                       {possibleBlockers.map(pod => (
