@@ -432,6 +432,10 @@ func (c *Client) getStatus(probeRelay bool) prom.Status {
 		address = ""
 	}
 	connected := address != ""
+	shown := prom.SafeAddress(address)
+	if connected && c.serviceProxy != nil {
+		shown = c.serviceProxy.target.displayAddress()
+	}
 	gkeConnected := c.gkeActiveLocked()
 	discovering := !gkeConnected && !connected && c.flightActive && c.flightGen == c.discoveryGen
 	st := prom.Status{
@@ -439,7 +443,7 @@ func (c *Client) getStatus(probeRelay bool) prom.Status {
 		Available:        connected,
 		Connected:        connected,
 		Discovering:      discovering,
-		Address:          prom.SafeAddress(address),
+		Address:          shown,
 		Service:          svc,
 		ContextName:      c.contextName,
 	}

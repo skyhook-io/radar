@@ -9,11 +9,21 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/skyhook-io/radar/pkg/prom"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	ktesting "k8s.io/client-go/testing"
+
+	"github.com/skyhook-io/radar/internal/portforward"
+	"github.com/skyhook-io/radar/pkg/prom"
 )
 
 type capturedProxyRequest struct {
@@ -139,6 +149,9 @@ func TestServiceProxyForbiddenGETNamesMissingPermission(t *testing.T) {
 	if !strings.Contains(err.Error(), "get on services/proxy") {
 		t.Fatalf("GET rules error = %q, want missing get permission named", err)
 	}
+	if isNoResponseError(err) {
+		t.Fatal("a refused GET is an answer and must not trigger rediscovery")
+	}
 }
 
 func TestServiceProxyRefusesRedirectOutsideProxyPath(t *testing.T) {
@@ -189,7 +202,7 @@ func TestServiceProxyProbeBudgetFallsBack(t *testing.T) {
 		httpClient:   &http.Client{Timeout: 2 * time.Second},
 		discoveryGen: 5,
 	}
-	endpoint, err := client.tryServiceProxy(context.Background(), []prom.Candidate{{
+	endpoint, _, err := client.tryServiceProxy(context.Background(), []prom.Candidate{{
 		Namespace: "monitoring", Name: "prometheus", Port: 9090,
 	}}, 5)
 	if err != nil {
@@ -219,7 +232,7 @@ func TestServiceProxyConnectionBecomesTheActiveTransport(t *testing.T) {
 	candidates := []prom.Candidate{{
 		Namespace: "monitoring", Name: "prometheus", Port: 9090, BasePath: "/select/0/prometheus",
 	}}
-	endpoint, err := client.connectViaServiceProxy(context.Background(), candidates, 7)
+	endpoint, _, err := client.connectViaServiceProxy(context.Background(), candidates, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +270,7 @@ func TestServiceProxyConnectionSkipsForbiddenCandidate(t *testing.T) {
 		httpClient:   &http.Client{Timeout: 2 * time.Second},
 		discoveryGen: 3,
 	}
-	endpoint, err := client.connectViaServiceProxy(context.Background(), []prom.Candidate{{
+	endpoint, _, err := client.connectViaServiceProxy(context.Background(), []prom.Candidate{{
 		Namespace: "monitoring", Name: "prometheus", Port: 9090,
 	}}, 3)
 	if err != nil {
@@ -270,5 +283,91 @@ func TestServiceProxyConnectionSkipsForbiddenCandidate(t *testing.T) {
 	defer client.mu.RUnlock()
 	if client.serviceProxy != nil || client.baseURL != "" {
 		t.Fatalf("forbidden service proxy changed connection state: proxy=%v baseURL=%q", client.serviceProxy, client.baseURL)
+	}
+}
+
+func TestDiscoverTriesServiceProxyAfterPortForward(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		forwardsOff  bool
+		refusal      string
+		wantForward  bool
+		wantInErr    string
+		wantNotInErr string
+	}{
+		{name: "denied forward, proxy answers", wantForward: true},
+		{name: "forwards turned off, proxy answers", forwardsOff: true},
+		{name: "both denied names both grants", refusal: `{"kind":"Status","code":403}`, wantForward: true, wantInErr: "needs list pods or create services/proxy"},
+		{name: "backend's own 403 is not a missing grant", refusal: `denied by auth proxy`, wantForward: true, wantInErr: "needs list pods", wantNotInErr: "services/proxy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			portforward.SetAutoDisabled(tc.forwardsOff)
+			t.Cleanup(func() { portforward.SetAutoDisabled(false) })
+
+			var forwardTried atomic.Bool
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if forwardTried.Load() != tc.wantForward {
+					t.Errorf("proxy request with forward tried = %t, want %t", forwardTried.Load(), tc.wantForward)
+				}
+				if tc.refusal != "" {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, tc.refusal)
+					return
+				}
+				proxyPromResponse(w)
+			}))
+			defer api.Close()
+
+			cs := fake.NewSimpleClientset(&corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "monitoring", Name: "prometheus-server"},
+				Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "prometheus"}, Ports: []corev1.ServicePort{{Name: "http", Port: 9090}}},
+			})
+			cs.PrependReactor("list", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
+				forwardTried.Store(true)
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New(`cannot list resource "pods"`))
+			})
+			c := &Client{
+				forwards:    portforward.NewManager(cs, &rest.Config{}, "test"),
+				k8sClient:   cs,
+				k8sConfig:   &rest.Config{Host: api.URL},
+				contextName: "test",
+				httpClient:  &http.Client{Timeout: 2 * time.Second, Transport: &countingTransport{}},
+			}
+			_, err := c.discover(context.Background(), 0)
+			if tc.wantInErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := c.GetStatus().Address; got != "monitoring/prometheus-server:9090 through the Kubernetes API" {
+					t.Errorf("status address = %q", got)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantInErr) {
+				t.Fatalf("error = %v, want %q", err, tc.wantInErr)
+			}
+			if tc.wantNotInErr != "" && strings.Contains(err.Error(), tc.wantNotInErr) {
+				t.Fatalf("error = %v, must not mention %q", err, tc.wantNotInErr)
+			}
+		})
+	}
+}
+
+func TestSwitchingToServiceProxyKeepsWorkloadScope(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { proxyPromResponse(w) }))
+	defer api.Close()
+
+	candidate := prom.Candidate{Namespace: "monitoring", Name: "prometheus", Port: 9090}
+	client := &Client{k8sConfig: &rest.Config{Host: api.URL}, httpClient: &http.Client{Timeout: 2 * time.Second}}
+	client.markConnected("http://prometheus.monitoring.svc.cluster.local:9090", "", candidate.Key(), 0)
+	if err := client.SetWorkloadMetricsScope(prom.WorkloadMetricsScope{SingleCluster: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	epoch := client.BackendEpoch()
+	if endpoint, _, err := client.connectViaServiceProxy(context.Background(), []prom.Candidate{candidate}, 0); err != nil || endpoint == nil {
+		t.Fatalf("endpoint = %v, err = %v", endpoint, err)
+	}
+	if client.workloadScope == nil || client.BackendEpoch() != epoch {
+		t.Fatalf("scope = %v, epoch %d -> %d; the same Prometheus over another route must keep both", client.workloadScope, epoch, client.BackendEpoch())
 	}
 }

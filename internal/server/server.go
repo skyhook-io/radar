@@ -6758,12 +6758,12 @@ func (s *Server) handleApplyPrometheusURL(w http.ResponseWriter, r *http.Request
 	if client != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
-		addr, _, err := client.EnsureConnected(ctx)
+		_, _, err := client.EnsureConnected(ctx)
 		if err != nil {
 			resp.Error = err.Error()
 		} else {
 			resp.Connected = true
-			resp.Address = addr
+			resp.Address = client.GetStatus().Address
 		}
 	}
 	s.writeJSON(w, resp)

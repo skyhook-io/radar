@@ -254,23 +254,33 @@ func (c *Client) discover(ctx context.Context, gen uint64) (discoveredEndpoint, 
 		return discoveredEndpoint{}, err
 	}
 
-	proxyEndpoint, proxyErr := c.tryServiceProxy(ctx, candidates, startGen)
-	if proxyErr != nil {
-		if err := ctx.Err(); err != nil {
-			logDiscoveryEnded(start, err)
-			return discoveredEndpoint{}, err
+	proxyDenied := false
+	viaServiceProxy := func() (*discoveredEndpoint, error) {
+		endpoint, denied, err := c.tryServiceProxy(ctx, candidates, startGen)
+		proxyDenied = denied
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				logDiscoveryEnded(start, ctxErr)
+				return nil, ctxErr
+			}
+			return nil, err
 		}
-		return discoveredEndpoint{}, proxyErr
+		if endpoint != nil {
+			log.Printf("[prometheus] connected via Kubernetes service proxy at %s (total %s)", endpoint.addr, took(start))
+		}
+		return endpoint, nil
 	}
-	if proxyEndpoint != nil {
-		log.Printf("[prometheus] connected via Kubernetes service proxy at %s (total %s)", proxyEndpoint.addr, took(start))
-		return *proxyEndpoint, nil
+	if c.inCluster || portforward.AutoDisabled() {
+		if endpoint, err := viaServiceProxy(); err != nil {
+			return discoveredEndpoint{}, err
+		} else if endpoint != nil {
+			return *endpoint, nil
+		}
 	}
 
-	// In-cluster, the direct Service-address probe is the whole story: pods/
-	// portforward is normally denied, so falling back to a forward here only
+	// In-cluster, no port-forward follows: pods/portforward is normally denied, so falling back to a forward here only
 	// burns ~10s per candidate on an attempt that cannot open. Fail closed on the
-	// direct pass instead of chasing a port-forward Radar can't establish.
+	// passes above instead of chasing a port-forward Radar can't establish.
 	if c.inCluster {
 		log.Printf("[prometheus] no candidate reachable via direct probe (%s); in-cluster, not attempting port-forward", took(directStart))
 		c.mu.Lock()
@@ -296,8 +306,8 @@ func (c *Client) discover(ctx context.Context, gen uint64) (discoveredEndpoint, 
 		return discoveredEndpoint{}, errPrometheusUnreachable
 	}
 
-	// The operator turned automatic port-forwarding off: the direct pass was the
-	// only lane, as in-cluster. This is a setting, not a failure, so it records
+	// The operator turned automatic port-forwarding off: the passes above were
+	// the only lanes, as in-cluster. This is a setting, not a failure, so it records
 	// nothing in the error log; the status error says what to do instead.
 	if portforward.AutoDisabled() {
 		log.Printf("[prometheus] no candidate reachable via direct probe (%s); automatic port-forwarding is turned off, not attempting port-forward", took(directStart))
@@ -373,6 +383,15 @@ func (c *Client) discover(ctx context.Context, gen uint64) (discoveredEndpoint, 
 		}
 	}
 
+	// The service proxy comes after the forwards: a user with create but not get
+	// on services/proxy can reach the endpoints Prometheus serves only over GET
+	// (rules, label values, metadata) through a forward, not through the proxy.
+	if endpoint, err := viaServiceProxy(); err != nil {
+		return discoveredEndpoint{}, err
+	} else if endpoint != nil {
+		return *endpoint, nil
+	}
+
 	c.mu.Lock()
 	c.discoveryService = nil
 	c.mu.Unlock()
@@ -387,26 +406,34 @@ func (c *Client) discover(ctx context.Context, gen uint64) (discoveredEndpoint, 
 	case lastErr == nil:
 		return discoveredEndpoint{}, errPrometheusUnreachable
 	case len(candidates) == 1 && len(denied) == 1:
-		return discoveredEndpoint{}, unreachableBecause(lastErr, "No working Prometheus endpoint found.\nCandidate %s/%s: port-forward denied (%s)", candidates[0].Namespace, candidates[0].Name, deniedGrantsPhrase(denied))
+		return discoveredEndpoint{}, unreachableBecause(lastErr, "No working Prometheus endpoint found.\nCandidate %s/%s: port-forward denied (%s)", candidates[0].Namespace, candidates[0].Name, deniedGrantsPhrase(denied, proxyDenied))
 	case len(candidates) > 1 && len(denied) == len(candidates):
-		return discoveredEndpoint{}, unreachableBecause(lastErr, "No working Prometheus endpoint found.\n%d candidates: port-forward denied (%s)", len(candidates), deniedGrantsPhrase(denied))
+		return discoveredEndpoint{}, unreachableBecause(lastErr, "No working Prometheus endpoint found.\n%d candidates: port-forward denied (%s)", len(candidates), deniedGrantsPhrase(denied, proxyDenied))
 	case len(candidates) > 1:
 		return discoveredEndpoint{}, unreachableBecause(lastErr, "No working Prometheus endpoint found.\n%d candidates did not answer through a port-forward", len(candidates))
 	}
 	return discoveredEndpoint{}, lastErr
 }
 
-func deniedGrantsPhrase(grants []string) string {
+// deniedGrantsPhrase names the grants that would let Radar in. proxyDenied adds
+// the service proxy's, which works in place of the port-forward ones.
+func deniedGrantsPhrase(grants []string, proxyDenied bool) string {
 	var named []string
 	for _, g := range grants {
 		if g != "" && !slices.Contains(named, g) {
 			named = append(named, g)
 		}
 	}
-	if len(named) == 0 {
-		return "permission denied"
+	forward := strings.Join(named, ", ")
+	switch {
+	case proxyDenied && forward != "":
+		return "needs " + forward + " or " + serviceProxyGrant
+	case proxyDenied:
+		return "needs " + serviceProxyGrant
+	case forward != "":
+		return "needs " + forward
 	}
-	return "needs " + strings.Join(named, ", ")
+	return "permission denied"
 }
 
 // logDiscoveryEnded logs a discovery that ended on a context error, telling a

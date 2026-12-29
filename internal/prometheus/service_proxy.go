@@ -2,6 +2,7 @@ package prometheus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	pathpkg "path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/prom"
@@ -20,12 +22,14 @@ import (
 const serviceProxyResponseLimit int64 = 10 << 20
 
 // A proxy probe pass is bounded like the direct pass so slow candidates
-// cannot consume the whole discovery deadline before port-forwarding runs.
+// cannot consume the whole discovery deadline.
 var serviceProxyProbeBudget = 4 * time.Second
 
 // ErrServiceProxyForbidden identifies a GET endpoint rejected by
 // services/proxy RBAC. PromQL queries use POST and need only create.
 var ErrServiceProxyForbidden = errors.New("Kubernetes service proxy denied a GET request; grant get on services/proxy for this endpoint")
+
+const serviceProxyGrant = "create services/proxy"
 
 type serviceProxyTarget struct {
 	namespace string
@@ -38,8 +42,10 @@ func (t serviceProxyTarget) address() string {
 	return "k8s-services-proxy://" + t.namespace + "/" + t.name + ":" + strconv.Itoa(t.port) + t.basePath
 }
 
-func (t serviceProxyTarget) identity() string {
-	return "services-proxy:" + t.namespace + "/" + t.name + ":" + strconv.Itoa(t.port) + t.basePath
+// displayAddress is what status shows people in place of address, which is
+// Radar's own notation.
+func (t serviceProxyTarget) displayAddress() string {
+	return t.namespace + "/" + t.name + ":" + strconv.Itoa(t.port) + t.basePath + " through the Kubernetes API"
 }
 
 func (t serviceProxyTarget) path(path string) string {
@@ -53,6 +59,8 @@ type serviceProxyClient struct {
 	target       serviceProxyTarget
 	host         string
 	roundTripper http.RoundTripper
+	// createDenied is set when Kubernetes, not the backend, refused a POST.
+	createDenied atomic.Bool
 }
 
 func newServiceProxyClient(config *rest.Config, target serviceProxyTarget) (*serviceProxyClient, error) {
@@ -158,9 +166,19 @@ func (t serviceProxyTransport) Do(ctx context.Context, method, path string, para
 		if resp.StatusCode == http.StatusForbidden && requestMethod == http.MethodGet {
 			return nil, fmt.Errorf("%w: GET %s: %v", ErrServiceProxyForbidden, path, httpErr)
 		}
+		if resp.StatusCode == http.StatusForbidden && isKubernetesStatus(data) {
+			t.proxy.createDenied.Store(true)
+		}
 		return nil, httpErr
 	}
 	return data, nil
+}
+
+func isKubernetesStatus(body []byte) bool {
+	var status struct {
+		Kind string `json:"kind"`
+	}
+	return json.Unmarshal(body, &status) == nil && status.Kind == "Status"
 }
 
 func isPromQLQueryPath(path string) bool {
@@ -174,17 +192,17 @@ func withinProxyPath(nextPath, proxyPath string) bool {
 }
 
 // tryServiceProxy gives the proxy pass its own budget. Exhausting only that
-// budget is not a discovery failure: the existing in-cluster and port-forward
-// fallbacks still run under the caller's live context.
-func (c *Client) tryServiceProxy(ctx context.Context, candidates []prom.Candidate, gen uint64) (*discoveredEndpoint, error) {
+// budget is not a discovery failure: the caller goes on to its other lanes or
+// its own error. denied reports that Kubernetes refused every candidate.
+func (c *Client) tryServiceProxy(ctx context.Context, candidates []prom.Candidate, gen uint64) (endpoint *discoveredEndpoint, denied bool, err error) {
 	proxyCtx, cancel := context.WithTimeout(ctx, serviceProxyProbeBudget)
 	defer cancel()
-	endpoint, err := c.connectViaServiceProxy(proxyCtx, candidates, gen)
+	endpoint, denied, err = c.connectViaServiceProxy(proxyCtx, candidates, gen)
 	if err != nil && ctx.Err() == nil && errors.Is(proxyCtx.Err(), context.DeadlineExceeded) {
 		log.Printf("[prometheus] service proxy probe pass exceeded %s; continuing fallback", serviceProxyProbeBudget)
-		return nil, nil
+		return nil, false, nil
 	}
-	return endpoint, err
+	return endpoint, denied, err
 }
 
 // Kubernetes authentication and impersonation headers come from the rest
@@ -195,12 +213,11 @@ func forwardableProxyHeader(name string) bool {
 }
 
 // connectViaServiceProxy probes candidates through the Kubernetes API server
-// proxy after direct reachability failed. It returns nil without error when
-// the proxy cannot reach a Prometheus, leaving the existing port-forward and
-// error-reporting paths to decide the outcome.
-func (c *Client) connectViaServiceProxy(ctx context.Context, candidates []prom.Candidate, gen uint64) (*discoveredEndpoint, error) {
+// proxy after the lanes before it failed. It returns nil without error when
+// the proxy cannot reach a Prometheus, leaving the caller to decide the outcome.
+func (c *Client) connectViaServiceProxy(ctx context.Context, candidates []prom.Candidate, gen uint64) (endpoint *discoveredEndpoint, denied bool, err error) {
 	if c.k8sConfig == nil || strings.TrimSpace(c.k8sConfig.Host) == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 	c.mu.RLock()
 	headers := copyHeaders(c.headers)
@@ -210,9 +227,10 @@ func (c *Client) connectViaServiceProxy(ctx context.Context, candidates []prom.C
 	}
 	c.mu.RUnlock()
 
+	refused := 0
 	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		target := serviceProxyTarget{
 			namespace: candidate.Namespace,
@@ -228,27 +246,30 @@ func (c *Client) connectViaServiceProxy(ctx context.Context, candidates []prom.C
 		ok, reason := prom.NewClient(proxy.transport(headers, timeout, 0)).Probe(ctx)
 		if !ok {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, false, err
+			}
+			if proxy.createDenied.Load() {
+				refused++
 			}
 			log.Printf("[prometheus] service proxy probe for %s/%s:%d rejected (%s)", candidate.Namespace, candidate.Name, candidate.Port, reason)
 			continue
 		}
 
 		c.mu.Lock()
-		connected := c.markConnectedLocked(target.address(), target.basePath, target.identity(), gen, nil)
+		connected := c.markConnectedLocked(target.address(), target.basePath, candidate.Key(), gen, nil)
 		if connected {
 			c.serviceProxy = proxy
 			c.prom = nil
 		}
 		c.mu.Unlock()
 		if !connected {
-			return nil, errDiscoverySuperseded
+			return nil, false, errDiscoverySuperseded
 		}
 		c.setDiscoveryServiceFromCandidate(candidate)
-		return &discoveredEndpoint{addr: target.address(), basePath: target.basePath}, nil
+		return &discoveredEndpoint{addr: target.address(), basePath: target.basePath}, false, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return nil, nil
+	return nil, len(candidates) > 0 && refused == len(candidates), nil
 }
