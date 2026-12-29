@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
+	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/gitops/diagnose"
 	gitopsinsights "github.com/skyhook-io/radar/pkg/gitops/insights"
 )
@@ -1477,4 +1478,472 @@ func TestApplyArgoOperationDiagnosis_CreateNamespaceAlreadySet(t *testing.T) {
 			t.Errorf("unset remote Action should offer the option: %q", d.Action)
 		}
 	})
+}
+
+func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T) {
+	now := time.Date(2026, 6, 1, 11, 30, 0, 0, time.UTC) // Monday 11:30 UTC
+	src := map[string]any{"repoURL": "https://example.test/repo", "path": "app", "targetRevision": "main"}
+	mkApp := func(syncStatus string, postApplyDrift bool) *unstructured.Unstructured {
+		status := map[string]any{
+			"controllerNamespace": "argocd",
+			"health":              map[string]any{"status": "Healthy"},
+			"sync":                map[string]any{"status": syncStatus, "revision": "rev-1", "comparedTo": map[string]any{"source": src}},
+			"reconciledAt":        now.Add(-2 * time.Minute).Format(time.RFC3339),
+		}
+		if postApplyDrift {
+			status["operationState"] = map[string]any{
+				"phase":      "Succeeded",
+				"syncResult": map[string]any{"revision": "rev-1", "source": src},
+			}
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "Application",
+			"metadata":   map[string]any{"name": "billing", "namespace": "argocd", "uid": "uid-billing"},
+			"spec": map[string]any{
+				"project":     "prod",
+				"source":      src,
+				"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "prod"},
+				"syncPolicy":  map[string]any{"automated": map[string]any{"prune": true, "selfHeal": true}},
+			},
+			"status": status,
+		}}
+	}
+	denyProj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "AppProject",
+		"metadata":   map[string]any{"name": "prod", "namespace": "argocd"},
+		"spec": map[string]any{"syncWindows": []any{map[string]any{
+			"kind": "deny", "schedule": "0 9 * * 1-5", "duration": "8h",
+			"applications": []any{"billing"}, "manualSync": false,
+			"description": "Business hours freeze",
+		}}},
+	}}
+	projects := map[string]*unstructured.Unstructured{"argocd/prod": denyProj}
+
+	t.Run("OutOfSync with sustained post-apply drift marks StuckDriftLoop ExpectedWhenVerified and emits SyncWindowBlocked", func(t *testing.T) {
+		tr := newArgoDriftTracker()
+		tr.observe(types.UID("uid-billing"), true, now.Add(-10*time.Minute))
+		got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, projects, tr, now)
+		if len(got) != 2 {
+			t.Fatalf("expected baseline ExpectedWhenVerified StuckDriftLoop + SyncWindowBlocked, got %+v", got)
+		}
+		stuck, ok1 := findDetectionReason(got, "StuckDriftLoop")
+		win, ok2 := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok1 || !ok2 {
+			t.Fatalf("missing expected rows: %+v", got)
+		}
+		if !stuck.ExpectedWhenVerified || stuck.Degraded == nil || len(stuck.RequiredReads) != 1 || stuck.RequiredReads[0].Resource != "appprojects" || !stuck.RequiredReads[0].Exact {
+			t.Fatalf("StuckDriftLoop must degrade cleanly when caller lacks AppProject RBAC: %+v", stuck)
+		}
+		if win.Severity != "warning" || win.Degraded != nil || len(win.RequiredReads) != 1 || !strings.Contains(win.Message, "17:00 UTC (2026-06-01)") || !strings.Contains(win.Cause, "drifted again") || !win.OnsetUnknown {
+			t.Fatalf("unexpected SyncWindowBlocked detection (must keep OnsetUnknown=true): %+v", win)
+		}
+	})
+
+	t.Run("confirmed StuckDriftLoop survives a newly added 24h emergency freeze", func(t *testing.T) {
+		tr := newArgoDriftTracker()
+		// Observed drifting for 10m under a readable permissive AppProject (no
+		// blocking sync window yet) → StuckDriftLoop confirmed.
+		openProj := denyProj.DeepCopy()
+		unstructured.RemoveNestedField(openProj.Object, "spec", "syncWindows")
+		tr.observe(types.UID("uid-billing"), true, now.Add(-10*time.Minute))
+		beforeFreeze := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, map[string]*unstructured.Unstructured{"argocd/prod": openProj}, tr, now)
+		if _, ok := findDetectionReason(beforeFreeze, "StuckDriftLoop"); !ok {
+			t.Fatalf("expected StuckDriftLoop before freeze: %+v", beforeFreeze)
+		}
+		if _, confirmed := tr.driftState(types.UID("uid-billing")); !confirmed {
+			t.Fatal("expected tracker to record confirmed StuckDriftLoop after definitive AutoAllowed verdict")
+		}
+
+		// Admin now adds an all-day emergency freeze covering both past and now.
+		emergencyProj := denyProj.DeepCopy()
+		_ = unstructured.SetNestedSlice(emergencyProj.Object, []any{map[string]any{
+			"kind": "deny", "schedule": "0 0 * * *", "duration": "24h", "applications": []any{"billing"}, "manualSync": false,
+		}}, "spec", "syncWindows")
+		afterFreeze := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, map[string]*unstructured.Unstructured{"argocd/prod": emergencyProj}, tr, now.Add(time.Minute))
+		stuck, ok1 := findDetectionReason(afterFreeze, "StuckDriftLoop")
+		win, ok2 := findDetectionReason(afterFreeze, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok1 || !ok2 {
+			t.Fatalf("expected both StuckDriftLoop and SyncWindowBlocked after new freeze, got %+v", afterFreeze)
+		}
+		if stuck.ExpectedWhenVerified {
+			t.Fatalf("previously confirmed StuckDriftLoop must NOT be erased by a newly added freeze: %+v", stuck)
+		}
+		if !win.OnsetUnknown {
+			t.Fatalf("SyncWindowBlocked must keep OnsetUnknown=true: %+v", win)
+		}
+	})
+
+	t.Run("unavailable or indeterminate policy does not prematurely confirm StuckDriftLoop", func(t *testing.T) {
+		tr := newArgoDriftTracker()
+		// Drift began inside the 09:00-17:00 freeze (at 11:20).
+		tr.observe(types.UID("uid-billing"), true, now.Add(-10*time.Minute))
+		// First tick runs while AppProjects informer has not synced yet (nil map).
+		_ = detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, nil, tr, now)
+		if _, confirmed := tr.driftState(types.UID("uid-billing")); confirmed {
+			t.Fatal("unavailable AppProjects cache must NOT permanently confirm StuckDriftLoop")
+		}
+		// Second tick runs while ConfigMaps informer has not synced yet (unknown globals).
+		openProj := denyProj.DeepCopy()
+		unstructured.RemoveNestedField(openProj.Object, "spec", "syncWindows")
+		_ = detectArgoAppProblemsWithProjectsAndGlobals(
+			[]*unstructured.Unstructured{mkApp("OutOfSync", true)},
+			map[string]*unstructured.Unstructured{"argocd/prod": openProj},
+			map[string]argoGlobalProjectsEntry{"argocd": {unknown: true}},
+			tr,
+			now,
+		)
+		if _, confirmed := tr.driftState(types.UID("uid-billing")); confirmed {
+			t.Fatal("indeterminate globalProjects state must NOT permanently confirm StuckDriftLoop")
+		}
+		// Once the real freeze project loads, StuckDriftLoop is properly suppressed.
+		afterLoad := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, projects, tr, now.Add(time.Minute))
+		stuck, ok := findDetectionReason(afterLoad, "StuckDriftLoop")
+		if !ok || !stuck.ExpectedWhenVerified {
+			t.Fatalf("expected freeze to suppress false StuckDriftLoop after caches warm up, got %+v", afterLoad)
+		}
+	})
+
+	t.Run("StuckDriftLoop already established before freeze stays critical alongside SyncWindowBlocked", func(t *testing.T) {
+		// Freeze starts 09:00 UTC; drift started at 08:30 UTC (auto-sync allowed through 08:35+).
+		at0930 := time.Date(2026, 6, 1, 9, 30, 0, 0, time.UTC)
+		tr := newArgoDriftTracker()
+		tr.observe(types.UID("uid-billing"), true, time.Date(2026, 6, 1, 8, 30, 0, 0, time.UTC))
+		app := mkApp("OutOfSync", true)
+		_ = unstructured.SetNestedField(app.Object, at0930.Add(-2*time.Minute).Format(time.RFC3339), "status", "reconciledAt")
+		got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{app}, projects, tr, at0930)
+		stuck, ok1 := findDetectionReason(got, "StuckDriftLoop")
+		win, ok2 := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok1 || !ok2 {
+			t.Fatalf("expected both StuckDriftLoop and SyncWindowBlocked, got %+v", got)
+		}
+		if stuck.ExpectedWhenVerified {
+			t.Fatalf("pre-freeze StuckDriftLoop must NOT be suppressed when freeze starts: %+v", stuck)
+		}
+		if win.Severity != "warning" {
+			t.Fatalf("expected SyncWindowBlocked context warning, got %+v", win)
+		}
+	})
+
+	t.Run("manual OutOfSync app under full deny emits SyncWindowBlocked and gates OutOfSyncManual", func(t *testing.T) {
+		manualApp := mkApp("OutOfSync", false)
+		unstructured.RemoveNestedField(manualApp.Object, "spec", "syncPolicy")
+		tr := newArgoDriftTracker()
+		tr.observe(types.UID("uid-billing"), true, now.Add(-25*time.Hour))
+		got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{manualApp}, projects, tr, now)
+		win, ok1 := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		manual, ok2 := findDetectionReason(got, "OutOfSyncManual")
+		if !ok1 || !ok2 {
+			t.Fatalf("expected SyncWindowBlocked and RBAC-gated OutOfSyncManual, got %+v", got)
+		}
+		if win.Severity != "warning" || !strings.Contains(win.Message, "17:00 UTC (2026-06-01)") {
+			t.Fatalf("unexpected manual SyncWindowBlocked: %+v", win)
+		}
+		if !manual.ExpectedWhenVerified || manual.Degraded == nil || len(manual.RequiredReads) != 1 {
+			t.Fatalf("OutOfSyncManual should suppress for callers authorized to read AppProject: %+v", manual)
+		}
+	})
+
+	t.Run("failed operation during full deny emits SyncWindowBlocked alongside OperationFailed", func(t *testing.T) {
+		failedApp := mkApp("OutOfSync", false)
+		_ = unstructured.SetNestedMap(failedApp.Object, map[string]any{
+			"phase":   "Failed",
+			"message": "one or more objects failed to apply",
+		}, "status", "operationState")
+		got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{failedApp}, projects, nil, now)
+		if _, ok := findDetectionReason(got, "OperationFailed"); !ok {
+			t.Fatalf("missing OperationFailed: %+v", got)
+		}
+		if _, ok := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked); !ok {
+			t.Fatalf("expected SyncWindowBlocked alongside OperationFailed: %+v", got)
+		}
+	})
+
+	t.Run("global project deny inherited from argocd-cm requires both appprojects and configmaps RBAC", func(t *testing.T) {
+		childProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"name": "prod", "namespace": "argocd", "labels": map[string]any{"env": "prod"}},
+			"spec":       map[string]any{},
+		}}
+		globalProj := denyProj.DeepCopy()
+		globalProj.SetName("global-prod")
+		rules, err := gitops.ParseArgoGlobalProjects(map[string]string{
+			"globalProjects": "- projectName: global-prod\n  labelSelector:\n    matchLabels:\n      env: prod\n",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := detectArgoAppProblemsWithProjectsAndGlobals(
+			[]*unstructured.Unstructured{mkApp("OutOfSync", false)},
+			map[string]*unstructured.Unstructured{"argocd/prod": childProj, "argocd/global-prod": globalProj},
+			map[string]argoGlobalProjectsEntry{"argocd": {rules: rules}},
+			nil,
+			now,
+		)
+		win, ok := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok {
+			t.Fatalf("expected SyncWindowBlocked from global project, got %+v", got)
+		}
+		if len(win.RequiredReads) != 2 || win.RequiredReads[0].Resource != "appprojects" || win.RequiredReads[1].Resource != "configmaps" {
+			t.Fatalf("expected exact RequiredReads for appprojects + configmaps, got %+v", win.RequiredReads)
+		}
+		// Local active full deny with argocd-cm also consulted degrades cleanly to
+		// an AppProject-only verdict without reopening time when ConfigMap read is denied.
+		gotLocal := detectArgoAppProblemsWithProjectsAndGlobals(
+			[]*unstructured.Unstructured{mkApp("OutOfSync", false)},
+			map[string]*unstructured.Unstructured{"argocd/prod": denyProj},
+			map[string]argoGlobalProjectsEntry{"argocd": {}},
+			nil,
+			now,
+		)
+		baseOut, okBase := findDetectionReason(gotLocal, "OutOfSync")
+		winLocal, okWin := findDetectionReason(gotLocal, gitopsinsights.ReasonSyncWindowBlocked)
+		if !okBase || !okWin {
+			t.Fatalf("expected OutOfSync + SyncWindowBlocked, got %+v", gotLocal)
+		}
+		if len(baseOut.RequiredReads) != 1 || baseOut.RequiredReads[0].Resource != "appprojects" {
+			t.Fatalf("base OutOfSync should suppress on appprojects read alone when local full deny settles verdict: %+v", baseOut)
+		}
+		if winLocal.Degraded == nil || len(winLocal.Degraded.RequiredReads) != 1 || winLocal.Degraded.RequiredReads[0].Resource != "appprojects" || strings.Contains(winLocal.Degraded.Message, "17:00 UTC") {
+			t.Fatalf("SyncWindowBlocked should carry AppProject-only degraded local verdict without reopening time: %+v", winLocal.Degraded)
+		}
+	})
+
+	t.Run("healthy Synced app in normal deny window emits no cluster issue", func(t *testing.T) {
+		got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("Synced", false)}, projects, nil, now)
+		if len(got) != 0 {
+			t.Fatalf("healthy Synced app in normal deny window must not emit cluster issues, got %+v", got)
+		}
+	})
+
+	t.Run("malformed matching AppProject syncWindow emits SyncWindowBlocked warning even on Synced app", func(t *testing.T) {
+		badProj := denyProj.DeepCopy()
+		_ = unstructured.SetNestedSlice(badProj.Object, []any{map[string]any{
+			"kind": "deny", "schedule": "bad-cron", "duration": "8h", "applications": []any{"billing"},
+		}}, "spec", "syncWindows")
+		got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("Synced", false)}, map[string]*unstructured.Unstructured{"argocd/prod": badProj}, nil, now)
+		win, ok := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok || win.Severity != "warning" || !strings.Contains(win.Message, "invalid sync window") {
+			t.Fatalf("expected SyncWindowBlocked warning for invalid schedule, got %+v", got)
+		}
+	})
+
+	t.Run("HealthMissing and HealthDegraded apps still surface active SyncWindowBlocked when OutOfSync", func(t *testing.T) {
+		for _, tc := range []struct {
+			health     string
+			wantReason string
+		}{
+			{"Missing", "HealthMissing"},
+			{"Degraded", "HealthDegraded"},
+		} {
+			app := mkApp("OutOfSync", false)
+			_ = unstructured.SetNestedField(app.Object, tc.health, "status", "health", "status")
+			got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{app}, projects, nil, now)
+			if _, ok := findDetectionReason(got, tc.wantReason); !ok {
+				t.Fatalf("health=%s missing %s: %+v", tc.health, tc.wantReason, got)
+			}
+			if _, ok := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked); !ok {
+				t.Fatalf("health=%s OutOfSync app must also surface SyncWindowBlocked, got %+v", tc.health, got)
+			}
+		}
+	})
+
+	t.Run("auto-only deny transitioning to full deny has no duplicate phrase and global project is named in headline", func(t *testing.T) {
+		// 11:00 UTC: auto-only deny 09:00-17:00 + stricter full deny starting 12:00.
+		childProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"name": "prod", "namespace": "argocd", "labels": map[string]any{"env": "prod"}},
+			"spec":       map[string]any{},
+		}}
+		globalProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"name": "global-freeze", "namespace": "argocd"},
+			"spec": map[string]any{"syncWindows": []any{
+				map[string]any{"kind": "deny", "schedule": "0 9 * * 1-5", "duration": "8h", "applications": []any{"billing"}, "manualSync": true},
+				map[string]any{"kind": "deny", "schedule": "0 12 * * 1-5", "duration": "2h", "applications": []any{"billing"}, "manualSync": false},
+			}},
+		}}
+		rules, err := gitops.ParseArgoGlobalProjects(map[string]string{
+			"globalProjects": "- projectName: global-freeze\n  labelSelector:\n    matchLabels:\n      env: prod\n",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := detectArgoAppProblemsWithProjectsAndGlobals(
+			[]*unstructured.Unstructured{mkApp("OutOfSync", false)},
+			map[string]*unstructured.Unstructured{"argocd/prod": childProj, "argocd/global-freeze": globalProj},
+			map[string]argoGlobalProjectsEntry{"argocd": {rules: rules}},
+			nil,
+			now,
+		)
+		win, ok := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok {
+			t.Fatalf("expected SyncWindowBlocked, got %+v", got)
+		}
+		if !strings.Contains(win.Message, `global AppProject "global-freeze"`) {
+			t.Fatalf("expected headline to name owning global project, got %q", win.Message)
+		}
+		if strings.Count(win.Message, "manual sync is allowed") != 1 {
+			t.Fatalf("expected no duplicate 'manual sync is allowed' phrase, got %q", win.Message)
+		}
+	})
+
+	t.Run("Synced app with valid local full deny and malformed inherited global window does not leak degraded warning to configmaps-denied callers", func(t *testing.T) {
+		localValidDeny := denyProj.DeepCopy()
+		localValidDeny.SetLabels(map[string]string{"env": "prod"})
+		brokenGlobal := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"name": "global-broken", "namespace": "argocd"},
+			"spec": map[string]any{"syncWindows": []any{
+				map[string]any{"kind": "deny", "schedule": "not a cron", "duration": "2h", "applications": []any{"billing"}},
+			}},
+		}}
+		rules, err := gitops.ParseArgoGlobalProjects(map[string]string{
+			"globalProjects": "- projectName: global-broken\n  labelSelector:\n    matchLabels:\n      env: prod\n",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := detectArgoAppProblemsWithProjectsAndGlobals(
+			[]*unstructured.Unstructured{mkApp("Synced", false)},
+			map[string]*unstructured.Unstructured{"argocd/prod": localValidDeny, "argocd/global-broken": brokenGlobal},
+			map[string]argoGlobalProjectsEntry{"argocd": {rules: rules}},
+			nil,
+			now,
+		)
+		win, ok := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok {
+			t.Fatalf("expected SyncWindowBlocked for full-access caller on malformed global window, got %+v", got)
+		}
+		if win.Degraded != nil {
+			t.Fatalf("Synced app with valid local full deny must NOT attach local degraded SyncWindowBlocked (would leak hidden global error): %+v", win.Degraded)
+		}
+	})
+
+	t.Run("intermediate scan between two freezes does not confirm StuckDriftLoop", func(t *testing.T) {
+		proj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"name": "prod", "namespace": "argocd"},
+			"spec": map[string]any{"syncWindows": []any{
+				map[string]any{"kind": "deny", "schedule": "0 9 * * *", "duration": "3m", "applications": []any{"billing"}},
+				map[string]any{"kind": "deny", "schedule": "5 9 * * *", "duration": "55m", "applications": []any{"billing"}},
+			}},
+		}}
+		app := mkApp("OutOfSync", true)
+		tracker := newArgoDriftTracker()
+		// Drift observed at 08:59 (before 09:00-09:03 deny).
+		t0 := time.Date(2026, 6, 1, 8, 59, 0, 0, time.UTC)
+		_ = unstructured.SetNestedField(app.Object, t0.Add(-1*time.Minute).Format(time.RFC3339), "status", "reconciledAt")
+		_ = detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{app}, map[string]*unstructured.Unstructured{"argocd/prod": proj}, tracker, t0)
+
+		// Intermediate scan at 09:04 (5m total elapsed, currently open, but interrupted by 09:00-09:03 deny):
+		// must NOT permanently lock in stuckLoopConfirmed=true!
+		tMid := time.Date(2026, 6, 1, 9, 4, 0, 0, time.UTC)
+		_ = unstructured.SetNestedField(app.Object, tMid.Add(-30*time.Second).Format(time.RFC3339), "status", "reconciledAt")
+		_ = detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{app}, map[string]*unstructured.Unstructured{"argocd/prod": proj}, tracker, tMid)
+		if _, confirmed := tracker.driftState(app.GetUID()); confirmed {
+			t.Fatal("intermediate scan at 09:04 after 09:00-09:03 freeze must not confirm StuckDriftLoop")
+		}
+
+		// Scan during the 09:05 deny must keep StuckDriftLoop ExpectedWhenVerified (suppressed).
+		tFreeze := time.Date(2026, 6, 1, 9, 6, 0, 0, time.UTC)
+		_ = unstructured.SetNestedField(app.Object, tFreeze.Add(-30*time.Second).Format(time.RFC3339), "status", "reconciledAt")
+		gotFreeze := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{app}, map[string]*unstructured.Unstructured{"argocd/prod": proj}, tracker, tFreeze)
+		stuck, ok := findDetectionReason(gotFreeze, "StuckDriftLoop")
+		if !ok || !stuck.ExpectedWhenVerified {
+			t.Fatalf("expected StuckDriftLoop to remain ExpectedWhenVerified during 09:06 freeze, got %+v", gotFreeze)
+		}
+	})
+
+	t.Run("unknown argocd-cm still gates StuckDriftLoop suppression on configmaps read", func(t *testing.T) {
+		app := mkApp("OutOfSync", true)
+		tracker := newArgoDriftTracker()
+		tracker.observe(app.GetUID(), true, now.Add(-10*time.Minute))
+		got := detectArgoAppProblemsWithProjectsAndGlobals(
+			[]*unstructured.Unstructured{app},
+			map[string]*unstructured.Unstructured{"argocd/prod": denyProj},
+			map[string]argoGlobalProjectsEntry{"argocd": {unknown: true}},
+			tracker,
+			now,
+		)
+		stuck, okStuck := findDetectionReason(got, "StuckDriftLoop")
+		win, okWin := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		if !okStuck || !okWin {
+			t.Fatalf("expected StuckDriftLoop + SyncWindowBlocked, got %+v", got)
+		}
+		if len(stuck.RequiredReads) != 2 || stuck.RequiredReads[1].Resource != "configmaps" {
+			t.Fatalf("StuckDriftLoop suppression must still require configmaps read when argocd-cm is unknown, got %+v", stuck.RequiredReads)
+		}
+		if len(win.RequiredReads) != 1 || win.RequiredReads[0].Resource != "appprojects" {
+			t.Fatalf("local-only SyncWindowBlocked should require only appprojects read, got %+v", win.RequiredReads)
+		}
+	})
+
+	t.Run("Progressing app still surfaces invalid or blocking sync window when eligible", func(t *testing.T) {
+		progApp := mkApp("OutOfSync", false)
+		_ = unstructured.SetNestedField(progApp.Object, "Progressing", "status", "health", "status")
+		got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{progApp}, projects, nil, now)
+		if _, ok := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked); !ok {
+			t.Fatalf("Progressing OutOfSync app during active deny must surface SyncWindowBlocked, got %+v", got)
+		}
+		// Synced Progressing app with a valid window emits nothing (no rollout noise).
+		progSynced := mkApp("Synced", false)
+		_ = unstructured.SetNestedField(progSynced.Object, "Progressing", "status", "health", "status")
+		if gotSynced := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{progSynced}, projects, nil, now); len(gotSynced) != 0 {
+			t.Fatalf("Synced Progressing app with valid window must emit no issues, got %+v", gotSynced)
+		}
+	})
+
+	t.Run("HealthMissing uses window-aware action with RBAC degraded fallback", func(t *testing.T) {
+		missingApp := mkApp("OutOfSync", true)
+		_ = unstructured.SetNestedField(missingApp.Object, "Missing", "status", "health", "status")
+
+		// Full deny: advises waiting for the sync window, not syncing immediately,
+		// while preserving the baseline "Sync the Application..." degraded copy.
+		gotFull := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{missingApp}, projects, nil, now)
+		hm, ok := findDetectionReason(gotFull, "HealthMissing")
+		if !ok {
+			t.Fatalf("expected HealthMissing, got %+v", gotFull)
+		}
+		if !strings.Contains(hm.Action, "blocked by an active sync window") {
+			t.Fatalf("expected window-aware full-deny HealthMissing action, got %q", hm.Action)
+		}
+		if len(hm.RequiredReads) != 1 || hm.RequiredReads[0].Resource != "appprojects" {
+			t.Fatalf("HealthMissing must gate window-aware action on appprojects RBAC, got %+v", hm.RequiredReads)
+		}
+		if hm.Degraded == nil || !strings.Contains(hm.Degraded.Action, "Sync the Application") || !hm.Degraded.KeepSubjectOnset {
+			t.Fatalf("expected baseline degraded fallback for callers denied appprojects RBAC, got %+v", hm.Degraded)
+		}
+
+		// Manual-allowed deny: notes auto-sync is paused and manual sync can recreate resources.
+		manualProj := denyProj.DeepCopy()
+		_ = unstructured.SetNestedSlice(manualProj.Object, []any{map[string]any{
+			"kind": "deny", "schedule": "0 9 * * *", "duration": "8h", "applications": []any{"billing"}, "manualSync": true,
+		}}, "spec", "syncWindows")
+		gotManual := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{missingApp}, map[string]*unstructured.Unstructured{"argocd/prod": manualProj}, nil, now)
+		hmManual, ok := findDetectionReason(gotManual, "HealthMissing")
+		if !ok || !strings.Contains(hmManual.Action, "Trigger a manual sync") {
+			t.Fatalf("expected manual-sync HealthMissing guidance, got %+v", hmManual)
+		}
+
+		// When selfHeal is off and the current revision was already applied,
+		// waiting for the window won't recreate deleted resources automatically.
+		noSelfHealApp := missingApp.DeepCopy()
+		_ = unstructured.SetNestedField(noSelfHealApp.Object, false, "spec", "syncPolicy", "automated", "selfHeal")
+		gotNoSelfHeal := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{noSelfHealApp}, map[string]*unstructured.Unstructured{"argocd/prod": manualProj}, nil, now)
+		hmNoSH, ok := findDetectionReason(gotNoSelfHeal, "HealthMissing")
+		if !ok || !strings.Contains(hmNoSH.Action, "Self-heal is off") {
+			t.Fatalf("expected self-heal-off HealthMissing guidance, got %+v", hmNoSH)
+		}
+	})
+}
+
+func detectArgoAppProblemsWithProjects(apps []*unstructured.Unstructured, appProjects map[string]*unstructured.Unstructured, tracker *argoDriftTracker, now time.Time) []Detection {
+	return detectArgoAppProblemsWithProjectsAndGlobals(apps, appProjects, nil, tracker, now)
 }

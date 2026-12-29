@@ -21,6 +21,7 @@ import (
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 type stubDiscoveryClient struct {
@@ -55,6 +56,7 @@ func filteredToolNames(t *testing.T) []string {
 			{Name: "list_vulnerabilities"},
 			{Name: "manage_rollout"},
 			{Name: "manage_gitops"},
+			{Name: "manage_sveltos"},
 		}}, nil
 	}
 	res, err := filterToolsByClusterCapabilities(next)(context.Background(), "tools/list", nil)
@@ -69,13 +71,13 @@ func filteredToolNames(t *testing.T) []string {
 }
 
 func TestFilterToolsByClusterCapabilities_CRDMatrix(t *testing.T) {
-	allFour := []string{"list_resources", "list_vulnerabilities", "manage_rollout", "manage_gitops"}
+	allTools := []string{"list_resources", "list_vulnerabilities", "manage_rollout", "manage_gitops", "manage_sveltos"}
 
 	t.Run("nil discovery fails open", func(t *testing.T) {
 		t.Cleanup(k8s.SnapshotTestConnection())
 		k8s.ResetResourceDiscovery()
-		if got := filteredToolNames(t); !slices.Equal(got, allFour) {
-			t.Fatalf("nil discovery = %v, want %v", got, allFour)
+		if got := filteredToolNames(t); !slices.Equal(got, allTools) {
+			t.Fatalf("nil discovery = %v, want %v", got, allTools)
 		}
 	})
 
@@ -127,6 +129,15 @@ func TestFilterToolsByClusterCapabilities_CRDMatrix(t *testing.T) {
 		}
 	})
 
+	for _, kind := range []string{"Profile", "ClusterProfile"} {
+		t.Run("Sveltos "+kind, func(t *testing.T) {
+			installStubDiscovery(t, []*metav1.APIResourceList{{GroupVersion: sveltos.ConfigGroup + "/v1beta1", APIResources: []metav1.APIResource{{Name: strings.ToLower(kind) + "s", Kind: kind, Namespaced: kind == "Profile"}}}}, nil)
+			want := []string{"list_resources", "manage_sveltos"}
+			if got := filteredToolNames(t); !slices.Equal(got, want) {
+				t.Fatalf("%s: got %v, want %v", kind, got, want)
+			}
+		})
+	}
 	for _, entry := range gitops.FluxKinds() {
 		t.Run("flux kind "+entry.Kind, func(t *testing.T) {
 			installStubDiscovery(t, []*metav1.APIResourceList{{
@@ -177,15 +188,15 @@ func TestFilterToolsByClusterCapabilities_CRDMatrix(t *testing.T) {
 			GroupVersion: "v1",
 			APIResources: []metav1.APIResource{{Name: "pods", Kind: "Pod", Namespaced: true}},
 		}}, context.DeadlineExceeded)
-		if got := filteredToolNames(t); !slices.Equal(got, allFour) {
-			t.Fatalf("generic error with partial rows = %v, want %v", got, allFour)
+		if got := filteredToolNames(t); !slices.Equal(got, allTools) {
+			t.Fatalf("generic error with partial rows = %v, want %v", got, allTools)
 		}
 	})
 
 	t.Run("total refresh failure fails open", func(t *testing.T) {
 		installStubDiscovery(t, nil, context.DeadlineExceeded)
-		if got := filteredToolNames(t); !slices.Equal(got, allFour) {
-			t.Fatalf("refresh failed = %v, want %v", got, allFour)
+		if got := filteredToolNames(t); !slices.Equal(got, allTools) {
+			t.Fatalf("refresh failed = %v, want %v", got, allTools)
 		}
 	})
 
@@ -248,7 +259,7 @@ func TestHTTPMCPToolsListReflectsDiscoveryAndKeepsHandlersCallable(t *testing.T)
 	}
 
 	fullNoCRDs := listNames("/mcp")
-	for _, hidden := range []string{"list_vulnerabilities", "manage_rollout", "manage_gitops"} {
+	for _, hidden := range []string{"list_vulnerabilities", "manage_rollout", "manage_gitops", "manage_sveltos"} {
 		if fullNoCRDs[hidden] {
 			t.Errorf("/mcp listed %q despite complete discovery with no CRDs", hidden)
 		}

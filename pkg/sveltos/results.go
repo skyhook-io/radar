@@ -2,11 +2,14 @@ package sveltos
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,6 +26,7 @@ type Rollout struct {
 	Waiting    int    `json:"waiting"`
 	Unreadable int    `json:"unreadable,omitempty"`
 	Message    string `json:"message,omitempty"`
+	stalled    sets.Set[resourceid.Ref]
 }
 
 type NonMatch struct {
@@ -32,12 +36,15 @@ type NonMatch struct {
 }
 
 type Results struct {
-	Resume      *ResumePreview `json:"resume,omitempty"`
-	NotMatching []NonMatch     `json:"notMatching,omitempty"`
-	MatchNotes  []string       `json:"matchNotes,omitempty"`
-	Rollout     *Rollout       `json:"rollout,omitempty"`
-	Rows        []Result       `json:"rows"`
-	Unavailable bool           `json:"unavailable,omitempty"`
+	lastApplied      time.Time
+	PartialSummaries bool            `json:"partialSummaries,omitempty"`
+	Plans            map[string]Plan `json:"plans,omitempty"`
+	Resume           *ResumePreview  `json:"resume,omitempty"`
+	NotMatching      []NonMatch      `json:"notMatching,omitempty"`
+	MatchNotes       []string        `json:"matchNotes,omitempty"`
+	Rollout          *Rollout        `json:"rollout,omitempty"`
+	Rows             []Result        `json:"rows"`
+	Unavailable      bool            `json:"unavailable,omitempty"`
 }
 
 type ManagedRelease struct {
@@ -69,21 +76,146 @@ func managedReleases(status map[string]any) []ManagedRelease {
 	})
 }
 
+type Blocker struct {
+	// Object is the contested Helm release or resource, empty for a dependency.
+	Object         string          `json:"object,omitempty"`
+	Profile        resourceid.Ref  `json:"profile"`
+	ClusterSummary *resourceid.Ref `json:"clusterSummary,omitempty"`
+}
+
 type Result struct {
-	MatchReason    string           `json:"matchReason,omitempty"`
-	RolloutNote    string           `json:"rolloutNote,omitempty"`
-	Target         resourceid.Ref   `json:"target"`
-	ClusterSummary *resourceid.Ref  `json:"clusterSummary,omitempty"`
-	SyncMode       string           `json:"syncMode,omitempty"`
-	Releases       []ManagedRelease `json:"releases,omitempty"`
-	State          string           `json:"state"`
-	Reason         string           `json:"reason,omitempty"`
-	OutsideMatch   bool             `json:"outsideMatch,omitempty"`
+	Preview          *Preview          `json:"preview,omitempty"`
+	Failures         []Failure         `json:"failures,omitempty"`
+	ConflictsOmitted int               `json:"conflictsOmitted,omitempty"`
+	Conflicts        []ReleaseConflict `json:"conflicts,omitempty"`
+	Blockers         []Blocker         `json:"blockers,omitempty"`
+	MatchReason      string            `json:"matchReason,omitempty"`
+	RolloutNote      string            `json:"rolloutNote,omitempty"`
+	Target           resourceid.Ref    `json:"target"`
+	ClusterSummary   *resourceid.Ref   `json:"clusterSummary,omitempty"`
+	SyncMode         string            `json:"syncMode,omitempty"`
+	Releases         []ManagedRelease  `json:"releases,omitempty"`
+	State            string            `json:"state"`
+	Reason           string            `json:"reason,omitempty"`
+	OutsideMatch     bool              `json:"outsideMatch,omitempty"`
+	liveSummary      bool
+	earlier          bool
+	waitingForSlot   bool
 }
 
 var clusterGroups = map[string]string{"SveltosCluster": ClusterGroup, "Cluster": "cluster.x-k8s.io"}
 
+type TargetFailure struct {
+	Target  resourceid.Ref
+	Message string
+	// Another write won the race. Sveltos tries again within seconds.
+	retrying bool
+}
+
+var deletingSummary = regexp.MustCompile(`^ClusterSummary \S+ being deleted$`)
+
+func (f TargetFailure) Name() string {
+	return f.Target.Kind + " " + f.Target.Namespace + "/" + f.Target.Name
+}
+
+// FailedTargets lists the matching clusters whose ClusterSummary Sveltos couldn't create or update.
+// It leaves out writes that lost a race, which Sveltos repeats within seconds.
+func FailedTargets(profile *unstructured.Unstructured) []TargetFailure {
+	return slices.DeleteFunc(targetFailures(profile), func(f TargetFailure) bool { return f.retrying })
+}
+
+// Sveltos clears an entry by its full reference, so one with an outdated API version stays forever.
+func targetFailures(profile *unstructured.Unstructured) []TargetFailure {
+	status, _ := profile.Object["status"].(map[string]any)
+	failures, _ := status["failedClusters"].([]any)
+	if len(failures) == 0 {
+		return nil
+	}
+	versions := map[resourceid.Ref]string{}
+	matching, _ := status["matchingClusters"].([]any)
+	for _, item := range matching {
+		ref, _ := item.(map[string]any)
+		versions[clusterRef(ref)] = stringField(ref, "apiVersion")
+	}
+	var out []TargetFailure
+	for _, item := range failures {
+		failure, _ := item.(map[string]any)
+		ref, _ := failure["clusterRef"].(map[string]any)
+		target, message := clusterRef(ref), strings.TrimSpace(stringField(failure, "failureMessage"))
+		version, matched := versions[target]
+		if !matched || target.Group == "" || version != stringField(ref, "apiVersion") || deletingSummary.MatchString(message) {
+			continue
+		}
+		out = append(out, TargetFailure{Target: target, Message: SafeControllerMessage(message), retrying: strings.Contains(message, "the object has been modified")})
+	}
+	return out
+}
+
+func failedClusters(profile *unstructured.Unstructured) map[resourceid.Ref]TargetFailure {
+	out := map[resourceid.Ref]TargetFailure{}
+	for _, f := range targetFailures(profile) {
+		out[f.Target] = f
+	}
+	return out
+}
+
+// describe explains a failed write on row. oldMode is what the cluster still runs with, or empty when Radar can't tell.
+func (f TargetFailure) describe(row *Result, profile *unstructured.Unstructured, oldMode string) {
+	if f.retrying {
+		if row.State == "Delivered" || row.State == "Dry run" {
+			row.State, row.Reason = "Pending", "Sveltos is retrying the latest profile changes."
+		}
+		return
+	}
+	mode, _, _ := unstructured.NestedString(profile.Object, "spec", "syncMode")
+	what := "This profile’s latest version didn’t reach the cluster. "
+	row.State = "Failed"
+	if mode == "DryRun" && oldMode == "DryRun" {
+		row.State = "Dry run failed"
+	} else if mode == "DryRun" && oldMode != "" {
+		what = "The switch to dry run didn’t reach the cluster, so changes can still go live. "
+	}
+	row.Reason = resultReason(what + f.Message)
+}
+
+func clusterRef(ref map[string]any) resourceid.Ref {
+	kind := stringField(ref, "kind")
+	return resourceid.NewRef(clusterGroups[kind], kind, stringField(ref, "namespace"), stringField(ref, "name"))
+}
+
+func resultReason(reason string) string {
+	reason = strings.TrimSpace(SafeControllerMessage(reason))
+	if message := []rune(reason); len(message) > 360 {
+		return string(message[:360]) + "…"
+	}
+	return reason
+}
+
+func appliedBeforeRegistration(cluster *unstructured.Unstructured, status map[string]any) bool {
+	if cluster == nil {
+		return false
+	}
+	created := cluster.GetCreationTimestamp()
+	features, _ := status["featureSummaries"].([]any)
+	if created.IsZero() || len(features) == 0 {
+		return false
+	}
+	for _, item := range features {
+		feature, _ := item.(map[string]any)
+		applied, err := time.Parse(time.RFC3339, stringField(feature, "lastAppliedTime"))
+		if err != nil || !applied.Before(created.Time) {
+			return false
+		}
+	}
+	return true
+}
+
 func clusterSet(profile *unstructured.Unstructured, path ...string) sets.Set[resourceid.Ref] {
+	refs, _ := clusterRefs(profile, path...)
+	return refs
+}
+
+func clusterRefs(profile *unstructured.Unstructured, path ...string) (sets.Set[resourceid.Ref], int) {
 	raw, _, _ := unstructured.NestedFieldNoCopy(profile.Object, path...)
 	refs, _ := raw.([]any)
 	out := sets.New[resourceid.Ref]()
@@ -96,7 +228,7 @@ func clusterSet(profile *unstructured.Unstructured, path ...string) sets.Set[res
 		}
 		out.Insert(resourceid.NewRef(clusterGroups[kind], kind, cmp.Or(ns, profile.GetNamespace()), stringField(ref, "name")))
 	}
-	return out
+	return out, len(refs)
 }
 
 // A new pass can rebuild both lists without changing the profile. Equality
@@ -133,6 +265,7 @@ func nonemptySpec(value any) any {
 
 type rolloutPass struct {
 	*Rollout
+	canStart          bool
 	updated, updating sets.Set[resourceid.Ref]
 	mode              string
 	spec              any
@@ -166,7 +299,7 @@ func activeRollout(profile *unstructured.Unstructured, matches sets.Set[resource
 	return nil
 }
 
-func (w *rolloutPass) position(target resourceid.Ref, cluster, summary *unstructured.Unstructured, row *Result) {
+func (w *rolloutPass) position(target resourceid.Ref, cluster, summary *unstructured.Unstructured, row *Result, failedSync bool) {
 	if w == nil || w.updated.Has(target) {
 		return
 	}
@@ -189,24 +322,48 @@ func (w *rolloutPass) position(target resourceid.Ref, cluster, summary *unstruct
 		}
 		return
 	}
+	// A failed write can leave an identical snapshot, but it did not acquire a new slot.
+	if failedSync {
+		w.Waiting++
+		return
+	}
 	if summary != nil {
 		snapshot, _, _ := unstructured.NestedFieldNoCopy(summary.Object, "spec", "clusterProfileSpec")
 		if w.mode == "OneTime" || snapshot != nil && reflect.DeepEqual(w.spec, nonemptySpec(snapshot)) {
 			w.Updated++
 			return
 		}
+		row.waitingForSlot = true
 		row.RolloutNote = "Waiting for its turn. This result may be from the previous version."
+		row.earlier = true
 		if row.State == "Delivered" {
 			row.State = "Delivered earlier"
 		}
 	} else {
+		row.waitingForSlot = true
 		row.Reason = strings.TrimSpace(clusterHold(target.Kind, cluster) + " Waiting for its turn.")
 	}
 	w.Waiting++
+	w.canStart = w.canStart || rolloutCandidate(cluster)
+}
+
+func rolloutCandidate(cluster *unstructured.Unstructured) bool {
+	if cluster == nil {
+		return true
+	}
+	if pausedTarget(cluster) || notReady(cluster) != "" {
+		return false
+	}
+	if cluster.GetKind() == "Cluster" {
+		return true
+	}
+	status, _ := cluster.Object["status"].(map[string]any)
+	spec, _ := cluster.Object["spec"].(map[string]any)
+	return spec["pullMode"] == true || status["connectionStatus"] != "Down"
 }
 
 func (w *rolloutPass) explain(rows []Result) {
-	if w.Waiting == 0 || w.Updating < w.Limit {
+	if !w.canStart || w.Updating < w.Limit {
 		return
 	}
 	var names []string
@@ -229,10 +386,13 @@ func (w *rolloutPass) explain(rows []Result) {
 	if len(names) != w.Updating {
 		return
 	}
+	if unread {
+		w.Message = "Radar can’t tell whether the rollout is stuck because it can’t read every updating cluster’s result."
+		return
+	}
+	w.stalled = w.updating
 	slices.Sort(names)
 	switch {
-	case unread:
-		w.Message = "Radar can’t tell whether the rollout is stuck because it can’t read every updating cluster’s result."
 	case w.mode == "DryRun":
 		w.Message = "A dry run never frees its slot, so the other clusters get no preview. Remove the update limit to preview them all."
 	case len(names) == 1:
@@ -301,8 +461,13 @@ func (r DriftReport) Preview(limit int) string {
 }
 
 func LatestDrifts(summary *unstructured.Unstructured) map[string]DriftReport {
-	features, _, _ := unstructured.NestedFieldNoCopy(summary.Object, "status", "featureSummaries")
-	items, _ := features.([]any)
+	status, _ := summary.Object["status"].(map[string]any)
+	releases, _ := status["helmReleaseSummaries"].([]any)
+	helmPending := slices.ContainsFunc(releases, func(item any) bool {
+		release, _ := item.(map[string]any)
+		return release["status"] == "Managing" && release["needsRedeploy"] == true
+	})
+	items, _ := status["featureSummaries"].([]any)
 	mode, _, _ := unstructured.NestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode")
 	reports := map[string]DriftReport{}
 	for _, item := range items {
@@ -314,7 +479,8 @@ func LatestDrifts(summary *unstructured.Unstructured) map[string]DriftReport {
 		}
 		// Sveltos clears the hash to make a feature deploy again, after drift or when another profile takes over its objects.
 		truncated, _ := history["truncated"].(bool)
-		report := DriftReport{Detected: when, Truncated: truncated, Queued: mode != "DryRun" && f["status"] == "Provisioning" && f["hash"] == nil}
+		queued := f["status"] == "Provisioning" && f["hash"] == nil || f["featureID"] == "Helm" && helmPending && !removingFeature(stringField(f, "status"))
+		report := DriftReport{Detected: when, Truncated: truncated, Queued: mode != "DryRun" && queued}
 		resources, _ := history["resources"].([]any)
 		for _, raw := range resources {
 			r, _ := raw.(map[string]any)
@@ -335,7 +501,12 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 
 func (t *Targeting) ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, loaded map[string]bool, profiles map[types.UID]*unstructured.Unstructured, clusters map[resourceid.Ref]*unstructured.Unstructured) *Results {
 	changes := newResumeChanges(page)
-	out := resultsFor(page, summaries, loaded, indexProfiles(profiles), clusters, changes)
+	idx := reverseIndex{profiles: profiles}
+	if IsManagedCluster(page) {
+		idx = indexProfiles(profiles)
+	}
+	idx.detail = true
+	out := resultsFor(page, summaries, loaded, idx, clusters, changes)
 	if changes != nil {
 		out.Resume = changes.ResumePreview
 	}
@@ -343,20 +514,23 @@ func (t *Targeting) ResultsFor(page *unstructured.Unstructured, summaries []*uns
 		t.Explain(out, page, profiles, clusters)
 	}
 	if changes != nil {
-		changes.finish(out.Rows, clusters)
+		changes.finish(out.Rows, clusters, loaded)
 	}
 	return out
 }
 
 type reverseIndex struct {
+	detail    bool
 	profiles  map[types.UID]*unstructured.Unstructured
 	byCluster map[resourceid.Ref][]*unstructured.Unstructured
 	matches   map[types.UID]sets.Set[resourceid.Ref]
 	waves     map[types.UID]*rolloutPass
+	failures  map[types.UID]map[resourceid.Ref]TargetFailure
 }
 
 func indexProfiles(profiles map[types.UID]*unstructured.Unstructured) reverseIndex {
 	idx := reverseIndex{
+		failures:  map[types.UID]map[resourceid.Ref]TargetFailure{},
 		profiles:  profiles,
 		byCluster: map[resourceid.Ref][]*unstructured.Unstructured{},
 		matches:   map[types.UID]sets.Set[resourceid.Ref]{},
@@ -364,6 +538,7 @@ func indexProfiles(profiles map[types.UID]*unstructured.Unstructured) reverseInd
 	}
 	for uid, p := range profiles {
 		matches := clusterSet(p, "status", "matchingClusters")
+		idx.failures[uid] = failedClusters(p)
 		idx.matches[uid], idx.waves[uid] = matches, activeRollout(p, matches)
 		for target := range matches {
 			idx.byCluster[target] = append(idx.byCluster[target], p)
@@ -386,17 +561,33 @@ func IsManagedCluster(page *unstructured.Unstructured) bool {
 func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, loaded map[string]bool, idx reverseIndex, clusters map[resourceid.Ref]*unstructured.Unstructured, changes *resumeChanges) *Results {
 	out := &Results{Rows: []Result{}}
 	reverse := IsManagedCluster(page)
+	var lookups []deliveryLookup
+	targets := sets.New[resourceid.Ref]()
 	pending := map[resourceid.Ref]Result{}
 
-	available := func(ns string) bool { return loaded[""] || loaded[ns] }
-	out.Unavailable = reverse && !available(page.GetNamespace())
+	coverage := summaryCoverage(loaded)
+	out.Unavailable = reverse && !coverage.available(page.GetNamespace())
 	matches := clusterSet(page, "status", "matchingClusters")
 	wave := activeRollout(page, matches)
-	if reverse && !out.Unavailable {
+	failures := failedClusters(page)
+	unsent := func(row *Result, profile *unstructured.Unstructured, failure TargetFailure) {
+		mode := ""
+		if coverage.available(failure.Target.Namespace) {
+			mode, _, _ = unstructured.NestedString(profile.Object, "spec", "syncMode")
+		}
+		failure.describe(row, profile, mode)
+	}
+	if reverse {
 		target := resourceid.NewRef(clusterGroups[page.GetKind()], page.GetKind(), page.GetNamespace(), page.GetName())
 		for _, profile := range idx.byCluster[target] {
 			row := Result{Target: resourceid.NewRef(ConfigGroup, profile.GetKind(), profile.GetNamespace(), profile.GetName()), State: "Pending"}
-			idx.waves[profile.GetUID()].position(target, page, nil, &row)
+			failure, failed := idx.failures[profile.GetUID()][target]
+			if failed && !failure.retrying {
+				unsent(&row, profile, failure)
+			} else if out.Unavailable {
+				continue
+			}
+			idx.waves[profile.GetUID()].position(target, page, nil, &row, failed)
 			row.Reason = cmp.Or(row.Reason, "Sveltos hasn’t recorded a result yet.")
 			pending[row.Target] = row
 		}
@@ -404,9 +595,11 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 	for target := range matches {
 		row := Result{Target: target, State: "Pending", Reason: "Sveltos hasn’t recorded a result yet."}
 		_, all := loaded[""]
-		if _, allowed := loaded[target.Namespace]; !allowed && !all {
+		if failure, failed := failures[target]; failed && !failure.retrying {
+			unsent(&row, page, failure)
+		} else if _, allowed := loaded[target.Namespace]; !allowed && !all {
 			row.State, row.Reason = "No access", "You don’t have access to results in this namespace."
-		} else if !available(target.Namespace) {
+		} else if !coverage.available(target.Namespace) {
 			row.State, row.Reason = "Unavailable", "Radar hasn’t loaded results for this namespace."
 		} else if hold := clusterHold(target.Kind, clusters[target]); hold != "" {
 			row.Reason = hold + " " + row.Reason
@@ -417,7 +610,7 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		spec, _ := u.Object["spec"].(map[string]any)
 		target := summaryCluster(u)
 		ns, kind := u.GetNamespace(), target.Kind
-		if ns != target.Namespace || !available(ns) || target.Name == "" || kind == "" ||
+		if ns != target.Namespace || !coverage.available(ns) || target.Name == "" || kind == "" ||
 			reverse && (kind != page.GetKind() || ns != page.GetNamespace() || target.Name != page.GetName()) {
 			continue
 		}
@@ -440,10 +633,12 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			continue
 		}
 		matched := matches.Has(target)
+		failure, failedSync := failures[target]
 		delete(pending, row.Target)
 		if reverse {
 			matched, wave = true, nil
 			if profile != nil {
+				failure, failedSync = idx.failures[profile.GetUID()][target]
 				matched, wave = idx.matches[profile.GetUID()].Has(target), idx.waves[profile.GetUID()]
 			}
 		}
@@ -461,19 +656,9 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 				row.Releases = managedReleases(status)
 			}
 		}
-		row.State = facts.State
-		reason := facts.problem.message
+		state, reason := facts.SummaryResult(u)
+		row.State = state
 		switch row.State {
-		case "Failed":
-			if mode == "DryRun" {
-				row.State = "Dry run failed"
-			}
-		case "Not reported":
-			reason = "Sveltos hasn’t reported a result for every feature yet."
-		case "Blocked":
-			reason = cmp.Or(facts.Dependencies, "Sveltos hasn’t reported what is blocking delivery.")
-		case "Paused":
-			reason = stringField(status, "suspensionReason")
 		case "Delivered", "Dry run":
 			// The page header already shows what holds the page's own object.
 			var shown string
@@ -483,18 +668,39 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			if row.State == "Dry run" {
 				break
 			}
-			if !matched || shown != "" || reason != "" {
+			var desired string
+			if profile != nil {
+				desired, _, _ = unstructured.NestedString(profile.Object, "spec", "syncMode")
+			}
+			if appliedBeforeRegistration(cluster, status) {
 				row.State = "Delivered earlier"
-			} else if mode, _, _ := unstructured.NestedString(profile.Object, "spec", "syncMode"); reverse && mode == "OneTime" {
+				reason = strings.TrimSpace("Last applied before this cluster was registered again. Check that it’s still installed. " + reason)
+			} else if !matched || shown != "" || reason != "" || desired == "DryRun" {
+				row.State = "Delivered earlier"
+			} else if reverse && desired == "OneTime" {
 				reason = "Later profile edits don’t reach this cluster."
 			}
 		}
+		row.Reason = resultReason(reason)
 		if matched {
-			wave.position(target, cluster, u, &row)
-		}
-		row.Reason = strings.TrimSpace(SafeControllerMessage(reason))
-		if message := []rune(row.Reason); len(message) > 360 {
-			row.Reason = string(message[:360]) + "…"
+			failedSync = failedSync && u.GetDeletionTimestamp() == nil
+			if !reverse && mode != "DryRun" {
+				features, _ := status["featureSummaries"].([]any)
+				for _, item := range features {
+					feature, _ := item.(map[string]any)
+					if feature["status"] == "Provisioned" {
+						applied, err := time.Parse(time.RFC3339, stringField(feature, "lastAppliedTime"))
+						if err == nil && applied.After(out.lastApplied) {
+							out.lastApplied = applied
+						}
+					}
+				}
+			}
+			row.liveSummary = mode != "DryRun" && !failedSync
+			if failedSync {
+				failure.describe(&row, profile, cmp.Or(mode, "Continuous"))
+			}
+			wave.position(target, cluster, u, &row, failedSync)
 		}
 		if row.State == "Paused" || row.State == "In progress" {
 			reports := LatestDrifts(u)
@@ -508,11 +714,41 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 				row.Reason = strings.TrimSpace("Last changed on the cluster: " + strings.Join(changes, "; ") + ". Redeploy pending. " + row.Reason)
 			}
 		}
+		saved, _ := spec["clusterProfileSpec"].(map[string]any)
+		if idx.detail && !failedSync {
+			lookup := row.State == "Blocked" || facts.problem.conflict || facts.problem.failed
+			if u.GetDeletionTimestamp() != nil {
+				delay := facts.Dependencies
+				lookup = strings.HasSuffix(delay, cleanupDelay)
+				if lookup || strings.Contains(delay, " is replacing this profile on this cluster but ") {
+					row.Reason = resultReason(strings.TrimSpace(delay + ". " + row.Reason))
+				}
+			}
+			if lookup {
+				targets.Insert(target)
+				lookups = append(lookups, deliveryLookup{row: len(out.Rows), summary: u, facts: facts, saved: saved})
+			}
+		}
+		if row.OutsideMatch {
+			if note := departureRule(profile, u, saved); note != "" {
+				if row.Reason != "" && !strings.HasSuffix(row.Reason, ".") {
+					row.Reason += "."
+				}
+				row.Reason = strings.TrimSpace(row.Reason + " " + note)
+			}
+		}
 		out.Rows = append(out.Rows, row)
+	}
+	if len(lookups) > 0 {
+		deliveries := indexDeliveries(targets, summaries, loaded, idx.profiles)
+		for _, lookup := range lookups {
+			deliveries.blockers(&out.Rows[lookup.row], lookup.summary, lookup.facts, lookup.saved)
+		}
 	}
 	for target, row := range pending {
 		if !reverse {
-			wave.position(target, clusters[target], nil, &row)
+			_, failed := failures[target]
+			wave.position(target, clusters[target], nil, &row, failed)
 		}
 		out.Rows = append(out.Rows, row)
 	}
@@ -533,6 +769,11 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 	return out
 }
 
+func (r Result) HasDeliveryProblem() bool {
+	rank, known := deliveryOrder[r.State]
+	return known && rank <= deliveryOrder["Dry run failed"]
+}
+
 var deliveryOrder = map[string]int{
 	"Failed": 1, "In conflict": 2, "Would conflict": 3, "Dry run failed": 4, "Blocked": 5,
 	"In progress": 6, "Pending": 7, "Paused": 8, "Cleaning up": 9, "Not reported": 10,
@@ -548,14 +789,59 @@ func profileOwner(summary *unstructured.Unstructured) metav1.OwnerReference {
 	return metav1.OwnerReference{}
 }
 
+// DeliveryTarget is a cluster a profile keeps delivering to, with its delivery state there and the Helm releases it manages.
+type DeliveryTarget struct {
+	State    string           `json:"state"`
+	Cluster  resourceid.Ref   `json:"cluster"`
+	Releases []ManagedRelease `json:"releases,omitempty"`
+}
+
+func deliveryTargets(page *unstructured.Unstructured, rows []Result, summaries []*unstructured.Unstructured, loaded summaryCoverage) []DeliveryTarget {
+	if mode, _, _ := unstructured.NestedString(page.Object, "spec", "syncMode"); mode == "DryRun" || page.GetDeletionTimestamp() != nil {
+		return nil
+	}
+	byRef := map[resourceid.Ref]*unstructured.Unstructured{}
+	for _, summary := range summaries {
+		byRef[resourceid.NewRef(ConfigGroup, "ClusterSummary", summary.GetNamespace(), summary.GetName())] = summary
+	}
+	var out []DeliveryTarget
+	for _, row := range rows {
+		if row.OutsideMatch || !loaded.available(row.Target.Namespace) {
+			continue
+		}
+		target := DeliveryTarget{Cluster: row.Target, State: row.State}
+		if row.ClusterSummary != nil {
+			summary := byRef[*row.ClusterSummary]
+			mode, _, _ := unstructured.NestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode")
+			if mode == "DryRun" || summary.GetDeletionTimestamp() != nil {
+				continue
+			}
+			if status, _ := summary.Object["status"].(map[string]any); !removingFeature(DescribeObject(summary).Features["Helm"]) {
+				target.Releases = managedReleases(status)
+			}
+		}
+		out = append(out, target)
+	}
+	return out
+}
+
 // DeliveryRollup is what a list row shows of its results. Counts covers current matches.
 // Partial marks a cluster whose profiles or results weren't all readable. A profile counts its unreadable clusters instead.
 type DeliveryRollup struct {
-	State   string         `json:"state"`
-	Worst   string         `json:"worst"`
-	Reason  string         `json:"reason,omitempty"`
-	Counts  map[string]int `json:"counts"`
-	Partial bool           `json:"partial,omitempty"`
+	LastApplied      string          `json:"lastApplied,omitempty"`
+	State            string          `json:"state"`
+	Worst            string          `json:"worst"`
+	Reason           string          `json:"reason,omitempty"`
+	Counts           map[string]int  `json:"counts"`
+	Partial          bool            `json:"partial,omitempty"`
+	Target           *resourceid.Ref `json:"target,omitempty"`
+	TargetState      string          `json:"targetState,omitempty"`
+	Multiple         bool            `json:"multiple,omitempty"`
+	PreviousResult   bool            `json:"previousResult,omitempty"`
+	SuspensionReason string          `json:"suspensionReason,omitempty"`
+	RolloutStuck     bool            `json:"rolloutStuck,omitempty"`
+	// Targets is set only on request: it grows with every cluster.
+	Targets []DeliveryTarget `json:"targets,omitempty"`
 }
 
 func ClusterRollups(pages, summaries []*unstructured.Unstructured, loaded map[string]bool, profiles map[types.UID]*unstructured.Unstructured, read ReadCoverage) map[types.UID]DeliveryRollup {
@@ -569,23 +855,12 @@ func ClusterRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 	for _, page := range pages {
 		target := resourceid.NewRef(clusterGroups[page.GetKind()], page.GetKind(), page.GetNamespace(), page.GetName())
 		results := resultsFor(page, byCluster[target], loaded, idx, nil, nil)
-		entry := DeliveryRollup{}
+		entry, _ := results.rollup()
 		if facts := DescribeObject(page); facts != nil {
 			entry.State = facts.State
 		}
-		entry.Counts, entry.Worst = results.Rollup()
-		for _, row := range results.Rows {
-			if row.OutsideMatch {
-				continue
-			}
-			switch row.State {
-			case "Failed", "In conflict", "Would conflict", "Dry run failed", "Blocked":
-				entry.Reason = row.Reason
-			}
-			break
-		}
 		if results.Unavailable {
-			entry.Worst, entry.Partial = "Unavailable", true
+			entry.Worst, entry.Partial = cmp.Or(entry.Worst, "Unavailable"), true
 		} else if !read.allProfiles(page.GetNamespace()) {
 			entry.Worst, entry.Partial = cmp.Or(entry.Worst, "No access"), true
 		}
@@ -594,8 +869,12 @@ func ClusterRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 	return out
 }
 
+// Radar Hub reads at most 4 MiB of a list, and the profiles need part of that. Past this size the list leaves all targets out.
+const maxDeliveryTargetBytes = 3 << 19
+
 // ProfileRollups takes the same authorized reads as ResultsFor.
-func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[string]bool, clusters map[resourceid.Ref]*unstructured.Unstructured) map[types.UID]DeliveryRollup {
+func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[string]bool, clusters map[resourceid.Ref]*unstructured.Unstructured, targets bool) map[types.UID]DeliveryRollup {
+	targetBytes := 0
 	byOwner := map[types.UID][]*unstructured.Unstructured{}
 	for _, summary := range summaries {
 		uid := profileOwner(summary).UID
@@ -603,21 +882,83 @@ func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 	}
 	out := make(map[types.UID]DeliveryRollup, len(pages))
 	for _, page := range pages {
-		entry := DeliveryRollup{State: DescribeObject(page).State}
-		entry.Counts, entry.Worst = resultsFor(page, byOwner[page.GetUID()], loaded, reverseIndex{}, clusters, nil).Rollup()
+		results := resultsFor(page, byOwner[page.GetUID()], loaded, reverseIndex{}, clusters, nil)
+		entry, problem := results.rollup()
+		entry.State = DescribeObject(page).State
+		if !results.lastApplied.IsZero() {
+			entry.LastApplied = results.lastApplied.UTC().Format(time.RFC3339Nano)
+		}
+		if targets && targetBytes <= maxDeliveryTargetBytes {
+			entry.Targets = deliveryTargets(page, results.Rows, byOwner[page.GetUID()], loaded)
+			encoded, _ := json.Marshal(entry.Targets)
+			targetBytes += len(encoded)
+		}
+		if entry.State == "Suspended" {
+			status, _ := page.Object["status"].(map[string]any)
+			entry.SuspensionReason = resultReason(stringField(status, "suspensionReason"))
+		}
+		if problem != nil {
+			entry.Target = &problem.Target
+			entry.TargetState = problem.State
+			mode, _, _ := unstructured.NestedString(page.Object, "spec", "syncMode")
+			entry.PreviousResult = entry.State == "Paused" || entry.State == "Suspended" || (mode == "DryRun" && problem.liveSummary) || problem.earlier
+		}
+		entry.State = DescribeForDisplay(page).State
 		out[page.GetUID()] = entry
+	}
+	if targetBytes > maxDeliveryTargetBytes {
+		for uid, entry := range out {
+			entry.Targets = nil
+			out[uid] = entry
+		}
 	}
 	return out
 }
 
 func (r *Results) Rollup() (map[string]int, string) {
-	counts := map[string]int{}
-	var worst string
-	for _, row := range r.Rows {
-		if !row.OutsideMatch {
-			worst = cmp.Or(worst, row.State)
-			counts[row.State]++
+	entry, _ := r.rollup()
+	return entry.Counts, entry.Worst
+}
+
+func (r *Results) rollup() (DeliveryRollup, *Result) {
+	entry := DeliveryRollup{Counts: map[string]int{}}
+	var problem *Result
+	entry.RolloutStuck = r.Rollout != nil && len(r.Rollout.stalled) > 0
+	for i := range r.Rows {
+		row := &r.Rows[i]
+		if row.OutsideMatch {
+			continue
+		}
+		entry.Counts[row.State]++
+		entry.Worst = cmp.Or(entry.Worst, row.State)
+		switch row.State {
+		case "Paused":
+			if !entry.RolloutStuck {
+				continue
+			}
+			fallthrough
+		case "Failed", "In conflict", "Would conflict", "Dry run failed", "Blocked":
+			if entry.RolloutStuck && !r.Rollout.stalled.Has(row.Target) {
+				continue
+			}
+			entry.Multiple = entry.Multiple || problem != nil && row.Target != problem.Target
+			if problem == nil || problem.earlier && !row.earlier {
+				problem = row
+				entry.Reason = row.Reason
+			}
 		}
 	}
-	return counts, worst
+	return entry, problem
+}
+
+func SummaryRefs(u *unstructured.Unstructured) (profile, cluster resourceid.Ref) {
+	owner := profileOwner(u)
+	if owner.Name != "" {
+		ns := u.GetNamespace()
+		if owner.Kind == "ClusterProfile" {
+			ns = ""
+		}
+		profile = resourceid.NewRef(ConfigGroup, owner.Kind, ns, owner.Name)
+	}
+	return profile, summaryCluster(u)
 }

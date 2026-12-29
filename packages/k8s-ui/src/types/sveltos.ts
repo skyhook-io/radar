@@ -1,10 +1,17 @@
 import type { ResourceRef } from './core'
 
 export interface SveltosDeliveryRollup {
+  lastApplied?: string
   state: string
   /** A cluster whose profiles or results weren't all readable. */
   partial?: boolean
   worst: string
+  target?: ResourceRef
+  targetState?: string
+  multiple?: boolean
+  previousResult?: boolean
+  suspensionReason?: string
+  rolloutStuck?: boolean
   reason?: string
   counts: Record<string, number>
 }
@@ -38,8 +45,57 @@ export interface SveltosResumePreview {
   truncated?: boolean
 }
 
+export interface SveltosPlan {
+  counts: Record<string, number>
+  releases?: Record<string, number>
+  objects?: {
+    source: string
+    action: string
+    group?: string
+    kind: string
+    namespace?: string
+    name: string
+    chartVersion?: string
+  }[]
+}
+
 export interface SveltosResourceFacts {
+  classification?: {
+    labels?: {
+      key: string
+      current?: string
+      owner?: ResourceRef
+      expected?: string
+      requests?: { classifier: ResourceRef; value: string }[]
+    }[]
+    clusters?: {
+      cluster: ResourceRef
+      verifiedLabels?: number
+      unchecked?: boolean
+      state: string
+      reason?: string
+      labels?: { key: string; current?: string; requested?: string; state: string; holder?: ResourceRef }[]
+    }[]
+    reportsIncomplete?: boolean
+    ownersIncomplete?: boolean
+    clustersIncomplete?: boolean
+    omittedClusters?: number
+    omittedLabels?: number
+    failure?: string
+  }
+  selection?: {
+    limitReason?: string
+    blocker?: string
+    clusters?: { cluster: ResourceRef; state: string; reason: string }[]
+    profiles?: ResourceRef[]
+    clustersIncomplete?: boolean
+    profilesIncomplete?: boolean
+    omittedClusters?: number
+    omittedProfiles?: number
+  }
   results?: {
+    partialSummaries?: boolean
+    plans?: Record<string, SveltosPlan>
     resume?: SveltosResumePreview
     rows: SveltosResult[]
     matchNotes?: string[]
@@ -58,9 +114,11 @@ export interface SveltosResourceFacts {
 export type SveltosMatch = Partial<SveltosResult> & Pick<SveltosResult, 'target'>
 
 export interface SveltosResult {
+  preview?: { previousMode?: boolean; pullUpgrade?: boolean; oldest?: string; newest?: string; state?: string; report?: string; plan?: string }
   matchReason?: string
   rolloutNote?: string
   target: ResourceRef
+  blockers?: { object?: string; profile: ResourceRef; clusterSummary?: ResourceRef }[]
   clusterSummary?: ResourceRef
   syncMode?: string
   releases?: { namespace: string; name: string }[]

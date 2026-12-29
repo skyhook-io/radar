@@ -5,8 +5,16 @@ import { dryRun, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '../resource
 
 export { SVELTOS_CLUSTER_GROUP } from '../resources/resource-utils-sveltos'
 
+export function nextWindowChange({ kind, spec, status }: any) {
+  if (kind !== 'SveltosCluster' || !spec?.activeWindow) return
+  const next = new Date(spec.paused ? status?.nextUnpause : status?.nextPause)
+  if (next.getTime() > Date.now()) return next.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+}
+
 export function isSveltosResource(kind: string, data: any, facts?: SveltosResourceFacts): boolean {
   switch (kind) {
+    case 'classifiers':
+    case 'managementclusterclassifiers':
     case 'sets':
     case 'clustersets':
       return isApiGroup(data?.apiVersion, SVELTOS_CLUSTER_GROUP)
@@ -38,6 +46,11 @@ export function profileDelivery(data: any, state: string, worst?: string) {
 }
 
 export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
+  if (data.kind === 'Classifier' || data.kind === 'ManagementClusterClassifier') {
+    return data.kind === 'ManagementClusterClassifier' && data.status?.failureMessage
+      ? { text: 'Failed', level: 'unhealthy', color: HEALTH_BADGE_COLORS.unhealthy }
+      : null
+  }
   const selected = data.status?.selectedClusterRefs
   const max = data.spec?.maxReplicas
   let text = facts?.state ?? 'Not reported'
@@ -47,9 +60,12 @@ export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
     return { text: state, level, color: HEALTH_BADGE_COLORS[level] }
   }
   if (data.kind === 'ClusterSet' || data.kind === 'Set') {
-    if (Array.isArray(selected)) text = `${selected.length}${max == null ? '' : '/' + max} selected`
+    if (facts?.selection) text = `${selected?.length ?? 0}/${max ?? 0} selected`
+    else if (!max) text = selected?.length ? 'Limit now zero' : 'Selects no clusters'
+    else if (Array.isArray(selected)) text = `${selected.length}/${max} selected`
   } else if (text === 'Active') {
-    text = profileDelivery(data, text, facts?.results?.rows.find(row => !row.outsideMatch)?.state)
+    const worst = facts?.results?.rows.find(row => !row.outsideMatch)?.state
+    text = worst === 'Failed' || worst === 'Dry run failed' ? worst : profileDelivery(data, text, worst)
   }
   const level = sveltosLevel(text)
   return { text, level, color: HEALTH_BADGE_COLORS[level] }

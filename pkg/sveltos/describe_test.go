@@ -2,6 +2,7 @@ package sveltos
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -99,5 +100,44 @@ func TestPausedFailure(t *testing.T) {
 	}
 	if facts := DescribeObject(u); !facts.Paused || facts.State != "Failed" {
 		t.Fatalf("%+v", facts)
+	}
+}
+
+func TestSummaryDeliveryEvidence(t *testing.T) {
+	for _, tc := range []struct{ status, state, reason string }{
+		{`{"dependencies":"Waiting for storage"}`, "Blocked", "Waiting for storage"},
+		{`{"reconciliationSuspended":true,"suspensionReason":"maintenance"}`, "Paused", "maintenance"},
+		{`{"featureSummaries":[{"featureID":"Helm","status":"Failed","failureMessage":"invalid chart"}]}`, "Dry run failed", "Helm: invalid chart"},
+	} {
+		u := targetingObject(t, ConfigGroup, "ClusterSummary", "app", `{"spec":{"clusterProfileSpec":{"syncMode":"DryRun"}},"status":`+tc.status+`}`)
+		state, reason := DescribeObject(u).SummaryResult(u)
+		if state != tc.state || reason != tc.reason {
+			t.Errorf("%s: %s %s", tc.status, state, reason)
+		}
+	}
+	u := targetingObject(t, ConfigGroup, "ClusterSummary", "app", `{}`)
+	conflict := targetingObject(t, ConfigGroup, "ClusterSummary", "rival", `{"status":{"featureSummaries":[{"featureID":"Helm","status":"FailedNonRetriable","failureMessage":"cannot manage chart app/app. ClusterSummary base owns it."}],"helmReleaseSummaries":[{"releaseNamespace":"app","releaseName":"app","status":"Conflict","conflictMessage":"ClusterSummary base owns it"}]}}`)
+	_, headline := DescribeObject(conflict).SummaryResult(conflict)
+	detail := Result{Reason: headline}
+	detail.ExplainFailures(conflict)
+	long := targetingObject(t, ConfigGroup, "ClusterSummary", "app", `{"status":{"featureSummaries":[{"featureID":"Helm","status":"Failed","failureMessage":"`+strings.Repeat("x", 500)+`"}]}}`)
+	_, reason := DescribeObject(long).SummaryResult(long)
+	result := Result{Reason: reason}
+	result.ExplainFailures(long)
+	if !strings.HasSuffix(reason, "…") || result.Reason != "" || len(result.Failures) != 1 {
+		t.Fatal(reason, result)
+	}
+	if headline == "" || detail.Reason != "" || len(detail.Failures) != 1 || !strings.Contains(detail.Failures[0].Message, headline) {
+		t.Fatal(headline, detail)
+	}
+	releases := []any{}
+	for range 50 {
+		releases = append(releases, map[string]any{"status": "Conflict", "releaseName": "app"})
+	}
+	u.Object["status"] = map[string]any{"helmReleaseSummaries": releases}
+	row := Result{}
+	row.ExplainFailures(u)
+	if len(row.Conflicts) != 10 || row.ConflictsOmitted != 40 {
+		t.Fatal(row)
 	}
 }

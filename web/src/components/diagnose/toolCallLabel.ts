@@ -85,6 +85,7 @@ export function describeToolCall(tool: string, args?: string): string {
     case "manage_rollout":
     case "manage_node":
     case "manage_gitops":
+    case "manage_sveltos":
     case "manage_cronjob":
       return target
         ? `Changing ${kind ?? "resource"} ${target}`

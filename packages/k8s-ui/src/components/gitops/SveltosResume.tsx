@@ -1,3 +1,4 @@
+import { controllerText } from './sveltos-source'
 import type { SveltosPendingChange, SveltosResumePreview } from '../../types/sveltos'
 
 const fields: Record<string, string> = {
@@ -19,7 +20,7 @@ const reasons: Record<string, string> = {
 }
 
 export function formatPendingFeature(feature: Pick<SveltosPendingChange, 'reason' | 'message'>) {
-  return [reasons[feature.reason], feature.message].filter(Boolean).join(' · ')
+  return controllerText([reasons[feature.reason], feature.message].filter(Boolean).join(' · '))
 }
 
 export function formatPendingItem(item: Pick<SveltosPendingChange, 'change' | 'kind' | 'namespace' | 'name' | 'detail' | 'required'>) {
@@ -31,7 +32,7 @@ export function formatPendingItem(item: Pick<SveltosPendingChange, 'change' | 'k
       : `${subject} ${name} is missing or no longer used`
   }
   const verb = item.change === 'Added' ? 'added' : item.change === 'Removed' ? 'marked for removal' : 'changed'
-  const detail = item.detail?.replaceAll(' -> ', ' → ').replace('referenced in templateResourceRefs', 'used in a template')
+  const detail = controllerText(item.detail || '').replaceAll(' -> ', ' → ').replace('referenced in templateResourceRefs', 'used in a template')
   return [subject, name, verb].filter(Boolean).join(' ') + (detail ? ` (${detail})` : '')
 }
 
@@ -91,7 +92,7 @@ export function SveltosResume({ preview, spec, dialog = false, summarized = fals
     {preview.truncated && <p>Some changes couldn’t be listed.</p>}
     {once && <p>OneTime can retry all features if any are unfinished.</p>}
     {dry ? !summarized && <p>DryRun refreshes previews only.</p> : <p>
-      {pending.length === 0 && !removals.length && 'No source changes recorded here. '}
+      {pending.length === 0 && !removals.length && !unreadable && 'No source changes recorded here. '}
       Sveltos can miss changes or take a few seconds to report them.
     </p>}
   </div>

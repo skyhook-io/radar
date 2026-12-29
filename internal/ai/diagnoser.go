@@ -555,12 +555,13 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 		sys = systemPrompt(req)
 	}
 
-	cmd, cleanup, err := agent.command(ctx, turnSpec{
+	spec := turnSpec{
 		mcpURL: mcpURL, prompt: prompt, systemPrompt: sys,
 		sessionID: sessionID, apply: req.Apply, profile: profile,
 		model: req.Model, effort: req.Effort, maxTurns: maxTurns(),
 		workdir: req.WorkDir,
-	})
+	}
+	cmd, cleanup, err := agent.command(ctx, spec)
 	if err != nil {
 		return Diagnosis{}, err
 	}
@@ -622,7 +623,12 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 			emit(StreamEvent{Type: "phase", Phase: "connected"})
 		}()
 	}
-	diag := agent.parseStream(stdout, streamEvent)
+	var diag Diagnosis
+	if p, ok := agent.(turnStreamParser); ok {
+		diag = p.parseTurnStream(spec, stdout, streamEvent)
+	} else {
+		diag = agent.parseStream(stdout, streamEvent)
+	}
 	diag.evidenceScope = evidenceScope
 
 	waitErr := cmd.Wait()
@@ -644,7 +650,9 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 	}
 	// A structured verdict wins over trailing process noise. Without one, either a
 	// nonzero exit or an explicit stream error must remain a failed investigation.
-	if !diag.Structured() && (waitErr != nil || diag.cliErrored) {
+	// Cursor exits zero with no answer when it refuses a call nobody could approve.
+	refused := agent.Name() == "cursor-agent" && cursorApprovalRefused(stderr.String()+"\n"+diag.cliErrText)
+	if !diag.Structured() && (waitErr != nil || diag.cliErrored || refused) {
 		return Diagnosis{}, agentExitError(
 			agent.Name(), agent.SigninCmd(), diag.cliErrText, stderr.String(),
 		)
@@ -839,11 +847,18 @@ func agentExitError(name, signinCmd, cliErrText, stderr string) error {
 	}
 	switch {
 	case name == "cursor-agent" && cursorRunEverythingBlocked(details):
-		msg := "Cursor refused to start because a Cursor policy on this account turns off Run Everything, which Radar needs to run investigations through Cursor."
+		msg := "A Cursor policy on this account turns off Run Everything, which Radar needs to run Cursor with your own setup."
+		if SupportsProfile(name, ExecutionProfileSafeguarded) {
+			msg += " Switch Cursor to Radar safeguards in the AI settings: that mode runs without it."
+		} else {
+			msg += " A newer Cursor CLI lets Radar run investigations without it."
+		}
 		if d := formatExitDetails(details); d != "" {
 			msg += "\n" + strings.TrimPrefix(d, ": ")
 		}
 		return errors.New(msg)
+	case name == "cursor-agent" && cursorApprovalRefused(details):
+		return fmt.Errorf("Cursor refused a tool call that nothing in this run could approve, so the investigation stopped%s", formatExitDetails(details))
 	case contains("not logged in", "logged out", "not authenticated", "authentication required",
 		"sign in required", "login required", "please log in", "/login"):
 		return fmt.Errorf("%s isn't signed in. Run `%s` in a terminal to sign in, then try again%s", name, signinCmd, formatExitDetails(details))
@@ -858,12 +873,15 @@ func agentExitError(name, signinCmd, cliErrText, stderr string) error {
 	}
 }
 
-// cursorRunEverythingMessages are Cursor's own words when a team policy turns
-// off Run Everything (--force). Matched exactly, so no other failure is
-// reported as a policy block.
+// cursorRunEverythingMessages are Cursor's own words when a policy turns off Run
+// Everything (its approve-everything grant): a team setting, which stops the run
+// before it starts, or a requirements file, which leaves the run to refuse each
+// call. Matched exactly, so no other failure is reported as a policy block.
 var cursorRunEverythingMessages = []string{
 	"Your team administrator has disabled the 'Run Everything' option.",
 	"Please run without '--force' to approve commands individually.",
+	"Your team administrator has disabled always-approve.",
+	"always-approve disabled by managed policy",
 }
 
 func cursorRunEverythingBlocked(details string) bool {
@@ -873,6 +891,13 @@ func cursorRunEverythingBlocked(details string) bool {
 		}
 	}
 	return false
+}
+
+// cursorApprovalRefused reports Cursor's words, on stderr or in a call's result,
+// for a call it did not run because a headless run has nobody to approve it.
+func cursorApprovalRefused(details string) bool {
+	return strings.Contains(details, "as a headless run cannot ask for approval") ||
+		strings.Contains(details, "No one can approve this action in a non-interactive session")
 }
 
 // stream-json parsing -------------------------------------------------------

@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -84,11 +85,37 @@ func ProfilesFor(agent string) []ExecutionProfile {
 		return []ExecutionProfile{ExecutionProfileSafeguarded, ExecutionProfileFullLocal}
 	case "codex":
 		return []ExecutionProfile{ExecutionProfileSafeguarded, ExecutionProfileFullLocal}
-	case "cursor-agent", "opencode":
+	case "cursor-agent":
+		if cursorSafeguardsAvailable() {
+			return []ExecutionProfile{ExecutionProfileSafeguarded, ExecutionProfileFullLocal}
+		}
+		return []ExecutionProfile{ExecutionProfileFullLocal}
+	case "opencode":
 		return []ExecutionProfile{ExecutionProfileFullLocal}
 	default:
 		return nil
 	}
+}
+
+// cursorSafeguardsAvailable reports whether the cursor-agent Radar would drive
+// can be limited to Radar's tools. It depends on the installed CLI, not on the
+// agent: an older cursor-agent has no permission rules, and offers full-local
+// alone. A CLI that could not be asked keeps both: a run fails until it answers,
+// and a failed probe must not move anyone off safeguards. A variable so tests
+// can stand in for either CLI.
+var cursorSafeguardsAvailable = func() bool {
+	bin := lookupAgent("cursor-agent")
+	if strings.TrimSpace(os.Getenv("RADAR_AI_CLI_BIN")) != "" {
+		bin = ResolveCLI()
+		if bin == "" || resolveAgent(bin).Name() != "cursor-agent" {
+			return false
+		}
+	}
+	if bin == "" {
+		return false
+	}
+	help, err := cursorHelpText(bin)
+	return err != nil || cursorHelpSafeguards(help)
 }
 
 func DefaultProfileFor(agent string) ExecutionProfile {

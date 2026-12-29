@@ -19,7 +19,7 @@ import {
 } from '../../api/client'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { ClusterProxyList } from './ClusterProxyForm'
-import { Input, ResourceRefBadge, SelectMenu, type ResourceRef } from '@skyhook-io/k8s-ui'
+import { Disclosure, Input, ResourceRefBadge, SelectMenu, type ResourceRef } from '@skyhook-io/k8s-ui'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { Tooltip } from '../ui/Tooltip'
 import { AISettingsSection, type AIDraft } from '../diagnose/AISettings'
@@ -2125,17 +2125,36 @@ function CostSection({
           <div>
             <label htmlFor="cost-kubecost-api-key" className="mb-1 block text-sm font-medium text-theme-text-primary">API key (optional)</label>
             <p id="cost-kubecost-api-key-help" className="mb-1 text-xs text-theme-text-tertiary">
-              An API key requires a trusted Aggregator URL.{' '}
-              {url.trim() === '' && (
-                <>Without a key, discovery can use <code>tcp-api-rbac:9008</code> when SAML/OIDC protects port 9004. </>
-              )}
+              Requires a trusted Aggregator URL.{' '}
               {deploymentMode === 'local' ? (
-                <>Radar stores it unencrypted in this machine&apos;s owner-only config file (<code>~/.radar/config.json</code>) and never returns it through the API.</>
+                <>Stored unencrypted in <code>~/.radar/config.json</code> (owner-only) and never returned through the API.</>
               ) : (
-                <>For this in-cluster deployment, create a Kubernetes Secret and set <code>cost.kubecost.existingSecret</code> and <code>cost.kubecost.url</code>. A key entered here is stored unencrypted in this pod&apos;s temporary owner-only config file and can disappear when the pod restarts. Radar never returns it through the API.</>
+                <>Keys entered here are stored unencrypted in temporary pod config and can be lost on restart. Use a Kubernetes Secret to keep it.</>
               )}
               {apiKeySet && !apiKeyCleared ? ' A key is configured.' : ''}
             </p>
+            {(deploymentMode !== 'local' || url.trim() === '') && (
+              <Disclosure
+                className="mb-1.5"
+                summary={deploymentMode !== 'local'
+                  ? (url.trim() === '' ? 'Use a Kubernetes Secret & keyless discovery' : 'Use a Kubernetes Secret')
+                  : 'Discovery without an API key'}
+                summaryClassName="text-[11px] text-theme-text-secondary hover:text-theme-text-primary"
+              >
+                <div className="mt-1 space-y-1 text-[11px] text-theme-text-tertiary">
+                  {deploymentMode !== 'local' && (
+                    <p>
+                      For persistent storage, create a Kubernetes Secret and set <code>cost.kubecost.existingSecret</code> and <code>cost.kubecost.url</code>. Radar never returns saved keys through the API.
+                    </p>
+                  )}
+                  {url.trim() === '' && (
+                    <p>
+                      Without a key, discovery can use <code>tcp-api-rbac:9008</code> when SAML/OIDC protects port 9004.
+                    </p>
+                  )}
+                </div>
+              </Disclosure>
+            )}
             <div className="flex items-center gap-2">
               <Input
                 id="cost-kubecost-api-key"
@@ -2693,10 +2712,9 @@ function ArgoCDEditableField({
   return (
     <div>
       <p className="text-xs text-theme-text-tertiary mb-3">
-        Connect your Argo CD server for the full Git-rendered desired-vs-live diff on GitOps
-        Application pages — what Git declares vs what's actually running — and, on Argo CD 3, for
-        Argo's own health verdict on each resource. Without it, Radar falls back to a lighter
-        annotation-based drift that can miss fields, and to its own read of each resource.
+        Connect your Argo CD server for full Git-rendered diffs and, on Argo CD 3, Argo&apos;s own
+        resource health. Without it, Radar still shows sync status, but field diffs can miss
+        unsynced Git changes and server-side-applied resources.
       </p>
 
       {state.status !== 'connected' && (anonymous || connectedAddress) && (

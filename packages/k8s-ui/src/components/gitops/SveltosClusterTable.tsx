@@ -5,6 +5,7 @@ import type { SveltosDeliveryRollup } from '../../types/sveltos'
 import { naturalSort } from '../../utils/natural-sort'
 import { HEALTH_BADGE_COLORS } from '../../utils/badge-colors'
 import { formatRelativeAgeTime } from '../../utils/format'
+import { controllerText } from './sveltos-source'
 import { managedClusterPaused } from '../resources/resource-utils-sveltos'
 import { getClusterVersion } from '../resources/resource-utils-capi'
 import { Badge } from '../ui/Badge'
@@ -15,8 +16,8 @@ import { SortableTh, type SortDir } from '../ui/SortableTh'
 import { SummaryTile, type SummaryTone } from '../ui/SummaryTile'
 import { TABLE_DENSITY } from '../ui/table-density'
 import { TruncatedText } from '../ui/TruncatedText'
-import { DeliveryBadge, deliveryDetails, GitOpsSearch, TableCell } from './GitOpsTableView'
-import { sveltosLevel } from './sveltos-display'
+import { DeliveryBadge, deliveryDetails, GitOpsSearch, shortClusterName, TableCell, type FleetClusterStamp } from './GitOpsTableView'
+import { nextWindowChange, sveltosLevel } from './sveltos-display'
 
 const schema = defineFilterSchema({
   search: { param: 'clusterSearch', type: 'text' },
@@ -51,7 +52,8 @@ export function managedCluster(resource: any, rollup?: SveltosDeliveryRollup) {
   }
   const { name, namespace, labels, uid } = metadata
   const selectors = Object.entries(labels ?? {}).map(([key, value]) => key + '=' + value)
-  const search = [name, namespace, version, ...selectors].join(' ').toLowerCase()
+  const _cluster: FleetClusterStamp | undefined = resource._cluster
+  const search = [name, namespace, version, _cluster?.name, ...selectors].join(' ').toLowerCase()
 
   let mode = 'Push'
   if (spec.pullMode) {
@@ -63,10 +65,12 @@ export function managedCluster(resource: any, rollup?: SveltosDeliveryRollup) {
     name: String(name),
     namespace,
     uid,
+    _cluster,
     version: version || '—',
     state,
     capi,
     paused,
+    resumes: paused ? nextWindowChange(resource) : undefined,
     disconnected,
     unknown,
     connection,
@@ -78,9 +82,9 @@ export function managedCluster(resource: any, rollup?: SveltosDeliveryRollup) {
     stripe,
     hasProfiles: Object.keys(counts).length > 0,
     badge: deliveryDetails(counts, worst, counts[worst] ? worst : undefined, incomplete),
-    reason: rollup?.reason,
+    reason: rollup?.reason && controllerText(rollup.reason),
     mode,
-    failure: status.failureMessage,
+    failure: status.failureMessage && controllerText(status.failureMessage),
   }
 }
 
@@ -168,13 +172,16 @@ export function SveltosClusterTable({ rows, viewSlot, freshnessSlot, partial, lo
             activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={widths[key]} />)}</tr></thead>
           <tbody>{visible.map(row => {
             const { capi, state, namespace } = row
-            return <tr key={row.uid} className="cursor-pointer bg-theme-base hover:bg-theme-hover" onClick={() => open(row)}>
+            return <tr key={`${row._cluster?.id ?? ''}/${row.uid}`} className="cursor-pointer bg-theme-base hover:bg-theme-hover" onClick={() => open(row)}>
               <TableCell>
                 <div className="flex min-w-0 items-center gap-2">
                   <span className={`h-8 w-1 shrink-0 rounded-full ${toneFillClass(row.stripe)}`} />
                   <div className="min-w-0">
                     {link(row)}
-                    <div className="truncate text-xs text-theme-text-tertiary">{namespace}{capi && ' · Cluster API'}</div>
+                    <div className="truncate text-xs text-theme-text-tertiary">
+                      {namespace}{capi && ' · Cluster API'}
+                      {row._cluster && <span title={row._cluster.name}>{' · on '}{shortClusterName(row._cluster.name)}</span>}
+                    </div>
                   </div>
                 </div>
               </TableCell>
@@ -184,6 +191,7 @@ export function SveltosClusterTable({ rows, viewSlot, freshnessSlot, partial, lo
                     ? <span title="Sveltos doesn’t report a connection for Cluster API clusters.">—</span>
                     : <Badge colorClass={HEALTH_BADGE_COLORS[sveltosLevel(state)]}>{state}</Badge>}
                   {row.paused && <Badge severity="info">Paused</Badge>}
+                  {row.resumes && <span className="text-xs text-theme-text-tertiary">Updates resume {row.resumes}</span>}
                   {!capi && <span className="text-xs text-theme-text-tertiary">{row.mode}</span>}
                 </div>
                 {row.failure && !capi && <TruncatedText className="text-xs text-warning-text" text={row.failure} />}

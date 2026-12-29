@@ -324,6 +324,16 @@ func (r *resumeChanges) collect(ref resourceid.Ref, u *unstructured.Unstructured
 	}
 }
 
+// begin covers a cluster with no saved spec, where only an explicit uninstall can take something away.
+func (r *resumeChanges) begin(ref resourceid.Ref) {
+	if r.spec["syncMode"] == "DryRun" {
+		return
+	}
+	for key := range removedSources(resumeSources{}, indexResumeSources(r.spec, ref.Namespace)) {
+		r.remove(key, ref)
+	}
+}
+
 func requiredSource(spec map[string]any, change PendingChange, clusterNamespace string) bool {
 	for _, field := range []string{"policyRefs", "kustomizationRefs", "templateResourceRefs"} {
 		refs, _ := spec[field].([]any)
@@ -361,7 +371,13 @@ func (r *resumeChanges) add(change PendingChange, ref resourceid.Ref) {
 	r.counts[change].Insert(ref)
 }
 
-func (r *resumeChanges) finish(rows []Result, clusters map[resourceid.Ref]*unstructured.Unstructured) {
+type summaryCoverage map[string]bool
+
+func (loaded summaryCoverage) available(ns string) bool {
+	return loaded[""] || loaded[ns]
+}
+
+func (r *resumeChanges) finish(rows []Result, clusters map[resourceid.Ref]*unstructured.Unstructured, loaded summaryCoverage) {
 	leaving := map[resourceid.Ref]*LeavingCluster{}
 	for i := range r.Leaving {
 		leaving[r.Leaving[i].Ref] = &r.Leaving[i]
@@ -386,12 +402,17 @@ func (r *resumeChanges) finish(rows []Result, clusters map[resourceid.Ref]*unstr
 			gone.KeepsResources = r.spec["syncMode"] == "DryRun" || policy == "LeavePolicies"
 			continue
 		}
-		if row.State == "No access" || row.State == "Unavailable" {
+		if !loaded.available(row.Target.Namespace) {
 			r.Unreadable++
 		}
 		if u != nil {
 			r.collect(row.Target, u)
+		} else {
+			r.begin(row.Target)
 		}
+	}
+	for _, ref := range r.Joining {
+		r.begin(ref)
 	}
 	r.fields.Delete("clusterRefs", "clusterSelector", "setRefs")
 	r.ChangedFields = sets.List(r.fields)

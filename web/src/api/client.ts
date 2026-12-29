@@ -3177,7 +3177,7 @@ const ARGO_CONNECTING_POLL_MS = 2000;
 const ARGO_RETRYING_POLL_MS = 30_000;
 
 type PollState<T> = {
-  state: { status: string; data?: T; error?: unknown };
+  state: { status: string; data?: T; error?: unknown; dataUpdateCount?: number };
 };
 
 function afterFailedFetch(error: unknown, wanted: number | false): number | false {
@@ -3231,11 +3231,16 @@ export function useGitOpsTree(
 // operationState.phase from Running/Terminating to a terminal phase, so this
 // auto-quiesces on completion.
 const INSIGHTS_RUNNING_POLL_MS = 2000;
+const EVENTS_PENDING_POLL_MS = 5000;
+const EVENTS_PENDING_FAST_POLLS = 12;
 
 export function gitopsInsightsRefetchInterval(
   query: PollState<{
     summary?: Partial<
-      Pick<GitOpsInsight["summary"], "operationPhase" | "resourceHealthApiPending" | "resourceHealthApiRetrying">
+      Pick<
+        GitOpsInsight["summary"],
+        "operationPhase" | "resourceHealthApiPending" | "resourceHealthApiRetrying" | "rootEventsStatus"
+      >
     >;
     capabilities?: Pick<NonNullable<GitOpsInsight["capabilities"]>, "argoConnecting" | "argoRetrying">;
   }>,
@@ -3247,6 +3252,11 @@ export function gitopsInsightsRefetchInterval(
     wanted = INSIGHTS_RUNNING_POLL_MS;
   } else if (data?.summary?.resourceHealthApiPending || data?.capabilities?.argoConnecting) {
     wanted = ARGO_CONNECTING_POLL_MS;
+  } else if (data?.summary?.rootEventsStatus === "pending") {
+    wanted =
+      (query.state.dataUpdateCount ?? 0) >= EVENTS_PENDING_FAST_POLLS
+        ? ARGO_RETRYING_POLL_MS
+        : EVENTS_PENDING_POLL_MS;
   } else if (data?.summary?.resourceHealthApiRetrying || data?.capabilities?.argoRetrying) {
     wanted = ARGO_RETRYING_POLL_MS;
   }
@@ -3268,9 +3278,10 @@ export function useGitOpsInsights(
 
   return useQuery<GitOpsInsight>({
     queryKey: ["gitops-insights", kind, namespace, name, group, namespaces],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchJSON(
         `/gitops/insights/${kind}/${ns}/${name}${queryString ? `?${queryString}` : ""}`,
+        signal,
       ),
     enabled: Boolean(kind && name),
     staleTime: 5000,
@@ -3353,11 +3364,32 @@ export interface RenderedSyncDiff {
   secretsMasked?: boolean;
 }
 
-export function useArgoSyncDiff(namespace: string, name: string, syncID: string, previous: string, revision: string) {
+// Compares rendered Argo CD manifests between two retained sync revisions.
+// When `previousSyncID` is omitted (undefined or ""), uses legacy adjacent mode
+// (`syncID >= 1` compared against `syncID - 1`). When `previousSyncID` is set
+// (including `"0"`), compares arbitrary distinct retained syncs (`previousSyncID`
+// → `syncID`) with their recorded 40-hex Git SHAs (`previous` → `revision`).
+// Optional `renderKey` (UID + render-relevant spec fingerprint, excluding
+// `metadata.generation` which Argo CD bumps on routine status writes) scopes
+// the query key so an open comparison re-fetches only when render settings or
+// Application identity actually change.
+export function useArgoSyncDiff(
+  namespace: string,
+  name: string,
+  syncID: string,
+  previous: string,
+  revision: string,
+  previousSyncID?: string,
+  renderKey?: string,
+) {
   const params = new URLSearchParams({ syncID, previous, revision });
+  if (previousSyncID !== undefined && previousSyncID !== "") {
+    params.set("previousSyncID", previousSyncID);
+  }
   return useQuery<RenderedSyncDiff>({
-    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision],
+    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision, previousSyncID ?? "", renderKey ?? ""],
     queryFn: ({ signal }) => fetchJSON(`/argo/applications/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/sync-diff?${params}`, signal),
+    enabled: Boolean(namespace && name && syncID !== "" && previous && revision),
     // Results depend on today's render settings and the viewer's access.
     gcTime: 0,
     staleTime: 0,

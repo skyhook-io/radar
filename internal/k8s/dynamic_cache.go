@@ -117,7 +117,7 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			WatchEmptyKindsLazily:       true,
 			// Profiles and copies in summaries can carry inline values under the normal CRD read policy.
 			SkipValueInterning: func(gvr schema.GroupVersionResource) bool {
-				return sveltos.IsWatchedResource(gvr.Group, gvr.Resource) || IsCredentialBearingDynamicGVR(gvr)
+				return sveltos.IsWatchedResource(gvr.Group, gvr.Resource) || sveltos.IsClassifierReport(gvr.Group, gvr.Resource) || IsCredentialBearingDynamicGVR(gvr)
 			},
 			HideAttachmentMetadata: RunsAsServer(),
 			DebugEvents:            DebugEvents,
@@ -315,6 +315,10 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "sveltosclusters", Kind: "SveltosCluster", Namespaced: true},
 	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "sets", Kind: "Set", Namespaced: true},
 	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "clustersets", Kind: "ClusterSet", Namespaced: false},
+	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "classifiers", Kind: "Classifier", Namespaced: false},
+	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "managementclusterclassifiers", Kind: "ManagementClusterClassifier", Namespaced: false},
+	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "classifierreports", Kind: "ClassifierReport", Namespaced: true},
+	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "managementclusterclassifierreports", Kind: "ManagementClusterClassifierReport", Namespaced: true},
 
 	{Group: "argoproj.io", Versions: []string{"v1alpha1"}, Resource: "applications", Kind: "Application", Namespaced: true},
 	{Group: "argoproj.io", Versions: []string{"v1alpha1"}, Resource: "applicationsets", Kind: "ApplicationSet", Namespaced: true},
@@ -826,6 +830,10 @@ func warmupCommonCRDs(cache *DynamicResourceCache, discovery *ResourceDiscovery)
 	var gvrs []schema.GroupVersionResource
 	seen := make(map[schema.GroupVersionResource]bool)
 	for _, candidate := range supportedCRDFallbacks {
+		// Large report collections scale with the product of classifiers and clusters.
+		if sveltos.IsClassifierReport(candidate.Group, candidate.Resource) {
+			continue
+		}
 		if gvr, ok := discovery.GetGVRWithGroup(candidate.Kind, candidate.Group); ok && discovery.SupportsWatchGVR(gvr) && !seen[gvr] {
 			seen[gvr] = true
 			gvrs = append(gvrs, gvr)

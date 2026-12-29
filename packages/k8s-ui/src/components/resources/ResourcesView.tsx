@@ -238,7 +238,7 @@ import { KaiQueueCell, KaiPodGroupCell } from './renderers/kai-cells'
 import { KaitoWorkspaceCell, RAGEngineCell } from './renderers/kaito-cells'
 import { SandboxCell, SandboxClaimCell, SandboxWarmPoolCell, WorkerPoolCell } from './renderers/agent-runtime-cells'
 import { KagentCell } from './renderers/kagent-cells'
-import { SveltosCell } from './renderers/sveltos-cells'
+import { classifierColumns, SveltosCell } from './renderers/sveltos-cells'
 import { NIMServiceCell, NIMCacheCell, NIMPipelineCell } from './renderers/nim-cells'
 import { AMDDeviceConfigCell } from './renderers/amd-gpu-cells'
 import { PyTorchJobCell, TFJobCell, MPIJobCell, TrainJobCell } from './renderers/kubeflow-training-cells'
@@ -448,7 +448,7 @@ const rowName = (r: any): string => `${r.metadata?.name ?? ''} ${r.metadata?.nam
 // Built-in sortable keys. Hoisted so getColumnMinWidth can reserve room for the
 // sort icon without the header render and the width math drifting apart.
 const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
-  'sveltosSyncMode', 'sveltosClusters', 'sveltosReconciliation', 'sveltosProfile', 'sveltosCluster', 'sveltosFeatures', 'sveltosResult',
+  'sveltosLabels', 'sveltosSyncMode', 'sveltosClusters', 'sveltosReconciliation', 'sveltosProfile', 'sveltosCluster', 'sveltosFeatures', 'sveltosResult',
   'connectCluster', 'connectorClass', 'connectorTasks', 'artifacts',
   'kafkaVersion', 'kafkaWarnings', 'kafkaPools', 'kafkaListeners', 'poolKafka', 'poolRoles', 'poolReplicas',
   'snapshotSource', 'restoreSize', 'snapshotClass', 'snapshotContent', 'snapshotTaken', 'snapshotRef', 'snapshotDriver', 'deletionPolicy', 'defaultClass',
@@ -1218,7 +1218,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   nvidiaclusterpolicies: [
     { key: 'name', label: 'Name' },
     { key: 'status', label: 'Status', width: 'w-28' },
-    { key: 'components', label: 'Components', width: 'w-64', tooltip: 'Enabled GPU Operator components" with "GPU Operator components enabled in spec — not whether they are running' },
+    { key: 'components', label: 'Components', width: 'w-64', tooltip: 'GPU Operator components enabled in spec — not whether they are running' },
     { key: 'mig', label: 'MIG', width: 'w-24', tooltip: 'Multi-Instance GPU exposure: single advertises uniform partitions as nvidia.com/gpu; mixed advertises separate partition profiles; none disables MIG-aware exposure' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -1481,6 +1481,11 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'warmPool', label: 'Warm pool', width: 'w-40' },
     { key: 'claimedSandbox', label: 'Sandbox', width: 'w-44' },
     { key: 'expires', label: 'Expires', width: 'w-28', tooltip: 'lifecycle.shutdownTime: when the claim and its sandbox expire' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  sveltosclassifiers: [
+    { key: 'name', label: 'Name' },
+    { key: 'sveltosLabels', label: 'Labels', width: 'w-64', sizing: 'grow' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   sveltosclusterprofiles: [
@@ -3173,6 +3178,10 @@ const GROUP_QUALIFIED_COLUMN_KEYS: Record<string, Record<string, string>> = {
   sandboxclaims: { 'extensions.agents.x-k8s.io': 'agentsandboxclaims' },
   sandboxwarmpool: { 'extensions.agents.x-k8s.io': 'agentsandboxwarmpools' },
   sandboxwarmpools: { 'extensions.agents.x-k8s.io': 'agentsandboxwarmpools' },
+  classifier: { 'lib.projectsveltos.io': 'sveltosclassifiers' },
+  classifiers: { 'lib.projectsveltos.io': 'sveltosclassifiers' },
+  managementclusterclassifier: { 'lib.projectsveltos.io': 'sveltosclassifiers' },
+  managementclusterclassifiers: { 'lib.projectsveltos.io': 'sveltosclassifiers' },
   clusterprofile: { 'config.projectsveltos.io': 'sveltosclusterprofiles' },
   clusterprofiles: { 'config.projectsveltos.io': 'sveltosclusterprofiles' },
   profile: { 'config.projectsveltos.io': 'sveltosprofiles' },
@@ -3573,6 +3582,7 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   agentsandboxes: ['agents.x-k8s.io'],
   agentsandboxclaims: ['extensions.agents.x-k8s.io'],
   agentsandboxwarmpools: ['extensions.agents.x-k8s.io'],
+  sveltosclassifiers: ['lib.projectsveltos.io'],
   sveltosclusterprofiles: ['config.projectsveltos.io'],
   sveltosprofiles: ['config.projectsveltos.io'],
   sveltosclustersummaries: ['config.projectsveltos.io'],
@@ -3959,6 +3969,7 @@ interface ResourcesViewData {
 export const ResourcesViewDataContext = React.createContext<ResourcesViewData>({})
 
 export interface ResourceQueryResult {
+  sveltosClassifications?: import('../../types/resource-coverage').ResourceListResponse<unknown>['sveltosClassifications']
   coverage?: ResourceCoverage
   resourceName?: string
   group?: string
@@ -4689,8 +4700,15 @@ export function ResourcesView({
     [printerTable, builtPrinterColumns],
   )
 
+  const classifierCounts = selectedKindQueryProp?.sveltosClassifications
+  const classificationColumns = useMemo(() => classifierColumns(classifierCounts), [classifierCounts])
+  const offeredColumns = useMemo(() => {
+    const columns = columnsForKindWithPrinter(selectedKind.name, selectedKind.group, builtPrinterColumns)
+    if (!classificationColumns.length || !columns.some(c => c.key === 'sveltosLabels')) return columns
+    return [...columns.slice(0, -1), ...classificationColumns, ...columns.slice(-1)]
+  }, [selectedKind.name, selectedKind.group, builtPrinterColumns, classificationColumns])
   const definedColumns = useMemo(() => {
-    const allKindColumns = columnsForKindWithPrinter(selectedKind.name, selectedKind.group, builtPrinterColumns)
+    const allKindColumns = offeredColumns
     const kindColumns = nodeLimits || selectedKind.name.toLowerCase() !== 'nodes' || selectedKind.group
       ? allKindColumns
       : allKindColumns.filter(c => c.key !== 'cpuLimits' && c.key !== 'memoryLimits')
@@ -4698,7 +4716,7 @@ export function ResourcesView({
     const builtinKeys = new Set(kindColumns.map(c => c.key))
     const filteredExtras = filterHostExtras(extraLeadingColumns, builtinKeys, selectedKind.name)
     return [...filteredExtras, ...kindColumns, ...builtCustomColumns]
-  }, [selectedKind.name, selectedKind.group, extraLeadingColumns, builtCustomColumns, builtPrinterColumns, nodeLimits])
+  }, [selectedKind.name, selectedKind.group, extraLeadingColumns, builtCustomColumns, offeredColumns, nodeLimits])
   // The picker and table share one order, including pins that temporarily scroll.
   const fixedLeadingCount = Math.max(0, definedColumns.findIndex(column => column.key === 'name'))
   const allColumns = useMemo(() => orderResourceColumns(definedColumns, columnOrder, pinnedColumns, fixedLeadingCount), [definedColumns, columnOrder, pinnedColumns, fixedLeadingCount])
@@ -4726,10 +4744,11 @@ export function ResourcesView({
     const m = new Map<string, ExtraColumn>()
     extraLeadingColumns?.forEach(c => m.set(c.key, c))
     builtPrinterColumns.forEach(c => m.set(c.key, c))
+    classificationColumns.forEach(c => m.set(c.key, c))
     builtCustomColumns.forEach(c => m.set(c.key, c))
     filterOnlyColumns.forEach(c => m.set(c.key, c))
     return m
-  }, [extraLeadingColumns, builtCustomColumns, filterOnlyColumns, builtPrinterColumns])
+  }, [extraLeadingColumns, builtCustomColumns, filterOnlyColumns, builtPrinterColumns, classificationColumns])
 
   // Sortable columns outside KNOWN_COLUMNS, as a value-stable key list. Keyed
   // on the joined keys rather than the map itself: a host that rebuilds
@@ -4799,7 +4818,7 @@ export function ResourcesView({
       knownColumnKeys.current = new Set()
       knownColumnKeysKind.current = knownKeysIdentity
     }
-    const kindColumns = columnsForKindWithPrinter(selectedKind.name, selectedKind.group, builtPrinterColumns)
+    const kindColumns = offeredColumns
     const builtinKeys = new Set(kindColumns.map(c => c.key))
     const extras = filterHostExtras(extraLeadingColumns, builtinKeys, selectedKind.name)
     const effective = [...extras, ...kindColumns, ...savedCustom.map(buildCustomColumn)]
@@ -4868,7 +4887,7 @@ export function ResourcesView({
     // identity on every refetch, and re-running this effect would reset the
     // user's in-session column choices each time the list polls. The key only
     // changes when the kind changes or an operator upgrade changes the CRD.
-  }, [selectedKind.name, selectedKind.group, extraLeadingColumns, printerColumnsKey, tableActive])
+  }, [selectedKind.name, selectedKind.group, extraLeadingColumns, printerColumnsKey, classificationColumns.length, tableActive])
 
   // Save column settings when they change (skip the initial load of each kind)
   useEffect(() => {
@@ -9155,6 +9174,7 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
       return <SandboxClaimCell resource={resource} column={column} />
     case 'agentsandboxwarmpools':
       return <SandboxWarmPoolCell resource={resource} column={column} />
+    case 'sveltosclassifiers':
     case 'sveltosclusterprofiles':
     case 'sveltosprofiles':
     case 'sveltosclustersummaries':

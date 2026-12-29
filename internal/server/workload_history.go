@@ -390,7 +390,7 @@ func liveWorkloadIdentity(ctx context.Context, resource, group, namespace, name 
 		}
 	}
 	if obj == nil {
-		if u, err := cache.GetDynamicWithGroup(ctx, resource, namespace, name, group); err == nil && u != nil {
+		if u, err := cache.GetDynamicWithGroupCached(ctx, resource, namespace, name, group); err == nil && u != nil {
 			obj = u
 		}
 	}

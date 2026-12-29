@@ -65,6 +65,9 @@ export function summaryOwner(summary: any) {
 
 /** Undefined when the resource or column isn't one of Radar's Sveltos columns. */
 export function getSveltosColumnValue(resource: any, column: string): string | undefined {
+  if (column === 'sveltosLabels' && isApiGroup(resource?.apiVersion, SVELTOS_CLUSTER_GROUP)) {
+    return resource.spec?.classifierLabels?.map(({ key, value }: { key: string; value: string }) => `${key}=${value}`).join(', ') || '-'
+  }
   if (!column.startsWith('sveltos') || !isApiGroup(resource?.apiVersion, SVELTOS_CONFIG_GROUP)) return undefined
   switch (column) {
     case 'sveltosSyncMode': return syncModeLabel(resource.spec?.syncMode)
@@ -106,6 +109,18 @@ export function hasDiff(row: ReportEntry) {
   return row.message && (row.action === 'Update' || row.action === 'Update Values')
 }
 
+export function reportCounts(counts: Map<string, number>) {
+  const priority = (action: string) => actions.includes(action) ? actions.indexOf(action) : actions.length
+  const parts = [...counts.keys()].sort((a, b) => priority(a) - priority(b)).map(action => {
+    const count = counts.get(action)!
+    if (action === 'No Action') return `${count} unchanged`
+    const label = action === 'Update Values' ? 'values update' : action.toLowerCase()
+    return `${count} ${label}${count > 1 ? 's' : ''}`
+  })
+  const result = parts.join(' · ') || 'No results reported'
+  return { priority, parts, result }
+}
+
 export function dryRun(data: any) {
   const status = data.status
   const groups: [string, ReportEntry[]][] = [
@@ -121,15 +136,8 @@ export function dryRun(data: any) {
       if (row.action === 'Update' && row.message) diffs++
     }
   }
-  const priority = (action: string) => actions.includes(action) ? actions.indexOf(action) : actions.length
-  const parts = [...counts.keys()].sort((a, b) => priority(a) - priority(b)).map(action => {
-    const count = counts.get(action)!
-    if (action === 'No Action') return `${count} unchanged`
-    const label = action === 'Update Values' ? 'values update' : action.toLowerCase()
-    return `${count} ${label}${count > 1 ? 's' : ''}`
-  })
+  const { priority, parts, result } = reportCounts(counts)
   const severity: 'error' | 'warning' | 'neutral' = counts.has('Error') ? 'error' : counts.has('Conflict') ? 'warning' : 'neutral'
-  const result = parts.join(' · ') || 'No results reported'
   const compact = parts.length > 3 ? `${parts.slice(0, 2).join(' · ')} · +${parts.length - 2} more` : result
   const state = !counts.size ? 'Not reported' : severity !== 'neutral' ? parts[0]
     : counts.size === 1 && counts.has('No Action') ? 'No changes' : 'Changes planned'
@@ -137,3 +145,5 @@ export function dryRun(data: any) {
     groups: groups.filter(([, items]) => items.length), diffs, priority, severity, state, compact, result,
   }
 }
+
+export const dryRunDeletion = 'This profile is in dry run. Deletion can wait until you switch it to Continuous, and can then remove installed resources. Switching before you delete can deploy pending changes.'

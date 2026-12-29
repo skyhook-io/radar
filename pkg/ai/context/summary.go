@@ -36,6 +36,10 @@ type ResourceSummary struct {
 	Namespace string `json:"namespace,omitempty"`
 	// Status is the display state, including intentional lifecycle states.
 	Status string `json:"status,omitempty"`
+
+	PullMode   bool   `json:"pullMode,omitempty"`
+	Paused     bool   `json:"paused,omitempty"`
+	Connection string `json:"connection,omitempty"`
 	// Ready is kind-specific display text, often from controller-reported status,
 	// not a normalized readiness measure or proof of current runtime health.
 	Ready string `json:"ready,omitempty"`
