@@ -74,7 +74,9 @@ describe('Sveltos delivery', () => {
   ])('agrees with the page for %s', (worst, sync) => {
     const row = normalizeSveltosProfile(profile, { state: 'Active', worst, counts: { [worst]: 1 } })
     const rows = [{ target: { kind: 'Cluster', name: 'east', namespace: 'team' }, state: worst }]
-    const page = getSveltosStatus(profile, { state: 'Active', results: { rows } }).text
+    const status = getSveltosStatus(profile, { state: 'Active', results: { rows } })
+    expect(status).not.toBeNull()
+    const page = status?.text
     expect(row.delivery?.text).toBe(page === 'Active' ? worst : page)
     expect(row.sync).toBe(sync)
     expect(row.health).toBe('')

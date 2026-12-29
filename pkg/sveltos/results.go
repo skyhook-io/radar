@@ -190,6 +190,11 @@ func appliedBeforeRegistration(cluster *unstructured.Unstructured, status map[st
 }
 
 func clusterSet(profile *unstructured.Unstructured, path ...string) sets.Set[resourceid.Ref] {
+	refs, _ := clusterRefs(profile, path...)
+	return refs
+}
+
+func clusterRefs(profile *unstructured.Unstructured, path ...string) (sets.Set[resourceid.Ref], int) {
 	raw, _, _ := unstructured.NestedFieldNoCopy(profile.Object, path...)
 	refs, _ := raw.([]any)
 	out := sets.New[resourceid.Ref]()
@@ -202,7 +207,7 @@ func clusterSet(profile *unstructured.Unstructured, path ...string) sets.Set[res
 		}
 		out.Insert(resourceid.NewRef(clusterGroups[kind], kind, cmp.Or(ns, profile.GetNamespace()), stringField(ref, "name")))
 	}
-	return out
+	return out, len(refs)
 }
 
 // A new pass can rebuild both lists without changing the profile. Equality

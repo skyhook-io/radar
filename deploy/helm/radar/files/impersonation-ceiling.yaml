@@ -592,7 +592,7 @@ credentialKinds:
     other: ["acraccesstokens", "beyondtrustworkloadcredentialsdynamicsecrets", "cloudsmithaccesstokens", "ecrauthorizationtokens", "gcraccesstokens", "githubaccesstokens", "gitlabdeploytokens", "grafanas", "mfas", "passwords", "quayaccesstokens", "sshkeys", "stssessiontokens", "uuids", "vaultdynamicsecrets"]
   lib.projectsveltos.io:
     credential: ["configurationbundles", "healthcheckreports", "eventreports"]
-    other: ["sveltosclusters", "sets", "clustersets"]
+    other: ["sveltosclusters", "sets", "clustersets", "classifiers", "managementclusterclassifiers", "classifierreports", "managementclusterclassifierreports"]
   logging.banzaicloud.io:
     credential: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"]
     other: ["loggings", "flows", "clusterflows", "syslogngflows", "syslogngclusterflows", "fluentbitagents", "fluentdconfigs", "syslogngconfigs", "axosyslogs", "loggingroutes"]

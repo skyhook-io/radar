@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { VirtuosoMockContext } from 'react-virtuoso'
 import { act, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -151,6 +152,50 @@ it('skips hidden-table sort and filter aggregation for a loaded list, then resum
 
 const deployments: APIResource = { group: 'apps', version: 'v1', kind: 'Deployment', name: 'deployments', namespaced: true, isCrd: false, verbs: ['get', 'list'] }
 const widgets: APIResource = { group: 'example.com', version: 'v1', kind: 'Widget', name: 'widgets', namespaced: true, isCrd: true, verbs: ['get', 'list'] }
+
+it.each(['Classifier', 'ManagementClusterClassifier'])('shows late %s counts and updates them on refresh', kind => {
+  const group = 'lib.projectsveltos.io'
+  const name = kind.toLowerCase() + 's'
+  const resource = { ...widgets, group, kind, name, namespaced: false }
+  const item = { apiVersion: group + '/v1beta1', kind, metadata: { name: 'second', uid: 'second-id' },
+    spec: { classifierLabels: [{ key: 'tier', value: 'blue' }] } }
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  const render = (count?: number, failed = false) => act(() => root.render(<KeyboardShortcutProvider>
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 500, itemHeight: 36 }}>
+      <ResourcesView
+        namespaces={[]}
+        apiResources={[resource]}
+        resourceCounts={{ [kind]: 1 }}
+        selectedKindQuery={{
+          isLoading: count === undefined, resourceName: name, group,
+          data: count === undefined ? [] : [item],
+          sveltosClassifications: count === undefined ? undefined : { 'second-id': { matched: count, problems: count, failed, incomplete: count === 2 } },
+        }}
+        locationPathname={`/resources/${name}`}
+        locationSearch={`?apiGroup=${group}`}
+        onNavigate={() => {}}
+        onResourceClick={() => {}}
+      />
+    </VirtuosoMockContext.Provider>
+  </KeyboardShortcutProvider>))
+  render()
+  render(3)
+  expect(host.textContent).toContain('Matches')
+  expect(host.textContent).toContain('Needs attention')
+  const cells = () => Array.from(host.querySelectorAll('td'), cell => cell.textContent)
+  expect(cells().filter(value => value === '3')).toHaveLength(2)
+  render(2)
+  expect(cells().filter(value => value?.trim() === '2 in view')).toHaveLength(2)
+  if (kind === 'ManagementClusterClassifier') {
+    render(0, true)
+    expect(cells()).toContain('Failed 0')
+    render(3, true)
+    expect(cells()).toContain('Failed 3')
+  }
+})
+
 const checkboxKey = 'radar-resource-checkboxes'
 const key = (value: string) => act(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true })))
 const required = <T extends Element>(selector: string, parent: ParentNode = host): T => {

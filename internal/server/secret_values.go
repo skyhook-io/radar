@@ -9,6 +9,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
@@ -49,8 +50,19 @@ func (s *Server) resourceReadResponseFor(r *http.Request, read topology.Resource
 		if out.Sveltos == nil && SveltosClusterPage(k8s.BoundOrCurrent(r.Context()), u) {
 			out.Sveltos = &sveltos.ResourceFacts{}
 		}
-		if out.Sveltos != nil {
+		if resourceid.GroupFromAPIVersion(u.GetAPIVersion()) == sveltos.ClusterGroup {
+			switch u.GetKind() {
+			case "Set", "ClusterSet":
+				out.Sveltos = &sveltos.ResourceFacts{Selection: s.sveltosInventory(r, u).selection(u)}
+			case "Classifier", "ManagementClusterClassifier":
+				out.Sveltos = &sveltos.ResourceFacts{Classification: s.sveltosInventory(r, u).classification(u)}
+			}
+		}
+		if out.Sveltos != nil && out.Sveltos.Selection == nil && out.Sveltos.Classification == nil {
 			out.Sveltos.Results = s.sveltosResults(r, u)
+			if sveltos.IsManagedCluster(u) {
+				out.Sveltos.Classification = s.sveltosInventory(r, u).classification(u)
+			}
 		}
 	}
 	if secret, ok := read.Resource.(*corev1.Secret); ok {

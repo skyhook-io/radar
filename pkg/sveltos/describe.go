@@ -17,7 +17,9 @@ func IsWatchedResource(group, resource string) bool {
 }
 
 type ResourceFacts struct {
-	Results          *Results `json:"results,omitempty"`
+	Classification   *Classification `json:"classification,omitempty"`
+	Selection        *Selection      `json:"selection,omitempty"`
+	Results          *Results        `json:"results,omitempty"`
 	problem          deliveryProblem
 	Paused           bool              `json:"paused,omitempty"`
 	State            string            `json:"state"`
