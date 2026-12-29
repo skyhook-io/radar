@@ -25,9 +25,11 @@ func TestRedactSecrets_GitHubPAT(t *testing.T) {
 }
 
 func TestRedactSecrets_AWSAccessKey(t *testing.T) {
-	input := "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE"
+	// Use a synthetic non-placeholder key (skyhook-io/redact v0.4.2+ ignores
+	// AWS's documented example key AKIAIOSFODNN7EXAMPLE as a provider example).
+	input := "AWS_ACCESS_KEY_ID=AKIAQ7X9M2K4P8R5T3W1"
 	result := RedactSecrets(input)
-	if strings.Contains(result, "AKIAIOSFODNN7EXAMPLE") {
+	if strings.Contains(result, "AKIAQ7X9M2K4P8R5T3W1") {
 		t.Errorf("AWS key not redacted: %s", result)
 	}
 }
@@ -165,9 +167,9 @@ func TestRedactSecrets_GitHubAppToken(t *testing.T) {
 }
 
 func TestRedactSecrets_MultipleSecrets(t *testing.T) {
-	input := "key1=sk-abc123def456ghi789jkl012mno and key2=AKIAIOSFODNN7EXAMPLE"
+	input := "key1=sk-abc123def456ghi789jkl012mno and key2=AKIAQ7X9M2K4P8R5T3W1"
 	result := RedactSecrets(input)
-	if strings.Contains(result, "sk-abc") || strings.Contains(result, "AKIAIOSF") {
+	if strings.Contains(result, "sk-abc") || strings.Contains(result, "AKIAQ7X9") {
 		t.Errorf("Not all secrets redacted: %s", result)
 	}
 }
@@ -327,5 +329,22 @@ func TestRedactJSONLine_PrefixedAndANSIWrappedJSON(t *testing.T) {
 	got := RedactLog(raw)
 	if strings.Contains(got, "hunter2") || strings.Contains(got, b64) {
 		t.Fatalf("non-timestamped RedactLog missed secret or base64 after JSON redaction: %q", got)
+	}
+}
+
+func TestRedactLog_UnicodeEscapedDelimiters(t *testing.T) {
+	// skyhook-io/redact v0.4.3 handles credentials behind Unicode-escaped JSON
+	// delimiters (\u0040, \u003a, \u002f, \u003d) natively inside RedactSecrets/RedactLog.
+	for name, line := range map[string]string{
+		"dsn_at_escape":    `{"msg":"postgres://svc:hunter2-swordfish\u0040db.internal:5432/prod"}`,
+		"dsn_colon_escape": `{"msg":"postgres://svc\u003ahunter2-swordfish@db.internal:5432/prod"}`,
+		"dsn_slash_escape": `{"msg":"https:\u002f\u002fsvc:hunter2-swordfish@api.internal/v1"}`,
+		"kv_eq_escape":     `{"msg":"password\u003dhunter2-swordfish"}`,
+		"prefixed_escape":  `INFO payload={"msg":"postgres://svc:hunter2-swordfish\u0040db.internal:5432/prod"}`,
+	} {
+		got := RedactLog(line)
+		if strings.Contains(got, "hunter2") || !strings.Contains(got, "[REDACTED]") {
+			t.Fatalf("%s leaked credential: %q", name, got)
+		}
 	}
 }
