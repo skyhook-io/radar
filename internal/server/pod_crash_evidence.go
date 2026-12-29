@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"strings"
@@ -220,6 +221,7 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 	evidence := make([]ContainerCrashEvidence, len(targets))
 	forbiddenErrs := make([]error, len(targets))
 	notFound := make([]bool, len(targets))
+	serviceUnavailable := make([]bool, len(targets))
 
 	// Cap each request to at most crashEvidenceMaxPerRequestConcurrency global
 	// slots so one multi-container pod on a hung kubelet cannot monopolize the
@@ -261,6 +263,7 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 			if r.Context().Err() == nil {
 				log.Printf("[crash-evidence] read slot timeout for %s/%s container %s", namespace, podName, tgt.container)
 			}
+			serviceUnavailable[idx] = true
 			evidence[idx] = entry
 			return
 		}
@@ -283,6 +286,9 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 			} else {
 				if r.Context().Err() == nil {
 					log.Printf("[crash-evidence] failed to read %s logs for %s/%s container %s: %v", tgt.logSource, namespace, podName, tgt.container, err)
+				}
+				if isTransientLogReadError(err) {
+					serviceUnavailable[idx] = true
 				}
 				entry.Status = crashEvidenceStatusError
 			}
@@ -332,15 +338,26 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	allRetryableErrors := true
-	for _, ev := range evidence {
+	allFailed := true
+	allTransientUnavailable := true
+	for i, ev := range evidence {
 		if ev.Status != crashEvidenceStatusError {
-			allRetryableErrors = false
+			allFailed = false
 			break
 		}
+		if !serviceUnavailable[i] {
+			allTransientUnavailable = false
+		}
 	}
-	if allRetryableErrors {
-		s.writeError(w, http.StatusServiceUnavailable, "Failed to read container crash logs")
+	if allFailed {
+		// Return 503 only when every failed target hit a transient dependency
+		// condition (read-slot timeout, kubelet/apiserver deadline, 429/503, or
+		// transport failure); return 500 for unclassified read errors or panics.
+		if allTransientUnavailable {
+			s.writeError(w, http.StatusServiceUnavailable, "Temporarily unable to read container crash logs")
+			return
+		}
+		s.writeError(w, http.StatusInternalServerError, "Failed to read container crash logs")
 		return
 	}
 
@@ -580,6 +597,18 @@ func validatePostReadCrashEvidence(afterPod *corev1.Pod, expectedUID types.UID, 
 		}
 		evidence[i].LogSource = updatedSource
 	}
+}
+
+func isTransientLogReadError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) ||
+		apierrors.IsTimeout(err) ||
+		apierrors.IsServerTimeout(err) ||
+		apierrors.IsServiceUnavailable(err) ||
+		apierrors.IsTooManyRequests(err) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
 }
 
 func isPodNotFoundError(err error) bool {

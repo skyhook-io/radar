@@ -222,6 +222,20 @@ export interface UseIssueExpansionOptions {
   disableCrashEvidence?: boolean;
 }
 
+function correlationMatchesOpenIssue(fresh: Issue, open: Issue): boolean {
+  const sameRep = (fresh.representative_pod ?? "") === (open.representative_pod ?? "");
+  const sameSoleMember =
+    fresh.members?.length === 1 && open.members?.length === 1
+      ? fresh.members[0].name === open.members[0].name
+      : true;
+  const sameContainer = (fresh.restart_loop?.container ?? "") === (open.restart_loop?.container ?? "");
+  const sameFinish = (fresh.restart_loop?.last_finished_at ?? "") === (open.restart_loop?.last_finished_at ?? "");
+  const sameRestart =
+    (fresh.restart_loop?.restart_count ?? fresh.restart_count ?? 0) ===
+    (open.restart_loop?.restart_count ?? open.restart_count ?? 0);
+  return sameRep && sameSoleMember && sameContainer && sameFinish && sameRestart;
+}
+
 /**
  * Wires a host's issue list (IssuesView or ResourceIssuesSection) to the
  * correlation request and lazy crash-log evidence fetch: the list reports its
@@ -243,18 +257,12 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
     if (data?.correlation_status === "not_found") return null;
     const fresh = data?.issues?.find((candidate) => candidate.id === openIssue.id);
     if (data && !fresh && !data.correlation_status) return null;
-    if (fresh && (fresh.correlation || fresh.correlated_changes || fresh.no_recent_changes)) {
-      const sameRep = (fresh.representative_pod ?? "") === (openIssue.representative_pod ?? "");
-      const sameSoleMember =
-        fresh.members?.length === 1 && openIssue.members?.length === 1
-          ? fresh.members[0].name === openIssue.members[0].name
-          : true;
-      const sameContainer = (fresh.restart_loop?.container ?? "") === (openIssue.restart_loop?.container ?? "");
-      const sameFinish = (fresh.restart_loop?.last_finished_at ?? "") === (openIssue.restart_loop?.last_finished_at ?? "");
-      const sameRestart = (fresh.restart_loop?.restart_count ?? fresh.restart_count ?? 0) === (openIssue.restart_loop?.restart_count ?? openIssue.restart_count ?? 0);
-      if (sameRep && sameSoleMember && sameContainer && sameFinish && sameRestart) {
-        return fresh;
-      }
+    if (
+      fresh &&
+      (fresh.correlation || fresh.correlated_changes || fresh.no_recent_changes) &&
+      correlationMatchesOpenIssue(fresh, openIssue)
+    ) {
+      return fresh;
     }
     return openIssue;
   }, [openIssue, data]);
@@ -308,20 +316,26 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
     crashEnabled ? 15_000 : undefined,
     crashEnabled ? shouldPollIssueCrashEvidence : undefined,
   );
+  const {
+    data: crashData,
+    error: crashError,
+    isFetching: crashFetching,
+    refetch: refetchCrashEvidence,
+  } = crashQuery;
   // If a cached `current` entry becomes obsolete because restartCount advanced
   // (Terminated(N) -> Running(N+1) with unchanged last_finished_at), refetch
   // immediately to flip the entry and open-logs action to `previous`.
   const currentEntryObsolete = useMemo(() => {
-    if (!crashEnabled || !crashTarget || !crashQuery.data || crashTarget.expectedRestartCount === undefined) {
+    if (!crashEnabled || !crashTarget || !crashData || crashTarget.expectedRestartCount === undefined) {
       return false;
     }
     const entry = crashTarget.preferredContainer
-      ? crashQuery.data.evidence.find((e) => e.container === crashTarget.preferredContainer)
-      : crashQuery.data.evidence.length === 1 && !crashQuery.data.truncated
-        ? crashQuery.data.evidence[0]
+      ? crashData.evidence.find((e) => e.container === crashTarget.preferredContainer)
+      : crashData.evidence.length === 1 && !crashData.truncated
+        ? crashData.evidence[0]
         : undefined;
     return Boolean(entry && entry.logSource === "current" && entry.restartCount !== crashTarget.expectedRestartCount);
-  }, [crashEnabled, crashTarget, crashQuery.data]);
+  }, [crashEnabled, crashTarget, crashData]);
   const lastRefetchedObsoleteRef = useRef<string | null>(null);
   useEffect(() => {
     if (!currentEntryObsolete || !crashTarget) {
@@ -331,8 +345,8 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
     const key = `${crashTarget.podName}|${crashTarget.expectedRestartCount}`;
     if (lastRefetchedObsoleteRef.current === key) return;
     lastRefetchedObsoleteRef.current = key;
-    void crashQuery.refetch();
-  }, [currentEntryObsolete, crashTarget, crashQuery.refetch]);
+    void refetchCrashEvidence();
+  }, [currentEntryObsolete, crashTarget, refetchCrashEvidence]);
   const openLogs = useOptionalOpenLogs();
 
   const crashEvidence = useMemo(
@@ -341,10 +355,10 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
         ? issueCrashEvidenceFromQuery(
             crashTarget,
             {
-              data: crashQuery.data,
-              error: crashQuery.error,
-              isFetching: crashQuery.isFetching,
-              refetch: crashQuery.refetch,
+              data: crashData,
+              error: crashError,
+              isFetching: crashFetching,
+              refetch: refetchCrashEvidence,
             },
             openLogs,
           )
@@ -352,10 +366,10 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
     [
       crashEnabled,
       crashTarget,
-      crashQuery.data,
-      crashQuery.error,
-      crashQuery.isFetching,
-      crashQuery.refetch,
+      crashData,
+      crashError,
+      crashFetching,
+      refetchCrashEvidence,
       openLogs,
     ],
   );
@@ -363,8 +377,34 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
   const expansion = useMemo(() => {
     if (!openIssue) return undefined;
     const base = issueExpansionFromQuery(openIssue, { data, error, isFetching, dataUpdatedAt, refetch });
-    return crashEvidence ? { ...base, crashEvidence } : base;
+    // Keep diagnosis and crash excerpt on the same crash identity: if the
+    // 60s-cached correlation copy predates a newer pod/crash on `openIssue`,
+    // omit the stale `issue` override so the row renders live `openIssue`.
+    const alignedBase =
+      base.issue && !correlationMatchesOpenIssue(base.issue, openIssue)
+        ? { ...base, issue: undefined }
+        : base;
+    return crashEvidence ? { ...alignedBase, crashEvidence } : alignedBase;
   }, [openIssue, data, error, isFetching, dataUpdatedAt, refetch, crashEvidence]);
+
+  // Trigger one correlation refresh when the live row's crash identity moves
+  // past the cached correlation copy so both converge without waiting 60s.
+  const staleCorrelationKey = useMemo(() => {
+    if (!openIssue || !data?.issues) return null;
+    const fresh = data.issues.find((candidate) => candidate.id === openIssue.id);
+    if (!fresh || correlationMatchesOpenIssue(fresh, openIssue)) return null;
+    return `${openIssue.id}|${openIssue.representative_pod ?? ""}|${openIssue.restart_loop?.last_finished_at ?? ""}|${openIssue.restart_loop?.restart_count ?? openIssue.restart_count ?? ""}`;
+  }, [openIssue, data]);
+  const lastRefetchedCorrelationRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!staleCorrelationKey) {
+      lastRefetchedCorrelationRef.current = null;
+      return;
+    }
+    if (lastRefetchedCorrelationRef.current === staleCorrelationKey) return;
+    lastRefetchedCorrelationRef.current = staleCorrelationKey;
+    void refetch();
+  }, [staleCorrelationKey, refetch]);
 
   const notFoundRef = useRef(onNotFound);
   notFoundRef.current = onNotFound;

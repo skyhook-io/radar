@@ -10,7 +10,7 @@ import type { ReadGap, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverag
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
-import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
+import { useEffect, useRef, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, radarCapabilityCopy, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
 import { dashboardClusterLoadState } from '../types/clusterLoadState'
@@ -4246,27 +4246,41 @@ export function usePodEnvironment(namespace: string, podName: string, enabled = 
   })
 }
 
-// Per-QueryClient set of Pod crash-evidence scopes whose latest authorization
-// or existence check failed (401/403/404/409/unsupported) until a subsequent
-// 200 succeeds. Keyed by `(apiBase, namespace, podName)` (across fingerprints)
-// and paired with sibling-fingerprint eviction so neither 200 -> 403 -> 503 nor
-// a second surface (Issues vs Pod drawer) can resurface denied logs.
-const deniedCrashEvidenceByClient = new WeakMap<QueryClient, Set<string>>()
+// Per-QueryClient reactive store of Pod crash-evidence scopes whose latest
+// authorization or existence check failed (401/403/404/409/unsupported) until
+// a subsequent authorized 200 succeeds. Subscribed via useSyncExternalStore so
+// a 403 in one open surface (e.g. Issues) reactively hides a sibling surface
+// (e.g. Pod drawer) for the same Pod, and version-gated so an older in-flight
+// 200 cannot clear a newer 403.
+interface CrashEvidenceDenialStore {
+  denied: Set<string>;
+  listeners: Set<() => void>;
+  version: number;
+}
 
-function deniedCrashEvidenceSet(client: QueryClient): Set<string> {
-  let set = deniedCrashEvidenceByClient.get(client)
-  if (!set) {
-    set = new Set<string>()
-    deniedCrashEvidenceByClient.set(client, set)
+const deniedCrashEvidenceByClient = new WeakMap<QueryClient, CrashEvidenceDenialStore>();
+
+function getCrashEvidenceDenialStore(client: QueryClient): CrashEvidenceDenialStore {
+  let store = deniedCrashEvidenceByClient.get(client);
+  if (!store) {
+    store = { denied: new Set<string>(), listeners: new Set<() => void>(), version: 0 };
+    deniedCrashEvidenceByClient.set(client, store);
   }
-  return set
+  return store;
+}
+
+function notifyCrashEvidenceDenialStore(store: CrashEvidenceDenialStore): void {
+  store.version++;
+  for (const listener of store.listeners) {
+    listener();
+  }
 }
 
 export function isSuppressedCrashEvidenceError(error: unknown): boolean {
-  if (!error) return false
-  if (error instanceof RadarFeatureUnsupportedError) return true
-  const status = (error as { status?: unknown } | null)?.status
-  return status === 401 || status === 403 || status === 404 || status === 409
+  if (!error) return false;
+  if (error instanceof RadarFeatureUnsupportedError) return true;
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 401 || status === 403 || status === 404 || status === 409;
 }
 
 export function usePodCrashEvidence(
@@ -4277,62 +4291,80 @@ export function usePodCrashEvidence(
   refetchIntervalMs?: number,
   shouldPoll?: (data: PodCrashEvidenceResponse | undefined) => boolean,
 ) {
-  const { support, guard, gatedKey } = useRadarFeature('podCrashEvidence')
-  const apiBase = getApiBase()
-  const queryClient = useQueryClient()
-  const podScopePrefix = ['pod-crash-evidence', apiBase, namespace, podName] as const
-  const queryKey = [...podScopePrefix, fingerprint, ...gatedKey] as const
-  const scopeKey = JSON.stringify(podScopePrefix)
-  const deniedSet = deniedCrashEvidenceSet(queryClient)
+  const { support, guard, gatedKey } = useRadarFeature('podCrashEvidence');
+  const apiBase = getApiBase();
+  const queryClient = useQueryClient();
+  const podScopePrefix = ['pod-crash-evidence', apiBase, namespace, podName] as const;
+  const queryKey = [...podScopePrefix, fingerprint, ...gatedKey] as const;
+  const scopeKey = JSON.stringify(podScopePrefix);
+  const denialStore = getCrashEvidenceDenialStore(queryClient);
+  const subscribeDenial = useCallback(
+    (onStoreChange: () => void) => {
+      denialStore.listeners.add(onStoreChange);
+      return () => {
+        denialStore.listeners.delete(onStoreChange);
+      };
+    },
+    [denialStore],
+  );
+  const isDenied = useSyncExternalStore(
+    subscribeDenial,
+    () => denialStore.denied.has(scopeKey),
+    () => false,
+  );
   const query = useQuery<PodCrashEvidenceResponse>({
     queryKey,
     queryFn: async ({ signal }) => {
+      const startVersion = denialStore.version;
       try {
         const result = await guard(() => fetchJSON<PodCrashEvidenceResponse>(
           `/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(podName)}/crash-evidence`,
           signal,
-        ))
-        deniedSet.delete(scopeKey)
-        return result
+        ));
+        if (!signal?.aborted && denialStore.version === startVersion && denialStore.denied.delete(scopeKey)) {
+          notifyCrashEvidenceDenialStore(denialStore);
+        }
+        return result;
       } catch (err) {
         if (isSuppressedCrashEvidenceError(err)) {
-          deniedSet.add(scopeKey)
+          denialStore.denied.add(scopeKey);
+          notifyCrashEvidenceDenialStore(denialStore);
           // Evict sibling fingerprints for the same Pod (e.g. Issues vs Pod drawer)
           // from this QueryClient without removing the active query's error state.
-          const currentKeyStr = JSON.stringify(queryKey)
+          const currentKeyStr = JSON.stringify(queryKey);
           queryClient.removeQueries({
             queryKey: podScopePrefix,
             predicate: (q) => JSON.stringify(q.queryKey) !== currentKeyStr,
-          })
+          });
         }
-        throw err
+        throw err;
       }
     },
     retry: shouldRetryRadarQuery,
     enabled: enabled && support === 'supported' && Boolean(namespace && podName),
-    staleTime: (query) => {
-      if (deniedSet.has(scopeKey)) return 0
-      const entries = query.state.data?.evidence
+    staleTime: (q) => {
+      if (denialStore.denied.has(scopeKey)) return 0;
+      const entries = q.state.data?.evidence;
       if (entries?.some((e) => e.status === 'error' || e.status === 'unavailable')) {
-        return 0
+        return 0;
       }
-      return 30_000
+      return 30_000;
     },
-    refetchInterval: (query) => {
-      if (!refetchIntervalMs) return false
-      if (deniedSet.has(scopeKey)) return false
-      if (isSuppressedCrashEvidenceError(query.state.error)) return false
-      if (query.state.data && query.state.data.evidence.length === 0) {
-        return false
+    refetchInterval: (q) => {
+      if (!refetchIntervalMs) return false;
+      if (denialStore.denied.has(scopeKey)) return false;
+      if (isSuppressedCrashEvidenceError(q.state.error)) return false;
+      if (q.state.data && q.state.data.evidence.length === 0) {
+        return false;
       }
-      if (shouldPoll && !shouldPoll(query.state.data)) {
-        return false
+      if (shouldPoll && !shouldPoll(q.state.data)) {
+        return false;
       }
-      return refetchIntervalMs
+      return refetchIntervalMs;
     },
     refetchIntervalInBackground: false,
-  })
-  return deniedSet.has(scopeKey) ? { ...query, data: undefined } : query
+  });
+  return isDenied ? { ...query, data: undefined } : query;
 }
 
 export function useRevealPodEnvironment() {

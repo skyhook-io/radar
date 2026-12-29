@@ -219,6 +219,7 @@ function PodLogsViewer({
     set,
     stopStreaming,
     checkSnapshotRangeCap,
+    resetRangeCap,
   })
   useEffect(() => {
     fallbackCtxRef.current = {
@@ -230,8 +231,9 @@ function PodLogsViewer({
       set,
       stopStreaming,
       checkSnapshotRangeCap,
+      resetRangeCap,
     }
-  }, [fetchLogs, tailLines, sinceSeconds, restartedContainerSet, selectionKey, set, stopStreaming, checkSnapshotRangeCap])
+  }, [fetchLogs, tailLines, sinceSeconds, restartedContainerSet, selectionKey, set, stopStreaming, checkSnapshotRangeCap, resetRangeCap])
 
   type ProbeMode = 'snapshot' | 'stream-end' | 'live'
   type ProbeOutcome = 'shown' | 'empty' | 'stale' | 'error'
@@ -303,6 +305,10 @@ function PodLogsViewer({
         return 'empty'
       }
       console.error('Failed to fetch previous logs:', err)
+      if (isAuthError(err)) {
+        ctx.resetRangeCap()
+        ctx.set([])
+      }
       if (mode !== 'live' || liveProbePromotedRef.current) {
         setFetchError(err instanceof Error ? err.message : 'Failed to fetch logs')
       }

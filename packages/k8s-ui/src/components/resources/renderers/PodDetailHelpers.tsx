@@ -322,9 +322,17 @@ export function getPodRestartSummary(data: any): PodRestartSummary {
   let totalRestarts = 0
   let lastExit: PodRestartSummary['lastExit'] = null
   let latestMs = -1
+  const allMainTerminated =
+    containers.length > 0 &&
+    containers.every((c: any) => statuses.some((s) => s.name === c.name && Boolean(s.state?.terminated)))
 
   for (const st of allStatuses) {
     totalRestarts += st.restartCount || 0
+    if (sidecarNames.has(st.name) && st.state?.terminated && allMainTerminated) {
+      // Kubelet stops native sidecars (often SIGKILL/137) after all main
+      // containers finish; don't let teardown mask the main container's exit.
+      continue
+    }
     const curTerm = st.state?.terminated
     const prevTerm = st.lastState?.terminated
     // Prefer a failing current termination over an older lastState failure;

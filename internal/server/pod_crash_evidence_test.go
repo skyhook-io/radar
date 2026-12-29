@@ -848,15 +848,28 @@ func TestHandlePodCrashEvidence_RBACAndErrorStatuses(t *testing.T) {
 		}
 	})
 
-	t.Run("all-targets kubelet 500 returns HTTP 503 so clients can retry without caching failure", func(t *testing.T) {
-		_, router, _ := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+	t.Run("all-targets kubelet 500 returns HTTP 500 and kubelet 503 returns HTTP 503", func(t *testing.T) {
+		_, router500, _ := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`internal error`))
 		}, crashPod)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/pods/secret-ns/api-0/crash-evidence", nil)
 		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
+		router500.ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status=%d, want 500: %s", rec.Code, rec.Body.String())
+		}
+
+		_, router503, _ := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"kubelet unavailable","reason":"ServiceUnavailable","code":503}`))
+		}, crashPod)
+
+		req = httptest.NewRequest(http.MethodGet, "/api/pods/secret-ns/api-0/crash-evidence", nil)
+		rec = httptest.NewRecorder()
+		router503.ServeHTTP(rec, req)
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("status=%d, want 503: %s", rec.Code, rec.Body.String())
 		}

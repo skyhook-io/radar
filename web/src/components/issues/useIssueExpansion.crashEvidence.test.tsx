@@ -5,6 +5,7 @@ import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DockProvider, useDock, type Issue, type IssueExpansion } from '@skyhook-io/k8s-ui'
 import { setApiBase } from '../../api/config'
+import { usePodCrashEvidence } from '../../api/client'
 import { CapabilitiesProvider } from '../../contexts/CapabilitiesContext'
 import { resolveIssueCrashTarget, useIssueExpansion } from './useIssueExpansion'
 
@@ -214,17 +215,17 @@ describe('useIssueExpansion crash evidence', () => {
       entry: { container: 'vllm', logLine: 'RuntimeError: NCCL error', logLineSelection: 'fatal_pattern' },
     })
 
-    if (h.captured.expansion?.crashEvidence?.status === 'ok') {
+    const okEvidence = h.captured.expansion?.crashEvidence
+    if (okEvidence?.status === 'ok') {
       await act(async () => {
-        h.captured.expansion!.crashEvidence!.status === 'ok' &&
-          h.captured.expansion!.crashEvidence!.onOpenLogs?.({
-            namespace: 'ml',
-            podName: 'vllm-zz-rep',
-            containerName: 'vllm',
-            containers: ['init-cfg', 'vllm'],
-            initContainers: ['init-cfg'],
-            previous: true,
-          })
+        okEvidence.onOpenLogs?.({
+          namespace: 'ml',
+          podName: 'vllm-zz-rep',
+          containerName: 'vllm',
+          containers: ['init-cfg', 'vllm'],
+          initContainers: ['init-cfg'],
+          previous: true,
+        })
       })
     }
     expect(h.captured.dockTabs).toHaveLength(1)
@@ -473,5 +474,76 @@ describe('useIssueExpansion crash evidence', () => {
     await act(async () => { void client.refetchQueries({ queryKey: ['pod-crash-evidence'] }) })
     await settle(15_000)
     expect(captured.expansion?.crashEvidence?.status).toBe('error')
+  })
+
+  it('reactively hides a second mounted surface with a different fingerprint when 403 arrives', async () => {
+    let deny = false
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input, 'http://localhost')
+      if (url.pathname.endsWith('/capabilities')) {
+        return new Response(JSON.stringify({
+          version: 'v1.30.0',
+          logs: true,
+          features: { resourceIssues: true, issueCorrelation: true, podCrashEvidence: true },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.pathname.endsWith('/crash-evidence')) {
+        if (deny) {
+          return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          podName: 'vllm-zz-rep',
+          namespace: 'ml',
+          podUID: 'uid-rep',
+          containers: ['vllm'],
+          evidence: [{
+            container: 'vllm',
+            logSource: 'previous',
+            restartCount: 6,
+            finishedAt: '2026-12-29T10:00:00Z',
+            status: 'ok',
+            logLine: 'RuntimeError: shared pod secret-checked log',
+            logLineSelection: 'fatal_pattern',
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    let surfaceAData: unknown
+    let surfaceBData: unknown
+    let refetchA!: () => Promise<unknown>
+    function DualSurfaceProbe() {
+      const a = usePodCrashEvidence('ml', 'vllm-zz-rep', 'issues-fp-1', true)
+      const b = usePodCrashEvidence('ml', 'vllm-zz-rep', 'drawer-fp-2', true)
+      surfaceAData = a.data
+      surfaceBData = b.data
+      refetchA = a.refetch
+      return null
+    }
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
+    clients.push(client)
+    const root = createRoot(document.createElement('div'))
+    roots.push(root)
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <CapabilitiesProvider>
+            <DualSurfaceProbe />
+          </CapabilitiesProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(surfaceAData).toBeDefined()
+    expect(surfaceBData).toBeDefined()
+
+    // Trigger 403 on surface A only — surface B (different fingerprint) must reactively clear.
+    deny = true
+    await act(async () => { void refetchA() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(surfaceAData).toBeUndefined()
+    expect(surfaceBData).toBeUndefined()
   })
 })
