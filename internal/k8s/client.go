@@ -1807,6 +1807,8 @@ type ContextInfo struct {
 	// serialized: kubeconfig server URLs can carry credentials in their path
 	// or query.
 	Server string `json:"-"`
+	// InsecureTLS: the context's cluster skips certificate checks.
+	InsecureTLS bool `json:"-"`
 	// AWSProfile is the AWS profile used by this context's exec plugin,
 	// extracted from --profile arg or AWS_PROFILE env var. Set only for
 	// EKS-style exec plugins (aws, aws-iam-authenticator).
@@ -1972,6 +1974,7 @@ func availableContexts() ([]ContextInfo, error) {
 				OriginalName: entry.InFileName,
 				Cluster:      ctx.Cluster,
 				Server:       clusterServer(cfg, ctx.Cluster),
+				InsecureTLS:  clusterInsecureTLS(cfg, ctx.Cluster),
 				User:         ctx.AuthInfo,
 				Namespace:    ctx.Namespace,
 				IsCurrent:    qName == currentCtx,
@@ -2012,13 +2015,14 @@ func availableContexts() ([]ContextInfo, error) {
 			awsProfile = extractAWSProfile(ai)
 		}
 		contexts = append(contexts, ContextInfo{
-			Name:       name,
-			Cluster:    ctx.Cluster,
-			Server:     clusterServer(&rawConfig, ctx.Cluster),
-			User:       ctx.AuthInfo,
-			Namespace:  ctx.Namespace,
-			IsCurrent:  name == currentCtx,
-			AWSProfile: awsProfile,
+			Name:        name,
+			Cluster:     ctx.Cluster,
+			Server:      clusterServer(&rawConfig, ctx.Cluster),
+			InsecureTLS: clusterInsecureTLS(&rawConfig, ctx.Cluster),
+			User:        ctx.AuthInfo,
+			Namespace:   ctx.Namespace,
+			IsCurrent:   name == currentCtx,
+			AWSProfile:  awsProfile,
 		})
 	}
 	return contexts, nil
@@ -2029,6 +2033,11 @@ func clusterServer(cfg *clientcmdapi.Config, cluster string) string {
 		return cl.Server
 	}
 	return ""
+}
+
+func clusterInsecureTLS(cfg *clientcmdapi.Config, cluster string) bool {
+	cl := cfg.Clusters[cluster]
+	return cl != nil && cl.InsecureSkipTLSVerify
 }
 
 func validateContextSwitchTarget(name string) error {

@@ -54,6 +54,7 @@ func TestApplyClusterProxy(t *testing.T) {
 		"broken":       {URL: "ftp://x", Server: server},
 		"other-server": {URL: "socks5://127.0.0.1:1080", Server: "https://10.9.9.9:6443"},
 		"no-server":    {URL: "socks5://127.0.0.1:1080"},
+		"unverified":   {URL: "socks5://127.0.0.1:1080", Server: server, InsecureTLS: true},
 	}, nil)
 
 	req, _ := http.NewRequest(http.MethodGet, server+"/version", nil)
@@ -77,6 +78,22 @@ func TestApplyClusterProxy(t *testing.T) {
 			t.Fatalf("%s: applied = %q, kubeconfig proxy kept = %v", binding, applied, untouched.Proxy != nil)
 		}
 	}
+
+	// The question about an unverified cluster is asked when saving. A
+	// cluster that stops verifying afterwards was never asked about.
+	stoppedVerifying := &rest.Config{Host: server, Proxy: kubeconfigProxy}
+	stoppedVerifying.Insecure = true
+	if applied := applyClusterProxy(stoppedVerifying, "via-socks", "via-socks"); applied != "" {
+		t.Fatalf("a cluster that stopped verifying its certificate got the proxy %q without being asked", applied)
+	}
+	accepted := &rest.Config{Host: server}
+	accepted.Insecure = true
+	if applied := applyClusterProxy(accepted, "unverified", "unverified"); applied == "" {
+		t.Fatal("a proxy saved for an unverified cluster, which the user accepted, was not used")
+	}
+	if applied := applyClusterProxy(&rest.Config{Host: server}, "unverified", "unverified"); applied == "" {
+		t.Fatal("a cluster that started verifying its certificate lost its proxy")
+	}
 }
 
 // One damaged file must not lock out the contexts that need no proxy.
@@ -94,13 +111,14 @@ func TestApplyClusterProxyConnectsWithoutOneWhenSavedProxiesCantBeRead(t *testin
 // or that the connection hasn't picked up what was saved.
 func TestAnnotateContextProxies(t *testing.T) {
 	t.Cleanup(SetTestLocalMode())
-	for _, name := range []string{"current", "invalid", "moved", "plain"} {
+	for _, name := range []string{"current", "invalid", "moved", "plain", "stopped-verifying"} {
 		t.Cleanup(SetTestRegistryEntry(name, "/kube/config", name))
 	}
 	saved := map[string]settings.ClusterProxy{
-		ContextBindingFor("current"): {URL: "socks5://user:secret@bastion:1080", Server: "https://current:6443"},
-		ContextBindingFor("invalid"): {URL: "http://proxy:3128/secret-path", Server: "https://invalid:6443"},
-		ContextBindingFor("moved"):   {URL: "http://proxy:3128", Server: "https://old:6443"},
+		ContextBindingFor("current"):           {URL: "socks5://user:secret@bastion:1080", Server: "https://current:6443"},
+		ContextBindingFor("invalid"):           {URL: "http://proxy:3128/secret-path", Server: "https://invalid:6443"},
+		ContextBindingFor("moved"):             {URL: "http://proxy:3128", Server: "https://old:6443"},
+		ContextBindingFor("stopped-verifying"): {URL: "http://proxy:3128", Server: "https://lab:6443"},
 	}
 	stubSavedClusterProxies(t, saved, nil)
 	setActive := func(proxy string) {
@@ -115,6 +133,7 @@ func TestAnnotateContextProxies(t *testing.T) {
 			{Name: "invalid", Server: "https://invalid:6443"},
 			{Name: "moved", Server: "https://new:6443"},
 			{Name: "plain", Server: "https://plain:6443"},
+			{Name: "stopped-verifying", Server: "https://lab:6443", InsecureTLS: true},
 		}
 		if err := AnnotateContextProxies(contexts); err != nil {
 			t.Fatal(err)
@@ -137,6 +156,9 @@ func TestAnnotateContextProxies(t *testing.T) {
 	}
 	if c := got["moved"]; c.ProxyURL != "http://proxy:3128" || c.ProxyIssue != ProxyIssueServerChanged {
 		t.Fatalf("moved = %+v", c)
+	}
+	if c := got["stopped-verifying"]; c.ProxyURL != "http://proxy:3128" || c.ProxyIssue != ProxyIssueInsecureTLS {
+		t.Fatalf("stopped-verifying = %+v", c)
 	}
 	if c := got["plain"]; c.ProxyURL != "" || c.ProxyIssue != "" || c.ProxyPending {
 		t.Fatalf("plain = %+v", c)

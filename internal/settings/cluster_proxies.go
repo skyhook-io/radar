@@ -21,6 +21,10 @@ type ClusterProxy struct {
 	// saved. The binding names a kubeconfig entry, not a cluster, so Radar
 	// uses the proxy only while that entry still points at this server.
 	Server string `json:"server,omitempty"`
+	// InsecureTLS records that the context skipped certificate checks when
+	// the proxy was saved, which the user accepted. Without it Radar doesn't
+	// use the proxy for a context that skips them.
+	InsecureTLS bool `json:"insecureTls,omitempty"`
 }
 
 type clusterProxyFile struct {
