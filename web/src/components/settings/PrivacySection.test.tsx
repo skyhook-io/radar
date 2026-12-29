@@ -31,7 +31,7 @@ describe('PrivacySection', () => {
   it('shows an example report and promises nothing is sent while off', () => {
     const html = render(make({}))
     expect(html).toContain('See an example report')
-    expect(html).toContain('What isn')
+    expect(html).toContain('Never sent')
     expect(html).not.toContain('usage-report.json')
     expect(html).toContain('aria-checked="false"')
   })

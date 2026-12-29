@@ -126,6 +126,10 @@ Standard Tailwind type scale. No custom sizes or tracking. Use Tailwind utilitie
 
 Hover/disabled states are built into the classes. For non-brand buttons, use shadcn/ui `<Button>` variants.
 
+### Selects and switches
+- A native `<select>` gets its arrow, and the room for it, from the theme (`components.css`). Don't add your own arrow or right padding. `appearance-none` opts out, and then you must draw an arrow yourself.
+- An on/off setting uses `ConfigToggle`. The off track stays clearly visible against the panel, never the panel's own fill.
+
 ### Object actions (drawer and page action rows)
 An integration's actions on one object follow the regular resource actions, in the drawer and on the page (where they sit at the end of the tab bar, see [Detail page headers](#detail-page-headers)):
 - `objectActionClass('write')` (filled `btn-brand`) for an action that changes something; `objectActionClass('open')` (`btn-brand-muted`) for one that opens or shows something. Always an icon and a label — no icon-only object actions.
