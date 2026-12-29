@@ -2281,8 +2281,8 @@ describe("CapacityView demand", () => {
         demandResponse({ items: [] }),
       ),
     );
-    expect(html).toContain("Nothing is pending");
-    expect(html).toContain("Every pod the scheduler knows about is placed");
+    expect(html).toContain("No pending capacity demand");
+    expect(html).toContain("No unscheduled pods matching this view were found.");
     expect(html).not.toContain("match these filters");
   });
 
@@ -2300,7 +2300,7 @@ describe("CapacityView demand", () => {
       ),
     );
     expect(html).toContain("No pending demand observed");
-    expect(html).not.toContain("Every pod the scheduler knows about is placed");
+    expect(html).not.toContain("No unscheduled pods matching this view were found.");
   });
 
   it("names the state when a state filter empties the list, and success copy under pool-only", () => {
@@ -2319,7 +2319,7 @@ describe("CapacityView demand", () => {
         demandResponse({ items: [] }),
       ),
     );
-    expect(poolOnly).toContain("Nothing is pending");
+    expect(poolOnly).toContain("No pending capacity demand");
     expect(poolOnly).not.toContain("match these filters");
   });
 
@@ -2621,7 +2621,7 @@ describe("CapacityView demand", () => {
       expect(html).toContain("NodePool CPU limit (capacity shape)");
       expect(html).toContain("Provider offerings (topology.kubernetes.io/zone)");
       expect(html).toContain("Node selector operator (custom/key)");
-      expect(html).toContain(">Instance shape<");
+      expect(html).toContain(">No observed node shape fits<");
       expect(html).not.toContain("nvidia.com/gpu.pods");
       expect(html).toContain("Inter-pod affinity");
       expect(html).toContain("Static capacity");

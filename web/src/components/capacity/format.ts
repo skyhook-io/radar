@@ -103,7 +103,7 @@ export function humanizeCapacityPredicate(predicate: string): string {
     return `Node selector operator (${predicate.slice("nodeSelector.operator.".length)})`;
   }
   if (predicate.startsWith("instanceShape.")) {
-    return "Instance shape";
+    return "No observed node shape fits";
   }
 
   const dotIndex = predicate.indexOf(".");

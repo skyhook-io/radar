@@ -408,7 +408,11 @@ export function CapacityDemand({
         </div>
       )}
 
-      {response.items.length > 0 ? (
+      {query.isPlaceholderData && response.items.length === 0 ? (
+        <div className="py-8 text-center text-sm text-theme-text-tertiary">
+          Updating demand…
+        </div>
+      ) : response.items.length > 0 ? (
         <div className="space-y-3">
           {response.items.map((group, index) => (
             <DemandGroupCard
@@ -497,8 +501,8 @@ export function CapacityDemand({
           />
         ) : (
           <InlineEmpty
-            title="Nothing is pending"
-            detail="Every pod the scheduler knows about is placed."
+            title="No pending capacity demand"
+            detail="No unscheduled pods matching this view were found."
           />
         )
       ) : (
