@@ -67,6 +67,8 @@ export type { GenericStatus } from './generic-status'
 export {
   CrashLogExcerpt,
   podCrashEvidenceFingerprint,
+  podHasRecoveringCrashCandidate,
+  crashEvidenceMatchesContainerStatus,
   crashSelectionHeading,
   crashRunLabel,
   crashLogsActionLabel,

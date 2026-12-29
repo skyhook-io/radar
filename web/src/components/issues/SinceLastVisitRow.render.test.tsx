@@ -24,6 +24,8 @@ vi.mock('../../api/client', () => ({
   useSubjectIssues: () => ({ data: undefined, isLoading: false, error: null, dataUpdatedAt: 0, refetch: () => {} }),
   useIssueCorrelation: () => ({ data: undefined, error: null, isFetching: false, dataUpdatedAt: 0, refetch: () => {} }),
   useIssueRowChanges: () => undefined,
+  usePodCrashEvidence: () => ({ data: undefined, error: null, isFetching: false, refetch: () => {} }),
+  useRadarFeature: () => ({ support: 'unsupported', guard: (fn: any) => fn(), gatedKey: [] }),
   useCapabilities: () => ({ data: state.cloudConnect ? { cloudConnect: { lane: 'wizard' } } : {} }),
   useAuthMe: () => (state.authFailed
     ? { isPending: false, isError: true, data: undefined }
@@ -41,7 +43,7 @@ vi.mock('../cloudHints/cloudHints', async (importOriginal) => ({
 }))
 vi.mock('../diagnose/DiagnoseContext', () => ({ useDiagnose: () => ({ setupState: state.aiSetup, unavailableReason: 'shared' }) }))
 vi.mock('../../api/apiResources', () => ({ useAPIResources: () => ({ data: undefined }), karpenterCapacityAvailable: () => false }))
-vi.mock('../../contexts/CapabilitiesContext', () => ({ useCapabilitiesContext: () => ({}) }))
+vi.mock('../../contexts/CapabilitiesContext', () => ({ useCapabilitiesContext: () => ({}), useNamespacedCapabilities: () => ({ canViewLogs: false, logsUnknown: false }) }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected' } }) }))
 vi.mock('../diagnose/LocalDiagnoseAction', () => ({ IssueDiagnoseButton: () => null }))
 

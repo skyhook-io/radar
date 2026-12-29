@@ -2359,8 +2359,12 @@ export type CrashLogSource = 'previous' | 'current'
 
 interface ContainerCrashEvidenceBase {
   container: string
-  /** Container run inspected; always populated so callers can describe empty/unavailable runs. */
+  /** Container run inspected; always populated so callers can describe empty/unavailable/too_large runs. */
   logSource: CrashLogSource
+  /** Container restart count when analyzed (always emitted, including 0 on failed Jobs). */
+  restartCount: number
+  /** RFC 3339 timestamp of the termination being explained when reported by Kubernetes. */
+  finishedAt?: string
   /** Termination exit code when reported by Kubernetes (0 is preserved). */
   exitCode?: number
   /** Termination reason when present, else waiting reason (e.g. CrashLoopBackOff). */
@@ -2374,7 +2378,7 @@ export interface ContainerCrashEvidenceOk extends ContainerCrashEvidenceBase {
 }
 
 export interface ContainerCrashEvidenceNonOk extends ContainerCrashEvidenceBase {
-  status: 'empty' | 'unavailable' | 'error'
+  status: 'empty' | 'unavailable' | 'too_large' | 'error'
   logLine?: never
   logLineSelection?: never
 }
@@ -2385,6 +2389,8 @@ export type ContainerCrashEvidence = ContainerCrashEvidenceOk | ContainerCrashEv
 export interface PodCrashEvidenceResponse {
   podName: string
   namespace: string
+  /** UID of the exact Pod instance inspected so clients can reject stale evidence. */
+  podUID: string
   /** All selectable containers on the Pod (init first, then main, spec order). */
   containers: string[]
   /** Subset of `containers` that are init containers. */

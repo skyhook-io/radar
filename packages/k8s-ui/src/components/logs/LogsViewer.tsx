@@ -235,13 +235,21 @@ function PodLogsViewer({
     mode,
     container,
     seq: existingSeq,
+    tailLines: tailLinesOverride,
+    sinceSeconds: sinceSecondsOverride,
+    selectionKey: selectionKeyOverride,
   }: {
     mode: ProbeMode
     container: string
     seq?: number
+    tailLines?: number
+    sinceSeconds?: number
+    selectionKey?: string
   }): Promise<ProbeOutcome> => {
     const ctx = fallbackCtxRef.current
-    const key = ctx.selectionKey
+    const key = selectionKeyOverride ?? ctx.selectionKey
+    const effectiveTail = tailLinesOverride ?? ctx.tailLines
+    const effectiveSince = sinceSecondsOverride !== undefined ? sinceSecondsOverride : ctx.sinceSeconds
     const seq = existingSeq ?? ++loadSeqRef.current
     if (mode === 'stream-end') {
       setIsLoading(true)
@@ -254,8 +262,8 @@ function PodLogsViewer({
     try {
       const prevData = await ctx.fetchLogs({
         container,
-        tailLines: ctx.tailLines,
-        sinceSeconds: ctx.sinceSeconds,
+        tailLines: effectiveTail,
+        sinceSeconds: effectiveSince,
         previous: true,
       })
       if (seq !== loadSeqRef.current) return 'stale'
@@ -268,7 +276,7 @@ function PodLogsViewer({
         ctx.stopStreaming()
         skipSnapshotRef.current = true
         bufferSelectionRef.current = { key, previous: true }
-        ctx.checkSnapshotRangeCap(ctx.sinceSeconds !== undefined, prevParsed)
+        ctx.checkSnapshotRangeCap(effectiveSince !== undefined, prevParsed)
         ctx.set(prevParsed)
         setEmptyMessage(null)
         setFetchError(null)
@@ -339,7 +347,14 @@ function PodLogsViewer({
         !userDismissedRef.current.has(targetContainer) &&
         !probeAttemptedKeyRef.current.has(targetSelectionKey)
       ) {
-        const outcome = await probePreviousRun({ mode: 'snapshot', container: targetContainer, seq })
+        const outcome = await probePreviousRun({
+          mode: 'snapshot',
+          container: targetContainer,
+          seq,
+          tailLines: targetTail,
+          sinceSeconds: targetSince,
+          selectionKey: targetSelectionKey,
+        })
         if (outcome === 'shown' || outcome === 'stale') return
         if (outcome === 'error') {
           // Current-run fetch succeeded empty; replace any prior container's
@@ -369,7 +384,14 @@ function PodLogsViewer({
           !userDismissedRef.current.has(targetContainer) &&
           !probeAttemptedKeyRef.current.has(targetSelectionKey)
         ) {
-          const outcome = await probePreviousRun({ mode: 'snapshot', container: targetContainer, seq })
+          const outcome = await probePreviousRun({
+          mode: 'snapshot',
+          container: targetContainer,
+          seq,
+          tailLines: targetTail,
+          sinceSeconds: targetSince,
+          selectionKey: targetSelectionKey,
+        })
           if (outcome === 'shown' || outcome === 'stale') return
           if (outcome === 'error') {
             if (bufferSelectionRef.current?.key !== targetSelectionKey || bufferSelectionRef.current.previous !== targetPrevious) {
@@ -731,8 +753,10 @@ function PodLogsViewer({
       ''
     if (!targetContainer) return
 
-    const { sinceSeconds: currentSince } = parseLogRange(logRangeRef.current, POD_MAX_TAIL_LINES)
-    const nextRange = currentSince !== undefined ? '500' : logRangeRef.current
+    const { tailLines: currentTail, sinceSeconds: currentSince } = parseLogRange(logRangeRef.current, POD_MAX_TAIL_LINES)
+    // Ensure at least the 500-line window used to extract crash evidence (and
+    // drop any restrictive time filter such as "last 5m").
+    const nextRange = currentSince !== undefined || (currentTail !== undefined && currentTail < 500) ? '500' : logRangeRef.current
     const containerChanged = targetContainer !== selectedContainer
     const previousChanged = runRequest.previous !== showPrevious
     const rangeChanged = nextRange !== logRangeRef.current
@@ -751,6 +775,8 @@ function PodLogsViewer({
       if (containerChanged) {
         // Let the container-switch effect stop the old stream and the auto-start
         // effect open the new stream cleanly for targetContainer.
+        clear()
+        resetRangeCap()
         autoStartedForRef.current = null
         if (previousChanged) skipSnapshotRef.current = true
         setShowPrevious(false)
@@ -762,17 +788,23 @@ function PodLogsViewer({
       return
     }
 
-    // Snapshot path (previous run, or non-streaming viewer).
+    // Snapshot path (previous run, or non-streaming viewer). Clear stale lines
+    // before switching container/run so current-run output is never displayed
+    // or exported under the Previous label while the snapshot loads.
     userStoppedRef.current = runRequest.previous
     autoStartedForRef.current = null
     stopStreaming()
+    if (containerChanged || previousChanged) {
+      clear()
+      resetRangeCap()
+    }
     if (containerChanged || previousChanged || rangeChanged) {
       skipSnapshotRef.current = true
     }
     if (containerChanged) setSelectedContainer(targetContainer)
     if (previousChanged) setShowPrevious(runRequest.previous)
     void loadLogsRef.current({ container: targetContainer, previous: runRequest.previous, range: nextRange })
-  }, [runRequest, containers, selectedContainer, showPrevious, willAutoStream, clearLiveEmptyTimer, stopStreaming])
+  }, [runRequest, containers, selectedContainer, showPrevious, willAutoStream, clearLiveEmptyTimer, stopStreaming, clear, resetRangeCap])
 
   const downloadLogs = useCallback(({ content, mime, extension }: LogExportPayload) => {
     const filename = `${podName}-${selectedContainer}-logs.${extension}`

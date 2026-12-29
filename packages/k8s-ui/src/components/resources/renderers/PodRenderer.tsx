@@ -1,5 +1,5 @@
 import { useState, type ReactNode, type JSX } from 'react'
-import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, CirclePlay, FolderOpen, List, Eye, EyeOff, Shield, Info, HeartPulse } from 'lucide-react'
+import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, CirclePlay, FolderOpen, List, Eye, EyeOff, Shield, Info, HeartPulse, RotateCcw } from 'lucide-react'
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
 import type { PolicyResourceResponse } from '../../../types/policy'
@@ -32,7 +32,7 @@ import type {
   Relationships,
   TimelineEvent,
 } from '../../../types'
-import { CrashLogExcerpt } from './CrashLogExcerpt'
+import { CrashLogExcerpt, crashEvidenceMatchesContainerStatus } from './CrashLogExcerpt'
 import { Tooltip } from '../../ui/Tooltip'
 import { RadarUpgradeNote } from '../../ui/RadarUpgradeNote'
 import { getRadarUpgradeRequirement, type RadarUpgradeRequirement } from '../../../types/fetch-error'
@@ -492,21 +492,34 @@ export function PodRenderer({
     }
   }
 
-  const crashEvidenceByContainer = new Map(
-    (crashEvidence?.evidence ?? []).map((entry) => [entry.container, entry]),
+  const crashEvidenceMatchesPod = Boolean(
+    crashEvidence &&
+    (!data?.metadata?.uid || !crashEvidence.podUID || crashEvidence.podUID === data.metadata.uid),
   )
+  const crashEvidenceByContainer = new Map(
+    crashEvidenceMatchesPod
+      ? (crashEvidence?.evidence ?? []).map((entry) => [entry.container, entry])
+      : [],
+  )
+  const allMainContainersTerminated =
+    containers.length > 0 &&
+    containers.every((c: any) =>
+      containerStatuses.some((s: any) => s.name === c.name && Boolean(s.state?.terminated)),
+    )
 
   const renderContainerCrashEvidence = (
     containerName: string,
+    status: any,
     activelyFailing: boolean,
     isOOM: boolean,
   ) => {
     const entry = crashEvidenceByContainer.get(containerName)
-    if (entry) {
+    if (entry && crashEvidenceMatchesContainerStatus(entry, status)) {
       return (
         <CrashLogExcerpt
           entry={entry}
           activelyFailing={activelyFailing}
+          neutralHeading={entry.exitCode === 0}
           canViewLogs={canViewLogs}
           onOpenLogs={(previous) => handleOpenLogs(containerName, { previous })}
           onRetry={onRetryCrashEvidence}
@@ -531,9 +544,26 @@ export function PodRenderer({
               type="button"
               onClick={onRetryCrashEvidence}
               disabled={retryingCrashEvidence}
-              className="font-medium text-accent-text hover:underline disabled:opacity-60"
+              className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline disabled:opacity-60"
             >
+              <RotateCcw className="w-3 h-3" aria-hidden />
               Retry
+            </button>
+          )}
+        </div>
+      )
+    }
+    if (crashEvidenceMatchesPod && crashEvidence?.truncated) {
+      return (
+        <div className="mt-1.5 flex items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="truncated">
+          <span>Log preview not loaded.</span>
+          {canViewLogs && (
+            <button
+              type="button"
+              onClick={() => handleOpenLogs(containerName, { previous: !status?.state?.terminated })}
+              className="font-medium text-accent-text hover:underline"
+            >
+              View logs
             </button>
           )}
         </div>
@@ -941,7 +971,9 @@ export function PodRenderer({
                     )}
                     {renderContainerCrashEvidence(
                       container.name,
-                      isFailed || state?.waiting?.reason === 'CrashLoopBackOff',
+                      status,
+                      (isFailed || state?.waiting?.reason === 'CrashLoopBackOff') &&
+                        !(container.restartPolicy === 'Always' && Boolean(state?.terminated) && allMainContainersTerminated),
                       state?.terminated?.reason === 'OOMKilled' || (!state?.terminated && status?.lastState?.terminated?.reason === 'OOMKilled'),
                     )}
                     {(container.resources?.requests || container.resources?.limits || vpaRecommendation?.targets[container.name]) && (() => {
@@ -1169,6 +1201,7 @@ export function PodRenderer({
                   )}
                   {renderContainerCrashEvidence(
                     container.name,
+                    status,
                     currentWaiting?.reason === 'CrashLoopBackOff' || Boolean(currentTerminated && !terminatedOk),
                     currentTerminated
                       ? currentTerminated.reason === 'OOMKilled'

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +41,7 @@ const (
 	crashEvidenceStatusOK          = "ok"
 	crashEvidenceStatusEmpty       = "empty"
 	crashEvidenceStatusUnavailable = "unavailable"
+	crashEvidenceStatusTooLarge    = "too_large"
 	crashEvidenceStatusError       = "error"
 
 	crashEvidenceSourcePrevious = "previous"
@@ -49,6 +52,9 @@ const (
 type PodCrashEvidenceResponse struct {
 	PodName   string `json:"podName"`
 	Namespace string `json:"namespace"`
+	// PodUID identifies the exact Pod instance inspected so clients can reject
+	// stale evidence if the Pod was replaced under the same name.
+	PodUID string `json:"podUID"`
 	// Containers lists all selectable container names on the Pod (init
 	// containers first, then main containers, each in spec order), matching
 	// the Logs viewer selector so callers without the Pod spec can open full
@@ -69,9 +75,15 @@ type PodCrashEvidenceResponse struct {
 type ContainerCrashEvidence struct {
 	Container string `json:"container"`
 	// LogSource names the container run inspected ("previous" or "current").
-	// Populated on every entry (including empty/unavailable/error) so callers
-	// can describe which run could not be read.
+	// Populated on every entry (including empty/unavailable/too_large/error) so
+	// callers can describe and open the exact run inspected.
 	LogSource string `json:"logSource"`
+	// RestartCount from Pod status when analyzed (always emitted, including 0
+	// on failed Jobs, so clients can match evidence to the displayed run).
+	RestartCount int32 `json:"restartCount"`
+	// FinishedAt is the RFC 3339 timestamp of the termination being explained
+	// when reported by Kubernetes.
+	FinishedAt string `json:"finishedAt,omitempty"`
 	// ExitCode is the exit code of the termination being explained when
 	// reported by Kubernetes (0 is emitted explicitly; omitted only when no
 	// termination state was present).
@@ -82,8 +94,9 @@ type ContainerCrashEvidence struct {
 	// Status is the post-cleanup outcome: "ok" (non-empty logLine and
 	// logLineSelection set), "empty" (read succeeded but produced no displayable
 	// text after ANSI/whitespace cleanup), "unavailable" (kubelet reported no
-	// previous run, logs unavailable, stream exceeded cap, or the Pod/run
-	// changed mid-read), or "error" (retryable timeout or cluster read failure;
+	// previous run, logs unavailable, or the Pod/run changed mid-read),
+	// "too_large" (log exceeded inline preview bounds; full logs may still be
+	// viewable directly), or "error" (retryable timeout or cluster read failure;
 	// authorization failures return HTTP 403).
 	Status           string `json:"status"`
 	LogLine          string `json:"logLine,omitempty"`
@@ -102,12 +115,14 @@ type crashRunIdentity struct {
 }
 
 type crashEvidenceTarget struct {
-	container string
-	isInit    bool
-	logSource string
-	exitCode  *int32
-	reason    string
-	identity  crashRunIdentity
+	container    string
+	isInit       bool
+	logSource    string
+	restartCount int32
+	finishedAt   string
+	exitCode     *int32
+	reason       string
+	identity     crashRunIdentity
 }
 
 func (s *Server) crashEvidenceReadSlots() chan struct{} {
@@ -120,9 +135,10 @@ func (s *Server) crashEvidenceReadSlots() chan struct{} {
 // handlePodCrashEvidence serves GET /api/pods/{namespace}/{name}/crash-evidence.
 //
 // Reads bounded previous/current logs for eligible actively-failing containers
-// on one Pod, strips ANSI sequences before running pkg/logs.AnalyzeLogs (which
-// redacts secrets unconditionally), and verifies best-effort against the Pod
-// cache that the Pod UID and container run did not change mid-read.
+// on one Pod, normalizes carriage returns and strips ANSI escapes before
+// running pkg/logs.AnalyzeLogs (which redacts secrets unconditionally), and
+// verifies best-effort against the Pod cache that the Pod UID and container
+// run did not change mid-read.
 func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
@@ -153,8 +169,13 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
 	}
+	podLister := cache.Pods()
+	if podLister == nil {
+		s.writeError(w, http.StatusServiceUnavailable, "Pod cache not available")
+		return
+	}
 
-	pod, err := cache.Pods().Pods(namespace).Get(podName)
+	pod, err := podLister.Pods(namespace).Get(podName)
 	if err != nil {
 		s.writeError(w, http.StatusNotFound, fmt.Sprintf("Pod not found: %v", err))
 		return
@@ -168,6 +189,7 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 		s.writeJSON(w, PodCrashEvidenceResponse{
 			PodName:        podName,
 			Namespace:      namespace,
+			PodUID:         string(pod.UID),
 			Containers:     containers,
 			InitContainers: initContainers,
 			Evidence:       []ContainerCrashEvidence{},
@@ -190,14 +212,17 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 		go func(idx int, tgt crashEvidenceTarget) {
 			defer wg.Done()
 			entry := ContainerCrashEvidence{
-				Container: tgt.container,
-				LogSource: tgt.logSource,
-				ExitCode:  tgt.exitCode,
-				Reason:    tgt.reason,
-				Status:    crashEvidenceStatusError,
+				Container:    tgt.container,
+				LogSource:    tgt.logSource,
+				RestartCount: tgt.restartCount,
+				FinishedAt:   tgt.finishedAt,
+				ExitCode:     tgt.exitCode,
+				Reason:       tgt.reason,
+				Status:       crashEvidenceStatusError,
 			}
 			defer func() {
 				if rec := recover(); rec != nil {
+					log.Printf("[crash-evidence] panic analyzing %s/%s container %s: %v\n%s", namespace, podName, tgt.container, rec, debug.Stack())
 					entry.Status = crashEvidenceStatusError
 					entry.LogLine = ""
 					entry.LogLineSelection = ""
@@ -209,6 +234,9 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 			case slots <- struct{}{}:
 				defer func() { <-slots }()
 			case <-readCtx.Done():
+				if r.Context().Err() == nil {
+					log.Printf("[crash-evidence] read slot timeout for %s/%s container %s", namespace, podName, tgt.container)
+				}
 				evidence[idx] = entry
 				return
 			}
@@ -222,13 +250,16 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 				if errors.Is(err, k8score.ErrLogsUnavailable) || podlogs.IsNoPreviousRun(err) || podlogs.IsContainerNotStarted(err) {
 					entry.Status = crashEvidenceStatusUnavailable
 				} else {
+					if r.Context().Err() == nil {
+						log.Printf("[crash-evidence] failed to read %s logs for %s/%s container %s: %v", tgt.logSource, namespace, podName, tgt.container, err)
+					}
 					entry.Status = crashEvidenceStatusError
 				}
 				evidence[idx] = entry
 				return
 			}
 			if overflowed {
-				entry.Status = crashEvidenceStatusUnavailable
+				entry.Status = crashEvidenceStatusTooLarge
 				evidence[idx] = entry
 				return
 			}
@@ -249,17 +280,31 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// Best-effort post-read verification against the Pod cache: reject missing
-	// Pods, recreated Pods (UID change), or containers whose restart count /
-	// termination identity moved during the kubelet read so metadata and log
-	// lines never describe different runs. Informer lag remains possible because
-	// Kubernetes pods/log carries no UID or containerID precondition.
-	afterPod := cachedPod(r.Context(), namespace, podName)
+	allRetryableErrors := true
+	for _, ev := range evidence {
+		if ev.Status != crashEvidenceStatusError {
+			allRetryableErrors = false
+			break
+		}
+	}
+	if allRetryableErrors {
+		s.writeError(w, http.StatusServiceUnavailable, "Failed to read container crash logs")
+		return
+	}
+
+	// Best-effort post-read verification against the captured Pod lister:
+	// reject missing Pods, recreated Pods (UID change), or containers whose
+	// restart count / termination identity moved during the kubelet read so
+	// metadata and log lines never describe different runs. Informer lag
+	// remains possible because Kubernetes pods/log carries no UID or
+	// containerID precondition.
+	afterPod, _ := podLister.Pods(namespace).Get(podName)
 	validatePostReadCrashEvidence(afterPod, pod.UID, targets, evidence)
 
 	s.writeJSON(w, PodCrashEvidenceResponse{
 		PodName:        podName,
 		Namespace:      namespace,
+		PodUID:         string(pod.UID),
 		Containers:     containers,
 		InitContainers: initContainers,
 		Evidence:       evidence,
@@ -379,16 +424,22 @@ func buildCrashEvidenceTarget(cs corev1.ContainerStatus, isInit, inActiveCrashLo
 
 func newCrashTarget(cs corev1.ContainerStatus, isInit bool, logSource string, term *corev1.ContainerStateTerminated, reason string) crashEvidenceTarget {
 	var exitCode *int32
+	var finishedAt string
 	if term != nil {
 		code := term.ExitCode
 		exitCode = &code
+		if !term.FinishedAt.IsZero() {
+			finishedAt = term.FinishedAt.UTC().Format(time.RFC3339)
+		}
 	}
 	return crashEvidenceTarget{
-		container: cs.Name,
-		isInit:    isInit,
-		logSource: logSource,
-		exitCode:  exitCode,
-		reason:    reason,
+		container:    cs.Name,
+		isInit:       isInit,
+		logSource:    logSource,
+		restartCount: cs.RestartCount,
+		finishedAt:   finishedAt,
+		exitCode:     exitCode,
+		reason:       reason,
 		identity: crashRunIdentity{
 			restartCount: cs.RestartCount,
 			term:         termIdentityOf(term),
@@ -554,11 +605,14 @@ func analyzeCrashLogBytes(raw []byte) (status, logLine, selection string) {
 	if k8score.IsLogsUnavailableNotice(string(raw)) {
 		return crashEvidenceStatusUnavailable, "", ""
 	}
-	// Strip ANSI escapes BEFORE AnalyzeLogs so terminal color codes cannot
-	// hide credentials from Stage 0 redaction or inflate the 320-rune excerpt.
-	cleanRaw := radarlogs.StripANSI(string(raw))
+	// Normalize CRLF / bare CR and strip ANSI CSI+OSC escapes BEFORE AnalyzeLogs
+	// so neither terminal formatting nor carriage returns can hide a credential
+	// from Stage 0 redaction or be stripped post-redaction to reassemble one.
+	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	cleanRaw := radarlogs.StripANSI(normalized)
 	analysis := radarlogs.AnalyzeLogs(cleanRaw)
-	line := strings.TrimSpace(strings.ReplaceAll(analysis.CrashLine, "\r", ""))
+	line := strings.TrimSpace(analysis.CrashLine)
 	if line == "" {
 		return crashEvidenceStatusEmpty, "", ""
 	}

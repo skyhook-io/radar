@@ -233,6 +233,8 @@ func TestStripANSI(t *testing.T) {
 		{"plain line", "plain line"},
 		{"\x1b[31mFATAL:\x1b[0m crash", "FATAL: crash"},
 		{"\x1b[?25l\x1b[1;33mWARN\x1b[0m hidden cursor\x1b[?25h", "WARN hidden cursor"},
+		{"\x1b]8;;https://example.com\x07click\x1b]8;;\x07 error", "click error"},
+		{"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\ boom", "link boom"},
 	}
 	for _, tc := range cases {
 		if got := StripANSI(tc.in); got != tc.want {

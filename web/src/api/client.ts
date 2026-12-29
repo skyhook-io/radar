@@ -4251,17 +4251,27 @@ export function usePodCrashEvidence(
   podName: string,
   fingerprint: string,
   enabled = true,
+  refetchIntervalMs?: number,
 ) {
   const { support, guard, gatedKey } = useRadarFeature('podCrashEvidence')
   const apiBase = getApiBase()
   return useQuery<PodCrashEvidenceResponse>({
     queryKey: ['pod-crash-evidence', apiBase, namespace, podName, fingerprint, ...gatedKey],
-    queryFn: () => guard(() => fetchJSON<PodCrashEvidenceResponse>(
+    queryFn: ({ signal }) => guard(() => fetchJSON<PodCrashEvidenceResponse>(
       `/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(podName)}/crash-evidence`,
+      signal,
     )),
     retry: shouldRetryRadarQuery,
     enabled: enabled && support === 'supported' && Boolean(namespace && podName),
-    staleTime: 30_000,
+    staleTime: (query) => {
+      const entries = query.state.data?.evidence
+      if (entries?.some((e) => e.status === 'error' || e.status === 'unavailable')) {
+        return 0
+      }
+      return 30_000
+    },
+    refetchInterval: refetchIntervalMs ?? false,
+    refetchIntervalInBackground: false,
   })
 }
 

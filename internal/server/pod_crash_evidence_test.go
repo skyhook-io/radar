@@ -270,7 +270,7 @@ func TestSelectCrashEvidenceTargets_EligibilityAndOrder(t *testing.T) {
 				Phase: corev1.PodRunning,
 				InitContainerStatuses: []corev1.ContainerStatus{{
 					Name: "init-a", RestartCount: 2,
-					State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+					State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
 					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, FinishedAt: recentFinish}},
 				}},
 				ContainerStatuses: []corev1.ContainerStatus{
@@ -357,6 +357,19 @@ func TestAnalyzeCrashLogBytes_StripsANSIBeforeRedactionAndHandlesEmpty(t *testin
 	if status != crashEvidenceStatusOK || sel != radarlogs.CrashLineLastMatchedLine || !strings.Contains(line, "retrying upstream") {
 		t.Fatalf("warning-only log: status=%q sel=%q line=%q", status, sel, line)
 	}
+
+	// Carriage-return normalized BEFORE redaction (cannot reassemble split secrets)
+	// and OSC 8 hyperlinks stripped cleanly.
+	crSecret := "FATAL: auth failed Bearer tok\ren-1234567890abcdef\r\n"
+	status, line, sel = analyzeCrashLogBytes([]byte(crSecret))
+	if status != crashEvidenceStatusOK || strings.Contains(line, "\r") || strings.Contains(line, "token-1234567890abcdef") {
+		t.Fatalf("CR normalization failed: status=%q sel=%q line=%q", status, sel, line)
+	}
+	oscLine := "\x1b]8;;https://docs.example.com\x07FATAL: connection refused\x1b]8;;\x07\n"
+	status, line, sel = analyzeCrashLogBytes([]byte(oscLine))
+	if status != crashEvidenceStatusOK || strings.Contains(line, "\x1b") || line != "FATAL: connection refused" {
+		t.Fatalf("OSC stripping failed: status=%q sel=%q line=%q", status, sel, line)
+	}
 }
 
 func TestHandlePodCrashEvidence_EndToEndAndValidation(t *testing.T) {
@@ -417,7 +430,7 @@ func TestHandlePodCrashEvidence_EndToEndAndValidation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if resp.PodName != "vllm-0" || resp.Namespace != "prod" {
+	if resp.PodName != "vllm-0" || resp.Namespace != "prod" || resp.PodUID != "uid-1" {
 		t.Fatalf("unexpected identity: %#v", resp)
 	}
 	if strings.Join(resp.Containers, ",") != "fetch,vllm" || strings.Join(resp.InitContainers, ",") != "fetch" {
@@ -427,7 +440,7 @@ func TestHandlePodCrashEvidence_EndToEndAndValidation(t *testing.T) {
 		t.Fatalf("evidence len=%d, want 1: %#v", len(resp.Evidence), resp.Evidence)
 	}
 	ev := resp.Evidence[0]
-	if ev.Container != "vllm" || ev.LogSource != crashEvidenceSourcePrevious || ev.Status != crashEvidenceStatusOK {
+	if ev.Container != "vllm" || ev.LogSource != crashEvidenceSourcePrevious || ev.Status != crashEvidenceStatusOK || ev.RestartCount != 5 || ev.FinishedAt == "" {
 		t.Fatalf("unexpected entry: %#v", ev)
 	}
 	if ev.LogLineSelection != radarlogs.CrashLineFatalPattern || !strings.Contains(ev.LogLine, "RuntimeError: NCCL error") {
@@ -601,6 +614,40 @@ func TestHandlePodCrashEvidence_RBACAndErrorStatuses(t *testing.T) {
 		}
 		if len(resp.Evidence) != 1 || resp.Evidence[0].Status != crashEvidenceStatusUnavailable || resp.Evidence[0].LogSource != crashEvidenceSourcePrevious {
 			t.Fatalf("got %#v, want unavailable with logSource=previous", resp.Evidence)
+		}
+	})
+
+	t.Run("oversized log returns too_large with logSource preserved", func(t *testing.T) {
+		_, router, _ := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(strings.Repeat("INFO huge line\n", 80_000)))
+		}, crashPod)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/pods/secret-ns/api-0/crash-evidence", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp PodCrashEvidenceResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.Evidence) != 1 || resp.Evidence[0].Status != crashEvidenceStatusTooLarge || resp.Evidence[0].LogSource != crashEvidenceSourcePrevious {
+			t.Fatalf("got %#v, want too_large with logSource=previous", resp.Evidence)
+		}
+	})
+
+	t.Run("all-targets kubelet 500 returns HTTP 503 so clients can retry without caching failure", func(t *testing.T) {
+		_, router, _ := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`internal error`))
+		}, crashPod)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/pods/secret-ns/api-0/crash-evidence", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status=%d, want 503: %s", rec.Code, rec.Body.String())
 		}
 	})
 

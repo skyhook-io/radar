@@ -130,12 +130,15 @@ describe('useIssueExpansion crash evidence', () => {
     evidenceBody = {
       podName: 'vllm-zz-rep',
       namespace: 'ml',
+      podUID: 'uid-rep',
       containers: ['init-cfg', 'vllm'],
       initContainers: ['init-cfg'],
       evidence: [
         {
           container: 'vllm',
           logSource: 'previous',
+          restartCount: 6,
+          finishedAt: '2026-12-29T10:00:00Z',
           exitCode: 1,
           reason: 'Error',
           status: 'ok',
@@ -251,15 +254,37 @@ describe('useIssueExpansion crash evidence', () => {
     expect(unsupported.crashRequests()).toHaveLength(0)
   })
 
-  it('suppresses log_tail noise and never substitutes a different container when restart_loop.container is missing', async () => {
-    const noisy = await setup({
+  it('rejects restart-count mismatches and suppresses log_tail or missing restart_loop container', async () => {
+    const staleRun = await setup({
       evidenceBody: {
         podName: 'vllm-zz-rep',
         namespace: 'ml',
+        podUID: 'uid-rep',
         containers: ['vllm'],
         evidence: [{
           container: 'vllm',
           logSource: 'previous',
+          restartCount: 7,
+          status: 'ok',
+          logLine: 'RuntimeError: from restart 7',
+          logLineSelection: 'fatal_pattern',
+        }],
+      },
+    })
+    await act(async () => { staleRun.captured.open!(workloadCrashIssue) })
+    await staleRun.settle()
+    expect(staleRun.captured.expansion?.crashEvidence).toBeUndefined()
+
+    const noisy = await setup({
+      evidenceBody: {
+        podName: 'vllm-zz-rep',
+        namespace: 'ml',
+        podUID: 'uid-rep',
+        containers: ['vllm'],
+        evidence: [{
+          container: 'vllm',
+          logSource: 'previous',
+          restartCount: 6,
           status: 'ok',
           logLine: 'INFO server exiting',
           logLineSelection: 'log_tail',
@@ -274,10 +299,12 @@ describe('useIssueExpansion crash evidence', () => {
       evidenceBody: {
         podName: 'vllm-zz-rep',
         namespace: 'ml',
+        podUID: 'uid-rep',
         containers: ['vllm', 'sidecar'],
         evidence: [{
           container: 'sidecar',
           logSource: 'previous',
+          restartCount: 6,
           status: 'ok',
           logLine: 'FATAL: sidecar died',
           logLineSelection: 'fatal_pattern',

@@ -6,56 +6,123 @@ import type {
   CrashLineSelection,
 } from '../../../types'
 
+// Generous margin over the server's 30-minute restart-loop hysteresis window so
+// healthy pods that restarted days/weeks ago make zero HTTP requests while
+// active/recent crashloops are always queried.
+const RECENT_RESTART_WINDOW_MS = 35 * 60 * 1000
+
+function isRecentTermination(finishedAt: string | undefined, nowMs: number): boolean {
+  if (!finishedAt) return false
+  const ts = Date.parse(finishedAt)
+  if (!Number.isFinite(ts)) return false
+  return nowMs - ts <= RECENT_RESTART_WINDOW_MS
+}
+
+function allMainContainersTerminated(pod: any): boolean {
+  const mainSpecs: any[] = pod?.spec?.containers ?? []
+  if (mainSpecs.length === 0) return false
+  const mainStatuses: any[] = pod?.status?.containerStatuses ?? []
+  return mainSpecs.every((c) => mainStatuses.some((s) => s.name === c.name && Boolean(s.state?.terminated)))
+}
+
 /**
- * Cheap client-side gate + cache-key fingerprint for Pod crash-evidence reads.
+ * Cheap client-side gate + stable cache-key fingerprint for Pod crash-evidence reads.
  *
  * Returns an empty string when the Pod is deleting, Succeeded, or has no
- * container with non-OOM failure / restart history (so healthy, pending,
- * completed, and OOMKilled-only Pods make zero HTTP requests). Otherwise
- * encodes Pod UID plus each container's restart count and termination identity
- * so React Query refetches automatically after a new crash. The server applies
- * the authoritative active-crash / settle-window eligibility rules.
+ * container with an active or recent (<35m) non-OOM failure (so healthy pods
+ * with old restarts, pending pods, completed pods, and OOMKilled-only pods
+ * make zero HTTP requests). Encodes Pod UID plus each eligible container's
+ * target mode (current vs previous), restart count, and termination identity —
+ * deliberately omitting transient Waiting/Running flips so CrashLoopBackOff ↔
+ * Running ticks never clear and flash the card.
  */
-export function podCrashEvidenceFingerprint(pod: any): string {
+export function podCrashEvidenceFingerprint(pod: any, nowMs = Date.now()): string {
   if (!pod || pod.metadata?.deletionTimestamp || pod.status?.phase === 'Succeeded') {
     return ''
   }
+  const initSpecs: any[] = pod.spec?.initContainers ?? []
+  const nativeSidecars = new Set(
+    initSpecs.filter((c) => c?.restartPolicy === 'Always').map((c) => c.name as string),
+  )
+  const mainDone = allMainContainersTerminated(pod)
   const initStatuses: any[] = pod.status?.initContainerStatuses ?? []
   const mainStatuses: any[] = pod.status?.containerStatuses ?? []
-  const allStatuses = [...initStatuses, ...mainStatuses]
-  if (allStatuses.length === 0) return ''
 
   let hasCandidate = false
   const parts: string[] = [String(pod.metadata?.uid ?? '')]
 
-  for (const cs of allStatuses) {
+  const visit = (cs: any, isInit: boolean) => {
     const term = cs?.state?.terminated
     const wait = cs?.state?.waiting
     const lastTerm = cs?.lastState?.terminated
     const restarts = cs?.restartCount ?? 0
 
-    let candidate = false
+    if (isInit && nativeSidecars.has(cs?.name) && term && mainDone) {
+      return
+    }
+
+    let mode: 'c' | 'p' | null = null
     if (term) {
       if (term.reason !== 'OOMKilled' && (term.exitCode !== 0 || term.reason === 'Error' || restarts > 0)) {
-        candidate = true
+        mode = 'c'
       }
     } else if (wait?.reason === 'CrashLoopBackOff') {
       if (lastTerm?.reason !== 'OOMKilled') {
-        candidate = true
+        mode = 'p'
       }
-    } else if (restarts > 0 && lastTerm && lastTerm.reason !== 'OOMKilled') {
-      candidate = true
+    } else if (restarts > 0 && lastTerm && lastTerm.reason !== 'OOMKilled' && isRecentTermination(lastTerm.finishedAt, nowMs)) {
+      mode = 'p'
     }
 
-    if (candidate) {
+    if (mode) {
       hasCandidate = true
+      const activeTerm = mode === 'c' ? term : lastTerm
       parts.push(
-        `${cs.name}:${restarts}:${term ? `t/${term.exitCode ?? ''}/${term.containerID ?? ''}/${term.finishedAt ?? ''}` : wait?.reason ?? 'r'}:${lastTerm ? `l/${lastTerm.exitCode ?? ''}/${lastTerm.containerID ?? ''}/${lastTerm.finishedAt ?? ''}` : ''}`,
+        `${cs.name}:${mode}:${restarts}:${activeTerm?.containerID ?? ''}:${activeTerm?.finishedAt ?? ''}`,
       )
     }
   }
 
+  for (const cs of initStatuses) visit(cs, true)
+  for (const cs of mainStatuses) visit(cs, false)
+
   return hasCandidate ? parts.join('|') : ''
+}
+
+/** True when a Pod currently has a Running container with a recent non-OOM
+ *  restart (so an open drawer can re-check once the settle/loop window ages out). */
+export function podHasRecoveringCrashCandidate(pod: any, nowMs = Date.now()): boolean {
+  if (!pod || pod.metadata?.deletionTimestamp || pod.status?.phase === 'Succeeded') {
+    return false
+  }
+  const allStatuses = [
+    ...(pod.status?.initContainerStatuses ?? []),
+    ...(pod.status?.containerStatuses ?? []),
+  ]
+  return allStatuses.some((cs: any) => {
+    if (!cs?.state?.running || (cs.restartCount ?? 0) <= 0) return false
+    const lastTerm = cs.lastState?.terminated
+    return Boolean(lastTerm && lastTerm.reason !== 'OOMKilled' && isRecentTermination(lastTerm.finishedAt, nowMs))
+  })
+}
+
+/** Verifies that a returned entry matches the container run currently displayed. */
+export function crashEvidenceMatchesContainerStatus(
+  entry: ContainerCrashEvidence,
+  status: any,
+): boolean {
+  if (!status) return false
+  if (entry.restartCount !== (status.restartCount ?? 0)) return false
+  const displayedTerm =
+    entry.logSource === 'current' ? status.state?.terminated : status.lastState?.terminated
+  if (entry.finishedAt && displayedTerm?.finishedAt) {
+    const a = Date.parse(entry.finishedAt)
+    const b = Date.parse(displayedTerm.finishedAt)
+    if (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) > 1000) {
+      return false
+    }
+  }
+  return true
 }
 
 export function crashSelectionHeading(selection: CrashLineSelection, neutral = false): string {
@@ -63,11 +130,10 @@ export function crashSelectionHeading(selection: CrashLineSelection, neutral = f
     case 'fatal_pattern':
       return neutral ? 'Log excerpt' : 'Crash log'
     case 'last_matched_line':
-      return 'Matched log line'
     case 'traceback_header_only':
-      return 'Traceback header'
+      return 'Log excerpt'
     case 'log_tail':
-      return 'Log tail'
+      return 'Last log line'
   }
 }
 
@@ -92,9 +158,9 @@ export function isIssueDisplayableCrashEvidence(
 export interface CrashLogExcerptProps {
   entry: ContainerCrashEvidence
   /** True when the container is currently failing (CrashLoopBackOff or non-zero
-   *  Terminated) — shows compact muted notes for empty/unavailable states. */
+   *  Terminated) — shows compact muted notes for empty/unavailable/too_large states. */
   activelyFailing?: boolean
-  /** Use neutral "Log excerpt" heading for fatal_pattern (e.g. probe kills). */
+  /** Use neutral "Log excerpt" heading and omit error border (e.g. exit-0 / probe kills). */
   neutralHeading?: boolean
   canViewLogs?: boolean
   onOpenLogs?: (previous: boolean) => void
@@ -117,16 +183,16 @@ export function CrashLogExcerpt({
     const heading = crashSelectionHeading(entry.logLineSelection, neutralHeading)
     const run = crashRunLabel(entry.logSource)
     const accentBorder =
-      entry.logLineSelection === 'fatal_pattern'
-        ? 'border-l-2 border-l-red-500/70'
-        : entry.logLineSelection === 'last_matched_line'
-          ? 'border-l-2 border-l-amber-500/70'
+      entry.logLineSelection === 'fatal_pattern' && !neutralHeading
+        ? 'border-l-2 border-l-semantic-error'
+        : entry.logLineSelection === 'last_matched_line' && !neutralHeading
+          ? 'border-l-2 border-l-semantic-warning'
           : ''
 
     return (
       <div
         className={clsx(
-          'mt-2 rounded-md border border-theme-border bg-theme-well px-2.5 py-2 text-xs',
+          'mt-2 rounded-md border border-theme-border bg-theme-surface px-2.5 py-2 text-xs',
           accentBorder,
         )}
         data-crash-evidence={entry.logLineSelection}
@@ -175,6 +241,25 @@ export function CrashLogExcerpt({
 
   if (!activelyFailing) return null
 
+  if (entry.status === 'too_large') {
+    const label = entry.logSource === 'previous' ? 'Previous log too large to preview.' : 'Log too large to preview.'
+    return (
+      <div className="mt-1.5 flex items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="too_large">
+        <span>{label}</span>
+        {showOpenLogs && (
+          <button
+            type="button"
+            onClick={() => onOpenLogs!(entry.logSource === 'previous')}
+            className="font-medium text-accent-text hover:underline"
+            data-crash-open-logs={entry.logSource}
+          >
+            {crashLogsActionLabel(entry.logSource)}
+          </button>
+        )}
+      </div>
+    )
+  }
+
   const runPrefix = entry.logSource === 'previous' ? 'Previous container log' : 'Container log'
   if (entry.status === 'empty') {
     return (
@@ -192,8 +277,9 @@ export function CrashLogExcerpt({
           type="button"
           onClick={() => onOpenLogs!(false)}
           className="font-medium text-accent-text hover:underline"
+          data-crash-open-logs="current"
         >
-          View logs
+          {entry.logSource === 'previous' ? 'View current logs' : 'View logs'}
         </button>
       )}
     </div>

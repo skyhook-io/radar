@@ -321,10 +321,6 @@ func foldGroup(members []Issue) Issue {
 	if rep.Owner.Kind != "" {
 		subject = rep.Owner
 	}
-	var representativePod string
-	if rep.Kind == "Pod" && rep.Namespace == subject.Namespace && (Ref{Group: rep.Group, Kind: rep.Kind, Namespace: rep.Namespace, Name: rep.Name}) != subject {
-		representativePod = rep.Name
-	}
 
 	g := Issue{
 		Severity:             rep.Severity,
@@ -345,7 +341,6 @@ func foldGroup(members []Issue) Issue {
 		RestartCount:         rep.RestartCount,
 		LastTerminatedReason: rep.LastTerminatedReason,
 		RestartLoop:          rep.RestartLoop,
-		RepresentativePod:    representativePod,
 		FirstSeen:            rep.FirstSeen,
 		OnsetUnknown:         rep.OnsetUnknown,
 		ResourceCreatedAt:    rep.ResourceCreatedAt,
@@ -534,6 +529,9 @@ func foldGroup(members []Issue) Issue {
 	// inline-member truncation below so "Showing X of N" stays honest.
 	g.Count = len(refs)
 	g.Affected = affectedOf(refs)
+	if len(refs) > 1 && rep.Kind == "Pod" && rep.Namespace == subject.Namespace && (Ref{Group: rep.Group, Kind: rep.Kind, Namespace: rep.Namespace, Name: rep.Name}) != subject {
+		g.RepresentativePod = rep.Name
+	}
 	if len(refs) > maxInlineMembers {
 		g.MembersTruncated = true
 		refs = refs[:maxInlineMembers]

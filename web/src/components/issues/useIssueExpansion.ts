@@ -13,6 +13,7 @@ import {
   useIssueCorrelation,
   useIssueRowChanges,
   usePodCrashEvidence,
+  useRadarFeature,
   type CorrelatedIssuesResponse,
 } from "../../api/client";
 import { RadarFeatureUnsupportedError } from "../../api/radarFeatures";
@@ -31,6 +32,8 @@ export interface IssueCrashTarget {
   namespace: string;
   podName: string;
   preferredContainer?: string;
+  expectedRestartCount?: number;
+  expectedFinishedAt?: string;
   fingerprint: string;
 }
 
@@ -60,11 +63,13 @@ export function resolveIssueCrashTarget(issue: Issue | null): IssueCrashTarget |
   if (!podName) return null;
 
   const preferredContainer = issue.restart_loop?.container || undefined;
+  const expectedRestartCount = issue.restart_loop?.restart_count;
+  const expectedFinishedAt = issue.restart_loop?.last_finished_at;
   const fingerprint = [
     podName,
     preferredContainer ?? "",
-    issue.restart_loop?.restart_count ?? issue.restart_count ?? "",
-    issue.restart_loop?.last_finished_at ?? "",
+    expectedRestartCount ?? issue.restart_count ?? "",
+    expectedFinishedAt ?? "",
     issueOccurrence(issue),
   ].join("|");
 
@@ -72,6 +77,8 @@ export function resolveIssueCrashTarget(issue: Issue | null): IssueCrashTarget |
     namespace: issue.namespace,
     podName,
     preferredContainer,
+    expectedRestartCount,
+    expectedFinishedAt,
     fingerprint,
   };
 }
@@ -88,6 +95,23 @@ function isNonRetryableCrashEvidenceStatus(error: unknown): boolean {
   return status === 403 || status === 404 || status === 409;
 }
 
+function matchesTargetRun(
+  target: IssueCrashTarget,
+  entry: PodCrashEvidenceResponse["evidence"][number],
+): boolean {
+  if (target.expectedRestartCount !== undefined && entry.restartCount !== target.expectedRestartCount) {
+    return false;
+  }
+  if (target.expectedFinishedAt && entry.finishedAt) {
+    const a = Date.parse(target.expectedFinishedAt);
+    const b = Date.parse(entry.finishedAt);
+    if (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) > 1000) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function issueCrashEvidenceFromQuery(
   target: IssueCrashTarget | null,
   query: CrashEvidenceQueryLike,
@@ -96,13 +120,30 @@ export function issueCrashEvidenceFromQuery(
   if (!target) return undefined;
   const onRetry = () => { void query.refetch(); };
 
+  // Drop cached excerpts immediately on authorization or missing-resource
+  // failures so revoked permissions or deleted pods never keep showing logs.
+  if (query.error) {
+    if (
+      query.error instanceof RadarFeatureUnsupportedError ||
+      isNonRetryableCrashEvidenceStatus(query.error)
+    ) {
+      return undefined;
+    }
+    if (!query.data) {
+      return { status: "error", onRetry, retrying: query.isFetching };
+    }
+  }
+
   if (query.data) {
+    if (query.data.podName !== target.podName || query.data.namespace !== target.namespace) {
+      return undefined;
+    }
     const entry = target.preferredContainer
       ? query.data.evidence.find((e) => e.container === target.preferredContainer)
       : query.data.evidence.length === 1
         ? query.data.evidence[0]
         : undefined;
-    if (!entry) return undefined;
+    if (!entry || !matchesTargetRun(target, entry)) return undefined;
     if (isIssueDisplayableCrashEvidence(entry)) {
       return {
         status: "ok",
@@ -130,16 +171,6 @@ export function issueCrashEvidenceFromQuery(
       return { status: "error", onRetry, retrying: query.isFetching };
     }
     return undefined;
-  }
-
-  if (query.error) {
-    if (
-      query.error instanceof RadarFeatureUnsupportedError ||
-      isNonRetryableCrashEvidenceStatus(query.error)
-    ) {
-      return undefined;
-    }
-    return { status: "error", onRetry, retrying: query.isFetching };
   }
 
   return undefined;
@@ -211,12 +242,21 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
     return fresh ?? openIssue;
   }, [openIssue, data]);
 
+  const { support: crashEvidenceSupport } = useRadarFeature("podCrashEvidence");
   const crashTarget = useMemo(
     () => (options?.disableCrashEvidence ? null : resolveIssueCrashTarget(freshIssueForTarget)),
     [options?.disableCrashEvidence, freshIssueForTarget],
   );
-  const nsCaps = useNamespacedCapabilities(crashTarget?.namespace);
-  const crashEnabled = Boolean(crashTarget) && nsCaps.canViewLogs && !nsCaps.logsUnknown;
+  // Avoid firing /api/capabilities?namespace=<ns> on older Radars that do not
+  // advertise podCrashEvidence.
+  const nsCaps = useNamespacedCapabilities(
+    crashEvidenceSupport === "supported" ? crashTarget?.namespace : undefined,
+  );
+  const crashEnabled =
+    crashEvidenceSupport === "supported" &&
+    Boolean(crashTarget) &&
+    nsCaps.canViewLogs &&
+    !nsCaps.logsUnknown;
   const crashQuery = usePodCrashEvidence(
     crashTarget?.namespace ?? "",
     crashTarget?.podName ?? "",
