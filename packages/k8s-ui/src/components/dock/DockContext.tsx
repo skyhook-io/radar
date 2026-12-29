@@ -125,22 +125,23 @@ export function DockProvider({ children, connectionId }: { children: ReactNode; 
       }
       if (tabData.type === 'logs') {
         // Explicit targeted run navigation (from crash-log links) always
-        // updates the reused tab; an ordinary Logs click only focuses the tab
-        // unless that tab was left in Previous mode, avoiding resetting a
-        // user's stopped stream or time range.
-        const shouldSwitchFromPrevious = !tabData.logRequest && existingTab.initialPrevious === true
-        const nextRequest = tabData.logRequest ?? (shouldSwitchFromPrevious
-          ? { container: tabData.containerName || existingTab.containerName || existingTab.containers?.[0] || '', previous: false, nonce: ++logRequestNonce }
-          : undefined)
-        if (nextRequest) {
-          setTabs(prev => prev.map(tab => tab.id === existingTab.id ? {
-            ...tab,
-            containers: tabData.containers ?? tab.containers,
-            initContainers: tabData.initContainers ?? tab.initContainers,
-            initialPrevious: nextRequest.previous,
-            logRequest: nextRequest,
-          } : tab))
+        // updates the reused tab. An ordinary Logs click emits an implicit
+        // `onlyIfPrevious` request so LogsViewer itself decides using its live
+        // `showPrevious` state — leaving live/stopped streams and custom ranges
+        // untouched while still exiting Previous mode if the user is in it.
+        const nextRequest = tabData.logRequest ?? {
+          container: tabData.containerName || existingTab.containerName || existingTab.containers?.[0] || '',
+          previous: false,
+          onlyIfPrevious: true,
+          nonce: ++logRequestNonce,
         }
+        setTabs(prev => prev.map(tab => tab.id === existingTab.id ? {
+          ...tab,
+          containers: tabData.containers ?? tab.containers,
+          initContainers: tabData.initContainers ?? tab.initContainers,
+          initialPrevious: nextRequest.previous,
+          logRequest: nextRequest,
+        } : tab))
       }
       setActiveTabId(existingTab.id)
       setIsExpanded(true)

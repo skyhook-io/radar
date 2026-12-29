@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -28,13 +28,14 @@ import (
 )
 
 const (
-	crashEvidenceTailLines          int64 = 500
-	crashEvidenceKeepBytes          int64 = 256 * 1024
-	crashEvidenceMaxStreamBytes     int64 = 1024 * 1024
-	crashEvidenceTimeout                  = 3 * time.Second
-	crashEvidenceMaxContainers            = 4
-	crashEvidenceMaxConcurrentReads       = 8
-	crashEvidenceMaxExcerptRunes          = 320
+	crashEvidenceTailLines                int64 = 500
+	crashEvidenceMaxStreamBytes           int64 = 1024 * 1024
+	crashEvidenceSlotWaitTimeout                = 1 * time.Second
+	crashEvidenceTimeout                        = 3 * time.Second
+	crashEvidenceMaxContainers                  = 4
+	crashEvidenceMaxPerRequestConcurrency       = 2
+	crashEvidenceMaxConcurrentReads             = 8
+	crashEvidenceMaxExcerptRunes                = 320
 )
 
 const (
@@ -151,11 +152,25 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 		s.writeReadFailure(w, "Pod", failure, nil)
 		return
 	}
-	if allowed := s.getUserNamespaces(r, []string{namespace}); readscope.NoNamespaceAccess(allowed) {
+	if auth.UserFromContext(r.Context()) != nil && s.permCache == nil {
+		s.writeError(w, http.StatusServiceUnavailable, "failed to authorize access to namespace "+namespace)
+		return
+	}
+	allowedNS, nsCheckFailed := s.getUserNamespacesWithStatus(r, []string{namespace})
+	if nsCheckFailed {
+		s.writeError(w, http.StatusServiceUnavailable, "failed to authorize access to namespace "+namespace)
+		return
+	}
+	if readscope.NoNamespaceAccess(allowedNS) {
 		s.writeError(w, http.StatusForbidden, "no access to namespace "+namespace)
 		return
 	}
-	if !s.authorizePodLogRead(w, r, namespace) {
+	if allowed, authoritative := s.canReadSubresourceDecision(r, "", "pods", "log", namespace, "get"); !allowed {
+		if !authoritative {
+			s.writeError(w, http.StatusServiceUnavailable, "failed to authorize pod log access in namespace "+namespace)
+			return
+		}
+		s.writeError(w, http.StatusForbidden, "no access to pod logs in namespace "+namespace+": requires get pods/log")
 		return
 	}
 
@@ -197,85 +212,114 @@ func (s *Server) handlePodCrashEvidence(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Start the deadline before waiting on the server-wide kubelet read semaphore
-	// so queueing never extends request latency beyond crashEvidenceTimeout.
-	readCtx, cancel := context.WithTimeout(r.Context(), crashEvidenceTimeout)
-	defer cancel()
-
 	slots := s.crashEvidenceReadSlots()
 	evidence := make([]ContainerCrashEvidence, len(targets))
 	forbidden := make([]bool, len(targets))
+	notFound := make([]bool, len(targets))
 
-	var wg sync.WaitGroup
-	for i, target := range targets {
-		wg.Add(1)
-		go func(idx int, tgt crashEvidenceTarget) {
-			defer wg.Done()
-			entry := ContainerCrashEvidence{
-				Container:    tgt.container,
-				LogSource:    tgt.logSource,
-				RestartCount: tgt.restartCount,
-				FinishedAt:   tgt.finishedAt,
-				ExitCode:     tgt.exitCode,
-				Reason:       tgt.reason,
-				Status:       crashEvidenceStatusError,
-			}
-			defer func() {
-				if rec := recover(); rec != nil {
-					log.Printf("[crash-evidence] panic analyzing %s/%s container %s: %v\n%s", namespace, podName, tgt.container, rec, debug.Stack())
-					entry.Status = crashEvidenceStatusError
-					entry.LogLine = ""
-					entry.LogLineSelection = ""
-					evidence[idx] = entry
-				}
-			}()
+	// Cap each request to at most crashEvidenceMaxPerRequestConcurrency global
+	// slots so one multi-container pod on a hung kubelet cannot monopolize the
+	// server-wide read pool, and start each target's kubelet deadline only
+	// after it acquires a slot.
+	work := make(chan int, len(targets))
+	for i := range targets {
+		work <- i
+	}
+	close(work)
 
-			select {
-			case slots <- struct{}{}:
-				defer func() { <-slots }()
-			case <-readCtx.Done():
-				if r.Context().Err() == nil {
-					log.Printf("[crash-evidence] read slot timeout for %s/%s container %s", namespace, podName, tgt.container)
-				}
+	runTarget := func(idx int, tgt crashEvidenceTarget) {
+		entry := ContainerCrashEvidence{
+			Container:    tgt.container,
+			LogSource:    tgt.logSource,
+			RestartCount: tgt.restartCount,
+			FinishedAt:   tgt.finishedAt,
+			ExitCode:     tgt.exitCode,
+			Reason:       tgt.reason,
+			Status:       crashEvidenceStatusError,
+		}
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[crash-evidence] panic analyzing %s/%s container %s: %v\n%s", namespace, podName, tgt.container, rec, debug.Stack())
+				entry.Status = crashEvidenceStatusError
+				entry.LogLine = ""
+				entry.LogLineSelection = ""
 				evidence[idx] = entry
-				return
 			}
+		}()
 
-			raw, overflowed, err := fetchCrashEvidenceLogBytes(readCtx, client, namespace, podName, tgt.container, tgt.logSource == crashEvidenceSourcePrevious)
-			if err != nil {
-				if apierrors.IsForbidden(err) {
-					forbidden[idx] = true
-					return
-				}
-				if errors.Is(err, k8score.ErrLogsUnavailable) || podlogs.IsNoPreviousRun(err) || podlogs.IsContainerNotStarted(err) {
-					entry.Status = crashEvidenceStatusUnavailable
-				} else {
-					if r.Context().Err() == nil {
-						log.Printf("[crash-evidence] failed to read %s logs for %s/%s container %s: %v", tgt.logSource, namespace, podName, tgt.container, err)
-					}
-					entry.Status = crashEvidenceStatusError
-				}
-				evidence[idx] = entry
-				return
+		waitCtx, waitCancel := context.WithTimeout(r.Context(), crashEvidenceSlotWaitTimeout)
+		select {
+		case slots <- struct{}{}:
+			waitCancel()
+			defer func() { <-slots }()
+		case <-waitCtx.Done():
+			waitCancel()
+			if r.Context().Err() == nil {
+				log.Printf("[crash-evidence] read slot timeout for %s/%s container %s", namespace, podName, tgt.container)
 			}
-			if overflowed {
-				entry.Status = crashEvidenceStatusTooLarge
-				evidence[idx] = entry
-				return
-			}
-
-			status, line, selection := analyzeCrashLogBytes(raw)
-			entry.Status = status
-			entry.LogLine = line
-			entry.LogLineSelection = selection
 			evidence[idx] = entry
-		}(i, target)
+			return
+		}
+
+		readCtx, readCancel := context.WithTimeout(r.Context(), crashEvidenceTimeout)
+		defer readCancel()
+
+		raw, overflowed, err := fetchCrashEvidenceLogBytes(readCtx, client, namespace, podName, tgt.container, tgt.logSource == crashEvidenceSourcePrevious)
+		if err != nil {
+			if apierrors.IsForbidden(err) {
+				forbidden[idx] = true
+				return
+			}
+			if apierrors.IsNotFound(err) {
+				notFound[idx] = true
+				return
+			}
+			if errors.Is(err, k8score.ErrLogsUnavailable) || podlogs.IsNoPreviousRun(err) || podlogs.IsContainerNotStarted(err) {
+				entry.Status = crashEvidenceStatusUnavailable
+			} else {
+				if r.Context().Err() == nil {
+					log.Printf("[crash-evidence] failed to read %s logs for %s/%s container %s: %v", tgt.logSource, namespace, podName, tgt.container, err)
+				}
+				entry.Status = crashEvidenceStatusError
+			}
+			evidence[idx] = entry
+			return
+		}
+		if overflowed {
+			entry.Status = crashEvidenceStatusTooLarge
+			evidence[idx] = entry
+			return
+		}
+
+		status, line, selection := analyzeCrashLogBytes(raw)
+		entry.Status = status
+		entry.LogLine = line
+		entry.LogLineSelection = selection
+		evidence[idx] = entry
+	}
+
+	workers := min(len(targets), crashEvidenceMaxPerRequestConcurrency)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range work {
+				runTarget(idx, targets[idx])
+			}
+		}()
 	}
 	wg.Wait()
 
 	for _, isForbidden := range forbidden {
 		if isForbidden {
 			s.writeError(w, http.StatusForbidden, "no access to pod logs in namespace "+namespace+": requires get pods/log")
+			return
+		}
+	}
+	for _, isNotFound := range notFound {
+		if isNotFound {
+			s.writeError(w, http.StatusNotFound, "Pod not found: "+podName)
 			return
 		}
 	}
@@ -484,10 +528,16 @@ func indexContainerStatuses(statuses []corev1.ContainerStatus) map[string]corev1
 	return out
 }
 
+func isEvidenceRunBoundStatus(status string) bool {
+	return status == crashEvidenceStatusOK ||
+		status == crashEvidenceStatusEmpty ||
+		status == crashEvidenceStatusTooLarge
+}
+
 func validatePostReadCrashEvidence(afterPod *corev1.Pod, expectedUID types.UID, targets []crashEvidenceTarget, evidence []ContainerCrashEvidence) {
 	if afterPod == nil || afterPod.UID != expectedUID || afterPod.DeletionTimestamp != nil || afterPod.Status.Phase == corev1.PodSucceeded {
 		for i := range evidence {
-			if evidence[i].Status == crashEvidenceStatusOK || evidence[i].Status == crashEvidenceStatusEmpty {
+			if isEvidenceRunBoundStatus(evidence[i].Status) {
 				evidence[i].Status = crashEvidenceStatusUnavailable
 				evidence[i].LogLine = ""
 				evidence[i].LogLineSelection = ""
@@ -499,7 +549,7 @@ func validatePostReadCrashEvidence(afterPod *corev1.Pod, expectedUID types.UID, 
 	initStatus := indexContainerStatuses(afterPod.Status.InitContainerStatuses)
 	mainStatus := indexContainerStatuses(afterPod.Status.ContainerStatuses)
 	for i, tgt := range targets {
-		if evidence[i].Status != crashEvidenceStatusOK && evidence[i].Status != crashEvidenceStatusEmpty {
+		if !isEvidenceRunBoundStatus(evidence[i].Status) {
 			continue
 		}
 		statusMap := mainStatus
@@ -531,8 +581,9 @@ func matchesCrashRunIdentity(cs corev1.ContainerStatus, logSource string, want c
 func fetchCrashEvidenceLogBytes(ctx context.Context, client kubernetes.Interface, namespace, podName, container string, previous bool) ([]byte, bool, error) {
 	tailLines := crashEvidenceTailLines
 	// Omit LimitBytes so Kubernetes does not truncate from the newest end of
-	// the 500-line tail; readTailBounded keeps the newest 256 KiB and bounds
-	// total bytes read to 1 MiB.
+	// the 500-line tail; readCrashLogStreamBounded enforces a single 1 MiB cap
+	// without head-clipping inside the window so multiline redaction context
+	// (e.g. Kubernetes Secret manifests or PEM blocks) stays intact for Stage 0.
 	stream, err := k8score.GetContainerLogs(ctx, client, namespace, podName, container, k8score.LogOptions{
 		TailLines:  &tailLines,
 		Previous:   previous,
@@ -543,62 +594,22 @@ func fetchCrashEvidenceLogBytes(ctx context.Context, client kubernetes.Interface
 	}
 	defer stream.Close()
 
-	data, overflowed, err := readTailBounded(stream, crashEvidenceKeepBytes, crashEvidenceMaxStreamBytes)
+	return readCrashLogStreamBounded(stream, crashEvidenceMaxStreamBytes)
+}
+
+// readCrashLogStreamBounded reads up to maxStreamBytes from r without
+// head-clipping. If r yields more than maxStreamBytes bytes, overflowed is
+// true so callers report too_large instead of redacting or analyzing a split
+// prefix.
+func readCrashLogStreamBounded(r io.Reader, maxStreamBytes int64) ([]byte, bool, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxStreamBytes+1))
 	if err != nil {
 		return nil, false, err
 	}
-	return data, overflowed, nil
-}
-
-// readTailBounded reads up to maxStreamBytes from r while retaining only the
-// newest keepBytes. If r yields more than maxStreamBytes bytes (so EOF cannot
-// be reached within budget), overflowed is true and callers must not analyze a
-// partial prefix. When EOF is reached after exceeding keepBytes, bytes up to
-// and including the first newline are dropped so analysis never receives a
-// split leading line or half-cut secret.
-func readTailBounded(r io.Reader, keepBytes, maxStreamBytes int64) ([]byte, bool, error) {
-	var total int64
-	clippedHead := false
-	buf := make([]byte, 0, min(keepBytes, 32*1024))
-	chunk := make([]byte, 32*1024)
-
-	for {
-		n, err := r.Read(chunk)
-		if n > 0 {
-			total += int64(n)
-			if total > maxStreamBytes {
-				return nil, true, nil
-			}
-			buf = append(buf, chunk[:n]...)
-			if int64(len(buf)) > 2*keepBytes {
-				clippedHead = true
-				trim := int64(len(buf)) - keepBytes
-				copy(buf, buf[trim:])
-				buf = buf[:keepBytes]
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, false, err
-		}
+	if int64(len(data)) > maxStreamBytes {
+		return nil, true, nil
 	}
-
-	if int64(len(buf)) > keepBytes {
-		clippedHead = true
-		buf = buf[int64(len(buf))-keepBytes:]
-	}
-	if clippedHead {
-		nl := bytes.IndexByte(buf, '\n')
-		if nl < 0 || nl+1 >= len(buf) {
-			// A single line longer than keepBytes cannot be safely parsed
-			// without risking a split JSON record or split credential.
-			return nil, true, nil
-		}
-		buf = buf[nl+1:]
-	}
-	return buf, false, nil
+	return data, false, nil
 }
 
 func analyzeCrashLogBytes(raw []byte) (status, logLine, selection string) {

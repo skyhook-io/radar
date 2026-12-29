@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PodRenderer } from './PodRenderer'
-import { podCrashEvidenceFingerprint } from './CrashLogExcerpt'
+import { crashEvidenceMatchesContainerStatus, podCrashEvidenceFingerprint } from './CrashLogExcerpt'
 import { IssuesView } from '../../issues/IssuesView'
 import { LogsViewer } from '../../logs/LogsViewer'
 import { DockProvider, useDock, useOpenLogs } from '../../dock/DockContext'
@@ -92,6 +92,70 @@ describe('podCrashEvidenceFingerprint', () => {
       },
     }
     expect(podCrashEvidenceFingerprint(oom, nowMs)).toBe('')
+
+    // Healthy pod whose init container retried once at boot then succeeded
+    // must NOT fire /crash-evidence for the lifetime of the pod.
+    const retriedSucceededInit = {
+      metadata: { uid: 'u5' },
+      spec: {
+        initContainers: [{ name: 'init-db' }],
+        containers: [{ name: 'app' }],
+      },
+      status: {
+        phase: 'Running',
+        initContainerStatuses: [{
+          name: 'init-db',
+          restartCount: 1,
+          state: { terminated: { exitCode: 0, reason: 'Completed', finishedAt: '2026-12-29T10:09:00Z' } },
+        }],
+        containerStatuses: [{
+          name: 'app',
+          ready: true,
+          restartCount: 0,
+          state: { running: { startedAt: '2026-12-29T10:09:05Z' } },
+        }],
+      },
+    }
+    expect(podCrashEvidenceFingerprint(retriedSucceededInit, nowMs)).toBe('')
+  })
+
+  it('rejects current-run evidence when container is no longer terminated or timestamps differ by 1s', () => {
+    const waitingStatus = {
+      name: 'app',
+      restartCount: 2,
+      state: { waiting: { reason: 'CrashLoopBackOff' } },
+      lastState: { terminated: { exitCode: 1, finishedAt: '2026-12-29T10:00:00Z' } },
+    }
+    expect(
+      crashEvidenceMatchesContainerStatus(
+        {
+          container: 'app',
+          logSource: 'current',
+          restartCount: 2,
+          finishedAt: '2026-12-29T10:00:00Z',
+          status: 'ok',
+          logLine: 'FATAL: boom',
+          logLineSelection: 'fatal_pattern',
+        },
+        waitingStatus,
+      ),
+    ).toBe(false)
+
+    // 1 second difference must be rejected (exact RFC3339 second match).
+    expect(
+      crashEvidenceMatchesContainerStatus(
+        {
+          container: 'app',
+          logSource: 'previous',
+          restartCount: 2,
+          finishedAt: '2026-12-29T10:00:01Z',
+          status: 'ok',
+          logLine: 'FATAL: boom',
+          logLineSelection: 'fatal_pattern',
+        },
+        waitingStatus,
+      ),
+    ).toBe(false)
   })
 
   it('stays stable across CrashLoopBackOff <-> Running blips and changes on a new restart', () => {
@@ -282,10 +346,13 @@ describe('PodRenderer crash-log evidence', () => {
       )
     })
     expect(host.textContent).toContain('Previous log too large to preview.')
-    expect(host.textContent).toContain('Log preview not loaded.')
+    expect(host.textContent).toContain('Previews are limited to 4 failing containers.')
 
-    const prevBtn = host.querySelector<HTMLButtonElement>('[data-crash-open-logs="previous"]')!
-    act(() => { prevBtn.click() })
+    const prevBtns = host.querySelectorAll<HTMLButtonElement>('[data-crash-open-logs="previous"]')
+    expect(prevBtns).toHaveLength(2)
+    expect(prevBtns[0].textContent).toContain('View previous logs')
+    expect(prevBtns[1].textContent).toContain('View previous logs')
+    act(() => { prevBtns[1].click() })
     expect(onOpenLogs).toHaveBeenCalledWith('vllm-0', 'vllm', { previous: true })
   })
 })
@@ -381,7 +448,7 @@ describe('IssuesView expanded crash-log evidence', () => {
 })
 
 describe('DockContext ordinary Logs button vs targeted previous navigation', () => {
-  it('focuses an existing live tab without emitting a reset logRequest on ordinary Logs clicks', () => {
+  it('emits implicit onlyIfPrevious request on ordinary Logs clicks and explicit request on previous clicks', () => {
     let openLogs!: ReturnType<typeof useOpenLogs>
     let tabs: ReturnType<typeof useDock>['tabs'] = []
     function Probe() {
@@ -398,24 +465,29 @@ describe('DockContext ordinary Logs button vs targeted previous navigation', () 
     expect(tabs).toHaveLength(1)
     expect(tabs[0].logRequest).toBeUndefined()
 
-    // Re-clicking ordinary Logs must NOT emit a logRequest that would reset a stopped stream/time range.
+    // Re-clicking ordinary Logs emits an implicit onlyIfPrevious request so
+    // LogsViewer decides using its live showPrevious state (no-op when live,
+    // exits Previous even if the user manually ticked the Previous checkbox).
     act(() => {
       openLogs({ namespace: 'ml', podName: 'vllm-0', containers: ['vllm'], containerName: 'vllm' })
     })
     expect(tabs).toHaveLength(1)
-    expect(tabs[0].logRequest).toBeUndefined()
+    expect(tabs[0].logRequest).toMatchObject({ container: 'vllm', previous: false, onlyIfPrevious: true })
 
-    // Explicit View previous logs emits logRequest with previous=true.
+    // Explicit View previous logs emits non-implicit logRequest with previous=true.
     act(() => {
       openLogs({ namespace: 'ml', podName: 'vllm-0', containers: ['vllm'], containerName: 'vllm', previous: true })
     })
     expect(tabs[0].logRequest).toMatchObject({ container: 'vllm', previous: true })
+    expect(tabs[0].logRequest?.onlyIfPrevious).toBeUndefined()
 
-    // Ordinary Logs click while tab was left in Previous mode returns it cleanly to current.
+    // Ordinary Logs click after Previous emits implicit onlyIfPrevious=true so
+    // LogsViewer exits Previous if still in Previous, or does nothing if the
+    // user already switched back to live streaming.
     act(() => {
       openLogs({ namespace: 'ml', podName: 'vllm-0', containers: ['vllm'], containerName: 'vllm' })
     })
-    expect(tabs[0].logRequest).toMatchObject({ container: 'vllm', previous: false })
+    expect(tabs[0].logRequest).toMatchObject({ container: 'vllm', previous: false, onlyIfPrevious: true })
   })
 })
 
@@ -561,5 +633,26 @@ describe('LogsViewer initialPrevious and runRequest transitions', () => {
     })
     expect(createStream).toHaveBeenCalledTimes(2)
     expect(createStream).toHaveBeenLastCalledWith(expect.objectContaining({ container: 'app' }))
+
+    // Subsequent implicit ordinary Logs click while already live (!showPrevious)
+    // must NOT reopen the stream or reset state.
+    await act(async () => {
+      root.render(
+        <ToastProvider>
+          <LogsViewer
+            namespace="ml"
+            podName="vllm-0"
+            containers={['app', 'sidecar']}
+            initialContainer="sidecar"
+            runRequest={{ container: 'app', previous: false, onlyIfPrevious: true, nonce: 4 }}
+            autoStream={true}
+            fetchLogs={fetchLogs}
+            createStream={createStream}
+          />
+        </ToastProvider>,
+      )
+      await Promise.resolve()
+    })
+    expect(createStream).toHaveBeenCalledTimes(2)
   })
 })

@@ -294,39 +294,43 @@ func TestSelectCrashEvidenceTargets_EligibilityAndOrder(t *testing.T) {
 	})
 }
 
-func TestReadTailBounded_KeepsNewestLinesAndRejectsOverflow(t *testing.T) {
-	// 320 KiB total (> 256 KiB keepBytes, <= 1 MiB maxStreamBytes) with the
-	// fatal crash line at the very end. Must retain the tail and drop any
-	// partial leading line.
+func TestReadCrashLogStreamBounded_PreservesMultilineContextAndRejectsOverflow(t *testing.T) {
+	// A >256 KiB Kubernetes Secret manifest within the 1 MiB cap must NOT be
+	// head-clipped before Stage 0 redaction, so `kind: Secret` remains visible
+	// when redacting a trailing `stringData` entry.
 	var sb strings.Builder
-	filler := strings.Repeat("a", 500)
-	for i := 0; i < 650; i++ {
-		fmt.Fprintf(&sb, "INFO line-%04d %s\n", i, filler)
+	sb.WriteString("apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-creds\nstringData:\n")
+	pad := strings.Repeat("x", 1024)
+	for i := 0; i < 300; i++ {
+		fmt.Fprintf(&sb, "  pad_%03d: %s\n", i, pad)
 	}
-	sb.WriteString("RuntimeError: NCCL error in /pytorch/torch/csrc/distributed: unhandled system error\n")
+	sb.WriteString("  db_note: plain-value-only-secret-by-manifest\n")
+	sb.WriteString("FATAL: failed applying manifest db_note\n")
 	raw := sb.String()
-	if int64(len(raw)) <= crashEvidenceKeepBytes || int64(len(raw)) >= crashEvidenceMaxStreamBytes {
+	if int64(len(raw)) <= 256*1024 || int64(len(raw)) >= crashEvidenceMaxStreamBytes {
 		t.Fatalf("unexpected fixture size %d", len(raw))
 	}
 
-	got, overflowed, err := readTailBounded(strings.NewReader(raw), crashEvidenceKeepBytes, crashEvidenceMaxStreamBytes)
+	got, overflowed, err := readCrashLogStreamBounded(strings.NewReader(raw), crashEvidenceMaxStreamBytes)
 	if err != nil || overflowed {
-		t.Fatalf("readTailBounded err=%v overflowed=%v", err, overflowed)
+		t.Fatalf("readCrashLogStreamBounded err=%v overflowed=%v", err, overflowed)
 	}
-	if int64(len(got)) > crashEvidenceKeepBytes {
-		t.Fatalf("len(got)=%d exceeds keepBytes %d", len(got), crashEvidenceKeepBytes)
+	if len(got) != len(raw) {
+		t.Fatalf("len(got)=%d, want %d (must preserve full <=1MiB stream for multiline redaction)", len(got), len(raw))
 	}
-	if !strings.HasPrefix(string(got), "INFO line-") {
-		t.Fatalf("leading partial line was not dropped: %q", string(got[:min(40, len(got))]))
-	}
-	if !strings.Contains(string(got), "RuntimeError: NCCL error") {
-		t.Fatalf("fatal tail line was lost")
+	// Verify multiline Secret redaction keeps the innocuously named tail value hidden.
+	secretTail := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-creds\nstringData:\n" +
+		strings.Repeat("  pad: "+strings.Repeat("x", 1000)+"\n", 280) +
+		"  custom_note: supersecretplaintext123\n"
+	status, line, _ := analyzeCrashLogBytes([]byte(secretTail))
+	if status == crashEvidenceStatusOK && strings.Contains(line, "supersecretplaintext123") {
+		t.Fatalf("multiline Secret tail leaked unredacted value: %q", line)
 	}
 
 	// Stream exceeding maxStreamBytes must return overflowed=true instead of
 	// returning a misleading prefix.
 	oversized := strings.Repeat("INFO noisy line\n", 80_000) // ~1.28 MiB
-	_, overflowed, err = readTailBounded(strings.NewReader(oversized), crashEvidenceKeepBytes, crashEvidenceMaxStreamBytes)
+	_, overflowed, err = readCrashLogStreamBounded(strings.NewReader(oversized), crashEvidenceMaxStreamBytes)
 	if err != nil || !overflowed {
 		t.Fatalf("oversized stream: err=%v overflowed=%v, want overflowed=true", err, overflowed)
 	}
@@ -369,6 +373,21 @@ func TestAnalyzeCrashLogBytes_StripsANSIBeforeRedactionAndHandlesEmpty(t *testin
 	status, line, sel = analyzeCrashLogBytes([]byte(oscLine))
 	if status != crashEvidenceStatusOK || strings.Contains(line, "\x1b") || line != "FATAL: connection refused" {
 		t.Fatalf("OSC stripping failed: status=%q sel=%q line=%q", status, sel, line)
+	}
+
+	// Colon-delimited truecolor CSI and non-CSI ESC(B) sequences between
+	// "Bearer " and a token must be stripped before redaction, and an unclosed
+	// OSC on an earlier line must not swallow the crash line below it.
+	evasiveSecret := "\x1b]8;;unclosed\n\x1b[38:2::255:0:0mFATAL: auth failed Bearer \x1b(Bsecret-token-abcdef123456\x1b[0m\n\x1b]8;;\x07"
+	status, line, sel = analyzeCrashLogBytes([]byte(evasiveSecret))
+	if status != crashEvidenceStatusOK || sel != radarlogs.CrashLineFatalPattern {
+		t.Fatalf("evasive ANSI secret: status=%q sel=%q line=%q", status, sel, line)
+	}
+	if strings.Contains(line, "\x1b") || strings.Contains(line, "38:2") || strings.Contains(line, "(B") {
+		t.Fatalf("ANSI escape leaked into logLine: %q", line)
+	}
+	if strings.Contains(line, "secret-token-abcdef123456") {
+		t.Fatalf("credential split by colon-CSI / ESC(B) was not redacted: %q", line)
 	}
 }
 
@@ -537,6 +556,34 @@ func TestHandlePodCrashEvidence_RejectsSameUIDRestartAndPodReplacement(t *testin
 			t.Fatalf("expected unavailable on mid-read pod deletion, got %#v", resp.Evidence)
 		}
 	})
+
+	t.Run("too_large is also invalidated to unavailable on mid-read pod restart", func(t *testing.T) {
+		var fakeClient *fake.Clientset
+		_, router, fc := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			updated := makePod("uid-large", 3, "containerd://run-3")
+			_, _ = fakeClient.CoreV1().Pods("prod").UpdateStatus(context.Background(), updated, metav1.UpdateOptions{})
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				if p := cachedPod(context.Background(), "prod", "api-0"); p != nil && len(p.Status.ContainerStatuses) > 0 && p.Status.ContainerStatuses[0].RestartCount == 3 {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			_, _ = w.Write([]byte(strings.Repeat("INFO huge line\n", 80_000)))
+		}, makePod("uid-large", 2, "containerd://run-2"))
+		fakeClient = fc
+
+		req := httptest.NewRequest(http.MethodGet, "/api/pods/prod/api-0/crash-evidence", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var resp PodCrashEvidenceResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.Evidence) != 1 || resp.Evidence[0].Status != crashEvidenceStatusUnavailable {
+			t.Fatalf("expected too_large to downgrade to unavailable on mid-read restart, got %#v", resp.Evidence)
+		}
+	})
 }
 
 func TestHandlePodCrashEvidence_RBACAndErrorStatuses(t *testing.T) {
@@ -634,6 +681,37 @@ func TestHandlePodCrashEvidence_RBACAndErrorStatuses(t *testing.T) {
 		}
 		if len(resp.Evidence) != 1 || resp.Evidence[0].Status != crashEvidenceStatusTooLarge || resp.Evidence[0].LogSource != crashEvidenceSourcePrevious {
 			t.Fatalf("got %#v, want too_large with logSource=previous", resp.Evidence)
+		}
+	})
+
+	t.Run("apiserver 404 on deleted pod propagates HTTP 404 instead of 503", func(t *testing.T) {
+		_, router, _ := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"pods \"api-0\" not found","reason":"NotFound","code":404}`))
+		}, crashPod)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/pods/secret-ns/api-0/crash-evidence", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status=%d, want 404: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("indeterminate auth check returns HTTP 503 instead of 403", func(t *testing.T) {
+		s, router, _ := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("kubelet read should not run when auth check is indeterminate")
+		}, crashPod)
+		s.authConfig = auth.Config{Mode: "proxy"}
+		s.permCache = nil
+
+		req := httptest.NewRequest(http.MethodGet, "/api/pods/secret-ns/api-0/crash-evidence", nil)
+		req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "alice"}))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status=%d, want 503: %s", rec.Code, rec.Body.String())
 		}
 	})
 

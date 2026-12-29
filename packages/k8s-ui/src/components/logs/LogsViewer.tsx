@@ -74,6 +74,11 @@ function errorCodeOf(err: unknown): string | null {
   return typeof data.error_code === 'string' ? data.error_code : null
 }
 
+function isAuthError(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status
+  return status === 401 || status === 403
+}
+
 function clusterAnswerOf(err: unknown): string | null {
   const code = errorCodeOf(err)
   return code && isClusterAnswerCode(code) && err instanceof Error ? err.message : null
@@ -407,7 +412,7 @@ function PodLogsViewer({
         return
       }
       console.error('Failed to fetch logs:', err)
-      if (bufferSelectionRef.current?.key !== targetSelectionKey || bufferSelectionRef.current.previous !== targetPrevious) {
+      if (isAuthError(err) || bufferSelectionRef.current?.key !== targetSelectionKey || bufferSelectionRef.current.previous !== targetPrevious) {
         resetRangeCap()
         set([])
       }
@@ -746,6 +751,11 @@ function PodLogsViewer({
     if (!runRequest || runRequest.nonce === lastRunRequestNonceRef.current) return
     lastRunRequestNonceRef.current = runRequest.nonce
 
+    // Implicit ordinary-Logs click on an already-open tab: only act when the
+    // viewer is currently showing Previous logs so a live/stopped stream or
+    // custom time range is never disturbed.
+    if (runRequest.onlyIfPrevious && !showPrevious) return
+
     const targetContainer =
       (runRequest.container && containers.includes(runRequest.container) ? runRequest.container : undefined) ||
       selectedContainer ||
@@ -754,9 +764,12 @@ function PodLogsViewer({
     if (!targetContainer) return
 
     const { tailLines: currentTail, sinceSeconds: currentSince } = parseLogRange(logRangeRef.current, POD_MAX_TAIL_LINES)
-    // Ensure at least the 500-line window used to extract crash evidence (and
-    // drop any restrictive time filter such as "last 5m").
-    const nextRange = currentSince !== undefined || (currentTail !== undefined && currentTail < 500) ? '500' : logRangeRef.current
+    // Explicit crash-evidence navigation guarantees at least the 500-line
+    // window used to extract crash evidence (and drops restrictive time filters
+    // such as "last 5m"). Ordinary Logs clicks preserve the user's range.
+    const nextRange = runRequest.onlyIfPrevious
+      ? logRangeRef.current
+      : (currentSince !== undefined || (currentTail !== undefined && currentTail < 500) ? '500' : logRangeRef.current)
     const containerChanged = targetContainer !== selectedContainer
     const previousChanged = runRequest.previous !== showPrevious
     const rangeChanged = nextRange !== logRangeRef.current
@@ -788,16 +801,14 @@ function PodLogsViewer({
       return
     }
 
-    // Snapshot path (previous run, or non-streaming viewer). Clear stale lines
-    // before switching container/run so current-run output is never displayed
-    // or exported under the Previous label while the snapshot loads.
+    // Snapshot path (previous run, or non-streaming viewer). Always clear prior
+    // lines on explicit navigation so an older crash run is never shown or
+    // exported while a newer run loads or if the refetch fails.
     userStoppedRef.current = runRequest.previous
     autoStartedForRef.current = null
     stopStreaming()
-    if (containerChanged || previousChanged) {
-      clear()
-      resetRangeCap()
-    }
+    clear()
+    resetRangeCap()
     if (containerChanged || previousChanged || rangeChanged) {
       skipSnapshotRef.current = true
     }

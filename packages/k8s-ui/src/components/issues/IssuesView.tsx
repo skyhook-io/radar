@@ -267,9 +267,21 @@ export function useOpenIssueNotice(
   openRef.current = open;
   const notify = useRef(onOpenIssueChange);
   notify.current = onOpenIssueChange;
-  // The subject is part of the key: a grouped issue can move to another
-  // member (a Job series when its oldest run is deleted).
-  const noticeKey = open ? `${rowKey(open)}#${issueOccurrence(open)}#${open.kind}/${open.namespace}/${open.name}` : null;
+  // The subject and representative crash target are part of the key: a grouped
+  // issue can move to another member (a Job series when its oldest run is
+  // deleted) or advance to a newer pod/restart while the row stays open.
+  const noticeKey = open
+    ? [
+        rowKey(open),
+        issueOccurrence(open),
+        `${open.kind}/${open.namespace}/${open.name}`,
+        open.representative_pod ?? '',
+        open.restart_count ?? '',
+        open.restart_loop?.container ?? '',
+        open.restart_loop?.restart_count ?? '',
+        open.restart_loop?.last_finished_at ?? '',
+      ].join('#')
+    : null;
   useEffect(() => {
     notify.current?.(openRef.current);
     // Covers the list unmounting with a row open (a filter that empties it,
@@ -1014,7 +1026,8 @@ function IssueCrashEvidenceSection({
   const probeTriggered = Boolean(
     issue.restart_loop?.liveness_probe_failure || issue.restart_loop?.startup_probe_failure,
   );
-  const heading = crashSelectionHeading(entry.logLineSelection, probeTriggered);
+  const neutral = probeTriggered || entry.exitCode === 0;
+  const heading = crashSelectionHeading(entry.logLineSelection, neutral);
   const run = crashRunLabel(entry.logSource);
   const isWorkloadRollup = issue.kind !== 'Pod' || issue.name !== podName;
   const isInit = initContainers?.includes(entry.container) ?? false;
@@ -1029,7 +1042,7 @@ function IssueCrashEvidenceSection({
       icon={FileText}
       label={heading}
       labelExtra={attribution}
-      tone={entry.logLineSelection === 'fatal_pattern' && !probeTriggered ? 'warn' : 'neutral'}
+      tone={entry.logLineSelection === 'fatal_pattern' && !neutral ? 'warn' : 'neutral'}
     >
       <div className="flex flex-col gap-2" data-crash-evidence={entry.logLineSelection}>
         <TerminalBlock>{entry.logLine}</TerminalBlock>

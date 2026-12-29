@@ -32,7 +32,7 @@ import type {
   Relationships,
   TimelineEvent,
 } from '../../../types'
-import { CrashLogExcerpt, crashEvidenceMatchesContainerStatus } from './CrashLogExcerpt'
+import { CrashLogExcerpt, crashEvidenceMatchesContainerStatus, crashLogsActionLabel } from './CrashLogExcerpt'
 import { Tooltip } from '../../ui/Tooltip'
 import { RadarUpgradeNote } from '../../ui/RadarUpgradeNote'
 import { getRadarUpgradeRequirement, type RadarUpgradeRequirement } from '../../../types/fetch-error'
@@ -536,8 +536,10 @@ export function PodRenderer({
       )
     }
     if (crashEvidenceError) {
+      const openPrevious = !status?.state?.terminated
+      const logSource = openPrevious ? 'previous' : 'current'
       return (
-        <div className="mt-1.5 flex items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="error">
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="error">
           <span>{"Couldn't read crash log."}</span>
           {onRetryCrashEvidence && (
             <button
@@ -550,20 +552,33 @@ export function PodRenderer({
               Retry
             </button>
           )}
+          {canViewLogs && (
+            <button
+              type="button"
+              onClick={() => handleOpenLogs(containerName, { previous: openPrevious })}
+              className="font-medium text-accent-text hover:underline"
+              data-crash-open-logs={logSource}
+            >
+              {crashLogsActionLabel(logSource)}
+            </button>
+          )}
         </div>
       )
     }
     if (crashEvidenceMatchesPod && crashEvidence?.truncated) {
+      const openPrevious = !status?.state?.terminated
+      const logSource = openPrevious ? 'previous' : 'current'
       return (
-        <div className="mt-1.5 flex items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="truncated">
-          <span>Log preview not loaded.</span>
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="truncated">
+          <span>Previews are limited to 4 failing containers.</span>
           {canViewLogs && (
             <button
               type="button"
-              onClick={() => handleOpenLogs(containerName, { previous: !status?.state?.terminated })}
+              onClick={() => handleOpenLogs(containerName, { previous: openPrevious })}
               className="font-medium text-accent-text hover:underline"
+              data-crash-open-logs={logSource}
             >
-              View logs
+              {crashLogsActionLabel(logSource)}
             </button>
           )}
         </div>

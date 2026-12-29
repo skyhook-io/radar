@@ -2406,6 +2406,10 @@ export interface LogsRunRequest {
   container: string
   previous: boolean
   nonce: number
+  /** When true, only apply if the viewer is currently showing Previous logs
+   *  (used by ordinary Logs clicks on reused tabs so live/stopped streams and
+   *  user-selected ranges stay untouched). */
+  onlyIfPrevious?: boolean
 }
 
 /** Target descriptor passed when opening logs from an inline crash excerpt. */

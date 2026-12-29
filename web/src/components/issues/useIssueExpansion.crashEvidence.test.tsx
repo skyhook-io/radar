@@ -305,6 +305,7 @@ describe('useIssueExpansion crash evidence', () => {
           container: 'sidecar',
           logSource: 'previous',
           restartCount: 6,
+          finishedAt: '2026-12-29T10:00:00Z',
           status: 'ok',
           logLine: 'FATAL: sidecar died',
           logLineSelection: 'fatal_pattern',
@@ -314,5 +315,27 @@ describe('useIssueExpansion crash evidence', () => {
     await act(async () => { wrongContainer.captured.open!(workloadCrashIssue) })
     await wrongContainer.settle()
     expect(wrongContainer.captured.expansion?.crashEvidence).toBeUndefined()
+
+    // Exact-second finishedAt mismatch (even 1s off) must be rejected.
+    const skewedFinish = await setup({
+      evidenceBody: {
+        podName: 'vllm-zz-rep',
+        namespace: 'ml',
+        podUID: 'uid-rep',
+        containers: ['vllm'],
+        evidence: [{
+          container: 'vllm',
+          logSource: 'previous',
+          restartCount: 6,
+          finishedAt: '2026-12-29T10:00:01Z',
+          status: 'ok',
+          logLine: 'RuntimeError: different second',
+          logLineSelection: 'fatal_pattern',
+        }],
+      },
+    })
+    await act(async () => { skewedFinish.captured.open!(workloadCrashIssue) })
+    await skewedFinish.settle()
+    expect(skewedFinish.captured.expansion?.crashEvidence).toBeUndefined()
   })
 })

@@ -49,11 +49,14 @@ const logHeaderWindow = 100
 var (
 	// Matches packages/k8s-ui/src/utils/log-format.ts stripAnsi.
 	ansiEscapePattern = regexp.MustCompile("\x1b\\[[0-9;]*[a-zA-Z]")
-	// Broad CSI + OSC escape patterns for StripANSI (covers SGR colors,
-	// private-mode CSI sequences such as ESC[?25l, and OSC sequences such as
-	// OSC 8 terminal hyperlinks).
-	ansiCSIPattern = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
-	ansiOSCPattern = regexp.MustCompile("\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
+	// Full ECMA-48 CSI (parameter bytes 0x30-0x3F including `:;<=>?` for
+	// colon-delimited truecolor SGR and private-mode sequences such as
+	// ESC[?25l), single-line OSC (e.g. OSC 8 hyperlinks, bounded by `\n` so
+	// an unclosed OSC can never swallow later lines), and 2+/nF charset
+	// escapes such as ESC(B emitted by `tput sgr0`.
+	ansiCSIPattern     = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
+	ansiOSCPattern     = regexp.MustCompile("\x1b\\][^\x07\x1b\n]*(?:\x07|\x1b\\\\)")
+	ansiCharsetPattern = regexp.MustCompile("\x1b[ -/]+[0-~]")
 
 	// Level name tables shared with packages/k8s-ui/src/utils/log-level.ts.
 	fatalLevelNames = map[string]bool{
@@ -164,14 +167,16 @@ func stripANSI(line string) string {
 	return ansiEscapePattern.ReplaceAllString(line, "")
 }
 
-// StripANSI removes ANSI CSI and OSC escape sequences (including SGR
-// color/formatting, private-mode sequences such as ESC[?25l, and OSC 8
-// hyperlinks) from s without altering surrounding text.
+// StripANSI removes ANSI CSI, single-line OSC, charset (e.g. ESC(B)), and
+// any leftover bare ESC bytes from s without altering surrounding text.
 func StripANSI(s string) string {
 	if !strings.ContainsRune(s, '\x1b') {
 		return s
 	}
-	return ansiCSIPattern.ReplaceAllString(ansiOSCPattern.ReplaceAllString(s, ""), "")
+	s = ansiOSCPattern.ReplaceAllString(s, "")
+	s = ansiCSIPattern.ReplaceAllString(s, "")
+	s = ansiCharsetPattern.ReplaceAllString(s, "")
+	return strings.ReplaceAll(s, "\x1b", "")
 }
 
 func trimLogSpace(s string) string {

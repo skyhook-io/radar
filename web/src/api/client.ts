@@ -4270,7 +4270,22 @@ export function usePodCrashEvidence(
       }
       return 30_000
     },
-    refetchInterval: refetchIntervalMs ?? false,
+    refetchInterval: (query) => {
+      if (!refetchIntervalMs) return false
+      if (query.state.error) {
+        const status = (query.state.error as { status?: unknown } | null)?.status
+        if (
+          query.state.error instanceof RadarFeatureUnsupportedError ||
+          status === 401 || status === 403 || status === 404 || status === 409
+        ) {
+          return false
+        }
+      }
+      if (query.state.data && query.state.data.evidence.length === 0) {
+        return false
+      }
+      return refetchIntervalMs
+    },
     refetchIntervalInBackground: false,
   })
 }

@@ -63,7 +63,7 @@ export function resolveIssueCrashTarget(issue: Issue | null): IssueCrashTarget |
   if (!podName) return null;
 
   const preferredContainer = issue.restart_loop?.container || undefined;
-  const expectedRestartCount = issue.restart_loop?.restart_count;
+  const expectedRestartCount = issue.restart_loop?.restart_count ?? issue.restart_count;
   const expectedFinishedAt = issue.restart_loop?.last_finished_at;
   const fingerprint = [
     podName,
@@ -92,7 +92,7 @@ interface CrashEvidenceQueryLike {
 
 function isNonRetryableCrashEvidenceStatus(error: unknown): boolean {
   const status = (error as { status?: unknown } | null)?.status;
-  return status === 403 || status === 404 || status === 409;
+  return status === 401 || status === 403 || status === 404 || status === 409;
 }
 
 function matchesTargetRun(
@@ -102,10 +102,11 @@ function matchesTargetRun(
   if (target.expectedRestartCount !== undefined && entry.restartCount !== target.expectedRestartCount) {
     return false;
   }
-  if (target.expectedFinishedAt && entry.finishedAt) {
+  if (target.expectedFinishedAt) {
+    if (!entry.finishedAt) return false;
     const a = Date.parse(target.expectedFinishedAt);
     const b = Date.parse(entry.finishedAt);
-    if (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) > 1000) {
+    if (!Number.isFinite(a) || !Number.isFinite(b) || Math.trunc(a / 1000) !== Math.trunc(b / 1000)) {
       return false;
     }
   }
@@ -140,7 +141,7 @@ export function issueCrashEvidenceFromQuery(
     }
     const entry = target.preferredContainer
       ? query.data.evidence.find((e) => e.container === target.preferredContainer)
-      : query.data.evidence.length === 1
+      : query.data.evidence.length === 1 && !query.data.truncated
         ? query.data.evidence[0]
         : undefined;
     if (!entry || !matchesTargetRun(target, entry)) return undefined;
@@ -231,15 +232,18 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
   const query = useIssueCorrelation(openIssue, openIssue !== null);
   const { data, error, isFetching, refetch, dataUpdatedAt } = query;
 
-  // Read the freshest copy of the open issue directly from query.data.issues
-  // (even when correlation wasn't populated) so a pod replacement or restart
-  // updates the crash-evidence target without collapsing and reopening the row.
+  // Align crash-evidence target with the Issue copy rendered by the open row:
+  // use the correlation response copy only when issueExpansionFromQuery adopts
+  // it, clear on not_found, and otherwise follow live `openIssue` updates.
   const freshIssueForTarget = useMemo(() => {
     if (!openIssue) return null;
     if (data?.correlation_status === "not_found") return null;
     const fresh = data?.issues?.find((candidate) => candidate.id === openIssue.id);
     if (data && !fresh && !data.correlation_status) return null;
-    return fresh ?? openIssue;
+    if (fresh && (fresh.correlation || fresh.correlated_changes || fresh.no_recent_changes)) {
+      return fresh;
+    }
+    return openIssue;
   }, [openIssue, data]);
 
   const { support: crashEvidenceSupport } = useRadarFeature("podCrashEvidence");

@@ -63,7 +63,11 @@ export function podCrashEvidenceFingerprint(pod: any, nowMs = Date.now()): strin
 
     let mode: 'c' | 'p' | null = null
     if (term) {
-      if (term.reason !== 'OOMKilled' && (term.exitCode !== 0 || term.reason === 'Error' || restarts > 0)) {
+      const isExitZeroLoop =
+        (!isInit || nativeSidecars.has(cs?.name)) &&
+        restarts >= 3 &&
+        isRecentTermination(term.finishedAt, nowMs)
+      if (term.reason !== 'OOMKilled' && (term.exitCode !== 0 || term.reason === 'Error' || isExitZeroLoop)) {
         mode = 'c'
       }
     } else if (wait?.reason === 'CrashLoopBackOff') {
@@ -115,10 +119,12 @@ export function crashEvidenceMatchesContainerStatus(
   if (entry.restartCount !== (status.restartCount ?? 0)) return false
   const displayedTerm =
     entry.logSource === 'current' ? status.state?.terminated : status.lastState?.terminated
-  if (entry.finishedAt && displayedTerm?.finishedAt) {
+  if (entry.logSource === 'current' && !displayedTerm) return false
+  if (entry.finishedAt) {
+    if (!displayedTerm?.finishedAt) return false
     const a = Date.parse(entry.finishedAt)
     const b = Date.parse(displayedTerm.finishedAt)
-    if (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) > 1000) {
+    if (!Number.isFinite(a) || !Number.isFinite(b) || Math.trunc(a / 1000) !== Math.trunc(b / 1000)) {
       return false
     }
   }
@@ -133,7 +139,7 @@ export function crashSelectionHeading(selection: CrashLineSelection, neutral = f
     case 'traceback_header_only':
       return 'Log excerpt'
     case 'log_tail':
-      return 'Last log line'
+      return 'Log tail'
   }
 }
 
@@ -222,7 +228,7 @@ export function CrashLogExcerpt({
 
   if (entry.status === 'error') {
     return (
-      <div className="mt-1.5 flex items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="error">
+      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="error">
         <span>{"Couldn't read crash log."}</span>
         {onRetry && (
           <button
@@ -233,6 +239,16 @@ export function CrashLogExcerpt({
           >
             <RotateCcw className="w-3 h-3" aria-hidden />
             Retry
+          </button>
+        )}
+        {showOpenLogs && (
+          <button
+            type="button"
+            onClick={() => onOpenLogs!(entry.logSource === 'previous')}
+            className="font-medium text-accent-text hover:underline"
+            data-crash-open-logs={entry.logSource}
+          >
+            {crashLogsActionLabel(entry.logSource)}
           </button>
         )}
       </div>
@@ -270,8 +286,19 @@ export function CrashLogExcerpt({
   }
 
   return (
-    <div className="mt-1.5 flex items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="unavailable">
+    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-theme-text-tertiary" data-crash-evidence="unavailable">
       <span>{runPrefix} is unavailable.</span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={retrying}
+          className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline disabled:opacity-60"
+        >
+          <RotateCcw className="w-3 h-3" aria-hidden />
+          Retry
+        </button>
+      )}
       {showOpenLogs && (
         <button
           type="button"

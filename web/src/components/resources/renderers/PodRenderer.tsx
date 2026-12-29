@@ -115,7 +115,7 @@ export function PodRenderer({
   )
   const crashEvidenceStatus = (crashEvidenceQuery.error as { status?: unknown } | null)?.status
   const crashEvidenceRevokedOrMissing =
-    crashEvidenceStatus === 403 || crashEvidenceStatus === 404 || crashEvidenceStatus === 409
+    crashEvidenceStatus === 401 || crashEvidenceStatus === 403 || crashEvidenceStatus === 404 || crashEvidenceStatus === 409
   const visibleCrashEvidence =
     crashEvidenceEnabled && !crashEvidenceRevokedOrMissing ? crashEvidenceQuery.data : undefined
   const visibleCrashEvidenceError =
