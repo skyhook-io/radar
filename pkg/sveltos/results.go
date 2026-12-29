@@ -2,6 +2,7 @@ package sveltos
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
@@ -777,6 +778,42 @@ func profileOwner(summary *unstructured.Unstructured) metav1.OwnerReference {
 	return metav1.OwnerReference{}
 }
 
+// DeliveryTarget is a cluster a profile keeps delivering to, with its delivery state there and the Helm releases it manages.
+type DeliveryTarget struct {
+	State    string           `json:"state"`
+	Cluster  resourceid.Ref   `json:"cluster"`
+	Releases []ManagedRelease `json:"releases,omitempty"`
+}
+
+func deliveryTargets(page *unstructured.Unstructured, rows []Result, summaries []*unstructured.Unstructured, loaded summaryCoverage) []DeliveryTarget {
+	if mode, _, _ := unstructured.NestedString(page.Object, "spec", "syncMode"); mode == "DryRun" || page.GetDeletionTimestamp() != nil {
+		return nil
+	}
+	byRef := map[resourceid.Ref]*unstructured.Unstructured{}
+	for _, summary := range summaries {
+		byRef[resourceid.NewRef(ConfigGroup, "ClusterSummary", summary.GetNamespace(), summary.GetName())] = summary
+	}
+	var out []DeliveryTarget
+	for _, row := range rows {
+		if row.OutsideMatch || !loaded.available(row.Target.Namespace) {
+			continue
+		}
+		target := DeliveryTarget{Cluster: row.Target, State: row.State}
+		if row.ClusterSummary != nil {
+			summary := byRef[*row.ClusterSummary]
+			mode, _, _ := unstructured.NestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode")
+			if mode == "DryRun" || summary.GetDeletionTimestamp() != nil {
+				continue
+			}
+			if status, _ := summary.Object["status"].(map[string]any); !removingFeature(DescribeObject(summary).Features["Helm"]) {
+				target.Releases = managedReleases(status)
+			}
+		}
+		out = append(out, target)
+	}
+	return out
+}
+
 // DeliveryRollup is what a list row shows of its results. Counts covers current matches.
 // Partial marks a cluster whose profiles or results weren't all readable. A profile counts its unreadable clusters instead.
 type DeliveryRollup struct {
@@ -791,6 +828,8 @@ type DeliveryRollup struct {
 	PreviousResult   bool            `json:"previousResult,omitempty"`
 	SuspensionReason string          `json:"suspensionReason,omitempty"`
 	RolloutStuck     bool            `json:"rolloutStuck,omitempty"`
+	// Targets is set only on request: it grows with every cluster.
+	Targets []DeliveryTarget `json:"targets,omitempty"`
 }
 
 func ClusterRollups(pages, summaries []*unstructured.Unstructured, loaded map[string]bool, profiles map[types.UID]*unstructured.Unstructured, read ReadCoverage) map[types.UID]DeliveryRollup {
@@ -818,8 +857,12 @@ func ClusterRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 	return out
 }
 
+// Radar Hub reads at most 4 MiB of a list, and the profiles need part of that. Past this size the list leaves all targets out.
+const maxDeliveryTargetBytes = 3 << 19
+
 // ProfileRollups takes the same authorized reads as ResultsFor.
-func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[string]bool, clusters map[resourceid.Ref]*unstructured.Unstructured) map[types.UID]DeliveryRollup {
+func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[string]bool, clusters map[resourceid.Ref]*unstructured.Unstructured, targets bool) map[types.UID]DeliveryRollup {
+	targetBytes := 0
 	byOwner := map[types.UID][]*unstructured.Unstructured{}
 	for _, summary := range summaries {
 		uid := profileOwner(summary).UID
@@ -830,6 +873,11 @@ func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 		results := resultsFor(page, byOwner[page.GetUID()], loaded, reverseIndex{}, clusters, nil)
 		entry, problem := results.rollup()
 		entry.State = DescribeObject(page).State
+		if targets && targetBytes <= maxDeliveryTargetBytes {
+			entry.Targets = deliveryTargets(page, results.Rows, byOwner[page.GetUID()], loaded)
+			encoded, _ := json.Marshal(entry.Targets)
+			targetBytes += len(encoded)
+		}
 		if entry.State == "Suspended" {
 			status, _ := page.Object["status"].(map[string]any)
 			entry.SuspensionReason = resultReason(stringField(status, "suspensionReason"))
@@ -841,6 +889,12 @@ func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 			entry.PreviousResult = entry.State == "Paused" || entry.State == "Suspended" || (mode == "DryRun" && problem.liveSummary) || problem.earlier
 		}
 		out[page.GetUID()] = entry
+	}
+	if targetBytes > maxDeliveryTargetBytes {
+		for uid, entry := range out {
+			entry.Targets = nil
+			out[uid] = entry
+		}
 	}
 	return out
 }

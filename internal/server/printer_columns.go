@@ -359,6 +359,7 @@ func (s *Server) writeResourceList(w http.ResponseWriter, r *http.Request, listC
 		if profiles || kind == "sveltosclusters" || kind == "clusters" {
 			if pages := coerceUnstructured(result); len(pages) > 0 && (profiles || SveltosClusterPage(k8s.BoundOrCurrent(r.Context()), pages[0])) {
 				data := s.readSveltos(r, pages, false)
+				data.targets = profiles && r.URL.Query().Get("targets") == "1"
 				resp.Sveltos = data.Rollups(pages)
 			}
 		}
