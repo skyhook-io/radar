@@ -68,8 +68,8 @@ function getSuppressionLevel(e: KeyboardEvent): SuppressionLevel {
   if (!target) return 'none'
   if (e.key === 'Escape') return 'none'
   if (target.closest('.monaco-editor') || target.closest('.xterm')) return 'hard'
-  // A checkbox takes no text, so ticking a row must not switch the table's keys off.
-  if (target instanceof HTMLInputElement && target.type === 'checkbox') return 'none'
+  // Ticking a table row must not switch the table's keys off.
+  if (target instanceof HTMLInputElement && target.type === 'checkbox' && target.closest('td, th')) return 'none'
   const tagName = target.tagName
   if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') return 'soft'
   if (target.isContentEditable) return 'soft'
