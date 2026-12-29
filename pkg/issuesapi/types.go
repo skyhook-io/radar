@@ -761,6 +761,11 @@ type Issue struct {
 	Affected          Affected           `json:"affected,omitzero"`
 	Members           []Ref              `json:"members,omitempty"`
 	MembersTruncated  bool               `json:"members_truncated,omitempty"`
+	// RepresentativePod names the folded Pod member (in Namespace) that drove
+	// this grouped workload issue's representative Reason, Message, and crash
+	// metadata. Omitted when the issue subject is already a Pod or when the
+	// representative member is not a Pod in the same namespace.
+	RepresentativePod string             `json:"representative_pod,omitempty"`
 	DiagnosticContext *DiagnosticContext `json:"diagnostic_context,omitempty"`
 	IncidentParent    *IncidentParent    `json:"incident_parent,omitempty"`
 	ChangeContext     *ChangeContext     `json:"change_context,omitempty"`

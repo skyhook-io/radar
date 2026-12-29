@@ -85,6 +85,17 @@ type restartLoop struct {
 	startup     *probeFailure
 }
 
+// ActiveRestartLoopContainer returns the container currently classified as an
+// active restart loop on pod (covering exit-0 loops and the 30m hysteresis
+// window used by Issues), or ("", false) when none qualifies.
+func ActiveRestartLoopContainer(pod *corev1.Pod, now time.Time) (string, bool) {
+	loop, ok := activeRestartLoop(pod, nil, now)
+	if !ok {
+		return "", false
+	}
+	return loop.container, true
+}
+
 // activeRestartLoop reports the container keeping this pod in a restart loop.
 //
 // Eligible containers are those the kubelet keeps restarting: regular

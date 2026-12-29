@@ -1,4 +1,5 @@
 import { createContext, useContext, useState, useCallback, useRef, useEffect, ReactNode } from 'react'
+import type { LogsRunRequest } from '../../types'
 
 export type DockTabType = 'terminal' | 'logs' | 'workload-logs' | 'node-terminal' | 'local-terminal' | 'traffic-flows'
 
@@ -19,6 +20,10 @@ export interface DockTab {
   containers?: string[]
   /** Logs: which of `containers` are init containers, labelled in the selector. */
   initContainers?: string[]
+  /** Logs: start on the previous container run snapshot instead of live streaming. */
+  initialPrevious?: boolean
+  /** Logs: monotonic targeted container+run switch request for reused tabs. */
+  logRequest?: LogsRunRequest
   /** Terminal: run this command instead of a shell (one argv element, e.g. "psql"). */
   shell?: string
   /** Terminal: a short line shown in the toolbar, e.g. what the session is connected to. */
@@ -64,6 +69,7 @@ export interface DockContextValue {
 const DockContext = createContext<DockContextValue | null>(null)
 
 let tabIdCounter = 0
+let logRequestNonce = 0
 
 const DOCK_DEFAULT_HEIGHT = 400
 const DOCK_COLLAPSED_HEIGHT = 36
@@ -116,6 +122,15 @@ export function DockProvider({ children, connectionId }: { children: ReactNode; 
     if (existingTab) {
       if (tabData.type === 'terminal' && tabData.sessionNote !== undefined) {
         setTabs(prev => prev.map(tab => tab.id === existingTab.id ? { ...tab, sessionNote: tabData.sessionNote } : tab))
+      }
+      if (tabData.type === 'logs' && tabData.logRequest) {
+        setTabs(prev => prev.map(tab => tab.id === existingTab.id ? {
+          ...tab,
+          containers: tabData.containers ?? tab.containers,
+          initContainers: tabData.initContainers ?? tab.initContainers,
+          initialPrevious: tabData.logRequest!.previous,
+          logRequest: tabData.logRequest,
+        } : tab))
       }
       setActiveTabId(existingTab.id)
       setIsExpanded(true)
@@ -293,6 +308,8 @@ export function useOpenLogs() {
     containers: string[]
     containerName?: string
     initContainers?: string[]
+    /** When true, opens directly on the previous run snapshot instead of live streaming. */
+    previous?: boolean
     orgId?: string
     clusterId?: string
     clusterName?: string
@@ -300,6 +317,11 @@ export function useOpenLogs() {
     const title = opts.containerName
       ? `${opts.podName}/${opts.containerName}`
       : opts.podName
+    const targetContainer = opts.containerName || opts.containers[0] || ''
+    const logRequest: LogsRunRequest | undefined =
+      opts.previous !== undefined || opts.containerName !== undefined
+        ? { container: targetContainer, previous: Boolean(opts.previous), nonce: ++logRequestNonce }
+        : undefined
 
     addTab({
       type: 'logs',
@@ -309,11 +331,52 @@ export function useOpenLogs() {
       containerName: opts.containerName,
       containers: opts.containers,
       initContainers: opts.initContainers,
+      initialPrevious: opts.previous ? true : undefined,
+      logRequest,
       orgId: opts.orgId,
       clusterId: opts.clusterId,
       clusterName: opts.clusterName,
     })
   }
+}
+
+/** Like `useOpenLogs`, but returns `undefined` when rendered outside a `DockProvider`. */
+export function useOptionalOpenLogs() {
+  const context = useContext(DockContext)
+  const open = useCallback((opts: {
+    namespace: string
+    podName: string
+    containers: string[]
+    containerName?: string
+    initContainers?: string[]
+    previous?: boolean
+    orgId?: string
+    clusterId?: string
+    clusterName?: string
+  }) => {
+    if (!context) return
+    const title = opts.containerName ? `${opts.podName}/${opts.containerName}` : opts.podName
+    const targetContainer = opts.containerName || opts.containers[0] || ''
+    const logRequest: LogsRunRequest | undefined =
+      opts.previous !== undefined || opts.containerName !== undefined
+        ? { container: targetContainer, previous: Boolean(opts.previous), nonce: ++logRequestNonce }
+        : undefined
+    context.addTab({
+      type: 'logs',
+      title,
+      namespace: opts.namespace,
+      podName: opts.podName,
+      containerName: opts.containerName,
+      containers: opts.containers,
+      initContainers: opts.initContainers,
+      initialPrevious: opts.previous ? true : undefined,
+      logRequest,
+      orgId: opts.orgId,
+      clusterId: opts.clusterId,
+      clusterName: opts.clusterName,
+    })
+  }, [context])
+  return context ? open : undefined
 }
 
 export function useOpenWorkloadLogs() {

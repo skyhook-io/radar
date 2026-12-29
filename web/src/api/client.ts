@@ -37,6 +37,7 @@ import type {
   NamespaceCollection,
   NodeAllocatedResources,
   NodePodSumCoverage,
+  PodCrashEvidenceResponse,
   TopNodeMetrics,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
@@ -4242,6 +4243,25 @@ export function usePodEnvironment(namespace: string, podName: string, enabled = 
     retry: shouldRetryRadarQuery,
     enabled: enabled && Boolean(namespace && podName),
     staleTime: 10000,
+  })
+}
+
+export function usePodCrashEvidence(
+  namespace: string,
+  podName: string,
+  fingerprint: string,
+  enabled = true,
+) {
+  const { support, guard, gatedKey } = useRadarFeature('podCrashEvidence')
+  const apiBase = getApiBase()
+  return useQuery<PodCrashEvidenceResponse>({
+    queryKey: ['pod-crash-evidence', apiBase, namespace, podName, fingerprint, ...gatedKey],
+    queryFn: () => guard(() => fetchJSON<PodCrashEvidenceResponse>(
+      `/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(podName)}/crash-evidence`,
+    )),
+    retry: shouldRetryRadarQuery,
+    enabled: enabled && support === 'supported' && Boolean(namespace && podName),
+    staleTime: 30_000,
   })
 }
 

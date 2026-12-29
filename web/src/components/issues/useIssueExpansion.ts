@@ -1,7 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { issueRowKey, type Issue, type IssueExpansion } from "@skyhook-io/k8s-ui";
-import { useIssueCorrelation, useIssueRowChanges, type CorrelatedIssuesResponse } from "../../api/client";
+import {
+  isIssueDisplayableCrashEvidence,
+  issueOccurrence,
+  issueRowKey,
+  useOptionalOpenLogs,
+  type Issue,
+  type IssueCrashEvidence,
+  type IssueExpansion,
+  type PodCrashEvidenceResponse,
+} from "@skyhook-io/k8s-ui";
+import {
+  useIssueCorrelation,
+  useIssueRowChanges,
+  usePodCrashEvidence,
+  type CorrelatedIssuesResponse,
+} from "../../api/client";
 import { RadarFeatureUnsupportedError } from "../../api/radarFeatures";
+import { useNamespacedCapabilities } from "../../contexts/CapabilitiesContext";
 import { useTimelineEventLinks } from "../../context/TimelineNavigation";
 
 interface CorrelationQuery {
@@ -10,6 +25,124 @@ interface CorrelationQuery {
   isFetching: boolean;
   dataUpdatedAt: number;
   refetch: () => unknown;
+}
+
+export interface IssueCrashTarget {
+  namespace: string;
+  podName: string;
+  preferredContainer?: string;
+  fingerprint: string;
+}
+
+/**
+ * Resolves an unambiguous Pod target for crash-log evidence on an expanded
+ * crashloop issue. Never guesses `members[0]` on a multi-pod rollup without
+ * `representative_pod`, and skips OOMKilled and non-crashloop categories.
+ */
+export function resolveIssueCrashTarget(issue: Issue | null): IssueCrashTarget | null {
+  if (!issue || !issue.namespace) return null;
+  if (issue.category !== "crashloop" || issue.last_terminated_reason === "OOMKilled") {
+    return null;
+  }
+  let podName: string | undefined;
+  if (issue.kind === "Pod") {
+    podName = issue.name;
+  } else if (issue.representative_pod) {
+    podName = issue.representative_pod;
+  } else if (
+    !issue.members_truncated &&
+    issue.members?.length === 1 &&
+    issue.members[0].kind === "Pod" &&
+    (!issue.members[0].namespace || issue.members[0].namespace === issue.namespace)
+  ) {
+    podName = issue.members[0].name;
+  }
+  if (!podName) return null;
+
+  const preferredContainer = issue.restart_loop?.container || undefined;
+  const fingerprint = [
+    podName,
+    preferredContainer ?? "",
+    issue.restart_loop?.restart_count ?? issue.restart_count ?? "",
+    issue.restart_loop?.last_finished_at ?? "",
+    issueOccurrence(issue),
+  ].join("|");
+
+  return {
+    namespace: issue.namespace,
+    podName,
+    preferredContainer,
+    fingerprint,
+  };
+}
+
+interface CrashEvidenceQueryLike {
+  data: PodCrashEvidenceResponse | undefined;
+  error: unknown;
+  isFetching: boolean;
+  refetch: () => unknown;
+}
+
+function isNonRetryableCrashEvidenceStatus(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 403 || status === 404 || status === 409;
+}
+
+export function issueCrashEvidenceFromQuery(
+  target: IssueCrashTarget | null,
+  query: CrashEvidenceQueryLike,
+  openLogs?: ReturnType<typeof useOptionalOpenLogs>,
+): IssueCrashEvidence | undefined {
+  if (!target) return undefined;
+  const onRetry = () => { void query.refetch(); };
+
+  if (query.data) {
+    const entry = target.preferredContainer
+      ? query.data.evidence.find((e) => e.container === target.preferredContainer)
+      : query.data.evidence.length === 1
+        ? query.data.evidence[0]
+        : undefined;
+    if (!entry) return undefined;
+    if (isIssueDisplayableCrashEvidence(entry)) {
+      return {
+        status: "ok",
+        podName: query.data.podName,
+        namespace: query.data.namespace,
+        containers: query.data.containers,
+        initContainers: query.data.initContainers,
+        entry,
+        ...(openLogs
+          ? {
+              onOpenLogs: (t) =>
+                openLogs({
+                  namespace: t.namespace,
+                  podName: t.podName,
+                  containers: t.containers,
+                  containerName: t.containerName,
+                  initContainers: t.initContainers,
+                  previous: t.previous,
+                }),
+            }
+          : {}),
+      };
+    }
+    if (entry.status === "error") {
+      return { status: "error", onRetry, retrying: query.isFetching };
+    }
+    return undefined;
+  }
+
+  if (query.error) {
+    if (
+      query.error instanceof RadarFeatureUnsupportedError ||
+      isNonRetryableCrashEvidenceStatus(query.error)
+    ) {
+      return undefined;
+    }
+    return { status: "error", onRetry, retrying: query.isFetching };
+  }
+
+  return undefined;
 }
 
 /** Maps the correlation request for the open issue onto what the row renders.
@@ -49,20 +182,79 @@ export function issueExpansionFromQuery(issue: Issue, query: CorrelationQuery): 
   return { recentChanges: { status: "loading" } };
 }
 
+export interface UseIssueExpansionOptions {
+  /** Skip fetching crash-log evidence (e.g. inside a Pod's own detail drawer,
+   *  where PodRenderer's container cards already own Pod crash-log excerpts). */
+  disableCrashEvidence?: boolean;
+}
+
 /**
  * Wires a host's issue list (IssuesView or ResourceIssuesSection) to the
- * correlation request: the list reports its open row, this fetches for that
- * one issue, and the open row renders the fresh answer. `onNotFound` refreshes
- * the host's list when the open issue is no longer in the subject's answer.
+ * correlation request and lazy crash-log evidence fetch: the list reports its
+ * open row, this fetches for that one issue, and the open row renders the
+ * fresh answer. `onNotFound` refreshes the host's list when the open issue is
+ * no longer in the subject's answer.
  */
-export function useIssueExpansion(onNotFound?: () => void) {
+export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExpansionOptions) {
   const [openIssue, setOpenIssue] = useState<Issue | null>(null);
   const query = useIssueCorrelation(openIssue, openIssue !== null);
   const { data, error, isFetching, refetch, dataUpdatedAt } = query;
-  const expansion = useMemo(
-    () => (openIssue ? issueExpansionFromQuery(openIssue, { data, error, isFetching, dataUpdatedAt, refetch }) : undefined),
-    [openIssue, data, error, isFetching, dataUpdatedAt, refetch],
+
+  // Read the freshest copy of the open issue directly from query.data.issues
+  // (even when correlation wasn't populated) so a pod replacement or restart
+  // updates the crash-evidence target without collapsing and reopening the row.
+  const freshIssueForTarget = useMemo(() => {
+    if (!openIssue) return null;
+    if (data?.correlation_status === "not_found") return null;
+    const fresh = data?.issues?.find((candidate) => candidate.id === openIssue.id);
+    if (data && !fresh && !data.correlation_status) return null;
+    return fresh ?? openIssue;
+  }, [openIssue, data]);
+
+  const crashTarget = useMemo(
+    () => (options?.disableCrashEvidence ? null : resolveIssueCrashTarget(freshIssueForTarget)),
+    [options?.disableCrashEvidence, freshIssueForTarget],
   );
+  const nsCaps = useNamespacedCapabilities(crashTarget?.namespace);
+  const crashEnabled = Boolean(crashTarget) && nsCaps.canViewLogs && !nsCaps.logsUnknown;
+  const crashQuery = usePodCrashEvidence(
+    crashTarget?.namespace ?? "",
+    crashTarget?.podName ?? "",
+    crashTarget?.fingerprint ?? "",
+    crashEnabled,
+  );
+  const openLogs = useOptionalOpenLogs();
+
+  const crashEvidence = useMemo(
+    () =>
+      crashEnabled
+        ? issueCrashEvidenceFromQuery(
+            crashTarget,
+            {
+              data: crashQuery.data,
+              error: crashQuery.error,
+              isFetching: crashQuery.isFetching,
+              refetch: crashQuery.refetch,
+            },
+            openLogs,
+          )
+        : undefined,
+    [
+      crashEnabled,
+      crashTarget,
+      crashQuery.data,
+      crashQuery.error,
+      crashQuery.isFetching,
+      crashQuery.refetch,
+      openLogs,
+    ],
+  );
+
+  const expansion = useMemo(() => {
+    if (!openIssue) return undefined;
+    const base = issueExpansionFromQuery(openIssue, { data, error, isFetching, dataUpdatedAt, refetch });
+    return crashEvidence ? { ...base, crashEvidence } : base;
+  }, [openIssue, data, error, isFetching, dataUpdatedAt, refetch, crashEvidence]);
 
   const notFoundRef = useRef(onNotFound);
   notFoundRef.current = onNotFound;

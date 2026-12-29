@@ -407,6 +407,10 @@ type WorkloadViewBaseProps = {
     onSelectPod: (name: string | null) => void
     initialContainer: string | null
     onConsumeInitialContainer: () => void
+    /** True when the user clicked "View previous logs" from an inline crash excerpt. */
+    initialPrevious?: boolean
+    /** Monotonic nonce for repeated targeted log navigation into the Logs tab. */
+    logsRequestNonce?: number
   }) => ReactNode
   /**
    * A composed summary for kinds that have one. When it returns content, the
@@ -712,6 +716,8 @@ export function WorkloadView({
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
   const [selectedPod, setSelectedPod] = useState<string | null>(null)
   const [initialContainer, setInitialContainer] = useState<string | null>(null)
+  const [initialPrevious, setInitialPrevious] = useState(false)
+  const [logsRequestNonce, setLogsRequestNonce] = useState(0)
   // Hosts reuse this view across resources, and a resource can be recreated
   // under the same name: a Pod picked for one must not reach the next, not
   // even for one render. The first read can fill in a missing group or UID.
@@ -734,6 +740,7 @@ export function WorkloadView({
     setSelectionScope({ identity: selectionIdentity, group: resolvedGroup, uid: selectionUID, generation: selectionScope.generation + 1 })
     setSelectedPod(null)
     setInitialContainer(null)
+    setInitialPrevious(false)
   } else if ((resolvedGroup !== undefined && selectionScope.group === undefined) ||
     (selectionUID !== undefined && selectionScope.uid === undefined)) {
     setSelectionScope({ ...selectionScope, group: resolvedGroup ?? selectionScope.group, uid: selectionUID ?? selectionScope.uid })
@@ -956,9 +963,11 @@ export function WorkloadView({
   }, [refetch])
 
   // Handle "open logs" from container-level buttons (e.g., PodRenderer) — switch to Logs tab with right pod+container
-  const handleOpenLogs = useCallback((podName: string, containerName: string) => {
+  const handleOpenLogs = useCallback((podName: string, containerName: string, options?: { previous?: boolean }) => {
     setSelectedPod(podName)
     setInitialContainer(containerName)
+    setInitialPrevious(Boolean(options?.previous))
+    setLogsRequestNonce((n) => n + 1)
     handleSetTab('logs')
   }, [handleSetTab])
 
@@ -1750,7 +1759,12 @@ export function WorkloadView({
             selectedPod,
             onSelectPod: setSelectedPod,
             initialContainer,
-            onConsumeInitialContainer: () => setInitialContainer(null),
+            onConsumeInitialContainer: () => {
+              setInitialContainer(null)
+              setInitialPrevious(false)
+            },
+            initialPrevious,
+            logsRequestNonce,
           })
         )}
         {effectiveTab === 'metrics' && renderMetricsTab && (

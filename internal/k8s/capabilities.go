@@ -267,6 +267,7 @@ type FeatureCapabilities struct {
 	PodDebugProfiles bool `json:"podDebugProfiles"`
 	PodDebugStop     bool `json:"podDebugStop"`    // POST /api/pods/{namespace}/{name}/debug/stop
 	PodEnvironment   bool `json:"podEnvironment"`  // GET /api/pods/{namespace}/{name}/environment
+	PodCrashEvidence bool `json:"podCrashEvidence"` // GET /api/pods/{namespace}/{name}/crash-evidence
 	PolicyResource   bool `json:"policyResource"`  // GET /api/policy/resource/{kind}/{namespace}/{name}
 	WorkloadHistory  bool `json:"workloadHistory"` // GET /api/workloads/{kind}/{namespace}/{name}/history
 	WorkloadSource   bool `json:"workloadSource"`  // GET /api/workloads/{kind}/{ns}/{name}/source

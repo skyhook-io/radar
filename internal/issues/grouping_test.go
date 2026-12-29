@@ -646,3 +646,41 @@ func TestGroupIssues_ActionPresentationAgreement(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupIssues_RepresentativePodSurvivesTruncationAndSort(t *testing.T) {
+	dep := Ref{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "api"}
+	t0 := time.Unix(1000, 0)
+	t1 := time.Unix(2000, 0)
+	var flat []Issue
+	// Create 12 warning pods named api-00..api-11 plus a single critical pod
+	// named api-zz that sorts last and falls outside the 10-member cap.
+	for i := 0; i < 12; i++ {
+		flat = append(flat, flatPod(fmt.Sprintf("api-%02d", i), "CrashLoopBackOff", SeverityWarning, dep, t0, t0))
+	}
+	repPod := flatPod("api-zz", "CrashLoopBackOff", SeverityCritical, dep, t0, t1)
+	repPod.RestartCount = 2
+	flat = append(flat, repPod)
+
+	got := GroupIssues(flat)
+	if len(got) != 1 {
+		t.Fatalf("len=%d, want 1", len(got))
+	}
+	g := got[0]
+	if g.RepresentativePod != "api-zz" {
+		t.Fatalf("RepresentativePod = %q, want api-zz", g.RepresentativePod)
+	}
+	if !g.MembersTruncated || len(g.Members) != maxInlineMembers {
+		t.Fatalf("expected truncated members (len=%d, truncated=%v)", len(g.Members), g.MembersTruncated)
+	}
+	for _, m := range g.Members {
+		if m.Name == "api-zz" {
+			t.Fatalf("expected api-zz to fall outside the truncated alphabetical members list")
+		}
+	}
+
+	// Standalone Pod issue (subject is already the Pod) omits RepresentativePod.
+	solo := GroupIssues([]Issue{flatPod("solo-pod", "CrashLoopBackOff", SeverityCritical, Ref{}, t0, t0)})
+	if len(solo) != 1 || solo[0].RepresentativePod != "" {
+		t.Fatalf("standalone Pod issue should omit RepresentativePod, got %q", solo[0].RepresentativePod)
+	}
+}

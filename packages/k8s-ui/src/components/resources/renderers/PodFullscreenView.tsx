@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import type {
   PodEnvironmentResponse,
+  PodOpenLogsOptions,
   RBACSubjectResponse,
   Relationships,
   TimelineEvent,
@@ -59,7 +60,7 @@ export interface PodFullscreenSharedProps {
   onCopy: CopyHandler
   copied: string | null
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
-  onOpenLogs?: (podName: string, containerName: string) => void
+  onOpenLogs?: (podName: string, containerName: string, options?: PodOpenLogsOptions) => void
   onEvaluateCapacity?: () => void
   relationships?: Relationships
   trackedBy?: string

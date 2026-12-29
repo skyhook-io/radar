@@ -224,3 +224,19 @@ func TestFilterLogs_StructuredSeverityParity(t *testing.T) {
 		}
 	})
 }
+
+func TestStripANSI(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"plain line", "plain line"},
+		{"\x1b[31mFATAL:\x1b[0m crash", "FATAL: crash"},
+		{"\x1b[?25l\x1b[1;33mWARN\x1b[0m hidden cursor\x1b[?25h", "WARN hidden cursor"},
+	}
+	for _, tc := range cases {
+		if got := StripANSI(tc.in); got != tc.want {
+			t.Fatalf("StripANSI(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

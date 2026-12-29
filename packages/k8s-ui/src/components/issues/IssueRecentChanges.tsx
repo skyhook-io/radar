@@ -3,6 +3,7 @@ import { ArrowRight, History } from 'lucide-react';
 import { CardSection, RadarUpgradeNote } from '../ui';
 import { Tooltip } from '../ui/Tooltip';
 import type { RadarUpgradeRequirement } from '../../types/fetch-error';
+import type { ContainerCrashEvidenceOk, CrashLogsTarget } from '../../types';
 import { builtinGroupForKind } from '../../utils/api-resources';
 import { formatCompactAge } from '../../utils/format';
 import { apiVersionToGroup } from '../../utils/navigation';
@@ -24,6 +25,26 @@ export type IssueRecentChangesState =
   /** The connected Radar predates the correlation endpoint. */
   | { status: 'unsupported'; upgrade: RadarUpgradeRequirement };
 
+/** Host-supplied crash-log evidence for an open crashloop issue row.
+ *  Omitted when the issue is ineligible, unsupported, lacks log access, has no
+ *  unambiguous Pod/container target, or only yielded empty/unavailable/low-confidence
+ *  tail output. */
+export type IssueCrashEvidence =
+  | {
+      status: 'ok';
+      podName: string;
+      namespace: string;
+      containers: string[];
+      initContainers?: string[];
+      entry: ContainerCrashEvidenceOk;
+      onOpenLogs?: (target: CrashLogsTarget) => void;
+    }
+  | {
+      status: 'error';
+      onRetry?: () => void;
+      retrying?: boolean;
+    };
+
 /** What a host supplies for an open row. Absent: the row renders from the list
  *  copy of the issue and shows no recent-changes section, as before. */
 export interface IssueExpansion {
@@ -37,6 +58,8 @@ export interface IssueExpansion {
   /** Set when the latest refresh failed and `issue` is the last answer that
    *  arrived; `fetchedAt` is when it did (epoch ms). */
   refreshFailed?: { fetchedAt: number };
+  /** Optional lazy-fetched crash-log excerpt for an eligible crashloop row. */
+  crashEvidence?: IssueCrashEvidence;
 }
 
 // Changes up to this long after first_seen still count as "before": first_seen

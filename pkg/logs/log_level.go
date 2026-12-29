@@ -49,6 +49,9 @@ const logHeaderWindow = 100
 var (
 	// Matches packages/k8s-ui/src/utils/log-format.ts stripAnsi.
 	ansiEscapePattern = regexp.MustCompile("\x1b\\[[0-9;]*[a-zA-Z]")
+	// Broad CSI escape pattern for StripANSI (covers SGR colors plus private-mode
+	// sequences such as ESC[?25l that terminal-aware apps emit in container logs).
+	ansiCSIPattern = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
 
 	// Level name tables shared with packages/k8s-ui/src/utils/log-level.ts.
 	fatalLevelNames = map[string]bool{
@@ -157,6 +160,16 @@ func stripANSI(line string) string {
 		return line
 	}
 	return ansiEscapePattern.ReplaceAllString(line, "")
+}
+
+// StripANSI removes ANSI CSI escape sequences (including SGR color/formatting
+// and private-mode sequences such as ESC[?25l) from s without altering
+// surrounding text.
+func StripANSI(s string) string {
+	if !strings.ContainsRune(s, '\x1b') {
+		return s
+	}
+	return ansiCSIPattern.ReplaceAllString(s, "")
 }
 
 func trimLogSpace(s string) string {
