@@ -262,9 +262,10 @@ function isCorrelationBehindOpenIssue(fresh: Issue, open: Issue): boolean {
   }
 
   // Pod, category, container, or termination reason diverged: compare server
-  // observation time first (LastSeen / correlation.window_to are stamped at
-  // server compose time), then fall back to last_finished_at.
-  const freshObserved = parseTimestampMs(fresh.correlation?.window_to) ?? parseTimestampMs(fresh.last_seen);
+  // compose observation time (`last_seen`) first so correlation's later
+  // `window_to` timestamp cannot mask a newer `/api/issues` snapshot; fall
+  // back to `window_to` only when `last_seen` is absent, then `last_finished_at`.
+  const freshObserved = parseTimestampMs(fresh.last_seen) ?? parseTimestampMs(fresh.correlation?.window_to);
   const openObserved = parseTimestampMs(open.last_seen);
   if (freshObserved !== null && openObserved !== null && freshObserved !== openObserved) {
     return openObserved > freshObserved;
@@ -276,10 +277,11 @@ function isCorrelationBehindOpenIssue(fresh: Issue, open: Issue): boolean {
 }
 
 /**
- * Overlays occurrence-scoped correlation fields from a slightly stale
+ * Overlays only Recent Changes correlation fields from a slightly stale
  * correlation response onto live `openIssue`, keeping pod/restart/diagnosis
- * aligned with live crash evidence without erasing the Recent Changes section
- * or its refresh-failed banner.
+ * and live timing verdicts (which the detector may deliberately withdraw once
+ * restart cycling exceeds threshold) aligned with live crash evidence without
+ * erasing the Recent Changes section or its refresh-failed banner.
  */
 function mergeCorrelationOntoLiveIssue(open: Issue, fresh: Issue): Issue {
   return {
@@ -289,9 +291,6 @@ function mergeCorrelationOntoLiveIssue(open: Issue, fresh: Issue): Issue {
     no_recent_changes: fresh.no_recent_changes,
     correlated_changes_incomplete: fresh.correlated_changes_incomplete,
     correlated_changes_more_not_shown: fresh.correlated_changes_more_not_shown,
-    ...(fresh.issue_timing !== undefined ? { issue_timing: fresh.issue_timing } : {}),
-    ...(fresh.issue_timing_basis !== undefined ? { issue_timing_basis: fresh.issue_timing_basis } : {}),
-    ...(fresh.timing_summary !== undefined ? { timing_summary: fresh.timing_summary } : {}),
   };
 }
 

@@ -828,4 +828,294 @@ describe('useIssueExpansion crash evidence', () => {
       entry: { restartCount: 7, logLine: 'RuntimeError: live restart 7 after list poll' },
     })
   })
+
+  it('recovers with identical JSON body, keeps pre-denial data hidden when sibling hits 503, and cancels an in-flight first fetch on recovery', async () => {
+    let mode: 'ok' | 'deny' | 'sibling503' = 'ok'
+    let callIndex = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input, 'http://localhost')
+      if (url.pathname.endsWith('/capabilities')) {
+        return new Response(JSON.stringify({
+          version: 'v1.30.0',
+          logs: true,
+          features: { resourceIssues: true, issueCorrelation: true, podCrashEvidence: true },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.pathname.endsWith('/crash-evidence')) {
+        callIndex++
+        if (mode === 'deny') {
+          return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } })
+        }
+        // Call 4 is Surface A's identical-body recovery 200; calls 5+ are Surface B's invalidated refetch hitting 503.
+        if (mode === 'sibling503' && callIndex >= 5) {
+          return new Response(JSON.stringify({ error: 'upstream' }), { status: 503, headers: { 'Content-Type': 'application/json' } })
+        }
+        // Identical JSON body across pre-denial and post-recovery responses.
+        return new Response(JSON.stringify({
+          podName: 'vllm-zz-rep',
+          namespace: 'ml',
+          podUID: 'uid-rep',
+          containers: ['vllm'],
+          evidence: [{
+            container: 'vllm',
+            logSource: 'previous',
+            restartCount: 6,
+            finishedAt: '2026-12-29T10:00:00Z',
+            status: 'ok',
+            logLine: 'RuntimeError: identical body across recovery',
+            logLineSelection: 'fatal_pattern',
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    let dataA: unknown
+    let dataB: unknown
+    let errorB: unknown
+    let refetchA!: () => Promise<unknown>
+    function DualIdenticalProbe() {
+      const a = usePodCrashEvidence('ml', 'vllm-zz-rep', 'fp-a', true)
+      const b = usePodCrashEvidence('ml', 'vllm-zz-rep', 'fp-b', true)
+      dataA = a.data
+      dataB = b.data
+      errorB = b.error
+      refetchA = a.refetch
+      return null
+    }
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
+    clients.push(client)
+    const root = createRoot(document.createElement('div'))
+    roots.push(root)
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <CapabilitiesProvider>
+            <DualIdenticalProbe />
+          </CapabilitiesProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(dataA).toBeDefined()
+    expect(dataB).toBeDefined()
+
+    mode = 'deny'
+    await act(async () => { void refetchA() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(dataA).toBeUndefined()
+    expect(dataB).toBeUndefined()
+
+    // Surface A recovers with byte-identical JSON body while Surface B's invalidated refetch hits 503:
+    // Surface A must surface its identical-body 200, while Surface B stays hidden and surfaces the 503 error.
+    mode = 'sibling503'
+    await act(async () => { void refetchA() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(dataA).toMatchObject({ evidence: [{ logLine: 'RuntimeError: identical body across recovery' }] })
+    expect(dataB).toBeUndefined()
+    expect(errorB).toBeTruthy()
+  })
+
+  it('cancels a sibling initial in-flight fetch on recovery and ignores an aborted 403', async () => {
+    let fetchNum = 0
+    let firstBStarted = false
+    let aborted403Observed = false
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      const url = new URL(input, 'http://localhost')
+      if (url.pathname.endsWith('/capabilities')) {
+        return new Response(JSON.stringify({
+          version: 'v1.30.0',
+          logs: true,
+          features: { resourceIssues: true, issueCorrelation: true, podCrashEvidence: true },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.pathname.endsWith('/crash-evidence')) {
+        fetchNum++
+        // 1: Surface A initial 403
+        if (fetchNum === 1) {
+          return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } })
+        }
+        // 2: Surface B initial fetch (no cached data) held in flight across A's recovery.
+        // When cancelled on A's recovery, simulate a late 403 body read finishing with signal.aborted === true.
+        if (fetchNum === 2) {
+          firstBStarted = true
+          return await new Promise<Response>((resolve) => {
+            init?.signal?.addEventListener('abort', () => {
+              aborted403Observed = true
+              resolve(new Response(JSON.stringify({ error: 'late-aborted-403' }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
+            })
+          })
+        }
+        // 3 (A recovery) and 4 (B fresh post-cancel refetch) succeed with 200.
+        return new Response(JSON.stringify({
+          podName: 'vllm-race',
+          namespace: 'ml',
+          podUID: 'uid-race',
+          containers: ['vllm'],
+          evidence: [{
+            container: 'vllm',
+            logSource: 'previous',
+            restartCount: 2,
+            status: 'ok',
+            logLine: `RuntimeError: fresh post-recovery #${fetchNum}`,
+            logLineSelection: 'fatal_pattern',
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    let dataA: unknown
+    let dataB: unknown
+    let refetchA!: () => Promise<unknown>
+    function RaceProbe() {
+      const a = usePodCrashEvidence('ml', 'vllm-race', 'fp-a', true)
+      const b = usePodCrashEvidence('ml', 'vllm-race', 'fp-b', true)
+      dataA = a.data
+      dataB = b.data
+      refetchA = a.refetch
+      return null
+    }
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
+    clients.push(client)
+    const root = createRoot(document.createElement('div'))
+    roots.push(root)
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <CapabilitiesProvider>
+            <RaceProbe />
+          </CapabilitiesProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(firstBStarted).toBe(true)
+    expect(dataA).toBeUndefined()
+    expect(dataB).toBeUndefined()
+
+    // Surface A recovers with 200 while B's initial epoch-0 fetch is still pending:
+    // B's stale fetch must be aborted (its late 403 ignored) and restarted so both surfaces show 200 data.
+    await act(async () => { void refetchA() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(aborted403Observed).toBe(true)
+    expect(dataA).toMatchObject({ evidence: [{ logLine: 'RuntimeError: fresh post-recovery #3' }] })
+    expect(dataB).toMatchObject({ evidence: [{ logLine: 'RuntimeError: fresh post-recovery #4' }] })
+  })
+
+  it('prefers last_seen over correlation.window_to on diverged representative_pod and preserves withdrawn live timing', async () => {
+    const oldRepCorrelation: Issue = {
+      ...workloadCrashIssue,
+      representative_pod: 'vllm-old-pod',
+      last_seen: '2026-12-29T10:00:00Z',
+      restart_count: 2,
+      restart_loop: {
+        ...workloadCrashIssue.restart_loop!,
+        restart_count: 2,
+        last_finished_at: '2026-12-29T09:59:55Z',
+      },
+      issue_timing: 'started_after_resource_was_healthy',
+      issue_timing_basis: 'owner_condition',
+      timing_summary: 'stale health-regressed timing',
+      correlated_changes: [],
+      no_recent_changes: { window_seconds: 3600 },
+      correlation: {
+        window_from: '2026-12-29T09:00:00Z',
+        // window_to stamped AFTER live openIssue's last_seen even though composition was earlier.
+        window_to: '2026-12-29T10:00:25Z',
+      },
+    }
+    const liveNewRepOpen: Issue = {
+      ...workloadCrashIssue,
+      representative_pod: 'vllm-new-pod',
+      last_seen: '2026-12-29T10:00:10Z',
+      restart_count: 3,
+      restart_loop: {
+        ...workloadCrashIssue.restart_loop!,
+        restart_count: 3,
+        last_finished_at: '2026-12-29T09:59:55Z',
+      },
+      // Live detector deliberately withdrew timing once restarts reached establishedRestartLoop.
+      issue_timing: undefined,
+      issue_timing_basis: undefined,
+      timing_summary: undefined,
+    }
+
+    let corrAttempt = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input, 'http://localhost')
+      if (url.pathname.endsWith('/capabilities')) {
+        return new Response(JSON.stringify({
+          version: 'v1.30.0',
+          logs: true,
+          features: { resourceIssues: true, issueCorrelation: true, podCrashEvidence: true },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.pathname.includes('/issues/resource/')) {
+        corrAttempt++
+        if (corrAttempt > 1) {
+          return new Response(JSON.stringify({ error: 'temporary' }), { status: 503, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({ issues: [oldRepCorrelation], coverage: 'ok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/pods/ml/vllm-new-pod/crash-evidence') {
+        return new Response(JSON.stringify({
+          podName: 'vllm-new-pod',
+          namespace: 'ml',
+          podUID: 'uid-new',
+          containers: ['vllm'],
+          evidence: [{
+            container: 'vllm',
+            logSource: 'previous',
+            restartCount: 3,
+            finishedAt: '2026-12-29T09:59:55Z',
+            status: 'ok',
+            logLine: 'RuntimeError: new pod crash evidence',
+            logLineSelection: 'fatal_pattern',
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
+    clients.push(client)
+    const root = createRoot(document.createElement('div'))
+    roots.push(root)
+    const captured: Captured = {}
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <CapabilitiesProvider>
+            <DockProvider>
+              <Probe issue={liveNewRepOpen} onRender={(next) => Object.assign(captured, next)} />
+            </DockProvider>
+          </CapabilitiesProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    await act(async () => { captured.open!(liveNewRepOpen) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+
+    // Live openIssue's last_seen (10:00:10) beats oldRepCorrelation's last_seen (10:00:00)
+    // despite window_to (10:00:25): vllm-new-pod wins, withdrawn issue_timing is NOT resurrected,
+    // and Recent Changes stays visible with refreshFailed.
+    expect(captured.expansion?.issue?.representative_pod).toBe('vllm-new-pod')
+    expect(captured.expansion?.issue?.issue_timing).toBeUndefined()
+    expect(captured.expansion?.issue?.timing_summary).toBeUndefined()
+    expect(captured.expansion?.issue?.no_recent_changes).toEqual({ window_seconds: 3600 })
+    expect(captured.expansion?.refreshFailed).toBeDefined()
+    expect(captured.expansion?.crashEvidence).toMatchObject({
+      status: 'ok',
+      podName: 'vllm-new-pod',
+      entry: { logLine: 'RuntimeError: new pod crash evidence' },
+    })
+  })
 })

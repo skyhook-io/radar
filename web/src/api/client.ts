@@ -4374,19 +4374,29 @@ export function usePodCrashEvidence(
         if (!signal?.aborted && current && current.version === startVersion && current.denied) {
           current.denied = false;
           notifyCrashEvidenceScope(current);
-          // Active sibling fingerprints still hold pre-denial cache entries
-          // (suppressed by denialEpoch); invalidate them so they refetch fresh
-          // authorized data now that access is restored.
+          const recoveredVersion = current.version;
           const currentKeyStr = JSON.stringify(queryKey);
-          void queryClient.invalidateQueries({
+          const siblingFilter = {
             queryKey: podScopePrefix,
-            type: 'active',
-            predicate: (q) => JSON.stringify(q.queryKey) !== currentKeyStr,
-          });
+            predicate: (q: { queryKey: readonly unknown[] }) => JSON.stringify(q.queryKey) !== currentKeyStr,
+          };
+          // Remove inactive siblings so disabled observers' stale in-flight
+          // fetches are aborted and pre-denial cache entries are purged.
+          queryClient.removeQueries({ ...siblingFilter, type: 'inactive' });
+          // Cancel active siblings before invalidating so a sibling whose first
+          // fetch (no cached data yet) started pre-denial does not deduplicate
+          // into the stale epoch-0 promise instead of fetching fresh data.
+          void queryClient
+            .cancelQueries({ ...siblingFilter, type: 'active' }, { silent: true, revert: true })
+            .then(() => {
+              const latest = denialStore.scopes.get(scopeKey);
+              if (!latest || latest.denied || latest.version !== recoveredVersion) return;
+              return queryClient.invalidateQueries({ ...siblingFilter, type: 'active' });
+            });
         }
         return result;
       } catch (err) {
-        if (scopeKey && isSuppressedCrashEvidenceError(err)) {
+        if (!signal?.aborted && scopeKey && isSuppressedCrashEvidenceError(err)) {
           const state = getCrashEvidenceScope(denialStore, scopeKey);
           state.denied = true;
           state.denialEpoch++;
