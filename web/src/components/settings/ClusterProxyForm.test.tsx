@@ -48,6 +48,9 @@ describe('proxy sign-in', () => {
     const [address, user, password] = [...li.querySelectorAll('input')]
     expect([address.value, user.value, password.value]).toEqual(['socks5://bastion:1080', 'tunnel', 'p@ss'])
     expect(password.type).toBe('password')
+    // Save comes after the last field, so it is where a top-to-bottom fill ends.
+    const submitButton = li.querySelector('form button[type="submit"]')!
+    expect(password.compareDocumentPosition(submitButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(state.mutate).toHaveBeenCalledWith({ name: 'staging', proxyUrl: 'socks5://tunnel:p%40ss@bastion:1080' }, expect.anything())
   })
 
@@ -109,6 +112,6 @@ describe('ClusterProxyList', () => {
     const codes = [...li.querySelectorAll('label .inline-code, p .inline-code')]
     expect(codes.map((c) => c.textContent)).toEqual(['prod', 'socks5://bastion:1080'])
     for (const c of codes) expect(c.className).toContain('break-all')
-    expect(li.querySelector('form button[type="button"]')!.className).toContain('btn-secondary')
+    expect([...li.querySelectorAll('form button')].find((b) => b.textContent === 'Remove')!.className).toContain('btn-secondary')
   })
 })

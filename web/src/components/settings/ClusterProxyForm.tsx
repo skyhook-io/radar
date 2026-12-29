@@ -110,7 +110,7 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
         </p>
       )}
       <form
-        className="flex flex-wrap items-center gap-2"
+        className="space-y-2"
         onSubmit={(e) => {
           e.preventDefault()
           if (value.trim()) submit(joinProxySignIn(value.trim(), user.trim(), password))
@@ -124,22 +124,9 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
           placeholder="socks5://127.0.0.1:1080 or http://proxy:3128"
           autoComplete="off"
           spellCheck={false}
-          className={`flex-1 min-w-0 ${fieldClass}`}
+          className={`w-full ${fieldClass}`}
         />
-        <button type="submit" disabled={busy || !value.trim()} className="btn-brand px-3 py-1.5 text-xs rounded-md">
-          {save.isPending ? 'Checking…' : savedProxyUrl ? 'Replace' : 'Save'}
-        </button>
-        {savedProxyUrl && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => submit('')}
-            className="btn-secondary px-3 py-1.5 text-xs rounded-md"
-          >
-            Remove
-          </button>
-        )}
-        <div className="w-full">
+        <div>
           <button
             type="button"
             aria-expanded={signInOpen}
@@ -175,6 +162,21 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
               />
             </div>
           </Collapse>
+        </div>
+        <div className="flex items-center gap-2">
+          <button type="submit" disabled={busy || !value.trim()} className="btn-brand px-3 py-1.5 text-xs rounded-md">
+            {save.isPending ? 'Checking…' : savedProxyUrl ? 'Replace' : 'Save'}
+          </button>
+          {savedProxyUrl && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => submit('')}
+              className="btn-secondary px-3 py-1.5 text-xs rounded-md"
+            >
+              Remove
+            </button>
+          )}
         </div>
       </form>
     </div>
