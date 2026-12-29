@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,7 +35,7 @@ func putContextProxy(t *testing.T, s *Server, host, contextName, body string) *h
 	return w
 }
 
-func savedProxies(t *testing.T) map[string]string {
+func savedProxies(t *testing.T) map[string]settings.ClusterProxy {
 	t.Helper()
 	proxies, err := settings.ClusterProxies()
 	if err != nil {
@@ -53,16 +54,19 @@ func isolateProxyTest(t *testing.T) *[]string {
 	t.Cleanup(k8s.SetTestRegistryEntry("prod", "/kube/prod.yaml", "prod"))
 	var probed []string
 	orig := testContextProxy
-	testContextProxy = func(_ context.Context, name, proxyURL string) (string, error) {
+	testContextProxy = func(_ context.Context, name, proxyURL string, allowInsecureTLS bool) (k8s.ProxyTarget, error) {
+		target := k8s.ProxyTarget{Binding: k8s.ContextBindingFor(name), Server: "https://prod.example:6443"}
+		if strings.Contains(proxyURL, "unverified") && !allowInsecureTLS {
+			return target, k8s.ErrProxyInsecureTLS
+		}
 		probed = append(probed, name+" via "+proxyURL)
-		binding := k8s.ContextBindingFor(name)
 		if strings.Contains(proxyURL, "dead") {
-			return "", errors.New("cluster unreachable: proxyconnect tcp: connection refused")
+			return k8s.ProxyTarget{}, errors.New("cluster unreachable: proxyconnect tcp: connection refused")
 		}
 		if strings.Contains(proxyURL, "expired") {
-			return binding, fmt.Errorf("cluster unreachable: %w", apierrors.NewUnauthorized("token expired"))
+			return target, fmt.Errorf("cluster unreachable: %w", apierrors.NewUnauthorized("token expired"))
 		}
-		return binding, nil
+		return target, nil
 	}
 	t.Cleanup(func() { testContextProxy = orig })
 	origExists := contextExists
@@ -82,8 +86,8 @@ func TestSetContextProxySavesAfterProbe(t *testing.T) {
 	if strings.Contains(w.Body.String(), "secret") {
 		t.Fatalf("response leaks proxy credentials: %s", w.Body)
 	}
-	if got := savedProxies(t)[k8s.ContextBindingFor("prod")]; got != "socks5://user:secret@bastion:1080" {
-		t.Fatalf("saved proxy = %q", got)
+	if got := savedProxies(t)[k8s.ContextBindingFor("prod")]; got.URL != "socks5://user:secret@bastion:1080" || got.Server != "https://prod.example:6443" {
+		t.Fatalf("saved proxy = %+v, want the address and the server it was tested against", got)
 	}
 	if len(*probed) != 1 {
 		t.Fatalf("probes = %v, want one before saving", *probed)
@@ -124,6 +128,42 @@ func TestSetContextProxyRefusesBadOrUnreachableProxy(t *testing.T) {
 	}
 }
 
+// The test before saving signs in like any request. Where the API server's
+// certificate isn't verified the proxy could read that sign-in, so nothing is
+// sent, and nothing saved, until the user has accepted it.
+func TestSetContextProxyAsksBeforeTestingAnUnverifiedCluster(t *testing.T) {
+	probed := isolateProxyTest(t)
+	s := &Server{listenAddress: DefaultListenAddress}
+
+	w := putContextProxy(t, s, "127.0.0.1:9280", "prod", `{"proxyUrl":"http://unverified:3128"}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "insecure_tls_unconfirmed") {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body)
+	}
+	if len(*probed) != 0 || len(savedProxies(t)) != 0 {
+		t.Fatalf("probes = %v, saved = %v: nothing may be sent or saved before the user agrees", *probed, savedProxies(t))
+	}
+
+	w = putContextProxy(t, s, "127.0.0.1:9280", "prod", `{"proxyUrl":"http://unverified:3128","acknowledgeInsecureTls":true}`)
+	if w.Code != http.StatusOK || len(*probed) != 1 || savedProxies(t)[k8s.ContextBindingFor("prod")].URL != "http://unverified:3128" {
+		t.Fatalf("status = %d, probes = %v, body %s", w.Code, *probed, w.Body)
+	}
+}
+
+func TestSetContextProxyRefusesAnythingAfterTheHost(t *testing.T) {
+	probed := isolateProxyTest(t)
+	s := &Server{listenAddress: DefaultListenAddress}
+	w := putContextProxy(t, s, "127.0.0.1:9280", "prod", `{"proxyUrl":"http://proxy:3128/k9x2secret"}`)
+	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "k9x2secret") || len(*probed) != 0 {
+		t.Fatalf("status = %d, probes = %v, body %s", w.Code, *probed, w.Body)
+	}
+	if w := putContextProxy(t, s, "127.0.0.1:9280", "prod", `{"proxyUrl":"http://proxy:3128/"}`); w.Code != http.StatusOK {
+		t.Fatalf("a trailing slash: status = %d, body %s", w.Code, w.Body)
+	}
+	if got := savedProxies(t)[k8s.ContextBindingFor("prod")].URL; got != "http://proxy:3128" {
+		t.Fatalf("saved %q, want the address without the slash", got)
+	}
+}
+
 // The message blames the proxy or the sign-in only on an error that proves
 // it; the shapes are the ones client-go returns for each failure.
 func TestProxyTestFailureNamesTheCauseOnlyWhenTheErrorProvesIt(t *testing.T) {
@@ -136,6 +176,7 @@ func TestProxyTestFailureNamesTheCauseOnlyWhenTheErrorProvesIt(t *testing.T) {
 		err  error
 		want string
 	}{
+		{"https proxy with a certificate the cluster's settings don't trust", probe(&net.OpError{Op: "proxyconnect", Net: "tcp", Err: &tls.CertificateVerificationError{Err: errors.New("x509: certificate signed by unknown authority")}}), "didn't trust the https:// proxy's certificate"},
 		{"proxy down", probe(&net.OpError{Op: "proxyconnect", Net: "tcp", Err: refused}), "couldn't connect to the proxy"},
 		{"HTTP proxy rejects the login", probe(errors.New("Proxy Authentication Required")), "rejected the user or password"},
 		{"SOCKS5 proxy rejects the login", probe(&net.OpError{Op: "socks connect", Net: "tcp", Err: errors.New("username/password authentication failed")}), "rejected the user or password"},
@@ -194,14 +235,14 @@ func TestSetContextProxyAcceptsAProxyThatReachedTheAPIServer(t *testing.T) {
 	if w := putContextProxy(t, s, "127.0.0.1:9280", "prod", `{"proxyUrl":"http://expired:3128"}`); w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)
 	}
-	if savedProxies(t)[k8s.ContextBindingFor("prod")] != "http://expired:3128" {
+	if savedProxies(t)[k8s.ContextBindingFor("prod")].URL != "http://expired:3128" {
 		t.Fatal("a proxy the API server answered through must be saved")
 	}
 }
 
 func TestListContextsReportsSavedProxyWithoutCredentials(t *testing.T) {
 	isolateProxyTest(t)
-	if err := settings.SetClusterProxy(k8s.ContextBindingFor("prod"), "socks5://user:secret@bastion:1080"); err != nil {
+	if err := settings.SetClusterProxy(k8s.ContextBindingFor("prod"), settings.ClusterProxy{URL: "socks5://user:secret@bastion:1080"}); err != nil {
 		t.Fatal(err)
 	}
 	orig := availableContexts
@@ -228,7 +269,7 @@ func TestListContextsReportsSavedProxyWithoutCredentials(t *testing.T) {
 // list says why; a shared listener gets neither the reason nor the file path.
 func TestListContextsReportsUnreadableSavedProxies(t *testing.T) {
 	isolateProxyTest(t)
-	if err := settings.SetClusterProxy(k8s.ContextBindingFor("prod"), "socks5://bastion:1080"); err != nil {
+	if err := settings.SetClusterProxy(k8s.ContextBindingFor("prod"), settings.ClusterProxy{URL: "socks5://bastion:1080"}); err != nil {
 		t.Fatal(err)
 	}
 	home, _ := os.UserHomeDir()
@@ -271,7 +312,7 @@ func TestListContextsReportsUnreadableSavedProxies(t *testing.T) {
 // reaches a cluster through.
 func TestListContextsOmitsSavedProxyWhereItCantBeSet(t *testing.T) {
 	isolateProxyTest(t)
-	if err := settings.SetClusterProxy(k8s.ContextBindingFor("prod"), "socks5://bastion:1080"); err != nil {
+	if err := settings.SetClusterProxy(k8s.ContextBindingFor("prod"), settings.ClusterProxy{URL: "socks5://bastion:1080"}); err != nil {
 		t.Fatal(err)
 	}
 	orig := availableContexts
@@ -292,10 +333,10 @@ func TestListContextsOmitsSavedProxyWhereItCantBeSet(t *testing.T) {
 func TestSetContextProxyRefusesWhenTheContextChangedDuringTheProbe(t *testing.T) {
 	isolateProxyTest(t)
 	orig := testContextProxy
-	testContextProxy = func(ctx context.Context, name, proxyURL string) (string, error) {
-		binding, err := orig(ctx, name, proxyURL)
+	testContextProxy = func(ctx context.Context, name, proxyURL string, allowInsecureTLS bool) (k8s.ProxyTarget, error) {
+		target, err := orig(ctx, name, proxyURL, allowInsecureTLS)
 		t.Cleanup(k8s.SetTestRegistryEntry("prod", "/kube/other.yaml", "prod"))
-		return binding, err
+		return target, err
 	}
 	s := &Server{listenAddress: DefaultListenAddress}
 	w := putContextProxy(t, s, "127.0.0.1:9280", "prod", `{"proxyUrl":"http://proxy:3128"}`)
@@ -331,7 +372,7 @@ func TestUnusedClusterProxiesAreListedAndRemovable(t *testing.T) {
 	t.Cleanup(func() { availableContexts = orig })
 	inUse := k8s.ContextBindingFor("prod")
 	for binding, proxy := range map[string]string{inUse: "http://proxy:3128", "kcb1_gone": "socks5://user:secret@bastion:1080"} {
-		if err := settings.SetClusterProxy(binding, proxy); err != nil {
+		if err := settings.SetClusterProxy(binding, settings.ClusterProxy{URL: proxy}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -347,14 +388,14 @@ func TestUnusedClusterProxiesAreListedAndRemovable(t *testing.T) {
 	if w := unusedProxiesRequest(handler, http.MethodDelete, "/api/cluster-proxies/unused/kcb1_gone", "127.0.0.1:9280"); w.Code != http.StatusNoContent {
 		t.Fatalf("remove = %d %s", w.Code, w.Body)
 	}
-	if got := savedProxies(t); len(got) != 1 || got[inUse] != "http://proxy:3128" {
+	if got := savedProxies(t); len(got) != 1 || got[inUse].URL != "http://proxy:3128" {
 		t.Fatalf("saved proxies after remove = %v", got)
 	}
 }
 
 func TestUnusedClusterProxiesGate(t *testing.T) {
 	isolateProxyTest(t)
-	if err := settings.SetClusterProxy("kcb1_gone", "socks5://bastion:1080"); err != nil {
+	if err := settings.SetClusterProxy("kcb1_gone", settings.ClusterProxy{URL: "socks5://bastion:1080"}); err != nil {
 		t.Fatal(err)
 	}
 	handler := unusedProxiesRouter(&Server{listenAddress: "0.0.0.0"})

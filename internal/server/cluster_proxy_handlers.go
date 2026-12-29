@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -39,6 +40,10 @@ func (s *Server) clusterProxyUnavailable(r *http.Request) (int, string) {
 
 type contextProxyRequest struct {
 	ProxyURL string `json:"proxyUrl"`
+	// AcknowledgeInsecureTLS accepts that the proxy can read what Radar sends
+	// to a cluster whose certificate isn't verified. Without it such a
+	// context is refused before the test, which already sends credentials.
+	AcknowledgeInsecureTLS bool `json:"acknowledgeInsecureTls"`
 }
 
 type contextProxyResponse struct {
@@ -52,8 +57,9 @@ type contextProxyResponse struct {
 // handleSetContextProxy saves (or, with an empty proxyUrl, removes) the proxy
 // Radar uses for a context, like Lens's per-cluster HTTP proxy setting,
 // without editing the kubeconfig. A new proxy is saved only after the
-// context's API server answered through it; the active connection is left
-// alone until the caller retries it.
+// context's API server answered through it, together with that server: Radar
+// stops using the proxy when the kubeconfig entry points elsewhere. The active
+// connection is left alone until the caller retries it.
 func (s *Server) handleSetContextProxy(w http.ResponseWriter, r *http.Request) {
 	if status, message := s.clusterProxyUnavailable(r); status != 0 {
 		s.writeError(w, status, message)
@@ -75,17 +81,22 @@ func (s *Server) handleSetContextProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxyURL := strings.TrimSpace(req.ProxyURL)
-	var probedBinding string
+	var probed k8s.ProxyTarget
 	if proxyURL != "" {
 		if _, err := k8s.ParseClusterProxyURL(proxyURL); err != nil {
 			s.writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		// The one thing allowed after the host and port; not kept, so the
+		// address reads the same wherever it is shown.
+		proxyURL = strings.TrimSuffix(proxyURL, "/")
 		// A 401 or 403 came from the API server, so the proxy got through;
 		// the credentials are a separate problem the connection screen explains.
-		probedBinding, err = testContextProxy(r.Context(), name, proxyURL)
+		probed, err = testContextProxy(r.Context(), name, proxyURL, req.AcknowledgeInsecureTLS)
 		if err != nil && !apierrors.IsUnauthorized(err) && !apierrors.IsForbidden(err) {
 			switch {
+			case errors.Is(err, k8s.ErrProxyInsecureTLS):
+				s.writeErrorCode(w, http.StatusConflict, "insecure_tls_unconfirmed", "This cluster doesn't verify the API server's certificate, so the proxy could read what Radar sends to it, including a sign-in token. The proxy wasn't tested or saved.")
 			case k8s.IsContextNotFound(err):
 				s.writeError(w, http.StatusNotFound, err.Error())
 			case k8s.IsClientSetupFailed(err):
@@ -101,11 +112,11 @@ func (s *Server) handleSetContextProxy(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusNotFound, fmt.Sprintf("kubeconfig context %q not found", name))
 		return
 	}
-	if proxyURL != "" && binding != probedBinding {
+	if proxyURL != "" && binding != probed.Binding {
 		s.writeError(w, http.StatusConflict, fmt.Sprintf("kubeconfig context %q changed while Radar tested the proxy; try again", name))
 		return
 	}
-	if err := settings.SetClusterProxy(binding, proxyURL); err != nil {
+	if err := settings.SetClusterProxy(binding, settings.ClusterProxy{URL: proxyURL, Server: probed.Server}); err != nil {
 		log.Printf("[proxy] Failed to save proxy for context %q: %v", name, err)
 		s.writeError(w, http.StatusInternalServerError, "failed to save the proxy: "+err.Error())
 		return
@@ -124,7 +135,7 @@ type unusedClusterProxy struct {
 // and it may still hold a password, so the user must be able to remove it.
 // It may also belong to a kubeconfig this process wasn't started with, so the
 // UI never claims that nothing uses it.
-func unusedClusterProxies() (map[string]string, error) {
+func unusedClusterProxies() (map[string]settings.ClusterProxy, error) {
 	proxies, err := settings.ClusterProxies()
 	if err != nil {
 		return nil, err
@@ -155,7 +166,7 @@ func (s *Server) handleListUnusedClusterProxies(w http.ResponseWriter, r *http.R
 	}
 	out := make([]unusedClusterProxy, 0, len(unused))
 	for id, saved := range unused {
-		out = append(out, unusedClusterProxy{ID: id, ProxyURL: prom.SafeAddress(saved)})
+		out = append(out, unusedClusterProxy{ID: id, ProxyURL: k8s.ClusterProxyDisplay(saved.URL)})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].ProxyURL != out[j].ProxyURL {
@@ -185,7 +196,7 @@ func (s *Server) handleDeleteUnusedClusterProxy(w http.ResponseWriter, r *http.R
 		s.writeError(w, http.StatusNotFound, "no saved proxy without a kubeconfig context has that id")
 		return
 	}
-	if err := settings.SetClusterProxy(id, ""); err != nil {
+	if err := settings.SetClusterProxy(id, settings.ClusterProxy{}); err != nil {
 		log.Printf("[proxy] Failed to remove an unused saved proxy: %v", err)
 		s.writeError(w, http.StatusInternalServerError, "failed to remove the proxy: "+err.Error())
 		return
@@ -199,10 +210,15 @@ func (s *Server) handleDeleteUnusedClusterProxy(w http.ResponseWriter, r *http.R
 // everything else is reported without blame.
 func proxyTestFailure(err error) string {
 	var op *net.OpError
+	var cert *tls.CertificateVerificationError
 	detail := err.Error()
 	switch {
 	case strings.Contains(detail, "getting credentials:"):
 		return "The proxy wasn't tested or saved, because signing in to the cluster failed first"
+	case errors.As(err, &op) && op.Op == "proxyconnect" && errors.As(err, &cert):
+		// net/http verifies an https proxy with the transport's TLS settings,
+		// which here are the cluster's.
+		return "Radar didn't trust the https:// proxy's certificate, so it wasn't saved. It is checked with this cluster's certificate settings, as kubectl does"
 	case errors.As(err, &op) && op.Op == "proxyconnect":
 		return "Radar couldn't connect to the proxy, so it wasn't saved. Check the address and that the proxy is running"
 	case strings.Contains(detail, "Proxy Authentication Required"),
