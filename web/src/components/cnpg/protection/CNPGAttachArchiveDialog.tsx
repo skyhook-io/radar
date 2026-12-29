@@ -134,7 +134,8 @@ export function CNPGAttachArchiveDialog({
             )}
           </FactGrid>
           <p className="text-xs text-theme-text-secondary">
-            Dry-run succeeded. After saving, verify WAL uploads and make sure this archive path is isolated for {name}.
+            Dry-run succeeded, but it doesn’t check uploads or whether another cluster uses this path. Confirm the path
+            is reserved for {name} before enabling archiving, then verify WAL uploads and run a base backup.
           </p>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
@@ -170,9 +171,9 @@ export function CNPGAttachArchiveDialog({
             />
           </label>
           <p className="text-xs text-theme-text-secondary">
-            Separates this Cluster’s archive inside the storage destination. Use a distinct name for a restored Cluster
-            so it does not write into its recovery source’s archive, and ensure the target store is isolated for this
-            cluster.
+            Separates this Cluster’s archive inside the storage destination. Clusters can share an ObjectStore, but each
+            needs its own server name within the destination — use a distinct name for a restored Cluster so it does not
+            write into its recovery source’s archive.
           </p>
           <p className="text-xs text-theme-text-tertiary">
             Enter an existing store directly if suggestions are unavailable. Creating stores, configuring credentials

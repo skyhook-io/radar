@@ -117,17 +117,17 @@ describe('ObjectStore failing backups', () => {
   it('claims nothing about recovery when no successful backup is recorded', () => {
     const never = { ...store, status: { serverRecoveryWindow: { 'pg-main': { lastFailedBackupTime: '2026-08-11T00:00:00Z' } } } }
     const html = renderToString(<CNPGObjectStoreRenderer data={never} archivingFailing={new Set()} onNavigate={nav} />)
-    expect(html).toContain('No successful base backup is recorded for pg-main yet.')
-    expect(html).toContain('No successful base backup recorded for this server yet.')
+    expect(html).toContain('No successful base backup is recorded for pg-main; there is no recorded base backup to restore from.')
+    expect(html).toContain('No successful base backup is recorded for this server; there is no recorded base backup to restore from.')
     expect(html).not.toContain('recoverability is not established')
     expect(html).not.toContain('nothing to restore')
     expect(html).not.toContain('replay')
   })
 
-  it('states clearly when an ObjectStore has no recorded server backups yet', () => {
+  it('states clearly when an ObjectStore has no reported recovery windows yet', () => {
     const empty = { ...store, status: {} }
     const html = renderToString(<CNPGObjectStoreRenderer data={empty} onNavigate={nav} />)
-    expect(html).toContain('No server has recorded a backup in this store yet.')
+    expect(html).toContain('No server has reported a recovery window yet.')
     expect(html).not.toContain('recoverability is not established')
   })
 })

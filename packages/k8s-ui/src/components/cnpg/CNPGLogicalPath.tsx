@@ -105,13 +105,17 @@ export function CNPGLogicalPathView({
             <span className="text-theme-text-secondary">Outside Radar's view: {publisher.reason}</span>
           )}
           <div className="mt-0.5 text-[11.5px] text-theme-text-tertiary">
-            {path.externalCluster.name ? (
+            {path.externalCluster.name && path.externalCluster.declared ? (
               <Tooltip content={`Subscriber spec.externalClusters[${path.externalCluster.name}].connectionParameters.host`}>
                 <span>From external cluster {path.externalCluster.name}</span>
               </Tooltip>
+            ) : path.externalCluster.name ? (
+              <Tooltip content={`Subscription spec.externalClusterName references ${path.externalCluster.name}, which was not found on the subscriber`}>
+                <span>Subscription references {path.externalCluster.name}</span>
+              </Tooltip>
             ) : (
-              <Tooltip content="Subscriber spec.externalClusterName is not set">
-                <span>No external cluster configured on the subscriber</span>
+              <Tooltip content="Subscription spec.externalClusterName is not set">
+                <span>The Subscription does not name an external cluster</span>
               </Tooltip>
             )}
           </div>

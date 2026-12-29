@@ -167,5 +167,16 @@ it('consolidates multiple disk findings into one banner at worst severity while 
   expect(multiWarn).toContain('2 volumes low on space')
   expect(multiWarn).toContain('bg-amber-')
   expect(multiWarn).not.toContain('bg-red-')
+
+  const note = 'series match by claim name only; cluster label was not verified'
+  state.usage = { state: 'ok', isolation: { mode: 'unverified', note } }
+  state.findings = [
+    { severity: 'warning', instance: 'pg-1', claim: 'pg-1', role: 'PG_DATA', ratio: 0.85, message: `The data volume of pg-1 is 85% full. ${note}` },
+    { severity: 'warning', instance: 'pg-2', claim: 'pg-2', role: 'PG_DATA', ratio: 0.82, message: `The data volume of pg-2 is 82% full. ${note}` },
+  ]
+  const deduped = render()
+  const alertSection = deduped.slice(0, deduped.indexOf('Used space:'))
+  expect(alertSection.match(new RegExp(note, 'g'))).toHaveLength(1)
+  state.usage = { state: 'notRead' }
   state.findings = []
 })

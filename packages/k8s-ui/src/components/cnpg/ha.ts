@@ -68,7 +68,7 @@ function cnpgPDBProtectionInline(p: CNPGHAPDB): string {
     case 'expected':
       return ' · expected'
     case 'singleInstance':
-      return ' · no standby; drains wait'
+      return ' · no standby; drains wait, maintenance means downtime'
     case 'blocking':
       return ` · drain may stall${p.protectionReason ? `: ${p.protectionReason}` : ''}`
   }
@@ -78,11 +78,11 @@ function cnpgPDBProtectionInline(p: CNPGHAPDB): string {
 function cnpgPDBProtectionDetail(p: CNPGHAPDB): string | undefined {
   switch (p.protection) {
     case 'expected':
-      return 'CloudNativePG holds the primary in place; when its node is cordoned or drained, the operator first tries to switch over to a ready standby on a schedulable node.'
+      return "CloudNativePG holds the primary in place; when its node is cordoned or drained, the operator first tries to switch over to a ready standby on a schedulable node. Check replication lag before draining; Radar can't confirm the switchover will succeed."
     case 'singleInstance':
-      return "Draining this instance's node waits because there is no standby. For planned maintenance, use a node maintenance window (spec.nodeMaintenanceWindow with reusePVC: true) and expect downtime until the node returns."
+      return 'For planned node maintenance, use a node maintenance window (spec.nodeMaintenanceWindow with reusePVC: true) and expect downtime until the node returns.'
     case 'blocking':
-      return `Not the normal idle state (${p.protectionReason ?? 'unknown'}): a drain of the primary's node may stall.`
+      return 'The primary budget allows 0 disruptions, and the operator cannot safely switch over to clear the node while this condition holds.'
   }
   return undefined
 }

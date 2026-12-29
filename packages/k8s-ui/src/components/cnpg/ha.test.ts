@@ -147,7 +147,7 @@ describe('cnpgPDBFact', () => {
   it('keeps the plain budget line when Radar did not classify the primary budget', () => {
     expect(fact(primary())).toEqual({ text: 'primary: 0 disruptions allowed (1/1 healthy)', tone: 'neutral', source: 'PodDisruptionBudget status' })
   })
-  it('keeps the expected primary budget concise inline and puts switchover detail on hover', () => {
+  it('keeps the expected primary budget concise inline and puts switchover caveat on hover', () => {
     const f = cnpgPDBFact({
       state: 'ok',
       enabled: true,
@@ -159,22 +159,23 @@ describe('cnpgPDBFact', () => {
     expect(f.tone).toBe('neutral')
     expect(f.text).toBe('primary: 0 disruptions allowed (1/1 healthy · expected) · standbys: 1 disruption allowed (2/2 healthy)')
     expect(f.detail).toContain('tries to switch over to a ready standby on a schedulable node')
-    expect(f.detail).not.toContain("can't see replication state")
+    expect(f.detail).toContain("Check replication lag before draining; Radar can't confirm the switchover will succeed.")
   })
-  it('keeps the single-instance drain wait concise inline and puts maintenance-window guidance on hover', () => {
+  it('keeps single-instance drain wait and downtime inline and puts maintenance-window steps on hover', () => {
     const f = fact(primary({ protection: 'singleInstance' }))
     expect(f.tone).toBe('neutral')
-    expect(f.text).toBe('primary: 0 disruptions allowed (1/1 healthy · no standby; drains wait)')
+    expect(f.text).toBe('primary: 0 disruptions allowed (1/1 healthy · no standby; drains wait, maintenance means downtime)')
     expect(f.text).not.toContain('enablePDB')
     expect(f.text).not.toContain('nodeMaintenanceWindow')
     expect(f.detail).toContain('nodeMaintenanceWindow')
-    expect(f.detail).toContain('expect downtime until the node returns')
+    expect(f.detail).toContain('reusePVC: true')
   })
-  it('says concisely why an HA primary budget may stall drains and preserves full context in detail', () => {
+  it('says concisely why an HA primary budget may stall drains and adds non-redundant detail on hover', () => {
     const f = fact(primary({ protection: 'blocking', protectionReason: "a standby shares the primary's node" }))
     expect(f.tone).toBe('degraded')
     expect(f.text).toBe("primary: 0 disruptions allowed (1/1 healthy · drain may stall: a standby shares the primary's node)")
-    expect(f.detail).toContain("a drain of the primary's node may stall")
+    expect(f.detail).toContain('cannot safely switch over')
+    expect(f.detail).not.toContain("a standby shares the primary's node")
   })
   it('summarises a blocking primary budget as a drain risk, not a missing budget', () => {
     const summary = cnpgHASummary(ha({ pdbs: { state: 'ok', enabled: true, items: [primary({ protection: 'blocking', protectionReason: 'x' })] }, operatorLease: { state: 'ok' } }), [] as never)

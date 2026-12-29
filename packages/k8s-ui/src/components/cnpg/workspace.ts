@@ -796,8 +796,11 @@ function restoreValidationFact(
   return {
     text: `${fromArchive ? 'Archive restored' : 'Restored'} into ${rname}`,
     tone: 'neutral',
-    source: `From ${sourceDescription}${created ? ` · created ${formatRelativeAgeTime(created)}` : ''}`,
-    detail: 'No validation note recorded; proves one past recovery, not current backups',
+    source: `From ${sourceDescription}${created ? ` · created ${formatRelativeAgeTime(created)}` : ''} · No validation recorded`,
+    detail: [
+      created ? `Created ${created}` : null,
+      'Proves one past recovery, not that current backups restore.',
+    ].filter(Boolean).join(' · '),
     restoredInto: { namespace: restored.metadata?.namespace, name: rname },
   }
 }

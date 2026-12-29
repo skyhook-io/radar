@@ -1,7 +1,8 @@
 import type React from 'react'
-import { Database, HardDrive, Activity, Clock, Shield, KeyRound } from 'lucide-react'
+import { AlertTriangle, Database, HardDrive, Activity, Clock, Shield, KeyRound } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
 import { Disclosure } from '../../ui/Disclosure'
+import { toneTextClass } from '../../ui/status-tone'
 import { pluralize, pluralNoun } from '../../../utils/pluralize'
 import {
   getCNPGClusterInstances,
@@ -65,6 +66,7 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
   // failover because those banners already report the transition.
   const targetPrimary = data.status?.targetPrimary
   const currentPrimary = data.status?.currentPrimary
+  const targetPrimaryPending = targetPrimary === 'pending'
   const primaryMismatch = Boolean(targetPrimary && currentPrimary && targetPrimary !== currentPrimary)
 
   // Split-brain detection: multiple instances report isPrimary
@@ -104,14 +106,6 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
   const isSwitchover = phase === 'Switchover in progress'
   const isTerminal = phaseBucket === 'terminal'
   const blocked = cnpgBlockedPhaseExplanation(phase, data.status?.phaseReason)
-  // "The cluster is otherwise serving normally, so nothing else here will look
-  // wrong" is a claim about the REST OF THIS DRAWER, so any other banner
-  // falsifies it. It can no longer lean on isDegraded now that a
-  // phase-explained shortfall doesn't set it: a cluster mid-switchover at 2/3
-  // would assert nothing else looks wrong directly beneath a Switchover banner.
-  const hasOtherProblemBanner =
-    isDown || isDegraded || primaryMismatch || hasSplitBrain
-    || (phaseBucket !== 'healthy' && phaseBucket !== 'unknown')
 
   // Consolidate expiring/expired certs into one alert at the worst severity.
   const expiringCerts = [...expiredCerts, ...criticalCerts, ...warningCerts]
@@ -136,19 +130,20 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
       }
     : null
 
-  // Collect active problem alerts in severity/urgency order so catastrophic
-  // issues (split-brain, terminal, down) always sit at the top and at most 2
-  // banners stack directly above the first section.
-  const alerts: Array<{
+  type ClusterAlert = {
     key: string
     variant: 'error' | 'warning'
     title: string
     message?: string
     items?: string[]
-  }> = []
+  }
 
+  // Rank active availability incidents ahead of chronic alerts so outages,
+  // failovers, switchovers, and degradation are never hidden behind older
+  // archiving/cert/backup notices when capping directly visible banners at 2.
+  const availabilityAlerts: ClusterAlert[] = []
   if (hasSplitBrain) {
-    alerts.push({
+    availabilityAlerts.push({
       key: 'split-brain',
       variant: 'error',
       title: 'Potential Split-Brain Detected',
@@ -156,7 +151,7 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
     })
   }
   if (isTerminal) {
-    alerts.push({
+    availabilityAlerts.push({
       key: 'terminal',
       variant: 'error',
       title: blocked.title,
@@ -164,97 +159,118 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
     })
   }
   if (isDown) {
-    alerts.push({
+    availabilityAlerts.push({
       key: 'down',
       variant: 'error',
       title: 'Cluster Down',
       message: `All ${instances} instances are not ready.`,
     })
   }
-  if (volumeHealth && volumeHealth.unusable.length > 0) {
-    alerts.push({
-      key: 'unusable-volumes',
-      variant: 'error',
-      title: 'Unusable storage volume',
-      message: `${volumeHealth.unusable.join(', ')} cannot be used because a paired volume is missing. An instance backed by it will not start, and the cluster cannot return to full size until the volume is restored or removed.`,
-    })
-  }
-  if (walArchivingFailure) {
-    // Precision matters here. The condition proves the last archival attempt
-    // failed and has stayed False since its transition — not an exact RPO.
-    // The "otherwise serving normally" note is gated on no other cluster
-    // problem banner being present.
-    alerts.push({
-      key: 'wal-archiving',
-      variant: 'error',
-      title: 'WAL archiving is failing',
-      message:
-        `Last WAL archival failed${walArchivingFailure.lastTransitionTime ? ` (failing for ${formatAge(walArchivingFailure.lastTransitionTime)})` : ''}. ` +
-        'Check the backup destination before relying on point-in-time recovery.' +
-        (hasOtherProblemBanner ? '' : ' The cluster is otherwise serving normally.') +
-        (walArchivingFailure.message ? ` Operator: ${walArchivingFailure.message}` : ''),
-    })
-  }
-  if (certAlert?.variant === 'error') {
-    alerts.push(certAlert)
-  }
   if (isFailover) {
     // Warning, not error: the badge renders failover at the alert tier and
     // the issue detector reports it as a warning. A failover that has also
     // taken every instance down still gets the red "Cluster Down" banner
     // above, so severity is not lost.
-    alerts.push({
+    availabilityAlerts.push({
       key: 'failover',
       variant: 'warning',
       title: 'Failover in Progress',
-      message: primaryMismatch
-        ? `Failing over from ${currentPrimary} to ${targetPrimary}. Current phase: ${phase}`
-        : `Cluster is performing a failover. Current phase: ${phase}`,
+      message: targetPrimaryPending
+        ? `${currentPrimary ? `Failing over from ${currentPrimary}` : 'Cluster is failing over'}; waiting for a new primary. Current phase: ${phase}`
+        : primaryMismatch
+          ? `Failing over from ${currentPrimary} to ${targetPrimary}. Current phase: ${phase}`
+          : `Cluster is performing a failover. Current phase: ${phase}`,
+    })
+  }
+  if (isSwitchover) {
+    availabilityAlerts.push({
+      key: 'switchover',
+      variant: 'warning',
+      title: 'Switchover in Progress',
+      message: targetPrimaryPending
+        ? `${currentPrimary ? `Switching primary from ${currentPrimary}` : 'Cluster is performing a switchover'}; waiting for a new primary.`
+        : primaryMismatch
+          ? `Switching primary from ${currentPrimary} to ${targetPrimary}.`
+          : `Cluster is performing a switchover. Current phase: ${phase}`,
     })
   }
   if (isDegraded) {
-    alerts.push({
+    availabilityAlerts.push({
       key: 'degraded',
       variant: 'warning',
       title: 'Degraded Cluster',
       message: `Only ${readyInstances} of ${instances} instances are ready.`,
     })
   }
-  if (isSwitchover) {
-    alerts.push({
-      key: 'switchover',
-      variant: 'warning',
-      title: 'Switchover in Progress',
-      message: primaryMismatch
-        ? `Switching primary from ${currentPrimary} to ${targetPrimary}.`
-        : `Cluster is performing a switchover. Current phase: ${phase}`,
-    })
-  }
   if (primaryMismatch && !isSwitchover && !isFailover) {
-    alerts.push({
+    availabilityAlerts.push({
       key: 'primary-mismatch',
       variant: 'warning',
       title: 'Switchover Pending',
-      message: `Target primary is ${targetPrimary} but current primary is ${currentPrimary}.`,
+      message: targetPrimaryPending
+        ? `Waiting for a new target primary (current primary is ${currentPrimary}).`
+        : `Target primary is ${targetPrimary} but current primary is ${currentPrimary}.`,
     })
   }
-  if (lastBackupFailure) {
-    // Warning, not error: matches the badge's degraded tier and Go SeverityWarning.
-    alerts.push({
-      key: 'last-backup',
-      variant: 'warning',
-      title: 'Last backup failed',
-      message:
-        `The most recent backup attempt failed${lastBackupFailure.lastTransitionTime ? ` ${formatRelativeAgeTime(lastBackupFailure.lastTransitionTime)}` : ''}.` +
-        (lastBackupFailure.message ? ` Operator reported: ${lastBackupFailure.message}` : ''),
-    })
-  }
-  if (certAlert?.variant === 'warning') {
-    alerts.push(certAlert)
-  }
+
+  const unusableVolumeAlert: ClusterAlert | null =
+    volumeHealth && volumeHealth.unusable.length > 0
+      ? {
+          key: 'unusable-volumes',
+          variant: 'error',
+          title: 'Unusable storage volume',
+          message: `${volumeHealth.unusable.join(', ')} cannot be used because a paired volume is missing. An instance backed by it will not start, and the cluster cannot return to full size until the volume is restored or removed.`,
+        }
+      : null
+
+  const lastBackupAlert: ClusterAlert | null = lastBackupFailure
+    ? {
+        // Warning, not error: matches the badge's degraded tier and Go SeverityWarning.
+        key: 'last-backup',
+        variant: 'warning',
+        title: 'Last backup failed',
+        message:
+          `The most recent backup attempt failed${lastBackupFailure.lastTransitionTime ? ` ${formatRelativeAgeTime(lastBackupFailure.lastTransitionTime)}` : ''}.` +
+          (lastBackupFailure.message ? ` Operator reported: ${lastBackupFailure.message}` : ''),
+      }
+    : null
+
+  // Only claim the cluster is "otherwise serving normally" when WAL archiving
+  // failure is the sole alert and the cluster is actually healthy and ready.
+  const hasOtherProblemBanner =
+    availabilityAlerts.length > 0 || Boolean(unusableVolumeAlert || certAlert || lastBackupAlert)
+  const isOtherwiseServingNormally =
+    !hasOtherProblemBanner && phaseBucket === 'healthy' && countsKnown && readyInstances >= instances
+
+  const walAlert: ClusterAlert | null = walArchivingFailure
+    ? {
+        // Precision matters here. The condition proves the last archival attempt
+        // failed and has stayed False since its transition — not an exact RPO.
+        key: 'wal-archiving',
+        variant: 'error',
+        title: 'WAL archiving is failing',
+        message:
+          `Last WAL archival failed${walArchivingFailure.lastTransitionTime ? ` (failing for ${formatAge(walArchivingFailure.lastTransitionTime)})` : ''}. ` +
+          'Check the backup destination before relying on point-in-time recovery.' +
+          (isOtherwiseServingNormally ? ' The cluster is otherwise serving normally.' : '') +
+          (walArchivingFailure.message ? ` Operator: ${walArchivingFailure.message}` : ''),
+      }
+    : null
+
+  const alerts: ClusterAlert[] = [
+    ...availabilityAlerts,
+    ...(unusableVolumeAlert ? [unusableVolumeAlert] : []),
+    ...(walAlert ? [walAlert] : []),
+    ...(certAlert?.variant === 'error' ? [certAlert] : []),
+    ...(lastBackupAlert ? [lastBackupAlert] : []),
+    ...(certAlert?.variant === 'warning' ? [certAlert] : []),
+  ]
 
   const primaryAlerts = alerts.slice(0, 2)
   const overflowAlerts = alerts.slice(2)
+  const overflowHasError = overflowAlerts.some((a) => a.variant === 'error')
+  const overflowToneClass = overflowHasError ? toneTextClass('unhealthy') : toneTextClass('degraded')
+  const overflowTitles = overflowAlerts.map((a) => a.title).join(', ')
 
   return (
     <>
@@ -272,8 +288,16 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
       {overflowAlerts.length > 0 && (
         <Disclosure
           className="mb-4"
-          summaryClassName="text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary"
-          summary={`${overflowAlerts.length} more ${pluralNoun(overflowAlerts.length, 'alert')}`}
+          summaryClassName={`items-start text-xs font-medium ${overflowToneClass} hover:underline`}
+          chevronClassName="mt-0.5 h-3.5 w-3.5"
+          summary={
+            <span className="inline-flex min-w-0 items-start gap-1.5">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-words">
+                {`${overflowAlerts.length} more ${pluralNoun(overflowAlerts.length, 'alert')}: ${overflowTitles}`}
+              </span>
+            </span>
+          }
         >
           <div className="mt-2 space-y-2">
             {overflowAlerts.map((alert) => (
@@ -297,7 +321,7 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
           <Property label="Instances" value={getCNPGClusterInstances(data)} />
           <Property label="Current Primary" value={currentPrimary || '-'} />
           {targetPrimary && targetPrimary !== currentPrimary && (
-            <Property label="Target Primary" value={targetPrimary} />
+            <Property label="Target Primary" value={targetPrimaryPending ? 'Pending election' : targetPrimary} />
           )}
           <Property label="Image" value={getCNPGClusterImage(data)} />
           {/* When the image comes from a catalog rather than a literal tag, the

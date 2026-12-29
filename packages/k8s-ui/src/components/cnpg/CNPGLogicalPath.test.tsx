@@ -20,11 +20,23 @@ describe('CNPGLogicalPathView', () => {
     expect(html).not.toMatch(/upstream<\/span>\/\?|\/\?/)
   })
 
-  it('keeps raw CRD host paths and pg_stat_subscription details out of inline copy', () => {
-    const html = renderToStaticMarkup(<CNPGLogicalPathView path={path} />)
-    expect(html).toContain('From external cluster upstream')
-    expect(html).toContain('Apply errors and replication lag are not reported')
-    expect(html).not.toContain('spec.externalClusters[')
-    expect(html).not.toContain('pg_stat_subscription')
+  it('keeps raw CRD host paths and pg_stat_subscription details out of inline copy and distinguishes undeclared/unset external clusters', () => {
+    const declared = renderToStaticMarkup(<CNPGLogicalPathView path={path} />)
+    expect(declared).toContain('From external cluster upstream')
+    expect(declared).toContain('Apply errors and replication lag are not reported')
+    expect(declared).not.toContain('spec.externalClusters[')
+    expect(declared).not.toContain('pg_stat_subscription')
+
+    const undeclared = renderToStaticMarkup(
+      <CNPGLogicalPathView path={{ ...path, externalCluster: { name: 'missing-ext', declared: false } }} />,
+    )
+    expect(undeclared).toContain('Subscription references missing-ext')
+    expect(undeclared).not.toContain('From external cluster missing-ext')
+
+    const unset = renderToStaticMarkup(
+      <CNPGLogicalPathView path={{ ...path, externalCluster: { declared: false } }} />,
+    )
+    expect(unset).toContain('The Subscription does not name an external cluster')
+    expect(unset).not.toContain('No external cluster configured on the subscriber')
   })
 })

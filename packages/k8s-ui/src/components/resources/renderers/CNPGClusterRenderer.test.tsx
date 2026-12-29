@@ -117,6 +117,39 @@ describe('the WAL banner must not claim nothing else looks wrong when something 
     expect(out).toContain('otherwise serving normally')
     expect(out).toContain('Operator: s3 upload denied')
   })
+
+  it('drops "otherwise serving normally" when another chronic alert or unknown readiness is present', () => {
+    const withUnusableVolume = cluster('Cluster in healthy state', 3, {
+      unusablePVC: ['pg-3'],
+      conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+    })
+    expect(html(withUnusableVolume)).not.toContain(CLAIM)
+
+    const withFailedBackup = cluster('Cluster in healthy state', 3, {
+      conditions: [
+        { type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' },
+        { type: 'LastBackupSucceeded', status: 'False', reason: 'LastBackupFailed' },
+      ],
+    })
+    expect(html(withFailedBackup)).not.toContain(CLAIM)
+
+    const unknownPhase = cluster('Unknown phase', 3, {
+      conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+    })
+    expect(html(unknownPhase)).not.toContain(CLAIM)
+
+    const unknownReady = {
+      apiVersion: 'postgresql.cnpg.io/v1',
+      kind: 'Cluster',
+      metadata: { name: 'pg', namespace: 'db' },
+      spec: { instances: 3 },
+      status: {
+        phase: 'Cluster in healthy state',
+        conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+      },
+    }
+    expect(html(unknownReady)).not.toContain(CLAIM)
+  })
 })
 
 describe('CNPGClusterRenderer — banner deduplication, cert consolidation, and overflow disclosure', () => {
@@ -125,6 +158,14 @@ describe('CNPGClusterRenderer — banner deduplication, cert consolidation, and 
     expect(out).not.toContain('Switchover Pending')
     expect(out).toContain('pg-1')
     expect(out).toContain('pg-2')
+  })
+
+  it('handles targetPrimary === "pending" cleanly during failover', () => {
+    const out = html(cluster('Failing over', 2, { currentPrimary: 'pg-1', targetPrimary: 'pending' }))
+    expect(out).toContain('Failing over from pg-1; waiting for a new primary.')
+    expect(out).not.toContain('to pending')
+    expect(out).toContain('Pending election')
+    expect(out).not.toContain('Switchover Pending')
   })
 
   it('still shows Switchover Pending when targetPrimary differs outside active switchover or failover', () => {
@@ -165,7 +206,50 @@ describe('CNPGClusterRenderer — banner deduplication, cert consolidation, and 
     expect(warnBeforeSection).not.toContain('text-red-')
   })
 
-  it('caps visible banners above Cluster Overview at 2, prioritises catastrophic alerts, and tucks the rest in a collapsed Disclosure', () => {
+  it('prioritises Cluster Down and Unusable storage volume above WAL failure and names the hidden alert with error styling', () => {
+    const out = html(cluster('Cluster in healthy state', 0, {
+      currentPrimary: 'pg-1',
+      unusablePVC: ['pg-2'],
+      conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+    }))
+    const beforeSection = out.slice(0, out.indexOf('Cluster Overview'))
+    const disclosureStart = beforeSection.indexOf('aria-expanded="false"')
+    expect(disclosureStart).toBeGreaterThan(-1)
+    const visiblePart = beforeSection.slice(0, disclosureStart)
+    const overflowPart = beforeSection.slice(disclosureStart)
+    const summaryPart = overflowPart.slice(0, overflowPart.indexOf('inert=""'))
+
+    expect(visiblePart).toContain('Cluster Down')
+    expect(visiblePart).toContain('Unusable storage volume')
+    expect(summaryPart).toContain('1 more alert: WAL archiving is failing')
+    expect(summaryPart).toContain('text-red-')
+    expect(overflowPart).toContain('inert=""')
+  })
+
+  it('ranks active availability incidents (failover, degraded) ahead of chronic WAL and cert alerts', () => {
+    const daysFromNow = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+    for (const [phase, ready, expectedTitle] of [
+      ['Failing over', 2, 'Failover in Progress'],
+      ['Cluster in healthy state', 2, 'Degraded Cluster'],
+    ] as const) {
+      const out = html(cluster(phase, ready, {
+        conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+        certificates: { expirations: { 'pg-server': daysFromNow(3) } },
+      }))
+      const beforeSection = out.slice(0, out.indexOf('Cluster Overview'))
+      const disclosureStart = beforeSection.indexOf('aria-expanded="false"')
+      expect(disclosureStart).toBeGreaterThan(-1)
+      const visiblePart = beforeSection.slice(0, disclosureStart)
+      const summaryPart = beforeSection.slice(disclosureStart, beforeSection.indexOf('inert=""'))
+
+      expect(visiblePart).toContain(expectedTitle)
+      expect(visiblePart).toContain('WAL archiving is failing')
+      expect(summaryPart).toContain('1 more alert: Certificate Expiring Soon')
+      expect(summaryPart).toContain('text-red-')
+    }
+  })
+
+  it('caps visible banners above Cluster Overview at 2, prioritises catastrophic alerts, and names hidden alerts in Disclosure', () => {
     const daysFromNow = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
     const catastrophic = cluster('Cluster is unrecoverable and needs manual intervention', 0, {
       currentPrimary: 'pg-1',
@@ -187,6 +271,7 @@ describe('CNPGClusterRenderer — banner deduplication, cert consolidation, and 
     expect(disclosureStart).toBeGreaterThan(-1)
     const visiblePart = beforeSection.slice(0, disclosureStart)
     const overflowPart = beforeSection.slice(disclosureStart)
+    const summaryPart = overflowPart.slice(0, overflowPart.indexOf('inert=""'))
 
     // Split-brain and terminal sit at the very top (top 2 directly rendered).
     expect(visiblePart).toContain('Potential Split-Brain Detected')
@@ -194,13 +279,10 @@ describe('CNPGClusterRenderer — banner deduplication, cert consolidation, and 
     expect(visiblePart).not.toContain('WAL archiving is failing')
     expect(visiblePart).not.toContain('Last backup failed')
 
-    // Remaining alerts are collapsed inside Disclosure.
-    expect(overflowPart).toContain('4 more alerts')
+    // Overflow summary visibly names all hidden alerts with error styling.
+    expect(summaryPart).toContain('4 more alerts: Cluster Down, WAL archiving is failing, Last backup failed, Certificate Expiry Warning')
+    expect(summaryPart).toContain('text-red-')
     expect(overflowPart).toContain('inert=""')
-    expect(overflowPart).toContain('Cluster Down')
-    expect(overflowPart).toContain('WAL archiving is failing')
-    expect(overflowPart).toContain('Last backup failed')
-    expect(overflowPart).toContain('Certificate Expiry Warning')
   })
 })
 
