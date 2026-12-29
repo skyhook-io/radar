@@ -131,6 +131,9 @@ describe('ClusterProxyList', () => {
     state.prod = { proxyIssue: 'invalid' }
     act(() => root.render(<ClusterProxyList />))
     expect(row('prod').querySelector('[role="alert"]')!.textContent).toContain("its saved address isn't valid")
+    state.prod = { proxyIssue: 'insecure_tls' }
+    act(() => root.render(<ClusterProxyList />))
+    expect(row('prod').querySelector('[role="alert"]')!.textContent).toContain('this cluster stopped verifying its certificate since it was saved')
   })
 
   it('offers a reconnect when the connection does not use what is saved, and not while one is running', async () => {

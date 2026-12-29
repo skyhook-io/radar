@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import { AlertBanner, ConfirmDialog, Input, pluralize } from '@skyhook-io/k8s-ui'
+import { AlertBanner, ConfirmDialog, Input, pluralize, type ContextInfo } from '@skyhook-io/k8s-ui'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { ApiError, fetchSessionCounts, useContexts, useRemoveUnusedClusterProxy, useSetContextProxy, useUnusedClusterProxies, type UnusedClusterProxy } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
@@ -46,11 +46,16 @@ export function joinProxySignIn(address: string, user: string, password: string)
   return address.replace(/^([a-z][a-z0-9+.-]*:\/\/)?/i, (scheme) => `${scheme}${signIn}@`)
 }
 
+type ProxyIssue = NonNullable<ContextInfo['proxyIssue']>
+
 /** Why Radar isn't using a saved proxy, and what to do about it. */
-export function proxyIssueText(issue: 'invalid' | 'server_changed'): string {
-  return issue === 'invalid'
-    ? "Radar isn't using this proxy: its saved address isn't valid. Save it again or remove it."
-    : "Radar isn't using this proxy: this cluster's server address changed since it was saved. Save it again or remove it."
+export function proxyIssueText(issue: ProxyIssue): string {
+  const why = {
+    invalid: "its saved address isn't valid",
+    server_changed: "this cluster's server address changed since it was saved",
+    insecure_tls: 'this cluster stopped verifying its certificate since it was saved',
+  }[issue]
+  return `Radar isn't using this proxy: ${why}. Save it again or remove it.`
 }
 
 /**
@@ -63,7 +68,7 @@ export function ClusterProxyForm({ context, savedProxyUrl, issue, storeError, on
   /** The saved proxy without credentials, as the context list reports it. */
   savedProxyUrl?: string
   /** Why Radar doesn't use the saved proxy, where the caller doesn't say so itself. */
-  issue?: 'invalid' | 'server_changed'
+  issue?: ProxyIssue
   /** Why Radar can't read its saved proxies, as the context list reports it. */
   storeError?: string
   onSaved?: (result: { current: boolean }) => void

@@ -737,7 +737,7 @@ export interface ContextInfo {
   /** Why Radar can't read its saved proxies; it then connects without one. */
   proxyError?: string
   /** Why Radar doesn't use the proxy saved for this context; it connects without it. */
-  proxyIssue?: 'invalid' | 'server_changed'
+  proxyIssue?: 'invalid' | 'server_changed' | 'insecure_tls'
   /** The connection to this context doesn't use what is saved now: reconnecting applies it. */
   proxyPending?: boolean
 }

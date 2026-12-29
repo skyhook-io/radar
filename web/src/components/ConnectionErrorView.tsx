@@ -1,5 +1,5 @@
 import { ServerOff, RefreshCw, Loader2, Copy, Check, TerminalSquare, ArrowLeft } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ConnectionState } from '../context/ConnectionContext'
 import { ContextSwitcher } from './ContextSwitcher'
 import { parseContextName } from '../utils/context-name'
@@ -402,6 +402,16 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
   // can't be read, since either may be the cause.
   const [showProxy, setShowProxy] = useState<boolean | null>(null)
   const proxyOpen = showProxy ?? !!(savedProxyUrl || proxyStoreError)
+  // A proxy save outlives this screen. Its retry must not: the user may have
+  // gone back, or be looking at another cluster's failure by then.
+  const shownContext = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    shownContext.current = connection.context
+    return () => { shownContext.current = undefined }
+  }, [connection.context])
+  const retryAfterProxySave = () => {
+    if (shownContext.current === connection.context) onRetry()
+  }
 
   useEffect(() => {
     setShowRawError(rawErrorDefaultOpen)
@@ -619,7 +629,7 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
               </button>
               <Collapse open={proxyOpen} id="connection-proxy">
                 <div className="mt-3">
-                  <ClusterProxyForm key={connection.context} context={connection.context} savedProxyUrl={savedProxyUrl} issue={matchedContext?.proxyIssue} storeError={proxyStoreError} onSaved={onRetry} />
+                  <ClusterProxyForm key={connection.context} context={connection.context} savedProxyUrl={savedProxyUrl} issue={matchedContext?.proxyIssue} storeError={proxyStoreError} onSaved={retryAfterProxySave} />
                 </div>
               </Collapse>
             </div>
