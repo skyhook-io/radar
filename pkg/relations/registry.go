@@ -49,5 +49,5 @@ func CustomFamilies() []*Family {
 
 // SelectorFamilies are every label-selector family.
 func SelectorFamilies() []*SelectorFamily {
-	return []*SelectorFamily{ServiceSelectors, DisruptionBudgets, NetworkPolicies, CalicoPolicies, CalicoStagedPolicies, Monitors}
+	return []*SelectorFamily{ServiceSelectors, DisruptionBudgets, NetworkPolicies, CalicoPolicies, CalicoStagedPolicies, Monitors, MetalLBAdvertisements}
 }

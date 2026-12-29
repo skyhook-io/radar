@@ -39,7 +39,7 @@ func Kinds() []resourceid.GroupKind {
 			add(s.Targets...)
 		}
 	}
-	for _, f := range []*SelectorFamily{ServiceSelectors, DisruptionBudgets, NetworkPolicies, Monitors, CalicoPolicies, CalicoStagedPolicies} {
+	for _, f := range []*SelectorFamily{ServiceSelectors, DisruptionBudgets, NetworkPolicies, Monitors, CalicoPolicies, CalicoStagedPolicies, MetalLBAdvertisements} {
 		for _, s := range f.Selectors {
 			add(s.Kind)
 			add(s.Selects...)
