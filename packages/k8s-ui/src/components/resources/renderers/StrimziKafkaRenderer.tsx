@@ -1,6 +1,7 @@
+import { Info } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { Badge } from '../../ui/Badge'
-import { WithTooltip } from '../../ui/Tooltip'
+import { Tooltip } from '../../ui/Tooltip'
 import { healthToSeverity } from '../../../utils/badge-colors'
 import { Section, Property, PropertyList, ResourceLink, ConditionsSection, AlertBanner, useOperationalIssuesShown } from '../../ui/drawer-components'
 import {
@@ -126,7 +127,19 @@ export function StrimziKafkaNodePoolRenderer({ data, onNavigate }: { data: any; 
         <Property label="Operator status" value={<Badge severity={healthToSeverity(state.level)}>{state.text}</Badge>} />
         <Property label="Kafka" value={cluster ? <ResourceLink kind="Kafka" group={GROUP} name={cluster} namespace={data.metadata?.namespace} onNavigate={onNavigate} /> : 'Not specified (strimzi.io/cluster label missing)'} />
         <Property label="Roles" value={`${roles.length ? roles.join(', ') : 'Not reported'}${drift.roles && drift.declaredRoles ? ` (declared ${drift.declaredRoles.join(', ') || 'none'})` : ''}`} />
-        <Property label={<WithTooltip tip="Allocated node IDs vs desired replicas — check the Kafka resource for running broker Pods."><span className="cursor-help">Replicas (assigned / desired)</span></WithTooltip>} value={`${status.replicas ?? 'Unknown'} / ${spec.replicas ?? 'Unknown'}`} />
+        <Property
+          label={
+            <span className="inline-flex items-center gap-1">
+              <span>Replicas (assigned / desired)</span>
+              <Tooltip content="Node IDs Strimzi assigned to this pool, not the number of running broker Pods." delay={150}>
+                <button type="button" className="inline-flex rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About assigned replicas">
+                  <Info className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </Tooltip>
+            </span>
+          }
+          value={`${status.replicas ?? 'Unknown'} / ${spec.replicas ?? 'Unknown'}`}
+        />
         <Property label="CPU request / limit" value={`${requests.cpu ?? 'Not set'} / ${limits.cpu ?? 'Not set'}`} />
         <Property label="Memory request / limit" value={`${requests.memory ?? 'Not set'} / ${limits.memory ?? 'Not set'}`} />
         <ObservedGeneration data={data} />

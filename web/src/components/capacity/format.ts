@@ -38,6 +38,21 @@ export function humanizeCode(code: string): string {
     .replace(/\bGpu\b/gi, "GPU");
 }
 
+export function resourceLabel(resource: string): string {
+  if (resource === "cpu") return "CPU";
+  if (resource === "memory") return "Memory";
+  if (resource === "ephemeral-storage") return "Ephemeral storage";
+  if (resource === "nvidia.com/gpu") return "GPU";
+  if (resource === "pods") return "Pods";
+  if (resource === "nodes") return "Nodes";
+  return resource;
+}
+
+export function activityReasonLabel(code: string): string {
+  if (code === "draining_failed") return "Still draining";
+  return humanizeCode(code);
+}
+
 const CAPACITY_PREDICATE_LABELS: Record<string, string> = {
   nodePoolReady: "NodePool readiness",
   "nodePool.readiness": "NodePool readiness",
@@ -62,50 +77,13 @@ const CAPACITY_PREDICATE_LABELS: Record<string, string> = {
   dynamicResourceAllocation: "Dynamic resource allocation",
 };
 
-const INSTANCE_SHAPE_CORE_RESOURCES = new Set([
-  "cpu",
-  "memory",
-  "ephemeral-storage",
-  "pods",
-  "storage",
-]);
-
-function formatPredicateResource(resource: string): string {
-  if (resource === "cpu") return "CPU";
-  if (resource === "memory") return "Memory";
-  if (resource === "nvidia.com/gpu") return "GPU";
-  return resource;
-}
-
-function formatInstanceShapeResources(rest: string): string {
-  if (!rest.includes("/")) {
-    return rest
-      .split(".")
-      .map((part) => (part === "cpu" ? "CPU" : part))
-      .join(", ");
-  }
-  const parts = rest.split(".");
-  const out: string[] = [];
-  let index = 0;
-  while (
-    index < parts.length &&
-    (INSTANCE_SHAPE_CORE_RESOURCES.has(parts[index]) ||
-      parts[index].startsWith("hugepages-"))
-  ) {
-    out.push(parts[index] === "cpu" ? "CPU" : parts[index]);
-    index += 1;
-  }
-  if (index < parts.length) out.push(parts.slice(index).join("."));
-  return out.join(", ");
-}
-
 export function humanizeCapacityPredicate(predicate: string): string {
   const exact = CAPACITY_PREDICATE_LABELS[predicate];
   if (exact) return exact;
 
   const limitShape = /^nodePool\.limits\.(.+)\.capacityShape$/.exec(predicate);
   if (limitShape) {
-    return `NodePool ${formatPredicateResource(limitShape[1])} limit (capacity shape)`;
+    return `NodePool ${resourceLabel(limitShape[1])} limit (capacity shape)`;
   }
 
   const reqMinValues = /^nodePool\.requirements\.(.+)\.minValues$/.exec(
@@ -125,7 +103,7 @@ export function humanizeCapacityPredicate(predicate: string): string {
     return `Node selector operator (${predicate.slice("nodeSelector.operator.".length)})`;
   }
   if (predicate.startsWith("instanceShape.")) {
-    return `Instance shape (${formatInstanceShapeResources(predicate.slice("instanceShape.".length))})`;
+    return "Instance shape";
   }
 
   const dotIndex = predicate.indexOf(".");
@@ -146,14 +124,14 @@ export function activityCursorGapMessage(
     gapReason === "timeline_cursor_evicted" ||
     gapReason === "evicted"
   ) {
-    return "Earlier activity rolled out of retention — reload to start from the latest events.";
+    return "Earlier activity is no longer retained.";
   }
   if (
     cursorStatus === "epoch_changed" ||
     gapReason === "timeline_epoch_changed" ||
     gapReason === "epoch_changed"
   ) {
-    return "Cluster activity reset — reload to start from the latest events.";
+    return "Radar restarted or reconnected, so this page can't continue from where you were.";
   }
-  return `${humanizeCode(gapReason || cursorStatus)} — reload to start from the latest events.`;
+  return "Radar's activity window changed, so this page can't continue from where you were.";
 }

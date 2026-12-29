@@ -27,7 +27,11 @@ describe('Strimzi snapshot parity with canonical Issues', () => {
     expect(html).not.toContain('condition-trace-sentinel')
     expect(html).toContain('Message hidden in summary view to avoid exposing config')
     expect(html).toContain('status.conditions in YAML')
-    expect(html).toContain('Inspect task traces in YAML and worker Pod logs via KafkaConnect.')
+    // Top degraded AlertBanner already tells the user where to inspect failure details;
+    // don't duplicate the footnote underneath tasks when the banner is shown.
+    expect(html).not.toContain('Inspect task traces in YAML and worker Pod logs via KafkaConnect.')
+    const withIssuesShown = renderToStaticMarkup(<OperationalIssuesShownContext.Provider value={true}><StrimziConnectorRenderer data={data} /></OperationalIssuesShownContext.Provider>)
+    expect(withIssuesShown).toContain('Inspect task traces in YAML and worker Pod logs via KafkaConnect.')
   })
   it('omits healthy-state epistemic disclaimers and failure pointers on healthy connectors', () => {
     const data = structuredClone(cases[0].resource) as any

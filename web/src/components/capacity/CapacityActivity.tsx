@@ -17,7 +17,7 @@ import {
   useCapacityActivity,
 } from "../../api/client";
 import type { SelectedResource } from "../../types";
-import { ActivityStateBadge, CapacityFilterChip, CapacityFreshness, InlineEmpty, LinkButton, PageControls, PoolSelector, ScopeBadges, ScrollableContent, activityCursorGapMessage, activityTypeLabel, activityWindowPreset, coverageHasObservations, coverageIsLowerBound, coverageMessage, errorMessage, formatTimestamp, humanizeCode, identityKey, identityToSelectedResource, integrationBlock, relativeTime, retentionLabel, useCapacityCursorRecovery, useCapacityPagination } from "./shared";
+import { ActivityStateBadge, CapacityFilterChip, CapacityFreshness, InlineEmpty, LinkButton, PageControls, PoolSelector, ScopeBadges, ScrollableContent, activityCursorGapMessage, activityReasonLabel, activityTypeLabel, activityWindowPreset, coverageHasObservations, coverageIsLowerBound, coverageMessage, errorMessage, formatTimestamp, identityKey, identityToSelectedResource, integrationBlock, relativeTime, retentionLabel, useCapacityCursorRecovery, useCapacityPagination } from "./shared";
 import { Notice } from "../workspace/layout";
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
 
@@ -498,7 +498,7 @@ function episodeMatchesSearch(
     episode.state,
     episode.primaryReasonCode,
     episode.primaryReasonCode
-      ? humanizeCode(episode.primaryReasonCode)
+      ? activityReasonLabel(episode.primaryReasonCode)
       : undefined,
     ...[episode.pool, episode.claim, episode.node]
       .filter((identity): identity is CapacityResourceIdentity =>
@@ -604,8 +604,11 @@ function ActivityEpisodeCard({
             ))}
             {episode.primaryReasonCode && (
               <WithTooltip tip={`Reason code: ${episode.primaryReasonCode}`}>
-                <span className="text-[11px] text-theme-text-tertiary">
-                  {humanizeCode(episode.primaryReasonCode)}
+                <span
+                  tabIndex={0}
+                  className="cursor-help rounded text-[11px] text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent"
+                >
+                  Reason: {activityReasonLabel(episode.primaryReasonCode)}
                 </span>
               </WithTooltip>
             )}

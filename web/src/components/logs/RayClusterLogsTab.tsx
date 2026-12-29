@@ -67,44 +67,69 @@ export function RayClusterLogsTab({
   const refreshError = owned && query.error ? rayClusterPodsError(query.error, support) : undefined
   const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 
-  const notices: { variant: 'warning' | 'info'; title: string; message: string }[] = []
+  type ListProvenance = {
+    variant: 'warning' | 'info'
+    title: string
+    summary: string
+    detail?: string
+  }
+  const listProvenance: ListProvenance | undefined = !owned && !unsupported && (historyPods.length > 0 || reason)
+    ? {
+        variant: 'warning',
+        title: 'Current Pods unavailable',
+        summary: 'Showing Pods Radar has recorded for this RayCluster, which can include deleted ones.',
+        detail: reason ? sentence(reason) : undefined,
+      }
+    : !owned && unsupported && historyPods.length > 0
+      ? {
+          variant: 'info',
+          title: 'Showing recorded Pods',
+          summary: 'Showing Pods Radar has recorded for this RayCluster, which can include deleted ones.',
+        }
+      : refreshError
+        ? {
+            variant: 'info',
+            title: 'Pod list not refreshed',
+            summary: 'Showing the last list Radar read.',
+            detail: sentence(refreshError),
+          }
+        : undefined
+
+  const capNotice = owned?.truncated
+    ? {
+        title: 'Pod list capped',
+        message: `Showing the ${owned.pods.length} least healthy of ${owned.total} Pods. Runtime Pods on Overview can narrow to the head or one worker group (each view is capped at 200), with a Logs button on each Pod.`,
+      }
+    : undefined
+
+  const secondaryNotices: { title: string; message: string }[] = []
+  let primaryNotice: { variant: 'warning' | 'info'; title: string; message: string } | undefined
+
   if (logsDenied) {
-    notices.push({
+    const deniedBase = 'Reading a Pod\'s logs in this namespace needs get on pods/log, which you don\'t have.'
+    primaryNotice = {
       variant: 'warning',
       title: 'Pod logs not readable',
-      message: 'Reading a Pod\'s logs in this namespace needs get on pods/log, which you don\'t have. The Pods are listed so you can see which exist.',
-    })
-  }
-  if (!owned && !unsupported && (historyPods.length > 0 || reason)) {
-    notices.push({
-      variant: 'warning',
-      title: 'Current Pods unavailable',
-      message: `Showing Pods Radar has recorded for this RayCluster, which can include deleted ones.${reason ? ` ${sentence(reason)}` : ''}`,
-    })
-  }
-  if (!owned && unsupported && historyPods.length > 0) {
-    notices.push({
+      message: listProvenance ? `${deniedBase} ${listProvenance.summary}` : deniedBase,
+    }
+    if (listProvenance?.detail) {
+      secondaryNotices.push({ title: listProvenance.title, message: listProvenance.detail })
+    }
+    if (capNotice) secondaryNotices.push(capNotice)
+  } else if (listProvenance) {
+    primaryNotice = {
+      variant: listProvenance.variant,
+      title: listProvenance.title,
+      message: listProvenance.detail ? `${listProvenance.summary} ${listProvenance.detail}` : listProvenance.summary,
+    }
+    if (capNotice) secondaryNotices.push(capNotice)
+  } else if (capNotice) {
+    primaryNotice = {
       variant: 'info',
-      title: 'Showing recorded Pods',
-      message: 'Showing Pods Radar has recorded for this RayCluster, which can include deleted ones.',
-    })
+      title: capNotice.title,
+      message: capNotice.message,
+    }
   }
-  if (refreshError) {
-    notices.push({
-      variant: 'info',
-      title: 'Pod list not refreshed',
-      message: `Showing the last list Radar read. ${sentence(refreshError)}`,
-    })
-  }
-  if (owned?.truncated) {
-    notices.push({
-      variant: 'info',
-      title: 'Pod list capped',
-      message: `Showing the ${owned.pods.length} least healthy of ${owned.total} Pods. Runtime Pods on Overview can narrow to the head or one worker group (each view is capped at 200), with a Logs button on each Pod.`,
-    })
-  }
-  const primaryNotice = notices[0]
-  const secondaryNotices = notices.slice(1)
   const upgradeRequirement = unsupported && upgrade ? upgrade : null
 
   return (

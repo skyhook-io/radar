@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react'
-import { Activity, GitBranch } from 'lucide-react'
+import { Activity, GitBranch, Info } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { Badge, type BadgeSeverity } from '../../ui/Badge'
-import { WithTooltip } from '../../ui/Tooltip'
+import { Tooltip } from '../../ui/Tooltip'
 import { AlertBanner, ConditionsSection, type ConditionTone, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 import { isRayObservationStale, isRayServiceConditionStale } from '../resource-utils-ray'
 
@@ -82,9 +82,35 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
     {behind && suspended && <p className="mb-3 text-sm text-theme-text-secondary">Reconciliation is paused while suspended; the controller may retain an earlier observed generation.</p>}
     <Section title="Serving and Rollout" icon={Activity} defaultExpanded>
       <PropertyList>
-        <Property label={<WithTooltip tip="Serve proxy endpoints are reported; individual applications below may still be deploying or failing."><span className="cursor-help">Proxy Readiness</span></WithTooltip>} value={<Badge severity={readyStale ? 'neutral' : ready?.status === 'True' ? 'success' : ready?.status === 'False' ? 'warning' : 'neutral'}>{readyLabel}{readyStale ? ' (stale)' : ''}</Badge>} />
+        <Property
+          label={
+            <span className="inline-flex items-center gap-1">
+              <span>Proxy Readiness</span>
+              <Tooltip content="Ready means Serve proxy endpoints are reported. Individual applications may still be deploying or failing." delay={150}>
+                <button type="button" className="inline-flex rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About proxy readiness">
+                  <Info className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </Tooltip>
+            </span>
+          }
+          value={<Badge severity={readyStale ? 'neutral' : ready?.status === 'True' ? 'success' : ready?.status === 'False' ? 'warning' : 'neutral'}>{readyLabel}{readyStale ? ' (stale)' : ''}</Badge>}
+        />
         {ready?.reason && <Property label="Readiness Reason" value={ready.reason} />}
-        {status.numServeEndpoints != null && <Property label="Reported Serve Endpoints" value={status.numServeEndpoints} />}
+        {status.numServeEndpoints != null && (
+          <Property
+            label={
+              <span className="inline-flex items-center gap-1">
+                <span>Reported Serve Endpoints</span>
+                <Tooltip content="Counts span active and pending revisions." delay={150}>
+                  <button type="button" className="inline-flex rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About Serve endpoint count">
+                    <Info className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </Tooltip>
+              </span>
+            }
+            value={status.numServeEndpoints}
+          />
+        )}
         <Property label="Suspension Requested" value={data.spec?.suspend === true ? 'Yes' : 'No'} />
         <Property label="Declared Upgrade Strategy" value={data.spec?.upgradeStrategy?.type || 'Not specified'} />
         {conditions.filter((condition: any) => ['UpgradeInProgress', 'RollbackInProgress', 'Suspending', 'Suspended'].includes(condition.type) && condition.status === 'True').map((condition: any) => <Property key={condition.type} label={condition.type} value={<Badge severity={isRayServiceConditionStale(data, condition) ? 'neutral' : condition.type === 'Suspended' ? 'info' : 'warning'}>{condition.reason || 'True'}{isRayServiceConditionStale(data, condition) ? ' (stale)' : ''}</Badge>} />)}
@@ -100,7 +126,21 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
         {(slot.targetCapacity != null || slot.trafficRoutedPercent != null) && <div className="mt-3">
           <PropertyList>
             {slot.targetCapacity != null && <Property label="Serve Target Capacity" value={`${slot.targetCapacity}%`} />}
-            {slot.trafficRoutedPercent != null && <Property label={<WithTooltip tip="Configured route weight across revisions, not measured requests."><span className="cursor-help">Configured Traffic Share</span></WithTooltip>} value={`${slot.trafficRoutedPercent}%`} />}
+            {slot.trafficRoutedPercent != null && (
+              <Property
+                label={
+                  <span className="inline-flex items-center gap-1">
+                    <span>Configured Traffic Share</span>
+                    <Tooltip content="Configured route weight across revisions, not measured requests." delay={150}>
+                      <button type="button" className="inline-flex rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About configured traffic share">
+                        <Info className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </Tooltip>
+                  </span>
+                }
+                value={`${slot.trafficRoutedPercent}%`}
+              />
+            )}
           </PropertyList>
         </div>}
         <ServeApplications slot={slot} />

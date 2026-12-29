@@ -374,16 +374,25 @@ export function CapacityDemand({
           {poolFilter && (
             <WithTooltip tip="Showing this NodePool's evaluation perspective — states and counts stay fleet-wide.">
               <CapacityFilterChip
-                label={`NodePool: ${poolFilter}`}
+                label={`Evaluating against: ${poolFilter}`}
                 onRemove={clearPoolFilter}
               />
             </WithTooltip>
           )}
-          {subjectScoped && (
+          {poolFilter && subjectScoped ? (
+            <span className="text-xs text-theme-text-tertiary">
+              Evaluating {poolFilter} only · state counts reflect all observed
+              demand and NodePools.
+            </span>
+          ) : poolFilter ? (
+            <span className="text-xs text-theme-text-tertiary">
+              Evaluating {poolFilter} only · state counts reflect all NodePools.
+            </span>
+          ) : subjectScoped ? (
             <span className="text-xs text-theme-text-tertiary">
               State counts above describe all observed demand.
             </span>
-          )}
+          ) : null}
         </div>
       )}
 
@@ -393,6 +402,7 @@ export function CapacityDemand({
             <DemandGroupCard
               key={group.id}
               group={group}
+              poolFilter={poolFilter}
               defaultExpanded={index === 0}
               onOpenPool={onOpenPool}
               onOpenResource={onOpenResource}
@@ -401,10 +411,32 @@ export function CapacityDemand({
         </div>
       ) : coverageHasObservations(response.coverage.pods) ? (
         subjectScoped ? (
-          <InlineEmpty
-            title={`No pending demand for ${subjectFilterLabel}`}
-            detail="Its pods may have scheduled since this link was created — no pending demand remains."
-          />
+          stateFilter ? (
+            <InlineEmpty
+              title={`No ${demandStateLabel(stateFilter).toLowerCase()} demand for ${subjectFilterLabel}`}
+              detail={`No ${demandStateLabel(stateFilter).toLowerCase()} demand for ${subjectFilterLabel}. It may be pending in another state.`}
+              action={
+                <LinkButton onClick={() => changeFilter(undefined)}>
+                  Clear state filter
+                </LinkButton>
+              }
+            />
+          ) : countsAreLowerBound ? (
+            <InlineEmpty
+              title={`No pending demand observed for ${subjectFilterLabel}`}
+              detail={`No pending demand observed for ${subjectFilterLabel} in the namespaces you can read.`}
+            />
+          ) : podFilter ? (
+            <InlineEmpty
+              title={`No pending demand for ${subjectFilterLabel}`}
+              detail={`No matching pending demand found for ${subjectFilterLabel}.`}
+            />
+          ) : (
+            <InlineEmpty
+              title={`No pending demand for ${subjectFilterLabel}`}
+              detail="Its pods may have scheduled or been removed since this link was created."
+            />
+          )
         ) : (
           stateFilter ? (
             <InlineEmpty
@@ -468,11 +500,13 @@ function signatureSummary(signature: CapacitySchedulingSignature): string {
 
 function DemandGroupCard({
   group,
+  poolFilter,
   defaultExpanded,
   onOpenPool,
   onOpenResource,
 }: {
   group: CapacityDemandGroup;
+  poolFilter?: string;
   defaultExpanded: boolean;
   onOpenPool: (name: string) => void;
   onOpenResource: (resource: SelectedResource) => void;
@@ -575,11 +609,13 @@ function DemandGroupCard({
           {verdict && (
             <div className="px-4 pt-2 text-sm">
               <span className="font-medium text-warning-text">
-                No pool can take this group
+                {poolFilter
+                  ? `${poolFilter} cannot take this group`
+                  : "No pool can take this group"}
               </span>{" "}
               <span className="text-theme-text-secondary">
                 — {verdict.explanation}
-                {verdict.poolCount > 1
+                {!poolFilter && verdict.poolCount > 1
                   ? ` (${verdict.predicateCount} of ${verdict.poolCount} incompatible pools)`
                   : ""}
               </span>
@@ -898,7 +934,10 @@ function PoolEvaluationCard({
                     <tr key={`unknown-${predicate}`} className={ROW_HOVER}>
                       <td className={TD}>
                         <WithTooltip tip={predicate}>
-                          <span className="cursor-help text-theme-text-primary">
+                          <span
+                            tabIndex={0}
+                            className="cursor-help rounded text-theme-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
+                          >
                             {humanizeCapacityPredicate(predicate)}
                           </span>
                         </WithTooltip>
@@ -1011,7 +1050,10 @@ function EvidenceRow({ evidence }: { evidence: CapacityEvaluationEvidence }) {
     <tr className={ROW_HOVER}>
       <td className={TD}>
         <WithTooltip tip={evidence.predicate}>
-          <span className="cursor-help text-theme-text-primary">
+          <span
+            tabIndex={0}
+            className="cursor-help rounded text-theme-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
+          >
             {humanizeCapacityPredicate(evidence.predicate)}
           </span>
         </WithTooltip>

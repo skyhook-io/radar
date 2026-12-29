@@ -14,7 +14,7 @@ vi.mock('../../api/client', async (original) => {
 })
 vi.mock('./MultiPodLogsTab', () => ({ MultiPodLogsTab: (props: any) => { state.tab = props; return <div>pods:{props.pods.map((p: any) => p.name).join(',')}</div> } }))
 vi.mock('@skyhook-io/k8s-ui', () => ({
-  AlertBanner: ({ variant, title, message, children }: any) => <div data-banner={variant}>{title}: {message}{children}</div>,
+  AlertBanner: ({ variant, title, message, children }: any) => <div data-banner={variant}><span data-primary-message>{title}: {message}</span>{children}</div>,
   Disclosure: ({ summary, children }: any) => <div data-disclosure><span>{summary}</span>{children}</div>,
   PaneLoader: ({ label }: any) => <div>{label}</div>,
   RadarUpgradeNote: ({ requirement }: any) => <div>upgrade:{requirement.feature} {requirement.minimumVersion}</div>,
@@ -134,7 +134,7 @@ describe('RayClusterLogsTab', () => {
     expect(html).not.toContain('which you don&#x27;t have')
   })
 
-  it('consolidates multiple concurrent notices into one banner with secondary notes in a disclosure', () => {
+  it('consolidates multiple concurrent notices into one banner while keeping list provenance visible', () => {
     state.canViewLogs = false
     state.query = {
       data: { ...owned, total: 250, truncated: true },
@@ -143,10 +143,29 @@ describe('RayClusterLogsTab', () => {
     const html = render()
     expect(html.match(/data-banner=/g)).toHaveLength(1)
     expect(html).toContain('data-banner="warning"')
-    expect(html).toContain('Pod logs not readable:')
+    expect(html).toContain('<span data-primary-message="true">Pod logs not readable: Reading a Pod&#x27;s logs in this namespace needs get on pods/log, which you don&#x27;t have. Showing the last list Radar read.</span>')
+    expect(html).not.toContain('see which exist')
     expect(html).toContain('2 more notes: Pod list not refreshed, Pod list capped')
     expect(html).toContain('Cluster connection changed')
     expect(html).toContain('Showing the 2 least healthy of 250 Pods')
+  })
+
+  it('keeps recorded-Pod provenance visible in the primary banner when logs are denied', () => {
+    state.canViewLogs = false
+    state.query = { error: new ApiError('Reading RayCluster Pods requires get rayclusters and list pods', 403), data: owned }
+    const deniedBoth = render()
+    expect(deniedBoth.match(/data-banner=/g)).toHaveLength(1)
+    expect(deniedBoth).toContain('<span data-primary-message="true">Pod logs not readable: Reading a Pod&#x27;s logs in this namespace needs get on pods/log, which you don&#x27;t have. Showing Pods Radar has recorded for this RayCluster, which can include deleted ones.</span>')
+    expect(deniedBoth).not.toContain('see which exist')
+    expect(deniedBoth).toContain('1 more note: Current Pods unavailable')
+    expect(deniedBoth).toContain('requires get rayclusters and list pods')
+
+    state.support = 'unsupported'
+    const deniedUnsupported = render()
+    expect(deniedUnsupported.match(/data-banner=/g)).toHaveLength(1)
+    expect(deniedUnsupported).toContain('<span data-primary-message="true">Pod logs not readable: Reading a Pod&#x27;s logs in this namespace needs get on pods/log, which you don&#x27;t have. Showing Pods Radar has recorded for this RayCluster, which can include deleted ones.</span>')
+    expect(deniedUnsupported).toContain('upgrade:RayCluster runtime Pods v1.15.0')
+    expect(deniedUnsupported).not.toContain('data-disclosure')
   })
 
   it('shows why a selected Pod has no output instead of an empty viewer', () => {

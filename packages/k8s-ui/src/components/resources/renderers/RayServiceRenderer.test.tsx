@@ -9,7 +9,7 @@ const render = (data: any) => renderToStaticMarkup(<RayServiceRenderer data={dat
 describe('RayService detail', () => {
   it('keeps proxy readiness, upgrade and rollback independent', () => {
     const html = render(root({ conditions: [condition('Ready'), condition('UpgradeInProgress'), condition('RollbackInProgress')], numServeEndpoints: 2 }))
-    for (const text of ['Proxy Readiness', 'Ready', 'UpgradeInProgress', 'RollbackInProgress', 'Reported Serve Endpoints']) expect(html).toContain(text)
+    for (const text of ['Proxy Readiness', 'Ready', 'UpgradeInProgress', 'RollbackInProgress', 'Reported Serve Endpoints', 'aria-label="About proxy readiness"', 'aria-label="About Serve endpoint count"']) expect(html).toContain(text)
     expect(html).not.toContain('not that every application')
   })
   it('shows suspension intent separately from acknowledgement and retains observed teardown after intent changes', () => {
@@ -25,6 +25,7 @@ describe('RayService detail', () => {
     expect(html).not.toContain('Applications (0)')
     expect(html.match(/Serve Target Capacity/g)).toHaveLength(1)
     expect(html.match(/Configured Traffic Share/g)).toHaveLength(1)
+    expect(html).toContain('aria-label="About configured traffic share"')
   })
   it('supports traffic-only incremental observations and strategy None without inventing pending slots', () => {
     const html = render(root({ activeServiceStatus: { rayClusterName: 'old', trafficRoutedPercent: 100 } }, { upgradeStrategy: { type: 'None' } }))

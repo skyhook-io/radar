@@ -1,12 +1,12 @@
 import { useRef, useState } from 'react'
-import { Activity, Boxes, Server } from 'lucide-react'
+import { Activity, Boxes, Info, Server } from 'lucide-react'
 import type { ResourceRef, WorkloadPodInfo } from '../../../types'
 import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
 import { RadarUpgradeNote } from '../../ui/RadarUpgradeNote'
 import { apiVersionToGroup } from '../../../utils/navigation'
 import { Badge } from '../../ui/Badge'
 import { SelectMenu } from '../../ui/SelectMenu'
-import { WithTooltip } from '../../ui/Tooltip'
+import { Tooltip } from '../../ui/Tooltip'
 import { AlertBanner, ConditionsSection, type ConditionTone, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 import { PodRow, PodListFrame, PodListToggle, workloadPodDetail } from '../../workload/PodList'
 import { isRayObservationStale, podLogsUnavailableReason, rayClusterWorkerCounts } from '../resource-utils-ray'
@@ -22,10 +22,11 @@ export interface RayClusterRendererProps {
   onSelectPods?: (selection: RayClusterPodSelection) => void
   /**
    * Opens one Pod's logs. The host decides whether the viewer may read Pod
-   * logs; without it the rows have no Logs buttons and no logs note.
+   * logs; without it the rows have no Logs buttons and the logs info tooltip
+   * is hidden.
    */
   onOpenPodLogs?: (pod: WorkloadPodInfo) => void
-  /** Said in place of the logs note when the host offers no Logs buttons. */
+  /** Shown under the Pod scope selector when the host offers no Logs buttons. */
   podLogsNote?: string
   /** Shown above a Pod list that is kept although its last refresh failed. */
   podsNote?: string
@@ -61,7 +62,19 @@ export function RayClusterRenderer({ data, onNavigate, podEvidence, podsLoading,
   const row = (pod: WorkloadPodInfo) => <PodRow key={pod.name} name={pod.name} namespace={data.metadata.namespace} ready={pod.ready} healthLevel={pod.healthLevel} detail={workloadPodDetail(pod)} onNavigate={onNavigate} onOpenLogs={onOpenPodLogs && (() => onOpenPodLogs(pod))} logsUnavailable={podLogsUnavailableReason(pod)} />
   return <div className="space-y-4">
     {stale && <AlertBanner variant="info" title="Status describes an earlier generation" message={`Specification generation ${data.metadata.generation}; controller observed ${status.observedGeneration}. Counts and conditions below retain that observation.`} />}
-    <Section variant="card" title="Runtime Health" icon={Activity} defaultExpanded>
+    <Section
+      variant="card"
+      title="Runtime Health"
+      icon={Activity}
+      defaultExpanded
+      headerRight={
+        <Tooltip content="Controller-reported worker counts are label-based Pods and can differ from the owner-UID-based Runtime Pods below, especially with multi-host replicas." delay={150}>
+          <button type="button" className="inline-flex rounded p-0.5 text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About worker counts">
+            <Info className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </Tooltip>
+      }
+    >
       <PropertyList>
         <Property label="Ray Version" value={spec.rayVersion || 'Not specified'} />
         <Property label="Head" value={<Badge severity={stale ? 'neutral' : head?.status === 'True' ? 'success' : head?.status === 'False' ? 'warning' : 'neutral'}>{head?.status === 'True' ? 'Ready' : head?.status === 'False' ? 'Not ready' : 'Not reported'}{stale ? ' (stale)' : ''}</Badge>} />
@@ -71,10 +84,34 @@ export function RayClusterRenderer({ data, onNavigate, podEvidence, podsLoading,
       </PropertyList>
       {head?.message && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-theme-text-secondary">{head.message}</p>}
       <div className="mt-3 grid grid-cols-3 gap-2">
-        {(['ready', 'running', 'desired'] as const).map(key => <div className="card-inner min-w-0" key={key}><WithTooltip tip={key === 'running' ? 'Controller-reported worker Pods running (may not yet be ready).' : undefined}><p className={key === 'running' ? 'cursor-help text-xs capitalize text-theme-text-secondary' : 'text-xs capitalize text-theme-text-secondary'}>{key} workers</p></WithTooltip><p className="mt-1 text-lg font-semibold text-theme-text-primary">{counts[key] ?? 'Not reported'}</p></div>)}
+        {(['ready', 'running', 'desired'] as const).map(key => <div className="card-inner min-w-0" key={key}>
+          <p className="inline-flex items-center gap-1 text-xs capitalize text-theme-text-secondary">
+            <span>{key} workers</span>
+            {key === 'running' && (
+              <Tooltip content="Controller-reported worker Pods running (may not yet be ready)." delay={150}>
+                <button type="button" className="inline-flex rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About running workers">
+                  <Info className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </Tooltip>
+            )}
+          </p>
+          <p className="mt-1 text-lg font-semibold text-theme-text-primary">{counts[key] ?? 'Not reported'}</p>
+        </div>)}
       </div>
     </Section>
-    {onSelectPods && <div ref={podsRef}><Section variant="card" title="Runtime Pods" icon={Server} defaultExpanded>
+    {onSelectPods && <div ref={podsRef}><Section
+      variant="card"
+      title="Runtime Pods"
+      icon={Server}
+      defaultExpanded
+      headerRight={onOpenPodLogs ? (
+        <Tooltip content="Logs shows container output while the Pod exists; Ray session logs under /tmp/ray aren't read." delay={150}>
+          <button type="button" className="inline-flex rounded p-0.5 text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="Logs shows container output while the Pod exists; Ray session logs under /tmp/ray aren't read.">
+            <Info className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </Tooltip>
+      ) : undefined}
+    >
       <SelectMenu ariaLabel="Pod scope" className="mb-3" searchPlaceholder="Find a worker group…"
         value={selection.workerGroup != null ? `group:${selection.workerGroup}` : selection.nodeType === 'head' ? 'head' : 'all'}
         options={[{ value: 'all', label: 'All runtime Pods' }, { value: 'head', label: 'Head' }, ...groups.map((g: any) => ({ value: `group:${g.groupName}`, label: `Worker group: ${g.groupName}` }))]}
@@ -91,7 +128,7 @@ export function RayClusterRenderer({ data, onNavigate, podEvidence, podsLoading,
       <div className="space-y-3">{groups.map((group: any) => <div className="card-inner min-w-0" key={group.groupName}>
         <div className="mb-2 flex items-start justify-between gap-3"><span className="break-all text-sm font-medium text-theme-text-primary">{group.groupName}</span>{onSelectPods && <button className="shrink-0 text-xs text-accent-text hover:underline" onClick={() => { select({ nodeType: 'worker', workerGroup: group.groupName }); podsRef.current?.scrollIntoView({ block: 'start' }) }}>View Pods</button>}</div>
         <PropertyList>
-          <Property label="Replicas" value={group.replicas ?? 'Not specified'} />
+          <Property label="Declared replicas" value={group.replicas ?? 'Not specified'} />
           <Property label="Min / Max Replicas" value={`${group.minReplicas ?? 'Not specified'} / ${group.maxReplicas === 2147483647 ? 'No limit' : group.maxReplicas ?? 'Not specified'}`} />
           <Property label="Hosts per Replica" value={group.numOfHosts ?? 'Not specified'} />
           {group.suspend != null && <Property label="Controller Suspension" value={group.suspend ? 'Requested' : 'Not requested'} />}

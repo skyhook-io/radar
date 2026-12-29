@@ -2176,6 +2176,24 @@ describe("CapacityView demand", () => {
       ),
     );
     expect(mixed).not.toContain("No pool can take this group");
+
+    const singlePoolScoped = renderCapacity("/capacity/demand?pool=spot", (client) =>
+      client.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, "spot", undefined, undefined],
+        demandResponse({
+          items: [
+            {
+              ...blockedGroup,
+              state: "awaiting_capacity",
+              poolEvaluationCounts: { declaredCompatible: 0, incompatible: 1, unknown: 0 },
+              poolEvaluations: [blockedGroup.poolEvaluations[1]],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(singlePoolScoped).toContain("spot cannot take this group");
+    expect(singlePoolScoped).not.toContain("No pool can take this group");
   });
 
   it("celebrates the unfiltered empty state instead of blaming inactive filters", () => {
@@ -2250,8 +2268,8 @@ describe("CapacityView demand", () => {
     expect(html).not.toContain("showing");
   });
 
-  it("reports plain empty copy when the bridged pod has no pending demand", () => {
-    const html = renderCapacity("/capacity/demand?pod=payments%2Fcheckout-abc12", (client) =>
+  it("reports plain empty copy for bridged pod, owner+state, and partial-coverage scopes", () => {
+    const podEmpty = renderCapacity("/capacity/demand?pod=payments%2Fcheckout-abc12", (client) =>
       client.setQueryData(
         [
           "capacity",
@@ -2266,10 +2284,83 @@ describe("CapacityView demand", () => {
         { ...demandResponse(), items: [] },
       ),
     );
-    expect(html).toContain("No pending demand for pod checkout-abc12&#x27;s workload");
-    expect(html).toContain("no pending demand remains");
-    expect(html).not.toContain("true zero");
-    expect(html).not.toContain("paging artifact");
+    expect(podEmpty).toContain("No pending demand for pod checkout-abc12&#x27;s workload");
+    expect(podEmpty).toContain("No matching pending demand found for pod checkout-abc12&#x27;s workload.");
+    expect(podEmpty).not.toContain("true zero");
+    expect(podEmpty).not.toContain("paging artifact");
+    expect(podEmpty).not.toContain("no pending demand remains");
+
+    const ownerAndState = renderCapacity(
+      "/capacity/demand?owner=payments%2FDeployment%2Fcheckout&state=blocked",
+      (client) =>
+        client.setQueryData(
+          [
+            "capacity",
+            "demand",
+            25,
+            undefined,
+            "blocked",
+            undefined,
+            "payments/Deployment/checkout",
+            undefined,
+          ],
+          { ...demandResponse(), items: [] },
+        ),
+    );
+    expect(ownerAndState).toContain(
+      "No blocked demand for Deployment checkout. It may be pending in another state.",
+    );
+    expect(ownerAndState).toContain("Clear state filter");
+    expect(ownerAndState).not.toContain("may have scheduled");
+
+    const ownerPartial = renderCapacity(
+      "/capacity/demand?owner=payments%2FDeployment%2Fcheckout",
+      (client) =>
+        client.setQueryData(
+          [
+            "capacity",
+            "demand",
+            25,
+            undefined,
+            undefined,
+            undefined,
+            "payments/Deployment/checkout",
+            undefined,
+          ],
+          demandResponse({
+            items: [],
+            coverage: {
+              ...meta.coverage,
+              pods: sourceCoverage("available", undefined, "all_authorized_namespaces"),
+            },
+          }),
+        ),
+    );
+    expect(ownerPartial).toContain(
+      "No pending demand observed for Deployment checkout in the namespaces you can read.",
+    );
+    expect(ownerPartial).not.toContain("may have scheduled");
+
+    const ownerFull = renderCapacity(
+      "/capacity/demand?owner=payments%2FDeployment%2Fcheckout",
+      (client) =>
+        client.setQueryData(
+          [
+            "capacity",
+            "demand",
+            25,
+            undefined,
+            undefined,
+            undefined,
+            "payments/Deployment/checkout",
+            undefined,
+          ],
+          demandResponse({ items: [] }),
+        ),
+    );
+    expect(ownerFull).toContain(
+      "Its pods may have scheduled or been removed since this link was created.",
+    );
   });
 
   it("humanizes predicate keys and confidence labels in pool evaluations", () => {
@@ -2294,10 +2385,11 @@ describe("CapacityView demand", () => {
             "nodePool.limits.cpu.capacityShape",
             "providerOfferings.topology.kubernetes.io/zone",
             "nodeSelector.operator.custom/key",
+            "instanceShape.cpu.memory.nvidia.com/gpu.pods",
             "interPodAffinity",
             "staticCapacity",
           ],
-          unknownPredicatesMeta: boundedMeta(5),
+          unknownPredicatesMeta: boundedMeta(6),
         },
       ],
     };
@@ -2307,11 +2399,14 @@ describe("CapacityView demand", () => {
         demandResponse({ items: [evaluatedGroup] }),
       ),
     );
+    expect(html).toContain('tabindex="0"');
     expect(html).toContain("Permanent taint");
     expect(html).toContain(">High<");
     expect(html).toContain("NodePool CPU limit (capacity shape)");
     expect(html).toContain("Provider offerings (topology.kubernetes.io/zone)");
     expect(html).toContain("Node selector operator (custom/key)");
+    expect(html).toContain(">Instance shape<");
+    expect(html).not.toContain("nvidia.com/gpu.pods");
     expect(html).toContain("Inter-pod affinity");
     expect(html).toContain("Static capacity");
     expect(html).not.toContain(">nodePool.limits.cpu.capacityShape<");
@@ -2436,8 +2531,11 @@ describe("CapacityView demand", () => {
     expect(html).toContain("Evaluate against");
     expect(html).toContain("All NodePools");
     expect(html).toContain('<option value="spot" selected="">spot</option>');
-    expect(html).toContain("NodePool: spot");
-    expect(html).toContain('aria-label="Remove NodePool: spot filter"');
+    expect(html).toContain("Evaluating against: spot");
+    expect(html).toContain('aria-label="Remove Evaluating against: spot filter"');
+    expect(html.replaceAll("<!-- -->", "")).toContain(
+      "Evaluating spot only · state counts reflect all NodePools.",
+    );
     expect(html).not.toContain("Evaluate against all NodePools");
   });
 
@@ -2786,12 +2884,13 @@ describe("CapacityView activity", () => {
         },
       ),
     );
-    expect(evictedHtml).toContain(
-      "Earlier activity rolled out of retention — reload to start from the latest events.",
-    );
+    expect(evictedHtml).toContain("Earlier activity is no longer retained.");
     expect(evictedHtml).not.toContain("timeline_cursor_evicted");
     expect(evictedHtml).not.toContain("continuous history");
-    expect(evictedHtml).toContain("No compatible instance types");
+    expect(evictedHtml).not.toContain("reload");
+    expect(evictedHtml.replaceAll("<!-- -->", "")).toContain(
+      "Reason: No compatible instance types",
+    );
     expect(evictedHtml).not.toContain("no_compatible_instance_types");
 
     const epochHtml = renderCapacity("/capacity/activity", (client) =>
@@ -2814,18 +2913,22 @@ describe("CapacityView activity", () => {
           items: [
             {
               ...activityResponse().items[0],
-              primaryReasonCode: "nodeclaim_deleted",
+              primaryReasonCode: "draining_failed",
             },
           ],
         },
       ),
     );
     expect(epochHtml).toContain(
-      "Cluster activity reset — reload to start from the latest events.",
+      "Radar restarted or reconnected, so this page can&#x27;t continue from where you were.",
     );
     expect(epochHtml).not.toContain("timeline_epoch_changed");
-    expect(epochHtml).toContain("NodeClaim deleted");
-    expect(epochHtml).not.toContain("nodeclaim_deleted");
+    expect(epochHtml).not.toContain("Cluster activity reset");
+    expect(epochHtml.replaceAll("<!-- -->", "")).toContain(
+      "Reason: Still draining",
+    );
+    expect(epochHtml).not.toContain("Draining failed");
+    expect(epochHtml).not.toContain("draining_failed");
   });
 });
 

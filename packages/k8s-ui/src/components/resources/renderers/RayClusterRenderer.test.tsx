@@ -9,7 +9,7 @@ const root = { apiVersion: 'ray.io/v1', kind: 'RayCluster', metadata: { name: 'c
 describe('RayCluster detail evidence boundaries', () => {
   it('renders reconciled zeros, declared configuration and in-tree autoscaling without healthy-state disclaimer walls', () => {
     const html = renderToStaticMarkup(<RayClusterRenderer data={root} />)
-    for (const text of ['Runtime Health', 'ready workers', 'In-tree Autoscaling', 'Disabled', 'zero', 'Hosts per Replica']) expect(html).toContain(text)
+    for (const text of ['Runtime Health', 'ready workers', 'In-tree Autoscaling', 'Disabled', 'Declared replicas', 'zero', 'Hosts per Replica', 'aria-label="About worker counts"', 'aria-label="About running workers"']) expect(html).toContain(text)
     for (const removed of ['Running does not mean ready', 'Observed generation is not reported', 'initial provisioning', 'Declared sizing']) expect(html).not.toContain(removed)
     expect(rayClusterConditionTone({ type: 'RayClusterProvisioned', status: 'True' })).toBe('unknown')
     const autoscale = renderToStaticMarkup(<RayClusterRenderer data={{ ...root, spec: { ...root.spec, enableInTreeAutoscaling: true } }} />)
@@ -37,7 +37,8 @@ describe('RayCluster Pod log links', () => {
   it('offers logs on each verified Pod only when the host can open them', () => {
     const withLogs = renderToStaticMarkup(<RayClusterRenderer data={root} onSelectPods={() => {}} podEvidence={evidence} onOpenPodLogs={() => {}} />)
     expect(withLogs).toContain('Open logs for cluster-head-abc'); expect(withLogs).toContain('Open logs for cluster-cpu-worker-def')
-    expect(withLogs).not.toContain('Directly controlled by this RayCluster incarnation'); expect(withLogs).not.toContain('/tmp/ray')
+    expect(withLogs).not.toContain('Directly controlled by this RayCluster incarnation')
+    expect(withLogs).toContain('aria-label="Logs shows container output while the Pod exists; Ray session logs under /tmp/ray aren&#x27;t read."')
     const without = renderToStaticMarkup(<RayClusterRenderer data={root} onSelectPods={() => {}} podEvidence={evidence} />)
     expect(without).not.toContain('logs for'); expect(without).not.toContain('/tmp/ray')
   })
