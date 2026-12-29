@@ -295,7 +295,7 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	}
 
 	page.SetAPIVersion(hidden.GetAPIVersion())
-	checkList := func(req *http.Request, want, worst string) {
+	checkList := func(req *http.Request, want, worst, reason string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		item := page.DeepCopy()
@@ -313,7 +313,14 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 			t.Fatal(err)
 		}
 		entry := response.Sveltos["parent"]
-		if entry.Worst != worst || entry.Counts[want] != 1 || entry.Counts["Pending"] != 1 || len(entry.Counts) != 2 || strings.Contains(rec.Body.String(), "private") || strings.Contains(rec.Body.String(), "large") || !strings.Contains(rec.Body.String(), "chartName") {
+		if entry.Worst != worst || entry.Reason != reason || entry.Counts[want] != 1 || entry.Counts["Pending"] != 1 || len(entry.Counts) != 2 {
+			t.Fatal(rec.Body.String())
+		}
+		if reason == "" && entry.Target != nil || reason != "" && (entry.Target == nil || entry.Target.Namespace != "beta" || entry.Target.Name != "b") {
+			t.Fatal(entry)
+		}
+		body := strings.Replace(rec.Body.String(), reason, "", 1)
+		if strings.Contains(body, "private") || strings.Contains(body, "large") || !strings.Contains(body, "chartName") {
 			t.Fatal(rec.Body.String())
 		}
 	}
@@ -333,14 +340,14 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 			t.Fatal(rows)
 		}
 	})
-	checkList(r, "No access", "Pending")
+	checkList(r, "No access", "Pending", "")
 	s.seedUserPerms("both", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta"}})
 	both := requestWithUser(http.MethodGet, "/?namespaces=alpha", &auth.User{Username: "both"})
 	if rows := s.sveltosResults(both, page).Rows; len(rows) != 3 || rows[0].ClusterSummary == nil || rows[0].ClusterSummary.Name != "hidden" || rows[1].State != "Pending" ||
 		rows[2].State != "Delivered earlier" || !rows[2].OutsideMatch || rows[2].ClusterSummary == nil || rows[2].ClusterSummary.Name != "recorded" {
 		t.Fatalf("picker narrowed delivery: %+v", rows)
 	}
-	checkList(both, "Failed", "Failed")
+	checkList(both, "Failed", "Failed", "private error")
 	t.Run("reverse profile access", func(t *testing.T) {
 		cluster := &unstructured.Unstructured{}
 		if err := cluster.UnmarshalJSON([]byte(`{"apiVersion":"lib.projectsveltos.io/v1beta1","kind":"SveltosCluster","metadata":{"namespace":"beta","name":"c"},"status":{"ready":true}}`)); err != nil {
@@ -397,7 +404,7 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	k8s.ForceNamespaceScope = true
 	k8s.SetFallbackNamespace("alpha")
 	t.Cleanup(func() { k8s.ForceNamespaceScope = false; k8s.SetFallbackNamespace("") })
-	checkList(both, "No access", "Pending")
+	checkList(both, "No access", "Pending", "")
 	if rows := s.sveltosResults(both, page).Rows; len(rows) != 2 || rows[1].State != "No access" || rows[1].ClusterSummary != nil {
 		t.Fatalf("pin: %+v", rows)
 	}
