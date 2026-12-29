@@ -55,7 +55,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   },
   {
     name: 'get_resource',
-    desc: 'A single resource: minified spec/status/metadata plus resourceContext (relationships, refs, issue/audit/policy rollups) and, for workloads, cached runningCode and GitOps configRevision. Optionally include heavier event/metrics/change/revision/source data.',
+    desc: 'Single resource details (spec, status, metadata), relationships, issue/audit rollups, and optional events, metrics, changes, or GitOps context.',
     params: [
       { arg: 'kind', required: true, desc: 'resource kind, e.g. pod, deployment, service' },
       { arg: 'name', required: true, desc: 'resource name' },
@@ -113,7 +113,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   },
   {
     name: 'diagnose',
-    desc: 'Bounded, point-in-time evidence bundle for one narrowed target — not an agent run and not an authoritative root-cause verdict. Batch targets return cached context, Issues and events without runtime logs or metrics. For pod-backed workloads, including Argo Rollout, Radar attempts selected, capped current and previous logs where available, alongside resource context, cached runningCode (for Pods, scoped to the owning workload\'s cohorts), GitOps configRevision, a capped warning-event sample, and startup blockers; GitOps reconcilers, including Flux HelmRelease, get status summary + parsed related issues; network entry kinds (Service / Ingress / HTTPRoute / GRPCRoute / Gateway) get a coverage-honest path trace that identifies a broken hop only when the evidence establishes one, with an optional one-shot reachability test.',
+    desc: 'Bounded, point-in-time evidence bundle for one target (not an agent run or root-cause verdict). Gathers capped logs (when available), warning events, code/GitOps context, and startup blockers for pod-backed workloads (including Argo Rollout), context/issues/events for batch jobs, status and issues for GitOps reconcilers, or path traces and optional probes for network resources.',
     params: [
       { arg: 'kind', required: true, desc: 'pod, deployment, statefulset, daemonset, Argo Rollout, Job, JobSet, RayJob, Kueue Workload, application, kustomization, Flux HelmRelease, service, ingress, httproute, grpcroute, or gateway' },
       { arg: 'group', desc: 'API group for CRDs or kind collisions (for example argoproj.io for Rollout); built-ins are inferred' },
@@ -133,7 +133,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   },
   {
     name: 'get_changes',
-    desc: 'Recent meaningful changes from the Kubernetes timeline, live running-code changes (old → new commit per container; rebuilt ReplicaSet history is excluded), and native Helm deployment history (source=helm). Includes failed upgrades, rollbacks, and current Helm revisions; sourcesErrored marks partial source failures.',
+    desc: 'Recent meaningful changes from the Kubernetes timeline, live running-code changes (old → new commit per container; rebuilt ReplicaSet history is excluded), and native Helm deployment history (source=helm), including failed upgrades and rollbacks.',
     params: [
       { arg: 'namespace', desc: 'filter to a specific namespace' },
       { arg: 'kind', desc: 'filter to a resource kind (e.g. Deployment)' },
@@ -189,12 +189,12 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   },
   {
     name: 'list_helm_releases',
-    desc: 'All Helm releases with status, resource health, storage namespace, Flux ownership, current lastOperation, and capped operation trails for failed upgrades, rollbacks, or stuck pending operations. Without access to Helm’s Secrets, rows come from labels and annotations on objects you can read, with no status.',
+    desc: 'All Helm releases with status, resource health, Flux ownership, and capped trails for failed upgrades, rollbacks, or stuck operations. Without Secret access, lists releases from visible labels and annotations without status.',
     params: [{ arg: 'namespace', desc: 'filter to a specific namespace' }],
   },
   {
     name: 'get_helm_release',
-    desc: 'Detailed Helm release info with owned resources, health, Flux ownership, current lastOperation, operationInsight, hooks, and failed/running hook diagnostics with live Job/Pod/Event/redacted-log evidence when available. Without access to Helm’s Secrets, the release as its objects describe it, with no status or history.',
+    desc: 'Detailed Helm release view with owned resources, health, Flux ownership, failed/rollback/stuck operation details, hooks, and hook diagnostics with live events and redacted log excerpts when available. Without Secret access, shows visible owned objects without status or history.',
     params: [
       { arg: 'namespace', required: true, desc: 'Helm storage namespace; use storageNamespace from list_helm_releases when present' },
       { arg: 'name', required: true, desc: 'release name' },

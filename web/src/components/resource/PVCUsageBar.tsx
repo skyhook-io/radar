@@ -1,3 +1,4 @@
+import { Disclosure } from '@skyhook-io/k8s-ui'
 import { hasPrometheusCharts } from '../../api/prometheusCharts'
 import { formatMemoryBytes } from '@skyhook-io/k8s-ui/utils/format'
 import { isForbiddenError, useAutoPromConnect, useCloudRole, usePrometheusPVCUsage, usePrometheusStatus } from '../../api/client'
@@ -74,6 +75,18 @@ export function PVCUsageBar({ namespace, name }: { namespace: string; name: stri
               className="mt-2 text-xs text-accent hover:underline"
               onClick={() => window.dispatchEvent(new CustomEvent('radar:open-settings', { detail: { section: 'prometheus' } }))}
             >Configure metrics</button>
+          ) : guidance && scopeFailure ? (
+            <div className="mt-2 space-y-1.5">
+              <p className="text-xs text-theme-text-tertiary">
+                Ask your operator to check cluster labels in Prometheus.
+              </p>
+              <Disclosure
+                summary="Operator configuration options"
+                summaryClassName="text-xs text-theme-text-secondary hover:text-theme-text-primary"
+              >
+                <p className="mt-1 text-xs text-theme-text-tertiary">{guidance}</p>
+              </Disclosure>
+            </div>
           ) : guidance ? (
             <p className="mt-2 text-xs text-theme-text-tertiary">{guidance}</p>
           ) : null

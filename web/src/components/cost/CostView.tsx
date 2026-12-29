@@ -490,7 +490,7 @@ function NamespaceCostRow({
           </Tooltip>
           {isSystemCostNamespace(ns.name) && (
             <Tooltip
-              content="Usually platform overhead from Kubernetes and cluster add-ons. Review enabled add-ons before treating this as an application optimization target."
+              content="Usually Kubernetes or add-on overhead; review add-ons before optimizing workloads."
               wrapperClassName="shrink-0"
             >
               <span className="rounded bg-theme-elevated px-1.5 py-0.5 text-[10px] font-medium text-theme-text-tertiary">
