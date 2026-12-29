@@ -341,9 +341,9 @@ func decodeJSONString(raw json.RawMessage) (string, bool) {
 	return s, true
 }
 
-func detectJSONLevel(trimmed string) (detectedLogLevel, bool) {
+func decodeTopLevelJSON(trimmed string) (map[string]json.RawMessage, bool) {
 	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
-		return detectedLogLevel{}, false
+		return nil, false
 	}
 	// Decode top-level object into map[string]json.RawMessage: avoids nested
 	// map/slice allocations for large payload fields while preserving exact
@@ -351,14 +351,26 @@ func detectJSONLevel(trimmed string) (detectedLogLevel, bool) {
 	dec := json.NewDecoder(strings.NewReader(trimmed))
 	var obj map[string]json.RawMessage
 	if err := dec.Decode(&obj); err != nil || obj == nil {
-		return detectedLogLevel{}, false
+		return nil, false
 	}
 	// Reject concatenated JSON objects (e.g. `{"level":"info"}{"level":"error"}`)
 	// to match JSON.parse in TypeScript.
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, false
+	}
+	return obj, true
+}
+
+func detectJSONLevel(trimmed string) (detectedLogLevel, bool) {
+	obj, ok := decodeTopLevelJSON(trimmed)
+	if !ok {
 		return detectedLogLevel{}, false
 	}
+	return detectJSONLevelFromMap(obj)
+}
+
+func detectJSONLevelFromMap(obj map[string]json.RawMessage) (detectedLogLevel, bool) {
 	// CloudNativePG wraps each PostgreSQL line in an instance-manager record
 	// whose outer level is usually info; the database's severity is nested.
 	if logger, ok := decodeJSONString(obj["logger"]); ok && logger == "postgres" {
@@ -859,8 +871,15 @@ func detectLogLevel(raw string) detectedLogLevel {
 }
 
 func detectLogLevelBody(body string) detectedLogLevel {
-	if d, ok := detectJSONLevel(body); ok {
-		return d
+	obj, _ := decodeTopLevelJSON(body)
+	return detectLogLevelBodyWithJSON(body, obj)
+}
+
+func detectLogLevelBodyWithJSON(body string, jsonObj map[string]json.RawMessage) detectedLogLevel {
+	if jsonObj != nil {
+		if d, ok := detectJSONLevelFromMap(jsonObj); ok {
+			return d
+		}
 	}
 
 	maskedBody := maskQuotedSpans(body)
