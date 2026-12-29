@@ -8477,8 +8477,8 @@ export function ResourcesView({
       isLoading={isBulkDeleting}
       isClosable
     >
-      {selectedKind.name.toLowerCase() === 'namespaces' && <p className="text-sm text-warning-text">Everything in {checkedItems.length === 1 ? 'this namespace' : 'these namespaces'} is deleted too.</p>}
-      {selectedKind.name.toLowerCase() === 'customresourcedefinitions' && <p className="text-sm text-warning-text">Every resource of {checkedItems.length === 1 ? 'this kind' : 'these kinds'} is deleted too, across the cluster.</p>}
+      {selectedKind.name.toLowerCase() === 'namespaces' && <p className="mb-3 text-sm text-warning-text">Everything in {checkedItems.length === 1 ? 'this namespace' : 'these namespaces'} is deleted too.</p>}
+      {selectedKind.name.toLowerCase() === 'customresourcedefinitions' && <p className="mb-3 text-sm text-warning-text">Every resource of {checkedItems.length === 1 ? 'this kind' : 'these kinds'} is deleted too, across the cluster.</p>}
       <CrossplaneDeleteNotice resources={checkedItems} force={bulkForceDelete} />
       <VolumeAttachmentDeleteNotice resources={checkedItems} force={bulkForceDelete} />
       <label className="flex items-center gap-2 text-sm text-theme-text-secondary">
