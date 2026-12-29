@@ -306,3 +306,69 @@ func TestSetContextProxyRefusesWhenTheContextChangedDuringTheProbe(t *testing.T)
 		t.Fatalf("saved %v for a context that wasn't probed", got)
 	}
 }
+
+func unusedProxiesRouter(s *Server) http.Handler {
+	router := chi.NewRouter()
+	router.Get("/api/cluster-proxies/unused", s.handleListUnusedClusterProxies)
+	router.Delete("/api/cluster-proxies/unused/{id}", s.handleDeleteUnusedClusterProxy)
+	return router
+}
+
+func unusedProxiesRequest(handler http.Handler, method, path, host string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, nil)
+	req.Host = host
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	return w
+}
+
+// A proxy whose kubeconfig context is gone may still hold a password, so it
+// is listed (without the password) and removable; one a context uses is not.
+func TestUnusedClusterProxiesAreListedAndRemovable(t *testing.T) {
+	isolateProxyTest(t)
+	orig := availableContexts
+	availableContexts = func() ([]k8s.ContextInfo, error) { return []k8s.ContextInfo{{Name: "prod"}}, nil }
+	t.Cleanup(func() { availableContexts = orig })
+	inUse := k8s.ContextBindingFor("prod")
+	for binding, proxy := range map[string]string{inUse: "http://proxy:3128", "kcb1_gone": "socks5://user:secret@bastion:1080"} {
+		if err := settings.SetClusterProxy(binding, proxy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := unusedProxiesRouter(&Server{listenAddress: DefaultListenAddress})
+
+	w := unusedProxiesRequest(handler, http.MethodGet, "/api/cluster-proxies/unused", "127.0.0.1:9280")
+	if got := strings.TrimSpace(w.Body.String()); w.Code != http.StatusOK || got != `[{"id":"kcb1_gone","proxyUrl":"socks5://bastion:1080"}]` {
+		t.Fatalf("list = %d %s", w.Code, got)
+	}
+	if w := unusedProxiesRequest(handler, http.MethodDelete, "/api/cluster-proxies/unused/"+inUse, "127.0.0.1:9280"); w.Code != http.StatusNotFound {
+		t.Fatalf("removing a proxy a context uses = %d, want 404", w.Code)
+	}
+	if w := unusedProxiesRequest(handler, http.MethodDelete, "/api/cluster-proxies/unused/kcb1_gone", "127.0.0.1:9280"); w.Code != http.StatusNoContent {
+		t.Fatalf("remove = %d %s", w.Code, w.Body)
+	}
+	if got := savedProxies(t); len(got) != 1 || got[inUse] != "http://proxy:3128" {
+		t.Fatalf("saved proxies after remove = %v", got)
+	}
+}
+
+func TestUnusedClusterProxiesGate(t *testing.T) {
+	isolateProxyTest(t)
+	if err := settings.SetClusterProxy("kcb1_gone", "socks5://bastion:1080"); err != nil {
+		t.Fatal(err)
+	}
+	handler := unusedProxiesRouter(&Server{listenAddress: "0.0.0.0"})
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		path := "/api/cluster-proxies/unused"
+		if method == http.MethodDelete {
+			path += "/kcb1_gone"
+		}
+		w := unusedProxiesRequest(handler, method, path, "127.0.0.1:9280")
+		if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "bastion") {
+			t.Fatalf("%s on a shared listener = %d %s", method, w.Code, w.Body)
+		}
+	}
+	if len(savedProxies(t)) != 1 {
+		t.Fatal("a refused request must not remove anything")
+	}
+}
