@@ -58,7 +58,7 @@ func TestManagedReleasesOnClusterAndOptInTargets(t *testing.T) {
 	targets := func() []DeliveryTarget {
 		return ProfileRollups([]*unstructured.Unstructured{profile}, []*unstructured.Unstructured{summary}, map[string]bool{"ns": true}, nil, true)[profile.GetUID()].Targets
 	}
-	if got := targets(); len(got) != 2 || got[0].Cluster.Kind != "SveltosCluster" || got[0].Cluster.Name != "east" || !slices.Equal(got[0].Releases, want) {
+	if got := targets(); len(got) != 2 || got[0].Cluster.Kind != "SveltosCluster" || got[0].Cluster.Name != "east" || got[0].State != "Failed" || !slices.Equal(got[0].Releases, want) {
 		t.Fatal(got)
 	}
 	profile.Object["spec"] = map[string]any{"syncMode": "DryRun"}

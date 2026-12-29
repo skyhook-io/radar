@@ -1446,7 +1446,7 @@ See [ownership](ownership.md#what-manages-an-object) for the metadata and local 
 
 For ClusterProfile and Profile lists, `?include=summary&targets=1` adds
 `sveltos[uid].targets` to the delivery results. Each matching target with readable results includes
-a cluster reference and any managed Helm releases (namespace and name).
+a cluster reference, its delivery state and any managed Helm releases (namespace and name).
 Dry runs and targets being removed are excluded. If the targets take more than 1.5 MiB, the list leaves them all out.
 
 A delivered workload can still be failing. For a profile and one of its clusters, read

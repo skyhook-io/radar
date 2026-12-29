@@ -778,8 +778,9 @@ func profileOwner(summary *unstructured.Unstructured) metav1.OwnerReference {
 	return metav1.OwnerReference{}
 }
 
-// DeliveryTarget is a cluster a profile keeps delivering to, with the Helm releases it manages there.
+// DeliveryTarget is a cluster a profile keeps delivering to, with its delivery state there and the Helm releases it manages.
 type DeliveryTarget struct {
+	State    string           `json:"state"`
 	Cluster  resourceid.Ref   `json:"cluster"`
 	Releases []ManagedRelease `json:"releases,omitempty"`
 }
@@ -797,7 +798,7 @@ func deliveryTargets(page *unstructured.Unstructured, rows []Result, summaries [
 		if row.OutsideMatch || row.State == "No access" || row.State == "Unavailable" {
 			continue
 		}
-		target := DeliveryTarget{Cluster: row.Target}
+		target := DeliveryTarget{Cluster: row.Target, State: row.State}
 		if row.ClusterSummary != nil {
 			summary := byCluster[row.Target]
 			mode, _, _ := unstructured.NestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode")
