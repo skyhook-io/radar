@@ -6,12 +6,15 @@ describe('diagnose catalog copy', () => {
 
   it('describes a bounded evidence bundle without promising complete sources or a verdict', () => {
     expect(description).toContain('Bounded, point-in-time evidence bundle')
-    expect(description).toContain('not an agent run')
-    expect(description).toContain('not an authoritative root-cause verdict')
-    expect(description).toContain('attempts selected, capped current and previous logs where available')
-    expect(description).toContain('a capped warning-event sample')
-    expect(description).toContain('only when the evidence establishes one')
+    expect(description).toContain('not an agent run or root-cause verdict')
+    expect(description).toContain('capped current and previous logs (when available)')
+    expect(description).toContain('batch jobs (no logs or metrics)')
+    expect(description).toContain('naming a broken hop only when evidence supports it')
+    expect(description).toContain('warning events')
     expect(description).not.toContain('One-call root-cause bundle')
+    expect(description).not.toContain('runningCode')
+    expect(description).not.toContain('configRevision')
+    expect(description).not.toContain('coverage-honest')
   })
 
   it('documents group-qualified Argo Rollout evidence', () => {
