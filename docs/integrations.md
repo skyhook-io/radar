@@ -1162,8 +1162,7 @@ scripts and reports can contain controller errors.
 - **Labels from Sveltos** groups the current value, managing classifier and competing
   requests by key on both kinds of cluster. Radar flags a missing or changed value
   against the manager’s request. A conflict links to the reported holder only when
-  Radar can read that classifier. The Sveltos cluster manager normally sets the
-  Kubernetes version label on SveltosClusters.
+  Radar can read that classifier.
 - **Set and ClusterSet** show the recorded selection first, then other matches,
   explicitly listed clusters and clusters whose labels match now. Profiles that use
   the set follow. A missing or zero replica limit selects nothing. Sveltos keeps

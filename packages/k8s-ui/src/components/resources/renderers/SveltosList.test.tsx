@@ -138,10 +138,24 @@ it('keeps a named conflict actionable and an unresolved conflict as text', async
 
 it('searches and pages a long list of explicit clusters', async () => {
   const clusterRefs = Array.from({ length: 300 }, (_, i) => ({ namespace: 'fleet', name: 'edge-' + i }))
-  await mount(<SveltosRenderer data={{ kind: 'ClusterSet', apiVersion: 'lib.projectsveltos.io/v1beta1', metadata: { name: 'edge' }, spec: { clusterRefs } }} facts={{ state: 'Active' }} />)
+  await mount(<SveltosRenderer data={{ kind: 'ClusterProfile', metadata, spec: { clusterRefs } }} facts={{ state: 'Active', results: { rows: [] } }} />)
   expect(container.querySelectorAll('li')).toHaveLength(25)
   await search('fleet/edge-299')
   expect(container.querySelectorAll('li')).toHaveLength(1)
+})
+
+it('searches the clusters of a set by name and state', async () => {
+  const clusters = Array.from({ length: 60 }, (_, i) => ({
+    cluster: { ...target, name: 'edge-' + i }, state: i < 2 ? 'Selected' : 'Not selected', reason: i < 2 ? 'Named by the set' : 'Over the limit',
+  }))
+  await mount(<SveltosRenderer data={{ kind: 'ClusterSet', metadata: { name: 'edge' }, spec: { maxReplicas: 2 } }}
+    facts={{ state: 'Active', selection: { clusters, omittedClusters: 40 } }} />)
+  expect(container.textContent).toContain('1–25 of 60')
+  expect(container.textContent).toContain('40 more not listed or searched')
+  await search('edge-59')
+  expect(container.textContent).toContain('1–1 of 1')
+  await search('not selected')
+  expect(container.textContent).toContain('1–25 of 58')
 })
 
 it('keeps zero-count filters visible, clamps a shrinking page and clears hidden controls', async () => {

@@ -1,35 +1,38 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { Filter, Server, Tags } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
 import type { SveltosProps } from './SveltosRenderers'
 import { toneTextClass } from '../../ui/status-tone'
 import { Badge } from '../../ui/Badge'
 import { ClusterList } from './SveltosExtraRenderers'
+import { SveltosList } from './SveltosList'
 import { Disclosure } from '../../ui/Disclosure'
 import { LabelSelectorDisplay, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 
 type Navigation = Pick<SveltosProps, 'onNavigate'>
 
+const refLabel = ({ namespace, name }: { namespace?: string; name: string }) => [namespace, name].filter(Boolean).join('/')
+
 function Reference({ target, onNavigate }: Navigation & { target: ResourceRef }) {
-  return <ResourceLink {...target} label={[target.namespace, target.name].filter(Boolean).join('/')} onNavigate={onNavigate} />
+  return <ResourceLink {...target} label={refLabel(target)} onNavigate={onNavigate} />
 }
 
-function Rows<T>({ rows, render, incomplete, omitted, empty }: {
+function Rows<T>({ rows, render, search, placeholder, incomplete, omitted, empty }: {
   rows?: T[]
   render: (row: T) => ReactNode
+  search: (row: T) => string
+  placeholder: string
   incomplete?: string
   omitted?: number
   empty: string
 }) {
-  const [open, setOpen] = useState(false)
   return <div className="space-y-2 text-sm [overflow-wrap:anywhere]">
     {incomplete && <p className="text-theme-text-secondary">{incomplete}</p>}
     {!rows?.length && !incomplete && empty && <p>{empty}</p>}
-    <div className="table-divide-subtle">{rows?.slice(0, 10).map(render)}</div>
-    {rows && rows.length > 10 && <Disclosure open={open} onOpenChange={setOpen} mountLazily summary={open ? 'Show fewer' : `Show ${rows.length - 10} more`}>
-      <div className="table-divide-subtle">{rows.slice(10).map(render)}</div>
-    </Disclosure>}
-    {!!omitted && <p>{omitted} more omitted</p>}
+    {!!rows?.length && <SveltosList items={rows} search={search} placeholder={placeholder}>
+      {page => <div className="table-divide-subtle">{page.map(render)}</div>}
+    </SveltosList>}
+    {!!omitted && <p>{omitted} more not listed or searched</p>}
   </div>
 }
 
@@ -44,7 +47,7 @@ export function SetDetails({ data, facts, onNavigate }: SveltosProps) {
       </PropertyList>
       {selection?.blocker && <p className={`my-2 text-sm ${toneTextClass('unhealthy')} [overflow-wrap:anywhere]`}>{selection.blocker}</p>}
       {selection?.limitReason && <p className="my-2 text-sm">{selection.limitReason}</p>}
-      {selection && <Rows rows={selection.clusters} incomplete={selection.clustersIncomplete ? 'Radar couldn’t check all clusters.' : undefined} omitted={selection.omittedClusters}
+      {selection && <Rows rows={selection.clusters} search={row => `${refLabel(row.cluster)} ${row.state}`} placeholder="Search clusters" incomplete={selection.clustersIncomplete ? 'Radar couldn’t check all clusters.' : undefined} omitted={selection.omittedClusters}
         empty="No clusters recorded." render={({ cluster, state, reason }) =>
           <div key={[cluster.kind, cluster.namespace, cluster.name].join('/')} className="py-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -56,7 +59,7 @@ export function SetDetails({ data, facts, onNavigate }: SveltosProps) {
           </div>} />}
     </Section>
     {selection ? <Section title="Used by profiles" icon={Filter}>
-      <Rows rows={selection.profiles} incomplete={selection.profilesIncomplete ? 'Radar couldn’t check all profiles.' : undefined} omitted={selection.omittedProfiles}
+      <Rows rows={selection.profiles} search={refLabel} placeholder="Search profiles" incomplete={selection.profilesIncomplete ? 'Radar couldn’t check all profiles.' : undefined} omitted={selection.omittedProfiles}
         empty="No profiles reference this set." render={profile =>
           <div key={profile.name} className="py-1">{profile.kind} <Reference target={profile} onNavigate={onNavigate} /></div>} />
     </Section> : <>
@@ -132,7 +135,7 @@ export function ClusterLabels({ facts, onNavigate }: Pick<SveltosProps, 'facts' 
   if (!result || (!result.labels?.length && !incomplete)) return null
   return <Section title="Labels from Sveltos" icon={Tags}>
     <Coverage facts={facts} />
-    <Rows rows={result.labels} omitted={result.omittedLabels} empty="" render={({ key, current, owner, expected, requests }) =>
+    <Rows rows={result.labels} search={row => row.key} placeholder="Search labels" omitted={result.omittedLabels} empty="" render={({ key, current, owner, expected, requests }) =>
       <div key={key} className="space-y-1 py-2">
         <div><code className="text-xs">{key}{current === undefined ? ' (missing)' : '=' + (current || '""')}</code>
           {owner && <> · Managed by <Source target={owner} onNavigate={onNavigate} /></>}</div>
@@ -166,7 +169,7 @@ export function ClassifierDetails({ data, facts, onNavigate }: SveltosProps) {
         {!!total && <p>{total} {total === 1 ? 'cluster' : 'clusters'}{result.reportsIncomplete && ' in view'}</p>}
         {scripted && (!!result.omittedClusters || clusters?.some(r => r.state === 'No match reported')) &&
           <p className="text-theme-text-secondary">A script can fail silently. Check the Sveltos agent logs for unexpected results.</p>}
-        <Rows rows={clusters} omitted={result.omittedClusters} empty={result.reportsIncomplete || result.failure ? '' : 'No clusters reported.'}
+        <Rows rows={clusters} search={row => `${refLabel(row.cluster)} ${row.state}`} placeholder="Search clusters" omitted={result.omittedClusters} empty={result.reportsIncomplete || result.failure ? '' : 'No clusters reported.'}
           render={({ cluster, state, reason, labels, unchecked, verifiedLabels }) =>
             <div key={[cluster.kind, cluster.namespace, cluster.name].join('/')} className="space-y-1 py-2">
               <div className="flex flex-wrap items-center gap-2">
