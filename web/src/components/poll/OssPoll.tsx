@@ -820,9 +820,12 @@ const POINTER_LEADS = {
 // One sentence that answers what the person said, then a pointer at the
 // header's Radar Cloud button, which glows while this screen is up.
 function CloudPointerLine({ line, onOpen, glow }: { line: CloudReply; onOpen: () => void; glow: boolean }) {
+  const wantsSetUp = line.kind === 'self_host' && line.interested
   const text =
     line.kind === 'self_host'
-      ? POLL_COPY.selfHost
+      ? wantsSetUp
+        ? POLL_COPY.selfHostSetUp
+        : POLL_COPY.selfHost
       : line.kind === 'free_tier'
         ? POLL_COPY.freeTier
         : line.lead
@@ -841,7 +844,7 @@ function CloudPointerLine({ line, onOpen, glow }: { line: CloudReply; onOpen: ()
         className="mt-2 inline-flex items-center gap-1.5 text-left text-theme-text-primary hover:underline underline-offset-2"
       >
         <Cloud className="w-3.5 h-3.5 shrink-0 text-emerald-500" aria-hidden />
-        {POLL_COPY.pointerWhere}
+        {wantsSetUp ? POLL_COPY.selfHostSteps : POLL_COPY.pointerWhere}
       </button>
       {glow && <CloudButtonGlow onOpen={open} />}
     </div>

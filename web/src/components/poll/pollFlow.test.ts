@@ -153,25 +153,27 @@ describe('closingLine', () => {
   })
 
   it('answers hosted-service objections with the self-hosted edition, ahead of price', () => {
-    expect(closingLine({ cloud: { choices: ['tried'] }, cloud_blocker: { choices: ['price', 'cant_connect'] } }, true)).toEqual({ kind: 'self_host' })
-    expect(closingLine({ cloud: { choices: ['looked'] }, cloud_blocker: { choices: ['not_comfortable'] } }, true)).toEqual({ kind: 'self_host' })
+    expect(closingLine({ cloud: { choices: ['tried'] }, cloud_blocker: { choices: ['price', 'cant_connect'] } }, true)).toEqual({ kind: 'self_host', interested: false })
+    expect(closingLine({ cloud: { choices: ['looked'] }, cloud_blocker: { choices: ['not_comfortable'] } }, true)).toEqual({ kind: 'self_host', interested: false })
   })
 
   it('still offers self-hosting when open-source Radar is also enough', () => {
     for (const objection of ['cant_connect', 'not_comfortable']) {
       const answers = { cloud: { choices: ['heard'] }, cloud_blocker: { choices: ['oss_enough', objection] } }
-      expect(closingLine(answers, true)).toEqual({ kind: 'self_host' })
+      expect(closingLine(answers, true)).toEqual({ kind: 'self_host', interested: false })
       expect(closingLine(answers, false)).toEqual({ kind: 'enough' })
     }
   })
 
-  it('offers nothing to someone who said no to self-hosting', () => {
-    const said = (selfHosted: string, ...blockers: string[]) =>
-      closingLine({ cloud: { choices: ['heard'] }, cloud_blocker: { choices: blockers }, self_hosted: { choices: [selfHosted] } }, true)
-    expect(said('yes', 'cant_connect')).toEqual({ kind: 'self_host' })
-    expect(said('maybe', 'cant_connect')).toEqual({ kind: 'self_host' })
-    expect(said('no', 'cant_connect', 'price')).toBeNull()
-    expect(said('no', 'cant_connect', 'oss_enough')).toEqual({ kind: 'enough' })
+  it('follows the answer on self-hosting: the way to set it up for yes or maybe, no offer for no', () => {
+    const said = (selfHosted: string[], ...blockers: string[]) =>
+      closingLine({ cloud: { choices: ['heard'] }, cloud_blocker: { choices: blockers }, self_hosted: { choices: selfHosted } }, true)
+    expect(said(['yes'], 'cant_connect')).toEqual({ kind: 'self_host', interested: true })
+    expect(said(['maybe'], 'not_comfortable')).toEqual({ kind: 'self_host', interested: true })
+    expect(said(['yes'], 'cant_connect', 'oss_enough')).toEqual({ kind: 'self_host', interested: true })
+    expect(said([], 'cant_connect')).toEqual({ kind: 'self_host', interested: false })
+    expect(said(['no'], 'cant_connect', 'price')).toBeNull()
+    expect(said(['no'], 'cant_connect', 'oss_enough')).toEqual({ kind: 'enough' })
   })
 
   it('answers price with the free tier', () => {

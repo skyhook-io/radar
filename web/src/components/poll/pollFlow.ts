@@ -120,7 +120,7 @@ function hash(text: string): number {
 
 export type ClosingLine =
   | { kind: 'enough' }
-  | { kind: 'self_host' }
+  | { kind: 'self_host'; interested: boolean }
   | { kind: 'free_tier' }
   | { kind: 'short'; lead: 'first_heard' | 'heard' | 'looked' | null }
   | null
@@ -130,16 +130,19 @@ export type ClosingLine =
  * (first match wins). Lines that mention Radar Cloud need its hints to be on
  * here; "Good to hear" does not mention it and always shows. A hosting
  * objection is answered even when open-source Radar is enough: that Radar Cloud
- * can run in their own network may be news to them. Someone who said no to
- * exactly that gets no offer.
+ * can run in their own network may be news to them. Someone who said yes or
+ * maybe to exactly that is `interested` and gets the way to set it up; someone
+ * who said no gets no offer.
  */
 export function closingLine(answers: PollAnswers, cloudHints: boolean): ClosingLine {
   const status = answers.cloud?.choices?.[0]
   const blockers = answers.cloud_blocker?.choices ?? []
   const wontHost = blockers.includes('cant_connect') || blockers.includes('not_comfortable')
-  const wontSelfHost = answers.self_hosted?.choices?.[0] === 'no'
+  const selfHosted = answers.self_hosted?.choices?.[0]
   if (status === 'use') return { kind: 'enough' }
-  if (cloudHints && wontHost && !wontSelfHost) return { kind: 'self_host' }
+  if (cloudHints && wontHost && selfHosted !== 'no') {
+    return { kind: 'self_host', interested: selfHosted === 'yes' || selfHosted === 'maybe' }
+  }
   if (blockers.includes('oss_enough')) return { kind: 'enough' }
   if (!cloudHints || wontHost) return null
   if (blockers.includes('price')) return { kind: 'free_tier' }
