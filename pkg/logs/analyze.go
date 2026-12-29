@@ -375,11 +375,12 @@ func CrashExcerptWithAnchor(line, anchor string, maxRunes int) string {
 	}
 	if anchor != "" {
 		if idx := findAnchorByteOffset(line, anchor); idx >= 0 {
-			// If the matched diagnostic span already fits inside the opening
-			// prefix, preserve the start of the line (`msg` / key fields) rather
-			// than shifting right and replacing it with trailing stack frames.
+			// If the full first line of the diagnostic anchor (bounded at 3/4 of
+			// maxRunes) already fits inside the opening prefix, preserve the start
+			// of the line (`msg` / key fields) rather than shifting right into
+			// trailing stack frames. Long late errors shift via windowAroundByte.
 			matchRune := utf8.RuneCountInString(line[:idx])
-			anchorSpan := min(utf8.RuneCountInString(anchor), 48)
+			anchorSpan := min(utf8.RuneCountInString(firstLine(anchor)), max(48, (maxRunes*3)/4))
 			if matchRune+anchorSpan <= maxRunes-1 {
 				return truncateRunesSuffix(line, maxRunes)
 			}

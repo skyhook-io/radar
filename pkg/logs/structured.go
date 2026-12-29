@@ -307,14 +307,18 @@ func extractJSONRecord(obj map[string]json.RawMessage, detected detectedLogLevel
 			}
 		}
 	}
+	isErrorLevel := resolvedStructuredLevel(detected, body, rec).Level == logLevelError
 	for _, alias := range errAliasCandidates {
-		if rec.err == "" {
-			rec.err = alias
+		if isErrorLevel {
+			if rec.err == "" {
+				rec.err = alias
+			} else {
+				rec.recordExtraErr(alias)
+			}
 		} else {
-			rec.recordExtraErr(alias)
+			rec.recordExtraReason(alias)
 		}
 	}
-	isErrorLevel := resolvedStructuredLevel(detected, body, rec).Level == logLevelError
 	for _, cause := range causeCandidates {
 		if isErrorLevel {
 			if rec.err == "" {
@@ -539,9 +543,9 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 	if stderrText := decodeJSONText(obj["stderr"]); stderrText != "" && !isEmptyErrorSentinel(stderrText) {
 		if !isGoStackLinesOnly(stderrText) {
 			rec.hasStderr = true
-		}
-		if stderrText != rec.stack {
-			rec.recordExtraErr(stderrText)
+			if stderrText != rec.stack {
+				rec.recordExtraErr(stderrText)
+			}
 		}
 	}
 	if rec.signal == "" {
@@ -702,7 +706,7 @@ func extractLogfmtRecord(body string, detected detectedLogLevel) structuredRecor
 	sigPrio := len(diagSignalKeys)
 
 	var hintSel hintLevelSelector
-	var logfmtCauses []string
+	var logfmtAliases, logfmtCauses []string
 	stderrStackIdx := len(diagStackKeys) - 1
 	forEachLogfmtPair(body, masked, len(body), func(_, _, keyStart, keyEnd, valStart, valEnd int) {
 		key := body[keyStart:keyEnd]
@@ -734,11 +738,7 @@ func extractLogfmtRecord(body string, detected detectedLogLevel) structuredRecor
 		} else if keyPriority(lowKey, diagErrAliasKeys) >= 0 {
 			if !isEmptyErrorSentinel(val) {
 				rec.hasRawErr = true
-				if rec.err == "" {
-					rec.err = val
-				} else if rec.err != val {
-					rec.recordExtraErr(val)
-				}
+				appendBoundedUnique(&logfmtAliases, val)
 			}
 		} else if p := keyPriority(lowKey, diagStackKeys); p >= 0 && val != "" {
 			if lowKey == "stderr" {
@@ -754,10 +754,10 @@ func extractLogfmtRecord(body string, detected detectedLogLevel) structuredRecor
 				prev := rec.stack
 				rec.stack = val
 				stackPrio = p
-				if prevWasStderr && prev != "" && prev != val && !isEmptyErrorSentinel(prev) {
+				if prevWasStderr && prev != "" && prev != val && !isEmptyErrorSentinel(prev) && !isGoStackLinesOnly(prev) {
 					rec.recordExtraErr(prev)
 				}
-			} else if lowKey == "stderr" && val != rec.stack {
+			} else if lowKey == "stderr" && val != rec.stack && !isGoStackLinesOnly(val) {
 				rec.recordExtraErr(val)
 			}
 		} else if p := keyPriority(lowKey, diagSignalKeys); p >= 0 && p < sigPrio && !isZeroOrEmptySignal(val) {
@@ -775,6 +775,17 @@ func extractLogfmtRecord(body string, detected detectedLogLevel) structuredRecor
 		rec.softFatal = picked.softFatal
 	}
 	isErrorLevel := resolvedStructuredLevel(detected, body, rec).Level == logLevelError
+	for _, a := range logfmtAliases {
+		if isErrorLevel {
+			if rec.err == "" {
+				rec.err = a
+			} else {
+				rec.recordExtraErr(a)
+			}
+		} else {
+			rec.recordExtraReason(a)
+		}
+	}
 	for _, c := range logfmtCauses {
 		if isErrorLevel {
 			if rec.err == "" {

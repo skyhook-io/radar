@@ -132,17 +132,18 @@ var (
 	// Anchored after stripping logger prefixes (including klog headers) so
 	// substantive errors mentioning a signal alongside another cause are never
 	// misclassified as pure receipts.
-	teardownPrefixRe    = regexp.MustCompile(`^(?:[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\]\s]+:\d+\]\s*|(?:(?:\([^)]{1,128}\)|\[[^\]]{1,128}\])\s*)*(?:(?i:INFO|WARN|WARNING|ERROR)\b[:\s-]*)?)`)
+	teardownPrefixRe    = regexp.MustCompile(`^(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+)?(?:[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\]\s]+:\d+\]\s*|(?:(?:\([^)]{1,128}\)|\[[^\]]{1,128}\])\s*)*(?:(?i:INFO|WARN|WARNING|ERROR)\b[:\s-]*)?)`)
 	pureTeardownBodyRe  = regexp.MustCompile(`(?i)^(?:(?:caught\s+(?:[a-z0-9_]+_)?sig(?:term|int)|received\s+(?:a\s+)?sig(?:term|int)|sig(?:term|int)\s+received|(?:worker(?:\s*\(pid:\s*\d+\))?|process(?:\s+\d+)?|server)\s+(?:was\s+sent|received|caught)\s+sig(?:term|int))(?:\s+signal)?(?:\s*\((?:sig)?(?:term|int|terminated|interrupt|15|2)\))?|(?:received|got|handling|trapped)\s+(?:termination\s+)?signal[:\s]+(?:sig)?(?:term|int|terminated|interrupt|15|2)(?:\s*\((?:sig)?(?:term|int|terminated|interrupt|15|2)\))?)(?:[,;:\s]+(?:gracefully\s+)?(?:shutting down|exiting|stopping|terminating)(?:\s+(?:gracefully|server|worker|process|service|now))?)?$|^(?:gracefully\s+)?(?:exiting|terminating|shutting down|stopping)\s+(?:on|due to|after)\s+(?:signal\s+(?:sig)?(?:term|int|terminated|interrupt|15|2)|(?:sig)?(?:term|int|terminated|interrupt))$`)
 	signalReceiptMsgRe  = regexp.MustCompile(`(?i)^(?:(?:received|got|caught|handling|trapped)\s+(?:termination\s+|shutdown\s+|os\s+)?signal|(?:gracefully\s+)?(?:shutting down|stopping|exiting|terminating)(?:\s+(?:on\s+signal|server|worker|process|service|application))?)$`)
 	standaloneExitMsgRe = regexp.MustCompile(`(?i)^(?:error running application|application stopped|context cancel(?:ed|led)|shutting down|stopping|exiting|terminated)$`)
+	errorRunningAppRe   = regexp.MustCompile(`(?i)^error running [\w-]+$`)
 	entityFailedMsgRe   = regexp.MustCompile(`(?i)^(?:module failed|service failed|component failed)$`)
 
 	// Generic application-exit and module-dependency cascade wrappers (rank: rankWrapper / rankCascadeCause).
-	// Examples: Grafana/dskit `msg="error running application" err="failed services\n<stack>"`,
+	// Examples: Grafana/dskit `msg="error running application|loki|tempo" err="failed services\n<stack>"`,
 	// `failed to start X, because it depends on module Y, which has failed: ...`,
 	// or bare downstream `context canceled` errors with generic lifecycle messages.
-	failedServicesUnstructuredRe = regexp.MustCompile(`(?i)\berror running application(?::\s*|\s+(?:err=)?|\s*-\s*)failed services\s*$`)
+	failedServicesUnstructuredRe = regexp.MustCompile(`(?i)\berror running [\w-]+(?::\s*|\s+(?:err=)?|\s*-\s*)failed services\s*$`)
 	cascadeDependencyRe          = regexp.MustCompile(`(?is)\bbecause it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed(?::\s*(.*)|[.;!\s]*$)`)
 	cascadeLeadingWrapperRe      = regexp.MustCompile(`(?i)^(?:invalid service state:\s*failed(?:,\s*expected:\s*running)?(?:,\s*failure:)?|(?:starting|stopping)\s+(?:module|service|component)\s+[^:\n]+:|(?:failed to start\s+[^,\n]+,\s*)?because it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed(?::|\s*$))\s*`)
 	cascadeGenericTailRe         = regexp.MustCompile(`(?i)^(?:context cancel(?:ed|led)|failed services|invalid service state:\s*failed(?:,\s*expected:\s*running)?)$`)
@@ -233,14 +234,15 @@ func classifyLine(p parsedLine, inTrailingWindow bool) lineEvidence {
 	// cascade wrappers so earlier concrete causes win.
 	if ev.tier == tierError || ev.tier == tierWarn {
 		primaryGeneric := isPrimaryGenericOrTeardown(p)
-		var primaryOSAnchor, secondaryOSAnchor string
-		if ev.anchor == "" || !ev.dnsSymptom {
-			primaryOSAnchor, secondaryOSAnchor = findConcreteOSAnchors(fields, p.structured.extraReasons)
-			if primaryOSAnchor != "" && ev.anchor == "" {
+		primaryOSAnchor, secondaryOSAnchor := findConcreteOSAnchors(fields, p.structured.extraReasons)
+		if primaryOSAnchor != "" {
+			// Prefer a primary OS anchor over empty or secondary-only DNS anchors
+			// (while preserving ev.dnsSymptom).
+			if ev.anchor == "" || (p.structured.kind != structuredNone && !anchorInPrimaryFields(p, ev.anchor)) {
 				ev.anchor = primaryOSAnchor
-			} else if secondaryOSAnchor != "" && ev.anchor == "" && primaryGeneric {
-				ev.anchor = secondaryOSAnchor
 			}
+		} else if secondaryOSAnchor != "" && ev.anchor == "" && primaryGeneric {
+			ev.anchor = secondaryOSAnchor
 		}
 		// Only anchor on secondary `extraErrs`, substantive `stderr`, or
 		// `extraReasons` when the primary err/msg carry only generic/teardown
@@ -311,7 +313,7 @@ func scanFatalSignals(p parsedLine, eff detectedLogLevel, fields []textField, is
 			}
 
 			sanitized := sanitizeForFatalCheck(sub)
-			if containsASCIIFold(sanitized, "panic") && recoveredPanicPattern.MatchString(sanitized) {
+			if f.role != fieldExtraErr && containsASCIIFold(sanitized, "panic") && recoveredPanicPattern.MatchString(sanitized) {
 				if !isDebug {
 					sawRecovered = true
 					if bestAnchor == "" {
@@ -772,11 +774,27 @@ func isGenericOrTeardownMsg(msg string) bool {
 	return isGenericAppExitMsg(trimmed) || isPureTeardownText(trimmed) || signalReceiptMsgRe.MatchString(trimmed)
 }
 
+func anchorInPrimaryFields(p parsedLine, anchor string) bool {
+	if anchor == "" {
+		return false
+	}
+	return strings.Contains(p.structured.err, anchor) ||
+		strings.Contains(p.structured.msg, anchor) ||
+		strings.Contains(p.structured.stack, anchor)
+}
+
 func isPrimaryGenericOrTeardown(p parsedLine) bool {
 	if p.structured.kind == structuredNone {
 		return false
 	}
-	return isGenericOrTeardownMsg(p.structured.err) && isGenericOrTeardownMsg(p.structured.msg)
+	errTrimmed := strings.TrimSpace(p.structured.err)
+	normErr := normalizeCascadeTail(errTrimmed)
+	errGeneric := isGenericOrTeardownMsg(p.structured.err) ||
+		isFailedServicesStackOnly(errTrimmed) ||
+		strings.EqualFold(normErr, "context canceled") ||
+		strings.EqualFold(normErr, "context cancelled")
+	msgGeneric := isGenericOrTeardownMsg(p.structured.msg)
+	return errGeneric && msgGeneric
 }
 
 func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bool) (wrapper bool, cascadeCause bool, cascadeAnchor string) {
@@ -786,7 +804,7 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 		return false, false, ""
 	}
 	for idx, f := range fields {
-		if f.role == fieldStack {
+		if f.role == fieldStack || f.role == fieldExtraErr {
 			continue
 		}
 		// Downstream dependency cascades ("failed to start X, because it depends
@@ -841,7 +859,8 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 	}
 	if p.structured.kind != structuredNone {
 		fullErr := strings.TrimSpace(p.structured.err)
-		if isFailedServicesStackOnly(fullErr) && isGenericAppExitMsg(p.structured.msg) {
+		trimmedMsg := strings.Trim(strings.TrimSpace(stripDedupSuffix(p.structured.msg)), ".!:; ")
+		if isFailedServicesStackOnly(fullErr) && (isGenericAppExitMsg(trimmedMsg) || errorRunningAppRe.MatchString(trimmedMsg)) {
 			return true, false, ""
 		}
 		if fullErr == "" && containsASCIIFold(p.structured.msg, "failed services") &&
@@ -855,12 +874,17 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 		if fullErr == "" && p.structured.msg != "" && isStandaloneExitMsg(p.structured.msg) {
 			return true, false, ""
 		}
-		if fullErr != "" && isGenericExitBanner(fullErr) && (p.structured.msg == "" || isGenericAppExitMsg(p.structured.msg)) {
+		if fullErr != "" && isGenericExitBanner(fullErr) && isGenericOrTeardownMsg(p.structured.msg) {
 			return true, false, ""
 		}
 		return false, false, ""
 	}
-	if containsASCIIFold(p.body, "failed services") && failedServicesUnstructuredRe.MatchString(strings.TrimSpace(stripDedupSuffix(p.body))) {
+	strippedBody := strings.TrimSpace(stripDedupSuffix(p.body))
+	if containsASCIIFold(strippedBody, "failed services") && failedServicesUnstructuredRe.MatchString(strippedBody) {
+		return true, false, ""
+	}
+	unprefixed := strings.Trim(strings.TrimSpace(teardownPrefixRe.ReplaceAllString(strippedBody, "")), ".!:; ")
+	if unprefixed != "" && isStandaloneExitMsg(unprefixed) {
 		return true, false, ""
 	}
 	if isGenericExitBanner(p.body) {

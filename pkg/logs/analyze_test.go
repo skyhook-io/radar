@@ -1238,6 +1238,81 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 			t.Fatalf("secondary OS cause displaced primary error from excerpt: %q", ex)
 		}
 	})
+
+	t.Run("Loki/Tempo failed services, plain-text context canceled, space-dated SIGTERM, and late long crash anchors", func(t *testing.T) {
+		rawLoki := strings.Join([]string{
+			`level=error msg="blocks storage unavailable: dial tcp 10.0.0.1:9000: connect: connection refused"`,
+			`level=error msg="error running loki" err="failed services\nmain.main\n\t/app/main.go:42"`,
+		}, "\n")
+		if got := AnalyzeLogs(rawLoki); !strings.Contains(got.CrashLine, "connection refused") {
+			t.Fatalf("Loki failed services hid root error: %q", got.CrashLine)
+		}
+
+		rawPlainCancel := strings.Join([]string{
+			`level=error msg="module failed" module=server err="failed to start server, because it depends on module ring, which has failed: invalid ring config"`,
+			`ERROR: context canceled`,
+		}, "\n")
+		if got := AnalyzeLogs(rawPlainCancel); !strings.Contains(got.CrashLine, "invalid ring config") {
+			t.Fatalf("plain-text ERROR: context canceled hid concrete cascade: %q", got.CrashLine)
+		}
+
+		rawSpaceDated := strings.Join([]string{
+			`2026-12-29 15:25:00,100 WARNING upstream health check failed: 503 Service Unavailable`,
+			`2026-12-29 15:25:06,334 WARNING received SIGTERM`,
+		}, "\n")
+		if got := AnalyzeLogs(rawSpaceDated); !strings.Contains(got.CrashLine, "503 Service Unavailable") {
+			t.Fatalf("space-dated WARNING received SIGTERM was not demoted: %q", got.CrashLine)
+		}
+
+		// Late 90-rune RuntimeError starting near rune 250 must shift via windowAroundByte rather than cutting off checksum mismatch.
+		rawLateRuntime := `{"ts":"2026-12-29T15:25:00Z","logger":"worker","pad":"` + strings.Repeat("m", 195) + `","err":"RuntimeError: failed to load /var/lib/models/weights/shard-0001.safetensors: checksum mismatch"}`
+		gotLate := AnalyzeLogs(rawLateRuntime)
+		if ex := CrashExcerptWithAnchor(gotLate.CrashLine, gotLate.CrashAnchor, 320); !strings.Contains(ex, "checksum mismatch") {
+			t.Fatalf("late RuntimeError lost trailing reason under prefix shortcut: %q", ex)
+		}
+	})
+
+	t.Run("secondary field guards: WARN error.message, secondary cascade/recovered-panic, primary OS over secondary DNS, and failed-services primaryGeneric", func(t *testing.T) {
+		// Explicit WARN ECS error.message must not outrank a real ERROR.
+		rawWarnAlias := strings.Join([]string{
+			`{"log.level":"warn","message":"retrying","error.message":"TimeoutError: broker 1"}`,
+			`{"log.level":"error","message":"invalid listen address, shutting down server"}`,
+		}, "\n")
+		if got := AnalyzeLogs(rawWarnAlias); !strings.Contains(got.CrashLine, "invalid listen address") {
+			t.Fatalf("WARN error.message wrongly beat ERROR: [%s] %q", got.CrashLineKind, got.CrashLine)
+		}
+
+		// Secondary fieldExtraErr cascade or recovered panic must not demote primary standalone error.
+		for _, line := range []string{
+			`{"level":"error","error":"dial tcp 10.0.0.1:5432: connect: connection refused","cause":"because it depends on module db, which has failed: context canceled"}`,
+			`{"level":"fatal","error":"no space left on device","cause":"recovered panic: flush aborted"}`,
+		} {
+			raw := strings.Join([]string{
+				`level=error msg="earlier non-fatal cache miss"`,
+				line,
+			}, "\n")
+			if got := AnalyzeLogs(raw); strings.Contains(got.CrashLine, "cache miss") {
+				t.Fatalf("secondary field demoted primary error: %q", got.CrashLine)
+			}
+		}
+
+		// Primary OS error stays anchored ahead of secondary DNS cause (while keeping HasDNSSymptom).
+		rawPrimOSOverSecDNS := `{"level":"error","error":"no space left on device","padding":"` + strings.Repeat("x", 260) + `","cause":"lookup db.prod.svc: no such host"}`
+		gotPrimDNS := AnalyzeLogs(rawPrimOSOverSecDNS)
+		if !gotPrimDNS.HasDNSSymptom {
+			t.Fatalf("expected HasDNSSymptom=true on secondary DNS cause")
+		}
+		if ex := CrashExcerptWithAnchor(gotPrimDNS.CrashLine, gotPrimDNS.CrashAnchor, 180); !strings.Contains(ex, "no space left on device") {
+			t.Fatalf("secondary DNS cause displaced primary OS error from excerpt: %q", ex)
+		}
+
+		// Long failed-services record protected by trailing cause keeps trailing cause in bounded excerpt.
+		rawFailedServicesCause := `{"level":"error","msg":"error running application","err":"failed services","padding":"` + strings.Repeat("p", 260) + `","cause":"invalid ring config"}`
+		gotFSC := AnalyzeLogs(rawFailedServicesCause)
+		if ex := CrashExcerptWithAnchor(gotFSC.CrashLine, gotFSC.CrashAnchor, 180); !strings.Contains(ex, "invalid ring config") {
+			t.Fatalf("failed-services primaryGeneric dropped trailing cause from excerpt: %q", ex)
+		}
+	})
 }
 
 func BenchmarkAnalyzeLogs_1000LinesJSON(b *testing.B) {
