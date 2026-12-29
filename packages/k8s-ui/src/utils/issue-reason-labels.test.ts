@@ -6,7 +6,7 @@ describe('issueReasonLabel', () => {
     expect(issueReasonLabel('AutoSyncBlockedEmpty')).toBe('Auto-sync blocked')
     expect(issueReasonLabel('OperationFailed')).toBe('Operation failed')
     expect(issueReasonLabel('HealthDegraded')).toBe('Health degraded')
-    expect(issueReasonLabel('HealthMissing')).toBe('Health missing')
+    expect(issueReasonLabel('HealthMissing')).toBe('Managed resources missing')
     expect(issueReasonLabel('OutOfSyncManual')).toBe('Out of sync (manual)')
     expect(issueReasonLabel('GitOpsControllerStalled')).toBe('GitOps controller stalled')
     expect(issueReasonLabel('GitOpsComparisonsStale')).toBe('GitOps comparisons stale')

@@ -136,7 +136,7 @@ func ParseArgoOperationError(msg string) ParsedFailure {
 		out.ActionPrimary = emptyRenderActionPrimary
 		out.ActionSecondaryTitle = "If removing all managed resources is intended"
 		out.ActionSecondary = []string{
-			"To remove this Application: if generated, remove it from the ApplicationSet generator first (otherwise it will be recreated) and delete it if the ApplicationSet sync policy keeps it; otherwise delete the Application directly. Cleanup follows your cascade/resources finalizer choice and Delete=false / Delete=confirm, not Prune options.",
+			"To remove this Application: if generated, remove it from the ApplicationSet generator first (otherwise it will be recreated). For a surviving generated child or a plain Application, choose whether managed resources should be deleted or retained, then delete the Application explicitly with the intended cascade choice. Cleanup follows your cascade/resources finalizer choice and Delete=false / Delete=confirm, not Prune options.",
 			"To keep an empty Application: set syncPolicy.automated.allowEmpty: true on the Application or its ApplicationSet template. This disables the empty-render guard for all future syncs.",
 		}
 		out.Action = out.ActionPrimary + " " + strings.Join(out.ActionSecondary, " ")
@@ -330,7 +330,7 @@ func ArgoConditionGuidance(condType, appName string, messages []string) ParsedFa
 // the current render, so the advice asks for a successful comparison first.
 func ArgoSyncHazardAction(prunesEverything, comparisonFailed bool, sharedResourceMessages []string) string {
 	if prunesEverything && comparisonFailed {
-		return "Argo CD marked every listed resource for pruning, but the latest comparison may be incomplete — the resource list may be stale or partial. Check comparison status and refresh before syncing; if pruning is still proposed on a fresh render, a sync with Prune enabled could delete them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."
+		return "Argo CD marked every listed resource for pruning, but the latest comparison may be incomplete — the resource list may be stale or partial. Resolve any comparison issue and confirm a clean refresh before syncing; if pruning is still proposed on a fresh render, a sync with Prune enabled could delete them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."
 	}
 	if prunesEverything {
 		return emptyRenderActionPrimary
@@ -359,7 +359,7 @@ func sharedResourceAdvice(owner string) ParsedFailure {
 			"Confirm live auto-sync is off on " + owner + " (ApplicationSet sync policies can block template updates), then finish or terminate any active or retrying operation and confirm none remains (disabling auto-sync does not stop a running sync).",
 			"Confirm neither " + owner + " nor the resource is being deleted (if deletion has started, stop and recover).",
 			"Sync this Application, then confirm the live resource's tracking metadata names this Application and its UID is unchanged. If tracking did not move, the UID changed, or the resource is deleting, was deleted, or was replaced, stop and recover.",
-			"Remove the resource from the source of " + owner + ", then restore the previous auto-sync settings on " + owner + ".",
+			"Remove the resource from the source of " + owner + ", then restore the previous auto-sync settings on " + owner + " (including its ApplicationSet template or Git, if changed).",
 		},
 	}
 	out.Action = out.ActionPrimary + " " + out.ActionSecondaryTitle + ": " + strings.Join(out.ActionSecondary, " ")

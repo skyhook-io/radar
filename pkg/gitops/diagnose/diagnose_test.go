@@ -423,8 +423,8 @@ func TestEmptyAutoSyncAdviceOrderAndSafety(t *testing.T) {
 	source := strings.Index(action, "source path")
 	generator := strings.Index(action, "remove it from the ApplicationSet generator")
 	recreation := strings.Index(action, "otherwise it will be recreated")
-	survivor := strings.Index(action, "delete it if the ApplicationSet sync policy keeps it")
-	removal := strings.Index(action, "delete the Application directly")
+	survivor := strings.Index(action, "surviving generated child")
+	removal := strings.Index(action, "delete the Application explicitly with the intended cascade choice")
 	allow := strings.Index(action, "allowEmpty: true")
 	if source < 0 || generator <= source || recreation <= generator || survivor <= recreation || removal <= survivor || allow <= removal {
 		t.Fatalf("expected source checks, generator removal and recreation warning, surviving child deletion, plain Application deletion, then allowEmpty: %s", action)
@@ -557,7 +557,7 @@ func TestArgoSyncHazardAction(t *testing.T) {
 		contains string
 	}{
 		{"plain drift", false, false, nil, ""},
-		{"comparison error", true, true, nil, "Argo CD marked every listed resource for pruning, but the latest comparison may be incomplete — the resource list may be stale or partial. Check comparison status and refresh before syncing; if pruning is still proposed on a fresh render, a sync with Prune enabled could delete them"},
+		{"comparison error", true, true, nil, "Argo CD marked every listed resource for pruning, but the latest comparison may be incomplete — the resource list may be stale or partial. Resolve any comparison issue and confirm a clean refresh before syncing; if pruning is still proposed on a fresh render, a sync with Prune enabled could delete them"},
 		{"empty render", true, false, nil, emptyRenderActionPrimary},
 		{"empty render outranks shared", true, false, shared, emptyRenderActionPrimary},
 		{"shared", false, false, shared, "also tracked by Application live-shared-a"},

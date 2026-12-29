@@ -16,7 +16,7 @@ export const ISSUE_REASON_LABELS: Record<string, string> = {
   PossibleCause: 'Possible cause',
   OperationFailed: 'Operation failed',
   HealthDegraded: 'Health degraded',
-  HealthMissing: 'Health missing',
+  HealthMissing: 'Managed resources missing',
   OutOfSyncManual: 'Out of sync (manual)',
   GitOpsControllerStalled: 'GitOps controller stalled',
   GitOpsComparisonsStale: 'GitOps comparisons stale',
