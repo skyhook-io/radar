@@ -4544,6 +4544,8 @@ export function ResourcesView({
   } | null>(null)
   const [bulkForceDelete, setBulkForceDelete] = useState(false)
   const [bulkScaleReplicas, setBulkScaleReplicas] = useState(0)
+  // The confirmations act on the live selection, so no table key may change it behind them.
+  const bulkDialogOpen = showBulkDeleteConfirm || showBulkRestartConfirm || showBulkScaleDialog || bulkReviewedDraft != null
 
   const clearBulkSelection = useCallback(() => {
     setCheckedResources(new Set())
@@ -5420,7 +5422,7 @@ export function ResourcesView({
         else searchInputRef.current?.blur()
       },
     },
-  ] as KeyboardShortcut[]).map((sc) => ({ ...sc, enabled: tableActive && !kindsDrawerOpen && (sc.enabled ?? true) })))
+  ] as KeyboardShortcut[]).map((sc) => ({ ...sc, enabled: tableActive && !kindsDrawerOpen && !bulkDialogOpen && (sc.enabled ?? true) })))
 
   // Refs for accessing filteredResources inside shortcuts (computed later in component)
   const filteredResourceCountRef = useRef(0)
@@ -8135,9 +8137,9 @@ export function ResourcesView({
                         checked={allVisibleChecked}
                         ref={(el) => { if (el) el.indeterminate = checkedItems.length > 0 && checkedItems.length < filteredResources.length }}
                         onChange={toggleCheckAll}
-                        aria-label={checkedItems.length > 0 ? 'Deselect all' : 'Select all'}
+                        aria-label={allVisibleChecked ? 'Deselect all' : 'Select all'}
                         className={clsx('block mx-auto w-3.5 h-3.5 rounded border-theme-border accent-skyhook-500 cursor-pointer transition-opacity', checkboxesOnHover && HOVER_CHECKBOX_CLASS, checkboxesOnHover && 'group-hover/head:opacity-100')}
-                        title={checkedItems.length > 0 ? 'Deselect all' : 'Select all'}
+                        title={allVisibleChecked ? 'Deselect all' : 'Select all'}
                       />
                     </th>
                   )}
@@ -8247,8 +8249,11 @@ export function ResourcesView({
                         {/* Column filter dropdown */}
                         {filterCol && isFilterOpen && (() => {
                           const values = filterCol.values
-                          const filtered = columnFilterSearch
-                            ? values.filter(v => v.value.toLowerCase().includes(columnFilterSearch.toLowerCase()))
+                          const query = columnFilterSearch.toLowerCase()
+                          const isExact = (v: { value: string }) => Number(v.value.toLowerCase() === query)
+                          // An exact match leads, or many longer values that contain it could push it past the page.
+                          const filtered = query
+                            ? values.filter(v => v.value.toLowerCase().includes(query)).sort((a, b) => isExact(b) - isExact(a))
                             : values
                           // A picked value past the page stays listed, so it can be unpicked here.
                           const listed = filtered.filter(({ value }, i) => i < COLUMN_FILTER_MENU_LIMIT || activeFilterValues.includes(value))
@@ -8619,8 +8624,8 @@ function rowHighlightClass(
     return 'group-hover/row:bg-theme-surface/50'
   }
   if (isSelected) return 'selection-strong group-hover/row:bg-skyhook-500/30'
-  if (isChecked) return 'selection group-hover/row:bg-skyhook-500/20'
   if (isHighlighted) return 'selection selection-ring'
+  if (isChecked) return 'selection group-hover/row:bg-skyhook-500/20'
   return 'group-hover/row:bg-theme-surface/50'
 }
 

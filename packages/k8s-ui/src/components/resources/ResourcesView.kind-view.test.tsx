@@ -278,6 +278,59 @@ it('selects the highlighted row from the keyboard', () => {
   expect(host.textContent).not.toContain('1 selected')
 })
 
+const named = (name: string) => ({ ...pod, metadata: { ...pod.metadata, name, uid: `${name}-uid` } })
+
+it('labels the header checkbox by what a click does', () => {
+  const { render } = renderBulkTable()
+  render(pods, [named('one'), named('two')])
+  act(() => required<HTMLInputElement>('input[aria-label="Select one"]').click())
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  expect(host.textContent).toContain('2 selected')
+  act(() => required<HTMLInputElement>('input[title="Deselect all"]').click())
+  expect(host.textContent).not.toContain('selected')
+})
+
+it('marks the highlighted row when it is already selected', () => {
+  const { render } = renderBulkTable()
+  render(pods, [named('one'), named('two')])
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  key('j')
+  const cell = (name: string) => required(`input[aria-label="Select ${name}"]`).closest('td')!
+  expect(cell('one').className).toContain('selection-ring')
+  expect(cell('two').className).not.toContain('selection-ring')
+})
+
+it('does not change the selection from the keyboard behind an open confirmation', () => {
+  const { render, remove } = renderBulkTable()
+  render(pods, [named('one'), named('two')])
+  act(() => required<HTMLInputElement>('input[aria-label="Select one"]').click())
+  key('j'); key('j')
+  clickButton('Delete')
+  const dialog = required<HTMLElement>('[role="dialog"]', document)
+  act(() => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true })) })
+  expect(dialog.textContent).toContain('Delete 1 Pod?')
+  clickButton('Delete 1 resource', dialog)
+  expect(remove.mock.calls[0][0].map(item => item.name)).toEqual(['one'])
+  key('x')
+  expect(host.textContent).toContain('2 selected')
+})
+
+it('lists an exact filter match first, however many longer values contain it', () => {
+  const { render } = renderBulkTable()
+  const onNode = (nodeName: string, i: number) => ({ ...pod, metadata: { ...pod.metadata, name: `${nodeName}-${i}`, uid: `${nodeName}-${i}` }, spec: { ...pod.spec, nodeName } })
+  const busy = Array.from({ length: 101 }, (_, i) => `pool-${i}`).flatMap(node => [onNode(node, 0), onNode(node, 1)])
+  render(pods, [...busy, onNode('pool', 0)])
+  act(() => required<HTMLButtonElement>('button[aria-label="Filter by Node"]').click())
+  const search = required<HTMLInputElement>('input[placeholder="Search 102 values"]')
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'pool')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const listed = [...host.querySelectorAll('button span[title^="pool"]')].map(value => value.textContent)
+  expect(listed).toHaveLength(100)
+  expect(listed[0]).toBe('pool')
+})
+
 it('leaves x to the page where rows cannot be selected', () => {
   const claimsX = () => {
     const event = new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true })
@@ -455,7 +508,7 @@ it('preserves rows selected after a bulk delete was submitted', () => {
   clickButton('Delete 1 resource', required<HTMLElement>('[role="dialog"]', document))
   const other = { ...pod, metadata: { ...pod.metadata, name: 'remaining', uid: 'remaining-id' } }
   render(pods, [pod, other])
-  act(() => required<HTMLInputElement>('input[title="Deselect all"]').click())
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
   expect(host.textContent).toContain('2 selected')
   act(() => remove.mock.calls[0]?.[1]?.onSuccess?.())
   expect(host.textContent).toContain('1 selected')
