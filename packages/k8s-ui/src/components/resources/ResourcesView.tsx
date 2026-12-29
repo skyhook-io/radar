@@ -648,7 +648,7 @@ const DEFAULT_COLUMNS: Column[] = [
 
 const GATEWAY_ROUTE_STATUS_TOOLTIP = 'Controller acceptance and reference status; open the route for rejection reasons.'
 const ACCESS_MODES_TOOLTIP = 'RWO: one node, ROX: read-only many, RWX: read-write many, RWOP: one pod.'
-const SVELTOS_CLUSTERS_TOOLTIP = 'Matching clusters Sveltos last recorded (dash if none or not yet evaluated).'
+const SVELTOS_CLUSTERS_TOOLTIP = 'Last recorded matching cluster count (dash means no count was reported).'
 const KYVERNO_SUBJECT_TOOLTIP = "Resource named in the report's scope, when provided."
 const KYVERNO_POLICY_ACTION_TOOLTIP = 'Enforce can block admission; Audit reports; Background only and Inactive skip admission.'
 const KYVERNO_RULE_TYPES_TOOLTIP = 'Rule kinds declared by this policy.'
@@ -1042,7 +1042,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   ],
   persistentvolumes: [
     { key: 'name', label: 'Name' },
-    { key: 'status', label: 'Status', width: 'w-24', tooltip: "Volume phase; Released volumes keep prior data and won't re-bind until reclaimed." },
+    { key: 'status', label: 'Status', width: 'w-24', tooltip: 'Released volumes await reclamation and will not re-bind (check Reclaim for data deletion).' },
     { key: 'capacity', label: 'Capacity', width: 'w-24' },
     { key: 'accessModes', label: 'Access', width: 'w-20', tooltip: ACCESS_MODES_TOOLTIP },
     { key: 'reclaimPolicy', label: 'Reclaim', width: 'w-20', tooltip: 'On claim deletion, Delete removes the volume and its data; Retain keeps both.' },
@@ -2387,7 +2387,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
     { key: 'status', label: 'Status', width: 'w-32' },
     { key: 'store', label: 'Store', width: 'w-36' },
-    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'Push interval (0 = no periodic pushes; source Secret changes need a manual sync).' },
+    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'Push interval (0 disables periodic pushes; PushSecret edits or manual sync still run).' },
     { key: 'lastSync', label: 'Last Sync', width: 'w-28' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -3111,7 +3111,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-36 shrink-0' },
     { key: 'fqdn', label: 'FQDN', width: 'min-w-44', tooltip: 'Virtual-host FQDN (dash is normal for included child proxies).' },
     { key: 'routes', label: 'Routes', width: 'w-20 shrink-0' },
-    { key: 'includes', label: 'Includes', width: 'w-24 shrink-0', tooltip: "Directly included child HTTPProxies contributing routes to this proxy." },
+    { key: 'includes', label: 'Includes', width: 'w-24 shrink-0', tooltip: 'Direct child HTTPProxy references declared by this proxy.' },
     { key: 'tls', label: 'TLS', width: 'w-14 shrink-0' },
     { key: 'status', label: 'Status', width: 'w-28 shrink-0', tooltip: "Contour proxy status (Orphaned = not included by any root proxy)." },
     { key: 'age', label: 'Age', width: 'w-24 shrink-0' },
