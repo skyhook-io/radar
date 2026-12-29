@@ -437,7 +437,7 @@ var CheckRegistry = map[string]CheckMeta{
 		ID:          checkCNPGNoDeclarativeBackup,
 		Title:       "PostgreSQL cluster has no declarative backup schedule",
 		Category:    CategoryReliability,
-		Description: "No ScheduledBackup targets this CloudNativePG cluster, so no backup schedule is declared in the cluster. Backups may still run on demand or via an external scheduler.",
+		Description: "No ScheduledBackup targets this CloudNativePG cluster. Backups may still run on demand or via another scheduler.",
 		Remediation: "Create a ScheduledBackup in the same namespace referencing spec.cluster.name with the matching method (barmanObjectStore, volumeSnapshot, or plugin with spec.pluginConfiguration.name set to the configured backup plugin). CNPG uses six-field cron expressions with leading seconds.",
 		References:  []Reference{refCNPGBackup},
 	},
@@ -472,7 +472,7 @@ var CheckRegistry = map[string]CheckMeta{
 		Title:       "PostgreSQL cluster uses the deprecated in-tree Barman backup",
 		Category:    CategoryReliability,
 		Description: "This CloudNativePG cluster uses spec.backup.barmanObjectStore, which CNPG deprecated in 1.26 and plans to remove in favor of the barman-cloud plugin. Migrate before upgrading to a CNPG release that removes it.",
-		Remediation: "Create an ObjectStore from barmanObjectStore, moving any spec.backup.retentionPolicy to ObjectStore.spec.retentionPolicy. In a single Cluster update, remove spec.backup.barmanObjectStore and spec.backup.retentionPolicy and add or update the barman-cloud plugin with parameters.barmanObjectName and isWALArchiver: true (CNPG rejects an archiver plugin alongside barmanObjectStore). Finally, switch any existing in-tree ScheduledBackups to method: plugin with pluginConfiguration.name: barman-cloud.cloudnative-pg.io.",
+		Remediation: "Create an ObjectStore from barmanObjectStore, moving any spec.backup.retentionPolicy to ObjectStore.spec.retentionPolicy and any custom serverName to the plugin's parameters.serverName. In a single Cluster update, remove spec.backup.barmanObjectStore and spec.backup.retentionPolicy and add or update the barman-cloud plugin with parameters.barmanObjectName and isWALArchiver: true (CNPG rejects an archiver plugin alongside barmanObjectStore). Finally, switch any existing in-tree ScheduledBackups to method: plugin with pluginConfiguration.name: barman-cloud.cloudnative-pg.io.",
 		References:  []Reference{refCNPGBarmanPlugin, refCNPGBackup},
 	},
 

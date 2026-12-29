@@ -86,12 +86,12 @@ func checkCNPGDeclarativeBackup(tr *evalTracker, input *CheckInput) []Finding {
 }
 
 func cnpgNoScheduleMessage(d cnpg.BackupDeclaration) string {
-	const base = "No ScheduledBackup targets this PostgreSQL cluster (on-demand or external backups may still exist)."
+	const base = "No ScheduledBackup targets this PostgreSQL cluster (backups may still run on demand or via another scheduler)."
 	switch {
 	case hasBarmanPlugin(d):
-		return base + " Add a ScheduledBackup with spec.method: plugin and spec.pluginConfiguration.name set for barman-cloud."
+		return base + " Add a ScheduledBackup with spec.method: plugin and spec.pluginConfiguration.name: barman-cloud.cloudnative-pg.io."
 	case d.InTreeDestination != "":
-		return base + " spec.backup.barmanObjectStore is configured, but nothing schedules it."
+		return base + " spec.backup.barmanObjectStore is configured, with no ScheduledBackup targeting it."
 	default:
 		return base
 	}
