@@ -123,7 +123,7 @@ func GetWorkloadSelector(cache *ResourceCache, kind, namespace, name string) (*m
 		return job.Spec.Selector, nil
 
 	case "workflow", "workflows":
-		if _, err := cache.GetDynamicWithGroup(WithConnection(context.Background(), cache.connection()), "Workflow", namespace, name, "argoproj.io"); err != nil {
+		if _, err := cache.GetDynamicWithGroupCached(WithConnection(context.Background(), cache.connection()), "Workflow", namespace, name, "argoproj.io"); err != nil {
 			return nil, fmt.Errorf("workflow %s/%s: %w", namespace, name, err)
 		}
 		return &metav1.LabelSelector{

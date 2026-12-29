@@ -64,13 +64,13 @@ func (f *fakeProvider) WatchedDynamic() []schema.GroupVersionResource {
 	}
 	return out
 }
-func (f *fakeProvider) ListDynamic(gvr schema.GroupVersionResource, _ string) ([]*unstructured.Unstructured, error) {
+func (f *fakeProvider) ListDynamicReadOnly(gvr schema.GroupVersionResource, _ string) ([]*unstructured.Unstructured, error) {
 	if err := f.listErr[gvr]; err != nil {
 		return nil, err
 	}
 	return f.dynamic[gvr], nil
 }
-func (f *fakeProvider) ListDynamicAllNamespaces(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
+func (f *fakeProvider) ListDynamicAllNamespacesReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
 	return f.dynamic[gvr], nil
 }
 func (f *fakeProvider) KindForGVR(gvr schema.GroupVersionResource) string {
@@ -2608,20 +2608,20 @@ type countingProvider struct {
 	listCalls map[schema.GroupVersionResource]int
 }
 
-func (c *countingProvider) ListDynamic(gvr schema.GroupVersionResource, ns string) ([]*unstructured.Unstructured, error) {
+func (c *countingProvider) ListDynamicReadOnly(gvr schema.GroupVersionResource, ns string) ([]*unstructured.Unstructured, error) {
 	if c.listCalls == nil {
 		c.listCalls = map[schema.GroupVersionResource]int{}
 	}
 	c.listCalls[gvr]++
-	return c.fakeProvider.ListDynamic(gvr, ns)
+	return c.fakeProvider.ListDynamicReadOnly(gvr, ns)
 }
 
-func (c *countingProvider) ListDynamicAllNamespaces(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
+func (c *countingProvider) ListDynamicAllNamespacesReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
 	if c.listCalls == nil {
 		c.listCalls = map[schema.GroupVersionResource]int{}
 	}
 	c.listCalls[gvr]++
-	return c.fakeProvider.ListDynamicAllNamespaces(gvr)
+	return c.fakeProvider.ListDynamicAllNamespacesReadOnly(gvr)
 }
 
 // TestDetectGenericCRDIssues_SkipsListWhenKindFiltered pins the

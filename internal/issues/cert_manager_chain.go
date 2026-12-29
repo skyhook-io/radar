@@ -103,7 +103,7 @@ func (c *certManagerChain) read(read EvidenceRead, kind string) chainListing {
 	if sp, ok := c.p.(dynamicSyncProvider); ok {
 		synced = sp.DynamicNamespaceSynced(gvr, read.Namespace)
 	}
-	items, err := c.p.ListDynamic(gvr, read.Namespace)
+	items, err := c.p.ListDynamicReadOnly(gvr, read.Namespace)
 	if err != nil || !synced {
 		return chainListing{gap: chainUnread}
 	}

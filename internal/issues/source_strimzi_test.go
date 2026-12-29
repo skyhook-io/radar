@@ -153,7 +153,7 @@ func TestStrimziConnectorCompositionRouting(t *testing.T) {
 
 type strimziScopedProvider struct{ *fakeProvider }
 
-func (p strimziScopedProvider) ListDynamic(gvr schema.GroupVersionResource, ns string) ([]*unstructured.Unstructured, error) {
+func (p strimziScopedProvider) ListDynamicReadOnly(gvr schema.GroupVersionResource, ns string) ([]*unstructured.Unstructured, error) {
 	var out []*unstructured.Unstructured
 	for _, u := range p.dynamic[gvr] {
 		if u.GetNamespace() == ns {
