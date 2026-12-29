@@ -1244,7 +1244,7 @@ func TestDetectArgoAppProblems_ManualDriftAdviceRespectsSyncHazards(t *testing.T
 		{"shared resources", "also tracked by Application payments", func(app *unstructured.Unstructured) {
 			_ = unstructured.SetNestedSlice(app.Object, []any{map[string]any{"type": "SharedResourceWarning", "message": "Deployment/web is part of applications argocd/billing and payments"}}, "status", "conditions")
 		}},
-		{"empty render", "Argo CD marked every listed resource for pruning, so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation.", func(app *unstructured.Unstructured) {
+		{"empty render", "Argo CD marked every listed resource for pruning (usually because the source rendered none of them), so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation.", func(app *unstructured.Unstructured) {
 			_ = unstructured.SetNestedSlice(app.Object, argoPrunedResources(), "status", "resources")
 		}},
 	} {
@@ -1318,7 +1318,7 @@ func TestDetectArgoAppProblems_SyncHazardDisarmsRetryAdvice(t *testing.T) {
 		want            string
 	}{
 		{"failed namespace sync, then an empty render", `namespaces "demo" not found`, true,
-			[]any{map[string]any{"type": "SyncError", "message": "Skipping sync attempt to [new]: auto-sync will wipe out all resources"}}, "Argo CD marked every listed resource for pruning, so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."},
+			[]any{map[string]any{"type": "SyncError", "message": "Skipping sync attempt to [new]: auto-sync will wipe out all resources"}}, "Argo CD marked every listed resource for pruning (usually because the source rendered none of them), so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."},
 		{"failed namespace sync with shared resources", `namespaces "demo" not found`, false, []any{shared}, "also tracked by Application payments"},
 		{"failed-attempt condition carrying the namespace fix, shared", "", false,
 			[]any{map[string]any{"type": "SyncError", "message": `Failed sync attempt to x: namespaces "demo" not found`}, shared}, "also tracked by Application payments"},
@@ -1371,7 +1371,7 @@ func TestDetectArgoAppProblems_EmptyGuardWithFailedComparisonKeepsHazardInAction
 	_ = unstructured.SetNestedField(app.Object, true, "spec", "syncPolicy", "automated", "prune")
 	_ = unstructured.SetNestedSlice(app.Object, argoPrunedResources(), "status", "resources")
 	d, ok := findDetectionReason(detectArgoAppProblems([]*unstructured.Unstructured{app}, nil, time.Now()), "AutoSyncBlockedEmpty")
-	if !ok || !strings.Contains(d.Hazard, "comparison error is present") || !strings.Contains(d.Action, d.Hazard) {
+	if !ok || !strings.Contains(d.Hazard, "latest comparison may be incomplete") || !strings.Contains(d.Action, d.Hazard) {
 		t.Fatalf("complete action lost the failed-comparison hazard: %+v", d)
 	}
 }

@@ -849,9 +849,11 @@ function Diagnosis({
   const nextStepAttribution = attributionOn === 'nextStep' ? source?.attribution : null;
 
   // The reason code rides the eyebrow whenever the prose above it isn't the
-  // detector's own — true for a parsed cause and for a host's alike, since in
-  // both cases the greppable token is otherwise nowhere on an open row.
-  const reasonEyebrow = (issue.cause || sourceCause) && issue.reason ? `· ${issue.reason}` : null;
+  // detector's own — true for a parsed cause, a host's, or a humanized label,
+  // since in those cases the greppable token is otherwise nowhere on an open row.
+  const reasonLabel = issue.reason ? issueReasonLabel(issue.reason) : undefined;
+  const reasonHumanized = Boolean(issue.reason && reasonLabel && reasonLabel !== issue.reason);
+  const reasonEyebrow = (issue.cause || sourceCause || reasonHumanized) && issue.reason ? `· ${issue.reason}` : null;
   const causeLabelExtra =
     reasonEyebrow || causeAttribution ? (
       <>
@@ -887,7 +889,7 @@ function Diagnosis({
           <p className="text-sm leading-relaxed text-theme-text-primary">{issue.cause}</p>
         ) : (
           <p className="text-sm leading-relaxed text-theme-text-primary">
-            <span className="font-medium">{issue.reason}</span>
+            <span title={reasonHumanized ? issue.reason : undefined} className="font-medium">{reasonLabel}</span>
             {headline ? <span className="text-theme-text-secondary"> — {headline}</span> : null}
           </p>
         )}

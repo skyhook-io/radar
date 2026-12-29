@@ -112,7 +112,7 @@ const failedSync: GitOpsIssue = {
 }
 const causeAdvice = 'so Argo creates it on sync'
 const emptyRenderHazard = 'The render includes none of the resources this Application manages. A sync with Prune enabled could delete all of them. Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation. Pruning a rendered Namespace deletes its contents, regardless of their Prune options. Check the source path, targetRevision, Helm values, and Kustomize or directory include/exclude settings first.'
-const emptyRenderReference = 'See the empty-render guard below before syncing.'
+const emptyRenderReference = 'See “Auto-sync blocked” below before syncing.'
 
 describe('GitOpsIssuesBand failure card', () => {
   it('shows the failure’s next step after its cause', () => {

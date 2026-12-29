@@ -388,7 +388,7 @@ func TestParseArgoOperationError_EmptyAutoSync(t *testing.T) {
 	if got.Reason != ReasonAutoSyncBlockedEmpty || got.Summary != "Auto-sync blocked to prevent deleting managed resources" || strings.Contains(got.Summary, "abc123") {
 		t.Fatalf("summary must lead with the meaning: %+v", got)
 	}
-	if !strings.HasPrefix(got.ActionPrimary, "Argo CD marked every listed resource for pruning, so a sync with Prune enabled could delete all of them") {
+	if !strings.HasPrefix(got.ActionPrimary, "Argo CD marked every listed resource for pruning (usually because the source rendered none of them), so a sync with Prune enabled could delete all of them") {
 		t.Fatalf("ActionPrimary must explain why and lead with deletion risk: %q", got.ActionPrimary)
 	}
 	if !strings.Contains(got.Action, "Check the source path, targetRevision, Helm values") {
@@ -429,7 +429,7 @@ func TestEmptyAutoSyncAdviceOrderAndSafety(t *testing.T) {
 	if source < 0 || generator <= source || recreation <= generator || survivor <= recreation || removal <= survivor || allow <= removal {
 		t.Fatalf("expected source checks, generator removal and recreation warning, surviving child deletion, plain Application deletion, then allowEmpty: %s", action)
 	}
-	for _, required := range []string{"Argo CD marked every listed resource for pruning, so a sync with Prune enabled could delete all of them", "Prune=false blocks direct Argo pruning", "Prune=confirm requires confirmation", "pruning a rendered Namespace deletes its contents, regardless of their Prune options", "Delete=false / Delete=confirm, not Prune options", "targetRevision", "Helm values", "include/exclude", "resources finalizer", "remove it from the ApplicationSet generator", "all future syncs", "To keep an empty Application"} {
+	for _, required := range []string{"Argo CD marked every listed resource for pruning (usually because the source rendered none of them), so a sync with Prune enabled could delete all of them", "Prune=false blocks direct Argo pruning", "Prune=confirm requires confirmation", "pruning a rendered Namespace deletes its contents, regardless of their Prune options", "Delete=false / Delete=confirm, not Prune options", "targetRevision", "Helm values", "include/exclude", "resources finalizer", "remove it from the ApplicationSet generator", "all future syncs", "To keep an empty Application"} {
 		if !strings.Contains(action, required) {
 			t.Errorf("missing %q: %s", required, action)
 		}
@@ -472,7 +472,7 @@ func TestSharedResourceWarningAction(t *testing.T) {
 		"To leave it with Application live-shared-a, remove it from this Application's source.",
 		"Check this Application's sync options for FailOnSharedResource=true",
 		"Note the resource's live UID first.",
-		"Note the current auto-sync settings on Application live-shared-a (including prune and self-heal), then disable auto-sync if it is on.",
+		"Note the current auto-sync settings on Application live-shared-a (including prune and self-heal), then disable auto-sync if it is on. Do not sync Application live-shared-a manually during the move.",
 	} {
 		if !strings.Contains(one, want) {
 			t.Fatalf("ownership advice missing %q: %q", want, one)
@@ -484,17 +484,16 @@ func TestSharedResourceWarningAction(t *testing.T) {
 		"Note the resource's live UID first",
 		"Note the current auto-sync settings on Application live-shared-a (including prune and self-heal)",
 		"disable auto-sync if it is on",
+		"Do not sync Application live-shared-a manually during the move.",
 		"template or Git too",
-		"do not sync it manually during the move",
 		"Confirm live auto-sync is off on Application live-shared-a",
 		"finish or terminate any active or retrying operation and confirm none remains",
 		"disabling auto-sync does not stop a running sync",
 		"Confirm neither Application live-shared-a nor the resource is being deleted",
 		"if deletion has started, stop and recover",
 		"Sync this Application",
-		"tracking metadata names this Application",
-		"its UID is unchanged",
-		"not deleting, deleted, or replaced",
+		"tracking metadata names this Application and its UID is unchanged",
+		"If tracking did not move, the UID changed, or the resource is deleting, was deleted, or was replaced, stop and recover.",
 		"Remove the resource from the source of Application live-shared-a",
 		"restore the previous auto-sync settings on Application live-shared-a",
 	} {
@@ -558,7 +557,7 @@ func TestArgoSyncHazardAction(t *testing.T) {
 		contains string
 	}{
 		{"plain drift", false, false, nil, ""},
-		{"comparison error", true, true, nil, "Argo CD marked every listed resource for pruning, and a comparison error is present — the resource list may be stale or partial. Fix the comparison error and refresh before syncing: if every listed resource is still marked for pruning, a sync with Prune enabled could delete all of them"},
+		{"comparison error", true, true, nil, "Argo CD marked every listed resource for pruning, but the latest comparison may be incomplete — the resource list may be stale or partial. Check comparison status and refresh before syncing; if pruning is still proposed on a fresh render, a sync with Prune enabled could delete them"},
 		{"empty render", true, false, nil, emptyRenderActionPrimary},
 		{"empty render outranks shared", true, false, shared, emptyRenderActionPrimary},
 		{"shared", false, false, shared, "also tracked by Application live-shared-a"},

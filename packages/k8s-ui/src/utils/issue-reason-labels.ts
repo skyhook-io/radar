@@ -14,6 +14,14 @@ export const ISSUE_REASON_LABELS: Record<string, string> = {
   RollbackRevisionMismatch: 'Rollback revision mismatch',
   DegradedResources: 'Degraded resources',
   PossibleCause: 'Possible cause',
+  OperationFailed: 'Operation failed',
+  HealthDegraded: 'Health degraded',
+  HealthMissing: 'Health missing',
+  OutOfSyncManual: 'Out of sync (manual)',
+  GitOpsControllerStalled: 'GitOps controller stalled',
+  GitOpsComparisonsStale: 'GitOps comparisons stale',
+  ComparisonStale: 'Comparison stale',
+  ReconciliationFailed: 'Reconciliation failed',
   // Argo CD conditions
   ComparisonError: 'Comparison error',
   InvalidSpecError: 'Invalid spec',
@@ -37,5 +45,5 @@ export const ISSUE_REASON_LABELS: Record<string, string> = {
 }
 
 export function issueReasonLabel(reason: string): string {
-  return ISSUE_REASON_LABELS[reason] ?? reason
+  return Object.hasOwn(ISSUE_REASON_LABELS, reason) ? ISSUE_REASON_LABELS[reason]! : reason
 }

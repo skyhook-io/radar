@@ -2386,7 +2386,7 @@ func TestBuildIssuesArgoDriftAdviceRespectsSyncHazards(t *testing.T) {
 	}{
 		{"manual, shared", "ManualDrift", "also tracked by Application payments", nil, map[string]any{"conditions": shared}},
 		{"self-heal off, shared", "SelfHealDisabled", "also tracked by Application payments", map[string]any{"prune": true}, map[string]any{"conditions": shared}},
-		{"manual, empty render", "ManualDrift", "Argo CD marked every listed resource for pruning, so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation.", nil, map[string]any{"resources": prunedResources()}},
+		{"manual, empty render", "ManualDrift", "Argo CD marked every listed resource for pruning (usually because the source rendered none of them), so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation.", nil, map[string]any{"resources": prunedResources()}},
 		{"manual, plain drift", "ManualDrift", "before deciding whether to sync", nil, map[string]any{}},
 	} {
 		status := map[string]any{"sync": map[string]any{"status": "OutOfSync"}}
@@ -2525,11 +2525,11 @@ func TestBuildIssuesArgoSyncHazardDisarmsRetryAdvice(t *testing.T) {
 			"sync": map[string]any{"status": "OutOfSync"}, "resources": prunedResources(),
 			"operationState": map[string]any{"phase": "Failed", "message": `namespaces "demo" not found`},
 			"conditions":     []any{guard},
-		}, "Argo CD marked every listed resource for pruning, so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."},
+		}, "Argo CD marked every listed resource for pruning (usually because the source rendered none of them), so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."},
 		{"failed namespace sync, everything else extraneous", map[string]any{
 			"sync": map[string]any{"status": "Synced"}, "resources": prunedResources(),
 			"operationState": map[string]any{"phase": "Failed", "message": `namespaces "demo" not found`},
-		}, "Argo CD marked every listed resource for pruning, so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."},
+		}, "Argo CD marked every listed resource for pruning (usually because the source rendered none of them), so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."},
 		{"failed namespace sync with shared resources", map[string]any{
 			"sync":           map[string]any{"status": "OutOfSync"},
 			"operationState": map[string]any{"phase": "Failed", "message": `namespaces "demo" not found`},

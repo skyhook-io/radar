@@ -223,5 +223,17 @@ describe('GitOps reason labels on IssuesView rows', () => {
 
     await act(async () => root.render(<IssueRow issue={issue} open={true} onToggle={() => {}} />))
     expect(element.textContent).toContain('· AutoSyncBlockedEmpty')
+
+    // Expanded row without a parsed cause still humanizes the reason in the body
+    // and surfaces the greppable raw token in the eyebrow.
+    await act(async () => root.render(
+      <IssueRow
+        issue={{ ...issue, reason: 'SharedResourceWarning', cause: undefined, message: '1 resource is also tracked' }}
+        open={true}
+        onToggle={() => {}}
+      />,
+    ))
+    expect(element.textContent).toContain('· SharedResourceWarning')
+    expect(element.textContent).toContain('Shared resource — 1 resource is also tracked')
   })
 })
