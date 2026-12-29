@@ -390,13 +390,31 @@ export function CNPGClusterBackupFacts({ row, onNavigate }: { row: CNPGFleetRow;
         </FactRow>
         <FactRow label="Restore validation">
           {p.restoreValidation.restoredInto ? (
-            <RefLink refTo={{ kind: 'Cluster', group: CNPG_GROUP, ...p.restoreValidation.restoredInto }} onNavigate={onNavigate}>
-              {p.restoreValidation.text}
-            </RefLink>
+            <div>
+              <Tooltip
+                content={[
+                  p.restoreValidation.at ? new Date(p.restoreValidation.at).toUTCString() : null,
+                  p.restoreValidation.detail,
+                ].filter(Boolean).join(' · ') || undefined}
+                position="top"
+              >
+                <RefLink refTo={{ kind: 'Cluster', group: CNPG_GROUP, ...p.restoreValidation.restoredInto }} onNavigate={onNavigate}>
+                  {p.restoreValidation.text}
+                </RefLink>
+              </Tooltip>
+            </div>
           ) : (
             <FactValue fact={p.restoreValidation} />
           )}
-          <FactSource fact={p.restoreValidation} />
+          {p.restoreValidation.detail ? (
+            <div>
+              <Tooltip content={p.restoreValidation.detail} position="top">
+                <FactSource fact={p.restoreValidation} />
+              </Tooltip>
+            </div>
+          ) : (
+            <FactSource fact={p.restoreValidation} />
+          )}
         </FactRow>
       </FactGrid>
 
