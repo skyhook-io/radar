@@ -163,10 +163,10 @@ func (t serviceProxyTransport) Do(ctx context.Context, method, path string, para
 	}
 	if resp.StatusCode != http.StatusOK {
 		httpErr := &prom.HTTPError{StatusCode: resp.StatusCode, URL: t.Address() + path, Body: data}
-		if resp.StatusCode == http.StatusForbidden && requestMethod == http.MethodGet {
-			return nil, fmt.Errorf("%w: GET %s: %v", ErrServiceProxyForbidden, path, httpErr)
-		}
 		if resp.StatusCode == http.StatusForbidden && isKubernetesStatus(data) {
+			if requestMethod == http.MethodGet {
+				return nil, fmt.Errorf("%w: GET %s: %v", ErrServiceProxyForbidden, path, httpErr)
+			}
 			t.proxy.createDenied.Store(true)
 		}
 		return nil, httpErr

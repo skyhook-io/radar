@@ -154,6 +154,31 @@ func TestServiceProxyForbiddenGETNamesMissingPermission(t *testing.T) {
 	}
 }
 
+func TestServiceProxyBackendForbiddenGETIsNotAPermissionError(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "rules are blocked by policy", http.StatusForbidden)
+	}))
+	defer api.Close()
+
+	proxy, err := newServiceProxyClient(&rest.Config{Host: api.URL, BearerToken: "kube-token"}, serviceProxyTarget{
+		namespace: "monitoring", name: "prometheus", port: 9090,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = proxy.transport(nil, 2*time.Second, 0).Do(context.Background(), http.MethodGet, "/api/v1/rules", nil)
+	if errors.Is(err, ErrServiceProxyForbidden) {
+		t.Fatalf("GET rules error = %v, want no services/proxy advice for a backend refusal", err)
+	}
+	var httpErr *prom.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusForbidden || !strings.Contains(err.Error(), "rules are blocked by policy") {
+		t.Fatalf("GET rules error = %v, want the backend's own 403", err)
+	}
+	if isNoResponseError(err) {
+		t.Fatal("a refused GET is an answer and must not trigger rediscovery")
+	}
+}
+
 func TestServiceProxyRefusesRedirectOutsideProxyPath(t *testing.T) {
 	var mu sync.Mutex
 	var paths []string
