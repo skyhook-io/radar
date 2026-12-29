@@ -1,3 +1,4 @@
+import { RegisteredCluster } from '../../shared/RegisteredCluster'
 import { DryRunOverview, PreviewDetails } from './SveltosDryRun'
 import { SveltosContents, sourceField } from './SveltosContents'
 import { controllerText, fluxChart, fluxKinds, isClusterTemplate } from '../../gitops/sveltos-source'
@@ -38,13 +39,19 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
     const dry = spec.clusterProfileSpec?.syncMode === 'DryRun'
     const type = report ? metadata.labels?.['projectsveltos.io/cluster-type'] : spec.clusterType
     const clusterKind = type === 'Sveltos' ? 'SveltosCluster' : type === 'Capi' ? 'Cluster' : undefined
+    const registration = clusterKind && spec.clusterNamespace && spec.clusterName
+      ? { kind: clusterKind, group: clusterKind === 'Cluster' ? 'cluster.x-k8s.io' : SVELTOS_CLUSTER_GROUP, namespace: spec.clusterNamespace, name: spec.clusterName }
+      : undefined
     const target = [spec.clusterNamespace, spec.clusterName].filter(Boolean).join('/')
     return <>
       <Section title={report ? "Dry run" : "Delivery"} icon={Layers}>
         <PropertyList>
           <Property label="Profile" value={owner ? <ResourceLink kind={owner.kind} name={owner.name} namespace={owner.kind === 'Profile' ? metadata.namespace : ''} group={SVELTOS_CONFIG_GROUP} label={`${owner.kind} ${owner.name}`} onNavigate={onNavigate} /> : 'Not reported'} />
-          <Property label="Cluster" value={clusterKind && spec.clusterNamespace && spec.clusterName
-            ? <ResourceLink kind={clusterKind} group={clusterKind === 'Cluster' ? 'cluster.x-k8s.io' : SVELTOS_CLUSTER_GROUP} namespace={spec.clusterNamespace} name={spec.clusterName} label={target} onNavigate={onNavigate} />
+          <Property label="Cluster" value={registration
+            ? <span className="inline-flex flex-wrap items-center gap-2">
+                <ResourceLink {...registration} label={target} onNavigate={onNavigate} />
+                <RegisteredCluster registration={registration} />
+              </span>
             : target || 'Not reported'} />
           {report ? <Property label="Result" value={dryRun(data).result} /> : <>
             <Property label="Sync mode" value={syncModeLabel(spec.clusterProfileSpec?.syncMode)} />
@@ -73,6 +80,9 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
     return <>
       <Section title="Cluster registration" icon={Server}>
         <PropertyList>
+          <RegisteredCluster label="Managed cluster" registration={{
+            kind: 'SveltosCluster', group: SVELTOS_CLUSTER_GROUP, namespace: metadata.namespace, name: metadata.name,
+          }} />
           {status.ready != null && <Property label="Ready" value={status.ready ? 'Yes' : 'No'} />}
           {status.connectionStatus && <Property label="Controller status" value={status.connectionStatus} />}
           {status.failureMessage && <Property label="Last failure" value={controllerText(status.failureMessage)} />}
@@ -222,6 +232,7 @@ function ResultRows({ data, rows, entries, onNavigate, plans }: SveltosProps & {
         {state && <Badge colorClass={HEALTH_BADGE_COLORS[sveltosLevel(state)]}>{state}</Badge>}
         <Badge kind={kind}>{kind}</Badge>
         <ResourceLink className="min-w-0 text-left" {...target} label={[namespace, name].filter(Boolean).join('/')} onNavigate={onNavigate} />
+        {state && !reverse && <RegisteredCluster registration={target} />}
         {state && !reverse && data.spec?.syncMode === 'DryRun' && (row.preview ? row.preview.report : !row.outsideMatch) && <>· <ReportLink owner={{ kind: data.kind, name: data.metadata.name }}
           type={kind === 'Cluster' ? 'Capi' : 'Sveltos'} namespace={namespace} cluster={name} onNavigate={onNavigate} /></>}
         {clusterSummary && <>· <ResourceLink {...clusterSummary} label={clusterSummary.kind} title={clusterSummary.name} onNavigate={onNavigate} /></>}
