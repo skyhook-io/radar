@@ -43,6 +43,11 @@ export interface AgentsResponse {
   // CLIs detected and investigations still off, that variable is what's broken.
   // Absent on older servers and embed hosts.
   cliOverride?: boolean;
+  // sharedListener: investigations are off only because Radar listens beyond
+  // loopback; restarting it without --listen-address turns them on. False
+  // when anything else turns them off and for Radar Hub users. Absent on older
+  // servers and embed hosts.
+  sharedListener?: boolean;
   // Machine-scoped consent per disclosure surface, recorded server-side
   // (~/.radar) — one acknowledgment covers the web panel and the CLI.
   consented?: Record<string, boolean>;

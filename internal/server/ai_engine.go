@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"log"
+	"net/http"
 
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 
 	"github.com/skyhook-io/radar/internal/ai"
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 )
@@ -29,10 +31,52 @@ func (s *Server) aiRunManager() *ai.RunManager {
 // only works when MCP is mounted and unauthenticated. Under proxy/OIDC auth
 // (team and cloud deployments) the MCP requires identity headers a local CLI
 // can't supply, and investigations are the embedding host's job (e.g. Radar
-// Hub). An operator-managed shared installation is never a user's own machine.
+// Hub). An operator-managed shared installation is never a user's own machine,
+// and neither is one answering beyond loopback (see aiNetworkUnavailable).
 func (s *Server) aiDeploymentSupported() bool {
+	return s.aiLocalDeployment() && !s.sharedListener()
+}
+
+// aiLocalDeployment is aiDeploymentSupported without the listener rule: what
+// the operator can't change by restarting Radar on loopback.
+func (s *Server) aiLocalDeployment() bool {
 	return s.configManagement() != "operator" && !s.authConfig.Enabled() &&
 		s.mcpInvestigationHandler != nil && s.aiInvestigationRefs != nil
+}
+
+// aiOffForSharedListener reports whether restarting Radar on loopback is all
+// that stands between the user and an investigation. False for Radar Hub users,
+// who can't restart it, and where investigations are off anyway. A non-loopback
+// Host on a loopback listener needs no advice of its own: an auth-off Radar
+// refuses it for every route (protectUnauthenticatedHost).
+func (s *Server) aiOffForSharedListener(r *http.Request) bool {
+	return s.sharedListener() && s.aiLocalDeployment() &&
+		!cloud.IsAuthenticatedTunnelRequest(r.Context())
+}
+
+// aiNetworkUnavailable is the local terminal's network rule, applied to every
+// investigation endpoint. The agent CLI runs commands on this machine, so only
+// the machine's own user may start, steer or read an investigation: not a Radar
+// Hub user reaching this Radar through the tunnel, and not a network caller,
+// who sends no Origin for the same-origin guard to check.
+func (s *Server) aiNetworkUnavailable(r *http.Request) (int, string) {
+	if cloud.IsAuthenticatedTunnelRequest(r.Context()) {
+		return http.StatusForbidden, "AI investigations are unavailable over the Radar Hub tunnel"
+	}
+	if s.sharedListener() || !requestHostIsLoopback(r) {
+		return http.StatusForbidden, "AI investigations are only available over a loopback address"
+	}
+	return 0, ""
+}
+
+// aiNetworkAllowed writes the refusal and reports false when
+// aiNetworkUnavailable applies.
+func (s *Server) aiNetworkAllowed(w http.ResponseWriter, r *http.Request) bool {
+	if status, message := s.aiNetworkUnavailable(r); status != 0 {
+		s.writeError(w, status, message)
+		return false
+	}
+	return true
 }
 
 // refreshAIEngine brings the engine in line with the agent CLIs installed now:
