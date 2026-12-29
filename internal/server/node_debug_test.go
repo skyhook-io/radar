@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -22,14 +24,15 @@ func nodeDebugTestRouter(t *testing.T, s *Server, handler http.HandlerFunc) http
 	t.Helper()
 	api := httptest.NewServer(handler)
 	t.Cleanup(api.Close)
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: api.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
+	config := &rest.Config{Host: api.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.SetTestConfig(config)
+	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	previousClient := k8s.SetTestClient(client)
-	previousStatus := k8s.GetConnectionStatus()
+	k8s.SetTestClient(client)
 	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	t.Cleanup(func() { k8s.SetTestClient(previousClient); k8s.PublishTestConnectionStatus(previousStatus) })
 	router := chi.NewRouter()
 	router.Post("/nodes/{name}/debug", s.handleNodeDebug)
 	router.Delete("/nodes/{name}/debug", s.handleNodeDebugCleanup)
@@ -118,6 +121,71 @@ func TestCapabilitiesOfferNodeDebugOnlyWhereItCanRun(t *testing.T) {
 			}
 			if refused := caps.NodeDebug != nil && !*caps.NodeDebug; refused != tc.refused {
 				t.Fatalf("nodeDebug = %v, want refused %v", caps.NodeDebug, tc.refused)
+			}
+		})
+	}
+}
+
+func TestNodeDebugCloudOwner(t *testing.T) {
+	s := &Server{authConfig: auth.Config{Mode: "proxy"}}
+	for _, tc := range []struct {
+		name, mode        string
+		groups, hubGroups []string
+		allowed           bool
+	}{
+		{"owner", "true", []string{"radar:owner"}, nil, true},
+		{"member", "true", []string{"radar:member"}, nil, false},
+		{"viewer", "true", []string{"radar:viewer"}, nil, false},
+		{"missing role", "true", nil, nil, false},
+		{"user token owner", "true", []string{"developers"}, []string{"radar:owner"}, true},
+		{"user token member", "true", []string{"radar:owner"}, []string{"radar:member"}, false},
+		{"standalone matching group", "false", []string{"radar:member"}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RADAR_CLOUD_MODE", tc.mode)
+			user := &auth.User{Username: "tester", Groups: tc.groups, HubGroups: tc.hubGroups}
+			wantUser, wantBearer := user.Username, ""
+			if tc.hubGroups != nil {
+				previous := pkgauth.CurrentCredentialMode()
+				pkgauth.SetCredentialMode(pkgauth.CredentialsUserToken)
+				t.Cleanup(func() { pkgauth.SetCredentialMode(previous) })
+				user.Token = "test-token"
+				wantUser, wantBearer = "", "Bearer test-token"
+			}
+			ctx := auth.ContextWithUser(t.Context(), user)
+			creates := 0
+			router := nodeDebugTestRouter(t, s, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasPrefix(r.URL.Path, "/apis/authorization.k8s.io/") {
+					w.Write([]byte(`{"status":{"allowed":true}}`))
+					return
+				}
+				if r.Method == http.MethodPost {
+					creates++
+					if r.Header.Get("Impersonate-User") != wantUser || r.Header.Get("Authorization") != wantBearer {
+						t.Error("debug Pod creation did not use the caller's credentials")
+					}
+				}
+				json.NewEncoder(w).Encode(corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodRunning}})
+			})
+			response := httptest.NewRecorder()
+			s.handleCapabilities(response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/capabilities", nil))
+			var caps k8s.Capabilities
+			if err := json.Unmarshal(response.Body.Bytes(), &caps); err != nil {
+				t.Fatal(err)
+			}
+			if !caps.Exec || (caps.NodeDebug == nil || *caps.NodeDebug) != tc.allowed {
+				t.Fatalf("exec = %v, nodeDebug = %v, want exec and node debug allowed = %v", caps.Exec, caps.NodeDebug, tc.allowed)
+			}
+
+			create := httptest.NewRecorder()
+			router.ServeHTTP(create, httptest.NewRequestWithContext(ctx, http.MethodPost, "/nodes/node-a/debug", nil))
+			if tc.allowed {
+				if create.Code != http.StatusOK || creates != 1 {
+					t.Fatalf("create = %d %s, creates = %d", create.Code, create.Body, creates)
+				}
+			} else if create.Code != http.StatusForbidden || !strings.Contains(create.Body.String(), auth.ErrCodeCloudRoleInsufficient) || creates != 0 {
+				t.Fatalf("create = %d %s, creates = %d", create.Code, create.Body, creates)
 			}
 		})
 	}

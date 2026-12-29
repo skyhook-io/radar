@@ -758,7 +758,8 @@ func (s *Server) handleNodeDebug(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "node name is required")
 		return
 	}
-	if !s.requireSignInWhenShared(w, "Node debug", "") {
+	if !s.requireSignInWhenShared(w, "Node debug", "") ||
+		(cloudMode() && !s.requireCloudRole(w, r, auth.RoleOwner, "open a debug shell on a node")) {
 		auth.AuditLogAction(r, auth.AuditActionDetails{Action: "debug_node", Kind: "Node", Name: nodeName, Source: "ui", Outcome: "denied"})
 		return
 	}

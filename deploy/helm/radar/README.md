@@ -181,9 +181,10 @@ restrictions apply to every application there.
 - This also applies to background identities such as `radar:system`. Helm
   storage there is unchecked. Inventory can still show releases inferred from
   readable objects. Owners can still upgrade Radar through Radar Cloud.
-- This is a check inside Radar. Kubernetes RBAC, GitOps controllers, external
-  clients and privileged workloads in other namespaces (including node debug)
-  are unchanged. Enforce Pod Security at admission to restrict privileged Pods.
+- Only Cloud owners can open **Debug Shell** on a node, subject to Kubernetes permissions.
+  Namespace protection does not limit privileged workloads in other namespaces,
+  GitOps controllers or external clients. Enforce Pod Security at admission to
+  restrict privileged Pods.
 
 The rule takes effect when the upgraded agent starts, including after an
 image-only upgrade. Before upgrading, check for other workloads in the same
@@ -1109,7 +1110,7 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 | `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
 | `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. With `edit`, also changing the [kinds that can hold credentials](#kinds-that-can-hold-credentials), such as MetalLB BGPPeers. Off unless granted | Reads every Secret, and every object of those kinds, the person can read there |
 | `nodes` | Cordon, uncordon and drain. Cluster-wide: list no namespaces | Can disrupt the cluster |
-| `node-debug` | Node debug pods, which Radar creates in `default`. Cluster-wide: list no namespaces | Root on every node |
+| `node-debug` | Node debug pods in `default`. Radar Cloud also requires the owner role. Cluster-wide: list no namespaces | Root on every node |
 
 Helm install, upgrade, rollback and uninstall need `edit` and `secrets` in the same namespace: Helm stores releases in Secrets, so the chart adds create, update and delete on Secrets (`<release>-ceiling-helm`) where both meet. That can create Secrets of any type, including ServiceAccount token Secrets, which gives no more than `edit` already does. Charts that create ServiceAccounts or RBAC are refused: neither is in the catalogue. Destroying a CloudNativePG instance deletes or detaches its PVCs, so it needs `edit`. Port-forward stays off in constrained mode.
 

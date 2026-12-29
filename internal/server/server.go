@@ -1858,7 +1858,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.SubstrateLocalConnection = s.substrateLocal()
 	caps.AuthEnabled = s.authConfig.Enabled()
 	caps.ConfigManagement = s.configManagement()
-	if s.nodeDebugNeedsSignIn() {
+	if s.nodeDebugNeedsSignIn() || (cloudMode() && auth.CloudRoleFromContext(r.Context()) != auth.RoleOwner) {
 		caps.NodeDebug = new(bool)
 	}
 	status, _ := s.localTerminalUnavailable(r)

@@ -162,10 +162,9 @@ type Capabilities struct {
 	// Impersonation reports how Radar impersonates users; omitted when it
 	// doesn't impersonate (sign-in off, or user-token mode).
 	Impersonation *ImpersonationCapability `json:"impersonation,omitempty"`
-	// NodeDebug is whether the node terminal can run: Radar creates its debug
-	// pod in default and execs into it. Set under constrained impersonation, and
-	// false on a shared Radar without sign-in; absent otherwise, where the node
-	// terminal follows exec.
+	// NodeDebug overrides Exec for the node terminal. It is false for Cloud
+	// non-owners and shared installs without sign-in. Constrained impersonation
+	// checks the debug pod permissions in default separately.
 	NodeDebug *bool `json:"nodeDebug,omitempty"`
 	// Reasons says why each false capability above is false, keyed by its
 	// JSON name ("exec", "workloadWrites.deployments"). Constrained
