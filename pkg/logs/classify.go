@@ -133,7 +133,7 @@ var (
 	// substantive errors mentioning a signal alongside another cause are never
 	// misclassified as pure receipts.
 	teardownPrefixRe    = regexp.MustCompile(`^(?:[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\]\s]+:\d+\]\s*|(?:(?:\([^)]{1,128}\)|\[[^\]]{1,128}\])\s*)*(?:(?i:INFO|WARN|WARNING|ERROR)\b[:\s-]*)?)`)
-	pureTeardownBodyRe  = regexp.MustCompile(`(?i)^(?:(?:caught\s+(?:[a-z0-9_]+_)?sig(?:term|int)|received\s+(?:a\s+)?sig(?:term|int)|sig(?:term|int)\s+received|(?:worker(?:\s*\(pid:\s*\d+\))?|process(?:\s+\d+)?|server)\s+(?:was\s+sent|received|caught)\s+sig(?:term|int))(?:\s+signal)?(?:\s*\(\d+\))?|(?:received|got|handling|trapped)\s+(?:termination\s+)?signal[:\s]+(?:sig)?(?:term|int|terminated|interrupt|15|2)(?:\s*\([^)]{1,32}\))?)(?:[,;:\s]+(?:gracefully\s+)?(?:shutting down|exiting|stopping|terminating)(?:\s+(?:gracefully|server|worker|process|service|now))?)?$|^(?:gracefully\s+)?(?:exiting|terminating|shutting down|stopping)\s+(?:on|due to|after)\s+(?:signal\s+(?:sig)?(?:term|int|terminated|interrupt|15|2)|(?:sig)?(?:term|int|terminated|interrupt))$`)
+	pureTeardownBodyRe  = regexp.MustCompile(`(?i)^(?:(?:caught\s+(?:[a-z0-9_]+_)?sig(?:term|int)|received\s+(?:a\s+)?sig(?:term|int)|sig(?:term|int)\s+received|(?:worker(?:\s*\(pid:\s*\d+\))?|process(?:\s+\d+)?|server)\s+(?:was\s+sent|received|caught)\s+sig(?:term|int))(?:\s+signal)?(?:\s*\((?:sig)?(?:term|int|terminated|interrupt|15|2)\))?|(?:received|got|handling|trapped)\s+(?:termination\s+)?signal[:\s]+(?:sig)?(?:term|int|terminated|interrupt|15|2)(?:\s*\((?:sig)?(?:term|int|terminated|interrupt|15|2)\))?)(?:[,;:\s]+(?:gracefully\s+)?(?:shutting down|exiting|stopping|terminating)(?:\s+(?:gracefully|server|worker|process|service|now))?)?$|^(?:gracefully\s+)?(?:exiting|terminating|shutting down|stopping)\s+(?:on|due to|after)\s+(?:signal\s+(?:sig)?(?:term|int|terminated|interrupt|15|2)|(?:sig)?(?:term|int|terminated|interrupt))$`)
 	signalReceiptMsgRe  = regexp.MustCompile(`(?i)^(?:(?:received|got|caught|handling|trapped)\s+(?:termination\s+|shutdown\s+|os\s+)?signal|(?:gracefully\s+)?(?:shutting down|stopping|exiting|terminating)(?:\s+(?:on\s+signal|server|worker|process|service|application))?)$`)
 	genericAppExitMsgRe = regexp.MustCompile(`(?i)^(?:error running application|application stopped|module failed|service failed|component failed|context cancel(?:ed|led)|shutting down|stopping|exiting|terminated)$`)
 
@@ -231,9 +231,15 @@ func classifyLine(p parsedLine, inTrailingWindow bool) lineEvidence {
 	// and demote pure SIGTERM teardown receipts and generic app-exit / dependency
 	// cascade wrappers so earlier concrete causes win.
 	if ev.tier == tierError || ev.tier == tierWarn {
-		concreteOSAnchor := findConcreteOSAnchor(fields)
-		if concreteOSAnchor != "" && ev.anchor == "" {
-			ev.anchor = concreteOSAnchor
+		var concreteOSAnchor string
+		if ev.anchor == "" || !ev.dnsSymptom {
+			concreteOSAnchor = findConcreteOSAnchor(fields, p.structured.extraCause)
+			if concreteOSAnchor != "" && ev.anchor == "" {
+				ev.anchor = concreteOSAnchor
+			}
+		}
+		if ev.anchor == "" && p.structured.extraCause != "" {
+			ev.anchor = anchorForCascadeTail(p.structured.extraCause)
 		}
 		hasConcreteCause := concreteOSAnchor != "" || ev.dnsSymptom
 		if !hasConcreteCause && !ev.wrapper && isPureTeardownLine(p) {
@@ -550,28 +556,37 @@ func anchorFromSanitizedPattern(sub, san string, re *regexp.Regexp) string {
 	return anchorFromPattern(sub, re)
 }
 
-func findConcreteOSAnchor(fields []textField) string {
-	for _, f := range fields {
-		var matched string
-		forEachLiveSubline(f.text, func(sub string) {
-			if matched != "" {
-				return
-			}
-			san := maskSingleQuotedSQL(sanitizeForKeywordLevel(sub))
-			if benignOSContextPattern.MatchString(san) {
-				return
-			}
-			if osRescueAlwaysPattern.MatchString(san) {
-				matched = anchorFromSanitizedPattern(sub, san, osRescueAlwaysPattern)
-				return
-			}
-			if osRescueTrailingPattern.MatchString(san) {
-				matched = anchorFromSanitizedPattern(sub, san, osRescueTrailingPattern)
-			}
-		})
+func findConcreteOSAnchorInText(text string) string {
+	var matched string
+	forEachLiveSubline(text, func(sub string) {
 		if matched != "" {
+			return
+		}
+		san := maskSingleQuotedSQL(sanitizeForKeywordLevel(sub))
+		if osRescueAlwaysPattern.MatchString(san) {
+			if !benignOSContextPattern.MatchString(san) {
+				matched = anchorFromSanitizedPattern(sub, san, osRescueAlwaysPattern)
+			}
+			return
+		}
+		if osRescueTrailingPattern.MatchString(san) && !benignOSContextPattern.MatchString(san) {
+			matched = anchorFromSanitizedPattern(sub, san, osRescueTrailingPattern)
+		}
+	})
+	return matched
+}
+
+func findConcreteOSAnchor(fields []textField, extraCause string) string {
+	for _, f := range fields {
+		if f.role == fieldStack && isGoStackLinesOnly(f.text) {
+			continue
+		}
+		if matched := findConcreteOSAnchorInText(f.text); matched != "" {
 			return matched
 		}
+	}
+	if extraCause != "" {
+		return findConcreteOSAnchorInText(extraCause)
 	}
 	return ""
 }
@@ -604,7 +619,7 @@ func isPureTeardownText(text string) bool {
 func hasExtraStructuredCause(p parsedLine) bool {
 	return p.structured.hasUnparsedErr ||
 		p.structured.hasExtraCause ||
-		p.structured.stack != "" ||
+		(p.structured.stack != "" && !isGoStackLinesOnly(p.structured.stack)) ||
 		(p.structured.signal != "" && !isGracefulSignalToken(p.structured.signal))
 }
 
@@ -613,8 +628,10 @@ func isPureTeardownLine(p parsedLine) bool {
 		if hasExtraStructuredCause(p) {
 			return false
 		}
-		// Any substantive non-teardown error field prevents demotion.
-		if p.structured.err != "" && !isPureTeardownText(p.structured.err) && !isGenericExitBanner(p.structured.err) {
+		// Any substantive non-teardown error field prevents demotion (including
+		// generic failure banners like "exiting with code 1" or "worker failed to boot",
+		// which stay rankWrapper rather than dropping below WARN to rankTeardown).
+		if p.structured.err != "" && !isPureTeardownText(p.structured.err) && !signalReceiptMsgRe.MatchString(strings.Trim(strings.TrimSpace(stripDedupSuffix(p.structured.err)), ".!:; ")) {
 			return false
 		}
 		msg := strings.Trim(strings.TrimSpace(stripDedupSuffix(p.structured.msg)), ".!:; ")
@@ -622,13 +639,13 @@ func isPureTeardownLine(p parsedLine) bool {
 			if !isGracefulSignalToken(p.structured.signal) {
 				return false
 			}
-			return msg == "" || isPureTeardownText(msg) || signalReceiptMsgRe.MatchString(msg) || isGenericExitBanner(msg)
+			return msg == "" || isPureTeardownText(msg) || signalReceiptMsgRe.MatchString(msg)
 		}
 		if p.structured.msg != "" && isPureTeardownText(p.structured.msg) {
 			return true
 		}
 		if p.structured.err != "" && isPureTeardownText(p.structured.err) &&
-			(msg == "" || signalReceiptMsgRe.MatchString(msg) || isGenericAppExitMsg(msg)) {
+			(msg == "" || signalReceiptMsgRe.MatchString(msg)) {
 			return true
 		}
 		return false
@@ -753,7 +770,8 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 		if isFailedServicesStackOnly(fullErr) && isGenericAppExitMsg(p.structured.msg) {
 			return true, false, ""
 		}
-		if (strings.EqualFold(fullErr, "context canceled") || strings.EqualFold(fullErr, "context cancelled")) && isGenericAppExitMsg(p.structured.msg) {
+		normErr := normalizeCascadeTail(fullErr)
+		if (strings.EqualFold(normErr, "context canceled") || strings.EqualFold(normErr, "context cancelled")) && isGenericAppExitMsg(p.structured.msg) {
 			return true, false, ""
 		}
 		if (p.structured.msg != "" || p.structured.err != "") &&

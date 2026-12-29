@@ -1046,6 +1046,45 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 		if excerpt := CrashExcerptWithAnchor(gotOS.CrashLine, gotOS.CrashAnchor, 180); !strings.Contains(excerpt, "connection refused") {
 			t.Fatalf("sanitized OS anchor dropped connection refused from excerpt: %q (anchor=%q)", excerpt, gotOS.CrashAnchor)
 		}
+
+		// Top-level error.message alias must not shadow nested fields.err fatal exceptions.
+		rawAliasPrecedence := `{"level":"error","error.message":"startup aborted","fields":{"err":"RuntimeError: NCCL timeout"}}`
+		if got := AnalyzeLogs(rawAliasPrecedence); got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "RuntimeError: NCCL timeout") {
+			t.Fatalf("error.message alias shadowed nested fields.err: [%s] %q", got.CrashLineKind, got.CrashLine)
+		}
+
+		// Zap-style Go stacktrace field does not disable failed-services / SIGTERM demotion,
+		// and wrapped dskit context canceled without "depends on" yields to earlier concrete error.
+		rawZapStack := strings.Join([]string{
+			`level=error msg="blocks storage unavailable: dial tcp 10.0.0.1:9000: connect: connection refused"`,
+			`level=error msg="module failed" module=memberlist-kv err="starting module memberlist-kv: invalid service state: Failed, expected: Running, failure: context canceled"`,
+			`{"level":"error","msg":"error running application","err":"failed services","stacktrace":"main.main\n\t/app/main.go:42","signal":0}`,
+		}, "\n")
+		if got := AnalyzeLogs(rawZapStack); !strings.Contains(got.CrashLine, "connection refused") {
+			t.Fatalf("zap stacktrace / wrapped dskit context canceled / signal:0 hid concrete error: %q", got.CrashLine)
+		}
+
+		// Long JSON record protected by reason preserves reason in bounded excerpt,
+		// parenthetical error prose on signal 15 is not demoted, and failure exit banners
+		// with SIGTERM stay above WARN.
+		rawReasonAnchor := `{"level":"error","msg":"received SIGTERM","padding":"` + strings.Repeat("x", 260) + `","reason":"permission denied opening /var/lib/data"}`
+		gotReason := AnalyzeLogs(rawReasonAnchor)
+		if excerpt := CrashExcerptWithAnchor(gotReason.CrashLine, gotReason.CrashAnchor, 180); !strings.Contains(excerpt, "permission denied") {
+			t.Fatalf("bounded excerpt dropped reason anchor: %q (anchor=%q)", excerpt, gotReason.CrashAnchor)
+		}
+
+		for _, line := range []string{
+			`ERROR: received signal 15 (WAL checksum mismatch)`,
+			`{"level":"error","msg":"worker failed to boot","signal":"SIGTERM"}`,
+		} {
+			raw := strings.Join([]string{
+				`level=warn msg="earlier advisory warning"`,
+				line,
+			}, "\n")
+			if got := AnalyzeLogs(raw); strings.Contains(got.CrashLine, "earlier advisory warning") {
+				t.Fatalf("substantive error/failure banner was wrongly demoted below WARN: %q", got.CrashLine)
+			}
+		}
 	})
 }
 

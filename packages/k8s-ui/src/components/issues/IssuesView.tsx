@@ -777,6 +777,7 @@ function Diagnosis({
   const exitCodeAlreadyInProse =
     loopExitCode !== undefined &&
     !source?.cause &&
+    issue.reason === 'CrashLoopBackOff' &&
     causeMentionsExitCode(issue.cause, loopExitCode);
   // When restart_loop is present, keep restart count, reason, and exit code
   // paired from the same looping container rather than mixing pod-wide counts
