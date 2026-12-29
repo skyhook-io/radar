@@ -48,15 +48,6 @@ describe('Sveltos resource details', () => {
     expect(html).toContain('fast')
   })
 
-  it('qualifies the usual version source only on Sveltos registrations', () => {
-    const labels = { 'projectsveltos.io/k8s-version': 'v1.32.0' }
-    const facts = { state: '', classification: { ownersIncomplete: true } }
-    const data = { apiVersion: lib + '/v1beta1', kind: 'SveltosCluster', metadata: { ...metadata, labels }, status: {} }
-    expect(render('sveltosclusters', data, facts)).toContain('Usually set by the Sveltos cluster manager')
-    const capi = { ...data, kind: 'Cluster', apiVersion: 'cluster.x-k8s.io/v1beta2', spec: {} }
-    expect(render('clusters', capi, facts)).not.toContain('Sveltos cluster manager')
-  })
-
   it('flags a silent script result without claiming the rule excluded the cluster', () => {
     const data = { apiVersion: lib + '/v1beta1', kind: 'Classifier', metadata,
       spec: { deployedResourceConstraint: { resourceSelectors: [{ kind: 'Namespace', version: 'v1', evaluate: 'return missing.field' }] } } }
@@ -518,8 +509,8 @@ describe('Sveltos resource details', () => {
   })
 
   it('keeps the recorded selection when the cluster cannot be inspected', () => {
-    const data = { apiVersion: lib + '/v1beta1', kind: 'ClusterSet', metadata, spec: { maxReplicas: 1 } }
-    const facts = { state: '', selection: { selected: 1, clustersIncomplete: true, profiles: [], clusters: [
+    const data = { apiVersion: lib + '/v1beta1', kind: 'ClusterSet', metadata, spec: { maxReplicas: 1 }, status: { selectedClusterRefs: [{ kind: 'Cluster', namespace: 'hidden', name: 'blue' }] } }
+    const facts = { state: '', selection: { clustersIncomplete: true, profiles: [], clusters: [
       { cluster: { namespace: 'hidden', kind: 'Cluster', name: 'blue', group: 'cluster.x-k8s.io' }, state: 'Selected', reason: '' },
     ] } }
     const html = render('clustersets', data, facts)
@@ -543,7 +534,7 @@ describe('Sveltos resource details', () => {
       status: { selectedClusterRefs: [{ name: 'east-1' }] },
     }
     expect(getResourceStatus('sets', data)?.text).toBe('Limit now zero')
-    const html = render('sets', data, { state: '', selection: { selected: 1,
+    const html = render('sets', data, { state: '', selection: {
       clusters: [{ cluster: { kind: 'SveltosCluster', name: 'east-1', namespace: 'fleet', group: lib }, state: 'Selected', reason: 'Listed by name.' }],
       profiles: [{ kind: 'Profile', name: 'apps', group: config, namespace: 'fleet' }],
     } })

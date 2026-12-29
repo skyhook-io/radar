@@ -1192,9 +1192,8 @@ Only readable profiles and classifiers contribute their own details. Counts mark
 Resource details include `sveltos.classification.labels` on a cluster,
 `sveltos.classification.clusters` on a classifier and `sveltos.selection` on a set.
 Classifier list responses include `sveltosClassifications` keyed by object UID.
-Radar shows up to 200 clusters, 200 profiles or 200 label keys, plus up to
-500 competing requests or label details. Omitted counts distinguish these
-limits from incomplete reads.
+Radar shows up to 200 clusters, 200 profiles or 200 label keys. Omitted counts
+distinguish these limits from incomplete reads.
 
 With normal signed-in impersonation, your Kubernetes identity needs `get` and
 `patch` on `profiles.config.projectsveltos.io` in its namespace or on

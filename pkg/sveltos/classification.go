@@ -28,16 +28,14 @@ type ClusterResult struct {
 	Reason         string          `json:"reason,omitempty"`
 	VerifiedLabels int             `json:"verifiedLabels,omitempty"`
 	Labels         []ReportedLabel `json:"labels,omitempty"`
-	OmittedLabels  int             `json:"omittedLabels,omitempty"`
 }
 
 type ClusterLabel struct {
-	Key             string          `json:"key"`
-	Current         *string         `json:"current,omitempty"`
-	Owner           *resourceid.Ref `json:"owner,omitempty"`
-	Expected        *string         `json:"expected,omitempty"`
-	Requests        []LabelRequest  `json:"requests,omitempty"`
-	OmittedRequests int             `json:"omittedRequests,omitempty"`
+	Key      string          `json:"key"`
+	Current  *string         `json:"current,omitempty"`
+	Owner    *resourceid.Ref `json:"owner,omitempty"`
+	Expected *string         `json:"expected,omitempty"`
+	Requests []LabelRequest  `json:"requests,omitempty"`
 }
 
 type LabelRequest struct {
@@ -367,14 +365,8 @@ func Classify(page *unstructured.Unstructured, reports []*unstructured.Unstructu
 		out.OmittedLabels = len(out.Labels) - detailLimit
 		out.Labels = out.Labels[:detailLimit]
 	}
-	remaining := 500
 	for _, row := range out.Labels {
 		slices.SortFunc(row.Requests, func(a, b LabelRequest) int { return compareClusters(a.Classifier, b.Classifier) })
-		if len(row.Requests) > remaining {
-			row.OmittedRequests = len(row.Requests) - remaining
-			row.Requests = row.Requests[:remaining]
-		}
-		remaining -= len(row.Requests)
 	}
 	slices.SortFunc(out.Clusters, func(a, b ClusterResult) int {
 		return cmp.Or(cmp.Compare(a.priority(), b.priority()), compareClusters(a.Cluster, b.Cluster))
@@ -383,15 +375,9 @@ func Classify(page *unstructured.Unstructured, reports []*unstructured.Unstructu
 		out.OmittedClusters = len(out.Clusters) - detailLimit
 		out.Clusters = out.Clusters[:detailLimit]
 	}
-	remaining = 500
 	for i := range out.Clusters {
 		row := &out.Clusters[i]
 		row.Labels = slices.DeleteFunc(row.Labels, func(l ReportedLabel) bool { return l.State == "Managed" || l.State == "Unchecked" })
-		if len(row.Labels) > remaining {
-			row.OmittedLabels = len(row.Labels) - remaining
-			row.Labels = row.Labels[:remaining]
-		}
-		remaining -= len(row.Labels)
 	}
 	return out
 }
@@ -410,8 +396,6 @@ func CountClassifications(pages, reports []*unstructured.Unstructured, clusters 
 		requested[objectRef(page)] = classifierLabels(page)
 		out[page.GetName()] = &ClassifierCounts{Incomplete: partial, Failed: classifierFailure(page) != ""}
 	}
-	type key struct{ source, cluster resourceid.Ref }
-	matched, problems := map[key]bool{}, map[key]bool{}
 	for _, report := range reports {
 		ref, source := summaryCluster(report), reportSource(report)
 		count := out[source.Name]
@@ -426,14 +410,11 @@ func CountClassifications(pages, reports []*unstructured.Unstructured, clusters 
 		if row.Unchecked {
 			count.Incomplete = true
 		}
-		id := key{source, ref}
-		if row.matches && !matched[id] {
+		if row.matches {
 			count.Matched++
-			matched[id] = true
 		}
-		if row.problem() && !problems[id] {
+		if row.problem() {
 			count.Problems++
-			problems[id] = true
 		}
 	}
 	return out

@@ -9,7 +9,6 @@ import (
 )
 
 type Selection struct {
-	Selected           int              `json:"selected"`
 	LimitReason        string           `json:"limitReason,omitempty"`
 	Blocker            string           `json:"blocker,omitempty"`
 	Clusters           []SelectionRow   `json:"clusters,omitempty"`
@@ -90,12 +89,12 @@ func (s setRules) selection(ref resourceid.Ref, c *unstructured.Unstructured, re
 
 func ExplainSelection(page *unstructured.Unstructured, clusters map[resourceid.Ref]*unstructured.Unstructured, profiles []*unstructured.Unstructured, read ReadCoverage, partial bool, profilesPartial bool) *Selection {
 	rules := parseSet(page).withCoverage(clusters, read)
-	out := &Selection{Selected: rules.selected, ClustersIncomplete: partial, ProfilesIncomplete: profilesPartial}
+	out := &Selection{ClustersIncomplete: partial, ProfilesIncomplete: profilesPartial}
 	if rules.blocker != "" {
 		out.Blocker = rules.blocker + " doesn’t exist. Sveltos can’t update the selection until you remove it from the list or register it."
 	} else if rules.limit == 0 {
 		out.LimitReason = "This set selects no clusters. Set maxReplicas above zero to start selection."
-	} else if int64(out.Selected) >= rules.limit {
+	} else if int64(rules.selected) >= rules.limit {
 		out.LimitReason = "The set has reached its cluster limit."
 	}
 	if rules.selected > len(rules.chosen) {

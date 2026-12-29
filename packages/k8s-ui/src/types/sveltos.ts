@@ -46,7 +46,6 @@ export interface SveltosResourceFacts {
       owner?: ResourceRef
       expected?: string
       requests?: { classifier: ResourceRef; value: string }[]
-      omittedRequests?: number
     }[]
     clusters?: {
       cluster: ResourceRef
@@ -55,7 +54,6 @@ export interface SveltosResourceFacts {
       state: string
       reason?: string
       labels?: { key: string; current?: string; requested?: string; state: string; holder?: ResourceRef }[]
-      omittedLabels?: number
     }[]
     reportsIncomplete?: boolean
     ownersIncomplete?: boolean
@@ -65,7 +63,6 @@ export interface SveltosResourceFacts {
     failure?: string
   }
   selection?: {
-    selected: number
     limitReason?: string
     blocker?: string
     clusters?: { cluster: ResourceRef; state: string; reason: string }[]

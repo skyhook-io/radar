@@ -54,7 +54,7 @@ export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
     return { text: state, level, color: HEALTH_BADGE_COLORS[level] }
   }
   if (data.kind === 'ClusterSet' || data.kind === 'Set') {
-    if (facts?.selection) text = `${facts.selection.selected}/${max ?? 0} selected`
+    if (facts?.selection) text = `${selected?.length ?? 0}/${max ?? 0} selected`
     else if (!max) text = selected?.length ? 'Limit now zero' : 'Selects no clusters'
     else if (Array.isArray(selected)) text = `${selected.length}/${max} selected`
   } else if (text === 'Active') {

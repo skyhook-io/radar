@@ -103,23 +103,16 @@ type setRules struct {
 // A label gap outweighs everything that can clear without editing the cluster or the profile.
 const labelGap = 3
 
-func (s setRules) exclusion(ref resourceid.Ref, c *unstructured.Unstructured) string {
-	if s.chosen.Has(ref) {
-		return ""
-	}
+func (s setRules) exclusion(c *unstructured.Unstructured) string {
 	switch {
-	case s.blocker != "" && s.considers(ref):
+	case s.blocker != "":
 		return "can’t update its selection until " + s.blocker + " is removed from the list or registered."
-	case !s.considers(ref):
-		return ""
 	case s.limit == 0:
 		return "selects no clusters because maxReplicas is 0 or missing."
-	case c != nil && connectionDown(c):
+	case connectionDown(c):
 		return "matches it, but skips it while its connection is down."
 	case int64(s.selected) >= s.limit:
 		return fmt.Sprintf("matches it, but is at its limit of %d.", s.limit)
-	case c == nil:
-		return ""
 	default:
 		return "hasn’t selected it."
 	}
@@ -135,7 +128,7 @@ func (s setRules) gaps(ref resourceid.Ref, c *unstructured.Unstructured) (gaps [
 	case s.invalid:
 		return []string{s.title + " has an invalid selector."}, math.MaxInt
 	case s.considers(ref):
-		return []string{s.title + " " + s.exclusion(ref, c)}, 1
+		return []string{s.title + " " + s.exclusion(c)}, 1
 	case len(s.reqs) == 0:
 		return []string{s.title + " doesn’t list this cluster."}, math.MaxInt
 	}

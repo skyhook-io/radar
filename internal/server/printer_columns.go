@@ -364,7 +364,6 @@ func (s *Server) writeResourceList(w http.ResponseWriter, r *http.Request, listC
 		}
 		applySummaryStrip(result)
 	}
-
 	if tableMode {
 		resp.Columns, resp.Cells = buildResourceTable(r.Context(), listCache, kind, group, coerceUnstructured(result))
 	}

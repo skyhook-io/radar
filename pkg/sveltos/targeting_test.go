@@ -421,7 +421,7 @@ func TestClassifierAttribution(t *testing.T) {
 	if !hidden.ClustersIncomplete || len(hidden.Clusters) != 1 || !hidden.Clusters[0].Unchecked || hidden.Clusters[0].Cluster.Name != "edge" || hidden.Clusters[0].Labels[0].Current != nil {
 		t.Fatalf("hidden cluster: %+v", hidden)
 	}
-	count := CountClassifications([]*unstructured.Unstructured{owner}, append(reports, report), clusters, true)["region"]
+	count := CountClassifications([]*unstructured.Unstructured{owner}, reports, clusters, true)["region"]
 	if count.Matched != 1 || count.Problems != 1 || !count.Incomplete {
 		t.Fatalf("counts: %+v", count)
 	}
@@ -509,17 +509,17 @@ func TestSveltosSelection(t *testing.T) {
 	}
 	page.Object["spec"].(map[string]any)["maxReplicas"] = int64(1)
 	out = ExplainSelection(page, clusters, nil, nil, false, true)
-	if !out.ProfilesIncomplete || out.Selected != 1 || out.Clusters[0].State != "Selected" || !strings.Contains(out.LimitReason, "limit") || !strings.Contains(out.Clusters[2].Reason, "connection") {
+	if !out.ProfilesIncomplete || out.Clusters[0].State != "Selected" || !strings.Contains(out.LimitReason, "limit") || !strings.Contains(out.Clusters[2].Reason, "connection") {
 		t.Fatalf("limited: %+v", out)
 	}
 	delete(clusters, objectRef(a))
 	out = ExplainSelection(page, clusters, nil, nil, true, false)
-	if out.Selected != 1 || out.Blocker != "" || len(out.Clusters) != 3 || out.Clusters[0].Cluster.Name != "a" || !strings.Contains(out.LimitReason, "limit") {
+	if out.Blocker != "" || len(out.Clusters) != 3 || out.Clusters[0].Cluster.Name != "a" || !strings.Contains(out.LimitReason, "limit") {
 		t.Fatalf("unreadable: %+v", out)
 	}
 	read := ReadCoverage{"sveltosclusters": {"blue": true}}
 	out = ExplainSelection(page, clusters, nil, read, false, false)
-	if out.Blocker == "" || out.Selected != 1 || out.ClustersIncomplete {
+	if out.Blocker == "" || out.ClustersIncomplete {
 		t.Fatalf("deleted: %+v", out)
 	}
 }
@@ -530,7 +530,7 @@ func TestRepeatedSelectionUsesCapacity(t *testing.T) {
 	a := registeredCluster(t, "blue/a", `{"tier":"edge"}`, `{}`)
 	b := registeredCluster(t, "blue/b", `{"tier":"edge"}`, `{}`)
 	out := ExplainSelection(page, IndexObjects([]*unstructured.Unstructured{a, b}), nil, nil, false, false)
-	if out.Selected != 2 || len(out.Clusters) != 2 || !strings.Contains(out.LimitReason, "Repeated") || !strings.Contains(parseSet(page).exclusion(objectRef(b), b), "limit of 2") {
+	if len(out.Clusters) != 2 || !strings.Contains(out.LimitReason, "Repeated") || !strings.Contains(parseSet(page).exclusion(b), "limit of 2") {
 		t.Fatalf("duplicate selection: %+v", out)
 	}
 }

@@ -65,7 +65,7 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
   }
   if (!facts) return null
   if (data.kind === 'Cluster') return <>
-    <ClusterLabels data={data} facts={facts} onNavigate={onNavigate} />
+    <ClusterLabels facts={facts} onNavigate={onNavigate} />
     {facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} inventory={inventory} results={facts.results} onNavigate={onNavigate} />}
   </>
   if (data.kind === 'SveltosCluster') {
@@ -83,7 +83,7 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
           {spec.pullMode && <Property label="Last agent report" value={<TimeValue timestamp={status.agentLastReportTime} fallback="Not reported" />} />}
         </PropertyList>
       </Section>
-      <ClusterLabels data={data} facts={facts} onNavigate={onNavigate} />
+      <ClusterLabels facts={facts} onNavigate={onNavigate} />
       {facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} inventory={inventory} results={facts.results} onNavigate={onNavigate} />}
     </>
   }

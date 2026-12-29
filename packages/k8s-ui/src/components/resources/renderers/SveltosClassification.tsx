@@ -37,7 +37,7 @@ export function SetDetails({ data, facts, onNavigate }: SveltosProps) {
   const { spec = {}, status = {}, metadata = {} } = data
   const selection = facts?.selection
   return <>
-    <Section title={selection ? `${selection.selected}/${spec.maxReplicas ?? 0} selected` : 'Clusters'} icon={Server}>
+    <Section title={selection ? `${status.selectedClusterRefs?.length ?? 0}/${spec.maxReplicas ?? 0} selected` : 'Clusters'} icon={Server}>
       <PropertyList>
         <Property label="Cluster selector" value={<LabelSelectorDisplay selector={spec.clusterSelector} emptyText="No label selector" />} />
         {!selection && <Property label="Cluster limit" value={spec.maxReplicas || '0 · selects no clusters'} />}
@@ -126,18 +126,13 @@ function Coverage({ facts }: Pick<SveltosProps, 'facts'>) {
   return missing.length ? <p className="text-sm text-theme-text-secondary">Radar couldn’t check all {new Intl.ListFormat('en', { type: 'disjunction' }).format(missing)}.</p> : null
 }
 
-export function ClusterLabels({ data, facts, onNavigate }: Pick<SveltosProps, 'facts' | 'onNavigate' | 'data'>) {
+export function ClusterLabels({ facts, onNavigate }: Pick<SveltosProps, 'facts' | 'onNavigate'>) {
   const result = facts?.classification
-  const versionKey = 'projectsveltos.io/k8s-version'
-  const version = data.kind === 'SveltosCluster' ? data.metadata?.labels?.[versionKey] : undefined
   const incomplete = result?.reportsIncomplete || result?.ownersIncomplete
-  if (!result || (version === undefined && !result.labels?.length && !incomplete)) return null
+  if (!result || (!result.labels?.length && !incomplete)) return null
   return <Section title="Labels from Sveltos" icon={Tags}>
     <Coverage facts={facts} />
-    {version !== undefined && !result.labels?.some(row => row.key === versionKey) && <p className="mb-2 text-sm [overflow-wrap:anywhere]">
-      <code className="text-xs">{versionKey}={version}</code> · Usually set by the Sveltos cluster manager
-    </p>}
-    <Rows rows={result.labels} omitted={result.omittedLabels} empty="" render={({ key, current, owner, expected, requests, omittedRequests }) =>
+    <Rows rows={result.labels} omitted={result.omittedLabels} empty="" render={({ key, current, owner, expected, requests }) =>
       <div key={key} className="space-y-1 py-2">
         <div><code className="text-xs">{key}{current === undefined ? ' (missing)' : '=' + (current || '""')}</code>
           {owner && <> · Managed by <Source target={owner} onNavigate={onNavigate} /></>}</div>
@@ -145,7 +140,6 @@ export function ClusterLabels({ data, facts, onNavigate }: Pick<SveltosProps, 'f
         {requests?.map(({ classifier, value }) => <p key={classifier.kind + classifier.name} className="text-theme-text-secondary">
           {owner ? 'Also requested by' : 'Requested by'} <Source target={classifier} onNavigate={onNavigate} /> as <code>{value || '""'}</code>
         </p>)}
-        {!!omittedRequests && <p>{omittedRequests} more requests omitted</p>}
       </div>} />
   </Section>
 }
@@ -173,7 +167,7 @@ export function ClassifierDetails({ data, facts, onNavigate }: SveltosProps) {
         {scripted && (!!result.omittedClusters || clusters?.some(r => r.state === 'No match reported')) &&
           <p className="text-theme-text-secondary">A script can fail silently. Check the Sveltos agent logs for unexpected results.</p>}
         <Rows rows={clusters} omitted={result.omittedClusters} empty={result.reportsIncomplete || result.failure ? '' : 'No clusters reported.'}
-          render={({ cluster, state, reason, labels, omittedLabels, unchecked, verifiedLabels }) =>
+          render={({ cluster, state, reason, labels, unchecked, verifiedLabels }) =>
             <div key={[cluster.kind, cluster.namespace, cluster.name].join('/')} className="space-y-1 py-2">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge severity={state === 'Failed' ? 'error' : state === 'Labeled' ? 'success'
@@ -191,7 +185,6 @@ export function ClassifierDetails({ data, facts, onNavigate }: SveltosProps) {
                   : label.state === 'No longer requested' ? ' is no longer requested.'
                   : <> {label.current === undefined ? 'is missing' : <>is <code>{label.current || '""'}</code></>}. Expected <code>{label.requested || '""'}</code>.</>}
               </p>)}
-              {!!omittedLabels && <p>{omittedLabels} more labels omitted</p>}
             </div>} />
       </div>
     </Section>}
