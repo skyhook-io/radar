@@ -32,10 +32,12 @@ describe('CNPGLogicalPathView', () => {
 
   it('keeps raw CRD host paths and pg_stat_subscription details out of inline copy and distinguishes undeclared/unset external clusters', () => {
     const declared = renderToStaticMarkup(<CNPGLogicalPathView path={path} />)
-    expect(declared).toContain('From external cluster upstream')
-    expect(declared).toContain('Apply errors and replication lag are not reported')
-    expect(declared).not.toContain('spec.externalClusters[')
-    expect(declared).not.toContain('pg_stat_subscription')
+    const host = document.createElement('div')
+    host.innerHTML = declared
+    expect(host.textContent).toContain('From external cluster upstream')
+    expect(host.textContent).toContain('Apply errors and replication lag are not reported')
+    expect(host.textContent).not.toContain('spec.externalClusters[')
+    expect(host.textContent).not.toContain('pg_stat_subscription')
 
     const undeclared = renderToStaticMarkup(
       <CNPGLogicalPathView path={{ ...path, externalCluster: { name: 'missing-ext', declared: false, subscriberVisible: true } }} />,
@@ -74,5 +76,19 @@ describe('CNPGLogicalPathView', () => {
 
     const missingTip = hoverText({ name: 'upstream', declared: false, subscriberVisible: true })
     expect(missingTip).toContain("not found in subscriber's spec.externalClusters")
+  })
+
+  it('makes detail tooltips keyboard-focusable with aria-description', () => {
+    const html = renderToStaticMarkup(
+      <CNPGLogicalPathView
+        path={{ ...path, failover: { text: 'Enabled', tone: 'healthy', source: 'Declared config', detail: 'From spec.replicationSlots.highAvailability' } }}
+        slot={{ text: 'active', tone: 'healthy', source: 'Publisher primary', detail: 'From /pg/status' }}
+      />,
+    )
+    expect(html).toContain('aria-description="Subscriber spec.externalClusters[upstream].connectionParameters.host"')
+    expect(html).toContain('aria-description="From /pg/status"')
+    expect(html).toContain('aria-description="From spec.replicationSlots.highAvailability"')
+    expect(html).toContain('aria-description="CloudNativePG&#x27;s default exporter does not query pg_stat_subscription"')
+    expect(html.match(/tabindex="0"/g)?.length).toBeGreaterThanOrEqual(4)
   })
 })

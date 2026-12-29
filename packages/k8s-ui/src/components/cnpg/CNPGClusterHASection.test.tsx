@@ -89,14 +89,18 @@ it('keeps each Job reason and scheduler disclosure inside its own block', () => 
   }
 })
 
-it('omits the raw status.certificates.expirations path from inline certificate rows', () => {
+it('omits the raw status.certificates.expirations path from inline certificate rows and exposes it via focusable tooltip', () => {
   const ha: CNPGClusterHA = {
     ...noInstances,
     certificates: [{ secret: 'pg-server', raw: '2026-12-31T00:00:00Z', expiresAt: '2026-12-31T00:00:00Z', renewal: 'operator' }],
   }
   const html = renderToStaticMarkup(<CNPGClusterHASection ha={ha} />)
   expect(html).toContain('pg-server')
-  expect(html).not.toContain('status.certificates.expirations')
+  expect(html).toContain('tabindex="0"')
+  expect(html).toContain('aria-description="From Cluster status.certificates.expirations"')
+  const host = document.createElement('div')
+  host.innerHTML = html
+  expect(host.textContent).not.toContain('status.certificates.expirations')
 })
 
 it('renders a focusable non-button info cue when disruption budget detail is present', () => {

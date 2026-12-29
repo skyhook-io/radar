@@ -797,9 +797,9 @@ function refText(ref: GitOpsInsightRef | undefined): string {
   return `${ref.kind} ${ref.name}`
 }
 
-function stripDuplicateReasonPrefix(label: string, message: string, stripBareSpace = false): string {
+function stripDuplicateReasonPrefix(label: string, message: string): string {
   if (message.startsWith(`${label}: `)) return message.slice(label.length + 2)
-  if (stripBareSpace && message.startsWith(`${label} `)) return message.slice(label.length + 1)
+  if (message.startsWith(`${label} `)) return message.slice(label.length + 1)
   return message
 }
 
@@ -831,7 +831,7 @@ function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues
     : null
   const localizedHeadline = localizeSyncWindowMessage(headline.reason, headline.message, syncWindowLocal)
   const headlineLabel = issueReasonLabel(headline.reason)
-  const headlineDisplayText = stripDuplicateReasonPrefix(headlineLabel, localizedHeadline.text, true)
+  const headlineDisplayText = stripDuplicateReasonPrefix(headlineLabel, localizedHeadline.text)
   const remaining = issues.length - 1
   const tone = severityTone(headline.severity)
   const headlineRef = headline.refs?.[0]

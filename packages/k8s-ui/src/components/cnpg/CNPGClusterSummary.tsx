@@ -377,7 +377,7 @@ export function CNPGClusterBackupFacts({ row, onNavigate }: { row: CNPGFleetRow;
           {p.recoveryWindow.from ? (
             <div>
               <span className={p.recoveryWindow.tone === 'degraded' ? toneTextClass('degraded') : undefined}>
-                from {new Date(p.recoveryWindow.from).toUTCString().replace(' GMT', ' UTC')} {p.recoveryWindow.tone === 'degraded' ? '· not advancing' : 'to the newest archived WAL'}
+                from {Number.isFinite(Date.parse(p.recoveryWindow.from)) ? new Date(p.recoveryWindow.from).toUTCString().replace(' GMT', ' UTC') : p.recoveryWindow.from} {p.recoveryWindow.tone === 'degraded' ? '· not advancing' : 'to the newest archived WAL'}
               </span>
               <FactSource fact={p.recoveryWindow} />
               {p.recoveryWindow.tone === 'degraded' && (
@@ -393,7 +393,9 @@ export function CNPGClusterBackupFacts({ row, onNavigate }: { row: CNPGFleetRow;
             <div>
               <Tooltip
                 content={[
-                  p.restoreValidation.at ? new Date(p.restoreValidation.at).toUTCString() : null,
+                  p.restoreValidation.at
+                    ? (Number.isFinite(Date.parse(p.restoreValidation.at)) ? new Date(p.restoreValidation.at).toUTCString() : p.restoreValidation.at)
+                    : null,
                   p.restoreValidation.detail,
                 ].filter(Boolean).join(' · ') || undefined}
                 position="top"
@@ -406,15 +408,7 @@ export function CNPGClusterBackupFacts({ row, onNavigate }: { row: CNPGFleetRow;
           ) : (
             <FactValue fact={p.restoreValidation} />
           )}
-          {p.restoreValidation.detail ? (
-            <div>
-              <Tooltip content={p.restoreValidation.detail} position="top">
-                <FactSource fact={p.restoreValidation} />
-              </Tooltip>
-            </div>
-          ) : (
-            <FactSource fact={p.restoreValidation} />
-          )}
+          <FactSource fact={p.restoreValidation} detailTooltip />
         </FactRow>
       </FactGrid>
 
