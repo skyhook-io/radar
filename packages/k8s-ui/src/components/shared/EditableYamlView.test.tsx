@@ -296,7 +296,7 @@ it("keeps the SSA omission caveat in a direct editor save with a known paused ba
   sessionStorage.setItem(key, "apiVersion: example.test/v1\nkind: TaskBucket\nmetadata:\n  name: archive\n  namespace: shop\nspec:\n  providerConfigRef:\n    name: default\n");
   act(() => root.render(<EditableYamlView resource={target as never} data={baseline} draftScope="cluster-a" onCopy={() => {}} copied={false} onSave={async () => {}} />));
   expect(text()).toContain("Pause affects reconciliation");
-  expect(text()).toContain("Omitting the annotation from server-side apply YAML does not guarantee its removal");
+  expect(text()).toContain("Omitting crossplane.io/paused from server-side apply YAML does not guarantee removing a live pause");
 });
 
 it("does not carry a paused baseline to a different API group in a direct editor save", async () => {
@@ -321,10 +321,12 @@ it("does not infer annotation omission before the first direct-edit debounce set
     act(() => root.render(<EditableYamlView resource={target as never} data={baseline} onCopy={() => {}} copied={false} onSave={async () => {}} />));
     const edit = [...host.querySelectorAll("button")].find(button => button.textContent?.trim() === "Edit")!;
     act(() => edit.click());
-    expect(text()).not.toContain("Omitting the annotation");
+    expect(text()).not.toContain("Omitting crossplane.io/paused");
+    expect(text()).not.toContain("does not guarantee removing a live pause");
     act(() => vi.advanceTimersByTime(200));
     expect(text()).toContain("Pause affects reconciliation");
-    expect(text()).not.toContain("Omitting the annotation");
+    expect(text()).not.toContain("Omitting crossplane.io/paused");
+    expect(text()).not.toContain("does not guarantee removing a live pause");
   } finally {
     vi.useRealTimers();
   }

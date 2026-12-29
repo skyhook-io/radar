@@ -95,9 +95,9 @@ describe('KEDA pause notice', () => {
     ['scale-in', scaler({ 'paused-scale-in': 'true' }, PAUSED), 'Scale-in paused', "won't remove them in response to load. To resume, remove the autoscaling.keda.sh/paused-scale-in annotation."],
     ['scale-out', scaler({ 'paused-scale-out': 'true' }, PAUSED), 'Scale-out paused', "won't add them for load, and triggers can't start Pods from 0 (it may still enforce minReplicaCount)."],
     ['both directions', scaler({ 'paused-scale-in': 'true', 'paused-scale-out': 'true' }, PAUSED), 'Scale-in/out paused', "won't add or remove replicas for load, and triggers can't start Pods from 0 (it may still enforce minReplicaCount)."],
-    ['full pause next to a one-way pause', scaler({ paused: 'true', 'paused-scale-in': 'true' }, PAUSED), 'Autoscaling paused<', 'KEDA 2.18/2.19 can keep scaling until all pause annotations are removed and you pause again.'],
-    ['count next to a one-way pause', scaler({ 'paused-replicas': '3', 'paused-scale-in': 'true' }, PAUSED), '3 replicas requested', 'KEDA 2.18/2.19 can keep scaling'],
-    ['resumed', scaler({}, PAUSED), 'Resume requested', 'No pause annotations remain, but KEDA still reports a pause and may not be scaling. This normally clears within seconds.'],
+    ['full pause next to a one-way pause', scaler({ paused: 'true', 'paused-scale-in': 'true' }, PAUSED), 'Autoscaling paused<', 'KEDA reports this workload as paused, but because a one-way pause is also set, KEDA may still be scaling. Remove all pause annotations, wait until KEDA no longer reports a pause, then pause again.'],
+    ['count next to a one-way pause', scaler({ 'paused-replicas': '3', 'paused-scale-in': 'true' }, PAUSED), '3 replicas requested', 'KEDA reports this workload as paused, but because a one-way pause is also set, KEDA may still be scaling'],
+    ['resumed', scaler({}, PAUSED), 'Resume requested', 'No pause annotation is active, but KEDA still reports a pause and may not be scaling. This normally clears within seconds.'],
     ['resumed, triggers seen', scaler({}, PAUSED, { lastActiveTime: '2026-12-23T10:00:00Z' }), 'Resume requested', 'If Last Active keeps updating, KEDA has resumed'],
     ['paused=false on an old KEDA', scaler({ paused: 'false' }, PAUSED), 'Resume requested', 'Remove autoscaling.keda.sh/paused completely'],
     ['job paused', scaler({ paused: 'true' }, PAUSED, { kind: 'ScaledJob' }), 'Paused<', 'Jobs already running continue'],
@@ -136,17 +136,32 @@ describe('KEDA pause notice', () => {
     }
   })
 
-  it('keeps silent-scaling risk, zero-replica impact, and resume steps visible outside collapsed disclosures', () => {
+  it('keeps silent-scaling risk, unsupported-version warning, zero-replica impact, and resume steps visible while collapsing version matrices', () => {
     const switchedCount = notice(scaler({ 'paused-replicas': '0', 'paused-scale-in': 'true' }, PAUSED))
     const [visible, collapsed] = switchedCount.split('inert=""')
-    expect(visible).toContain("triggers can't start Pods at 0")
-    expect(visible).toContain('KEDA 2.18/2.19 can keep scaling until all pause annotations are removed and you pause again.')
+    expect(visible).toContain('KEDA reports this workload as paused, but because a one-way pause is also set, KEDA may still be scaling')
+    expect(visible).toContain('Remove all pause annotations, wait until KEDA no longer reports a pause, then pause again.')
     expect(visible).toContain('To resume, remove the autoscaling.keda.sh/paused-replicas annotation.')
+    expect(visible).not.toContain("KEDA isn't scaling this workload")
+    expect(visible).not.toContain("triggers can't start Pods at 0")
+    expect(visible).not.toContain('2.18')
+    expect(collapsed).toContain('KEDA 2.18 and 2.19 keep scaling')
     expect(collapsed).toContain('status.pausedReplicaCount')
     expect(collapsed).toContain('keda-operator in the keda namespace')
 
+    const unswitchedZero = notice(scaler({ 'paused-replicas': '0' }, PAUSED))
+    const [zeroVisible] = unswitchedZero.split('inert=""')
+    expect(zeroVisible).toContain("triggers can't start Pods at 0")
+
+    const unconfirmedFull = notice(scaler({ paused: 'true' }, RUNNING))
+    const [fullVisible, fullCollapsed] = unconfirmedFull.split('inert=""')
+    expect(fullVisible).toContain('If this persists, your KEDA version may not support this pause.')
+    expect(fullVisible).not.toContain('2.12')
+    expect(fullCollapsed).toContain('KEDA older than 2.12 ignores autoscaling.keda.sh/paused.')
+
     const unconfirmedOneWay = notice(scaler({ 'paused-scale-in': 'true' }, RUNNING))
     const [oneWayVisible, oneWayCollapsed] = unconfirmedOneWay.split('inert=""')
+    expect(oneWayVisible).toContain('If this persists, your KEDA version may not support this pause.')
     expect(oneWayVisible).not.toContain('2.18')
     expect(oneWayCollapsed).toContain('KEDA older than 2.18 ignores one-way pauses.')
 

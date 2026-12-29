@@ -142,8 +142,10 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
               <div>Delete</div>
               <p className="mt-0.5 text-xs text-warning-text">
                 {source?.type === 'secret'
-                  ? 'Removes tracked entries in the remote provider — including pre-existing entries — when this PushSecret is deleted, stops producing them, or its source Secret is removed.'
-                  : 'Removes tracked entries in the remote provider — including pre-existing entries — when this PushSecret is deleted or stops producing them.'}
+                  ? isPushedOnce(data)
+                    ? 'Asks the provider to remove tracked entries — including pre-existing ones — when this PushSecret is deleted or stops producing them. Deleting the source Secret may also request removal depending on operator version, at the next requested sync or change.'
+                    : 'Asks the provider to remove tracked entries — including pre-existing ones — when this PushSecret is deleted or stops producing them. Deleting the source Secret may also request removal depending on operator version.'
+                  : 'Asks the provider to remove tracked entries — including pre-existing ones — when this PushSecret is deleted or stops producing them.'}
               </p>
               {source?.type === 'selector' && (
                 <p className="mt-0.5 text-xs text-theme-text-secondary">

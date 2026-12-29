@@ -72,13 +72,13 @@ describe('Crossplane operation context', () => {
   })
   it('retains own-controller context while independent failures exist', () => {
     const data = { ...mr, status: { conditions: [{ type: 'Ready', status: 'False', reason: 'Unavailable' }] } }
-    expect(html(<CrossplaneApplyNotice resources={[data]} />)).toContain('other resources&#x27; controllers continue independently')
+    expect(html(<CrossplaneApplyNotice resources={[data]} />)).toContain('other resources&#x27; controllers may continue independently')
     expect(data.status.conditions[0].reason).toBe('Unavailable')
   })
   it('uses conditional wording when an apply draft omits a pause owned by another manager', () => {
     const after = { ...mr, metadata: { ...mr.metadata, annotations: {} } }
     const result = html(<CrossplaneYamlApplyNotice yaml={stringify(after)} baselineYaml={stringify(mr)} />)
-    expect(result).toContain('Kubernetes accepts edits')
+    expect(result).toContain('Kubernetes can still accept edits')
     expect(result).toContain('requests resumption and may allow pending work, including deletion')
     expect(result).toContain('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause.')
     expect(result).not.toContain('will resume')
@@ -102,22 +102,27 @@ describe('Crossplane operation context', () => {
     expect(result).toContain('live pause state is unverified')
     expect(result).toContain('requests resumption and may allow pending work, including deletion')
     expect(result.match(/Bucket archive/g)).toHaveLength(1)
-    expect(result.match(/deferred/g)).toHaveLength(1)
+    expect(result.match(/defers/g)).toHaveLength(1)
     expect(result).not.toContain('Omitting')
   })
-  it('never duplicates resource names, deferral text, or the server-side apply omission note on overlap', () => {
+  it('never duplicates resource names, deferral text, or the server-side apply omission note on overlap or duplicate targets', () => {
     const after = { ...mr, metadata: { ...mr.metadata, annotations: {} } }
     const overlap = html(<CrossplaneYamlApplyNotice yaml={stringify(after)} baselineYaml={stringify(mr)} baselineUnavailable />)
     expect(overlap.match(/Bucket archive/g)).toHaveLength(1)
-    expect(overlap.match(/deferred/g)).toHaveLength(1)
+    expect(overlap.match(/defers/g)).toHaveLength(1)
     expect(overlap.match(/does not guarantee removing a live pause/g)).toHaveLength(1)
 
     const other = { ...after, metadata: { ...after.metadata, name: 'other' } }
     const batch = html(<CrossplaneYamlApplyNotice yaml={`${stringify(mr)}\n---\n${stringify(other)}`} baselineUnavailable />)
     expect(batch.match(/Bucket archive/g)).toHaveLength(1)
     expect(batch.match(/Bucket other/g)).toHaveLength(1)
-    expect(batch.match(/deferred/g)).toHaveLength(1)
+    expect(batch.match(/defers/g)).toHaveLength(1)
     expect(batch.match(/does not guarantee removing a live pause/g)).toHaveLength(1)
+
+    const duplicated = html(<CrossplaneYamlApplyNotice yaml={`${stringify(mr)}\n---\n${stringify(after)}`} baselineUnavailable />)
+    expect(duplicated.match(/Bucket archive/g)).toHaveLength(1)
+    expect(duplicated.match(/defers/g)).toHaveLength(1)
+    expect(duplicated.match(/does not guarantee removing a live pause/g)).toHaveLength(1)
   })
   it('recognizes acknowledged ref-less objects without broadening annotation-only detection', () => {
     const raw = { ...mr, kind: 'Claim', spec: {}, status: { conditions: [{ type: 'Synced', status: 'False', reason: 'ReconcilePaused' }] } }
