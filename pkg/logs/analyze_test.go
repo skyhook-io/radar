@@ -999,6 +999,54 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 			t.Fatalf("bounded excerpt dropped cascade x509 cause: %q (anchor=%q)", excerpt, got.CrashAnchor)
 		}
 	})
+
+	t.Run("nested err beats top-level cause, multi-property error objects and reason objects stay protected, and sanitized OS anchors stay exact", func(t *testing.T) {
+		// Top-level cause must not shadow nested fields.err fatal/DNS diagnostics.
+		rawPrecedence := `{"level":"error","msg":"worker failed","cause":"startup aborted","fields":{"err":"RuntimeError: NCCL timeout"}}`
+		if got := AnalyzeLogs(rawPrecedence); got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "RuntimeError: NCCL timeout") {
+			t.Fatalf("top-level cause shadowed nested fields.err: [%s] %q", got.CrashLineKind, got.CrashLine)
+		}
+
+		// Multi-property JSON error/reason objects must not be demoted.
+		for _, line := range []string{
+			`{"level":"error","msg":"received SIGTERM","error":{"message":"exiting","detail":"WAL checksum mismatch"}}`,
+			`{"level":"error","msg":"exiting","reason":{"message":"none","code":"WAL_CORRUPT"}}`,
+		} {
+			raw := strings.Join([]string{
+				`level=warn msg="earlier warning"`,
+				`level=error msg="earlier cache miss"`,
+				line,
+			}, "\n")
+			if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, "WAL") {
+				t.Fatalf("structured object error/reason was wrongly demoted: %q", got.CrashLine)
+			}
+		}
+
+		// Cascade in msg with concrete err beats bare failed services.
+		rawMsgCascade := strings.Join([]string{
+			`{"level":"error","msg":"failed to start server, because it depends on module ring, which has failed","err":"invalid ring config"}`,
+			`ERROR: error running application: failed services`,
+		}, "\n")
+		if got := AnalyzeLogs(rawMsgCascade); !strings.Contains(got.CrashLine, "invalid ring config") {
+			t.Fatalf("msg cascade with concrete err lost to bare failed services: %q", got.CrashLine)
+		}
+
+		// Cascade ending in context canceled + Go stack yields to earlier concrete cascade.
+		rawStackCancel := strings.Join([]string{
+			`level=error msg="module failed" module=server err="failed to start server, because it depends on module sanity-check, which has failed: dial tcp 10.0.0.1:9000: connect: connection refused"`,
+			"level=error msg=\"module failed\" module=ring err=\"failed to start ring, because it depends on module sanity-check, which has failed: context canceled\\nmain.main\\n\\t/app/main.go:42\"",
+		}, "\n")
+		if got := AnalyzeLogs(rawStackCancel); !strings.Contains(got.CrashLine, "connection refused") {
+			t.Fatalf("stack-suffixed cancellation cascade overwrote concrete cascade: %q", got.CrashLine)
+		}
+
+		// Sanitized OS anchor (URL query param after connection refused) stays intact in bounded excerpt.
+		rawSanitizedOS := `level=error msg="` + strings.Repeat("startup telemetry ", 18) + `dial tcp 10.0.0.1:9000: connect: connection refused on http://svc/api?debug=1 (non-fatal retry)"`
+		gotOS := AnalyzeLogs(rawSanitizedOS)
+		if excerpt := CrashExcerptWithAnchor(gotOS.CrashLine, gotOS.CrashAnchor, 180); !strings.Contains(excerpt, "connection refused") {
+			t.Fatalf("sanitized OS anchor dropped connection refused from excerpt: %q (anchor=%q)", excerpt, gotOS.CrashAnchor)
+		}
+	})
 }
 
 func BenchmarkAnalyzeLogs_1000LinesJSON(b *testing.B) {

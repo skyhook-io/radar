@@ -538,7 +538,14 @@ func anchorFromSanitizedPattern(sub, san string, re *regexp.Regexp) string {
 		if len(san) == len(sub) {
 			return strings.TrimSpace(sub[loc[0]:])
 		}
-		return strings.TrimSpace(san[loc[0]:])
+		// sanitizeForKeywordLevel changed byte length (e.g. URL query params or
+		// `non-fatal` masking); locate the unmodified matched phrase in `sub` so
+		// CrashExcerptWithAnchor always receives an exact substring of the raw line.
+		if phrase := strings.TrimSpace(san[loc[0]:loc[1]]); phrase != "" {
+			if idx := strings.LastIndex(sub, phrase); idx >= 0 {
+				return strings.TrimSpace(sub[idx:])
+			}
+		}
 	}
 	return anchorFromPattern(sub, re)
 }
@@ -637,18 +644,9 @@ func isGenericAppExitMsg(msg string) bool {
 	return genericAppExitMsgRe.MatchString(trimmed) || isGenericExitBanner(trimmed)
 }
 
-func isFailedServicesStackOnly(errText string) bool {
-	trimmed := strings.TrimSpace(errText)
-	first := strings.TrimSpace(firstLine(trimmed))
-	if !strings.EqualFold(first, "failed services") {
-		return false
-	}
-	nl := strings.IndexByte(trimmed, '\n')
-	if nl < 0 {
-		return true
-	}
+func isGoStackLinesOnly(tail string) bool {
 	var lines []string
-	for line := range strings.SplitSeq(trimmed[nl+1:], "\n") {
+	for line := range strings.SplitSeq(tail, "\n") {
 		if strings.TrimSpace(line) != "" {
 			lines = append(lines, line)
 		}
@@ -666,10 +664,26 @@ func isFailedServicesStackOnly(errText string) bool {
 	return true
 }
 
+func isFailedServicesStackOnly(errText string) bool {
+	trimmed := strings.TrimSpace(errText)
+	first := strings.TrimSpace(firstLine(trimmed))
+	if !strings.EqualFold(first, "failed services") {
+		return false
+	}
+	nl := strings.IndexByte(trimmed, '\n')
+	if nl < 0 {
+		return true
+	}
+	return isGoStackLinesOnly(trimmed[nl+1:])
+}
+
 func normalizeCascadeTail(tail string) string {
-	s := strings.Trim(strings.TrimSpace(tail), ".!:; ")
+	s := strings.Trim(strings.TrimSpace(tail), ".!:;\"' ")
+	if nl := strings.IndexByte(s, '\n'); nl >= 0 && isGoStackLinesOnly(s[nl+1:]) {
+		s = strings.Trim(strings.TrimSpace(s[:nl]), ".!:;\"' ")
+	}
 	for range 12 {
-		next := strings.Trim(strings.TrimSpace(cascadeLeadingWrapperRe.ReplaceAllString(s, "")), ".!:; ")
+		next := strings.Trim(strings.TrimSpace(cascadeLeadingWrapperRe.ReplaceAllString(s, "")), ".!:;\"' ")
 		if next == s {
 			break
 		}
@@ -678,11 +692,25 @@ func normalizeCascadeTail(tail string) string {
 	return s
 }
 
+func anchorForCascadeTail(tail string) string {
+	anchor := firstLine(tail)
+	if len(anchor) > 160 {
+		// In long Go error chains (`outer: middle: leaf cause`), anchor
+		// on the trailing leaf so bounded excerpts preserve the root cause.
+		if idx := strings.LastIndex(anchor[:len(anchor)-40], ": "); idx >= 0 {
+			anchor = strings.TrimSpace(anchor[idx+2:])
+		} else if idx := strings.IndexByte(anchor[len(anchor)-120:], ' '); idx >= 0 {
+			anchor = strings.TrimSpace(anchor[len(anchor)-120+idx+1:])
+		}
+	}
+	return anchor
+}
+
 func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bool) (wrapper bool, cascadeCause bool, cascadeAnchor string) {
 	if p.structured.kind != structuredNone && hasExtraStructuredCause(p) {
 		return false, false, ""
 	}
-	for _, f := range fields {
+	for idx, f := range fields {
 		if f.role == fieldStack {
 			continue
 		}
@@ -697,14 +725,19 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 				hasSubstantiveTail := tail != "" && !cascadeGenericTailRe.MatchString(tail)
 				anchor := ""
 				if hasSubstantiveTail {
-					anchor = firstLine(tail)
-					if len(anchor) > 160 {
-						// In long Go error chains (`outer: middle: leaf cause`), anchor
-						// on the trailing leaf so bounded excerpts preserve the root cause.
-						if idx := strings.LastIndex(anchor[:len(anchor)-40], ": "); idx >= 0 {
-							anchor = strings.TrimSpace(anchor[idx+2:])
-						} else if idx := strings.IndexByte(anchor[len(anchor)-120:], ' '); idx >= 0 {
-							anchor = strings.TrimSpace(anchor[len(anchor)-120+idx+1:])
+					anchor = anchorForCascadeTail(tail)
+				} else {
+					// If the cascade sentence lives in `msg` while `err` holds a
+					// substantive detail, keep that detail as the cascade cause.
+					for j, other := range fields {
+						if j == idx || other.role == fieldStack || other.role == fieldMsg {
+							continue
+						}
+						otherTail := normalizeCascadeTail(other.text)
+						if otherTail != "" && !cascadeGenericTailRe.MatchString(otherTail) && !isFailedServicesStackOnly(other.text) {
+							hasSubstantiveTail = true
+							anchor = anchorForCascadeTail(otherTail)
+							break
 						}
 					}
 				}

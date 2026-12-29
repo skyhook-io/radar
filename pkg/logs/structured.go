@@ -249,19 +249,30 @@ func extractJSONRecord(obj map[string]json.RawMessage, detected detectedLogLevel
 
 	// Extract primary diagnostic text fields from top-level object, falling back
 	// to common wrapper containers (`fields`, `attr`) when absent at top level.
+	// Collect `cause` candidates across all containers and promote one to rec.err
+	// only after explicit diagErrKeys finish so top-level `cause` never shadows
+	// nested `fields.err` / `attr.error`.
 	effLevel := detected.Level
 	if effLevel == logLevelUnknown && rec.hintLevel != "" {
 		effLevel = rec.hintLevel
 	}
-	extractJSONTextFields(obj, effLevel, &rec)
-	if rec.err == "" || rec.stack == "" || rec.msg == "" || !rec.hasExtraCause {
+	var causeCandidate string
+	extractJSONTextFields(obj, &rec, &causeCandidate)
+	if rec.err == "" || rec.stack == "" || rec.msg == "" || !rec.hasExtraCause || causeCandidate == "" {
 		for _, wrapperKey := range []string{"fields", "attr"} {
 			if raw := obj[wrapperKey]; len(raw) > 0 && raw[0] == '{' {
 				var nested map[string]json.RawMessage
 				if json.Unmarshal(raw, &nested) == nil {
-					extractJSONTextFields(nested, effLevel, &rec)
+					extractJSONTextFields(nested, &rec, &causeCandidate)
 				}
 			}
+		}
+	}
+	if causeCandidate != "" {
+		if rec.err == "" && effLevel == logLevelError {
+			rec.err = causeCandidate
+		} else if causeCandidate != rec.err {
+			rec.hasExtraCause = true
 		}
 	}
 	return rec
@@ -378,7 +389,7 @@ func extractJSONSeverityHints(obj map[string]json.RawMessage, detected detectedL
 	}
 }
 
-func extractJSONTextFields(obj map[string]json.RawMessage, effLevel logLevel, rec *structuredRecord) {
+func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord, causeCandidate *string) {
 	if rec.msg == "" {
 		for _, k := range diagMsgKeys {
 			if text := decodeJSONText(obj[k]); text != "" {
@@ -393,7 +404,10 @@ func extractJSONTextFields(obj map[string]json.RawMessage, effLevel logLevel, re
 			continue
 		}
 		rec.hasRawErr = true
-		text := decodeJSONErrorField(raw)
+		text, objHasExtra := decodeJSONErrorFieldWithExtra(raw)
+		if objHasExtra {
+			rec.hasExtraCause = true
+		}
 		if text != "" && !isEmptyErrorSentinel(text) {
 			if rec.err == "" {
 				rec.err = text
@@ -405,13 +419,18 @@ func extractJSONTextFields(obj map[string]json.RawMessage, effLevel logLevel, re
 		}
 	}
 	if causeRaw := obj["cause"]; len(causeRaw) > 0 && isNonEmptyJSONErrorRaw(causeRaw) {
-		causeText := decodeJSONErrorField(causeRaw)
-		if rec.err == "" && effLevel == logLevelError && causeText != "" && !isEmptyErrorSentinel(causeText) {
-			rec.err = causeText
-		} else if causeText == "" || (isEmptyErrorSentinel(causeText) && causeRaw[0] == '{') {
-			rec.hasUnparsedErr = true
-		} else if !isEmptyErrorSentinel(causeText) && causeText != rec.err {
+		causeText, objHasExtra := decodeJSONErrorFieldWithExtra(causeRaw)
+		if objHasExtra {
 			rec.hasExtraCause = true
+		}
+		if causeText == "" || (isEmptyErrorSentinel(causeText) && causeRaw[0] == '{') {
+			rec.hasUnparsedErr = true
+		} else if !isEmptyErrorSentinel(causeText) {
+			if *causeCandidate == "" {
+				*causeCandidate = causeText
+			} else if causeText != *causeCandidate {
+				rec.hasExtraCause = true
+			}
 		}
 	}
 	for _, k := range diagExtraCauseKeys {
@@ -420,7 +439,7 @@ func extractJSONTextFields(obj map[string]json.RawMessage, effLevel logLevel, re
 			continue
 		}
 		text := decodeJSONErrorField(raw)
-		if text == "" || !isEmptyErrorSentinel(text) {
+		if text == "" || !isEmptyErrorSentinel(text) || raw[0] == '{' {
 			rec.hasExtraCause = true
 		}
 	}
@@ -478,20 +497,40 @@ func decodeJSONText(raw json.RawMessage) string {
 }
 
 func decodeJSONErrorField(raw json.RawMessage) string {
+	text, _ := decodeJSONErrorFieldWithExtra(raw)
+	return text
+}
+
+func decodeJSONErrorFieldWithExtra(raw json.RawMessage) (string, bool) {
 	if text := decodeJSONText(raw); text != "" {
-		return text
+		return text, false
 	}
 	if len(raw) > 0 && raw[0] == '{' {
 		var nested map[string]json.RawMessage
 		if json.Unmarshal(raw, &nested) == nil {
+			pickedKey := ""
+			pickedText := ""
 			for _, k := range []string{"message", "msg", "error", "err", "detail"} {
 				if text := decodeJSONText(nested[k]); text != "" {
-					return text
+					pickedKey = k
+					pickedText = text
+					break
 				}
 			}
+			hasExtra := false
+			for k, v := range nested {
+				if k == pickedKey {
+					continue
+				}
+				if isNonEmptyJSONErrorRaw(v) {
+					hasExtra = true
+					break
+				}
+			}
+			return pickedText, hasExtra
 		}
 	}
-	return ""
+	return "", false
 }
 
 func isNonEmptyJSONErrorRaw(raw json.RawMessage) bool {
