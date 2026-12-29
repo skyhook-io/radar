@@ -1,7 +1,7 @@
 import { DryRunOverview, PreviewDetails } from './SveltosDryRun'
 import { SveltosContents, sourceField } from './SveltosContents'
 import { controllerText, fluxChart, fluxKinds, isClusterTemplate } from '../../gitops/sveltos-source'
-import { resultLabel, scanLimit, SveltosList } from './SveltosList'
+import { scanLimit, SveltosList } from './SveltosList'
 import { Badge } from '../../ui/Badge'
 import { CirclePlay, Layers, Server, Settings2 } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
@@ -142,7 +142,7 @@ function resultSummary(rows: SveltosMatch[]) {
   for (const { state } of rows) {
     if (state) counts.set(state, (counts.get(state) ?? 0) + 1)
   }
-  return Array.from(counts, ([state, n]) => resultLabel(state, n)).join(' · ')
+  return Array.from(counts, ([state, n]) => `${n} ${state === 'No access' ? 'inaccessible' : state.toLowerCase()}`).join(' · ')
 }
 
 function Results({ data, state, results, inventory, onNavigate }: SveltosProps & { state: string; results: NonNullable<SveltosResourceFacts['results']> }) {

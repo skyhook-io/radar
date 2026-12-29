@@ -5,10 +5,6 @@ import { FilterPill } from '../../ui/FilterPill'
 export const scanLimit = 10
 const pageSize = 25
 
-export function resultLabel(state: string, count: number) {
-  return `${count} ${state === 'No access' ? 'inaccessible' : state.toLowerCase()}`
-}
-
 interface ListProps<T> {
   filterLabel?: string
   items: T[]

@@ -145,7 +145,7 @@ func failedClusters(profile *unstructured.Unstructured) map[resourceid.Ref]Targe
 // describe explains a failed write on row. oldMode is what the cluster still runs with, or empty when Radar can't tell.
 func (f TargetFailure) describe(row *Result, profile *unstructured.Unstructured, oldMode string) {
 	if f.Retrying {
-		if row.State == "Delivered" || row.State == "Delivered earlier" || row.State == "Dry run" {
+		if row.State == "Delivered" || row.State == "Dry run" {
 			row.State, row.Reason = "Pending", "Sveltos is retrying the latest profile changes."
 		}
 		return

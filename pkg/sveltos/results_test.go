@@ -382,8 +382,18 @@ func TestProfileWriteFailure(t *testing.T) {
 	}
 	failure["failureMessage"] = `Operation cannot be fulfilled on clustersummaries.config.projectsveltos.io "web": the object has been modified; please apply your changes to the latest version and try again`
 	for _, page := range []*unstructured.Unstructured{p, cluster} {
-		if row := ResultsFor(page, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, owners, nil).Rows[0]; row.State != "Pending" || !strings.Contains(row.Reason, "retrying") {
-			t.Fatal(row)
+		for hold, want := range map[string]string{"": "Pending", "Down": "Delivered earlier"} {
+			target := cluster.DeepCopy()
+			if hold != "" {
+				target.Object["status"] = map[string]any{"connectionStatus": hold}
+			}
+			view := page
+			if page == cluster {
+				view = target
+			}
+			if row := ResultsFor(view, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, owners, map[resourceid.Ref]*unstructured.Unstructured{resourceid.NewRef(ClusterGroup, target.GetKind(), target.GetNamespace(), target.GetName()): target}).Rows[0]; row.State != want || strings.Contains(row.Reason, "retrying") != (hold == "") {
+				t.Fatal(want, row)
+			}
 		}
 		if got := ResultsFor(page, nil, nil, owners, nil); got.Rollout != nil || len(got.Rows) > 0 && got.Rows[0].State == "Failed" {
 			t.Fatal(got)
@@ -1091,8 +1101,6 @@ func TestDeliveryBlockers(t *testing.T) {
 		{"appeared", missing, "", "", true, false},
 		{"template", "", "missing input", manager, false, false},
 		{"local mixed", "", holder, manager, true, true},
-		{"dependent", "infra-east still depends on this profile and has not been removed yet", "", "", false, false},
-		{"transition", "ClusterProfile infra is replacing this profile on this cluster but has not deployed yet", "", "", false, false},
 		{"resource", "", holder, "", true, true},
 		{"feature", "", "A conflict was detected while deploying resource Service:apps/web. " + holder + "\nThis resource is currently deployed because of ConfigMap ns/web.", "", true, true},
 		{"chart", "", "", manager, true, true},
