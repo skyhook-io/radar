@@ -200,7 +200,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_pod_logs",
 		Description: "Use only after narrowing to a specific Pod/container. Returns " +
-			"diagnostically relevant log lines (errors, panics, stack traces, warnings) " +
+			"diagnostically relevant log lines (errors, panics, stack traces, warnings; " +
+			"when capped at 50 lines, prioritizes higher-severity lines and marks omitted ranges) " +
 			"or falls back to recent tail lines. When grep is set, it replaces diagnostic " +
 			"filtering and returns only regex matches, like `kubectl logs | grep PATTERN`. " +
 			"Use it when you know an error string, request path, " +
@@ -221,9 +222,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		autoInstrumentationContract + " " +
 		"Warning events are a capped sample for the observed resource and Pods; an event without a UID may belong to an earlier object of the same name. Use get_events for a broader, dedicated event read, including history. " +
 		"`crashCause` is evidence, not a root-cause verdict. `logLineSelection` ranks " +
-		"`" + crashLineFatalPattern + "`, `" + crashLineHeaderOnly + "`, `" +
-		crashLineLastMatchedLine + "`, then `" + crashLineLogTail + "`. Inspect source logs for low-confidence " +
-		"selections; `traceback_header_only` means the informative line was not captured. " +
+		"`" + crashLineFatalPattern + "` (highest-priority crash marker; may be handled), `" + crashLineLastMatchedLine + "` (preferred non-fatal diagnostic match; may be warning/wrapper), `" +
+		crashLineHeaderOnly + "` (exception not captured), then `" + crashLineLogTail + "`. For low-confidence or inconclusive selections, call `get_pod_logs` " +
+		"with `container`, `previous=true` if `logSource`=\"previous\", and larger `tail_lines` or targeted `grep`. " +
 		"`auditSummary.highestSeverity` uses critical|high|medium|low (built-ins high|medium), posture-remediation priority " +
 		"on a separate scale from live `issueSummary` critical|warning. `application_configuration_change: true` marks " +
 		"an application configuration edit; it is a ranking hint, not proof of cause, and unflagged changes may still matter. Application, Kustomization and Flux HelmRelease return " +
@@ -599,9 +600,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "get_workload_logs",
 		Description: "Get aggregated logs from all pods of a workload (Deployment, StatefulSet, " +
 			"DaemonSet, Argo Rollout, Job, or Argo Workflow). Logs are collected from all matching pods concurrently, then " +
-			"server-side filtered to errors, warnings, panics, and stack traces using " +
-			"deterministic regex patterns and deduplicated. When grep is set, it replaces " +
-			"diagnostic filtering and returns only regex matches, like `kubectl logs --timestamps | grep PATTERN`. " +
+			"server-side filtered to errors, panics, stack traces, and warnings (when capped at 50 lines per stream, " +
+			"prioritizes higher-severity lines and marks omitted ranges) and deduplicated. When grep is set, it replaces " +
+			"diagnostic filtering with capped, deduplicated regex matches. " +
 			"More useful than get_pod_logs when you need logs across all replicas of a workload. " +
 			"If the target is a config value, feature flag, CRD field, env ref, or YAML/spec " +
 			"content, use search rather than logs.",

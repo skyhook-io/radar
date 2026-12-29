@@ -35,6 +35,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/karpenter"
+	radarlogs "github.com/skyhook-io/radar/pkg/logs"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/probe"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
@@ -996,8 +997,14 @@ func dnsConfigSignalsForPodSpec(name string, spec corev1.PodSpec) []string {
 
 func logEntriesContainDNSSymptoms(entries []podLogEntry) bool {
 	for _, e := range entries {
+		if e.analyzed {
+			if e.hasDNSSymptom || textContainsDNSSymptom(e.Error) {
+				return true
+			}
+			continue
+		}
 		for _, line := range e.Logs.Lines {
-			if textContainsDNSSymptom(line) {
+			if radarlogs.LineHasDNSSymptom(line, !e.Logs.Fallback) {
 				return true
 			}
 		}
@@ -1009,13 +1016,7 @@ func logEntriesContainDNSSymptoms(entries []podLogEntry) bool {
 }
 
 func textContainsDNSSymptom(text string) bool {
-	low := strings.ToLower(text)
-	return strings.Contains(low, "no such host") ||
-		strings.Contains(low, "nxdomain") ||
-		strings.Contains(low, "temporary failure in name resolution") ||
-		strings.Contains(low, "name or service not known") ||
-		strings.Contains(low, "server misbehaving") ||
-		strings.Contains(low, "lookup ") && strings.Contains(low, ".svc")
+	return radarlogs.TextHasDNSSymptom(text)
 }
 
 // startupBlockersAndProvisioning runs the pre-Running detectors over the

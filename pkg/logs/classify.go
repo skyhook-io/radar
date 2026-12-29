@@ -1,0 +1,634 @@
+package logs
+
+import (
+	"regexp"
+	"strings"
+)
+
+type diagnosticTier uint8
+
+const (
+	tierNone diagnosticTier = iota
+	tierWarn
+	tierError
+	tierFatal
+)
+
+// fatalStrength ranks fatal signals on a single explicit scale.
+// Within tierFatal, higher strength wins; ties break earliest-first so the
+// originating root cause beats downstream secondary aborts or exit banners.
+type fatalStrength uint8
+
+const (
+	fatalNone      fatalStrength = iota
+	fatalBanner                  // generic shutdown banner ("FATAL shutting down", "Worker failed to boot")
+	fatalException               // concrete exception class (RuntimeError:, KeyError:) or secondary abort (SIGABRT)
+	fatalDeclared                // substantive FATAL/CRITICAL/EMERG/PANIC log line (non-banner, non-soft)
+	fatalHard                    // hard process death (panic:, panicked at, fatal runtime error:, segfault, OOM, SIGSEGV/BUS/ILL/FPE, Exception in thread)
+)
+
+// lineEvidence is the unified Stage 2+3 diagnostic verdict for a single line.
+// Classification, crash selection, DNS symptom detection, and CrashExcerpt all
+// read this struct rather than re-running independent heuristics.
+type lineEvidence struct {
+	tier          diagnosticTier
+	fatalStrength fatalStrength
+	dnsSymptom    bool
+	wrapper       bool   // delegation wrapper ("See root cause above") or Go "recovered panic"
+	bareHeader    bool   // bare "Traceback (most recent call last):"
+	sourceEcho    bool   // Python traceback code echo (set by Stage 3 streamContext)
+	destructor    bool   // Python __del__ teardown block (set by Stage 3 streamContext)
+	weakRescue    bool   // size-bounded in render (INFO DNS rescue or trailing-window soft OS rescue)
+	dnsOnlyRescue bool   // matched solely via INFO DNS rescue (keeps Fallback=true if no other match)
+	anchor        string // exact sub-line/field that triggered fatal or DNS (used by CrashExcerpt)
+}
+
+// evidenceRank is the single shared priority ladder used by both pre-cap
+// crash selection and 50-row tiered rendering. Higher rank always wins.
+type evidenceRank uint8
+
+const (
+	rankNone evidenceRank = iota
+	rankSourceEcho
+	rankBareHeader
+	rankWeakRescue
+	rankWarn
+	rankWrapper
+	rankError
+	rankFatal
+)
+
+// rank maps a lineEvidence verdict to its unified priority bucket.
+func (ev lineEvidence) rank() evidenceRank {
+	if ev.destructor || ev.tier == tierNone {
+		return rankNone
+	}
+	if ev.sourceEcho {
+		return rankSourceEcho
+	}
+	if ev.bareHeader {
+		return rankBareHeader
+	}
+	if ev.tier == tierFatal && !ev.wrapper {
+		return rankFatal
+	}
+	if ev.weakRescue {
+		return rankWeakRescue
+	}
+	if ev.tier == tierError {
+		if ev.wrapper {
+			return rankWrapper
+		}
+		return rankError
+	}
+	if ev.tier == tierWarn {
+		return rankWarn
+	}
+	return rankNone
+}
+
+var (
+	// Unambiguous hard process-exit signals (rank: fatalHard). Bare "out of memory"
+	// and "oom-kill" stay in level-gated OS rescue so advisory INFO lines (e.g.
+	// vLLM "If you are running out of memory, consider...") never win as root cause.
+	hardCrashPattern        = regexp.MustCompile(`(?i)\bpanic:(?:\s|$)|\bpanicked at\b|\bfatal(?:\s+runtime)?\s+error:|\bsegmentation fault\b|\bCUDA out of memory\b`)
+	outOfMemoryErrorPattern = regexp.MustCompile(`\bOutOfMemoryError\b`)
+	jvmThreadCrashPattern   = regexp.MustCompile(`\bException in thread\b`)
+	nonAbortSignalPattern   = regexp.MustCompile(`(?i)(?:^|[^/\w])SIG(?:SEGV|BUS|ILL|FPE)\b`)
+	abortSignalPattern      = regexp.MustCompile(`(?i)(?:^|[^/\w])SIGABRT\b|\bFatal Python error:\s*Aborted\b`)
+	explicitSignalDeathRe   = regexp.MustCompile(`(?i)(?:\b(?:terminated|killed|died|crashed|aborted|exited)\s+(?:by|with|on|from)\s+(?:signal(?::\s*\d*|\s+\d+)?\s*\(?|code\s+\d+\s*\(?)?|\breceived\s+(?:crash\s+)?signal:?\s+|\*\*\*\s+)SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b`)
+	explicitNonAbortSigRe   = regexp.MustCompile(`(?i)(?:\b(?:terminated|killed|died|crashed|aborted|exited)\s+(?:by|with|on|from)\s+(?:signal(?::\s*\d*|\s+\d+)?\s*\(?|code\s+\d+\s*\(?)?|\breceived\s+(?:crash\s+)?signal:?\s+|\*\*\*\s+)SIG(?:SEGV|BUS|ILL|FPE)\b`)
+	recoveredPanicPattern   = regexp.MustCompile(`(?i)\brecovered(?:\s+from)?\s+panic\b|\bpanic\s+recovered\b`)
+	sqlQueryPattern         = regexp.MustCompile(`(?i)\b(?:SELECT\b[^\n]*\bFROM\b|INSERT\s+INTO\b|UPDATE\b[^\n]*\bSET\b|DELETE\s+FROM\b|WHERE\b)`)
+
+	// Concrete exception and embedded fatal/error patterns.
+	// SEVERE: stays in embeddedErrorPattern (matching Java JUL non-fatal ERROR in log_level.go).
+	concreteExceptionPattern = regexp.MustCompile(`\bException(?:\s+in\b|:)|\bError\s*\[[A-Z0-9_-]+\]:|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]|\bCaused by:\s*\S|\bPHP (?:Fatal error|Parse error|Recoverable fatal error):`)
+	embeddedFatalPattern     = regexp.MustCompile(`\b(?:FATAL|CRITICAL)(?::|\s+state\b)|\bfatal:\s|\[(?:FATAL|CRITICAL)\]|\bPHP Fatal error:`)
+	embeddedErrorPattern     = regexp.MustCompile(`\b(?:ERROR|SEVERE):(?:\s|[A-Za-z_][\w.]*:)|\[ERROR\]|\bPHP Warning:|\[(?:stdout|stderr)\][^\n]*?\b(?:FATAL|ERROR|CRITICAL)\b`)
+
+	// Terminal OS/runtime failure phrases rescued when logger severity is absent or INFO.
+	osRescueAlwaysPattern   = regexp.MustCompile(`(?i)\b(?:address already in use|no space left on device|cannot allocate memory|read-only file system|command not found|executable file not found|cannot open shared object|out of memory)\b|\bexec\b[^\n]*\bno such file or directory\b|(?:^|[\s:(\[])oom-kill(?:ed)?(?:$|[\s:)\],;.])`)
+	osRescueTrailingPattern = regexp.MustCompile(`(?i)\b(?:permission denied|connection refused|broken pipe|no such file or directory)\b`)
+	benignOSContextPattern  = regexp.MustCompile(`(?i)(?:mounted\s+as\s+read-only\s+file\s+system|oom-kill(?:ed)?\s+(?:monitor|watcher|handler)|out\s+of\s+memory\s+(?:monitor|watcher|handler)|if\s+you\s+are\s+running\s+out\s+of\s+memory|,\s*continuing\b)`)
+
+	// Generic delegation-wrapper pointers (lines that explicitly point to a root
+	// cause or traceback elsewhere in the log rather than stating the root error).
+	delegationWrapperRe = regexp.MustCompile(`(?i)\bsee\s+(?:the\s+)?(?:root\s+cause|stack\s*trace(?:\s*\([^)]*\))?\s+for\s+(?:the\s+)?root\s+cause|traceback\s+(?:above|below))\b`)
+
+	// Pure generic shutdown banners (rank: fatalBanner — beat generic ERRORs, yield to concrete crashes).
+	genericBannerPrefixRe = regexp.MustCompile(`^(?:(?:\([^)]{1,64}\)|\[[^\]]{1,64}\])\s*)*(?:(?:INFO|WARN|WARNING|ERROR|FATAL|CRITICAL|CRIT|EMERG|PANIC)\b[:\s-]*)?(?:gave up:\s*)?`)
+	genericBannerBodyRe   = regexp.MustCompile(`^(?:shutting down(?:\s+(?:worker|server|process|service|engine))?|worker failed to boot|[\w./-]+\s+entered fatal state|entered fatal state|exiting(?:\s+with\s+code\s+\d+)?|aborting|terminating|process exited(?:\s+with\s+code\s+\d+)?|fatal error|critical error)$`)
+
+	escapedBodyWhitespace = strings.NewReplacer(`\\`, `\\`, `\n`, " ", `\r`, " ", `\t`, " ")
+	dedupSuffixPattern    = regexp.MustCompile(`\s+\(repeated (?:x\d+|×\d+, [^)]+)\)$`)
+)
+
+// classifyLine executes Stage 2 over a single parsedLine using shallow,
+// orthogonal detectors and produces a unified lineEvidence verdict.
+func classifyLine(p parsedLine, inTrailingWindow bool) lineEvidence {
+	if p.body == "" {
+		return lineEvidence{}
+	}
+	eff := p.effectiveLevel()
+	fields := p.fieldsForInspection()
+	isDeclaredLow := (eff.Source == logLevelSourceStructured || eff.Source == logLevelSourceHeader) &&
+		(eff.Level == logLevelInfo || eff.Level == logLevelDebug)
+	isDebug := eff.Level == logLevelDebug
+
+	var ev lineEvidence
+	if isBareTracebackLine(p) {
+		ev.bareHeader = true
+	}
+
+	// 1. Run shallow fatal detectors across all live sublines of the inspected fields.
+	bestStrength, bestAnchor, sawRecovered, sawWrapper := scanFatalSignals(p, eff, fields, isDebug, isDeclaredLow)
+	if bestStrength == fatalHard {
+		ev.tier = tierFatal
+		ev.fatalStrength = fatalHard
+		ev.anchor = bestAnchor
+	} else if bestStrength > fatalNone {
+		ev.tier = tierFatal
+		ev.fatalStrength = bestStrength
+		ev.anchor = bestAnchor
+	} else if sawRecovered || sawWrapper {
+		// Recovered panics and delegation wrappers (with no real exception in
+		// another field of the same record) stay in tierError with wrapper=true.
+		ev.tier = tierError
+		ev.wrapper = true
+		ev.anchor = bestAnchor
+	}
+
+	// 2. Non-fatal severity and OS-error rescue (only when not already fatal/wrapper).
+	if ev.tier == tierNone {
+		switch {
+		case eff.Level == logLevelError:
+			ev.tier = tierError
+		case !isDebug && hasEmbeddedError(fields):
+			ev.tier = tierError
+		case eff.Level == logLevelWarn:
+			ev.tier = tierWarn
+		case ev.bareHeader:
+			// Bare traceback header stays eligible as a matched line so
+			// selectCrashRun can return traceback_header_only if nothing follows.
+			ev.tier = tierWarn
+		default:
+			if anchor, isWeak, ok := detectOSErrorRescue(p, eff, fields, inTrailingWindow); ok {
+				ev.tier = tierError
+				ev.weakRescue = isWeak
+				ev.anchor = anchor
+			}
+		}
+	}
+
+	// 3. DNS symptom detection (also rescues otherwise-INFO DNS failures cleanly).
+	if dnsOK, dnsAnchor := detectDNSSymptom(p, eff, ev.tier != tierNone); dnsOK {
+		ev.dnsSymptom = true
+		if ev.tier == tierNone {
+			ev.tier = tierError
+			ev.weakRescue = true
+			ev.dnsOnlyRescue = true
+		}
+		if ev.anchor == "" {
+			ev.anchor = dnsAnchor
+		}
+	}
+
+	return ev
+}
+
+func scanFatalSignals(p parsedLine, eff detectedLogLevel, fields []textField, isDebug, isDeclaredLow bool) (fatalStrength, string, bool, bool) {
+	var bestStrength fatalStrength
+	var bestAnchor string
+	sawRecovered := false
+	sawWrapper := false
+
+	record := func(strength fatalStrength, anchor string) {
+		if strength > bestStrength {
+			bestStrength = strength
+			bestAnchor = anchor
+		}
+	}
+
+	// Structured explicit signal field (e.g. {"signal":"SIGSEGV"} or {"signal":"SIGABRT"}).
+	if p.structured.signal != "" {
+		if s := classifySignalToken(p.structured.signal); s > fatalNone {
+			record(s, p.structured.signal)
+		}
+	}
+
+	for _, f := range fields {
+		// On structured DEBUG records, only rescue hard process crashes (never
+		// soft exceptions or embedded fatal prose).
+		allowSoft := !isDebug
+		if isDeclaredLow && p.structured.kind != structuredNone && f.role == fieldConsole {
+			allowSoft = false
+		}
+		forEachLiveSubline(f.text, func(sub string) {
+			if isBareTracebackHeader(sub) {
+				return
+			}
+			mayHard := mayContainHardCrash(sub)
+			maySoft := allowSoft && mayContainSoftFatal(sub)
+			mayWrap := mayContainDelegationWrapper(sub)
+			if !mayHard && !maySoft && !mayWrap {
+				return
+			}
+
+			sanitized := sanitizeForFatalCheck(sub)
+			if containsASCIIFold(sanitized, "panic") && recoveredPanicPattern.MatchString(sanitized) {
+				if !isDebug {
+					sawRecovered = true
+					if bestAnchor == "" {
+						bestAnchor = sub
+					}
+				}
+				return
+			}
+			if mayHard {
+				if s, anchor := detectHardCrashInText(sanitized, sub, isDebug); s == fatalHard {
+					record(fatalHard, anchor)
+					return
+				}
+			}
+			if mayWrap && isDelegationWrapperText(sub) {
+				sawWrapper = true
+				if bestAnchor == "" {
+					bestAnchor = sub
+				}
+				return
+			}
+			if !maySoft {
+				return
+			}
+			if s, anchor := detectAbortOrExceptionInText(sanitized, sub); s > fatalNone {
+				record(s, anchor)
+			}
+			if (containsASCIIFold(sanitized, "fatal") || strings.Contains(sanitized, "CRITICAL")) &&
+				embeddedFatalPattern.MatchString(sanitized) {
+				anchor := anchorFromPattern(sub, embeddedFatalPattern)
+				if isGenericExitBanner(sub) {
+					record(fatalBanner, anchor)
+				} else {
+					record(fatalDeclared, anchor)
+				}
+			}
+		})
+	}
+
+	// For structured records, also scan the full body for unambiguous hard
+	// crashes in non-standard fields (e.g. `{"level":"info","msg":"child","output":"panic: boom"}`).
+	if bestStrength < fatalHard && p.structured.kind != structuredNone && mayContainHardCrash(p.body) {
+		bodyText := p.body
+		if strings.ContainsRune(bodyText, '\\') {
+			bodyText = escapedBodyWhitespace.Replace(bodyText)
+		}
+		sanBody := sanitizeForFatalCheck(bodyText)
+		if !(containsASCIIFold(sanBody, "panic") && recoveredPanicPattern.MatchString(sanBody)) {
+			if s, anchor := detectHardCrashInText(sanBody, bodyText, isDebug); s == fatalHard {
+				record(fatalHard, anchor)
+			}
+		}
+	}
+
+	// Logger-declared or keyword-detected FATAL/CRITICAL/EMERG/PANIC (excluding
+	// soft alert/crit and lines already demoted as wrappers/recovered panics).
+	// Substantive declared FATAL headers/records establish a minimum strength of
+	// fatalDeclared even when the message also contains a concrete exception class
+	// (so `FATAL ConnectionError: db down` beats an earlier handled `ERROR ValidationError:`).
+	if eff.Fatal && !p.structured.softFatal && !sawRecovered && !sawWrapper {
+		bannerText := primaryTextForBanner(p)
+		if eff.Source == logLevelSourceStructured || eff.Source == logLevelSourceHeader {
+			if isGenericExitBanner(bannerText) {
+				record(fatalBanner, bannerText)
+			} else if bestStrength < fatalDeclared {
+				if bestAnchor == "" {
+					bestAnchor = bannerText
+				}
+				bestStrength = fatalDeclared
+			}
+		} else if bestStrength == fatalNone {
+			if isGenericExitBanner(bannerText) {
+				record(fatalBanner, bannerText)
+			} else {
+				record(fatalDeclared, bannerText)
+			}
+		}
+	}
+
+	return bestStrength, bestAnchor, sawRecovered, sawWrapper
+}
+
+func classifySignalToken(sig string) fatalStrength {
+	up := strings.ToUpper(strings.TrimSpace(sig))
+	switch up {
+	case "SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE":
+		return fatalHard
+	case "SIGABRT":
+		return fatalException
+	}
+	return fatalNone
+}
+
+func anchorFromPattern(sub string, re *regexp.Regexp) string {
+	if loc := re.FindStringIndex(sub); loc != nil && loc[0] >= 0 && loc[0] < len(sub) {
+		return strings.TrimSpace(sub[loc[0]:])
+	}
+	return sub
+}
+
+func detectHardCrashInText(sanitized, rawSub string, isDebug bool) (fatalStrength, string) {
+	if hardCrashPattern.MatchString(sanitized) && !benignOSContextPattern.MatchString(sanitized) {
+		return fatalHard, anchorFromPattern(rawSub, hardCrashPattern)
+	}
+	if !isDebug && strings.Contains(sanitized, "OutOfMemoryError") && outOfMemoryErrorPattern.MatchString(sanitized) {
+		return fatalHard, anchorFromPattern(rawSub, outOfMemoryErrorPattern)
+	}
+	if jvmThreadCrashPattern.MatchString(sanitized) {
+		return fatalHard, anchorFromPattern(rawSub, jvmThreadCrashPattern)
+	}
+	if containsASCIIFold(sanitized, "sig") {
+		if explicitNonAbortSigRe.MatchString(sanitized) {
+			return fatalHard, anchorFromPattern(rawSub, explicitNonAbortSigRe)
+		}
+		if nonAbortSignalPattern.MatchString(sanitized) && !signalHandlerRegistrationRe.MatchString(sanitized) {
+			return fatalHard, anchorFromPattern(rawSub, nonAbortSignalPattern)
+		}
+	}
+	return fatalNone, ""
+}
+
+func detectAbortOrExceptionInText(sanitized, rawSub string) (fatalStrength, string) {
+	if containsASCIIFold(sanitized, "sig") || containsASCIIFold(sanitized, "aborted") {
+		if explicitSignalDeathRe.MatchString(sanitized) {
+			return fatalException, anchorFromPattern(rawSub, explicitSignalDeathRe)
+		}
+		if abortSignalPattern.MatchString(sanitized) && !signalHandlerRegistrationRe.MatchString(sanitized) {
+			return fatalException, anchorFromPattern(rawSub, abortSignalPattern)
+		}
+	}
+	if concreteExceptionPattern.MatchString(sanitized) {
+		return fatalException, anchorFromPattern(rawSub, concreteExceptionPattern)
+	}
+	if standaloneExceptionClassPattern.MatchString(strings.TrimSpace(rawSub)) {
+		return fatalException, strings.TrimSpace(rawSub)
+	}
+	return fatalNone, ""
+}
+
+func mayContainHardCrash(s string) bool {
+	return containsASCIIFold(s, "panic") ||
+		containsASCIIFold(s, "fatal") ||
+		containsASCIIFold(s, "segmentation") ||
+		containsASCIIFold(s, "cuda out of memory") ||
+		strings.Contains(s, "OutOfMemoryError") ||
+		containsASCIIFold(s, "sig") ||
+		strings.Contains(s, "Exception in thread")
+}
+
+func mayContainSoftFatal(s string) bool {
+	return strings.Contains(s, "Error") ||
+		strings.Contains(s, "Exception") ||
+		strings.Contains(s, "Caused by:") ||
+		strings.Contains(s, "PHP ") ||
+		containsASCIIFold(s, "fatal") ||
+		strings.Contains(s, "CRITICAL") ||
+		containsASCIIFold(s, "sig") ||
+		containsASCIIFold(s, "aborted")
+}
+
+func mayContainDelegationWrapper(s string) bool {
+	return containsASCIIFold(s, "root cause") ||
+		containsASCIIFold(s, "traceback") ||
+		containsASCIIFold(s, "stack trace") ||
+		containsASCIIFold(s, "stacktrace")
+}
+
+func hasEmbeddedError(fields []textField) bool {
+	for _, f := range fields {
+		if f.role == fieldStack {
+			continue
+		}
+		if !strings.Contains(f.text, "ERROR") && !strings.Contains(f.text, "SEVERE") && !strings.Contains(f.text, "PHP ") && !strings.Contains(f.text, "[std") {
+			continue
+		}
+		found := false
+		forEachLiveSubline(f.text, func(sub string) {
+			if !found && embeddedErrorPattern.MatchString(maskSingleQuotedSQL(sanitizeForKeywordLevel(sub))) {
+				found = true
+			}
+		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+func detectOSErrorRescue(p parsedLine, eff detectedLogLevel, fields []textField, inTrailingWindow bool) (string, bool, bool) {
+	if eff.Level == logLevelDebug {
+		return "", false, false
+	}
+	// Structured INFO records from ordinary apps skip OS rescue to avoid noisy
+	// retry telemetry, except CloudNativePG Postgres records.
+	if p.structured.kind != structuredNone && eff.Level == logLevelInfo && !p.structured.cnpgPostgres {
+		return "", false, false
+	}
+	for _, f := range fields {
+		var matched string
+		var isWeak bool
+		forEachLiveSubline(f.text, func(sub string) {
+			if matched != "" {
+				return
+			}
+			san := maskSingleQuotedSQL(sanitizeForKeywordLevel(sub))
+			if benignOSContextPattern.MatchString(san) {
+				return
+			}
+			if osRescueAlwaysPattern.MatchString(san) {
+				matched = anchorFromPattern(sub, osRescueAlwaysPattern)
+				isWeak = false
+				return
+			}
+			if inTrailingWindow && eff.Source == logLevelSourceNone && osRescueTrailingPattern.MatchString(san) {
+				matched = anchorFromPattern(sub, osRescueTrailingPattern)
+				isWeak = true
+			}
+		})
+		if matched != "" {
+			return matched, isWeak, true
+		}
+	}
+	return "", false, false
+}
+
+func primaryTextForBanner(p parsedLine) string {
+	if p.structured.kind != structuredNone {
+		if p.structured.err != "" {
+			return firstLine(p.structured.err)
+		}
+		if p.structured.msg != "" {
+			return firstLine(p.structured.msg)
+		}
+	}
+	return p.body
+}
+
+func isDelegationWrapperText(text string) bool {
+	return delegationWrapperRe.MatchString(text)
+}
+
+func isGenericExitBanner(text string) bool {
+	trimmed := strings.TrimSpace(stripDedupSuffix(text))
+	if trimmed == "" {
+		return false
+	}
+	rest := strings.ToLower(strings.TrimSpace(genericBannerPrefixRe.ReplaceAllString(trimmed, "")))
+	rest = strings.Trim(rest, ".!:; ")
+	if rest == "" {
+		return false
+	}
+	return genericBannerBodyRe.MatchString(rest)
+}
+
+func isBareTracebackLine(p parsedLine) bool {
+	if p.structured.kind != structuredNone {
+		if p.structured.err != "" || p.structured.stack != "" {
+			return false
+		}
+		return isBareTracebackHeader(p.structured.msg)
+	}
+	return isBareTracebackHeader(p.body)
+}
+
+func isBareTracebackHeader(line string) bool {
+	const marker = "(most recent call last):"
+	idx := strings.Index(line, marker)
+	if idx < 0 || !strings.Contains(line[:idx], "Traceback ") {
+		return false
+	}
+	rest := strings.TrimSpace(stripDedupSuffix(line[idx+len(marker):]))
+	return rest == ""
+}
+
+func stripDedupSuffix(line string) string {
+	if !strings.Contains(line, "(repeated ") {
+		return line
+	}
+	return dedupSuffixPattern.ReplaceAllString(line, "")
+}
+
+func sanitizeForFatalCheck(s string) string {
+	san := sanitizeForKeywordLevel(s)
+	if strings.ContainsRune(san, '\'') && sqlQueryPattern.MatchString(san) {
+		san = maskSingleQuotedSQL(san)
+	}
+	return san
+}
+
+func maskSingleQuotedSQL(s string) string {
+	if !strings.ContainsRune(s, '\'') {
+		return s
+	}
+	b := []byte(s)
+	for i := 0; i < len(b); i++ {
+		if b[i] != '\'' {
+			continue
+		}
+		// Skip prose apostrophes immediately following an alphanumeric char (don't, can't).
+		if i > 0 && isASCIIAlnum(b[i-1]) {
+			continue
+		}
+		j := i + 1
+		for j < len(b) {
+			if b[j] == '\\' && j+1 < len(b) {
+				j += 2
+				continue
+			}
+			if b[j] == '\'' {
+				if j+1 < len(b) && b[j+1] == '\'' {
+					j += 2
+					continue
+				}
+				break
+			}
+			j++
+		}
+		if j >= len(b) {
+			break
+		}
+		for k := i + 1; k < j; k++ {
+			b[k] = ' '
+		}
+		i = j
+	}
+	return string(b)
+}
+
+func isASCIIAlnum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// forEachLiveSubline iterates over lines inside a text field, skipping embedded
+// Python destructor teardown blocks (`Exception ignored in:`) and Python
+// traceback source-code echo lines (indented line after `File "...", line N`).
+func forEachLiveSubline(text string, fn func(sub string)) {
+	if !strings.ContainsRune(text, '\n') {
+		trimmed := strings.TrimSpace(text)
+		if trimmed != "" && !matchesPythonDestructorHeader(trimmed) {
+			fn(trimmed)
+		}
+		return
+	}
+	inDestructor := false
+	afterFileFrame := false
+	for rawSub := range strings.SplitSeq(text, "\n") {
+		trimmed := strings.TrimSpace(rawSub)
+		if trimmed == "" {
+			inDestructor = false
+			afterFileFrame = false
+			continue
+		}
+		if matchesPythonDestructorHeader(trimmed) {
+			inDestructor = true
+			afterFileFrame = false
+			continue
+		}
+		if inDestructor {
+			// Indented lines, traceback headers, and the destructor's final
+			// exception belong to the teardown block; a non-indented non-exception
+			// line exits it.
+			if isBareTracebackHeader(trimmed) || isPythonFileFrame(trimmed) || hasLeadingIndent(rawSub) {
+				continue
+			}
+			if concreteExceptionPattern.MatchString(trimmed) || standaloneExceptionClassPattern.MatchString(trimmed) {
+				inDestructor = false
+				continue
+			}
+			inDestructor = false
+		}
+		if isPythonFileFrame(trimmed) {
+			afterFileFrame = true
+			continue
+		}
+		if afterFileFrame {
+			afterFileFrame = false
+			if hasLeadingIndent(rawSub) {
+				// Source code echo under a Python traceback File frame (e.g. `    raise Exception(`).
+				continue
+			}
+		}
+		fn(trimmed)
+	}
+}
+
+func hasLeadingIndent(s string) bool {
+	return len(s) > 0 && (s[0] == ' ' || s[0] == '\t')
+}
+
+func firstLine(s string) string {
+	if line, _, ok := strings.Cut(s, "\n"); ok {
+		return strings.TrimSpace(line)
+	}
+	return strings.TrimSpace(s)
+}

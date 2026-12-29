@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	radarlogs "github.com/skyhook-io/radar/pkg/logs"
 	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
@@ -217,6 +218,7 @@ func TestCutMessagesHaveNoHalfSecrets(t *testing.T) {
 		message := strings.Repeat("x", pad) + " postgres://app:hunter2-swordfish@db.shop.svc/shop refused the connection" + strings.Repeat(" y", 200)
 		for name, got := range map[string]string{
 			"crash log line": truncateCrashLogLine(message, 300),
+			"crash excerpt":  radarlogs.CrashExcerpt(message, 300),
 			"ellipsis":       truncateWithEllipsis(message, 160),
 			"probe":          k8s.Truncate(message, 300),
 		} {
