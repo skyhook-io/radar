@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConnectionProvider, refreshQueriesAfterReconnect } from './ConnectionContext'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -135,35 +135,64 @@ it('does not keep an in-flight namespace capabilities answer on a warm-cache con
   act(() => root.unmount())
 })
 
-// A reconnect the UI starts refreshes twice: when the request returns and when
-// the event stream announces it, with the first refresh's fetch still in flight.
-it.each([
-  ['global', ['capabilities']],
+// Both a retry and a cluster switch can refresh twice: when the request returns
+// and when the event stream announces the connection.
+describe.each([
+  ['cluster-wide', ['capabilities']],
   ['namespace', ['capabilities', 'default']],
-])('shows the server %s capabilities after two refreshes in a row', async (_scope, queryKey) => {
-  vi.useFakeTimers()
-  const fetchCaps = vi.fn(() => new Promise<{ exec: boolean }>(resolve => setTimeout(() => resolve({ exec: false }), 50)))
-  function Holder() {
-    const { data } = useQuery({ queryKey, queryFn: fetchCaps, staleTime: 60_000 })
-    return <>{data ? `exec:${data.exec}` : 'loading'}</>
+])('%s capabilities when the cache is refreshed twice', (_scope, queryKey) => {
+  async function connectedTo(context: string) {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ state: 'connected', context }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )))
+    let answer = 'first'
+    const shown: string[] = []
+    function Holder() {
+      const { data } = useQuery({
+        queryKey,
+        queryFn: () => new Promise<string>(resolve => { const value = answer; setTimeout(() => resolve(value), 50) }),
+        staleTime: 60_000,
+      })
+      const value = data ?? 'loading'
+      if (shown.at(-1) !== value) shown.push(value)
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const render = () => root.render(
+      <QueryClientProvider client={client}><ConnectionProvider><Holder /></ConnectionProvider></QueryClientProvider>,
+    )
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    act(render)
+    await wait(3_000)
+    shown.splice(0, shown.length - 1)
+    // The caller's previous context is the new one: SSE got there first.
+    // Only the first refresh re-renders: nothing else re-attaches the holder
+    // if the second one drops the request it is waiting on.
+    const refreshTwice = async (next: string, gap: number) => {
+      act(() => { refreshQueriesAfterReconnect(client, next, next); render() })
+      await wait(gap)
+      act(() => refreshQueriesAfterReconnect(client, next, next))
+      await wait(200)
+    }
+    return { shown, refreshTwice, answerWith: (value: string) => { answer = value }, unmount: () => act(() => root.unmount()) }
   }
-  const container = document.createElement('div')
-  const root = createRoot(container)
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const render = () => root.render(<QueryClientProvider client={client}><Holder /></QueryClientProvider>)
-  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
-  act(render)
-  await wait(100)
-  expect(container.textContent).toBe('exec:false')
 
-  act(() => {
-    refreshQueriesAfterReconnect(client, 'prod', 'prod')
-    render()
+  it.each([30, 80])('keeps the answer on a reconnect until the new one arrives (%i ms apart)', async (gap) => {
+    const tab = await connectedTo('prod')
+    tab.answerWith('second')
+    await tab.refreshTwice('prod', gap)
+    expect(tab.shown).toEqual(['first', 'second'])
+    tab.unmount()
   })
-  await wait(30)
-  expect(container.textContent).toBe('loading')
-  act(() => refreshQueriesAfterReconnect(client, 'prod', 'prod'))
-  await wait(100)
-  expect(container.textContent).toBe('exec:false')
-  act(() => root.unmount())
+
+  it.each([30, 80])("drops the previous cluster's answer on a switch (%i ms apart)", async (gap) => {
+    const tab = await connectedTo('prod')
+    tab.answerWith('second')
+    await tab.refreshTwice('staging', gap)
+    expect(tab.shown).toEqual(['first', 'loading', 'second'])
+    tab.unmount()
+  })
 })
