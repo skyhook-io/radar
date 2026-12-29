@@ -153,14 +153,17 @@ func TestNodeDebugCloudOwner(t *testing.T) {
 				wantUser, wantBearer = "", "Bearer test-token"
 			}
 			ctx := auth.ContextWithUser(t.Context(), user)
-			creates := 0
+			creates, deletes := 0, 0
 			router := nodeDebugTestRouter(t, s, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if strings.HasPrefix(r.URL.Path, "/apis/authorization.k8s.io/") {
 					w.Write([]byte(`{"status":{"allowed":true}}`))
 					return
 				}
-				if r.Method == http.MethodPost {
+				switch r.Method {
+				case http.MethodDelete:
+					deletes++
+				case http.MethodPost:
 					creates++
 					if r.Header.Get("Impersonate-User") != wantUser || r.Header.Get("Authorization") != wantBearer {
 						t.Error("debug Pod creation did not use the caller's credentials")
@@ -174,10 +177,14 @@ func TestNodeDebugCloudOwner(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &caps); err != nil {
 				t.Fatal(err)
 			}
-			if !caps.Exec || (caps.NodeDebug == nil || *caps.NodeDebug) != tc.allowed {
-				t.Fatalf("exec = %v, nodeDebug = %v, want exec and node debug allowed = %v", caps.Exec, caps.NodeDebug, tc.allowed)
+			if shell := caps.NodeDebug == nil || *caps.NodeDebug; !caps.Exec || shell != tc.allowed {
+				t.Fatalf("exec = %v, node shell = %v, want true and %v", caps.Exec, shell, tc.allowed)
 			}
 
+			var logs bytes.Buffer
+			previousLog := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(previousLog)
 			create := httptest.NewRecorder()
 			router.ServeHTTP(create, httptest.NewRequestWithContext(ctx, http.MethodPost, "/nodes/node-a/debug", nil))
 			if tc.allowed {
@@ -186,6 +193,13 @@ func TestNodeDebugCloudOwner(t *testing.T) {
 				}
 			} else if create.Code != http.StatusForbidden || !strings.Contains(create.Body.String(), auth.ErrCodeCloudRoleInsufficient) || creates != 0 {
 				t.Fatalf("create = %d %s, creates = %d", create.Code, create.Body, creates)
+			} else if !strings.Contains(logs.String(), `action="debug_node"`) || !strings.Contains(logs.String(), `outcome="denied"`) {
+				t.Fatalf("missing denial audit: %s", logs.String())
+			}
+			cleanup := httptest.NewRecorder()
+			router.ServeHTTP(cleanup, httptest.NewRequestWithContext(ctx, http.MethodDelete, "/nodes/node-a/debug?namespace=default&podName=pod-a&uid=fdde0bca-d4df-4263-bf04-88ce73cc90c1", nil))
+			if cleanup.Code != http.StatusOK || deletes != 1 {
+				t.Fatalf("cleanup = %d %s, deletes = %d", cleanup.Code, cleanup.Body, deletes)
 			}
 		})
 	}
