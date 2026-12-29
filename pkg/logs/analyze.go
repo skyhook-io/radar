@@ -272,11 +272,12 @@ func SelectCrashLogLine(lines []string, fallbackOnly bool) (string, string) {
 // deduplicated runs using the unified evidenceRank ladder:
 //  1. rankFatal: highest fatalStrength, earliest tie-break (fatal_pattern).
 //  2. rankError: latest concrete error (last_matched_line).
-//  3. rankWrapper: latest wrapper/recovered panic (last_matched_line).
+//  3. rankWrapper: latest wrapper/recovered panic/cascade error (last_matched_line).
 //  4. rankWarn: latest warning — only beats a bare traceback header when it
 //     appears after the header (last_matched_line).
 //  5. rankBareHeader: bare traceback header (traceback_header_only).
-//  6. rankWeakRescue / rankSourceEcho: fallback matched line (last_matched_line).
+//  6. rankTeardown: graceful shutdown / SIGTERM receipt (last_matched_line).
+//  7. rankWeakRescue / rankSourceEcho: fallback matched line (last_matched_line).
 func selectCrashRun(runs []classifiedLogRun) (int, string) {
 	bestFatalIdx := -1
 	var bestFatalStrength fatalStrength
@@ -284,6 +285,7 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 	lastErrorIdx := -1
 	lastWrapperIdx := -1
 	lastWarnIdx := -1
+	lastTeardownIdx := -1
 	lastWeakIdx := -1
 	lastBareHeaderIdx := -1
 	lastSourceEchoIdx := -1
@@ -302,6 +304,8 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 			lastWrapperIdx = i
 		case rankWarn:
 			lastWarnIdx = i
+		case rankTeardown:
+			lastTeardownIdx = i
 		case rankWeakRescue:
 			lastWeakIdx = i
 		case rankBareHeader:
@@ -324,6 +328,8 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 		return lastBareHeaderIdx, CrashLineHeaderOnly
 	case lastWarnIdx >= 0:
 		return lastWarnIdx, CrashLineLastMatchedLine
+	case lastTeardownIdx >= 0:
+		return lastTeardownIdx, CrashLineLastMatchedLine
 	case lastWeakIdx >= 0:
 		return lastWeakIdx, CrashLineLastMatchedLine
 	case lastSourceEchoIdx >= 0:
@@ -508,6 +514,7 @@ func mergeEvidence(a, b lineEvidence) lineEvidence {
 	}
 	out.dnsSymptom = out.dnsSymptom || b.dnsSymptom
 	out.wrapper = out.wrapper && b.wrapper
+	out.teardown = out.teardown && b.teardown
 	out.bareHeader = out.bareHeader && b.bareHeader
 	out.sourceEcho = out.sourceEcho && b.sourceEcho
 	out.destructor = out.destructor && b.destructor

@@ -470,7 +470,8 @@ describe('IssuesView expanded crash-log evidence', () => {
     )
 
     expect(host.textContent).toContain('Crash log')
-    expect(host.textContent).toContain('from vllm-abc-123')
+    expect(host.textContent).toContain('vllm-abc-123')
+    expect(host.textContent).toContain('container vllm')
     expect(host.textContent).toContain('RuntimeError: NCCL error')
 
     const btn = host.querySelector<HTMLButtonElement>('[data-crash-open-logs="previous"]')!

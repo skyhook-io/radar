@@ -1039,47 +1039,52 @@ function IssueCrashEvidenceSection({
   const isWorkloadRollup = issue.kind !== 'Pod' || issue.name !== podName;
   const isSidecar = Boolean(issue.restart_loop?.sidecar && issue.restart_loop.container === entry.container);
   const isInit = !isSidecar && (initContainers?.includes(entry.container) ?? false);
+  // WHAT'S WRONG directly above already names `issue.restart_loop.container`
+  // and the exit code; only repeat the container name when it differs or when
+  // `restart_loop` wasn't present on the row.
+  const alreadyNamedContainer = issue.restart_loop?.container === entry.container;
   const containerLabel = isSidecar
-    ? `sidecar container ${entry.container}`
+    ? `sidecar ${entry.container}`
     : isInit
-      ? `init container ${entry.container}`
+      ? `init ${entry.container}`
       : `container ${entry.container}`;
-  const exitLabel = entry.exitCode !== undefined ? ` · exit ${entry.exitCode}` : '';
-  const attribution = isWorkloadRollup
-    ? `· from ${podName} · ${containerLabel} (${run}${exitLabel})`
-    : `· ${containerLabel} · ${run}${exitLabel}`;
+  const eyebrowParts: string[] = [];
+  if (isWorkloadRollup) eyebrowParts.push(podName);
+  if (!alreadyNamedContainer || isInit || isSidecar) eyebrowParts.push(containerLabel);
+  eyebrowParts.push(run);
+  const attribution = `· ${eyebrowParts.join(' · ')}`;
+
+  const openLogsAction = onOpenLogs ? (
+    <button
+      type="button"
+      onClick={() =>
+        onOpenLogs({
+          namespace,
+          podName,
+          containerName: entry.container,
+          containers,
+          initContainers,
+          previous: entry.logSource === 'previous',
+        })
+      }
+      className="inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline"
+      data-crash-open-logs={entry.logSource}
+    >
+      {crashLogsActionLabel(entry.logSource)}
+      <ArrowRight className="h-3 w-3 shrink-0" aria-hidden />
+    </button>
+  ) : null;
 
   return (
     <CardSection
       icon={FileText}
       label={heading}
       labelExtra={attribution}
+      action={openLogsAction}
       tone={entry.logLineSelection === 'fatal_pattern' && !neutral ? 'warn' : 'neutral'}
     >
-      <div className="flex flex-col gap-2" data-crash-evidence={entry.logLineSelection}>
+      <div data-crash-evidence={entry.logLineSelection}>
         <TerminalBlock>{entry.logLine}</TerminalBlock>
-        {onOpenLogs ? (
-          <div>
-            <button
-              type="button"
-              onClick={() =>
-                onOpenLogs({
-                  namespace,
-                  podName,
-                  containerName: entry.container,
-                  containers,
-                  initContainers,
-                  previous: entry.logSource === 'previous',
-                })
-              }
-              className="inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline"
-              data-crash-open-logs={entry.logSource}
-            >
-              {crashLogsActionLabel(entry.logSource)}
-              <ArrowRight className="h-3 w-3 shrink-0" aria-hidden />
-            </button>
-          </div>
-        ) : null}
       </div>
     </CardSection>
   );

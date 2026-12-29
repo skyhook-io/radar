@@ -605,6 +605,73 @@ func TestAnalyzeLogs_ArchitecturalInvariants(t *testing.T) {
 	})
 }
 
+func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
+	t.Run("Envoy SIGTERM warning yields to earlier substantive xDS warning", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`[2026-12-29 15:25:05.311][1][warning][config] [./source/extensions/config_subscription/grpc/grpc_stream.h:226] DeltaAggregatedResources gRPC config stream to xds_cluster closed since 658s ago: 14, no healthy upstream{no_healthy_upstream}`,
+			`[2026-12-29 15:25:06.334][1][warning][main] [source/server/server.cc:970] caught ENVOY_SIGTERM`,
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(got.CrashLine, "no healthy upstream") {
+			t.Fatalf("got [%s] %q, want xds_cluster upstream warning instead of SIGTERM", got.CrashLineKind, got.CrashLine)
+		}
+	})
+
+	t.Run("SIGTERM receipt still returned when it is the only matched line", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`[2026-12-29 15:25:00.000][1][info][main] starting server`,
+			`[2026-12-29 15:25:06.334][1][warning][main] [source/server/server.cc:970] caught ENVOY_SIGTERM`,
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(got.CrashLine, "caught ENVOY_SIGTERM") {
+			t.Fatalf("got [%s] %q, want SIGTERM when no other warning/error exists", got.CrashLineKind, got.CrashLine)
+		}
+	})
+
+	t.Run("Mimir app-exit and dependency cascade wrappers yield to concrete object-storage error and preserve anchor", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`ts=2026-12-29T15:29:43.300324586Z caller=sanity_check.go:43 level=error msg="Unable to successfully connect to configured object storage" err="blocks storage: unable to successfully send a request to object storage: Get \"http://radar-mimir-minio.radar-metrics-mimir.svc:9000/mimir-tsdb/?location=\": dial tcp 172.20.34.175:9000: connect: connection refused"`,
+			`ts=2026-12-29T15:29:43.300539299Z caller=mimir.go:1187 level=error msg="module failed" module=sanity-check err="starting module sanity-check: invalid service state: Failed, expected: Running, failure: blocks storage: unable to successfully send a request to object storage: Get \"http://radar-mimir-minio.radar-metrics-mimir.svc:9000/mimir-tsdb/?location=\": dial tcp 172.20.34.175:9000: connect: connection refused"`,
+			`ts=2026-12-29T15:29:43.300620631Z caller=mimir.go:1187 level=error msg="module failed" module=server err="failed to start server, because it depends on module sanity-check, which has failed: invalid service state: Failed, expected: Running, failure: starting module sanity-check: connection refused"`,
+			`ts=2026-12-29T15:29:43.300656781Z caller=mimir.go:1187 level=error msg="module failed" module=store-gateway err="failed to start store-gateway, because it depends on module memberlist-kv, which has failed: context canceled"`,
+			`ts=2026-12-29T15:29:43.303072546Z caller=log.go:157 level=error msg="error running application" err="failed services\ngithub.com/grafana/mimir/pkg/mimir.(*Mimir).Run\n\t/__w/mimir/mimir/pkg/mimir/mimir.go:1230\nmain.main\n\t/__w/mimir/mimir/cmd/mimir/main.go:234\nruntime.main\n\t/usr/local/go/src/runtime/proc.go:290"`,
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(got.CrashLine, "radar-mimir-minio") || !strings.Contains(got.CrashLine, "connection refused") {
+			t.Fatalf("got [%s] %q, want object storage connection refused error", got.CrashLineKind, got.CrashLine)
+		}
+		if strings.Contains(got.CrashLine, "because it depends on") || strings.Contains(got.CrashLine, "failed services") {
+			t.Fatalf("picked cascade/exit wrapper instead of root error: %q", got.CrashLine)
+		}
+		excerpt := CrashExcerptWithAnchor(got.CrashLine, got.CrashAnchor, 320)
+		if !strings.Contains(excerpt, "connection refused") || !strings.Contains(excerpt, "radar-mimir-minio") {
+			t.Fatalf("320-rune excerpt dropped MinIO URL or connection refused anchor: %q", excerpt)
+		}
+	})
+
+	t.Run("error running application with concrete non-cascade error is not demoted", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`ts=2026-12-29T15:29:40Z level=error msg="optional cache warmup failed"`,
+			`ts=2026-12-29T15:29:43Z level=error msg="error running application" err="invalid flag --foo"`,
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if !strings.Contains(got.CrashLine, "invalid flag --foo") {
+			t.Fatalf("concrete application error was wrongly demoted: %q", got.CrashLine)
+		}
+	})
+
+	t.Run("received signal INT teardown receipt yields to earlier substantive warning", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`level=warn msg="upstream health check failed: 503 Service Unavailable"`,
+			`level=warn msg="received signal: INT"`,
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if !strings.Contains(got.CrashLine, "503 Service Unavailable") {
+			t.Fatalf("got %q, want earlier substantive warning instead of signal INT receipt", got.CrashLine)
+		}
+	})
+}
+
 func BenchmarkAnalyzeLogs_1000LinesJSON(b *testing.B) {
 	var sb strings.Builder
 	for i := range 1000 {

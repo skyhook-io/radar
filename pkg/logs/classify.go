@@ -34,13 +34,14 @@ type lineEvidence struct {
 	tier          diagnosticTier
 	fatalStrength fatalStrength
 	dnsSymptom    bool
-	wrapper       bool   // delegation wrapper ("See root cause above") or Go "recovered panic"
+	wrapper       bool   // delegation wrapper ("See root cause above"), Go "recovered panic", or app-exit/dependency cascade wrapper
+	teardown      bool   // graceful shutdown / SIGTERM receipt (consequence of pod termination, not root cause)
 	bareHeader    bool   // bare "Traceback (most recent call last):"
 	sourceEcho    bool   // Python traceback code echo (set by Stage 3 streamContext)
 	destructor    bool   // Python __del__ teardown block (set by Stage 3 streamContext)
 	weakRescue    bool   // size-bounded in render (INFO DNS rescue or trailing-window soft OS rescue)
 	dnsOnlyRescue bool   // matched solely via INFO DNS rescue (keeps Fallback=true if no other match)
-	anchor        string // exact sub-line/field that triggered fatal or DNS (used by CrashExcerpt)
+	anchor        string // exact sub-line/field that triggered fatal, OS error, or DNS (used by CrashExcerpt)
 }
 
 // evidenceRank is the single shared priority ladder used by both pre-cap
@@ -52,6 +53,7 @@ const (
 	rankSourceEcho
 	rankBareHeader
 	rankWeakRescue
+	rankTeardown
 	rankWarn
 	rankWrapper
 	rankError
@@ -71,6 +73,9 @@ func (ev lineEvidence) rank() evidenceRank {
 	}
 	if ev.tier == tierFatal && !ev.wrapper {
 		return rankFatal
+	}
+	if ev.teardown {
+		return rankTeardown
 	}
 	if ev.weakRescue {
 		return rankWeakRescue
@@ -115,6 +120,19 @@ var (
 	// Generic delegation-wrapper pointers (lines that explicitly point to a root
 	// cause or traceback elsewhere in the log rather than stating the root error).
 	delegationWrapperRe = regexp.MustCompile(`(?i)\bsee\s+(?:the\s+)?(?:root\s+cause|stack\s*trace(?:\s*\([^)]*\))?\s+for\s+(?:the\s+)?root\s+cause|traceback\s+(?:above|below))\b`)
+
+	// Graceful shutdown / termination-signal receipts (rank: rankTeardown).
+	// Logged when kubelet kills a pod on probe failure or rollout; these are
+	// consequences of termination rather than the underlying failure cause.
+	teardownSignalRe = regexp.MustCompile(`(?i)\b(?:caught\s+(?:[a-z0-9_]+_)?sig(?:term|int)|received\s+(?:termination\s+)?signal[:\s]+(?:sig)?(?:term|int|terminated)|received\s+sig(?:term|int)|got\s+signal[:\s]+(?:sig)?(?:term|int|terminated)|(?:exiting|terminating)\s+on\s+sig(?:term|int))\b`)
+
+	// Generic application-exit and module-dependency cascade wrappers (rank: rankWrapper).
+	// Examples: Grafana/dskit `msg="error running application" err="failed services\n<stack>"`,
+	// `failed to start X, because it depends on module Y, which has failed: ...`,
+	// or downstream `context canceled` errors with no concrete OS/network cause.
+	failedServicesWrapperRe = regexp.MustCompile(`(?i)\berror running application\b[^\n]*\bfailed services\b|^failed services(?:\s|$)`)
+	cascadeDependencyRe     = regexp.MustCompile(`(?i)\bbecause it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed\b`)
+	contextCanceledRe       = regexp.MustCompile(`(?i)^context cancel(?:ed|led)$`)
 
 	// Pure generic shutdown banners (rank: fatalBanner — beat generic ERRORs, yield to concrete crashes).
 	genericBannerPrefixRe = regexp.MustCompile(`^(?:(?:\([^)]{1,64}\)|\[[^\]]{1,64}\])\s*)*(?:(?:INFO|WARN|WARNING|ERROR|FATAL|CRITICAL|CRIT|EMERG|PANIC)\b[:\s-]*)?(?:gave up:\s*)?`)
@@ -191,6 +209,23 @@ func classifyLine(p parsedLine, inTrailingWindow bool) lineEvidence {
 		}
 		if ev.anchor == "" {
 			ev.anchor = dnsAnchor
+		}
+	}
+
+	// 4. For non-fatal ERROR/WARN lines, capture any concrete OS/network anchor
+	// (so CrashExcerpt keeps the root cause visible on long structured lines),
+	// and demote pure SIGTERM teardown receipts and generic app-exit / dependency
+	// cascade wrappers so earlier concrete causes win.
+	if ev.tier == tierError || ev.tier == tierWarn {
+		concreteOSAnchor := findConcreteOSAnchor(fields)
+		if concreteOSAnchor != "" && ev.anchor == "" {
+			ev.anchor = concreteOSAnchor
+		}
+		hasConcreteCause := concreteOSAnchor != "" || ev.dnsSymptom
+		if !hasConcreteCause && isTeardownSignalLine(fields) {
+			ev.teardown = true
+		} else if ev.tier == tierError && !ev.wrapper && isAppOrCascadeWrapper(p, fields, hasConcreteCause) {
+			ev.wrapper = true
 		}
 	}
 
@@ -476,6 +511,83 @@ func primaryTextForBanner(p parsedLine) string {
 
 func isDelegationWrapperText(text string) bool {
 	return delegationWrapperRe.MatchString(text)
+}
+
+func findConcreteOSAnchor(fields []textField) string {
+	for _, f := range fields {
+		if f.role == fieldStack {
+			continue
+		}
+		var matched string
+		forEachLiveSubline(f.text, func(sub string) {
+			if matched != "" {
+				return
+			}
+			san := maskSingleQuotedSQL(sanitizeForKeywordLevel(sub))
+			if benignOSContextPattern.MatchString(san) {
+				return
+			}
+			if osRescueAlwaysPattern.MatchString(san) {
+				matched = anchorFromPattern(sub, osRescueAlwaysPattern)
+				return
+			}
+			if osRescueTrailingPattern.MatchString(san) {
+				matched = anchorFromPattern(sub, osRescueTrailingPattern)
+			}
+		})
+		if matched != "" {
+			return matched
+		}
+	}
+	return ""
+}
+
+func isTeardownSignalLine(fields []textField) bool {
+	for _, f := range fields {
+		if f.role == fieldStack {
+			continue
+		}
+		if !containsASCIIFold(f.text, "term") && !containsASCIIFold(f.text, "sigint") && !containsASCIIFold(f.text, "signal") {
+			continue
+		}
+		if teardownSignalRe.MatchString(f.text) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bool) bool {
+	for _, f := range fields {
+		if f.role == fieldStack {
+			continue
+		}
+		// Downstream dependency cascades ("failed to start X, because it depends
+		// on module Y, which has failed: ...") always yield to the originating
+		// module error even when they re-quote its cause.
+		if containsASCIIFold(f.text, "depends on ") && cascadeDependencyRe.MatchString(f.text) {
+			return true
+		}
+	}
+	if hasConcreteCause {
+		return false
+	}
+	if p.structured.kind != structuredNone {
+		firstErr := strings.TrimSpace(firstLine(p.structured.err))
+		if firstErr != "" && failedServicesWrapperRe.MatchString(firstErr) {
+			return true
+		}
+		if firstErr != "" && contextCanceledRe.MatchString(firstErr) {
+			return true
+		}
+	}
+	if containsASCIIFold(p.body, "failed services") && failedServicesWrapperRe.MatchString(p.body) {
+		return true
+	}
+	if isGenericExitBanner(primaryTextForBanner(p)) {
+		return true
+	}
+	return false
 }
 
 func isGenericExitBanner(text string) bool {

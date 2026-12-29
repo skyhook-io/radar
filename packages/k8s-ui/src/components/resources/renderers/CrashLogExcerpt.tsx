@@ -230,7 +230,7 @@ export function CrashLogExcerpt({
             </button>
           )}
         </div>
-        <pre className="m-0 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-theme-text-primary">
+        <pre className="m-0 max-h-28 overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[11px] leading-relaxed text-theme-text-primary">
           {entry.logLine}
         </pre>
       </div>
