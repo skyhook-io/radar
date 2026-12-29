@@ -78,7 +78,7 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
   const readyStale = isRayServiceConditionStale(data, ready)
   const readyLabel = ready?.status === 'True' ? 'Ready' : ready?.status === 'False' ? 'Not ready' : ready ? 'Unknown' : 'Not reported'
   const slots = (['active', 'pending'] as const).filter(slot => status[`${slot}ServiceStatus`]?.rayClusterName)
-  const hasReportedStatus = conditions.length > 0 || status.numServeEndpoints != null || slots.length > 0
+  const hasReportedStatus = conditions.length > 0 || status.numServeEndpoints != null || slots.length > 0 || Boolean(status.serviceStatus)
   return <>
     {behind && !suspended && <AlertBanner variant="info" title="Observed generation differs" message={`Specification generation ${generation}; controller reports observed generation ${status.observedGeneration}. KubeRay can retain this value during suspension or terminal failure; conditions below preserve its reported state.`} />}
     {behind && suspended && <p className="mb-3 text-sm text-theme-text-secondary">Reconciliation is paused while suspended; the controller may retain an earlier observed generation.</p>}

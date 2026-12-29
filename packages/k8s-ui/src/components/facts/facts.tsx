@@ -24,6 +24,12 @@ export interface Fact {
   detail?: string
 }
 
+function formatFactUTC(at?: string): string | null {
+  if (!at) return null
+  const parsed = Date.parse(at)
+  return Number.isFinite(parsed) ? new Date(parsed).toUTCString() : at
+}
+
 export function FactValue({ fact, className }: { fact: Fact; className?: string }) {
   const age = fact.at && fact.atMeaning === 'since' ? formatAge(fact.at) : null
   const when = fact.at && fact.atMeaning !== 'since' ? formatRelativeAgeTime(fact.at) : null
@@ -35,15 +41,31 @@ export function FactValue({ fact, className }: { fact: Fact; className?: string 
     </span>
   )
   if (!fact.source && !fact.at && !fact.detail) return body
+  const atLabel = formatFactUTC(fact.at)
   return (
-    <Tooltip content={[fact.at ? `${fact.atMeaning === 'since' ? 'since ' : ''}${new Date(fact.at).toUTCString()}` : null, fact.source, fact.detail].filter(Boolean).join(' · ')} position="top">
+    <Tooltip content={[atLabel ? `${fact.atMeaning === 'since' ? 'since ' : ''}${atLabel}` : null, fact.source, fact.detail].filter(Boolean).join(' · ')} position="top">
       {body}
     </Tooltip>
   )
 }
 
-export function FactSource({ fact }: { fact: Fact }) {
+export function FactSource({ fact, detailTooltip = false }: { fact: Fact; detailTooltip?: boolean }) {
   if (!fact.source) return null
+  if (detailTooltip && fact.detail) {
+    return (
+      <div className="mt-0.5 text-[11.5px] text-theme-text-tertiary">
+        <Tooltip content={fact.detail} position="top">
+          <span
+            tabIndex={0}
+            aria-description={fact.detail}
+            className="cursor-help rounded-sm focus-visible:text-theme-text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+          >
+            {fact.source}
+          </span>
+        </Tooltip>
+      </div>
+    )
+  }
   return <div className="mt-0.5 text-[11.5px] text-theme-text-tertiary">{fact.source}</div>
 }
 

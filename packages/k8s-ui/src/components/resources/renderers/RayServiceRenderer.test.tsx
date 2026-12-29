@@ -70,6 +70,8 @@ describe('RayService detail', () => {
     expect(missingObsReady).toContain('Status freshness unknown')
     const missingObsNotReady = render(root({ observedGeneration: undefined, conditions: [condition('Ready', 'False')] }))
     expect(missingObsNotReady).toContain('Status freshness unknown')
+    const missingObsServiceStatus = render(root({ observedGeneration: undefined, serviceStatus: 'Running' }))
+    expect(missingObsServiceStatus).toContain('Status freshness unknown')
     expect(render(root({ conditions: [condition('Ready', 'True', { observedGeneration: 2 })] }))).not.toContain('(stale)')
     expect(rayServiceConditionTone(condition('Ready', 'True', { observedGeneration: 2 }))).toBe('ok')
     for (const entry of [condition('Suspending'), condition('Ready', 'False', { reason: 'ValidationFailed' }), condition('Ready', 'False', { reason: 'InitializingTimeout' })]) {
