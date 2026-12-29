@@ -18,7 +18,7 @@ func FamiliesIn(istioDomain func() string) []*Family {
 // that must not change when a user's rules do.
 func BuiltinFamiliesIn(istioDomain func() string) []*Family {
 	return []*Family{
-		ConfigReferences, Storage, VolumeSnapshots, RestoredVolumeSnapshots, Reflections, SealedSecrets, FluxHelmOrigins, ArgoWorkflowCronWorkflows, ArgoPodWorkflows,
+		ConfigReferences, Storage, VolumeSnapshots, RestoredVolumeSnapshots, Reflections, SealedSecrets, FluxHelmOrigins, ArgoWorkflowCronWorkflows, ArgoPodWorkflows, StrimziNodePools,
 		Autoscalers, KEDAAuthentication,
 		IngressBackends, RolloutServices, GatewayParents, GatewayBackends, GatewayClasses,
 		InferencePoolBackends, InferencePoolExtensions, InferenceObjectivePools,

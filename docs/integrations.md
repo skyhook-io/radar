@@ -1979,7 +1979,9 @@ A `NotReady=True` Kafka whose status matches its current generation produces one
 
 Checked against a running Strimzi 1.3.1 operator, which serves only `kafka.strimzi.io/v1`. Earlier releases serving `v1beta2` are read with the same field paths but were not run.
 
-Not covered: relationships beyond the exact references above (for example Pods managed through `StrimziPodSet`), curated screens for kinds other than Kafka, KafkaNodePool and KafkaConnector, and any connection to Kafka itself.
+Related Resources links a Kafka to its KafkaNodePools (Manages) and each pool back to its Kafka (Managed By), from the `strimzi.io/cluster` label: Strimzi sets no owner reference between them. Below a pool, owner references lead to its StrimziPodSet and on to the broker and controller Pods, and back.
+
+Not covered: Kafka and KafkaNodePool nodes in the Topology graph, curated screens for kinds other than Kafka, KafkaNodePool and KafkaConnector, and any connection to Kafka itself.
 
 ## CloudNativePG
 

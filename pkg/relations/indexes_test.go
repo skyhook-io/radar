@@ -36,6 +36,7 @@ func TestWideReverseFamiliesDeclareIndexOrScanReason(t *testing.T) {
 		{Group: "serving.knative.dev", Kind: "Revision"}:                true,
 		{Group: "postgresql.cnpg.io", Kind: "Cluster"}:                  true,
 		{Group: "traefik.io", Kind: "Middleware"}:                       true,
+		{Group: "kafka.strimzi.io", Kind: "Kafka"}:                      true,
 		{Group: "inference.networking.k8s.io", Kind: "InferencePool"}:   true,
 		{Group: "inference.networking.x-k8s.io", Kind: "InferencePool"}: true,
 	}
