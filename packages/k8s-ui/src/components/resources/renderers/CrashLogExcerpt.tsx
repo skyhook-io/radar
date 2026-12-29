@@ -97,33 +97,6 @@ export function podCrashEvidenceFingerprint(pod: any, nowMs = Date.now()): strin
   return hasCandidate ? parts.join('|') : ''
 }
 
-/** Returns the names of Running containers with a recent (<35m) non-OOM
- *  restart (used to poll recovering containers until the settle window ends). */
-export function podRecoveringCrashContainers(pod: any, nowMs = Date.now()): string[] {
-  if (!pod || pod.metadata?.deletionTimestamp || pod.status?.phase === 'Succeeded') {
-    return []
-  }
-  const allStatuses = [
-    ...(pod.status?.initContainerStatuses ?? []),
-    ...(pod.status?.containerStatuses ?? []),
-  ]
-  const names: string[] = []
-  for (const cs of allStatuses) {
-    if (!cs?.state?.running || (cs.restartCount ?? 0) <= 0) continue
-    const lastTerm = cs.lastState?.terminated
-    if (lastTerm && lastTerm.reason !== 'OOMKilled' && isRecentTermination(lastTerm.finishedAt, nowMs)) {
-      names.push(cs.name)
-    }
-  }
-  return names
-}
-
-/** True when a Pod currently has a Running container with a recent non-OOM
- *  restart (so an open drawer can re-check once the settle/loop window ages out). */
-export function podHasRecoveringCrashCandidate(pod: any, nowMs = Date.now()): boolean {
-  return podRecoveringCrashContainers(pod, nowMs).length > 0
-}
-
 /** Verifies that a returned entry matches the container run currently displayed. */
 export function crashEvidenceMatchesContainerStatus(
   entry: ContainerCrashEvidence,

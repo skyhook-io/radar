@@ -10,7 +10,7 @@ import type { ReadGap, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverag
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
-import { useEffect, useRef, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
 import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, radarCapabilityCopy, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
 import { dashboardClusterLoadState } from '../types/clusterLoadState'
@@ -4246,63 +4246,6 @@ export function usePodEnvironment(namespace: string, podName: string, enabled = 
   })
 }
 
-// Per-QueryClient reactive store of Pod crash-evidence denial state keyed by
-// Pod scope (`['pod-crash-evidence', apiBase, namespace, podName]`).
-// - `denied`: true after 401/403/404/409/unsupported until a later authorized
-//   200 started at the same per-scope version succeeds.
-// - `denialEpoch`: monotonically incremented on each denial for this scope so
-//   pre-denial cached data held by any active sibling observer (e.g. Pod drawer
-//   vs Issues row with different fingerprints) stays hidden even if the sibling
-//   hits 503 or another surface later recovers.
-// - `version` & `listeners`: scoped per Pod so unrelated Pods never block
-//   recovery or trigger cross-Pod re-renders.
-// - Active sibling queries are never removed from QueryCache on denial (only
-//   inactive ones), preventing TanStack Query observer refetch ping-pong loops.
-interface CrashEvidenceScopeState {
-  denied: boolean;
-  version: number;
-  denialEpoch: number;
-  listeners: Set<() => void>;
-}
-
-interface CrashEvidenceDenialStore {
-  scopes: Map<string, CrashEvidenceScopeState>;
-  resultEpoch: WeakMap<PodCrashEvidenceResponse, number>;
-}
-
-const deniedCrashEvidenceByClient = new WeakMap<QueryClient, CrashEvidenceDenialStore>();
-
-function getCrashEvidenceDenialStore(client: QueryClient): CrashEvidenceDenialStore {
-  let store = deniedCrashEvidenceByClient.get(client);
-  if (!store) {
-    store = {
-      scopes: new Map<string, CrashEvidenceScopeState>(),
-      resultEpoch: new WeakMap<PodCrashEvidenceResponse, number>(),
-    };
-    deniedCrashEvidenceByClient.set(client, store);
-  }
-  return store;
-}
-
-function getCrashEvidenceScope(
-  store: CrashEvidenceDenialStore,
-  scopeKey: string,
-): CrashEvidenceScopeState {
-  let state = store.scopes.get(scopeKey);
-  if (!state) {
-    state = { denied: false, version: 0, denialEpoch: 0, listeners: new Set<() => void>() };
-    store.scopes.set(scopeKey, state);
-  }
-  return state;
-}
-
-function notifyCrashEvidenceScope(state: CrashEvidenceScopeState): void {
-  state.version++;
-  for (const listener of state.listeners) {
-    listener();
-  }
-}
-
 export function isSuppressedCrashEvidenceError(error: unknown): boolean {
   if (!error) return false;
   if (error instanceof RadarFeatureUnsupportedError) return true;
@@ -4315,149 +4258,37 @@ export function usePodCrashEvidence(
   podName: string,
   fingerprint: string,
   enabled = true,
-  refetchIntervalMs?: number,
-  shouldPoll?: (data: PodCrashEvidenceResponse | undefined) => boolean,
 ) {
   const { support, guard, gatedKey } = useRadarFeature('podCrashEvidence');
-  const apiBase = getApiBase();
   const queryClient = useQueryClient();
-  const hasPodScope = Boolean(namespace && podName);
-  const podScopePrefix = ['pod-crash-evidence', apiBase, namespace, podName] as const;
-  const queryKey = [...podScopePrefix, fingerprint, ...gatedKey] as const;
-  const scopeKey = hasPodScope ? JSON.stringify(podScopePrefix) : '';
-  const denialStore = getCrashEvidenceDenialStore(queryClient);
-  const subscribeDenial = useCallback(
-    (onStoreChange: () => void) => {
-      if (!scopeKey) return () => {};
-      const state = getCrashEvidenceScope(denialStore, scopeKey);
-      state.listeners.add(onStoreChange);
-      return () => {
-        state.listeners.delete(onStoreChange);
-        if (state.listeners.size === 0 && !state.denied && state.denialEpoch === 0) {
-          denialStore.scopes.delete(scopeKey);
-        }
-      };
-    },
-    [denialStore, scopeKey],
-  );
-  const denialSnapshot = useSyncExternalStore(
-    subscribeDenial,
-    () => {
-      if (!scopeKey) return '0:0';
-      const s = denialStore.scopes.get(scopeKey);
-      return s ? `${s.denialEpoch}:${s.denied ? 1 : 0}` : '0:0';
-    },
-    () => '0:0',
-  );
-  const isScopeDataStale = (data: PodCrashEvidenceResponse | undefined): boolean => {
-    if (!scopeKey) return false;
-    const state = denialStore.scopes.get(scopeKey);
-    if (!state) return false;
-    if (state.denied) return true;
-    return data !== undefined && (denialStore.resultEpoch.get(data) ?? -1) < state.denialEpoch;
-  };
-  const query = useQuery<PodCrashEvidenceResponse>({
-    queryKey,
+  const podScopePrefix = ['pod-crash-evidence', getApiBase(), namespace, podName] as const;
+  return useQuery<PodCrashEvidenceResponse | null>({
+    queryKey: [...podScopePrefix, fingerprint, ...gatedKey],
     queryFn: async ({ signal }) => {
-      const existing = scopeKey ? denialStore.scopes.get(scopeKey) : undefined;
-      const startVersion = existing?.version ?? 0;
-      const startEpoch = existing?.denialEpoch ?? 0;
       try {
-        const result = await guard(() => fetchJSON<PodCrashEvidenceResponse>(
+        return await guard(() => fetchJSON<PodCrashEvidenceResponse>(
           `/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(podName)}/crash-evidence`,
           signal,
         ));
-        if (result && typeof result === 'object') {
-          denialStore.resultEpoch.set(result, startEpoch);
-        }
-        const current = scopeKey ? denialStore.scopes.get(scopeKey) : undefined;
-        if (!signal?.aborted && current && current.version === startVersion && current.denied) {
-          current.denied = false;
-          notifyCrashEvidenceScope(current);
-          const recoveredVersion = current.version;
-          const currentKeyStr = JSON.stringify(queryKey);
-          const siblingFilter = {
-            queryKey: podScopePrefix,
-            predicate: (q: { queryKey: readonly unknown[] }) => JSON.stringify(q.queryKey) !== currentKeyStr,
-          };
-          // Remove inactive siblings so disabled observers' stale in-flight
-          // fetches are aborted and pre-denial cache entries are purged.
-          queryClient.removeQueries({ ...siblingFilter, type: 'inactive' });
-          // Cancel active siblings before invalidating so a sibling whose first
-          // fetch (no cached data yet) started pre-denial does not deduplicate
-          // into the stale epoch-0 promise instead of fetching fresh data.
-          void queryClient
-            .cancelQueries({ ...siblingFilter, type: 'active' }, { silent: true, revert: true })
-            .then(() => {
-              const latest = denialStore.scopes.get(scopeKey);
-              if (!latest || latest.denied || latest.version !== recoveredVersion) return;
-              return queryClient.invalidateQueries({ ...siblingFilter, type: 'active' });
-            });
-        }
-        return result;
       } catch (err) {
-        if (!signal?.aborted && scopeKey && isSuppressedCrashEvidenceError(err)) {
-          const state = getCrashEvidenceScope(denialStore, scopeKey);
-          state.denied = true;
-          state.denialEpoch++;
-          notifyCrashEvidenceScope(state);
-          // Evict only inactive sibling fingerprints; keep active mounted
-          // siblings in cache so TanStack Query does not recreate and refetch
-          // them in a 403 ping-pong loop (their data is hidden reactively).
-          const currentKeyStr = JSON.stringify(queryKey);
-          queryClient.removeQueries({
-            queryKey: podScopePrefix,
-            type: 'inactive',
-            predicate: (q) => JSON.stringify(q.queryKey) !== currentKeyStr,
-          });
+        if (!signal?.aborted && isSuppressedCrashEvidenceError(err)) {
+          // Clear cached excerpts for this Pod across all mounted surfaces
+          // without removing active observers (avoids refetch loops on 403).
+          queryClient.setQueriesData<PodCrashEvidenceResponse | null>(
+            { queryKey: podScopePrefix },
+            null,
+          );
         }
         throw err;
       }
     },
     retry: shouldRetryRadarQuery,
-    // Keep exact response object identity so `resultEpoch` can distinguish a
-    // post-denial authorized response from a pre-denial cached response even
-    // when their JSON bodies are identical.
-    structuralSharing: false,
-    enabled: enabled && support === 'supported' && hasPodScope,
-    staleTime: (q) => {
-      if (isScopeDataStale(q.state.data)) return 0;
-      const entries = q.state.data?.evidence;
-      if (entries?.some((e) => e.status === 'error' || e.status === 'unavailable')) {
-        return 0;
-      }
-      return 30_000;
-    },
-    refetchInterval: (q) => {
-      if (!refetchIntervalMs) return false;
-      if (isScopeDataStale(q.state.data)) return false;
-      if (isSuppressedCrashEvidenceError(q.state.error)) return false;
-      if (q.state.data && q.state.data.evidence.length === 0) {
-        return false;
-      }
-      if (shouldPoll && !shouldPoll(q.state.data)) {
-        return false;
-      }
-      return refetchIntervalMs;
-    },
-    refetchIntervalInBackground: false,
-  });
-  const sep = denialSnapshot.indexOf(':');
-  const denialEpoch = Number(denialSnapshot.slice(0, sep));
-  const isDenied = denialSnapshot.slice(sep + 1) === '1';
-  const hideData =
-    isDenied ||
-    (denialEpoch > 0 &&
-      query.data !== undefined &&
-      (denialStore.resultEpoch.get(query.data) ?? -1) < denialEpoch);
-  if (!hideData) return query;
-  // Proxy only `data` instead of object-spreading `query`, preserving
-  // TanStack Query's tracked-property getters on the underlying result.
-  return new Proxy(query, {
-    get(target, prop) {
-      if (prop === 'data') return undefined;
-      return Reflect.get(target, prop, target);
-    },
+    enabled: enabled && support === 'supported' && Boolean(namespace && podName),
+    staleTime: (q) =>
+      q.state.data === null ||
+      q.state.data?.evidence?.some((e) => e.status === 'error' || e.status === 'unavailable')
+        ? 0
+        : 30_000,
   });
 }
 
