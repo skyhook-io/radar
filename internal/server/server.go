@@ -1077,6 +1077,8 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/contexts", s.handleListContexts)
 			r.Post("/contexts/{name}", s.handleSwitchContext)
 			r.Put("/contexts/{name}/proxy", s.handleSetContextProxy)
+			r.Get("/cluster-proxies/unused", s.handleListUnusedClusterProxies)
+			r.Delete("/cluster-proxies/unused/{id}", s.handleDeleteUnusedClusterProxy)
 
 			// Active namespace switcher (k9s :ns equivalent for the
 			// namespace-scoped path; informational filter for cluster-wide users)

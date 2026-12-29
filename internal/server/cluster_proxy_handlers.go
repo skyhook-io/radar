@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -110,6 +111,86 @@ func (s *Server) handleSetContextProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, contextProxyResponse{Context: name, ProxyURL: prom.SafeAddress(proxyURL), Current: name == k8s.BoundOrCurrent(r.Context()).ContextName()})
+}
+
+type unusedClusterProxy struct {
+	ID       string `json:"id"`
+	ProxyURL string `json:"proxyUrl"`
+}
+
+// unusedClusterProxies returns the saved proxies no kubeconfig context Radar
+// sees now would use, by store key. An entry outlives its context when the
+// context is renamed, its file moves, or Radar starts with other kubeconfigs,
+// and it may still hold a password, so the user must be able to remove it.
+// It may also belong to a kubeconfig this process wasn't started with, so the
+// UI never claims that nothing uses it.
+func unusedClusterProxies() (map[string]string, error) {
+	proxies, err := settings.ClusterProxies()
+	if err != nil {
+		return nil, err
+	}
+	contexts, err := availableContexts()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range contexts {
+		delete(proxies, k8s.ContextBindingFor(c.Name))
+	}
+	return proxies, nil
+}
+
+// handleListUnusedClusterProxies lists those entries without credentials.
+// Only the address is known: the store keys entries by a hash of the
+// kubeconfig file and context name.
+func (s *Server) handleListUnusedClusterProxies(w http.ResponseWriter, r *http.Request) {
+	if status, message := s.clusterProxyUnavailable(r); status != 0 {
+		s.writeError(w, status, message)
+		return
+	}
+	unused, err := unusedClusterProxies()
+	if err != nil {
+		log.Printf("[proxy] Failed to list saved proxies without a context: %v", err)
+		s.writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]unusedClusterProxy, 0, len(unused))
+	for id, saved := range unused {
+		out = append(out, unusedClusterProxy{ID: id, ProxyURL: prom.SafeAddress(saved)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ProxyURL != out[j].ProxyURL {
+			return out[i].ProxyURL < out[j].ProxyURL
+		}
+		return out[i].ID < out[j].ID
+	})
+	s.writeJSON(w, out)
+}
+
+// handleDeleteUnusedClusterProxy removes one of those entries. A proxy a
+// context still uses is refused here: removing it goes through the context's
+// own route, which the UI pairs with the reconnect confirmation.
+func (s *Server) handleDeleteUnusedClusterProxy(w http.ResponseWriter, r *http.Request) {
+	if status, message := s.clusterProxyUnavailable(r); status != 0 {
+		s.writeError(w, status, message)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	unused, err := unusedClusterProxies()
+	if err != nil {
+		log.Printf("[proxy] Failed to list saved proxies without a context: %v", err)
+		s.writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if _, ok := unused[id]; !ok {
+		s.writeError(w, http.StatusNotFound, "no saved proxy without a kubeconfig context has that id")
+		return
+	}
+	if err := settings.SetClusterProxy(id, ""); err != nil {
+		log.Printf("[proxy] Failed to remove an unused saved proxy: %v", err)
+		s.writeError(w, http.StatusInternalServerError, "failed to remove the proxy: "+err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // proxyTestFailure says why the proxy wasn't saved. It names the proxy or the
