@@ -158,6 +158,80 @@ export function messageToPhase(message?: string): string | undefined {
 export interface EntryTone {
   dot: string
   inferredFrom?: string
+  /** Optional explicit tooltip label when dot severity differs from `item.phase`. */
+  label?: string
+}
+
+function parseArgoStatusTransition(message: string): { axis: 'Health' | 'Sync'; from: string; to: string; tail: string } | null {
+  const trimmed = message.trim()
+  let axis: 'Health' | 'Sync'
+  let rest: string
+  if (trimmed.startsWith('Updated health status:')) {
+    axis = 'Health'
+    rest = trimmed.slice('Updated health status:'.length)
+  } else if (trimmed.startsWith('Updated sync status:')) {
+    axis = 'Sync'
+    rest = trimmed.slice('Updated sync status:'.length)
+  } else {
+    return null
+  }
+  const arrowIdx = rest.indexOf('->')
+  if (arrowIdx < 0) return null
+  const from = rest.slice(0, arrowIdx).trim()
+  const afterArrow = rest.slice(arrowIdx + 2).trimStart()
+  if (!afterArrow) return null
+  let end = 0
+  while (end < afterArrow.length) {
+    const ch = afterArrow[end]
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',' || ch === '.' || ch === ';') break
+    end++
+  }
+  if (end === 0) return null
+  const to = afterArrow.slice(0, end)
+  let tailStart = end
+  while (tailStart < afterArrow.length) {
+    const ch = afterArrow[tailStart]
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',' || ch === ';' || ch === ':' || ch === '.' || ch === '-') {
+      tailStart++
+    } else {
+      break
+    }
+  }
+  const tail = afterArrow.slice(tailStart).trim()
+  return { axis, from, to, tail }
+}
+
+export interface FormattedActivityEventHeading {
+  heading: string
+  /** True when the heading uses regular body weight/font instead of monospace identifiers. */
+  humanReadable: boolean
+  /** Original Kubernetes reason when promoted to a human-readable heading. */
+  rawReason?: string
+  /** Remaining message text when the main message was already promoted into the heading. */
+  detailMessage?: string
+}
+
+/**
+ * Promotes Argo CD's fixed `ResourceUpdated` status-transition events
+ * ("Updated health status: Healthy -> Degraded", "Updated sync status: -> OutOfSync")
+ * into scannable headings while keeping the original Kubernetes reason available.
+ */
+export function formatActivityEventHeading(item: GitOpsHistoryItem): FormattedActivityEventHeading {
+  const rawReason = item.reason || item.id || item.phase || '-'
+  if (item.kind !== 'event' || rawReason !== 'ResourceUpdated' || !item.message) {
+    return { heading: rawReason, humanReadable: false, detailMessage: item.message }
+  }
+  const parsed = parseArgoStatusTransition(item.message)
+  if (!parsed) {
+    return { heading: rawReason, humanReadable: false, detailMessage: item.message }
+  }
+  const heading = parsed.from ? `${parsed.axis}: ${parsed.from} → ${parsed.to}` : `${parsed.axis}: ${parsed.to}`
+  return {
+    heading,
+    humanReadable: true,
+    rawReason,
+    detailMessage: parsed.tail || undefined,
+  }
 }
 
 // Pick a dot color via the canonical SEVERITY_DOT palette. Argo only
@@ -167,6 +241,19 @@ export interface EntryTone {
 export function entryTone(item: GitOpsHistoryItem): EntryTone {
   const explicit = phaseToTone(item.phase)
   if (explicit) return { dot: explicit }
+  // Kubernetes event rows carry an authoritative Event.type (Normal vs Warning)
+  // in `phase`. Never infer from arbitrary message substrings, EXCEPT Argo CD's
+  // fixed ResourceUpdated status transition into Degraded or Missing so real
+  // degradations stand out visually without false-positiving on routine prose.
+  if (item.kind === 'event') {
+    if ((item.reason || item.id) === 'ResourceUpdated' && item.message) {
+      const parsed = parseArgoStatusTransition(item.message)
+      if (parsed?.to === 'Degraded' || parsed?.to === 'Missing') {
+        return { dot: SEVERITY_DOT.warning, label: parsed.to === 'Missing' ? 'Resource missing' : 'Health degraded' }
+      }
+    }
+    return { dot: SEVERITY_DOT.neutral }
+  }
   const inferred = phaseToTone(messageToPhase(item.message))
   if (inferred) return { dot: inferred, inferredFrom: 'inferred from message' }
   // No signal at all — keep the dot visible but neutral. Coloring it green

@@ -7,6 +7,7 @@ import {
   changeMatchesSearch,
   compactSource,
   entryTone,
+  formatActivityEventHeading,
   gitopsToSeverity,
   healthStatusRank,
   historyRollbackBlockedReason,
@@ -165,6 +166,56 @@ describe('entryTone', () => {
     const tone = entryTone({})
     expect(tone.dot).toBe(SEVERITY_DOT.neutral)
     expect(tone.inferredFrom).toBe('no phase information')
+  })
+  it('gives warning dot to Argo Normal ResourceUpdated degradation transitions without miscoloring generic Normal prose', () => {
+    expect(entryTone({ kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: Healthy -> Degraded' }).dot).toBe(SEVERITY_DOT.warning)
+    expect(entryTone({ kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: -> Missing' }).dot).toBe(SEVERITY_DOT.warning)
+    expect(entryTone({ kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: Degraded -> Healthy' }).dot).toBe(SEVERITY_DOT.neutral)
+    expect(entryTone({ kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: error cleared' }).dot).toBe(SEVERITY_DOT.neutral)
+  })
+})
+
+describe('formatActivityEventHeading', () => {
+  it('promotes Argo ResourceUpdated status transitions into scannable headings', () => {
+    expect(formatActivityEventHeading({
+      kind: 'event',
+      reason: 'ResourceUpdated',
+      message: 'Updated health status: Healthy -> Degraded',
+    })).toEqual({
+      heading: 'Health: Healthy → Degraded',
+      humanReadable: true,
+      rawReason: 'ResourceUpdated',
+      detailMessage: undefined,
+    })
+    expect(formatActivityEventHeading({
+      kind: 'event',
+      reason: 'ResourceUpdated',
+      message: 'Updated sync status: -> OutOfSync',
+    })).toEqual({
+      heading: 'Sync: OutOfSync',
+      humanReadable: true,
+      rawReason: 'ResourceUpdated',
+      detailMessage: undefined,
+    })
+    expect(formatActivityEventHeading({
+      kind: 'event',
+      reason: 'ResourceUpdated',
+      message: 'Updated health status: Healthy -> Degraded, pod crashed',
+    })).toEqual({
+      heading: 'Health: Healthy → Degraded',
+      humanReadable: true,
+      rawReason: 'ResourceUpdated',
+      detailMessage: 'pod crashed',
+    })
+    expect(formatActivityEventHeading({
+      kind: 'event',
+      reason: 'SyncError',
+      message: 'repo unreachable',
+    })).toEqual({
+      heading: 'SyncError',
+      humanReadable: false,
+      detailMessage: 'repo unreachable',
+    })
   })
 })
 

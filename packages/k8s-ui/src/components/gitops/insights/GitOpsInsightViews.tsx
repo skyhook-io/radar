@@ -27,6 +27,7 @@ import {
   changeSync,
   compactSource,
   entryTone,
+  formatActivityEventHeading,
   formatBlockedByNames,
   gitopsToSeverity,
   healthStatusRank,
@@ -2085,6 +2086,7 @@ function RecentEventsPanel({ events }: { events: NonNullable<GitOpsChange['recen
 interface GitOpsActivityInsightViewProps {
   insight?: GitOpsInsight | null
   error?: Error | null
+  onRetry?: () => void
   // Optional rollback callback. When provided AND insight.capabilities.rollback
   // is true, history rows with an ID expose a Rollback button that fires this
   // with the target entry. The consumer is responsible for the confirmation
@@ -2100,6 +2102,25 @@ interface GitOpsActivityInsightViewProps {
   // distinct commits, eligible rows offer an inline Compare panel with a
   // base-revision picker.
   renderHistoryDiff?: (params: { base: GitOpsComparableHistoryItem; target: GitOpsComparableHistoryItem }) => ReactNode
+}
+
+type ActivityFilter = 'all' | 'syncs' | 'events'
+
+function formatExactActivityTime(iso?: string): string | undefined {
+  if (!iso) return undefined
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return undefined
+  const date = new Date(ms)
+  const local = date.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+    timeZoneName: 'short',
+  })
+  const utc = date.toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return `${local} (${utc})`
 }
 
 function formatCompareOptionTime(iso?: string): string {
@@ -2118,20 +2139,64 @@ function isComparableHistoryItem(item: GitOpsHistoryItem): item is GitOpsCompara
   return item.kind !== 'event' && item.kind !== 'condition' && !!item.id && !!item.revision && !!item.git?.renderable
 }
 
-export function GitOpsActivityInsightView({ insight, error, onRollback, rollbackDisabledReason, rollbackUpgrade, rollbackBlockedReason, renderHistoryDiff }: GitOpsActivityInsightViewProps) {
+export function GitOpsActivityInsightView({ insight, error, onRetry, onRollback, rollbackDisabledReason, rollbackUpgrade, rollbackBlockedReason, renderHistoryDiff }: GitOpsActivityInsightViewProps) {
+  const [filter, setFilter] = useState<ActivityFilter>('all')
+  const appKey = insight?.summary
+    ? `${insight.summary.tool}:${insight.summary.kind}:${insight.summary.namespace ?? ''}:${insight.summary.name}`
+    : ''
+  const [prevAppKey, setPrevAppKey] = useState(appKey)
+  if (prevAppKey !== appKey) {
+    setPrevAppKey(appKey)
+    if (filter !== 'all') setFilter('all')
+  }
+  const allItems = insight?.history ?? []
+  const eventCount = allItems.filter((item) => item.kind === 'event').length
+  const nonEventCount = allItems.length - eventCount
+  const showFilter = eventCount > 0 && nonEventCount > 0
+  if (!showFilter && filter !== 'all') {
+    setFilter('all')
+  }
   if (error && !insight) return <InsightErrorState error={error} />
   if (!insight) return <PaneLoader label="Loading GitOps activity…" className="h-full" />
-  const isArgoTool = insight.summary.tool === 'argocd'
+  const activeFilter: ActivityFilter = showFilter ? filter : 'all'
+  const visibleItems = activeFilter === 'all'
+    ? allItems
+    : activeFilter === 'events'
+      ? allItems.filter((item) => item.kind === 'event')
+      : allItems.filter((item) => item.kind !== 'event')
+  const tool = insight.summary?.tool
+  const isArgoTool = tool === 'argocd'
+  const supportsRootEvents = tool === 'argocd' || tool === 'fluxcd'
+  const nonEventFilterLabel = tool === 'argocd' ? 'Syncs' : 'History'
+  const rootEventsStatus = insight.summary?.rootEventsStatus ?? (insight.summary?.rootEventsPending ? 'pending' : undefined)
+  const rootKindLabel = insight.summary?.kind || 'resource'
+  const rootNamespace = insight.summary?.namespace
   const canRollback = !!insight.capabilities?.rollback && !!onRollback
   const upgrade = canRollback ? rollbackUpgrade ?? null : null
   // Auto-sync makes rollback futile — the controller would re-sync to HEAD
   // immediately. Argo's own Web UI disables the button in this state. Detect
   // by autoSyncMode prefix so "Auto · prune", "Auto · self-heal", etc. all match.
   const autoSyncBlocksRollback = (insight.summary?.autoSyncMode ?? '').toLowerCase().startsWith('auto')
-  const items = insight.history ?? []
-  const historyRevItems = items.filter((i) => i.kind !== 'event' && i.kind !== 'condition' && !!i.id && !!i.revision)
+  const emptyLabel = rootEventsStatus === 'pending' && activeFilter !== 'syncs'
+    ? 'Loading Kubernetes events…'
+    : activeFilter === 'events'
+      ? 'No recent Kubernetes events.'
+      : supportsRootEvents
+        ? 'No recorded activity yet.'
+        : 'No deployments yet.'
+  const showEventsCoverageNote = activeFilter !== 'syncs' && !!rootEventsStatus && rootEventsStatus !== 'ok' && !(visibleItems.length === 0 && rootEventsStatus === 'pending')
+  const showEventsScopeFooter = supportsRootEvents && activeFilter !== 'syncs' && (!rootEventsStatus || rootEventsStatus === 'ok') && (rootEventsStatus === 'ok' || eventCount > 0) && (insight.summary?.rootEventsTruncated || eventCount > 0 || allItems.length > 0)
+  const hasManagedResourceEvents = tool === 'argocd' && !insight.summary?.remoteDestination
+  const errorStatus = (error as { status?: number } | null)?.status
+  const refreshErrorTerminal = errorStatus === 401 || errorStatus === 403 || errorStatus === 404
+  const refreshErrorMessage = errorStatus === 401 || errorStatus === 403
+    ? "Activity couldn't refresh — access denied. Showing last loaded data."
+    : errorStatus === 404
+      ? "Activity couldn't refresh — resource not found. Showing last loaded data."
+      : "Activity couldn't refresh — showing last loaded data."
+  const historyRevItems = allItems.filter((i) => i.kind !== 'event' && i.kind !== 'condition' && !!i.id && !!i.revision)
   const distinctHistoryRevs = new Set(historyRevItems.map((i) => i.revision)).size
-  const distinctRenderableRevs = new Set(items.filter(isComparableHistoryItem).map((i) => i.revision)).size
+  const distinctRenderableRevs = new Set(allItems.filter(isComparableHistoryItem).map((i) => i.revision)).size
   const hasCompare = !!renderHistoryDiff && distinctRenderableRevs >= 2
   const compareUnavailableReason = isArgoTool && !!renderHistoryDiff && !!insight.capabilities?.argoDiffAvailable && !hasCompare && distinctRenderableRevs === 1 && distinctHistoryRevs >= 2
     ? 'Inline Compare is unavailable because earlier revisions used different source settings.'
@@ -2150,21 +2215,88 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
   const appIdentityKey = `${insight.summary.tool}/${insight.summary.kind}/${insight.summary.namespace}/${insight.summary.name}`
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
-      {/* History is the only section here. The current operation surfaces as
+      {/* Activity is the only section here. The current operation surfaces as
           the top history row (phase + message + finishedAt come from
           operationState). Issues live in GitOpsIssuesBand at page top. */}
       <section className="rounded-md border border-theme-border bg-theme-surface">
         <SectionHeader
           icon={Clock3}
-          title="History"
+          title={supportsRootEvents || eventCount > 0 ? 'Activity' : 'History'}
           hint={headerHint}
+          right={showFilter ? (
+            <div role="group" aria-label="Filter activity" className="inline-flex rounded-md border border-theme-border bg-theme-base p-0.5 text-[11px]">
+              {([
+                { id: 'all', label: 'All' },
+                { id: 'syncs', label: nonEventFilterLabel },
+                { id: 'events', label: `Events (${eventCount})` },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={activeFilter === opt.id}
+                  onClick={() => setFilter(opt.id)}
+                  className={clsx(
+                    'rounded px-2 py-0.5 font-medium transition-colors',
+                    activeFilter === opt.id
+                      ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm'
+                      : 'text-theme-text-secondary hover:text-theme-text-primary',
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          ) : undefined}
         />
+        {error && (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/[0.06] px-4 py-2 text-xs text-warning-text">
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>{refreshErrorMessage}</span>
+            </span>
+            {onRetry && !refreshErrorTerminal && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-theme-surface px-2 py-0.5 text-[11px] font-medium text-theme-text-primary hover:bg-theme-hover"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Retry
+              </button>
+            )}
+          </div>
+        )}
         {upgrade && <RadarUpgradeNote requirement={upgrade} className="border-b border-theme-border px-4 py-2.5" />}
         {canRollback && rollbackBlockedReason && <p className="border-b border-theme-border px-4 py-2.5 text-xs text-theme-text-secondary">{rollbackBlockedReason}</p>}
+        {showEventsCoverageNote && (
+          <div role="status" className="flex items-center gap-2 border-b border-theme-border bg-theme-well/40 px-4 py-2 text-xs text-theme-text-secondary">
+            {rootEventsStatus === 'pending' ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-theme-text-tertiary" />
+                <span>Loading Kubernetes events…</span>
+              </>
+            ) : rootEventsStatus === 'denied' ? (
+              <>
+                <Info className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary" />
+                <span>
+                  Kubernetes events unavailable — requires permission to list events
+                  {rootNamespace ? <> in <code className="font-mono text-[11px] text-theme-text-primary">{rootNamespace}</code></> : ''}.
+                </span>
+              </>
+            ) : (
+              <>
+                <Info className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary" />
+                <span>Kubernetes events are currently unavailable.</span>
+              </>
+            )}
+          </div>
+        )}
         {compareUnavailableReason && <p className="border-b border-theme-border px-4 py-2 text-xs text-theme-text-tertiary">{compareUnavailableReason}</p>}
         <HistoryRows
           key={appIdentityKey}
-          items={items}
+          items={visibleItems}
+          emptyLabel={emptyLabel}
+          hideEventTag={activeFilter === 'events'}
           isArgoTool={isArgoTool}
           hasOmittedCompareRevs={hasOmittedCompareRevs}
           canRollback={canRollback}
@@ -2177,6 +2309,15 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
           onRollback={onRollback}
           renderHistoryDiff={renderHistoryDiff}
         />
+        {showEventsScopeFooter && (
+          <p className="border-t border-theme-border px-4 py-2 text-[11px] text-theme-text-tertiary">
+            {insight.summary?.rootEventsTruncated
+              ? `Showing ${insight.summary.rootEventsCap || 20} notable events for this ${rootKindLabel} (warnings prioritized); some events are not shown, and older events may have expired after Kubernetes retention.`
+              : hasManagedResourceEvents
+                ? `Includes recent Kubernetes events for this ${rootKindLabel} (older events expire after Kubernetes retention; managed-resource events appear under Resources).`
+                : `Includes recent Kubernetes events for this ${rootKindLabel} (older events expire after Kubernetes retention; events for managed resources aren't shown here).`}
+          </p>
+        )}
       </section>
     </div>
   )
@@ -2187,7 +2328,7 @@ function stableHistoryRowKeys(items: GitOpsHistoryItem[]): string[] {
   return items.map((item) => {
     let base: string
     if (item.kind === 'event') {
-      base = `ev:${item.id || ''}:${item.deployedAt || ''}:${item.message || ''}`
+      base = `ev:${item.reason || item.id || ''}:${item.deployedAt || ''}:${item.message || ''}`
     } else if (item.kind === 'condition') {
       base = `cond:${item.id || ''}:${item.deployedAt || ''}`
     } else if (item.id) {
@@ -2232,6 +2373,8 @@ function defaultCompareSelection(
 // Vertical timeline; left-gutter dot color encodes outcome at a glance.
 function HistoryRows({
   items,
+  emptyLabel = 'No deployments yet.',
+  hideEventTag = false,
   isArgoTool = false,
   hasOmittedCompareRevs = false,
   canRollback = false,
@@ -2240,6 +2383,8 @@ function HistoryRows({
   renderHistoryDiff,
 }: {
   items: GitOpsHistoryItem[]
+  emptyLabel?: string
+  hideEventTag?: boolean
   isArgoTool?: boolean
   hasOmittedCompareRevs?: boolean
   canRollback?: boolean
@@ -2258,7 +2403,7 @@ function HistoryRows({
     return (
       <div className="flex items-center gap-3 px-4 py-6 text-sm text-theme-text-tertiary">
         <span className="h-2 w-2 rounded-full border border-dashed border-theme-text-tertiary" />
-        <span>No deployments yet.</span>
+        <span>{emptyLabel}</span>
       </div>
     )
   }
@@ -2296,6 +2441,7 @@ function HistoryRows({
             key={rowKey}
             rowKey={rowKey}
             item={item}
+            hideEventTag={hideEventTag}
             isArgoTool={isArgoTool}
             hasOmittedCompareRevs={hasOmittedCompareRevs}
             isLast={isLast}
@@ -2348,6 +2494,7 @@ function HistoryRows({
 function HistoryRow({
   rowKey,
   item,
+  hideEventTag,
   isArgoTool,
   hasOmittedCompareRevs,
   isLast,
@@ -2368,6 +2515,7 @@ function HistoryRow({
 }: {
   rowKey: string
   item: GitOpsHistoryItem
+  hideEventTag: boolean
   isArgoTool: boolean
   hasOmittedCompareRevs: boolean
   isLast: boolean
@@ -2423,17 +2571,41 @@ function HistoryRow({
     : (lastCompare && lastCompare.row.revision === item.revision ? lastCompare : null)
 
   const isArgoRevision = isArgoTool && !isNonRevision && !!item.id && !!item.revision
-  const heading = item.kind === 'event'
-    ? item.id
+  const formattedEvent = item.kind === 'event' ? formatActivityEventHeading(item) : null
+  const heading = formattedEvent
+    ? formattedEvent.heading
     : item.kind === 'condition' && item.id
       ? `${item.id} condition`
       : item.revision
+  const bodyMessage = formattedEvent ? formattedEvent.detailMessage : item.message
+  const exactLastTime = formatExactActivityTime(item.deployedAt)
+  const exactFirstTime = item.firstAt && item.firstAt !== item.deployedAt ? formatExactActivityTime(item.firstAt) : undefined
+  const showFirstSpan = !!item.firstAt && item.firstAt !== item.deployedAt
+  const eventMetaParts: ReactNode[] = []
+  if (item.kind === 'event') {
+    if (!hideEventTag) {
+      eventMetaParts.push(<span key="tag" className="text-[10px] font-medium uppercase tracking-wide">Event</span>)
+    }
+    if (formattedEvent?.rawReason) {
+      eventMetaParts.push(<span key="reason" className="font-mono text-[10px]">{formattedEvent.rawReason}</span>)
+    }
+    if (item.runs && item.runs > 1) {
+      eventMetaParts.push(<span key="runs" className="font-mono text-[10px]">×{item.runs}</span>)
+    }
+    if (item.deployedAt) {
+      eventMetaParts.push(
+        <Tooltip key="last" content={exactLastTime ?? ''} disabled={!exactLastTime} delay={200}>
+          <span>{showFirstSpan ? `last ${formatRelativeAgeTime(item.deployedAt)}` : formatRelativeAgeTime(item.deployedAt)}</span>
+        </Tooltip>,
+      )
+    }
+  }
 
   return (
     <li className="group relative grid grid-cols-[16px_minmax(0,1fr)] gap-3 pb-4 last:pb-0">
       <div className="relative flex justify-center">
         {!isLast && <span className="absolute left-1/2 top-3 h-full w-[2px] -translate-x-1/2 bg-theme-text-tertiary/30" />}
-        <Tooltip content={item.phase || tone.inferredFrom || 'unknown'} delay={120}>
+        <Tooltip content={tone.label || item.phase || tone.inferredFrom || 'unknown'} delay={120}>
           <span className={clsx('relative mt-1 h-2.5 w-2.5 rounded-full ring-2 ring-theme-surface', tone.dot)} />
         </Tooltip>
       </div>
@@ -2446,19 +2618,37 @@ function HistoryRow({
               </span>
             </Tooltip>
           ) : (
-            <span className="font-mono text-xs text-theme-text-primary">{heading || item.phase || '-'}</span>
+            <span className={clsx(
+              'text-xs text-theme-text-primary',
+              formattedEvent?.humanReadable ? 'font-medium' : 'font-mono',
+            )}>
+              {heading || item.phase || '-'}
+            </span>
           )}
-          <PhaseChip phase={item.phase} message={item.message} />
-          {item.deployedAt && Number.isFinite(Date.parse(item.deployedAt)) ? (
-            <Tooltip content={new Date(item.deployedAt).toLocaleString()} delay={300}>
+          <PhaseChip phase={item.phase} message={item.message} isEvent={item.kind === 'event'} />
+          {item.kind === 'event' ? (
+            eventMetaParts.length > 0 && (
+              <span className="inline-flex flex-wrap items-baseline gap-1 text-[11px] text-theme-text-tertiary">
+                {eventMetaParts.map((part, i) => (
+                  <Fragment key={i}>
+                    {i > 0 && <span aria-hidden="true">·</span>}
+                    {part}
+                  </Fragment>
+                ))}
+              </span>
+            )
+          ) : (
+            <Tooltip content={exactLastTime ?? ''} disabled={!exactLastTime} delay={200}>
               <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
             </Tooltip>
-          ) : (
-            <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
           )}
           {item.duration && <span className="text-[11px] text-theme-text-tertiary">took {formatFluxDuration(item.duration)}</span>}
           {item.kind === 'revision' && item.runs ? <span className="text-[11px] text-theme-text-tertiary">{item.runs} {item.runs === 1 ? 'run' : 'runs'}</span> : null}
-          {item.firstAt && item.firstAt !== item.deployedAt && <span className="text-[11px] text-theme-text-tertiary">first {formatRelativeAgeTime(item.firstAt)}</span>}
+          {showFirstSpan && (
+            <Tooltip content={exactFirstTime ?? ''} disabled={!exactFirstTime} delay={200}>
+              <span className="text-[11px] text-theme-text-tertiary">first {formatRelativeAgeTime(item.firstAt)}</span>
+            </Tooltip>
+          )}
           {item.initiatedBy && (
             <span className="text-[11px] text-theme-text-tertiary">by {item.initiatedBy}</span>
           )}
@@ -2513,9 +2703,9 @@ function HistoryRow({
             <span className="block truncate text-xs text-theme-text-secondary">{sourceDisplay}</span>
           </Tooltip>
         )}
-        {item.message && (
+        {bodyMessage && (
           <Tooltip content={item.rawMessage || item.message} delay={400} wrapperClassName="mt-0.5 block max-w-full">
-            <div className={clsx('line-clamp-2 text-[11px]', sourceDisplay ? 'text-theme-text-tertiary' : 'text-theme-text-secondary')}>{item.message}</div>
+            <div className={clsx('line-clamp-2 text-[11px]', sourceDisplay ? 'text-theme-text-tertiary' : 'text-theme-text-secondary')}>{bodyMessage}</div>
           </Tooltip>
         )}
         {canCompare && isComparableHistoryItem(item) && (
@@ -2617,21 +2807,21 @@ function HistoryRow({
 // don't immediately decode the color palette. Falls back to message-derived
 // phase when the controller didn't populate phase explicitly (Argo only fills
 // phase on the most recent revision; older entries lose it without inference).
-function PhaseChip({ phase, message }: { phase?: string; message?: string }) {
-  const effective = phase || messageToPhase(message)
+function PhaseChip({ phase, message, isEvent }: { phase?: string; message?: string; isEvent?: boolean }) {
+  const effective = phase || (isEvent ? undefined : messageToPhase(message))
   if (!effective) return null
   const severity = gitopsToSeverity(effective)
   // Don't render a neutral chip — it adds visual noise without information.
   if (severity === 'neutral') return null
   const label = effective.charAt(0).toUpperCase() + effective.slice(1).toLowerCase()
   return (
-    <span className={clsx('badge-sm', SEVERITY_BADGE[severity])}>{label}</span>
+    <Badge severity={severity} size="sm">{label}</Badge>
   )
 }
 
-function SectionHeader({ icon: Icon, title, hint }: { icon: typeof GitBranch; title: string; hint?: string }) {
+function SectionHeader({ icon: Icon, title, hint, right }: { icon: typeof GitBranch; title: string; hint?: string; right?: ReactNode }) {
   return (
-    <div className="flex items-center gap-2 border-b border-theme-border px-4 py-2.5">
+    <div className="flex flex-wrap items-center gap-2 border-b border-theme-border px-4 py-2.5">
       <Icon className="h-4 w-4 text-theme-text-tertiary" />
       <h2 className="text-sm font-semibold text-theme-text-primary">{title}</h2>
       {hint && (
@@ -2641,6 +2831,7 @@ function SectionHeader({ icon: Icon, title, hint }: { icon: typeof GitBranch; ti
           </span>
         </Tooltip>
       )}
+      {right && <div className="ml-auto">{right}</div>}
     </div>
   )
 }

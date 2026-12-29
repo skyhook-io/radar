@@ -115,6 +115,17 @@ export interface GitOpsInsightSummary {
   // The host couldn't reach the controller's API server and is retrying;
   // ask again now and then.
   resourceHealthApiRetrying?: boolean
+  // The cluster's Events informer is still completing its initial sync;
+  // ask again shortly so Activity events populate once ready.
+  rootEventsPending?: boolean
+  // Activity-local root Kubernetes events coverage state: 'ok' confirms the
+  // backend evaluated root events cleanly; 'pending' | 'denied' | 'unavailable'
+  // renders inline inside Activity instead of a page-wide warning banner.
+  rootEventsStatus?: 'ok' | 'denied' | 'pending' | 'unavailable'
+  // True when notable root events exceeded rootEventsCap.
+  rootEventsTruncated?: boolean
+  // Selection limit applied when rootEventsTruncated is true.
+  rootEventsCap?: number
 }
 
 export interface GitOpsIgnoredDifferences {
@@ -233,6 +244,7 @@ export interface GitOpsEventSummary {
   reason: string
   message: string
   count?: number
+  firstTimestamp?: string // RFC3339
   lastTimestamp: string // RFC3339
   reportingComponent?: string
 }
@@ -289,7 +301,15 @@ export type GitOpsComparableHistoryItem = GitOpsHistoryItem & {
 }
 
 export interface GitOpsHistoryItem {
+  // Row identifier (producer-dependent): decimal history ID on Argo revision
+  // rows; empty on Argo event and current-operation rows; manifest digest or
+  // Helm release version on Flux revision rows; condition type on Flux
+  // condition rows; legacy event reason mirror on Flux event rows.
   id?: string
+  // Kubernetes event reason on `kind === 'event'` rows (populated on Argo and
+  // Flux event rows; Argo leaves `id` empty so older UIs never offer Rollback
+  // on an event row).
+  reason?: string
   revision?: string
   // RFC3339 operation start time (`status.operationState.startedAt`) or Argo
   // history `deployStartedAt`; absent on events and older entries.
@@ -309,10 +329,15 @@ export interface GitOpsHistoryItem {
   rollbackable?: boolean
   // Compatibility warning: the current Application or history entry uses plural sources.
   rollbackMultiSourceWarning?: boolean
-  // Flux Activity: deployedAt is the last time, firstAt the first.
+  // Activity fields: `deployedAt` is the latest time, `firstAt` the first.
+  // `runs` holds Flux reconcile count on `kind === 'revision'` rows and K8s
+  // event occurrence count on `kind === 'event'` rows.
   firstAt?: string
   runs?: number
   duration?: string
+  // Row variant: `'revision'` (Flux), `'event'` (Argo/Flux K8s events),
+  // `'condition'` (Flux conditions), or omitted (`undefined`) for Argo recorded
+  // sync history entries and the current Argo operation row.
   kind?: 'revision' | 'event' | 'condition'
 }
 

@@ -21,7 +21,13 @@ import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
 import { serializeColumnFilters } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import { DrawerHostProvider } from './context/DrawerHost'
 import { TimelineNavigationProvider, canOpenTimelineEvent, openTimelineEventIn } from './context/TimelineNavigation'
-import { gitopsTableChange } from './components/gitops/gitopsRowEvents'
+import {
+  createGitOpsInsightsInvalidator,
+  type GitOpsInsightsInvalidator,
+  gitopsDetailNamespaceFromPath,
+  gitopsTableChange,
+  matchesGitOpsInsightEventNamespace,
+} from './components/gitops/gitopsRowEvents'
 import { PortForwardProvider, PortForwardIndicator, PortForwardPanel } from './components/portforward/PortForwardManager'
 import { DockProvider, useDock, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
 import { TerminalPreferences } from './components/dock/TerminalPreferences'
@@ -1327,6 +1333,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     timer: number | null
   }>({ updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null })
   const timelineInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
+  const gitopsEventsInvalidationRef = useRef<{ namespaces: Set<string>; timer: number | null }>({
+    namespaces: new Set(),
+    timer: null,
+  })
+  const gitopsInsightsInvalidatorRef = useRef<GitOpsInsightsInvalidator | null>(null)
+  if (!gitopsInsightsInvalidatorRef.current) {
+    gitopsInsightsInvalidatorRef.current = createGitOpsInsightsInvalidator()
+  }
   const workloadSourceInvalidatorRef = useRef<WorkloadSourceInvalidator | null>(null)
   if (!workloadSourceInvalidatorRef.current) {
     workloadSourceInvalidatorRef.current = createWorkloadSourceInvalidator()
@@ -1350,8 +1364,40 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }, 5000)
     }
 
-    // Skip K8s Event kind — informational, not resource mutations
-    if (event.kind === 'Event') return
+    // Skip K8s Event kind for generic resource tiers — informational, not
+    // resource mutations. Mark any inactive cached gitops-insights queries in
+    // this namespace stale immediately (zero network cost until remount), and
+    // when a GitOps detail view is mounted schedule a 5s trailing non-cancelling
+    // refresh for matching active queries so Argo/Flux Activity events stay live.
+    if (event.kind === 'Event') {
+      if (event.namespace) {
+        gitopsInsightsInvalidatorRef.current?.markInactiveStale(
+          queryClient,
+          (q) => matchesGitOpsInsightEventNamespace(q.queryKey, event.namespace!),
+        )
+        if (mainViewRef.current === 'gitops') {
+          const hasMatchingActiveInsight = queryClient
+            .getQueryCache()
+            .findAll({ queryKey: ['gitops-insights'], type: 'active' })
+            .some((q) => matchesGitOpsInsightEventNamespace(q.queryKey, event.namespace!))
+          if (hasMatchingActiveInsight) {
+            const pending = gitopsEventsInvalidationRef.current
+            pending.namespaces.add(event.namespace)
+            if (pending.timer === null) {
+              pending.timer = window.setTimeout(() => {
+                const nsSet = new Set(gitopsEventsInvalidationRef.current.namespaces)
+                gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
+                gitopsInsightsInvalidatorRef.current?.invalidate(
+                  queryClient,
+                  (q) => matchesGitOpsInsightEventNamespace(q.queryKey, nsSet),
+                )
+              }, 5000)
+            }
+          }
+        }
+      }
+      return
+    }
 
     workloadSourceInvalidatorRef.current?.handleEvent(queryClient, event)
 
@@ -1426,7 +1472,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         // GitOps behavior unchanged from before — refreshes every batch when a
         // GitOps view is mounted (Phase 2 will make this relevance-aware).
         queryClient.invalidateQueries({ queryKey: ['gitops-tree'] })
-        queryClient.invalidateQueries({ queryKey: ['gitops-insights'] })
+        gitopsInsightsInvalidatorRef.current?.invalidate(queryClient)
         if (cnpgInvalidationPendingRef.current) {
           cnpgInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['cnpg', 'workspace'] })
@@ -1494,11 +1540,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (fastInvalidationRef.current.timer !== null) clearTimeout(fastInvalidationRef.current.timer)
     if (slowInvalidationRef.current.timer !== null) clearTimeout(slowInvalidationRef.current.timer)
     if (timelineInvalidationRef.current.timer !== null) clearTimeout(timelineInvalidationRef.current.timer)
+    if (gitopsEventsInvalidationRef.current.timer !== null) clearTimeout(gitopsEventsInvalidationRef.current.timer)
     if (traefikInvalidationRef.current.timer !== null) clearTimeout(traefikInvalidationRef.current.timer)
     traefikInvalidationRef.current = { timer: null }
     fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
     slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
     timelineInvalidationRef.current = { timer: null }
+    gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
+    gitopsInsightsInvalidatorRef.current?.reset()
     workloadSourceInvalidatorRef.current?.reset()
   }, [])
 
@@ -1520,9 +1569,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       if (fastInvalidationRef.current.timer !== null) clearTimeout(fastInvalidationRef.current.timer)
       if (slowInvalidationRef.current.timer !== null) clearTimeout(slowInvalidationRef.current.timer)
       if (timelineInvalidationRef.current.timer !== null) clearTimeout(timelineInvalidationRef.current.timer)
+      if (gitopsEventsInvalidationRef.current.timer !== null) clearTimeout(gitopsEventsInvalidationRef.current.timer)
       fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
       timelineInvalidationRef.current = { timer: null }
+      gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
+      gitopsInsightsInvalidatorRef.current?.reset()
       workloadSourceInvalidatorRef.current?.reset()
 
       // Close any open drawers/overlays — old cluster's resources don't exist on the new one
@@ -1576,12 +1628,15 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       queryClient.invalidateQueries({ queryKey: ['topology'] })
       queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
+      queryClient.invalidateQueries({ queryKey: ['gitops-insights'] })
     },
     onK8sEvent: handleK8sEvent,
   }, forceNamespaceFilter, showPolicyEffect, mainView === 'topology' && topologyMode !== 'architecture')
 
   useContextSwitchOutcome(applyContextChange)
   useResetViewsOnContextChange(connection.state, connection.context, shownContextRef, applyContextChange)
+
+  const gitopsDetailNamespace = mainView === 'gitops' ? gitopsDetailNamespaceFromPath(location.pathname) : null
 
   // On large clusters (where the server requires namespace filtering), keep
   // SSE's server-side filter in lockstep with the user's namespace pick.
@@ -1593,10 +1648,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (!isLarge) return
     const scopedNamespaces =
       topologyMode === 'resources' && archK8sScope ? archK8sScope.namespaces : []
-    const targetNamespaces =
+    const baseTargetNamespaces =
       scopedNamespaces.length > 0
         ? Array.from(new Set([...namespaces, ...scopedNamespaces]))
         : namespaces
+    // GitOps detail views deliberately ignore the UI namespace filter; include
+    // the viewed root's namespace while SSE is narrowed so root events stay live.
+    const targetNamespaces =
+      baseTargetNamespaces.length > 0 && gitopsDetailNamespace
+        ? Array.from(new Set([...baseTargetNamespaces, gitopsDetailNamespace]))
+        : baseTargetNamespaces
     if (targetNamespaces.length === 0) {
       setForceNamespaceFilter(prev => (prev === undefined ? prev : undefined))
       return
@@ -1607,7 +1668,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       if (cur.length === next.length && cur.every((ns, i) => ns === next[i])) return prev
       return [...targetNamespaces]
     })
-  }, [namespaces, forceNamespaceFilter, topologyStatus?.requiresNamespaceFilter, topologyMode, archK8sScope])
+  }, [namespaces, forceNamespaceFilter, topologyStatus?.requiresNamespaceFilter, topologyMode, archK8sScope, gitopsDetailNamespace])
 
   // Apply live topology updates only when not paused. While paused, buffer the
   // latest snapshot so we can apply it instantly when the user resumes. Leaving

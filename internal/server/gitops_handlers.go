@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/ownership"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -199,6 +201,12 @@ func (s *Server) resolveGitOpsTree(r *http.Request, req *gitopsRequest, set conn
 	resolver.canReadClusterScoped = s.issueClusterScopedAccess(r)
 	resolver.canReadSubject = s.issueSubjectAccess(r)
 	resolver.canReadEvidence = s.issueEvidenceAccess(r)
+	resolver.canListEvents = func(ns string) (bool, bool) {
+		if auth.UserFromContext(r.Context()) == nil {
+			return true, true
+		}
+		return s.canReadDecision(r, "", "events", ns, "list")
+	}
 	memoKey := fmt.Sprintf("%d/%s", req.Cache.Generation(), gitopsIssuesMemoKey(auth.UserFromContext(r.Context()), req.AllowedNamespaces))
 	resolver.composed = func() ([]issues.Issue, []issues.Issue) {
 		return s.gitopsIssuesMemo.load(memoKey, resolver.composeIssues)
@@ -491,6 +499,12 @@ func (s *Server) handleGitOpsInsights(w http.ResponseWriter, r *http.Request) {
 	}
 	insight := gitopsinsights.Build(root, tree, resolver)
 	insight.Warnings = appendWarnings(insight.Warnings, tree.Warnings...)
+	if resolver.recentEventsDenied {
+		insight.Warnings = appendWarnings(insight.Warnings, "Kubernetes events for some managed resources are hidden by RBAC.")
+	}
+	if resolver.recentEventsUnavailable {
+		insight.Warnings = appendWarnings(insight.Warnings, "Kubernetes events for some managed resources are currently unavailable.")
+	}
 	insight = s.filterGitOpsInsightForUser(r, req, insight, tree)
 	if insight.Summary.Tool == "argocd" {
 		manager := set.ArgoCD
@@ -1065,13 +1079,17 @@ func namespaceAllowedForGitOps(allowed []string, namespace string) bool {
 // pkg/gitops/insights API. Per-request: ctx + namespace allowlist captured
 // once at construction; lookups are namespace-filtered to enforce RBAC.
 type insightsResolver struct {
-	ctx                  context.Context
-	cache                *k8s.ResourceCache
-	allowedNamespaces    []string
-	canAccess            func(group, kind, namespace, name string) bool
-	canReadClusterScoped func(kind, group string) bool
-	canReadSubject       func(issues.Ref) bool
-	canReadEvidence      func(issues.EvidenceRead) bool
+	ctx                     context.Context
+	cache                   *k8s.ResourceCache
+	allowedNamespaces       []string
+	canAccess               func(group, kind, namespace, name string) bool
+	canReadClusterScoped    func(kind, group string) bool
+	canReadSubject          func(issues.Ref) bool
+	canReadEvidence         func(issues.EvidenceRead) bool
+	canListEvents           func(namespace string) (allowed, authoritative bool)
+	eventsListCache         map[string]eventListDecision
+	recentEventsDenied      bool
+	recentEventsUnavailable bool
 
 	// The cluster-wide issue set is composed at most once per insights request
 	// (lazily, only if a degraded managed resource asks for it) and reused
@@ -1095,12 +1113,39 @@ type insightsResolver struct {
 	// eventIndex replaces the per-resource namespace scan: one pass over the
 	// event cache per request, buckets keyed kind|name holding lightweight
 	// EventViews. Only matched buckets materialize *corev1.Event.
-	eventsOnce sync.Once
-	eventIndex map[string][]k8score.EventView
+	eventsOnce       sync.Once
+	eventIndex       map[string][]k8score.EventView
+	eventIndexFailed bool
 }
 
 func newInsightsResolver(ctx context.Context, cache *k8s.ResourceCache, allowed []string, canAccess func(group, kind, namespace, name string) bool) *insightsResolver {
 	return &insightsResolver{ctx: ctx, cache: cache, allowedNamespaces: allowed, canAccess: canAccess}
+}
+
+type eventListDecision struct {
+	allowed       bool
+	authoritative bool
+}
+
+// checkListEvents memoizes event-list authorization per namespace for the
+// lifetime of a single insights request, including non-authoritative failures,
+// so an auth outage cannot multiply sequential SAR timeouts across dozens of
+// managed resources.
+func (r *insightsResolver) checkListEvents(ns string) (allowed, authoritative bool) {
+	if r == nil || r.canListEvents == nil {
+		return true, true
+	}
+	if r.eventsListCache != nil {
+		if cached, ok := r.eventsListCache[ns]; ok {
+			return cached.allowed, cached.authoritative
+		}
+	}
+	allowed, authoritative = r.canListEvents(ns)
+	if r.eventsListCache == nil {
+		r.eventsListCache = make(map[string]eventListDecision)
+	}
+	r.eventsListCache[ns] = eventListDecision{allowed: allowed, authoritative: authoritative}
+	return allowed, authoritative
 }
 
 // gitopsLiveGETConcurrency bounds process-wide concurrency of the drift
@@ -1214,6 +1259,19 @@ func (r *insightsResolver) prefetchLive(rows []gitopsinsights.ManagedResourceRow
 // the headline cause inline, not be a full event log.
 const recentEventsCap = 5
 
+// rootActivityEventsCap bounds notable root Kubernetes events merged into the
+// Activity timeline so repeated warnings don't crowd out health/sync
+// transitions while keeping response payloads bounded.
+const rootActivityEventsCap = 20
+
+// rootActivityReservedNormalSlots guarantees recent Normal status transitions
+// (e.g. Degraded -> Healthy) remain visible even when >15 distinct Warnings exist.
+const rootActivityReservedNormalSlots = 5
+
+// normalEventCoalesceWindow bounds how close consecutive identical non-transition
+// Normal events must be to merge (measured from the group's latest timestamp, not sliding).
+const normalEventCoalesceWindow = 15 * time.Second
+
 func (r *insightsResolver) GetLive(group, kind, namespace, name string) *unstructured.Unstructured {
 	if r == nil || r.cache == nil || name == "" || kind == "" {
 		return nil
@@ -1299,6 +1357,7 @@ func (r *insightsResolver) buildEventIndex() {
 	}); err != nil {
 		log.Printf("[gitops] insights event index build failed: %v", err)
 		r.eventIndex = map[string][]k8score.EventView{}
+		r.eventIndexFailed = true
 		return
 	}
 	r.eventIndex = indexEventViewsByInvolvedObject(views)
@@ -1347,11 +1406,82 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 	if r.canAccess != nil && !r.canAccess(group, kind, namespace, name) {
 		return nil
 	}
+	clusterEventsAllowed := true
+	defaultEventsAllowed := false
+	kubeSystemEventsAllowed := false
+	ownNSEventsAllowed := false
+	if r.canListEvents != nil {
+		if namespace != "" {
+			allowed, authoritative := r.checkListEvents(namespace)
+			if !allowed {
+				if authoritative {
+					r.recentEventsDenied = true
+				} else {
+					r.recentEventsUnavailable = true
+				}
+				return nil
+			}
+		} else {
+			// Establish cluster-scoped event readability and coverage strictly
+			// up front from the caller's authorization scope — NEVER lazily from
+			// matching hidden events (which would create a SAR timing side channel
+			// or existence oracle). Kubernetes permits cluster-scoped events in
+			// "default" and "kube-system" (and Namespace events in the Namespace itself).
+			clusterEventsAllowed, _ = r.checkListEvents("")
+			checkNS := func(targetNS string) bool {
+				if !r.namespaceAllowed(targetNS) {
+					r.recentEventsDenied = true
+					return false
+				}
+				if clusterEventsAllowed {
+					return true
+				}
+				allowed, auth := r.checkListEvents(targetNS)
+				if !allowed {
+					if auth {
+						r.recentEventsDenied = true
+					} else {
+						r.recentEventsUnavailable = true
+					}
+					return false
+				}
+				return true
+			}
+			defaultEventsAllowed = checkNS("default")
+			kubeSystemEventsAllowed = checkNS("kube-system")
+			if kind == "Namespace" && name != "" && name != "default" && name != "kube-system" {
+				ownNSEventsAllowed = checkNS(name)
+			}
+		}
+	}
 	r.eventsOnce.Do(r.buildEventIndex)
-	matched := matchIndexedEventViews(r.eventIndex, group, kind, namespace, name)
-	// Newest-first by lastTimestamp (falls back to eventTime / firstTimestamp
-	// for events that don't fill it). Cap to recentEventsCap after sort so
-	// we always return the most recent ones.
+	var matched []*corev1.Event
+	if namespace != "" {
+		matched = matchIndexedEventViews(r.eventIndex, group, kind, namespace, name)
+	} else {
+		// Filter strictly against the pre-authorized namespaces computed above
+		// with zero per-event SAR calls.
+		for _, ev := range r.eventIndex[kind+"|"+name] {
+			if !eventMatchesGroup(group, ev.InvolvedAPIVersion()) {
+				continue
+			}
+			evNS := ev.Namespace()
+			if !r.namespaceAllowed(evNS) {
+				continue
+			}
+			allowed := clusterEventsAllowed ||
+				(evNS == "default" && defaultEventsAllowed) ||
+				(evNS == "kube-system" && kubeSystemEventsAllowed) ||
+				(kind == "Namespace" && evNS == name && ownNSEventsAllowed)
+			if !allowed {
+				continue
+			}
+			matched = append(matched, ev.ToCoreEvent())
+		}
+	}
+	// Newest-first by last observed time (Series.LastObservedTime, LastTimestamp,
+	// EventTime, FirstTimestamp, CreationTimestamp). Cap after sort so we always
+	// return the most recent ones.
 	sort.SliceStable(matched, func(i, j int) bool {
 		return eventTime(matched[i]).After(eventTime(matched[j]))
 	})
@@ -1360,16 +1490,324 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 	}
 	out := make([]gitopsinsights.EventSummary, 0, len(matched))
 	for _, e := range matched {
+		ts := eventTime(e)
+		tsStr := ""
+		if !ts.IsZero() {
+			tsStr = ts.UTC().Format(time.RFC3339)
+		}
 		out = append(out, gitopsinsights.EventSummary{
 			Type:               e.Type,
 			Reason:             e.Reason,
 			Message:            e.Message,
-			Count:              e.Count,
-			LastTimestamp:      eventTime(e).Format("2006-01-02T15:04:05Z07:00"),
+			Count:              k8score.EventOccurrences(e),
+			LastTimestamp:      tsStr,
 			ReportingComponent: e.ReportingController,
 		})
 	}
 	return out
+}
+
+// RootEvents implements gitopsinsights.RootEventsResolver. Unlike RecentEvents
+// (which caps before caller filtering and tolerates empty apiVersion/UID), this
+// enforces explicit `list events` access, requires a non-empty root UID and
+// exact API group matching (preventing recreated-object bleed), reports
+// unavailable event-cache coverage, filters routine Normal reasons and
+// duplicates before capping, and reserves recentEventsCap slots for newest
+// Warning events before filling remaining slots with non-routine Normal events.
+// When the cluster-wide event index has not already been built, it scans only
+// the root's own namespace.
+func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, filter gitopsinsights.RootEventsFilter) gitopsinsights.RootEventsResult {
+	if r == nil || root == nil {
+		return gitopsinsights.RootEventsResult{}
+	}
+	ns := root.GetNamespace()
+	if !r.namespaceAllowed(ns) {
+		return gitopsinsights.RootEventsResult{Denied: true}
+	}
+	if r.canListEvents != nil {
+		allowed, authoritative := r.checkListEvents(ns)
+		if !allowed {
+			if authoritative {
+				return gitopsinsights.RootEventsResult{Denied: true}
+			}
+			return gitopsinsights.RootEventsResult{Unavailable: true}
+		}
+	}
+	group := resourceid.GroupFromAPIVersion(root.GetAPIVersion())
+	kind := root.GetKind()
+	name := root.GetName()
+	uid := string(root.GetUID())
+	if kind == "" || name == "" || uid == "" {
+		return gitopsinsights.RootEventsResult{}
+	}
+	if r.canAccess != nil && !r.canAccess(group, kind, ns, name) {
+		return gitopsinsights.RootEventsResult{Denied: true}
+	}
+	if r.cache == nil || !r.cache.KindCoversNamespace(k8score.Events, ns) {
+		return gitopsinsights.RootEventsResult{Unavailable: true}
+	}
+	if r.cache.KindReadinessFor(k8score.Events) == k8score.KindPending {
+		return gitopsinsights.RootEventsResult{Pending: true}
+	}
+	if r.cache.Events() == nil || r.cache.KindReadinessFor(k8score.Events) != k8score.KindReady {
+		return gitopsinsights.RootEventsResult{Unavailable: true}
+	}
+	var bucket []k8score.EventView
+	if r.eventIndex != nil {
+		if r.eventIndexFailed {
+			return gitopsinsights.RootEventsResult{Unavailable: true}
+		}
+		bucket = r.eventIndex[kind+"|"+name]
+	} else {
+		if err := r.cache.ForEachEvent(ns, func(ev k8score.EventView) bool {
+			if ev.InvolvedKind() == kind && ev.InvolvedName() == name {
+				bucket = append(bucket, ev)
+			}
+			return true
+		}); err != nil {
+			log.Printf("[gitops] insights RootEvents scan ns=%s failed: %v", sanitizeForLog(ns), err)
+			return gitopsinsights.RootEventsResult{Unavailable: true}
+		}
+	}
+	events, truncated := filterRootEventBucket(bucket, group, ns, uid, filter)
+	return gitopsinsights.RootEventsResult{
+		Events:    events,
+		Evaluated: true,
+		Truncated: truncated,
+		Cap:       rootActivityEventsCap,
+	}
+}
+
+func filterRootEventViews(index map[string][]k8score.EventView, group, kind, namespace, name, uid string, filter gitopsinsights.RootEventsFilter) ([]gitopsinsights.EventSummary, bool) {
+	return filterRootEventBucket(index[kind+"|"+name], group, namespace, uid, filter)
+}
+
+func eventViewSummaryHeader(ev k8score.EventView) gitopsinsights.EventSummary {
+	ts := ev.LastTimestamp()
+	tsStr := ""
+	if !ts.IsZero() {
+		tsStr = ts.UTC().Format(time.RFC3339)
+	}
+	return gitopsinsights.EventSummary{
+		Type:          ev.Type(),
+		Reason:        ev.Reason(),
+		Message:       ev.Message(),
+		Count:         int32(ev.OccurrenceCount()),
+		LastTimestamp: tsStr,
+	}
+}
+
+func eventFirstTime(ev k8score.EventView) time.Time {
+	if coreEv := ev.ToCoreEvent(); coreEv != nil {
+		var earliest time.Time
+		consider := func(t time.Time) {
+			if !t.IsZero() && (earliest.IsZero() || t.Before(earliest)) {
+				earliest = t
+			}
+		}
+		consider(coreEv.FirstTimestamp.Time)
+		consider(coreEv.EventTime.Time)
+		if !earliest.IsZero() {
+			return earliest
+		}
+		if !coreEv.CreationTimestamp.Time.IsZero() {
+			return coreEv.CreationTimestamp.Time
+		}
+	}
+	return ev.LastTimestamp()
+}
+
+func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid string, filter gitopsinsights.RootEventsFilter) ([]gitopsinsights.EventSummary, bool) {
+	if uid == "" || len(bucket) == 0 {
+		return nil, false
+	}
+	var warnings, normals []k8score.EventView
+	for _, ev := range bucket {
+		if namespace != "" && ev.Namespace() != namespace {
+			continue
+		}
+		if !eventMatchesGroupStrict(group, ev.InvolvedAPIVersion()) {
+			continue
+		}
+		if string(ev.InvolvedUID()) != uid {
+			continue
+		}
+		if ev.Type() == corev1.EventTypeWarning {
+			warnings = append(warnings, ev)
+			continue
+		}
+		if filter.SkipNormal != nil && filter.SkipNormal(ev.Reason()) {
+			continue
+		}
+		normals = append(normals, ev)
+	}
+	sortNewest := func(s []k8score.EventView) {
+		sort.SliceStable(s, func(i, j int) bool {
+			return s[i].LastTimestamp().After(s[j].LastTimestamp())
+		})
+	}
+	sortNewest(warnings)
+	sortNewest(normals)
+	// Suppress at most one matching duplicate Warning before capping so a
+	// duplicate OperationCompleted event never displaces a distinct Warning,
+	// while preserving any second rapid failure.
+	if filter.SkipDuplicate != nil && len(warnings) > 0 {
+		for i, ev := range warnings {
+			if filter.SkipDuplicate(eventViewSummaryHeader(ev)) {
+				warnings = append(warnings[:i], warnings[i+1:]...)
+				break
+			}
+		}
+	}
+
+	// Coalesce repeated identical Warning events before capping (preserving the
+	// earliest occurrence timestamp so operators can distinguish a brief burst
+	// from an ongoing loop). For Normal events (such as health/sync transitions),
+	// only merge consecutive duplicates within a short burst window so separate
+	// transitions across deploys stay at their real timestamps in chronology.
+	mergedWarnings := coalesceRootEventViews(warnings)
+	mergedNormals := coalesceNormalRootEventViews(normals, normalEventCoalesceWindow)
+
+	truncated := len(mergedWarnings)+len(mergedNormals) > rootActivityEventsCap
+	selected := make([]coalescedRootEvent, 0, rootActivityEventsCap)
+	// Reserve up to rootActivityReservedNormalSlots for newest Normal transitions
+	// when both Warnings and Normals exceed the cap, so 20 older Warnings never
+	// hide a fresh recovery (e.g. Degraded -> Healthy).
+	reservedNormals := min(len(mergedNormals), rootActivityReservedNormalSlots)
+	maxWarnings := rootActivityEventsCap - reservedNormals
+	if len(mergedWarnings) <= maxWarnings {
+		selected = append(selected, mergedWarnings...)
+	} else {
+		selected = append(selected, mergedWarnings[:maxWarnings]...)
+	}
+	rem := rootActivityEventsCap - len(selected)
+	if len(mergedNormals) > rem {
+		mergedNormals = mergedNormals[:rem]
+	}
+	selected = append(selected, mergedNormals...)
+	sort.SliceStable(selected, func(i, j int) bool {
+		return selected[i].lastTime.After(selected[j].lastTime)
+	})
+
+	out := make([]gitopsinsights.EventSummary, 0, len(selected))
+	for _, ev := range selected {
+		summary := ev.summary
+		if summary.Count > 1 && !ev.firstTime.IsZero() && !ev.lastTime.IsZero() && ev.firstTime.Before(ev.lastTime) {
+			summary.FirstTimestamp = ev.firstTime.UTC().Format(time.RFC3339)
+		}
+		out = append(out, summary)
+	}
+	return out, truncated
+}
+
+type coalescedRootEvent struct {
+	lastTime  time.Time
+	firstTime time.Time
+	summary   gitopsinsights.EventSummary
+}
+
+func coalesceRootEventViews(events []k8score.EventView) []coalescedRootEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	type dedupeKey struct {
+		typ     string
+		reason  string
+		message string
+	}
+	// events is already sorted newest-first, so the first seen entry for each
+	// key carries the newest timestamp and reporting component, while later
+	// entries extend firstTime backward to the earliest observed occurrence.
+	byKey := make(map[dedupeKey]int, len(events))
+	out := make([]coalescedRootEvent, 0, len(events))
+	for _, ev := range events {
+		key := dedupeKey{typ: ev.Type(), reason: ev.Reason(), message: ev.Message()}
+		occ := ev.OccurrenceCount()
+		if occ < 1 {
+			occ = 1
+		}
+		evFirst := eventFirstTime(ev)
+		if idx, exists := byKey[key]; exists {
+			sum := int64(out[idx].summary.Count) + int64(occ)
+			if sum > math.MaxInt32 {
+				sum = math.MaxInt32
+			}
+			out[idx].summary.Count = int32(sum)
+			if !evFirst.IsZero() && (out[idx].firstTime.IsZero() || evFirst.Before(out[idx].firstTime)) {
+				out[idx].firstTime = evFirst
+			}
+			continue
+		}
+		summary := eventViewSummaryHeader(ev)
+		if summary.Count < 1 {
+			summary.Count = 1
+		}
+		if coreEv := ev.ToCoreEvent(); coreEv != nil {
+			summary.ReportingComponent = coreEv.ReportingController
+		}
+		byKey[key] = len(out)
+		out = append(out, coalescedRootEvent{
+			lastTime:  ev.LastTimestamp(),
+			firstTime: evFirst,
+			summary:   summary,
+		})
+	}
+	return out
+}
+
+// coalesceNormalRootEventViews keeps discrete ResourceUpdated status
+// transitions un-merged so chronology across deploys is preserved, while
+// merging identical non-transition Normal bursts within a fixed `window` of
+// the group's latest timestamp (never sliding).
+func coalesceNormalRootEventViews(events []k8score.EventView, window time.Duration) []coalescedRootEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]coalescedRootEvent, 0, len(events))
+	for _, ev := range events {
+		occ := ev.OccurrenceCount()
+		if occ < 1 {
+			occ = 1
+		}
+		evLast := ev.LastTimestamp()
+		evFirst := eventFirstTime(ev)
+		if len(out) > 0 && ev.Reason() != "ResourceUpdated" {
+			prev := &out[len(out)-1]
+			same := prev.summary.Type == ev.Type() && prev.summary.Reason == ev.Reason() && prev.summary.Message == ev.Message()
+			withinWindow := !prev.lastTime.IsZero() && !evLast.IsZero() && prev.lastTime.Sub(evLast) >= 0 && prev.lastTime.Sub(evLast) <= window
+			if same && withinWindow {
+				sum := int64(prev.summary.Count) + int64(occ)
+				if sum > math.MaxInt32 {
+					sum = math.MaxInt32
+				}
+				prev.summary.Count = int32(sum)
+				if !evFirst.IsZero() && (prev.firstTime.IsZero() || evFirst.Before(prev.firstTime)) {
+					prev.firstTime = evFirst
+				}
+				continue
+			}
+		}
+		summary := eventViewSummaryHeader(ev)
+		if summary.Count < 1 {
+			summary.Count = 1
+		}
+		if coreEv := ev.ToCoreEvent(); coreEv != nil {
+			summary.ReportingComponent = coreEv.ReportingController
+		}
+		out = append(out, coalescedRootEvent{
+			lastTime:  evLast,
+			firstTime: evFirst,
+			summary:   summary,
+		})
+	}
+	return out
+}
+
+func eventMatchesGroupStrict(group, apiVersion string) bool {
+	if group == "" {
+		return apiVersion == "" || resourceid.GroupFromAPIVersion(apiVersion) == ""
+	}
+	return apiVersion != "" && resourceid.GroupFromAPIVersion(apiVersion) == group
 }
 
 // composeIssues runs the cluster-wide issues engine for this request's
@@ -1484,15 +1922,14 @@ func eventMatchesGroup(group, apiVersion string) bool {
 	return ig == group
 }
 
-// eventTime returns the most useful timestamp from an Event. Modern events
-// (eventTime non-zero) prefer that; legacy events fall back to
-// lastTimestamp then firstTimestamp.
+// eventTime returns the latest observed timestamp from an Event, honoring
+// events.k8s.io/v1 Series.LastObservedTime ahead of EventTime (first occurrence).
 func eventTime(e *corev1.Event) time.Time {
-	if !e.EventTime.IsZero() {
-		return e.EventTime.Time
+	if ts := k8score.EventLastObservedTime(e); !ts.IsZero() {
+		return ts
 	}
-	if !e.LastTimestamp.IsZero() {
-		return e.LastTimestamp.Time
+	if !e.FirstTimestamp.IsZero() {
+		return e.FirstTimestamp.Time
 	}
-	return e.FirstTimestamp.Time
+	return e.CreationTimestamp.Time
 }

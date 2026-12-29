@@ -1032,6 +1032,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
               key={resourceQ.data?.metadata?.uid || `${kind}/${namespace}/${name}`}
               insight={insightsQ.data}
               error={insightsQ.error as Error | null}
+              onRetry={() => { void insightsQ.refetch() }}
               rollbackDisabledReason={actionDisabledReasons.rollback}
               onRollback={isArgoApp && !operationInProgress ? (item) => {
                 if (argoRollbackUpgrade || argoRollbackBlockedReason || parseArgoRollbackID(item.id) == null) return

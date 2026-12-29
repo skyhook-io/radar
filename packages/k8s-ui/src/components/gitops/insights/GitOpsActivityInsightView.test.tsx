@@ -128,6 +128,169 @@ it('names a role denial ahead of the auto-sync advice on Rollback', async () => 
   vi.useRealTimers()
 })
 
+describe('Argo Activity events', () => {
+  const sha1 = '1'.repeat(40)
+
+  it('renders Argo event rows with transition headings, occurrence span, neutral Normal events, and no Rollback on events', () => {
+    const html = render({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', autoSyncMode: 'Manual' },
+      capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
+      history: [
+        { kind: 'event', reason: 'SyncError', phase: 'Warning', message: 'repo unreachable', runs: 3, firstAt: '2026-11-10T11:20:00Z', deployedAt: '2026-11-10T11:30:00Z' },
+        { kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: Healthy -> Degraded', deployedAt: '2026-11-10T11:28:00Z' },
+        { kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated sync status: -> OutOfSync', deployedAt: '2026-11-10T11:26:00Z' },
+        { kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: error cleared', deployedAt: '2026-11-10T11:25:00Z' },
+        { kind: 'event', id: 'LegacyEventID', phase: 'Warning', message: 'legacy event row', deployedAt: '2026-11-10T11:20:00Z' },
+        { id: '1', revision: sha1, rollbackable: true, deployedAt: '2026-11-10T11:00:00Z' },
+      ],
+    })
+    expect(html).toContain('>Activity<')
+    expect(html).toContain('SyncError')
+    expect(html).toContain('>Event<')
+    expect(html).toContain('×3')
+    expect(html).toContain('last ')
+    expect(html).toContain('first ')
+    expect(html).toContain('repo unreachable')
+    expect(html).toContain('Health: Healthy → Degraded')
+    expect(html).toContain('Sync: OutOfSync')
+    expect(html).not.toContain('Updated sync status: -> OutOfSync')
+    expect(html).toContain('LegacyEventID')
+    expect(html).toContain('Includes recent Kubernetes events for this Application')
+    // Normal event mentioning "error" must NOT receive a red Failed chip.
+    expect(html).not.toContain('>Failed<')
+    // Only the real revision entry (#1) should carry a Rollback button.
+    expect([...html.matchAll(/<button[^>]*>Rollback<\/button>/g)]).toHaveLength(1)
+  })
+
+  it('filters between All, Syncs/History, and Events with counts and resets when events expire or app changes', async () => {
+    const element = document.createElement('div')
+    document.body.appendChild(element)
+    const root = createRoot(element)
+    const mixed = (name: string, withEvents = true): GitOpsInsight => ({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name, autoSyncMode: 'Manual' },
+      capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
+      history: [
+        ...(withEvents ? [{ kind: 'event' as const, reason: 'SyncError', phase: 'Warning', message: 'repo unreachable', runs: 2, deployedAt: '2026-11-10T11:30:00Z' }] : []),
+        { id: '1', revision: sha1, rollbackable: true, deployedAt: '2026-11-10T11:00:00Z' },
+      ],
+    })
+    const shortSha1 = sha1.slice(0, 7)
+    await act(async () => { root.render(<GitOpsActivityInsightView insight={mixed('app-a')} onRollback={() => {}} />) })
+    const filterButtons = () => [...element.querySelectorAll('[aria-label="Filter activity"] button')].map((b) => b.textContent)
+    expect(filterButtons()).toEqual(['All', 'Syncs', 'Events (1)'])
+
+    const syncsBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Syncs')!
+    await act(async () => { syncsBtn.click() })
+    expect(element.textContent).toContain(shortSha1)
+    expect(element.textContent).not.toContain('SyncError')
+
+    const eventsBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Events (1)')!
+    await act(async () => { eventsBtn.click() })
+    expect(element.textContent).toContain('SyncError')
+    expect(element.textContent).not.toContain(shortSha1)
+    // Redundant per-row "Event" tag is omitted when Events filter is active.
+    expect(element.textContent).not.toContain('Event·')
+
+    // When events expire and later return, filter must have reset to All (not silently hide history).
+    await act(async () => { root.render(<GitOpsActivityInsightView insight={mixed('app-a', false)} onRollback={() => {}} />) })
+    expect(element.querySelector('[aria-label="Filter activity"]')).toBeNull()
+    await act(async () => { root.render(<GitOpsActivityInsightView insight={mixed('app-a', true)} onRollback={() => {}} />) })
+    expect(element.textContent).toContain('SyncError')
+    expect(element.textContent).toContain(shortSha1)
+
+    // Switching apps resets filter back to All.
+    await act(async () => {
+      const evBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Events (1)')!
+      evBtn.click()
+    })
+    await act(async () => { root.render(<GitOpsActivityInsightView insight={mixed('app-b')} onRollback={() => {}} />) })
+    expect(element.textContent).toContain('SyncError')
+    expect(element.textContent).toContain(shortSha1)
+
+    // Flux with condition + event labels the middle filter "History" (never "Syncs").
+    await act(async () => {
+      root.render(
+        <GitOpsActivityInsightView
+          insight={{
+            summary: { tool: 'fluxcd', kind: 'Kustomization', namespace: 'flux-system', name: 'apps' },
+            history: [
+              { kind: 'event', id: 'HealthCheckFailed', phase: 'Warning', message: 'timeout' },
+              { kind: 'condition', id: 'Ready', phase: 'Failed', message: 'kustomize build failed' },
+            ],
+          }}
+        />,
+      )
+    })
+    expect(filterButtons()).toEqual(['All', 'History', 'Events (1)'])
+
+    await act(async () => root.unmount())
+    element.remove()
+  })
+
+  it('discloses inline root-event coverage, truncation, stale refresh errors, and accurate empty states', async () => {
+    const deniedHtml = render({
+      summary: { tool: 'argocd', kind: 'ApplicationSet', namespace: 'argocd', name: 'fleet', rootEventsStatus: 'denied' },
+      history: [],
+    })
+    expect(deniedHtml).toContain('>Activity<')
+    expect(deniedHtml).toContain('Kubernetes events unavailable — requires permission to list events in <code')
+    expect(deniedHtml).toContain('argocd')
+    expect(deniedHtml).toContain('No recorded activity yet.')
+    expect(deniedHtml).not.toContain('No deployments yet.')
+
+    const pendingEmptyHtml = render({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', rootEventsStatus: 'pending', rootEventsPending: true },
+      history: [],
+    })
+    expect(pendingEmptyHtml).toContain('Loading Kubernetes events…')
+
+    const truncatedHtml = render({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', rootEventsStatus: 'ok', rootEventsTruncated: true, rootEventsCap: 20 },
+      history: [{ kind: 'event', reason: 'SyncError', phase: 'Warning', message: 'boom', deployedAt: '2026-11-10T11:30:00Z' }],
+    })
+    expect(truncatedHtml).toContain('Showing 20 notable events for this Application (warnings prioritized)')
+
+    // Flux and remote Argo apps must not claim managed-resource events appear under Resources.
+    const fluxFooterHtml = render({
+      summary: { tool: 'fluxcd', kind: 'Kustomization', namespace: 'flux-system', name: 'apps', rootEventsStatus: 'ok' },
+      history: [{ kind: 'event', id: 'HealthCheckFailed', phase: 'Warning', message: 'timeout', deployedAt: '2026-11-10T11:30:00Z' }],
+    })
+    expect(fluxFooterHtml).toContain("events for managed resources aren&#x27;t shown here")
+    expect(fluxFooterHtml).not.toContain('appear under Resources')
+
+    // Older Radar backend omitting rootEventsStatus with zero events must not claim event coverage.
+    const legacyHtml = render({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook' },
+      history: [{ id: '1', revision: sha1, deployedAt: '2026-11-10T11:00:00Z' }],
+    })
+    expect(legacyHtml).not.toContain('Includes recent Kubernetes events')
+
+    const onRetry = vi.fn()
+    const element = document.createElement('div')
+    document.body.appendChild(element)
+    const root = createRoot(element)
+    await act(async () => {
+      root.render(
+        <GitOpsActivityInsightView
+          insight={{
+            summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook' },
+            history: [{ id: '1', revision: sha1, deployedAt: '2026-11-10T11:00:00Z' }],
+          }}
+          error={new Error('503 Service Unavailable')}
+          onRetry={onRetry}
+        />,
+      )
+    })
+    expect(element.textContent).toContain("Activity couldn't refresh — showing last loaded data.")
+    expect(element.textContent).toContain(sha1.slice(0, 7))
+    const retryBtn = [...element.querySelectorAll('button')].find((b) => b.textContent?.includes('Retry'))!
+    await act(async () => { retryBtn.click() })
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    await act(async () => root.unmount())
+    element.remove()
+  })
+})
+
 describe('Argo Activity cross-revision Compare', () => {
   const sha0 = '0'.repeat(40)
   const sha1 = '1'.repeat(40)

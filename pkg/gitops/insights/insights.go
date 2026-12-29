@@ -104,6 +104,17 @@ type Summary struct {
 	// ResourceHealthAPIRetrying: the host couldn't reach the controller's API
 	// server and is retrying; ask again now and then.
 	ResourceHealthAPIRetrying bool `json:"resourceHealthApiRetrying,omitempty"`
+	// RootEventsPending: the cluster's Events informer is still completing its
+	// initial sync; ask again shortly so Activity events fill in once ready.
+	RootEventsPending bool `json:"rootEventsPending,omitempty"`
+	// RootEventsStatus reports an Activity-local event coverage gap ("pending",
+	// "denied", or "unavailable") so the Activity tab can disclose it inline
+	// without raising a page-wide warning banner across Topology and Resources.
+	RootEventsStatus string `json:"rootEventsStatus,omitempty"`
+	// RootEventsTruncated is true when notable root events exceeded RootEventsCap.
+	RootEventsTruncated bool `json:"rootEventsTruncated,omitempty"`
+	// RootEventsCap is the root events selection limit when RootEventsTruncated is true.
+	RootEventsCap int `json:"rootEventsCap,omitempty"`
 }
 
 // IgnoredDifferencesSummary is the comparison-coverage disclosure for an Argo
@@ -354,14 +365,25 @@ type SyncGitSource struct {
 	Renderable bool `json:"renderable,omitempty"`
 }
 
+// HistoryItem represents one chronological entry in Activity:
+//   - Argo recorded syncs: Kind="", ID=<decimal history id>.
+//   - Argo current operation: Kind="", ID="", Phase=<Running|Terminating|Failed|Error|Succeeded>.
+//   - Argo K8s events: Kind="event", ID="" (keeps older UIs from offering Rollback), Reason=<event reason>, Runs=<occurrence count>.
+//   - Flux revisions: Kind="revision", ID=<digest or Helm version>, Runs=<reconcile count>.
+//   - Flux conditions: Kind="condition", ID=<condition type>.
+//   - Flux K8s events: Kind="event", Reason=<event reason>, ID=<compat mirror of event reason>, Runs=<occurrence count>.
 type HistoryItem struct {
 	// Git holds recorded single-Git-source metadata for Argo revision rows;
 	// nil on Flux, multi-source, Helm chart, event, and current-op rows.
 	Git *SyncGitSource `json:"git,omitempty"`
 	// Condition identifies a controller observation rather than a recorded delivery.
-	Condition bool   `json:"-"`
-	ID        string `json:"id,omitempty"`
-	Revision  string `json:"revision,omitempty"`
+	Condition bool `json:"-"`
+	// ID carries the producer-specific row identifier (see HistoryItem doc).
+	ID string `json:"id,omitempty"`
+	// Reason carries the Kubernetes event reason on Kind="event" rows (both
+	// Argo and Flux; Argo leaves ID empty so older UIs never offer Rollback).
+	Reason   string `json:"reason,omitempty"`
+	Revision string `json:"revision,omitempty"`
 	// StartedAt is RFC3339 deployStartedAt (Argo history) or operationState.startedAt.
 	StartedAt   string `json:"startedAt,omitempty"`
 	DeployedAt  string `json:"deployedAt,omitempty"`
@@ -376,8 +398,9 @@ type HistoryItem struct {
 	Rollbackable *bool `json:"rollbackable,omitempty"`
 	// RollbackMultiSourceWarning warns when either the current spec or this entry uses plural sources.
 	RollbackMultiSourceWarning bool `json:"rollbackMultiSourceWarning,omitempty"`
-	// Flux Activity fields. DeployedAt stays the last time; Kind is
-	// "revision", "event" or "condition".
+	// Activity fields. DeployedAt stays the latest time; Runs holds Flux
+	// reconcile runs on Kind="revision" or K8s event occurrence count on
+	// Kind="event"; Kind is "revision", "event", "condition", or "" (Argo sync/op).
 	FirstAt  string `json:"firstAt,omitempty"`
 	Runs     int64  `json:"runs,omitempty"`
 	Duration string `json:"duration,omitempty"`
@@ -464,6 +487,41 @@ type Resolver interface {
 	ResourceProblems(group, kind, namespace, name string) []ResourceProblem
 }
 
+// RootEventsFilter configures pre-cap event exclusion for RootEventsResolver.
+type RootEventsFilter struct {
+	// SkipNormal excludes routine Normal event reasons before capping.
+	// Warning events never consult SkipNormal.
+	SkipNormal func(reason string) bool
+	// SkipDuplicate excludes at most one event that duplicates status already
+	// represented in the timeline before capping so it cannot displace
+	// distinct Warning events. Implementations apply this at most once.
+	SkipDuplicate func(ev EventSummary) bool
+}
+
+// RootEventsResult carries the capped root Kubernetes events and any access or
+// cache-coverage gap that prevented reading them.
+type RootEventsResult struct {
+	Events      []EventSummary
+	Evaluated   bool
+	Truncated   bool
+	Cap         int
+	Denied      bool
+	Pending     bool
+	Unavailable bool
+}
+
+// RootEventsResolver is an optional Resolver extension returning notable
+// Kubernetes events for a GitOps root object, newest first (capped).
+// Implementations must enforce caller-scoped namespace access, explicit
+// `list events` RBAC (returning Denied=true when refused), exact API group and
+// non-empty UID matching, cache readiness/namespace coverage (returning
+// Unavailable=true when events cannot be read), Warning preservation over
+// Normal events, and pre-cap filtering via filter (Warning events always
+// bypass SkipNormal).
+type RootEventsResolver interface {
+	RootEvents(root *unstructured.Unstructured, filter RootEventsFilter) RootEventsResult
+}
+
 // ResourceProblem is a flat, vocabulary-neutral projection of one issue the
 // cluster-wide issues engine classified for a managed resource. The insights
 // package stays free of the issuesapi wire model — the host (which owns the
@@ -479,11 +537,12 @@ type ResourceProblem struct {
 // We strip everything that's not useful at a glance — count + type + reason
 // + message + age is what an operator scans first.
 type EventSummary struct {
-	Type               string `json:"type"`            // Normal | Warning
-	Reason             string `json:"reason"`          // FailedScheduling, ImagePullBackOff, etc.
-	Message            string `json:"message"`         // human-readable detail
-	Count              int32  `json:"count,omitempty"` // event aggregation count (>1 indicates repetition)
-	LastTimestamp      string `json:"lastTimestamp"`   // RFC3339 of most recent occurrence
+	Type               string `json:"type"`                     // Normal | Warning
+	Reason             string `json:"reason"`                   // FailedScheduling, ImagePullBackOff, etc.
+	Message            string `json:"message"`                  // human-readable detail
+	Count              int32  `json:"count,omitempty"`          // event aggregation count (>1 indicates repetition)
+	FirstTimestamp     string `json:"firstTimestamp,omitempty"` // RFC3339 of earliest occurrence when distinct from LastTimestamp
+	LastTimestamp      string `json:"lastTimestamp"`            // RFC3339 of most recent occurrence
 	ReportingComponent string `json:"reportingComponent,omitempty"`
 }
 
@@ -510,11 +569,26 @@ func Build(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTre
 		Capabilities: buildCapabilities(root, tool),
 		Partial:      true,
 	}
+	var eventsResult RootEventsResult
 	if tool == gitops.ToolFluxCD {
 		applyFluxChain(&out.Summary, root, resourceTree)
-		out.History = BuildFluxActivity(root, resolver)
+		out.History, eventsResult = buildFluxActivityWithAccess(root, resolver)
 	} else {
-		out.History = buildHistory(root, tool)
+		out.History, eventsResult = buildArgoActivity(root, resolver)
+	}
+	if eventsResult.Denied {
+		out.Summary.RootEventsStatus = "denied"
+	} else if eventsResult.Pending {
+		out.Summary.RootEventsPending = true
+		out.Summary.RootEventsStatus = "pending"
+	} else if eventsResult.Unavailable {
+		out.Summary.RootEventsStatus = "unavailable"
+	} else if eventsResult.Evaluated {
+		out.Summary.RootEventsStatus = "ok"
+	}
+	if eventsResult.Truncated {
+		out.Summary.RootEventsTruncated = true
+		out.Summary.RootEventsCap = eventsResult.Cap
 	}
 	out.Summary.PartialReason = "Radar shows the controller's drift assessment plus a per-resource field diff and recent events (when available). For the canonical line-by-line diff against Git, use the Argo CD UI or `argocd app diff`."
 	if resourceTree != nil {
