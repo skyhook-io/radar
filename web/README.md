@@ -76,6 +76,14 @@ Host apps can override Radar's runtime behavior without passing props:
 
 Call these before mounting `<RadarApp>`.
 
+## Registered clusters
+
+Pass `navSlots.registeredCluster` to show the enrolled cluster beside its
+registration on Sveltos profile, summary, report and SveltosCluster pages.
+The component receives `registration` with the API group, singular kind,
+namespace and name. Return `null` when you can’t identify the cluster, and pass
+the same component on every render, or each row remounts.
+
 ## Managers on other clusters
 
 A Sveltos profile usually lives on a management cluster and delivers to others.

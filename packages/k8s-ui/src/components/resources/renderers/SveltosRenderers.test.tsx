@@ -2,11 +2,13 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import type { ResourceRef } from '../../../types/core'
 import type { SveltosResourceFacts } from '../../../types/sveltos'
 import { getResourceStatus, ResourceRendererDispatch } from '../../shared/ResourceRendererDispatch'
 import { hasCuratedColumns } from '../ResourcesView'
 import { getCellFilterValue } from '../resource-utils'
 import { installations } from './SveltosInstalled'
+import { RegisteredClusterContext } from '../../shared/RegisteredCluster'
 import { SveltosRenderer } from './SveltosRenderers'
 import { configurationName, reportName } from '../resource-utils-sveltos'
 import { classifierColumns } from './sveltos-cells'
@@ -22,6 +24,28 @@ function render(kind: string, data: any, sveltos?: SveltosResourceFacts, expande
 }
 
 describe('Sveltos resource details', () => {
+  it('passes only cluster registrations to the host across delivery and registration pages', () => {
+    const spoke = { group: lib, kind: 'SveltosCluster', namespace: 'fleet', name: 'demo' }
+    const capi = { ...spoke, group: 'cluster.x-k8s.io', kind: 'Cluster' }
+    const profile = { group: config, kind: 'Profile', namespace: 'fleet', name: 'base' }
+    const spec = { clusterNamespace: 'fleet', clusterName: 'demo', clusterType: 'Capi' }
+    const seen: ResourceRef[] = []
+    function Slot({ registration }: { registration: ResourceRef }) {
+      seen.push(registration)
+      return <span>Enrolled</span>
+    }
+    const html = renderToStaticMarkup(<RegisteredClusterContext.Provider value={Slot}>
+      <SveltosRenderer data={{ kind: 'Profile', metadata }} facts={{ state: 'Active', results: { rows: [{ target: spoke, state: 'Delivered' }], notMatching: [{ target: { ...spoke, name: 'other' } }] } }} />
+      <SveltosRenderer data={{ kind: 'ClusterSummary', metadata, spec }} facts={{ state: 'Delivered' }} />
+      <SveltosRenderer data={{ kind: 'ClusterReport', metadata: { ...metadata, labels: { 'projectsveltos.io/cluster-type': 'Sveltos' } }, spec }} />
+      <SveltosRenderer data={{ kind: 'SveltosCluster', metadata }} facts={{ state: 'Ready', results: { rows: [{ target: profile, state: 'Delivered' }] } }} />
+    </RegisteredClusterContext.Provider>)
+    expect(seen).toEqual([spoke, capi, spoke, spoke])
+    expect(html).toContain('Managed cluster')
+    expect(render('sveltosclusters', { kind: 'SveltosCluster', metadata, apiVersion: lib + '/v1beta1' }, { state: 'Ready' })).not.toContain('Managed cluster')
+    expect(html.match(/Enrolled/g)).toHaveLength(4)
+  })
+
   it('keeps partial totals numeric and groups label values by the exact API group', () => {
     const page = { kind: 'Classifier', apiVersion: lib + '/v1beta1', metadata: { uid: 'a' },
       spec: { classifierLabels: [{ key: 'disk', value: 'fast' }] } }
