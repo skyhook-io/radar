@@ -340,6 +340,8 @@ func TestRedactLog_PasswordOnTheNextLine(t *testing.T) {
 		"starts with brace":  {"password:\n{hunter2", "password:\n[REDACTED]"},
 		"not ASCII":          {"password:\n密碼", "password:\n[REDACTED]"},
 		"generated password": {"Generated password:\ncorrecthorse", "Generated password:\n[REDACTED]"},
+		"leading slash":      {"Generated password:\n/q8F3kLz+W1xT5v=", "Generated password:\n[REDACTED]"},
+		"leading dollar":     {"Generated password:\n$9xK2vLmQ7pR", "Generated password:\n[REDACTED]"},
 		"plain word":         {"Password:\ncorrecthorse", "Password:\ncorrecthorse"},
 		"command output":     {"Password:\nready", "Password:\nready"},
 		"error status":       {"invalid password:\nretrying", "invalid password:\nretrying"},
