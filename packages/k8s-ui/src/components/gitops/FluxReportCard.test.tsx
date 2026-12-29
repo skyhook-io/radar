@@ -51,12 +51,14 @@ describe('FluxReportCard', () => {
     }
   })
 
-  it('says when a HelmRelease may have no inventory', () => {
-    expect(render(summary({ needsInventoryNote: true }))).toContain('This cluster runs v2.7.5, whose helm-controller records no HelmRelease inventory')
-    const current = render(summary({ version: 'v2.8.1', needsInventoryNote: true }))
-    expect(current).toContain('Flux records a HelmRelease inventory from version 2.8, at each install or upgrade, so a release installed earlier and not upgraded since has none')
-    expect(current).toContain('&quot;Tracked by&quot;')
-    expect(render(summary())).not.toContain('inventory')
+  it('shows a brief HelmRelease inventory note only on Flux < 2.8', () => {
+    const legacy = render(summary({ needsInventoryNote: true }))
+    expect(legacy).toContain('Flux v2.7.5 does not record HelmRelease inventories; Radar maps HelmRelease resources from Flux labels.')
+    expect(legacy).not.toContain('Tracked by')
+    expect(render(summary({ version: 'v2.8.1', needsInventoryNote: true }))).not.toContain('inventory')
+    expect(render(summary({ version: 'v2.8.1', needsInventoryNote: true }))).not.toContain('inventories')
+    expect(render(summary({ version: 'dev', needsInventoryNote: true }))).not.toContain('inventories')
+    expect(render(summary())).not.toContain('inventories')
   })
 
   it('says which report it shows when there are several', () => {

@@ -638,7 +638,7 @@ function GitOpsFailureCard({
     ? firstSentence(issue.message) || issueReasonLabel(issue.reason)
     : issue.cause
       ? firstSentence(issue.cause)
-      : firstSentence(issue.message) || issue.reason
+      : firstSentence(issue.message) || issueReasonLabel(issue.reason)
   // The body sentence is the parsed cause's full text minus the first
   // sentence (which is in the title), or the rest of the message if we
   // didn't recognize the pattern. Either way the operator gets one
@@ -794,10 +794,40 @@ function refText(ref: GitOpsInsightRef | undefined): string {
   return `${ref.kind} ${ref.name}`
 }
 
+const ISSUE_REASON_LABELS: Record<string, string> = {
+  // Radar GitOps insights
+  SyncWindowBlocked: 'Sync window blocked',
+  SyncWaveBlocked: 'Sync wave blocked',
+  AutoSyncBlockedEmpty: 'Auto-sync blocked',
+  StuckDriftLoop: 'Stuck drift loop',
+  ManualDrift: 'Manual drift',
+  SelfHealDisabled: 'Self-heal disabled',
+  RolledBack: 'Rolled back',
+  RollbackRevisionMismatch: 'Rollback revision mismatch',
+  DegradedResources: 'Degraded resources',
+  PossibleCause: 'Possible cause',
+  // Argo CD conditions
+  ComparisonError: 'Comparison error',
+  InvalidSpecError: 'Invalid spec',
+  SyncError: 'Sync error',
+  SharedResourceWarning: 'Shared resource',
+  OrphanedResourceWarning: 'Orphaned resources',
+  RepeatedResourceWarning: 'Repeated resource',
+  ExcludedResourceWarning: 'Excluded resource',
+  // Flux conditions
+  SourceNotReady: 'Source not ready',
+  DependencyNotReady: 'Dependency not ready',
+  ArtifactFailed: 'Artifact failed',
+  ChartNotReady: 'Chart not ready',
+  BuildFailed: 'Build failed',
+  HealthCheckFailed: 'Health check failed',
+  InstallFailed: 'Install failed',
+  UpgradeFailed: 'Upgrade failed',
+  TestFailed: 'Test failed',
+}
+
 function issueReasonLabel(reason: string): string {
-  if (reason === 'SyncWindowBlocked') return 'Sync window blocked'
-  if (reason === 'SyncWaveBlocked') return 'Sync wave blocked'
-  return reason
+  return ISSUE_REASON_LABELS[reason] ?? reason
 }
 
 const SYNC_WINDOW_UTC_RE = /\b\d{2}:\d{2} UTC \(\d{4}-\d{2}-\d{2}\)/

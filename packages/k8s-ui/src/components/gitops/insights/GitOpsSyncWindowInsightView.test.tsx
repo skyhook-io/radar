@@ -342,7 +342,7 @@ describe('sync-window insights', () => {
 
     // Critical app-level condition stays ahead of SyncWaveBlocked.
     const withConditionHtml = renderToString(<GitOpsIssuesBand issues={[invalidSpec, degraded, waveBlocked]} />)
-    expect(withConditionHtml.indexOf('InvalidSpecError')).toBeLessThan(withConditionHtml.indexOf('Sync wave blocked'))
+    expect(withConditionHtml.indexOf('Invalid spec')).toBeLessThan(withConditionHtml.indexOf('Sync wave blocked'))
     expect(withConditionHtml.indexOf('Sync wave blocked')).toBeLessThan(withConditionHtml.indexOf('Degraded'))
   })
 

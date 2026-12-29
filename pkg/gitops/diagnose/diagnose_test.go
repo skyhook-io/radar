@@ -380,15 +380,18 @@ func TestActionForFluxReason(t *testing.T) {
 
 func TestParseArgoOperationError_EmptyAutoSync(t *testing.T) {
 	got := ParseArgoOperationError("Skipping sync attempt to [abc123]: auto-sync will wipe out all resources")
-	if got.Cause != "Argo CD blocked auto-sync because the render includes none of the resources this Application manages." {
+	if got.Cause != "Argo CD halted auto-sync to avoid wiping out this Application's resources." {
 		t.Fatalf("missing empty-state cause: %+v", got)
 	}
 	// The list row shows the summary; a leading revision SHA would push the
 	// meaning past the truncation point.
-	if got.Reason != ReasonAutoSyncBlockedEmpty || got.Summary != "Auto-sync blocked: the render includes none of the managed resources" || strings.Contains(got.Summary, "abc123") {
+	if got.Reason != ReasonAutoSyncBlockedEmpty || got.Summary != "Auto-sync blocked: no managed resources in the latest render" || strings.Contains(got.Summary, "abc123") {
 		t.Fatalf("summary must lead with the meaning: %+v", got)
 	}
-	if !strings.Contains(got.Action, "A sync with Prune enabled could delete all of them") {
+	if !strings.HasPrefix(got.ActionPrimary, "Check the source path, targetRevision, Helm values") {
+		t.Fatalf("ActionPrimary must lead with actionable check: %q", got.ActionPrimary)
+	}
+	if !strings.Contains(got.Action, "a sync with Prune enabled could delete all of them") {
 		t.Fatalf("guard advice must warn against a manual sync: %q", got.Action)
 	}
 	if got.ActionSecondaryTitle != "If removing all managed resources is intended" || len(got.ActionSecondary) != 2 || got.Action != got.ActionPrimary+" "+strings.Join(got.ActionSecondary, " ") {
@@ -419,15 +422,14 @@ func TestEmptyAutoSyncAdviceOrderAndSafety(t *testing.T) {
 	action := ParseArgoOperationError("Skipping sync attempt to [abc]: auto-sync will wipe out all resources").Action
 	source := strings.Index(action, "source path")
 	generator := strings.Index(action, "remove it from the ApplicationSet generator")
-	recreation := strings.Index(action, "while the generator still emits it, the ApplicationSet recreates it")
-	survivor := strings.Index(action, "Check whether the generated Application survives; its ApplicationSet sync policy may keep it")
-	deleteSurvivor := strings.Index(action, "If it survives, delete it explicitly with the intended cascade choice")
-	removal := strings.Index(action, "delete the Application")
+	recreation := strings.Index(action, "otherwise it will be recreated")
+	survivor := strings.Index(action, "delete it if the ApplicationSet sync policy keeps it")
+	removal := strings.Index(action, "delete the Application directly")
 	allow := strings.Index(action, "allowEmpty: true")
-	if source < 0 || generator <= source || recreation <= generator || survivor <= recreation || deleteSurvivor <= survivor || removal <= deleteSurvivor || allow <= removal {
-		t.Fatalf("expected source checks, generator removal and recreation warning, surviving child check and explicit deletion with cascade choice, plain Application deletion, then allowEmpty: %s", action)
+	if source < 0 || generator <= source || recreation <= generator || survivor <= recreation || removal <= survivor || allow <= removal {
+		t.Fatalf("expected source checks, generator removal and recreation warning, surviving child deletion, plain Application deletion, then allowEmpty: %s", action)
 	}
-	for _, required := range []string{"A sync with Prune enabled could delete all of them", "Prune=false blocks direct Argo pruning", "Prune=confirm requires confirmation", "Pruning a rendered Namespace deletes its contents, regardless of their Prune options", "Delete=false / Delete=confirm, not Prune options", "targetRevision", "Helm values", "include/exclude", "resources finalizer", "remove it from the ApplicationSet generator", "all future syncs", "If it should render empty"} {
+	for _, required := range []string{"a sync with Prune enabled could delete all of them", "Prune=false blocks direct Argo pruning", "Prune=confirm requires confirmation", "Pruning a rendered Namespace deletes its contents regardless of their Prune options", "Delete=false / Delete=confirm, not Prune options", "targetRevision", "Helm values", "include/exclude", "resources finalizer", "remove it from the ApplicationSet generator", "all future syncs", "To keep an empty Application"} {
 		if !strings.Contains(action, required) {
 			t.Errorf("missing %q: %s", required, action)
 		}
@@ -468,8 +470,8 @@ func TestSharedResourceWarningAction(t *testing.T) {
 	}
 	for _, want := range []string{
 		"To leave it with Application live-shared-a, remove it from this Application's source.",
-		"Note the resource's live UID. Note whether Application live-shared-a has auto-sync on, and turn it off if so. Do not sync it manually during the move.",
-		"For an ApplicationSet or parent-managed Application, disable auto-sync in the template or Git so it stays off.",
+		"Check this Application's sync options for FailOnSharedResource=true",
+		"Disable auto-sync on Application live-shared-a (in the ApplicationSet template or Git if generated, and confirm live auto-sync is off since ApplicationSet sync policies can block template updates).",
 	} {
 		if !strings.Contains(one, want) {
 			t.Fatalf("ownership advice missing %q: %q", want, one)
@@ -477,22 +479,20 @@ func TestSharedResourceWarningAction(t *testing.T) {
 	}
 	last := -1
 	for _, step := range []string{
+		"FailOnSharedResource=true",
+		"Disable auto-sync on Application live-shared-a",
+		"ApplicationSet template or Git",
+		"confirm live auto-sync is off",
+		"finish or terminate it",
+		"avoid manual syncs during the move",
 		"Note the resource's live UID",
-		"Note whether Application live-shared-a has auto-sync on, and turn it off if so",
-		"disable auto-sync in the template or Git so it stays off",
-		"For a generated child, confirm its live auto-sync is off",
-		"Its ApplicationSet sync policy may prevent a template change from reaching it",
-		"Finish or terminate any running or retrying operation on Application live-shared-a",
-		"and confirm none is left",
-		"Turning off auto-sync does not stop it",
-		"Check that Application live-shared-a and the resource are not being deleted",
-		"If deletion has started, stop the move and recover",
+		"confirm neither Application live-shared-a nor the resource is deleting",
 		"Sync this Application",
-		"Confirm the live resource's tracking metadata names this Application",
-		"Confirm its UID is unchanged and it is not being deleted",
-		"If it is deleting, was deleted, or was replaced, stop the move and recover",
-		"Remove it from the source of Application live-shared-a",
-		"Restore Application live-shared-a's previous auto-sync setting",
+		"tracking metadata names this Application",
+		"same UID and no deletion",
+		"if it was deleted or replaced, stop and recover",
+		"Remove the resource from the source of Application live-shared-a",
+		"restore auto-sync on Application live-shared-a",
 	} {
 		at := strings.Index(one, step)
 		if at <= last {
@@ -528,8 +528,11 @@ func TestArgoSyncHazardActionSharedTrackingIsTemporary(t *testing.T) {
 		{"unparseable", "another Application"},
 	} {
 		got := ArgoSyncHazardAction(false, false, []string{tc.message})
-		if !strings.Contains(got, "A successful sync can take over their tracking unless it uses FailOnSharedResource=true") || !strings.Contains(got, "While "+tc.owner+" still declares them, its next successful sync can take tracking back") || !strings.Contains(got, "remove them from this Application's source before syncing") {
-			t.Errorf("must explain temporary tracking and how to leave ownership unchanged: %q", got)
+		if !strings.Contains(got, "A successful sync can take over their tracking unless FailOnSharedResource=true is set") || !strings.Contains(got, "while "+tc.owner+" still declares them, its next sync can take tracking back") {
+			t.Errorf("must explain temporary tracking: %q", got)
+		}
+		if strings.Contains(got, "remove them from this Application's source") {
+			t.Errorf("hazard must not duplicate ActionPrimary removal instruction: %q", got)
 		}
 	}
 }
@@ -554,9 +557,9 @@ func TestArgoSyncHazardAction(t *testing.T) {
 		contains string
 	}{
 		{"plain drift", false, false, nil, ""},
-		{"comparison error", true, true, nil, "Argo CD's last reported resource list marks every listed resource for pruning, and its latest comparison reported an error. Fix the comparison error and refresh before syncing: if the render still includes none of them, a sync with Prune enabled could delete all of them"},
-		{"empty render", true, false, nil, "The render includes none of the resources this Application manages. A sync with Prune enabled could delete all of them. Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation. Pruning a rendered Namespace deletes its contents, regardless of their Prune options."},
-		{"empty render outranks shared", true, false, shared, "The render includes none of the resources this Application manages. A sync with Prune enabled could delete all of them. Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation. Pruning a rendered Namespace deletes its contents, regardless of their Prune options."},
+		{"comparison error", true, true, nil, "Argo CD's last reported resource list marks every listed resource for pruning, and its latest comparison failed. Fix the comparison error and refresh before syncing — if every resource is still marked for pruning, a sync with Prune enabled could delete all of them"},
+		{"empty render", true, false, nil, emptyRenderActionPrimary},
+		{"empty render outranks shared", true, false, shared, emptyRenderActionPrimary},
 		{"shared", false, false, shared, "also tracked by Application live-shared-a"},
 		{"shared, owner unknown", false, false, []string{"unparseable"}, "also tracked by another Application"},
 	} {
@@ -583,7 +586,7 @@ func TestSharedResourceGuidanceSteps(t *testing.T) {
 		if got.ActionPrimary != "To leave it with "+owner+", remove it from this Application's source." || got.ActionSecondaryTitle != "To move it to this Application" {
 			t.Fatalf("wrong presentation: %+v", got)
 		}
-		if len(got.ActionSecondary) != 12 || got.ActionSecondary[0] != "Check this Application's sync options for FailOnSharedResource=true. If set, the sync will refuse the takeover. Stop unless taking it over is intended and allowed." || got.ActionSecondary[1] != "Note the resource's live UID." {
+		if len(got.ActionSecondary) != 5 || !strings.Contains(got.ActionSecondary[0], "FailOnSharedResource=true") || !strings.Contains(got.ActionSecondary[2], "live UID") {
 			t.Fatalf("guard must precede any move: %+v", got)
 		}
 		want := got.ActionPrimary + " " + got.ActionSecondaryTitle + ": " + strings.Join(got.ActionSecondary, " ")

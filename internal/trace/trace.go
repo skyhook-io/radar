@@ -460,7 +460,7 @@ func BuildTraceWithOptions(ctx context.Context, deps Deps, kind, namespace, name
 			Upstreams:    []Hop{},
 			Verdict:      VerdictUnknown,
 			BrokenAt:     -1,
-			Reason:       "cache syncing - initial informer sync has not completed yet",
+			Reason:       "Cluster data is still loading — try again in a few seconds",
 			UnknownClass: UnknownClassInvestigate,
 		}, nil
 	}

@@ -85,14 +85,14 @@ describe('empty-render guidance', () => {
     const drift: GitOpsIssue = { severity: 'warning', scope: 'condition', reason: 'OtherWarning', message: 'Another condition' }
     await act(async () => root.render(<GitOpsIssuesBand issues={[guard, drift]} />))
     await checkDisclosure()
-    const stack = [...element.querySelectorAll('button')].find((b) => b.textContent?.includes('AutoSyncBlockedEmpty'))!
+    const stack = [...element.querySelectorAll('button')].find((b) => b.textContent?.includes('Auto-sync blocked'))!
     expect(stack.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('opens guidance on a lower detail row after expanding the stack', async () => {
     const first: GitOpsIssue = { severity: 'critical', scope: 'condition', reason: 'ComparisonError', message: 'Cannot render' }
     await act(async () => root.render(<GitOpsIssuesBand issues={[first, guard]} />))
-    const stack = [...element.querySelectorAll('button')].find((b) => b.textContent?.includes('ComparisonError'))!
+    const stack = [...element.querySelectorAll('button')].find((b) => b.textContent?.includes('Comparison error'))!
     await act(async () => stack.click())
     await checkDisclosure()
   })
