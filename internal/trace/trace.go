@@ -460,7 +460,7 @@ func BuildTraceWithOptions(ctx context.Context, deps Deps, kind, namespace, name
 			Upstreams:    []Hop{},
 			Verdict:      VerdictUnknown,
 			BrokenAt:     -1,
-			Reason:       "cache syncing - initial informer sync has not completed yet",
+			Reason:       "Service data is not available yet — if this persists, check Radar's access to Services",
 			UnknownClass: UnknownClassInvestigate,
 		}, nil
 	}
