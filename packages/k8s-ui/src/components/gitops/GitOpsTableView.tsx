@@ -504,7 +504,7 @@ export function GitOpsTableView({
         row.destination,
         row.targetRevision,
         row.kind,
-        toolLabels[row.tool] ?? '',
+        toolLabels[row.tool],
         row.tool === 'sveltos' ? '' : row.tool + 'cd',
       ].some((value) => value.toLowerCase().includes(q))) return false
       if (syncFilters.size > 0 && !syncFilters.has(row.sync)) return false
@@ -586,7 +586,7 @@ export function GitOpsTableView({
   // Also require zero actual rows: the cold-cache retry can populate `rows`
   // before the separate counts map catches up, and a populated table must not
   // be hidden behind a "nothing here" screen.
-  if (totalGitOps === 0 && allRowsInput.length === 0 && toolFilters.size === 0 && !loading && !hasGlobalNamespaceFilter && !hasUnavailableGitOpsCounts && coverageStatus !== 'partial') {
+  if (totalGitOps === 0 && allRowsInput.length === 0 && !loading && !hasGlobalNamespaceFilter && !hasUnavailableGitOpsCounts && coverageStatus !== 'partial') {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-auto bg-theme-base">
         {viewSlot}
@@ -1654,16 +1654,15 @@ function GitOpsTiles({
 
 function DeliveryReason({ reason, children }: { reason: string; children?: (line: ReactNode) => ReactNode }) {
   const ref = useRef<HTMLSpanElement>(null)
-  const preview = children ? reason.replace(/^Helm: chart=[^,]+, releaseNamespace=[^,]+, releaseName=[^:]+: (?=chart )/, 'Helm: ') : reason
   const line = (
     <span ref={ref} tabIndex={children ? undefined : 0} onFocus={children ? undefined : openTooltipOnKeyboardFocusOnly} className="line-clamp-2 [overflow-wrap:anywhere] text-xs text-warning-text">
-      {preview === reason ? reason : <><span aria-hidden="true">{preview}</span><span className="sr-only">{reason}</span></>}
+      {reason}
     </span>
   )
   return (
     <Tooltip content={reason} wrapperClassName="min-w-0" showWhen={() => {
       const el = ref.current
-      return preview !== reason || !!el && el.scrollHeight > el.clientHeight
+      return !!el && el.scrollHeight > el.clientHeight
     }}>
       {children ? children(line) : line}
     </Tooltip>

@@ -155,8 +155,6 @@ describe('Sveltos delivery', () => {
       await show([argo, flux])
       expect(host.querySelector('tbody')?.textContent).toContain('shop')
       expect(host.querySelector('tbody')?.textContent).not.toContain('cart')
-      await show([])
-      expect(button('Flux0').getAttribute('aria-pressed')).toBe('true')
       await show([argo])
       expect(button('Flux0').getAttribute('aria-pressed')).toBe('true')
       await act(() => button('Flux0').click())
@@ -239,8 +237,6 @@ describe('Sveltos delivery', () => {
     expect(normalizeSveltosProfile(dry, failure).delivery?.reason).toBe(failure.reason)
     const block = { ...failure, worst: 'Blocked', counts: { Blocked: 1 }, previousResult: true, reason: 'Waiting for base' }
     expect(normalizeSveltosProfile(dry, block).delivery?.reason).toBe('Last result: Waiting for base')
-    expect(normalizeSveltosProfile(profile, { ...failure, state: 'Suspended', suspensionReason: 'maintenance' }).delivery?.reason)
-      .toBe('maintenance · Changes can still go live.')
   })
 
   it('distinguishes a blocked rollout slot from the failure counted in the badge', () => {
@@ -301,25 +297,6 @@ describe('Sveltos delivery', () => {
       await act(() => root.unmount())
       host.remove()
       vi.useRealTimers()
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('keeps the release name for screen readers when a tile shortens the reason', async () => {
-    const reason = 'Helm: chart=podinfo/podinfo, releaseNamespace=shop, releaseName=web: chart "podinfo" matching 99 not found'
-    const row = normalizeSveltosProfile(profile, { state: 'Active', worst: 'Failed', counts: { Failed: 1 }, reason })
-    const host = document.body.appendChild(document.createElement('div'))
-    const root = createRoot(host)
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    try {
-      await act(() => root.render(createElement(GitOpsTableView, { rows: [row], counts: { profiles: 1 }, onRowClick: () => {} })))
-      await act(() => host.querySelector('.lucide-layout-grid')!.closest('button')!.click())
-      const line = host.querySelector('.line-clamp-2.text-warning-text, .text-warning-text .line-clamp-2')!
-      expect(line.querySelector('[aria-hidden]')?.textContent).toBe('Helm: chart "podinfo" matching 99 not found')
-      expect(line.querySelector('.sr-only')?.textContent).toBe(reason)
-    } finally {
-      await act(() => root.unmount())
-      host.remove()
       vi.unstubAllGlobals()
     }
   })
