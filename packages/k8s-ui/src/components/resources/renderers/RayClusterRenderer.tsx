@@ -6,6 +6,7 @@ import { RadarUpgradeNote } from '../../ui/RadarUpgradeNote'
 import { apiVersionToGroup } from '../../../utils/navigation'
 import { Badge } from '../../ui/Badge'
 import { SelectMenu } from '../../ui/SelectMenu'
+import { WithTooltip } from '../../ui/Tooltip'
 import { AlertBanner, ConditionsSection, type ConditionTone, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 import { PodRow, PodListFrame, PodListToggle, workloadPodDetail } from '../../workload/PodList'
 import { isRayObservationStale, podLogsUnavailableReason, rayClusterWorkerCounts } from '../resource-utils-ray'
@@ -65,22 +66,20 @@ export function RayClusterRenderer({ data, onNavigate, podEvidence, podsLoading,
         <Property label="Ray Version" value={spec.rayVersion || 'Not specified'} />
         <Property label="Head" value={<Badge severity={stale ? 'neutral' : head?.status === 'True' ? 'success' : head?.status === 'False' ? 'warning' : 'neutral'}>{head?.status === 'True' ? 'Ready' : head?.status === 'False' ? 'Not ready' : 'Not reported'}{stale ? ' (stale)' : ''}</Badge>} />
         <Property label="Suspension Requested" value={spec.suspend === true ? 'Yes' : 'No'} />
+        <Property label="In-tree Autoscaling" value={spec.enableInTreeAutoscaling === true ? 'Enabled' : 'Disabled'} />
         {status.state && <Property label="Reported State" value={status.state} />}
       </PropertyList>
       {head?.message && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-theme-text-secondary">{head.message}</p>}
       <div className="mt-3 grid grid-cols-3 gap-2">
-        {(['ready', 'running', 'desired'] as const).map(key => <div className="card-inner min-w-0" key={key}><p className="text-xs capitalize text-theme-text-secondary">{key} workers</p><p className="mt-1 text-lg font-semibold text-theme-text-primary">{counts[key] ?? 'Not reported'}</p></div>)}
+        {(['ready', 'running', 'desired'] as const).map(key => <div className="card-inner min-w-0" key={key}><WithTooltip tip={key === 'running' ? 'Controller-reported worker Pods running (may not yet be ready).' : undefined}><p className={key === 'running' ? 'cursor-help text-xs capitalize text-theme-text-secondary' : 'text-xs capitalize text-theme-text-secondary'}>{key} workers</p></WithTooltip><p className="mt-1 text-lg font-semibold text-theme-text-primary">{counts[key] ?? 'Not reported'}</p></div>)}
       </div>
-      <p className="mt-2 text-xs text-theme-text-tertiary">Controller-reported worker Pod counts. Running does not mean ready. These label-based counts can differ from the directly owned Pods below.</p>
-      {status.observedGeneration == null && <p className="mt-2 text-xs text-theme-text-tertiary">Observed generation is not reported.</p>}
-      {conditions.some((c: any) => c.type === 'RayClusterProvisioned' && c.status === 'True') && <p className="mt-2 text-xs text-theme-text-tertiary">Provisioned records initial provisioning, not continuing runtime health.</p>}
     </Section>
     {onSelectPods && <div ref={podsRef}><Section variant="card" title="Runtime Pods" icon={Server} defaultExpanded>
       <SelectMenu ariaLabel="Pod scope" className="mb-3" searchPlaceholder="Find a worker group…"
         value={selection.workerGroup != null ? `group:${selection.workerGroup}` : selection.nodeType === 'head' ? 'head' : 'all'}
         options={[{ value: 'all', label: 'All runtime Pods' }, { value: 'head', label: 'Head' }, ...groups.map((g: any) => ({ value: `group:${g.groupName}`, label: `Worker group: ${g.groupName}` }))]}
         onChange={value => select(value === 'all' ? {} : value === 'head' ? { nodeType: 'head' } : { nodeType: 'worker', workerGroup: value.slice(6) })} />
-      <p className="mb-2 text-xs text-theme-text-tertiary">Directly controlled by this RayCluster incarnation. Cleanup Job descendants are excluded.{onOpenPodLogs ? ' The Logs button shows a Pod\'s container output while the Pod exists. Ray session logs under /tmp/ray aren\'t read.' : podLogsNote ? ` ${podLogsNote}` : ''}</p>
+      {!onOpenPodLogs && podLogsNote && <p className="mb-2 text-xs text-theme-text-secondary">{podLogsNote}</p>}
       {podsUpgrade ? <RadarUpgradeNote requirement={podsUpgrade} /> : podsError ? <AlertBanner variant="warning" title="Pod evidence unavailable" message={podsError} /> : podsLoading ? <p className="text-sm text-theme-text-secondary">Reading runtime Pods…</p> : podEvidence ? <>
         {podsNote && <p className="mb-2 text-xs text-theme-text-tertiary">{podsNote}</p>}
         <p className="mb-2 text-sm text-theme-text-secondary">{scope} · {podEvidence.total} {podEvidence.total === 1 ? 'Pod' : 'Pods'}{podEvidence.truncated ? ` (showing ${podEvidence.pods.length}, failures first)` : ''}</p>
@@ -89,7 +88,6 @@ export function RayClusterRenderer({ data, onNavigate, podEvidence, podsLoading,
       </> : <p className="text-sm text-theme-text-secondary">Pod evidence is not available.</p>}
     </Section></div>}
     <Section variant="card" title={`Worker Groups (${groups.length})`} icon={Boxes} defaultExpanded>
-      <p className="mb-3 text-xs text-theme-text-tertiary">Declared sizing, not observed group health. Replicas can span multiple hosts; controller-reported worker counts above are Pods. In-tree autoscaling: {spec.enableInTreeAutoscaling === true ? 'enabled' : 'disabled'}.</p>
       <div className="space-y-3">{groups.map((group: any) => <div className="card-inner min-w-0" key={group.groupName}>
         <div className="mb-2 flex items-start justify-between gap-3"><span className="break-all text-sm font-medium text-theme-text-primary">{group.groupName}</span>{onSelectPods && <button className="shrink-0 text-xs text-accent-text hover:underline" onClick={() => { select({ nodeType: 'worker', workerGroup: group.groupName }); podsRef.current?.scrollIntoView({ block: 'start' }) }}>View Pods</button>}</div>
         <PropertyList>

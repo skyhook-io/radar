@@ -8,7 +8,7 @@ import {
   coverageIsLowerBound,
   nodeMetricsAreStale,
 } from "./format";
-export { coverageHasObservations, coverageIsLowerBound, humanizeCode } from "./format";
+export { activityCursorGapMessage, coverageHasObservations, coverageIsLowerBound, humanizeCapacityPredicate, humanizeCode } from "./format";
 import {
   AlertTriangle,
   ChevronLeft,
@@ -1733,5 +1733,24 @@ export function PoolSelector({
         </span>
       )}
     </div>
+  );
+}
+
+export function CapacityFilterChip({
+  label,
+  onRemove,
+}: {
+  label: string;
+  onRemove: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="rounded-md border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-secondary hover:bg-theme-hover"
+      onClick={onRemove}
+      aria-label={`Remove ${label} filter`}
+    >
+      {label} <span aria-hidden="true">×</span>
+    </button>
   );
 }

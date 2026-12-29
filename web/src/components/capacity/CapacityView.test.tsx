@@ -1696,7 +1696,7 @@ describe("Capacity scale-down observations", () => {
 });
 
 describe("CapacityView pool detail", () => {
-  it("renders the capacity ledger with headers and a certainty legend", () => {
+  it("renders the capacity ledger with headers and a collapsed computation disclosure", () => {
     const html = renderCapacity("/capacity/pools/default", (client) =>
       client.setQueryData(
         ["capacity", "pool", "default"],
@@ -1709,6 +1709,8 @@ describe("CapacityView pool detail", () => {
     expect(html).toContain("Unallocated");
     expect(html).toContain("CPU");
     expect(html).toContain("Memory");
+    expect(html).toContain("How these numbers are computed");
+    expect(html).toContain('aria-expanded="false"');
     expect(html).toContain("Certainty glyphs:");
   });
 
@@ -1889,14 +1891,15 @@ describe("CapacityView pool detail", () => {
         }),
       ),
     );
-    expect(html).toContain("No nodes exist in this pool right now");
+    expect(html).toContain("No nodes currently exist in this pool.");
+    expect(html).not.toContain("true zeros");
     const populated = renderCapacity("/capacity/pools/default", (client) =>
       client.setQueryData(
         ["capacity", "pool", "default"],
         poolDetailResponse(cleanPoolDetail),
       ),
     );
-    expect(populated).not.toContain("No nodes exist in this pool right now");
+    expect(populated).not.toContain("No nodes currently exist in this pool.");
   });
 
   it("renders structured issue diagnosis in pool posture", () => {
@@ -2082,7 +2085,7 @@ describe("CapacityView pool detail", () => {
 });
 
 describe("CapacityView demand", () => {
-  it("never mixes the global denominator into an owner-scoped header", () => {
+  it("never mixes the global denominator into an owner-scoped header and renders an inline scope chip", () => {
     const html = renderCapacity(
       "/capacity/demand?owner=payments%2FDeployment%2Fcheckout",
       (client) =>
@@ -2102,9 +2105,10 @@ describe("CapacityView demand", () => {
     );
     expect(html).toContain("for this workload");
     expect(html).not.toContain("showing");
-    expect(html).toContain(
-      "the state counts below describe all observed demand",
-    );
+    expect(html).toContain('aria-label="Active scope filters"');
+    expect(html).toContain("Workload: Deployment checkout");
+    expect(html).toContain("State counts above describe all observed demand.");
+    expect(html).not.toContain("Show all demand");
   });
 
   it("headlines the dominant reason when every pool rules the group out", () => {
@@ -2223,7 +2227,7 @@ describe("CapacityView demand", () => {
     expect(poolOnly).not.toContain("match these filters");
   });
 
-  it("lands the pod-drawer bridge on the pod's workload, filtered and labeled", () => {
+  it("lands the pod-drawer bridge on the pod's workload, filtered with an inline dismissible chip", () => {
     const html = renderCapacity("/capacity/demand?pod=payments%2Fcheckout-abc12", (client) =>
       client.setQueryData(
         [
@@ -2240,12 +2244,13 @@ describe("CapacityView demand", () => {
       ),
     );
     expect(html).toContain("pod checkout-abc12&#x27;s workload");
-    expect(html).toContain("Show all demand");
+    expect(html).toContain('aria-label="Active scope filters"');
+    expect(html).toContain("Remove pod checkout-abc12&#x27;s workload filter");
     expect(html).toContain("for this workload");
     expect(html).not.toContain("showing");
   });
 
-  it("reports a true zero when the bridged pod has no pending demand", () => {
+  it("reports plain empty copy when the bridged pod has no pending demand", () => {
     const html = renderCapacity("/capacity/demand?pod=payments%2Fcheckout-abc12", (client) =>
       client.setQueryData(
         [
@@ -2262,7 +2267,55 @@ describe("CapacityView demand", () => {
       ),
     );
     expect(html).toContain("No pending demand for pod checkout-abc12&#x27;s workload");
-    expect(html).toContain("true zero");
+    expect(html).toContain("no pending demand remains");
+    expect(html).not.toContain("true zero");
+    expect(html).not.toContain("paging artifact");
+  });
+
+  it("humanizes predicate keys and confidence labels in pool evaluations", () => {
+    const evaluatedGroup = {
+      ...demandGroup,
+      poolEvaluations: [
+        {
+          pool: { kind: "NodePool", name: "general" },
+          result: "incompatible" as const,
+          evidence: [
+            {
+              predicate: "permanentTaint",
+              sourcePath: "spec.template.spec.taints",
+              observedValues: ["gpu=true:NoSchedule"],
+              expectedValues: ["matching toleration"],
+              confidence: "high" as const,
+              explanation: "The Pod does not tolerate a permanent NodePool taint.",
+            },
+          ],
+          evidenceMeta: boundedMeta(1),
+          unknownPredicates: [
+            "nodePool.limits.cpu.capacityShape",
+            "providerOfferings.topology.kubernetes.io/zone",
+            "nodeSelector.operator.custom/key",
+            "interPodAffinity",
+            "staticCapacity",
+          ],
+          unknownPredicatesMeta: boundedMeta(5),
+        },
+      ],
+    };
+    const html = renderCapacity("/capacity/demand", (client) =>
+      client.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, undefined, undefined, undefined],
+        demandResponse({ items: [evaluatedGroup] }),
+      ),
+    );
+    expect(html).toContain("Permanent taint");
+    expect(html).toContain(">High<");
+    expect(html).toContain("NodePool CPU limit (capacity shape)");
+    expect(html).toContain("Provider offerings (topology.kubernetes.io/zone)");
+    expect(html).toContain("Node selector operator (custom/key)");
+    expect(html).toContain("Inter-pod affinity");
+    expect(html).toContain("Static capacity");
+    expect(html).not.toContain(">nodePool.limits.cpu.capacityShape<");
+    expect(html).not.toContain(">high<");
   });
 
   it("groups pending pods by scheduling signature with pool evaluations", () => {
@@ -2383,7 +2436,9 @@ describe("CapacityView demand", () => {
     expect(html).toContain("Evaluate against");
     expect(html).toContain("All NodePools");
     expect(html).toContain('<option value="spot" selected="">spot</option>');
-    expect(html).toContain("Evaluated against NodePool");
+    expect(html).toContain("NodePool: spot");
+    expect(html).toContain('aria-label="Remove NodePool: spot filter"');
+    expect(html).not.toContain("Evaluate against all NodePools");
   });
 
   it("keeps paginated NodePool discovery available beyond the first 100 pools", () => {
@@ -2702,6 +2757,75 @@ describe("CapacityView activity", () => {
     );
     expect(html).toContain("All · 3");
     expect(html).not.toContain("All · ≥3");
+  });
+
+  it("humanizes activity cursor gaps and primary reason codes", () => {
+    const evictedHtml = renderCapacity("/capacity/activity", (client) =>
+      client.setQueryData(
+        [
+          "capacity",
+          "activity",
+          50,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+        ],
+        {
+          ...activityResponse(),
+          cursorStatus: "evicted" as const,
+          cursorGap: { reason: "timeline_cursor_evicted" },
+          items: [
+            {
+              ...activityResponse().items[0],
+              primaryReasonCode: "no_compatible_instance_types",
+            },
+          ],
+        },
+      ),
+    );
+    expect(evictedHtml).toContain(
+      "Earlier activity rolled out of retention — reload to start from the latest events.",
+    );
+    expect(evictedHtml).not.toContain("timeline_cursor_evicted");
+    expect(evictedHtml).not.toContain("continuous history");
+    expect(evictedHtml).toContain("No compatible instance types");
+    expect(evictedHtml).not.toContain("no_compatible_instance_types");
+
+    const epochHtml = renderCapacity("/capacity/activity", (client) =>
+      client.setQueryData(
+        [
+          "capacity",
+          "activity",
+          50,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+        ],
+        {
+          ...activityResponse(),
+          cursorStatus: "epoch_changed" as const,
+          cursorGap: { reason: "timeline_epoch_changed" },
+          items: [
+            {
+              ...activityResponse().items[0],
+              primaryReasonCode: "nodeclaim_deleted",
+            },
+          ],
+        },
+      ),
+    );
+    expect(epochHtml).toContain(
+      "Cluster activity reset — reload to start from the latest events.",
+    );
+    expect(epochHtml).not.toContain("timeline_epoch_changed");
+    expect(epochHtml).toContain("NodeClaim deleted");
+    expect(epochHtml).not.toContain("nodeclaim_deleted");
   });
 });
 

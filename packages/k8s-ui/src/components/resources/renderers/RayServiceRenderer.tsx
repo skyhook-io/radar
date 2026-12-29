@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Activity, GitBranch } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { Badge, type BadgeSeverity } from '../../ui/Badge'
+import { WithTooltip } from '../../ui/Tooltip'
 import { AlertBanner, ConditionsSection, type ConditionTone, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 import { isRayObservationStale, isRayServiceConditionStale } from '../resource-utils-ray'
 
@@ -49,7 +50,6 @@ function NativeState({ name, data }: { name: string; data: any }) {
 function ServeApplications({ slot }: { slot: any }) {
   const apps = orderedStatuses(slot.applicationStatuses)
   return <div className="mt-3 space-y-3">
-    <p className="text-xs text-theme-text-tertiary">Application states are snapshots reported by KubeRay, not a live Serve dashboard query.</p>
     {apps.length === 0 ? <p className="text-sm text-theme-text-secondary">Application status is not reported for this revision. During a NewCluster upgrade, the active application map can be cleared while its endpoint still serves requests.</p>
       : apps.slice(0, visibleEntries).map(([name, app]) => {
         const deployments = orderedStatuses(app.serveDeploymentStatuses)
@@ -82,7 +82,7 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
     {behind && suspended && <p className="mb-3 text-sm text-theme-text-secondary">Reconciliation is paused while suspended; the controller may retain an earlier observed generation.</p>}
     <Section title="Serving and Rollout" icon={Activity} defaultExpanded>
       <PropertyList>
-        <Property label="Proxy Readiness" value={<Badge severity={readyStale ? 'neutral' : ready?.status === 'True' ? 'success' : ready?.status === 'False' ? 'warning' : 'neutral'}>{readyLabel}{readyStale ? ' (stale)' : ''}</Badge>} />
+        <Property label={<WithTooltip tip="Serve proxy endpoints are reported; individual applications below may still be deploying or failing."><span className="cursor-help">Proxy Readiness</span></WithTooltip>} value={<Badge severity={readyStale ? 'neutral' : ready?.status === 'True' ? 'success' : ready?.status === 'False' ? 'warning' : 'neutral'}>{readyLabel}{readyStale ? ' (stale)' : ''}</Badge>} />
         {ready?.reason && <Property label="Readiness Reason" value={ready.reason} />}
         {status.numServeEndpoints != null && <Property label="Reported Serve Endpoints" value={status.numServeEndpoints} />}
         <Property label="Suspension Requested" value={data.spec?.suspend === true ? 'Yes' : 'No'} />
@@ -90,8 +90,6 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
         {conditions.filter((condition: any) => ['UpgradeInProgress', 'RollbackInProgress', 'Suspending', 'Suspended'].includes(condition.type) && condition.status === 'True').map((condition: any) => <Property key={condition.type} label={condition.type} value={<Badge severity={isRayServiceConditionStale(data, condition) ? 'neutral' : condition.type === 'Suspended' ? 'info' : 'warning'}>{condition.reason || 'True'}{isRayServiceConditionStale(data, condition) ? ' (stale)' : ''}</Badge>} />)}
       </PropertyList>
       {ready?.message && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-theme-text-secondary">{ready.message}</p>}
-      <p className="mt-2 text-xs text-theme-text-tertiary">Ready means Serve proxy endpoints are reported, not that every application or revision is healthy. Endpoint counts span revisions. Suspension is complete only when the controller reports Suspended.</p>
-      {status.observedGeneration == null && <p className="mt-2 text-xs text-theme-text-tertiary">The controller has not reported an observed generation.</p>}
     </Section>
     {slots.length === 0 && <Section title="Runtime Revisions" icon={GitBranch} defaultExpanded><p className="text-sm text-theme-text-secondary">No named runtime revision is reported.</p></Section>}
     {slots.map(role => {
@@ -102,9 +100,8 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
         {(slot.targetCapacity != null || slot.trafficRoutedPercent != null) && <div className="mt-3">
           <PropertyList>
             {slot.targetCapacity != null && <Property label="Serve Target Capacity" value={`${slot.targetCapacity}%`} />}
-            {slot.trafficRoutedPercent != null && <Property label="Configured Traffic Share" value={`${slot.trafficRoutedPercent}%`} />}
+            {slot.trafficRoutedPercent != null && <Property label={<WithTooltip tip="Configured route weight across revisions, not measured requests."><span className="cursor-help">Configured Traffic Share</span></WithTooltip>} value={`${slot.trafficRoutedPercent}%`} />}
           </PropertyList>
-          <p className="mt-1 text-xs text-theme-text-tertiary">Target capacity scales Serve replica targets. Traffic share is configured route weight, not measured requests.</p>
         </div>}
         <ServeApplications slot={slot} />
       </Section>

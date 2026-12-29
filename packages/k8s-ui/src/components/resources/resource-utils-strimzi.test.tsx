@@ -25,8 +25,19 @@ describe('Strimzi snapshot parity with canonical Issues', () => {
     expect(html).not.toContain('private-configuration')
     expect(html).not.toContain('private-trace')
     expect(html).not.toContain('condition-trace-sentinel')
-    expect(html).toContain('Strimzi condition message withheld')
+    expect(html).toContain('Message hidden in summary view to avoid exposing config')
     expect(html).toContain('status.conditions in YAML')
+    expect(html).toContain('Inspect task traces in YAML and worker Pod logs via KafkaConnect.')
+  })
+  it('omits healthy-state epistemic disclaimers and failure pointers on healthy connectors', () => {
+    const data = structuredClone(cases[0].resource) as any
+    const html = renderToStaticMarkup(<StrimziConnectorRenderer data={data} />)
+    expect(html).not.toContain('not a live runtime check')
+    expect(html).not.toContain('Inspect task traces in YAML')
+    data.status.connectorStatus.tasks = []
+    const emptyTasksHtml = renderToStaticMarkup(<StrimziConnectorRenderer data={data} />)
+    expect(emptyTasksHtml).toContain('No task states reported.')
+    expect(emptyTasksHtml).not.toContain('does not establish that tasks are running')
   })
   it('bounds large previews and makes omitted tasks explicit', () => {
     const data = structuredClone(cases[0].resource) as any
@@ -79,7 +90,7 @@ it('shows failure guidance only when canonical Issues are not displayed', () => 
 it('omits withheld-message guidance when no condition message is present', () => {
   const data = structuredClone(cases[0].resource)
   const html = renderToStaticMarkup(<StrimziConnectorRenderer data={data} />)
-  expect(html).not.toContain('Strimzi condition message withheld')
+  expect(html).not.toContain('Message hidden in summary view')
 })
 
 it('does not suggest a restart allowance when automatic restart is disabled', () => {

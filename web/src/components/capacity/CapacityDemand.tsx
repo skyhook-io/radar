@@ -4,6 +4,7 @@ import { AlertTriangle } from "lucide-react";
 import {
   Collapse,
   CollapseChevron,
+  TruncatedText,
   WithTooltip,
   type CapacityDemandGroup,
   type CapacityDemandResponse,
@@ -25,7 +26,7 @@ import { radarFeatureSupport } from "../../api/radarFeatures";
 import type { SelectedResource } from "../../types";
 import { refToSelectedResource } from "../../utils/navigation";
 import { kueueCoverageCertainty } from "./KueueAdmissionSection";
-import { CapacityFreshness, CapacityIssueEvidence, DemandStateBadge, InlineEmpty, LinkButton, PageControls, PoolEvaluationBadge, PoolSelector, QuantityInline, ResourceLink, ScopeBadges, ScrollableContent, coverageHasObservations, coverageIsLowerBound, coverageMessage, demandStateLabel, errorMessage, formatTimestamp, humanizeCode, identityKey, integrationBlock, namespaceCoverageDescription, quantityText, useCapacityCursorRecovery, useCapacityPagination } from "./shared";
+import { CapacityFilterChip, CapacityFreshness, CapacityIssueEvidence, DemandStateBadge, InlineEmpty, LinkButton, PageControls, PoolEvaluationBadge, PoolSelector, QuantityInline, ResourceLink, ScopeBadges, ScrollableContent, coverageHasObservations, coverageIsLowerBound, coverageMessage, demandStateLabel, errorMessage, formatTimestamp, humanizeCapacityPredicate, humanizeCode, identityKey, integrationBlock, namespaceCoverageDescription, quantityText, useCapacityCursorRecovery, useCapacityPagination } from "./shared";
 import { Notice, ScreenEmptyState } from "../workspace/layout";
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
 
@@ -309,45 +310,6 @@ export function CapacityDemand({
           total.
         </Notice>
       )}
-      {ownerFilter && (
-        <Notice>
-          Showing pending demand for{" "}
-          <span className="font-medium text-theme-text-primary">
-            {ownerFilterName}
-          </span>{" "}
-          only — the state counts below describe all observed demand, not just
-          this workload.{" "}
-          <LinkButton className="inline" onClick={clearOwnerFilter}>
-            Show all demand
-          </LinkButton>
-        </Notice>
-      )}
-      {podFilter && (
-        <Notice>
-          Showing pending demand for{" "}
-          <span className="font-medium text-theme-text-primary">
-            {podFilterLabel}
-          </span>{" "}
-          only — the state counts below describe all observed demand, not just
-          this workload.{" "}
-          <LinkButton className="inline" onClick={clearPodFilter}>
-            Show all demand
-          </LinkButton>
-        </Notice>
-      )}
-      {poolFilter && (
-        <Notice>
-          Evaluated against NodePool{" "}
-          <span className="font-medium text-theme-text-primary">
-            {poolFilter}
-          </span>{" "}
-          — each group's evaluation shows this pool's perspective; states and
-          counts stay fleet-wide.{" "}
-          <LinkButton className="inline" onClick={clearPoolFilter}>
-            Evaluate against all NodePools
-          </LinkButton>
-        </Notice>
-      )}
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div
@@ -387,6 +349,44 @@ export function CapacityDemand({
         />
       </div>
 
+      {(ownerFilter || podFilter || poolFilter) && (
+        <div
+          className="flex flex-wrap items-center gap-2"
+          aria-label="Active scope filters"
+        >
+          <span className="text-xs text-theme-text-tertiary">Scoped to</span>
+          {ownerFilter && (
+            <WithTooltip tip="Showing pending demand for this workload only — state pill counts describe all observed demand.">
+              <CapacityFilterChip
+                label={`Workload: ${ownerFilterName}`}
+                onRemove={clearOwnerFilter}
+              />
+            </WithTooltip>
+          )}
+          {podFilter && (
+            <WithTooltip tip="Showing pending demand for this workload only — state pill counts describe all observed demand.">
+              <CapacityFilterChip
+                label={podFilterLabel ?? podFilter}
+                onRemove={clearPodFilter}
+              />
+            </WithTooltip>
+          )}
+          {poolFilter && (
+            <WithTooltip tip="Showing this NodePool's evaluation perspective — states and counts stay fleet-wide.">
+              <CapacityFilterChip
+                label={`NodePool: ${poolFilter}`}
+                onRemove={clearPoolFilter}
+              />
+            </WithTooltip>
+          )}
+          {subjectScoped && (
+            <span className="text-xs text-theme-text-tertiary">
+              State counts above describe all observed demand.
+            </span>
+          )}
+        </div>
+      )}
+
       {response.items.length > 0 ? (
         <div className="space-y-3">
           {response.items.map((group, index) => (
@@ -403,13 +403,13 @@ export function CapacityDemand({
         subjectScoped ? (
           <InlineEmpty
             title={`No pending demand for ${subjectFilterLabel}`}
-            detail="Its pods may have scheduled since this link was created — this is a true zero across all pending demand, not a paging artifact."
+            detail="Its pods may have scheduled since this link was created — no pending demand remains."
           />
         ) : (
           stateFilter ? (
             <InlineEmpty
               title={`No groups in “${demandStateLabel(stateFilter)}”`}
-              detail="Pending demand, if any, is in other states — the pills above carry the counts. A true zero, not a paging artifact."
+              detail="Pending demand, if any, is in other states — the pills above carry the counts."
             />
           ) : countsAreLowerBound ? (
             <InlineEmpty
@@ -419,7 +419,7 @@ export function CapacityDemand({
           ) : (
             <InlineEmpty
               title="Nothing is pending"
-              detail="Every pod the scheduler knows about is placed — a true zero, not a paging artifact."
+              detail="Every pod the scheduler knows about is placed."
             />
           )
         )
@@ -896,7 +896,13 @@ function PoolEvaluationCard({
                   ))}
                   {evaluation.unknownPredicates.map((predicate) => (
                     <tr key={`unknown-${predicate}`} className={ROW_HOVER}>
-                      <td className={`${TD} font-mono`}>{predicate}</td>
+                      <td className={TD}>
+                        <WithTooltip tip={predicate}>
+                          <span className="cursor-help text-theme-text-primary">
+                            {humanizeCapacityPredicate(predicate)}
+                          </span>
+                        </WithTooltip>
+                      </td>
                       <td
                         className={`${TD} font-mono text-theme-text-tertiary`}
                         colSpan={4}
@@ -1003,7 +1009,13 @@ function renderKueueDemandNotice(
 function EvidenceRow({ evidence }: { evidence: CapacityEvaluationEvidence }) {
   return (
     <tr className={ROW_HOVER}>
-      <td className={`${TD} font-mono`}>{evidence.predicate}</td>
+      <td className={TD}>
+        <WithTooltip tip={evidence.predicate}>
+          <span className="cursor-help text-theme-text-primary">
+            {humanizeCapacityPredicate(evidence.predicate)}
+          </span>
+        </WithTooltip>
+      </td>
       <td className={`${TD} font-mono text-theme-text-secondary`}>
         {evidence.observedValues.length > 0
           ? evidence.observedValues.join(", ")
@@ -1016,14 +1028,18 @@ function EvidenceRow({ evidence }: { evidence: CapacityEvaluationEvidence }) {
       </td>
       <td className={TD}>
         <Badge tone="structural" size="sm">
-          {evidence.confidence}
+          {humanizeCode(evidence.confidence)}
         </Badge>
       </td>
       <td className={`${TD} text-theme-text-secondary`}>
         {evidence.explanation}
       </td>
-      <td className={`${TD} font-mono text-theme-text-tertiary`}>
-        {evidence.sourcePath || "—"}
+      <td className={`${TD} max-w-[200px] font-mono text-theme-text-tertiary`}>
+        {evidence.sourcePath ? (
+          <TruncatedText text={evidence.sourcePath} />
+        ) : (
+          "—"
+        )}
       </td>
     </tr>
   );

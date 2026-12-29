@@ -14,10 +14,11 @@ export function StrimziConnectorRenderer({ data, onNavigate }: { data: any; onNa
   const runtime = status.connectorStatus ?? {}
   const conditions = Array.isArray(status.conditions) ? status.conditions
     .filter((condition: any) => typeof condition?.type === 'string' && typeof condition?.status === 'string')
-    .map((condition: any) => ({ type: condition.type, status: condition.status, message: typeof condition.message === 'string' && condition.message.trim() ? 'Strimzi condition message withheld; inspect status.conditions in YAML.' : undefined, reason: typeof condition.reason === 'string' ? condition.reason : undefined, lastTransitionTime: typeof condition.lastTransitionTime === 'string' ? condition.lastTransitionTime : undefined })) : []
+    .map((condition: any) => ({ type: condition.type, status: condition.status, message: typeof condition.message === 'string' && condition.message.trim() ? 'Message hidden in summary view to avoid exposing config — inspect status.conditions in YAML.' : undefined, reason: typeof condition.reason === 'string' ? condition.reason : undefined, lastTransitionTime: typeof condition.lastTransitionTime === 'string' ? condition.lastTransitionTime : undefined })) : []
   const tasks: any[] = Array.isArray(runtime.tasks) ? [...runtime.tasks].sort((a, b) => (a?.state === 'FAILED' ? 0 : a?.state === 'RUNNING' ? 2 : 1) - (b?.state === 'FAILED' ? 0 : b?.state === 'RUNNING' ? 2 : 1)) : []
   const cluster = data.metadata?.labels?.['strimzi.io/cluster']
   const historical = !state.snapshotCurrent
+  const hasFailure = state.level === 'degraded' || runtime.connector?.state === 'FAILED' || tasks.some(task => task?.state === 'FAILED')
   return <>
     <Section title="Connector" defaultExpanded>
       <PropertyList>
@@ -30,21 +31,21 @@ export function StrimziConnectorRenderer({ data, onNavigate }: { data: any; onNa
       {!operationalIssuesShown && state.level === 'degraded' && <AlertBanner variant="warning" title={state.text} message="Strimzi reports a failure in this operator snapshot. Inspect task states, condition details in YAML, and worker logs." />}
     </Section>
     <Section title="Reported Runtime" defaultExpanded>
-      <p className="mb-3 text-xs text-theme-text-secondary">{historical ? 'Historical or unassessed status. These observations do not establish current runtime health.' : 'Strimzi operator snapshot, not a live runtime check. Runtime state may have changed since reconciliation.'}</p>
+      {historical && <p className="mb-3 text-xs text-theme-text-secondary">Historical or unassessed status — runtime state may be out of date.</p>}
       <PropertyList>
         <Property label="Connector state" value={typeof runtime.connector?.state === 'string' ? runtime.connector.state : 'Not reported'} />
         <Property label="Worker" value={<span className="break-all">{typeof runtime.connector?.worker_id === 'string' ? runtime.connector.worker_id : 'Not reported'}</span>} />
         <Property label="Observed / desired generation" value={`${status.observedGeneration ?? 'Unknown'} / ${data.metadata?.generation ?? 'Unknown'}`} />
       </PropertyList>
       <h4 className="mt-4 mb-2 text-sm font-medium">Reported tasks ({tasks.length})</h4>
-      {tasks.length === 0 ? <p className="text-sm text-theme-text-secondary">No task states reported. This does not establish that tasks are running.</p> : <>
+      {tasks.length === 0 ? <p className="text-sm text-theme-text-secondary">No task states reported.</p> : <>
         <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="text-theme-text-secondary"><th className="pr-3 pb-2">Task</th><th className="pr-3 pb-2">State</th><th className="pb-2">Worker</th></tr></thead><tbody>
           {(showAll ? tasks.slice(0, 100) : tasks.slice(0, 5)).map((task, index) => <tr key={index} className="border-t border-theme-border"><td className="py-2 pr-3">{Number.isInteger(task?.id) && task.id >= 0 ? task.id : 'Unknown'}</td><td className="py-2 pr-3">{typeof task?.state === 'string' ? task.state : 'Not reported'}</td><td className="py-2 break-all">{typeof task?.worker_id === 'string' ? task.worker_id : 'Not reported'}</td></tr>)}
         </tbody></table></div>
         {tasks.length > 5 && <button type="button" className="mt-2 text-sm text-accent-text hover:underline" onClick={() => setShowAll(!showAll)}>{showAll ? 'Show fewer tasks' : `Show ${Math.min(tasks.length, 100)} tasks`}</button>}
         {tasks.length > 100 && <p className="mt-2 text-xs text-theme-text-secondary">Task preview is limited to 100 of {tasks.length}. Inspect YAML for the full reported list.</p>}
       </>}
-      <p className="mt-3 text-xs text-theme-text-tertiary">For failure details, inspect task traces in YAML and worker logs. Open KafkaConnect and follow its related resources to the worker Pods. A task count below the configured maximum is not itself a failure.</p>
+      {hasFailure && <p className="mt-3 text-xs text-theme-text-tertiary">Inspect task traces in YAML and worker Pod logs via KafkaConnect.</p>}
     </Section>
     {(spec.autoRestart || status.autoRestart) && <Section title="Automatic Restart" defaultExpanded>
       <PropertyList>

@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { CircleHelp, Layers3 } from "lucide-react";
 import {
+  CertaintyGlyph,
+  Disclosure,
   WithTooltip,
   type CapacityLedger,
   type CapacityMemberListResponse,
@@ -20,7 +22,6 @@ import {
 import type { SelectedResource } from "../../types";
 import { refToSelectedResource } from "../../utils/navigation";
 import { ActualUsageDetail, ActualUsageInline, CapacityFreshness, CapacityIssueEvidence, ClaimStageBadge, conditionSummary, ConditionBadge, coverageHasObservations, coverageIsDenied, coverageIsLowerBound, coverageMessage, DeniedBadge, errorMessage, formatQuantity, formatTaint, humanizeCode, identityKey, identityToSelectedResource, InlineEmpty, integrationBlock, KeyValueRows, LinkButton, memberCoverageSource, MiniCount, NodeReadyBadge, observationTitle, PoolReadyBadge, POOL_SECTIONS, PressureDetail, quantityResourceRank, QuantityInline, RefreshError, resourceLabel, ResourceLink, ScopeBadges, ScrollableContent, SectionCard, TokenGroup, useCapacityCursorRecovery, useCapacityPagination, type CapacityConnectionState, type PoolSection } from "./shared";
-import { CertaintyGlyph } from "@skyhook-io/k8s-ui";
 import { Notice, ScreenEmptyState } from "../workspace/layout";
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
 
@@ -508,9 +509,7 @@ function PoolSummaryTab({
       >
         {scaledToZero && (
           <p className="px-4 pt-3 text-xs text-theme-text-secondary">
-            No nodes exist in this pool right now — the observed columns are
-            true zeros, and Configured limit is the ceiling provisioning would
-            run against.
+            No nodes currently exist in this pool.
           </p>
         )}
         <div className={TABLE_WRAP}>
@@ -570,17 +569,25 @@ function PoolSummaryTab({
             ))}
           </div>
         )}
-        <p className="border-t border-theme-border-subtle px-4 py-3 text-[11px] leading-relaxed text-theme-text-tertiary">
-          Sources: nodepool spec/status · node allocatable · pod list requests ·
-          metrics API. Granularity: aggregate per pool; unallocated is aggregate
-          subtraction, <b>not bin-packed</b>, and does not prove another pod can
-          schedule. Certainty glyphs: <span className="font-mono">=</span> exact
-          · <span className="font-mono">≥</span> lower bound ·{" "}
-          <span className="font-mono">≤</span> upper bound (a difference
-          computed from a lower-bound input) ·{" "}
-          <span className="font-mono">?</span> unknown. Hover any value for its
-          definition, certainty and source.
-        </p>
+        <div className="border-t border-theme-border-subtle px-4 py-2.5">
+          <Disclosure
+            summary="How these numbers are computed"
+            summaryClassName="!w-fit text-xs font-medium text-theme-text-tertiary hover:text-theme-text-primary"
+          >
+            <p className="pt-2 text-[11px] leading-relaxed text-theme-text-tertiary">
+              Sources: NodePool spec/status · node allocatable · pod list
+              requests · metrics API. Unallocated is aggregate subtraction
+              across nodes, <b>not bin-packed</b>, so headroom here may be
+              fragmented across nodes. Certainty glyphs:{" "}
+              <span className="font-mono">=</span> exact ·{" "}
+              <span className="font-mono">≥</span> lower bound ·{" "}
+              <span className="font-mono">≤</span> upper bound (a difference
+              computed from a lower-bound input) ·{" "}
+              <span className="font-mono">?</span> unknown. Hover any value for
+              its definition, certainty and source.
+            </p>
+          </Disclosure>
+        </div>
       </SectionCard>
 
       <div className="grid gap-4 lg:grid-cols-2">
