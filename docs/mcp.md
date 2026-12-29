@@ -1043,7 +1043,6 @@ in the target namespace. `preview.plan` keys an entry in `plans` by the reported
 actions and object identities. Dry runs prioritize deletes, then failures and conflicts.
 `partialSummaries` warns that former matches may be missing. `preview.oldest`
 and `newest` span dated object checks, excluding deletes and releases.
-`preview.leavePolicies` marks a former match whose profile rule keeps installations.
 `releases` is the controller’s Helm subset of `counts`. In pull mode an Upgrade
 can mean a first install. `preview.pullUpgrade` flags upgrades where pull mode
 is possible. `preview.previousMode` preserves a previous-mode warning when

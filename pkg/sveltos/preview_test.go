@@ -33,7 +33,7 @@ func TestDryRunPreview(t *testing.T) {
 		rows := Results{Rows: []Result{row}}
 		rows.AddPlans(page, []*unstructured.Unstructured{summary}, read, map[resourceid.Ref]*unstructured.Unstructured{target: cluster})
 		got := rows.Rows[0]
-		if row.OutsideMatch && (!got.Preview.LeavePolicies || got.Preview.Oldest != "") {
+		if row.OutsideMatch && got.Preview.Oldest != "" {
 			t.Fatalf("cleanup: %+v", got.Preview)
 		}
 		if row.OutsideMatch && link && len(status["resourceReports"].([]any)) == 2 && rows.Plans[got.Preview.Plan].Counts["Delete"] != 1 {
@@ -121,9 +121,6 @@ func TestDryRunPreview(t *testing.T) {
 	saved["helmCharts"] = []any{uninstall}
 	status["releaseReports"] = []any{map[string]any{"chartName": "db", "releaseNamespace": "apps", "action": "Delete"}}
 	run("", true)
-	uninstall["releaseNamespace"] = "elsewhere"
-	run("Agent entries missing", true)
-	uninstall["releaseNamespace"] = "apps"
 	saved["helmCharts"] = []any{uninstall, map[string]any{"releaseName": "other"}}
 	run("Agent entries missing", true)
 	saved["helmCharts"] = []any{map[string]any{"releaseName": "db"}}
@@ -136,7 +133,6 @@ func TestDryRunPreview(t *testing.T) {
 	}
 	run("", true)
 	row.OutsideMatch = true
-	saved["stopMatchingBehavior"] = "LeavePolicies"
 	item["resource"].(map[string]any)["lastAppliedTime"] = "2026-01-01T10:00:00Z"
 	run("Previous match", true)
 	spec["clusterProfileSpec"] = map[string]any{"syncMode": "DryRun"}

@@ -74,7 +74,7 @@ export interface SveltosResourceFacts {
 export type SveltosMatch = Partial<SveltosResult> & Pick<SveltosResult, 'target'>
 
 export interface SveltosResult {
-  preview?: { previousMode?: boolean; pullUpgrade?: boolean; leavePolicies?: boolean; oldest?: string; newest?: string; state?: string; report?: string; plan?: string }
+  preview?: { previousMode?: boolean; pullUpgrade?: boolean; oldest?: string; newest?: string; state?: string; report?: string; plan?: string }
   matchReason?: string
   rolloutNote?: string
   target: ResourceRef

@@ -27,12 +27,7 @@ const notes: Record<string, string> = {
   'Previous match': 'ClusterSummary still lists sources',
   'Removal unconfirmed': 'No clear removal preview',
   'On hold': 'Reconciliation on hold',
-  Paused: 'Paused',
-  Blocked: 'Blocked',
-  'Cleaning up': 'Cleaning up',
   'Not reported': 'Waiting for feature results',
-  'In progress': 'In progress',
-  Pending: 'Pending',
   Partial: 'Some features have no entries',
 }
 
@@ -69,7 +64,7 @@ function outline(row: SveltosMatch, plans: Plans, inline = false) {
   const counts = plan?.counts
   const outcome = summaryOutcome(row)
   const previous = row.preview?.previousMode || state === 'Previous mode'
-  const risk = previous || outcome || counts?.Error || counts?.Conflict || state === 'Conflict' || state === 'Failed'
+  const risk = previous || outcome || counts?.Error || counts?.Conflict
   const rank = counts?.Delete ? 0 : risk ? 1 : state ? 2 : counts && Object.keys(counts).every(a => a === 'No Action') ? 4 : 3
   const parts: string[] = []
   if (previous) parts.push(notes['Previous mode'])
@@ -116,17 +111,18 @@ function clusterId(row: SveltosResult) {
   return row.target.kind + '/' + clusterName(row)
 }
 
-export function DryRunOverview({ rows, plans, onNavigate }: {
+export function DryRunOverview({ rows, plans, keepsResources, onNavigate }: {
   rows: SveltosResult[]
   plans: Plans
+  keepsResources?: boolean
   onNavigate?: (ref: ResourceRef) => void
 }) {
   // Clusters rather than plans, so a refresh that changes a plan keeps its group open.
   const [expanded, setExpanded] = useState<string[]>([])
   const indexed = new Map<string, SveltosResult[]>()
   for (const row of naturalSort(rows, clusterName)) {
-    const { state, plan, leavePolicies, previousMode } = row.preview ?? {}
-    const key = [state, plan, summaryOutcome(row), !!previousMode, !!row.outsideMatch, !!leavePolicies].join('/')
+    const { state, plan, previousMode } = row.preview ?? {}
+    const key = [state, plan, summaryOutcome(row), !!previousMode, !!row.outsideMatch].join('/')
     const group = indexed.get(key)
     if (group) group.push(row)
     else indexed.set(key, [row])
@@ -136,7 +132,7 @@ export function DryRunOverview({ rows, plans, onNavigate }: {
     const { label, rank, plan } = outline(first, plans)
     const ids = members.map(clusterId)
     const departure = first.outsideMatch ? 'No longer matched · ' : ''
-    const policy = first.preview?.leavePolicies ? 'Keeps resources still in the profile · ' : ''
+    const policy = first.outsideMatch && keepsResources ? 'Keeps resources still in the profile · ' : ''
     return { members, ids, rank, plan, label: [departure + policy + label, evaluated(members)].filter(Boolean).join(' · ') }
   }).sort((a, b) => a.rank - b.rank || b.members.length - a.members.length)
   const deletes = groups.reduce((n, g) => n + (g.plan?.counts.Delete ? g.members.length : 0), 0)

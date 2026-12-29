@@ -12,20 +12,18 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/util/sets"
 )
 
 type ReportReader func(namespace string) ([]*unstructured.Unstructured, string)
 
 type Preview struct {
-	PreviousMode  bool   `json:"previousMode,omitempty"`
-	PullUpgrade   bool   `json:"pullUpgrade,omitempty"`
-	LeavePolicies bool   `json:"leavePolicies,omitempty"`
-	Oldest        string `json:"oldest,omitempty"`
-	Newest        string `json:"newest,omitempty"`
-	State         string `json:"state,omitempty"`
-	Plan          string `json:"plan,omitempty"`
-	Report        string `json:"report,omitempty"`
+	PreviousMode bool   `json:"previousMode,omitempty"`
+	PullUpgrade  bool   `json:"pullUpgrade,omitempty"`
+	Oldest       string `json:"oldest,omitempty"`
+	Newest       string `json:"newest,omitempty"`
+	State        string `json:"state,omitempty"`
+	Plan         string `json:"plan,omitempty"`
+	Report       string `json:"report,omitempty"`
 }
 
 type Plan struct {
@@ -186,33 +184,15 @@ func planGap(row Result, spec, saved map[string]any, report *unstructured.Unstru
 			return "Partial"
 		}
 	}
-	if pull && nonemptySpec(saved["helmCharts"]) != nil && !onlyUninstalls(saved, plan) {
-		if entries, _ := status["helmResourceReports"].([]any); len(entries) == 0 {
-			return "Agent entries missing"
-		}
+	charts, _ := saved["helmCharts"].([]any)
+	installs := slices.ContainsFunc(charts, func(raw any) bool {
+		chart, _ := raw.(map[string]any)
+		return chart["helmChartAction"] != "Uninstall"
+	})
+	if entries, _ := status["helmResourceReports"].([]any); pull && installs && len(entries) == 0 {
+		return "Agent entries missing"
 	}
 	return ""
-}
-
-func onlyUninstalls(saved map[string]any, plan Plan) bool {
-	charts, _ := saved["helmCharts"].([]any)
-	if len(charts) == 0 || plan.Releases["Delete"] != len(charts) || len(plan.Releases) != 1 {
-		return false
-	}
-	releases := sets.New[ManagedRelease]()
-	for _, raw := range charts {
-		chart, _ := raw.(map[string]any)
-		if chart["helmChartAction"] != "Uninstall" {
-			return false
-		}
-		releases.Insert(ManagedRelease{Namespace: stringField(chart, "releaseNamespace"), Name: stringField(chart, "releaseName")})
-	}
-	for _, obj := range plan.Objects {
-		if obj.Source == "releaseReports" {
-			releases.Delete(ManagedRelease{Namespace: obj.Namespace, Name: obj.Name})
-		}
-	}
-	return len(releases) == 0
 }
 
 func (r *Results) AddPlans(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, read ReportReader, clusters map[resourceid.Ref]*unstructured.Unstructured) {
@@ -258,7 +238,6 @@ func (r *Results) AddPlans(page *unstructured.Unstructured, summaries []*unstruc
 			}
 		}
 
-		preview.LeavePolicies = row.OutsideMatch && spec["stopMatchingBehavior"] == "LeavePolicies"
 		if batch.issue != "" {
 			preview.PreviousMode = saved != nil && saved["syncMode"] != "DryRun"
 			continue

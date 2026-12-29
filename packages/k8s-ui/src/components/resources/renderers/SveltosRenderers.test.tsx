@@ -587,7 +587,7 @@ describe('Sveltos dry runs', () => {
     const html = page({ rows, plans })
     expect(html).toContain('2 clusters · 1 conflict · 1 delete')
     expect(html.indexOf('1 delete')).toBeLessThan(html.indexOf('38 clusters · 2 updates'))
-    expect(page({ rows: rows.slice(0, 2), plans })).not.toContain('same reported actions')
+    expect(page({ rows: rows.slice(0, 2), plans })).not.toContain('Groups share')
     expect(page({ rows: rows.slice(0, 1), plans })).toContain('2 updates')
     const denied = page({ rows: [{ ...rows[0], preview: { state: 'Unreadable' } }] })
     expect(denied).toContain('Can’t read ClusterReports')
@@ -617,11 +617,11 @@ describe('Sveltos dry runs', () => {
   })
 
   it('shows both the failed preview and stale removal evidence', () => {
-    const data = { metadata, kind: 'ClusterProfile', apiVersion: config + '/v1beta1', spec: { syncMode: 'DryRun' } }
+    const data = { metadata, kind: 'ClusterProfile', apiVersion: config + '/v1beta1', spec: { syncMode: 'DryRun', stopMatchingBehavior: 'LeavePolicies' } }
     const rows = Array.from({ length: 3 }, (_, i) => ({
       target: { namespace: 'fleet', kind: 'SveltosCluster', name: 'edge-' + i },
       state: i ? 'Dry run' : 'Dry run failed', outsideMatch: true,
-      preview: { state: 'Removal unconfirmed', plan: 'mixed', leavePolicies: true, report: 'report-' + i },
+      preview: { state: 'Removal unconfirmed', plan: 'mixed', report: 'report-' + i },
     }))
     const plans = { mixed: { counts: { Delete: 1, Create: 1 } } }
     const html = render('clusterprofiles', data, { state: 'Active', results: { rows, plans } })
@@ -639,7 +639,7 @@ describe('Sveltos dry runs', () => {
     const data = { metadata, kind: 'ClusterProfile', apiVersion: config + '/v1beta1',
       spec: { syncMode: 'DryRun', stopMatchingBehavior: 'LeavePolicies' } }
     const rows = [{ target: { namespace: 'fleet', kind: 'SveltosCluster', name: 'removed' }, outsideMatch: true,
-      state: 'Dry run', preview: { report: 'report', plan: 'combined', leavePolicies: true, pullUpgrade: true },
+      state: 'Dry run', preview: { report: 'report', plan: 'combined', pullUpgrade: true },
       reason: 'LeavePolicies keeps resources still in the profile.' }]
     const plans = { combined: { counts: { Upgrade: 1, Create: 3 }, releases: { Upgrade: 1 } } }
     const html = render('clusterprofiles', data, { state: 'Active', results: { rows, plans, partialSummaries: true } })

@@ -166,7 +166,7 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
   return <>
     {grouped && <Section title="Dry run" icon={Layers}>
       {caveats}
-      <DryRunOverview rows={results.rows} plans={plans} onNavigate={onNavigate} />
+      <DryRunOverview rows={results.rows} plans={plans} keepsResources={data.spec.stopMatchingBehavior === 'LeavePolicies'} onNavigate={onNavigate} />
     </Section>}
     <Section title={reverse ? profiles + ' on this cluster' : 'Matching clusters'} icon={Server}>
       {!grouped && caveats}
