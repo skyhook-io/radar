@@ -41,7 +41,7 @@ require (
 	github.com/prometheus/common v0.74.0
 	github.com/prometheus/prometheus v0.316.0
 	github.com/skyhook-io/radar/pkg v0.0.0
-	github.com/skyhook-io/redact v0.4.0
+	github.com/skyhook-io/redact v0.4.3
 	github.com/wailsapp/wails/v2 v2.17.1
 	go.ate.dev/substrate v1.0.1
 	go.yaml.in/yaml/v3 v3.0.5
