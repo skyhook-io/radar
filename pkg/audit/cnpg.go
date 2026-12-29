@@ -136,7 +136,7 @@ func checkCNPGClusterPosture(tr *evalTracker, input *CheckInput) []Finding {
 
 		tr.record(checkCNPGSingleInstance, ns)
 		if cnpgDesiredInstances(c) <= 1 {
-			emit(checkCNPGSingleInstance, "Runs a single PostgreSQL instance, so CNPG has no standby for failover.")
+			emit(checkCNPGSingleInstance, "Configured for one PostgreSQL instance, so CNPG has no standby for failover.")
 		}
 
 		tr.record(checkCNPGInTreeBackupDeprecated, ns)
@@ -144,7 +144,7 @@ func checkCNPGClusterPosture(tr *evalTracker, input *CheckInput) []Finding {
 		// plugin beside the in-tree block only when it isn't marked
 		// isWALArchiver, so the in-tree block stays the designated archiver.
 		if d.InTreeDestination != "" {
-			emit(checkCNPGInTreeBackupDeprecated, "Uses deprecated spec.backup.barmanObjectStore (deprecated in CNPG 1.26); migrate to the barman-cloud plugin. The deprecated integration remains supported for now.")
+			emit(checkCNPGInTreeBackupDeprecated, "Uses spec.backup.barmanObjectStore, deprecated in CNPG 1.26 and planned for removal. Migrate to the barman-cloud plugin before upgrading to a CNPG release that removes it.")
 		}
 	}
 	return findings

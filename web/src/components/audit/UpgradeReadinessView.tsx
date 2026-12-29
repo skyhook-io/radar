@@ -454,6 +454,8 @@ export function UpgradePlansNotice({ plans, partial, onNavigateToResource }: { p
 export interface CoverageNoticeItem {
   headline: string
   body: string
+  /** True for material coverage gaps that limit how results should be interpreted; false for informational notes. */
+  gap: boolean
 }
 
 export function buildCoverageNotices(
@@ -468,37 +470,43 @@ export function buildCoverageNotices(
     items.push({
       headline: 'Some live resources were unavailable',
       body: upgradeUnavailableKindsMessage(data.coverage.unavailableKinds ?? []),
+      gap: true,
     })
   }
   if ((data.coverage.scopedNamespaces?.length ?? 0) > 0) {
     const count = data.coverage.scopedNamespaces!.length
     items.push({
       headline: `Scoped to ${count} ${count === 1 ? 'namespace' : 'namespaces'}`,
-      body: `Namespaced resources outside ${formatNamespaceScope(data.coverage.scopedNamespaces!)} were not checked.`,
+      body: `Workload checks are limited to ${formatNamespaceScope(data.coverage.scopedNamespaces!)}. Most checks did not cover namespaced resources outside this scope.`,
+      gap: true,
     })
   }
   if (scopedKinds.length > 0) {
     items.push({
       headline: `Partial namespace coverage for ${scopedKinds.length} ${scopedKinds.length === 1 ? 'resource type' : 'resource types'}`,
-      body: `Checked only visible namespaces for ${formatScopedKinds(scopedKinds)}.`,
+      body: `Collection coverage is namespace-limited for ${formatScopedKinds(scopedKinds)}.`,
+      gap: true,
     })
   }
   if (unsupportedTarget) {
     items.push({
       headline: `Coverage ends at Kubernetes ${data.reviewedThrough}`,
       body: `Checks added after ${data.reviewedThrough} aren't included yet. Update Radar when ${data.targetVersion} coverage is available, then re-run.`,
+      gap: true,
     })
   }
   if (data.coverage.state === 'partial' && !data.coverage.scopedNamespaces?.length && !data.coverage.unavailableKinds?.length && scopedKinds.length === 0) {
     items.push({
       headline: 'Some evidence is incomplete',
       body: 'Labels on affected rows explain what could not be verified.',
+      gap: true,
     })
   }
   if (namespaces.length > 0 && !data.coverage.scopedNamespaces?.length && scopedKinds.length === 0) {
     items.push({
       headline: 'Cluster-wide upgrade scan',
       body: 'Your namespace filter does not narrow upgrade checks; Radar scans all readable namespaces.',
+      gap: false,
     })
   }
   return items
@@ -509,23 +517,30 @@ export function CoverageNotices({ items }: { items: CoverageNoticeItem[] }) {
   if (items.length === 1) {
     return <CoverageNotice headline={items[0].headline} body={items[0].body} />
   }
-  const [first, ...rest] = items
+  const gaps = items.filter((item) => item.gap)
+  const visibleSummary = gaps.length > 0
+    ? gaps.map((item) => item.headline).join(' · ')
+    : items[0].headline
   return (
     <div className="rounded-lg border border-theme-border bg-theme-elevated px-3 py-2 text-xs">
       <div className="flex items-start gap-2">
         <FileSearch className="mt-0.5 h-4 w-4 shrink-0 text-theme-text-tertiary" />
         <div className="min-w-0 flex-1">
-          <div>
-            <span className="font-medium text-theme-text-secondary">{first.headline}.</span>{' '}
-            <span className="text-theme-text-tertiary">{first.body}</span>
+          <div data-testid="coverage-notices-summary">
+            <span className="font-medium text-theme-text-secondary">
+              {gaps.length > 1 ? 'Partial coverage:' : `${visibleSummary}.`}
+            </span>{' '}
+            <span className="text-theme-text-tertiary">
+              {gaps.length > 1 ? visibleSummary : items[0].body}
+            </span>
           </div>
           <Disclosure
             className="mt-1.5"
-            summary={`+${rest.length} more coverage ${rest.length === 1 ? 'note' : 'notes'}`}
+            summary={gaps.length > 1 ? `Coverage details (${items.length})` : `+${items.length - 1} more coverage ${items.length - 1 === 1 ? 'note' : 'notes'}`}
             summaryClassName="text-[11px] font-medium text-theme-text-secondary hover:text-theme-text-primary"
           >
             <ul className="mt-1.5 space-y-1 border-t border-theme-border/60 pt-1.5">
-              {rest.map((item) => (
+              {(gaps.length > 1 ? items : items.slice(1)).map((item) => (
                 <li key={item.headline}>
                   <span className="font-medium text-theme-text-secondary">{item.headline}.</span>{' '}
                   <span className="text-theme-text-tertiary">{item.body}</span>

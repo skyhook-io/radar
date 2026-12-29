@@ -196,7 +196,7 @@ describe('upgrade Plans notice', () => {
 })
 
 describe('CoverageNotices consolidation', () => {
-  it('consolidates multiple coverage notes into a single banner with disclosure and avoids informer jargon', () => {
+  it('keeps every material coverage gap visible in the collapsed strip and puts full details behind disclosure', () => {
     const items = buildCoverageNotices(
       {
         targetVersion: '1.39',
@@ -216,9 +216,15 @@ describe('CoverageNotices consolidation', () => {
     expect(items).toHaveLength(4)
     expect(items[0].headline).toBe('Some live resources were unavailable')
     const html = renderToStaticMarkup(CoverageNotices({ items }))
-    expect(html).toContain('Some live resources were unavailable')
-    expect(html).toContain('+3 more coverage notes')
-    expect(html).toContain('Partial namespace coverage for 1 resource type')
+    const summaryMatch = html.match(/data-testid="coverage-notices-summary"[^>]*>(.*?)<\/div>/)
+    expect(summaryMatch).not.toBeNull()
+    const visibleSummary = summaryMatch![1]
+    expect(visibleSummary).toContain('Partial coverage:')
+    expect(visibleSummary).toContain('Some live resources were unavailable')
+    expect(visibleSummary).toContain('Scoped to 1 namespace')
+    expect(visibleSummary).toContain('Partial namespace coverage for 1 resource type')
+    expect(visibleSummary).toContain('Coverage ends at Kubernetes 1.38')
+    expect(html).toContain('Coverage details (4)')
     expect(html).not.toContain('Informer evidence')
   })
 
@@ -241,5 +247,9 @@ describe('CoverageNotices consolidation', () => {
       'Some live resources were unavailable',
       'Cluster-wide upgrade scan',
     ])
+    const html = renderToStaticMarkup(CoverageNotices({ items }))
+    const summaryMatch = html.match(/data-testid="coverage-notices-summary"[^>]*>(.*?)<\/div>/)
+    expect(summaryMatch?.[1]).toContain('Some live resources were unavailable')
+    expect(summaryMatch?.[1]).not.toContain('Cluster-wide upgrade scan')
   })
 })
