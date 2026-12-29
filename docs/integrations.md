@@ -1345,7 +1345,7 @@ from the registration itself.
 On a DryRun Profile or ClusterProfile, expand a group to see the clusters
 and objects behind its counts. For one or two clusters, expand the counts
 on each row. Groups share actions, sources and object identities, including
-Helm chart versions. Open a cluster’s report for its diffs. Large previews keep
+Helm chart versions where Sveltos reports them. Open a cluster’s report for its diffs. Large previews keep
 counts and link to reports when the object lists exceed 256 KiB.
 
 On push-mode clusters, Helm reports releases only. Open **View dry run** on a
