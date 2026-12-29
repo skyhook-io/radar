@@ -7,8 +7,9 @@ describe('diagnose catalog copy', () => {
   it('describes a bounded evidence bundle without promising complete sources or a verdict', () => {
     expect(description).toContain('Bounded, point-in-time evidence bundle')
     expect(description).toContain('not an agent run or root-cause verdict')
-    expect(description).toContain('capped logs (when available)')
-    expect(description).toContain('batch jobs')
+    expect(description).toContain('capped current and previous logs (when available)')
+    expect(description).toContain('batch jobs (no logs or metrics)')
+    expect(description).toContain('naming a broken hop only when evidence supports it')
     expect(description).toContain('warning events')
     expect(description).not.toContain('One-call root-cause bundle')
     expect(description).not.toContain('runningCode')

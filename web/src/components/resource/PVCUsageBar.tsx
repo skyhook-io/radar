@@ -50,12 +50,17 @@ export function PVCUsageBar({ namespace, name }: { namespace: string; name: stri
   const waiting = !denied && !statusError && (!status || status.discovering || (isConnected && !usage && !error))
   const offers = usePreviousIntegrationSettings(canConfigure && !waiting && !denied && !statusError && !isConnected)
   const previousNote = offers.metrics ? previousSettingsNote('metrics', offers.metrics) : undefined
+  const scopeLead = scopeFailure
+    ? usage.status === 'ambiguous_scope'
+      ? 'Ask your operator to tell Radar which metrics labels identify this cluster.'
+      : 'Ask your operator to align cluster labels across this cluster’s metrics sources.'
+    : undefined
   const guidance = denied
     ? 'Ask your operator to review your metrics access.'
     : scopeFailure
       ? usage.status === 'ambiguous_scope'
         ? 'An operator can set this cluster’s exact metrics labels with --prometheus-cluster-label, or traffic.prometheusClusterLabels in Helm. These scope controls are not available in Settings or Desktop.'
-        : 'Ask your operator to align cluster labels across kube-state-metrics, workload metrics and volume stats. --prometheus-cluster-label (Helm: traffic.prometheusClusterLabels) affects all these charts; its labels must exist on every affected source. For a backend dedicated to this cluster, an operator can use --prometheus-single-cluster instead. These scope controls are not available in Settings or Desktop.'
+        : 'Align cluster labels across kube-state-metrics, workload metrics and volume stats. --prometheus-cluster-label (Helm: traffic.prometheusClusterLabels) affects all these charts; its labels must exist on every affected source. For a backend dedicated to this cluster, an operator can use --prometheus-single-cluster instead. These scope controls are not available in Settings or Desktop.'
       : !canConfigure && !roleLoading
         ? !isConnected || statusError
           ? 'Ask your operator to check the metrics connection for this cluster.'
@@ -77,8 +82,8 @@ export function PVCUsageBar({ namespace, name }: { namespace: string; name: stri
             >Configure metrics</button>
           ) : guidance && scopeFailure ? (
             <div className="mt-2 space-y-1.5">
-              <p className="text-xs text-theme-text-tertiary">
-                Ask your operator to check cluster labels in Prometheus.
+              <p className="text-xs text-theme-text-tertiary" data-testid="pvc-scope-lead">
+                {scopeLead}
               </p>
               <Disclosure
                 summary="Operator configuration options"

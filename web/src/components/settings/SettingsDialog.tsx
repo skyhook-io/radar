@@ -2121,14 +2121,16 @@ function CostSection({
               {deploymentMode === 'local' ? (
                 <>Stored unencrypted in <code>~/.radar/config.json</code> (owner-only) and never returned through the API.</>
               ) : (
-                <>Keys entered here are stored unencrypted in temporary pod config and can be lost on restart.</>
+                <>Keys entered here are stored unencrypted in temporary pod config and can be lost on restart. Use a Kubernetes Secret to keep it.</>
               )}
               {apiKeySet && !apiKeyCleared ? ' A key is configured.' : ''}
             </p>
             {(deploymentMode !== 'local' || url.trim() === '') && (
               <Disclosure
                 className="mb-1.5"
-                summary={deploymentMode !== 'local' ? 'In-cluster secret & discovery options' : 'Discovery without an API key'}
+                summary={deploymentMode !== 'local'
+                  ? (url.trim() === '' ? 'Use a Kubernetes Secret & keyless discovery' : 'Use a Kubernetes Secret')
+                  : 'Discovery without an API key'}
                 summaryClassName="text-[11px] text-theme-text-secondary hover:text-theme-text-primary"
               >
                 <div className="mt-1 space-y-1 text-[11px] text-theme-text-tertiary">
@@ -2702,9 +2704,9 @@ function ArgoCDEditableField({
   return (
     <div>
       <p className="text-xs text-theme-text-tertiary mb-3">
-        Connect your Argo CD server for full Git-rendered desired-vs-live diffs (and Argo&apos;s
-        resource health on Argo CD 3). Without this connection, Radar can miss changes in Git that
-        haven&apos;t synced yet.
+        Connect your Argo CD server for full Git-rendered diffs and, on Argo CD 3, Argo&apos;s own
+        resource health. Without it, Radar still shows sync status, but field diffs can miss
+        unsynced Git changes and server-side-applied resources.
       </p>
 
       {state.status !== 'connected' && (anonymous || connectedAddress) && (
