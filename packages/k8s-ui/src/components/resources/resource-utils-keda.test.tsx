@@ -95,7 +95,7 @@ describe('KEDA pause notice', () => {
     ['scale-in', scaler({ 'paused-scale-in': 'true' }, PAUSED), 'Scale-in paused', "won't remove them in response to load. To resume, remove the autoscaling.keda.sh/paused-scale-in annotation."],
     ['scale-out', scaler({ 'paused-scale-out': 'true' }, PAUSED), 'Scale-out paused', "won't add them for load, and triggers can't start Pods from 0 (it may still enforce minReplicaCount)."],
     ['both directions', scaler({ 'paused-scale-in': 'true', 'paused-scale-out': 'true' }, PAUSED), 'Scale-in/out paused', "won't add or remove replicas for load, and triggers can't start Pods from 0 (it may still enforce minReplicaCount)."],
-    ['full pause next to a one-way pause', scaler({ paused: 'true', 'paused-scale-in': 'true' }, PAUSED), 'Pause may not be in effect<', 'If replicas still change with load, remove all pause annotations, wait until KEDA no longer reports a pause, then pause again (KEDA can scale the workload in between).'],
+    ['full pause next to a one-way pause', scaler({ paused: 'true', 'paused-scale-in': 'true' }, PAUSED), 'Pause may not be in effect<', 'If its HPA still exists or replicas still change with load, remove all pause annotations, wait until KEDA no longer reports a pause, then pause again (KEDA can scale the workload in between).'],
     ['count next to a one-way pause', scaler({ 'paused-replicas': '3', 'paused-scale-in': 'true' }, PAUSED), 'Pause may not be in effect (requested 3 replicas)', 'scaling may still be active because a one-way pause is also set'],
     ['resumed', scaler({}, PAUSED), 'Resume requested', 'No pause annotation is active, but KEDA still reports a pause and may not be scaling. This normally clears within seconds.'],
     ['resumed, triggers seen', scaler({}, PAUSED, { lastActiveTime: '2026-12-23T10:00:00Z' }), 'Resume requested', 'If Last Active keeps updating, KEDA has resumed'],
@@ -141,7 +141,7 @@ describe('KEDA pause notice', () => {
     const [visible, collapsed] = switchedCount.split('inert=""')
     expect(visible).toContain('Pause may not be in effect (requested 0 replicas)')
     expect(visible).toContain('bg-amber-50')
-    expect(visible).toContain('Check its HPA and replica behavior. If replicas still change with load, remove all pause annotations, wait until KEDA no longer reports a pause, then pause again (KEDA can scale the workload in between).')
+    expect(visible).toContain('If its HPA still exists or replicas still change with load, remove all pause annotations, wait until KEDA no longer reports a pause, then pause again (KEDA can scale the workload in between).')
     expect(visible).toContain('To end the pause instead, remove the autoscaling.keda.sh/paused-replicas annotation.')
     expect(visible).not.toContain('Autoscaling paused')
     expect(visible).not.toContain("KEDA isn't scaling this workload")
@@ -153,8 +153,16 @@ describe('KEDA pause notice', () => {
 
     const unswitchedZero = notice(scaler({ 'paused-replicas': '0' }, PAUSED))
     const [zeroVisible, zeroCollapsed] = unswitchedZero.split('inert=""')
-    expect(zeroVisible).toContain("triggers can't start Pods at 0")
+    expect(zeroVisible).toContain("KEDA reports this workload as paused (triggers can't start Pods at 0)")
+    expect(zeroVisible).toContain('If replicas still change or the count does not appear')
+    expect(zeroVisible).not.toContain("KEDA isn't scaling this workload")
     expect(zeroCollapsed).toContain('Replacing a one-way pause with a full pause on KEDA 2.18 or 2.19')
+
+    const plainFull = notice(scaler({ paused: 'true' }, PAUSED))
+    const [plainVisible, plainCollapsed] = plainFull.split('inert=""')
+    expect(plainVisible).toContain('KEDA reports this workload as paused — replicas stay as they are, even at 0.')
+    expect(plainVisible).toContain('If replicas still change')
+    expect(plainCollapsed).toContain('Replacing a one-way pause with a full pause on KEDA 2.18 or 2.19')
 
     const unconfirmedFull = notice(scaler({ paused: 'true' }, RUNNING))
     const [fullVisible, fullCollapsed] = unconfirmedFull.split('inert=""')

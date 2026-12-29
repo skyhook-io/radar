@@ -139,9 +139,28 @@ describe('Crossplane operation context', () => {
     const explicitFalse = { ...mr, metadata: { ...mr.metadata, annotations: { 'crossplane.io/paused': 'false' } } }
     const result = html(<CrossplaneYamlApplyNotice yaml={stringify(explicitFalse)} baselineUnavailable />)
     expect(result).toContain('Existing pause state is unknown')
-    expect(result).toContain('If this resource is currently paused, applying this change can lift the pause and allow pending work, including deletion.')
+    expect(result).toContain('If Bucket archive is currently paused, applying this change can lift the pause and allow pending work, including deletion.')
     expect(result).not.toContain('Omitting')
     expect(result).not.toContain('does not guarantee removing a live pause')
+
+    const dryRunUnavailable = html(<CrossplaneYamlApplyNotice
+      yaml={stringify(explicitFalse)}
+      previewDocuments={[{ index: 0, status: 'unavailable', action: 'unknown', predictedYaml: stringify(explicitFalse) }]}
+    />)
+    expect(dryRunUnavailable).toContain('Existing pause state is unknown')
+    expect(dryRunUnavailable).toContain('If Bucket archive is currently paused, applying this change can lift the pause and allow pending work, including deletion.')
+    expect(dryRunUnavailable).not.toContain('Omitting')
+  })
+  it('names exact paused and explicit-unpause targets in a mixed unavailable-baseline batch', () => {
+    const pausedAlpha = { ...mr, metadata: { ...mr.metadata, name: 'alpha', annotations: { 'crossplane.io/paused': 'true' } } }
+    const unpausedBeta = { ...mr, metadata: { ...mr.metadata, name: 'beta', annotations: { 'crossplane.io/paused': 'false' } } }
+    const result = html(<CrossplaneYamlApplyNotice yaml={`${stringify(pausedAlpha)}\n---\n${stringify(unpausedBeta)}`} baselineUnavailable />)
+    expect(result).toContain('Pause affects reconciliation')
+    expect(result).toContain('A pause defers reconciliation for Bucket alpha (live pause state is unverified).')
+    expect(result).toContain('Also unverified: Bucket beta.')
+    expect(result).toContain('If Bucket beta is currently paused, applying this change can lift the pause and allow pending work, including deletion.')
+    expect(result.match(/Bucket alpha/g)).toHaveLength(1)
+    expect(result).not.toContain('Omitting')
   })
   it('reports conflicting server preview outcomes instead of printing contradictory verdicts for one target', () => {
     const baselineYaml = stringify(mr)

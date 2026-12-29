@@ -192,6 +192,16 @@ function ApplyNoticeBody({
 
   const hasPreview = previewItems.length > 0
   const hasPausedLine = pausedVerified.length > 0 || pausedUnverified.length > 0
+  const isMixedBatch = paused.length > 0 && additionalUnknown.length > 0
+  const pausedLineText = pausedVerified.length > 0 && pausedUnverified.length > 0
+    ? `${resourceNames(pausedVerified)}; ${resourceNames(pausedUnverified)} (live pause state is unverified)`
+    : pausedUnverified.length > 0
+      ? `${resourceNames(pausedUnverified)} (live pause state is unverified)`
+      : resourceNames(pausedVerified)
+  const inlinePausedInDeferral = isMixedBatch && !hasPreview && hasPausedLine
+  const deferralSubject = inlinePausedInDeferral
+    ? pausedLineText
+    : resourceNames(paused)
 
   return <AlertBanner
     variant="info"
@@ -202,16 +212,10 @@ function ApplyNoticeBody({
       {requested.length > 0 && <p className={kept.length > 0 ? 'mt-1' : undefined}>Server preview requests a pause on {resourceNames(requested)}.</p>}
       {cleared.length > 0 && <p className={kept.length > 0 || requested.length > 0 ? 'mt-1' : undefined}>Server preview clears the pause request on {resourceNames(cleared)}.</p>}
       {conflicting.length > 0 && <p className={kept.length > 0 || requested.length > 0 || cleared.length > 0 ? 'mt-1' : undefined}>Server preview has conflicting pause outcomes for {resourceNames(conflicting)}.</p>}
-      {hasPausedLine && (
-        <p className={hasPreview ? 'mt-1' : undefined}>
-          {pausedVerified.length > 0 && pausedUnverified.length > 0
-            ? `${resourceNames(pausedVerified)}; ${resourceNames(pausedUnverified)} (live pause state is unverified).`
-            : pausedUnverified.length > 0
-              ? `${resourceNames(pausedUnverified)} (live pause state is unverified).`
-              : `${resourceNames(pausedVerified)}.`}
-        </p>
+      {hasPausedLine && !inlinePausedInDeferral && (
+        <p className={hasPreview ? 'mt-1' : undefined}>{pausedLineText}.</p>
       )}
-      {additionalUnknown.length > 0 && (
+      {!inlinePausedInDeferral && additionalUnknown.length > 0 && (
         <p className={hasPreview || hasPausedLine ? 'mt-1' : undefined}>
           {pausedUnverified.length > 0
             ? `Also unverified: ${resourceNames(additionalUnknown)}.`
@@ -219,17 +223,26 @@ function ApplyNoticeBody({
         </p>
       )}
       {paused.length > 0 ? (
-        <p className="mt-1">
-          A pause defers {paused.length === 1 ? 'this resource’s' : 'these resources’'} reconciliation. Kubernetes can still accept edits, and other resources&apos; controllers may continue independently. Removing <code>crossplane.io/paused</code> requests resumption and may allow pending work, including deletion.
+        <p className={inlinePausedInDeferral ? undefined : 'mt-1'}>
+          {isMixedBatch
+            ? `A pause defers reconciliation for ${deferralSubject}.`
+            : `A pause defers ${paused.length === 1 ? 'this resource’s' : 'these resources’'} reconciliation.`} Kubernetes can still accept edits, and other resources&apos; controllers may continue independently. Removing <code>crossplane.io/paused</code> requests resumption and may allow pending work, including deletion.
         </p>
       ) : (
         <p className="mt-1">
           If <code>crossplane.io/paused</code> is <code>&quot;true&quot;</code> on an existing resource, its controller defers reconciliation.
         </p>
       )}
+      {inlinePausedInDeferral && additionalUnknown.length > 0 && (
+        <p className="mt-1">
+          {pausedUnverified.length > 0
+            ? `Also unverified: ${resourceNames(additionalUnknown)}.`
+            : `Live pause state is unverified for ${resourceNames(additionalUnknown)}.`}
+        </p>
+      )}
       {explicitUnpauseTargets.length > 0 && (
         <p className="mt-1">
-          If {explicitUnpauseTargets.length === 1 ? 'this resource' : 'any of these resources'} is currently paused, applying this change can lift the pause and allow pending work, including deletion.
+          If {resourceNames(explicitUnpauseTargets)} {explicitUnpauseTargets.length === 1 ? 'is' : 'are'} currently paused, applying this change can lift the pause and allow pending work, including deletion.
         </p>
       )}
       {showOmissionCaveat && (
@@ -298,15 +311,21 @@ export function CrossplaneYamlApplyNotice({ yaml, baselineYaml = '', baselineUna
       if (pausedSource) {
         resources.push(isAnnotatedCrossplanePause(pausedSource) ? pausedSource : rawPause)
       }
+      // Server-side dry-run can return predictedYaml alongside status === 'unavailable'
+      // when Kubernetes accepts the dry-run but Radar cannot read the live resource.
+      const unavailableWithoutBaseline = pair.preview?.status === 'unavailable'
+        && !pair.preview.baselineYaml
+        && !pair.before
+        && pair.preview.action !== 'create'
       if (
         mode !== 'create'
-        && (baselineUnavailable || (pair.preview?.status === 'unavailable' && !pair.preview.predictedYaml && !pair.preview.baselineYaml && !pair.before && pair.preview.action !== 'create'))
+        && (baselineUnavailable || unavailableWithoutBaseline)
         && pair.after
         && (isCrossplaneOperationResource(pair.after) || Boolean(rawPause && matchesRaw(pair.after)))
       ) {
         unknownResources.push(pair.after)
       }
-      if (pair.preview?.predictedYaml) {
+      if (pair.preview?.predictedYaml && !unavailableWithoutBaseline) {
         if (beforePaused && afterPaused) previewEntries.push({ outcome: 'kept', resource: pair.after })
         else if (!beforePaused && afterPaused) previewEntries.push({ outcome: 'requested', resource: pair.after })
         else if (beforePaused && !isCrossplanePaused(pair.after)) previewEntries.push({ outcome: 'cleared', resource: pair.before })
