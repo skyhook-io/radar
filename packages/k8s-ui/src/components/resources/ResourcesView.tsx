@@ -650,7 +650,7 @@ const GATEWAY_ROUTE_STATUS_TOOLTIP = 'Controller acceptance and reference status
 const ACCESS_MODES_TOOLTIP = 'RWO: one node, ROX: read-only many, RWX: read-write many, RWOP: one pod.'
 const SVELTOS_CLUSTERS_TOOLTIP = 'Last recorded matching cluster count (dash means no count was reported).'
 const KYVERNO_SUBJECT_TOOLTIP = "Resource named in the report's scope, when provided."
-const KYVERNO_POLICY_ACTION_TOOLTIP = 'Enforce can block admission; Audit reports; Background only and Inactive skip admission.'
+const KYVERNO_POLICY_ACTION_TOOLTIP = 'Enforce can block admission; Audit allows requests; Background only and Inactive skip admission.'
 const KYVERNO_RULE_TYPES_TOOLTIP = 'Rule kinds declared by this policy.'
 const KYVERNO_CLEANUP_LAST_RUN_TOOLTIP = 'Last cleanup execution time reported by Kyverno.'
 const KYVERNO_LAST_EXECUTION_TOOLTIP = 'Time since the controller last recorded an execution.'
@@ -2496,7 +2496,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'status', label: 'Status', width: 'w-44' },
     { key: 'instances', label: 'Instances', width: 'w-28', tooltip: 'Ready/Total' },
     { key: 'primary', label: 'Primary', width: 'w-36' },
-    { key: 'image', label: 'Image', width: 'w-28', tooltip: 'Configured or catalog-resolved PostgreSQL image tag.' },
+    { key: 'image', label: 'Image', width: 'w-28', tooltip: 'Configured or catalog-resolved PostgreSQL image identifier.' },
     // No Storage column: it rendered spec.storage.size, the configured REQUEST.
     // The useful number is actual usage (kubectl cnpg status shows "Size: 158M")
     // and that isn't in the CR. A plausible-but-wrong-meaning number is worse
