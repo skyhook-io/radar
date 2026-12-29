@@ -1,8 +1,7 @@
 import { SveltosContents, sourceField } from './SveltosContents'
 import { controllerText, fluxChart, fluxKinds, isClusterTemplate } from '../../gitops/sveltos-source'
-import { useState } from 'react'
+import { resultLabel, scanLimit, SveltosList } from './SveltosList'
 import { Badge } from '../../ui/Badge'
-import { Disclosure } from '../../ui/Disclosure'
 import { CirclePlay, Layers, Server, Settings2 } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
 import type { SveltosMatch, SveltosResourceFacts } from '../../../types/sveltos'
@@ -49,7 +48,7 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
             {facts?.paused && <Property label="Reconciliation" value="Paused · showing recorded results" />}
             {status.suspensionReason && <Property label="Reason" value={controllerText(status.suspensionReason)} />}
             {status.failureMessage && <Property label="Failure" value={controllerText(status.failureMessage)} />}
-            {facts?.dependencies && <Property label="Dependencies" value={facts.dependencies} />}
+            {facts?.dependencies && <Property label="Dependencies" value={controllerText(facts.dependencies)} />}
             {owner && clusterKind && spec.clusterNamespace && spec.clusterName && dry &&
               <Property label="Report" value={<ReportLink owner={owner} type={type} namespace={spec.clusterNamespace} cluster={spec.clusterName} onNavigate={onNavigate} />} />}
           </>}
@@ -134,6 +133,14 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
   </>
 }
 
+function resultSummary(rows: SveltosMatch[]) {
+  const counts = new Map<string, number>()
+  for (const { state } of rows) {
+    if (state) counts.set(state, (counts.get(state) ?? 0) + 1)
+  }
+  return Array.from(counts, ([state, n]) => resultLabel(state, n)).join(' · ')
+}
+
 function Results({ data, state, results, inventory, onNavigate }: SveltosProps & { state: string; results: NonNullable<SveltosResourceFacts['results']> }) {
   const reverse = data.kind === 'SveltosCluster' || data.kind === 'Cluster'
   const profiles = data.kind === 'Cluster' ? 'Sveltos profiles' : 'Profiles'
@@ -141,14 +148,12 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
   const rows = results.rows.filter(row => !row.outsideMatch)
   const others = results.rows.filter(row => row.outsideMatch)
   const entries = inventory?.entries ?? []
-  const counts = new Map<string, number>()
-  for (const { state } of rows) counts.set(state, (counts.get(state) ?? 0) + 1)
-  const summary = Array.from(counts, ([state, n]) => `${n} ${state === 'No access' ? 'inaccessible' : state.toLowerCase()}`).join(' · ')
+  const summary = rows.length <= scanLimit && !results.unavailable ? resultSummary(rows) : ''
   const clusterIssue = reverse && managedClusterPaused(data) ? 'The cluster is paused.' : state === 'Not reported' ? 'Radar couldn’t confirm cluster readiness.'
     : ['Down', 'Not ready'].includes(state) ? `The cluster is ${state.toLowerCase()}.` : ''
   return <>
     <Section title={reverse ? profiles + ' on this cluster' : 'Matching clusters'} icon={Server}>
-      {rows.length > 0 && !results.unavailable && <p className="mb-2 text-sm font-medium">{summary}</p>}
+      {summary && <p className="mb-2 text-sm font-medium">{summary}</p>}
       {inventory && (inventory.notice || (!entries.length && results.rows.length > 0)) && <p className="mb-2 text-sm text-theme-text-secondary">
         {inventory.notice || 'No installations recorded yet.'}
       </p>}
@@ -178,11 +183,15 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
 }
 
 function ResultRows({ data, rows, entries, onNavigate }: SveltosProps & { rows: SveltosMatch[]; entries: ReturnType<typeof installations> }) {
-  const [open, setOpen] = useState(false)
-  const limit = 10
   const render = (row: SveltosMatch) => {
     const { target, clusterSummary, state } = row
     const { namespace, kind, name } = target
+    const blocker = row.blockers?.[0]
+    const waiting = state === 'Blocked' && blocker?.clusterSummary &&
+      row.reason === `${blocker.profile.kind} ${blocker.profile.name} is a dependency and it is not fully deployed yet`
+    const delay = `${blocker?.clusterSummary?.name} still depends on this profile and has not been removed yet`
+    const dependent = blocker?.clusterSummary && row.reason?.startsWith(delay)
+    const reason = waiting ? undefined : dependent ? row.reason?.slice(delay.length).replace(/^\./, '').trim() : row.reason
     const entry = entries.find(e => e.kind === kind && e.name === name)
     const reverse = data.kind === 'SveltosCluster' || data.kind === 'Cluster'
     return <div key={clusterSummary ? clusterSummary.namespace + '/' + clusterSummary.name : [namespace, kind, name].join('/')} className="space-y-1 py-2 text-sm [overflow-wrap:anywhere]">
@@ -197,14 +206,17 @@ function ResultRows({ data, rows, entries, onNavigate }: SveltosProps & { rows: 
       {row.matchReason && <p className="text-theme-text-secondary">{row.matchReason}</p>}
       {state && entry && <Installed entry={entry} state={state} dry={state.startsWith('Dry run') || state === 'Would conflict'} onNavigate={onNavigate} />}
       {row.rolloutNote && <p>{row.rolloutNote}</p>}
-      {row.reason && <p className="text-theme-text-secondary">{controllerText(row.reason)}</p>}
+      {row.blockers?.map(({ object, profile, clusterSummary: delivery }) => <div key={[profile.kind, profile.namespace, profile.name].join('/')} className="flex flex-wrap items-center gap-x-2">
+        {dependent ? 'Still needed by' : state === 'Blocked' ? 'Waiting for' : object ? `${object} is already managed by` : 'Already managed by'}
+        <ResourceLink {...profile} className="min-w-0 text-left" label={`${profile.kind} ${profile.name}`} onNavigate={onNavigate} />
+        {delivery && <>· <ResourceLink {...delivery} label={`${dependent ? 'Dependent' : state === 'Blocked' ? 'Dependency' : 'Owner'} delivery for ${profile.name}`} title={delivery.name} className="min-w-0 text-left" onNavigate={onNavigate} /></>}
+      </div>)}
+      {reason && <p className="text-theme-text-secondary">{controllerText(reason)}</p>}
     </div>
   }
-  return <>
-    <div className="table-divide-subtle">{rows.slice(0, limit).map(render)}</div>
-    {rows.length > limit && <Disclosure open={open} onOpenChange={setOpen} mountLazily summary={open ? 'Show fewer' : `Show ${rows.length - limit} more`}
-      summaryClassName="border-t-subtle py-2 text-sm text-theme-text-secondary hover:text-theme-text-primary">
-      <div className="table-divide-subtle">{rows.slice(limit).map(render)}</div>
-    </Disclosure>}
-  </>
+  return <SveltosList items={rows} search={({ target }) => [target.namespace, target.name].filter(Boolean).join('/')}
+    placeholder={data.kind === 'Cluster' || data.kind === 'SveltosCluster' ? 'Search profiles' : 'Search clusters'}
+    result={row => row.state}>
+    {page => <div className="table-divide-subtle">{page.map(render)}</div>}
+  </SveltosList>
 }

@@ -1056,3 +1056,315 @@ func TestResumeCountsOmittedRemovalsApart(t *testing.T) {
 		t.Fatal(first)
 	}
 }
+
+func TestDeliveryBlockers(t *testing.T) {
+	const holder = "The Sveltos profile currently deploying this resource is ClusterProfile infra;"
+	const missing = "ClusterProfile infra is a dependency. The ClusterSummary instance for this profile/cluster was not found"
+	const pending = "ClusterProfile infra is a dependency and it is not fully deployed yet"
+	const manager = "ClusterSummary infra-east managing it"
+	for _, tc := range []struct {
+		name, dependency, failure, conflict string
+		wantProfile, wantSummary            bool
+	}{
+		{"waiting", pending, "", "", true, true},
+		{"missing", missing, "", "", true, false},
+		{"appeared", missing, "", "", true, false},
+		{"template", "", "missing input", manager, false, false},
+		{"local mixed", "", holder, manager, true, true},
+		{"dependent", "infra-east still depends on this profile and has not been removed yet", "", "", false, false},
+		{"transition", "ClusterProfile infra is replacing this profile on this cluster but has not deployed yet", "", "", false, false},
+		{"resource", "", holder, "", true, true},
+		{"feature", "", "A conflict was detected while deploying resource Service:apps/web. " + holder + "\nThis resource is currently deployed because of ConfigMap ns/web.", "", true, true},
+		{"chart", "", "", manager, true, true},
+		{"both", "", "cannot manage chart apps/web. " + manager + ".\n", manager, true, true},
+		{"unrelated", "", "missing input", manager, true, true},
+		{"stale", "", "missing input", manager, false, false},
+		{"saved only", "", "", manager, false, false},
+		{"local", "", holder, "", true, false},
+		{"local profile", "", "The Sveltos profile currently deploying this resource is Profile infra;", "", false, false},
+		{"owners", "", "The Sveltos profile currently deploying this resource is Set test;ClusterProfile infra;ClusterProfile shared;", "", true, true},
+		{"multiple", "", "Service:ns/web. " + holder + "\nService:ns/api. The Sveltos profile currently deploying this resource is ClusterProfile shared;", "", true, true},
+		{"failure", "", "cannot manage chart apps/web. " + manager + ".", "", true, true},
+		{"unknown", "", "", "Currently managed by another ClusterProfile", false, false},
+		{"no access", pending, "", "", false, false},
+		{"hidden holder", "", "", manager, false, false},
+		{"wrong type", "", "", manager, false, false},
+		{"wrong release", "", "", manager, false, false},
+		{"old UID", "", "", manager, false, false},
+		{"unexpected dependency", pending, "", "", false, false},
+		{"duplicate", pending, "", "", true, false},
+		{"dry preview", "", "", manager, true, true},
+		{"unnamed", "", "", "", false, false},
+		{"no summary access", pending, "", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page, u, _ := resultFixture(t)
+			other := page.DeepCopy()
+			other.SetName("infra")
+			other.SetUID("infra")
+			remote := u.DeepCopy()
+			remote.SetName("infra-east")
+			refs := remote.GetOwnerReferences()
+			refs[0].Name, refs[0].UID = "infra", "infra"
+			remote.SetOwnerReferences(refs)
+			release := map[string]any{"releaseNamespace": "apps", "releaseName": "web", "status": "Managing"}
+			remote.Object["status"] = map[string]any{"helmReleaseSummaries": []any{release}}
+			if tc.name == "wrong type" {
+				remote.Object["spec"].(map[string]any)["clusterType"] = "Capi"
+			}
+			if tc.name == "wrong release" {
+				release["releaseName"] = "other"
+			}
+			status := map[string]any{"dependencies": tc.dependency}
+			if tc.conflict != "" || tc.name == "unnamed" {
+				status["helmReleaseSummaries"] = []any{map[string]any{"releaseNamespace": "apps", "releaseName": "web", "status": "Conflict", "conflictMessage": tc.conflict}}
+			}
+			if tc.failure != "" {
+				if tc.name == "resource" {
+					status["failureMessage"] = tc.failure
+				} else {
+					id := "Helm"
+					if tc.name == "local mixed" || tc.name == "feature" || tc.name == "unrelated" || tc.name == "multiple" {
+						id = "Resources"
+					}
+					status["featureSummaries"] = []any{map[string]any{"featureID": id, "status": "Failed", "failureMessage": tc.failure}}
+				}
+			}
+			u.Object["status"] = status
+			spec := u.Object["spec"].(map[string]any)["clusterProfileSpec"].(map[string]any)
+			spec["dependsOn"] = []any{"first", "infra"}
+			if tc.name == "template" {
+				spec["syncMode"] = "Continuous"
+				spec["helmCharts"] = []any{map[string]any{"releaseNamespace": "apps", "releaseName": "new"}}
+				status["featureSummaries"].([]any)[0].(map[string]any)["status"] = "FailedNonRetriable"
+			}
+			if tc.name == "unexpected dependency" {
+				delete(spec, "dependsOn")
+			}
+			if tc.name == "old UID" {
+				other.SetUID("recreated")
+			}
+			if strings.HasPrefix(tc.name, "local") {
+				spec["policyRefs"] = []any{map[string]any{"deploymentType": "Local"}}
+			}
+			if tc.name == "dry preview" {
+				status["featureSummaries"] = []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "cannot manage chart apps/web. " + manager + "."}}
+			}
+			if tc.name == "failure" || tc.name == "dry preview" || tc.name == "stale" || tc.name == "saved only" {
+				spec["syncMode"] = "DryRun"
+			}
+			owners := map[types.UID]*unstructured.Unstructured{"new": page, "infra": other}
+			if tc.name == "owners" || tc.name == "multiple" {
+				shared := other.DeepCopy()
+				shared.SetName("shared")
+				shared.SetUID("shared")
+				owners["shared"] = shared
+			}
+			if tc.name == "local profile" {
+				other.SetKind("Profile")
+				other.SetNamespace("ns")
+				refs[0].Kind = "Profile"
+				remote.SetOwnerReferences(refs)
+			}
+			if tc.name == "old UID" {
+				delete(owners, "infra")
+				owners[other.GetUID()] = other
+			}
+			if tc.name == "no access" || tc.name == "hidden holder" {
+				delete(owners, "infra")
+			}
+			summaries := []*unstructured.Unstructured{u, remote}
+			if tc.name == "duplicate" {
+				second := remote.DeepCopy()
+				second.SetName("extra")
+				summaries = append(summaries, second)
+			}
+			if tc.name == "missing" {
+				summaries = summaries[:1]
+			}
+			rows := ResultsFor(page, summaries, map[string]bool{"ns": tc.name != "no summary access"}, owners, nil).Rows
+			if len(rows) != 3 {
+				t.Fatal(rows)
+			}
+			for _, row := range rows {
+				if tc.name == "dry preview" && row.ClusterSummary != nil && row.State != "Would conflict" {
+					t.Fatal(row)
+				}
+				if tc.name == "unknown" && row.ClusterSummary != nil && !strings.Contains(row.Reason, tc.conflict) {
+					t.Fatal(row)
+				}
+				if (len(row.Blockers) > 0) != tc.wantProfile && row.Target.Kind == "SveltosCluster" && row.Target.Namespace == "ns" {
+					t.Fatal(row)
+				}
+				if row.ClusterSummary != nil {
+					switch tc.name {
+					case "both":
+						if row.Reason != "cannot manage chart apps/web. "+manager {
+							t.Fatal(row)
+						}
+					case "appeared":
+						if row.Reason != missing {
+							t.Fatal(row)
+						}
+					case "local mixed":
+						if len(row.Blockers) != 1 {
+							t.Fatal(row)
+						}
+					case "template", "unrelated", "stale":
+						if strings.Contains(row.Reason, manager) || !strings.Contains(row.Reason, "missing input") {
+							t.Fatal(row)
+						}
+					case "owners", "multiple":
+						if len(row.Blockers) != 2 || row.Blockers[1].Profile.Name != "shared" || row.Blockers[1].ClusterSummary != nil || strings.HasSuffix(row.Reason, ";") || tc.name == "multiple" && strings.Contains(row.Reason, "shared") {
+							t.Fatal(row)
+						}
+					}
+				}
+				for _, b := range row.Blockers {
+					if (tc.name == "owners" || tc.name == "multiple") && b.Profile.Name == "shared" {
+						continue
+					}
+					if !tc.wantProfile || b.Profile.Name != "infra" || (b.ClusterSummary != nil) != tc.wantSummary || b.ClusterSummary != nil && b.ClusterSummary.Name != "infra-east" {
+						t.Fatal(row)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestDepartureRule(t *testing.T) {
+	for _, tc := range []struct {
+		mode, rule, want string
+		deleting         bool
+	}{
+		{"OneTime", "LeavePolicies", "keep resources that are still in the profile", false},
+		{"OneTime", "WithdrawPolicies", "remove installed", false},
+		{"Continuous", "LeavePolicies", "keep resources that are still in the profile", true},
+		{"Continuous", "WithdrawPolicies", "", true},
+		{"Continuous", "default", "remove installed", true},
+		{"OneTime", "WithdrawPolicies", "remove installed", true},
+		{"DryRun", "LeavePolicies", "", true},
+		{"DryRun", "WithdrawPolicies", "dry run", false},
+		{"Continuous", "LeavePolicies", "", false},
+		{"paused", "WithdrawPolicies", "", false},
+		{"paused", "WithdrawPolicies", "", true},
+	} {
+		page, u, _ := resultFixture(t)
+		page.Object["status"] = map[string]any{}
+		if tc.mode == "paused" {
+			page.SetAnnotations(map[string]string{PauseAnnotation: ""})
+			tc.mode = "Continuous"
+		}
+		page.Object["spec"] = map[string]any{"syncMode": tc.mode, "stopMatchingBehavior": "LeavePolicies"}
+		u.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"syncMode": tc.mode, "stopMatchingBehavior": tc.rule}
+		if tc.rule == "default" {
+			delete(page.Object["spec"].(map[string]any), "stopMatchingBehavior")
+			u.Object["spec"].(map[string]any)["clusterProfileSpec"].(map[string]any)["stopMatchingBehavior"] = ""
+		}
+		if tc.deleting {
+			now := metav1.Now()
+			u.SetDeletionTimestamp(&now)
+			page.SetDeletionTimestamp(&now)
+		}
+		rows := ResultsFor(page, []*unstructured.Unstructured{u}, map[string]bool{"": true}, map[types.UID]*unstructured.Unstructured{"new": page}, nil).Rows
+		if len(rows) != 1 || !rows[0].OutsideMatch || tc.want != "" && !strings.Contains(rows[0].Reason, tc.want) || tc.want == "" && strings.Contains(rows[0].Reason, "Sveltos is set to") {
+			t.Errorf("%v: %+v", tc, rows)
+		}
+	}
+}
+
+func TestCleanupDependency(t *testing.T) {
+	page, u, cluster := resultFixture(t)
+	now := metav1.Now()
+	u.SetDeletionTimestamp(&now)
+	u.Object["status"] = map[string]any{"dependencies": "top-east still depends on this profile and has not been removed yet"}
+	page.Object["status"] = map[string]any{}
+	top := page.DeepCopy()
+	top.SetName("top")
+	top.SetUID("top")
+	other := u.DeepCopy()
+	other.SetName("top-east")
+	other.SetDeletionTimestamp(nil)
+	refs := other.GetOwnerReferences()
+	refs[0].Name, refs[0].UID = "top", "top"
+	other.SetOwnerReferences(refs)
+	other.Object["status"] = map[string]any{}
+	owners := map[types.UID]*unstructured.Unstructured{"new": page, "top": top}
+	for _, target := range []*unstructured.Unstructured{page, cluster} {
+		for _, tc := range []struct {
+			deps    []string
+			visible bool
+			link    bool
+		}{
+			{[]string{"base", "other"}, true, true},
+			{[]string{"other"}, true, false},
+			{[]string{"base"}, false, false},
+		} {
+			delete(owners, "top")
+			if tc.visible {
+				owners["top"] = top
+			}
+			if err := unstructured.SetNestedStringSlice(other.Object, tc.deps, "spec", "clusterProfileSpec", "dependsOn"); err != nil {
+				t.Fatal(err)
+			}
+			rows := ResultsFor(target, []*unstructured.Unstructured{u, other}, map[string]bool{"ns": true}, owners, nil).Rows
+			found := false
+			for _, row := range rows {
+				if row.ClusterSummary == nil || row.ClusterSummary.Name != u.GetName() {
+					continue
+				}
+				found = true
+				if !strings.Contains(row.Reason, "top-east still depends on this profile and has not been removed yet. ") || !strings.Contains(row.Reason, "remove installed") || (len(row.Blockers) == 1) != tc.link || len(row.Blockers) > 1 {
+					t.Fatal(row)
+				}
+				if len(row.Blockers) > 0 && (row.Blockers[0].ClusterSummary == nil || row.Blockers[0].ClusterSummary.Name != "top-east") {
+					t.Fatal(row)
+				}
+			}
+			if !found {
+				t.Fatal(rows)
+			}
+		}
+	}
+}
+
+func TestBlockersNameTheirRelease(t *testing.T) {
+	page, u, _ := resultFixture(t)
+	owners := map[types.UID]*unstructured.Unstructured{"new": page}
+	summaries := []*unstructured.Unstructured{u}
+	var releases []any
+	for _, h := range []struct{ profile, release string }{{"hidden", "web"}, {"gateway", "api"}} {
+		releases = append(releases, map[string]any{"releaseNamespace": "apps", "releaseName": h.release, "status": "Conflict", "conflictMessage": "ClusterSummary " + h.profile + "-east managing it"})
+		other := page.DeepCopy()
+		other.SetName(h.profile)
+		other.SetUID(types.UID(h.profile))
+		if h.profile != "hidden" {
+			owners[other.GetUID()] = other
+		}
+		s := u.DeepCopy()
+		s.SetName(h.profile + "-east")
+		refs := s.GetOwnerReferences()
+		refs[0].Name, refs[0].UID = h.profile, types.UID(h.profile)
+		s.SetOwnerReferences(refs)
+		s.Object["status"] = map[string]any{"helmReleaseSummaries": []any{map[string]any{"releaseNamespace": "apps", "releaseName": h.release, "status": "Managing"}}}
+		summaries = append(summaries, s)
+	}
+	resource := "A conflict was detected while deploying resource ClusterRole:/system:edge. The Sveltos profile currently deploying this resource is ClusterProfile shared;"
+	shared := page.DeepCopy()
+	shared.SetName("shared")
+	shared.SetUID("shared")
+	owners["shared"] = shared
+	u.Object["status"] = map[string]any{"helmReleaseSummaries": releases, "featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": resource}}}
+	for _, row := range ResultsFor(page, summaries, map[string]bool{"ns": true}, owners, nil).Rows {
+		if row.ClusterSummary == nil {
+			continue
+		}
+		if len(row.Blockers) != 2 || row.Blockers[0].Profile.Name != "gateway" || row.Blockers[0].Object != "Helm release apps/api" ||
+			row.Blockers[1].Profile.Name != "shared" || row.Blockers[1].Object != "ClusterRole system:edge" {
+			t.Fatalf("%+v", row)
+		}
+		return
+	}
+	t.Fatal("no delivery row")
+}

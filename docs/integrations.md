@@ -1173,6 +1173,16 @@ takes precedence for a current match unless the summary is being deleted. When
 another write got there first, Sveltos retries within seconds and the result
 reads **Pending**. Results for former matches are listed separately.
 
+Lists longer than ten rows have search and show up to 25 rows per page.
+Filter deliveries by result. Counts include every row in the section.
+Follow a blocking profile to its ClusterSummary on that cluster. During cleanup,
+follow the delivery that still needs this profile. For a Helm conflict, Radar
+checks the named manager’s release record before linking it. A former match
+shows the saved cleanup rule for OneTime or when deletion starts and the
+profile agrees. During deletion the ClusterSummary lists
+features awaiting cleanup and the last releases recorded as managed. Another profile
+can take over a release before cleanup finishes.
+
 **Delivered earlier** marks a past success Radar can't confirm for the current
 profile: the profile is paused, suspended or unreadable, the
 SveltosCluster is paused, down or not ready, all features were last applied
@@ -1218,6 +1228,9 @@ Radar strips Helm repository URLs from ClusterConfiguration responses because th
 Hub requests the record automatically only when Radar advertises `sveltosInventory`.
 Failed attempts can leave gaps and dry runs preserve earlier records. Radar links only
 management-cluster objects and doesn’t verify current presence or enumerate objects inside releases.
+
+ClusterConfiguration links to the labeled cluster and each recorded profile.
+Search long inventories by kind, namespace or name.
 
 ### Which cluster a registration points to
 
