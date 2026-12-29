@@ -314,6 +314,38 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(getPanel(toggle)).toBeNull()
   })
 
+  it('explains sync-window pause on OutOfSync rows instead of saying auto-sync will reconcile within minutes', async () => {
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          summary: {
+            autoSyncMode: 'Auto · prune',
+            syncWindow: { project: 'prod', autoBlocked: true, manualBlocked: false },
+          },
+          changes: [makeChange({ sync: 'OutOfSync' })],
+        })}
+      />,
+    )
+    expect(container.textContent).toContain('Auto-sync is paused by an AppProject sync window (manual sync is allowed).')
+    expect(container.textContent).not.toContain('Auto-sync should reconcile this within a few minutes')
+  })
+
+  it('explains full sync-window pause on OutOfSync rows for manual-only apps', async () => {
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          summary: {
+            autoSyncMode: 'Manual',
+            syncWindow: { project: 'prod', autoBlocked: true, manualBlocked: true },
+          },
+          changes: [makeChange({ sync: 'OutOfSync' })],
+        })}
+      />,
+    )
+    expect(container.textContent).toContain('Syncs are paused by an AppProject sync window.')
+    expect(container.textContent).not.toContain('Review the desired changes and sync policy before deciding whether to sync.')
+  })
+
   it('annotates wave headers with clickable gating blockers and compact grouped vs explicit sorted explanations', async () => {
     const dbRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'db' }
     const apiRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }

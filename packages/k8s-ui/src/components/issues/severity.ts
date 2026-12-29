@@ -219,6 +219,7 @@ const REASON_TITLE: Record<string, string> = {
   KagentAPIKeySecretMissing: 'API key Secret or key missing',
   KagentModelConfigReferenceMissing: 'ModelConfig reference missing',
   KagentToolDiscoveryFailed: 'Tool discovery failed',
+  SyncWindowBlocked: 'Sync window active',
 };
 
 /** The title a reason has wherever it is shown, when its category's label would name the wrong operation. */

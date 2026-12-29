@@ -1307,3 +1307,80 @@ func TestFilterGitOpsInsightWaveBlockedZeroRBACLeak(t *testing.T) {
 		t.Fatalf("denying 4th blocker must drop SyncWaveBlocked and clear all Plan.BlockedBy: %s", b7)
 	}
 }
+
+func TestInsightsResolverGetAppProjectRespectsRBAC(t *testing.T) {
+	appProjGVR := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "appprojects"}
+	proj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "AppProject",
+		"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+		"spec":       map[string]any{"description": "secret-project-windows"},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{appProjGVR: "AppProjectList"}, proj)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: "argoproj.io", Version: "v1alpha1", Kind: "AppProject", Name: "appprojects", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	liveCache := k8s.GetResourceCache()
+
+	deniedResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canReadAppProject: func(string) bool { return false },
+	}
+	if got := deniedResolver.GetAppProject("argocd", "prod"); got != nil || !deniedResolver.appProjectDenied {
+		t.Fatalf("expected nil and appProjectDenied=true when canReadAppProject denies access, got %+v (denied=%v)", got, deniedResolver.appProjectDenied)
+	}
+
+	allowedResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canReadAppProject: func(string) bool { return true },
+	}
+	if got := allowedResolver.GetAppProject("argocd", "prod"); got == nil || got.GetName() != "prod" {
+		t.Fatalf("expected AppProject prod when canReadAppProject allows, got %+v", got)
+	}
+
+	deniedCM := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canReadConfigMap:  func(string) bool { return false },
+	}
+	if _, known := deniedCM.GetArgoGlobalProjects("argocd"); known || !deniedCM.argoGlobalProjectsDenied {
+		t.Fatalf("expected known=false and argoGlobalProjectsDenied=true when canReadConfigMap denies, got known=%v denied=%v", known, deniedCM.argoGlobalProjectsDenied)
+	}
+
+	nsDeniedCM := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"team-a"},
+		canReadConfigMap:  func(string) bool { return true },
+	}
+	if _, known := nsDeniedCM.GetArgoGlobalProjects("argocd"); known || !nsDeniedCM.argoGlobalProjectsDenied {
+		t.Fatalf("expected known=false and argoGlobalProjectsDenied=true when namespace is disallowed, got known=%v denied=%v", known, nsDeniedCM.argoGlobalProjectsDenied)
+	}
+
+	// ArgoDriftState returns constant confirmed=true when only argocd-cm is denied
+	// (matching Cluster Issues' baseline degradation without leaking argocd-cm),
+	// and confirmed=false when AppProject itself is denied.
+	if _, confirmed := deniedCM.ArgoDriftState("app-uid"); !confirmed {
+		t.Fatal("expected ArgoDriftState confirmed=true when argoGlobalProjectsDenied=true and appProjectDenied=false")
+	}
+	deniedBoth := &insightsResolver{
+		ctx:                      context.Background(),
+		cache:                    liveCache,
+		appProjectDenied:         true,
+		argoGlobalProjectsDenied: true,
+	}
+	if _, confirmed := deniedBoth.ArgoDriftState("app-uid"); confirmed {
+		t.Fatal("expected ArgoDriftState confirmed=false when appProjectDenied=true")
+	}
+}

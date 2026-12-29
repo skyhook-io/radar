@@ -492,7 +492,7 @@ func classifyGitOpsReason(reason string, fallback issuesapi.Category) issuesapi.
 		return issuesapi.CategoryGitOpsSpecInvalid
 	case "OperationFailed", "SyncError", "StuckDriftLoop", "RollbackRevisionMismatch":
 		return issuesapi.CategoryGitOpsOperationFailed
-	case "AutoSyncBlockedEmpty":
+	case "AutoSyncBlockedEmpty", "SyncWindowBlocked":
 		return issuesapi.CategoryGitOpsSyncFailed
 	case "SharedResourceWarning", "RepeatedResourceWarning", "OrphanedResourceWarning":
 		return issuesapi.CategoryGitOpsResourceWarning

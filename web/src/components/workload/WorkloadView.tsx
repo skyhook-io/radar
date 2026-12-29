@@ -52,6 +52,8 @@ import {
   isCertificateIssuing,
   type AccessReason,
   offeredWorkloadWrites,
+  deriveArgoSyncWindowState,
+  useSyncWindowRefresh,
   type SetImageSelection,
   type WorkloadImageTarget,
 } from '@skyhook-io/k8s-ui'
@@ -110,6 +112,7 @@ import {
   useFluxResume,
   useArgoSync,
   useGitOpsActionCapabilities,
+  useGitOpsInsights,
   useArgoRefresh,
   useArgoSuspend,
   useArgoResume,
@@ -411,6 +414,7 @@ function useActionsBarProps(
   profile?: SveltosProfile,
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
+  const [argoSyncDialogOpen, setArgoSyncDialogOpen] = useState(false)
   const { showCopied } = useToast()
   const { features, impersonation, nodeDebug } = useCapabilitiesContext()
   const openTerminal = useOpenTerminal()
@@ -493,6 +497,19 @@ function useActionsBarProps(
   const fluxResumeMutation = useFluxResume()
 
   const { disabledReasons: gitOpsActionDisabledReasons } = useGitOpsActionCapabilities(kind, group, namespace, name)
+  const isArgoApplication = kind === 'applications' && group === 'argoproj.io'
+  const argoSyncInsightsQ = useGitOpsInsights(
+    isArgoApplication && argoSyncDialogOpen ? 'applications' : '',
+    namespace,
+    isArgoApplication && argoSyncDialogOpen ? name : '',
+    'argoproj.io',
+  )
+  useSyncWindowRefresh({
+    appKey: JSON.stringify([getApiBase(), kind, group ?? '', namespace, name]),
+    syncWindow: isArgoApplication && argoSyncDialogOpen ? argoSyncInsightsQ.data?.summary?.syncWindow : undefined,
+    recheckAt: isArgoApplication && argoSyncDialogOpen ? argoSyncInsightsQ.data?.summary?.syncWindowRecheckAt : undefined,
+    refetch: argoSyncInsightsQ.refetch,
+  })
   const argoSyncMutation = useArgoSync()
   const argoRefreshMutation = useArgoRefresh()
   const argoSuspendMutation = useArgoSuspend()
@@ -655,7 +672,14 @@ function useActionsBarProps(
     onArgoSync: (params: Parameters<typeof argoSyncMutation.mutateAsync>[0]) =>
       argoSyncMutation.mutateAsync(params),
     isArgoSyncing: argoSyncMutation.isPending,
-    argoSyncDialog: { pinsComparedRevision: argoInheritanceSupport === 'supported' },
+    argoSyncDialog: {
+      pinsComparedRevision: argoInheritanceSupport === 'supported',
+      syncWindow: argoSyncInsightsQ.isError ? undefined : argoSyncInsightsQ.data?.summary?.syncWindow,
+      syncWindowState: isArgoApplication
+        ? deriveArgoSyncWindowState(argoSyncInsightsQ, argoSyncDialogOpen)
+        : undefined,
+      onOpenChange: setArgoSyncDialogOpen,
+    },
     onArgoRefresh: (params: Parameters<typeof argoRefreshMutation.mutate>[0]) =>
       argoRefreshMutation.mutate(params),
     isArgoRefreshing: argoRefreshMutation.isPending,

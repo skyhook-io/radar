@@ -1062,9 +1062,9 @@ func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCach
 			continue
 		}
 		if len(p.RequiredReads) > 0 {
-			switch issues.ViewEvidence(p.RequiredReads, p.Degraded, p.ExpectedWhenVerified, canReadEvidence, false) {
+			view, degraded := issues.ResolveEvidence(p.RequiredReads, p.Degraded, p.ExpectedWhenVerified, canReadEvidence, false)
+			switch view {
 			case issues.EvidenceDegraded:
-				degraded := issues.DegradedFor(p.Degraded, canReadEvidence)
 				p.Message, p.Cause, p.Action = degraded.Message, degraded.Cause, degraded.Action
 				p.KarpenterPoolProvisioning = nil
 			case issues.EvidenceWithheld, issues.EvidenceExpected:

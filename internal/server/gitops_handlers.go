@@ -201,6 +201,18 @@ func (s *Server) resolveGitOpsTree(r *http.Request, req *gitopsRequest, set conn
 	resolver.canReadClusterScoped = s.issueClusterScopedAccess(r)
 	resolver.canReadSubject = s.issueSubjectAccess(r)
 	resolver.canReadEvidence = s.issueEvidenceAccess(r)
+	resolver.canReadAppProject = func(ns string) bool {
+		if auth.UserFromContext(r.Context()) == nil {
+			return true
+		}
+		return s.canRead(r, "argoproj.io", "appprojects", ns, "get")
+	}
+	resolver.canReadConfigMap = func(ns string) bool {
+		if auth.UserFromContext(r.Context()) == nil {
+			return true
+		}
+		return s.canRead(r, "", "configmaps", ns, "get")
+	}
 	resolver.canListEvents = func(ns string) (bool, bool) {
 		if auth.UserFromContext(r.Context()) == nil {
 			return true, true
@@ -499,6 +511,11 @@ func (s *Server) handleGitOpsInsights(w http.ResponseWriter, r *http.Request) {
 	}
 	insight := gitopsinsights.Build(root, tree, resolver)
 	insight.Warnings = appendWarnings(insight.Warnings, tree.Warnings...)
+	if resolver.appProjectDenied {
+		insight.Warnings = appendWarnings(insight.Warnings, "AppProject sync windows are hidden by RBAC.")
+	} else if resolver.argoGlobalProjectsDenied {
+		insight.Warnings = appendWarnings(insight.Warnings, "Argo CD global project sync windows could not be verified due to RBAC.")
+	}
 	if resolver.recentEventsDenied {
 		insight.Warnings = appendWarnings(insight.Warnings, "Kubernetes events for some managed resources are hidden by RBAC.")
 	}
@@ -1079,17 +1096,21 @@ func namespaceAllowedForGitOps(allowed []string, namespace string) bool {
 // pkg/gitops/insights API. Per-request: ctx + namespace allowlist captured
 // once at construction; lookups are namespace-filtered to enforce RBAC.
 type insightsResolver struct {
-	ctx                     context.Context
-	cache                   *k8s.ResourceCache
-	allowedNamespaces       []string
-	canAccess               func(group, kind, namespace, name string) bool
-	canReadClusterScoped    func(kind, group string) bool
-	canReadSubject          func(issues.Ref) bool
-	canReadEvidence         func(issues.EvidenceRead) bool
-	canListEvents           func(namespace string) (allowed, authoritative bool)
-	eventsListCache         map[string]eventListDecision
-	recentEventsDenied      bool
-	recentEventsUnavailable bool
+	ctx                      context.Context
+	cache                    *k8s.ResourceCache
+	allowedNamespaces        []string
+	canAccess                func(group, kind, namespace, name string) bool
+	canReadClusterScoped     func(kind, group string) bool
+	canReadSubject           func(issues.Ref) bool
+	canReadEvidence          func(issues.EvidenceRead) bool
+	canReadAppProject        func(namespace string) bool
+	canReadConfigMap         func(namespace string) bool
+	appProjectDenied         bool
+	argoGlobalProjectsDenied bool
+	canListEvents            func(namespace string) (allowed, authoritative bool)
+	eventsListCache          map[string]eventListDecision
+	recentEventsDenied       bool
+	recentEventsUnavailable  bool
 
 	// The cluster-wide issue set is composed at most once per insights request
 	// (lazily, only if a degraded managed resource asks for it) and reused
@@ -1505,6 +1526,98 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 		})
 	}
 	return out
+}
+
+// GetAppProject implements gitopsinsights.AppProjectResolver. It enforces
+// namespace allowlist and explicit `get appprojects.argoproj.io` RBAC before
+// consulting the dynamic cache (avoiding any discovery-race bypass), tracks
+// denials so the handler can surface an RBAC warning, and returns nil on any
+// denial or miss.
+func (r *insightsResolver) GetAppProject(namespace, name string) *unstructured.Unstructured {
+	if r == nil || r.cache == nil || namespace == "" || name == "" {
+		return nil
+	}
+	if !r.namespaceAllowed(namespace) {
+		r.appProjectDenied = true
+		return nil
+	}
+	if r.canReadAppProject != nil {
+		if !r.canReadAppProject(namespace) {
+			r.appProjectDenied = true
+			return nil
+		}
+	} else if r.canAccess != nil && !r.canAccess("argoproj.io", "AppProject", namespace, name) {
+		r.appProjectDenied = true
+		return nil
+	}
+	obj, err := r.cache.GetDynamicWithGroup(r.ctx, "appprojects", namespace, name, "argoproj.io")
+	if err != nil {
+		if !apierrors.IsNotFound(err) && !errors.Is(err, k8score.ErrResourceNotFound) && !errors.Is(err, k8s.ErrUnknownDynamicKind) {
+			log.Printf("[gitops] insights GetAppProject %s/%s failed: %v", sanitizeForLog(namespace), sanitizeForLog(name), err)
+		}
+		return nil
+	}
+	return obj
+}
+
+// GetArgoGlobalProjects implements gitopsinsights.ArgoGlobalProjectsResolver.
+// It enforces namespace allowlist and explicit `get configmaps` RBAC before
+// reading argocd-cm from the cache. When denied or unavailable, returns
+// known=false so sync-window evaluation fails safely to indeterminate rather
+// than ignoring inherited global project windows.
+func (r *insightsResolver) GetArgoGlobalProjects(controllerNamespace string) (string, bool) {
+	if r == nil || r.cache == nil || controllerNamespace == "" {
+		return "", false
+	}
+	if !r.namespaceAllowed(controllerNamespace) {
+		r.argoGlobalProjectsDenied = true
+		return "", false
+	}
+	if r.canReadConfigMap != nil {
+		if !r.canReadConfigMap(controllerNamespace) {
+			r.argoGlobalProjectsDenied = true
+			return "", false
+		}
+	} else if r.canAccess != nil && !r.canAccess("", "ConfigMap", controllerNamespace, "argocd-cm") {
+		r.argoGlobalProjectsDenied = true
+		return "", false
+	}
+	if r.cache.ConfigMaps() == nil || !r.cache.IsKindReady("configmaps") || !r.cache.KindCoversNamespace("configmaps", controllerNamespace) {
+		return "", false
+	}
+	cm, err := r.cache.ConfigMaps().ConfigMaps(controllerNamespace).Get("argocd-cm")
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", true
+		}
+		log.Printf("[gitops] insights GetArgoGlobalProjects %s/argocd-cm failed: %v", sanitizeForLog(controllerNamespace), err)
+		return "", false
+	}
+	if cm == nil {
+		return "", true
+	}
+	return cm.Data["globalProjects"], true
+}
+
+// ArgoDriftState implements gitopsinsights.StuckDriftLoopResolver. When the
+// caller is denied AppProject access, confirmed is withheld (the evaluator
+// won't run anyway). When the caller can read AppProject but is denied
+// argocd-cm (argoGlobalProjectsDenied), confirmed returns a constant true
+// without consulting cluster-wide tracker state: this reveals nothing about
+// argocd-cm and preserves any StuckDriftLoop row identically to cluster Issues
+// (where StuckDriftLoop degrades to its baseline row when configmaps is denied).
+func (r *insightsResolver) ArgoDriftState(uid string) (time.Time, bool) {
+	if r == nil || r.cache == nil || uid == "" {
+		return time.Time{}, false
+	}
+	since, confirmed := r.cache.ArgoDriftState(uid)
+	if r.appProjectDenied {
+		return since, false
+	}
+	if r.argoGlobalProjectsDenied {
+		return since, true
+	}
+	return since, confirmed
 }
 
 // RootEvents implements gitopsinsights.RootEventsResolver. Unlike RecentEvents

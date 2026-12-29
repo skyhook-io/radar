@@ -26,34 +26,76 @@ const (
 // for authorization at its per-user projection. An expected finding a caller
 // can verify is EvidenceExpected.
 func ViewEvidence(reads []EvidenceRead, degraded *DegradedFinding, expected bool, canRead func(EvidenceRead) bool, allowUnfiltered bool) EvidenceView {
+	view, _ := ResolveEvidence(reads, degraded, expected, canRead, allowUnfiltered)
+	return view
+}
+
+// ResolveEvidence evaluates a finding's evidence reads once and returns both
+// the resulting EvidenceView and, when view == EvidenceDegraded, the exact
+// non-nil degraded form authorized for this caller. Callers that need the
+// degraded text should use ResolveEvidence rather than calling ViewEvidence
+// and DegradedFor separately (which could observe different authorization
+// decisions across calls).
+func ResolveEvidence(reads []EvidenceRead, degraded *DegradedFinding, expected bool, canRead func(EvidenceRead) bool, allowUnfiltered bool) (EvidenceView, *DegradedFinding) {
 	if len(reads) == 0 || (canRead == nil && allowUnfiltered) {
-		return EvidenceFull
+		return EvidenceFull, nil
 	}
-	readable := canRead != nil
-	for _, read := range reads {
-		if !readable {
-			break
+	check := canRead
+	if canRead != nil {
+		for d := degraded; d != nil; d = d.Degraded {
+			if len(d.RequiredReads) > 0 {
+				seen := make(map[EvidenceRead]bool, len(reads))
+				check = func(r EvidenceRead) bool {
+					if ok, cached := seen[r]; cached {
+						return ok
+					}
+					ok := canRead(r)
+					seen[r] = ok
+					return ok
+				}
+				break
+			}
 		}
-		readable = canRead(read)
 	}
+	readable := readsAuthorized(reads, check)
 	switch {
 	case readable && expected:
-		return EvidenceExpected
+		return EvidenceExpected, nil
 	case readable:
-		return EvidenceFull
+		return EvidenceFull, nil
 	case degraded != nil:
-		return EvidenceDegraded
+		if chosen := DegradedFor(degraded, check); chosen != nil {
+			return EvidenceDegraded, chosen
+		}
 	}
-	return EvidenceWithheld
+	return EvidenceWithheld, nil
+}
+
+func readsAuthorized(reads []EvidenceRead, canRead func(EvidenceRead) bool) bool {
+	if len(reads) == 0 {
+		return true
+	}
+	if canRead == nil {
+		return false
+	}
+	for _, read := range reads {
+		if !canRead(read) {
+			return false
+		}
+	}
+	return true
 }
 
 // DegradedFor returns the degraded form the caller can be told: the first one
-// down the chain whose own reads it can make.
+// down the chain whose own reads it can make, or nil when none is authorized.
 func DegradedFor(degraded *DegradedFinding, canRead func(EvidenceRead) bool) *DegradedFinding {
-	for ViewEvidence(degraded.RequiredReads, degraded.Degraded, false, canRead, false) == EvidenceDegraded {
+	for degraded != nil {
+		if readsAuthorized(degraded.RequiredReads, canRead) {
+			return degraded
+		}
 		degraded = degraded.Degraded
 	}
-	return degraded
+	return nil
 }
 
 // ExactEvidenceRead reports a namespaced read that namespace access does not
@@ -144,12 +186,12 @@ func forEvidence(issue Issue, canRead func(EvidenceRead) bool, allowUnfiltered b
 	if issue.SchedulingBlocker != nil && !canReadSchedulingBlocker(issue, canRead, allowUnfiltered) {
 		issue.SchedulingBlocker = nil
 	}
-	view := ViewEvidence(issue.RequiredReads, issue.Degraded, issue.ExpectedWhenVerified, canRead, allowUnfiltered)
+	view, chosen := ResolveEvidence(issue.RequiredReads, issue.Degraded, issue.ExpectedWhenVerified, canRead, allowUnfiltered)
 	if view == EvidenceFull && issue.SuppressSchedulingBlockerWhenVerified && !(canRead == nil && allowUnfiltered) {
 		issue.SchedulingBlocker = nil
 	}
 	if view == EvidenceDegraded {
-		issue.Degraded = DegradedFor(issue.Degraded, canRead)
+		issue.Degraded = chosen
 		issue = degradeIssue(issue)
 		issue.ExpectedWhenVerified = false
 	}

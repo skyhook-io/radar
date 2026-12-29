@@ -447,11 +447,11 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			if !canReadSubject(issues.Ref{Group: p.Group, Kind: p.Kind, Namespace: p.Namespace, Name: p.Name}) {
 				continue
 			}
-			switch issues.ViewEvidence(p.requiredReads, p.degraded, p.expected, canReadEvidence, false) {
+			view, degraded := issues.ResolveEvidence(p.requiredReads, p.degraded, p.expected, canReadEvidence, false)
+			switch view {
 			case issues.EvidenceWithheld, issues.EvidenceExpected:
 				continue
 			case issues.EvidenceDegraded:
-				degraded := issues.DegradedFor(p.degraded, canReadEvidence)
 				p.Message = degraded.Message
 				if !degraded.KeepSubjectOnset {
 					p.Duration, p.DurationSeconds, p.OnsetUnknown = "", 0, true

@@ -4,8 +4,9 @@ import { IssueGuidance } from '../../issues/IssueGuidance'
 import { PaneLoader } from '../../ui/PaneLoader'
 import { clsx } from 'clsx'
 import { Fragment, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import type { GitOpsChange, GitOpsComparableHistoryItem, GitOpsDrift, GitOpsHistoryItem, GitOpsInsight, GitOpsInsightSummary, GitOpsInsightRef, GitOpsIssue, GitOpsPlanItem, GitOpsRemediation, GitOpsResourceTree, GitOpsTreeNode } from '../../../types'
+import type { GitOpsChange, GitOpsComparableHistoryItem, GitOpsDrift, GitOpsHistoryItem, GitOpsInsight, GitOpsInsightSummary, GitOpsInsightRef, GitOpsIssue, GitOpsPlanItem, GitOpsRemediation, GitOpsResourceTree, GitOpsSyncWindowSummary, GitOpsTreeNode } from '../../../types'
 import { HealthStatusBadge, SyncStatusBadge } from '../GitOpsStatusBadge'
+import { formatSyncWindowNextChange } from '../useSyncWindowRefresh'
 import { radarHealthNote } from '../health-provenance'
 import { SEVERITY_BADGE, SEVERITY_TEXT } from '../../../utils/badge-colors'
 import { formatRelativeAgeTime } from '../../../utils/format'
@@ -430,12 +431,14 @@ function isGenericArgoOpFailure(issue: GitOpsIssue): boolean {
 
 export function GitOpsIssuesBand({
   issues,
+  syncWindow,
   onSelectIssue,
   onRemediate,
   remediationPending,
   terminating,
 }: {
   issues?: GitOpsIssue[] | null
+  syncWindow?: GitOpsSyncWindowSummary | null
   onSelectIssue?: (issue: GitOpsIssue) => void
   onRemediate?: (remediation: GitOpsRemediation) => void
   remediationPending?: boolean
@@ -489,11 +492,11 @@ export function GitOpsIssuesBand({
     <div className="border-b border-theme-border">
       {lifecycle && <GitOpsLifecycleBanner issue={lifecycle} />}
       {showHistoricalCollapsed ? (
-        <GitOpsHistoricalIssuesDisclosure operationFailure={operationFailure} others={others} onSelectIssue={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />
+        <GitOpsHistoricalIssuesDisclosure operationFailure={operationFailure} others={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />
       ) : (
         <>
-          {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
-          {others.length > 0 && <GitOpsCompactIssueStack issues={others} onSelectIssue={onSelectIssue} />}
+          {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} syncWindow={syncWindow} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
+          {others.length > 0 && <GitOpsCompactIssueStack issues={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} />}
         </>
       )}
     </div>
@@ -531,12 +534,14 @@ function GitOpsLifecycleBanner({ issue }: { issue: GitOpsIssue }) {
 function GitOpsHistoricalIssuesDisclosure({
   operationFailure,
   others,
+  syncWindow,
   onSelectIssue,
   onRemediate,
   remediationPending,
 }: {
   operationFailure?: GitOpsIssue
   others: GitOpsIssue[]
+  syncWindow?: GitOpsSyncWindowSummary | null
   onSelectIssue?: (issue: GitOpsIssue) => void
   onRemediate?: (remediation: GitOpsRemediation) => void
   remediationPending?: boolean
@@ -564,8 +569,8 @@ function GitOpsHistoricalIssuesDisclosure({
       </button>
       <Collapse open={expanded}>
         <div className="border-t border-theme-border">
-          {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
-          {others.length > 0 && <GitOpsCompactIssueStack issues={others} onSelectIssue={onSelectIssue} />}
+          {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} syncWindow={syncWindow} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
+          {others.length > 0 && <GitOpsCompactIssueStack issues={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} />}
         </div>
       </Collapse>
     </div>
@@ -579,12 +584,14 @@ function GitOpsHistoricalIssuesDisclosure({
 function GitOpsFailureCard({
   issue,
   emptyRenderGuardShown,
+  syncWindow,
   onSelect,
   onRemediate,
   remediationPending,
 }: {
   issue: GitOpsIssue
   emptyRenderGuardShown: boolean
+  syncWindow?: GitOpsSyncWindowSummary | null
   onSelect?: (issue: GitOpsIssue) => void
   // onRemediate fires when the contextual fix button is clicked. The host
   // app (web/) dispatches on issue.remediation.kind to run the right
@@ -665,7 +672,12 @@ function GitOpsFailureCard({
                 recognized a fix pattern. Placed first so the operator's eye
                 lands on the action, not the diagnostic affordances below. */}
             {issue.remediation && onRemediate && (
-              <RemediationButton remediation={issue.remediation} pending={!!remediationPending} onClick={() => onRemediate(issue.remediation!)} />
+              <RemediationButton
+                remediation={issue.remediation}
+                pending={!!remediationPending}
+                syncWindowBlocked={!!syncWindow?.manualBlocked}
+                onClick={() => onRemediate(issue.remediation!)}
+              />
             )}
             {onSelect && ref && (
               <button
@@ -685,6 +697,13 @@ function GitOpsFailureCard({
               {showRaw ? `Hide ${rawControllerLabel}` : `Show ${rawControllerLabel}`}
             </button>
           </div>
+          {issue.remediation && onRemediate && syncWindow?.manualBlocked && (
+            <p className="mt-1.5 text-[11px] text-warning-text">
+              {syncWindow.invalidWindow
+                ? 'Creates the namespace, then submits a sync — Argo CD may hold it until a project admin fixes the AppProject, or run it immediately on controllers that don\'t enforce manual sync windows.'
+                : 'Creates the namespace, then submits a sync — Argo CD may hold it until the window opens, or run it immediately on controllers that don\'t enforce manual sync windows.'}
+            </p>
+          )}
           <Collapse open={showRaw}>
             <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-theme-border bg-theme-well px-3 py-2 font-mono text-[11px] text-theme-text-secondary">
               {rawControllerMessage}
@@ -704,16 +723,20 @@ function GitOpsFailureCard({
 function RemediationButton({
   remediation,
   pending,
+  syncWindowBlocked = false,
   onClick,
 }: {
   remediation: GitOpsRemediation
   pending: boolean
+  syncWindowBlocked?: boolean
   onClick: () => void
 }) {
   let label = 'Apply suggested fix'
   let Icon: typeof Plus = Plus
   if (remediation.kind === 'create-namespace' && remediation.target) {
-    label = `Create namespace ${remediation.target}`
+    label = syncWindowBlocked
+      ? `Create namespace ${remediation.target} & submit sync`
+      : `Create namespace ${remediation.target}`
     Icon = Plus
   }
   const button = (
@@ -747,18 +770,38 @@ function refText(ref: GitOpsInsightRef | undefined): string {
 }
 
 function issueReasonLabel(reason: string): string {
-  if (reason === 'SyncWaveBlocked') return 'Sync wave blocked'
   if (reason === 'SyncWindowBlocked') return 'Sync window blocked'
+  if (reason === 'SyncWaveBlocked') return 'Sync wave blocked'
   return reason
 }
 
-function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssue[]; onSelectIssue?: (issue: GitOpsIssue) => void }) {
+const SYNC_WINDOW_UTC_RE = /\b\d{2}:\d{2} UTC \(\d{4}-\d{2}-\d{2}\)/
+
+function localizeSyncWindowMessage(
+  reason: string,
+  message: string,
+  localChange: { local: string; relative: string } | null,
+): { text: string; localizedInline: boolean } {
+  if (reason !== 'SyncWindowBlocked' || !localChange || !SYNC_WINDOW_UTC_RE.test(message)) {
+    return { text: message, localizedInline: false }
+  }
+  return {
+    text: message.replace(SYNC_WINDOW_UTC_RE, `${localChange.local} (${localChange.relative})`),
+    localizedInline: true,
+  }
+}
+
+function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues: GitOpsIssue[]; syncWindow?: GitOpsSyncWindowSummary | null; onSelectIssue?: (issue: GitOpsIssue) => void }) {
   const [expanded, setExpanded] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const detailsDisclosure = useDisclosure(detailsOpen)
   if (issues.length === 0) return null
   const headline = issues[0]!
   const wrapHeadline = headline.reason === 'RolledBack' || headline.reason === 'RollbackRevisionMismatch' || headline.reason === 'SyncWindowBlocked' || headline.reason === 'SyncWaveBlocked' || headline.reason === 'AutoSyncBlockedEmpty'
+  const syncWindowLocal = (syncWindow?.autoBlocked || syncWindow?.manualBlocked)
+    ? formatSyncWindowNextChange(syncWindow?.nextChange)
+    : null
+  const localizedHeadline = localizeSyncWindowMessage(headline.reason, headline.message, syncWindowLocal)
   const remaining = issues.length - 1
   const tone = severityTone(headline.severity)
   const headlineRef = headline.refs?.[0]
@@ -792,11 +835,19 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
             {tone.icon}
             <span className={clsx('shrink-0 font-semibold', tone.text)}>{issueReasonLabel(headline.reason)}</span>
             <span
-              title={wrapHeadline ? undefined : headline.message}
+              title={localizedHeadline.localizedInline && syncWindowLocal ? `Next window change: ${syncWindowLocal.tooltip}` : (wrapHeadline ? undefined : headline.message)}
               className={clsx('min-w-0 flex-1 text-theme-text-secondary', wrapHeadline ? 'whitespace-normal break-words' : 'truncate @max-[1200px]/issue-headline:line-clamp-2 @max-[1200px]/issue-headline:whitespace-normal @max-[1200px]/issue-headline:[overflow-wrap:anywhere]')}
             >
-              {headline.message}
+              {localizedHeadline.text}
             </span>
+            {headline.reason === 'SyncWindowBlocked' && syncWindowLocal && !localizedHeadline.localizedInline && (
+              <Tooltip content={`Next window change: ${syncWindowLocal.tooltip}`} delay={250} wrapperClassName="shrink-0">
+                <span className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base/60 px-1.5 py-0.5 text-[10px] font-medium text-theme-text-secondary">
+                  <Clock3 className="h-2.5 w-2.5 shrink-0" />
+                  {`next change ${syncWindowLocal.short}`}
+                </span>
+              </Tooltip>
+            )}
             {/* Inline count when there are more issues behind the headline.
                 Lightweight text — pairs with the chevron as a single disclosure
                 unit instead of a separator-bordered count button. */}
@@ -876,7 +927,9 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
                       <span className={clsx('font-semibold', t.text)}>{issueReasonLabel(issue.reason)}</span>
                       <span className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">{issue.scope}</span>
                     </div>
-                    <p className="mt-0.5 text-theme-text-secondary">{issue.message}</p>
+                    <p className="mt-0.5 text-theme-text-secondary">
+                      {localizeSyncWindowMessage(issue.reason, issue.message, syncWindowLocal).text}
+                    </p>
                     {issue.cause && <p className="mt-0.5 text-[11px] text-theme-text-tertiary">{issue.cause}</p>}
                     {rawMessage && <p className="mt-0.5 break-words font-mono text-[11px] text-theme-text-tertiary">{rawMessage}</p>}
                   </div>
@@ -1680,6 +1733,15 @@ function explainChangeStatus(
     if (parentFailed) return 'Live state differs from Git — the last sync operation failed; see the error above.'
     if (inFlight) return 'Live state differs from Git. A sync is in progress — wait for it to finish.'
     if (context?.rolledBack) return 'Live state differs from Git after a rollback. Sync applies the desired state and can undo the rollback.'
+    if (summary.syncWindow?.manualBlocked) {
+      return 'Live state differs from Git. Syncs are paused by an AppProject sync window.'
+    }
+    if (isAuto && summary.syncWindow?.autoBlocked) {
+      return 'Live state differs from Git. Auto-sync is paused by an AppProject sync window (manual sync is allowed).'
+    }
+    if (isAuto && summary.syncWindowStatus === 'unknown') {
+      return 'Live state differs from Git. Review the desired changes and AppProject sync windows before deciding whether to sync.'
+    }
     if (isAuto) return 'Live state differs from Git. Auto-sync should reconcile this within a few minutes; click Sync to force it.'
     return 'Live state differs from Git. Review the desired changes and sync policy before deciding whether to sync.'
   }
