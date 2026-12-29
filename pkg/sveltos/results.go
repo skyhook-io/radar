@@ -785,22 +785,22 @@ type DeliveryTarget struct {
 	Releases []ManagedRelease `json:"releases,omitempty"`
 }
 
-func deliveryTargets(page *unstructured.Unstructured, rows []Result, summaries []*unstructured.Unstructured) []DeliveryTarget {
+func deliveryTargets(page *unstructured.Unstructured, rows []Result, summaries []*unstructured.Unstructured, loaded summaryCoverage) []DeliveryTarget {
 	if mode, _, _ := unstructured.NestedString(page.Object, "spec", "syncMode"); mode == "DryRun" || page.GetDeletionTimestamp() != nil {
 		return nil
 	}
-	byCluster := map[resourceid.Ref]*unstructured.Unstructured{}
+	byRef := map[resourceid.Ref]*unstructured.Unstructured{}
 	for _, summary := range summaries {
-		byCluster[summaryCluster(summary)] = summary
+		byRef[resourceid.NewRef(ConfigGroup, "ClusterSummary", summary.GetNamespace(), summary.GetName())] = summary
 	}
 	var out []DeliveryTarget
 	for _, row := range rows {
-		if row.OutsideMatch || row.State == "No access" || row.State == "Unavailable" {
+		if row.OutsideMatch || !loaded.available(row.Target.Namespace) {
 			continue
 		}
 		target := DeliveryTarget{Cluster: row.Target, State: row.State}
 		if row.ClusterSummary != nil {
-			summary := byCluster[row.Target]
+			summary := byRef[*row.ClusterSummary]
 			mode, _, _ := unstructured.NestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode")
 			if mode == "DryRun" || summary.GetDeletionTimestamp() != nil {
 				continue
@@ -873,8 +873,8 @@ func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 		results := resultsFor(page, byOwner[page.GetUID()], loaded, reverseIndex{}, clusters, nil)
 		entry, problem := results.rollup()
 		entry.State = DescribeObject(page).State
-		if targets {
-			entry.Targets = deliveryTargets(page, results.Rows, byOwner[page.GetUID()])
+		if targets && targetBytes <= maxDeliveryTargetBytes {
+			entry.Targets = deliveryTargets(page, results.Rows, byOwner[page.GetUID()], loaded)
 			encoded, _ := json.Marshal(entry.Targets)
 			targetBytes += len(encoded)
 		}

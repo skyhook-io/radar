@@ -71,6 +71,13 @@ func TestManagedReleasesOnClusterAndOptInTargets(t *testing.T) {
 		t.Fatal(got)
 	}
 	summary.SetDeletionTimestamp(nil)
+	far := map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "hidden", "name": "far"}
+	refused := profile.DeepCopy()
+	matches, _, _ := unstructured.NestedSlice(refused.Object, "status", "matchingClusters")
+	refused.Object["status"] = map[string]any{"matchingClusters": append(matches, far), "failedClusters": []any{map[string]any{"clusterRef": far, "failureMessage": "admission denied"}}}
+	if got := ProfileRollups([]*unstructured.Unstructured{refused}, []*unstructured.Unstructured{summary}, map[string]bool{"ns": true}, nil, true)[refused.GetUID()]; got.Counts["Failed"] != 2 || len(got.Targets) != 2 {
+		t.Fatal(got)
+	}
 	many := profile.DeepCopy()
 	matching := make([]any, 20_000)
 	for i := range matching {
