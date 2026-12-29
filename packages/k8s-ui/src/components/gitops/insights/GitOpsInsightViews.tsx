@@ -429,6 +429,8 @@ function isGenericArgoOpFailure(issue: GitOpsIssue): boolean {
   return GENERIC_ARGO_OP_FAILURE_RE.test((issue.message || '').trim())
 }
 
+const GENERIC_WAVE_BLOCKER_REASONS = new Set(['Degraded', 'Missing', 'Error', 'Failed', 'Unhealthy'])
+
 export function GitOpsIssuesBand({
   issues,
   plan,
@@ -493,7 +495,7 @@ export function GitOpsIssuesBand({
     if (!waveBlocked || i.scope !== 'resource' || i.refs?.length !== 1) return true
     if (i.cause || i.remediation) return true
     const key = gitOpsInsightResourceKey(i.refs[0]!)
-    if ((i.reason === 'Degraded' || i.reason === 'Missing') && waveBlockerKeys?.has(key)) return false
+    if (GENERIC_WAVE_BLOCKER_REASONS.has(i.reason) && waveBlockerKeys?.has(key)) return false
     if (i.reason === 'Missing' && blockedPlanKeys?.has(key)) return false
     return true
   })

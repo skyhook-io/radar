@@ -586,7 +586,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
       { ref: waitingRef, phase: 'Sync', wave: 1, waveSet: true, order: 1, blockedBy: [blockerRef] },
     ]
     const resourceIssues = [
-      { severity: 'critical' as const, scope: 'resource' as const, reason: 'Degraded', message: 'Job migrate-pre is Degraded', refs: [blockerRef] },
+      { severity: 'critical' as const, scope: 'resource' as const, reason: 'Error', message: 'Job migrate-pre is Degraded', refs: [blockerRef] },
       { severity: 'critical' as const, scope: 'resource' as const, reason: 'ImagePullBackOff', message: 'Job migrate-pre image pull failed', cause: 'Back-off pulling image', refs: [blockerRef] },
       { severity: 'critical' as const, scope: 'resource' as const, reason: 'Missing', message: 'Deployment web-api is Missing', refs: [waitingRef] },
       { severity: 'critical' as const, scope: 'resource' as const, reason: 'Degraded', message: 'Deployment legacy-worker is Degraded', refs: [unrelatedRef] },
