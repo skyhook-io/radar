@@ -398,6 +398,19 @@ it('keeps only the refused Pods selected after a partial restart', () => {
   expect(required<HTMLInputElement>('input[aria-label="Select web"]').checked).toBe(false)
 })
 
+it('keeps rows selected while a restart was running', () => {
+  const { render, restart } = renderBulkTable()
+  render(pods, [owned('web', 'StatefulSet'), owned('db', 'StatefulSet'), owned('bare')])
+  act(() => required<HTMLInputElement>('input[aria-label="Select web"]').click())
+  act(() => required<HTMLInputElement>('input[aria-label="Select bare"]').click())
+  clickButton('Restart')
+  clickButton('Restart 1 Pod', dialog())
+  act(() => required<HTMLInputElement>('input[aria-label="Select db"]').click())
+  act(() => restart.mock.calls[0][1]?.onSuccess?.([]))
+  const checked = (name: string) => required<HTMLInputElement>(`input[aria-label="Select ${name}"]`).checked
+  expect([checked('web'), checked('bare'), checked('db')]).toEqual([false, false, true])
+})
+
 it('offers nothing to confirm when no selected Pod would come back', () => {
   const { render } = renderBulkTable()
   render(pods, [owned('bare')])
@@ -406,6 +419,19 @@ it('offers nothing to confirm when no selected Pod would come back', () => {
   expect(dialog().textContent).toContain('Nothing to restart')
   const confirm = [...dialog().querySelectorAll('button')].find(b => b.textContent === 'Restart 0 Pods')
   expect(confirm?.disabled).toBe(true)
+})
+
+it('never adds a Job that finishes while the confirmation is open', () => {
+  const jobs: APIResource = { ...pods, group: 'batch', kind: 'Job', name: 'jobs' }
+  const { render, restart } = renderBulkTable(jobs)
+  const job = (name: string, finished: boolean) => ({ ...owned(name), apiVersion: 'batch/v1', kind: 'Job', spec: {}, status: { conditions: finished ? [{ type: 'Complete', status: 'True' }] : [] } }) as never
+  render(jobs, [job('done', true), job('busy', false)])
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  clickButton('Re-run')
+  render(jobs, [job('done', true), job('busy', true)])
+  expect(dialog().textContent).toContain('Re-run 1 Job?')
+  clickButton('Re-run 1 Job', dialog())
+  expect(restart.mock.calls[0][0].map(item => item.name)).toEqual(['done'])
 })
 
 it('re-runs built-in Jobs, not Jobs of another API group', () => {

@@ -75,7 +75,12 @@ it.each(['pods', 'jobs'] as const)('%s: a partial failure counts only what was a
   expect(refused).toEqual(['denied'])
   expect(text).toMatch(/Re(started|-ran) 1 of 3/)
   expect(text).toContain('shop/denied: forbidden for you')
-  expect(text).toContain('Not confirmed, check the list before trying again: shop/lost (timed out)')
+  expect(text).toContain('Not confirmed, check the list before trying again:\nshop/lost (timed out)')
+})
+
+it.each(['pods', 'jobs'] as const)('%s: counts a request Radar never sent to the cluster as refused', async kind => {
+  const { failure } = await run(kind, { idle: () => json({ error: 'Nothing was changed', error_code: 'cluster_unavailable' }, 503) })
+  expect(String(failure)).toContain('shop/idle: Nothing was changed')
 })
 
 it.each(['pods', 'jobs'] as const)('%s: fails when every one is refused', async kind => {

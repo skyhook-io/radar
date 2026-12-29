@@ -126,6 +126,8 @@ func (s *Server) handleRerunJob(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusForbidden, err.Error())
 		case apierrors.IsNotFound(err):
 			s.writeError(w, http.StatusNotFound, err.Error())
+		case apierrors.IsTooManyRequests(err):
+			s.writeError(w, http.StatusTooManyRequests, err.Error())
 		default:
 			log.Printf("[job] Failed to re-run %s/%s: %v", namespace, name, err)
 			s.writeError(w, http.StatusInternalServerError, err.Error())

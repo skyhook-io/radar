@@ -4537,6 +4537,8 @@ export function ResourcesView({
   const [checkedResources, setCheckedResources] = useState<Set<string>>(new Set())
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false)
   const [showBulkRestartConfirm, setShowBulkRestartConfirm] = useState(false)
+  // Fixed when the dialog opens, so a Job that finishes meanwhile never joins what was reviewed.
+  const [bulkRestartPlan, setBulkRestartPlan] = useState(EMPTY_RESTART_PLAN)
   const [showBulkScaleDialog, setShowBulkScaleDialog] = useState(false)
   const [bulkReviewedDraft, setBulkReviewedDraft] = useState<{
     mode: 'restart' | 'scale'
@@ -6750,14 +6752,11 @@ export function ResourcesView({
       })
       return
     }
+    if (plannedRestartKind) {
+      setBulkRestartPlan(plannedRestartKind === 'jobs' ? planJobRerun(checkedItems) : planPodRestart(checkedItems, resources ?? []))
+    }
     setShowBulkRestartConfirm(true)
-  }, [bulkRestartUnknown, useReviewedBulkRestart, bulkRestartActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems])
-
-  const showPlannedRestart = showBulkRestartConfirm && plannedRestartKind != null
-  const bulkRestartPlan = useMemo(() => {
-    if (!showPlannedRestart) return EMPTY_RESTART_PLAN
-    return plannedRestartKind === 'jobs' ? planJobRerun(checkedItems) : planPodRestart(checkedItems, resources ?? [])
-  }, [showPlannedRestart, plannedRestartKind, checkedItems, resources])
+  }, [bulkRestartUnknown, useReviewedBulkRestart, bulkRestartActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems, plannedRestartKind, checkedItems, resources])
 
   const openBulkScaleDialog = useCallback(() => {
     if (bulkScaleUnknown) return
@@ -8514,7 +8513,7 @@ export function ResourcesView({
     />
     {plannedRestartKind && (
       <BulkRestartDialog
-        open={tableActive && showPlannedRestart}
+        open={tableActive && showBulkRestartConfirm}
         kind={plannedRestartKind}
         plan={bulkRestartPlan}
         isLoading={isBulkRestarting}
@@ -8529,8 +8528,9 @@ export function ResourcesView({
           })), {
             // An unconfirmed one may have run, so it is not left one click from running twice.
             onSuccess: refused => {
-              clearBulkSelection()
-              if (refused?.length) setCheckedResources(new Set(refused.map(({ uid, namespace, name }) => uid || `${namespace}/${name}`)))
+              const answered = new Set([...bulkRestartPlan.eligible, ...bulkRestartPlan.skipped.map(({ resource }) => resource)].map(getResourceKey))
+              for (const { uid, namespace, name } of refused ?? []) answered.delete(uid || `${namespace}/${name}`)
+              setCheckedResources(current => new Set([...current].filter(key => !answered.has(key))))
               setShowBulkRestartConfirm(false)
             },
           })

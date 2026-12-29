@@ -4,7 +4,10 @@ import { planJobRerun, planPodRestart } from './bulk-restart-plan'
 const owner = (kind: string, name: string, apiVersion = 'apps/v1') => [{ apiVersion, kind, name, uid: `${name}-uid`, controller: true }]
 const pod = (name: string, ownerReferences?: ReturnType<typeof owner>, extra: Record<string, unknown> = {}) => ({
   metadata: { name, namespace: 'shop', uid: name, labels: { 'pod-template-hash': 'abc12' }, ownerReferences, ...extra },
-  status: { phase: 'Running' },
+  status: { phase: 'Running', conditions: [{ type: 'Ready', status: 'True' }] },
+})
+const unready = (name: string, ownerReferences: ReturnType<typeof owner>) => ({
+  ...pod(name, ownerReferences), status: { phase: 'Pending', conditions: [{ type: 'Ready', status: 'False' }] },
 })
 const reasons = (plan: { skipped: Array<{ resource: { metadata?: { name?: string } }; reason: string }> }) =>
   Object.fromEntries(plan.skipped.map(({ resource, reason }) => [resource.metadata?.name, reason]))
@@ -37,7 +40,15 @@ describe('planPodRestart', () => {
     })
   })
 
-  it('names workloads that lose every running Pod at once', () => {
+  it('counts only ready Pods as keeping a workload up', () => {
+    const only = pod('web-1', owner('ReplicaSet', 'web-abc12'))
+    const starting = unready('web-2', owner('ReplicaSet', 'web-abc12'))
+    expect(planPodRestart([only], [only, starting]).fullyRestarted).toEqual(['shop/web'])
+    expect(planPodRestart([starting], [only, starting]).fullyRestarted).toEqual([])
+    expect(planPodRestart([starting], [starting]).fullyRestarted).toEqual([])
+  })
+
+  it('names workloads that lose every ready Pod at once', () => {
     const web = [pod('web-1', owner('ReplicaSet', 'web-abc12')), pod('web-2', owner('ReplicaSet', 'web-abc12'))]
     const db = pod('db-0', owner('StatefulSet', 'db'))
     const evicted = { ...pod('web-0', owner('ReplicaSet', 'web-abc12')), status: { phase: 'Failed' } }
@@ -58,8 +69,8 @@ it('counts a Deployment across its ReplicaSets during a rollout', () => {
 })
 
 describe('planJobRerun', () => {
-  const job = (name: string, over: { spec?: object; type?: string; owner?: ReturnType<typeof owner>; deletionTimestamp?: string } = {}) => ({
-    metadata: { name, namespace: 'shop', ownerReferences: over.owner, deletionTimestamp: over.deletionTimestamp },
+  const job = (name: string, over: { spec?: object; type?: string; owner?: ReturnType<typeof owner>; deletionTimestamp?: string; labels?: Record<string, string> } = {}) => ({
+    metadata: { name, namespace: 'shop', labels: over.labels, ownerReferences: over.owner, deletionTimestamp: over.deletionTimestamp },
     spec: over.spec ?? {},
     status: { conditions: over.type === 'none' ? [] : [{ type: over.type ?? 'Complete', status: 'True' }] },
   })
@@ -72,7 +83,8 @@ describe('planJobRerun', () => {
       job('running', { type: 'none' }),
       job('paused', { type: 'none', spec: { suspend: true } }),
       job('explicit', { spec: { managedBy: 'kubernetes.io/job-controller' } }),
-      job('queued', { spec: { managedBy: 'kueue.x-k8s.io/multikueue' } }),
+      job('remote', { spec: { managedBy: 'kueue.x-k8s.io/multikueue' } }),
+      job('queued', { labels: { 'kueue.x-k8s.io/queue-name': 'gpu' } }),
       job('pinned', { spec: { manualSelector: true } }),
       job('train-0', { owner: owner('JobSet', 'train', 'jobset.x-k8s.io/v1alpha2') }),
       job('gone', { deletionTimestamp: '2030-01-01T00:00:00Z' }),
@@ -82,7 +94,8 @@ describe('planJobRerun', () => {
     expect(reasons(plan)).toEqual({
       running: 'Not finished yet.',
       paused: 'Suspended. Resume it instead.',
-      queued: 'Run by kueue.x-k8s.io/multikueue. Run it again from there.',
+      remote: 'Run by kueue.x-k8s.io/multikueue. Run it again from there.',
+      queued: 'Queued by Kueue, which changed its settings. Submit it again instead.',
       pinned: 'Sets its own pod selector, so a copy would clash with it.',
       'train-0': 'Run by JobSet train. Run it again from there.',
       gone: 'Already being deleted.',

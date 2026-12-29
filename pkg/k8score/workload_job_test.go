@@ -2,14 +2,20 @@ package k8score
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 )
 
 func finishedJob(name string, edit func(*unstructured.Unstructured)) *unstructured.Unstructured {
@@ -24,6 +30,7 @@ func finishedJob(name string, edit func(*unstructured.Unstructured)) *unstructur
 			},
 			"annotations": map[string]any{
 				"team": "data", "helm.sh/hook": "pre-upgrade", "meta.helm.sh/release-name": "shop",
+				"radar.skyhook.io/execution-id": "first-run", "radar.skyhook.io/action-provenance": "first-run", "radar.skyhook.io/layer": "worker",
 				"argocd.argoproj.io/tracking-id":                   "shop:batch/Job:prod/migrate",
 				"kubectl.kubernetes.io/last-applied-configuration": "{}",
 			},
@@ -64,10 +71,10 @@ func TestBuildJobRerunDropsWhatBelongsToTheOriginal(t *testing.T) {
 	if rerun.GetUID() != "" || rerun.GetResourceVersion() != "" || rerun.Object["status"] != nil || len(rerun.GetOwnerReferences()) != 0 {
 		t.Errorf("server-owned fields copied: %v", rerun.Object)
 	}
-	if want := map[string]string{"app": "migrate"}; !maps.Equal(rerun.GetLabels(), want) {
+	if want := map[string]string{"app": "migrate", "radarhq.io/rerun-of": "migrate"}; !maps.Equal(rerun.GetLabels(), want) {
 		t.Errorf("labels = %v, want %v", rerun.GetLabels(), want)
 	}
-	if want := map[string]string{"team": "data"}; !maps.Equal(rerun.GetAnnotations(), want) {
+	if want := map[string]string{"team": "data", "radar.skyhook.io/layer": "worker"}; !maps.Equal(rerun.GetAnnotations(), want) {
 		t.Errorf("annotations = %v, want %v", rerun.GetAnnotations(), want)
 	}
 	spec := rerun.Object["spec"].(map[string]any)
@@ -81,6 +88,19 @@ func TestBuildJobRerunDropsWhatBelongsToTheOriginal(t *testing.T) {
 	}
 	if original.GetLabels()["job-name"] != "migrate" || !maps.Equal(original.GetLabels(), before.GetLabels()) {
 		t.Error("the original Job was modified")
+	}
+}
+
+// The API server copies the Pod template's labels onto a Job that has none.
+func TestBuildJobRerunNeverLeavesTheJobUnlabeled(t *testing.T) {
+	rerun, err := BuildJobRerun(finishedJob("migrate", func(job *unstructured.Unstructured) {
+		job.SetLabels(map[string]string{"app.kubernetes.io/instance": "shop"})
+	}))
+	if err != nil {
+		t.Fatalf("BuildJobRerun: %v", err)
+	}
+	if want := map[string]string{"radarhq.io/rerun-of": "migrate"}; !maps.Equal(rerun.GetLabels(), want) {
+		t.Errorf("labels = %v, want %v", rerun.GetLabels(), want)
 	}
 }
 
@@ -137,6 +157,9 @@ func TestBuildJobRerunRefusals(t *testing.T) {
 		"other job controller": {func(job *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(job.Object, "kueue.x-k8s.io/multikueue", "spec", "managedBy")
 		}, ErrJobRerunUnsupported, "kueue.x-k8s.io/multikueue"},
+		"queued by Kueue": {func(job *unstructured.Unstructured) {
+			job.SetLabels(map[string]string{"kueue.x-k8s.io/queue-name": "gpu"})
+		}, ErrJobRerunUnsupported, "Kueue"},
 		"own selector": {func(job *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(job.Object, true, "spec", "manualSelector")
 		}, ErrJobRerunUnsupported, "Pod selector"},
@@ -167,5 +190,35 @@ func TestRerunJobRefusesAReplacedJob(t *testing.T) {
 	}
 	if got := createdJob(t, client).GetGenerateName(); got != "migrate-rerun-" {
 		t.Errorf("generateName = %q", got)
+	}
+}
+
+// The API server picks the copy's name, so a create resent after a lost answer
+// would run the work twice.
+func TestRerunJobSendsTheCreateOnce(t *testing.T) {
+	var creates atomic.Int32
+	cfg := &rest.Config{Host: "http://apiserver.test", Transport: k8sRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		rec.Header().Set("Content-Type", "application/json")
+		var body any = finishedJob("migrate", nil)
+		if req.Method == http.MethodPost {
+			creates.Add(1)
+			rec.Header().Set("Retry-After", "1")
+			rec.WriteHeader(http.StatusServiceUnavailable)
+			body = metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonServiceUnavailable, Code: http.StatusServiceUnavailable}
+		}
+		err := json.NewEncoder(rec).Encode(body)
+		return rec.Result(), err
+	})}
+	cfg.Wrap(WrapSingleAttemptWrite)
+	client, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewWorkloadManager(client, batchDiscovery()).RerunJob(context.Background(), "prod", "migrate", ""); err == nil {
+		t.Fatal("RerunJob succeeded, want the 503")
+	}
+	if got := creates.Load(); got != 1 {
+		t.Errorf("creates = %d, want 1", got)
 	}
 }

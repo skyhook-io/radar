@@ -1,3 +1,5 @@
+import { isKueueQueuedJob } from '../components/resources/resource-utils'
+
 interface PlannedResource {
   metadata?: {
     name?: string
@@ -15,7 +17,7 @@ interface PlannedResource {
 export interface BulkRestartPlan<T = PlannedResource> {
   eligible: T[]
   skipped: Array<{ resource: T; reason: string }>
-  /** Pods: workloads whose every running Pod is in this restart. */
+  /** Pods: workloads whose every ready Pod is in this restart. */
   fullyRestarted: string[]
   /** Jobs: how many came from a CronJob. */
   fromCronJob: number
@@ -23,6 +25,8 @@ export interface BulkRestartPlan<T = PlannedResource> {
 
 const controllerOf = (resource: PlannedResource) => resource.metadata?.ownerReferences?.find(ref => ref.controller)
 const isFinishedPod = (pod: PlannedResource) => pod.status?.phase === 'Succeeded' || pod.status?.phase === 'Failed'
+const isReadyPod = (pod: PlannedResource) => !pod.metadata?.deletionTimestamp && !isFinishedPod(pod)
+  && !!pod.status?.conditions?.some(c => c.type === 'Ready' && c.status === 'True')
 const groupOf = (apiVersion?: string) => apiVersion?.includes('/') ? apiVersion.slice(0, apiVersion.indexOf('/')) : ''
 
 // The built-in controllers that replace a deleted Pod. Any other owner might
@@ -38,22 +42,22 @@ export function planPodRestart<T extends PlannedResource>(selected: readonly T[]
     else eligible.push(pod)
   }
 
-  const running = new Map<string, number>()
-  for (const pod of loaded) {
-    if (!controllerOf(pod) || pod.metadata?.deletionTimestamp || isFinishedPod(pod)) continue
-    const key = workloadOf(pod).key
-    running.set(key, (running.get(key) ?? 0) + 1)
-  }
-  const restarting = new Map<string, T[]>()
-  for (const pod of eligible) {
-    const key = workloadOf(pod).key
-    restarting.set(key, [...(restarting.get(key) ?? []), pod])
-  }
-  const fullyRestarted = [...restarting]
-    .filter(([key, pods]) => pods.length >= (running.get(key) ?? 0))
-    .map(([, pods]) => workloadOf(pods[0]).name)
+  const ready = readyByWorkload(loaded)
+  const fullyRestarted = [...readyByWorkload(eligible)]
+    .filter(([key, { pods }]) => pods >= (ready.get(key)?.pods ?? 0))
+    .map(([, { name }]) => name)
     .sort((a, b) => a.localeCompare(b))
   return { eligible, skipped, fullyRestarted, fromCronJob: 0 }
+}
+
+function readyByWorkload(pods: readonly PlannedResource[]): Map<string, { name: string; pods: number }> {
+  const workloads = new Map<string, { name: string; pods: number }>()
+  for (const pod of pods) {
+    if (!controllerOf(pod) || !isReadyPod(pod)) continue
+    const { key, name } = workloadOf(pod)
+    workloads.set(key, { name, pods: (workloads.get(key)?.pods ?? 0) + 1 })
+  }
+  return workloads
 }
 
 function podSkipReason(pod: PlannedResource): string | null {
@@ -95,6 +99,11 @@ export function planJobRerun<T extends PlannedResource>(selected: readonly T[]):
   return { eligible, skipped, fullyRestarted: [], fromCronJob: eligible.filter(job => controllerOf(job)).length }
 }
 
+function isKueueJob(job: PlannedResource): boolean {
+  const prebuilt = 'kueue.x-k8s.io/prebuilt-workload-name'
+  return isKueueQueuedJob(job) || !!job.metadata?.labels?.[prebuilt] || !!job.metadata?.annotations?.[prebuilt]
+}
+
 // Mirrors BuildJobRerun in pkg/k8score/workload_job.go, which decides again
 // from the live Job.
 function jobSkipReason(job: PlannedResource): string | null {
@@ -104,6 +113,7 @@ function jobSkipReason(job: PlannedResource): string | null {
   if (job.spec?.manualSelector) return 'Sets its own pod selector, so a copy would clash with it.'
   const managedBy = job.spec?.managedBy
   if (managedBy && managedBy !== 'kubernetes.io/job-controller') return `Run by ${managedBy}. Run it again from there.`
+  if (isKueueJob(job)) return 'Queued by Kueue, which changed its settings. Submit it again instead.'
   const owner = controllerOf(job)
   if (owner && !(owner.kind === 'CronJob' && groupOf(owner.apiVersion) === 'batch')) {
     return `Run by ${owner.kind} ${owner.name}. Run it again from there.`

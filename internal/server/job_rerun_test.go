@@ -32,6 +32,7 @@ func TestRerunJobStatuses(t *testing.T) {
 		{name: "own selector", path: "migrate", status: finished, manualSelector: true, want: http.StatusUnprocessableEntity},
 		{name: "missing", path: "gone", status: finished, want: http.StatusNotFound},
 		{name: "forbidden", path: "migrate", status: finished, createErr: apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "jobs"}, "", errors.New("no")), want: http.StatusForbidden, wantCreated: true},
+		{name: "throttled", path: "migrate", status: finished, createErr: apierrors.NewTooManyRequests("slow down", 1), want: http.StatusTooManyRequests, wantCreated: true},
 		{name: "unknown field", path: "migrate", body: `{"name":"x"}`, status: finished, want: http.StatusBadRequest},
 		{name: "JSON null", path: "migrate", body: `null`, status: finished, want: http.StatusBadRequest},
 	} {

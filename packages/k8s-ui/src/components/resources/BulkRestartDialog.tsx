@@ -1,4 +1,3 @@
-import { useRef } from 'react'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import type { BulkRestartPlan } from '../../utils/bulk-restart-plan'
 
@@ -19,10 +18,7 @@ interface BulkRestartDialogProps {
 export function BulkRestartDialog({ open, kind, plan, isLoading, onClose, onConfirm }: BulkRestartDialogProps) {
   const noun = kind === 'pods' ? 'Pod' : 'Job'
   const verb = kind === 'pods' ? 'Restart' : 'Re-run'
-  // The selection clears as the dialog closes; keep its text through the exit.
-  const shown = useRef(plan)
-  if (open) shown.current = plan
-  const { eligible, skipped, fullyRestarted, fromCronJob } = shown.current
+  const { eligible, skipped, fullyRestarted, fromCronJob } = plan
   const n = eligible.length
   const message = n === 0
     ? `None of the selected ${noun}s can be ${kind === 'pods' ? 'restarted' : 're-run'}.`
@@ -51,7 +47,7 @@ export function BulkRestartDialog({ open, kind, plan, isLoading, onClose, onConf
           {fullyRestarted.length > 0 && (
             <p className="text-theme-text-secondary">
               <span className="font-medium text-theme-text-primary">Possible downtime.</span>{' '}
-              This restarts every running Pod of {summarize(fullyRestarted)} at once. For a gradual restart, restart the workload instead.
+              This restarts every ready Pod of {summarize(fullyRestarted)} at once. For a gradual restart, restart the workload instead.
             </p>
           )}
           {fromCronJob > 0 && (

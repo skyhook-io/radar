@@ -42,6 +42,18 @@ var jobManagerMetadataPrefixes = []string{
 	"argocd.argoproj.io/", "helm.sh/", "meta.helm.sh/",
 	"kustomize.toolkit.fluxcd.io/", "helm.toolkit.fluxcd.io/",
 	"kubectl.kubernetes.io/", "batch.kubernetes.io/",
+	// Written on the Job by the Radar action that created it.
+	"radar.skyhook.io/execution-id", "radar.skyhook.io/action-provenance",
+}
+
+const rerunOfLabel = "radarhq.io/rerun-of"
+
+// QueuedByKueue reports whether a Job was submitted through Kueue, which owns
+// spec.suspend and rewrites the Pod template when it admits the Job.
+func QueuedByKueue(job metav1.Object) bool {
+	const prebuilt = "kueue.x-k8s.io/prebuilt-workload-name"
+	labels := job.GetLabels()
+	return labels["kueue.x-k8s.io/queue-name"] != "" || labels[prebuilt] != "" || job.GetAnnotations()[prebuilt] != ""
 }
 
 var rerunSuffix = regexp.MustCompile(`-rerun-[a-z0-9]{5}$`)
@@ -70,6 +82,11 @@ func BuildJobRerun(job *unstructured.Unstructured) (*unstructured.Unstructured, 
 	if managedBy, _, _ := unstructured.NestedString(spec, "managedBy"); managedBy != "" && managedBy != batchv1.JobControllerName {
 		return nil, &JobRerunRefusal{fmt.Sprintf("the Job is run by %s; run it again from there", managedBy), ErrJobRerunUnsupported}
 	}
+	// The template still carries the node selectors and tolerations of the last
+	// admission, and Kueue refuses to admit a copy whose new ones differ.
+	if QueuedByKueue(job) {
+		return nil, &JobRerunRefusal{"the Job was queued by Kueue, which changed its settings; submit it again instead", ErrJobRerunUnsupported}
+	}
 
 	rerun := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "batch/v1", "kind": "Job"}}
 	rerun.SetNamespace(job.GetNamespace())
@@ -82,6 +99,9 @@ func BuildJobRerun(job *unstructured.Unstructured) (*unstructured.Unstructured, 
 	}
 	delete(labels, "app.kubernetes.io/managed-by")
 	delete(labels, "app.kubernetes.io/instance")
+	// The API server gives a Job without labels its Pod template's, which would
+	// bring back the instance label Argo CD tracks by.
+	labels[rerunOfLabel] = job.GetName()
 
 	if owner := metav1.GetControllerOf(job); owner != nil {
 		if owner.Kind != "CronJob" || !strings.HasPrefix(owner.APIVersion, "batch/") {
@@ -93,9 +113,7 @@ func BuildJobRerun(job *unstructured.Unstructured) (*unstructured.Unstructured, 
 		rerun.SetOwnerReferences([]metav1.OwnerReference{*owner})
 		annotations["cronjob.kubernetes.io/instantiate"] = "manual"
 	}
-	if len(labels) > 0 {
-		rerun.SetLabels(labels)
-	}
+	rerun.SetLabels(labels)
 	if len(annotations) > 0 {
 		rerun.SetAnnotations(annotations)
 	}
@@ -137,7 +155,8 @@ func (m *WorkloadManager) RerunJob(ctx context.Context, namespace, name, uid str
 	if err != nil {
 		return nil, err
 	}
-	created, err := jobs.Create(ctx, rerun, metav1.CreateOptions{})
+	// The API server names the copy, so a resent create would run the Job twice.
+	created, err := jobs.Create(WithSingleAttemptWrite(ctx), rerun, metav1.CreateOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create job: %w", err)
 	}
