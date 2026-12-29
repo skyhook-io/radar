@@ -1363,6 +1363,41 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 		if ex := CrashExcerptWithAnchor(gotDupStderr.CrashLine, gotDupStderr.CrashAnchor, 180); !strings.Contains(ex, "invalid license") {
 			t.Fatalf("Go stacktrace shadowed extraReason when stderr duplicated err: %q (anchor=%q)", ex, gotDupStderr.CrashAnchor)
 		}
+
+		// Substantive cascade detail beats earlier generic reason="context canceled" on long records,
+		// promoted cause with generic msg stays anchored past long padding,
+		// unstructured "error running application: failed services" in msg anchors trailing reason,
+		// and timestamped/bracketed "error running application" demotes cleanly.
+		rawCascadeDetailOverCancel := `{"level":"error","msg":"module failed","err":"failed to start ring, because it depends on module sanity-check, which has failed: context canceled","reason":"context canceled","padding":"` + strings.Repeat("p", 260) + `","detail":"invalid ring config"}`
+		gotCascDetail := AnalyzeLogs(rawCascadeDetailOverCancel)
+		if ex := CrashExcerptWithAnchor(gotCascDetail.CrashLine, gotCascDetail.CrashAnchor, 180); !strings.Contains(ex, "invalid ring config") {
+			t.Fatalf("generic reason shadowed substantive cascade detail: %q (anchor=%q)", ex, gotCascDetail.CrashAnchor)
+		}
+
+		rawPromotedCause := `{"level":"error","msg":"received SIGTERM","padding":"` + strings.Repeat("p", 350) + `","cause":"WAL checksum mismatch"}`
+		gotPromCause := AnalyzeLogs(rawPromotedCause)
+		if ex := CrashExcerptWithAnchor(gotPromCause.CrashLine, gotPromCause.CrashAnchor, 180); !strings.Contains(ex, "WAL checksum mismatch") {
+			t.Fatalf("promoted cause with generic msg was clipped past excerpt: %q (anchor=%q)", ex, gotPromCause.CrashAnchor)
+		}
+
+		rawMsgFailedServicesReason := `{"level":"error","msg":"error running application: failed services","padding":"` + strings.Repeat("p", 260) + `","reason":"invalid ring config"}`
+		gotMsgFS := AnalyzeLogs(rawMsgFailedServicesReason)
+		if ex := CrashExcerptWithAnchor(gotMsgFS.CrashLine, gotMsgFS.CrashAnchor, 180); !strings.Contains(ex, "invalid ring config") {
+			t.Fatalf("unstructured failed-services msg dropped trailing reason: %q (anchor=%q)", ex, gotMsgFS.CrashAnchor)
+		}
+
+		for _, line := range []string{
+			`2026-12-29 15:25:06,334 error running application`,
+			`[main] error running application`,
+		} {
+			raw := strings.Join([]string{
+				`level=error msg="blocks storage unavailable: dial tcp 10.0.0.1:9000: connect: connection refused"`,
+				line,
+			}, "\n")
+			if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, "connection refused") {
+				t.Fatalf("%q hid root error: %q", line, got.CrashLine)
+			}
+		}
 	})
 }
 
