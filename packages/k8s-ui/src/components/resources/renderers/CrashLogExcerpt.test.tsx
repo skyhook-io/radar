@@ -634,6 +634,70 @@ describe('LogsViewer initialPrevious and runRequest transitions', () => {
     expect(createStream).toHaveBeenLastCalledWith(expect.objectContaining({ container: 'sidecar' }))
   })
 
+  it('loads previous snapshot when Previous is ticked after a manual stream ends naturally', async () => {
+    const listeners = new Map<string, Array<(ev: any) => void>>()
+    const stream = {
+      addEventListener: vi.fn((type: string, fn: (ev: any) => void) => {
+        const list = listeners.get(type) ?? []
+        list.push(fn)
+        listeners.set(type, list)
+      }),
+      removeEventListener: vi.fn(),
+      close: vi.fn(),
+      readyState: 1,
+      onerror: null,
+      onmessage: null,
+      onopen: null,
+    } as unknown as EventSource
+    const fetchLogs = vi.fn(async ({ previous }: { previous?: boolean }) => ({
+      app: previous ? '2026-12-29T10:00:00Z FATAL: previous run\n' : '2026-12-29T10:01:00Z INFO: current run\n',
+    }))
+    const createStream = vi.fn(() => stream)
+
+    const { host } = mount(
+      <ToastProvider>
+        <LogsViewer
+          namespace="ml"
+          podName="vllm-0"
+          containers={['app']}
+          initialContainer="app"
+          initialPrevious={true}
+          autoStream={true}
+          fetchLogs={fetchLogs}
+          createStream={createStream}
+        />
+      </ToastProvider>,
+    )
+    await act(async () => { await Promise.resolve() })
+    expect(fetchLogs).toHaveBeenCalledTimes(1)
+
+    // Manually click Stream, emit one current line, then end stream naturally.
+    const streamBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Stream')!
+    await act(async () => {
+      streamBtn.click()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      for (const fn of listeners.get('log') ?? []) {
+        fn({ data: JSON.stringify({ content: 'INFO current stream line', timestamp: '2026-12-29T10:01:00Z', container: 'app' }) })
+      }
+      for (const fn of listeners.get('end') ?? []) {
+        fn({ data: '{}' })
+      }
+      await Promise.resolve()
+    })
+
+    // Tick Previous checkbox — must fetch previous snapshot instead of skipping loadLogs.
+    const checkbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(checkbox.disabled).toBe(false)
+    await act(async () => {
+      checkbox.click()
+      await Promise.resolve()
+    })
+    expect(fetchLogs).toHaveBeenCalledTimes(2)
+    expect(fetchLogs).toHaveBeenLastCalledWith(expect.objectContaining({ container: 'app', previous: true }))
+  })
+
   it('clears buffer, bumps <500 range, handles repeated identical clicks, and returns cleanly to live stream', async () => {
     let resolvePending: ((v: { [k: string]: string }) => void) | null = null
     const fetchLogs = vi.fn(async ({ container, previous }: { container: string; previous?: boolean }) => {

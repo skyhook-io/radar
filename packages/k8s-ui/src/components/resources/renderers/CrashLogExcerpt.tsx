@@ -159,6 +159,8 @@ export function crashSelectionHeading(selection: CrashLineSelection, neutral = f
       return 'Log excerpt'
     case 'log_tail':
       return 'Log tail'
+    default:
+      return 'Log excerpt'
   }
 }
 

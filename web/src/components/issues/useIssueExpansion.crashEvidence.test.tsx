@@ -396,4 +396,82 @@ describe('useIssueExpansion crash evidence', () => {
       entry: { logLine: 'RuntimeError: container restarted twice' },
     })
   })
+
+  it('evicts cached crash evidence on 403 so a subsequent 503 cannot resurface denied logs', async () => {
+    let crashAttempt = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input, 'http://localhost')
+      if (url.pathname.endsWith('/capabilities')) {
+        return new Response(JSON.stringify({
+          version: 'v1.30.0',
+          logs: true,
+          features: { resourceIssues: true, issueCorrelation: true, podCrashEvidence: true },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.pathname.includes('/issues/resource/')) {
+        return new Response(JSON.stringify({
+          issues: [{ ...workloadCrashIssue, correlated_changes: [], no_recent_changes: { window_seconds: 3600 } }],
+          coverage: 'ok',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.pathname.endsWith('/crash-evidence')) {
+        crashAttempt++
+        if (crashAttempt === 1) {
+          return new Response(JSON.stringify({
+            podName: 'vllm-zz-rep',
+            namespace: 'ml',
+            podUID: 'uid-rep',
+            containers: ['vllm'],
+            evidence: [{
+              container: 'vllm',
+              logSource: 'previous',
+              restartCount: 6,
+              finishedAt: '2026-12-29T10:00:00Z',
+              status: 'ok',
+              logLine: 'RuntimeError: authorized log',
+              logLineSelection: 'fatal_pattern',
+            }],
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (crashAttempt === 2) {
+          return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({ error: 'upstream unavailable' }), { status: 503, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
+    clients.push(client)
+    const root = createRoot(document.createElement('div'))
+    roots.push(root)
+    const captured: Captured = {}
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <CapabilitiesProvider>
+            <DockProvider>
+              <Probe issue={workloadCrashIssue} onRender={(next) => Object.assign(captured, next)} />
+            </DockProvider>
+          </CapabilitiesProvider>
+        </QueryClientProvider>,
+      )
+    })
+    const settle = async (ms = 50) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
+    await settle()
+
+    await act(async () => { captured.open!(workloadCrashIssue) })
+    await settle()
+    expect(captured.expansion?.crashEvidence).toMatchObject({ status: 'ok', entry: { logLine: 'RuntimeError: authorized log' } })
+
+    // 200 -> 403 evicts cached data and suppresses excerpt.
+    await act(async () => { void client.refetchQueries({ queryKey: ['pod-crash-evidence'] }) })
+    await settle(200)
+    expect(captured.expansion?.crashEvidence).toBeUndefined()
+
+    // 403 -> 503 must NOT resurrect the previously evicted 200 excerpt.
+    await act(async () => { void client.refetchQueries({ queryKey: ['pod-crash-evidence'] }) })
+    await settle(15_000)
+    expect(captured.expansion?.crashEvidence?.status).toBe('error')
+  })
 })

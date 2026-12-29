@@ -644,6 +644,7 @@ function PodLogsViewer({
 
   const handleManualStartStreaming = useCallback(() => {
     userStoppedRef.current = false
+    autoStartedForRef.current = selectedContainer
     if (autoPrevious) {
       userDismissedRef.current.add(selectedContainer)
     }

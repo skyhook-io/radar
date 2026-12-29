@@ -531,6 +531,68 @@ func TestHandlePodCrashEvidence_RejectsSameUIDRestartAndPodReplacement(t *testin
 		}
 	})
 
+	t.Run("Terminated(N) to Waiting(N) mid-read promotes logSource to previous instead of dropping", func(t *testing.T) {
+		termPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "api-0", UID: "uid-term"},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:         "app",
+					RestartCount: 4,
+					State: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{
+							ExitCode:    1,
+							Reason:      "Error",
+							ContainerID: "containerd://run-4",
+							FinishedAt:  recentFinish,
+						},
+					},
+				}},
+			},
+		}
+		var fakeClient *fake.Clientset
+		_, router, fc := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			updated := makePod("uid-term", 4, "containerd://run-4")
+			_, _ = fakeClient.CoreV1().Pods("prod").UpdateStatus(context.Background(), updated, metav1.UpdateOptions{})
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				if p := cachedPod(context.Background(), "prod", "api-0"); p != nil && len(p.Status.ContainerStatuses) > 0 && p.Status.ContainerStatuses[0].State.Waiting != nil {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			_, _ = w.Write([]byte("RuntimeError: from terminated run 4\n"))
+		}, termPod)
+		fakeClient = fc
+
+		req := httptest.NewRequest(http.MethodGet, "/api/pods/prod/api-0/crash-evidence", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var resp PodCrashEvidenceResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.Evidence) != 1 || resp.Evidence[0].Status != crashEvidenceStatusOK || resp.Evidence[0].LogSource != crashEvidenceSourcePrevious {
+			t.Fatalf("expected OK with promoted logSource=previous, got %#v", resp.Evidence)
+		}
+	})
+
+	t.Run("unidentified empty termination record enforces restartCount fallback", func(t *testing.T) {
+		cs := corev1.ContainerStatus{
+			Name:                 "app",
+			RestartCount:         6,
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}},
+		}
+		want := crashRunIdentity{
+			restartCount: 5,
+			term:         crashTermIdentity{present: true},
+		}
+		if _, ok := validateCrashRunIdentity(cs, crashEvidenceSourcePrevious, want); ok {
+			t.Fatalf("unidentified termination record must not match across restartCount change")
+		}
+	})
+
 	t.Run("same-UID container restart during read yields unavailable", func(t *testing.T) {
 		var fakeClient *fake.Clientset
 		_, router, fc := setupCrashEvidenceTestServer(t, func(w http.ResponseWriter, r *http.Request) {

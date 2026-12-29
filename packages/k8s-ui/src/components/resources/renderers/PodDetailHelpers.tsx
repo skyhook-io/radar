@@ -325,8 +325,10 @@ export function getPodRestartSummary(data: any): PodRestartSummary {
 
   for (const st of allStatuses) {
     totalRestarts += st.restartCount || 0
-    const previous = Boolean(st.lastState?.terminated)
-    const term = st.lastState?.terminated || st.state?.terminated
+    // Prefer the current termination (`state.terminated`) when present because
+    // it is strictly newer than `lastState.terminated`; otherwise use `lastState`.
+    const previous = !st.state?.terminated && Boolean(st.lastState?.terminated)
+    const term = st.state?.terminated || st.lastState?.terminated
     if (term && (term.exitCode !== 0 || (st.restartCount || 0) > 0)) {
       const ms = term.finishedAt ? new Date(term.finishedAt).getTime() : 0
       if (!lastExit || ms >= latestMs) {

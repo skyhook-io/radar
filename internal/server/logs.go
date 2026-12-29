@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
@@ -171,6 +172,10 @@ func (s *Server) handlePodLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		if podlogs.IsContainerNotStarted(err) {
 			s.writeErrorCode(w, http.StatusNotFound, "container_not_started", podlogs.NotStartedMessage(pod, container, err))
+			return
+		}
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+			s.writeError(w, http.StatusForbidden, err.Error())
 			return
 		}
 		if err != nil {

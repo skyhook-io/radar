@@ -102,6 +102,11 @@ function matchesTargetRun(
   target: IssueCrashTarget,
   entry: PodCrashEvidenceResponse["evidence"][number],
 ): boolean {
+  // A `current` (just-terminated) entry is only valid for that exact restartCount:
+  // once restartCount advances to N+1, run N is now `previous`, not `current`.
+  if (entry.logSource === "current" && target.expectedRestartCount !== undefined && entry.restartCount !== target.expectedRestartCount) {
+    return false;
+  }
   if (target.expectedFinishedAt) {
     if (!entry.finishedAt) return false;
     const a = Date.parse(target.expectedFinishedAt);
@@ -265,12 +270,56 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
     Boolean(crashTarget) &&
     nsCaps.canViewLogs &&
     !nsCaps.logsUnknown;
+  const isJobIssue = freshIssueForTarget?.kind === "Job";
+  const shouldPollIssueCrashEvidence = useCallback(
+    (resp: PodCrashEvidenceResponse | undefined) => {
+      if (!resp || !crashTarget || isJobIssue) return false;
+      const entry = crashTarget.preferredContainer
+        ? resp.evidence.find((e) => e.container === crashTarget.preferredContainer)
+        : resp.evidence.length === 1 && !resp.truncated
+          ? resp.evidence[0]
+          : undefined;
+      if (!entry) return false;
+      // Poll briefly while a non-Job crashloop holds a transient `current`
+      // (just-terminated before backoff/restart) or `unavailable` entry so the
+      // row flips cleanly to `previous` once the next attempt begins.
+      return entry.logSource === "current" || entry.status === "unavailable";
+    },
+    [crashTarget, isJobIssue],
+  );
   const crashQuery = usePodCrashEvidence(
     crashTarget?.namespace ?? "",
     crashTarget?.podName ?? "",
     crashTarget?.fingerprint ?? "",
     crashEnabled,
+    crashEnabled && !isJobIssue ? 15_000 : undefined,
+    crashEnabled && !isJobIssue ? shouldPollIssueCrashEvidence : undefined,
   );
+  // If a cached `current` entry becomes obsolete because restartCount advanced
+  // (Terminated(N) -> Running(N+1) with unchanged last_finished_at), refetch
+  // immediately to flip the entry and open-logs action to `previous`.
+  const currentEntryObsolete = useMemo(() => {
+    if (!crashEnabled || !crashTarget || !crashQuery.data || crashTarget.expectedRestartCount === undefined) {
+      return false;
+    }
+    const entry = crashTarget.preferredContainer
+      ? crashQuery.data.evidence.find((e) => e.container === crashTarget.preferredContainer)
+      : crashQuery.data.evidence.length === 1 && !crashQuery.data.truncated
+        ? crashQuery.data.evidence[0]
+        : undefined;
+    return Boolean(entry && entry.logSource === "current" && entry.restartCount !== crashTarget.expectedRestartCount);
+  }, [crashEnabled, crashTarget, crashQuery.data]);
+  const lastRefetchedObsoleteRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!currentEntryObsolete || !crashTarget) {
+      lastRefetchedObsoleteRef.current = null;
+      return;
+    }
+    const key = `${crashTarget.podName}|${crashTarget.expectedRestartCount}`;
+    if (lastRefetchedObsoleteRef.current === key) return;
+    lastRefetchedObsoleteRef.current = key;
+    void crashQuery.refetch();
+  }, [currentEntryObsolete, crashTarget, crashQuery.refetch]);
   const openLogs = useOptionalOpenLogs();
 
   const crashEvidence = useMemo(

@@ -110,6 +110,10 @@ type crashTermIdentity struct {
 	finishedAt  int64
 }
 
+func (t crashTermIdentity) hasIdentity() bool {
+	return t.containerID != "" || t.finishedAt != 0
+}
+
 type crashRunIdentity struct {
 	restartCount int32
 	term         crashTermIdentity
@@ -561,11 +565,20 @@ func validatePostReadCrashEvidence(afterPod *corev1.Pod, expectedUID types.UID, 
 			statusMap = initStatus
 		}
 		cs, ok := statusMap[tgt.container]
-		if !ok || !matchesCrashRunIdentity(cs, tgt.logSource, tgt.identity) {
+		if !ok {
 			evidence[i].Status = crashEvidenceStatusUnavailable
 			evidence[i].LogLine = ""
 			evidence[i].LogLineSelection = ""
+			continue
 		}
+		updatedSource, valid := validateCrashRunIdentity(cs, tgt.logSource, tgt.identity)
+		if !valid {
+			evidence[i].Status = crashEvidenceStatusUnavailable
+			evidence[i].LogLine = ""
+			evidence[i].LogLineSelection = ""
+			continue
+		}
+		evidence[i].LogSource = updatedSource
 	}
 }
 
@@ -582,25 +595,37 @@ func isPodNotFoundError(err error) bool {
 	return true
 }
 
-func matchesCrashRunIdentity(cs corev1.ContainerStatus, logSource string, want crashRunIdentity) bool {
-	var term *corev1.ContainerStateTerminated
+func validateCrashRunIdentity(cs corev1.ContainerStatus, logSource string, want crashRunIdentity) (string, bool) {
 	if logSource == crashEvidenceSourceCurrent {
-		term = cs.State.Terminated
 		if cs.RestartCount != want.restartCount {
-			return false
+			return "", false
 		}
-		return termIdentityOf(term) == want.term
+		if termIdentityOf(cs.State.Terminated) == want.term {
+			return crashEvidenceSourceCurrent, true
+		}
+		// If the container transitioned Terminated(N) -> Waiting(N, CrashLoopBackOff)
+		// mid-read with the exact same termination identity moved into
+		// LastTerminationState, the log we just read is still valid — report it
+		// as "previous" so clients open the right run instead of dropping it.
+		if cs.State.Terminated == nil && cs.State.Waiting != nil && want.term.hasIdentity() &&
+			termIdentityOf(cs.LastTerminationState.Terminated) == want.term {
+			return crashEvidenceSourcePrevious, true
+		}
+		return "", false
 	}
 	// For previous-run reads, kubelet increments RestartCount when starting the
 	// next attempt while LastTerminationState.Terminated still points to the
 	// exact same previous crash run. Match by termination containerID +
-	// finishedAt when present; fall back to RestartCount only when no
-	// termination metadata was reported.
-	term = cs.LastTerminationState.Terminated
-	if want.term.present {
-		return termIdentityOf(term) == want.term
+	// finishedAt when a usable identity exists; fall back to RestartCount
+	// otherwise so unidentified empty termination records never match across restarts.
+	term := cs.LastTerminationState.Terminated
+	if want.term.hasIdentity() {
+		return crashEvidenceSourcePrevious, termIdentityOf(term) == want.term
 	}
-	return cs.RestartCount == want.restartCount && !termIdentityOf(term).present
+	if cs.RestartCount != want.restartCount {
+		return "", false
+	}
+	return crashEvidenceSourcePrevious, termIdentityOf(term) == want.term
 }
 
 func fetchCrashEvidenceLogBytes(ctx context.Context, client kubernetes.Interface, namespace, podName, container string, previous bool) ([]byte, bool, error) {

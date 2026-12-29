@@ -4246,6 +4246,13 @@ export function usePodEnvironment(namespace: string, podName: string, enabled = 
   })
 }
 
+// Tracks crash-evidence query keys whose latest authorization check failed
+// (401/403/404/409/unsupported) until a subsequent 200 succeeds, because
+// TanStack Query preserves prior `data` across refetch errors and ignores
+// `setQueryData(key, undefined)`. Without this latch, 200 -> 403 -> 503 would
+// replace the 403 error with 503 and resurface denied logs.
+const deniedCrashEvidenceKeys = new Set<string>()
+
 export function usePodCrashEvidence(
   namespace: string,
   podName: string,
@@ -4256,15 +4263,37 @@ export function usePodCrashEvidence(
 ) {
   const { support, guard, gatedKey } = useRadarFeature('podCrashEvidence')
   const apiBase = getApiBase()
-  return useQuery<PodCrashEvidenceResponse>({
-    queryKey: ['pod-crash-evidence', apiBase, namespace, podName, fingerprint, ...gatedKey],
-    queryFn: ({ signal }) => guard(() => fetchJSON<PodCrashEvidenceResponse>(
-      `/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(podName)}/crash-evidence`,
-      signal,
-    )),
+  const queryKey = ['pod-crash-evidence', apiBase, namespace, podName, fingerprint, ...gatedKey] as const
+  const cacheKey = JSON.stringify(queryKey)
+  const query = useQuery<PodCrashEvidenceResponse>({
+    queryKey,
+    queryFn: async ({ signal }) => {
+      try {
+        const result = await guard(() => fetchJSON<PodCrashEvidenceResponse>(
+          `/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(podName)}/crash-evidence`,
+          signal,
+        ))
+        deniedCrashEvidenceKeys.delete(cacheKey)
+        return result
+      } catch (err) {
+        const status = (err as { status?: unknown } | null)?.status
+        if (
+          err instanceof RadarFeatureUnsupportedError ||
+          status === 401 || status === 403 || status === 404 || status === 409
+        ) {
+          if (deniedCrashEvidenceKeys.size >= 200) {
+            const oldest = deniedCrashEvidenceKeys.values().next().value
+            if (oldest !== undefined) deniedCrashEvidenceKeys.delete(oldest)
+          }
+          deniedCrashEvidenceKeys.add(cacheKey)
+        }
+        throw err
+      }
+    },
     retry: shouldRetryRadarQuery,
     enabled: enabled && support === 'supported' && Boolean(namespace && podName),
     staleTime: (query) => {
+      if (deniedCrashEvidenceKeys.has(cacheKey)) return 0
       const entries = query.state.data?.evidence
       if (entries?.some((e) => e.status === 'error' || e.status === 'unavailable')) {
         return 0
@@ -4273,6 +4302,7 @@ export function usePodCrashEvidence(
     },
     refetchInterval: (query) => {
       if (!refetchIntervalMs) return false
+      if (deniedCrashEvidenceKeys.has(cacheKey)) return false
       if (query.state.error) {
         const status = (query.state.error as { status?: unknown } | null)?.status
         if (
@@ -4292,6 +4322,7 @@ export function usePodCrashEvidence(
     },
     refetchIntervalInBackground: false,
   })
+  return deniedCrashEvidenceKeys.has(cacheKey) ? { ...query, data: undefined } : query
 }
 
 export function useRevealPodEnvironment() {
