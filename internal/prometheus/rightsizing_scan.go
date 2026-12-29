@@ -575,8 +575,11 @@ func queryRightsizingScanBatch(ctx context.Context, client rightsizingScanQuerie
 		}
 		delete(out.errors, family)
 		switch family {
-		case "cpu", familyPerCoreCPU:
+		case "cpu":
 			out.cpu = scanMatrixValues(result)
+		case familyPerCoreCPU:
+			delete(out.errors, "cpu")
+			addPerCoreCPU(out.cpu, scanMatrixValues(result))
 		case "memory":
 			out.memory = scanMatrixValues(result)
 		case "throttle":
@@ -614,14 +617,18 @@ func queryRightsizingScanBatch(ctx context.Context, client rightsizingScanQuerie
 			runFamily(family, err)
 		}
 	}
-	if out.errors["cpu"] == nil && len(out.cpu) == 0 && len(out.memory) > 0 && ctx.Err() == nil {
+	if out.errors["cpu"] == nil && lacksCPU(out.cpu, out.memory) && ctx.Err() == nil {
 		runFamily(familyPerCoreCPU, nil)
+		if err := out.errors["cpu"]; err != nil && ctx.Err() == nil {
+			runFamily(familyPerCoreCPU, err)
+		}
 	}
 	return out
 }
 
-// familyPerCoreCPU adds up each container's cores. It runs only when no
-// container of the batch has a whole-container CPU counter.
+// familyPerCoreCPU adds up each container's cores, for the containers of a
+// batch without a whole-container CPU counter. When it fails, the others'
+// measurements stand.
 const familyPerCoreCPU = "cpu_per_core"
 
 // Every output series is grouped by workload. Splitting on whole workloads keeps
@@ -930,7 +937,7 @@ func buildScanRow(container containerSpec, resourceName string, key scanKey, exp
 	}
 	rightsizing.SetCurrentQuantities(&row, request, limit, resourceName)
 	setPodLevelRequest(&row, podLevelRequestFor(container, resourceName), resourceName)
-	if queryErr := evidence.errors[resourceName]; queryErr != nil {
+	if queryErr := evidence.errors[resourceName]; queryErr != nil && len(series) == 0 {
 		row.QueryError = RowUsageQueryFailed
 		return row
 	}

@@ -1,6 +1,7 @@
 package prometheus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -657,8 +658,25 @@ func computeRightsizing(ctx context.Context, client rightsizingQuerier, kind, na
 	}
 	queries := buildRightsizingQueries(namespace, selection)
 	results := runRightsizingQueries(ctx, client, queries)
-	if stat := results["cpu_stat"]; stat.err == nil && len(stat.values) == 0 && len(results["memory_stat"].values) > 0 {
-		maps.Copy(results, runRightsizingQueries(ctx, client, cpuUsageQueries(perCoreCPUUsage(namespace, selection))))
+	if whole := results["cpu_stat"]; whole.err == nil && lacksCPU(whole.values, results["memory_stat"].values) {
+		perCore := runRightsizingQueries(ctx, client, cpuUsageQueries(perCoreCPUUsage(namespace, selection)))
+		if len(whole.values) == 0 {
+			maps.Copy(results, perCore)
+		} else if err := cmp.Or(perCore["cpu_stat"].err, perCore["cpu_peak"].err, perCore["cpu_coverage"].err); err != nil {
+			whole.err = err
+			results["cpu_stat"] = whole
+		} else {
+			for container := range perCore["cpu_stat"].values {
+				if _, ok := whole.values[container]; ok {
+					continue
+				}
+				for family, outcome := range perCore {
+					if value, ok := outcome.values[container]; ok && results[family].values != nil {
+						results[family].values[container] = value
+					}
+				}
+			}
+		}
 	}
 	expected := int(rightsizingWindow / rightsizingStep)
 	resp := RightsizingResponse{
@@ -826,6 +844,25 @@ func cpuUsageQueries(cpu string) map[string]string {
 	}
 }
 
+// lacksCPU reports a container that has memory but no whole-container CPU.
+func lacksCPU[K comparable, C, M any](cpu map[K]C, memory map[K]M) bool {
+	for key := range memory {
+		if _, ok := cpu[key]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// addPerCoreCPU fills in only the containers without a whole-container counter.
+func addPerCoreCPU(cpu, perCore map[scanKey][]float64) {
+	for key, values := range perCore {
+		if _, ok := cpu[key]; !ok {
+			cpu[key] = values
+		}
+	}
+}
+
 // perCoreCPUUsage adds up a container's cores, for a store that keeps no
 // whole-container counter.
 func perCoreCPUUsage(namespace string, selection metricSelection) string {
@@ -925,7 +962,9 @@ func buildRightsizingRow(container containerSpec, resourceName string, expected 
 	setPodLevelRequest(&row, podLevelRequestFor(container, resourceName), resourceName)
 	stat := results[resourceName+"_stat"]
 	coverage := results[resourceName+"_coverage"]
-	if stat.err != nil {
+	observed, ok := stat.values[container.name]
+	// A failed per-core read leaves the whole-container measurements standing.
+	if stat.err != nil && !ok {
 		row.QueryError = RowUsageQueryFailed
 		return row
 	}
@@ -933,7 +972,6 @@ func buildRightsizingRow(container containerSpec, resourceName string, expected 
 		row.QueryError = "sample coverage query failed"
 		return row
 	}
-	observed, ok := stat.values[container.name]
 	if !ok {
 		return row
 	}

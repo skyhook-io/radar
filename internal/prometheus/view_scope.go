@@ -43,7 +43,7 @@ const (
 	viewScopeSeveralNote       = "These metrics carry more than one cluster identity, and Radar can't tell which series are this cluster's. " + viewScopeSingleRemedy + " If it is shared, set --prometheus-cluster-label (Helm traffic.prometheusClusterLabels)."
 	viewScopeUnknownNote       = "Radar couldn't check which cluster these metrics belong to; try again."
 	viewScopeIncompleteNote    = "The metrics store answered with a warning or only part of its data, so Radar can't rely on these numbers. Check the store's health, for example a Thanos store that is down."
-	viewScopeTimeoutNote       = "The metrics store took too long to answer when Radar checked which cluster these metrics belong to; try again."
+	viewScopeTimeoutNote       = "The metrics store took too long to answer when Radar checked which cluster these metrics belong to; try again. " + viewScopeSingleRemedy
 	viewScopeOwnIdentitiesNote = "Radar found this cluster's own Pods under every cluster identity these metrics carry."
 	viewScopeUnlabeledNote     = "Radar couldn't confirm these metrics belong to this exact cluster (no cluster label it could check)."
 	viewScopeConfiguredNote    = "Matched by the cluster labels an operator configured."
@@ -475,7 +475,7 @@ func (c *Client) decideViewScopeFor(ctx context.Context, req ViewScopeRequest, a
 	}
 	own, ok, err := c.ownIdentitiesScope(ctx, req, at, cache)
 	if err != nil {
-		errorlog.Record("prometheus", "warning", "checking whose Pods the rightsizing metrics hold failed: %v", err)
+		return unknownViewScope(), err
 	}
 	if ok {
 		return own, nil

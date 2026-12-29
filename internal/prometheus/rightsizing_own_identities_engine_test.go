@@ -4,7 +4,10 @@ package prometheus
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +44,7 @@ func TestEngineRightsizingOwnIdentities(t *testing.T) {
 		inventory bool
 		usage     bool
 		cpuOnly   bool
+		blind     bool
 	}
 	own := func(extra map[string]string) source {
 		return source{extra: extra, uid: ownUID, node: "node-a", pod: "api-0", mib: 100, from: start, to: end, inventory: true, usage: true}
@@ -50,6 +54,7 @@ func TestEngineRightsizingOwnIdentities(t *testing.T) {
 	}
 	usageOnly := func(s source) source { s.inventory = false; return s }
 	nodeless := func(s source) source { s.node = ""; return s }
+	blind := func(s source) source { s.inventory, s.blind = false, true; return s }
 	cpuOnly := func(s source) source { s.inventory, s.cpuOnly = false, true; return s }
 	during := func(s source, from, to time.Time) source { s.from, s.to = from, to; return s }
 	prod, eu := map[string]string{"cluster": "prod"}, map[string]string{"location": "eu"}
@@ -72,6 +77,7 @@ func TestEngineRightsizingOwnIdentities(t *testing.T) {
 		{name: "another cluster that stopped reporting", sources: []source{own(nil), usageOnly(own(prod)), during(foreign(nil, "node-b", "api-1"), start, middle)}, want: ViewScopeSeveralClusters},
 		{name: "another cluster's CPU only", sources: []source{own(nil), usageOnly(own(prod)), cpuOnly(foreign(prod, "node-b", "api-0"))}, want: ViewScopeSeveralClusters},
 		{name: "another cluster's CPU without a Node", sources: []source{own(nil), usageOnly(own(prod)), cpuOnly(foreign(prod, "", "api-0"))}, want: ViewScopeSeveralClusters},
+		{name: "another cluster's usage that names neither Node nor Pod UID", sources: []source{own(eu), blind(foreign(eu, "", "api-0"))}, want: ViewScopeLabelMissing},
 		{name: "location only without any Node", sources: []source{nodeless(own(eu)), foreign(eu, "", "api-1")}, noPodInfo: true, want: ViewScopeLabelMissing},
 		{name: "another cluster's usage only", sources: []source{own(nil), usageOnly(foreign(prod, "node-b", "api-1"))}, want: ViewScopeSeveralClusters},
 	} {
@@ -96,6 +102,9 @@ func TestEngineRightsizingOwnIdentities(t *testing.T) {
 				}
 				if s.usage {
 					container := map[string]string{"container": "app", "id": "/kubepods/burstable/pod" + s.uid + "/c"}
+					if s.blind {
+						container["id"] = ""
+					}
 					if s.node != "" {
 						container["node"] = s.node
 					}
@@ -173,5 +182,70 @@ func TestEngineRightsizingUnevenDuplicateThrottling(t *testing.T) {
 				t.Errorf("%s throttling of %s = %g, want %g", name, workload, got, want)
 			}
 		}
+	}
+}
+
+// The Pods that vouch for an identity are a sample. Another cluster's Pod must
+// be noticed under the name of one of this cluster's that isn't in it.
+func TestEngineRightsizingOwnIdentitiesChecksEveryPod(t *testing.T) {
+	end := time.Now().Truncate(30 * time.Second).Add(-90 * time.Second)
+	uid := func(cluster string, i int) string { return fmt.Sprintf("%s-0000-4000-8000-%012d", cluster, i) }
+	var pods []*corev1.Pod
+	var memory []engineSeries
+	add := func(uid, pod string, extra map[string]string) {
+		labels := map[string]string{"namespace": "shop", "pod": pod, "container": "app", "id": "/kubepods.slice/kubepods-pod" + strings.ReplaceAll(uid, "-", "_") + ".slice/c"}
+		maps.Copy(labels, extra)
+		memory = append(memory, engineSeries{labels: labels, value: 1, start: end.Add(-30 * time.Minute), end: end})
+	}
+	prod := map[string]string{"cluster": "prod"}
+	for i := range 60 {
+		name := fmt.Sprintf("api-%d", i)
+		pods = append(pods, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: name, UID: types.UID(uid("aaaaaaaa", i)), CreationTimestamp: metav1.NewTime(end.Add(time.Duration(i) * time.Second))}})
+		add(uid("aaaaaaaa", i), name, nil)
+		add(uid("aaaaaaaa", i), name, prod)
+	}
+	local := slices.Clone(memory)
+	with := func(uid, pod string, extra map[string]string) []engineSeries {
+		memory = slices.Clone(local)
+		add(uid, pod, extra)
+		return memory
+	}
+	// Every scrape target of the last case also serves a Pod of this cluster.
+	onTarget := func(series []engineSeries, instance string) []engineSeries {
+		out := slices.Clone(series)
+		for i := range out {
+			out[i].labels = maps.Clone(out[i].labels)
+			out[i].labels["instance"] = instance
+		}
+		return out
+	}
+	kubelet := onTarget(local, "10.0.0.1:10250")
+	const static = "0123456789abcdef0123456789abcdef"
+	pods = append(pods, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "proxy-node-a", UID: types.UID(uid("aaaaaaaa", 99)),
+		Annotations: map[string]string{"kubernetes.io/config.hash": static}, CreationTimestamp: metav1.NewTime(end.Add(time.Hour))}})
+	staticPod := engineSeries{labels: map[string]string{"namespace": "shop", "pod": "proxy-node-a", "container": "app", "id": "/kubepods/burstable/pod" + static + "/c"}, value: 1, start: end.Add(-30 * time.Minute), end: end}
+	nodes := []*corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}}
+	req, err := normalizeViewScopeRequest(rightsizingScopeRequest(`namespace="shop"`, "shop", false, rightsizingAnchors{podNamespace: "shop", pods: []string{"api-0"}}, end))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		series []engineSeries
+		want   bool
+	}{
+		"only this cluster":                    {local, true},
+		"a static Pod":                         {append(slices.Clone(local), staticPod), true},
+		"another cluster's namesake":           {with(uid("bbbbbbbb", 59), "api-59", prod), false},
+		"a Pod this cluster doesn't have":      {with(uid("bbbbbbbb", 60), "api-60", prod), false},
+		"that Pod on another scrape target":    {append(slices.Clone(kubelet), onTarget(with(uid("bbbbbbbb", 60), "api-60", prod)[len(local):], "10.0.0.2:10250")...), false},
+		"a Pod that just went away":            {append(slices.Clone(kubelet), onTarget(with(uid("aaaaaaaa", 60), "api-60", prod)[len(local):], "10.0.0.1:10250")...), true},
+		"a Pod that just went away, on a Node": {with(uid("aaaaaaaa", 60), "api-60", map[string]string{"cluster": "prod", "node": "node-a"}), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := engineClient(startEnginePrometheus(t, []engineFamily{{name: metricMemoryWorkingSet, series: tc.series}}), nil)
+			if own, err := identitiesAreOwn(context.Background(), strictInstantQuerier{c}, req, end, pods, nodes, time.Unix(1700000000, 0)); err != nil || own != tc.want {
+				t.Fatalf("own = %v, error = %v, want %v", own, err, tc.want)
+			}
+		})
 	}
 }

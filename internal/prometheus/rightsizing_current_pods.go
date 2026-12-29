@@ -93,8 +93,10 @@ func queryCurrentPodBatch(ctx context.Context, client rightsizingScanQuerier, wo
 		})
 	}
 	workers.Wait()
-	if cpu := &families[0]; cpu.err == nil && len(out.cpu) == 0 && len(out.memory) > 0 {
-		out.cpu, cpu.err = currentPodRangeValues(ctx, client, familyPerCoreCPU, targets, expected, start, end)
+	if cpu := &families[0]; cpu.err == nil && lacksCPU(out.cpu, out.memory) {
+		perCore, err := currentPodRangeValues(ctx, client, familyPerCoreCPU, targets, expected, start, end)
+		cpu.err = err
+		addPerCoreCPU(out.cpu, perCore)
 	}
 	for _, family := range families {
 		if family.err != nil {

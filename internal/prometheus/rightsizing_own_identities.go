@@ -3,6 +3,7 @@ package prometheus
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/prom"
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -25,6 +27,8 @@ const (
 	ownIdentityPodsPerSource = 25
 	ownIdentityLimit         = 8
 	ownIdentityNodeLimit     = 1024
+	// Rows, not Pods: a Pod scraped twice takes two.
+	ownIdentitySubjectLimit = 6000
 )
 
 // ownIdentitiesScope reconsiders a store without a proven cluster label that
@@ -56,7 +60,7 @@ func (c *Client) ownIdentitiesScope(ctx context.Context, req ViewScopeRequest, a
 	if err != nil {
 		return ViewScope{}, false, nil
 	}
-	own, err := identitiesAreOwn(ctx, strictInstantQuerier{c}, req, at, ownIdentityPods(pods, req.Namespace, req.Metrics), nodes, system.CreationTimestamp.Time)
+	own, err := identitiesAreOwn(ctx, strictInstantQuerier{c}, req, at, pods, nodes, system.CreationTimestamp.Time)
 	if err != nil || !own {
 		return ViewScope{}, false, err
 	}
@@ -98,47 +102,86 @@ func identitiesAreOwn(ctx context.Context, q instantQuerier, req ViewScopeReques
 	if len(pods) == 0 || len(nodes) == 0 || len(nodes) > ownIdentityNodeLimit {
 		return false, nil
 	}
-	uids, names := make([]string, len(pods)), make([]string, len(pods))
 	uidOf := map[[2]string]string{}
-	for i, p := range pods {
-		uids[i], names[i] = string(p.UID), regexp.QuoteMeta(p.Name)
-		uidOf[[2]string{p.Namespace, p.Name}] = string(p.UID)
+	static := map[[2]string]bool{}
+	for _, p := range pods {
+		name := [2]string{p.Namespace, p.Name}
+		uidOf[name] = string(p.UID)
+		// The kubelet names a static Pod's cgroup after this hash, not a UID.
+		static[name] = p.Annotations["kubernetes.io/config.hash"] != ""
+	}
+	var uids, names []string
+	for _, p := range ownIdentityPods(pods, req.Namespace, req.Metrics) {
+		uids, names = append(uids, string(p.UID)), append(names, regexp.QuoteMeta(p.Name))
+	}
+	if len(uids) == 0 {
+		return false, nil
 	}
 	cgroups, err := prom.PodCgroupPatternForUIDs(uids)
 	if err != nil {
 		return false, err
 	}
 
-	keys := strings.Join(partitionLabels, ",")
+	usage := slices.DeleteFunc(slices.Clone(req.Metrics), func(m ViewMetric) bool { return !strings.HasPrefix(m.Name, "container_") })
+	part := func(metric, head, tail string, matchers ...viewMatcher) viewProbePart {
+		return viewProbePart{tag: viewScopeMetricLabel, metric: metric, head: head, tail: tail, matchers: matchers}
+	}
+	const byNode = "topk(1025,count by (node) ("
+	byIdentity := "topk(9,count by (" + strings.Join(partitionLabels, ",") + ") (count_over_time("
 	window := "[" + promSeconds(req.Span) + "])))"
-	identityHead := "topk(9,count by (" + keys + ") (count_over_time("
-	proof, _, err := runViewProbes(ctx, q, at, []viewProbePart{
-		{tag: viewScopeMetricLabel, metric: metricPodInfo, head: identityHead, tail: window, matchers: []viewMatcher{{label: "uid", op: "=~", value: strings.Join(uids, "|")}}},
-		{tag: viewScopeMetricLabel, metric: metricMemoryWorkingSet, head: identityHead, tail: window, matchers: []viewMatcher{{label: "id", op: "=~", value: cgroups}}},
-	})
-	if err != nil {
+	onNode := viewMatcher{label: "node", op: "!=", value: ""}
+	sameNames := viewMatcher{label: "pod", op: "=~", value: strings.Join(names, "|")}
+	kubeSystem := viewMatcher{label: "namespace", op: "=", value: metav1.NamespaceSystem}
+	otherCreation := "[" + promSeconds(req.Span) + "]) != " + strconv.FormatInt(clusterCreated.Unix(), 10) + ")"
+
+	proof := []viewProbePart{
+		part(metricPodInfo, byIdentity, window, viewMatcher{label: "uid", op: "=~", value: strings.Join(uids, "|")}),
+		part(metricMemoryWorkingSet, byIdentity, window, viewMatcher{label: "id", op: "=~", value: cgroups}),
+	}
+	var seen, unnamed []viewProbePart
+	reporting := []viewProbePart{part(metricPodInfo, byNode, "))", onNode)}
+	named := []viewProbePart{part(metricPodInfo, "count by (namespace,pod,uid) (", ")", sameNames, viewMatcher{label: "uid", op: "!=", value: ""})}
+	for _, m := range req.Metrics {
+		seen = append(seen, part(m.Name, byIdentity, window, parseViewMatchers(m.Subject)...))
+	}
+	for _, m := range usage {
+		reporting = append(reporting, part(m.Name, byNode, "))", onNode))
+		unnamed = append(unnamed, part(m.Name, "count by (namespace) (", ")", append(parseViewMatchers(m.Subject),
+			viewMatcher{label: "container", op: "!=", value: ""}, viewMatcher{label: "node", op: "=", value: ""}, viewMatcher{label: "id", op: "=", value: ""})...))
+		// Every Pod these metrics would size, not a sample: usage is joined to
+		// workloads by Pod name, so one foreign namesake is enough to mislead.
+		named = append(named, part(m.Name, fmt.Sprintf("topk(%d,count by (namespace,pod,uid,node,%s) (label_replace(", ownIdentitySubjectLimit+1, strings.Join(podInventorySourceLabels, ",")),
+			`,"uid","$1","id",".*pod([a-f0-9]{8}[-_][a-f0-9]{4}[-_][a-f0-9]{4}[-_][a-f0-9]{4}[-_][a-f0-9]{12}).*")))`,
+			append(parseViewMatchers(m.Subject), viewMatcher{label: "container", op: "!=", value: ""}, viewMatcher{label: "id", op: "!=", value: ""})...))
+	}
+	others := []viewProbePart{
+		part(metricNamespaceCreated, "count by (namespace) (max_over_time(", otherCreation, kubeSystem),
+		part(metricNamespaceCreated, "count by (namespace) (min_over_time(", otherCreation, kubeSystem),
+	}
+
+	// One after another, these would outlast the check's budget on a slow store.
+	checks := [][]viewProbePart{proof, seen, reporting, unnamed, named, others}
+	answers := make([]map[string][]map[string]string, len(checks))
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(3)
+	for i, parts := range checks {
+		group.Go(func() (err error) {
+			answers[i], _, err = runViewProbes(groupCtx, q, at, parts)
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
 		return false, err
 	}
+
 	own := map[string]bool{}
-	for _, rows := range proof {
+	for _, rows := range answers[0] {
 		for _, row := range rows {
 			own[identityKey(row, partitionLabels)] = true
 		}
 	}
-	if len(own) == 0 {
-		return false, nil
-	}
-
-	parts := make([]viewProbePart, len(req.Metrics))
-	for i, m := range req.Metrics {
-		parts[i] = viewProbePart{tag: viewScopeMetricLabel, metric: m.Name, head: identityHead, tail: window, matchers: parseViewMatchers(m.Subject)}
-	}
-	seen, _, err := runViewProbes(ctx, q, at, parts)
-	if err != nil {
-		return false, err
-	}
 	placeOnly := false
-	for _, rows := range seen {
+	for _, rows := range answers[1] {
 		if len(rows) > ownIdentityLimit {
 			return false, nil
 		}
@@ -156,65 +199,53 @@ func identitiesAreOwn(ctx context.Context, q instantQuerier, req ViewScopeReques
 	for _, n := range nodes {
 		known[n.Name] = true
 	}
-	onNode := []viewMatcher{{label: "node", op: "!=", value: ""}}
-	nodeParts := []viewProbePart{{tag: viewScopeMetricLabel, metric: metricPodInfo, head: "topk(1025,count by (node) (", tail: "))", matchers: onNode}}
-	var usage []string
-	for _, m := range req.Metrics {
-		if strings.HasPrefix(m.Name, "container_") {
-			usage = append(usage, m.Name)
-			nodeParts = append(nodeParts, viewProbePart{tag: viewScopeMetricLabel, metric: m.Name, head: "topk(1025,count by (node) (", tail: "))", matchers: onNode})
-		}
-	}
-	reporting, _, err := runViewProbes(ctx, q, at, nodeParts)
-	if err != nil {
-		return false, err
-	}
-	// A project or location alone is routinely shared, so silence about Nodes
-	// can't clear it.
-	if placeOnly && len(reporting) == 0 {
-		return false, nil
-	}
-	for _, rows := range reporting {
+	for _, rows := range answers[2] {
 		for _, row := range rows {
 			if !known[row["node"]] {
 				return false, nil
 			}
 		}
 	}
-	sameNames := viewMatcher{label: "pod", op: "=~", value: strings.Join(names, "|")}
-	namedParts := []viewProbePart{{
-		tag: viewScopeMetricLabel, metric: metricPodInfo, head: "count by (namespace,pod,uid) (", tail: ")",
-		matchers: []viewMatcher{sameNames, {label: "uid", op: "!=", value: ""}},
-	}}
-	for _, name := range usage {
-		namedParts = append(namedParts, viewProbePart{
-			tag: viewScopeMetricLabel, metric: name, head: "count by (namespace,pod,id) (", tail: ")",
-			matchers: []viewMatcher{sameNames, {label: "id", op: "=~", value: ".*pod.*"}},
-		})
+	// A project or location alone is routinely shared, so silence about Nodes
+	// can't clear it.
+	if placeOnly && len(answers[2]) == 0 {
+		return false, nil
 	}
-	named, _, err := runViewProbes(ctx, q, at, namedParts)
-	if err != nil {
-		return false, err
+	// A series that names neither its Node nor its Pod's UID can't be checked,
+	// and another source's Nodes say nothing about it.
+	if len(answers[3]) > 0 {
+		return false, nil
 	}
-	for _, rows := range named {
+	// A Pod this cluster doesn't have may have just been replaced, or be another
+	// cluster's. It counts as replaced only when its Node is known or its scrape
+	// target also reports a Pod this cluster has.
+	ownSources, unknownSources := map[string]bool{}, map[string]bool{}
+	for _, rows := range answers[4] {
+		if len(rows) > ownIdentitySubjectLimit {
+			return false, nil
+		}
 		for _, row := range rows {
-			uid := cmp.Or(row["uid"], prom.PodUIDFromCgroupID(row["id"]))
-			if want, ok := uidOf[[2]string{row["namespace"], row["pod"]}]; ok && uid != "" && uid != want {
+			name, uid := [2]string{row["namespace"], row["pod"]}, strings.ReplaceAll(row["uid"], "_", "-")
+			want, exists := uidOf[name]
+			switch {
+			case exists && uid == want:
+				ownSources[identityKey(row, podInventorySourceLabels)] = true
+			case exists && uid != "":
 				return false, nil
+			case row["node"] != "" || static[name] || row[viewScopeMetricLabel] == metricPodInfo:
+			case row["instance"] == "":
+				return false, nil
+			default:
+				unknownSources[identityKey(row, podInventorySourceLabels)] = true
 			}
 		}
 	}
-
+	for source := range unknownSources {
+		if !ownSources[source] {
+			return false, nil
+		}
+	}
 	// A cluster that stopped reporting leaves only history. When its kube-system
 	// was created tells it apart, and kube-state-metrics keeps that all along.
-	otherCreation := "[" + promSeconds(req.Span) + "]) != " + strconv.FormatInt(clusterCreated.Unix(), 10) + ")"
-	kubeSystem := []viewMatcher{{label: "namespace", op: "=", value: metav1.NamespaceSystem}}
-	others, _, err := runViewProbes(ctx, q, at, []viewProbePart{
-		{tag: viewScopeMetricLabel, metric: metricNamespaceCreated, head: "count by (namespace) (max_over_time(", tail: otherCreation, matchers: kubeSystem},
-		{tag: viewScopeMetricLabel, metric: metricNamespaceCreated, head: "count by (namespace) (min_over_time(", tail: otherCreation, matchers: kubeSystem},
-	})
-	if err != nil {
-		return false, err
-	}
-	return len(others[metricNamespaceCreated]) == 0, nil
+	return len(answers[5]) == 0, nil
 }

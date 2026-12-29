@@ -410,11 +410,20 @@ different cluster labels:
   Its metrics can also carry only a `location` or `project_id`. Before
   withholding, rightsizing looks for this cluster's own Pod UIDs under every
   identity, in `kube_pod_info` and in cAdvisor's `id` label. It uses the metrics
-  when each identity holds one, nothing currently reports from a Node this
-  cluster doesn't have, and no other cluster's `kube-system` creation time
-  (`kube_namespace_created`) appears in the window. It still marks them
-  `unlabeled`. Radar needs to see Nodes and Namespaces for this. A cluster that
-  stopped reporting and never sent `kube_namespace_created` can't be told apart.
+  when all of this holds; otherwise it stays withheld:
+  - Every identity holds one of those UIDs.
+  - Nothing currently reports from a Node this cluster doesn't have, or under one
+    of its Pods' names with another UID.
+  - A Pod this cluster doesn't have, such as one just replaced, comes from one of
+    its Nodes, or from a scrape target (`instance`) that also reports a Pod it has.
+  - Each container metric names its Node or carries cAdvisor's `id`.
+  - No other cluster's `kube-system` creation time (`kube_namespace_created`)
+    appears in the window.
+
+  It still marks them `unlabeled`. Radar needs to see Nodes and Namespaces for
+  this, and checks up to 6,000 Pod series per metric (3,000 Pods scraped twice). A
+  cluster that stopped reporting and never sent `kube_namespace_created`, or one
+  whose scrape targets carry exactly the same labels, can't be told apart.
   Views that sum usage don't do this, because a container scraped twice would
   count twice.
 - A metric absent for the subject (no terminations this week, for example)
@@ -536,9 +545,12 @@ Recovery is limited to four requests per failed metric family and batch,
 and 30 seconds across the scan. Other backend errors remain visible in coverage.
 
 Rightsizing CPU measurements use the whole-container counter, identified by
-`cpu="total"` or by an absent or empty `cpu` label. When a query finds memory but
-no such counter for any container it covers (one workload, or one batch of a
-scan), Radar adds up the per-core counters (`cpu="cpu00"`, …) instead.
+`cpu="total"` or by an absent or empty `cpu` label. For a container that has
+memory but no such counter, Radar adds up the per-core counters (`cpu="cpu00"`, …)
+instead. Keep every core or none: if relabeling drops some of them, Radar can't
+tell, and usage reads too low. The same container must also use one format on every
+Pod: Pods with only per-core counters are left out when another has a
+whole-container one.
 
 When identity-checked CPU/memory charts cannot be served, the existing basic charts
 remain in a collapsed **Basic CPU / memory · identity unverified** section
