@@ -354,6 +354,13 @@ describe('Sveltos delivery', () => {
     expect(held.delivery?.detail).toContain('Delivered earlier')
   })
 
+  it('groups a deleting profile with reconciling ones unless its cleanup failed', () => {
+    const deleting = { ...profile, metadata: { ...profile.metadata, deletionTimestamp: '2026-01-01T00:00:00Z' } }
+    expect(normalizeSveltosProfile(deleting, { state: 'Deleting', worst: '', counts: {} }).sync).toBe('Reconciling')
+    expect(normalizeSveltosProfile(deleting, { state: 'Deleting', worst: 'Failed', counts: { Failed: 1 } }).sync).toBe('Failed')
+    expect(getSveltosStatus(deleting, { state: 'Deleting' })?.text).toBe('Deleting')
+  })
+
   it('filters a blocked dry run under Blocked', () => {
     const dry = { ...profile, spec: { syncMode: 'DryRun' } }
     const row = normalizeSveltosProfile(dry, { state: 'Active', worst: 'Blocked', counts: { Blocked: 1 } })

@@ -50,6 +50,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 	"github.com/skyhook-io/radar/pkg/servinginsight"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
@@ -690,6 +691,12 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	}, manageGitOpsActionBinding(), logToolCall("manage_gitops", handleManageGitOps))
 
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
+		Name:        "manage_sveltos",
+		Description: "Pause or resume a Sveltos Profile or ClusterProfile. Resume can remove deployed resources. Preview first with dry_run=true, then pass previewDigest as preview_digest to resume.",
+		Annotations: writeTool,
+	}, manageSveltosActionBinding(), logToolCall("manage_sveltos", handleManageSveltos))
+
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "apply_resource",
 		Description: "Create or update Kubernetes resources from YAML. Separate documents with '---'. " +
 			"Default 'apply' uses server-side apply (FieldManager=radar) and reports ownership conflicts. " +
@@ -775,6 +782,8 @@ type getResourceInput struct {
 	Include      string `json:"include,omitempty" jsonschema:"comma-separated: events, metrics, changes, revisions, issues, scheduling-blocker (local issues with verified blocker membership), drain-plan, identity (observed uid + resourceVersion), source (repo/commit, GitOps rev), gpu (DCGM readings for GPU Pods/workloads/Nodes; check gpu.status), gpu-advisory (GPU compute-quiet, if on). Before manage_workload rollback, get revisions for Deployment/StatefulSet/DaemonSet/Rollout; isStable is the Rollout abort target. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Independent of context. Logs: get_pod_logs, get_workload_logs or diagnose."`
 	Relationship string `json:"relationship,omitempty" jsonschema:"a field a partial-preview warning named, e.g. dependents: returns up to 200 of it"`
 	Context      string `json:"context,omitempty" jsonschema:"resourceContext tier: 'basic' (default; attaches relationships and available resource-specific summaries) or 'none' (bare minified resource, wrapped as {resource, ...} when warnings note Pod/template divergence or staleEnv lists env holding a pre-write Secret/ConfigMap value). For full diagnostic tier with logs + events bundled, use the diagnose tool for supported kinds."`
+
+	sveltosDiagnostic bool
 }
 
 type topologyInput struct {
@@ -1312,8 +1321,21 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	}
 
 	var responseContext any = resourceCtx
-	if page, ok := rawObj.(*unstructured.Unstructured); ok && resourceCtx != nil && tier == resourcecontext.TierBasic {
-		responseContext = sveltosContext(ctx, cache, page, resourceCtx)
+	if page, ok := rawObj.(*unstructured.Unstructured); ok {
+		if resourceCtx != nil && (tier == resourcecontext.TierBasic || input.sveltosDiagnostic) {
+			responseContext = sveltosContext(ctx, cache, page, resourceCtx, input.sveltosDiagnostic)
+		}
+		if resourceCtx != nil && page.GroupVersionKind().Group == sveltos.ConfigGroup && (page.GetKind() == "Profile" || page.GetKind() == "ClusterProfile") {
+			if detail, ok := resourceData.(map[string]any); ok {
+				status, _ := detail["status"].(map[string]any)
+				for _, key := range []string{"matchingClusters", "updatedClusters", "updatingClusters", "failedClusters"} {
+					delete(status, key)
+				}
+				if len(status) == 0 {
+					delete(detail, "status")
+				}
+			}
+		}
 	}
 	if !resourceReadCacheIsCurrent(conn, cache) {
 		return nil, nil, errConnectionChanged()
@@ -1329,7 +1351,9 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	}
 
 	result := map[string]any{"resource": resourceData}
-	if tier == resourcecontext.TierDiagnostic {
+	if input.sveltosDiagnostic {
+		result["coverage"] = "Delivery shows the last report. Check workloads for current health."
+	} else if tier == resourcecontext.TierDiagnostic {
 		result["coverage"] = "Cached resource and Issues evidence, with a bounded sample of this resource's events. Pods, runtime logs and metrics were not collected. An empty Issues list does not establish runtime health. Follow Workload references with get_resource or diagnose for admission context, and Pod references with diagnose for runtime evidence."
 	}
 	if nodeCertificateReport != nil {

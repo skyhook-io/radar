@@ -424,6 +424,19 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
     ],
   },
   {
+    name: 'manage_sveltos',
+    write: true,
+    desc: 'Pause or resume a Sveltos profile. Resume can remove deployed resources. Preview with dry_run first.',
+    params: [
+      { arg: 'action', required: true, desc: 'pause or resume' },
+      { arg: 'kind', required: true, desc: 'Profile or ClusterProfile' },
+      { arg: 'name', required: true, desc: 'profile name' },
+      { arg: 'namespace', desc: 'required for Profile only' },
+      { arg: 'dry_run', desc: 'preview only' },
+      { arg: 'preview_digest', desc: 'previewDigest from dry_run, required for resume' },
+    ],
+  },
+  {
     name: 'manage_gitops',
     write: true,
     desc: 'Operate on GitOps resources. Argo CD: sync, refresh, terminate, rollback, suspend, resume. Flux: reconcile, sync-with-source, suspend, resume.',

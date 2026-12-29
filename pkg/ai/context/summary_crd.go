@@ -664,8 +664,44 @@ func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.C
 		Age:       age(obj.GetCreationTimestamp().Time),
 	}
 
-	if facts := sveltos.DescribeObject(obj); facts != nil {
+	if facts := sveltos.DescribeForDisplay(obj); facts != nil {
 		s.Status = facts.State
+		spec, _ := obj.Object["spec"].(map[string]any)
+		status, _ := obj.Object["status"].(map[string]any)
+		message, _ := status["failureMessage"].(string)
+		s.Issue = sveltos.SafeControllerMessage(message)
+		switch obj.GetKind() {
+		case "SveltosCluster":
+			s.Version, _ = status["version"].(string)
+			s.Connection, _ = status["connectionStatus"].(string)
+			s.Paused = spec["paused"] == true
+			s.PullMode = spec["pullMode"] == true
+		case "ClusterSummary":
+			owner, cluster := sveltos.SummaryRefs(obj)
+			if owner.Name != "" {
+				s.Owner = owner.Kind + "/" + owner.Name
+			}
+
+			if cluster.Name != "" {
+				s.Target = cluster.Kind + "/" + cluster.Namespace + "/" + cluster.Name
+			}
+			s.Status, s.Issue = facts.SummaryResult(obj)
+		default:
+			_, s.Paused = obj.GetAnnotations()[sveltos.PauseAnnotation]
+			if mode, _ := spec["syncMode"].(string); mode != "Continuous" {
+				s.Strategy = mode
+			}
+			if reason, _ := status["suspensionReason"].(string); facts.State == "Suspended" {
+				s.Issue = sveltos.SafeControllerMessage(reason)
+			}
+			if failures := sveltos.FailedTargets(obj); s.Issue == "" && len(failures) > 0 {
+				failure := failures[0]
+				s.Issue = failure.Target.Kind + "/" + failure.Target.Namespace + "/" + failure.Target.Name + ": " + failure.Message
+			}
+		}
+		if chars := []rune(s.Issue); len(chars) > 200 {
+			s.Issue = string(chars[:200]) + "…"
+		}
 		return s
 	}
 	if pause != "" {

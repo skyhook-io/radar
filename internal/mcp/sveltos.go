@@ -2,11 +2,14 @@ package mcp
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -45,34 +48,173 @@ func attachClusterResults(ctx context.Context, cache *k8s.ResourceCache, pages [
 	}
 }
 
+func sveltosDiagnosis(ctx context.Context, in diagnoseInput) (getResourceInput, bool, error) {
+	var kind, group string
+	switch strings.ToLower(in.Kind) {
+	case "profile", "profiles":
+		kind = "Profile"
+	case "clusterprofile", "clusterprofiles":
+		kind = "ClusterProfile"
+	case "clustersummary", "clustersummaries":
+		kind = "ClusterSummary"
+	case "sveltoscluster", "sveltosclusters":
+		kind = "SveltosCluster"
+		group = sveltos.ClusterGroup
+	case "cluster", "clusters":
+		kind = "Cluster"
+		group = "cluster.x-k8s.io"
+	}
+
+	if kind == "" {
+		return getResourceInput{}, false, nil
+	}
+	if group == "" {
+		group = sveltos.ConfigGroup
+	}
+	if in.Group != "" && in.Group != group {
+		return getResourceInput{}, false, fmt.Errorf("diagnose does not support %s in group %q. Use get_resource instead", kind, in.Group)
+	}
+	if (in.Namespace == "") != (kind == "ClusterProfile") {
+		return getResourceInput{}, false, fmt.Errorf("supply namespace for namespaced resources and use an empty namespace for ClusterProfile")
+	}
+	if kind == "Cluster" {
+		if _, ok := k8s.BoundOrCurrent(ctx).ServedGVR(sveltos.ClusterGroup, "sveltosclusters"); !ok {
+			return getResourceInput{}, false, fmt.Errorf("Cluster diagnosis needs Sveltos installed and discovered")
+		}
+	}
+	if in.Name == "" {
+		return getResourceInput{}, false, fmt.Errorf("name is required")
+	}
+	return getResourceInput{Kind: kind, Group: group, Name: in.Name, Namespace: in.Namespace, Include: "issues", sveltosDiagnostic: true}, true, nil
+}
+
+const maxDeliveryRows = 25
+
 type sveltosDelivery struct {
+	ResumeNote    string          `json:"resumeNote,omitempty"`
+	Explanation   string          `json:"explanation,omitempty"`
+	Profile       *resourceid.Ref `json:"profile,omitempty"`
+	DetailOmitted int             `json:"detailOmitted,omitempty"`
+
 	State  string         `json:"state,omitempty"`
 	Counts map[string]int `json:"counts,omitzero"`
 	*sveltos.Results
 	NotMatchingOmitted int `json:"notMatchingOmitted,omitempty"`
 	RowsOmitted        int `json:"rowsOmitted,omitempty"`
+	LeavingOmitted     int `json:"leavingOmitted,omitempty"`
+	JoiningOmitted     int `json:"joiningOmitted,omitempty"`
 }
 
-func sveltosContext(ctx context.Context, cache *k8s.ResourceCache, page *unstructured.Unstructured, rc *resourcecontext.ResourceContext) any {
+func sveltosContext(ctx context.Context, cache *k8s.ResourceCache, page *unstructured.Unstructured, rc *resourcecontext.ResourceContext, diagnostic bool) any {
 	switch page.GetKind() {
-	case "Profile", "ClusterProfile", "SveltosCluster", "Cluster":
+	case "Profile", "ClusterProfile", "SveltosCluster", "Cluster", "ClusterSummary":
 	default:
 		return rc
 	}
-	facts := sveltos.DescribeObject(page)
+	facts := sveltos.DescribeForDisplay(page)
 	if facts == nil && server.SveltosClusterPage(k8s.BoundOrCurrent(ctx), page) {
 		facts = &sveltos.ResourceFacts{}
 	}
 	if facts == nil {
 		return rc
 	}
-	results := readSveltos(ctx, cache, []*unstructured.Unstructured{page}, true).Results(page)
+	if page.GetKind() == "ClusterSummary" {
+		if !diagnostic {
+			return rc
+		}
+		profile, cluster := sveltos.SummaryRefs(page)
+		state, reason := facts.SummaryResult(page)
+		row := sveltos.Result{Target: cluster, State: state, Reason: reason}
+		row.ExplainFailures(page)
+		d := sveltosDelivery{State: state, Results: &sveltos.Results{Rows: []sveltos.Result{row}}}
+		if profile.Name != "" {
+			d.Profile = &profile
+		}
+		return deliveryContext(rc, d)
+	}
+	data := readSveltos(ctx, cache, []*unstructured.Unstructured{page}, true)
+	results := data.Results(page)
 	var counts map[string]int
 	if !results.Unavailable || len(results.Rows) > 0 {
 		counts, _ = results.Rollup()
 	}
 	delivery := sveltosDelivery{Results: results, State: facts.State, Counts: counts}
+	delivery.ResumeNote = resumeNote(delivery.Resume)
+	if diagnostic {
+		if len(delivery.Rows) > 0 && delivery.Rows[0].State == "No access" {
+			delivery.Explanation = "You can read the profile. Ask for access to ClusterSummaries to check delivery."
+		}
+		if delivery.Unavailable && delivery.Explanation == "" {
+			delivery.Explanation = "Radar couldn’t read the summaries. Check access and try again after discovery finishes."
+		}
+
+		var firstOmitted resourceid.Ref
+		wanted := make(map[resourceid.Ref]*sveltos.Result)
+		for i := range delivery.Rows {
+			row := &delivery.Rows[i]
+			if row.ClusterSummary == nil {
+				continue
+			}
+			if i < maxDeliveryRows {
+				wanted[*row.ClusterSummary] = row
+			} else if row.HasDeliveryProblem() {
+				if delivery.DetailOmitted == 0 {
+					firstOmitted = *row.ClusterSummary
+				}
+				delivery.DetailOmitted++
+			}
+		}
+		for _, u := range data.Summaries() {
+			if len(wanted) == 0 {
+				break
+			}
+			ref := resourceid.NewRef(sveltos.ConfigGroup, "ClusterSummary", u.GetNamespace(), u.GetName())
+			if row := wanted[ref]; row != nil {
+				row.ExplainFailures(u)
+				delete(wanted, ref)
+			}
+		}
+		if delivery.DetailOmitted > 0 {
+			delivery.Explanation = fmt.Sprintf("Radar omitted details for %d more failing or conflicting summaries. Diagnose ClusterSummary %s/%s.", delivery.DetailOmitted, firstOmitted.Namespace, firstOmitted.Name)
+		}
+	}
 	delivery.limit()
+	return deliveryContext(rc, delivery)
+}
+
+func resumeNote(preview *sveltos.ResumePreview) string {
+	if preview == nil {
+		return ""
+	}
+	var notes []string
+	losing := 0
+	for _, cluster := range preview.Leaving {
+		if !cluster.KeepsResources {
+			losing++
+		}
+	}
+	if losing > 0 {
+		notes = append(notes, fmt.Sprintf("Clusters that no longer match and may lose deployed resources: %d.", losing))
+	}
+	if removals := len(preview.Removals) + preview.OmittedRemovals; removals > 0 {
+		notes = append(notes, fmt.Sprintf("Sources or Helm releases that may be removed from matching clusters: %d.", removals))
+	}
+	if preview.StillPaused > 0 {
+		notes = append(notes, fmt.Sprintf("Paused clusters skipped: %d. They may lose resources when they resume.", preview.StillPaused))
+	}
+	if preview.Unreadable > 0 {
+		notes = append(notes, fmt.Sprintf("Clusters with unreadable delivery records: %d. Check for removals before resuming.", preview.Unreadable))
+	}
+	if preview.Truncated || preview.ComparisonIncomplete || preview.MatchesIncomplete {
+		notes = append(notes, "Radar couldn’t check all matches or changes.")
+	}
+	if len(notes) == 0 && len(preview.Leaving)+len(preview.Joining)+len(preview.Pending) == 0 {
+		return "Radar found no clusters leaving or joining, and Sveltos recorded no pending changes. Both can change."
+	}
+	return strings.Join(notes, " ")
+}
+
+func deliveryContext(rc *resourcecontext.ResourceContext, delivery sveltosDelivery) any {
 	return struct {
 		*resourcecontext.ResourceContext
 		Sveltos sveltosDelivery `json:"sveltos"`
@@ -82,8 +224,14 @@ func sveltosContext(ctx context.Context, cache *k8s.ResourceCache, page *unstruc
 func (d *sveltosDelivery) limit() {
 	d.NotMatchingOmitted = max(0, len(d.NotMatching)-10)
 	d.NotMatching = d.NotMatching[:len(d.NotMatching)-d.NotMatchingOmitted]
-	d.RowsOmitted = max(0, len(d.Rows)-25)
+	d.RowsOmitted = max(0, len(d.Rows)-maxDeliveryRows)
 	d.Rows = d.Rows[:len(d.Rows)-d.RowsOmitted]
+	if resume := d.Resume; resume != nil {
+		d.LeavingOmitted = max(0, len(resume.Leaving)-maxDeliveryRows)
+		resume.Leaving = resume.Leaving[:len(resume.Leaving)-d.LeavingOmitted]
+		d.JoiningOmitted = max(0, len(resume.Joining)-maxDeliveryRows)
+		resume.Joining = resume.Joining[:len(resume.Joining)-d.JoiningOmitted]
+	}
 	plans := d.Plans
 	d.Plans = nil
 	for _, row := range d.Rows {

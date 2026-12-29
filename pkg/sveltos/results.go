@@ -83,20 +83,23 @@ type Blocker struct {
 }
 
 type Result struct {
-	waitingForSlot bool
-	Preview        *Preview         `json:"preview,omitempty"`
-	Blockers       []Blocker        `json:"blockers,omitempty"`
-	MatchReason    string           `json:"matchReason,omitempty"`
-	RolloutNote    string           `json:"rolloutNote,omitempty"`
-	Target         resourceid.Ref   `json:"target"`
-	ClusterSummary *resourceid.Ref  `json:"clusterSummary,omitempty"`
-	SyncMode       string           `json:"syncMode,omitempty"`
-	Releases       []ManagedRelease `json:"releases,omitempty"`
-	State          string           `json:"state"`
-	Reason         string           `json:"reason,omitempty"`
-	OutsideMatch   bool             `json:"outsideMatch,omitempty"`
-	liveSummary    bool
-	earlier        bool
+	Preview          *Preview          `json:"preview,omitempty"`
+	Failures         []Failure         `json:"failures,omitempty"`
+	ConflictsOmitted int               `json:"conflictsOmitted,omitempty"`
+	Conflicts        []ReleaseConflict `json:"conflicts,omitempty"`
+	Blockers         []Blocker         `json:"blockers,omitempty"`
+	MatchReason      string            `json:"matchReason,omitempty"`
+	RolloutNote      string            `json:"rolloutNote,omitempty"`
+	Target           resourceid.Ref    `json:"target"`
+	ClusterSummary   *resourceid.Ref   `json:"clusterSummary,omitempty"`
+	SyncMode         string            `json:"syncMode,omitempty"`
+	Releases         []ManagedRelease  `json:"releases,omitempty"`
+	State            string            `json:"state"`
+	Reason           string            `json:"reason,omitempty"`
+	OutsideMatch     bool              `json:"outsideMatch,omitempty"`
+	liveSummary      bool
+	earlier          bool
+	waitingForSlot   bool
 }
 
 var clusterGroups = map[string]string{"SveltosCluster": ClusterGroup, "Cluster": "cluster.x-k8s.io"}
@@ -652,19 +655,9 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 				row.Releases = managedReleases(status)
 			}
 		}
-		row.State = facts.State
-		reason := facts.problem.message
+		state, reason := facts.SummaryResult(u)
+		row.State = state
 		switch row.State {
-		case "Failed":
-			if mode == "DryRun" {
-				row.State = "Dry run failed"
-			}
-		case "Not reported":
-			reason = "Sveltos hasn’t reported a result for every feature yet."
-		case "Blocked":
-			reason = cmp.Or(facts.Dependencies, "Sveltos hasn’t reported what is blocking delivery.")
-		case "Paused":
-			reason = stringField(status, "suspensionReason")
 		case "Delivered", "Dry run":
 			// The page header already shows what holds the page's own object.
 			var shown string
@@ -761,6 +754,11 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			cmp.Compare(a.Target.Name, b.Target.Name), cmp.Compare(a.Target.Kind, b.Target.Kind), cmp.Compare(summaryName(a), summaryName(b)))
 	})
 	return out
+}
+
+func (r Result) HasDeliveryProblem() bool {
+	rank, known := deliveryOrder[r.State]
+	return known && rank <= deliveryOrder["Dry run failed"]
 }
 
 var deliveryOrder = map[string]int{
@@ -888,6 +886,7 @@ func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 			mode, _, _ := unstructured.NestedString(page.Object, "spec", "syncMode")
 			entry.PreviousResult = entry.State == "Paused" || entry.State == "Suspended" || (mode == "DryRun" && problem.liveSummary) || problem.earlier
 		}
+		entry.State = DescribeForDisplay(page).State
 		out[page.GetUID()] = entry
 	}
 	if targetBytes > maxDeliveryTargetBytes {
@@ -933,4 +932,16 @@ func (r *Results) rollup() (DeliveryRollup, *Result) {
 		}
 	}
 	return entry, problem
+}
+
+func SummaryRefs(u *unstructured.Unstructured) (profile, cluster resourceid.Ref) {
+	owner := profileOwner(u)
+	if owner.Name != "" {
+		ns := u.GetNamespace()
+		if owner.Kind == "ClusterProfile" {
+			ns = ""
+		}
+		profile = resourceid.NewRef(ConfigGroup, owner.Kind, ns, owner.Name)
+	}
+	return profile, summaryCluster(u)
 }

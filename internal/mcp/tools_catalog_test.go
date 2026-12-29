@@ -292,10 +292,11 @@ func TestToolCatalogContextBudget(t *testing.T) {
 		// get_pod_logs and get_workload_logs naming Go RE2 regex (no lookahead/lookbehind) adds 92.
 		// list_resources label_selector and include_labels parameters add 215.
 		// top_resources node requests, limits, certainty and node sorts add 63.
+		// manage_sveltos adds 667, listed only where Sveltos is installed.
 		// Every tool description and schema is sent to each MCP client and spends
 		// its context, so the cap makes any growth a deliberate choice.
 		// Opt-in Service curl and exec remain a separate allowance below.
-		maxCatalogBytes         = 77129
+		maxCatalogBytes         = 77796
 		maxToolDescriptionBytes = 3200
 	)
 
@@ -470,6 +471,7 @@ func TestRegisteredToolAnnotations(t *testing.T) {
 		"manage_rollout":  true,
 		"manage_cronjob":  true,
 		"manage_gitops":   true,
+		"manage_sveltos":  true,
 		"apply_resource":  true,
 		"patch_resource":  true,
 		"delete_resource": true,
@@ -525,7 +527,7 @@ func TestRegisteredToolAnnotations(t *testing.T) {
 
 // writeToolNames is the mutating tool set the read-only mount must exclude.
 var writeToolNames = []string{
-	"manage_workload", "manage_helm", "manage_rollout", "manage_cronjob", "manage_gitops",
+	"manage_workload", "manage_helm", "manage_rollout", "manage_cronjob", "manage_gitops", "manage_sveltos",
 	"apply_resource", "patch_resource", "delete_resource", "manage_node", "exec_pod", "curl_service",
 }
 
