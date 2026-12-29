@@ -82,7 +82,7 @@ function cnpgPDBProtectionDetail(p: CNPGHAPDB): string | undefined {
     case 'singleInstance':
       return 'For planned node maintenance, use a node maintenance window (spec.nodeMaintenanceWindow with reusePVC: true) and expect downtime until the node returns.'
     case 'blocking':
-      return "A drain of the primary's node may wait while this holds. Resolve the reason shown before draining; relaxing this budget by hand doesn't fix it."
+      return "A drain of the primary's node may wait while this holds. If the node is already cordoned for a drain, leave it cordoned and check for a ready standby on another schedulable node; otherwise, address the reason shown first. Relaxing this budget by hand doesn't fix it."
   }
   return undefined
 }

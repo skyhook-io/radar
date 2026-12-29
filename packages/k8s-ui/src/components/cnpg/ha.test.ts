@@ -172,6 +172,7 @@ describe('cnpgPDBFact', () => {
   })
   it('says concisely why an HA primary budget may stall drains and adds blocking guidance that holds for every reason', () => {
     for (const reason of [
+      "the primary's node is cordoned, draining or not ready",
       'reconciliation is disabled on this Cluster',
       'no CloudNativePG operator instance is leading: its leader Lease has expired',
       'another PodDisruptionBudget selects the primary',
@@ -180,7 +181,7 @@ describe('cnpgPDBFact', () => {
       const f = fact(primary({ protection: 'blocking', protectionReason: reason }))
       expect(f.tone).toBe('degraded')
       expect(f.text).toBe(`primary: 0 disruptions allowed (1/1 healthy · drain may stall: ${reason})`)
-      expect(f.detail).toBe("A drain of the primary's node may wait while this holds. Resolve the reason shown before draining; relaxing this budget by hand doesn't fix it.")
+      expect(f.detail).toBe("A drain of the primary's node may wait while this holds. If the node is already cordoned for a drain, leave it cordoned and check for a ready standby on another schedulable node; otherwise, address the reason shown first. Relaxing this budget by hand doesn't fix it.")
     }
   })
   it('summarises a blocking primary budget as a drain risk, not a missing budget', () => {

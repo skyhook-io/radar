@@ -662,7 +662,7 @@ it('does not attribute predecessor plugin restores or notes to a recreated sourc
   expect(fact(copied).text).toBe('Archive restored into restored')
   expect(fact(restored).source).toContain('same archive currently configured')
   expect(fact(restored).source).toMatch(/restored Cluster created \d+[smhd] ago/)
-  expect(fact(restored).source).toContain('No validation recorded')
+  expect(fact(restored).source).toContain('No validation linked to this source')
   expect(fact(restored).source).not.toContain('2026-10-02T00:00:00Z')
   expect(fact(restored).detail).toBe('Restored Cluster created 2026-10-02T00:00:00Z · Proves one past recovery, not that current backups restore.')
   expect(fact({ ...restored, status: { readyInstances: 0 } }).text).toBe('Archive recovery declared in restored')

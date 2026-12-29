@@ -114,6 +114,7 @@ it('renders a focusable non-button info cue when disruption budget detail is pre
   expect(cue?.tagName).toBe('SPAN')
   expect(cue?.getAttribute('tabindex')).toBe('0')
   expect(cue?.getAttribute('role')).toBe('img')
+  expect(cue?.getAttribute('aria-description')).toContain("Radar can't confirm the switchover will succeed")
 
   const plainHost = document.createElement('div')
   plainHost.innerHTML = renderToStaticMarkup(<CNPGClusterHASection ha={noInstances} showCertificates={false} />)

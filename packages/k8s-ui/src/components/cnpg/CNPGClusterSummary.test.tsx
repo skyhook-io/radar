@@ -291,7 +291,7 @@ it('shows restore validation detail on hover when restoredInto renders a RefLink
         restoreValidation: {
           text: 'Archive restored into pg-restore',
           tone: 'neutral',
-          source: 'From the same archive currently configured for this Cluster · restored Cluster created 2d ago · No validation recorded',
+          source: 'From the same archive currently configured for this Cluster · restored Cluster created 2d ago · No validation linked to this source',
           detail: 'Restored Cluster created 2026-10-02T00:00:00Z · Proves one past recovery, not that current backups restore.',
           restoredInto: { namespace: 'db', name: 'pg-restore' },
         },
@@ -299,7 +299,7 @@ it('shows restore validation detail on hover when restoredInto renders a RefLink
     })
     const root = render(<CNPGClusterBackupFacts row={r} />)
     const link = [...document.body.querySelectorAll('span')].find((el) => el.textContent === 'Archive restored into pg-restore')!
-    expect(document.body.textContent).toContain('No validation recorded')
+    expect(document.body.textContent).toContain('No validation linked to this source')
     expect(document.body.textContent).not.toContain('Proves one past recovery')
     act(() => {
       link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))

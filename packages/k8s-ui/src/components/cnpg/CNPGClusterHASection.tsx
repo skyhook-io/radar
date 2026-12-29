@@ -254,7 +254,8 @@ export function CNPGClusterHASection({
                         tabIndex={0}
                         role="img"
                         aria-label="Disruption budget details"
-                        className="inline-flex cursor-help items-center self-center text-theme-text-tertiary hover:text-theme-text-secondary focus-visible:text-theme-text-primary focus-visible:outline-none"
+                        aria-description={pdbFact.detail}
+                        className="inline-flex cursor-help items-center self-center rounded-sm text-theme-text-tertiary hover:text-theme-text-secondary focus-visible:text-theme-text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                       >
                         <Info className="h-3.5 w-3.5" aria-hidden="true" />
                       </span>

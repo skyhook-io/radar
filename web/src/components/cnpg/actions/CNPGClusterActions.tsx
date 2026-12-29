@@ -264,14 +264,15 @@ function SwitchoverContext({ ha, haLoading, target }: { ha?: CNPGClusterHA; haLo
       </div>
       <div>
         <span className="text-theme-text-tertiary">Disruption budgets: </span>
-        <Tooltip content={pdb.detail}><span>{pdb.text}</span></Tooltip>
+        {pdb.text}
         {pdb.detail && (
           <Tooltip content={pdb.detail} position="top">
             <span
               tabIndex={0}
               role="img"
               aria-label="Disruption budget details"
-              className="ml-1 inline-flex cursor-help align-middle text-theme-text-tertiary hover:text-theme-text-secondary focus-visible:text-theme-text-primary focus-visible:outline-none"
+              aria-description={pdb.detail}
+              className="ml-1 inline-flex cursor-help align-middle rounded-sm text-theme-text-tertiary hover:text-theme-text-secondary focus-visible:text-theme-text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
             >
               <Info className="h-3.5 w-3.5" aria-hidden="true" />
             </span>

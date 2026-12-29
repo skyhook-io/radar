@@ -134,10 +134,9 @@ export function CNPGAttachArchiveDialog({
             )}
           </FactGrid>
           <p className="text-xs text-theme-text-secondary">
-            {reviewed.unchanged ? 'No Cluster change needed.' : 'Kubernetes accepted the server dry-run.'} This review
-            does not inspect remote bucket contents or Clusters outside Radar’s view, and the ObjectStore is rechecked
-            on save (avoid concurrent changes to the store). Confirm this path is reserved for {name} before enabling
-            archiving, then verify WAL uploads and run a base backup.
+            {reviewed.unchanged
+              ? 'No Cluster change needed. After confirming, verify WAL uploads and run a base backup.'
+              : 'Kubernetes accepted the server dry-run. The ObjectStore is rechecked on save (avoid concurrent changes to the store). After saving, verify WAL uploads and run a base backup.'}
           </p>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
