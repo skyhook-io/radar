@@ -325,10 +325,16 @@ export function getPodRestartSummary(data: any): PodRestartSummary {
 
   for (const st of allStatuses) {
     totalRestarts += st.restartCount || 0
-    // Prefer the current termination (`state.terminated`) when present because
-    // it is strictly newer than `lastState.terminated`; otherwise use `lastState`.
-    const previous = !st.state?.terminated && Boolean(st.lastState?.terminated)
-    const term = st.state?.terminated || st.lastState?.terminated
+    const curTerm = st.state?.terminated
+    const prevTerm = st.lastState?.terminated
+    // Prefer a failing current termination over an older lastState failure;
+    // when a container retried and then exited cleanly (Completed/0), keep
+    // lastState so the earlier crash exit stays surfaced and links to previous.
+    const curIsFailure = Boolean(curTerm && (curTerm.exitCode !== 0 || curTerm.reason === 'Error'))
+    const prevIsFailure = Boolean(prevTerm && (prevTerm.exitCode !== 0 || prevTerm.reason === 'Error'))
+    const usePrev = Boolean(prevTerm && !curIsFailure && (prevIsFailure || !curTerm))
+    const previous = usePrev
+    const term = usePrev ? prevTerm : (curTerm || prevTerm)
     if (term && (term.exitCode !== 0 || (st.restartCount || 0) > 0)) {
       const ms = term.finishedAt ? new Date(term.finishedAt).getTime() : 0
       if (!lastExit || ms >= latestMs) {

@@ -2206,6 +2206,7 @@ function PodLogsTab({
       {pool && substrateWorkspace !== 'unsupported' && <div className="border-b-subtle px-4 py-2"><SubstrateWorkerPodScope namespace={namespace} pool={pool} pod={name} tab="logs" /></div>}
       <div className="min-h-0 flex-1">
         <LogsViewer
+          key={resource?.metadata?.uid || `${namespace}/${name}`}
           namespace={namespace}
           podName={name}
           containers={containers}

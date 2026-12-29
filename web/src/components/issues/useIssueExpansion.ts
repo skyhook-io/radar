@@ -10,6 +10,7 @@ import {
   type PodCrashEvidenceResponse,
 } from "@skyhook-io/k8s-ui";
 import {
+  isSuppressedCrashEvidenceError,
   useIssueCorrelation,
   useIssueRowChanges,
   usePodCrashEvidence,
@@ -93,11 +94,6 @@ interface CrashEvidenceQueryLike {
   refetch: () => unknown;
 }
 
-function isNonRetryableCrashEvidenceStatus(error: unknown): boolean {
-  const status = (error as { status?: unknown } | null)?.status;
-  return status === 401 || status === 403 || status === 404 || status === 409;
-}
-
 function matchesTargetRun(
   target: IssueCrashTarget,
   entry: PodCrashEvidenceResponse["evidence"][number],
@@ -133,10 +129,7 @@ export function issueCrashEvidenceFromQuery(
   // Drop cached excerpts immediately on authorization or missing-resource
   // failures so revoked permissions or deleted pods never keep showing logs.
   if (query.error) {
-    if (
-      query.error instanceof RadarFeatureUnsupportedError ||
-      isNonRetryableCrashEvidenceStatus(query.error)
-    ) {
+    if (isSuppressedCrashEvidenceError(query.error)) {
       return undefined;
     }
     if (!query.data) {
@@ -241,16 +234,27 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
   const query = useIssueCorrelation(openIssue, openIssue !== null);
   const { data, error, isFetching, refetch, dataUpdatedAt } = query;
 
-  // Align crash-evidence target with the Issue copy rendered by the open row:
-  // use the correlation response copy only when issueExpansionFromQuery adopts
-  // it, clear on not_found, and otherwise follow live `openIssue` updates.
+  // Align crash-evidence target with the freshest copy of the open issue:
+  // adopt the 60s-cached correlation copy only when it agrees with live
+  // `openIssue`'s pod & crash identity (so a newer crash or replaced Pod in
+  // `/api/issues` is never masked by a stale correlation snapshot).
   const freshIssueForTarget = useMemo(() => {
     if (!openIssue) return null;
     if (data?.correlation_status === "not_found") return null;
     const fresh = data?.issues?.find((candidate) => candidate.id === openIssue.id);
     if (data && !fresh && !data.correlation_status) return null;
     if (fresh && (fresh.correlation || fresh.correlated_changes || fresh.no_recent_changes)) {
-      return fresh;
+      const sameRep = (fresh.representative_pod ?? "") === (openIssue.representative_pod ?? "");
+      const sameSoleMember =
+        fresh.members?.length === 1 && openIssue.members?.length === 1
+          ? fresh.members[0].name === openIssue.members[0].name
+          : true;
+      const sameContainer = (fresh.restart_loop?.container ?? "") === (openIssue.restart_loop?.container ?? "");
+      const sameFinish = (fresh.restart_loop?.last_finished_at ?? "") === (openIssue.restart_loop?.last_finished_at ?? "");
+      const sameRestart = (fresh.restart_loop?.restart_count ?? fresh.restart_count ?? 0) === (openIssue.restart_loop?.restart_count ?? openIssue.restart_count ?? 0);
+      if (sameRep && sameSoleMember && sameContainer && sameFinish && sameRestart) {
+        return fresh;
+      }
     }
     return openIssue;
   }, [openIssue, data]);
@@ -270,30 +274,39 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
     Boolean(crashTarget) &&
     nsCaps.canViewLogs &&
     !nsCaps.logsUnknown;
-  const isJobIssue = freshIssueForTarget?.kind === "Job";
+  const mayTransitionToPrevious = Boolean(
+    freshIssueForTarget?.restart_loop || freshIssueForTarget?.reason === "CrashLoopBackOff",
+  );
+  const transientPollWindowRef = useRef<{ fingerprint: string; startedAt: number } | null>(null);
   const shouldPollIssueCrashEvidence = useCallback(
     (resp: PodCrashEvidenceResponse | undefined) => {
-      if (!resp || !crashTarget || isJobIssue) return false;
+      if (!resp || !crashTarget) return false;
       const entry = crashTarget.preferredContainer
         ? resp.evidence.find((e) => e.container === crashTarget.preferredContainer)
         : resp.evidence.length === 1 && !resp.truncated
           ? resp.evidence[0]
           : undefined;
       if (!entry) return false;
-      // Poll briefly while a non-Job crashloop holds a transient `current`
-      // (just-terminated before backoff/restart) or `unavailable` entry so the
-      // row flips cleanly to `previous` once the next attempt begins.
-      return entry.logSource === "current" || entry.status === "unavailable";
+      const transientCurrent = entry.logSource === "current" && mayTransitionToPrevious;
+      const transientUnavailable = entry.status === "unavailable";
+      if (!transientCurrent && !transientUnavailable) return false;
+      // Bound transient polling to 60s per crash target so permanently
+      // unavailable pods (e.g. StartError or deleted spot nodes) never poll forever.
+      const now = Date.now();
+      if (!transientPollWindowRef.current || transientPollWindowRef.current.fingerprint !== crashTarget.fingerprint) {
+        transientPollWindowRef.current = { fingerprint: crashTarget.fingerprint, startedAt: now };
+      }
+      return now - transientPollWindowRef.current.startedAt < 60_000;
     },
-    [crashTarget, isJobIssue],
+    [crashTarget, mayTransitionToPrevious],
   );
   const crashQuery = usePodCrashEvidence(
     crashTarget?.namespace ?? "",
     crashTarget?.podName ?? "",
     crashTarget?.fingerprint ?? "",
     crashEnabled,
-    crashEnabled && !isJobIssue ? 15_000 : undefined,
-    crashEnabled && !isJobIssue ? shouldPollIssueCrashEvidence : undefined,
+    crashEnabled ? 15_000 : undefined,
+    crashEnabled ? shouldPollIssueCrashEvidence : undefined,
   );
   // If a cached `current` entry becomes obsolete because restartCount advanced
   // (Terminated(N) -> Running(N+1) with unchanged last_finished_at), refetch

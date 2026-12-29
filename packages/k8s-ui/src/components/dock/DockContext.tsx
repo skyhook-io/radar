@@ -130,7 +130,7 @@ export function DockProvider({ children, connectionId }: { children: ReactNode; 
         // `showPrevious` state — leaving live/stopped streams and custom ranges
         // untouched while still exiting Previous mode if the user is in it.
         const nextRequest = tabData.logRequest ?? {
-          container: tabData.containerName || existingTab.containerName || existingTab.containers?.[0] || '',
+          container: tabData.containerName || existingTab.containerName || '',
           previous: false,
           onlyIfPrevious: true,
           nonce: ++logRequestNonce,

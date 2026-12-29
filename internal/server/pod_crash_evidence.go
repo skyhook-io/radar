@@ -588,11 +588,11 @@ func isPodNotFoundError(err error) bool {
 	}
 	var statusErr apierrors.APIStatus
 	if errors.As(err, &statusErr) {
-		if details := statusErr.Status().Details; details != nil && details.Kind != "" {
-			return strings.EqualFold(details.Kind, "pods")
+		if details := statusErr.Status().Details; details != nil && strings.EqualFold(details.Kind, "pods") {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func validateCrashRunIdentity(cs corev1.ContainerStatus, logSource string, want crashRunIdentity) (string, bool) {

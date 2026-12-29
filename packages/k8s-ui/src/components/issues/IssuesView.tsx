@@ -1037,8 +1037,13 @@ function IssueCrashEvidenceSection({
   const heading = crashSelectionHeading(entry.logLineSelection, neutral);
   const run = crashRunLabel(entry.logSource);
   const isWorkloadRollup = issue.kind !== 'Pod' || issue.name !== podName;
-  const isInit = initContainers?.includes(entry.container) ?? false;
-  const containerLabel = isInit ? `init container ${entry.container}` : `container ${entry.container}`;
+  const isSidecar = Boolean(issue.restart_loop?.sidecar && issue.restart_loop.container === entry.container);
+  const isInit = !isSidecar && (initContainers?.includes(entry.container) ?? false);
+  const containerLabel = isSidecar
+    ? `sidecar container ${entry.container}`
+    : isInit
+      ? `init container ${entry.container}`
+      : `container ${entry.container}`;
   const exitLabel = entry.exitCode !== undefined ? ` · exit ${entry.exitCode}` : '';
   const attribution = isWorkloadRollup
     ? `· from ${podName} · ${containerLabel} (${run}${exitLabel})`

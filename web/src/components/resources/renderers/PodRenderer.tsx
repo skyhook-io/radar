@@ -15,7 +15,7 @@ import { useNavigate } from 'react-router-dom'
 import { useOpenTerminal, useOpenLogs } from '../../dock'
 import { useCapabilitiesContext, useNamespacedCapabilities } from '../../../contexts/CapabilitiesContext'
 import { useIsFeatureDisabled } from '../../../context/NavCustomization'
-import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, usePodCrashEvidence, usePodEnvironment, usePodMetrics, useNodeFaults, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useRadarFeature, useResourceEvents, useResources, useRevealPodEnvironment } from '../../../api/client'
+import { getVisibleLiveMetrics, isLiveMetricsUnavailable, isSuppressedCrashEvidenceError, shouldFetchLiveMetrics, usePodCrashEvidence, usePodEnvironment, usePodMetrics, useNodeFaults, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useRadarFeature, useResourceEvents, useResources, useRevealPodEnvironment } from '../../../api/client'
 import { toSecretsStoreRead } from '../../../api/secretsStore'
 import {
   SECRETS_STORE_GROUP, SECRET_PROVIDER_CLASSES, SECRET_PROVIDER_CLASS_POD_STATUSES, getSecretsStoreVolumes,
@@ -124,9 +124,7 @@ export function PodRenderer({
     isRecoveringCrash ? 60_000 : undefined,
     isRecoveringCrash ? shouldPollCrashEvidence : undefined,
   )
-  const crashEvidenceStatus = (crashEvidenceQuery.error as { status?: unknown } | null)?.status
-  const crashEvidenceRevokedOrMissing =
-    crashEvidenceStatus === 401 || crashEvidenceStatus === 403 || crashEvidenceStatus === 404 || crashEvidenceStatus === 409
+  const crashEvidenceRevokedOrMissing = isSuppressedCrashEvidenceError(crashEvidenceQuery.error)
   const visibleCrashEvidence =
     crashEvidenceEnabled && !crashEvidenceRevokedOrMissing ? crashEvidenceQuery.data : undefined
   const visibleCrashEvidenceError =
