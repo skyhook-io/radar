@@ -100,3 +100,34 @@ func MatchesTemplateImage(podImage, podDigest, templateImage string) bool {
 	}
 	return NormalizeImageRef(pod) == NormalizeImageRef(tmpl)
 }
+
+// SatisfiesImage reports whether a declared image reference names the expected
+// image. An expected digest must be declared in the same repository, whatever
+// the tags say; an expected tag must be declared, whatever digest is pinned
+// beside it.
+func SatisfiesImage(declared, expected string) bool {
+	declaredRepo, declaredTag, declaredDigest := splitImageRef(declared)
+	expectedRepo, expectedTag, expectedDigest := splitImageRef(expected)
+	if expectedRepo == "" || declaredRepo != expectedRepo {
+		return false
+	}
+	if expectedDigest != "" {
+		return declaredDigest == expectedDigest
+	}
+	return declaredTag == expectedTag
+}
+
+// SameRepository reports whether two image references name one repository.
+func SameRepository(a, b string) bool {
+	repoA, _, _ := splitImageRef(a)
+	repoB, _, _ := splitImageRef(b)
+	return repoA != "" && repoA == repoB
+}
+
+func splitImageRef(ref string) (repo, tag, digest string) {
+	repo, digest, _ = strings.Cut(NormalizeImageRef(ref), "@")
+	if colon := strings.LastIndex(repo, ":"); colon > strings.LastIndex(repo, "/") {
+		repo, tag = repo[:colon], repo[colon+1:]
+	}
+	return repo, tag, digest
+}
