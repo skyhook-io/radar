@@ -9,6 +9,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/skyhook-io/radar/pkg/ownership"
+	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/relations"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 func metalLBPool(namespace, name string) runtime.Object {
@@ -100,5 +103,54 @@ func TestMetalLBLinksFollowTheCallersAccess(t *testing.T) {
 	rel, coverage = longhornAnswer(t, s, adv, projectionAccess{denied: []string{"BGPPeer"}})
 	if !slices.Equal(rel.Dependencies, []ResourceRef{refOf(projectionRef(pool))}) || !coverage["metalLBAdvertisements"].Narrowed {
 		t.Errorf("dependencies = %+v, coverage = %+v; want the pool only, narrowed", rel.Dependencies, coverage)
+	}
+}
+
+// A context lists the links as dependencies and dependents, so what couldn't
+// be read or shown must mark those fields, or a partial list reads as whole.
+func TestMetalLBContextMarksIncompleteFields(t *testing.T) {
+	pool := metalLBPool("metallb-system", "edge")
+	web, other := metalLBService("shop", "web", allocatedFrom, "edge", nil), metalLBService("team", "api", allocatedFrom, "edge", nil)
+	plain := metalLBService("shop", "plain", "", "", nil)
+	whole := newProjectionSession(t, pool, web, other, plain)
+	serviceKind := resourceid.GroupKind{Kind: "Service"}
+	poolsPending := inventoryGapSession{whole, relations.KindMetalLBPool, readreason.KindSyncPending}
+	servicesPending := inventoryGapSession{whole, serviceKind, readreason.KindSyncPending}
+	all := ownership.Unrestricted()
+
+	for name, tc := range map[string]struct {
+		session  relations.Session
+		access   ownership.Access
+		subject  runtime.Object
+		field    string
+		reason   readreason.Code
+		narrowed bool
+	}{
+		"Service, everything read":         {session: whole, access: all, subject: web, field: "Dependencies"},
+		"pool, everything read":            {session: whole, access: all, subject: pool, field: "Dependents"},
+		"Service without MetalLB":          {session: poolsPending, access: all, subject: plain, field: "Dependencies"},
+		"Service, pools not loaded":        {session: poolsPending, access: all, subject: web, field: "Dependencies", reason: readreason.KindSyncPending},
+		"pool, pools not loaded":           {session: poolsPending, access: all, subject: pool, field: "Dependents", reason: readreason.KindSyncPending},
+		"pool, Services not loaded":        {session: servicesPending, access: all, subject: pool, field: "Dependents", reason: readreason.KindSyncPending},
+		"Service, pool hidden":             {session: whole, access: projectionAccess{namespaces: []string{"shop"}}, subject: web, field: "Dependencies", narrowed: true},
+		"Service, pool access unknown":     {session: whole, access: undecidedKinds{"IPAddressPool"}, subject: web, field: "Dependencies", reason: readreason.UserPermissionCheckFailed},
+		"pool, some Services hidden":       {session: whole, access: projectionAccess{namespaces: []string{"shop", "metallb-system"}}, subject: pool, field: "Dependents", narrowed: true},
+		"pool, every Service hidden":       {session: whole, access: projectionAccess{denied: []string{"Service"}}, subject: pool, field: "Dependents", narrowed: true},
+		"pool, access to Services unknown": {session: whole, access: undecidedKinds{"Service"}, subject: pool, field: "Dependents", reason: readreason.UserPermissionCheckFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ref := projectionRef(tc.subject)
+			_, extras := RelationsContextAnswer(tc.session, tc.access, all, ownership.NewView(tc.session, tc.access), ref, tc.subject, nil, nil)
+			c := extras.Fields[tc.field]
+			if c.Narrowed != tc.narrowed {
+				t.Errorf("%s narrowed = %v, want %v", tc.field, c.Narrowed, tc.narrowed)
+			}
+			if marked := slices.ContainsFunc(c.NotChecked, func(g ownership.Gap) bool { return g.Reason == tc.reason }); tc.reason != "" && !marked || tc.reason == "" && len(c.NotChecked) > 0 {
+				t.Errorf("%s gaps = %+v, want reason %q", tc.field, c.NotChecked, tc.reason)
+			}
+			if !AnswerFields(ref.GroupKind())[tc.field] {
+				t.Errorf("AnswerFields(%v) lacks %s, so a context drops its marks", ref.GroupKind(), tc.field)
+			}
+		})
 	}
 }
