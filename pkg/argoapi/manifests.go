@@ -9,7 +9,10 @@ import (
 )
 
 // ApplicationGeneration identifies the Application whose current source configuration
-// GetManifests will render. The caller checks it before and after both renders.
+// GetManifests will render.
+//
+// Deprecated: Use ApplicationRenderIdentity instead, which avoids false conflicts
+// when routine Argo CD status writes bump metadata.generation.
 func (c *Client) ApplicationGeneration(ctx context.Context, q ApplicationQuery) (string, int64, error) {
 	if q.AppName == "" {
 		return "", 0, errors.New("argoapi: ApplicationGeneration requires AppName")

@@ -326,6 +326,9 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 			t.Fatal(err)
 		}
 		entry := response.Sveltos["parent"]
+		if strings.Contains(rec.Body.String(), `"targets":`) != (req.URL.Query().Get("targets") == "1") {
+			t.Fatal(rec.Body.String())
+		}
 		if entry.Worst != worst || entry.Reason != reason || entry.Counts[want] != 1 || entry.Counts["Pending"] != 1 || len(entry.Counts) != 2 {
 			t.Fatal(rec.Body.String())
 		}
@@ -361,6 +364,9 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 		t.Fatalf("picker narrowed delivery: %+v", rows)
 	}
 	checkList(both, "Failed", "Failed", "private error")
+	opt := both.Clone(both.Context())
+	opt.URL.RawQuery = "include=summary&targets=1"
+	checkList(opt, "Failed", "Failed", "private error")
 	t.Run("report permission by namespace", func(t *testing.T) {
 		dry := page.DeepCopy()
 		dry.Object["spec"] = map[string]any{"syncMode": "DryRun"}

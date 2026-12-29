@@ -4,6 +4,11 @@ Shared, source-distributed Kubernetes UI components used by Radar.
 
 ## Sveltos resource details
 
+A fleet host can pass delivered workload health as the third argument to
+`normalizeSveltosProfile`. It sets `GitOpsRow.workloadHealth` (status, cluster and
+workload counts, optional worst workload with its destination href) and the
+Health filter value. Omit it for single-cluster lists.
+
 Pass `ResourceWithRelationships.sveltos` through the optional `sveltos` prop on
 `WorkloadView` or `ResourceRendererDispatch` and as the third argument to
 `getResourceStatus` for Sveltos profile, summary and registration details.

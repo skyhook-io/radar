@@ -17,6 +17,44 @@ const profile = {
 }
 
 describe('Sveltos delivery', () => {
+  it('shows fleet health in the table and tiles and opens the workload separately', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const open = vi.fn()
+    const render = async (health?: Parameters<typeof normalizeSveltosProfile>[2]) => {
+      const row = normalizeSveltosProfile(profile, undefined, health)
+      await act(() => root.render(createElement(GitOpsTableView, {
+        rows: [row], counts: { profiles: 1 }, onRowClick: open, rowHrefFor: () => '/profile',
+      })))
+      return host.querySelector('table')!
+    }
+    try {
+      expect((await render()).querySelector('thead')?.textContent).not.toContain('Health')
+      const complete = { clusters: 5, checked: 5, impaired: 0 }
+      expect((await render({ ...complete, status: 'Healthy' })).textContent).toContain('Healthy')
+      expect((await render({ ...complete, status: 'Progressing' })).textContent).toContain('Progressing')
+      const partial = await render({ ...complete, checked: 3, status: 'Unknown' })
+      expect(partial.textContent).toContain('Healthy on 3 of 5 clusters')
+      expect(partial.querySelector('.badge')?.textContent).not.toBe('Healthy')
+      await render({
+        ...complete, status: 'Degraded', impaired: 3,
+        worst: { clusterName: 'gke_project_us-central1_east', name: 'web', reason: 'ImagePullBackOff', href: '/workload' },
+      })
+      const link = host.querySelector<HTMLAnchorElement>('a[href="/workload"]')!
+      expect(link.textContent).toBe('east · web · ImagePullBackOff +2 more')
+      expect(link.closest('td')?.textContent).toContain('Degraded')
+      link.addEventListener('click', event => event.preventDefault())
+      link.click()
+      expect(open).not.toHaveBeenCalled()
+      await act(() => host.querySelector('.lucide-layout-grid')!.closest('button')!.click())
+      expect(host.querySelector('a[href="/profile"]')?.textContent).toContain('Degradedeast · web · ImagePullBackOff +2 more')
+    } finally {
+      await act(() => root.unmount())
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('keeps expressions in the source tooltip and credentials out of both lines', () => {
     const chart = { chartVersion: '{{ .Version }}', chartName: 'app', repositoryURL: 'https://{{ .Host }}/charts' }
     const row = normalizeSveltosProfile({ ...profile, spec: { helmCharts: [chart] } })

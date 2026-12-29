@@ -925,10 +925,9 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
         if (!target) return
         if (target.kind === 'open-resource') {
           const targetKey = gitOpsInsightResourceKey(target.ref)
-          const changeMatch = (insightsQ.data?.changes ?? []).find((c) => gitOpsInsightResourceKey(c.ref) === targetKey)
           const treeMatch = tree?.nodes?.find((n) => gitOpsInsightResourceKey(n.ref) === targetKey)
-          const confirmedAbsent = !!(changeMatch?.missing || changeMatch?.hasLive === false || treeMatch?.missing || treeMatch?.health === 'Missing')
-          const confirmedLive = !confirmedAbsent && (!!changeMatch?.hasLive || !!treeMatch)
+          const confirmedAbsent = !!(treeMatch?.missing || treeMatch?.health === 'Missing')
+          const confirmedLive = !confirmedAbsent && !!treeMatch
           if (issue.reason === 'SyncWaveBlocked') {
             if (confirmedLive) {
               openResourceFromTree(target.ref)

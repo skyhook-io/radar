@@ -429,8 +429,11 @@ function isGenericArgoOpFailure(issue: GitOpsIssue): boolean {
   return GENERIC_ARGO_OP_FAILURE_RE.test((issue.message || '').trim())
 }
 
+const GENERIC_WAVE_BLOCKER_REASONS = new Set(['Degraded', 'Missing', 'Error', 'Failed', 'Unhealthy'])
+
 export function GitOpsIssuesBand({
   issues,
+  plan,
   syncWindow,
   onSelectIssue,
   onRemediate,
@@ -438,6 +441,7 @@ export function GitOpsIssuesBand({
   terminating,
 }: {
   issues?: GitOpsIssue[] | null
+  plan?: GitOpsPlanItem[] | null
   syncWindow?: GitOpsSyncWindowSummary | null
   onSelectIssue?: (issue: GitOpsIssue) => void
   onRemediate?: (remediation: GitOpsRemediation) => void
@@ -471,9 +475,30 @@ export function GitOpsIssuesBand({
         rawMessage: rawOperationFailure!.rawMessage || rawOperationFailure!.message,
       }
     : rawOperationFailure
-  const rawOthers = foldWaveIntoFailureCard
+  const waveBlockerKeys = waveBlocked?.refs?.length
+    ? new Set(waveBlocked.refs.map(gitOpsInsightResourceKey))
+    : null
+  const blockedPlanKeys = waveBlocked && plan?.length
+    ? new Set(plan.filter((item) => item.blockedBy && item.blockedBy.length > 0).map((item) => gitOpsInsightResourceKey(item.ref)))
+    : null
+  const rawOthers = (foldWaveIntoFailureCard
     ? afterOpFailure.filter((i) => i !== waveBlocked)
     : afterOpFailure
+  ).filter((i) => {
+    // When SyncWaveBlocked already names the failed blocker and waiting waves,
+    // hide generic derivative per-resource symptoms (Degraded/Missing with no
+    // independent cause or remediation) for those exact refs so operators don't
+    // see a redundant "Degraded Job … / +N more" red band underneath, while
+    // preserving distinct diagnoses like ImagePullBackOff or CrashLoopBackOff.
+    // Filtered in the UI (post-RBAC) so restricted callers who don't receive
+    // SyncWaveBlocked still see any per-resource issues they can read.
+    if (!waveBlocked || i.scope !== 'resource' || i.refs?.length !== 1) return true
+    if (i.cause || i.remediation) return true
+    const key = gitOpsInsightResourceKey(i.refs[0]!)
+    if (GENERIC_WAVE_BLOCKER_REASONS.has(i.reason) && waveBlockerKeys?.has(key)) return false
+    if (i.reason === 'Missing' && blockedPlanKeys?.has(key)) return false
+    return true
+  })
   // Promote SyncWaveBlocked ahead of per-resource symptom issues (Degraded/Missing)
   // so wave causality stays visible instead of hiding behind "+N more", without
   // displacing independent application/operation conditions (e.g. InvalidSpecError).
@@ -2230,7 +2255,7 @@ export function GitOpsActivityInsightView({ insight, error, onRetry, onRollback,
   const isArgoTool = tool === 'argocd'
   const supportsRootEvents = tool === 'argocd' || tool === 'fluxcd'
   const nonEventFilterLabel = tool === 'argocd' ? 'Syncs' : 'History'
-  const rootEventsStatus = insight.summary?.rootEventsStatus ?? (insight.summary?.rootEventsPending ? 'pending' : undefined)
+  const rootEventsStatus = insight.summary?.rootEventsStatus
   const rootKindLabel = insight.summary?.kind || 'resource'
   const rootNamespace = insight.summary?.namespace
   const canRollback = !!insight.capabilities?.rollback && !!onRollback
@@ -2239,13 +2264,16 @@ export function GitOpsActivityInsightView({ insight, error, onRetry, onRollback,
   // immediately. Argo's own Web UI disables the button in this state. Detect
   // by autoSyncMode prefix so "Auto · prune", "Auto · self-heal", etc. all match.
   const autoSyncBlocksRollback = (insight.summary?.autoSyncMode ?? '').toLowerCase().startsWith('auto')
+  const eventsNotReadable = rootEventsStatus === 'denied' || rootEventsStatus === 'unavailable'
   const emptyLabel = rootEventsStatus === 'pending' && activeFilter !== 'syncs'
     ? 'Loading Kubernetes events…'
     : activeFilter === 'events'
       ? 'No recent Kubernetes events.'
-      : supportsRootEvents
-        ? 'No recorded activity yet.'
-        : 'No deployments yet.'
+      : eventsNotReadable
+        ? (isArgoTool && insight.summary?.kind === 'Application' ? 'No sync history recorded yet.' : 'No recorded history yet.')
+        : supportsRootEvents
+          ? 'No recorded activity yet.'
+          : 'No deployments yet.'
   const showEventsCoverageNote = activeFilter !== 'syncs' && !!rootEventsStatus && rootEventsStatus !== 'ok' && !(visibleItems.length === 0 && rootEventsStatus === 'pending')
   const showEventsScopeFooter = supportsRootEvents && activeFilter !== 'syncs' && (!rootEventsStatus || rootEventsStatus === 'ok') && (rootEventsStatus === 'ok' || eventCount > 0) && (insight.summary?.rootEventsTruncated || eventCount > 0 || allItems.length > 0)
   const hasManagedResourceEvents = tool === 'argocd' && !insight.summary?.remoteDestination
@@ -2274,7 +2302,6 @@ export function GitOpsActivityInsightView({ insight, error, onRetry, onRollback,
         : isArgoTool && !!renderHistoryDiff && !!insight.capabilities?.argoDiffAvailable && distinctHistoryRevs >= 2
           ? 'Inline Compare is available for in-cluster single-source Git apps with at least two revisions using matching source settings.'
           : undefined
-  const appIdentityKey = `${insight.summary.tool}/${insight.summary.kind}/${insight.summary.namespace}/${insight.summary.name}`
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
       {/* Activity is the only section here. The current operation surfaces as
@@ -2355,7 +2382,7 @@ export function GitOpsActivityInsightView({ insight, error, onRetry, onRollback,
         )}
         {compareUnavailableReason && <p className="border-b border-theme-border px-4 py-2 text-xs text-theme-text-tertiary">{compareUnavailableReason}</p>}
         <HistoryRows
-          key={appIdentityKey}
+          key={appKey}
           items={visibleItems}
           emptyLabel={emptyLabel}
           hideEventTag={activeFilter === 'events'}

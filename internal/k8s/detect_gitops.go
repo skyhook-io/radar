@@ -120,15 +120,6 @@ func (t *argoDriftTracker) confirmStuckLoop(uid types.UID) {
 	}
 }
 
-func (t *argoDriftTracker) isStuckLoopConfirmed(uid types.UID) bool {
-	if t == nil || uid == "" {
-		return false
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.entries[uid].stuckLoopConfirmed
-}
-
 func (t *argoDriftTracker) driftState(uid types.UID) (time.Time, bool) {
 	if t == nil || uid == "" {
 		return time.Time{}, false
@@ -265,13 +256,6 @@ func gitopsProblem(now time.Time, kind, group, ns, name, severity, reason, messa
 	}
 }
 
-// detectArgoAppProblems skips running operations (health is still converging)
-// and non-failed suspended apps (intentionally paused). Manual apps legitimately
-// sit OutOfSync until an operator syncs them, so drift alone has a 24-hour gate.
-// Failed operations with a message suppress only their parallel failed-attempt
-// condition. Independent errors and resource warnings retain their own rows;
-// Degraded health retains Argo's health message alongside error conditions.
-// The latest rollback outcome is independent of the current health/drift row.
 type argoGlobalProjectsEntry struct {
 	rules   []gitops.ArgoGlobalProjectRule
 	unknown bool
@@ -320,12 +304,15 @@ func loadArgoGlobalProjectsByNamespace(cache *ResourceCache, apps []*unstructure
 	return out
 }
 
+// detectArgoAppProblems skips running operations (health is still converging)
+// and non-failed suspended apps (intentionally paused). Manual apps legitimately
+// sit OutOfSync until an operator syncs them, so drift alone has a 24-hour gate.
+// Failed operations with a message suppress only their parallel failed-attempt
+// condition. Independent errors and resource warnings retain their own rows;
+// Degraded health retains Argo's health message alongside error conditions.
+// The latest rollback outcome is independent of the current health/drift row.
 func detectArgoAppProblems(apps []*unstructured.Unstructured, tracker *argoDriftTracker, now time.Time) []Detection {
 	return detectArgoAppProblemsWithProjectsAndGlobals(apps, nil, nil, tracker, now)
-}
-
-func detectArgoAppProblemsWithProjects(apps []*unstructured.Unstructured, appProjects map[string]*unstructured.Unstructured, tracker *argoDriftTracker, now time.Time) []Detection {
-	return detectArgoAppProblemsWithProjectsAndGlobals(apps, appProjects, nil, tracker, now)
 }
 
 func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructured, appProjects map[string]*unstructured.Unstructured, globalProjectsByNS map[string]argoGlobalProjectsEntry, tracker *argoDriftTracker, now time.Time) []Detection {
@@ -526,7 +513,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 		// preventing hidden global-project errors (e.g. a malformed inherited
 		// window on a Synced app) from surfacing a phantom degraded warning to
 		// callers denied argocd-cm access.
-		emitSyncWin := func(eligible func(*gitops.SyncWindowStatus) bool, postApplyDrift bool) {
+		emitSyncWin := func(eligible func(*gitops.SyncWindowStatus) bool) {
 			if syncWin == nil || !eligible(syncWin) {
 				return
 			}
@@ -534,7 +521,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 			if localSyncWin != nil && eligible(localSyncWin) {
 				localForDegraded = localSyncWin
 			}
-			out = append(out, argoSyncWindowDetection(now, app, syncWin, localForDegraded, syncWinReads, postApplyDrift))
+			out = append(out, argoSyncWindowDetection(now, app, syncWin, localForDegraded, syncWinReads, false))
 		}
 		opFailedEligible := func(w *gitops.SyncWindowStatus) bool {
 			return w.InvalidWindowError != "" || !w.ManualAllowed || automated
@@ -551,11 +538,11 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 		// active blocking sync window alongside OperationFailed (gated on
 		// AppProject RBAC) so cluster Issues agrees with the detail page.
 		if operationFailed {
-			emitSyncWin(opFailedEligible, false)
+			emitSyncWin(opFailedEligible)
 			continue
 		}
 		if strings.EqualFold(health, "Progressing") {
-			emitSyncWin(healthBranchEligible, false)
+			emitSyncWin(healthBranchEligible)
 			continue
 		}
 		if strings.EqualFold(health, "Degraded") {
@@ -563,12 +550,12 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 				"HealthDegraded", orMsg("Application health is Degraded (managed resources are unhealthy)"), createdAt)
 			dd.Action = "Open the resource tree and inspect the unhealthy managed resource(s)."
 			out = append(out, dd)
-			emitSyncWin(healthBranchEligible, false)
+			emitSyncWin(healthBranchEligible)
 			continue
 		}
 
 		if hasCondition {
-			emitSyncWin(healthBranchEligible, false)
+			emitSyncWin(healthBranchEligible)
 			continue
 		}
 
@@ -577,13 +564,35 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 			// declared state isn't running at all.
 			dd := gitopsProblem(now, "Application", argoGroup, ns, name, "critical",
 				"HealthMissing", orMsg("auto-synced Application's managed resources are missing from the cluster"), createdAt)
-			dd.Action = "Sync the Application to recreate its managed resources."
+			baselineAction := "Sync the Application to recreate its managed resources."
+			dd.Action = baselineAction
 			if hazard := argoSyncHazardAction(app); hazard != "" {
 				dd.Action = hazard
 				dd.Hazard = hazard
+			} else if syncWin != nil && healthBranchEligible(syncWin) {
+				dd.Action = argoHealthMissingWindowAction(app, syncWin)
+				dd.RequiredReads = syncWinReads
+				baselineDegraded := &issuesapi.DegradedFinding{
+					Message:          dd.Message,
+					Cause:            dd.Cause,
+					Action:           baselineAction,
+					KeepSubjectOnset: true,
+				}
+				if localSyncWin != nil && healthBranchEligible(localSyncWin) && len(syncWinReads) > 1 {
+					dd.Degraded = &issuesapi.DegradedFinding{
+						Message:          dd.Message,
+						Cause:            dd.Cause,
+						Action:           argoHealthMissingWindowAction(app, localSyncWin),
+						RequiredReads:    []issuesapi.EvidenceRead{syncWinReads[0]},
+						KeepSubjectOnset: true,
+						Degraded:         baselineDegraded,
+					}
+				} else {
+					dd.Degraded = baselineDegraded
+				}
 			}
 			out = append(out, dd)
-			emitSyncWin(healthBranchEligible, false)
+			emitSyncWin(healthBranchEligible)
 			continue
 		}
 
@@ -620,8 +629,9 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 				// for >= argoStuckDriftMinDuration before the scheduled freeze
 				// began, preserve the critical StuckDriftLoop and emit
 				// SyncWindowBlocked alongside as context.
+				_, confirmed := tracker.driftState(app.GetUID())
 				establishedBeforeWindow := isStuckLoop && gitops.ArgoStuckLoopEstablishedBeforeWindow(
-					tracker.isStuckLoopConfirmed(app.GetUID()),
+					confirmed,
 					outOfSyncAt,
 					now,
 					argoStuckDriftMinDuration,
@@ -663,7 +673,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 		} else {
 			// Emit SyncWindowBlocked for malformed matching windows (even on Synced
 			// or manual apps) and for OutOfSync manual apps blocked by a full deny.
-			emitSyncWin(idleBranchEligible, false)
+			emitSyncWin(idleBranchEligible)
 		}
 		// Drift with auto-sync off can be intentional, so warn only after the
 		// existing grace period rather than during review or orchestration.
@@ -700,6 +710,25 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 	return out
 }
 
+func argoHealthMissingWindowAction(app *unstructured.Unstructured, win *gitops.SyncWindowStatus) string {
+	if win.InvalidWindowError != "" {
+		return "Fix the invalid AppProject sync window first so Argo CD can recreate the missing resources."
+	}
+	selfHeal, _, _ := unstructured.NestedBool(app.Object, "spec", "syncPolicy", "automated", "selfHeal")
+	dryRunOp, _, _ := unstructured.NestedBool(app.Object, "status", "operationState", "operation", "sync", "dryRun")
+	needsManualRecreate := !selfHeal && !dryRunOp && gitops.ArgoAppliedCurrentComparison(app)
+	if !win.ManualAllowed {
+		if needsManualRecreate {
+			return "Syncing is blocked by an active sync window, and self-heal is off. Wait for the window to open (or ask a project admin to allow syncing), then trigger a manual sync to recreate the missing resources."
+		}
+		return "Syncing is blocked by an active sync window. Wait for the window to open, or ask a project admin to allow syncing so the missing resources can be recreated."
+	}
+	if needsManualRecreate {
+		return "Self-heal is off, so Argo CD won't recreate these resources automatically when the window opens. Trigger a manual sync to recreate them."
+	}
+	return "Auto-sync is paused by an active sync window. Trigger a manual sync to recreate the missing resources now, or wait for the window to open."
+}
+
 func formatArgoSyncWindowDetectionCopy(app *unstructured.Unstructured, win *gitops.SyncWindowStatus, postApplyDrift bool) (msg, cause, action string) {
 	proj := strings.TrimSpace(win.Project)
 	if proj == "" {
@@ -719,28 +748,9 @@ func formatArgoSyncWindowDetectionCopy(app *unstructured.Unstructured, win *gito
 		action = fmt.Sprintf("Fix the malformed spec.syncWindows entry on AppProject %q so Argo CD can resume syncing.", errProj)
 		return msg, cause, action
 	}
-	manualBlocked := !win.ManualAllowed
-	ownerLabel := fmt.Sprintf("AppProject %q", proj)
-	if len(win.BlockingProjects) == 1 && win.BlockingProjects[0] != proj {
-		ownerLabel = fmt.Sprintf("global AppProject %q (inherited by %q)", win.BlockingProjects[0], proj)
-	} else if len(win.BlockingProjects) > 1 {
-		ownerLabel = fmt.Sprintf("AppProjects (%s)", strings.Join(win.BlockingProjects, ", "))
-	}
-	nextTimestamp := ""
-	if !win.NextChange.IsZero() {
-		nextTimestamp = win.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
-	}
-	if manualBlocked {
-		switch {
-		case nextTimestamp == "":
-			msg = fmt.Sprintf("Syncs are blocked by %s sync window.", ownerLabel)
-		case win.NextAutoAllowed:
-			msg = fmt.Sprintf("Syncs are blocked by %s sync window until %s.", ownerLabel, nextTimestamp)
-		case win.NextManualAllowed:
-			msg = fmt.Sprintf("Syncs are blocked by %s sync window (manual sync opens at %s).", ownerLabel, nextTimestamp)
-		default:
-			msg = fmt.Sprintf("Syncs are blocked by %s sync window (window changes at %s).", ownerLabel, nextTimestamp)
-		}
+	ownerLabel := gitopsinsights.FormatArgoSyncWindowOwnerLabel(*win)
+	msg = gitopsinsights.FormatArgoSyncWindowHeadline(*win)
+	if !win.ManualAllowed {
 		target := "AppProject spec.syncWindows"
 		if len(win.BlockingProjects) == 1 && win.BlockingProjects[0] != proj {
 			target = fmt.Sprintf("global AppProject %q spec.syncWindows", win.BlockingProjects[0])
@@ -749,16 +759,6 @@ func formatArgoSyncWindowDetectionCopy(app *unstructured.Unstructured, win *gito
 		}
 		action = fmt.Sprintf("Wait for the sync window to open, or ask a project admin to update %s.", target)
 	} else {
-		switch {
-		case nextTimestamp == "":
-			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window; manual sync is allowed.", ownerLabel)
-		case win.NextAutoAllowed:
-			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window until %s; manual sync is allowed.", ownerLabel, nextTimestamp)
-		case !win.NextManualAllowed:
-			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window; manual sync is allowed until %s.", ownerLabel, nextTimestamp)
-		default:
-			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window (window changes at %s); manual sync is allowed.", ownerLabel, nextTimestamp)
-		}
 		action = "Wait for the sync window to open, or trigger a manual sync if an immediate rollout is needed."
 	}
 	if len(win.Descriptions) > 0 {

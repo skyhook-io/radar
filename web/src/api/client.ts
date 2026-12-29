@@ -3239,7 +3239,7 @@ export function gitopsInsightsRefetchInterval(
     summary?: Partial<
       Pick<
         GitOpsInsight["summary"],
-        "operationPhase" | "resourceHealthApiPending" | "resourceHealthApiRetrying" | "rootEventsPending"
+        "operationPhase" | "resourceHealthApiPending" | "resourceHealthApiRetrying" | "rootEventsStatus"
       >
     >;
     capabilities?: Pick<NonNullable<GitOpsInsight["capabilities"]>, "argoConnecting" | "argoRetrying">;
@@ -3252,7 +3252,7 @@ export function gitopsInsightsRefetchInterval(
     wanted = INSIGHTS_RUNNING_POLL_MS;
   } else if (data?.summary?.resourceHealthApiPending || data?.capabilities?.argoConnecting) {
     wanted = ARGO_CONNECTING_POLL_MS;
-  } else if (data?.summary?.rootEventsPending) {
+  } else if (data?.summary?.rootEventsStatus === "pending") {
     wanted =
       (query.state.dataUpdateCount ?? 0) >= EVENTS_PENDING_FAST_POLLS
         ? ARGO_RETRYING_POLL_MS

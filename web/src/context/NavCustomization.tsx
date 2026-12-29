@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { ResourceRef } from '@skyhook-io/k8s-ui';
-import type { ReactNode } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 
 /**
  * Per-cluster destinations an embedded host can take over with its own
@@ -33,6 +33,8 @@ export interface RemoteManager {
 }
 
 export interface NavCustomization {
+  /** Names and links the cluster behind a Sveltos registration. Return null when the host can't tell. */
+  registeredCluster?: ComponentType<{ registration: ResourceRef }>;
   /** Profiles on other clusters that deliver to this one, as the current viewer may see them. */
   remoteManagers?: (signal: AbortSignal) => Promise<RemoteManager[]>;
   /** Radar Hub owns all chrome; Radar renders only the active view. */

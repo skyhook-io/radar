@@ -365,12 +365,12 @@ func TestBuildActivityPropagatesEventsStatusWithoutPageWarnings(t *testing.T) {
 		t.Fatalf("expected RootEventsStatus=denied without page-wide warning on Argo, got status=%q warnings=%+v", argoRes.Summary.RootEventsStatus, argoRes.Warnings)
 	}
 	argoUnavail := Build(argo, nil, &fakeRootEventsResolver{unavailable: true})
-	if argoUnavail.Summary.RootEventsStatus != "unavailable" || argoUnavail.Summary.RootEventsPending || len(argoUnavail.Warnings) != 0 {
-		t.Fatalf("expected RootEventsStatus=unavailable without page-wide warning on Argo, got status=%q warnings=%+v pending=%v", argoUnavail.Summary.RootEventsStatus, argoUnavail.Warnings, argoUnavail.Summary.RootEventsPending)
+	if argoUnavail.Summary.RootEventsStatus != "unavailable" || len(argoUnavail.Warnings) != 0 {
+		t.Fatalf("expected RootEventsStatus=unavailable without page-wide warning on Argo, got status=%q warnings=%+v", argoUnavail.Summary.RootEventsStatus, argoUnavail.Warnings)
 	}
 	argoPending := Build(argo, nil, &fakeRootEventsResolver{pending: true})
-	if !argoPending.Summary.RootEventsPending || argoPending.Summary.RootEventsStatus != "pending" || len(argoPending.Warnings) != 0 {
-		t.Fatalf("expected RootEventsPending + RootEventsStatus=pending without page-wide warning on Argo, got status=%q warnings=%+v pending=%v", argoPending.Summary.RootEventsStatus, argoPending.Warnings, argoPending.Summary.RootEventsPending)
+	if argoPending.Summary.RootEventsStatus != "pending" || len(argoPending.Warnings) != 0 {
+		t.Fatalf("expected RootEventsStatus=pending without page-wide warning on Argo, got status=%q warnings=%+v", argoPending.Summary.RootEventsStatus, argoPending.Warnings)
 	}
 	argoTrunc := Build(argo, nil, &fakeRootEventsResolver{
 		rootEvents: []EventSummary{

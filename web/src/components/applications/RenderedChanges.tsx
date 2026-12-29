@@ -35,13 +35,17 @@ function isContainerImage(path: string[], template: string[] | undefined): boole
     matchesPath(path.slice(0, -3), [...template, "spec"]);
 }
 
-function fieldPath(path: string[]) {
+function pathSegments(path: string[]): string[] {
   return path.map((part, i) => {
     if (part === "[order]" || /^\[(name|mountPath)=.+\]$/.test(part)) return part;
     if (/^\d+$/.test(part)) return `[${part}]`;
     if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(part)) return `[${JSON.stringify(part)}]`;
     return i ? `.${part}` : part;
-  }).join("");
+  });
+}
+
+function fieldPath(path: string[]) {
+  return pathSegments(path).join("");
 }
 
 function buildURL(value: unknown) {
@@ -104,12 +108,7 @@ function ValueDiff({
 }
 
 function FieldPath({ path }: { path: string[] }) {
-  const segments = path.map((part, i) => {
-    if (part === "[order]" || /^\[(name|mountPath)=.+\]$/.test(part)) return part;
-    if (/^\d+$/.test(part)) return `[${part}]`;
-    if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(part)) return `[${JSON.stringify(part)}]`;
-    return i ? `.${part}` : part;
-  });
+  const segments = pathSegments(path);
   return <>
     {segments.map((seg, i) => (
       <Fragment key={i}>
@@ -254,6 +253,18 @@ export function RenderedChanges({
     ? `${diff.partial ? "Showing " : ""}${changeSummaryParts.join(" · ")}`
     : "";
   const buildLinkRevision = toLabel?.match(/Revision #\d+/)?.[0];
+  const methodologyTooltip = (
+    <Tooltip content={RENDERED_CHANGES_METHODOLOGY} delay={200}>
+      <span
+        role="img"
+        tabIndex={0}
+        aria-label={RENDERED_CHANGES_METHODOLOGY}
+        className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
+      >
+        <Info className="h-3.5 w-3.5" aria-hidden="true" />
+      </span>
+    </Tooltip>
+  );
   const content = <>
     {embedded ? (
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-theme-text-tertiary">
@@ -262,16 +273,7 @@ export function RenderedChanges({
         )}
         <span className="inline-flex items-center gap-1">
           <span>Rendered with current settings</span>
-          <Tooltip content={RENDERED_CHANGES_METHODOLOGY} delay={200}>
-            <span
-              role="img"
-              tabIndex={0}
-              aria-label={RENDERED_CHANGES_METHODOLOGY}
-              className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
-            >
-              <Info className="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
-          </Tooltip>
+          {methodologyTooltip}
         </span>
       </div>
     ) : (
@@ -281,16 +283,7 @@ export function RenderedChanges({
           <span className="text-[11px] font-medium text-theme-text-secondary">{changeSummary}</span>
         )}
         <span className="text-[11px] text-theme-text-tertiary">Rendered with current settings</span>
-        <Tooltip content={RENDERED_CHANGES_METHODOLOGY} delay={200}>
-          <span
-            role="img"
-            tabIndex={0}
-            aria-label={RENDERED_CHANGES_METHODOLOGY}
-            className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
-          >
-            <Info className="h-3.5 w-3.5" aria-hidden="true" />
-          </span>
-        </Tooltip>
+        {methodologyTooltip}
       </div>
     )}
     {diff.partial && <p className="text-xs text-amber-700 dark:text-amber-300">Partial comparison — some resources could not be included (for example, due to permissions, namespace scope, or unsupported resource types).</p>}

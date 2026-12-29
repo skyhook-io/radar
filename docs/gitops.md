@@ -388,8 +388,12 @@ Behavior and guarantees:
   `data`/`stringData` values are masked per key: a value that is the same on
   both sides reads `<redacted:unchanged>`, and a value that differs reads
   `<redacted:desired>` and `<redacted:live>` in `resource-diff`, or
-  `<redacted:before>` and `<redacted:after>` in `sync-diff`, so a rotated value
-  still shows as a change. In `sync-diff`, whole `Secret` or `SecretList`
+  `<redacted:before>` and `<redacted:after>` in `sync-diff`. Because standard
+  Argo CD `/manifests` responses pre-mask top-level Secret values (replacing
+  each value with `++++++++`) before Radar receives them, `sync-diff` reliably
+  detects added or removed Secret keys and metadata changes, whereas value-only
+  rotations of an existing key may appear unchanged unless the Argo CD server
+  returns distinct values. In `sync-diff`, whole `Secret` or `SecretList`
   objects embedded inside custom resources are instead stripped to opaque
   `{apiVersion, kind}` placeholders (reported via `secretsMasked: true`), so
   value changes inside embedded Secrets are not shown. There is no un-redact

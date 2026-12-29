@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -1642,6 +1643,41 @@ func normalizeArgoPluginSource(m map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// ParseArgoSyncWave extracts an Argo CD syncWave value (int32-bounded across
+// int64, int, float64, and string inputs so CRD integers, JSON numbers, and
+// annotations behave identically across 32- and 64-bit platforms).
+func ParseArgoSyncWave(v any) (int, bool) {
+	switch val := v.(type) {
+	case int64:
+		if val < math.MinInt32 || val > math.MaxInt32 {
+			return 0, false
+		}
+		return int(val), true
+	case int:
+		if int64(val) < math.MinInt32 || int64(val) > math.MaxInt32 {
+			return 0, false
+		}
+		return val, true
+	case float64:
+		if !math.IsNaN(val) && !math.IsInf(val, 0) && val >= math.MinInt32 && val <= math.MaxInt32 && math.Trunc(val) == val {
+			return int(val), true
+		}
+		return 0, false
+	case string:
+		s := strings.TrimSpace(val)
+		if s == "" {
+			return 0, false
+		}
+		n, err := strconv.ParseInt(s, 10, 32)
+		if err != nil {
+			return 0, false
+		}
+		return int(n), true
+	default:
+		return 0, false
+	}
 }
 
 // RenderableArgoSyncPairs indexes consecutive syncs that can be rendered with

@@ -1,12 +1,15 @@
 package gitops
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+func EvaluateArgoSyncWindows(app, project *unstructured.Unstructured, now time.Time) SyncWindowStatus {
+	return EvaluateArgoSyncWindowsWithInherited(app, project, nil, false, now)
+}
 
 func syncWindowApp(name, project, controllerNS, destServer, destName, destNS string) *unstructured.Unstructured {
 	dest := map[string]any{"namespace": destNS}
@@ -204,8 +207,8 @@ func TestEvaluateArgoSyncWindowsAmbiguousClusterAndInvalidFieldsFailIndeterminat
 	})
 	now := time.Date(2026, 6, 1, 12, 0, 30, 0, time.UTC)
 	got := EvaluateArgoSyncWindows(appServerOnly, projByName, now)
-	if got.Evaluated || !got.Indeterminate {
-		t.Fatalf("ambiguous cluster name selector must be indeterminate, got %+v", got)
+	if got.Evaluated {
+		t.Fatalf("ambiguous cluster name selector must fail unevaluated, got %+v", got)
 	}
 
 	// Application specifies only cluster name, while window uses a glob suffix
@@ -218,12 +221,12 @@ func TestEvaluateArgoSyncWindowsAmbiguousClusterAndInvalidFieldsFailIndeterminat
 		"clusters": []any{"*example.com"},
 	})
 	got = EvaluateArgoSyncWindows(appNameOnly, projWildcardServer, now)
-	if got.Evaluated || !got.Indeterminate {
-		t.Fatalf("wildcard cluster pattern with omitted server must be indeterminate, got %+v", got)
+	if got.Evaluated {
+		t.Fatalf("wildcard cluster pattern with omitted server must fail unevaluated, got %+v", got)
 	}
 
 	// Same app, but with andOperator=true and a non-matching application selector:
-	// definitely does NOT match, so not indeterminate.
+	// definitely does NOT match, so evaluated cleanly.
 	projAndMiss := syncWindowProject("prod", map[string]any{
 		"kind":         "deny",
 		"schedule":     "* * * * *",
@@ -233,29 +236,29 @@ func TestEvaluateArgoSyncWindowsAmbiguousClusterAndInvalidFieldsFailIndeterminat
 		"andOperator":  true,
 	})
 	got = EvaluateArgoSyncWindows(appServerOnly, projAndMiss, now)
-	if !got.Evaluated || got.Indeterminate || !got.AutoAllowed {
+	if !got.Evaluated || !got.AutoAllowed {
 		t.Fatalf("andOperator with definite miss should evaluate cleanly, got %+v", got)
 	}
 
 	// Single-field server-only app with an unrelated wildcard URL window
-	// ("https://*.staging.example.com") must NOT collapse to Indeterminate.
+	// ("https://*.staging.example.com") must NOT collapse to unevaluated.
 	projWildcardURL := syncWindowProject("prod",
 		map[string]any{"kind": "deny", "schedule": "* * * * *", "duration": "1h", "clusters": []any{"https://*.staging.example.com"}},
 		map[string]any{"kind": "allow", "schedule": "0 2 * * *", "duration": "1h", "applications": []any{"web"}},
 	)
 	got = EvaluateArgoSyncWindows(appServerOnly, projWildcardURL, now)
-	if !got.Evaluated || got.Indeterminate || got.AutoAllowed {
+	if !got.Evaluated || got.AutoAllowed {
 		t.Fatalf("unrelated wildcard cluster URL must not blind server-only app to inactive allow: %+v", got)
 	}
 
 	// Single-field name-only app with a non-matching cluster-name glob
-	// ("prod-*") must NOT collapse to Indeterminate (cannot match http(s)://).
+	// ("prod-*") must NOT collapse to unevaluated (cannot match http(s)://).
 	stagingNameOnly := syncWindowApp("web", "prod", "argocd", "", "staging", "staging")
 	projNameGlob := syncWindowProject("prod",
 		map[string]any{"kind": "deny", "schedule": "* * * * *", "duration": "1h", "clusters": []any{"prod-*"}},
 	)
 	got = EvaluateArgoSyncWindows(stagingNameOnly, projNameGlob, now)
-	if !got.Evaluated || got.Indeterminate || !got.AutoAllowed || got.HasMatchingWindows {
+	if !got.Evaluated || !got.AutoAllowed || got.HasMatchingWindows {
 		t.Fatalf("unrelated cluster-name glob prod-* must not blind name-only staging app: %+v", got)
 	}
 
@@ -269,7 +272,7 @@ func TestEvaluateArgoSyncWindowsAmbiguousClusterAndInvalidFieldsFailIndeterminat
 		"applications": []any{"web"},
 	})
 	got = EvaluateArgoSyncWindows(appServerOnly, projBadTZ, now)
-	if !got.Evaluated || got.Indeterminate || got.AutoAllowed || got.ManualAllowed {
+	if !got.Evaluated || got.AutoAllowed || got.ManualAllowed {
 		t.Fatalf("unknown timezone must fall back to UTC and enforce active 09:00-13:00 UTC deny, got %+v", got)
 	}
 
@@ -319,7 +322,7 @@ func TestEvaluateArgoSyncWindowsAmbiguousClusterAndInvalidFieldsFailIndeterminat
 		"applications": []any{"{web,api}"},
 	})
 	got = EvaluateArgoSyncWindows(appServerOnly, projBrace, now)
-	if !got.Evaluated || got.Indeterminate || got.AutoAllowed || got.ManualAllowed {
+	if !got.Evaluated || got.AutoAllowed || got.ManualAllowed {
 		t.Fatalf("brace glob {web,api} must match web and enforce active deny, got %+v", got)
 	}
 
@@ -442,7 +445,7 @@ func TestEvaluateArgoSyncWindowsIndeterminateAllowVsActiveFullDeny(t *testing.T)
 		},
 	)
 	got := EvaluateArgoSyncWindows(app, projTwoAllows, now)
-	if got.Evaluated || !got.Indeterminate {
+	if got.Evaluated {
 		t.Fatalf("inactive allow + indeterminate allow must fail unknown, got %+v", got)
 	}
 
@@ -464,7 +467,7 @@ func TestEvaluateArgoSyncWindowsIndeterminateAllowVsActiveFullDeny(t *testing.T)
 		},
 	)
 	got = EvaluateArgoSyncWindows(app, projFullDenyPlusUnknown, now)
-	if !got.Evaluated || !got.Indeterminate || got.AutoAllowed || got.ManualAllowed {
+	if !got.Evaluated || got.AutoAllowed || got.ManualAllowed {
 		t.Fatalf("active full deny must stay definitively blocked despite indeterminate allow, got %+v", got)
 	}
 	wantRecheck := time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC)
@@ -498,7 +501,7 @@ func TestEvaluateArgoSyncWindowsIndeterminateAllowVsActiveFullDeny(t *testing.T)
 	)
 	gotAt1130 := EvaluateArgoSyncWindows(app, projFullDenyPlusInactiveAllow, time.Date(2026, 6, 1, 11, 30, 0, 0, time.UTC))
 	wantDenyEnd := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	if !gotAt1130.Evaluated || !gotAt1130.Indeterminate || gotAt1130.AutoAllowed || gotAt1130.ManualAllowed {
+	if !gotAt1130.Evaluated || gotAt1130.AutoAllowed || gotAt1130.ManualAllowed {
 		t.Fatalf("expected active full deny with indeterminate sibling, got %+v", gotAt1130)
 	}
 	if !gotAt1130.NextChange.IsZero() || !gotAt1130.RecheckAt.Equal(wantDenyEnd) {
@@ -564,8 +567,8 @@ func TestArgoGlobalProjectsParsingAndInheritance(t *testing.T) {
 	// Unknown global inheritance with no local full deny must fail indeterminate
 	// rather than asserting syncs are allowed.
 	unknown := EvaluateArgoSyncWindowsWithInherited(app, child, nil, true, now)
-	if unknown.Evaluated || !unknown.Indeterminate {
-		t.Fatalf("unknown global inheritance without local full deny must be indeterminate: %+v", unknown)
+	if unknown.Evaluated {
+		t.Fatalf("unknown global inheritance without local full deny must fail unevaluated: %+v", unknown)
 	}
 
 	// Unknown global inheritance with an active local full deny still settles
@@ -575,7 +578,7 @@ func TestArgoGlobalProjectsParsingAndInheritance(t *testing.T) {
 	})
 	settled := EvaluateArgoSyncWindowsWithInherited(app, childWithDeny, nil, true, now)
 	wantEnd := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	if !settled.Evaluated || !settled.Indeterminate || settled.AutoAllowed || settled.ManualAllowed || !settled.NextChange.IsZero() || !settled.RecheckAt.Equal(wantEnd) {
+	if !settled.Evaluated || settled.AutoAllowed || settled.ManualAllowed || !settled.NextChange.IsZero() || !settled.RecheckAt.Equal(wantEnd) {
 		t.Fatalf("local active full deny with unknown global inheritance = %+v, want RecheckAt=%v", settled, wantEnd)
 	}
 }
@@ -675,18 +678,8 @@ func TestEvaluateArgoSyncWindowsStricterTransitionAndOverlappingRecheck(t *testi
 		map[string]any{"kind": "deny", "schedule": "* * * * *", "duration": "30s", "applications": []any{"web"}},
 	)
 	gotExhausted := EvaluateArgoSyncWindows(app, projEveryMin, time.Date(2026, 6, 1, 0, 5, 0, 0, time.UTC))
-	// SyncWindowStatus is an internal evaluation struct — marshaling it must not
-	// drop all verdict fields while keeping only "project".
-	raw, err := json.Marshal(gotExhausted)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded map[string]any
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := decoded["Evaluated"]; !ok {
-		t.Fatalf("SyncWindowStatus should have no asymmetric json:\"-\" tags, got %s", raw)
+	if !gotExhausted.Evaluated || gotExhausted.AutoAllowed || !gotExhausted.NextChange.IsZero() || gotExhausted.RecheckAt.IsZero() {
+		t.Fatalf("expected budget exhaustion to keep NextChange zero and populate RecheckAt, got %+v", gotExhausted)
 	}
 }
 
@@ -716,8 +709,8 @@ func TestResolveArgoGlobalProjectsStopsOnMissingProjectAndRetainsSourceProject(t
 	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "", "team-a")
 	now := time.Date(2026, 6, 1, 11, 0, 0, 0, time.UTC)
 	gotMissing := EvaluateArgoSyncWindowsWithInherited(app, child, inherited, unknown, now)
-	if gotMissing.Evaluated || !gotMissing.Indeterminate {
-		t.Fatalf("expected Indeterminate when earlier global project is missing, got %+v", gotMissing)
+	if gotMissing.Evaluated {
+		t.Fatalf("expected unevaluated when earlier global project is missing, got %+v", gotMissing)
 	}
 
 	// Malformed window on an inherited global project attributes InvalidWindowProject
@@ -752,7 +745,7 @@ func TestResolveArgoGlobalProjectsStopsOnMissingProjectAndRetainsSourceProject(t
 		t.Fatalf("expected prefix [global-freeze] with unknown=true, got inherited=%v unknown=%v", prefixInherited, prefixUnknown)
 	}
 	gotPrefix := EvaluateArgoSyncWindowsWithInherited(app, child, prefixInherited, prefixUnknown, now)
-	if !gotPrefix.Evaluated || !gotPrefix.Indeterminate || gotPrefix.AutoAllowed || gotPrefix.ManualAllowed || len(gotPrefix.BlockingProjects) != 1 || gotPrefix.BlockingProjects[0] != "global-freeze" {
+	if !gotPrefix.Evaluated || gotPrefix.AutoAllowed || gotPrefix.ManualAllowed || !gotPrefix.NextChange.IsZero() || gotPrefix.RecheckAt.IsZero() || len(gotPrefix.BlockingProjects) != 1 || gotPrefix.BlockingProjects[0] != "global-freeze" {
 		t.Fatalf("prefix global full deny must still block alongside unknown tail: %+v", gotPrefix)
 	}
 }
@@ -810,21 +803,21 @@ func TestEvaluateArgoSyncWindowsZeroDurationUnknownKindAndLocalTimeZone(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			projLocal := syncWindowProject("prod", tc.win)
 			got := EvaluateArgoSyncWindows(app, projLocal, now)
-			if got.Evaluated || !got.Indeterminate {
-				t.Fatalf("%s must return Indeterminate, got %+v", tc.name, got)
+			if got.Evaluated {
+				t.Fatalf("%s must fail unevaluated, got %+v", tc.name, got)
 			}
 		})
 	}
 
 	// Impossible schedule ("0 0 31 2 *") returns zero time from robfig/cron;
-	// must fail conservatively to Indeterminate for both allow and deny windows.
+	// must fail conservatively (Evaluated=false) for both allow and deny windows.
 	for _, kind := range []string{"allow", "deny"} {
 		projImpossible := syncWindowProject("prod", map[string]any{
 			"kind": kind, "schedule": "0 0 31 2 *", "duration": "1h", "applications": []any{"web"},
 		})
 		got := EvaluateArgoSyncWindows(app, projImpossible, now)
-		if got.Evaluated || !got.Indeterminate {
-			t.Fatalf("impossible schedule kind=%s must return Indeterminate, got %+v", kind, got)
+		if got.Evaluated {
+			t.Fatalf("impossible schedule kind=%s must fail unevaluated, got %+v", kind, got)
 		}
 	}
 
@@ -864,8 +857,8 @@ func TestEvaluateArgoSyncWindowsZeroDurationUnknownKindAndLocalTimeZone(t *testi
 	})
 	gotFuture := EvaluateArgoSyncWindowsWithInherited(app, projFutureLocalDeny, nil, true, now)
 	wantStart := time.Date(2026, 6, 1, 17, 0, 0, 0, time.UTC)
-	if gotFuture.Evaluated || !gotFuture.Indeterminate || !gotFuture.RecheckAt.Equal(wantStart) {
-		t.Fatalf("unknown inheritance with future local full deny = %+v, want Indeterminate with RecheckAt=%v", gotFuture, wantStart)
+	if gotFuture.Evaluated || !gotFuture.RecheckAt.Equal(wantStart) {
+		t.Fatalf("unknown inheritance with future local full deny = %+v, want unevaluated with RecheckAt=%v", gotFuture, wantStart)
 	}
 
 	// DST fall-back: daily 01:10-01:20 America/New_York deny evaluated at 01:30 EDT
@@ -877,7 +870,7 @@ func TestEvaluateArgoSyncWindowsZeroDurationUnknownKindAndLocalTimeZone(t *testi
 	dstNow := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)
 	gotDST := EvaluateArgoSyncWindowsWithInherited(app, projDSTFall, nil, true, dstNow)
 	wantZoneEnd := time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC)
-	if gotDST.Evaluated || !gotDST.Indeterminate || !gotDST.RecheckAt.Equal(wantZoneEnd) {
+	if gotDST.Evaluated || !gotDST.RecheckAt.Equal(wantZoneEnd) {
 		t.Fatalf("DST fall-back future deny RecheckAt = %+v, want zone boundary %v", gotDST, wantZoneEnd)
 	}
 }

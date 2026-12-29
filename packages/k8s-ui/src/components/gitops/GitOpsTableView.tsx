@@ -34,6 +34,7 @@ import { Badge } from '../ui/Badge'
 import { SVELTOS_CONFIG_GROUP, getSveltosColumnValue } from '../resources/resource-utils-sveltos'
 import { controllerText, profileSource } from './sveltos-source'
 import { profileDelivery, sveltosLevel } from './sveltos-display'
+import type { GitOpsHealthStatus } from '../../types/gitops'
 import { HealthStatusBadge, ReconcilingIndicator, SyncStatusBadge } from './GitOpsStatusBadge'
 import { TruncatedText } from '../ui/TruncatedText'
 import { openTooltipOnKeyboardFocusOnly, Tooltip } from '../ui/Tooltip'
@@ -136,6 +137,16 @@ export interface FleetDestinationStamp {
   raw_name?: string
 }
 
+/** Health of what a profile delivered, from a host that reads the profile's clusters. */
+export interface GitOpsWorkloadHealth {
+  /** Unknown: nothing wrong on the `checked` clusters, the rest couldn't be checked. */
+  status: 'Healthy' | 'Progressing' | 'Degraded' | 'Unknown'
+  clusters: number
+  checked: number
+  impaired: number
+  worst?: { clusterName: string; name: string; reason?: string; href: string }
+}
+
 export interface GitOpsRow {
   id: string
   tool: 'argo' | 'flux' | 'sveltos'
@@ -149,6 +160,7 @@ export interface GitOpsRow {
   labels: Record<string, string>
   sync: string
   health: string
+  workloadHealth?: GitOpsWorkloadHealth
   suspended: boolean
   /**
    * A reconcile pass is executing. Deliberately separate from sync: a pass
@@ -460,7 +472,7 @@ export function GitOpsTableView({
   )
   const toolCounts = useMemo(() => countMap(allRows.map(row => row.tool)), [allRows])
   const syncCounts = useMemo(() => countMap(allRows.map((row) => row.sync)), [allRows])
-  const healthCounts = useMemo(() => countMap(allRows.filter(row => row.tool !== 'sveltos').map(row => row.health)), [allRows])
+  const healthCounts = useMemo(() => countMap(allRows.filter(row => row.health).map(row => row.health)), [allRows])
   const automationCounts = useMemo(() => {
     const policyRows = allRows.filter(hasSyncPolicy)
     return {
@@ -887,6 +899,7 @@ export function GitOpsTableView({
               hrefFor={rowHrefFor}
               hasProfiles={hasProfiles}
               profilesOnly={filteredRows.every(row => row.tool === 'sveltos')}
+              showHealth={filteredRows.some(row => row.health)}
               showDestination={showDestination}
               onDestinationClick={onDestinationClick}
               destinationHrefFor={destinationHrefFor}
@@ -1296,7 +1309,7 @@ function StatusDistribution({ rows }: { rows: GitOpsRow[] }) {
   // → total > rows.length → flex distorts proportions). Use health for
   // the bar — sync state is visible elsewhere (the OutOfSync summary
   // tile, the Sync column, the filter rail).
-  const healthRows = rows.filter(row => row.tool !== 'sveltos')
+  const healthRows = rows.filter(row => row.health)
   if (!healthRows.length) return null
   const summary = summarizeGitOpsRows(healthRows)
   return (
@@ -1322,6 +1335,7 @@ const ROW_ACTIONS_STICKY = 'sticky right-0 bg-theme-base'
 function GitOpsTable({
   hasProfiles,
   profilesOnly,
+  showHealth,
   rows,
   sort,
   onSort,
@@ -1339,6 +1353,7 @@ function GitOpsTable({
 }: {
   hasProfiles: boolean
   profilesOnly: boolean
+  showHealth: boolean
   rows: GitOpsRow[]
   sort: { key: SortKey; dir: SortDir } | null
   onSort: (key: SortKey) => void
@@ -1359,11 +1374,11 @@ function GitOpsTable({
     <table className={clsx('w-full table-fixed border-separate border-spacing-0 text-sm', profilesOnly ? 'min-w-[760px]' : showDestination ? 'min-w-[1040px]' : 'min-w-[880px]')}>
       <thead className="sticky top-0 z-10 bg-theme-base">
         <tr>
-          <SortableTh label={hasProfiles ? 'Name' : 'Application'} sortKey="name" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={profilesOnly ? 'w-[31%]' : showActions ? 'w-[16%]' : 'w-[22%]'} />
+          <SortableTh label={hasProfiles ? 'Name' : 'Application'} sortKey="name" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={profilesOnly ? showHealth ? 'w-[26%]' : 'w-[31%]' : showActions ? 'w-[16%]' : 'w-[22%]'} />
           {!profilesOnly && <SortableTh label="Project" sortKey="project" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%]" />}
           <SortableTh label="Sync" sortKey="sync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%] @max-[1400px]/gitops-table:w-[8.75rem]" />
-          {!profilesOnly && <SortableTh label="Health" sortKey="health" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%] @max-[1400px]/gitops-table:w-32" />}
-          <th className={clsx(TH_CLASS, profilesOnly ? 'w-[29%]' : showDestination ? 'w-[20%]' : 'w-[28%]')}>Source</th>
+          {showHealth && <SortableTh label="Health" sortKey="health" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%] @max-[1400px]/gitops-table:w-32" />}
+          <th className={clsx(TH_CLASS, profilesOnly ? showHealth ? 'w-[25%]' : 'w-[29%]' : showDestination ? 'w-[20%]' : 'w-[28%]')}>Source</th>
           {showDestination && <th className={clsx(TH_CLASS, 'w-[14%]')}>Destination</th>}
           <SortableTh label="Activity" sortKey="lastSync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[10%]" />
           {showActions && (
@@ -1444,11 +1459,7 @@ function GitOpsTable({
                     </span>
                   )}
               </TableCell>
-              {!profilesOnly && <TableCell>
-                {row.terminating || row.delivery
-                  ? <span className="text-[11px] text-theme-text-tertiary">—</span>
-                  : <HealthStatusBadge health={row.health as any} />}
-              </TableCell>}
+              {showHealth && <TableCell><RowHealth row={row} /></TableCell>}
               <TableCell>
                 <div title={row.repositoryTitle} className="truncate text-theme-text-primary">{row.repository || row.chart || '-'}</div>
                 <div title={row.pathTitle} className="truncate text-xs text-theme-text-tertiary">{[row.targetRevision, row.path || row.chart].filter(Boolean).join(' · ') || '-'}</div>
@@ -1652,6 +1663,32 @@ function GitOpsTiles({
   )
 }
 
+function isClamped(el: HTMLElement | null) {
+  return !!el && el.scrollHeight > el.clientHeight
+}
+
+function RowHealth({ row, plain }: { row: GitOpsRow; plain?: boolean }) {
+  const link = useRef<HTMLAnchorElement>(null)
+  if (row.terminating || !row.health) return <span className="text-[11px] text-theme-text-tertiary">—</span>
+  const badge = <HealthStatusBadge health={row.health as GitOpsHealthStatus} />
+  const { checked, clusters, impaired, worst } = row.workloadHealth ?? {}
+  if (clusters && row.health === 'Unknown') return <span className="text-xs">Healthy on {checked} of {clusters} clusters</span>
+  if (!worst) return badge
+  const cluster = shortClusterName(worst.clusterName)
+  const detail = [worst.name, worst.reason].filter(Boolean).join(' · ') + (impaired! > 1 ? ` +${impaired! - 1} more` : '')
+  const text = cluster + ' · ' + detail
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-1">
+      {badge}
+      {plain ? <span className="text-xs">{text}</span> : (
+        <Tooltip content={worst.clusterName + ' · ' + detail} showWhen={() => cluster !== worst.clusterName || isClamped(link.current)}>
+          <a ref={link} href={worst.href} onClick={e => e.stopPropagation()} className="line-clamp-2 [overflow-wrap:anywhere] text-xs text-theme-text-primary underline hover:text-theme-text-secondary">{text}</a>
+        </Tooltip>
+      )}
+    </div>
+  )
+}
+
 function DeliveryReason({ reason, children }: { reason: string; children?: (line: ReactNode) => ReactNode }) {
   const ref = useRef<HTMLSpanElement>(null)
   const line = (
@@ -1660,10 +1697,7 @@ function DeliveryReason({ reason, children }: { reason: string; children?: (line
     </span>
   )
   return (
-    <Tooltip content={reason} wrapperClassName="min-w-0" showWhen={() => {
-      const el = ref.current
-      return !!el && el.scrollHeight > el.clientHeight
-    }}>
+    <Tooltip content={reason} wrapperClassName="min-w-0" showWhen={() => isClamped(ref.current)}>
       {children ? children(line) : line}
     </Tooltip>
   )
@@ -1704,7 +1738,12 @@ function GitOpsTile({
                 <Trash2 className="h-3 w-3" />
                 Terminating
               </span>
-            ) : row.delivery ? <DeliveryBadge {...row.delivery} /> : (
+            ) : row.delivery ? (
+              <>
+                <DeliveryBadge {...row.delivery} />
+                {row.health && <RowHealth row={row} plain />}
+              </>
+            ) : (
               <>
                 <SyncStatusBadge sync={row.sync as any} suspended={row.suspended} />
                 <ReconcilingIndicator reconciling={row.reconciling} since={row.reconcilingSince} sync={row.sync as any} />
@@ -1940,7 +1979,7 @@ function compareRows(a: GitOpsRow, b: GitOpsRow, sortKey: SortKey) {
 const HEALTH_RANK: Record<string, number> = {
   // Suspended is intentional/benign (neutral), so it sorts at the healthy end —
   // not near Degraded/Missing — matching its sky tone across the other surfaces.
-  Degraded: 0, Missing: 0, Unknown: 2, Progressing: 3, Healthy: 4, Suspended: 4,
+  Degraded: 0, Missing: 0, Unknown: 2, Progressing: 3, Healthy: 4, Suspended: 4, '': 5,
 }
 function healthRank(row: GitOpsRow): number {
   return HEALTH_RANK[row.health] ?? 2
@@ -1952,9 +1991,9 @@ function healthRank(row: GitOpsRow): number {
 //   auto · 3 Progressing/Reconciling · 4 Unknown · 5 Suspended · 6 Synced+Healthy.
 function urgencyRank(row: GitOpsRow): number {
   if (row.terminating) return 0
+  if (row.health === 'Degraded' || row.health === 'Missing') return 0
   if (row.delivery && sveltosLevel(row.delivery.outcome) === 'unhealthy') return 0
   if (row.delivery && !row.suspended && sveltosLevel(row.delivery.outcome) === 'degraded') return 2
-  if (row.health === 'Degraded' || row.health === 'Missing') return 0
   if (row.sync === 'OutOfSync' && !row.autoSync) return 1
   if (row.sync === 'OutOfSync') return 2
   if (row.health === 'Progressing' || row.sync === 'Reconciling') return 3
@@ -1977,8 +2016,8 @@ function syncRank(sync: string) {
 
 function statusStripe(row: GitOpsRow) {
   if (row.terminating) return 'bg-orange-500'
-  if (row.delivery) return toneFillClass(sveltosLevel(row.delivery.outcome))
   if (row.health === 'Degraded') return 'bg-red-500'
+  if (row.delivery) return toneFillClass(sveltosLevel(row.delivery.outcome))
   if (row.health === 'Progressing' || row.sync === 'Reconciling') return 'bg-sky-500'
   if (row.sync === 'OutOfSync') return 'bg-amber-500'
   if (row.health === 'Healthy' && row.sync === 'Synced') return 'bg-emerald-500'
@@ -2102,7 +2141,7 @@ function profileReason(rollup: SveltosDeliveryRollup, mode?: string) {
   return parts.join(' · ') || undefined
 }
 
-export function normalizeSveltosProfile(resource: any, rollup?: SveltosDeliveryRollup): GitOpsRow {
+export function normalizeSveltosProfile(resource: any, rollup?: SveltosDeliveryRollup, workloadHealth?: GitOpsWorkloadHealth): GitOpsRow {
   const { kind, metadata, spec = {} } = resource
   const kindName = kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const counts = rollup?.counts ?? {}
@@ -2131,7 +2170,7 @@ export function normalizeSveltosProfile(resource: any, rollup?: SveltosDeliveryR
       outcome, ...deliveryDetails(counts, text, result), readable: total > unread, partial: !rollup || unread > 0,
       reason,
     },
-    health: '', suspended, autoSync: false,
+    health: workloadHealth?.status ?? '', workloadHealth, suspended, autoSync: false,
     ...source, chart: '', targetRevision: '', destination, destinationNamespace: '',
     createdAt: metadata.creationTimestamp ?? '', lastSync: '',
     terminating: isTerminating(resource), terminationStartedAt: terminationStartedAt(resource), raw: resource,
