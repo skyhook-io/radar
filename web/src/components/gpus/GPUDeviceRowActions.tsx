@@ -245,7 +245,7 @@ export function GPUDeviceRowActions({ row, nodeReadOnly, onStart }: { row: GPUDe
 }
 
 const REVIEWED_DRAIN_CAVEAT =
-  'Evicts only pods in this plan; new evictable pods stop eviction (the node may remain cordoned). Waits up to 45 seconds, retrying temporary disruption-budget blocks; overlapping disruption budgets can prevent eviction.'
+  'Evicts only pods in this plan; if other evictable pods have arrived when draining starts, none are evicted (the node may remain cordoned). Waits up to 45 seconds, retrying temporary disruption-budget blocks; running pods matching multiple budgets are refused outright.'
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 

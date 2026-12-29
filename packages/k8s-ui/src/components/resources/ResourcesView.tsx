@@ -650,14 +650,14 @@ const GATEWAY_ROUTE_STATUS_TOOLTIP = 'Controller route acceptance status; open t
 const ACCESS_MODES_TOOLTIP = 'RWO: one node, ROX: read-only many, RWX: read-write many, RWOP: one pod.'
 const SVELTOS_CLUSTERS_TOOLTIP = 'Matching clusters Sveltos last recorded (dash if none or not yet evaluated).'
 const KYVERNO_SUBJECT_TOOLTIP = 'Target resource for this report (reports are named by resource UID).'
-const KYVERNO_POLICY_ACTION_TOOLTIP = 'Admission action: Enforce blocks, Audit reports, or Background only.'
+const KYVERNO_POLICY_ACTION_TOOLTIP = 'Enforce can block admission; Audit reports; Background only and Inactive skip admission.'
 const KYVERNO_RULE_TYPES_TOOLTIP = 'Rule kinds declared by this policy.'
 const KYVERNO_CLEANUP_LAST_RUN_TOOLTIP = 'Last cleanup execution time reported by Kyverno.'
 const KYVERNO_LAST_EXECUTION_TOOLTIP = 'Time since the controller last recorded an execution.'
 const CALICO_SA_SELECTOR_TOOLTIP = 'Endpoints must match both this service-account selector and the endpoint selector.'
 const CALICO_NS_SELECTOR_TOOLTIP = 'Adds a namespace filter to the endpoint selector (unset adds no restriction).'
 const CALICO_TIER_TOOLTIP = 'Tier precedence runs before policy Order; earlier tiers evaluate first.'
-const CALICO_TYPES_TOOLTIP = "Traffic directions governed; unmatched traffic falls back to the tier's default action."
+const CALICO_TYPES_TOOLTIP = "Traffic directions governed; unmatched traffic follows the tier's default action when applicable."
 const CALICO_STAGED_ACTION_TOOLTIP = 'Preview-only staged action: Set/Learn preview, Delete stages removal, Ignore skips.'
 const TRAEFIK_ENTRYPOINTS_TOOLTIP = 'Entry points bound to this route (uses static defaults when unset).'
 const CAPI_OBSERVED_REPLICAS_TOOLTIP = 'Observed pool replicas reported by the provider (not a ready/desired ratio).'
@@ -715,7 +715,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   volumesnapshotclasses: [
     { key: 'name', label: 'Name', width: 'min-w-40' },
     { key: 'snapshotDriver', label: 'Driver', width: 'w-56 shrink-0' },
-    { key: 'deletionPolicy', label: 'Deletion Policy', width: 'w-32 shrink-0', tooltip: 'Delete removes backing storage with the snapshot; Retain keeps it.' },
+    { key: 'deletionPolicy', label: 'Deletion Policy', width: 'w-32 shrink-0', tooltip: 'Delete removes the storage snapshot with its VolumeSnapshot; Retain keeps it.' },
     { key: 'defaultClass', label: 'Default', width: 'w-24 shrink-0', tooltip: 'Used for snapshots of this driver that name no class.' },
     { key: 'age', label: 'Age', width: 'w-24 shrink-0' },
   ],
@@ -769,7 +769,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-40 shrink-0' },
     { key: 'status', label: 'Reconciliation', width: 'w-40 shrink-0', tooltip: 'Operator reconciliation only, not Pod health or telemetry delivery.' },
     { key: 'mode', label: 'Mode', width: 'w-28 shrink-0' },
-    { key: 'reportedPods', label: 'Reported Pods', width: 'w-32 shrink-0', tooltip: 'Last reported ready/total pods; open the owned workload for live status.' },
+    { key: 'reportedPods', label: 'Reported Pods', width: 'w-32 shrink-0', tooltip: 'Ready/observed pods, or ready/desired for DaemonSets. Open the workload for live status.' },
     { key: 'version', label: 'Version', width: 'w-24 shrink-0' },
     { key: 'image', label: 'Image', width: 'min-w-48' },
     { key: 'management', label: 'Management', width: 'w-28 shrink-0' },
@@ -825,7 +825,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'containers', label: 'Containers', width: 'w-32', tooltip: 'Container readiness; hover each square for name and state' },
     { key: 'status', label: 'Status', width: 'w-40' },
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'CPU usage / limit (marker = request)' },
-    { key: 'memory', label: 'Memory', width: 'w-44', tooltip: 'Memory usage / limit (marker = request; triangle = container above 85% limit).' },
+    { key: 'memory', label: 'Memory', width: 'w-44', tooltip: 'Usage against limit or request; triangle flags a container above 85% of its limit.' },
     { key: 'restarts', label: 'Restarts', width: 'w-28' },
     { key: 'gpu', label: 'GPU', width: 'w-28', tooltip: 'Effective GPU request (requests, falling back to limits) summed across containers', defaultVisible: false },
     { key: 'podIP', label: 'Pod IP', width: 'w-32', defaultVisible: false },
@@ -905,11 +905,11 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'status', label: 'Status', width: 'w-44' },
     { key: 'roles', label: 'Roles', width: 'w-28', tooltip: 'Node roles from node-role.kubernetes.io/* labels. A node with no role label shows as worker.', dropOrder: 1 },
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'CPU usage / allocatable (line = pod requests). Sorts by share in use.' },
-    { key: 'cpuRequested', label: 'CPU requested', width: 'w-36', tooltip: 'Total CPU requests from readable pods on this node.', defaultVisible: false },
-    { key: 'cpuLimits', label: 'CPU limits', width: 'w-36', tooltip: 'Total CPU limits from readable pods (can exceed allocatable).', defaultVisible: false },
+    { key: 'cpuRequested', label: 'CPU requested', width: 'w-36', tooltip: 'Readable pod CPU requests. Sorts by allocatable share, or amount when partial.', defaultVisible: false },
+    { key: 'cpuLimits', label: 'CPU limits', width: 'w-36', tooltip: 'Readable pod CPU limits (can exceed allocatable). Sorts by share, or amount when partial.', defaultVisible: false },
     { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Memory usage / allocatable (line = pod requests). Sorts by share in use.' },
-    { key: 'memoryRequested', label: 'Memory requested', width: 'w-40', tooltip: 'Total memory requests from readable pods on this node.', defaultVisible: false },
-    { key: 'memoryLimits', label: 'Memory limits', width: 'w-40', tooltip: 'Total memory limits from readable pods (can exceed allocatable).', defaultVisible: false },
+    { key: 'memoryRequested', label: 'Memory requested', width: 'w-40', tooltip: 'Readable pod memory requests. Sorts by allocatable share, or amount when partial.', defaultVisible: false },
+    { key: 'memoryLimits', label: 'Memory limits', width: 'w-40', tooltip: 'Readable pod memory limits (can exceed allocatable). Sorts by share, or amount when partial.', defaultVisible: false },
     { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Active pods / allocatable across namespaces you can read.', dropOrder: 5 },
     { key: 'gpu', label: 'GPUs', width: 'w-28', tooltip: 'Allocatable GPUs', defaultVisible: false },
     // Drops before Pods: Status already marks the same problems.
@@ -971,7 +971,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   persistentvolumeclaims: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
-    { key: 'status', label: 'Status', width: 'w-24', tooltip: 'Claim phase; WaitForFirstConsumer stays Pending until a consuming pod is scheduled.' },
+    { key: 'status', label: 'Status', width: 'w-24', tooltip: 'WaitForFirstConsumer can stay Pending without a consumer. If a pod waits, check PVC events.' },
     { key: 'capacity', label: 'Capacity', width: 'w-24' },
     { key: 'storageClass', label: 'Storage Class', width: 'w-40' },
     { key: 'accessModes', label: 'Access', width: 'w-20', tooltip: ACCESS_MODES_TOOLTIP },
@@ -1018,7 +1018,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
     { key: 'status', label: 'Phase', width: 'w-28' },
     { key: 'duration', label: 'Duration', width: 'w-24' },
-    { key: 'progress', label: 'Progress', width: 'w-24', tooltip: 'Completed / known tasks (total can grow during execution).' },
+    { key: 'progress', label: 'Progress', width: 'w-24', tooltip: 'Succeeded / known pod tasks (total can grow during execution).' },
     { key: 'template', label: 'Template', width: 'w-40' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -1042,10 +1042,10 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   ],
   persistentvolumes: [
     { key: 'name', label: 'Name' },
-    { key: 'status', label: 'Status', width: 'w-24', tooltip: "Volume phase; Released volumes still hold prior data until reclaimed." },
+    { key: 'status', label: 'Status', width: 'w-24', tooltip: "Volume phase; Released volumes keep prior data and won't re-bind until reclaimed." },
     { key: 'capacity', label: 'Capacity', width: 'w-24' },
     { key: 'accessModes', label: 'Access', width: 'w-20', tooltip: ACCESS_MODES_TOOLTIP },
-    { key: 'reclaimPolicy', label: 'Reclaim', width: 'w-20', tooltip: 'On claim deletion: Delete removes backing storage; Retain keeps it.' },
+    { key: 'reclaimPolicy', label: 'Reclaim', width: 'w-20', tooltip: 'On claim deletion, Delete removes the volume and its data; Retain keeps both.' },
     { key: 'storageClass', label: 'Storage Class', width: 'w-40' },
     { key: 'claim', label: 'Claim', width: 'w-48' },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -1053,8 +1053,8 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   storageclasses: [
     { key: 'name', label: 'Name' },
     { key: 'provisioner', label: 'Provisioner', width: 'w-48' },
-    { key: 'reclaimPolicy', label: 'Reclaim', width: 'w-20', tooltip: 'Default on claim deletion: Delete removes backing storage; Retain keeps it.' },
-    { key: 'bindingMode', label: 'Binding Mode', width: 'w-36', tooltip: 'WaitForFirstConsumer binds when a pod is scheduled; Immediate binds right away.' },
+    { key: 'reclaimPolicy', label: 'Reclaim', width: 'w-20', tooltip: 'Default on claim deletion: Delete removes the volume and its data; Retain keeps both.' },
+    { key: 'bindingMode', label: 'Binding Mode', width: 'w-36', tooltip: 'WaitForFirstConsumer considers pod placement; Immediate provisions without waiting for a consumer.' },
     { key: 'expansion', label: 'Expansion', width: 'w-24', tooltip: 'Whether volumes can be expanded after creation' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -1107,7 +1107,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   gateways: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
-    { key: 'status', label: 'Status', width: 'w-28', tooltip: 'Gateway status: Programmed = applied by controller; Accepted = not yet programmed (check conditions).' },
+    { key: 'status', label: 'Status', width: 'w-28', tooltip: 'Programmed = config should take effect soon; Accepted alone leaves programming unconfirmed (check conditions).' },
     { key: 'class', label: 'Class', width: 'w-36' },
     { key: 'listeners', label: 'Listeners', width: 'w-40', sizing: 'fit', tooltip: 'Protocol:Port for each listener, and how many the controller reports as failing' },
     // attachedRoutes is reported per listener, so a route attached to several
@@ -1226,8 +1226,8 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   resourceslices: [
     { key: 'name', label: 'Name' },
     { key: 'driver', label: 'Driver', width: 'w-44' },
-    { key: 'pool', label: 'Pool', width: 'w-36', sizing: 'fit', tooltip: "Driver and pool name; scheduling needs all slices at the latest generation." },
-    { key: 'node', label: 'Node', width: 'w-44', tooltip: "Node providing these devices (dash when scoped via selector or all-nodes)." },
+    { key: 'pool', label: 'Pool', width: 'w-36', sizing: 'fit', tooltip: "Pool name; combine with Driver to identify the pool." },
+    { key: 'node', label: 'Node', width: 'w-44', tooltip: "Node providing devices (dash = selector, all-node, or per-device access)." },
     { key: 'devices', label: 'Devices', width: 'w-24', tooltip: 'Total devices published in this slice (including allocated devices).' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -1936,7 +1936,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
     { key: 'policyTypes', label: 'Types', width: 'w-28' },
     { key: 'selector', label: 'Pod Selector', width: 'w-48' },
-    { key: 'rules', label: 'Rules', width: 'w-24', tooltip: 'Ingress / Egress allow-rule counts (other policies may still allow traffic).' },
+    { key: 'rules', label: 'Rules', width: 'w-24', tooltip: 'Ingress / Egress allow rules; 0 in a listed Type allows none (other policies may).' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   caliconetworkpolicies: [
@@ -1990,7 +1990,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'cidr', label: 'CIDR', width: 'w-44' },
     { key: 'blockSize', label: 'Block Size', width: 'w-28', tooltip: 'CIDR prefix per allocation block (nodes can hold multiple; default /26 IPv4).' },
     { key: 'encapsulation', label: 'Encapsulation', width: 'w-36', tooltip: 'Inter-node overlay: None routes directly; CrossSubnet tunnels across subnets.' },
-    { key: 'natOutgoing', label: 'NAT Outgoing', width: 'w-32', tooltip: 'Masquerades outbound traffic destined outside Calico IP pools.' },
+    { key: 'natOutgoing', label: 'NAT Outgoing', width: 'w-32', tooltip: 'When enabled, masquerades outbound traffic destined outside Calico IP pools.' },
     { key: 'disabled', label: 'Disabled', width: 'w-28' },
     { key: 'allowedUses', label: 'Allowed Uses', width: 'w-40', defaultVisible: false, tooltip: 'Allowed pool uses (must include Workload for automatic pod IP allocation).' },
     { key: 'nodeSelector', label: 'Node Selector', width: 'w-48', defaultVisible: false },
@@ -2007,7 +2007,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   calicotiers: [
     { key: 'name', label: 'Name' },
     { key: 'order', label: 'Order', width: 'w-24', tooltip: 'Order this tier is evaluated in — lowest first. Unset runs after every ordered tier.' },
-    { key: 'defaultAction', label: 'Default Action', width: 'w-36', tooltip: 'Fallback action when no rule in this tier matches (Deny or Pass).' },
+    { key: 'defaultAction', label: 'Default Action', width: 'w-36', tooltip: 'When a policy here selects the endpoint but no rule matches: Deny or Pass.' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   calicostagedkubernetesnetworkpolicies: [
@@ -2226,7 +2226,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'status', label: 'Status', width: 'w-24' },
     { key: 'revision', label: 'Revision', width: 'w-48', tooltip: 'Applied git revision' },
     { key: 'inventory', label: 'Resources', width: 'w-24', tooltip: 'Number of managed resources' },
-    { key: 'lastUpdated', label: 'Last Updated', width: 'w-28', tooltip: 'Time since Flux last reconciled or changed Ready state.' },
+    { key: 'lastUpdated', label: 'Last Updated', width: 'w-28', tooltip: 'Time since Flux last applied or tried to (falls back to last Ready transition).' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   helmreleases: [
@@ -2378,7 +2378,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'status', label: 'Status', width: 'w-24' },
     { key: 'store', label: 'Store', width: 'w-36' },
     { key: 'provider', label: 'Provider', width: 'w-48', tooltip: 'Secret store backend (dash if unreadable or missing; ellipsis while loading).' },
-    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'Provider re-sync interval (0 fetches once and stops).' },
+    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'Periodic refresh interval (0 disables periodic refresh; OnChange can still re-sync).' },
     { key: 'lastSync', label: 'Last Sync', width: 'w-28' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -2387,7 +2387,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
     { key: 'status', label: 'Status', width: 'w-32' },
     { key: 'store', label: 'Store', width: 'w-36' },
-    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'Re-push interval (0 pushes only on spec change or manual sync).' },
+    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'Scheduled push interval (0 stops periodic pushes; object changes or manual sync still run).' },
     { key: 'lastSync', label: 'Last Sync', width: 'w-28' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -2475,8 +2475,8 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'status', label: 'Status', width: 'w-36' },
     { key: 'provider', label: 'Provider', width: 'w-24' },
     { key: 'bucket', label: 'Bucket', width: 'w-40' },
-    { key: 'default', label: 'Default', width: 'w-24', tooltip: 'Default storage location used by backups that omit one.' },
-    { key: 'lastValidation', label: 'Validated', width: 'w-28', tooltip: 'Time since Velero last validated this storage location.' },
+    { key: 'default', label: 'Default', width: 'w-24', tooltip: 'Marked default on this location (server settings can also choose a default).' },
+    { key: 'lastValidation', label: 'Validated', width: 'w-28', tooltip: 'Time since Velero last checked this location, including failed checks.' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   // ============================================================================
@@ -2514,7 +2514,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   updaterequests: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-32' },
-    { key: 'status', label: 'State', width: 'w-28', tooltip: 'Kyverno queued (Pending) or unsuccessful (Failed) update requests.' },
+    { key: 'status', label: 'State', width: 'w-28', tooltip: 'Update request state; inspect Pending or Failed requests for stalled work.' },
     { key: 'type', label: 'Type', width: 'w-24' },
     { key: 'policy', label: 'Policy', width: 'w-52' },
     { key: 'triggers', label: 'Triggered By', width: 'w-56' },
@@ -2637,7 +2637,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
     { key: 'status', label: 'Status', width: 'w-24' },
     { key: 'hosts', label: 'Hosts', width: 'w-48', tooltip: 'Request hostnames this VirtualService matches — not the backends it routes to' },
-    { key: 'gateways', label: 'Gateways', width: 'w-40', tooltip: "Gateways where rules apply (dash = mesh sidecar traffic)." },
+    { key: 'gateways', label: 'Gateways', width: 'w-40', tooltip: "Default gateways for these rules (dash = mesh; individual matches can override)." },
     { key: 'routes', label: 'Routes', width: 'w-20', tooltip: 'HTTP + TCP + TLS routes' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -2662,7 +2662,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   peerauthentications: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
-    { key: 'mode', label: 'mTLS Mode', width: 'w-28', tooltip: 'Inbound mTLS mode: STRICT, PERMISSIVE, DISABLE, or UNSET (inherits parent).' },
+    { key: 'mode', label: 'mTLS Mode', width: 'w-28', tooltip: 'STRICT requires mTLS; PERMISSIVE allows plaintext; DISABLE turns it off; UNSET inherits.' },
     { key: 'selector', label: 'Selector', width: 'w-48', tooltip: 'Workload selector (empty = namespace default, or mesh default in root namespace).' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -2671,7 +2671,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
     { key: 'status', label: 'Status', width: 'w-24', defaultVisible: false },
     { key: 'action', label: 'Action', width: 'w-24', tooltip: 'Policy action: ALLOW, DENY, AUDIT, or CUSTOM (evaluated alongside other policies).' },
-    { key: 'rules', label: 'Rules', width: 'w-20', tooltip: 'Rule count (0 rules match nothing; an empty rule matches everything).' },
+    { key: 'rules', label: 'Rules', width: 'w-20', tooltip: '0 rules match nothing, so ALLOW permits nothing; an empty rule matches everything.' },
     { key: 'selector', label: 'Applies to', width: 'w-48', tooltip: 'Target workloads or resources (inherits namespace or mesh scope when unset).' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -2697,7 +2697,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
     { key: 'status', label: 'Status', width: 'w-28' },
-    { key: 'routing', label: 'Traffic', width: 'w-20', tooltip: 'Active = assigned to Route traffic; Reserve = not receiving Route traffic.' },
+    { key: 'routing', label: 'Traffic', width: 'w-20', tooltip: 'Route assignment: Active is assigned to a Route; Reserve is not.' },
     { key: 'image', label: 'Image', width: 'w-48' },
     { key: 'concurrency', label: 'Concurrency', width: 'w-32', tooltip: "Max concurrent requests per pod (excess requests buffer)." },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -2724,7 +2724,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'status', label: 'Status', width: 'w-28' },
     { key: 'broker', label: 'Broker', width: 'w-36' },
     { key: 'subscriber', label: 'Subscriber', width: 'w-48' },
-    { key: 'filter', label: 'Filter', width: 'w-48', tooltip: 'Event filter (unfiltered admits all; expression filters override attribute filters).' },
+    { key: 'filter', label: 'Filter', width: 'w-48', tooltip: 'Attribute filters only; expression filters can override them (check YAML for effective filter).' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   eventtypes: [
@@ -2815,7 +2815,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'status', label: 'Status', width: 'w-28' },
     { key: 'ingressClass', label: 'Class', width: 'w-24' },
     { key: 'hosts', label: 'Hosts', width: 'w-56' },
-    { key: 'visibility', label: 'Visibility', width: 'w-28', tooltip: 'Requested exposure: ExternalIP (external) or ClusterLocal (cluster-internal only).' },
+    { key: 'visibility', label: 'Visibility', width: 'w-28', tooltip: 'First rule\'s requested exposure (ExternalIP or ClusterLocal); open Rules to check all hosts.' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   knativecertificates: [
@@ -2831,7 +2831,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
     { key: 'status', label: 'Status', width: 'w-28' },
-    { key: 'mode', label: 'Mode', width: 'w-20', tooltip: 'Backend mode: Serve routes to revision pods; Proxy routes via activators.' },
+    { key: 'mode', label: 'Mode', width: 'w-20', tooltip: 'Requested backend mode: Serve selects revision pods; Proxy selects activators.' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   domainmappings: [
@@ -2921,7 +2921,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'class', label: 'Class', width: 'w-32 shrink-0' },
     { key: 'cpReplicas', label: 'CP Ready', width: 'w-24 shrink-0', tooltip: 'Control plane replicas (ready/desired)' },
     { key: 'workerReplicas', label: 'Workers', width: 'w-20 shrink-0', tooltip: 'Worker replicas (ready/desired)' },
-    { key: 'phase', label: 'Phase', width: 'w-28 shrink-0', tooltip: 'Cluster lifecycle phase, or Ready/Available condition once provisioned.' },
+    { key: 'phase', label: 'Phase', width: 'w-28 shrink-0', tooltip: 'Reported lifecycle phase, falling back to Ready or Available.' },
     { key: 'version', label: 'Version', width: 'w-24 shrink-0' },
     { key: 'age', label: 'Age', width: 'w-24 shrink-0' },
   ],
@@ -2930,7 +2930,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-36 shrink-0' },
     { key: 'cluster', label: 'Cluster', width: 'w-32 shrink-0' },
     { key: 'ready', label: 'Ready', width: 'w-20 shrink-0', tooltip: 'Ready replicas / desired' },
-    { key: 'upToDate', label: 'Up-to-date', width: 'w-24', tooltip: 'Machines running the current spec (fewer than Ready = rollout in progress).' },
+    { key: 'upToDate', label: 'Up-to-date', width: 'w-24', tooltip: 'Machines matching the current spec (a shortfall can indicate a rollout).' },
     { key: 'phase', label: 'Phase', width: 'w-28 shrink-0' },
     { key: 'version', label: 'Version', width: 'w-24 shrink-0' },
     { key: 'age', label: 'Age', width: 'w-24 shrink-0' },

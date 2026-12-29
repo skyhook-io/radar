@@ -1,4 +1,4 @@
-import { Server, HardDrive, Globe, Activity, ExternalLink, Gauge } from 'lucide-react'
+import { Server, HardDrive, Globe, Activity, ExternalLink, Gauge, AlertTriangle } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner } from '../../ui/drawer-components'
 import { Disclosure } from '../../ui/Disclosure'
@@ -936,7 +936,7 @@ export function NodeRenderer({
           title={lifecycle.delayed ? `${lifecycle.label} — taking longer than expected` : lifecycle.label}
           message={lifecycle.delayed
             ? 'Check remaining pods, disruption budgets, and controller events. Do not uncordon during removal.'
-            : 'New pods will not be scheduled here while the controller prepares or completes removal.'}
+            : 'This node is being removed; check remaining pods below.'}
         >
           <div className="mt-2 space-y-2 text-xs">
             <p>{lifecycle.startedAt !== undefined ? `Marked for removal ${formatRelativeAgeTime(new Date(lifecycle.startedAt).toISOString())}.` : 'Removal start time is not reported.'}</p>
@@ -946,18 +946,11 @@ export function NodeRenderer({
             {currentPlan && (
               <>
                 <p>{currentPlan.pods.length} pods in the current snapshot · {terminationKnown ? `${terminatingPods} terminating` : 'termination state unavailable from this Radar'} · {currentPlan.summary.skip} skipped by drain estimate (DaemonSet, static, or completed).</p>
-                <ul className="max-h-48 overflow-y-auto space-y-1">
-                  {currentPlan.pods.map(pod => (
-                    <li key={`${pod.namespace}/${pod.name}`} className="flex justify-between gap-2">
-                      <span className="break-all font-mono">{pod.namespace}/{pod.name}</span>
-                      <span className="shrink-0 text-theme-text-secondary">{pod.terminating ? 'Terminating' : pod.outcome === 'may-block' ? 'Budget may block' : pod.outcome === 'skip' ? 'Skipped by drain estimate' : 'Remaining'}</span>
-                    </li>
-                  ))}
-                </ul>
                 {!currentPlan.pdbsEvaluated && <p>Disruption-budget checks are incomplete: {currentPlan.pdbError}</p>}
                 {possibleBlockers.length > 0 && (
-                  <div className="rounded border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 space-y-1">
-                    <p className="font-medium text-warning-text">
+                  <div className="rounded border border-amber-500/30 bg-theme-surface px-2.5 py-2 space-y-1">
+                    <p className="flex items-center gap-1.5 font-medium text-warning-text">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                       Disruption budgets may block removal ({possibleBlockers.length})
                     </p>
                     <ul className="max-h-32 overflow-y-auto list-disc pl-4 space-y-0.5 text-theme-text-secondary">
@@ -967,12 +960,20 @@ export function NodeRenderer({
                     </ul>
                   </div>
                 )}
+                <ul className="max-h-48 overflow-y-auto space-y-1">
+                  {currentPlan.pods.map(pod => (
+                    <li key={`${pod.namespace}/${pod.name}`} className="flex justify-between gap-2">
+                      <span className="break-all font-mono">{pod.namespace}/{pod.name}</span>
+                      <span className="shrink-0 text-theme-text-secondary">{pod.terminating ? 'Terminating' : pod.outcome === 'may-block' ? 'Budget may block' : pod.outcome === 'skip' ? 'Skipped by drain estimate' : 'Remaining'}</span>
+                    </li>
+                  ))}
+                </ul>
                 <Disclosure
                   summary={`Checked ${formatRelativeAgeTime(currentPlan.generatedAt)} · About this estimate`}
                   summaryClassName="text-[11px] text-theme-text-secondary hover:text-theme-text-primary"
                 >
                   <div className="mt-1 space-y-1 text-[11px] text-theme-text-secondary">
-                    <p>Point-in-time snapshot of what the Eviction API would allow now, not an eviction history.</p>
+                    <p>Estimates eviction blockers from current pods and disruption budgets; does not track eviction history.</p>
                     <p>Controllers may also respect <code className="font-mono">karpenter.sh/do-not-disrupt</code> or <code className="font-mono">cluster-autoscaler.kubernetes.io/safe-to-evict=false</code>, which this estimate does not evaluate.</p>
                   </div>
                 </Disclosure>
@@ -984,13 +985,13 @@ export function NodeRenderer({
         <AlertBanner
           variant="warning"
           title="Cordoned by NVSentinel"
-          message="New pods won't be scheduled here. NVSentinel cordons a node when it finds a fault and lifts the cordon once it clears; see conditions below."
+          message="Normal scheduling is paused. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once it clears; see conditions below."
         />
       ) : isCordoned ? (
         <AlertBanner
           variant="warning"
           title="Cordoned"
-          message="New pods won't be scheduled here (who cordoned it is not recorded). Confirm maintenance is finished before uncordoning."
+          message="Normal scheduling is paused (who cordoned it is not recorded). Confirm maintenance is finished before uncordoning."
         />
       ) : null}
 
@@ -1020,7 +1021,7 @@ export function NodeRenderer({
           <AlertBanner
             variant="warning"
             title="Last kubectl drain did not finish"
-            message={`DrainInProgress=False (${drainFailedCond.reason}, ${formatCondTime(drainFailedCond)}). Check remaining pods, disruption budgets, and events before retrying.`}
+            message={`DrainInProgress=False (${drainFailedCond.reason}, ${formatCondTime(drainFailedCond)}). Check remaining pods, disruption budgets, and events before retrying or uncordoning.`}
           />
         )
       })()}
