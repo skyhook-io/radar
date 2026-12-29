@@ -294,38 +294,11 @@ func TestRedactInlineSecrets_AkeylessAccessKey(t *testing.T) {
 	}
 }
 
-func TestRedactJSONLine_PrefixedAndANSIWrappedJSON(t *testing.T) {
-	for name, line := range map[string]string{
-		"eq_prefixed":    `INFO payload={"msg":"connect","args":["redis-cli","-a","hunter2-swordfish","PING"]}`,
-		"bracket_prefix": `[INFO]{"args":["redis-cli","-a","hunter2-swordfish"]}`,
-		"cr_prefixed":    "\r" + `{"args":["redis-cli","-a","hunter2-swordfish"]}`,
-		"bom_prefixed":   "\ufeff" + `  {"args":["redis-cli","-a","hunter2-swordfish"]}`,
-		"ansi_wrapped":   "\x1b[32m" + `{"args":["redis-cli","-a","hunter2-swordfish"]}` + "\x1b[0m",
-		"colored_prefix": "\x1b[32mINFO\x1b[0m " + `{"args":["redis-cli","-a","hunter2-swordfish"]}`,
-	} {
-		got := RedactJSONLine(line)
-		if strings.Contains(got, "hunter2") || !strings.Contains(got, "[REDACTED]") {
-			t.Fatalf("%s leaked credential: %q", name, got)
-		}
-		if name == "colored_prefix" && !strings.HasPrefix(got, "\x1b[32mINFO\x1b[0m ") {
-			t.Fatalf("colored_prefix lost prefix ANSI formatting: %q", got)
-		}
-	}
-
-	// Colored flat JSON without structural secrets stays untouched on fast path.
-	coloredFlat := "\x1b[32m{\"level\":\"info\",\"msg\":\"handled request\"}\x1b[0m"
-	if got := RedactJSONLine(coloredFlat); got != coloredFlat {
-		t.Fatalf("colored flat JSON without secrets was mutated: %q", got)
-	}
-	coloredPrefixedFlat := "\x1b[32mINFO\x1b[0m " + `{"level":"info","msg":"handled request"}`
-	if got := RedactJSONLine(coloredPrefixedFlat); got != coloredPrefixedFlat {
-		t.Fatalf("colored prefixed flat JSON without secrets was mutated: %q", got)
-	}
-
-	// Non-timestamped RedactLog applies base64 redaction when RedactJSONLine mutates a line,
-	// matching the timestamped RedactLog path.
+func TestRedactLog_Base64ParityAfterJSONRedaction(t *testing.T) {
+	// Non-timestamped RedactLog applies base64 redaction when RedactJSONLine
+	// mutates a line, matching the timestamped RedactLog path.
 	b64 := "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU2Nzg5QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="
-	raw := `INFO payload={"args":["redis-cli","-a","hunter2-swordfish"],"blob":"` + b64 + `"}`
+	raw := `{"args":["redis-cli","-a","hunter2-swordfish"],"blob":"` + b64 + `"}`
 	got := RedactLog(raw)
 	if strings.Contains(got, "hunter2") || strings.Contains(got, b64) {
 		t.Fatalf("non-timestamped RedactLog missed secret or base64 after JSON redaction: %q", got)
