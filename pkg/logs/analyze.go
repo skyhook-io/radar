@@ -271,18 +271,21 @@ func SelectCrashLogLine(lines []string, fallbackOnly bool) (string, string) {
 // selectCrashRun picks the single highest-confidence run across all pre-cap
 // deduplicated runs using the unified evidenceRank ladder:
 //  1. rankFatal: highest fatalStrength, earliest tie-break (fatal_pattern).
-//  2. rankError: latest concrete error (last_matched_line).
-//  3. rankWrapper: latest wrapper/recovered panic/cascade error (last_matched_line).
-//  4. rankWarn: latest warning — only beats a bare traceback header when it
+//  2. rankError: latest standalone concrete error (last_matched_line).
+//  3. rankCascadeCause: latest dependency cascade quoting a concrete OS/DNS cause (last_matched_line).
+//  4. rankWrapper: latest bare wrapper/recovered panic/app-exit line (last_matched_line).
+//  5. rankWarn: latest warning — only beats a bare traceback header when it
 //     appears after the header (last_matched_line).
-//  5. rankBareHeader: bare traceback header (traceback_header_only).
-//  6. rankTeardown: graceful shutdown / SIGTERM receipt (last_matched_line).
-//  7. rankWeakRescue / rankSourceEcho: fallback matched line (last_matched_line).
+//  6. rankBareHeader: bare traceback header (traceback_header_only).
+//  7. rankWeakRescue: concrete INFO DNS or trailing-window OS rescue (last_matched_line).
+//  8. rankTeardown: pure graceful shutdown / SIGTERM receipt (last_matched_line).
+//  9. rankSourceEcho: fallback matched line (last_matched_line).
 func selectCrashRun(runs []classifiedLogRun) (int, string) {
 	bestFatalIdx := -1
 	var bestFatalStrength fatalStrength
 
 	lastErrorIdx := -1
+	lastCascadeCauseIdx := -1
 	lastWrapperIdx := -1
 	lastWarnIdx := -1
 	lastTeardownIdx := -1
@@ -300,6 +303,8 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 			}
 		case rankError:
 			lastErrorIdx = i
+		case rankCascadeCause:
+			lastCascadeCauseIdx = i
 		case rankWrapper:
 			lastWrapperIdx = i
 		case rankWarn:
@@ -320,6 +325,8 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 		return bestFatalIdx, CrashLineFatalPattern
 	case lastErrorIdx >= 0:
 		return lastErrorIdx, CrashLineLastMatchedLine
+	case lastCascadeCauseIdx >= 0:
+		return lastCascadeCauseIdx, CrashLineLastMatchedLine
 	case lastWrapperIdx >= 0:
 		return lastWrapperIdx, CrashLineLastMatchedLine
 	case lastWarnIdx >= 0 && (lastBareHeaderIdx < 0 || lastWarnIdx > lastBareHeaderIdx):
@@ -328,10 +335,10 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 		return lastBareHeaderIdx, CrashLineHeaderOnly
 	case lastWarnIdx >= 0:
 		return lastWarnIdx, CrashLineLastMatchedLine
-	case lastTeardownIdx >= 0:
-		return lastTeardownIdx, CrashLineLastMatchedLine
 	case lastWeakIdx >= 0:
 		return lastWeakIdx, CrashLineLastMatchedLine
+	case lastTeardownIdx >= 0:
+		return lastTeardownIdx, CrashLineLastMatchedLine
 	case lastSourceEchoIdx >= 0:
 		return lastSourceEchoIdx, CrashLineLastMatchedLine
 	default:
@@ -514,6 +521,7 @@ func mergeEvidence(a, b lineEvidence) lineEvidence {
 	}
 	out.dnsSymptom = out.dnsSymptom || b.dnsSymptom
 	out.wrapper = out.wrapper && b.wrapper
+	out.cascadeCause = (out.cascadeCause || b.cascadeCause) && out.wrapper
 	out.teardown = out.teardown && b.teardown
 	out.bareHeader = out.bareHeader && b.bareHeader
 	out.sourceEcho = out.sourceEcho && b.sourceEcho

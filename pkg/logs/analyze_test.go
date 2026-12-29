@@ -670,6 +670,121 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 			t.Fatalf("got %q, want earlier substantive warning instead of signal INT receipt", got.CrashLine)
 		}
 	})
+
+	t.Run("substantive ERROR mentioning SIGTERM is not demoted below earlier WARN", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`level=warn msg="deprecated flag --old"`,
+			`level=error msg="received SIGTERM" err="flush WAL: corrupt checksum"`,
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if !strings.Contains(got.CrashLine, "corrupt checksum") {
+			t.Fatalf("substantive ERROR with SIGTERM msg was wrongly demoted: %q", got.CrashLine)
+		}
+	})
+
+	t.Run("unleveled concrete OS and INFO DNS failures beat trailing SIGTERM warning", func(t *testing.T) {
+		rawOS := strings.Join([]string{
+			`dial tcp 10.0.0.1:5432: connect: connection refused`,
+			`[2026-12-29 15:25:06.334][1][warning][main] [source/server/server.cc:970] caught ENVOY_SIGTERM`,
+		}, "\n")
+		if got := AnalyzeLogs(rawOS); !strings.Contains(got.CrashLine, "connection refused") {
+			t.Fatalf("SIGTERM beat unleveled OS rescue: %q", got.CrashLine)
+		}
+
+		rawDNS := strings.Join([]string{
+			`level=info msg="dial tcp: lookup db.prod.svc.cluster.local: no such host"`,
+			`[2026-12-29 15:25:06.334][1][warning][main] [source/server/server.cc:970] caught ENVOY_SIGTERM`,
+		}, "\n")
+		if got := AnalyzeLogs(rawDNS); !strings.Contains(got.CrashLine, "no such host") {
+			t.Fatalf("SIGTERM beat INFO DNS rescue: %q", got.CrashLine)
+		}
+	})
+
+	t.Run("structured signal field and Gunicorn/SIGTERM-received formats demote cleanly", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			teardown string
+		}{
+			{"structured signal terminated", `level=warn msg="received signal" signal=terminated`},
+			{"structured signal SIGTERM", `{"level":"warn","msg":"shutting down","signal":"SIGTERM"}`},
+			{"gunicorn worker sent SIGTERM", `[2026-12-29 15:25:06 +0000] [1] [ERROR] Worker (pid:7) was sent SIGTERM!`},
+			{"SIGTERM received", `WARN: SIGTERM received, shutting down gracefully`},
+			{"received signal 15", `ERROR: received signal 15`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := strings.Join([]string{
+					`level=warn msg="upstream health check failed: 503 Service Unavailable"`,
+					tc.teardown,
+				}, "\n")
+				if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, "503 Service Unavailable") {
+					t.Fatalf("got %q, want earlier substantive warning instead of %s", got.CrashLine, tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("truncated Mimir tail prefers cascade quoting connection refused over bare failed services", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`ts=2026-12-29T15:29:43.300620631Z caller=mimir.go:1187 level=error msg="module failed" module=server err="failed to start server, because it depends on module sanity-check, which has failed: blocks storage: dial tcp 172.20.34.175:9000: connect: connection refused"`,
+			`ts=2026-12-29T15:29:43.303072546Z caller=log.go:157 level=error msg="error running application" err="failed services\ngithub.com/grafana/mimir/pkg/mimir.(*Mimir).Run\n\t/mimir.go:1230"`,
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if !strings.Contains(got.CrashLine, "connection refused") {
+			t.Fatalf("got %q, want cascade carrying connection refused over bare failed services", got.CrashLine)
+		}
+	})
+
+	t.Run("concrete structured errors with failed services, context canceled, or banner err are not demoted", func(t *testing.T) {
+		cases := []struct {
+			name string
+			line string
+			want string
+		}{
+			{
+				"failed services with concrete detail",
+				`level=error msg="error running application" err="failed services: invalid ring config"`,
+				"invalid ring config",
+			},
+			{
+				"failed services prefix in concrete error",
+				`level=error msg="probe check" err="failed services healthcheck: 503 Service Unavailable"`,
+				"503 Service Unavailable",
+			},
+			{
+				"substantive msg with context canceled err",
+				`{"level":"error","msg":"database migration failed","err":"context canceled"}`,
+				"database migration failed",
+			},
+			{
+				"substantive msg with generic exit banner err",
+				`{"level":"error","msg":"missing TLS cert /etc/tls/tls.crt","err":"exiting with code 1"}`,
+				"missing TLS cert",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := strings.Join([]string{
+					`level=error msg="earlier non-fatal cache warmup miss"`,
+					tc.line,
+				}, "\n")
+				if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, tc.want) {
+					t.Fatalf("got %q, want concrete error containing %q", got.CrashLine, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("recovered panic mentioning SIGTERM stays wrapper above WARN", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`level=warn msg="slow startup"`,
+			`level=error msg="recovered from panic: caught SIGTERM while flushing"`,
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if !strings.Contains(got.CrashLine, "recovered from panic") {
+			t.Fatalf("recovered panic was downgraded below WARN: %q", got.CrashLine)
+		}
+	})
 }
 
 func BenchmarkAnalyzeLogs_1000LinesJSON(b *testing.B) {

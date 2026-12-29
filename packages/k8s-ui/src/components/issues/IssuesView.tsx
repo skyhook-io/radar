@@ -700,7 +700,11 @@ export function IssueRow({
                 source={diagnosisSource}
                 hideChangeContext={recentChangesReplaceChangeContext(issue, expandedIssue)}
                 crashEvidence={expandedIssue?.crashEvidence ? (
-                  <IssueCrashEvidenceSection issue={issue} crashEvidence={expandedIssue.crashEvidence} />
+                  <IssueCrashEvidenceSection
+                    issue={issue}
+                    crashEvidence={expandedIssue.crashEvidence}
+                    diagnosisOverridden={Boolean(diagnosisSource?.cause)}
+                  />
                 ) : null}
                 recentChanges={expandedIssue ? (
                   <IssueRecentChanges issue={issue} expansion={expandedIssue} resourceHref={resourceHref} onResourceClick={onResourceClick} {...timelineLinks} />
@@ -1005,9 +1009,11 @@ function ConditionalCleanup({ cleanup }: { cleanup: IssueConditionalCleanup }) {
 function IssueCrashEvidenceSection({
   issue,
   crashEvidence,
+  diagnosisOverridden,
 }: {
   issue: Issue;
   crashEvidence: IssueCrashEvidence;
+  diagnosisOverridden?: boolean;
 }) {
   if (crashEvidence.status === 'error') {
     return (
@@ -1039,19 +1045,29 @@ function IssueCrashEvidenceSection({
   const isWorkloadRollup = issue.kind !== 'Pod' || issue.name !== podName;
   const isSidecar = Boolean(issue.restart_loop?.sidecar && issue.restart_loop.container === entry.container);
   const isInit = !isSidecar && (initContainers?.includes(entry.container) ?? false);
-  // WHAT'S WRONG directly above already names `issue.restart_loop.container`
-  // and the exit code; only repeat the container name when it differs or when
-  // `restart_loop` wasn't present on the row.
-  const alreadyNamedContainer = issue.restart_loop?.container === entry.container;
+  // Only omit container name / exit code when WHAT'S WRONG directly above is
+  // Radar's own CrashLoopBackOff loop diagnosis naming the exact same container
+  // and exit code; otherwise keep them explicit so non-loop failures, mismatched
+  // containers/exit codes, structural probe diagnoses, and host overrides never
+  // drop attribution.
+  const loopDiagnosisShown = Boolean(
+    issue.restart_loop && issue.cause && !diagnosisOverridden && issue.reason === 'CrashLoopBackOff',
+  );
+  const alreadyNamedContainer = loopDiagnosisShown && issue.restart_loop?.container === entry.container;
+  const alreadyNamedExitCode =
+    alreadyNamedContainer && issue.restart_loop?.last_exit_code === entry.exitCode;
   const containerLabel = isSidecar
-    ? `sidecar ${entry.container}`
+    ? `sidecar container ${entry.container}`
     : isInit
-      ? `init ${entry.container}`
+      ? `init container ${entry.container}`
       : `container ${entry.container}`;
   const eyebrowParts: string[] = [];
   if (isWorkloadRollup) eyebrowParts.push(podName);
   if (!alreadyNamedContainer || isInit || isSidecar) eyebrowParts.push(containerLabel);
   eyebrowParts.push(run);
+  if (entry.exitCode !== undefined && !alreadyNamedExitCode) {
+    eyebrowParts.push(`exit ${entry.exitCode}`);
+  }
   const attribution = `· ${eyebrowParts.join(' · ')}`;
 
   const openLogsAction = onOpenLogs ? (

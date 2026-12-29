@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PodRenderer } from './PodRenderer'
 import { crashEvidenceMatchesContainerStatus, podCrashEvidenceFingerprint } from './CrashLogExcerpt'
-import { IssuesView } from '../../issues/IssuesView'
+import { IssueRow, IssuesView } from '../../issues/IssuesView'
 import { LogsViewer } from '../../logs/LogsViewer'
 import { DockProvider, useDock, useOpenLogs } from '../../dock/DockContext'
 import { ToastProvider } from '../../ui/Toast'
@@ -472,7 +472,59 @@ describe('IssuesView expanded crash-log evidence', () => {
     expect(host.textContent).toContain('Crash log')
     expect(host.textContent).toContain('vllm-abc-123')
     expect(host.textContent).toContain('container vllm')
+    expect(host.textContent).toContain('exit 1')
     expect(host.textContent).toContain('RuntimeError: NCCL error')
+
+    // When Radar's own CrashLoopBackOff diagnosis already names the same
+    // container and exit code, omit the redundant container + exit code from
+    // the eyebrow, while keeping them if diagnosisSource overrides WHAT'S WRONG.
+    const matchingLoopIssue: Issue = {
+      ...baseIssue,
+      cause: 'container "vllm" keeps restarting after exit code 1.',
+      restart_loop: {
+        container: 'vllm',
+        restart_count: 8,
+        last_exit_code: 1,
+      },
+    }
+    act(() => {
+      root.render(
+        <IssuesView
+          issues={[matchingLoopIssue]}
+          anyData={true}
+          linkedIssueId="crash-vllm"
+          expandedIssue={() => expansion}
+        />,
+      )
+    })
+    const matchingHeading = host.querySelector('[data-crash-evidence="fatal_pattern"]')?.parentElement?.querySelector('h4')?.textContent ?? ''
+    expect(matchingHeading).toContain('vllm-abc-123')
+    expect(matchingHeading).not.toContain('container vllm')
+    expect(matchingHeading).not.toContain('exit 1')
+
+    const overridden = mount(
+      <IssueRow
+        issue={matchingLoopIssue}
+        open={true}
+        onToggle={() => {}}
+        expandedIssue={expansion}
+        diagnosisSource={{ cause: 'Custom host diagnosis' }}
+      />,
+    )
+    const overriddenHeading = overridden.host.querySelector('[data-crash-evidence="fatal_pattern"]')?.parentElement?.querySelector('h4')?.textContent ?? ''
+    expect(overriddenHeading).toContain('container vllm')
+    expect(overriddenHeading).toContain('exit 1')
+
+    act(() => {
+      root.render(
+        <IssuesView
+          issues={[baseIssue]}
+          anyData={true}
+          linkedIssueId="crash-vllm"
+          expandedIssue={() => expansion}
+        />,
+      )
+    })
 
     const btn = host.querySelector<HTMLButtonElement>('[data-crash-open-logs="previous"]')!
     act(() => { btn.click() })

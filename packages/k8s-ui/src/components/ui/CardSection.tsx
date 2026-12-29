@@ -55,9 +55,9 @@ export function CardSection({
         aria-hidden
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex items-baseline justify-between gap-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
           <h4
-            className={`min-w-0 text-[11px] font-semibold uppercase tracking-[0.06em] ${toneClass}`}
+            className={`min-w-0 [overflow-wrap:anywhere] text-[11px] font-semibold uppercase tracking-[0.06em] ${toneClass}`}
           >
             {label}
             {labelExtra ? (
@@ -124,7 +124,7 @@ export function TerminalBlock({
   return (
     <div className="overflow-hidden rounded-lg border border-[var(--terminal-border)] bg-[var(--terminal-bg)]">
       {label ? <TerminalBlockLabel>{label}</TerminalBlockLabel> : null}
-      <pre className="overflow-x-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-3 py-2.5 font-mono text-xs leading-relaxed text-[var(--terminal-text)]">
+      <pre className="overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] px-3 py-2.5 font-mono text-xs leading-relaxed text-[var(--terminal-text)]">
         {children}
       </pre>
       {footer}

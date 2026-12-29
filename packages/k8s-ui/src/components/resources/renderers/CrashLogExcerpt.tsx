@@ -230,7 +230,12 @@ export function CrashLogExcerpt({
             </button>
           )}
         </div>
-        <pre className="m-0 max-h-28 overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[11px] leading-relaxed text-theme-text-primary">
+        <pre
+          tabIndex={0}
+          role="region"
+          aria-label={`${heading} excerpt`}
+          className="m-0 max-h-28 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] leading-relaxed text-theme-text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+        >
           {entry.logLine}
         </pre>
       </div>
