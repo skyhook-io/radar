@@ -121,9 +121,6 @@ type Summary struct {
 	// a definitive block once it starts. Preserves the nil-SyncWindow contract
 	// while letting idle UI views refresh across the upcoming freeze boundary.
 	SyncWindowRecheckAt string `json:"syncWindowRecheckAt,omitempty"`
-	// RootEventsPending: the cluster's Events informer is still completing its
-	// initial sync; ask again shortly so Activity events fill in once ready.
-	RootEventsPending bool `json:"rootEventsPending,omitempty"`
 	// RootEventsStatus reports an Activity-local event coverage gap ("ok", "pending",
 	// "denied", or "unavailable") so the Activity tab can disclose it inline
 	// without raising a page-wide warning banner across Topology and Resources.
@@ -530,23 +527,16 @@ type Resolver interface {
 }
 
 // AppProjectResolver is an optional Resolver extension for reading the Argo CD
-// AppProject governing an Application in its controller namespace
-// (status.controllerNamespace). Implementations must enforce caller-scoped
-// namespace access and explicit `get appprojects.argoproj.io` RBAC, returning
-// nil when absent, denied, or unavailable. Kept separate from Resolver so
-// external Resolver implementations remain source-compatible.
+// AppProject and argocd-cm globalProjects configuration governing an
+// Application in its controller namespace (status.controllerNamespace).
+// Implementations must enforce caller-scoped namespace access and explicit
+// `get appprojects.argoproj.io` / `get configmaps` RBAC: GetAppProject returns
+// nil when absent, denied, or unavailable, and GetArgoGlobalProjects returns
+// known=false when argocd-cm cannot be read so evaluation fails conservatively
+// unless a known active full deny already settles the verdict. Kept separate
+// from Resolver so external Resolver implementations remain source-compatible.
 type AppProjectResolver interface {
 	GetAppProject(namespace, name string) *unstructured.Unstructured
-}
-
-// ArgoGlobalProjectsResolver is an optional Resolver extension for reading
-// argocd-cm's `globalProjects` YAML configuration in the controller namespace
-// so inherited global AppProject sync windows are evaluated alongside the
-// Application's own AppProject. Implementations must enforce caller-scoped
-// namespace access and `get configmaps` RBAC. Returning known=false marks
-// global inheritance unknown so evaluation fails conservatively to
-// indeterminate unless a known active full deny already settles the verdict.
-type ArgoGlobalProjectsResolver interface {
 	GetArgoGlobalProjects(controllerNamespace string) (raw string, known bool)
 }
 
@@ -701,7 +691,6 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 	if eventsResult.Denied {
 		out.Summary.RootEventsStatus = "denied"
 	} else if eventsResult.Pending {
-		out.Summary.RootEventsPending = true
 		out.Summary.RootEventsStatus = "pending"
 	} else if eventsResult.Unavailable {
 		out.Summary.RootEventsStatus = "unavailable"
@@ -961,10 +950,10 @@ func buildIssuesAt(
 					parts = append(parts, fmt.Sprintf("%s has an invalid matching sync window (%s).", formatInvalidSyncWindowProjectLabel(sw), sw.InvalidWindowError))
 				} else if opAutomated && !sw.NextAutoAllowed && !sw.NextAutoOpen.IsZero() {
 					ts := sw.NextAutoOpen.UTC().Format("15:04 UTC (2006-01-02)")
-					parts = append(parts, fmt.Sprintf("%s sync window next allows automated syncs at %s.", formatBlockingSyncWindowOwnerLabel(sw), ts))
+					parts = append(parts, fmt.Sprintf("%s sync window next allows automated syncs at %s.", FormatArgoSyncWindowOwnerLabel(sw), ts))
 				} else if !sw.NextChange.IsZero() {
 					ts := sw.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
-					owner := formatBlockingSyncWindowOwnerLabel(sw)
+					owner := FormatArgoSyncWindowOwnerLabel(sw)
 					switch {
 					case !sw.ManualAllowed && !sw.NextAutoAllowed && sw.NextManualAllowed:
 						parts = append(parts, fmt.Sprintf("%s sync window opens manual sync at %s (auto-sync remains blocked).", owner, ts))
@@ -1398,19 +1387,17 @@ func resolveArgoSyncWindowEvaluator(root *unstructured.Unstructured, resolver Re
 	}
 	var inherited []*unstructured.Unstructured
 	hasUnknownInherited := false
-	if gr, ok := resolver.(ArgoGlobalProjectsResolver); ok {
-		raw, known := gr.GetArgoGlobalProjects(projNS)
-		if !known {
+	raw, known := pr.GetArgoGlobalProjects(projNS)
+	if !known {
+		hasUnknownInherited = true
+	} else if strings.TrimSpace(raw) != "" {
+		rules, err := gitops.ParseArgoGlobalProjects(map[string]string{"globalProjects": raw})
+		if err != nil {
 			hasUnknownInherited = true
-		} else if strings.TrimSpace(raw) != "" {
-			rules, err := gitops.ParseArgoGlobalProjects(map[string]string{"globalProjects": raw})
-			if err != nil {
-				hasUnknownInherited = true
-			} else {
-				inherited, hasUnknownInherited = gitops.ResolveArgoGlobalProjects(proj, rules, func(gName string) *unstructured.Unstructured {
-					return pr.GetAppProject(projNS, gName)
-				})
-			}
+		} else {
+			inherited, hasUnknownInherited = gitops.ResolveArgoGlobalProjects(proj, rules, func(gName string) *unstructured.Unstructured {
+				return pr.GetAppProject(projNS, gName)
+			})
 		}
 	}
 	return func(t time.Time) gitops.SyncWindowStatus {
@@ -1445,7 +1432,9 @@ func formatBlockingSyncWindowProjectsTarget(sw gitops.SyncWindowStatus) string {
 	return "AppProjects " + strings.Join(sw.BlockingProjects, ", ")
 }
 
-func formatBlockingSyncWindowOwnerLabel(sw gitops.SyncWindowStatus) string {
+// FormatArgoSyncWindowOwnerLabel formats the governing AppProject (or inherited
+// global AppProjects) owning the currently blocking sync window(s).
+func FormatArgoSyncWindowOwnerLabel(sw gitops.SyncWindowStatus) string {
 	proj := strings.TrimSpace(sw.Project)
 	if proj == "" {
 		proj = "default"
@@ -1457,6 +1446,39 @@ func formatBlockingSyncWindowOwnerLabel(sw gitops.SyncWindowStatus) string {
 		return fmt.Sprintf("AppProjects (%s)", strings.Join(sw.BlockingProjects, ", "))
 	}
 	return fmt.Sprintf("AppProject %q", proj)
+}
+
+// FormatArgoSyncWindowHeadline builds the shared non-malformed headline
+// describing a currently blocking sync window for both detail Issues and
+// cluster Issues so copy never diverges between the two surfaces.
+func FormatArgoSyncWindowHeadline(sw gitops.SyncWindowStatus) string {
+	ownerLabel := FormatArgoSyncWindowOwnerLabel(sw)
+	nextTimestamp := ""
+	if !sw.NextChange.IsZero() {
+		nextTimestamp = sw.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
+	}
+	if !sw.ManualAllowed {
+		switch {
+		case nextTimestamp == "":
+			return fmt.Sprintf("Syncs are blocked by %s sync window.", ownerLabel)
+		case sw.NextAutoAllowed:
+			return fmt.Sprintf("Syncs are blocked by %s sync window until %s.", ownerLabel, nextTimestamp)
+		case sw.NextManualAllowed:
+			return fmt.Sprintf("Syncs are blocked by %s sync window (manual sync opens at %s).", ownerLabel, nextTimestamp)
+		default:
+			return fmt.Sprintf("Syncs are blocked by %s sync window (window changes at %s).", ownerLabel, nextTimestamp)
+		}
+	}
+	switch {
+	case nextTimestamp == "":
+		return fmt.Sprintf("Auto-sync is blocked by %s sync window; manual sync is allowed.", ownerLabel)
+	case sw.NextAutoAllowed:
+		return fmt.Sprintf("Auto-sync is blocked by %s sync window until %s; manual sync is allowed.", ownerLabel, nextTimestamp)
+	case !sw.NextManualAllowed:
+		return fmt.Sprintf("Auto-sync is blocked by %s sync window; manual sync is allowed until %s.", ownerLabel, nextTimestamp)
+	default:
+		return fmt.Sprintf("Auto-sync is blocked by %s sync window (window changes at %s); manual sync is allowed.", ownerLabel, nextTimestamp)
+	}
 }
 
 // argoProactiveSyncWindowIssue emits an advisory issue when the Application's
@@ -1506,10 +1528,6 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 	if syncStatus != "OutOfSync" {
 		severity = SeverityInfo
 	}
-	nextTimestamp := ""
-	if !sw.NextChange.IsZero() {
-		nextTimestamp = sw.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
-	}
 	var causeParts []string
 	if postApplyDrift {
 		causeParts = append(causeParts, "Live state differs from the last successful apply while automatic reconciliation appears paused by the sync window.")
@@ -1518,46 +1536,10 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 		causeParts = append(causeParts, "Window note: "+strings.Join(sw.Descriptions, "; "))
 	}
 	cause := strings.Join(causeParts, " ")
-	ownerLabel := formatBlockingSyncWindowOwnerLabel(sw)
-	if !sw.ManualAllowed {
-		msg := fmt.Sprintf("Syncs are blocked by %s sync window.", ownerLabel)
-		if nextTimestamp != "" {
-			switch {
-			case sw.NextAutoAllowed:
-				msg = fmt.Sprintf("Syncs are blocked by %s sync window until %s.", ownerLabel, nextTimestamp)
-			case sw.NextManualAllowed:
-				msg = fmt.Sprintf("Syncs are blocked by %s sync window (manual sync opens at %s).", ownerLabel, nextTimestamp)
-			default:
-				msg = fmt.Sprintf("Syncs are blocked by %s sync window (window changes at %s).", ownerLabel, nextTimestamp)
-			}
-		}
-		action := fmt.Sprintf("Wait for the window to allow syncing, or adjust spec.syncWindows on %s.", formatBlockingSyncWindowProjectsTarget(sw))
-		if syncHazard != "" {
-			action = syncHazard
-		}
-		return &Issue{
-			Severity: severity,
-			Scope:    ScopeOperation,
-			Reason:   ReasonSyncWindowBlocked,
-			Source:   string(gitopstree.HealthSourceRadar),
-			Message:  msg,
-			Cause:    cause,
-			Action:   action,
-			Hazard:   syncHazard,
-		}
-	}
-	msg := fmt.Sprintf("Auto-sync is blocked by %s sync window; manual sync is allowed.", ownerLabel)
-	if nextTimestamp != "" {
-		switch {
-		case sw.NextAutoAllowed:
-			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window until %s; manual sync is allowed.", ownerLabel, nextTimestamp)
-		case !sw.NextManualAllowed:
-			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window; manual sync is allowed until %s.", ownerLabel, nextTimestamp)
-		default:
-			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window (window changes at %s); manual sync is allowed.", ownerLabel, nextTimestamp)
-		}
-	}
 	action := "Wait for the window to allow auto-sync, or trigger a manual sync if an immediate rollout is needed."
+	if !sw.ManualAllowed {
+		action = fmt.Sprintf("Wait for the window to allow syncing, or adjust spec.syncWindows on %s.", formatBlockingSyncWindowProjectsTarget(sw))
+	}
 	if syncHazard != "" {
 		action = syncHazard
 	}
@@ -1566,7 +1548,7 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 		Scope:    ScopeOperation,
 		Reason:   ReasonSyncWindowBlocked,
 		Source:   string(gitopstree.HealthSourceRadar),
-		Message:  msg,
+		Message:  FormatArgoSyncWindowHeadline(sw),
 		Cause:    cause,
 		Action:   action,
 		Hazard:   syncHazard,

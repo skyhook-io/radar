@@ -1552,7 +1552,7 @@ func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T
 		if _, ok := findDetectionReason(beforeFreeze, "StuckDriftLoop"); !ok {
 			t.Fatalf("expected StuckDriftLoop before freeze: %+v", beforeFreeze)
 		}
-		if !tr.isStuckLoopConfirmed(types.UID("uid-billing")) {
+		if _, confirmed := tr.driftState(types.UID("uid-billing")); !confirmed {
 			t.Fatal("expected tracker to record confirmed StuckDriftLoop after definitive AutoAllowed verdict")
 		}
 
@@ -1581,7 +1581,7 @@ func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T
 		tr.observe(types.UID("uid-billing"), true, now.Add(-10*time.Minute))
 		// First tick runs while AppProjects informer has not synced yet (nil map).
 		_ = detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, nil, tr, now)
-		if tr.isStuckLoopConfirmed(types.UID("uid-billing")) {
+		if _, confirmed := tr.driftState(types.UID("uid-billing")); confirmed {
 			t.Fatal("unavailable AppProjects cache must NOT permanently confirm StuckDriftLoop")
 		}
 		// Second tick runs while ConfigMaps informer has not synced yet (unknown globals).
@@ -1594,7 +1594,7 @@ func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T
 			tr,
 			now,
 		)
-		if tr.isStuckLoopConfirmed(types.UID("uid-billing")) {
+		if _, confirmed := tr.driftState(types.UID("uid-billing")); confirmed {
 			t.Fatal("indeterminate globalProjects state must NOT permanently confirm StuckDriftLoop")
 		}
 		// Once the real freeze project loads, StuckDriftLoop is properly suppressed.
@@ -1847,7 +1847,7 @@ func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T
 		tMid := time.Date(2026, 6, 1, 9, 4, 0, 0, time.UTC)
 		_ = unstructured.SetNestedField(app.Object, tMid.Add(-30*time.Second).Format(time.RFC3339), "status", "reconciledAt")
 		_ = detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{app}, map[string]*unstructured.Unstructured{"argocd/prod": proj}, tracker, tMid)
-		if tracker.isStuckLoopConfirmed(app.GetUID()) {
+		if _, confirmed := tracker.driftState(app.GetUID()); confirmed {
 			t.Fatal("intermediate scan at 09:04 after 09:00-09:03 freeze must not confirm StuckDriftLoop")
 		}
 
@@ -1899,4 +1899,51 @@ func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T
 			t.Fatalf("Synced Progressing app with valid window must emit no issues, got %+v", gotSynced)
 		}
 	})
+
+	t.Run("HealthMissing uses window-aware action with RBAC degraded fallback", func(t *testing.T) {
+		missingApp := mkApp("OutOfSync", true)
+		_ = unstructured.SetNestedField(missingApp.Object, "Missing", "status", "health", "status")
+
+		// Full deny: advises waiting for the sync window, not syncing immediately,
+		// while preserving the baseline "Sync the Application..." degraded copy.
+		gotFull := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{missingApp}, projects, nil, now)
+		hm, ok := findDetectionReason(gotFull, "HealthMissing")
+		if !ok {
+			t.Fatalf("expected HealthMissing, got %+v", gotFull)
+		}
+		if !strings.Contains(hm.Action, "blocked by an active sync window") {
+			t.Fatalf("expected window-aware full-deny HealthMissing action, got %q", hm.Action)
+		}
+		if len(hm.RequiredReads) != 1 || hm.RequiredReads[0].Resource != "appprojects" {
+			t.Fatalf("HealthMissing must gate window-aware action on appprojects RBAC, got %+v", hm.RequiredReads)
+		}
+		if hm.Degraded == nil || !strings.Contains(hm.Degraded.Action, "Sync the Application") || !hm.Degraded.KeepSubjectOnset {
+			t.Fatalf("expected baseline degraded fallback for callers denied appprojects RBAC, got %+v", hm.Degraded)
+		}
+
+		// Manual-allowed deny: notes auto-sync is paused and manual sync can recreate resources.
+		manualProj := denyProj.DeepCopy()
+		_ = unstructured.SetNestedSlice(manualProj.Object, []any{map[string]any{
+			"kind": "deny", "schedule": "0 9 * * *", "duration": "8h", "applications": []any{"billing"}, "manualSync": true,
+		}}, "spec", "syncWindows")
+		gotManual := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{missingApp}, map[string]*unstructured.Unstructured{"argocd/prod": manualProj}, nil, now)
+		hmManual, ok := findDetectionReason(gotManual, "HealthMissing")
+		if !ok || !strings.Contains(hmManual.Action, "Trigger a manual sync") {
+			t.Fatalf("expected manual-sync HealthMissing guidance, got %+v", hmManual)
+		}
+
+		// When selfHeal is off and the current revision was already applied,
+		// waiting for the window won't recreate deleted resources automatically.
+		noSelfHealApp := missingApp.DeepCopy()
+		_ = unstructured.SetNestedField(noSelfHealApp.Object, false, "spec", "syncPolicy", "automated", "selfHeal")
+		gotNoSelfHeal := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{noSelfHealApp}, map[string]*unstructured.Unstructured{"argocd/prod": manualProj}, nil, now)
+		hmNoSH, ok := findDetectionReason(gotNoSelfHeal, "HealthMissing")
+		if !ok || !strings.Contains(hmNoSH.Action, "Self-heal is off") {
+			t.Fatalf("expected self-heal-off HealthMissing guidance, got %+v", hmNoSH)
+		}
+	})
+}
+
+func detectArgoAppProblemsWithProjects(apps []*unstructured.Unstructured, appProjects map[string]*unstructured.Unstructured, tracker *argoDriftTracker, now time.Time) []Detection {
+	return detectArgoAppProblemsWithProjectsAndGlobals(apps, appProjects, nil, tracker, now)
 }

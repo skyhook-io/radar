@@ -71,5 +71,5 @@ export { GitOpsHealthSourceNotice, healthSourceNoticeKind, hasRadarFinding, APP_
 export { hasHealthSettingsHint } from './GitOpsHealthSourceNotice'
 export { radarHealthNote, RADAR_HEALTH_NOTE } from './health-provenance'
 export { FluxReportCard } from './FluxReportCard'
-export { useSyncWindowRefresh, formatSyncWindowNextChange, formatSyncWindowTimingPhrase, formatSyncWindowSentenceTiming, deriveArgoSyncWindowState } from './useSyncWindowRefresh'
-export type { UseSyncWindowRefreshOptions, FormattedSyncWindowChange, SyncWindowDialogState } from './useSyncWindowRefresh'
+export { useSyncWindowRefresh, deriveArgoSyncWindowState } from './useSyncWindowRefresh'
+export type { UseSyncWindowRefreshOptions, SyncWindowDialogState } from './useSyncWindowRefresh'

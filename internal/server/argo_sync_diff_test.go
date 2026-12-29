@@ -275,21 +275,8 @@ func TestArgoSyncDiffIdentityAndReadScope(t *testing.T) {
 	}
 }
 
-func TestArgoSyncDiffArbitraryRevisionsAndIDZero(t *testing.T) {
-	sha0, sha1, sha2 := strings.Repeat("0", 40), strings.Repeat("1", 40), strings.Repeat("2", 40)
-	source := map[string]any{"repoURL": "https://git.example/demo", "path": "deploy"}
-	app := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
-		"metadata": map[string]any{"name": "demo", "namespace": "default", "uid": "local-app", "generation": int64(3)},
-		"spec":     map[string]any{"source": source, "project": "sample", "destination": map[string]any{"name": "in-cluster", "namespace": "default"}},
-		"status": map[string]any{"history": []any{
-			map[string]any{"id": int64(0), "revision": sha0, "source": source},
-			map[string]any{"id": int64(1), "revision": sha1, "source": source},
-			map[string]any{"id": int64(2), "revision": sha2, "source": source},
-			// Rollback back to sha0 at ID 4 (gap at ID 3).
-			map[string]any{"id": int64(4), "revision": sha0, "source": source},
-		}},
-	}}
+func setupPermissiveArgoSyncDiffKube(t *testing.T, app *unstructured.Unstructured) {
+	t.Helper()
 	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var review authv1.SelfSubjectAccessReview
 		_ = json.NewDecoder(r.Body).Decode(&review)
@@ -311,6 +298,24 @@ func TestArgoSyncDiffArbitraryRevisionsAndIDZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
+}
+
+func TestArgoSyncDiffArbitraryRevisionsAndIDZero(t *testing.T) {
+	sha0, sha1, sha2 := strings.Repeat("0", 40), strings.Repeat("1", 40), strings.Repeat("2", 40)
+	source := map[string]any{"repoURL": "https://git.example/demo", "path": "deploy"}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+		"metadata": map[string]any{"name": "demo", "namespace": "default", "uid": "local-app", "generation": int64(3)},
+		"spec":     map[string]any{"source": source, "project": "sample", "destination": map[string]any{"name": "in-cluster", "namespace": "default"}},
+		"status": map[string]any{"history": []any{
+			map[string]any{"id": int64(0), "revision": sha0, "source": source},
+			map[string]any{"id": int64(1), "revision": sha1, "source": source},
+			map[string]any{"id": int64(2), "revision": sha2, "source": source},
+			// Rollback back to sha0 at ID 4 (gap at ID 3).
+			map[string]any{"id": int64(4), "revision": sha0, "source": source},
+		}},
+	}}
+	setupPermissiveArgoSyncDiffKube(t, app)
 
 	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -388,27 +393,7 @@ func TestArgoSyncDiffNamespaceScopePin(t *testing.T) {
 			map[string]any{"id": int64(1), "revision": sha1, "source": source},
 		}},
 	}}
-	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var review authv1.SelfSubjectAccessReview
-		_ = json.NewDecoder(r.Body).Decode(&review)
-		review.Status.Allowed = true
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(review)
-	}))
-	t.Cleanup(kube.Close)
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: kube.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(k8s.SetTestInformerClient(client, testFakeClient))
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{argoApplicationGVR: "ApplicationList"}, app)
-	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
-		{Group: "argoproj.io", Version: "v1alpha1", Kind: "Application", Name: "applications", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
-		{Version: "v1", Kind: "ConfigMap", Name: "configmaps", Namespaced: true, Verbs: []string{"get", "list", "watch"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(k8s.ResetTestDynamicState)
+	setupPermissiveArgoSyncDiffKube(t, app)
 
 	var argoCalls atomic.Int32
 	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

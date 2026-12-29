@@ -235,11 +235,19 @@ describe('Argo Activity events', () => {
     expect(deniedHtml).toContain('>Activity<')
     expect(deniedHtml).toContain('Kubernetes events unavailable — requires permission to list events in <code')
     expect(deniedHtml).toContain('argocd')
-    expect(deniedHtml).toContain('No recorded activity yet.')
+    expect(deniedHtml).toContain('No recorded history yet.')
+    expect(deniedHtml).not.toContain('No recorded activity yet.')
     expect(deniedHtml).not.toContain('No deployments yet.')
 
+    const deniedAppHtml = render({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', rootEventsStatus: 'denied' },
+      history: [],
+    })
+    expect(deniedAppHtml).toContain('No sync history recorded yet.')
+    expect(deniedAppHtml).not.toContain('No recorded activity yet.')
+
     const pendingEmptyHtml = render({
-      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', rootEventsStatus: 'pending', rootEventsPending: true },
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', rootEventsStatus: 'pending' },
       history: [],
     })
     expect(pendingEmptyHtml).toContain('Loading Kubernetes events…')

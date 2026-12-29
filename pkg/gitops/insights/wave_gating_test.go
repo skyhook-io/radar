@@ -8,6 +8,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/skyhook-io/radar/pkg/gitops"
 	gitopstree "github.com/skyhook-io/radar/pkg/gitops/tree"
 )
 
@@ -394,12 +395,11 @@ func TestWaveGatingNegativeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("non-finite float64 syncWave is rejected", func(t *testing.T) {
-		if _, ok := parseArgoSyncWave(math.Inf(1)); ok {
-			t.Fatal("expected +Inf syncWave to be rejected")
-		}
-		if _, ok := parseArgoSyncWave(math.NaN()); ok {
-			t.Fatal("expected NaN syncWave to be rejected")
+	t.Run("non-finite and out-of-range syncWave values are rejected consistently", func(t *testing.T) {
+		for _, bad := range []any{math.Inf(1), math.NaN(), int64(math.MaxInt32) + 1, "2147483648", "-2147483649"} {
+			if _, ok := gitops.ParseArgoSyncWave(bad); ok {
+				t.Fatalf("expected %T(%v) syncWave to be rejected", bad, bad)
+			}
 		}
 	})
 }
@@ -624,7 +624,7 @@ func TestReconcileWaveBlockedIssueZeroLeak(t *testing.T) {
 		{Ref: Ref{Group: "apps", Kind: "Deployment", Namespace: "public", Name: "api"}, Wave: 1, WaveSet: true, BlockedBy: []Ref{blockerB}},
 		{Ref: Ref{Group: "apps", Kind: "Deployment", Namespace: "secret-ns", Name: "hidden"}, Wave: 2, WaveSet: true, BlockedBy: []Ref{blockerB}},
 	}
-	orig := formatWaveBlockedIssue([]Ref{blockerA, blockerB}, waveBlockerMeta{phase: "Sync", wave: 0, waveKnown: true}, waiting, "")
+	orig := formatWaveBlockedIssue([]Ref{blockerA, blockerB}, waveBlockerMeta{phase: "Sync", wave: 0}, waiting, "")
 
 	// Dropping one blocker drops the entire issue AND clears BlockedBy across visiblePlan.
 	planCopy := append([]PlanItem(nil), waiting[:1]...)
@@ -657,7 +657,7 @@ func TestReconcileWaveBlockedIssueZeroLeak(t *testing.T) {
 	}
 
 	// Single visible blocker, only 1 of 2 waiting items visible: message must report 1 resource in wave 1, never wave 2 or count 2.
-	single := formatWaveBlockedIssue([]Ref{blockerB}, waveBlockerMeta{phase: "Sync", wave: 0, waveKnown: true}, waiting, "Resolve SharedResourceWarning before syncing.")
+	single := formatWaveBlockedIssue([]Ref{blockerB}, waveBlockerMeta{phase: "Sync", wave: 0}, waiting, "Resolve SharedResourceWarning before syncing.")
 	rebuilt, keep := ReconcileWaveBlockedIssue(single, []Ref{blockerB}, waiting[:1])
 	if !keep {
 		t.Fatal("expected issue kept when blocker and one waiter are visible")

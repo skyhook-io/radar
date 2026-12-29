@@ -653,9 +653,9 @@ func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
 		}
 		return false
 	}
-	got, truncated := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "uid-current", gitopsinsights.RootEventsFilter{SkipNormal: skip})
+	got, truncated := filterRootEventBucket(idx["Application|billing"], "argoproj.io", "argocd", "uid-current", gitopsinsights.RootEventsFilter{SkipNormal: skip})
 	if len(got) != rootActivityEventsCap || !truncated {
-		t.Fatalf("len(filterRootEventViews) = %d (truncated=%v), want %d (truncated=true): %+v", len(got), truncated, rootActivityEventsCap, got)
+		t.Fatalf("len(filterRootEventBucket) = %d (truncated=%v), want %d (truncated=true): %+v", len(got), truncated, rootActivityEventsCap, got)
 	}
 	if got[0].Reason != "SeriesWarning" || got[0].Count != 7 || got[0].FirstTimestamp != base.Add(-1*time.Hour).Format(time.RFC3339) {
 		t.Fatalf("expected newest SeriesWarning (count 7, first=-1h) first, got %+v", got[0])
@@ -665,7 +665,7 @@ func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
 		t.Fatalf("expected older Warning SyncError preserved over newer Normal events, got %+v", got)
 	}
 	// Empty UID must return nil (never match across recreated objects).
-	if emptyUID, emptyTrunc := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "", gitopsinsights.RootEventsFilter{SkipNormal: skip}); len(emptyUID) != 0 || emptyTrunc {
+	if emptyUID, emptyTrunc := filterRootEventBucket(idx["Application|billing"], "argoproj.io", "argocd", "", gitopsinsights.RootEventsFilter{SkipNormal: skip}); len(emptyUID) != 0 || emptyTrunc {
 		t.Fatalf("empty root UID must return nil, got %+v", emptyUID)
 	}
 
@@ -678,7 +678,7 @@ func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
 	for i := 1; i <= rootActivityEventsCap-1; i++ {
 		dupViews = append(dupViews, mkEv(fmt.Sprintf("w%d", i), "Warning", fmt.Sprintf("Warn%d", i), "argoproj.io/v1alpha1", "uid-current", time.Duration(25-i)*time.Minute))
 	}
-	gotDedup, dedupTrunc := filterRootEventViews(indexEventViewsByInvolvedObject(dupViews), "argoproj.io", "Application", "argocd", "billing", "uid-current", gitopsinsights.RootEventsFilter{
+	gotDedup, dedupTrunc := filterRootEventBucket(indexEventViewsByInvolvedObject(dupViews)["Application|billing"], "argoproj.io", "argocd", "uid-current", gitopsinsights.RootEventsFilter{
 		SkipDuplicate: func(ev gitopsinsights.EventSummary) bool {
 			return ev.Reason == "OperationCompleted"
 		},

@@ -34,7 +34,7 @@ func ViewEvidence(reads []EvidenceRead, degraded *DegradedFinding, expected bool
 // the resulting EvidenceView and, when view == EvidenceDegraded, the exact
 // non-nil degraded form authorized for this caller. Callers that need the
 // degraded text should use ResolveEvidence rather than calling ViewEvidence
-// and DegradedFor separately (which could observe different authorization
+// and degradedFor separately (which could observe different authorization
 // decisions across calls).
 func ResolveEvidence(reads []EvidenceRead, degraded *DegradedFinding, expected bool, canRead func(EvidenceRead) bool, allowUnfiltered bool) (EvidenceView, *DegradedFinding) {
 	if len(reads) == 0 || (canRead == nil && allowUnfiltered) {
@@ -64,7 +64,7 @@ func ResolveEvidence(reads []EvidenceRead, degraded *DegradedFinding, expected b
 	case readable:
 		return EvidenceFull, nil
 	case degraded != nil:
-		if chosen := DegradedFor(degraded, check); chosen != nil {
+		if chosen := degradedFor(degraded, check); chosen != nil {
 			return EvidenceDegraded, chosen
 		}
 	}
@@ -86,9 +86,9 @@ func readsAuthorized(reads []EvidenceRead, canRead func(EvidenceRead) bool) bool
 	return true
 }
 
-// DegradedFor returns the degraded form the caller can be told: the first one
+// degradedFor returns the degraded form the caller can be told: the first one
 // down the chain whose own reads it can make, or nil when none is authorized.
-func DegradedFor(degraded *DegradedFinding, canRead func(EvidenceRead) bool) *DegradedFinding {
+func degradedFor(degraded *DegradedFinding, canRead func(EvidenceRead) bool) *DegradedFinding {
 	for degraded != nil {
 		if readsAuthorized(degraded.RequiredReads, canRead) {
 			return degraded

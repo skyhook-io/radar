@@ -646,6 +646,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
           <GitOpsHealthSourceNotice compact summary={insight?.summary} changes={insight?.changes} docsUrl={healthDocsUrl} remoteDestinationHint={remoteDestinationHint} onOpenSettings={onOpenSettings} settingsNote={settingsNote} />
           <GitOpsIssuesBand
             issues={insight?.issues}
+            plan={insight?.plan}
             syncWindow={insight?.summary?.syncWindow}
             terminating={terminating}
             onSelectIssue={onSelectIssue}

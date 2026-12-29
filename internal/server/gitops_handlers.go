@@ -1560,7 +1560,7 @@ func (r *insightsResolver) GetAppProject(namespace, name string) *unstructured.U
 	return obj
 }
 
-// GetArgoGlobalProjects implements gitopsinsights.ArgoGlobalProjectsResolver.
+// GetArgoGlobalProjects implements gitopsinsights.AppProjectResolver.
 // It enforces namespace allowlist and explicit `get configmaps` RBAC before
 // reading argocd-cm from the cache. When denied or unavailable, returns
 // known=false so sync-window evaluation fails safely to indeterminate rather
@@ -1625,10 +1625,10 @@ func (r *insightsResolver) ArgoDriftState(uid string) (time.Time, bool) {
 // enforces explicit `list events` access, requires a non-empty root UID and
 // exact API group matching (preventing recreated-object bleed), reports
 // unavailable event-cache coverage, filters routine Normal reasons and
-// duplicates before capping, and reserves recentEventsCap slots for newest
-// Warning events before filling remaining slots with non-routine Normal events.
-// When the cluster-wide event index has not already been built, it scans only
-// the root's own namespace.
+// duplicates before capping at rootActivityEventsCap, and reserves up to
+// rootActivityReservedNormalSlots slots for newest non-routine Normal events
+// so warning bursts never hide recent status transitions. When the cluster-wide
+// event index has not already been built, it scans only the root's own namespace.
 func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, filter gitopsinsights.RootEventsFilter) gitopsinsights.RootEventsResult {
 	if r == nil || root == nil {
 		return gitopsinsights.RootEventsResult{}
@@ -1689,10 +1689,6 @@ func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, filter gi
 		Truncated: truncated,
 		Cap:       rootActivityEventsCap,
 	}
-}
-
-func filterRootEventViews(index map[string][]k8score.EventView, group, kind, namespace, name, uid string, filter gitopsinsights.RootEventsFilter) ([]gitopsinsights.EventSummary, bool) {
-	return filterRootEventBucket(index[kind+"|"+name], group, namespace, uid, filter)
 }
 
 func eventViewSummaryHeader(ev k8score.EventView) gitopsinsights.EventSummary {
@@ -1819,6 +1815,27 @@ type coalescedRootEvent struct {
 	summary   gitopsinsights.EventSummary
 }
 
+func newCoalescedRootEvent(ev k8score.EventView) coalescedRootEvent {
+	summary := eventViewSummaryHeader(ev)
+	if summary.Count < 1 {
+		summary.Count = 1
+	}
+	return coalescedRootEvent{
+		lastTime:  ev.LastTimestamp(),
+		firstTime: eventFirstTime(ev),
+		summary:   summary,
+	}
+}
+
+func (c *coalescedRootEvent) absorb(ev k8score.EventView) {
+	occ := max(ev.OccurrenceCount(), 1)
+	sum := min(int64(c.summary.Count)+int64(occ), math.MaxInt32)
+	c.summary.Count = int32(sum)
+	if evFirst := eventFirstTime(ev); !evFirst.IsZero() && (c.firstTime.IsZero() || evFirst.Before(c.firstTime)) {
+		c.firstTime = evFirst
+	}
+}
+
 func coalesceRootEventViews(events []k8score.EventView) []coalescedRootEvent {
 	if len(events) == 0 {
 		return nil
@@ -1829,41 +1846,18 @@ func coalesceRootEventViews(events []k8score.EventView) []coalescedRootEvent {
 		message string
 	}
 	// events is already sorted newest-first, so the first seen entry for each
-	// key carries the newest timestamp and reporting component, while later
-	// entries extend firstTime backward to the earliest observed occurrence.
+	// key carries the newest timestamp, while later entries extend firstTime
+	// backward to the earliest observed occurrence.
 	byKey := make(map[dedupeKey]int, len(events))
 	out := make([]coalescedRootEvent, 0, len(events))
 	for _, ev := range events {
 		key := dedupeKey{typ: ev.Type(), reason: ev.Reason(), message: ev.Message()}
-		occ := ev.OccurrenceCount()
-		if occ < 1 {
-			occ = 1
-		}
-		evFirst := eventFirstTime(ev)
 		if idx, exists := byKey[key]; exists {
-			sum := int64(out[idx].summary.Count) + int64(occ)
-			if sum > math.MaxInt32 {
-				sum = math.MaxInt32
-			}
-			out[idx].summary.Count = int32(sum)
-			if !evFirst.IsZero() && (out[idx].firstTime.IsZero() || evFirst.Before(out[idx].firstTime)) {
-				out[idx].firstTime = evFirst
-			}
+			out[idx].absorb(ev)
 			continue
 		}
-		summary := eventViewSummaryHeader(ev)
-		if summary.Count < 1 {
-			summary.Count = 1
-		}
-		if coreEv := ev.ToCoreEvent(); coreEv != nil {
-			summary.ReportingComponent = coreEv.ReportingController
-		}
 		byKey[key] = len(out)
-		out = append(out, coalescedRootEvent{
-			lastTime:  ev.LastTimestamp(),
-			firstTime: evFirst,
-			summary:   summary,
-		})
+		out = append(out, newCoalescedRootEvent(ev))
 	}
 	return out
 }
@@ -1878,40 +1872,17 @@ func coalesceNormalRootEventViews(events []k8score.EventView, window time.Durati
 	}
 	out := make([]coalescedRootEvent, 0, len(events))
 	for _, ev := range events {
-		occ := ev.OccurrenceCount()
-		if occ < 1 {
-			occ = 1
-		}
-		evLast := ev.LastTimestamp()
-		evFirst := eventFirstTime(ev)
 		if len(out) > 0 && ev.Reason() != "ResourceUpdated" {
 			prev := &out[len(out)-1]
+			evLast := ev.LastTimestamp()
 			same := prev.summary.Type == ev.Type() && prev.summary.Reason == ev.Reason() && prev.summary.Message == ev.Message()
 			withinWindow := !prev.lastTime.IsZero() && !evLast.IsZero() && prev.lastTime.Sub(evLast) >= 0 && prev.lastTime.Sub(evLast) <= window
 			if same && withinWindow {
-				sum := int64(prev.summary.Count) + int64(occ)
-				if sum > math.MaxInt32 {
-					sum = math.MaxInt32
-				}
-				prev.summary.Count = int32(sum)
-				if !evFirst.IsZero() && (prev.firstTime.IsZero() || evFirst.Before(prev.firstTime)) {
-					prev.firstTime = evFirst
-				}
+				prev.absorb(ev)
 				continue
 			}
 		}
-		summary := eventViewSummaryHeader(ev)
-		if summary.Count < 1 {
-			summary.Count = 1
-		}
-		if coreEv := ev.ToCoreEvent(); coreEv != nil {
-			summary.ReportingComponent = coreEv.ReportingController
-		}
-		out = append(out, coalescedRootEvent{
-			lastTime:  evLast,
-			firstTime: evFirst,
-			summary:   summary,
-		})
+		out = append(out, newCoalescedRootEvent(ev))
 	}
 	return out
 }

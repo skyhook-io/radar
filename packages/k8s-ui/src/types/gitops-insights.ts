@@ -131,9 +131,6 @@ export interface GitOpsInsightSummary {
   // window start. Preserves the nil-syncWindow contract while letting idle UI
   // views refresh when the known freeze begins.
   syncWindowRecheckAt?: string
-  // The cluster's Events informer is still completing its initial sync;
-  // ask again shortly so Activity events populate once ready.
-  rootEventsPending?: boolean
   // Activity-local root Kubernetes events coverage state: 'ok' confirms the
   // backend evaluated root events cleanly; 'pending' | 'denied' | 'unavailable'
   // renders inline inside Activity instead of a page-wide warning banner.
