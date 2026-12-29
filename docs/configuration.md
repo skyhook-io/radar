@@ -412,6 +412,15 @@ Cursor and OpenCode aren't checked:
 `cursor-agent status` contacts Cursor's servers, and OpenCode signs in per
 model provider.
 
+Which modes Cursor offers depends on the installed CLI. A `cursor-agent` whose
+`--help` lists `--permission-mode`, `--allow`, `--deny` and `--tools` offers
+**Radar safeguards**, as the default, and **Your agent setup**. With safeguards
+Radar starts it with no approve-everything flag: its built-in tools are removed,
+only Radar's tools are allowed, and calls to every other MCP server are denied.
+That also works where a Cursor team policy turns off Run Everything. An older
+`cursor-agent` has no such rules and offers **Your agent setup** alone, which
+needs Run Everything.
+
 If the CLI is somewhere else, for example an npm global install under nvm, start
 Radar from a terminal where the CLI works, or set `RADAR_AI_CLI_BIN` to its full
 path:

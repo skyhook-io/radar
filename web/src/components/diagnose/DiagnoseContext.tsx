@@ -240,6 +240,9 @@ const WIDTH_KEY = "radar-ai-panel-width";
 // it determines the actual access available to the agent process.
 const AGENT_KEY = "radar-ai-agent";
 const PROFILE_KEY = "radar-ai-profile";
+// Set once Cursor's stored profile has been looked at, or the user has picked a
+// profile themselves.
+const CURSOR_SAFEGUARDS_KEY = "radar-ai-cursor-safeguards";
 const MODEL_KEY = "radar-ai-model";
 const EFFORT_KEY = "radar-ai-effort";
 // Push (reflow the app left) only while the app keeps at least this much width to
@@ -322,11 +325,35 @@ export function openDiagnoseSettings() {
   );
 }
 
+// A stored "full-local" for Cursor may be the only profile an older CLI offers,
+// not a choice. On a CLI that offers safeguards it moves there once; a pick
+// made after that stands.
+export function shouldMoveCursorToSafeguards(
+  agent: string,
+  profiles: ExecutionProfile[],
+  storedProfile: ExecutionProfile,
+  alreadyChecked: boolean,
+): boolean {
+  return (
+    agent === "cursor-agent" &&
+    profiles.includes("safeguarded") &&
+    storedProfile === "full-local" &&
+    !alreadyChecked
+  );
+}
+
 function readStored(key: string): string | null {
   try {
     return localStorage.getItem(key);
   } catch {
     return null;
+  }
+}
+function removeStored(key: string) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    /* storage disabled */
   }
 }
 function writeStored(key: string, value: string) {
@@ -674,6 +701,24 @@ function RoutedDiagnoseProvider({
       if (!profiles.includes(storedProfile) && profiles[0]) {
         setProfileState(profiles[0]);
         writeStored(PROFILE_KEY, profiles[0]);
+        // The installed Cursor CLI stopped offering safeguards, which nobody
+        // chose: go back to them when a CLI that has them returns.
+        if (next === "cursor-agent" && storedProfile === "safeguarded") {
+          removeStored(CURSOR_SAFEGUARDS_KEY);
+        }
+      } else if (
+        shouldMoveCursorToSafeguards(
+          next,
+          profiles,
+          storedProfile,
+          !!readStored(CURSOR_SAFEGUARDS_KEY),
+        )
+      ) {
+        setProfileState("safeguarded");
+        writeStored(PROFILE_KEY, "safeguarded");
+      }
+      if (next === "cursor-agent" && profiles.includes("safeguarded")) {
+        writeStored(CURSOR_SAFEGUARDS_KEY, "1");
       }
       // Model/effort are agent-specific; if the agent changed, its values
       // don't apply to the new one (e.g. a Codex slug under Claude), so drop them.
@@ -725,6 +770,7 @@ function RoutedDiagnoseProvider({
   const setProfile = useCallback((v: ExecutionProfile) => {
     setProfileState(v);
     writeStored(PROFILE_KEY, v);
+    writeStored(CURSOR_SAFEGUARDS_KEY, "1");
   }, []);
 
   const selectedAgentInfo = agents.find((a) => a.name === selectedAgent);
