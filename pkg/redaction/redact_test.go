@@ -328,6 +328,10 @@ func TestRedactLog_PasswordOnTheNextLine(t *testing.T) {
 		"plain":              {"password:\nhunter2\nready", "password:\n[REDACTED]\nready"},
 		"prefixed name":      {"DB_PASSWORD:\nhunter2", "DB_PASSWORD:\n[REDACTED]"},
 		"text before":        {"INFO generated Passphrase: \nhunter2", "INFO generated Passphrase: \n[REDACTED]"},
+		"space before colon": {"password :\nhunter2", "password :\n[REDACTED]"},
+		"quoted name":        {"'password':\nhunter2", "'password':\n[REDACTED]"},
+		"pwd":                {"pwd:\nhunter2", "pwd:\n[REDACTED]"},
+		"prefixed pwd":       {"DB_PWD:\nhunter2", "DB_PWD:\n[REDACTED]"},
 		"carriage returns":   {"password:\r\nhunter2\r\nready", "password:\r\n[REDACTED]\nready"},
 		"colors":             {"\x1b[1mpassword\x1b[0m:\n\x1b[0m\n\x1b[32mhunter2\x1b[0m", "\x1b[1mpassword\x1b[0m:\n\x1b[0m\n[REDACTED]"},
 		"blank line between": {"password:\n\nhunter2", "password:\n\n[REDACTED]"},
@@ -338,6 +342,7 @@ func TestRedactLog_PasswordOnTheNextLine(t *testing.T) {
 
 		"next field":       {"password:\nusername:\nbob", "password:\nusername:\nbob"},
 		"sentence":         {"password:\nLogin failed for bob", "password:\nLogin failed for bob"},
+		"directory":        {"pwd:\n/home/app", "pwd:\n/home/app"},
 		"prompt":           {"Enter password:\n$", "Enter password:\n$"},
 		"JSON record":      {"invalid password:\n{\"level\":\"error\",\"exitCode\":137}", "invalid password:\n{\"level\":\"error\",\"exitCode\":137}"},
 		"empty assignment": {"DB_PASSWORD=\nREDIS_HOST=foo", "DB_PASSWORD=\nREDIS_HOST=foo"},

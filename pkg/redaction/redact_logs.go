@@ -118,7 +118,7 @@ func RedactLog(raw string) string {
 }
 
 var (
-	passwordLabelAtEnd = regexp.MustCompile(`(?i)(?:password|passwd|passphrase):$`)
+	passwordLabelAtEnd = regexp.MustCompile(`(?i)(?:password|passwd|passphrase|(?:^|[^a-z])(pwd))["']?\s*:$`)
 	terminalColor      = regexp.MustCompile("\x1b\\[[0-9;]*[a-zA-Z]")
 )
 
@@ -126,9 +126,10 @@ var (
 // ends in "password:". The redact package leaves it, as it is mostly the output
 // of a command, but an agent can do without that word. It does not hide a value
 // with other words on its line, shorter than 4 bytes or ending in a colon, nor
-// one after "password=", which in a list of variables is mostly empty.
+// one after "password=", which in a list of variables is mostly empty. A path
+// after "pwd:" is the working directory.
 func hidePasswordsOnNextLine(lines []string) {
-	afterLabel := false
+	afterLabel, afterPwd := false, false
 	for i, line := range lines {
 		if strings.Contains(line, "\x1b") {
 			line = terminalColor.ReplaceAllString(line, "")
@@ -137,10 +138,15 @@ func hidePasswordsOnNextLine(lines []string) {
 		if line == "" {
 			continue
 		}
-		if afterLabel && len(line) >= 4 && !strings.ContainsAny(line, " \t") && !strings.HasSuffix(line, ":") && !isJSONRecord(line) {
+		if afterLabel && len(line) >= 4 && !strings.ContainsAny(line, " \t") && !strings.HasSuffix(line, ":") && !isJSONRecord(line) &&
+			!(afterPwd && line[0] == '/') {
 			lines[i] = HiddenValue
 		}
-		afterLabel = strings.HasSuffix(line, ":") && passwordLabelAtEnd.MatchString(line)
+		afterLabel, afterPwd = false, false
+		if strings.HasSuffix(line, ":") {
+			label := passwordLabelAtEnd.FindStringSubmatch(line)
+			afterLabel, afterPwd = label != nil, label != nil && label[1] != ""
+		}
 	}
 }
 
