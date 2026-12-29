@@ -9,7 +9,7 @@ import { KeyboardShortcutProvider } from '../../hooks/useKeyboardShortcuts'
 import type { APIResource } from '../../types'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
-window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+window.matchMedia = vi.fn((query: string) => ({ matches: query.includes('reduced-motion'), addEventListener: vi.fn(), removeEventListener: vi.fn() })) as unknown as typeof window.matchMedia
 Element.prototype.scrollIntoView = vi.fn()
 const pods: APIResource = { group: '', version: 'v1', kind: 'Pod', name: 'pods', namespaced: true, isCrd: false, verbs: ['get', 'list'] }
 const pod = { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'example', namespace: 'test', uid: 'pod-id' }, spec: { containers: [{ name: 'app', image: 'example' }] }, status: { phase: 'Running' } }
@@ -212,7 +212,7 @@ const renderBulkTable = (initialKind = pods, bulkEnabled = true) => {
   const selected = vi.fn()
   const remove = vi.fn<NonNullable<ComponentProps<typeof ResourcesView>['onBulkDelete']>>()
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
-  const render = (kind = initialKind, items = [pod]) => act(() => root.render(<KeyboardShortcutProvider><ResourcesView
+  const render = (kind = initialKind, items = [pod]) => act(() => root.render(<VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 36 }}><KeyboardShortcutProvider><ResourcesView
     namespaces={['test']}
     apiResources={[pods, deployments, widgets]}
     resourceCounts={{ [kind.kind]: items.length }}
@@ -222,18 +222,60 @@ const renderBulkTable = (initialKind = pods, bulkEnabled = true) => {
     onNavigate={() => {}}
     onResourceClick={selected}
     onBulkDelete={bulkEnabled ? remove : undefined}
-  /></KeyboardShortcutProvider>))
+  /></KeyboardShortcutProvider></VirtuosoMockContext.Provider>))
   render()
   return { selected, remove, render }
 }
 
-it.each([pods, deployments, widgets])('hides selection by default on $kind and enables it without an empty action bar', kind => {
+const alwaysShow = 'button[aria-label="Always show selection checkboxes"]'
+const pinned = () => host.querySelector(alwaysShow)?.getAttribute('aria-pressed')
+
+it.each([pods, deployments, widgets])('shows $kind checkboxes on hover by default, and always once asked', kind => {
   renderBulkTable(kind)
-  expect(host.querySelector('input[title="Select all"]')).toBeNull()
-  act(() => required<HTMLButtonElement>('button[aria-label="Show selection checkboxes"]').click())
-  expect(host.querySelector('input[title="Select all"]')).not.toBeNull()
+  const box = () => required<HTMLInputElement>('input[aria-label="Select example"]')
+  expect(box().className).toContain('opacity-0')
+  expect(box().className).toContain('group-hover/row:opacity-100')
+  expect(box().className).toContain('focus-visible:opacity-100')
+  expect(box().className).toContain('any-pointer-coarse:opacity-100')
+  act(() => required<HTMLButtonElement>(alwaysShow).click())
+  expect(box().className).not.toContain('opacity-0')
   expect(host.textContent).not.toContain('0 selected')
   expect(localStorage.getItem(checkboxKey)).toBe('true')
+})
+
+it('shows every checkbox once a row is selected, and keeps the selection when they are set to always show', () => {
+  const { render, selected } = renderBulkTable()
+  render(pods, [pod, { ...pod, metadata: { ...pod.metadata, name: 'second', uid: 'second-id' } }])
+  act(() => required<HTMLInputElement>('input[aria-label="Select example"]').click())
+  expect(selected).not.toHaveBeenCalled()
+  expect(host.textContent).toContain('1 selected')
+  expect(required('input[aria-label="Select second"]').className).not.toContain('opacity-0')
+  key('b')
+  expect(host.textContent).toContain('1 selected')
+})
+
+it('floats the selection bar without taking room from the table', () => {
+  renderBulkTable()
+  const spacer = () => required<HTMLTableCellElement>('tfoot td').style.height
+  const before = spacer()
+  act(() => required<HTMLInputElement>('input[aria-label="Select example"]').click())
+  const bar = required('[role="region"][aria-label="Selected rows"]')
+  expect(bar.textContent).toContain('1 selected')
+  expect(bar.parentElement?.className).toContain('absolute')
+  expect(bar.parentElement?.parentElement?.className).toContain('h-0')
+  expect(spacer()).toBe(before)
+})
+
+it('selects the highlighted row from the keyboard', () => {
+  renderBulkTable()
+  key('x')
+  expect(host.textContent).not.toContain('1 selected')
+  key('j')
+  expect(required('input[aria-label="Select example"]').className).not.toContain('opacity-0')
+  key('x')
+  expect(host.textContent).toContain('1 selected')
+  key('x')
+  expect(host.textContent).not.toContain('1 selected')
 })
 
 it('remembers both visibility choices across remounts without remembering selected rows', () => {
@@ -243,13 +285,13 @@ it('remembers both visibility choices across remounts without remembering select
   expect(host.textContent).toContain('1 selected')
   act(() => root.unmount()); host.remove()
   renderBulkTable(deployments)
-  expect(host.querySelector('input[title="Select all"]')).not.toBeNull()
+  expect(pinned()).toBe('true')
   expect(host.textContent).not.toContain('1 selected')
   key('b')
   expect(localStorage.getItem(checkboxKey)).toBe('false')
   act(() => root.unmount()); host.remove()
   renderBulkTable()
-  expect(host.querySelector('input[title="Select all"]')).toBeNull()
+  expect(pinned()).toBe('false')
 })
 
 it('keeps keyboard activation for inspection while checkboxes select', () => {
@@ -265,7 +307,7 @@ it('keeps keyboard activation for inspection while checkboxes select', () => {
   expect(host.textContent).not.toContain('1 selected')
   expect(host.querySelector('input[title="Select all"]')).not.toBeNull()
   act(() => required<HTMLInputElement>('input[title="Select all"]').click())
-  clickButton('Clear selection')
+  act(() => required<HTMLButtonElement>('button[aria-label="Clear selection"]').click())
   expect(host.textContent).not.toContain('1 selected')
   expect(localStorage.getItem(checkboxKey)).toBe('true')
 })
@@ -343,18 +385,18 @@ it('requires a new bulk confirmation after submission without clearing uncertain
 it.each(['false', 'garbage', 'null', '1'])('ignores invalid or disabled visibility value %s', value => {
   localStorage.setItem(checkboxKey, value)
   renderBulkTable()
-  expect(host.querySelector('input[title="Select all"]')).toBeNull()
+  expect(pinned()).toBe('false')
 })
 
 it('keeps toggling usable when browser storage is unavailable', () => {
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('Storage unavailable') })
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage unavailable') })
   renderBulkTable()
-  expect(host.querySelector('input[title="Select all"]')).toBeNull()
+  expect(pinned()).toBe('false')
   key('b')
-  expect(host.querySelector('input[title="Select all"]')).not.toBeNull()
+  expect(pinned()).toBe('true')
   key('b')
-  expect(host.querySelector('input[title="Select all"]')).toBeNull()
+  expect(pinned()).toBe('false')
 })
 
 it('does not offer selection without a bulk action callback even with saved visibility', () => {
