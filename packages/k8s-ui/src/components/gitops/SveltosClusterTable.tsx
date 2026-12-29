@@ -17,7 +17,7 @@ import { SummaryTile, type SummaryTone } from '../ui/SummaryTile'
 import { TABLE_DENSITY } from '../ui/table-density'
 import { TruncatedText } from '../ui/TruncatedText'
 import { DeliveryBadge, deliveryDetails, GitOpsSearch, shortClusterName, TableCell, type FleetClusterStamp } from './GitOpsTableView'
-import { sveltosLevel } from './sveltos-display'
+import { nextWindowChange, sveltosLevel } from './sveltos-display'
 
 const schema = defineFilterSchema({
   search: { param: 'clusterSearch', type: 'text' },
@@ -70,6 +70,7 @@ export function managedCluster(resource: any, rollup?: SveltosDeliveryRollup) {
     state,
     capi,
     paused,
+    resumes: paused ? nextWindowChange(resource) : undefined,
     disconnected,
     unknown,
     connection,
@@ -190,6 +191,7 @@ export function SveltosClusterTable({ rows, viewSlot, freshnessSlot, partial, lo
                     ? <span title="Sveltos doesn’t report a connection for Cluster API clusters.">—</span>
                     : <Badge colorClass={HEALTH_BADGE_COLORS[sveltosLevel(state)]}>{state}</Badge>}
                   {row.paused && <Badge severity="info">Paused</Badge>}
+                  {row.resumes && <span className="text-xs text-theme-text-tertiary">Updates resume {row.resumes}</span>}
                   {!capi && <span className="text-xs text-theme-text-tertiary">{row.mode}</span>}
                 </div>
                 {row.failure && !capi && <TruncatedText className="text-xs text-warning-text" text={row.failure} />}

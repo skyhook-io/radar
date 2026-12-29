@@ -308,6 +308,37 @@ func TestLastSuccessFollowsPausedDelivery(t *testing.T) {
 	}
 }
 
+func TestProfileLastApplied(t *testing.T) {
+	p, east, _ := resultFixture(t)
+	set := func(summary *unstructured.Unstructured, state, when string) {
+		summary.Object["status"] = map[string]any{"featureSummaries": []any{
+			map[string]any{"featureID": "Helm", "status": state, "lastAppliedTime": when},
+		}}
+	}
+	read := func(items ...*unstructured.Unstructured) string {
+		return ProfileRollups([]*unstructured.Unstructured{p}, items, map[string]bool{"": true}, nil, false)[p.GetUID()].LastApplied
+	}
+	west := east.DeepCopy()
+	west.SetName("west")
+	west.SetNamespace("unread")
+	spec := west.Object["spec"].(map[string]any)
+	spec["clusterName"], spec["clusterNamespace"] = "west", "unread"
+	set(east, "Provisioned", "2026-01-01T11:00:00+02:00")
+	set(west, "Provisioned", "2026-01-01T10:00:00Z")
+	if got := read(west, east); got != "2026-01-01T10:00:00Z" {
+		t.Fatal(got)
+	}
+	set(east, "Failed", "2026-01-01T12:00:00Z")
+	spec["clusterProfileSpec"].(map[string]any)["syncMode"] = "DryRun"
+	removed := west.DeepCopy()
+	removed.SetName("removed")
+	removed.Object["spec"].(map[string]any)["clusterName"] = "removed"
+	removed.Object["spec"].(map[string]any)["clusterProfileSpec"].(map[string]any)["syncMode"] = "Continuous"
+	if got := read(east, west, removed); got != "" {
+		t.Fatal(got)
+	}
+}
+
 func TestProfileRollups(t *testing.T) {
 	p, summary, c := resultFixture(t)
 	other := p.DeepCopy()

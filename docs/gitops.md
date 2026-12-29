@@ -36,6 +36,8 @@ the dialog warns you and lets you decide.
 
 **Sync** shows the most urgent delivery result for current matches. **Failed** with **1 of 2** means delivery failed on one of two clusters. The **Failed** tile selects confirmed failures and conflicts. It shows a lower bound when some results are missing and disappears when none are readable. **Suspended** includes paused profiles. **Delivered** counts as Synced. Sveltos doesn’t report workload health. **Unknown** means this cluster’s Radar is too old to report delivery.
 
+**Activity** shows when Sveltos last applied the profile successfully to any cluster it matches now. Failed attempts and dry runs don’t count. A profile that was never applied shows when it was created.
+
 A profile with delivery problems names one affected cluster and its reason. **Rollout stuck** means other clusters are waiting for an update slot. Hover or focus to read the full message.
 
 A namespace selection filters profiles. A ClusterProfile still covers all its matching clusters. **No access** and **Unavailable** count results you or Radar can’t read. Open a row to see the result for each cluster.
@@ -43,6 +45,8 @@ A namespace selection filters profiles. A ClusterProfile still covers all its ma
 ## Managed clusters
 
 In **GitOps → Clusters**, start with **Not connected** to find clusters Sveltos can’t reach or hasn’t marked ready. **With delivery problems** finds clusters where a profile failed, hit a conflict or reported another problem. The Delivery column shows the reason from the first problem on the cluster page. Open the cluster to see which profiles are affected. A connected cluster can still have failed deliveries.
+
+Sveltos can pause a cluster on a schedule. The list then shows when updates start again, and the cluster page also shows when the window closes.
 
 The namespace selection filters cluster registrations. Radar shows every SveltosCluster and any Cluster API cluster with a current profile result or pending match. Sveltos reports connections only for SveltosClusters. Pausing one leaves connection checks running. A ≥ count is a lower bound. **1 of 2 visible** means you or Radar can’t read every profile. The cluster may have more results, and a visible one may come from a profile that no longer matches it.
 

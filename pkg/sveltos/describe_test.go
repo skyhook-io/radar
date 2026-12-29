@@ -120,6 +120,13 @@ func TestSummaryDeliveryEvidence(t *testing.T) {
 	_, headline := DescribeObject(conflict).SummaryResult(conflict)
 	detail := Result{Reason: headline}
 	detail.ExplainFailures(conflict)
+	long := targetingObject(t, ConfigGroup, "ClusterSummary", "app", `{"status":{"featureSummaries":[{"featureID":"Helm","status":"Failed","failureMessage":"`+strings.Repeat("x", 500)+`"}]}}`)
+	_, reason := DescribeObject(long).SummaryResult(long)
+	result := Result{Reason: reason}
+	result.ExplainFailures(long)
+	if !strings.HasSuffix(reason, "…") || result.Reason != "" || len(result.Failures) != 1 {
+		t.Fatal(reason, result)
+	}
 	if headline == "" || detail.Reason != "" || len(detail.Failures) != 1 || !strings.Contains(detail.Failures[0].Message, headline) {
 		t.Fatal(headline, detail)
 	}

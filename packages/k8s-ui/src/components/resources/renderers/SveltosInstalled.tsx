@@ -1,3 +1,4 @@
+import { TimeValue } from '../../ui/ScheduleValue'
 import { naturalSort } from '../../../utils/natural-sort'
 import { SveltosList } from './SveltosList'
 import { SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '../resource-utils-sveltos'
@@ -8,8 +9,8 @@ import { ResourceLink, Section } from '../../ui/drawer-components'
 import type { SveltosProps } from './SveltosRenderers'
 
 interface Feature {
-  charts?: { namespace?: string; releaseName: string; chartVersion?: string }[]
-  resources?: { kind: string; name: string; namespace?: string; group?: string; deploymentType?: string }[]
+  charts?: { namespace?: string; releaseName: string; chartVersion?: string; lastAppliedTime?: string }[]
+  resources?: { kind: string; name: string; namespace?: string; group?: string; deploymentType?: string; lastAppliedTime?: string }[]
 }
 
 export interface RecordStatus {
@@ -59,15 +60,16 @@ export function Installed({ entry, state, dry, onNavigate, profile, expanded = f
   const hasLocal = objects.some(obj => obj.deploymentType === 'Local')
   const path = (item: typeof items[number]) => [item.namespace, 'releaseName' in item ? item.releaseName : item.name].filter(Boolean).join('/')
   const render = (item: typeof items[number], i: number) => {
+    const applied = item.lastAppliedTime && <span className="text-theme-text-tertiary"> · Applied <TimeValue timestamp={item.lastAppliedTime} /></span>
     if ('releaseName' in item) {
       const { chartVersion } = item
-      return <li key={i}>{['Helm', path(item), chartVersion && `chart ${chartVersion}`].filter(Boolean).join(' · ')}</li>
+      return <li key={i}>{['Helm', path(item), chartVersion && `chart ${chartVersion}`].filter(Boolean).join(' · ')}{applied}</li>
     }
     const { kind, group, namespace, name, deploymentType } = item
     const label = path(item)
     return <li key={i}>{kind} {deploymentType === 'Local'
       ? <><ResourceLink kind={kind} group={group} namespace={namespace} name={name} label={label} onNavigate={onNavigate} /> · Management cluster</>
-      : <>{label}{hasLocal && ' · Target cluster'}</>}</li>
+      : <>{label}{hasLocal && ' · Target cluster'}</>}{applied}</li>
   }
   const summaryClassName = 'text-sm text-theme-text-secondary hover:text-theme-text-primary'
   const list = <div className="space-y-1 text-sm [overflow-wrap:anywhere]">

@@ -17,6 +17,16 @@ const profile = {
 }
 
 describe('Sveltos delivery', () => {
+  it('labels profile activity by the available timestamp', () => {
+    const created = { ...profile, metadata: { ...profile.metadata, creationTimestamp: '2026-01-01T00:00:00Z' } }
+    const table = (lastApplied?: string) => renderToStaticMarkup(createElement(GitOpsTableView, {
+      rows: [normalizeSveltosProfile(created, { state: 'Active', worst: 'Delivered', counts: { Delivered: 1 }, lastApplied })],
+      counts: { profiles: 1 }, onRowClick: () => {},
+    }))
+    expect(table()).toContain('>Created<')
+    expect(table('2026-02-01T00:00:00Z')).toContain('>Applied<')
+  })
+
   it('shows fleet health in the table and tiles and opens the workload separately', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const host = document.createElement('div')
@@ -145,8 +155,8 @@ describe('Sveltos delivery', () => {
   })
 
   it('names and finds the management cluster of a registration in a fleet list', () => {
-    const render = (_cluster?: object) => {
-      const row = managedCluster({ kind: 'SveltosCluster', metadata: { name: 'shop', namespace: 'fleet', uid: 'a' }, _cluster })
+    const render = (_cluster?: object, registration = {}) => {
+      const row = managedCluster({ kind: 'SveltosCluster', metadata: { name: 'shop', namespace: 'fleet', uid: 'a' }, _cluster, ...registration })
       return { row, html: renderToStaticMarkup(createElement(FilterLocationProvider, {
         value: { searchParams: new URLSearchParams(), update: () => {} },
         children: createElement(SveltosClusterTable, { rows: [row], viewSlot: null, scoped: false, open: () => {}, link: r => r.name }),
@@ -156,6 +166,9 @@ describe('Sveltos delivery', () => {
     expect(fleet.html).toContain('fleet<span title="central"> · on central</span>')
     expect(fleet.row.search).toContain('central')
     expect(render().html).not.toContain(' · on ')
+    const status = { nextUnpause: new Date(Date.now() + 3600000).toISOString() }
+    expect(render(undefined, { spec: { paused: true, activeWindow: {} }, status }).html).toMatch(/Updates resume [^<]*\d/)
+    expect(render(undefined, { spec: { paused: true }, status }).html).not.toContain('Updates resume')
   })
 
   it('filters and searches mixed tools, including fleet rows without delivery', async () => {

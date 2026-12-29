@@ -10,7 +10,7 @@ import type { SveltosPlan, SveltosMatch, SveltosResourceFacts } from '../../../t
 import { SveltosResume } from '../../gitops/SveltosResume'
 import { SveltosTargetDiagnostics } from '../../gitops/SveltosTargetDiagnostics'
 import { HEALTH_BADGE_COLORS } from '../../../utils/badge-colors'
-import { SVELTOS_CLUSTER_GROUP, sveltosLevel } from '../../gitops/sveltos-display'
+import { nextWindowChange, SVELTOS_CLUSTER_GROUP, sveltosLevel } from '../../gitops/sveltos-display'
 import { LabelSelectorDisplay, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { managedClusterPaused, dryRun, SVELTOS_CONFIG_GROUP, summaryOwner, syncModeLabel } from '../resource-utils-sveltos'
@@ -77,6 +77,7 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
     {facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} inventory={inventory} results={facts.results} onNavigate={onNavigate} />}
   </>
   if (data.kind === 'SveltosCluster') {
+    const change = nextWindowChange(data)
     return <>
       <Section title="Cluster registration" icon={Server}>
         <PropertyList>
@@ -89,6 +90,7 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
           <Property label="Kubernetes version" value={status.version || 'Not reported'} />
           <Property label="Mode" value={spec.pullMode ? 'Pull' : 'Push'} />
           <Property label="Paused" value={spec.paused ? 'Yes' : 'No'} />
+          {spec.activeWindow && <Property label="Update window" value={change ? `${spec.paused ? 'Opens' : 'Closes'} ${change}` : 'Scheduled'} />}
           {spec.workloadIdentity && <Property label="Authentication" value="Workload identity" />}
           {facts.kubeconfigSecret && <Property label="Kubeconfig Secret" value={<ResourceLink kind="Secret" namespace={metadata.namespace} name={facts.kubeconfigSecret} onNavigate={onNavigate} />} />}
           {spec.pullMode && <Property label="Last agent report" value={<TimeValue timestamp={status.agentLastReportTime} fallback="Not reported" />} />}

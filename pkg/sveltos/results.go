@@ -36,6 +36,7 @@ type NonMatch struct {
 }
 
 type Results struct {
+	lastApplied      time.Time
 	PartialSummaries bool            `json:"partialSummaries,omitempty"`
 	Plans            map[string]Plan `json:"plans,omitempty"`
 	Resume           *ResumePreview  `json:"resume,omitempty"`
@@ -683,6 +684,18 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		row.Reason = resultReason(reason)
 		if matched {
 			failedSync = failedSync && u.GetDeletionTimestamp() == nil
+			if !reverse && mode != "DryRun" {
+				features, _ := status["featureSummaries"].([]any)
+				for _, item := range features {
+					feature, _ := item.(map[string]any)
+					if feature["status"] == "Provisioned" {
+						applied, err := time.Parse(time.RFC3339, stringField(feature, "lastAppliedTime"))
+						if err == nil && applied.After(out.lastApplied) {
+							out.lastApplied = applied
+						}
+					}
+				}
+			}
 			row.liveSummary = mode != "DryRun" && !failedSync
 			if failedSync {
 				failure.describe(&row, profile, cmp.Or(mode, "Continuous"))
@@ -815,6 +828,7 @@ func deliveryTargets(page *unstructured.Unstructured, rows []Result, summaries [
 // DeliveryRollup is what a list row shows of its results. Counts covers current matches.
 // Partial marks a cluster whose profiles or results weren't all readable. A profile counts its unreadable clusters instead.
 type DeliveryRollup struct {
+	LastApplied      string          `json:"lastApplied,omitempty"`
 	State            string          `json:"state"`
 	Worst            string          `json:"worst"`
 	Reason           string          `json:"reason,omitempty"`
@@ -871,6 +885,9 @@ func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 		results := resultsFor(page, byOwner[page.GetUID()], loaded, reverseIndex{}, clusters, nil)
 		entry, problem := results.rollup()
 		entry.State = DescribeObject(page).State
+		if !results.lastApplied.IsZero() {
+			entry.LastApplied = results.lastApplied.UTC().Format(time.RFC3339Nano)
+		}
 		if targets && targetBytes <= maxDeliveryTargetBytes {
 			entry.Targets = deliveryTargets(page, results.Rows, byOwner[page.GetUID()], loaded)
 			encoded, _ := json.Marshal(entry.Targets)
