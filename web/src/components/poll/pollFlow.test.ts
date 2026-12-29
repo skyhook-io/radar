@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { CURRENT_ROUND, POLL_COPY, type PollQuestion } from './pollDefinition'
-import { closingLine, looksLikeEmail, newSubmissionId, orderedOptions, pollScreens, pruneAnswers, toggleChoice } from './pollFlow'
+import { CURRENT_ROUND, POLL_COPY, type PollAnswers, type PollQuestion } from './pollDefinition'
+import { REACHED_CALL, closingLine, furthestScreen, looksLikeEmail, newSubmissionId, orderedOptions, pollScreens, pruneAnswers, toggleChoice } from './pollFlow'
 
 const q = (id: string) => CURRENT_ROUND.questions.find((x) => x.id === id) as PollQuestion
 const screenIds = (answers = {}) => pollScreens(answers).map((s) => s.questions.map((x) => x.id))
@@ -48,6 +48,38 @@ describe('screens', () => {
     const screens = pollScreens({})
     expect(screens[1].title).toBe('A bit about you')
     expect(screens[2].title).toBe('About where you work')
+  })
+})
+
+describe('furthestScreen', () => {
+  const objects: PollAnswers = { cloud: { choices: ['heard'] }, cloud_blocker: { choices: ['cant_connect'] } }
+  const doesNot: PollAnswers = { cloud: { choices: ['heard'] }, cloud_blocker: { choices: ['price'] } }
+  // Presses Next on every screen from one to another, as the dialog does.
+  const walk = (answers: PollAnswers, from: string, until: string, reached: string | null = null) => {
+    const path = [...pollScreens(answers).map((s) => s.id), REACHED_CALL]
+    return path.slice(path.indexOf(from) + 1, path.indexOf(until) + 1).reduce<string | null>((r, id) => furthestScreen(r, id), reached)
+  }
+
+  it('follows the person forward and ignores going over earlier screens again', () => {
+    expect(walk({}, 'q1', 'pains')).toBe('pains')
+    expect(walk({}, 'q1', 'about_you', 'pains')).toBe('pains')
+    expect(walk({}, 'q1', REACHED_CALL)).toBe(REACHED_CALL)
+  })
+
+  it('stays at the call when a changed answer then adds the self-hosting screen', () => {
+    const reached = walk(doesNot, 'q1', REACHED_CALL)
+    expect(walk(objects, 'cloud', 'self_hosted', reached)).toBe(REACHED_CALL)
+  })
+
+  it('does not jump to the call when a changed answer then removes the self-hosting screen', () => {
+    const reached = walk(objects, 'q1', 'better')
+    expect(walk(doesNot, 'cloud', 'better', reached)).toBe('better')
+  })
+
+  it('keeps the self-hosting screen as reached once it is off the path, until a later one opens', () => {
+    const reached = walk(objects, 'q1', 'self_hosted')
+    expect(walk(doesNot, 'discover', 'cloud', reached)).toBe('self_hosted')
+    expect(walk(doesNot, 'cloud', 'better', reached)).toBe('better')
   })
 })
 

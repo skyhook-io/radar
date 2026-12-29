@@ -14,8 +14,11 @@ export interface PollSendBody {
 export interface PollSender<T> {
   /** Sends the answers so far, quietly. A failure is carried by the next send. */
   progress(answers: PollAnswers, reached?: string): void
-  /** The last send: the finished answers, plus the email when one was given. */
-  finish(body: { answers: PollAnswers; reached?: string; email?: string; wantsCall?: boolean }): Promise<T>
+  /**
+   * The last send: the finished answers, plus the email when one was given.
+   * Resolves to null, sending nothing, when the person answered nothing at all.
+   */
+  finish(body: { answers: PollAnswers; reached?: string; email?: string; wantsCall?: boolean }): Promise<T | null>
 }
 
 /**
@@ -37,7 +40,8 @@ export function createPollSender<T>(
   // still have landed: the next snapshot then goes out even if it looks the
   // same as an earlier one, so a withdrawn answer can't stay behind.
   let lastSent: string | null = null
-  // Moving through the poll without answering anything sends nothing.
+  // Going through the poll without answering anything sends nothing. Once a
+  // send has gone out, an empty one still follows, to withdraw what it held.
   let anySent = false
   let finished = false
 
@@ -75,6 +79,8 @@ export function createPollSender<T>(
       // closing sends nothing more.
       finished = true
       waiting = null
+      if (!anySent && !body.wantsCall && Object.keys(body.answers).length === 0) return Promise.resolve(null)
+      anySent = true
       return submit({ submissionId, seq: ++seq, complete: true, ...body })
     },
   }

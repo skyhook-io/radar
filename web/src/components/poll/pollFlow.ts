@@ -72,6 +72,21 @@ export function pollScreens(answers: PollAnswers, round: PollRound = CURRENT_ROU
   return out
 }
 
+/** The step after the last screen, the offer of a call. */
+export const REACHED_CALL = 'call'
+
+/**
+ * Whichever of two opened screens comes later in the poll. Compared by the
+ * round's own order, not by position on this person's path: an answer changed
+ * after going Back adds or removes screens and shifts every position after it.
+ * A screen the person opened still counts once a later answer drops it.
+ */
+export function furthestScreen(reached: string | null, opened: string, round: PollRound = CURRENT_ROUND): string {
+  if (reached === null) return opened
+  const order = [...round.questions.map((q) => q.screen ?? q.id), REACHED_CALL]
+  return order.indexOf(opened) > order.indexOf(reached) ? opened : reached
+}
+
 /**
  * The options in this person's order. A shuffled question keeps one order for
  * the whole poll (the seed is fixed when it opens). Its free-text option and

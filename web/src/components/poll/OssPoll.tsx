@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import { clsx } from 'clsx'
@@ -17,7 +17,9 @@ import { CURRENT_ROUND, POLL_COPY, type PollAnswers, type PollQuestion } from '.
 import {
   type ClosingLine,
   type PollScreen,
+  REACHED_CALL,
   closingLine,
+  furthestScreen,
   looksLikeEmail,
   newSubmissionId,
   orderedOptions,
@@ -38,8 +40,6 @@ const CARD_DELAY_MS = 60_000
 // `?poll-preview=send-fails` shows what a failed send looks like.
 const PREVIEW_PARAM = 'poll-preview'
 const PREVIEW_SEND_FAILS = 'send-fails'
-// Sent as the furthest screen once someone gets to the call question.
-const REACHED_CALL = 'call'
 
 function storage(): Storage | null {
   try {
@@ -48,6 +48,13 @@ function storage(): Storage | null {
     return null
   }
 }
+
+function subscribeTabVisible(onChange: () => void) {
+  document.addEventListener('visibilitychange', onChange)
+  return () => document.removeEventListener('visibilitychange', onChange)
+}
+
+const isTabVisible = () => document.visibilityState === 'visible'
 
 /**
  * The in-product "help us improve Radar OSS" poll: a corner card that opens a
@@ -121,13 +128,16 @@ export function OssPoll() {
   // The dialog mounts on Sure and stays mounted through its closing animation.
   const [opened, setOpened] = useState(false)
   const othersShowing = useOtherNudgeVisible(NUDGE_ID)
+  const tabVisible = useSyncExternalStore(subscribeTabVisible, isTabVisible)
 
   useEffect(() => {
     if (preview && offerable && !othersShowing) setPhase((p) => (p === 'idle' ? 'card' : p))
   }, [preview, offerable, othersShowing])
 
   useEffect(() => {
-    if (preview || phase !== 'idle' || !allowed || !delayPassed || othersShowing) return
+    // A card nobody can see is not a showing: it would start the quiet period
+    // unseen, so a background tab waits until the person comes back to it.
+    if (preview || phase !== 'idle' || !allowed || !delayPassed || othersShowing || !tabVisible) return
     // One ask per visit: a load that already showed another nudge (an upgrade's
     // What's New, the usage-stats card, a star callout) is not the one to poll.
     if (otherNudgeSeenThisLoad(NUDGE_ID)) return
@@ -143,7 +153,7 @@ export function OssPoll() {
     recordPollShown()
     recordUsageEvent({ type: 'ui', name: 'poll:shown' })
     updateBrowserState({ lastShownAt: Date.now() })
-  }, [preview, phase, allowed, delayPassed, othersShowing, updateBrowserState, apiBase])
+  }, [preview, phase, allowed, delayPassed, othersShowing, tabVisible, updateBrowserState, apiBase])
 
   // The card also steps aside for a nudge that arrives after it, such as an
   // update notice whose version check lands late. The dialog, once opened, is
@@ -300,7 +310,7 @@ function PollDialog({
   const screens = useMemo(() => pollScreens(answers), [answers])
   const [step, setStep] = useState(0)
   // The furthest screen opened, which going Back doesn't lower.
-  const furthest = useRef(0)
+  const reached = useRef<string | null>(null)
   const [phase, setPhase] = useState<'questions' | 'contact' | 'thanks'>('questions')
   const [email, setEmail] = useState('')
   const [emailMissing, setEmailMissing] = useState(false)
@@ -334,8 +344,8 @@ function PollDialog({
       void finish(false)
       return
     }
-    furthest.current = Math.max(furthest.current, step + 1)
-    sender?.progress(pruneAnswers(answers), screens[furthest.current]?.id ?? REACHED_CALL)
+    reached.current = furthestScreen(reached.current, screens[step + 1]?.id ?? REACHED_CALL)
+    sender?.progress(pruneAnswers(answers), reached.current)
     if (step + 1 < screens.length) setStep(step + 1)
     else setPhase('contact')
   }
@@ -375,7 +385,7 @@ function PollDialog({
         ...(withCall ? { email: trimmedEmail, wantsCall: true } : {}),
       })
       setSubmitted(clean)
-      setContact(withCall ? (result.contact === 'ok' ? 'ok' : 'failed') : 'none')
+      setContact(withCall ? (result?.contact === 'ok' ? 'ok' : 'failed') : 'none')
       setSend({ kind: 'idle' })
       setPhase('thanks')
       onSubmitted()

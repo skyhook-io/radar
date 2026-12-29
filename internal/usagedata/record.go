@@ -234,7 +234,9 @@ func RecordRequest(r APIRequest) {
 	ok := r.Status == 0 || (r.Status >= 100 && r.Status < 400)
 	switch {
 	case ok && (!read || isActionRead(r.Pattern)):
-		if r.Automatic || automaticReads[key] {
+		// The poll reports its own showing and sends its answers step by step;
+		// none of that is an action on the cluster. A failed send still counts.
+		if r.Automatic || automaticReads[key] || strings.HasPrefix(r.Pattern, "/api/poll/") {
 			return
 		}
 		kindKey := actionKindKey(key, r.Kind, r.Group)
