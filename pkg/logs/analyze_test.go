@@ -1306,11 +1306,62 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 			t.Fatalf("secondary DNS cause displaced primary OS error from excerpt: %q", ex)
 		}
 
-		// Long failed-services record protected by trailing cause keeps trailing cause in bounded excerpt.
-		rawFailedServicesCause := `{"level":"error","msg":"error running application","err":"failed services","padding":"` + strings.Repeat("p", 260) + `","cause":"invalid ring config"}`
-		gotFSC := AnalyzeLogs(rawFailedServicesCause)
-		if ex := CrashExcerptWithAnchor(gotFSC.CrashLine, gotFSC.CrashAnchor, 180); !strings.Contains(ex, "invalid ring config") {
-			t.Fatalf("failed-services primaryGeneric dropped trailing cause from excerpt: %q", ex)
+		// Long failed-services record protected by trailing cause keeps trailing cause in bounded excerpt (application and loki).
+		for _, app := range []string{"application", "loki"} {
+			rawFailedServicesCause := `{"level":"error","msg":"error running ` + app + `","err":"failed services","padding":"` + strings.Repeat("p", 260) + `","cause":"invalid ring config"}`
+			gotFSC := AnalyzeLogs(rawFailedServicesCause)
+			if ex := CrashExcerptWithAnchor(gotFSC.CrashLine, gotFSC.CrashAnchor, 180); !strings.Contains(ex, "invalid ring config") {
+				t.Fatalf("failed-services (%s) primaryGeneric dropped trailing cause from excerpt: %q", app, ex)
+			}
+		}
+
+		// Secondary recovered panic must NOT become fatalHard and outrank a genuine fatal crash.
+		rawSecRecov := strings.Join([]string{
+			`{"level":"error","error":"request flush failed","cause":"recovered panic: flush aborted"}`,
+			`{"level":"fatal","error":"database pool exhausted"}`,
+		}, "\n")
+		if got := AnalyzeLogs(rawSecRecov); !strings.Contains(got.CrashLine, "database pool exhausted") || got.CrashLineKind != CrashLineFatalPattern {
+			t.Fatalf("secondary recovered panic wrongly escalated to fatalHard: [%s] %q", got.CrashLineKind, got.CrashLine)
+		}
+
+		// Substantive non-OS primary error keeps its prefix ahead of a secondary DNS cause (while keeping HasDNSSymptom).
+		rawPrimNonOSOverSecDNS := `{"level":"error","error":"admission webhook denied pod: missing required securityContext field ` + strings.Repeat("details ", 45) + `","cause":"lookup db.prod.svc: no such host"}`
+		gotPrimNonOS := AnalyzeLogs(rawPrimNonOSOverSecDNS)
+		if !gotPrimNonOS.HasDNSSymptom {
+			t.Fatalf("expected HasDNSSymptom=true on secondary DNS cause")
+		}
+		if ex := CrashExcerptWithAnchor(gotPrimNonOS.CrashLine, gotPrimNonOS.CrashAnchor, 180); !strings.Contains(ex, "admission webhook denied pod") {
+			t.Fatalf("secondary DNS cause displaced non-OS primary error from excerpt: %q", ex)
+		}
+
+		// Loki/Tempo context canceled, cascade cancellation, and bare unprefixed `error running application` demote cleanly.
+		rawLokiCancel := strings.Join([]string{
+			`level=error msg="blocks storage unavailable: dial tcp 10.0.0.1:9000: connect: connection refused"`,
+			`level=error msg="error running loki" err="context canceled"`,
+		}, "\n")
+		if got := AnalyzeLogs(rawLokiCancel); !strings.Contains(got.CrashLine, "connection refused") {
+			t.Fatalf("Loki context canceled hid root error: %q", got.CrashLine)
+		}
+		rawLokiCascadeCancel := strings.Join([]string{
+			`level=error msg="module failed" module=server err="failed to start server, because it depends on module sanity-check, which has failed: invalid ring config"`,
+			`level=error msg="error running loki" err="failed to start store-gateway, because it depends on module memberlist-kv, which has failed: context canceled"`,
+		}, "\n")
+		if got := AnalyzeLogs(rawLokiCascadeCancel); !strings.Contains(got.CrashLine, "invalid ring config") {
+			t.Fatalf("Loki cancel cascade overwrote substantive cascade: %q", got.CrashLine)
+		}
+		rawBareUnprefixed := strings.Join([]string{
+			`level=error msg="blocks storage unavailable: dial tcp 10.0.0.1:9000: connect: connection refused"`,
+			`error running application`,
+		}, "\n")
+		if got := AnalyzeLogs(rawBareUnprefixed); !strings.Contains(got.CrashLine, "connection refused") {
+			t.Fatalf("bare unprefixed error running application hid root error: %q", got.CrashLine)
+		}
+
+		// Go stacktrace must not shadow extraReasons when stderr duplicates generic err.
+		rawDupStderrReason := `{"level":"error","msg":"received SIGTERM","err":"exiting","padding":"` + strings.Repeat("p", 260) + `","stacktrace":"main.main\n\t/app/main.go:42","stderr":"exiting","reason":"invalid license"}`
+		gotDupStderr := AnalyzeLogs(rawDupStderrReason)
+		if ex := CrashExcerptWithAnchor(gotDupStderr.CrashLine, gotDupStderr.CrashAnchor, 180); !strings.Contains(ex, "invalid license") {
+			t.Fatalf("Go stacktrace shadowed extraReason when stderr duplicated err: %q (anchor=%q)", ex, gotDupStderr.CrashAnchor)
 		}
 	})
 }

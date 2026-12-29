@@ -147,7 +147,7 @@ var (
 	cascadeDependencyRe          = regexp.MustCompile(`(?is)\bbecause it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed(?::\s*(.*)|[.;!\s]*$)`)
 	cascadeLeadingWrapperRe      = regexp.MustCompile(`(?i)^(?:invalid service state:\s*failed(?:,\s*expected:\s*running)?(?:,\s*failure:)?|(?:starting|stopping)\s+(?:module|service|component)\s+[^:\n]+:|(?:failed to start\s+[^,\n]+,\s*)?because it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed(?::|\s*$))\s*`)
 	cascadeGenericTailRe         = regexp.MustCompile(`(?i)^(?:context cancel(?:ed|led)|failed services|invalid service state:\s*failed(?:,\s*expected:\s*running)?)$`)
-	goStackFileLineRe            = regexp.MustCompile(`^\t\S+:\d+(?:\s+\+0x[0-9a-fA-F]+)?$`)
+	goStackFileLineRe            = regexp.MustCompile(`^\t\S+:\d+$`)
 	goStackFuncLineRe            = regexp.MustCompile(`^[A-Za-z_][\w./*-]*\.\S+$`)
 
 	// Pure generic shutdown banners (rank: fatalBanner — beat generic ERRORs, yield to concrete crashes).
@@ -234,10 +234,14 @@ func classifyLine(p parsedLine, inTrailingWindow bool) lineEvidence {
 	// cascade wrappers so earlier concrete causes win.
 	if ev.tier == tierError || ev.tier == tierWarn {
 		primaryGeneric := isPrimaryGenericOrTeardown(p)
+		// Don't let a secondary DNS cause displace a substantive primary error
+		// from the 320-rune excerpt window (while keeping ev.dnsSymptom=true and
+		// preserving anchors for DNS-only rescued INFO lines).
+		if ev.dnsSymptom && !ev.dnsOnlyRescue && p.structured.kind != structuredNone && !primaryGeneric && !anchorInPrimaryFields(p, ev.anchor) {
+			ev.anchor = ""
+		}
 		primaryOSAnchor, secondaryOSAnchor := findConcreteOSAnchors(fields, p.structured.extraReasons)
 		if primaryOSAnchor != "" {
-			// Prefer a primary OS anchor over empty or secondary-only DNS anchors
-			// (while preserving ev.dnsSymptom).
 			if ev.anchor == "" || (p.structured.kind != structuredNone && !anchorInPrimaryFields(p, ev.anchor)) {
 				ev.anchor = primaryOSAnchor
 			}
@@ -251,7 +255,7 @@ func classifyLine(p parsedLine, inTrailingWindow bool) lineEvidence {
 		if ev.anchor == "" && primaryGeneric {
 			if len(p.structured.extraErrs) > 0 {
 				ev.anchor = anchorForCascadeTail(p.structured.extraErrs[0])
-			} else if p.structured.hasStderr && p.structured.stack != "" {
+			} else if p.structured.hasStderr && p.structured.stack != "" && !isGoStackLinesOnly(p.structured.stack) {
 				ev.anchor = anchorForCascadeTail(p.structured.stack)
 			} else if len(p.structured.extraReasons) > 0 {
 				ev.anchor = anchorForCascadeTail(p.structured.extraReasons[0])
@@ -313,8 +317,8 @@ func scanFatalSignals(p parsedLine, eff detectedLogLevel, fields []textField, is
 			}
 
 			sanitized := sanitizeForFatalCheck(sub)
-			if f.role != fieldExtraErr && containsASCIIFold(sanitized, "panic") && recoveredPanicPattern.MatchString(sanitized) {
-				if !isDebug {
+			if containsASCIIFold(sanitized, "panic") && recoveredPanicPattern.MatchString(sanitized) {
+				if f.role != fieldExtraErr && !isDebug {
 					sawRecovered = true
 					if bestAnchor == "" {
 						bestAnchor = sub
@@ -328,10 +332,12 @@ func scanFatalSignals(p parsedLine, eff detectedLogLevel, fields []textField, is
 					return
 				}
 			}
-			if mayWrap && f.role != fieldExtraErr && isDelegationWrapperText(sub) {
-				sawWrapper = true
-				if bestAnchor == "" {
-					bestAnchor = sub
+			if mayWrap && isDelegationWrapperText(sub) {
+				if f.role != fieldExtraErr {
+					sawWrapper = true
+					if bestAnchor == "" {
+						bestAnchor = sub
+					}
 				}
 				return
 			}
@@ -701,7 +707,7 @@ func isGenericAppExitMsg(msg string) bool {
 	if trimmed == "" {
 		return true
 	}
-	return standaloneExitMsgRe.MatchString(trimmed) || entityFailedMsgRe.MatchString(trimmed) || isGenericExitBanner(trimmed)
+	return standaloneExitMsgRe.MatchString(trimmed) || errorRunningAppRe.MatchString(trimmed) || entityFailedMsgRe.MatchString(trimmed) || isGenericExitBanner(trimmed)
 }
 
 func isGoStackLinesOnly(tail string) bool {
@@ -859,8 +865,7 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 	}
 	if p.structured.kind != structuredNone {
 		fullErr := strings.TrimSpace(p.structured.err)
-		trimmedMsg := strings.Trim(strings.TrimSpace(stripDedupSuffix(p.structured.msg)), ".!:; ")
-		if isFailedServicesStackOnly(fullErr) && (isGenericAppExitMsg(trimmedMsg) || errorRunningAppRe.MatchString(trimmedMsg)) {
+		if isFailedServicesStackOnly(fullErr) && isGenericAppExitMsg(p.structured.msg) {
 			return true, false, ""
 		}
 		if fullErr == "" && containsASCIIFold(p.structured.msg, "failed services") &&
@@ -881,6 +886,9 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 	}
 	strippedBody := strings.TrimSpace(stripDedupSuffix(p.body))
 	if containsASCIIFold(strippedBody, "failed services") && failedServicesUnstructuredRe.MatchString(strippedBody) {
+		return true, false, ""
+	}
+	if trimmedBody := strings.Trim(strippedBody, ".!:; "); trimmedBody != "" && isStandaloneExitMsg(trimmedBody) {
 		return true, false, ""
 	}
 	unprefixed := strings.Trim(strings.TrimSpace(teardownPrefixRe.ReplaceAllString(strippedBody, "")), ".!:; ")
