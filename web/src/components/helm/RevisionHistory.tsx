@@ -90,7 +90,7 @@ export function RevisionHistory({ history, currentRevision, operations = [], onV
                   className={clsx(
                     'w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 z-10',
                     isCurrent
-                      ? 'bg-green-500 text-theme-text-primary'
+                      ? 'bg-green-500 text-green-950'
                       : 'bg-theme-hover text-theme-text-secondary'
                   )}
                 >
@@ -139,7 +139,7 @@ export function RevisionHistory({ history, currentRevision, operations = [], onV
                       className={clsx(
                         'flex items-center gap-1 px-2 py-1 text-xs rounded',
                         isSelectedForCompare
-                          ? 'bg-blue-500 text-theme-text-primary'
+                          ? 'bg-blue-600 text-white'
                           : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
                       )}
                     >
