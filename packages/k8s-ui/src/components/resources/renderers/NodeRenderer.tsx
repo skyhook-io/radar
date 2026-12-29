@@ -1,6 +1,7 @@
 import { Server, HardDrive, Globe, Activity, ExternalLink, Gauge } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner } from '../../ui/drawer-components'
+import { Disclosure } from '../../ui/Disclosure'
 import { Badge } from '../../ui/Badge'
 import { CertaintyGlyph, type Certainty } from '../../facts/certainty'
 import { MetricsChart } from '../../ui/MetricsChart'
@@ -924,8 +925,8 @@ export function NodeRenderer({
           variant={lifecycle.level === 'unhealthy' ? 'error' : 'warning'}
           title={lifecycle.label}
           message={lifecycle.pending === 'replacement'
-            ? 'This node is labeled for replacement by SageMaker HyperPod, after a failed health check or by hand. HyperPod replaces it only when automatic node recovery is on, and replacing it destroys its local volumes. AWS does not document moving running Pods off first, so drain the node if they need to stop cleanly.'
-            : 'This node is labeled for a reboot by SageMaker HyperPod, after a failed health check or by hand. HyperPod reboots it only when automatic node recovery is on. The node comes back afterwards, but Pods running here are interrupted.'}
+            ? 'Marked for SageMaker HyperPod replacement (runs only when automatic node recovery is enabled). Replacement destroys its local volumes and may not evict pods first—drain the node to stop workloads cleanly.'
+            : 'Marked for a SageMaker HyperPod reboot (runs only when automatic node recovery is enabled). The node comes back afterwards, but running pods will be interrupted.'}
         />
       )}
 
@@ -934,8 +935,8 @@ export function NodeRenderer({
           variant={lifecycle.level === 'unhealthy' ? 'error' : lifecycle.level === 'degraded' ? 'warning' : 'info'}
           title={lifecycle.delayed ? `${lifecycle.label} — taking longer than expected` : lifecycle.label}
           message={lifecycle.delayed
-            ? 'Check remaining pods, disruption budgets and controller events. Do not uncordon during removal.'
-            : 'This node is marked for removal. New pods are kept off it while the controller prepares or completes removal.'}
+            ? 'Check remaining pods, disruption budgets, and controller events. Do not uncordon during removal.'
+            : 'New pods will not be scheduled here while the controller prepares or completes removal.'}
         >
           <div className="mt-2 space-y-2 text-xs">
             <p>{lifecycle.startedAt !== undefined ? `Marked for removal ${formatRelativeAgeTime(new Date(lifecycle.startedAt).toISOString())}.` : 'Removal start time is not reported.'}</p>
@@ -944,9 +945,7 @@ export function NodeRenderer({
             {!removalPlanLoading && !removalPlanError && !currentPlan && <p>Pod and disruption-budget checks are not available from this host.</p>}
             {currentPlan && (
               <>
-                <p>{currentPlan.pods.length} pods in the current snapshot · {terminationKnown ? `${terminatingPods} terminating` : 'termination state unavailable from this Radar'} · {currentPlan.summary.skip} skipped by drain estimate (DaemonSet, static or completed).</p>
-                <p className="text-theme-text-secondary">Checked {formatRelativeAgeTime(currentPlan.generatedAt)}. This is a snapshot, not an eviction history. Disruption-budget checks estimate what the Eviction API would allow now.</p>
-                <p className="text-theme-text-secondary">Removal controllers can also hold pods marked karpenter.sh/do-not-disrupt or cluster-autoscaler.kubernetes.io/safe-to-evict=false. Those policies are not evaluated by this drain estimate.</p>
+                <p>{currentPlan.pods.length} pods in the current snapshot · {terminationKnown ? `${terminatingPods} terminating` : 'termination state unavailable from this Radar'} · {currentPlan.summary.skip} skipped by drain estimate (DaemonSet, static, or completed).</p>
                 <ul className="max-h-48 overflow-y-auto space-y-1">
                   {currentPlan.pods.map(pod => (
                     <li key={`${pod.namespace}/${pod.name}`} className="flex justify-between gap-2">
@@ -957,8 +956,26 @@ export function NodeRenderer({
                 </ul>
                 {!currentPlan.pdbsEvaluated && <p>Disruption-budget checks are incomplete: {currentPlan.pdbError}</p>}
                 {possibleBlockers.length > 0 && (
-                  <AlertBanner variant="warning" title="Disruption budgets may block removal" items={possibleBlockers.map(pod => `${pod.namespace}/${pod.name}: ${pod.reason}`)} />
+                  <div className="rounded border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 space-y-1">
+                    <p className="font-medium text-warning-text">
+                      Disruption budgets may block removal ({possibleBlockers.length})
+                    </p>
+                    <ul className="max-h-32 overflow-y-auto list-disc pl-4 space-y-0.5 text-theme-text-secondary">
+                      {possibleBlockers.map(pod => (
+                        <li key={`${pod.namespace}/${pod.name}`}>{pod.namespace}/{pod.name}: {pod.reason}</li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
+                <Disclosure
+                  summary={`Checked ${formatRelativeAgeTime(currentPlan.generatedAt)} · About this estimate`}
+                  summaryClassName="text-[11px] text-theme-text-secondary hover:text-theme-text-primary"
+                >
+                  <div className="mt-1 space-y-1 text-[11px] text-theme-text-secondary">
+                    <p>Point-in-time snapshot of what the Eviction API would allow now, not an eviction history.</p>
+                    <p>Controllers may also respect <code className="font-mono">karpenter.sh/do-not-disrupt</code> or <code className="font-mono">cluster-autoscaler.kubernetes.io/safe-to-evict=false</code>, which this estimate does not evaluate.</p>
+                  </div>
+                </Disclosure>
               </>
             )}
           </div>
@@ -967,13 +984,13 @@ export function NodeRenderer({
         <AlertBanner
           variant="warning"
           title="Cordoned by NVSentinel"
-          message="New pods won't be scheduled here. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once the fault clears; the conditions below show what it found."
+          message="New pods won't be scheduled here. NVSentinel cordons a node when it finds a fault and lifts the cordon once it clears; see conditions below."
         />
       ) : isCordoned ? (
         <AlertBanner
           variant="warning"
           title="Cordoned"
-          message="New pods won't be scheduled here. The node may be under maintenance; who cordoned it is not recorded. Resume scheduling only after confirming maintenance has finished."
+          message="New pods won't be scheduled here (who cordoned it is not recorded). Confirm maintenance is finished before uncordoning."
         />
       ) : null}
 
@@ -986,7 +1003,7 @@ export function NodeRenderer({
             <AlertBanner
               variant="info"
               title="Drain condition reported in progress"
-              message={`${detail}DrainInProgress=True (${formatCondTime(drainInProgressCond)}). An interrupted drain can leave this condition set; check remaining pods before assuming eviction is still active.`}
+              message={`${detail}DrainInProgress=True (${formatCondTime(drainInProgressCond)}). Check remaining pods—an interrupted drain can leave this condition set.`}
             />
           )
         }
@@ -995,7 +1012,7 @@ export function NodeRenderer({
             <AlertBanner
               variant="info"
               title="Drain condition reported completed"
-              message={`Drained=True (${formatCondTime(drainedCond)}). Check remaining pods before removing this node; an earlier uncordon outside kubectl can leave Drained=True set.`}
+              message={`Drained=True (${formatCondTime(drainedCond)}). Check remaining pods before removing this node; uncordoning outside kubectl can leave this set.`}
             />
           )
         }
@@ -1003,7 +1020,7 @@ export function NodeRenderer({
           <AlertBanner
             variant="warning"
             title="Last kubectl drain did not finish"
-            message={`DrainInProgress=False (${drainFailedCond.reason}, ${formatCondTime(drainFailedCond)}). Check remaining pods, disruption budgets, and events before retrying or uncordoning.`}
+            message={`DrainInProgress=False (${drainFailedCond.reason}, ${formatCondTime(drainFailedCond)}). Check remaining pods, disruption budgets, and events before retrying.`}
           />
         )
       })()}

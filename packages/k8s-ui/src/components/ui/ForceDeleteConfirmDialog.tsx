@@ -131,7 +131,7 @@ export function ForceDeleteConfirmDialog({
             <CascadeDependentsList
               dependents={cascadeDependents}
               title={`Garbage collection is expected to delete ${pluralize(cascadeDependents.length, 'dependent resource')}`}
-              note="Kubernetes deletes these through their owner references. Finalizers may delay deletion. This is an observation of the current cache, not a guarantee of completion."
+              note="Kubernetes deletes these via owner references. Based on current cluster state; finalizers may delay deletion."
             />
           ) : (
             <CascadeDependentsList
@@ -167,10 +167,10 @@ export function ForceDeleteConfirmDialog({
         )}
 
         {!cascadeLoading && !cascadePreviewFailed && orphaning && <p className="text-xs text-theme-text-secondary">Keeping the pending orphan policy: owner-reference dependents are orphaned. Controller cleanup may still delete resources.</p>}
-        {!cascadeLoading && !cascadePreviewFailed && forceDelete && cascadeDetail?.propagation === 'Orphan' && <p className="text-xs text-warning-text">Force delete removes the orphan finalizer and uses Background propagation. Owner-reference dependents may now be garbage collected.</p>}
-        {!cascadeLoading && !cascadePreviewFailed && !orphaning && cascadeDetail?.coverage?.complete && cascadeDetail.coverage.narrowed && <p className="text-xs text-theme-text-secondary">Only resources Radar observes and you can read are listed.</p>}
+        {!cascadeLoading && !cascadePreviewFailed && forceDelete && cascadeDetail?.propagation === 'Orphan' && <p className="text-xs text-warning-text">Force delete overrides the orphan policy, so Kubernetes may also delete owned dependent resources.</p>}
+        {!cascadeLoading && !cascadePreviewFailed && !orphaning && cascadeDetail?.coverage?.complete && cascadeDetail.coverage.narrowed && <p className="text-xs text-theme-text-secondary">Only resources visible to your permissions are listed.</p>}
         {!cascadeLoading && cascadePreviewFailed && <AlertBanner variant="warning" title="Deletion preview unavailable" message="Additional resources may be deleted." className="mb-0" />}
-        {!cascadeLoading && !cascadePreviewFailed && cascadeDetail?.notEnumerated?.map(item => <p key={item} className="text-xs text-theme-text-secondary">Not enumerated: {item}.</p>)}
+        {!cascadeLoading && !cascadePreviewFailed && cascadeDetail?.notEnumerated?.map(item => <p key={item} className="text-xs text-theme-text-secondary">Not listed: {item}.</p>)}
         <CrossplaneDeleteNotice resources={[resourceData]} force={forceDelete} />
         <VolumeAttachmentDeleteNotice resources={[resourceData]} force={forceDelete} />
 

@@ -95,9 +95,7 @@ const OUTCOME_LABEL: Record<DrainOutcome, string> = {
 }
 
 const ESTIMATE_CAVEAT =
-  'An estimate, not a guarantee: the drain re-lists live state when it runs, and pods, budgets and permissions can change until then. ' +
-  'Drain normally waits up to 2 minutes for evictions and pod deletion, retrying when a disruption budget temporarily blocks eviction. ' +
-  'Older Radar versions may return before pods are deleted. A pod covered by more than one budget is refused outright.'
+  'Live state is re-checked when draining starts. Drain waits up to 2 minutes, retrying temporary disruption-budget blocks; overlapping disruption budgets can prevent eviction. Older Radar agents may return before pods finish deleting.'
 
 interface DrainPlanContentProps {
   nodeName: string

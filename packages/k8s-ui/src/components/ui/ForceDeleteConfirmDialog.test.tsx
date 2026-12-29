@@ -114,7 +114,7 @@ describe('Deletion preview states', () => {
   expect(document.body.textContent).not.toContain('Garbage collection is expected')
   await act(async () => (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
   expect(document.body.textContent).not.toContain('dependents are orphaned')
-  expect(document.body.textContent).toContain('Force delete removes the orphan finalizer')
+  expect(document.body.textContent).toContain('Force delete overrides the orphan policy')
   expect(document.body.textContent).toContain('Garbage collection is expected')
  })
 
