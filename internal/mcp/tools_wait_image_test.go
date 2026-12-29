@@ -145,7 +145,7 @@ func TestWaitImageStates(t *testing.T) {
 		err      string
 	}{
 		{"deployment rolled out", deploymentsGVR, deploymentObj("web", 1, 1, 3, 3, 3, 3), true, "", "rolled out", ""},
-		{"deployment at zero", deploymentsGVR, deploymentObj("web", 1, 1, 0, 0, 0, 0), true, "", "no pods run", ""},
+		{"deployment at zero", deploymentsGVR, deploymentObj("web", 1, 1, 0, 0, 0, 0), true, "", "zero pods are desired", ""},
 		{"deployment at zero, stale", deploymentsGVR, deploymentObj("web", 2, 1, 0, 0, 0, 0), false, "", "observe", ""},
 		{"paused after every new pod was created", deploymentsGVR, pausedDeployment(3, 3, 1), false, "", "1 of 3 updated replicas available", ""},
 		{"paused midway", deploymentsGVR, pausedDeployment(4, 1, 4), false, "blocked", "paused", ""},
@@ -155,10 +155,10 @@ func TestWaitImageStates(t *testing.T) {
 		{"partition holds old pods", stsGVR, sts(1, 3, 3, 1, 2), false, "blocked", "partition 2 keeps 2", ""},
 		{"partition, stale", stsGVR, sts(2, 3, 3, 1, 2), false, "", "observe", ""},
 		{"statefulset at zero, pods remain", stsGVR, sts(1, 0, 2, 2, 0), false, "", "2 pod", ""},
-		{"statefulset at zero", stsGVR, sts(1, 0, 0, 0, 0), true, "", "no pods run", ""},
+		{"statefulset at zero", stsGVR, sts(1, 0, 0, 0, 0), true, "", "zero pods are desired", ""},
 		{"daemonset rolled out", dsGVR, ds(2, 0), true, "", "rolled out", ""},
-		{"daemonset on no nodes", dsGVR, ds(0, 0), true, "", "no pods run", ""},
-		{"daemonset leaving nodes", dsGVR, ds(0, 1), false, "", "1 pod", ""},
+		{"daemonset on no nodes", dsGVR, ds(0, 0), true, "", "zero pods are desired", ""},
+		{"daemonset leaving nodes", dsGVR, ds(0, 1), false, "", "no node should run it, but 1 pod", ""},
 		{"rollout healthy", argoGVR, argo(map[string]any{"observedGeneration": "1", "phase": "Healthy"}), true, "", "Healthy", ""},
 		{"rollout stale", argoGVR, argo(map[string]any{"observedGeneration": "0", "phase": "Healthy"}), false, "", "observe", ""},
 		{"rollout degraded", argoGVR, argo(map[string]any{"observedGeneration": "1", "phase": "Degraded"}), false, "blocked", "Degraded", ""},
@@ -193,6 +193,9 @@ func TestWaitImageContainerMatching(t *testing.T) {
 		{"any regular container", "containers", waitImageV2, []string{"envoy:v1", waitImageV2}, true, ""},
 		{"init container only", "initContainers", waitImageV2, []string{waitImageV2}, false, ""},
 		{"digest against a tag", "containers", "acme/checkout" + digest, []string{waitImageV2}, false, "pass the tag"},
+		{"tag against a digest", "containers", waitImageV2, []string{"acme/checkout" + digest}, false, "pass the digest"},
+		{"tag against another tag and digest", "containers", waitImageV2, []string{waitImageV1 + digest}, false, "hasn't reached"},
+		{"tag against another repository's digest", "containers", waitImageV2, []string{"localhost:5000/checkout" + digest}, false, "hasn't reached"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := withTemplateImages(deploymentObj("web", 1, 1, 1, 1, 1, 1), tc.field, tc.images...)

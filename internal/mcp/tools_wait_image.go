@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -38,15 +39,20 @@ func evaluateWaitImage(ctx context.Context, dyn dynamic.Interface, gvr schema.Gr
 	}
 
 	images := waitTemplateImages(obj)
-	named, tagOnly := false, false
+	named, tagOnly, digestOnly := false, false, false
 	for _, declared := range images {
 		named = named || imageid.SatisfiesImage(declared, image)
 		tagOnly = tagOnly || strings.Contains(image, "@") && !strings.Contains(declared, "@") && imageid.SameRepository(declared, image)
+		name, _, pinned := strings.Cut(declared, "@")
+		digestOnly = digestOnly || pinned && !strings.Contains(path.Base(name), ":") && !strings.Contains(image, "@") && imageid.SameRepository(declared, image)
 	}
 	if !named {
 		next := "the image hasn't reached the workload: call wait_for again while it is being delivered, or check the CI or GitOps sync and that image is the full reference"
-		if tagOnly {
+		switch {
+		case tagOnly:
 			next = "the pod template names this repository by tag, which can't confirm a digest; pass the tag instead"
+		case digestOnly:
+			next = "the pod template names this repository only by digest, which can't confirm a tag; pass the digest instead (repo@sha256:...)"
 		}
 		return hold("", "pod template still names "+strings.Join(images, ", "), next)
 	}
@@ -80,10 +86,14 @@ func evaluateWaitImage(ctx context.Context, dyn dynamic.Interface, gvr schema.Gr
 		desired, remaining = nestedInt64Default(obj, 0, "status", "desiredNumberScheduled"), nestedInt64Default(obj, 0, "status", "numberMisscheduled")
 	}
 	if desired == 0 {
+		if remaining > 0 && gvr.Resource == "daemonsets" {
+			return hold("", fmt.Sprintf("no node should run it, but %d pod(s) remain", remaining), "")
+		}
 		if remaining > 0 {
 			return hold("", fmt.Sprintf("scaling to zero: %d pod(s) remain", remaining), "")
 		}
-		s.Observed = "the pod template names the image, but no pods run it: zero are desired"
+		// Terminating pods are left out of the replica counts and may still run.
+		s.Observed = "the pod template names the image; zero pods are desired"
 		return s, nil
 	}
 	if partition := nestedInt64Default(obj, 0, "spec", "updateStrategy", "rollingUpdate", "partition"); partition > 0 && gvr.Resource == "statefulsets" {
