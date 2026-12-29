@@ -1177,6 +1177,66 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 		if got := AnalyzeLogs(rawBareExitAndCancel); !strings.Contains(got.CrashLine, "invalid ring config") {
 			t.Fatalf("bare app-exit / SIGTERM+cancel / dual-stack logfmt hid concrete cascade: %q", got.CrashLine)
 		}
+
+		// Early OS phrase already inside prefix must preserve opening `msg` instead of shifting right into stacktrace.
+		rawEarlyOS := `level=error msg="failed to connect to primary database" host=postgres-primary.prod.svc.cluster.local err="dial tcp 10.0.0.5:5432: connect: connection refused" stacktrace="` + strings.Repeat("frame ", 80) + `"`
+		gotEarlyOS := AnalyzeLogs(rawEarlyOS)
+		if ex := CrashExcerptWithAnchor(gotEarlyOS.CrashLine, gotEarlyOS.CrashAnchor, 240); !strings.Contains(ex, "failed to connect to primary database") || !strings.Contains(ex, "connection refused") {
+			t.Fatalf("early OS anchor chopped off opening msg: %q", ex)
+		}
+
+		// Entity-failure msg without err is NOT demoted; secondary delegation wrapper does not demote primary FATAL/OS error;
+		// multiple reason/detail values preserve concrete detail; Mongo/unleveled cause promotes DNS; stderr-only anchors cleanly;
+		// and stderr="-" sentinel does not block SIGTERM demotion.
+		rawEntityFail := strings.Join([]string{
+			`level=error msg="earlier non-fatal cache miss"`,
+			`{"level":"error","msg":"service failed","service":"db-migrator","exit_code":1}`,
+		}, "\n")
+		if got := AnalyzeLogs(rawEntityFail); !strings.Contains(got.CrashLine, "db-migrator") {
+			t.Fatalf("entity-failure msg without err was wrongly demoted: %q", got.CrashLine)
+		}
+
+		rawSecondaryWrap := strings.Join([]string{
+			`level=error msg="earlier non-fatal cache miss"`,
+			`{"level":"fatal","error":"no space left on device","cause":"see root cause above"}`,
+		}, "\n")
+		if got := AnalyzeLogs(rawSecondaryWrap); !strings.Contains(got.CrashLine, "no space left on device") {
+			t.Fatalf("secondary delegation wrapper demoted primary FATAL OS error: %q", got.CrashLine)
+		}
+
+		rawMultiReason := strings.Join([]string{
+			`level=error msg="failed to start ring, because it depends on module sanity-check, which has failed" reason="context canceled" detail="invalid ring config"`,
+			`ERROR: error running application: failed services`,
+		}, "\n")
+		if got := AnalyzeLogs(rawMultiReason); !strings.Contains(got.CrashLine, "invalid ring config") {
+			t.Fatalf("multi reason/detail cascade lost concrete detail: %q", got.CrashLine)
+		}
+
+		rawMongoDNS := `{"s":"E","msg":"info sync failed","cause":"lookup db.prod.svc.cluster.local: no such host"}`
+		if got := AnalyzeLogs(rawMongoDNS); !got.HasDNSSymptom {
+			t.Fatalf("hint-resolved error cause dropped DNS symptom: %+v", got)
+		}
+
+		rawStderrOnly := `{"level":"error","msg":"received SIGTERM","padding":"` + strings.Repeat("p", 260) + `","stderr":"failed to flush WAL: corrupt checksum"}`
+		gotStderr := AnalyzeLogs(rawStderrOnly)
+		if ex := CrashExcerptWithAnchor(gotStderr.CrashLine, gotStderr.CrashAnchor, 180); !strings.Contains(ex, "corrupt checksum") {
+			t.Fatalf("stderr-only record dropped stderr from bounded excerpt: %q", ex)
+		}
+
+		rawSentinelStderr := strings.Join([]string{
+			`level=warn msg="upstream health check failed: 503 Service Unavailable"`,
+			`{"level":"warn","msg":"received SIGTERM","stderr":"-"}`,
+		}, "\n")
+		if got := AnalyzeLogs(rawSentinelStderr); !strings.Contains(got.CrashLine, "503 Service Unavailable") {
+			t.Fatalf("sentinel stderr blocked SIGTERM demotion: %q", got.CrashLine)
+		}
+
+		// Substantive primary error + secondary OS `cause` keeps primary error in bounded excerpt.
+		rawPrimaryOverOSCause := `{"error":"admission webhook denied pod: missing required securityContext field ` + strings.Repeat("details ", 45) + `","level":"error","msg":"reconcile failed","cause":"permission denied"}`
+		gotPrimCause := AnalyzeLogs(rawPrimaryOverOSCause)
+		if ex := CrashExcerptWithAnchor(gotPrimCause.CrashLine, gotPrimCause.CrashAnchor, 180); !strings.Contains(ex, "admission webhook denied pod") {
+			t.Fatalf("secondary OS cause displaced primary error from excerpt: %q", ex)
+		}
 	})
 }
 

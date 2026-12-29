@@ -135,7 +135,8 @@ var (
 	teardownPrefixRe    = regexp.MustCompile(`^(?:[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\]\s]+:\d+\]\s*|(?:(?:\([^)]{1,128}\)|\[[^\]]{1,128}\])\s*)*(?:(?i:INFO|WARN|WARNING|ERROR)\b[:\s-]*)?)`)
 	pureTeardownBodyRe  = regexp.MustCompile(`(?i)^(?:(?:caught\s+(?:[a-z0-9_]+_)?sig(?:term|int)|received\s+(?:a\s+)?sig(?:term|int)|sig(?:term|int)\s+received|(?:worker(?:\s*\(pid:\s*\d+\))?|process(?:\s+\d+)?|server)\s+(?:was\s+sent|received|caught)\s+sig(?:term|int))(?:\s+signal)?(?:\s*\((?:sig)?(?:term|int|terminated|interrupt|15|2)\))?|(?:received|got|handling|trapped)\s+(?:termination\s+)?signal[:\s]+(?:sig)?(?:term|int|terminated|interrupt|15|2)(?:\s*\((?:sig)?(?:term|int|terminated|interrupt|15|2)\))?)(?:[,;:\s]+(?:gracefully\s+)?(?:shutting down|exiting|stopping|terminating)(?:\s+(?:gracefully|server|worker|process|service|now))?)?$|^(?:gracefully\s+)?(?:exiting|terminating|shutting down|stopping)\s+(?:on|due to|after)\s+(?:signal\s+(?:sig)?(?:term|int|terminated|interrupt|15|2)|(?:sig)?(?:term|int|terminated|interrupt))$`)
 	signalReceiptMsgRe  = regexp.MustCompile(`(?i)^(?:(?:received|got|caught|handling|trapped)\s+(?:termination\s+|shutdown\s+|os\s+)?signal|(?:gracefully\s+)?(?:shutting down|stopping|exiting|terminating)(?:\s+(?:on\s+signal|server|worker|process|service|application))?)$`)
-	genericAppExitMsgRe = regexp.MustCompile(`(?i)^(?:error running application|application stopped|module failed|service failed|component failed|context cancel(?:ed|led)|shutting down|stopping|exiting|terminated)$`)
+	standaloneExitMsgRe = regexp.MustCompile(`(?i)^(?:error running application|application stopped|context cancel(?:ed|led)|shutting down|stopping|exiting|terminated)$`)
+	entityFailedMsgRe   = regexp.MustCompile(`(?i)^(?:module failed|service failed|component failed)$`)
 
 	// Generic application-exit and module-dependency cascade wrappers (rank: rankWrapper / rankCascadeCause).
 	// Examples: Grafana/dskit `msg="error running application" err="failed services\n<stack>"`,
@@ -231,33 +232,30 @@ func classifyLine(p parsedLine, inTrailingWindow bool) lineEvidence {
 	// and demote pure SIGTERM teardown receipts and generic app-exit / dependency
 	// cascade wrappers so earlier concrete causes win.
 	if ev.tier == tierError || ev.tier == tierWarn {
-		var concreteOSAnchor string
-		if ev.anchor == "" || !ev.dnsSymptom {
-			concreteOSAnchor = findConcreteOSAnchor(fields)
-			if concreteOSAnchor != "" && ev.anchor == "" {
-				ev.anchor = concreteOSAnchor
-			}
-		}
 		primaryGeneric := isPrimaryGenericOrTeardown(p)
-		reasonOSAnchor := ""
-		if concreteOSAnchor == "" && p.structured.extraReason != "" {
-			reasonOSAnchor = findConcreteOSAnchorInText(p.structured.extraReason)
-			if reasonOSAnchor != "" && ev.anchor == "" && primaryGeneric {
-				ev.anchor = reasonOSAnchor
+		var primaryOSAnchor, secondaryOSAnchor string
+		if ev.anchor == "" || !ev.dnsSymptom {
+			primaryOSAnchor, secondaryOSAnchor = findConcreteOSAnchors(fields, p.structured.extraReasons)
+			if primaryOSAnchor != "" && ev.anchor == "" {
+				ev.anchor = primaryOSAnchor
+			} else if secondaryOSAnchor != "" && ev.anchor == "" && primaryGeneric {
+				ev.anchor = secondaryOSAnchor
 			}
 		}
-		// Only anchor on secondary `extraErrs`/`extraReason` when the primary
-		// err/msg carry only generic/teardown text, so trailing metadata like
-		// `reason:"Invalid"` or `reason:"permission denied"` never pushes a
-		// substantive primary error out of the 320-rune excerpt window.
+		// Only anchor on secondary `extraErrs`, substantive `stderr`, or
+		// `extraReasons` when the primary err/msg carry only generic/teardown
+		// text, so trailing metadata never pushes a substantive primary error
+		// out of the 320-rune excerpt window.
 		if ev.anchor == "" && primaryGeneric {
 			if len(p.structured.extraErrs) > 0 {
 				ev.anchor = anchorForCascadeTail(p.structured.extraErrs[0])
-			} else if p.structured.extraReason != "" {
-				ev.anchor = anchorForCascadeTail(p.structured.extraReason)
+			} else if p.structured.hasStderr && p.structured.stack != "" {
+				ev.anchor = anchorForCascadeTail(p.structured.stack)
+			} else if len(p.structured.extraReasons) > 0 {
+				ev.anchor = anchorForCascadeTail(p.structured.extraReasons[0])
 			}
 		}
-		hasConcreteCause := concreteOSAnchor != "" || reasonOSAnchor != "" || ev.dnsSymptom
+		hasConcreteCause := primaryOSAnchor != "" || secondaryOSAnchor != "" || ev.dnsSymptom
 		if !hasConcreteCause && !ev.wrapper && isPureTeardownLine(p) {
 			ev.teardown = true
 		} else if ev.tier == tierError && !ev.wrapper {
@@ -328,7 +326,7 @@ func scanFatalSignals(p parsedLine, eff detectedLogLevel, fields []textField, is
 					return
 				}
 			}
-			if mayWrap && isDelegationWrapperText(sub) {
+			if mayWrap && f.role != fieldExtraErr && isDelegationWrapperText(sub) {
 				sawWrapper = true
 				if bestAnchor == "" {
 					bestAnchor = sub
@@ -592,16 +590,32 @@ func findConcreteOSAnchorInText(text string) string {
 	return matched
 }
 
-func findConcreteOSAnchor(fields []textField) string {
+func findConcreteOSAnchors(fields []textField, extraReasons []string) (primary, secondary string) {
 	for _, f := range fields {
 		if f.role == fieldStack && isGoStackLinesOnly(f.text) {
 			continue
 		}
-		if matched := findConcreteOSAnchorInText(f.text); matched != "" {
-			return matched
+		matched := findConcreteOSAnchorInText(f.text)
+		if matched == "" {
+			continue
+		}
+		if f.role == fieldExtraErr {
+			if secondary == "" {
+				secondary = matched
+			}
+			continue
+		}
+		return matched, secondary
+	}
+	if secondary == "" {
+		for _, r := range extraReasons {
+			if matched := findConcreteOSAnchorInText(r); matched != "" {
+				secondary = matched
+				break
+			}
 		}
 	}
-	return ""
+	return "", secondary
 }
 
 func isGracefulSignalToken(sig string) bool {
@@ -639,7 +653,7 @@ func hasHardExtraCause(p parsedLine) bool {
 func hasExtraStructuredCause(p parsedLine) bool {
 	return hasHardExtraCause(p) ||
 		len(p.structured.extraErrs) > 0 ||
-		p.structured.extraReason != ""
+		len(p.structured.extraReasons) > 0
 }
 
 func isPureTeardownLine(p parsedLine) bool {
@@ -672,12 +686,20 @@ func isPureTeardownLine(p parsedLine) bool {
 	return isPureTeardownText(p.body)
 }
 
+func isStandaloneExitMsg(msg string) bool {
+	trimmed := strings.Trim(strings.TrimSpace(stripDedupSuffix(msg)), ".!:; ")
+	if trimmed == "" {
+		return true
+	}
+	return standaloneExitMsgRe.MatchString(trimmed) || isGenericExitBanner(trimmed)
+}
+
 func isGenericAppExitMsg(msg string) bool {
 	trimmed := strings.Trim(strings.TrimSpace(stripDedupSuffix(msg)), ".!:; ")
 	if trimmed == "" {
 		return true
 	}
-	return genericAppExitMsgRe.MatchString(trimmed) || isGenericExitBanner(trimmed)
+	return standaloneExitMsgRe.MatchString(trimmed) || entityFailedMsgRe.MatchString(trimmed) || isGenericExitBanner(trimmed)
 }
 
 func isGoStackLinesOnly(tail string) bool {
@@ -796,11 +818,14 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 							break
 						}
 					}
-					if !hasSubstantiveTail && p.structured.extraReason != "" {
-						extraTail := normalizeCascadeTail(p.structured.extraReason)
-						if extraTail != "" && !cascadeGenericTailRe.MatchString(extraTail) && !isFailedServicesStackOnly(p.structured.extraReason) {
-							hasSubstantiveTail = true
-							anchor = anchorForCascadeTail(extraTail)
+					if !hasSubstantiveTail {
+						for _, reason := range p.structured.extraReasons {
+							extraTail := normalizeCascadeTail(reason)
+							if extraTail != "" && !cascadeGenericTailRe.MatchString(extraTail) && !isFailedServicesStackOnly(reason) {
+								hasSubstantiveTail = true
+								anchor = anchorForCascadeTail(extraTail)
+								break
+							}
 						}
 					}
 				}
@@ -827,9 +852,10 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 		if (strings.EqualFold(normErr, "context canceled") || strings.EqualFold(normErr, "context cancelled")) && isGenericOrTeardownMsg(p.structured.msg) {
 			return true, false, ""
 		}
-		if (p.structured.msg != "" || p.structured.err != "") &&
-			(p.structured.msg == "" || isGenericAppExitMsg(p.structured.msg)) &&
-			(p.structured.err == "" || isGenericExitBanner(p.structured.err)) {
+		if fullErr == "" && p.structured.msg != "" && isStandaloneExitMsg(p.structured.msg) {
+			return true, false, ""
+		}
+		if fullErr != "" && isGenericExitBanner(fullErr) && (p.structured.msg == "" || isGenericAppExitMsg(p.structured.msg)) {
 			return true, false, ""
 		}
 		return false, false, ""
