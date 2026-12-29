@@ -134,9 +134,10 @@ export function CNPGAttachArchiveDialog({
             )}
           </FactGrid>
           <p className="text-xs text-theme-text-secondary">
-            Dry-run succeeded. Radar checked visible Clusters and rechecks the ObjectStore on save (avoid concurrent
-            changes to the store), but cannot inspect remote bucket contents or Clusters outside its view. Confirm this
-            path is reserved for {name} before enabling archiving, then verify WAL uploads and run a base backup.
+            {reviewed.unchanged ? 'No Cluster change needed.' : 'Kubernetes accepted the server dry-run.'} This review
+            does not inspect remote bucket contents or Clusters outside Radar’s view, and the ObjectStore is rechecked
+            on save (avoid concurrent changes to the store). Confirm this path is reserved for {name} before enabling
+            archiving, then verify WAL uploads and run a base backup.
           </p>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />

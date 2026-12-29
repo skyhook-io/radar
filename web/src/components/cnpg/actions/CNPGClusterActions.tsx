@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { DatabaseBackup, Repeat } from 'lucide-react'
+import { DatabaseBackup, Info, Repeat } from 'lucide-react'
 import { clsx } from 'clsx'
 import { ActionConfirmDialog, FoldSection, RowActionMenu, Tooltip, objectActionClass, type RowActionItem, cnpgPDBFact, cnpgQuorumFact, toneTextClass, type ActionWrite, type CNPGClusterHA, type CNPGProblem } from '@skyhook-io/k8s-ui'
 import { useCNPGAction, useCNPGClusterCapabilities, useCNPGRuntime, type CNPGActionResult, type CNPGBackupMethod, type CNPGClusterActionName, type CNPGClusterCapabilities } from '../../../api/cnpg'
@@ -265,6 +265,18 @@ function SwitchoverContext({ ha, haLoading, target }: { ha?: CNPGClusterHA; haLo
       <div>
         <span className="text-theme-text-tertiary">Disruption budgets: </span>
         <Tooltip content={pdb.detail}><span>{pdb.text}</span></Tooltip>
+        {pdb.detail && (
+          <Tooltip content={pdb.detail} position="top">
+            <span
+              tabIndex={0}
+              role="img"
+              aria-label="Disruption budget details"
+              className="ml-1 inline-flex cursor-help align-middle text-theme-text-tertiary hover:text-theme-text-secondary focus-visible:text-theme-text-primary focus-visible:outline-none"
+            >
+              <Info className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </Tooltip>
+        )}
       </div>
       <div className="text-theme-text-tertiary">
         The operator restarts the old primary itself rather than evicting it, so disruption budgets do not gate the switchover; the primary’s budget follows the new

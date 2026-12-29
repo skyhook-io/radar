@@ -1,4 +1,5 @@
 import { clsx } from 'clsx'
+import { Info } from 'lucide-react'
 import { Badge } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
 import { formatAge, summarizeSchedulerMessage } from '../resources/resource-utils'
@@ -242,7 +243,26 @@ export function CNPGClusterHASection({
           </FactRow>
 
           <FactRow label="Disruption budgets">
-            <FactValue fact={cnpgPDBFact(ha.pdbs)} />
+            {(() => {
+              const pdbFact = cnpgPDBFact(ha.pdbs)
+              return (
+                <span className="inline-flex items-baseline gap-1.5">
+                  <FactValue fact={pdbFact} />
+                  {pdbFact.detail && (
+                    <Tooltip content={pdbFact.detail} position="top">
+                      <span
+                        tabIndex={0}
+                        role="img"
+                        aria-label="Disruption budget details"
+                        className="inline-flex cursor-help items-center self-center text-theme-text-tertiary hover:text-theme-text-secondary focus-visible:text-theme-text-primary focus-visible:outline-none"
+                      >
+                        <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
+                    </Tooltip>
+                  )}
+                </span>
+              )
+            })()}
           </FactRow>
 
           <FactRow label="Primary lease">

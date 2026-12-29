@@ -98,3 +98,24 @@ it('omits the raw status.certificates.expirations path from inline certificate r
   expect(html).toContain('pg-server')
   expect(html).not.toContain('status.certificates.expirations')
 })
+
+it('renders a focusable non-button info cue when disruption budget detail is present', () => {
+  const withDetail: CNPGClusterHA = {
+    ...noInstances,
+    pdbs: {
+      state: 'ok',
+      enabled: true,
+      items: [{ name: 'pg-primary', role: 'primary', expectedPods: 1, currentHealthy: 1, desiredHealthy: 1, disruptionsAllowed: 0, observed: true, protection: 'expected' }],
+    },
+  }
+  const host = document.createElement('div')
+  host.innerHTML = renderToStaticMarkup(<CNPGClusterHASection ha={withDetail} showCertificates={false} />)
+  const cue = host.querySelector('[aria-label="Disruption budget details"]')
+  expect(cue?.tagName).toBe('SPAN')
+  expect(cue?.getAttribute('tabindex')).toBe('0')
+  expect(cue?.getAttribute('role')).toBe('img')
+
+  const plainHost = document.createElement('div')
+  plainHost.innerHTML = renderToStaticMarkup(<CNPGClusterHASection ha={noInstances} showCertificates={false} />)
+  expect(plainHost.querySelector('[aria-label="Disruption budget details"]')).toBeNull()
+})

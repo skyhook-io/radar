@@ -134,6 +134,7 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
     key: string
     variant: 'error' | 'warning'
     title: string
+    overflowTitle?: string
     message?: string
     items?: string[]
   }
@@ -237,11 +238,11 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
       }
     : null
 
-  // Only claim the cluster is "otherwise serving normally" when WAL archiving
-  // failure is the sole alert and the cluster is actually healthy and ready.
+  // Only note that all reported instances are ready when WAL archiving failure
+  // is the sole alert and the cluster is actually healthy and ready.
   const hasOtherProblemBanner =
     availabilityAlerts.length > 0 || Boolean(primaryMismatchAlert || unusableVolumeAlert || certAlert || lastBackupAlert)
-  const isOtherwiseServingNormally =
+  const allReportedInstancesReady =
     !hasOtherProblemBanner && phaseBucket === 'healthy' && countsKnown && readyInstances >= instances
 
   const walAlert: ClusterAlert | null = walArchivingFailure
@@ -251,10 +252,11 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
         key: 'wal-archiving',
         variant: 'error',
         title: 'WAL archiving is failing',
+        overflowTitle: 'WAL archiving failing — latest recovery point uncertain',
         message:
           `Last WAL archival failed${walArchivingFailure.lastTransitionTime ? ` (failing for ${formatAge(walArchivingFailure.lastTransitionTime)})` : ''}. ` +
           'Check the backup destination before relying on point-in-time recovery.' +
-          (isOtherwiseServingNormally ? ' The cluster is otherwise serving normally.' : '') +
+          (allReportedInstancesReady ? ' All reported instances are ready.' : '') +
           (walArchivingFailure.message ? ` Operator: ${walArchivingFailure.message}` : ''),
       }
     : null
@@ -273,7 +275,7 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
   const overflowAlerts = alerts.slice(2)
   const overflowHasError = overflowAlerts.some((a) => a.variant === 'error')
   const overflowToneClass = overflowHasError ? toneTextClass('unhealthy') : toneTextClass('degraded')
-  const overflowTitles = overflowAlerts.map((a) => a.title).join(', ')
+  const overflowTitles = overflowAlerts.map((a) => a.overflowTitle ?? a.title).join(', ')
 
   return (
     <>

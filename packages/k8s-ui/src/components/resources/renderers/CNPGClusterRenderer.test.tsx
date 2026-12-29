@@ -88,7 +88,7 @@ describe('the WAL banner must not claim nothing else looks wrong when something 
   const walFailing = (phase: string, ready: number) => cluster(phase, ready, {
     conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
   })
-  const CLAIM = 'otherwise serving normally'
+  const CLAIM = 'All reported instances are ready'
 
   it('makes the claim on a genuinely healthy cluster', () => {
     expect(html(walFailing('Cluster in healthy state', 3))).toContain(CLAIM)
@@ -114,11 +114,11 @@ describe('the WAL banner must not claim nothing else looks wrong when something 
     }))
     expect(out).toContain('Last WAL archival failed')
     expect(out).toContain('failing for 2h')
-    expect(out).toContain('otherwise serving normally')
+    expect(out).toContain('All reported instances are ready.')
     expect(out).toContain('Operator: s3 upload denied')
   })
 
-  it('drops "otherwise serving normally" when another chronic alert or unknown readiness is present', () => {
+  it('drops "All reported instances are ready" when another chronic alert or unknown readiness is present', () => {
     const withUnusableVolume = cluster('Cluster in healthy state', 3, {
       unusablePVC: ['pg-3'],
       conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
@@ -231,7 +231,7 @@ describe('CNPGClusterRenderer — banner deduplication, cert consolidation, and 
 
     expect(visiblePart).toContain('Cluster Down')
     expect(visiblePart).toContain('Unusable storage volume')
-    expect(summaryPart).toContain('1 more alert: WAL archiving is failing')
+    expect(summaryPart).toContain('1 more alert: WAL archiving failing — latest recovery point uncertain')
     expect(summaryPart).toContain('text-red-')
     expect(overflowPart).toContain('inert=""')
   })
@@ -290,7 +290,7 @@ describe('CNPGClusterRenderer — banner deduplication, cert consolidation, and 
     expect(visiblePart).not.toContain('Last backup failed')
 
     // Overflow summary visibly names all hidden alerts with error styling.
-    expect(summaryPart).toContain('4 more alerts: Cluster Down, WAL archiving is failing, Last backup failed, Certificate Expiry Warning')
+    expect(summaryPart).toContain('4 more alerts: Cluster Down, WAL archiving failing — latest recovery point uncertain, Last backup failed, Certificate Expiry Warning')
     expect(summaryPart).toContain('text-red-')
     expect(overflowPart).toContain('inert=""')
   })

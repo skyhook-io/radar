@@ -291,8 +291,8 @@ it('shows restore validation detail on hover when restoredInto renders a RefLink
         restoreValidation: {
           text: 'Archive restored into pg-restore',
           tone: 'neutral',
-          source: 'From the same archive currently configured for this Cluster · created 2d ago · No validation recorded',
-          detail: 'Created 2026-10-02T00:00:00Z · Proves one past recovery, not that current backups restore.',
+          source: 'From the same archive currently configured for this Cluster · restored Cluster created 2d ago · No validation recorded',
+          detail: 'Restored Cluster created 2026-10-02T00:00:00Z · Proves one past recovery, not that current backups restore.',
           restoredInto: { namespace: 'db', name: 'pg-restore' },
         },
       },
@@ -305,7 +305,7 @@ it('shows restore validation detail on hover when restoredInto renders a RefLink
       link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
       vi.advanceTimersByTime(350)
     })
-    expect(document.body.textContent).toContain('Created 2026-10-02T00:00:00Z · Proves one past recovery, not that current backups restore.')
+    expect(document.body.textContent).toContain('Restored Cluster created 2026-10-02T00:00:00Z · Proves one past recovery, not that current backups restore.')
     act(() => root.unmount())
   } finally {
     vi.useRealTimers()
