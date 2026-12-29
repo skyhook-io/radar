@@ -555,12 +555,13 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 		sys = systemPrompt(req)
 	}
 
-	cmd, cleanup, err := agent.command(ctx, turnSpec{
+	spec := turnSpec{
 		mcpURL: mcpURL, prompt: prompt, systemPrompt: sys,
 		sessionID: sessionID, apply: req.Apply, profile: profile,
 		model: req.Model, effort: req.Effort, maxTurns: maxTurns(),
 		workdir: req.WorkDir,
-	})
+	}
+	cmd, cleanup, err := agent.command(ctx, spec)
 	if err != nil {
 		return Diagnosis{}, err
 	}
@@ -622,7 +623,12 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 			emit(StreamEvent{Type: "phase", Phase: "connected"})
 		}()
 	}
-	diag := agent.parseStream(stdout, streamEvent)
+	var diag Diagnosis
+	if p, ok := agent.(turnStreamParser); ok {
+		diag = p.parseTurnStream(spec, stdout, streamEvent)
+	} else {
+		diag = agent.parseStream(stdout, streamEvent)
+	}
 	diag.evidenceScope = evidenceScope
 
 	waitErr := cmd.Wait()
@@ -645,7 +651,7 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 	// A structured verdict wins over trailing process noise. Without one, either a
 	// nonzero exit or an explicit stream error must remain a failed investigation.
 	// Cursor exits zero with no answer when it refuses a call nobody could approve.
-	refused := agent.Name() == "cursor-agent" && cursorApprovalRefused(stderr.String())
+	refused := agent.Name() == "cursor-agent" && cursorApprovalRefused(stderr.String()+"\n"+diag.cliErrText)
 	if !diag.Structured() && (waitErr != nil || diag.cliErrored || refused) {
 		return Diagnosis{}, agentExitError(
 			agent.Name(), agent.SigninCmd(), diag.cliErrText, stderr.String(),
@@ -887,10 +893,11 @@ func cursorRunEverythingBlocked(details string) bool {
 	return false
 }
 
-// cursorApprovalRefused reports Cursor's stderr line for a call it did not run
-// because a headless run has nobody to approve it.
+// cursorApprovalRefused reports Cursor's words, on stderr or in a call's result,
+// for a call it did not run because a headless run has nobody to approve it.
 func cursorApprovalRefused(details string) bool {
-	return strings.Contains(details, "as a headless run cannot ask for approval")
+	return strings.Contains(details, "as a headless run cannot ask for approval") ||
+		strings.Contains(details, "No one can approve this action in a non-interactive session")
 }
 
 // stream-json parsing -------------------------------------------------------

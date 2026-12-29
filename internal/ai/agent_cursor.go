@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -93,26 +93,15 @@ func (a *cursorAgent) command(ctx context.Context, s turnSpec) (*exec.Cmd, func(
 		workdir = dir
 		cleanup = func() { _ = os.RemoveAll(dir) }
 	}
-	server := cursorMCPServer
-	if safeguarded {
-		// Cursor merges MCP servers from the user's own Cursor and Claude settings,
-		// and those win a name clash. The allow rules name the server, so it gets a
-		// name of its own for this run: a "radar" the user registered stays denied.
-		suffix := make([]byte, 6)
-		if _, err := rand.Read(suffix); err != nil {
-			cleanup()
-			return nil, nil, fmt.Errorf("ai: cursor mcp server name: %w", err)
-		}
-		server += hex.EncodeToString(suffix)
-	}
+	server := cursorRunServer(s)
 	if err := writeCursorMCPConfig(workdir, server, s.mcpURL); err != nil {
 		cleanup()
 		return nil, nil, err
 	}
 
-	// A CLI with permission rules renamed several flags and stopped listing the
-	// old spellings; one without them predates the listing, so it gets the
-	// spellings it has always been given.
+	// Only a CLI with permission rules lists every flag it takes, so only its
+	// --help decides these spellings; any other CLI gets --workspace and
+	// --approve-mcps.
 	modern := cursorHelpSafeguards(help)
 	workspaceFlag := "--workspace"
 	if modern && !cursorHelpHasFlag(help, "--workspace") && cursorHelpHasFlag(help, "--cwd") {
@@ -173,11 +162,25 @@ func (a *cursorAgent) command(ctx context.Context, s turnSpec) (*exec.Cmd, func(
 var cursorResultCapEnv = "GROK_MAX_MCP_OUTPUT_BYTES=" + strconv.Itoa(utf8.UTFMax*maxToolPayload+1024)
 
 // cursorMCPServer is the name Radar's MCP server has in the workspace config, and
-// so the prefix of every Radar tool as Cursor names it. A safeguarded run adds
-// hex digits to it.
+// so the prefix of every Radar tool as Cursor names it.
 const cursorMCPServer = "radar"
 
-var cursorRadarToolPrefix = regexp.MustCompile(`^` + cursorMCPServer + `[0-9a-f]*__`)
+// cursorRunServer is the server name for one run's turns. Cursor merges MCP
+// servers from the user's own Cursor and Claude settings, and those win a name
+// clash. A safeguarded run's allow rules name the server, so it gets a name of
+// its own: a "radar" the user registered stays denied. The name comes from the
+// run's workspace, so a resumed session finds its tools under the same name.
+func cursorRunServer(s turnSpec) string {
+	if s.profile != ExecutionProfileSafeguarded {
+		return cursorMCPServer
+	}
+	seed := s.workdir
+	if seed == "" {
+		seed = s.mcpURL
+	}
+	sum := sha256.Sum256([]byte(seed))
+	return cursorMCPServer + hex.EncodeToString(sum[:6])
+}
 
 // cursorSafeguardArgs limits a run to Radar's own MCP tools. Three layers, since
 // the user's Cursor and Claude settings still load:
@@ -351,10 +354,9 @@ func cursorHelpSafeguards(help string) bool {
 }
 
 // cursorHelpApprovalFlags returns the supported approval flags, empty if none.
-// --always-approve, --force and --yolo name the same grant, so only one is taken:
-// the newest listed, since a CLI that renamed the flag stops listing the old one.
-// That CLI also takes --trust without listing it, and loads the workspace MCP
-// config only from a trusted folder.
+// --always-approve, --force and --yolo name the same grant, so only one is taken,
+// in that order of preference. A CLI with permission rules takes --trust without
+// listing it, and loads the workspace MCP config only from a trusted folder.
 func cursorHelpApprovalFlags(help string) []string {
 	var flags []string
 	switch {
@@ -496,6 +498,17 @@ type cursorMCPServerNotFound struct {
 }
 
 func (a *cursorAgent) parseStream(r io.Reader, onEvent func(StreamEvent)) Diagnosis {
+	return parseCursorStream(cursorMCPServer, r, onEvent)
+}
+
+func (a *cursorAgent) parseTurnStream(s turnSpec, r io.Reader, onEvent func(StreamEvent)) Diagnosis {
+	return parseCursorStream(cursorRunServer(s), r, onEvent)
+}
+
+// parseCursorStream reads one turn's output. Only calls to server, the name
+// Radar's MCP server has in this turn, are the investigation's steps.
+func parseCursorStream(server string, r io.Reader, onEvent func(StreamEvent)) Diagnosis {
+	var refusal string
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	var sessionID string
@@ -533,7 +546,9 @@ func (a *cursorAgent) parseStream(r io.Reader, onEvent func(StreamEvent)) Diagno
 				}
 			}
 		case "tool_call":
-			cursorToolCallEvent(e, onEvent)
+			if text := cursorToolCallEvent(e, server, onEvent); refusal == "" {
+				refusal = text
+			}
 		case "result":
 			// On a failed turn, don't promote the result string to the verdict — it's
 			// an error message, not a diagnosis. Leaving finalText empty degrades to
@@ -551,20 +566,23 @@ func (a *cursorAgent) parseStream(r io.Reader, onEvent func(StreamEvent)) Diagno
 	}
 	d := diagnosisFromText(text)
 	d.SessionID = sessionID
+	// Cursor exits zero after refusing a call. With no verdict, the refusal is
+	// why, and the runner reports it.
+	d.cliErrText = refusal
 	return d
 }
 
 // cursorToolCallEvent surfaces an MCP tool call as a running/done step. Non-MCP
 // tool calls (resource discovery, shell) are not surfaced — they aren't part of
-// the investigation transcript the user cares about.
-func cursorToolCallEvent(e cursorEvent, onEvent func(StreamEvent)) {
+// the investigation transcript the user cares about. It returns the text of a
+// Radar call that Cursor refused for want of approval.
+func cursorToolCallEvent(e cursorEvent, server string, onEvent func(StreamEvent)) string {
 	tc := e.ToolCall
 	if tc == nil {
-		return
+		return ""
 	}
 	if tc.MCPToolCall == nil {
-		cursorFunctionCallEvent(e, onEvent)
-		return
+		return cursorFunctionCallEvent(e, server, onEvent)
 	}
 	m := tc.MCPToolCall
 	switch e.Subtype {
@@ -585,27 +603,27 @@ func cursorToolCallEvent(e cursorEvent, onEvent func(StreamEvent)) {
 			producerResult: &resultText,
 		}})
 	}
+	return ""
 }
 
 // cursorFunctionCallEvent surfaces a Radar MCP call reported in the function-call
 // shape. Calls to other servers and to other built-ins are not surfaced.
-func cursorFunctionCallEvent(e cursorEvent, onEvent func(StreamEvent)) {
+func cursorFunctionCallEvent(e cursorEvent, server string, onEvent func(StreamEvent)) (refusal string) {
 	fn := e.ToolCall.Function
 	if fn == nil || fn.Name != cursorMCPMetaTool {
-		return
+		return ""
 	}
 	var call struct {
 		ToolName  string          `json:"tool_name"`
 		ToolInput json.RawMessage `json:"tool_input"`
 	}
 	if json.Unmarshal([]byte(fn.Arguments), &call) != nil {
-		return
+		return ""
 	}
-	prefix := cursorRadarToolPrefix.FindString(call.ToolName)
-	if prefix == "" {
-		return
+	tool, ok := strings.CutPrefix(call.ToolName, server+"__")
+	if !ok {
+		return ""
 	}
-	tool := call.ToolName[len(prefix):]
 	switch e.Subtype {
 	case "started":
 		onEvent(StreamEvent{Type: "step", Step: &StepInfo{
@@ -622,7 +640,11 @@ func cursorFunctionCallEvent(e cursorEvent, onEvent func(StreamEvent)) {
 			IsError: isError, Truncated: trunc,
 			producerResult: &resultText,
 		}})
+		if isError != nil && *isError && cursorApprovalRefused(text) {
+			return text
+		}
 	}
+	return ""
 }
 
 // cursorFunctionResultText returns a function-call result's text and whether the

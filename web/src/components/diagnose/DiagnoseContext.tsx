@@ -325,9 +325,9 @@ export function openDiagnoseSettings() {
   );
 }
 
-// Cursor offered only its own setup until its CLI could be limited to Radar's
-// tools, so a stored "full-local" from then was never a choice. It moves to
-// safeguards once; a pick made after that stands.
+// A stored "full-local" for Cursor may be the only profile an older CLI offers,
+// not a choice. On a CLI that offers safeguards it moves there once; a pick
+// made after that stands.
 export function shouldMoveCursorToSafeguards(
   agent: string,
   profiles: ExecutionProfile[],

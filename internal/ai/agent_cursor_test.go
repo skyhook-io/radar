@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/skyhook-io/radar/internal/investigationrefs"
 	"github.com/skyhook-io/radar/pkg/investigation"
 )
 
@@ -616,24 +617,27 @@ func TestCursorDenyOtherMCPRules(t *testing.T) {
 }
 
 // The function-call shape a cursor-agent with permission rules emits, taken from
-// real runs: a Radar call that ran, one refused for want of approval, and a call
-// to another server.
+// real runs: a Radar call that ran, one refused for want of approval, and calls
+// to other servers, one of them the user's own "radar".
 func TestCursorParseStream_FunctionCallShape(t *testing.T) {
 	ref := testEvidenceRef('c', 'd')
 	okOutput, _ := json.Marshal("[[radar:evidence-ref=" + ref + "]]\n[{\"name\":\"default\"}]")
 	stream := strings.Join([]string{
 		`{"type":"system","subtype":"init","session_id":"sess-fn","model":"grok-4.7","permissionMode":"default"}`,
-		`{"type":"tool_call","subtype":"started","call_id":"call-1\nfc_1","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"radar__list_namespaces\",\"tool_input\":{\"limit\":5}}"},"startedAtMs":"1"},"session_id":"sess-fn"}`,
-		`{"type":"tool_call","subtype":"completed","call_id":"call-1\nfc_1","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"radar__list_namespaces\",\"tool_input\":{\"limit\":5}}","result":{"success":{"type":"MCP","tool_name":"list_namespaces","server_name":"radar","output":{"OkayOutput":` + string(okOutput) + `}}}}},"session_id":"sess-fn"}`,
+		`{"type":"tool_call","subtype":"started","call_id":"call-1\nfc_1","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"radar0a1b2c3d4e5f__list_namespaces\",\"tool_input\":{\"limit\":5}}"},"startedAtMs":"1"},"session_id":"sess-fn"}`,
+		`{"type":"tool_call","subtype":"completed","call_id":"call-1\nfc_1","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"radar0a1b2c3d4e5f__list_namespaces\",\"tool_input\":{\"limit\":5}}","result":{"success":{"type":"MCP","tool_name":"list_namespaces","server_name":"radar","output":{"OkayOutput":` + string(okOutput) + `}}}}},"session_id":"sess-fn"}`,
 		`{"type":"tool_call","subtype":"started","call_id":"call-2","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"radar0a1b2c3d4e5f__get_events\",\"tool_input\":{}}"}},"session_id":"sess-fn"}`,
 		`{"type":"tool_call","subtype":"completed","call_id":"call-2","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"radar0a1b2c3d4e5f__get_events\",\"tool_input\":{}}","result":{"error":[{"type":"content","content":{"type":"text","text":"User rejected MCP: radar-get_events - No one can approve this action in a non-interactive session, so it was not run. Do not retry it."}}]}}},"session_id":"sess-fn"}`,
 		`{"type":"tool_call","subtype":"started","call_id":"call-3","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"linear__list_issues\",\"tool_input\":{}}"}},"session_id":"sess-fn"}`,
+		`{"type":"tool_call","subtype":"started","call_id":"call-5","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"radar__delete_resource\",\"tool_input\":{}}"}},"session_id":"sess-fn"}`,
 		`{"type":"tool_call","subtype":"started","call_id":"call-4","tool_call":{"function":{"name":"read_file","arguments":"{\"path\":\"/etc/hosts\"}"}},"session_id":"sess-fn"}`,
 		`{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"sess-fn"}`,
 	}, "\n")
 
 	var steps []StepInfo
-	diag := (&cursorAgent{bin: "cursor-agent"}).parseStream(strings.NewReader(stream), func(ev StreamEvent) {
+	spec := turnSpec{profile: ExecutionProfileSafeguarded, workdir: "/run/dir"}
+	stream = strings.ReplaceAll(stream, "radar0a1b2c3d4e5f", cursorRunServer(spec))
+	diag := (&cursorAgent{bin: "cursor-agent"}).parseTurnStream(spec, strings.NewReader(stream), func(ev StreamEvent) {
 		if ev.Type == "step" && ev.Step != nil {
 			steps = append(steps, *ev.Step)
 		}
@@ -656,6 +660,33 @@ func TestCursorParseStream_FunctionCallShape(t *testing.T) {
 	}
 	if refused.Tool != "get_events" || refused.IsError == nil || !*refused.IsError || !strings.Contains(refused.Result, "No one can approve") {
 		t.Errorf("refused step = %+v", refused)
+	}
+	// Cursor exits zero after a refusal, so the runner needs its text to fail a
+	// turn that reached no verdict.
+	if !cursorApprovalRefused(diag.cliErrText) {
+		t.Errorf("cliErrText = %q, want the refusal", diag.cliErrText)
+	}
+}
+
+func TestCursorRunServer(t *testing.T) {
+	safe := turnSpec{profile: ExecutionProfileSafeguarded, workdir: "/run/a", mcpURL: "http://x/1"}
+	name := cursorRunServer(safe)
+	if !regexp.MustCompile(`^radar[0-9a-f]{12}$`).MatchString(name) {
+		t.Fatalf("server name = %q, want radar plus 12 hex digits", name)
+	}
+	// A follow-up resumes the session that learned the tools under this name.
+	next := safe
+	next.mcpURL, next.sessionID = "http://x/2", "sess"
+	if cursorRunServer(next) != name {
+		t.Error("every turn of a run must use the same server name")
+	}
+	other := safe
+	other.workdir = "/run/b"
+	if cursorRunServer(other) == name {
+		t.Error("another run must get another server name")
+	}
+	if got := cursorRunServer(turnSpec{profile: ExecutionProfileFullLocal, workdir: "/run/a"}); got != "radar" {
+		t.Errorf("full-local server name = %q, want radar", got)
 	}
 }
 
@@ -784,5 +815,40 @@ func TestCursorResultCapCoversRetainedResults(t *testing.T) {
 	_, v, _ := strings.Cut(cursorResultCapEnv, "=")
 	if n, err := strconv.Atoi(v); err != nil || n < 4*maxToolPayload {
 		t.Errorf("cap = %q, want at least the bytes of the largest result Radar retains", v)
+	}
+}
+
+// Cursor reports a refused call in the call's result and exits zero. With no
+// verdict the turn must fail with the refusal, not end as an empty answer.
+func TestDiagnoseStream_CursorRefusalInTheStream(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script shim")
+	}
+	isolateHome(t)
+	stubCursorSafeguards(t, true)
+	bin := filepath.Join(t.TempDir(), "cursor-agent")
+	script := `#!/bin/sh
+case " $* " in *" --help "*) cat <<'HELP'
+` + cursorModernHelp + `
+HELP
+exit 0;; esac
+n=$(sed 's/.*"\(radar[0-9a-f]*\)".*/\1/' .cursor/mcp.json)
+printf '%s\n' '{"type":"tool_call","subtype":"completed","call_id":"c1","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"'"$n"'__issues\",\"tool_input\":{}}","result":{"error":[{"type":"content","content":{"type":"text","text":"User rejected MCP: issues - No one can approve this action in a non-interactive session, so it was not run."}}]}}}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"I could not look.","session_id":"s"}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(bin, investigationrefs.NewRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.DiagnoseStream(context.Background(), Request{
+		Kind: "Pod", Namespace: "ns", Name: "p", MCPAddress: "localhost:1",
+		EvidenceScope: strings.Repeat("a", 26), Profile: ExecutionProfileSafeguarded,
+		WorkDir: t.TempDir(),
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "Cursor refused a tool call") {
+		t.Fatalf("err = %v, want the refusal", err)
 	}
 }
