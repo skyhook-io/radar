@@ -2,7 +2,7 @@
 // GitOpsInsightViews.tsx so they can be unit-tested without importing JSX.
 
 import { SEVERITY_DOT, type Severity } from '../../../utils/badge-colors'
-import type { GitOpsChange, GitOpsHistoryItem } from '../../../types'
+import type { GitOpsChange, GitOpsHistoryItem, GitOpsInsightRef } from '../../../types'
 import type { SyncStatus, GitOpsHealthStatus } from '../../../types/gitops'
 
 const SYNC_STATUS_SET = new Set<SyncStatus>(['Synced', 'OutOfSync', 'Reconciling', 'Unknown'])
@@ -47,9 +47,24 @@ export function changeHealth(change: GitOpsChange): GitOpsHealthStatus {
   return normalizeHealthStatus(change.health)
 }
 
-export function missingResourceMessage(sync?: string, context?: { hazard?: string; rolledBack?: boolean }): string {
+export function formatBlockedByNames(refs: GitOpsInsightRef[]): string {
+  const names = refs.map((r) => `${r.kind}/${r.name}`)
+  if (names.length <= 2) return names.join(', ')
+  return `${names[0]}, ${names[1]} & more`
+}
+
+export function missingResourceMessage(
+  sync?: string,
+  context?: { hazard?: string; rolledBack?: boolean; blockedBy?: GitOpsInsightRef[]; waveHeaderNamesBlocker?: boolean },
+): string {
   if (sync === 'Synced') return 'Argo reports this resource as synced, but it is not present in the cluster. Refresh the application to check its status.'
   if (context?.hazard) return 'Not present in the cluster. See the sync warning above before syncing this Application.'
+  if (context?.blockedBy && context.blockedBy.length > 0) {
+    if (context.waveHeaderNamesBlocker) {
+      return 'Not present — blocked by failed step above.'
+    }
+    return `Not present in the cluster — did not run after ${formatBlockedByNames(context.blockedBy)} failed.`
+  }
   return context?.rolledBack
     ? 'Declared in Git but not present in the cluster after a rollback. Sync can recreate it and undo the rollback.'
     : 'Not present in the cluster. Review the desired changes and sync policy before deciding whether to sync.'

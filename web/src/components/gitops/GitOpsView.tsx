@@ -36,7 +36,8 @@ import {
   argoResumeSettings,
   isArgoOperationInProgress,
   isArgoSuspendedByRadar,
-  gitOpsInsightChangeKey,
+  gitOpsInsightResourceKey,
+  resolveGitOpsIssueSelection,
   kindToPluralWithGroup,
   normalizeArgoApplication,
   normalizeArgoApplicationSet,
@@ -591,7 +592,13 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const fluxResume = useFluxResume()
 
   const appKey = JSON.stringify([getApiBase(), connection.context, kind, effectiveGroup, namespace, name])
-  const [syncDialog, setSyncDialog] = useState<{ appKey: string; target: ArgoSyncDialogTarget } | null>(null)
+  const [syncDialog, setSyncDialog] = useState<{
+    appKey: string
+    target: ArgoSyncDialogTarget
+    waveBlockedBy?: GitOpsInsightRef[]
+    waveHookBlockers?: GitOpsInsightRef[]
+    syncHazard?: string
+  } | null>(null)
   if (syncDialog && syncDialog.appKey !== appKey) setSyncDialog(null)
   const syncDialogTarget = syncDialog?.appKey === appKey ? syncDialog.target : null
   const activeSyncDialog = useActiveSyncDialog(syncDialogTarget ? syncDialog : null)
@@ -608,7 +615,20 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
     if (argoSyncBusy) return
     argoSync.reset()
     argoResourceValidation.reset()
-    setSyncDialog({ appKey, target })
+    // Snapshot wave-gating evidence + active sync hazard when the dialog opens
+    // so running Dry-run (which replaces Argo's operationState and invalidates
+    // insights) never silently drops the bypass warning while the dialog is open.
+    const plan = insightsQ.data?.plan ?? []
+    const issuesList = insightsQ.data?.issues ?? []
+    const waveBlockedBy = target.scope === 'resource'
+      ? plan.find((p) => gitOpsInsightResourceKey(p.ref) === gitOpsInsightResourceKey(target.resource))?.blockedBy
+      : undefined
+    const waveIssue = issuesList.find((i) => i.reason === 'SyncWaveBlocked')
+    const waveHookBlockers = target.scope === 'application' && waveIssue?.hookRefs?.length
+      ? waveIssue.hookRefs
+      : undefined
+    const syncHazard = issuesList.find((i) => !!i.hazard)?.hazard
+    setSyncDialog({ appKey, target, waveBlockedBy, waveHookBlockers, syncHazard })
   }
 
   function closeArgoSyncDialog() {
@@ -874,14 +894,37 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
           : undefined
       }
       onSelectIssue={(issue) => {
-        const ref = issue.refs?.[0]
-        if (!ref) return
+        const target = resolveGitOpsIssueSelection(issue, insightsQ.data?.changes ?? [])
+        if (!target) return
+        if (target.kind === 'open-resource') {
+          const targetKey = gitOpsInsightResourceKey(target.ref)
+          const changeMatch = (insightsQ.data?.changes ?? []).find((c) => gitOpsInsightResourceKey(c.ref) === targetKey)
+          const treeMatch = tree?.nodes?.find((n) => gitOpsInsightResourceKey(n.ref) === targetKey)
+          const confirmedAbsent = !!(changeMatch?.missing || changeMatch?.hasLive === false || treeMatch?.missing || treeMatch?.health === 'Missing')
+          const confirmedLive = !confirmedAbsent && (!!changeMatch?.hasLive || !!treeMatch)
+          if (issue.reason === 'SyncWaveBlocked') {
+            if (confirmedLive) {
+              openResourceFromTree(target.ref)
+              return
+            }
+            // Deleted or ephemeral hooks have no live object to inspect; jump to Activity
+            // where the failed sync operation record lives instead of opening a 404 drawer.
+            setAppView('activity')
+            return
+          }
+          if (!confirmedAbsent) {
+            openResourceFromTree(target.ref)
+            return
+          }
+        }
         setAppView('changes')
-        setChangesFocusKey(gitOpsInsightChangeKey(ref))
-        // Window the highlight: 4s is long enough to find the row visually
-        // but short enough that it doesn't linger if the user navigates
-        // away and back.
-        window.setTimeout(() => setChangesFocusKey(null), 4000)
+        if (target.kind === 'focus-change') {
+          setChangesFocusKey(target.focusKey)
+          // Window the highlight: 4s is long enough to find the row visually
+          // but short enough that it doesn't linger if the user navigates
+          // away and back.
+          window.setTimeout(() => setChangesFocusKey(null), 4000)
+        }
       }}
       remediationPending={argoSyncBusy}
       onRemediate={(remediation) => {
@@ -1086,6 +1129,9 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             multiSource={isArgoMultiSource(resourceQ.data)}
             pinsComparedRevision={argoInheritanceSupport === 'supported' && argoComparedRevisionCurrent(resourceQ.data)}
             resource={syncDialogTarget?.scope === 'resource' ? syncDialogTarget.resource : undefined}
+            waveBlockedBy={syncDialog?.appKey === appKey ? syncDialog.waveBlockedBy : undefined}
+            waveHookBlockers={syncDialog?.appKey === appKey ? syncDialog.waveHookBlockers : undefined}
+            syncHazard={syncDialog?.appKey === appKey ? syncDialog.syncHazard : undefined}
             disabledReason={actionDisabledReasons.sync}
             comparedRevision={resourceQ.data?.status?.sync?.revision}
             applicationSyncOptions={appSyncOptions}

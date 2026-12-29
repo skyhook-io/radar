@@ -139,6 +139,9 @@ export interface GitOpsIssue {
   message: string
   rawMessage?: string
   refs?: GitOpsInsightRef[]
+  // Subset of refs identifying Argo CD sync hooks (PreSync or Sync-phase hooks)
+  // skipped by "Apply only" sync strategy.
+  hookRefs?: GitOpsInsightRef[]
   action?: string
   /** Optional presentation split; action always retains the complete guidance. */
   actionPrimary?: string
@@ -239,12 +242,19 @@ export type GitOpsEventType = 'Normal' | 'Warning'
 export interface GitOpsPlanItem {
   ref: GitOpsInsightRef
   phase?: string
+  // Explicit sync wave when `waveSet` is true. Because zero values may be
+  // omitted on the wire when `waveSet` is true, consumers default
+  // `waveSet ? (wave ?? 0) : undefined`.
   wave?: number
+  // True when a parseable sync wave was recorded; false/omitted means default wave.
   waveSet?: boolean
   order: number
   hook?: string
   relationship?: string
   status?: string
+  // Up to 3 earlier-phase/wave blocker refs that halted execution before this
+  // item ran (the SyncWaveBlocked issue holds the full blocker list). Absence
+  // does not guarantee execution succeeded (may be omitted or RBAC-withheld).
   blockedBy?: GitOpsInsightRef[]
   notes?: string[]
 }
