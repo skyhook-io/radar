@@ -376,10 +376,7 @@ func doInit(opts InitOptions) error {
 			}
 			return fmt.Errorf("failed to build kubeconfig from %s: %w", kubeconfigPath, err)
 		}
-		activeClusterProxy, err = applyClusterProxy(config, sourceContextBinding(activeSourceFile, activeSourceName), contextName)
-		if err != nil {
-			return err
-		}
+		activeClusterProxy = applyClusterProxy(config, sourceContextBinding(activeSourceFile, activeSourceName), contextName)
 	}
 
 	// Increase QPS/Burst to speed up CRD discovery and reduce throttling
@@ -1820,6 +1817,12 @@ type ContextInfo struct {
 	// ProxyError says why Radar can't read its saved proxies; contexts then
 	// connect without one and saving is refused until the file is fixed.
 	ProxyError string `json:"proxyError,omitempty"`
+	// ProxyIssue says why Radar doesn't use the proxy saved for this context
+	// (ProxyIssueInvalid, ProxyIssueServerChanged); it connects without it.
+	ProxyIssue string `json:"proxyIssue,omitempty"`
+	// ProxyPending is true for the active context when its connection doesn't
+	// use what is saved now: it was saved or removed without a reconnect.
+	ProxyPending bool `json:"proxyPending,omitempty"`
 }
 
 func extractAWSProfile(ai *clientcmdapi.AuthInfo) string {
@@ -2191,10 +2194,7 @@ func prepareContext(name string) (*preparedContext, error) {
 		log.Printf("[k8s] Failed to build client config for context %q: %v", name, err)
 		return nil, fmt.Errorf("%w for %q: %s", errKubeconfigClientSetupFailed, name, kubeconfigDiagnosticError(err))
 	}
-	proxy, err := applyClusterProxy(config, sourceContextBinding(loadingRules.ExplicitPath, inFileName), name)
-	if err != nil {
-		return nil, fmt.Errorf("%w for %q: %w", errKubeconfigClientSetupFailed, name, err)
-	}
+	proxy := applyClusterProxy(config, sourceContextBinding(loadingRules.ExplicitPath, inFileName), name)
 
 	// Apply the same QPS/Burst settings as initial client creation.
 	// Without this, new clients use the default 5 QPS / 10 Burst, causing

@@ -46,6 +46,34 @@ func TestProfileTargetIdentity(t *testing.T) {
 			}
 		})
 	}
+	// The fingerprint is saved and returned to the UI: a proxy password in
+	// it could be guessed offline, so only the proxy's address counts.
+	setProxy := func(proxy string) string {
+		clientMu.Lock()
+		activeClusterProxy = proxy
+		clientMu.Unlock()
+		target, err := CurrentProfileTarget()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return target.Fingerprint
+	}
+	t.Cleanup(func() {
+		clientMu.Lock()
+		activeClusterProxy = ""
+		clientMu.Unlock()
+	})
+	withPassword := setProxy("socks5://user:first@bastion:1080")
+	if withPassword == original.Fingerprint {
+		t.Fatal("a proxy change missed")
+	}
+	if setProxy("socks5://user:second@bastion:1080") != withPassword || setProxy("socks5://bastion:1080") != withPassword {
+		t.Fatal("the proxy's sign-in is part of the fingerprint")
+	}
+	if setProxy("socks5://other:1080") == withPassword {
+		t.Fatal("a proxy address change missed")
+	}
+	setProxy("")
 	for _, host := range []string{"10.0.0.1:6443", "localhost:6443"} {
 		schemeless := rest.CopyConfig(cfg)
 		schemeless.Host = host

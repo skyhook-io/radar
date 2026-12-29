@@ -57,6 +57,9 @@ func ProfileTargetFor(conn *Connection) (ProfileTarget, error) {
 			if activeClusterProxy != "" {
 				identity.Proxy = activeClusterProxy
 			}
+			// The digest below is saved with integration settings and
+			// returned to the UI, so a proxy password must not be in it.
+			identity.Proxy = prom.SafeAddress(identity.Proxy)
 		}
 		identity.Server = k8sConfig.Host
 		identity.TLSName = k8sConfig.ServerName
