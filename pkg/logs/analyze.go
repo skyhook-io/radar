@@ -271,15 +271,12 @@ func SelectCrashLogLine(lines []string, fallbackOnly bool) (string, string) {
 // selectCrashRun picks the single highest-confidence run across all pre-cap
 // deduplicated runs using the unified evidenceRank ladder:
 //  1. rankFatal: highest fatalStrength, earliest tie-break (fatal_pattern).
-//  2. rankError: latest standalone concrete error (last_matched_line).
-//  3. rankCascadeCause: latest dependency cascade quoting a substantive cause (last_matched_line).
-//  4. rankWrapper: latest bare wrapper/recovered panic/app-exit line (last_matched_line).
-//  5. rankWarn: latest warning — only beats a bare traceback header when it
+//  2. rankError: latest concrete error (last_matched_line).
+//  3. rankWrapper: latest wrapper/recovered panic (last_matched_line).
+//  4. rankWarn: latest warning — only beats a bare traceback header when it
 //     appears after the header (last_matched_line).
-//  6. rankBareHeader: bare traceback header (traceback_header_only).
-//  7. rankWeakRescue: concrete INFO DNS or trailing-window OS rescue (last_matched_line).
-//  8. rankTeardown: pure graceful shutdown / SIGTERM receipt (last_matched_line).
-//  9. rankSourceEcho: fallback matched line (last_matched_line).
+//  5. rankBareHeader: bare traceback header (traceback_header_only).
+//  6. rankWeakRescue / rankSourceEcho: fallback matched line (last_matched_line).
 func selectCrashRun(runs []classifiedLogRun) (int, string) {
 	bestFatalIdx := -1
 	var bestFatalStrength fatalStrength
@@ -288,9 +285,9 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 	lastCascadeCauseIdx := -1
 	lastWrapperIdx := -1
 	lastWarnIdx := -1
-	lastTeardownIdx := -1
 	lastWeakIdx := -1
 	lastBareHeaderIdx := -1
+	lastTeardownIdx := -1
 	lastSourceEchoIdx := -1
 
 	for i := range runs {
@@ -309,12 +306,12 @@ func selectCrashRun(runs []classifiedLogRun) (int, string) {
 			lastWrapperIdx = i
 		case rankWarn:
 			lastWarnIdx = i
-		case rankTeardown:
-			lastTeardownIdx = i
 		case rankWeakRescue:
 			lastWeakIdx = i
 		case rankBareHeader:
 			lastBareHeaderIdx = i
+		case rankTeardown:
+			lastTeardownIdx = i
 		case rankSourceEcho:
 			lastSourceEchoIdx = i
 		}
@@ -375,10 +372,9 @@ func CrashExcerptWithAnchor(line, anchor string, maxRunes int) string {
 	}
 	if anchor != "" {
 		if idx := findAnchorByteOffset(line, anchor); idx >= 0 {
-			// If the full first line of the diagnostic anchor (bounded at 3/4 of
-			// maxRunes) already fits inside the opening prefix, preserve the start
-			// of the line (`msg` / key fields) rather than shifting right into
-			// trailing stack frames. Long late errors shift via windowAroundByte.
+			// If the anchor's first line already fits inside the opening prefix,
+			// preserve the start of the line (`msg` / key fields) rather than
+			// shifting right into trailing stack frames.
 			matchRune := utf8.RuneCountInString(line[:idx])
 			anchorSpan := min(utf8.RuneCountInString(firstLine(anchor)), max(48, (maxRunes*3)/4))
 			if matchRune+anchorSpan <= maxRunes-1 {
