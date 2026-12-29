@@ -65,6 +65,9 @@ export function summaryOwner(summary: any) {
 
 /** Undefined when the resource or column isn't one of Radar's Sveltos columns. */
 export function getSveltosColumnValue(resource: any, column: string): string | undefined {
+  if (column === 'sveltosLabels' && isApiGroup(resource?.apiVersion, SVELTOS_CLUSTER_GROUP)) {
+    return resource.spec?.classifierLabels?.map(({ key, value }: { key: string; value: string }) => `${key}=${value}`).join(', ') || '-'
+  }
   if (!column.startsWith('sveltos') || !isApiGroup(resource?.apiVersion, SVELTOS_CONFIG_GROUP)) return undefined
   switch (column) {
     case 'sveltosSyncMode': return syncModeLabel(resource.spec?.syncMode)

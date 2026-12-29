@@ -33,6 +33,7 @@ interface TooltipProps {
   className?: string
   /** Whether tooltip is disabled */
   disabled?: boolean
+  showWhen?: () => boolean
   /** Keep the wrapper mounted while disabled when child layout measurement requires stable DOM ancestry. */
   preserveWrapperWhenDisabled?: boolean
   /** Additional class for the wrapper span (useful for positioning) */
@@ -49,6 +50,7 @@ export function Tooltip({
   position = 'top',
   className,
   disabled = false,
+  showWhen,
   preserveWrapperWhenDisabled = false,
   wrapperClassName,
   wrapperStyle,
@@ -122,7 +124,7 @@ export function Tooltip({
   }
 
   const showTooltip = () => {
-    if (disabled || !content) return
+    if (disabled || !content || (showWhen && !showWhen())) return
     cancelHide()
     timeoutRef.current = window.setTimeout(() => {
       // Singleton: hide whoever was visible before us, register self

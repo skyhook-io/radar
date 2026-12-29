@@ -9,6 +9,7 @@ import { getCellFilterValue } from '../resource-utils'
 import { installations } from './SveltosInstalled'
 import { SveltosRenderer } from './SveltosRenderers'
 import { configurationName, reportName } from '../resource-utils-sveltos'
+import { classifierColumns } from './sveltos-cells'
 import { secretDiff } from './SveltosReport'
 
 const config = 'config.projectsveltos.io'
@@ -21,6 +22,62 @@ function render(kind: string, data: any, sveltos?: SveltosResourceFacts, expande
 }
 
 describe('Sveltos resource details', () => {
+  it('keeps partial totals numeric and groups label values by the exact API group', () => {
+    const page = { kind: 'Classifier', apiVersion: lib + '/v1beta1', metadata: { uid: 'a' },
+      spec: { classifierLabels: [{ key: 'disk', value: 'fast' }] } }
+    expect(hasCuratedColumns('classifiers', lib)).toBe(true)
+    expect(hasCuratedColumns('classifiers', 'foreign.io')).toBe(false)
+    expect(getCellFilterValue(page, 'sveltosLabels', 'classifiers')).toBe('disk=fast')
+    const [matches, problems] = classifierColumns({ a: { matched: 12, problems: 2, incomplete: true } })
+    expect(matches.getSortValue?.(page)).toBe(12)
+    expect(problems.getSortValue?.(page)).toBe(2)
+    expect(matches.getSortValue?.({ metadata: { uid: 'b' } })).toBe(-1)
+  })
+
+  it('shows the current cluster label with the requested value and source', () => {
+    const data = { apiVersion: lib + '/v1beta1', kind: 'SveltosCluster', metadata, status: {} }
+    const html = render('sveltosclusters', data, { state: 'Connected', classification: { labels: [{
+      key: 'disk', current: 'slow', expected: 'fast', owner: { kind: 'Classifier', namespace: '', name: 'storage', group: lib },
+      requests: [{ classifier: { kind: 'Classifier', namespace: '', name: 'other', group: lib }, value: 'medium' }],
+    }] } })
+    expect(html.match(/disk=/g)).toHaveLength(1)
+    expect(html).toContain('other')
+    expect(html).toContain('medium')
+    expect(html).toContain('disk=slow')
+    expect(html).toContain('storage')
+    expect(html).toContain('fast')
+  })
+
+  it('flags a silent script result without claiming the rule excluded the cluster', () => {
+    const data = { apiVersion: lib + '/v1beta1', kind: 'Classifier', metadata,
+      spec: { deployedResourceConstraint: { resourceSelectors: [{ kind: 'Namespace', version: 'v1', evaluate: 'return missing.field' }] } } }
+    const html = render('classifiers', data, { state: '', classification: { clusters: [{
+      cluster: { kind: 'SveltosCluster', namespace: 'fleet', name: 'edge' }, state: 'No match reported',
+    }] } })
+    expect(html).toContain('No match reported')
+    expect(html).toContain('Sveltos agent logs')
+  })
+
+  it('links a disputed label and folds the management script only for Sveltos', () => {
+    const data = { apiVersion: lib + '/v1beta1', kind: 'ManagementClusterClassifier', metadata,
+      spec: { matchResources: [{ kind: 'Pod', namespace: 'fleet', version: 'v1' }], classificationLua: 'function evaluate() end', classifierLabels: [{ key: 'tier', value: 'blue' }, { key: 'zone', value: 'east' }] } }
+    const html = render('managementclusterclassifiers', data, { state: '', classification: { reportsIncomplete: true, omittedClusters: 1, clusters: [{
+      cluster: { kind: 'Cluster', namespace: 'fleet', name: 'edge' }, state: 'Label held', verifiedLabels: 1,
+      labels: [{ key: 'tier', current: 'manual', requested: 'blue', state: 'Blocked', holder: { kind: 'Classifier', namespace: '', name: 'base' } }],
+    }] } })
+    expect(html).toContain('tier=blue')
+    expect(html.indexOf('tier=blue')).toBeLessThan(html.indexOf('edge'))
+    expect(html).toContain('1 of 2 labels set')
+    expect(html).toContain('Pod in namespace fleet')
+    expect(html).toContain('Current value: <code>manual</code>')
+    expect(html).toContain('is managed by')
+    expect(html).toContain('base')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('function evaluate')
+    expect(html).not.toContain('Sveltos agent logs')
+    expect(render('managementclusterclassifiers', { ...data, apiVersion: 'other.' + data.apiVersion })).not.toContain('tier=blue')
+  })
+
   it('adds profiles after the Cluster API details only when results are present', () => {
     const data = { metadata, kind: 'Cluster', apiVersion: 'cluster.x-k8s.io/v1beta2', spec: { topology: { version: 'v1.32.4' } } }
     const base = render('clusters', data)
@@ -452,19 +509,44 @@ describe('Sveltos resource details', () => {
     expect(hasCuratedColumns('profiles', 'other.io')).toBe(false)
   })
 
+  it('keeps the recorded selection when the cluster cannot be inspected', () => {
+    const data = { apiVersion: lib + '/v1beta1', kind: 'ClusterSet', metadata, spec: { maxReplicas: 1 }, status: { selectedClusterRefs: [{ kind: 'Cluster', namespace: 'hidden', name: 'blue' }] } }
+    const facts = { state: '', selection: { clustersIncomplete: true, profiles: [], clusters: [
+      { cluster: { namespace: 'hidden', kind: 'Cluster', name: 'blue', group: 'cluster.x-k8s.io' }, state: 'Selected', reason: '' },
+    ] } }
+    const html = render('clustersets', data, facts)
+    expect(getResourceStatus('clustersets', data, facts)?.text).toBe('1/1 selected')
+    expect(html).toContain('hidden/blue')
+  })
+
+  it('retains status references without derived selection on an older Radar', () => {
+    const data = { apiVersion: lib + '/v1beta1', kind: 'Set', metadata, status: {
+      matchingClusterRefs: [{ name: 'east' }, { name: 'south' }], selectedClusterRefs: [{ name: 'east' }],
+    } }
+    const html = render('sets', data)
+    expect(html).toContain('fleet/south')
+    expect(html.match(/fleet\/east/g)?.length).toBeGreaterThanOrEqual(2)
+  })
+
   it('keeps foreign Sets generic even with selectedClusterRefs', () => {
     const data = {
       kind: 'Set', apiVersion: lib + '/v1beta1', metadata,
       spec: { clusterSelector: { matchLabels: { region: 'east' } } },
       status: { selectedClusterRefs: [{ name: 'east-1' }] },
     }
-    expect(getResourceStatus('sets', data)?.text).toBe('1 selected')
-    const html = render('sets', data)
-    expect(html).toContain('Selected clusters')
+    expect(getResourceStatus('sets', data)?.text).toBe('Limit now zero')
+    const html = render('sets', data, { state: '', selection: {
+      clusters: [{ cluster: { kind: 'SveltosCluster', name: 'east-1', namespace: 'fleet', group: lib }, state: 'Selected', reason: 'Listed by name.' }],
+      profiles: [{ kind: 'Profile', name: 'apps', group: config, namespace: 'fleet' }],
+    } })
+    expect(html).toContain('Listed by name.')
+    expect(html).toContain('apps')
+    expect(html).toContain('1/0 selected')
+    expect(render('sets', data)).toContain('east-1')
     expect(html).toContain('east-1')
     expect(html).toContain('region')
     const foreign = { ...data, apiVersion: 'other.' + data.apiVersion }
-    expect(getResourceStatus('sets', foreign)?.text).not.toBe('1 selected')
+    expect(getResourceStatus('sets', foreign)?.text).not.toBe('Limit now zero')
     expect(render('sets', foreign)).not.toContain('Selected clusters')
   })
 

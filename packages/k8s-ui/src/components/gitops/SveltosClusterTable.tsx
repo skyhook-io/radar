@@ -16,7 +16,7 @@ import { SortableTh, type SortDir } from '../ui/SortableTh'
 import { SummaryTile, type SummaryTone } from '../ui/SummaryTile'
 import { TABLE_DENSITY } from '../ui/table-density'
 import { TruncatedText } from '../ui/TruncatedText'
-import { DeliveryBadge, deliveryDetails, GitOpsSearch, TableCell } from './GitOpsTableView'
+import { DeliveryBadge, deliveryDetails, GitOpsSearch, shortClusterName, TableCell, type FleetClusterStamp } from './GitOpsTableView'
 import { sveltosLevel } from './sveltos-display'
 
 const schema = defineFilterSchema({
@@ -52,7 +52,8 @@ export function managedCluster(resource: any, rollup?: SveltosDeliveryRollup) {
   }
   const { name, namespace, labels, uid } = metadata
   const selectors = Object.entries(labels ?? {}).map(([key, value]) => key + '=' + value)
-  const search = [name, namespace, version, ...selectors].join(' ').toLowerCase()
+  const _cluster: FleetClusterStamp | undefined = resource._cluster
+  const search = [name, namespace, version, _cluster?.name, ...selectors].join(' ').toLowerCase()
 
   let mode = 'Push'
   if (spec.pullMode) {
@@ -64,6 +65,7 @@ export function managedCluster(resource: any, rollup?: SveltosDeliveryRollup) {
     name: String(name),
     namespace,
     uid,
+    _cluster,
     version: version || '—',
     state,
     capi,
@@ -169,13 +171,16 @@ export function SveltosClusterTable({ rows, viewSlot, freshnessSlot, partial, lo
             activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={widths[key]} />)}</tr></thead>
           <tbody>{visible.map(row => {
             const { capi, state, namespace } = row
-            return <tr key={row.uid} className="cursor-pointer bg-theme-base hover:bg-theme-hover" onClick={() => open(row)}>
+            return <tr key={`${row._cluster?.id ?? ''}/${row.uid}`} className="cursor-pointer bg-theme-base hover:bg-theme-hover" onClick={() => open(row)}>
               <TableCell>
                 <div className="flex min-w-0 items-center gap-2">
                   <span className={`h-8 w-1 shrink-0 rounded-full ${toneFillClass(row.stripe)}`} />
                   <div className="min-w-0">
                     {link(row)}
-                    <div className="truncate text-xs text-theme-text-tertiary">{namespace}{capi && ' · Cluster API'}</div>
+                    <div className="truncate text-xs text-theme-text-tertiary">
+                      {namespace}{capi && ' · Cluster API'}
+                      {row._cluster && <span title={row._cluster.name}>{' · on '}{shortClusterName(row._cluster.name)}</span>}
+                    </div>
                   </div>
                 </div>
               </TableCell>

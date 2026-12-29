@@ -4,9 +4,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // classifyTimelineHealth maps a changed resource to the timeline HealthState
@@ -16,6 +18,38 @@ import (
 // owns the classification and the timeline just stores the result.
 func classifyTimelineHealth(kind string, obj any, now time.Time) timeline.HealthState {
 	switch kind {
+	case "ClusterProfile", "Profile", "ClusterSummary", "SveltosCluster":
+		u, _ := obj.(*unstructured.Unstructured)
+		facts := sveltos.DescribeObject(u)
+		if facts == nil || u.GetKind() != kind {
+			return timeline.HealthUnknown
+		}
+		switch facts.State {
+		case "Suspended", "Blocked", "Would conflict":
+			return timeline.HealthDegraded
+		case "Down", "In conflict", "Not ready":
+			return timeline.HealthUnhealthy
+		case "Failed":
+			mode, _, _ := unstructured.NestedString(u.Object, "spec", "clusterProfileSpec", "syncMode")
+			if mode == "DryRun" {
+				return timeline.HealthDegraded
+			}
+			return timeline.HealthUnhealthy
+		case "Connected", "Delivered":
+			if sveltos.ReconciliationOnHold(u, facts) {
+				return timeline.HealthNeutral
+			}
+			return timeline.HealthHealthy
+		case "Active":
+			if sveltos.ReconciliationOnHold(u, facts) {
+				return timeline.HealthNeutral
+			}
+			if len(sveltos.FailedTargets(u)) > 0 {
+				return timeline.HealthUnhealthy
+			}
+		case "Paused", "Pause requested", "Resume requested", "Cleaning up", "In progress", "Dry run":
+			return timeline.HealthNeutral
+		}
 	case "Pod":
 		pod, ok := obj.(*corev1.Pod)
 		if !ok {
@@ -58,7 +92,11 @@ func levelToTimeline(l health.Level) timeline.HealthState {
 func classifyTimelineChangeHealth(kind string, oldObj, newObj any, now time.Time) timeline.HealthState {
 	pod, ok := newObj.(*corev1.Pod)
 	if kind != "Pod" || !ok {
-		return classifyTimelineHealth(kind, newObj, now)
+		level := classifyTimelineHealth(kind, newObj, now)
+		if kind == "ClusterSummary" && level == timeline.HealthHealthy && sveltosRequestChanged(oldObj, newObj) {
+			return timeline.HealthNeutral
+		}
+		return level
 	}
 	level := health.PodDisplayLevel(pod, now)
 	if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {

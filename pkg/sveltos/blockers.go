@@ -176,14 +176,10 @@ func (idx deliveryIndex) blockers(row *Result, u *unstructured.Unstructured, fac
 		chart, _ := item.(map[string]any)
 		if chart["status"] == "Conflict" {
 			ns, name := stringField(chart, "releaseNamespace"), stringField(chart, "releaseName")
-			message := strings.TrimSpace(stringField(chart, "conflictMessage"))
-			if conflict && row.Reason == "cannot manage chart "+ns+"/"+name+"." && message != "" {
-				row.Reason = resultReason(row.Reason + " " + message)
-			}
-			linkManager(message, ns, name)
+			linkManager(stringField(chart, "conflictMessage"), ns, name)
 		}
 	}
-	idx.resourceHolders(row, cluster, owner, spec, stringField(status, "failureMessage"), conflict)
+	idx.resourceHolders(row, cluster, owner, spec, stringField(status, "failureMessage"))
 	features, _ := status["featureSummaries"].([]any)
 	for _, item := range features {
 		feature, _ := item.(map[string]any)
@@ -191,7 +187,7 @@ func (idx deliveryIndex) blockers(row *Result, u *unstructured.Unstructured, fac
 			continue
 		}
 		message := stringField(feature, "failureMessage")
-		idx.resourceHolders(row, cluster, owner, spec, message, conflict)
+		idx.resourceHolders(row, cluster, owner, spec, message)
 		if feature["featureID"] == "Helm" {
 			for _, line := range strings.Split(message, "\n") {
 				if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "cannot manage chart "); ok {
@@ -207,7 +203,7 @@ func (idx deliveryIndex) blockers(row *Result, u *unstructured.Unstructured, fac
 	}
 }
 
-func (idx deliveryIndex) resourceHolders(row *Result, cluster resourceid.Ref, owner metav1.OwnerReference, spec map[string]any, message string, conflict bool) {
+func (idx deliveryIndex) resourceHolders(row *Result, cluster resourceid.Ref, owner metav1.OwnerReference, spec map[string]any, message string) {
 	matches := resourceConflictPattern.FindAllStringSubmatchIndex(message, -1)
 	if len(matches) == 0 {
 		return
@@ -222,10 +218,6 @@ func (idx deliveryIndex) resourceHolders(row *Result, cluster resourceid.Ref, ow
 				break
 			}
 		}
-	}
-	first := matches[0]
-	if before := message[:first[0]]; conflict && row.Reason == resultReason(before) {
-		row.Reason = resultReason(before + strings.TrimSuffix(message[first[0]:first[1]], ";"))
 	}
 	for _, match := range matches {
 		object := ""

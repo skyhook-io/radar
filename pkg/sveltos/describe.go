@@ -6,9 +6,14 @@ import (
 )
 
 const (
-	PauseAnnotation = "profile.projectsveltos.io/paused"
-	ConfigGroup     = "config.projectsveltos.io"
-	ClusterGroup    = "lib.projectsveltos.io"
+	RedeployAnnotation = "profile.projectsveltos.io/redeploy"
+	PauseAnnotation    = "profile.projectsveltos.io/paused"
+	// Sveltos deploys as this account when both are set, and stops deploying when only one is.
+	ServiceAccountNamespaceLabel = "projectsveltos.io/serviceaccount-namespace"
+	ServiceAccountNameLabel      = "projectsveltos.io/serviceaccount-name"
+
+	ConfigGroup  = "config.projectsveltos.io"
+	ClusterGroup = "lib.projectsveltos.io"
 )
 
 func IsWatchedResource(group, resource string) bool {
@@ -17,7 +22,9 @@ func IsWatchedResource(group, resource string) bool {
 }
 
 type ResourceFacts struct {
-	Results          *Results `json:"results,omitempty"`
+	Classification   *Classification `json:"classification,omitempty"`
+	Selection        *Selection      `json:"selection,omitempty"`
+	Results          *Results        `json:"results,omitempty"`
 	problem          deliveryProblem
 	Paused           bool              `json:"paused,omitempty"`
 	State            string            `json:"state"`

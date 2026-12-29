@@ -5,6 +5,12 @@ export interface SveltosDeliveryRollup {
   /** A cluster whose profiles or results weren't all readable. */
   partial?: boolean
   worst: string
+  target?: ResourceRef
+  targetState?: string
+  multiple?: boolean
+  previousResult?: boolean
+  suspensionReason?: string
+  rolloutStuck?: boolean
   reason?: string
   counts: Record<string, number>
 }
@@ -53,6 +59,39 @@ export interface SveltosPlan {
 }
 
 export interface SveltosResourceFacts {
+  classification?: {
+    labels?: {
+      key: string
+      current?: string
+      owner?: ResourceRef
+      expected?: string
+      requests?: { classifier: ResourceRef; value: string }[]
+    }[]
+    clusters?: {
+      cluster: ResourceRef
+      verifiedLabels?: number
+      unchecked?: boolean
+      state: string
+      reason?: string
+      labels?: { key: string; current?: string; requested?: string; state: string; holder?: ResourceRef }[]
+    }[]
+    reportsIncomplete?: boolean
+    ownersIncomplete?: boolean
+    clustersIncomplete?: boolean
+    omittedClusters?: number
+    omittedLabels?: number
+    failure?: string
+  }
+  selection?: {
+    limitReason?: string
+    blocker?: string
+    clusters?: { cluster: ResourceRef; state: string; reason: string }[]
+    profiles?: ResourceRef[]
+    clustersIncomplete?: boolean
+    profilesIncomplete?: boolean
+    omittedClusters?: number
+    omittedProfiles?: number
+  }
   results?: {
     partialSummaries?: boolean
     plans?: Record<string, SveltosPlan>
