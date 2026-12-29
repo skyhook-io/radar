@@ -4,6 +4,8 @@ export interface PollSendBody {
   submissionId: string
   seq: number
   answers: PollAnswers
+  /** The furthest screen this person got to. */
+  reached?: string
   complete?: boolean
   email?: string
   wantsCall?: boolean
@@ -11,9 +13,9 @@ export interface PollSendBody {
 
 export interface PollSender<T> {
   /** Sends the answers so far, quietly. A failure is carried by the next send. */
-  progress(answers: PollAnswers): void
+  progress(answers: PollAnswers, reached?: string): void
   /** The last send: the finished answers, plus the email when one was given. */
-  finish(body: { answers: PollAnswers; email?: string; wantsCall?: boolean }): Promise<T>
+  finish(body: { answers: PollAnswers; reached?: string; email?: string; wantsCall?: boolean }): Promise<T>
 }
 
 /**
@@ -30,22 +32,25 @@ export function createPollSender<T>(
 ): PollSender<T> {
   let seq = 0
   let running = false
-  let waiting: PollAnswers | null = null
+  let waiting: { answers: PollAnswers; reached?: string } | null = null
   // What the receiver is known to hold. Null after a failed send, which may
   // still have landed: the next snapshot then goes out even if it looks the
   // same as an earlier one, so a withdrawn answer can't stay behind.
-  let lastSent: string | null = JSON.stringify({})
+  let lastSent: string | null = null
+  // Moving through the poll without answering anything sends nothing.
+  let anySent = false
   let finished = false
 
   const drain = async () => {
     running = true
     while (waiting && !finished) {
-      const answers = waiting
+      const body = waiting
       waiting = null
-      const key = JSON.stringify(answers)
-      if (key === lastSent) continue
+      const key = JSON.stringify(body)
+      if (key === lastSent || (!anySent && Object.keys(body.answers).length === 0)) continue
+      anySent = true
       try {
-        await submit({ submissionId, seq: ++seq, answers })
+        await submit({ submissionId, seq: ++seq, ...body })
         lastSent = key
       } catch (err) {
         lastSent = null
@@ -58,9 +63,9 @@ export function createPollSender<T>(
   }
 
   return {
-    progress(answers) {
+    progress(answers, reached) {
       if (finished) return
-      waiting = answers
+      waiting = { answers, ...(reached ? { reached } : {}) }
       if (!running) void drain()
     },
     finish(body) {

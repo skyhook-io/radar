@@ -2,15 +2,17 @@ import roundJSON from './round.json'
 
 export type QuestionKind = 'single' | 'multi' | 'text'
 
-export interface PollOption {
-  id: string
-  label: string
-}
-
-/** Shows a question only when an earlier one was answered with one of `anyOf`. */
+/** Met when an earlier question was answered with one of `anyOf`. */
 export interface PollCondition {
   question: string
   anyOf: string[]
+}
+
+export interface PollOption {
+  id: string
+  label: string
+  /** Leaves the option out for people it can't apply to. */
+  hideIf?: PollCondition
 }
 
 export interface PollQuestion {
@@ -28,7 +30,7 @@ export interface PollQuestion {
   screen?: string
   /** The heading of a shared screen, set on its first question. */
   screenTitle?: string
-  /** Options are shown in a per-person order; the exclusive option stays last. */
+  /** Options are shown in a per-person order; the exclusive and free-text options stay last. */
   shuffle?: boolean
   options: PollOption[]
 }
@@ -52,7 +54,7 @@ export const CURRENT_ROUND = roundJSON as PollRound
 
 export const POLL_COPY = {
   cardTitle: 'Got two minutes to help us improve Radar OSS?',
-  cardBody: 'Seven quick questions about how you use it. Anonymous.',
+  cardBody: 'A few quick questions about how you use it. Anonymous.',
   cardAccept: 'Sure',
   cardLater: 'Not now',
   cardNever: "Don't ask again",
@@ -73,7 +75,7 @@ export const POLL_COPY = {
   sending: 'Sending…',
   thanks: 'Thanks. This goes straight into what we build next.',
   enough: 'Good to hear. Thanks for using Radar.',
-  selfHost: "You said a hosted service isn't an option. Radar Cloud also runs inside your own network, including air-gapped ones.",
+  selfHost: "If a hosted service isn't for you, Radar Cloud also runs inside your own network, including air-gapped ones.",
   freeTier: 'You mentioned price. Radar Cloud has a free tier, so you can start using it without paying.',
   // One sentence, then a pointer at the header's Radar Cloud button.
   pointerLeadFirstHeard: "You hadn't heard of it, so in short:",

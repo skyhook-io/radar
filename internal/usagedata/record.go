@@ -66,6 +66,10 @@ var allowedUIEvents = map[string]bool{
 	"issue_action:capacity":    true,
 	"share:copy-link":          true,
 	"share:cloud":              true,
+	"poll:shown":               true,
+	"poll:opened":              true,
+	"poll:later":               true,
+	"poll:never":               true,
 }
 
 // The screens a crash is counted under: CRASH_LABELS in web/src/App.tsx

@@ -6,6 +6,7 @@ import { ArrowLeft, Cloud, MessageSquareHeart, X } from 'lucide-react'
 import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { useCapabilities } from '../../api/client'
 import { getApiBase } from '../../api/config'
+import { recordUsageEvent } from '../../api/usage-data'
 import { PollSubmitError, dismissPoll, recordPollShown, submitPoll, usePollStatus } from '../../api/poll'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
@@ -37,6 +38,8 @@ const CARD_DELAY_MS = 60_000
 // `?poll-preview=send-fails` shows what a failed send looks like.
 const PREVIEW_PARAM = 'poll-preview'
 const PREVIEW_SEND_FAILS = 'send-fails'
+// Sent as the furthest screen once someone gets to the call question.
+const REACHED_CALL = 'call'
 
 function storage(): Storage | null {
   try {
@@ -138,6 +141,7 @@ export function OssPoll() {
     }
     setPhase('card')
     recordPollShown()
+    recordUsageEvent({ type: 'ui', name: 'poll:shown' })
     updateBrowserState({ lastShownAt: Date.now() })
   }, [preview, phase, allowed, delayPassed, othersShowing, updateBrowserState, apiBase])
 
@@ -148,12 +152,16 @@ export function OssPoll() {
   useNudgeVisible(NUDGE_ID, cardVisible || phase === 'dialog')
 
   const later = () => {
-    if (!preview) dismissPoll('snooze')
+    if (!preview) {
+      dismissPoll('snooze')
+      recordUsageEvent({ type: 'ui', name: 'poll:later' })
+    }
     setPhase('done')
   }
   const never = () => {
     if (!preview) {
       dismissPoll('never')
+      recordUsageEvent({ type: 'ui', name: 'poll:never' })
       updateBrowserState({ never: true })
     }
     setPhase('done')
@@ -164,6 +172,7 @@ export function OssPoll() {
       <PollCard
         show={cardVisible}
         onAccept={() => {
+          if (!preview) recordUsageEvent({ type: 'ui', name: 'poll:opened' })
           setOpened(true)
           setPhase('dialog')
         }}
@@ -290,6 +299,8 @@ function PollDialog({
   const [answers, setAnswers] = useState<PollAnswers>({})
   const screens = useMemo(() => pollScreens(answers), [answers])
   const [step, setStep] = useState(0)
+  // The furthest screen opened, which going Back doesn't lower.
+  const furthest = useRef(0)
   const [phase, setPhase] = useState<'questions' | 'contact' | 'thanks'>('questions')
   const [email, setEmail] = useState('')
   const [emailMissing, setEmailMissing] = useState(false)
@@ -323,7 +334,8 @@ function PollDialog({
       void finish(false)
       return
     }
-    sender?.progress(pruneAnswers(answers))
+    furthest.current = Math.max(furthest.current, step + 1)
+    sender?.progress(pruneAnswers(answers), screens[furthest.current]?.id ?? REACHED_CALL)
     if (step + 1 < screens.length) setStep(step + 1)
     else setPhase('contact')
   }
@@ -359,6 +371,7 @@ function PollDialog({
     try {
       const result = await sender!.finish({
         answers: clean,
+        reached: contactAllowed ? REACHED_CALL : screens[screens.length - 1].id,
         ...(withCall ? { email: trimmedEmail, wantsCall: true } : {}),
       })
       setSubmitted(clean)

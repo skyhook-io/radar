@@ -7,6 +7,7 @@ function met(c: PollCondition, answers: PollAnswers): boolean {
 
 /**
  * The questions this person will see, in order. Recomputed after each answer.
+ * Options that can't apply to this person are left out.
  * Conditions read only answers to questions still on the path: an answer left
  * behind by going Back and changing an earlier one must not show a question.
  */
@@ -15,7 +16,8 @@ export function visibleQuestions(answers: PollAnswers, round: PollRound = CURREN
   const out: PollQuestion[] = []
   for (const q of round.questions) {
     if (q.showIf && !met(q.showIf, onPath)) continue
-    out.push(q)
+    const options = q.options.filter((o) => !o.hideIf || !met(o.hideIf, onPath))
+    out.push(options.length === q.options.length ? q : { ...q, options })
     if (answers[q.id]) onPath[q.id] = answers[q.id]
   }
   return out
@@ -72,14 +74,15 @@ export function pollScreens(answers: PollAnswers, round: PollRound = CURRENT_ROU
 
 /**
  * The options in this person's order. A shuffled question keeps one order for
- * the whole poll (the seed is fixed when it opens), and its exclusive option,
- * such as "None of these", always comes last.
+ * the whole poll (the seed is fixed when it opens). Its free-text option and
+ * its exclusive one, such as "None of these", always come last.
  */
 export function orderedOptions(q: PollQuestion, seed: number) {
   const options = q.options
   if (!q.shuffle) return options
-  const last = options.filter((o) => o.id === q.exclusive)
-  const rest = options.filter((o) => o.id !== q.exclusive)
+  const pinned = [q.textOption, q.exclusive]
+  const last = options.filter((o) => pinned.includes(o.id))
+  const rest = options.filter((o) => !pinned.includes(o.id))
   let state = (seed ^ hash(q.id)) >>> 0 || 1
   const rand = () => {
     state ^= state << 13
@@ -110,14 +113,20 @@ export type ClosingLine =
 /**
  * The one line under the thank-you, chosen only from the Radar Cloud answers
  * (first match wins). Lines that mention Radar Cloud need its hints to be on
- * here; "Good to hear" does not mention it and always shows.
+ * here; "Good to hear" does not mention it and always shows. A hosting
+ * objection is answered even when open-source Radar is enough: that Radar Cloud
+ * can run in their own network may be news to them. Someone who said no to
+ * exactly that gets no offer.
  */
 export function closingLine(answers: PollAnswers, cloudHints: boolean): ClosingLine {
   const status = answers.cloud?.choices?.[0]
   const blockers = answers.cloud_blocker?.choices ?? []
-  if (status === 'use' || blockers.includes('oss_enough')) return { kind: 'enough' }
-  if (!cloudHints) return null
-  if (blockers.includes('cant_connect') || blockers.includes('not_comfortable')) return { kind: 'self_host' }
+  const wontHost = blockers.includes('cant_connect') || blockers.includes('not_comfortable')
+  const wontSelfHost = answers.self_hosted?.choices?.[0] === 'no'
+  if (status === 'use') return { kind: 'enough' }
+  if (cloudHints && wontHost && !wontSelfHost) return { kind: 'self_host' }
+  if (blockers.includes('oss_enough')) return { kind: 'enough' }
+  if (!cloudHints || wontHost) return null
   if (blockers.includes('price')) return { kind: 'free_tier' }
   if (status === 'first_heard' || status === 'heard') return { kind: 'short', lead: status }
   if (status === 'looked' || status === 'tried') return { kind: 'short', lead: 'looked' }

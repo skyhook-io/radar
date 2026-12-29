@@ -7,16 +7,41 @@ const screenIds = (answers = {}) => pollScreens(answers).map((s) => s.questions.
 
 describe('screens', () => {
   it('asks seven screens, with the shared ones grouped', () => {
-    expect(screenIds()).toEqual([['q1'], ['role', 'clusters'], ['company', 'others'], ['better'], ['pains'], ['discover'], ['cloud']])
+    expect(screenIds()).toEqual([['q1'], ['role', 'clusters'], ['company', 'others'], ['pains'], ['discover'], ['cloud'], ['better']])
   })
 
-  it('adds the blocker question to the last screen for people who know Radar Cloud but do not use it', () => {
+  it('adds the blocker question to the Radar Cloud screen for people who know Radar Cloud but do not use it', () => {
     for (const status of ['heard', 'looked', 'tried']) {
-      expect(screenIds({ cloud: { choices: [status] } }).at(-1)).toEqual(['cloud', 'cloud_blocker'])
+      expect(screenIds({ cloud: { choices: [status] } }).at(-2)).toEqual(['cloud', 'cloud_blocker'])
     }
     for (const status of ['first_heard', 'use']) {
-      expect(screenIds({ cloud: { choices: [status] } }).at(-1)).toEqual(['cloud'])
+      expect(screenIds({ cloud: { choices: [status] } }).at(-2)).toEqual(['cloud'])
     }
+  })
+
+  it('asks about running it in their own network, on its own screen, only after a hosting objection', () => {
+    expect(screenIds({ cloud: { choices: ['heard'] }, cloud_blocker: { choices: ['cant_connect'] } }).slice(-3)).toEqual([
+      ['cloud', 'cloud_blocker'],
+      ['self_hosted'],
+      ['better'],
+    ])
+    const asked = (blocker: string, status = 'heard') =>
+      screenIds({ cloud: { choices: [status] }, cloud_blocker: { choices: [blocker] } }).some((s) => s.includes('self_hosted'))
+    expect(asked('cant_connect')).toBe(true)
+    expect(asked('not_comfortable')).toBe(true)
+    expect(asked('price')).toBe(false)
+    expect(asked('cant_connect', 'use')).toBe(false)
+  })
+
+  it('leaves out checking clusters one by one for people with one cluster', () => {
+    const offered = (clusters?: string) =>
+      pollScreens(clusters ? { clusters: { choices: [clusters] } } : {})
+        .flatMap((s) => s.questions)
+        .find((x) => x.id === 'pains')!
+        .options.some((o) => o.id === 'one_by_one')
+    expect(offered('one')).toBe(false)
+    expect(offered('two_three')).toBe(true)
+    expect(offered()).toBe(true)
   })
 
   it('titles the grouped screens', () => {
@@ -37,6 +62,15 @@ describe('orderedOptions', () => {
     }
   })
 
+  it('shuffles what held people back but keeps the free-text option last', () => {
+    const orders = [1, 42, 99_999].map((seed) => orderedOptions(q('cloud_blocker'), seed).map((o) => o.id))
+    for (const order of orders) {
+      expect(order.at(-1)).toBe('missing')
+      expect([...order].sort()).toEqual(q('cloud_blocker').options.map((o) => o.id).sort())
+    }
+    expect(new Set(orders.map((o) => o[0])).size).toBeGreaterThan(1)
+  })
+
   it('keeps one order for the same person', () => {
     expect(orderedOptions(q('discover'), 7)).toEqual(orderedOptions(q('discover'), 7))
   })
@@ -49,6 +83,13 @@ describe('orderedOptions', () => {
 describe('pruneAnswers', () => {
   it('drops blockers stranded by changing the Radar Cloud answer after going Back', () => {
     expect(pruneAnswers({ cloud: { choices: ['use'] }, cloud_blocker: { choices: ['price'] } })).toEqual({ cloud: { choices: ['use'] } })
+  })
+
+  it('drops a pick that a later change of the cluster count hides', () => {
+    expect(pruneAnswers({ clusters: { choices: ['one'] }, pains: { choices: ['one_by_one', 'slow'] } })).toEqual({
+      clusters: { choices: ['one'] },
+      pains: { choices: ['slow'] },
+    })
   })
 
   it('keeps "other" text only while "other" is picked', () => {
@@ -82,6 +123,23 @@ describe('closingLine', () => {
   it('answers hosted-service objections with the self-hosted edition, ahead of price', () => {
     expect(closingLine({ cloud: { choices: ['tried'] }, cloud_blocker: { choices: ['price', 'cant_connect'] } }, true)).toEqual({ kind: 'self_host' })
     expect(closingLine({ cloud: { choices: ['looked'] }, cloud_blocker: { choices: ['not_comfortable'] } }, true)).toEqual({ kind: 'self_host' })
+  })
+
+  it('still offers self-hosting when open-source Radar is also enough', () => {
+    for (const objection of ['cant_connect', 'not_comfortable']) {
+      const answers = { cloud: { choices: ['heard'] }, cloud_blocker: { choices: ['oss_enough', objection] } }
+      expect(closingLine(answers, true)).toEqual({ kind: 'self_host' })
+      expect(closingLine(answers, false)).toEqual({ kind: 'enough' })
+    }
+  })
+
+  it('offers nothing to someone who said no to self-hosting', () => {
+    const said = (selfHosted: string, ...blockers: string[]) =>
+      closingLine({ cloud: { choices: ['heard'] }, cloud_blocker: { choices: blockers }, self_hosted: { choices: [selfHosted] } }, true)
+    expect(said('yes', 'cant_connect')).toEqual({ kind: 'self_host' })
+    expect(said('maybe', 'cant_connect')).toEqual({ kind: 'self_host' })
+    expect(said('no', 'cant_connect', 'price')).toBeNull()
+    expect(said('no', 'cant_connect', 'oss_enough')).toEqual({ kind: 'enough' })
   })
 
   it('answers price with the free tier', () => {
@@ -121,10 +179,6 @@ describe('ids and email', () => {
 })
 
 describe('copy', () => {
-  it('states the real length on the card', () => {
-    expect(POLL_COPY.cardBody).toBe('Seven quick questions about how you use it. Anonymous.')
-    expect(pollScreens({})).toHaveLength(7)
-  })
   it('says "Last one" on the last screen only', () => {
     const screens = pollScreens({})
     expect(screens.at(-1)!.questions[0].title.startsWith('Last one.')).toBe(true)

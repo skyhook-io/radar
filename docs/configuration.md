@@ -1787,7 +1787,8 @@ none containing your resources, logs or events. They go to Skyhook unless noted:
   OSS" poll, to `usage.radarhq.io/poll`. Answers are sent each time you move
   to the next screen, so they count even if you stop partway; closing the
   poll sends nothing more. Every send
-  carries all your answers so far, a random ID made for that one response, and
+  carries all your answers so far, the furthest screen you got to, a random ID
+  made for that one response, and
   coarse facts about the install: Radar version, OS, install method, local or
   in-cluster, and install age in three buckets. A changed or skipped answer
   replaces the earlier one. It carries no install or browser identifier. Your

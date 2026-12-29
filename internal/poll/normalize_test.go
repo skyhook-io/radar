@@ -59,6 +59,40 @@ func TestNormalizeKeepsBlockersForPeopleWhoKnowRadarCloud(t *testing.T) {
 	}
 }
 
+func TestNormalizeDropsAnOptionHiddenByAnEarlierAnswer(t *testing.T) {
+	for clusters, want := range map[string]Answer{
+		"one":       choices("slow"),
+		"two_three": choices("one_by_one", "slow"),
+	} {
+		got, err := Current.Normalize(map[string]Answer{
+			"clusters": choices(clusters),
+			"pains":    choices("one_by_one", "slow"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got["pains"], want) {
+			t.Fatalf("%s: pains = %+v, want %+v", clusters, got["pains"], want)
+		}
+	}
+}
+
+func TestNormalizeKeepsSelfHostedOnlyAfterAHostingObjection(t *testing.T) {
+	for blocker, kept := range map[string]bool{"cant_connect": true, "not_comfortable": true, "price": false} {
+		got, err := Current.Normalize(map[string]Answer{
+			"cloud":         choices("heard"),
+			"cloud_blocker": choices(blocker),
+			"self_hosted":   choices("yes"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := got["self_hosted"]; ok != kept {
+			t.Fatalf("%s: self_hosted kept = %v, want %v", blocker, ok, kept)
+		}
+	}
+}
+
 func TestNormalizeText(t *testing.T) {
 	got, err := Current.Normalize(map[string]Answer{
 		"q1":     {Choices: []string{"debug", "debug"}, Text: "ignored without other"},
