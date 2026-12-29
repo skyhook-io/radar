@@ -248,7 +248,14 @@ func RuntimeAuthRecoveryOwed() bool {
 // to re-run, no auth provider to refresh, no token/cert file client-go
 // re-reads. Only a kubeconfig re-read (a full reconnect) can pick up new ones.
 func runtimeAuthCredentialsAreStatic() bool {
-	config := GetConfig()
+	if UsesExecAuth() {
+		return false
+	}
+	conn := Current()
+	if conn != nil && conn.clients != nil && conn.clients.dynamicAuth {
+		return false
+	}
+	config := conn.Config()
 	if config == nil {
 		return false
 	}
