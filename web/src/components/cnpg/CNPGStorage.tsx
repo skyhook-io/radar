@@ -409,13 +409,10 @@ export function CNPGStorage({ namespace, name, primary, runtime, clusterObject, 
   const slotStandby = (slot: string) => cnpgHASlotInstance(clusterObject, slot, data.instances.map((i) => i.name))
   const expansionGap = cnpgSharedExpansionGap(allVolumes)
   if (expansionGap) notes.push(`Volume expansion unknown: ${expansionGap}`)
-  const unverifiedNote = data.usage.isolation?.mode === 'unverified' ? data.usage.isolation.note : undefined
-  const unverifiedSuffix = unverifiedNote ? `. ${unverifiedNote}` : undefined
-  const sharedUnverifiedSuffix =
-    unverifiedSuffix && data.findings.length > 1 && data.findings.every((f) => f.message.endsWith(unverifiedSuffix))
-      ? unverifiedSuffix
-      : undefined
   const stated: StatedOnce = { usage: data.usage.state !== 'ok' && data.usage.state !== 'notRead', expansion: !!expansionGap }
+  const hasCriticalFinding = data.findings.some((f) => f.severity === 'critical')
+  const hasWarningFinding = data.findings.some((f) => f.severity !== 'critical')
+  const hasMixedFindingSeverity = hasCriticalFinding && hasWarningFinding
 
   return (
     <div className="@container/cnpg-storage space-y-4">
@@ -429,17 +426,19 @@ export function CNPGStorage({ namespace, name, primary, runtime, clusterObject, 
       )}
       {data.findings.length > 1 && (
         <AlertBanner
-          variant={data.findings.some((f) => f.severity === 'critical') ? 'error' : 'warning'}
+          variant={hasCriticalFinding ? 'error' : 'warning'}
           title={`${data.findings.length} volumes low on space`}
           items={data.findings.map((f) => (
             <>
-              <span className="font-mono">{f.claim}</span> — {sharedUnverifiedSuffix ? f.message.slice(0, -sharedUnverifiedSuffix.length) : f.message}
+              {hasMixedFindingSeverity && (
+                <span className="font-medium">{f.severity === 'critical' ? 'Critical' : 'Warning'}: </span>
+              )}
+              <span className="font-mono">{f.claim}</span> — {f.message}
             </>
           ))}
         >
           <div className="mt-1.5 text-xs text-theme-text-secondary">
             Measured from {CNPG_DISK_SOURCE}. Check volume expansion below, or check WAL held per instance.
-            {sharedUnverifiedSuffix && unverifiedNote ? ` ${unverifiedNote.endsWith('.') ? unverifiedNote : `${unverifiedNote}.`}` : ''}
           </div>
         </AlertBanner>
       )}

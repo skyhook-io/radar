@@ -192,6 +192,16 @@ describe('CNPGClusterRenderer — banner deduplication, cert consolidation, and 
     expect(beforeSection).toContain('pg-server')
     expect(beforeSection).toContain('pg-replication')
 
+    const criticalPlusWarning = cluster('Cluster in healthy state', 3, {
+      certificates: {
+        expirations: {
+          'pg-server': daysFromNow(3),
+          'pg-replication': daysFromNow(15),
+        },
+      },
+    })
+    expect(html(criticalPlusWarning)).toContain('Certificates Expiring Soon')
+
     const warnOnly = cluster('Cluster in healthy state', 3, {
       certificates: {
         expirations: {
@@ -283,6 +293,24 @@ describe('CNPGClusterRenderer — banner deduplication, cert consolidation, and 
     expect(summaryPart).toContain('4 more alerts: Cluster Down, WAL archiving is failing, Last backup failed, Certificate Expiry Warning')
     expect(summaryPart).toContain('text-red-')
     expect(overflowPart).toContain('inert=""')
+  })
+
+  it('ranks error alerts (unusable volume, WAL failure) above Switchover Pending warning', () => {
+    const out = html(cluster('Cluster in healthy state', 3, {
+      currentPrimary: 'pg-1',
+      targetPrimary: 'pg-2',
+      unusablePVC: ['pg-3'],
+      conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+    }))
+    const beforeSection = out.slice(0, out.indexOf('Cluster Overview'))
+    const disclosureStart = beforeSection.indexOf('aria-expanded="false"')
+    const visiblePart = beforeSection.slice(0, disclosureStart)
+    const summaryPart = beforeSection.slice(disclosureStart, beforeSection.indexOf('inert=""'))
+
+    expect(visiblePart).toContain('Unusable storage volume')
+    expect(visiblePart).toContain('WAL archiving is failing')
+    expect(summaryPart).toContain('1 more alert: Switchover Pending')
+    expect(summaryPart).toContain('text-amber-')
   })
 })
 

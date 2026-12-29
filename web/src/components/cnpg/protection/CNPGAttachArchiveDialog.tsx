@@ -134,8 +134,9 @@ export function CNPGAttachArchiveDialog({
             )}
           </FactGrid>
           <p className="text-xs text-theme-text-secondary">
-            Dry-run succeeded, but it doesn’t check uploads or whether another cluster uses this path. Confirm the path
-            is reserved for {name} before enabling archiving, then verify WAL uploads and run a base backup.
+            Dry-run succeeded. Radar checked visible Clusters and rechecks the ObjectStore on save (avoid concurrent
+            changes to the store), but cannot inspect remote bucket contents or Clusters outside its view. Confirm this
+            path is reserved for {name} before enabling archiving, then verify WAL uploads and run a base backup.
           </p>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />

@@ -10,7 +10,7 @@ export type CNPGPublisher =
 
 export interface CNPGLogicalPath {
   subscription: { namespace: string; name: string; sqlName?: string; dbname?: string; cluster?: string; applied: boolean | null; message?: string }
-  externalCluster: { name?: string; declared: boolean; host?: string; dbname?: string }
+  externalCluster: { name?: string; declared: boolean; subscriberVisible?: boolean; host?: string; dbname?: string }
   publisher: CNPGPublisher
   publication: {
     name?: string
@@ -190,7 +190,7 @@ export function cnpgLogicalPaths(
         applied: cnpgRoleState(sub) === 'pending' ? null : cnpgRoleState(sub) === 'applied',
         message: sub?.status?.message || undefined,
       },
-      externalCluster: { name: extName, declared: !!ext, host: params.host, dbname: params.dbname },
+      externalCluster: { name: extName, declared: !!ext, subscriberVisible: !!subscriber, host: params.host, dbname: params.dbname },
       publisher,
       publication: {
         name: pubName,

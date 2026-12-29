@@ -120,7 +120,7 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
             : expiredCerts.length > 0
               ? expiredCerts.length === 1 ? 'Certificate Expired' : 'Certificates Expired'
               : criticalCerts.length > 0
-                ? criticalCerts.length === 1 ? 'Certificate Expiring Soon' : 'Certificates Expiring Soon'
+                ? expiringCerts.length === 1 ? 'Certificate Expiring Soon' : 'Certificates Expiring Soon'
                 : 'Certificate Expiry Warning',
         items: expiringCerts.map(c =>
           c.daysUntilExpiry < 0
@@ -202,16 +202,18 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
       message: `Only ${readyInstances} of ${instances} instances are ready.`,
     })
   }
-  if (primaryMismatch && !isSwitchover && !isFailover) {
-    availabilityAlerts.push({
-      key: 'primary-mismatch',
-      variant: 'warning',
-      title: 'Switchover Pending',
-      message: targetPrimaryPending
-        ? `Waiting for a new target primary (current primary is ${currentPrimary}).`
-        : `Target primary is ${targetPrimary} but current primary is ${currentPrimary}.`,
-    })
-  }
+
+  const primaryMismatchAlert: ClusterAlert | null =
+    primaryMismatch && !isSwitchover && !isFailover
+      ? {
+          key: 'primary-mismatch',
+          variant: 'warning',
+          title: 'Switchover Pending',
+          message: targetPrimaryPending
+            ? `Waiting for a new target primary (current primary is ${currentPrimary}).`
+            : `Target primary is ${targetPrimary} but current primary is ${currentPrimary}.`,
+        }
+      : null
 
   const unusableVolumeAlert: ClusterAlert | null =
     volumeHealth && volumeHealth.unusable.length > 0
@@ -238,7 +240,7 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
   // Only claim the cluster is "otherwise serving normally" when WAL archiving
   // failure is the sole alert and the cluster is actually healthy and ready.
   const hasOtherProblemBanner =
-    availabilityAlerts.length > 0 || Boolean(unusableVolumeAlert || certAlert || lastBackupAlert)
+    availabilityAlerts.length > 0 || Boolean(primaryMismatchAlert || unusableVolumeAlert || certAlert || lastBackupAlert)
   const isOtherwiseServingNormally =
     !hasOtherProblemBanner && phaseBucket === 'healthy' && countsKnown && readyInstances >= instances
 
@@ -262,6 +264,7 @@ export function CNPGClusterRenderer({ data, onNavigate, declared}: CNPGClusterRe
     ...(unusableVolumeAlert ? [unusableVolumeAlert] : []),
     ...(walAlert ? [walAlert] : []),
     ...(certAlert?.variant === 'error' ? [certAlert] : []),
+    ...(primaryMismatchAlert ? [primaryMismatchAlert] : []),
     ...(lastBackupAlert ? [lastBackupAlert] : []),
     ...(certAlert?.variant === 'warning' ? [certAlert] : []),
   ]

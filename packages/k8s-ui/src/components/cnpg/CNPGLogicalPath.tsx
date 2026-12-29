@@ -110,7 +110,13 @@ export function CNPGLogicalPathView({
                 <span>From external cluster {path.externalCluster.name}</span>
               </Tooltip>
             ) : path.externalCluster.name ? (
-              <Tooltip content={`Subscription spec.externalClusterName references ${path.externalCluster.name}, which was not found on the subscriber`}>
+              <Tooltip
+                content={
+                  path.externalCluster.subscriberVisible
+                    ? `From the Subscription's spec.externalClusterName; not found in subscriber's spec.externalClusters`
+                    : `From the Subscription's spec.externalClusterName; subscriber Cluster is not visible so this reference could not be checked`
+                }
+              >
                 <span>Subscription references {path.externalCluster.name}</span>
               </Tooltip>
             ) : (

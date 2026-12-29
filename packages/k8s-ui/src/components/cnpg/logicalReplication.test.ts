@@ -36,10 +36,14 @@ describe('cnpgLogicalPaths', () => {
     expect(p.publication.dbname).toBe('app')
     expect(p.slot.name).toBe('orders_sub')
   })
-  it('says when the external cluster is not declared or the publication is not a CNPG object', () => {
+  it('says when the external cluster is not declared, subscriber is unreadable, or the publication is not a CNPG object', () => {
     const [missing] = cnpgLogicalPaths([sub({ externalClusterName: 'nope' })], [synced(17), subscriber('src-rw.src.svc')], [pub], [])
     expect(missing.publisher.kind).toBe('external')
     expect(missing.externalCluster.declared).toBe(false)
+    expect(missing.externalCluster.subscriberVisible).toBe(true)
+    const [unreadable] = cnpgLogicalPaths([sub({ externalClusterName: 'src' })], [synced(17)], [pub], [])
+    expect(unreadable.externalCluster.declared).toBe(false)
+    expect(unreadable.externalCluster.subscriberVisible).toBe(false)
     const [sqlOnly] = cnpgLogicalPaths([sub({ publicationName: 'made_in_sql' })], [synced(17), subscriber('src-rw.src.svc')], [pub], [])
     expect(sqlOnly.publication.object).toBeUndefined()
   })
