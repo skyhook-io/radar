@@ -1,4 +1,3 @@
-import { clsx } from 'clsx'
 import { FileText, RotateCcw } from 'lucide-react'
 import type {
   ContainerCrashEvidence,
@@ -209,19 +208,10 @@ export function CrashLogExcerpt({
   if (entry.status === 'ok') {
     const heading = crashSelectionHeading(entry.logLineSelection, neutralHeading)
     const run = crashRunLabel(entry.logSource)
-    const accentBorder =
-      entry.logLineSelection === 'fatal_pattern' && !neutralHeading
-        ? 'border-l-2 border-l-semantic-error'
-        : entry.logLineSelection === 'last_matched_line' && !neutralHeading
-          ? 'border-l-2 border-l-semantic-warning'
-          : ''
 
     return (
       <div
-        className={clsx(
-          'mt-2 rounded-md border border-theme-border bg-theme-surface px-2.5 py-2 text-xs',
-          accentBorder,
-        )}
+        className="mt-2 rounded-md border border-theme-border bg-theme-surface px-2.5 py-2 text-xs"
         data-crash-evidence={entry.logLineSelection}
       >
         <div className="flex items-center justify-between gap-2 mb-1">
