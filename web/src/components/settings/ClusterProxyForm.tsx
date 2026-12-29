@@ -66,8 +66,16 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
   const [password, setPassword] = useState('')
   const [signInOpen, setSignInOpen] = useState(false)
   const save = useSetContextProxy()
+  // Also while the reconnect confirmation is open, so a second click can't queue another save.
+  const [confirming, setConfirming] = useState(false)
+  const busy = save.isPending || confirming
   const submit = async (proxyUrl: string) => {
-    if (confirmBeforeSave && !(await confirmBeforeSave())) return
+    if (busy) return
+    if (confirmBeforeSave) {
+      setConfirming(true)
+      const confirmed = await confirmBeforeSave().finally(() => setConfirming(false))
+      if (!confirmed) return
+    }
     save.mutate({ name: context, proxyUrl }, {
       onSuccess: (result) => {
         setValue('')
@@ -111,20 +119,20 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
         <Input
           id={inputId}
           value={value}
-          disabled={save.isPending}
+          disabled={busy}
           onChange={(e) => changeAddress(e.target.value)}
           placeholder="socks5://127.0.0.1:1080 or http://proxy:3128"
           autoComplete="off"
           spellCheck={false}
           className={`flex-1 min-w-0 ${fieldClass}`}
         />
-        <button type="submit" disabled={save.isPending || !value.trim()} className="btn-brand px-3 py-1.5 text-xs rounded-md">
+        <button type="submit" disabled={busy || !value.trim()} className="btn-brand px-3 py-1.5 text-xs rounded-md">
           {save.isPending ? 'Checking…' : savedProxyUrl ? 'Replace' : 'Save'}
         </button>
         {savedProxyUrl && (
           <button
             type="button"
-            disabled={save.isPending}
+            disabled={busy}
             onClick={() => submit('')}
             className="btn-secondary px-3 py-1.5 text-xs rounded-md"
           >
@@ -147,7 +155,7 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
               <Input
                 aria-label="Proxy user"
                 value={user}
-                disabled={save.isPending}
+                disabled={busy}
                 onChange={(e) => setUser(e.target.value)}
                 placeholder="User"
                 autoComplete="off"
@@ -158,7 +166,7 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
                 aria-label="Proxy password"
                 type="password"
                 value={password}
-                disabled={save.isPending}
+                disabled={busy}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Password"
                 autoComplete="new-password"

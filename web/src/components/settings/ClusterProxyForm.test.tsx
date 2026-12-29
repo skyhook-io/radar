@@ -93,6 +93,8 @@ describe('ClusterProxyList', () => {
     await submit('prod', 'http://proxy:3128')
     expect(state.mutate).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('ends 1 port forward and 2 terminal sessions')
+    // The form waits for the answer: a second click can't queue another save.
+    expect([...row('prod').querySelectorAll('form input, form button[type="submit"]')].every((el) => (el as HTMLInputElement).disabled)).toBe(true)
     const confirm = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.includes('Save and reconnect'))!
     await act(async () => { confirm.click() })
     expect(state.mutate).toHaveBeenCalledTimes(1)
