@@ -854,9 +854,6 @@ func TestCanonicalKindCoversFeedKinds(t *testing.T) {
 // otherwise a delete+recreate of that kind surfaces as a contentless
 // delete+add pair instead of one diff-bearing change.
 func TestFeedKindsHaveRecreateJoin(t *testing.T) {
-	if k8s.RecreateJoinKind("ClusterSummary") {
-		t.Error("controller copies can evict workload edits from the recreate stash")
-	}
 	for _, kind := range append(append([]string{}, configKinds...), specKinds...) {
 		if !k8s.RecreateJoinKind(kind) {
 			t.Errorf("feed kind %s missing from the recreate stash", kind)

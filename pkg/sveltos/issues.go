@@ -58,11 +58,7 @@ func ObjectFinding(u *unstructured.Unstructured) *Finding {
 		}
 		names := make([]string, 0, 3)
 		for _, failure := range targets[:min(3, len(targets))] {
-			name := failure.Name()
-			if len(name) > 90 {
-				name = name[:89] + "…"
-			}
-			names = append(names, name)
+			names = append(names, failure.Name())
 		}
 		affected := strings.Join(names, ", ")
 		if len(targets) > len(names) {

@@ -8,7 +8,6 @@ import (
 
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/health"
-	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
@@ -19,30 +18,6 @@ import (
 // owns the classification and the timeline just stores the result.
 func classifyTimelineHealth(kind string, obj any, now time.Time) timeline.HealthState {
 	switch kind {
-	case "ClusterReport":
-		u, _ := obj.(*unstructured.Unstructured)
-		if u == nil || u.GetKind() != kind || resourceid.GroupFromAPIVersion(u.GetAPIVersion()) != sveltos.ConfigGroup {
-			return timeline.HealthUnknown
-		}
-		level := timeline.HealthUnknown
-		for _, field := range reportFields {
-			raw, _, _ := unstructured.NestedFieldNoCopy(u.Object, "status", field)
-			rows, _ := raw.([]any)
-			for _, item := range rows {
-				row, _ := item.(map[string]any)
-				switch row["action"] {
-				case "Error":
-					return timeline.HealthUnhealthy
-				case "Conflict":
-					level = timeline.HealthDegraded
-				default:
-					if level == timeline.HealthUnknown {
-						level = timeline.HealthNeutral
-					}
-				}
-			}
-		}
-		return level
 	case "ClusterProfile", "Profile", "ClusterSummary", "SveltosCluster":
 		u, _ := obj.(*unstructured.Unstructured)
 		facts := sveltos.DescribeObject(u)

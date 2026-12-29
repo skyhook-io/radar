@@ -773,9 +773,7 @@ func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, ki
 	}
 	var events []timeline.TimelineEvent
 	saturated := false
-	// Summaries are controller copies. Only the explicit custom-resource
-	// scan includes their managed delivery rows.
-	if !skipTracked && !(includeCustom && len(queryKinds) == 1 && queryKinds[0] == "ClusterSummary") {
+	if !skipTracked {
 		var err error
 		if events, err = store.Query(ctx, opts); err != nil {
 			return nil, false, err

@@ -199,12 +199,7 @@ func diffChartVersions(d *specChangeSet, a, b *unstructured.Unstructured, spec .
 			ns, _ := entry["releaseNamespace"].(string)
 			version, _ := entry["chartVersion"].(string)
 			key := strings.TrimPrefix(ns+"/"+name, "/")
-			index := i
-			// Multiple entries for one release have no unambiguous predecessor.
-			if _, duplicate := result[key]; duplicate {
-				index = -1
-			}
-			result[key] = chart{index, version}
+			result[key] = chart{i, version}
 		}
 		return result
 	}
@@ -212,7 +207,7 @@ func diffChartVersions(d *specChangeSet, a, b *unstructured.Unstructured, spec .
 	for _, release := range slices.Sorted(maps.Keys(next)) {
 		before, found := old[release]
 		after := next[release]
-		if found && before.index >= 0 && after.index >= 0 {
+		if found {
 			d.add(fmt.Sprintf("%s[%d].chartVersion", strings.Join(path, "."), after.index), "Requested Helm version for "+release, before.version, after.version)
 		}
 	}

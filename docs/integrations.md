@@ -1410,8 +1410,8 @@ repeated errors, hashes and timers.
 
 Timeline colors follow the registration and delivery states. A paused profile or
 successful dry run is neutral. A planned conflict or suspended rollout is amber.
-A report error or failed cleanup is red. An empty report or an active profile
-without delivery results leaves health unknown.
+A failed cleanup is red. Dry run report rows and active profiles without
+delivery results have no health color.
 Recent changes beside Issues and in AI tools include profile edits, pause and
 resume requests, forced redeploys, changes to a profile’s service account labels, and registration label edits that can change which profiles match.
 To see delivery on a target, filter recent changes by ClusterSummary. The default

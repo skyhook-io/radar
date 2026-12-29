@@ -302,27 +302,3 @@ func TestSveltosSetupHistory(t *testing.T) {
 		t.Fatal(got)
 	}
 }
-
-func TestSveltosReportHealth(t *testing.T) {
-	u := &unstructured.Unstructured{}
-	u.SetKind("ClusterReport")
-	u.SetAPIVersion(sveltos.ConfigGroup + "/v1beta1")
-	if classifyTimelineHealth(u.GetKind(), u, time.Now()) != timeline.HealthUnknown {
-		t.Fatal("empty report")
-	}
-	for _, field := range reportFields {
-		row := map[string]any{"action": "Conflict"}
-		u.Object["status"] = map[string]any{field: []any{row}}
-		if classifyTimelineHealth(u.GetKind(), u, time.Now()) != timeline.HealthDegraded {
-			t.Fatal(field)
-		}
-		row["action"] = "Error"
-		if classifyTimelineHealth(u.GetKind(), u, time.Now()) != timeline.HealthUnhealthy {
-			t.Fatal(field)
-		}
-		row["action"] = "Install"
-		if classifyTimelineHealth(u.GetKind(), u, time.Now()) != timeline.HealthNeutral {
-			t.Fatal(field)
-		}
-	}
-}
