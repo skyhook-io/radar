@@ -56,7 +56,7 @@ export function RayClusterRenderer({ data, onNavigate, podEvidence, podsLoading,
   const stale = isRayObservationStale(data.metadata?.generation, status.observedGeneration)
   const head = conditions.find((c: any) => c.type === 'HeadPodReady')
   const counts = rayClusterWorkerCounts(data)
-  const hasPositiveObservation = head?.status === 'True' || status.state === 'ready' || (counts.ready != null && counts.ready > 0) || (counts.running != null && counts.running > 0) || conditions.some((c: any) => c.type === 'RayClusterProvisioned' && c.status === 'True')
+  const hasReportedStatus = conditions.length > 0 || status.state != null || counts.ready != null || counts.running != null || counts.desired != null || status.head?.podName != null || status.head?.serviceName != null
   const groups: any[] = spec.workerGroupSpecs ?? []
   const owners = (data.metadata?.ownerReferences ?? []).filter((owner: any) => owner.controller === true && apiVersionToGroup(owner.apiVersion) === 'ray.io' && ['RayService', 'RayJob'].includes(owner.kind))
   const scope = selection.workerGroup != null ? `Worker group: ${selection.workerGroup}` : selection.nodeType === 'head' ? 'Head' : 'All runtime Pods'
@@ -71,7 +71,7 @@ export function RayClusterRenderer({ data, onNavigate, podEvidence, podsLoading,
       defaultExpanded
       headerRight={
         <Tooltip content="Worker Pods counted by KubeRay using labels. Runtime Pods lists only Pods this RayCluster directly owns, so the totals can differ." delay={150}>
-          <span tabIndex={0} role="img" className="inline-flex cursor-help rounded p-0.5 text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About worker counts">
+          <span tabIndex={0} role="img" className="inline-flex cursor-help rounded p-0.5 text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="Worker Pods counted by KubeRay using labels. Runtime Pods lists only Pods this RayCluster directly owns, so the totals can differ.">
             <Info className="h-3.5 w-3.5" aria-hidden="true" />
           </span>
         </Tooltip>
@@ -84,7 +84,7 @@ export function RayClusterRenderer({ data, onNavigate, podEvidence, podsLoading,
         <Property label="In-tree Autoscaling" value={spec.enableInTreeAutoscaling === true ? 'Enabled' : 'Disabled'} />
         {status.state && <Property label="Reported State" value={status.state} />}
       </PropertyList>
-      {!stale && !hasObservedGeneration && hasPositiveObservation && (
+      {!stale && !hasObservedGeneration && hasReportedStatus && (
         <div className="mt-2">
           <Tooltip content="Controller did not report observedGeneration, so status cannot be verified against the current spec." delay={150}>
             <span tabIndex={0} className="inline-flex cursor-help rounded focus:outline-none focus:ring-1 focus:ring-accent">
@@ -100,7 +100,7 @@ export function RayClusterRenderer({ data, onNavigate, podEvidence, podsLoading,
             <span>{key} workers</span>
             {key === 'running' && (
               <Tooltip content="Controller-reported worker Pods running (may not yet be ready)." delay={150}>
-                <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About running workers">
+                <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="Controller-reported worker Pods running (may not yet be ready).">
                   <Info className="h-3 w-3" aria-hidden="true" />
                 </span>
               </Tooltip>
@@ -146,7 +146,7 @@ export function RayClusterRenderer({ data, onNavigate, podEvidence, podsLoading,
               <span className="inline-flex items-center gap-1">
                 <span>Hosts per Replica</span>
                 <Tooltip content="Each replica creates this many Pods." delay={150}>
-                  <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="About hosts per replica">
+                  <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="Each replica creates this many Pods.">
                     <Info className="h-3 w-3" aria-hidden="true" />
                   </span>
                 </Tooltip>

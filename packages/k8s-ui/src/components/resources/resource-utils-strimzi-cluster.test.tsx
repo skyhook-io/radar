@@ -133,7 +133,7 @@ describe('Kafka renderer', () => {
 describe('KafkaNodePool renderer', () => {
   it('shows roles, replicas, storage and resources', () => {
     const html = renderToStaticMarkup(<StrimziKafkaNodePoolRenderer data={pool()} />)
-    for (const t of ['broker', '3 / 3', 'persistent-claim 100Gi (id 0, class fast)', 'persistent-claim 50Gi (id 1, PVC deleted once unused, including after scale-down)', 'Node IDs (3)', '1 / Not set', '4Gi / 8Gi', 'main', 'Accepted', 'reported on the Kafka resource', 'role="img"', 'aria-label="About assigned replicas"']) expect(html).toContain(t)
+    for (const t of ['broker', '3 / 3', 'persistent-claim 100Gi (id 0, class fast)', 'persistent-claim 50Gi (id 1, PVC deleted once unused, including after scale-down)', 'Node IDs (3)', '1 / Not set', '4Gi / 8Gi', 'main', 'Accepted', 'reported on the Kafka resource', 'role="img"', 'aria-label="Node IDs Strimzi assigned to this pool, not the number of running broker Pods."']) expect(html).toContain(t)
     expect(html).not.toContain('Strimzi reported a warning')
     expect(html).not.toContain('not the broker Pods')
   })

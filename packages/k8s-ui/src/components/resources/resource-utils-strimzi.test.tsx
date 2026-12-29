@@ -37,6 +37,15 @@ describe('Strimzi snapshot parity with canonical Issues', () => {
     const configHtml = renderToStaticMarkup(<StrimziConnectorRenderer data={configRejected} />)
     expect(configHtml).toContain('Inspect status.conditions in YAML and operator logs.')
     expect(configHtml).not.toContain('Inspect task traces in YAML')
+    // Connector-only failure with no failed tasks points to connector status & worker logs, never nonexistent task traces.
+    const connectorOnlyFailed = structuredClone(cases[0].resource) as any
+    connectorOnlyFailed.status.connectorStatus = { connector: { state: 'FAILED', worker_id: 'worker:8083' }, tasks: [] }
+    const connectorFailedHtml = renderToStaticMarkup(<StrimziConnectorRenderer data={connectorOnlyFailed} />)
+    expect(connectorFailedHtml).toContain('Inspect connector status in YAML and KafkaConnect worker logs.')
+    expect(connectorFailedHtml).not.toContain('Inspect task traces in YAML')
+    const connectorFailedWithIssues = renderToStaticMarkup(<OperationalIssuesShownContext.Provider value={true}><StrimziConnectorRenderer data={connectorOnlyFailed} /></OperationalIssuesShownContext.Provider>)
+    expect(connectorFailedWithIssues).toContain('Inspect connector status in YAML and KafkaConnect worker logs.')
+    expect(connectorFailedWithIssues).not.toContain('Inspect task traces in YAML')
   })
   it('omits healthy-state epistemic disclaimers and failure pointers on healthy connectors', () => {
     const data = structuredClone(cases[0].resource) as any

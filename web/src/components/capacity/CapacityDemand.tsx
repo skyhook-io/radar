@@ -160,6 +160,19 @@ export function CapacityDemand({
   const clearPoolFilter = () => updateSearchParam("pool", undefined);
   const clearOwnerFilter = () => updateSearchParam("owner", undefined);
   const clearPodFilter = () => updateSearchParam("pod", undefined);
+  const clearPodAndStateFilters = () => {
+    const params = new URLSearchParams(location.search);
+    params.delete("pod");
+    params.delete("state");
+    const next = params.toString();
+    navigate(
+      {
+        pathname: location.pathname,
+        search: next ? `?${next}` : "",
+      },
+      { replace: true },
+    );
+  };
   if (poolFilter && !responseData && isNotFoundError(query.error)) {
     return (
       <ScreenEmptyState
@@ -402,6 +415,7 @@ export function CapacityDemand({
               key={group.id}
               group={group}
               poolFilter={poolFilter}
+              isPlaceholderData={query.isPlaceholderData}
               defaultExpanded={index === 0}
               onOpenPool={onOpenPool}
               onOpenResource={onOpenResource}
@@ -411,8 +425,16 @@ export function CapacityDemand({
       ) : coverageHasObservations(response.coverage.pods) ? (
         podFilter ? (
           <InlineEmpty
-            title="No matching demand found for this pod link"
-            detail="The pod may have been scheduled, replaced, or removed. Its workload may still have other pending pods."
+            title={
+              stateFilter
+                ? `No ${demandStateLabel(stateFilter).toLowerCase()} demand found for this pod link`
+                : "No matching demand found for this pod link"
+            }
+            detail={
+              stateFilter
+                ? "It may be pending in another state, or the pod may have been scheduled, replaced, or removed. Its workload may still have other pending pods."
+                : "The pod may have been scheduled, replaced, or removed. Its workload may still have other pending pods."
+            }
             action={
               <div className="flex flex-wrap items-center justify-center gap-3">
                 {stateFilter && (
@@ -420,7 +442,9 @@ export function CapacityDemand({
                     Clear state filter
                   </LinkButton>
                 )}
-                <LinkButton onClick={clearPodFilter}>Show all demand</LinkButton>
+                <LinkButton onClick={clearPodAndStateFilters}>
+                  Show all demand
+                </LinkButton>
               </div>
             }
           />
@@ -523,12 +547,14 @@ function signatureSummary(signature: CapacitySchedulingSignature): string {
 function DemandGroupCard({
   group,
   poolFilter,
+  isPlaceholderData,
   defaultExpanded,
   onOpenPool,
   onOpenResource,
 }: {
   group: CapacityDemandGroup;
   poolFilter?: string;
+  isPlaceholderData?: boolean;
   defaultExpanded: boolean;
   onOpenPool: (name: string) => void;
   onOpenResource: (resource: SelectedResource) => void;
@@ -537,6 +563,13 @@ function DemandGroupCard({
   const counts = group.poolEvaluationCounts;
   const compatSummary = `${counts.declaredCompatible} compatible · ${counts.incompatible} incompatible · ${counts.unknown} unknown`;
   const verdict = demandGroupVerdict(group);
+  const matchesSelectedPool =
+    Boolean(poolFilter) &&
+    !isPlaceholderData &&
+    group.poolEvaluations.length === 1 &&
+    group.poolEvaluations[0].pool.name === poolFilter;
+  const showVerdict =
+    !isPlaceholderData && verdict != null && (!poolFilter || matchesSelectedPool);
 
   return (
     <article className="overflow-hidden rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
@@ -628,7 +661,7 @@ function DemandGroupCard({
             </WithTooltip>
           </div>
 
-          {verdict && (
+          {showVerdict && verdict && (
             <div className="px-4 pt-2 text-sm">
               <span className="font-medium text-warning-text">
                 {poolFilter

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
   CapacityActivityEpisode,
@@ -2194,6 +2194,84 @@ describe("CapacityView demand", () => {
     );
     expect(singlePoolScoped).toContain("spot cannot take this group");
     expect(singlePoolScoped).not.toContain("No pool can take this group");
+
+    // Stale/mismatched pool evaluation must never be attributed to the selected pool.
+    const mismatchedPool = renderCapacity("/capacity/demand?pool=gpu", (client) =>
+      client.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, "gpu", undefined, undefined],
+        demandResponse({
+          items: [
+            {
+              ...blockedGroup,
+              state: "awaiting_capacity",
+              poolEvaluationCounts: { declaredCompatible: 0, incompatible: 1, unknown: 0 },
+              poolEvaluations: [blockedGroup.poolEvaluations[1]],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(mismatchedPool).not.toContain("gpu cannot take this group");
+    expect(mismatchedPool).not.toContain("No pool can take this group");
+
+    // Switching pools while the next pool's fetch is in flight (placeholderData)
+    // must not attribute the previous pool's failure verdict to the new pool.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(
+      ["capacity", "demand", 25, undefined, undefined, "spot", undefined, undefined],
+      demandResponse({
+        items: [
+          {
+            ...blockedGroup,
+            state: "awaiting_capacity",
+            poolEvaluationCounts: { declaredCompatible: 0, incompatible: 1, unknown: 0 },
+            poolEvaluations: [blockedGroup.poolEvaluations[1]],
+          },
+        ],
+      }),
+    );
+    queryClient.setQueryData(
+      ["capacity", "pools", 100, undefined],
+      poolListResponse(["spot", "gpu"]),
+    );
+    queryClient.setQueryDefaults(
+      ["capacity", "demand", 25, undefined, undefined, "gpu", undefined, undefined],
+      { queryFn: () => new Promise(() => {}) },
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      act(() => {
+        root.render(
+          <MemoryRouter initialEntries={["/capacity/demand?pool=spot"]}>
+            <QueryClientProvider client={queryClient}>
+              <CapacityView onOpenResource={() => {}} />
+            </QueryClientProvider>
+          </MemoryRouter>,
+        );
+      });
+      expect(container.textContent).toContain("spot cannot take this group");
+      const select = container.querySelector("select");
+      expect(select).not.toBeNull();
+      act(() => {
+        const valueSetter = Object.getOwnPropertyDescriptor(
+          HTMLSelectElement.prototype,
+          "value",
+        )?.set;
+        valueSetter?.call(select, "gpu");
+        select!.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(container.textContent).not.toContain("gpu cannot take this group");
+      expect(container.textContent).not.toContain("No pool can take this group");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("celebrates the unfiltered empty state instead of blaming inactive filters", () => {
@@ -2310,9 +2388,67 @@ describe("CapacityView demand", () => {
           { ...demandResponse(), items: [] },
         ),
     );
-    expect(podAndState).toContain("No matching demand found for this pod link");
+    expect(podAndState).toContain("No blocked demand found for this pod link");
+    expect(podAndState).toContain(
+      "It may be pending in another state, or the pod may have been scheduled, replaced, or removed. Its workload may still have other pending pods.",
+    );
     expect(podAndState).toContain("Clear state filter");
     expect(podAndState).toContain("Show all demand");
+
+    // Verify "Show all demand" clears both pod and state params, while "Clear state filter" clears only state.
+    const runPodEmptyAction = (buttonLabel: string) => {
+      let currentSearch = "";
+      function LocationProbe() {
+        currentSearch = useLocation().search;
+        return null;
+      }
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+      });
+      const empty = { ...demandResponse(), items: [] };
+      queryClient.setQueryData(
+        ["capacity", "demand", 25, undefined, "blocked", undefined, undefined, "payments/checkout-abc12"],
+        empty,
+      );
+      queryClient.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, undefined, undefined, "payments/checkout-abc12"],
+        empty,
+      );
+      queryClient.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, undefined, undefined, undefined],
+        empty,
+      );
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      try {
+        act(() => {
+          root.render(
+            <MemoryRouter initialEntries={["/capacity/demand?pod=payments%2Fcheckout-abc12&state=blocked"]}>
+              <QueryClientProvider client={queryClient}>
+                <LocationProbe />
+                <CapacityView onOpenResource={() => {}} />
+              </QueryClientProvider>
+            </MemoryRouter>,
+          );
+        });
+        const button = Array.from(container.querySelectorAll("button")).find(
+          (btn) => btn.textContent?.trim() === buttonLabel,
+        );
+        expect(button).toBeDefined();
+        act(() => {
+          button?.click();
+        });
+        return currentSearch;
+      } finally {
+        act(() => root.unmount());
+        container.remove();
+        vi.unstubAllGlobals();
+      }
+    };
+    expect(runPodEmptyAction("Show all demand")).toBe("");
+    expect(runPodEmptyAction("Clear state filter")).toBe("?pod=payments%2Fcheckout-abc12");
 
     const ownerAndState = renderCapacity(
       "/capacity/demand?owner=payments%2FDeployment%2Fcheckout&state=blocked",

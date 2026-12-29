@@ -57,7 +57,9 @@ describe('RayClusterLogsTab', () => {
     state.query = { data: { ...owned, total: 250, truncated: true } }
     const html = render()
     expect(html).toContain('Showing the 2 least healthy of 250 Pods')
-    expect(html).toContain('Runtime Pods on Overview can narrow to the head or one worker group (each view is capped at 200)')
+    expect(html).toContain('Runtime Pods on Overview can narrow to the head or one worker group (each view is capped at 200).')
+    expect(html).toContain('Open logs from Overview for Pods with available output.')
+    expect(html).not.toContain('with a Logs button on each Pod')
   })
 
   it('falls back to the recorded Pods with the reason when the current list is denied', () => {
@@ -148,6 +150,7 @@ describe('RayClusterLogsTab', () => {
     expect(html).toContain('2 more notes: Pod list not refreshed, Pod list capped')
     expect(html).toContain('Cluster connection changed')
     expect(html).toContain('Showing the 2 least healthy of 250 Pods')
+    expect(html).not.toContain('Open logs from Overview')
     expect(html).not.toContain('with a Logs button on each Pod')
   })
 

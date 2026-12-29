@@ -100,7 +100,7 @@ export function RayClusterLogsTab({
   const capNotice = owned?.truncated
     ? {
         title: 'Pod list capped',
-        message: `Showing the ${owned.pods.length} least healthy of ${owned.total} Pods. Runtime Pods on Overview can narrow to the head or one worker group (each view is capped at 200)${logsDenied ? '.' : ', with a Logs button on each Pod.'}`,
+        message: `Showing the ${owned.pods.length} least healthy of ${owned.total} Pods. Runtime Pods on Overview can narrow to the head or one worker group (each view is capped at 200).${logsDenied ? '' : ' Open logs from Overview for Pods with available output.'}`,
       }
     : undefined
 
