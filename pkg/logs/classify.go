@@ -142,11 +142,11 @@ var (
 	// `failed to start X, because it depends on module Y, which has failed: ...`,
 	// or bare downstream `context canceled` errors with generic lifecycle messages.
 	failedServicesUnstructuredRe = regexp.MustCompile(`(?i)\berror running application(?::\s*|\s+(?:err=)?|\s*-\s*)failed services\s*$`)
-	cascadeDependencyRe          = regexp.MustCompile(`(?is)\bbecause it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed(?::\s*(.*))?`)
+	cascadeDependencyRe          = regexp.MustCompile(`(?is)\bbecause it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed(?::\s*(.*)|[.;!\s]*$)`)
 	cascadeLeadingWrapperRe      = regexp.MustCompile(`(?i)^(?:invalid service state:\s*failed(?:,\s*expected:\s*running)?(?:,\s*failure:)?|(?:starting|stopping)\s+(?:module|service|component)\s+[^:\n]+:|(?:failed to start\s+[^,\n]+,\s*)?because it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed(?::|\s*$))\s*`)
 	cascadeGenericTailRe         = regexp.MustCompile(`(?i)^(?:context cancel(?:ed|led)|failed services|invalid service state:\s*failed(?:,\s*expected:\s*running)?)$`)
 	goStackFileLineRe            = regexp.MustCompile(`^\t\S+:\d+(?:\s+\+0x[0-9a-fA-F]+)?$`)
-	goStackFuncLineRe            = regexp.MustCompile(`^(?:main\.\S+|runtime\.\S+|\S+/\S+\.\S+)$`)
+	goStackFuncLineRe            = regexp.MustCompile(`^[A-Za-z_][\w./*-]*\.\S+$`)
 
 	// Pure generic shutdown banners (rank: fatalBanner — beat generic ERRORs, yield to concrete crashes).
 	genericBannerPrefixRe = regexp.MustCompile(`^(?:(?:\([^)]{1,64}\)|\[[^\]]{1,64}\])\s*)*(?:(?:INFO|WARN|WARNING|ERROR|FATAL|CRITICAL|CRIT|EMERG|PANIC)\b[:\s-]*)?(?:gave up:\s*)?`)
@@ -238,7 +238,11 @@ func classifyLine(p parsedLine, inTrailingWindow bool) lineEvidence {
 				ev.anchor = concreteOSAnchor
 			}
 		}
-		if ev.anchor == "" && p.structured.extraCause != "" {
+		// Only anchor on secondary `extraCause` (reason/detail/displaced err) when
+		// the primary err/msg carry only generic/teardown text, so trailing metadata
+		// like `reason:"Invalid"` never pushes a substantive primary error out of
+		// the 320-rune excerpt window.
+		if ev.anchor == "" && p.structured.extraCause != "" && isPrimaryGenericOrTeardown(p) {
 			ev.anchor = anchorForCascadeTail(p.structured.extraCause)
 		}
 		hasConcreteCause := concreteOSAnchor != "" || ev.dnsSymptom
@@ -723,8 +727,25 @@ func anchorForCascadeTail(tail string) string {
 	return anchor
 }
 
+func isPrimaryGenericOrTeardown(p parsedLine) bool {
+	if p.structured.kind == structuredNone {
+		return false
+	}
+	errGeneric := p.structured.err == "" || isPureTeardownText(p.structured.err) || isGenericAppExitMsg(p.structured.err)
+	msgGeneric := p.structured.msg == "" || isPureTeardownText(p.structured.msg) || isGenericAppExitMsg(p.structured.msg)
+	return errGeneric && msgGeneric
+}
+
 func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bool) (wrapper bool, cascadeCause bool, cascadeAnchor string) {
-	if p.structured.kind != structuredNone && hasExtraStructuredCause(p) {
+	// Detect dependency cascades before the generic extra-cause guard so a
+	// downstream cascade carrying `reason="context canceled"` still demotes,
+	// while unparsed objects / substantive stderr / non-graceful signals stay
+	// protected as rankError.
+	hardExtraCause := p.structured.kind != structuredNone &&
+		(p.structured.hasUnparsedErr ||
+			(p.structured.stack != "" && !isGoStackLinesOnly(p.structured.stack)) ||
+			(p.structured.signal != "" && !isGracefulSignalToken(p.structured.signal)))
+	if hardExtraCause {
 		return false, false, ""
 	}
 	for idx, f := range fields {
@@ -744,8 +765,8 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 				if hasSubstantiveTail {
 					anchor = anchorForCascadeTail(tail)
 				} else {
-					// If the cascade sentence lives in `msg` while `err` holds a
-					// substantive detail, keep that detail as the cascade cause.
+					// If the cascade sentence lives in `msg` while `err` or `extraCause`
+					// holds a substantive detail, keep that detail as the cascade cause.
 					for j, other := range fields {
 						if j == idx || other.role == fieldStack || other.role == fieldMsg {
 							continue
@@ -757,10 +778,20 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 							break
 						}
 					}
+					if !hasSubstantiveTail && p.structured.extraCause != "" {
+						extraTail := normalizeCascadeTail(p.structured.extraCause)
+						if extraTail != "" && !cascadeGenericTailRe.MatchString(extraTail) && !isFailedServicesStackOnly(p.structured.extraCause) {
+							hasSubstantiveTail = true
+							anchor = anchorForCascadeTail(extraTail)
+						}
+					}
 				}
 				return true, hasConcreteCause || hasSubstantiveTail, anchor
 			}
 		}
+	}
+	if p.structured.kind != structuredNone && hasExtraStructuredCause(p) {
+		return false, false, ""
 	}
 	if hasConcreteCause {
 		return false, false, ""
@@ -768,6 +799,10 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 	if p.structured.kind != structuredNone {
 		fullErr := strings.TrimSpace(p.structured.err)
 		if isFailedServicesStackOnly(fullErr) && isGenericAppExitMsg(p.structured.msg) {
+			return true, false, ""
+		}
+		if fullErr == "" && containsASCIIFold(p.structured.msg, "failed services") &&
+			failedServicesUnstructuredRe.MatchString(strings.TrimSpace(stripDedupSuffix(p.structured.msg))) {
 			return true, false, ""
 		}
 		normErr := normalizeCascadeTail(fullErr)

@@ -1085,6 +1085,49 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 				t.Fatalf("substantive error/failure banner was wrongly demoted below WARN: %q", got.CrashLine)
 			}
 		}
+
+		// Substantive primary error must not be pushed out of the excerpt by a trailing short `reason`.
+		rawPrimaryOverReason := `{"error":"admission webhook denied pod: missing required securityContext field ` + strings.Repeat("details ", 45) + `","level":"error","msg":"reconcile failed","reason":"Invalid"}`
+		gotPrimary := AnalyzeLogs(rawPrimaryOverReason)
+		if excerpt := CrashExcerptWithAnchor(gotPrimary.CrashLine, gotPrimary.CrashAnchor, 180); !strings.Contains(excerpt, "admission webhook denied pod") {
+			t.Fatalf("trailing reason metadata pushed primary error out of excerpt: %q (anchor=%q)", excerpt, gotPrimary.CrashAnchor)
+		}
+
+		// Logfmt displaced error, stacktrace+stderr, alias+cause fatal, cascade+reason:context-canceled,
+		// and prose "which has failed validation" all behave accurately.
+		rawLogfmtDisplaced := `level=error msg="received SIGTERM" err="dial tcp 10.0.0.1:5432: connect: connection refused" error="exiting"`
+		if got := AnalyzeLogs(rawLogfmtDisplaced); !strings.Contains(got.CrashAnchor, "connection refused") {
+			t.Fatalf("logfmt higher-priority error dropped displaced err anchor: anchor=%q", got.CrashAnchor)
+		}
+
+		rawStackAndStderr := strings.Join([]string{
+			`level=warn msg="earlier warning"`,
+			`{"level":"error","msg":"received SIGTERM","stacktrace":"sync.(*Once).doSlow\n\t/usr/local/go/src/sync/once.go:74","stderr":"failed to flush WAL: corrupt checksum"}`,
+		}, "\n")
+		if got := AnalyzeLogs(rawStackAndStderr); !strings.Contains(got.CrashLine, "corrupt checksum") {
+			t.Fatalf("stacktrace shadowed stderr and allowed demotion: %q", got.CrashLine)
+		}
+
+		rawAliasAndCauseFatal := `{"level":"error","error.message":"startup aborted","cause":"RuntimeError: NCCL timeout"}`
+		if got := AnalyzeLogs(rawAliasAndCauseFatal); got.CrashLineKind != CrashLineFatalPattern {
+			t.Fatalf("error.message shadowed fatal cause: [%s] %q", got.CrashLineKind, got.CrashLine)
+		}
+
+		rawCascadeWithCancelReason := strings.Join([]string{
+			`level=error msg="object storage connection refused"`,
+			`level=error msg="failed to start ring, because it depends on module sanity-check, which has failed" reason="context canceled"`,
+		}, "\n")
+		if got := AnalyzeLogs(rawCascadeWithCancelReason); !strings.Contains(got.CrashLine, "object storage") {
+			t.Fatalf("cascade with reason=context canceled bypassed demotion: %q", got.CrashLine)
+		}
+
+		rawProseFailedValidation := strings.Join([]string{
+			`level=error msg="earlier non-fatal cache miss"`,
+			`ERROR: cannot validate manifest because it depends on component schema, which has failed validation (missing spec.template)`,
+		}, "\n")
+		if got := AnalyzeLogs(rawProseFailedValidation); !strings.Contains(got.CrashLine, "missing spec.template") {
+			t.Fatalf("unanchored cascade regex demoted prose validation error: %q", got.CrashLine)
+		}
 	})
 }
 

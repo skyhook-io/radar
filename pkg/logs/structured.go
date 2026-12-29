@@ -40,12 +40,26 @@ type structuredRecord struct {
 
 	msg            string
 	err            string
+	extraErr       string // secondary error / cause / shadowed stderr text inspected for fatal/DNS/OS signals
 	stack          string
 	signal         string
-	extraCause     string // decoded text from secondary error / reason / detail for excerpt anchoring
+	extraCause     string // decoded text from secondary error / reason / detail for fallback excerpt anchoring
 	hasRawErr      bool   // non-empty error/err/exception field present (even if non-string JSON)
 	hasUnparsedErr bool   // non-empty error key whose value could not be decoded as text (e.g. JSON object)
 	hasExtraCause  bool   // additional non-empty cause/reason/detail or secondary error field present
+}
+
+func (r *structuredRecord) recordExtraErr(text string) {
+	r.hasExtraCause = true
+	if text == "" || text == r.err || text == r.extraErr {
+		return
+	}
+	if r.extraErr == "" {
+		r.extraErr = text
+	}
+	if r.extraCause == "" {
+		r.extraCause = text
+	}
 }
 
 // parsedLine is the immutable Stage 1 representation of a single redacted log line.
@@ -159,12 +173,15 @@ func (p parsedLine) fieldsForInspection() []textField {
 		}
 		return []textField{{role: fieldConsole, text: p.body}}
 	}
-	fields := make([]textField, 0, 3)
+	fields := make([]textField, 0, 4)
 	if p.structured.stack != "" {
 		fields = append(fields, textField{role: fieldStack, text: p.structured.stack})
 	}
 	if p.structured.err != "" {
 		fields = append(fields, textField{role: fieldErr, text: p.structured.err})
+	}
+	if p.structured.extraErr != "" {
+		fields = append(fields, textField{role: fieldErr, text: p.structured.extraErr})
 	}
 	if p.structured.msg != "" {
 		fields = append(fields, textField{role: fieldMsg, text: p.structured.msg})
@@ -274,20 +291,14 @@ func extractJSONRecord(obj map[string]json.RawMessage, detected detectedLogLevel
 		if rec.err == "" {
 			rec.err = errAliasCandidate
 		} else if errAliasCandidate != rec.err {
-			rec.hasExtraCause = true
-			if rec.extraCause == "" {
-				rec.extraCause = errAliasCandidate
-			}
+			rec.recordExtraErr(errAliasCandidate)
 		}
 	}
 	if causeCandidate != "" {
 		if rec.err == "" && effLevel == logLevelError {
 			rec.err = causeCandidate
 		} else if causeCandidate != rec.err {
-			rec.hasExtraCause = true
-			if rec.extraCause == "" {
-				rec.extraCause = causeCandidate
-			}
+			rec.recordExtraErr(causeCandidate)
 		}
 	}
 	return rec
@@ -427,10 +438,7 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 			if rec.err == "" {
 				rec.err = text
 			} else if text != rec.err {
-				rec.hasExtraCause = true
-				if rec.extraCause == "" {
-					rec.extraCause = text
-				}
+				rec.recordExtraErr(text)
 			}
 		} else {
 			rec.hasUnparsedErr = true
@@ -450,10 +458,7 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 			if *errAliasCandidate == "" {
 				*errAliasCandidate = text
 			} else if text != *errAliasCandidate {
-				rec.hasExtraCause = true
-				if rec.extraCause == "" {
-					rec.extraCause = text
-				}
+				rec.recordExtraErr(text)
 			}
 		} else {
 			rec.hasUnparsedErr = true
@@ -470,10 +475,7 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 			if *causeCandidate == "" {
 				*causeCandidate = causeText
 			} else if causeText != *causeCandidate {
-				rec.hasExtraCause = true
-				if rec.extraCause == "" {
-					rec.extraCause = causeText
-				}
+				rec.recordExtraErr(causeText)
 			}
 		}
 	}
@@ -497,6 +499,11 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 				break
 			}
 		}
+	}
+	// Preserve subprocess `stderr` even when a higher-priority Go `stacktrace`
+	// already populated `rec.stack`, so zap stacktrace fields never hide stderr.
+	if stderrText := decodeJSONText(obj["stderr"]); stderrText != "" && !isEmptyErrorSentinel(stderrText) && stderrText != rec.stack {
+		rec.recordExtraErr(stderrText)
 	}
 	if rec.signal == "" {
 		for _, k := range diagSignalKeys {
@@ -676,16 +683,16 @@ func extractLogfmtRecord(body string, detected detectedLogLevel) structuredRecor
 			msgPrio = p
 		} else if p := keyPriority(lowKey, diagErrKeys); p >= 0 {
 			if !isEmptyErrorSentinel(val) {
-				if rec.err != "" && rec.err != val {
-					rec.hasExtraCause = true
-					if rec.extraCause == "" {
-						rec.extraCause = val
-					}
-				}
+				rec.hasRawErr = true
 				if p < errPrio {
+					prev := rec.err
 					rec.err = val
-					rec.hasRawErr = true
 					errPrio = p
+					if prev != "" && prev != val {
+						rec.recordExtraErr(prev)
+					}
+				} else if val != rec.err {
+					rec.recordExtraErr(val)
 				}
 			}
 		} else if keyPriority(lowKey, diagErrAliasKeys) >= 0 {
@@ -694,19 +701,26 @@ func extractLogfmtRecord(body string, detected detectedLogLevel) structuredRecor
 				if rec.err == "" {
 					rec.err = val
 				} else if rec.err != val {
-					rec.hasExtraCause = true
-					if rec.extraCause == "" {
-						rec.extraCause = val
-					}
+					rec.recordExtraErr(val)
 				}
 			}
-		} else if p := keyPriority(lowKey, diagStackKeys); p >= 0 && p < stackPrio && val != "" {
-			rec.stack = val
-			stackPrio = p
+		} else if p := keyPriority(lowKey, diagStackKeys); p >= 0 && val != "" {
+			if p < stackPrio {
+				prev := rec.stack
+				rec.stack = val
+				stackPrio = p
+				if lowKey != "stderr" && prev != "" && prev != val && !isEmptyErrorSentinel(prev) {
+					rec.recordExtraErr(prev)
+				}
+			} else if lowKey == "stderr" && !isEmptyErrorSentinel(val) && val != rec.stack {
+				rec.recordExtraErr(val)
+			}
 		} else if p := keyPriority(lowKey, diagSignalKeys); p >= 0 && p < sigPrio && val != "" {
 			rec.signal = val
 			sigPrio = p
-		} else if (lowKey == "reason" || lowKey == "cause" || lowKey == "detail") && val != "" && !isEmptyErrorSentinel(val) {
+		} else if lowKey == "cause" && val != "" && !isEmptyErrorSentinel(val) {
+			rec.recordExtraErr(val)
+		} else if (lowKey == "reason" || lowKey == "detail") && val != "" && !isEmptyErrorSentinel(val) {
 			rec.hasExtraCause = true
 			if rec.extraCause == "" {
 				rec.extraCause = val
