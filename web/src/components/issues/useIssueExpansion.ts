@@ -38,6 +38,20 @@ export interface IssueCrashTarget {
   fingerprint: string;
 }
 
+function issueCrashPodName(issue: Issue): string {
+  if (issue.kind === "Pod") return issue.name;
+  if (issue.representative_pod) return issue.representative_pod;
+  if (
+    !issue.members_truncated &&
+    issue.members?.length === 1 &&
+    issue.members[0].kind === "Pod" &&
+    (!issue.members[0].namespace || issue.members[0].namespace === issue.namespace)
+  ) {
+    return issue.members[0].name;
+  }
+  return "";
+}
+
 /**
  * Resolves an unambiguous Pod target for crash-log evidence on an expanded
  * crashloop issue. Never guesses `members[0]` on a multi-pod rollup without
@@ -48,19 +62,7 @@ export function resolveIssueCrashTarget(issue: Issue | null): IssueCrashTarget |
   if (issue.category !== "crashloop" || issue.last_terminated_reason === "OOMKilled") {
     return null;
   }
-  let podName: string | undefined;
-  if (issue.kind === "Pod") {
-    podName = issue.name;
-  } else if (issue.representative_pod) {
-    podName = issue.representative_pod;
-  } else if (
-    !issue.members_truncated &&
-    issue.members?.length === 1 &&
-    issue.members[0].kind === "Pod" &&
-    (!issue.members[0].namespace || issue.members[0].namespace === issue.namespace)
-  ) {
-    podName = issue.members[0].name;
-  }
+  const podName = issueCrashPodName(issue);
   if (!podName) return null;
 
   const preferredContainer = issue.restart_loop?.container || undefined;
@@ -222,18 +224,75 @@ export interface UseIssueExpansionOptions {
   disableCrashEvidence?: boolean;
 }
 
-function correlationMatchesOpenIssue(fresh: Issue, open: Issue): boolean {
-  const sameRep = (fresh.representative_pod ?? "") === (open.representative_pod ?? "");
-  const sameSoleMember =
-    fresh.members?.length === 1 && open.members?.length === 1
-      ? fresh.members[0].name === open.members[0].name
-      : true;
+function hasCorrelationData(issue: Issue): boolean {
+  return Boolean(issue.correlation || issue.correlated_changes || issue.no_recent_changes);
+}
+
+function parseTimestampMs(ts: string | undefined): number | null {
+  if (!ts) return null;
+  const ms = Date.parse(ts);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Returns true only when the cached correlation copy `fresh` is behind live
+ * `openIssue`. A live correlation response that is newer than the 30s-polled
+ * list row (e.g. a crash-looping pod ticked a restart before the user clicked
+ * to expand) returns false so it is adopted directly without blanking Recent
+ * Changes or firing a redundant refetch.
+ */
+function isCorrelationBehindOpenIssue(fresh: Issue, open: Issue): boolean {
+  const samePod = issueCrashPodName(fresh) === issueCrashPodName(open);
+  const sameCategory = fresh.category === open.category;
   const sameContainer = (fresh.restart_loop?.container ?? "") === (open.restart_loop?.container ?? "");
-  const sameFinish = (fresh.restart_loop?.last_finished_at ?? "") === (open.restart_loop?.last_finished_at ?? "");
-  const sameRestart =
-    (fresh.restart_loop?.restart_count ?? fresh.restart_count ?? 0) ===
-    (open.restart_loop?.restart_count ?? open.restart_count ?? 0);
-  return sameRep && sameSoleMember && sameContainer && sameFinish && sameRestart;
+  const sameReason = (fresh.last_terminated_reason ?? "") === (open.last_terminated_reason ?? "");
+  const freshFinish = parseTimestampMs(fresh.restart_loop?.last_finished_at);
+  const openFinish = parseTimestampMs(open.restart_loop?.last_finished_at);
+  const freshRestart = fresh.restart_loop?.restart_count ?? fresh.restart_count ?? 0;
+  const openRestart = open.restart_loop?.restart_count ?? open.restart_count ?? 0;
+
+  if (samePod && sameCategory && sameContainer && sameReason) {
+    if (freshFinish !== null && openFinish !== null) {
+      if (openFinish !== freshFinish) return openFinish > freshFinish;
+      return openRestart > freshRestart;
+    }
+    if (openFinish !== null && freshFinish === null) return true;
+    if (freshFinish !== null && openFinish === null) return false;
+    return openRestart > freshRestart;
+  }
+
+  // Pod, category, container, or termination reason diverged: compare server
+  // observation time first (LastSeen / correlation.window_to are stamped at
+  // server compose time), then fall back to last_finished_at.
+  const freshObserved = parseTimestampMs(fresh.correlation?.window_to) ?? parseTimestampMs(fresh.last_seen);
+  const openObserved = parseTimestampMs(open.last_seen);
+  if (freshObserved !== null && openObserved !== null && freshObserved !== openObserved) {
+    return openObserved > freshObserved;
+  }
+  if (freshFinish !== null && openFinish !== null && freshFinish !== openFinish) {
+    return openFinish > freshFinish;
+  }
+  return true;
+}
+
+/**
+ * Overlays occurrence-scoped correlation fields from a slightly stale
+ * correlation response onto live `openIssue`, keeping pod/restart/diagnosis
+ * aligned with live crash evidence without erasing the Recent Changes section
+ * or its refresh-failed banner.
+ */
+function mergeCorrelationOntoLiveIssue(open: Issue, fresh: Issue): Issue {
+  return {
+    ...open,
+    correlation: fresh.correlation,
+    correlated_changes: fresh.correlated_changes,
+    no_recent_changes: fresh.no_recent_changes,
+    correlated_changes_incomplete: fresh.correlated_changes_incomplete,
+    correlated_changes_more_not_shown: fresh.correlated_changes_more_not_shown,
+    ...(fresh.issue_timing !== undefined ? { issue_timing: fresh.issue_timing } : {}),
+    ...(fresh.issue_timing_basis !== undefined ? { issue_timing_basis: fresh.issue_timing_basis } : {}),
+    ...(fresh.timing_summary !== undefined ? { timing_summary: fresh.timing_summary } : {}),
+  };
 }
 
 /**
@@ -249,19 +308,14 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
   const { data, error, isFetching, refetch, dataUpdatedAt } = query;
 
   // Align crash-evidence target with the freshest copy of the open issue:
-  // adopt the 60s-cached correlation copy only when it agrees with live
-  // `openIssue`'s pod & crash identity (so a newer crash or replaced Pod in
-  // `/api/issues` is never masked by a stale correlation snapshot).
+  // adopt a live correlation copy that is equal to or newer than `openIssue`,
+  // and fall back to live `openIssue` only when cached correlation is behind.
   const freshIssueForTarget = useMemo(() => {
     if (!openIssue) return null;
     if (data?.correlation_status === "not_found") return null;
     const fresh = data?.issues?.find((candidate) => candidate.id === openIssue.id);
     if (data && !fresh && !data.correlation_status) return null;
-    if (
-      fresh &&
-      (fresh.correlation || fresh.correlated_changes || fresh.no_recent_changes) &&
-      correlationMatchesOpenIssue(fresh, openIssue)
-    ) {
+    if (fresh && hasCorrelationData(fresh) && !isCorrelationBehindOpenIssue(fresh, openIssue)) {
       return fresh;
     }
     return openIssue;
@@ -377,23 +431,34 @@ export function useIssueExpansion(onNotFound?: () => void, options?: UseIssueExp
   const expansion = useMemo(() => {
     if (!openIssue) return undefined;
     const base = issueExpansionFromQuery(openIssue, { data, error, isFetching, dataUpdatedAt, refetch });
-    // Keep diagnosis and crash excerpt on the same crash identity: if the
-    // 60s-cached correlation copy predates a newer pod/crash on `openIssue`,
-    // omit the stale `issue` override so the row renders live `openIssue`.
+    // Keep diagnosis and crash excerpt on the same crash identity: when the
+    // 60s-cached correlation copy is behind live `openIssue`, overlay its
+    // occurrence-scoped correlation fields onto `openIssue` instead of dropping
+    // `base.issue` (which would blank out Recent Changes and `refreshFailed`).
     const alignedBase =
-      base.issue && !correlationMatchesOpenIssue(base.issue, openIssue)
-        ? { ...base, issue: undefined }
+      base.issue && isCorrelationBehindOpenIssue(base.issue, openIssue)
+        ? { ...base, issue: mergeCorrelationOntoLiveIssue(openIssue, base.issue) }
         : base;
     return crashEvidence ? { ...alignedBase, crashEvidence } : alignedBase;
   }, [openIssue, data, error, isFetching, dataUpdatedAt, refetch, crashEvidence]);
 
   // Trigger one correlation refresh when the live row's crash identity moves
-  // past the cached correlation copy so both converge without waiting 60s.
+  // ahead of the cached correlation copy so both converge without waiting 60s.
   const staleCorrelationKey = useMemo(() => {
     if (!openIssue || !data?.issues) return null;
     const fresh = data.issues.find((candidate) => candidate.id === openIssue.id);
-    if (!fresh || correlationMatchesOpenIssue(fresh, openIssue)) return null;
-    return `${openIssue.id}|${openIssue.representative_pod ?? ""}|${openIssue.restart_loop?.last_finished_at ?? ""}|${openIssue.restart_loop?.restart_count ?? openIssue.restart_count ?? ""}`;
+    if (!fresh || !hasCorrelationData(fresh) || !isCorrelationBehindOpenIssue(fresh, openIssue)) {
+      return null;
+    }
+    return [
+      openIssue.id,
+      issueCrashPodName(openIssue),
+      openIssue.category,
+      openIssue.last_terminated_reason ?? "",
+      openIssue.restart_loop?.container ?? "",
+      openIssue.restart_loop?.last_finished_at ?? "",
+      openIssue.restart_loop?.restart_count ?? openIssue.restart_count ?? "",
+    ].join("|");
   }, [openIssue, data]);
   const lastRefetchedCorrelationRef = useRef<string | null>(null);
   useEffect(() => {

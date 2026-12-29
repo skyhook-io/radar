@@ -476,8 +476,10 @@ describe('useIssueExpansion crash evidence', () => {
     expect(captured.expansion?.crashEvidence?.status).toBe('error')
   })
 
-  it('reactively hides a second mounted surface with a different fingerprint when 403 arrives', async () => {
+  it('reactively hides a second mounted surface on 403 without a refetch storm and recovers cleanly on 200', async () => {
     let deny = false
+    let crashFetches = 0
+    let version = 1
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
       const url = new URL(input, 'http://localhost')
       if (url.pathname.endsWith('/capabilities')) {
@@ -488,6 +490,7 @@ describe('useIssueExpansion crash evidence', () => {
         }), { status: 200, headers: { 'Content-Type': 'application/json' } })
       }
       if (url.pathname.endsWith('/crash-evidence')) {
+        crashFetches++
         if (deny) {
           return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } })
         }
@@ -502,7 +505,7 @@ describe('useIssueExpansion crash evidence', () => {
             restartCount: 6,
             finishedAt: '2026-12-29T10:00:00Z',
             status: 'ok',
-            logLine: 'RuntimeError: shared pod secret-checked log',
+            logLine: `RuntimeError: shared pod log v${version}`,
             logLineSelection: 'fatal_pattern',
           }],
         }), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -538,12 +541,291 @@ describe('useIssueExpansion crash evidence', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(100) })
     expect(surfaceAData).toBeDefined()
     expect(surfaceBData).toBeDefined()
+    expect(crashFetches).toBe(2)
 
-    // Trigger 403 on surface A only — surface B (different fingerprint) must reactively clear.
+    // Trigger 403 on surface A only — surface B (different fingerprint) must
+    // reactively clear without triggering any ping-pong refetch on B or A.
     deny = true
     await act(async () => { void refetchA() })
-    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
     expect(surfaceAData).toBeUndefined()
     expect(surfaceBData).toBeUndefined()
+    expect(crashFetches).toBe(3)
+
+    // When access is restored and surface A succeeds with 200, surface B
+    // invalidates and fetches fresh v2 data without flashing pre-denial v1.
+    deny = false
+    version = 2
+    await act(async () => { void refetchA() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(surfaceAData).toMatchObject({ evidence: [{ logLine: 'RuntimeError: shared pod log v2' }] })
+    expect(surfaceBData).toMatchObject({ evidence: [{ logLine: 'RuntimeError: shared pod log v2' }] })
+    expect(crashFetches).toBe(5)
+  })
+
+  it('scopes denial versions per Pod so an unrelated Pod 403 does not block recovery', async () => {
+    let podXDenied = true
+    let resolvePodXRecovery: ((res: Response) => void) | null = null
+    let holdPodX = false
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input, 'http://localhost')
+      if (url.pathname.endsWith('/capabilities')) {
+        return new Response(JSON.stringify({
+          version: 'v1.30.0',
+          logs: true,
+          features: { resourceIssues: true, issueCorrelation: true, podCrashEvidence: true },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.pathname === '/api/pods/ml/pod-x/crash-evidence') {
+        if (podXDenied) {
+          return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (holdPodX) {
+          return await new Promise<Response>((resolve) => { resolvePodXRecovery = resolve })
+        }
+      }
+      if (url.pathname === '/api/pods/ml/pod-y/crash-evidence') {
+        return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    let podXData: unknown
+    let refetchX!: () => Promise<unknown>
+    let refetchY!: () => Promise<unknown>
+    function TwoPodProbe() {
+      const x = usePodCrashEvidence('ml', 'pod-x', 'fp-x', true)
+      const y = usePodCrashEvidence('ml', 'pod-y', 'fp-y', true)
+      podXData = x.data
+      refetchX = x.refetch
+      refetchY = y.refetch
+      return null
+    }
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
+    clients.push(client)
+    const root = createRoot(document.createElement('div'))
+    roots.push(root)
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <CapabilitiesProvider>
+            <TwoPodProbe />
+          </CapabilitiesProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(podXData).toBeUndefined()
+
+    // Start Pod X recovery fetch, let unrelated Pod Y fail 403 while X is in flight.
+    podXDenied = false
+    holdPodX = true
+    await act(async () => { void refetchX() })
+    await act(async () => { void refetchY() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+
+    // Complete Pod X authorized 200 — must clear Pod X's denial despite Pod Y's 403.
+    await act(async () => {
+      resolvePodXRecovery?.(new Response(JSON.stringify({
+        podName: 'pod-x',
+        namespace: 'ml',
+        podUID: 'uid-x',
+        containers: ['app'],
+        evidence: [{
+          container: 'app',
+          logSource: 'previous',
+          restartCount: 2,
+          status: 'ok',
+          logLine: 'RuntimeError: pod-x recovered',
+          logLineSelection: 'fatal_pattern',
+        }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(podXData).toMatchObject({ evidence: [{ logLine: 'RuntimeError: pod-x recovered' }] })
+  })
+
+  it('adopts a newer live correlation snapshot without hiding Recent Changes or crash evidence', async () => {
+    const newerIssue: Issue = {
+      ...workloadCrashIssue,
+      restart_count: 7,
+      last_seen: '2026-12-29T10:00:20Z',
+      restart_loop: {
+        ...workloadCrashIssue.restart_loop!,
+        restart_count: 7,
+        last_finished_at: '2026-12-29T10:00:15Z',
+      },
+      correlated_changes: [],
+      no_recent_changes: { window_seconds: 3600 },
+    }
+    let correlationCalls = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input, 'http://localhost')
+      if (url.pathname.endsWith('/capabilities')) {
+        return new Response(JSON.stringify({
+          version: 'v1.30.0',
+          logs: true,
+          features: { resourceIssues: true, issueCorrelation: true, podCrashEvidence: true },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.pathname.includes('/issues/resource/')) {
+        correlationCalls++
+        return new Response(JSON.stringify({ issues: [newerIssue], coverage: 'ok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.pathname.endsWith('/crash-evidence')) {
+        return new Response(JSON.stringify({
+          podName: 'vllm-zz-rep',
+          namespace: 'ml',
+          podUID: 'uid-rep',
+          containers: ['vllm'],
+          evidence: [{
+            container: 'vllm',
+            logSource: 'previous',
+            restartCount: 7,
+            finishedAt: '2026-12-29T10:00:15Z',
+            status: 'ok',
+            logLine: 'RuntimeError: live restart 7 error',
+            logLineSelection: 'fatal_pattern',
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
+    clients.push(client)
+    const root = createRoot(document.createElement('div'))
+    roots.push(root)
+    const captured: Captured = {}
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <CapabilitiesProvider>
+            <DockProvider>
+              <Probe issue={workloadCrashIssue} onRender={(next) => Object.assign(captured, next)} />
+            </DockProvider>
+          </CapabilitiesProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    await act(async () => { captured.open!(workloadCrashIssue) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+
+    // Live correlation (restart 7) is newer than the 30s-cached list row (restart 6):
+    // must keep Recent Changes, match live restart 7 evidence, and NOT double-fetch correlation.
+    expect(correlationCalls).toBe(1)
+    expect(captured.expansion?.issue?.no_recent_changes).toEqual({ window_seconds: 3600 })
+    expect(captured.expansion?.issue?.restart_loop?.restart_count).toBe(7)
+    expect(captured.expansion?.crashEvidence).toMatchObject({
+      status: 'ok',
+      entry: { restartCount: 7, logLine: 'RuntimeError: live restart 7 error' },
+    })
+  })
+
+  it('preserves Recent Changes when live openIssue advances ahead of cached correlation', async () => {
+    const advancedOpenIssue: Issue = {
+      ...workloadCrashIssue,
+      restart_count: 7,
+      last_seen: '2026-12-29T10:00:35Z',
+      restart_loop: {
+        ...workloadCrashIssue.restart_loop!,
+        restart_count: 7,
+        last_finished_at: '2026-12-29T10:00:30Z',
+      },
+    }
+    let correlationCalls = 0
+    let failCorrelationRefresh = false
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input, 'http://localhost')
+      if (url.pathname.endsWith('/capabilities')) {
+        return new Response(JSON.stringify({
+          version: 'v1.30.0',
+          logs: true,
+          features: { resourceIssues: true, issueCorrelation: true, podCrashEvidence: true },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.pathname.includes('/issues/resource/')) {
+        correlationCalls++
+        if (failCorrelationRefresh) {
+          return new Response(JSON.stringify({ error: 'temporary' }), { status: 503, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          issues: [{
+            ...workloadCrashIssue,
+            correlated_changes: [],
+            no_recent_changes: { window_seconds: 3600 },
+          }],
+          coverage: 'ok',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.pathname.endsWith('/crash-evidence')) {
+        return new Response(JSON.stringify({
+          podName: 'vllm-zz-rep',
+          namespace: 'ml',
+          podUID: 'uid-rep',
+          containers: ['vllm'],
+          evidence: [{
+            container: 'vllm',
+            logSource: 'previous',
+            restartCount: 7,
+            finishedAt: '2026-12-29T10:00:30Z',
+            status: 'ok',
+            logLine: 'RuntimeError: live restart 7 after list poll',
+            logLineSelection: 'fatal_pattern',
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
+    clients.push(client)
+    const root = createRoot(document.createElement('div'))
+    roots.push(root)
+    const captured: Captured = {}
+    const renderWith = (issue: Issue) =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <CapabilitiesProvider>
+            <DockProvider>
+              <Probe issue={issue} onRender={(next) => Object.assign(captured, next)} />
+            </DockProvider>
+          </CapabilitiesProvider>
+        </QueryClientProvider>,
+      )
+
+    await act(async () => { renderWith(workloadCrashIssue) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    await act(async () => { captured.open!(workloadCrashIssue) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(correlationCalls).toBe(1)
+
+    // List poll advances openIssue to restart 7 while correlation refresh fails
+    // with 503 (1 triggered refetch + 1 automatic shouldRetryRadarQuery retry):
+    // Recent Changes (no_recent_changes + refreshFailed) must remain visible
+    // alongside live restart 7 diagnosis and crash evidence, with no retry loop.
+    failCorrelationRefresh = true
+    await act(async () => {
+      renderWith(advancedOpenIssue)
+      captured.open!(advancedOpenIssue)
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+
+    expect(correlationCalls).toBe(3)
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(correlationCalls).toBe(3)
+    expect(captured.expansion?.issue?.no_recent_changes).toEqual({ window_seconds: 3600 })
+    expect(captured.expansion?.issue?.restart_loop?.restart_count).toBe(7)
+    expect(captured.expansion?.refreshFailed).toBeDefined()
+    expect(captured.expansion?.crashEvidence).toMatchObject({
+      status: 'ok',
+      entry: { restartCount: 7, logLine: 'RuntimeError: live restart 7 after list poll' },
+    })
   })
 })
