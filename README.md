@@ -385,8 +385,10 @@ See which resource changes happened just before a warning or failure. Open any c
 </p>
 
 - Filter by event type (all or warnings only)
-- Resource change diffs showing what changed (replicas, images, etc.)
+- Resource change diffs showing what changed (replicas, images, ConfigMap keys, etc.)
 - Real-time updates as new events occur
+
+Radar filters frequent controller updates. For ConfigMaps, names ending in `-lock` or `-lease` still count as coordination records. A name like `db-lock-timeout` no longer hides a configuration edit.
 
 ### Helm
 

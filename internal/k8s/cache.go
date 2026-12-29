@@ -617,6 +617,12 @@ func (conn *Connection) configureTypedCallbacks(cfg *k8score.CacheConfig, observ
 		return
 	}
 	cfg.ComputeDiff = state.computeDiff
+	cfg.IsNoisyUpdate = func(change ResourceChange) bool {
+		// Legacy lock renewals change only an annotation. Keep them off the
+		// topology queue even when the lock name has a generated suffix.
+		return change.Kind == "ConfigMap" && change.Diff == nil &&
+			(strings.Contains(change.Name, "-lock") || strings.Contains(change.Name, "-lease"))
+	}
 	cfg.SyncProgress = func(synced, total int, minimalReady bool) {
 		state.whileOpen(func() { emitSyncProgress(synced, total, minimalReady) })
 	}
@@ -992,8 +998,13 @@ func isNoisyResource(kind, name, op string) bool {
 	}
 
 	if kind == "ConfigMap" {
+		// Match the timeline preset's suffixes. A name like db-lock-timeout
+		// alone is no reason to discard a data change.
+		if strings.HasSuffix(name, "-lock") || strings.HasSuffix(name, "-lease") {
+			return true
+		}
 		noisyPatterns := []string{
-			"-lock", "-lease", "-leader-election", "-heartbeat",
+			"-leader-election", "-heartbeat",
 			"cluster-kubestore", "cluster-autoscaler-status",
 			"datadog-token", "datadog-operator-lock", "datadog-leader-election",
 			"kube-root-ca.certs",
