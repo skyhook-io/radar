@@ -57,3 +57,29 @@ func TestJSONLogLinesFiltered(t *testing.T) {
 		}
 	}
 }
+
+func TestPasswordOnTheNextLineIsHidden(t *testing.T) {
+	for _, log := range []string{
+		"starting\npassword:\nhunter2\nready",
+		"starting\nERROR login failed\npassword:\nhunter2\nERROR giving up\nready",
+	} {
+		for _, timestamp := range []string{"", "2026-01-01T00:00:00.123456789Z "} {
+			raw := timestamp + strings.ReplaceAll(log, "\n", "\n"+timestamp) + "\n"
+			for _, pattern := range []string{"", "."} {
+				got, err := FilterLogsByPattern(raw, pattern)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if all := strings.Join(got.Lines, "\n"); strings.Contains(all, "hunter2") {
+					t.Errorf("pattern %q: %q", pattern, all)
+				}
+				if pattern == "." && (got.MatchedLines != strings.Count(raw, "\n") || got.Lines[0] != timestamp+"starting" || got.Lines[len(got.Lines)-1] != timestamp+"ready") {
+					t.Errorf("the lines around it changed: %+v", got)
+				}
+			}
+			if got, err := FilterLogsByPattern(raw, "hunter2"); err != nil || len(got.Lines) != 0 {
+				t.Errorf("the pattern matched a hidden value: %+v, %v", got, err)
+			}
+		}
+	}
+}
