@@ -247,7 +247,7 @@ function ApplyNoticeBody({
       )}
       {showOmissionCaveat && (
         <p className="mt-1">
-          Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause.
+          Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause — and if applying does remove it, pending work (including deletion) may proceed.
         </p>
       )}
       {children}

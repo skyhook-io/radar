@@ -80,7 +80,7 @@ describe('Crossplane operation context', () => {
     const result = html(<CrossplaneYamlApplyNotice yaml={stringify(after)} baselineYaml={stringify(mr)} />)
     expect(result).toContain('Kubernetes can still accept edits')
     expect(result).toContain('requests resumption and may allow pending work, including deletion')
-    expect(result).toContain('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause.')
+    expect(result).toContain('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause — and if applying does remove it, pending work (including deletion) may proceed.')
     expect(result).not.toContain('will resume')
   })
   it('detects pause added by the submitted or predicted manifest', () => {
@@ -91,7 +91,7 @@ describe('Crossplane operation context', () => {
     const yaml = stringify(unpausedDraft)
     const result = html(<CrossplaneYamlApplyNotice yaml={yaml} baselineUnavailable />)
     expect(result).toContain('Existing pause state is unknown')
-    expect(result).toContain('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause.')
+    expect(result).toContain('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause — and if applying does remove it, pending work (including deletion) may proceed.')
     expect(result).not.toContain('Pause affects reconciliation')
     expect(html(<CrossplaneYamlApplyNotice yaml={yaml} />)).toBe('')
     expect(html(<CrossplaneYamlApplyNotice yaml="kind: ConfigMap" baselineUnavailable />)).toBe('')

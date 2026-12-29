@@ -73,7 +73,7 @@ it.each(['apply', 'create'] as const)('handles a not-previewable Crossplane docu
   const submittedYaml = 'apiVersion: example.test/v1\nkind: Bucket\nmetadata:\n  name: archive\nspec:\n  providerConfigRef:\n    name: default\n'
   const result = renderToString(<YamlReview submittedYaml={submittedYaml} mode={mode} documents={[{ index: 0, status: 'unavailable', submittedYaml }]} onBack={() => {}} onApply={() => {}} />)
   expect(result.includes('Existing pause state is unknown')).toBe(mode === 'apply')
-  expect(result.includes('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause.')).toBe(mode === 'apply')
+  expect(result.includes('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause — and if applying does remove it, pending work (including deletion) may proceed.')).toBe(mode === 'apply')
   expect(result).not.toContain('Server preview clears')
 })
 
