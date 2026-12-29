@@ -1,10 +1,11 @@
 import { useId, useState } from 'react'
 import { AlertBanner, ConfirmDialog, Input, pluralize } from '@skyhook-io/k8s-ui'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
-import { fetchSessionCounts, useContexts, useSetContextProxy } from '../../api/client'
+import { fetchSessionCounts, useContexts, useRemoveUnusedClusterProxy, useSetContextProxy, useUnusedClusterProxies, type UnusedClusterProxy } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
-import { useDock } from '../dock/DockContext'
+import { useToast } from '../ui/Toast'
 import { Tooltip } from '../ui/Tooltip'
+import { FormSaveActions } from './FormSaveActions'
 
 /** Shown in place of the form: saving is refused until the file is fixed, so nothing in it is overwritten. */
 function ProxyStoreError({ error }: { error: string }) {
@@ -57,8 +58,8 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
   /** Why Radar can't read its saved proxies, as the context list reports it. */
   storeError?: string
   onSaved?: (result: { current: boolean }) => void
-  /** Resolves false to cancel the save, e.g. when reconnecting would end open sessions. */
-  confirmBeforeSave?: () => Promise<boolean>
+  /** Resolves false to cancel the save or removal, e.g. when reconnecting would end open sessions. */
+  confirmBeforeSave?: (removing: boolean) => Promise<boolean>
 }) {
   const inputId = useId()
   const [value, setValue] = useState('')
@@ -69,24 +70,33 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
   // Also while the reconnect confirmation is open, so a second click can't queue another save.
   const [confirming, setConfirming] = useState(false)
   const busy = save.isPending || confirming
+  const [confirmingRemove, setConfirmingRemove] = useState(false)
+  const [done, setDone] = useState<'Saved' | 'Removed'>()
+  const dirty = !!(value.trim() || user || password)
+  const clear = () => {
+    setValue('')
+    setUser('')
+    setPassword('')
+  }
   const submit = async (proxyUrl: string) => {
     if (busy) return
+    setDone(undefined)
     if (confirmBeforeSave) {
       setConfirming(true)
-      const confirmed = await confirmBeforeSave().finally(() => setConfirming(false))
+      const confirmed = await confirmBeforeSave(!proxyUrl).finally(() => setConfirming(false))
       if (!confirmed) return
     }
     save.mutate({ name: context, proxyUrl }, {
       onSuccess: (result) => {
-        setValue('')
-        setUser('')
-        setPassword('')
+        clear()
+        setDone(proxyUrl ? 'Saved' : 'Removed')
         onSaved?.(result)
       },
     })
   }
   // A pasted or typed sign-in moves to its own fields, where the password is masked.
   const changeAddress = (next: string) => {
+    setDone(undefined)
     const split = splitProxySignIn(next)
     if (!split) {
       setValue(next)
@@ -101,14 +111,12 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
   if (storeError) return <ProxyStoreError error={storeError} />
   return (
     <div className="space-y-2 text-left">
-      <label htmlFor={inputId} className="block text-xs text-theme-text-secondary">
-        HTTP, HTTPS or SOCKS5 proxy for <span className="inline-code break-all">{context}</span>. Used instead of the kubeconfig's proxy-url; your kubeconfig isn't changed. Radar checks the proxy before saving it, then reconnects.
-      </label>
       {savedProxyUrl && (
         <p className="text-xs text-theme-text-secondary">
           Saved: <span className="inline-code break-all">{savedProxyUrl}</span>
         </p>
       )}
+      <label htmlFor={inputId} className="block text-sm font-medium text-theme-text-primary">Proxy address</label>
       <form
         className="space-y-2"
         onSubmit={(e) => {
@@ -126,6 +134,9 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
           spellCheck={false}
           className={`w-full ${fieldClass}`}
         />
+        <p className="text-xs text-theme-text-tertiary">
+          HTTP, HTTPS or SOCKS5. Radar uses it to reach <span className="inline-code break-all">{context}</span> instead of any proxy in your kubeconfig, which isn't changed.
+        </p>
         <div>
           <button
             type="button"
@@ -143,7 +154,7 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
                 aria-label="Proxy user"
                 value={user}
                 disabled={busy}
-                onChange={(e) => setUser(e.target.value)}
+                onChange={(e) => { setDone(undefined); setUser(e.target.value) }}
                 placeholder="User"
                 autoComplete="off"
                 spellCheck={false}
@@ -154,7 +165,7 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
                 type="password"
                 value={password}
                 disabled={busy}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => { setDone(undefined); setPassword(e.target.value) }}
                 placeholder="Password"
                 autoComplete="new-password"
                 spellCheck={false}
@@ -163,22 +174,36 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
             </div>
           </Collapse>
         </div>
-        <div className="flex items-center gap-2">
-          <button type="submit" disabled={busy || !value.trim()} className="btn-brand px-3 py-1.5 text-xs rounded-md">
-            {save.isPending ? 'Checking…' : savedProxyUrl ? 'Replace' : 'Save'}
+        <FormSaveActions
+          dirty={dirty}
+          busy={busy}
+          canSave={!!value.trim()}
+          onSave={() => submit(joinProxySignIn(value.trim(), user.trim(), password))}
+          onDiscard={() => {
+            clear()
+            save.reset()
+          }}
+          feedback={done ? { tone: 'success', message: done } : undefined}
+          error={save.error?.message}
+        />
+        {savedProxyUrl && (
+          <button type="button" disabled={busy} onClick={() => setConfirmingRemove(true)} className="text-xs text-accent-text hover:underline">
+            Remove saved proxy
           </button>
-          {savedProxyUrl && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => submit('')}
-              className="btn-secondary px-3 py-1.5 text-xs rounded-md"
-            >
-              Remove
-            </button>
-          )}
-        </div>
+        )}
       </form>
+      <ConfirmDialog
+        open={confirmingRemove}
+        onClose={() => setConfirmingRemove(false)}
+        onConfirm={() => {
+          setConfirmingRemove(false)
+          submit('')
+        }}
+        title="Remove the saved proxy?"
+        message={`Radar will reach ${context} without a saved proxy. Your kubeconfig isn't changed.`}
+        confirmLabel="Remove proxy"
+        showWarning={false}
+      />
     </div>
   )
 }
@@ -187,29 +212,37 @@ export function ClusterProxyForm({ context, savedProxyUrl, storeError, onSaved, 
  * Every kubeconfig context with its saved proxy, so a cluster can get one
  * before Radar ever connects to it. Saving for the active context reconnects,
  * which ends port forwards and terminals like a context switch does, so it
- * asks first; other contexts use the proxy on the next switch.
+ * asks first; other contexts use the proxy on the next switch. Saved proxies
+ * whose context is gone are listed below, since they can only be removed.
  */
 export function ClusterProxyList() {
   const { data: contexts } = useContexts()
   const { retry } = useConnection()
-  const { tabs } = useDock()
+  const { showError } = useToast()
   const [editing, setEditing] = useState<string | null>(null)
-  const [pending, setPending] = useState<{ sessions: string; resolve: (ok: boolean) => void } | null>(null)
-  if (!contexts?.length) return null
+  const [pending, setPending] = useState<{ sessions: string; removing: boolean; resolve: (ok: boolean) => void } | null>(null)
+  // A leftover can outlive every context, so it stays removable with none left.
+  if (!contexts?.length) return contexts ? <UnusedClusterProxies /> : null
   const storeError = contexts.find((c) => c.proxyError)?.proxyError
   if (storeError) return <ProxyStoreError error={storeError} />
   const sorted = [...contexts].sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent))
 
-  const confirmBeforeSave = async () => {
-    // Best effort, like the context switch: an unknown count doesn't block saving.
-    const portForwards = await fetchSessionCounts().then((c) => c.portForwards, () => 0)
-    const terminals = tabs.filter((t) => t.type === 'terminal').length
-    if (portForwards + terminals === 0) return true
+  const confirmBeforeSave = async (removing: boolean) => {
+    // Like the context switch: the server's counts cover every tab, and an
+    // unknown count doesn't block saving but is never read as "nothing open".
+    let counts
+    try {
+      counts = await fetchSessionCounts()
+    } catch {
+      showError('Could not check active sessions', `${removing ? 'Removing' : 'Saving'} anyway. Reconnecting ends any open port forwards or terminals.`)
+      return true
+    }
+    if (counts.portForwards + counts.execSessions === 0) return true
     const sessions = [
-      portForwards > 0 && pluralize(portForwards, 'port forward'),
-      terminals > 0 && pluralize(terminals, 'terminal session'),
+      counts.portForwards > 0 && pluralize(counts.portForwards, 'port forward'),
+      counts.execSessions > 0 && pluralize(counts.execSessions, 'terminal session'),
     ].filter(Boolean).join(' and ')
-    return new Promise<boolean>((resolve) => setPending({ sessions, resolve }))
+    return new Promise<boolean>((resolve) => setPending({ sessions, removing, resolve }))
   }
   const close = (ok: boolean) => {
     pending?.resolve(ok)
@@ -243,7 +276,6 @@ export function ClusterProxyList() {
                   savedProxyUrl={c.proxyUrl}
                   confirmBeforeSave={c.isCurrent ? confirmBeforeSave : undefined}
                   onSaved={({ current }) => {
-                    setEditing(null)
                     if (current) retry()
                   }}
                 />
@@ -252,15 +284,60 @@ export function ClusterProxyList() {
           </li>
         ))}
       </ul>
+      <UnusedClusterProxies />
       <ConfirmDialog
         open={pending != null}
         onClose={() => close(false)}
         onConfirm={() => close(true)}
-        title="Reconnect to use the proxy?"
-        message={`Radar reconnects to this cluster to use the new proxy, which ends ${pending?.sessions ?? 'open sessions'}.`}
-        confirmLabel="Save and reconnect"
+        title={pending?.removing ? 'Reconnect without the proxy?' : 'Reconnect to use the proxy?'}
+        message={`Radar reconnects to this cluster ${pending?.removing ? 'without the proxy' : 'to use the new proxy'}, which ends ${pending?.sessions ?? 'open sessions'}.`}
+        confirmLabel={pending?.removing ? 'Remove and reconnect' : 'Save and reconnect'}
         variant="warning"
       />
     </>
+  )
+}
+
+/** Saved proxies no kubeconfig context would use: a leftover can hold a password, so it must be removable. */
+function UnusedClusterProxies() {
+  const { data: unused } = useUnusedClusterProxies()
+  const remove = useRemoveUnusedClusterProxy()
+  const [selected, setSelected] = useState<UnusedClusterProxy | null>(null)
+  if (!unused?.length) return null
+  return (
+    <div className="space-y-1 pt-2">
+      <p className="text-xs text-theme-text-secondary">
+        Saved for a kubeconfig entry Radar doesn't see now.
+      </p>
+      <ul className="rounded-md border border-theme-border divide-y divide-theme-border">
+        {unused.map((entry) => (
+          <li key={entry.id} className="flex items-center gap-2 px-3 py-2 text-xs">
+            <span className="min-w-0 truncate inline-code">{entry.proxyUrl || 'No address'}</span>
+            <button
+              type="button"
+              disabled={remove.isPending}
+              aria-label={`Remove saved proxy ${entry.proxyUrl}`}
+              onClick={() => { remove.reset(); setSelected(entry) }}
+              className="ml-auto shrink-0 text-accent-text hover:underline disabled:opacity-50"
+            >
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
+      {remove.error && <p role="alert" className="text-xs text-semantic-error">{remove.error.message}</p>}
+      <ConfirmDialog
+        open={!!selected}
+        onClose={() => setSelected(null)}
+        onConfirm={() => {
+          if (selected) remove.mutate(selected.id)
+          setSelected(null)
+        }}
+        title="Remove the saved proxy?"
+        message={`Removes ${selected?.proxyUrl || 'this entry'} and any password saved with it. A cluster in a kubeconfig Radar isn't using now may still need it.`}
+        confirmLabel="Remove proxy"
+        showWarning={false}
+      />
+    </div>
   )
 }

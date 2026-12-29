@@ -8651,12 +8651,40 @@ export function useSetContextProxy() {
       }
       return resp.json();
     },
-    meta: {
-      errorMessage: "Failed to save the cluster proxy",
-      successMessage: "Cluster proxy updated",
-    },
+    // No toasts: the form's save row reports the result, like the other Settings forms.
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["contexts"] });
+      queryClient.invalidateQueries({ queryKey: ["cluster-proxies-unused"] });
+    },
+  });
+}
+
+export interface UnusedClusterProxy {
+  id: string;
+  proxyUrl: string;
+}
+
+// Saved proxies that no kubeconfig context Radar sees now would use.
+export function useUnusedClusterProxies() {
+  return useQuery<UnusedClusterProxy[]>({
+    queryKey: ["cluster-proxies-unused"],
+    queryFn: () => fetchJSON("/cluster-proxies/unused"),
+    staleTime: 30000,
+  });
+}
+
+export function useRemoveUnusedClusterProxy() {
+  const queryClient = useQueryClient();
+  return useMutation<void, Error, string>({
+    mutationFn: async (id) => {
+      const resp = await apiFetch(`${getApiBase()}/cluster-proxies/unused/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!resp.ok) {
+        const body = await readErrorBody(resp);
+        throw new Error(body.error || `HTTP ${resp.status}`);
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["cluster-proxies-unused"] });
     },
   });
 }

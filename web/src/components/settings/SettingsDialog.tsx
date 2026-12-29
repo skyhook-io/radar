@@ -887,7 +887,7 @@ export function SettingsDialog({
               {capabilities.clusterProxy && canEditConfig && (
                 <div className="space-y-2 border-t border-theme-border-subtle pt-4">
                   <SubHeading>Cluster proxy</SubHeading>
-                  <p className="text-xs text-theme-text-tertiary">Each kubeconfig context can go through its own HTTP or SOCKS5 proxy. Set one before switching to a cluster Radar can only reach through it. The proxy must be running: Radar tests it before saving.</p>
+                  <p className="text-xs text-theme-text-tertiary">Each kubeconfig context can go through its own HTTP or SOCKS5 proxy. Set one before switching to a cluster Radar can only reach through it. The proxy must be running: Radar tests it before saving. A saved proxy applies right away, without restarting Radar.</p>
                   <ClusterProxyList />
                 </div>
               )}

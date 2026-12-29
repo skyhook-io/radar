@@ -3,17 +3,22 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const state = vi.hoisted(() => ({ portForwards: 0, terminals: 0, proxyError: undefined as string | undefined, mutate: vi.fn(), retry: vi.fn() }))
+const state = vi.hoisted(() => ({ portForwards: 0, terminals: 0, countsFail: false, unused: [] as { id: string; proxyUrl: string }[], removeUnused: vi.fn(), showError: vi.fn(), proxyError: undefined as string | undefined, saveError: undefined as Error | undefined, mutate: vi.fn(), retry: vi.fn() }))
 vi.mock('../../api/client', () => ({
   useContexts: () => ({ data: [
     { name: 'staging', cluster: 'c', user: 'u', namespace: '', isCurrent: false, proxyError: state.proxyError },
     { name: 'prod', cluster: 'c', user: 'u', namespace: '', isCurrent: true, proxyUrl: 'socks5://bastion:1080' },
   ] }),
-  useSetContextProxy: () => ({ mutate: state.mutate, isPending: false }),
-  fetchSessionCounts: async () => ({ portForwards: state.portForwards }),
+  useSetContextProxy: () => ({ mutate: state.mutate, isPending: false, error: state.saveError, reset: () => { state.saveError = undefined } }),
+  fetchSessionCounts: async () => {
+    if (state.countsFail) throw new Error('down')
+    return { portForwards: state.portForwards, execSessions: state.terminals, total: state.portForwards + state.terminals }
+  },
+  useUnusedClusterProxies: () => ({ data: state.unused }),
+  useRemoveUnusedClusterProxy: () => ({ mutate: state.removeUnused, isPending: false, error: null, reset: () => {} }),
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ retry: state.retry }) }))
-vi.mock('../dock/DockContext', () => ({ useDock: () => ({ tabs: Array.from({ length: state.terminals }, () => ({ type: 'terminal' })) }) }))
+vi.mock('../ui/Toast', () => ({ useToast: () => ({ showError: state.showError }) }))
 
 const { ClusterProxyList, joinProxySignIn, splitProxySignIn } = await import('./ClusterProxyForm')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -21,7 +26,7 @@ const { ClusterProxyList, joinProxySignIn, splitProxySignIn } = await import('./
 let host: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 beforeEach(() => {
-  state.portForwards = 0; state.terminals = 0; state.proxyError = undefined; state.mutate.mockReset(); state.retry.mockReset()
+  state.portForwards = 0; state.terminals = 0; state.countsFail = false; state.unused = []; state.removeUnused.mockReset(); state.showError.mockReset(); state.proxyError = undefined; state.saveError = undefined; state.mutate.mockReset(); state.retry.mockReset()
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
 })
 afterEach(() => { act(() => root.unmount()); host.remove() })
@@ -49,7 +54,7 @@ describe('proxy sign-in', () => {
     expect([address.value, user.value, password.value]).toEqual(['socks5://bastion:1080', 'tunnel', 'p@ss'])
     expect(password.type).toBe('password')
     // Save comes after the last field, so it is where a top-to-bottom fill ends.
-    const submitButton = li.querySelector('form button[type="submit"]')!
+    const submitButton = [...li.querySelectorAll('form button')].find((b) => b.textContent === 'Save changes')!
     expect(password.compareDocumentPosition(submitButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(state.mutate).toHaveBeenCalledWith({ name: 'staging', proxyUrl: 'socks5://tunnel:p%40ss@bastion:1080' }, expect.anything())
   })
@@ -85,8 +90,12 @@ describe('ClusterProxyList', () => {
     await submit('staging', 'http://proxy:3128')
     expect(state.mutate).toHaveBeenCalledWith({ name: 'staging', proxyUrl: 'http://proxy:3128' }, expect.anything())
     expect(document.body.textContent).not.toContain('Reconnect to use the proxy?')
-    state.mutate.mock.calls[0][1].onSuccess({ context: 'staging', current: false })
+    await act(async () => { state.mutate.mock.calls[0][1].onSuccess({ context: 'staging', current: false }) })
     expect(state.retry).not.toHaveBeenCalled()
+    // The row stays open and its save row reports the result; there is no toast.
+    const li = row('staging')
+    expect(li.querySelector('[role="status"]')!.textContent).toBe('Saved')
+    expect(li.querySelector('input')!.value).toBe('')
   })
 
   it('asks before a save for the current context would end open sessions', async () => {
@@ -97,7 +106,9 @@ describe('ClusterProxyList', () => {
     expect(state.mutate).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('ends 1 port forward and 2 terminal sessions')
     // The form waits for the answer: a second click can't queue another save.
-    expect([...row('prod').querySelectorAll('form input, form button[type="submit"]')].every((el) => (el as HTMLInputElement).disabled)).toBe(true)
+    const controls = [...row('prod').querySelectorAll<HTMLInputElement | HTMLButtonElement>('form input, form button')].filter((el) => el.textContent !== 'Proxy needs a sign-in')
+    expect(controls.map((el) => el.textContent || 'input')).toContain('Saving…')
+    expect(controls.every((el) => el.disabled)).toBe(true)
     const confirm = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.includes('Save and reconnect'))!
     await act(async () => { confirm.click() })
     expect(state.mutate).toHaveBeenCalledTimes(1)
@@ -110,8 +121,65 @@ describe('ClusterProxyList', () => {
     const li = row('prod')
     await act(async () => { [...li.querySelectorAll('button')].find((b) => b.textContent === 'Change')!.click() })
     const codes = [...li.querySelectorAll('label .inline-code, p .inline-code')]
-    expect(codes.map((c) => c.textContent)).toEqual(['prod', 'socks5://bastion:1080'])
+    expect(codes.map((c) => c.textContent)).toEqual(['socks5://bastion:1080', 'prod'])
     for (const c of codes) expect(c.className).toContain('break-all')
-    expect([...li.querySelectorAll('form button')].find((b) => b.textContent === 'Remove')!.className).toContain('btn-secondary')
+  })
+
+  it('uses the Settings save row: unsaved changes, discard, and the failure kept under the buttons', async () => {
+    state.saveError = new Error('The proxy rejected the user or password, so it wasn\'t saved')
+    act(() => root.render(<ClusterProxyList />))
+    const li = row('staging')
+    await act(async () => { [...li.querySelectorAll('button')].find((b) => b.textContent === 'Set proxy')!.click() })
+    expect(li.querySelector('[role="alert"]')!.textContent).toContain('rejected the user or password')
+    const input = li.querySelector('input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'http://proxy:3128')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(li.textContent).toContain('Unsaved changes')
+    await act(async () => { [...li.querySelectorAll('button')].find((b) => b.textContent === 'Discard')!.click() })
+    expect(input.value).toBe('')
+    expect(li.textContent).not.toContain('Unsaved changes')
+    expect(state.mutate).not.toHaveBeenCalled()
+  })
+
+  it('asks before removing a saved proxy', async () => {
+    act(() => root.render(<ClusterProxyList />))
+    const li = row('prod')
+    await act(async () => { [...li.querySelectorAll('button')].find((b) => b.textContent === 'Change')!.click() })
+    await act(async () => { [...li.querySelectorAll('button')].find((b) => b.textContent === 'Remove saved proxy')!.click() })
+    expect(state.mutate).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Remove the saved proxy?')
+    await act(async () => { [...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Remove proxy')!.click() })
+    expect(state.mutate).toHaveBeenCalledWith({ name: 'prod', proxyUrl: '' }, expect.anything())
+  })
+
+  it('says so when open sessions cannot be counted, instead of reading it as none', async () => {
+    state.countsFail = true
+    act(() => root.render(<ClusterProxyList />))
+    await submit('prod', 'http://proxy:3128')
+    expect(state.showError).toHaveBeenCalledWith('Could not check active sessions', expect.stringContaining('ends any open port forwards or terminals'))
+    expect(state.mutate).toHaveBeenCalled()
+  })
+
+  it('lists a saved proxy whose kubeconfig entry is gone and removes it after asking', async () => {
+    state.unused = [{ id: 'kcb1_gone', proxyUrl: 'socks5://old-bastion:1080' }]
+    act(() => root.render(<ClusterProxyList />))
+    expect(host.textContent).toContain("Saved for a kubeconfig entry Radar doesn't see now")
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Remove saved proxy socks5://old-bastion:1080"]')!.click() })
+    expect(state.removeUnused).not.toHaveBeenCalled()
+    await act(async () => { [...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Remove proxy')!.click() })
+    expect(state.removeUnused).toHaveBeenCalledWith('kcb1_gone')
+  })
+
+  it('names the removal, not a new proxy, when removing would end open sessions', async () => {
+    state.portForwards = 1
+    act(() => root.render(<ClusterProxyList />))
+    const li = row('prod')
+    await act(async () => { [...li.querySelectorAll('button')].find((b) => b.textContent === 'Change')!.click() })
+    await act(async () => { [...li.querySelectorAll('button')].find((b) => b.textContent === 'Remove saved proxy')!.click() })
+    await act(async () => { [...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Remove proxy')!.click() })
+    expect(document.body.textContent).toContain('Radar reconnects to this cluster without the proxy, which ends 1 port forward.')
+    expect([...document.body.querySelectorAll('button')].some((b) => b.textContent === 'Remove and reconnect')).toBe(true)
   })
 })

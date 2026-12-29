@@ -11,7 +11,8 @@ afterEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 })
 
-it('announces a saved proxy through the global success toast', async () => {
+// The form's save row reports the result, like the other Settings forms.
+it('saves a proxy without a global toast', async () => {
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response('{"context":"prod","current":false}', { status: 200 })))
   const toasts: (string | undefined)[] = []
   const client = new QueryClient({
@@ -27,5 +28,5 @@ it('announces a saved proxy through the global success toast', async () => {
   await act(async () => { root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>) })
   await act(async () => { await mutate!() })
   act(() => root.unmount())
-  expect(toasts).toEqual([expect.stringMatching(/proxy/i)])
+  expect(toasts).toEqual([undefined])
 })
