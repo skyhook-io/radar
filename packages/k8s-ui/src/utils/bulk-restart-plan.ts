@@ -109,7 +109,7 @@ function isKueueJob(job: PlannedResource): boolean {
 function jobSkipReason(job: PlannedResource): string | null {
   if (job.metadata?.deletionTimestamp) return 'Already being deleted.'
   const finished = job.status?.conditions?.some(c => (c.type === 'Complete' || c.type === 'Failed') && c.status === 'True')
-  if (!finished) return job.spec?.suspend ? 'Suspended. Resume it instead.' : 'Not finished yet.'
+  if (!finished) return job.spec?.suspend && !isKueueJob(job) ? 'Suspended. Resume it instead.' : 'Not finished yet.'
   if (job.spec?.manualSelector) return 'Sets its own pod selector, so a copy would clash with it.'
   const managedBy = job.spec?.managedBy
   if (managedBy && managedBy !== 'kubernetes.io/job-controller') return `Run by ${managedBy}. Run it again from there.`

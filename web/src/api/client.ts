@@ -5772,16 +5772,17 @@ async function runBulkRestart(
 
 function reportBulkRestart({ requested, failed, unconfirmed }: BulkRestartOutcome, noun: string, past: string, ongoing: string) {
   const things = (n: number) => `${n} ${noun}${n === 1 ? "" : "s"}`;
-  const check = unconfirmed.length > 0
-    ? ["Not confirmed, check the list before trying again:", ...unconfirmed].join("\n")
-    : undefined;
-  if (failed.length > 0) {
-    showApiError(
-      `${past} ${requested - failed.length - unconfirmed.length} of ${things(requested)}`,
-      [...failed, ...(check ? [check] : [])].join("\n"),
+  const partial = `${past} ${requested - failed.length - unconfirmed.length} of ${things(requested)}`;
+  if (unconfirmed.length > 0) {
+    // Nothing else on screen says which ones to check, so it stays until dismissed.
+    showApiNotice(
+      failed.length > 0 ? partial : `Could not confirm ${unconfirmed.length} of ${things(requested)}`,
+      [...failed, "Not confirmed, check the list before trying again:", ...unconfirmed].join("\n"),
+      "warning",
+      { duration: 0 },
     );
-  } else if (check) {
-    showApiNotice(`Could not confirm ${unconfirmed.length} of ${things(requested)}`, check, "info");
+  } else if (failed.length > 0) {
+    showApiError(partial, failed.join("\n"));
   } else {
     showApiSuccess(`${ongoing} ${things(requested)}`);
   }
@@ -5827,7 +5828,7 @@ export function useBulkRerunJobs() {
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(uid ? { uid } : {}),
+              body: JSON.stringify({ uid }),
             },
           );
         } catch (error) {

@@ -83,17 +83,22 @@ func (s *Server) handleTriggerCronJob(w http.ResponseWriter, r *http.Request) {
 
 // handleRerunJob runs a finished Job again as a new Job and does not touch the
 // original. The copy of a CronJob's Job stays owned by the CronJob, whose
-// history limit may then prune older runs. The optional body {"uid": "..."} names the Job that was
-// chosen, so one recreated under the same name is refused. 409 when the Job has
-// not finished or changed; 422 when a copy of it could not run.
+// history limit may then prune older runs. The body {"uid": "..."} names the Job
+// that was chosen, so one recreated under the same name is refused. 409 when the
+// Job has not finished or changed; 422 when a copy of it could not run.
 func (s *Server) handleRerunJob(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	req := &struct {
+	if outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), namespace) != nil {
+		s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
+		return
+	}
+
+	var req struct {
 		UID string `json:"uid"`
-	}{}
-	if err := decodeBoundedJSONBody(w, r, 4096, &req); err != nil && !errors.Is(err, io.EOF) {
+	}
+	if err := decodeBoundedJSONBody(w, r, 4096, &req); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			s.writeError(w, http.StatusRequestEntityTooLarge, "re-run request is too large")
@@ -102,15 +107,15 @@ func (s *Server) handleRerunJob(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
-	if req == nil {
-		s.writeError(w, http.StatusBadRequest, "invalid request body: the body must be a JSON object")
+	if req.UID == "" {
+		s.writeError(w, http.StatusBadRequest, "uid of the Job to run again is required")
 		return
 	}
 
 	auth.AuditLog(r, namespace, name)
 	client := s.getDynamicClientForRequest(r)
 	if client == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
+		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable, "Nothing was changed: Radar has no usable cluster connection right now")
 		return
 	}
 	result, err := k8s.RerunJobWithClient(r.Context(), namespace, name, req.UID, client)

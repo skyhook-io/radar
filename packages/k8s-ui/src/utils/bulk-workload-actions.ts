@@ -110,6 +110,6 @@ export function intersectWorkloadWrites(
     daemonSets: capabilities.every(c => c.workloadWrites?.daemonSets === true),
     statefulSets: capabilities.every(c => c.workloadWrites?.statefulSets === true),
     rollouts: capabilities.every(c => c.workloadWrites?.rollouts === true),
-    createJobs: capabilities.every(c => c.workloadWrites?.createJobs !== false),
+    createJobs: capabilities.every(c => c.workloadWrites?.createJobs === true),
   }
 }

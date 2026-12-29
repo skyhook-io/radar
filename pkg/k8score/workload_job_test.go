@@ -157,6 +157,11 @@ func TestBuildJobRerunRefusals(t *testing.T) {
 		"other job controller": {func(job *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(job.Object, "kueue.x-k8s.io/multikueue", "spec", "managedBy")
 		}, ErrJobRerunUnsupported, "kueue.x-k8s.io/multikueue"},
+		"waiting in Kueue": {func(job *unstructured.Unstructured) {
+			delete(job.Object, "status")
+			job.SetLabels(map[string]string{"kueue.x-k8s.io/queue-name": "gpu"})
+			_ = unstructured.SetNestedField(job.Object, true, "spec", "suspend")
+		}, ErrJobRerunConflict, "has not finished"},
 		"queued by Kueue": {func(job *unstructured.Unstructured) {
 			job.SetLabels(map[string]string{"kueue.x-k8s.io/queue-name": "gpu"})
 		}, ErrJobRerunUnsupported, "Kueue"},
@@ -215,7 +220,7 @@ func TestRerunJobSendsTheCreateOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewWorkloadManager(client, batchDiscovery()).RerunJob(context.Background(), "prod", "migrate", ""); err == nil {
+	if _, err := NewWorkloadManager(client, batchDiscovery()).RerunJob(context.Background(), "prod", "migrate", "job-uid"); err == nil {
 		t.Fatal("RerunJob succeeded, want the 503")
 	}
 	if got := creates.Load(); got != 1 {

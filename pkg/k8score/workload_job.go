@@ -70,7 +70,8 @@ func BuildJobRerun(job *unstructured.Unstructured) (*unstructured.Unstructured, 
 		return nil, fmt.Errorf("job %s/%s has no readable spec", job.GetNamespace(), job.GetName())
 	}
 	if !jobFinished(job) {
-		if suspended, _, _ := unstructured.NestedBool(spec, "suspend"); suspended {
+		// Kueue suspends a Job until it admits it, so resuming is not the user's step.
+		if suspended, _, _ := unstructured.NestedBool(spec, "suspend"); suspended && !QueuedByKueue(job) {
 			return nil, &JobRerunRefusal{"the Job is suspended; resume it instead", ErrJobRerunConflict}
 		}
 		return nil, &JobRerunRefusal{"the Job has not finished", ErrJobRerunConflict}
@@ -130,8 +131,8 @@ func BuildJobRerun(job *unstructured.Unstructured) (*unstructured.Unstructured, 
 	return rerun, nil
 }
 
-// RerunJob creates a new Job from a finished one. A non-empty uid must match,
-// so a Job recreated under the same name since it was chosen is not run.
+// RerunJob creates a new Job from the finished one with this uid, so a Job
+// recreated under the same name since it was chosen is not run.
 func (m *WorkloadManager) RerunJob(ctx context.Context, namespace, name, uid string) (*unstructured.Unstructured, error) {
 	if m.dynClient == nil {
 		return nil, fmt.Errorf("dynamic client not initialized")
@@ -148,7 +149,7 @@ func (m *WorkloadManager) RerunJob(ctx context.Context, namespace, name, uid str
 	if err != nil {
 		return nil, fmt.Errorf("failed to get job: %w", err)
 	}
-	if uid != "" && string(job.GetUID()) != uid {
+	if string(job.GetUID()) != uid {
 		return nil, &JobRerunRefusal{"the Job was replaced since you selected it", ErrJobRerunConflict}
 	}
 	rerun, err := BuildJobRerun(job)

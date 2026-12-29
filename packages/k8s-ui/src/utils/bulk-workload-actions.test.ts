@@ -99,7 +99,7 @@ describe('bulk workload action gating', () => {
       daemonSets: false,
       statefulSets: true,
       rollouts: false,
-      createJobs: true,
+      createJobs: false,
     })
   })
 })
