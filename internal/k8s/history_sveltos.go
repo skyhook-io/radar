@@ -2,100 +2,17 @@ package k8s
 
 import (
 	"cmp"
-	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"log"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
-
-type profileErrorWindow struct {
-	from, to    [32]byte
-	until       time.Time
-	transitions int
-	pending     *timeline.TimelineEvent
-}
-
-func failedClusterDigest(u *unstructured.Unstructured) [32]byte {
-	names := failedClusterNames(u)
-	slices.Sort(names)
-	return sha256.Sum256([]byte(strings.Join(names, ",")))
-}
-
-// A failed patch can alternate with success on every reconcile. Publish both
-// directions once, then retain the last change if it would correct the history.
-func (state *connectionCache) coalesceProfileErrors(event timeline.TimelineEvent, oldObj, newObj any, binding *timeline.StoreBinding) (*timeline.TimelineEvent, bool) {
-	if event.UID == "" || state.profileErrors == nil {
-		return nil, false
-	}
-	state.profileMu.Lock()
-	defer state.profileMu.Unlock()
-	var window *profileErrorWindow
-	if value, found := state.profileErrors.Get(event.UID); found {
-		window = value.(*profileErrorWindow)
-	}
-	var pending *timeline.TimelineEvent
-	if window != nil {
-		pending = window.pending
-	}
-	a, b, ok := unstructuredPair(oldObj, newObj)
-	if !ok || event.Diff == nil || len(event.Diff.Fields) != 1 || event.Diff.Fields[0].Path != "status.failedClusters" {
-		state.profileErrors.Remove(event.UID)
-		return pending, false
-	}
-	from, to := failedClusterDigest(a), failedClusterDigest(b)
-	if window == nil || !event.Timestamp.Before(window.until) || from != window.to || to != window.from {
-		state.profileErrors.Add(event.UID, &profileErrorWindow{from: from, to: to, until: event.Timestamp.Add(time.Minute), transitions: 1})
-		return pending, false
-	}
-	window.from, window.to = from, to
-	window.transitions++
-	if window.transitions == 2 {
-		return nil, false
-	}
-	if window.transitions%2 == 0 {
-		window.pending = nil
-	} else {
-		window.pending = &event
-	}
-	if window.transitions == 3 {
-		uid := event.UID
-		time.AfterFunc(time.Until(window.until), func() {
-			state.flushProfileError(uid, window, binding)
-		})
-	}
-	return nil, true
-}
-
-func (state *connectionCache) flushProfileError(uid string, window *profileErrorWindow, binding *timeline.StoreBinding) {
-	state.profileMu.Lock()
-	current, ok := state.profileErrors.Get(uid)
-	if !ok || current != window {
-		state.profileMu.Unlock()
-		return
-	}
-	state.profileErrors.Remove(uid)
-	last := window.pending
-	state.profileMu.Unlock()
-	if last == nil || binding.Retired() {
-		return
-	}
-	if err := binding.Store().Append(context.Background(), *last); err != nil {
-		log.Printf("Warning: failed to record Sveltos setup change: %v", err)
-		binding.RecordDrop(last.Kind, last.Namespace, last.Name, timeline.DropReasonStoreFailed, "update", last.ClusterContext)
-		return
-	}
-	binding.IncrementRecorded(last.Kind)
-}
 
 func diffSveltos(oldObj, newObj any) ([]FieldChange, []string) {
 	a, b, ok := unstructuredPair(oldObj, newObj)
@@ -225,6 +142,17 @@ func sveltosPreview(names []string) string {
 		return fmt.Sprintf("%s +%d more", strings.Join(names[:maxUntrackedSummary], ", "), len(names)-maxUntrackedSummary)
 	}
 	return strings.Join(names, ", ")
+}
+
+// sveltosRequestChanged reports an update whose status can still describe the previous request.
+func sveltosRequestChanged(oldObj, newObj any) bool {
+	a, b, ok := unstructuredPair(oldObj, newObj)
+	if !ok {
+		return false
+	}
+	before, _, _ := unstructured.NestedFieldNoCopy(a.Object, "spec", "clusterProfileSpec")
+	after, _, _ := unstructured.NestedFieldNoCopy(b.Object, "spec", "clusterProfileSpec")
+	return !reflect.DeepEqual(before, after) || a.GetAnnotations()[sveltos.RedeployAnnotation] != b.GetAnnotations()[sveltos.RedeployAnnotation]
 }
 
 func failedClusterNames(u *unstructured.Unstructured) []string {

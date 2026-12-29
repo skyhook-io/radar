@@ -3,9 +3,9 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -151,13 +151,13 @@ func TestSveltosRequestedVersion(t *testing.T) {
 	u.SetResourceVersion("2")
 	record("update", old, u.DeepCopy())
 	rows, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{Kinds: []string{"ClusterSummary"}, IncludeManaged: true})
-	if err != nil || len(rows) != 2 {
+	rows = slices.DeleteFunc(rows, func(e timeline.TimelineEvent) bool {
+		return e.EventType == timeline.EventTypeAdd || e.Source == timeline.SourceHistorical
+	})
+	if err != nil || len(rows) != 1 {
 		t.Fatalf("%+v %v", rows, err)
 	}
 	for _, e := range rows {
-		if e.EventType == timeline.EventTypeAdd {
-			continue
-		}
 		if e.HealthState != timeline.HealthNeutral || e.Diff == nil || len(e.Diff.Fields) != 2 || e.Diff.Summary != "Requested Helm version for other: 3→4, Requested Helm version for shop: 1→2" || e.Diff.Fields[1].Path != "spec.clusterProfileSpec.helmCharts[1].chartVersion" {
 			t.Fatalf("%+v", e)
 		}
@@ -301,52 +301,6 @@ func TestSveltosSetupHistory(t *testing.T) {
 	if got := sveltos.ObjectFinding(many); got == nil || !strings.Contains(got.Cause, "+1 more") || !strings.Contains(got.Message, "retry") || strings.Contains(got.Message, "other error") {
 		t.Fatal(got)
 	}
-	synctest.Test(t, func(t *testing.T) {
-		timeline.ResetStore()
-		t.Cleanup(timeline.ResetStore)
-		if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 50}); err != nil {
-			t.Fatal(err)
-		}
-		cache := newConnectionCache()
-		cache.initialSyncComplete.Store(true)
-		record := func(name string, i int, before, after *unstructured.Unstructured) {
-			next := after.DeepCopy()
-			next.SetResourceVersion(fmt.Sprint(i))
-			cache.recordToTimelineStore(timeline.CaptureStore(), "test", "Profile", "team", name, name, "update", before, next, nil, false)
-		}
-		for i := range 29 {
-			before, after := u, v
-			if i%2 == 1 {
-				before, after = after, before
-			}
-			record("refused", i, before, after)
-			record("resolved", i, after, before)
-			time.Sleep(2 * time.Second)
-		}
-		check := func(count int, failed string) {
-			t.Helper()
-			synctest.Wait()
-			for _, name := range []string{"refused", "resolved"} {
-				rows, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{Kinds: []string{"Profile"}, Names: []string{name}})
-				if err != nil || len(rows) != count || (rows[0].HealthState == timeline.HealthUnhealthy) != (name == failed) {
-					t.Fatalf("%s: %+v %v", name, rows, err)
-				}
-			}
-		}
-		record("interrupted", 1, u, v)
-		record("interrupted", 2, v, u)
-		record("interrupted", 3, u, v)
-		edit := v.DeepCopy()
-		edit.SetAnnotations(map[string]string{sveltos.RedeployAnnotation: "private"})
-		record("interrupted", 4, v, edit)
-		check(2, "resolved")
-		time.Sleep(3 * time.Second)
-		check(3, "refused")
-		rows, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{Names: []string{"interrupted"}})
-		if err != nil || len(rows) != 4 || rows[0].Diff.Summary != "Redeploy requested" || rows[1].HealthState != timeline.HealthUnhealthy {
-			t.Fatalf("edit during retries: %+v %v", rows, err)
-		}
-	})
 }
 
 func TestSveltosReportHealth(t *testing.T) {

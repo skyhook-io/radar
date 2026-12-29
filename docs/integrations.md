@@ -1436,9 +1436,7 @@ cluster-wide access to that kind. Radar reads target names from the visible
 object’s status. A pause or dry run suppresses Issues on that object.
 
 Radar skips a ClusterSummary awaiting deletion and the API server’s concurrent
-update retry. When setup errors appear and clear repeatedly, history records
-the first failure and recovery. If the same targets keep switching, Radar adds
-the final change at the end of the minute when needed. Edits and rollout steps still appear.
+update retry.
 
 Radar groups summaries by profile and reason when you can read the owner.
 Each group lists up to three cluster names from visible summaries and counts the rest. A conflict

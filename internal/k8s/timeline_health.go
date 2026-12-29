@@ -117,7 +117,11 @@ func levelToTimeline(l health.Level) timeline.HealthState {
 func classifyTimelineChangeHealth(kind string, oldObj, newObj any, now time.Time) timeline.HealthState {
 	pod, ok := newObj.(*corev1.Pod)
 	if kind != "Pod" || !ok {
-		return classifyTimelineHealth(kind, newObj, now)
+		level := classifyTimelineHealth(kind, newObj, now)
+		if kind == "ClusterSummary" && level == timeline.HealthHealthy && sveltosRequestChanged(oldObj, newObj) {
+			return timeline.HealthNeutral
+		}
+		return level
 	}
 	level := health.PodDisplayLevel(pod, now)
 	if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {
