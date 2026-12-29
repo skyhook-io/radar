@@ -1076,6 +1076,9 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// Context routes
 			r.Get("/contexts", s.handleListContexts)
 			r.Post("/contexts/{name}", s.handleSwitchContext)
+			r.Put("/contexts/{name}/proxy", s.handleSetContextProxy)
+			r.Get("/cluster-proxies/unused", s.handleListUnusedClusterProxies)
+			r.Delete("/cluster-proxies/unused/{id}", s.handleDeleteUnusedClusterProxy)
 
 			// Active namespace switcher (k9s :ns equivalent for the
 			// namespace-scoped path; informational filter for cluster-wide users)
@@ -1863,6 +1866,8 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	status, _ := s.localTerminalUnavailable(r)
 	caps.LocalTerminal = status == 0
+	proxyStatus, _ := s.clusterProxyUnavailable(r)
+	caps.ClusterProxy = proxyStatus == 0
 	caps.LocalShell = "posix"
 	if runtime.GOOS == "windows" {
 		caps.LocalShell = "powershell"
@@ -5167,10 +5172,15 @@ func (s *Server) handleGetSessions(w http.ResponseWriter, r *http.Request) {
 // Context switching handlers
 
 func (s *Server) handleListContexts(w http.ResponseWriter, r *http.Request) {
-	contexts, err := k8s.GetAvailableContexts()
+	contexts, err := availableContexts()
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if status, _ := s.clusterProxyUnavailable(r); status == 0 {
+		if err := k8s.AnnotateContextProxies(contexts); err != nil {
+			log.Printf("[proxy] Failed to read saved cluster proxies: %v", err)
+		}
 	}
 
 	s.writeJSON(w, contexts)
