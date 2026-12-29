@@ -359,6 +359,8 @@ type FeatureCapabilities struct {
 	// POST /api/cronjobs/{namespace}/{name}/trigger accepts {"jobName": ...};
 	// an older Radar ignores the body and names the Job itself.
 	CronJobTriggerJobName bool `json:"cronJobTriggerJobName"`
+	// POST /api/jobs/{namespace}/{name}/rerun
+	JobRerun bool `json:"jobRerun"`
 	// GET /api/sealedsecrets/cert
 	SealedSecretsCert bool `json:"sealedSecretsCert"`
 	// POST /api/workflows/{namespace}/{name}/stop
