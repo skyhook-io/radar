@@ -97,6 +97,7 @@ export interface SveltosResult {
   matchReason?: string
   rolloutNote?: string
   target: ResourceRef
+  blockers?: { object?: string; profile: ResourceRef; clusterSummary?: ResourceRef }[]
   clusterSummary?: ResourceRef
   syncMode?: string
   releases?: { namespace: string; name: string }[]

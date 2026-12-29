@@ -75,7 +75,7 @@ func detectCNPGScheduledRunIssues(p Provider, clusterGVR schema.GroupVersionReso
 			if sp, ok := p.(dynamicSyncProvider); ok {
 				synced = sp.DynamicNamespaceSynced(g, ns)
 			}
-			items, err := p.ListDynamic(g, ns)
+			items, err := p.ListDynamicReadOnly(g, ns)
 			return items, err == nil && synced
 		}
 		e := &cnpgNamespaceBackupEvidence{}

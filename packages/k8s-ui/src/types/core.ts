@@ -415,6 +415,7 @@ export type CoreNodeKind =
   | 'ReplicaSet'
   | 'Pod'
   | 'PodGroup'
+  | 'RunGroup' // folded runs of one Job or Workflow definition, added in the browser
   | 'ConfigMap'
   | 'Secret'
   | 'ServiceAccount'

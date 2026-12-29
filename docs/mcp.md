@@ -1037,6 +1037,14 @@ empty `profileResults` doesn’t confirm zero matches.
 kinds, the page state (except on Cluster API Clusters) and up to
 25 rows, problems first. Profile `counts` cover all current matches.
 `rowsOmitted` counts extra rows, including former matches.
+
+A row’s optional `blockers` lists readable profiles that Sveltos named as
+dependencies, dependents holding up cleanup, or conflict holders. Each entry
+has a `profile` reference and, when Radar can identify one readable delivery on
+that cluster, a `clusterSummary` reference. For a conflict, `object` names a
+Helm release or resource that profile holds. An unresolved message stays in
+`reason`.
+
 While a limited rollout has clusters waiting, a profile's `rollout` has the
 progress and what is blocking it. A row's `rolloutNote` says when its result may
 be from the previous version.

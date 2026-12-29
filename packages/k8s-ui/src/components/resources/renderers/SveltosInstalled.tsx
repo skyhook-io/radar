@@ -1,4 +1,6 @@
-import { useState } from 'react'
+import { naturalSort } from '../../../utils/natural-sort'
+import { SveltosList } from './SveltosList'
+import { SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '../resource-utils-sveltos'
 import { Layers } from 'lucide-react'
 import { pluralize } from '../../../utils/pluralize'
 import { Disclosure } from '../../ui/Disclosure'
@@ -50,45 +52,56 @@ export function Installed({ entry, state, dry, onNavigate, profile, expanded = f
   profile?: boolean
   expanded?: boolean
 }) {
-  const [open, setOpen] = useState(false)
   const warning = installationWarning(state, dry)
   const { charts, objects } = entry
   const counts = [charts.length && pluralize(charts.length, 'Helm release'), objects.length && pluralize(objects.length, 'object')].filter(Boolean).join(' · ')
   const items = [...charts, ...objects]
   const hasLocal = objects.some(obj => obj.deploymentType === 'Local')
+  const path = (item: typeof items[number]) => [item.namespace, 'releaseName' in item ? item.releaseName : item.name].filter(Boolean).join('/')
   const render = (item: typeof items[number], i: number) => {
     if ('releaseName' in item) {
-      const { namespace, releaseName, chartVersion } = item
-      return <li key={i}>{['Helm', [namespace, releaseName].filter(Boolean).join('/'), chartVersion && `chart ${chartVersion}`].filter(Boolean).join(' · ')}</li>
+      const { chartVersion } = item
+      return <li key={i}>{['Helm', path(item), chartVersion && `chart ${chartVersion}`].filter(Boolean).join(' · ')}</li>
     }
     const { kind, group, namespace, name, deploymentType } = item
-    const label = [namespace, name].filter(Boolean).join('/')
+    const label = path(item)
     return <li key={i}>{kind} {deploymentType === 'Local'
       ? <><ResourceLink kind={kind} group={group} namespace={namespace} name={name} label={label} onNavigate={onNavigate} /> · Management cluster</>
       : <>{label}{hasLocal && ' · Target cluster'}</>}</li>
   }
-  const limit = 10
   const summaryClassName = 'text-sm text-theme-text-secondary hover:text-theme-text-primary'
   const list = <div className="space-y-1 text-sm [overflow-wrap:anywhere]">
-      {charts.length > 0 && <p className="text-theme-text-secondary">Sveltos records Helm releases on the target cluster without listing their contents.</p>}
-      <ul>{items.slice(0, limit).map(render)}</ul>
-      {items.length > limit && <Disclosure mountLazily open={open} onOpenChange={setOpen} summaryClassName={summaryClassName} summary={open ? 'Show fewer' : `Show ${items.length - limit} more`}>
-        <ul>{items.slice(limit).map(render)}</ul>
-      </Disclosure>}
-    </div>
+    {charts.length > 0 && <p className="text-theme-text-secondary">Sveltos records Helm releases on the target cluster without listing their contents.</p>}
+    <SveltosList items={items} placeholder="Search by kind, namespace or name"
+      search={item => `${'releaseName' in item ? 'Helm' : item.kind} ${path(item)}`}>
+      {page => <ul>{page.map(render)}</ul>}
+    </SveltosList>
+  </div>
   return expanded ? <><p className="text-sm font-medium">{counts}</p>{warning && <p className="text-sm">{warning}</p>}{list}</>
     : <Disclosure mountLazily summaryClassName={summaryClassName}
-        summary={<>{profile && `${entry.kind} ${entry.name} · `}{counts}
+        summary={<>{counts}
           {dry ? ' · before dry run' : warning ? ' recorded · list may be incomplete' : !profile && ' recorded'}
         </>}><div className="pl-5">{list}</div></Disclosure>
 }
 
 export function Configuration({ data, onNavigate }: SveltosProps) {
-  const entries = installations(data.status)
+  const entries = naturalSort(installations(data.status), entry => entry.name)
+  const { namespace, labels } = data.metadata ?? {}
+  const cluster = labels?.['projectsveltos.io/cluster-name']
+  const type = labels?.['projectsveltos.io/cluster-type']
+  const kind = type === 'Sveltos' ? 'SveltosCluster' : type === 'Capi' ? 'Cluster' : undefined
   return <Section title="Installed by Sveltos" icon={Layers}>
+    {cluster && kind && namespace && <p className="mb-2 text-sm">{kind} <ResourceLink kind={kind} name={cluster} namespace={namespace}
+      group={kind === 'Cluster' ? 'cluster.x-k8s.io' : SVELTOS_CLUSTER_GROUP} label={`${namespace}/${cluster}`} onNavigate={onNavigate} /></p>}
     {entries.length ? <>
       <p className="mb-2 text-sm text-theme-text-secondary">Failed attempts can leave gaps in this list. Dry runs leave earlier records in place.</p>
-      {entries.map(entry => <Installed key={entry.kind + '/' + entry.name} entry={entry} profile onNavigate={onNavigate} />)}
+      <SveltosList items={entries} search={entry => `${entry.kind} ${entry.name}`} placeholder="Search profiles">
+        {page => page.map(entry => <div key={entry.kind + '/' + entry.name} className="py-1 [overflow-wrap:anywhere]">
+          <ResourceLink group={SVELTOS_CONFIG_GROUP} kind={entry.kind} name={entry.name} namespace={entry.kind === 'Profile' ? namespace : ''}
+            label={`${entry.kind} ${entry.name}`} onNavigate={onNavigate} className="min-w-0 text-left text-sm" />
+          <Installed entry={entry} profile onNavigate={onNavigate} />
+        </div>)}
+      </SveltosList>
     </> : <p className="text-sm">Nothing recorded yet.</p>}
   </Section>
 }

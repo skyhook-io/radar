@@ -71,7 +71,15 @@ func managedReleases(status map[string]any) []ManagedRelease {
 	})
 }
 
+type Blocker struct {
+	// Object is the contested Helm release or resource, empty for a dependency.
+	Object         string          `json:"object,omitempty"`
+	Profile        resourceid.Ref  `json:"profile"`
+	ClusterSummary *resourceid.Ref `json:"clusterSummary,omitempty"`
+}
+
 type Result struct {
+	Blockers       []Blocker        `json:"blockers,omitempty"`
 	MatchReason    string           `json:"matchReason,omitempty"`
 	RolloutNote    string           `json:"rolloutNote,omitempty"`
 	Target         resourceid.Ref   `json:"target"`
@@ -466,7 +474,12 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 
 func (t *Targeting) ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, loaded map[string]bool, profiles map[types.UID]*unstructured.Unstructured, clusters map[resourceid.Ref]*unstructured.Unstructured) *Results {
 	changes := newResumeChanges(page)
-	out := resultsFor(page, summaries, loaded, indexProfiles(profiles), clusters, changes)
+	idx := reverseIndex{profiles: profiles}
+	if IsManagedCluster(page) {
+		idx = indexProfiles(profiles)
+	}
+	idx.detail = true
+	out := resultsFor(page, summaries, loaded, idx, clusters, changes)
 	if changes != nil {
 		out.Resume = changes.ResumePreview
 	}
@@ -480,6 +493,7 @@ func (t *Targeting) ResultsFor(page *unstructured.Unstructured, summaries []*uns
 }
 
 type reverseIndex struct {
+	detail    bool
 	profiles  map[types.UID]*unstructured.Unstructured
 	byCluster map[resourceid.Ref][]*unstructured.Unstructured
 	matches   map[types.UID]sets.Set[resourceid.Ref]
@@ -520,6 +534,8 @@ func IsManagedCluster(page *unstructured.Unstructured) bool {
 func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, loaded map[string]bool, idx reverseIndex, clusters map[resourceid.Ref]*unstructured.Unstructured, changes *resumeChanges) *Results {
 	out := &Results{Rows: []Result{}}
 	reverse := IsManagedCluster(page)
+	var lookups []deliveryLookup
+	targets := sets.New[resourceid.Ref]()
 	pending := map[resourceid.Ref]Result{}
 
 	coverage := summaryCoverage(loaded)
@@ -664,7 +680,36 @@ func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 				row.Reason = strings.TrimSpace("Last changed on the cluster: " + strings.Join(changes, "; ") + ". Redeploy pending. " + row.Reason)
 			}
 		}
+		saved, _ := spec["clusterProfileSpec"].(map[string]any)
+		if idx.detail && !failedSync {
+			lookup := row.State == "Blocked" || facts.problem.conflict || facts.problem.failed
+			if u.GetDeletionTimestamp() != nil {
+				delay := facts.Dependencies
+				lookup = strings.HasSuffix(delay, cleanupDelay)
+				if lookup || strings.Contains(delay, " is replacing this profile on this cluster but ") {
+					row.Reason = resultReason(strings.TrimSpace(delay + ". " + row.Reason))
+				}
+			}
+			if lookup {
+				targets.Insert(target)
+				lookups = append(lookups, deliveryLookup{row: len(out.Rows), summary: u, facts: facts, saved: saved})
+			}
+		}
+		if row.OutsideMatch {
+			if note := departureRule(profile, u, saved); note != "" {
+				if row.Reason != "" && !strings.HasSuffix(row.Reason, ".") {
+					row.Reason += "."
+				}
+				row.Reason = strings.TrimSpace(row.Reason + " " + note)
+			}
+		}
 		out.Rows = append(out.Rows, row)
+	}
+	if len(lookups) > 0 {
+		deliveries := indexDeliveries(targets, summaries, loaded, idx.profiles)
+		for _, lookup := range lookups {
+			deliveries.blockers(&out.Rows[lookup.row], lookup.summary, lookup.facts, lookup.saved)
+		}
 	}
 	for target, row := range pending {
 		if !reverse {

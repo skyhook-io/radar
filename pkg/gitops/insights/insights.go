@@ -1,6 +1,7 @@
 package insights
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"sort"
@@ -188,7 +189,11 @@ type Issue struct {
 	Message    string   `json:"message"`
 	RawMessage string   `json:"rawMessage,omitempty"`
 	Refs       []Ref    `json:"refs,omitempty"`
-	Action     string   `json:"action,omitempty"`
+	// HookRefs names the subset of Refs that are Argo CD sync hooks (PreSync or
+	// Sync-phase hooks) so UI actions like "Apply only" can warn accurately
+	// without inferring hook status from English prose.
+	HookRefs []Ref  `json:"hookRefs,omitempty"`
+	Action   string `json:"action,omitempty"`
 	// Presentation fields split optional guidance; Action remains complete for all consumers.
 	ActionPrimary        string   `json:"actionPrimary,omitempty"`
 	ActionSecondaryTitle string   `json:"actionSecondaryTitle,omitempty"`
@@ -222,6 +227,9 @@ type Issue struct {
 	// Reason vocabulary differs too — Argo's "Degraded" vs the engine's
 	// "CrashLoopBackOff" — but the field is the contract.
 	Source string `json:"source,omitempty"`
+	// waveBlocker carries internal metadata so RBAC filtering can recompute
+	// SyncWaveBlocked prose strictly from visible waiting plan items.
+	waveBlocker *waveBlockerMeta
 }
 
 type Change struct {
@@ -289,35 +297,72 @@ type DriftEntry struct {
 }
 
 type PlanItem struct {
-	Ref          Ref      `json:"ref"`
-	Phase        string   `json:"phase,omitempty"`
-	Wave         int      `json:"wave,omitempty"`
-	WaveSet      bool     `json:"waveSet,omitempty"`
-	Order        int      `json:"order"`
-	Hook         string   `json:"hook,omitempty"`
-	Relationship string   `json:"relationship,omitempty"`
-	Status       string   `json:"status,omitempty"`
-	BlockedBy    []Ref    `json:"blockedBy,omitempty"`
-	Notes        []string `json:"notes,omitempty"`
+	Ref   Ref    `json:"ref"`
+	Phase string `json:"phase,omitempty"`
+	// Wave is the explicit sync wave when WaveSet is true (MarshalJSON emits
+	// "wave":0 whenever WaveSet is true so consumers never see waveSet without wave).
+	Wave int `json:"wave,omitempty"`
+	// WaveSet reports whether an explicit parseable sync wave was recorded;
+	// false/omitted means default wave.
+	WaveSet      bool   `json:"waveSet,omitempty"`
+	Order        int    `json:"order"`
+	Hook         string `json:"hook,omitempty"`
+	Relationship string `json:"relationship,omitempty"`
+	Status       string `json:"status,omitempty"`
+	// BlockedBy carries up to 3 earlier-phase/wave blocker refs (maxPlanBlockedBy)
+	// that halted execution before this item ran; the SyncWaveBlocked issue holds
+	// the complete blocker list for all-or-nothing RBAC reconciliation. Absence
+	// does not establish that execution succeeded.
+	BlockedBy []Ref    `json:"blockedBy,omitempty"`
+	Notes     []string `json:"notes,omitempty"`
+}
+
+// MarshalJSON preserves explicit wave 0 on the wire whenever WaveSet is true,
+// overriding Go's omitempty on Wave so consumers never see {"waveSet":true}
+// without a numeric "wave" key.
+func (p PlanItem) MarshalJSON() ([]byte, error) {
+	type alias PlanItem
+	type wire struct {
+		alias
+		Wave *int `json:"wave,omitempty"`
+	}
+	w := wire{alias: alias(p)}
+	if p.WaveSet {
+		v := p.Wave
+		w.Wave = &v
+	}
+	return json.Marshal(w)
 }
 
 // SyncGitSource identifies the Git input recorded by a single-source Argo CD sync.
+// Shared across /api/applications/.../history (adjacent Deploys comparison) and
+// /api/gitops/insights/... (arbitrary Activity comparison).
 type SyncGitSource struct {
 	RepoURL string `json:"repoURL"`
 	Path    string `json:"path,omitempty"`
 	// PreviousRevision is from the immediately preceding retained history ID
-	// for this application, only when both syncs used the same repository and path.
+	// (exact id-1) for this application, only when both syncs used the same
+	// repository and path (consumed by Applications → Deploys).
 	PreviousRevision string `json:"previousRevision,omitempty"`
-	// HistoryID identifies a sync eligible for an Argo API render comparison.
+	// HistoryID is this entry's history ID ONLY when (id-1, id) forms a
+	// renderable adjacent pair for Applications → Deploys. Absent on ID 0 and
+	// after ID gaps even when Renderable is true.
 	HistoryID string `json:"historyID,omitempty"`
+	// Renderable reports that this single history entry's full 40-hex Git SHA
+	// and source settings match today's local single-source Application and can
+	// participate in an arbitrary /sync-diff?previousSyncID=... comparison.
+	Renderable bool `json:"renderable,omitempty"`
 }
 
 type HistoryItem struct {
-	Git *SyncGitSource `json:"-"`
+	// Git holds recorded single-Git-source metadata for Argo revision rows;
+	// nil on Flux, multi-source, Helm chart, event, and current-op rows.
+	Git *SyncGitSource `json:"git,omitempty"`
 	// Condition identifies a controller observation rather than a recorded delivery.
-	Condition   bool   `json:"-"`
-	ID          string `json:"id,omitempty"`
-	Revision    string `json:"revision,omitempty"`
+	Condition bool   `json:"-"`
+	ID        string `json:"id,omitempty"`
+	Revision  string `json:"revision,omitempty"`
+	// StartedAt is RFC3339 deployStartedAt (Argo history) or operationState.startedAt.
 	StartedAt   string `json:"startedAt,omitempty"`
 	DeployedAt  string `json:"deployedAt,omitempty"`
 	Phase       string `json:"phase,omitempty"`
@@ -452,11 +497,16 @@ func Build(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTre
 		}
 		return Insight{Summary: Summary{Kind: root.GetKind(), Namespace: root.GetNamespace(), Name: root.GetName()}}
 	}
+	var gating *waveGatingResult
+	if tool == gitops.ToolArgoCD {
+		gating = detectArgoWaveGating(root)
+	}
+	plan := buildPlanWithGating(root, resourceTree, tool, gating)
 	out := Insight{
 		Summary:      buildSummary(root, tool),
-		Issues:       buildIssues(root, resourceTree, tool, resolver),
+		Issues:       buildIssuesWithWaveGating(root, resourceTree, tool, resolver, gating, plan),
 		Changes:      buildChanges(root, resourceTree, tool, resolver),
-		Plan:         buildPlan(root, resourceTree, tool),
+		Plan:         plan,
 		Capabilities: buildCapabilities(root, tool),
 		Partial:      true,
 	}
@@ -599,6 +649,17 @@ func describeArgoAutoSync(root *unstructured.Unstructured) string {
 }
 
 func buildIssues(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTree, tool string, resolver Resolver) []Issue {
+	return buildIssuesWithWaveGating(root, resourceTree, tool, resolver, nil, nil)
+}
+
+func buildIssuesWithWaveGating(
+	root *unstructured.Unstructured,
+	resourceTree *gitopstree.ResourceTree,
+	tool string,
+	resolver Resolver,
+	gating *waveGatingResult,
+	plan []PlanItem,
+) []Issue {
 	var out []Issue
 	// Argo's app-level health is its verdict on every resource it assesses.
 	// Radar's own reads (topology fill, degraded counts) must not contradict
@@ -681,6 +742,15 @@ func buildIssues(root *unstructured.Unstructured, resourceTree *gitopstree.Resou
 				suppressedNamespaces[parsed.RemediationTarget] = true
 			}
 			out = append(out, issue)
+			if gating != nil {
+				if resourceTree != nil {
+					if len(collectBlockedPlanItems(plan)) > 0 {
+						out = append(out, gating.buildIssue(plan, syncHazard))
+					}
+				} else {
+					out = append(out, formatWaveBlockedIssue(gating.blockers, gating.meta, nil, syncHazard))
+				}
+			}
 		} else if blocked := argoSyncWindowBlockedIssue(phase, root); blocked != nil {
 			out = append(out, *blocked)
 		} else if phase == "Running" {
@@ -1460,9 +1530,25 @@ func healthRefKey(group, kind, namespace, name string) string {
 	return group + "|" + kind + "|" + namespace + "|" + name
 }
 
-func buildPlan(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTree, tool string) []PlanItem {
+// maxPlanBlockedBy bounds the blocker refs repeated on each waiting PlanItem
+// so large failed waves stay O(waiters) in memory and JSON while the
+// SyncWaveBlocked issue retains the complete blocker list for RBAC checks.
+const maxPlanBlockedBy = 3
+
+func buildPlanWithGating(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTree, tool string, gating *waveGatingResult) []PlanItem {
 	if resourceTree == nil {
 		return nil
+	}
+	var cappedBlockers []Ref
+	if gating != nil && len(gating.blockers) > 0 {
+		n := min(len(gating.blockers), maxPlanBlockedBy)
+		cappedBlockers = append([]Ref(nil), gating.blockers[:n]...)
+	}
+	var declaredWaves map[string]argoDeclaredWave
+	var opSyncPhases map[string]string
+	if tool == "argocd" {
+		declaredWaves = argoDeclaredWaves(root)
+		opSyncPhases = argoOperationSyncPhases(root, declaredWaves)
 	}
 	items := make([]PlanItem, 0, len(resourceTree.Nodes))
 	for _, n := range resourceTree.Nodes {
@@ -1477,8 +1563,9 @@ func buildPlan(root *unstructured.Unstructured, resourceTree *gitopstree.Resourc
 		if n.Role == gitopstree.RoleRoot {
 			continue
 		}
+		ref := refFromTree(n.Ref)
 		item := PlanItem{
-			Ref:          refFromTree(n.Ref),
+			Ref:          ref,
 			Order:        len(items) + 1,
 			Hook:         stringData(n.Data, "hook"),
 			Relationship: stripUnknown(stringData(n.Data, "relationship")),
@@ -1488,11 +1575,26 @@ func buildPlan(root *unstructured.Unstructured, resourceTree *gitopstree.Resourc
 			// that reads as broken in the UI chip.
 			Status: joinNonEmpty(stripUnknown(n.Sync), stripUnknown(n.Health), stripUnknown(n.TopologyStatus)),
 		}
-		if wave, ok := parseWave(stringData(n.Data, "syncWave")); ok {
+		normRef := normalizeWaveRef(ref)
+		normKey := healthRefKey(normRef.Group, normRef.Kind, normRef.Namespace, normRef.Name)
+		if dw, found := declaredWaves[normKey]; tool == "argocd" && n.Role == gitopstree.RoleDeclared && found && (!dw.isHook || dw.explicit) {
+			if dw.explicit {
+				item.Wave = dw.wave
+				item.WaveSet = true
+			} else if liveWave, ok := parseWave(stringData(n.Data, "syncWave")); ok && liveWave == 0 {
+				item.Wave = 0
+				item.WaveSet = true
+			}
+		} else if wave, ok := parseWave(stringData(n.Data, "syncWave")); ok {
 			item.Wave = wave
 			item.WaveSet = true
 		}
-		item.Phase = firstNonEmpty(stringData(n.Data, "syncPhase"), phaseFromHook(item.Hook))
+		item.Phase = firstNonEmpty(stringData(n.Data, "syncPhase"), opSyncPhases[normKey], phaseFromHook(item.Hook))
+		if gating != nil && n.Role == gitopstree.RoleDeclared {
+			if gating.waitingKeys[normKey] {
+				item.BlockedBy = cappedBlockers
+			}
+		}
 		if tool == "fluxcd" && item.Relationship == "" {
 			if n.Role == gitopstree.RoleRoot {
 				item.Relationship = "root"
@@ -1570,7 +1672,7 @@ func buildHistory(root *unstructured.Unstructured, tool string) []HistoryItem {
 			}
 			out = append(out, HistoryItem{Git: gitSource, ID: id, Revision: argoRevisionLabel(m), StartedAt: gitops.StringValue(m["deployStartedAt"]), DeployedAt: gitops.StringValue(m["deployedAt"]), Source: argoSourceLabel(m), InitiatedBy: initiatedBy, Rollbackable: &rollbackable, RollbackMultiSourceWarning: len(currentSources) > 0 || len(sources) > 0 || len(revisions) > 0})
 		}
-		renderable := gitops.RenderableArgoSyncPairs(root)
+		renderableRevs := gitops.RenderableArgoSyncRevisions(root)
 		byID := make(map[int64]HistoryItem, len(out))
 		for _, item := range out {
 			if id, err := strconv.ParseInt(item.ID, 10, 64); err == nil {
@@ -1579,10 +1681,17 @@ func buildHistory(root *unstructured.Unstructured, tool string) []HistoryItem {
 		}
 		for _, item := range out {
 			id, err := strconv.ParseInt(item.ID, 10, 64)
+			if err != nil || item.Git == nil {
+				continue
+			}
+			rev, isRenderable := renderableRevs[id]
+			if isRenderable && rev != "" {
+				item.Git.Renderable = true
+			}
 			prev := byID[id-1]
-			if err == nil && id > 0 && item.Git != nil && prev.Git != nil && item.Git.RepoURL == prev.Git.RepoURL && item.Git.Path == prev.Git.Path {
+			if id > 0 && prev.Git != nil && item.Git.RepoURL == prev.Git.RepoURL && item.Git.Path == prev.Git.Path {
 				item.Git.PreviousRevision = prev.Revision
-				if _, ok := renderable[id]; ok {
+				if prevRev := renderableRevs[id-1]; isRenderable && prevRev != "" && prevRev != rev {
 					item.Git.HistoryID = item.ID
 				}
 			}
@@ -1925,10 +2034,22 @@ func kindRank(kind string) int {
 }
 
 func phaseFromHook(hook string) string {
-	if hook == "" || hook == "Skip" {
+	if hook == "" {
 		return ""
 	}
-	return hook
+	best := ""
+	bestRank := 99
+	for _, part := range strings.Split(hook, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" || p == "Skip" {
+			continue
+		}
+		if r := phaseRank(p); r < bestRank {
+			bestRank = r
+			best = p
+		}
+	}
+	return best
 }
 
 func parseWave(value string) (int, bool) {

@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest'
-import { hasSyncPolicy, normalizeSveltosProfile } from './GitOpsTableView'
+// @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
+import { GitOpsTableView, hasSyncPolicy, normalizeSveltosProfile } from './GitOpsTableView'
+import { managedCluster } from './SveltosClusterTable'
+import { controllerText } from './sveltos-source'
 import { getSveltosStatus } from './sveltos-display'
 
 const profile = {
@@ -10,6 +15,58 @@ const profile = {
 }
 
 describe('Sveltos delivery', () => {
+  it('keeps expressions in the source tooltip and credentials out of both lines', () => {
+    const chart = { chartVersion: '{{ .Version }}', chartName: 'app', repositoryURL: 'https://{{ .Host }}/charts' }
+    const row = normalizeSveltosProfile({ ...profile, spec: { helmCharts: [chart] } })
+    expect(row.path).toBe('app · Set per cluster')
+    expect(row.repository).toBe('Set per cluster')
+    expect(row.pathTitle).toContain('app · {{ .Version }}')
+    expect(row.repositoryTitle).toContain('https://{{ .Host }}/charts')
+    const flux = normalizeSveltosProfile({ ...profile, spec: { helmCharts: [{ ...chart, repositoryURL: 'ocirepository://other/base/path' }] } })
+    expect(flux.repository).toBe('base')
+    expect(flux.path).toBe('OCIRepository · team · path')
+    expect(flux.repositoryTitle).toBe('base')
+    expect(flux.pathTitle).toBe(flux.path)
+    const remote = normalizeSveltosProfile({ ...profile, spec: { policyRefs: [{ remoteURL: { url: 'https://u:private@host/app.yaml' } }] } })
+    expect(remote.repository).toBe('https://host/app.yaml')
+  })
+
+  it('keeps a Flux label key intact', () => {
+    const name = '{{ index .Cluster.metadata.labels "example.org/repository" }}'
+    const row = (repositoryURL: string) => normalizeSveltosProfile({ ...profile, spec: { helmCharts: [{ repositoryURL }] } })
+    const flux = row(`gitrepository://other/${name}/charts/web`)
+    expect(flux.repositoryTitle).toBe(name)
+    expect(flux.path).toBe('GitRepository · team · charts/web')
+  })
+
+  it.each([
+    'https://u:private@{{ .Host }}/charts',
+    'https://{{ .Host }}/charts?token=private',
+    '{{ if .Paused }}https://a.example{{ else }}https://u:private@b.example{{ end }}',
+    'https://{{ if .Paused }}a.example/charts{{ else }}u:private@b.example/charts{{ end }}',
+    '{{ printf "x}https://u:private@host/charts" }}',
+  ])('keeps the credentials of a templated URL out of the row: %s', repositoryURL => {
+    const row = normalizeSveltosProfile({ ...profile, spec: { helmCharts: [{ repositoryURL, chartName: 'web' }] } })
+    expect(row.repository).toBe('Set per cluster')
+    expect(row.repositoryTitle).toBe('Set per cluster')
+  })
+
+  it('hides the input Sveltos quotes in a template or patch error, not the reason', () => {
+    expect(controllerText('chart=web: error executing template "password: \\"private\\"\\nregion: {{ .Region }}": template: web:2:3: map has no entry for key "region"'))
+      .toBe('chart=web: error executing template (input hidden): template: web:2:3: map has no entry for key "region"')
+    expect(controllerText("failed to unmarshal patch 'password: private': yaml: line 2")).toBe('failed to unmarshal patch (input hidden)')
+  })
+
+  it('redacts connection and delivery errors before rendering cluster cells and tooltips', () => {
+    const message = 'fetch https://u:private@host/app?token=private'
+    const cluster = managedCluster({ kind: 'SveltosCluster', metadata: {}, status: { failureMessage: message } },
+      { state: 'Down', worst: 'Failed', counts: { Failed: 1 }, reason: message })
+    for (const value of [cluster.reason, cluster.failure]) {
+      expect(value).toContain('host/app')
+      expect(value).not.toMatch(/private|token=/)
+    }
+  })
+
   it.each([
     ['Delivered', 'Synced'], ['Pending', 'Reconciling'], ['In progress', 'Reconciling'],
     ['No access', 'No access'], ['Unavailable', 'Unavailable'], ['Failed', 'Failed'],
@@ -29,9 +86,45 @@ describe('Sveltos delivery', () => {
     expect(row.path).toBe('app · 1.2 · +1 more')
   })
 
-  it('shows the release to uninstall', () => {
+  it('excludes template inputs from deployment totals and keeps URL literals out of titles and search', () => {
+    const templateResourceRefs = [{ resource: { kind: 'ConfigMap', name: 'input' } }]
+    const input = normalizeSveltosProfile({ ...profile, spec: { templateResourceRefs } })
+    expect(input.repository).toBe('')
+    expect(input.path).toBe('')
+    const repositoryURL = '{{ printf "https://demo:private@host/%s?token=private" .Cluster.metadata.name }}'
+    const row = normalizeSveltosProfile({ ...profile, spec: { templateResourceRefs, helmCharts: [{ repositoryURL, chartName: 'web' }] } })
+    expect(row.repository).toBe('Set per cluster')
+    expect(row.path).toBe('web')
+    expect(row.repositoryTitle).toBe('Set per cluster')
+    expect(row.pathTitle).toBe('web')
+  })
+
+  it('shows the release to uninstall in the table and tiles', async () => {
     const chart = { helmChartAction: 'Uninstall', chartName: 'app', releaseNamespace: 'shop', releaseName: 'web' }
-    expect(normalizeSveltosProfile({ ...profile, spec: { helmCharts: [chart] } }).path).toBe('Uninstall · shop/web')
+    const row = normalizeSveltosProfile({ ...profile, spec: { helmCharts: [chart] } })
+    expect(row.repository).toBe('Uninstall')
+    expect(row.path).toBe('shop/web')
+    const install = normalizeSveltosProfile({ ...profile, metadata: { ...profile.metadata, name: 'install' } })
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    try {
+      await act(() => root.render(createElement(GitOpsTableView, {
+        rows: [row, install], counts: { profiles: 2 }, onRowClick: () => {}, onRowAction: () => {},
+      })))
+      expect(host.querySelector('[title="https://chart.example"]')).toBeTruthy()
+      expect(host.querySelector('[title="app · 1.2 · +1 more"]')).toBeTruthy()
+      expect(host.innerHTML).not.toMatch(/credential|token=secret/)
+      const tiles = host.querySelector('.lucide-layout-grid')?.closest('button')
+      if (!tiles) throw new Error('Tiles toggle missing')
+      await act(() => tiles.click())
+      expect(host.textContent).toContain('Uninstall · shop/web')
+      expect(host.querySelector('[title="https://chart.example · app · 1.2 · +1 more"]')).toBeTruthy()
+      expect(host.innerHTML).not.toMatch(/credential|token=secret/)
+    } finally {
+      await act(() => root.unmount())
+      vi.unstubAllGlobals()
+    }
   })
 
   it('names the referenced object first when there is no chart', () => {

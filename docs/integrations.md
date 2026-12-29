@@ -1100,7 +1100,11 @@ in Resources. Profiles and summaries can include inline Helm values. Classifiers
 scripts and reports can contain controller errors.
 
 - **ClusterProfile and Profile** show the sources, sync mode, reconciliation state
-  and last recorded matches. A missing match list is not a count. A profile
+  and last recorded matches. **Deployment sources** lists Helm releases, policies
+  and Kustomize inputs, including values sources and management-cluster deployments.
+  Template inputs, patches and checks appear separately. Hover over an underlined
+  **Set per cluster** to see the template. Links use the Profile namespace or, for a ClusterProfile,
+  the explicit source namespace. A missing match list is not a count. A profile
   paused before its first evaluation has no recorded targets.
   Choose **Pause…** or **Resume…** in the GitOps row menu, drawer or full page.
   Pausing leaves deployed resources in place. Before Sveltos 1.19, clusters that
@@ -1210,6 +1214,16 @@ takes precedence for a current match unless the summary is being deleted. When
 another write got there first, Sveltos retries within seconds and the result
 reads **Pending**. Results for former matches are listed separately.
 
+Lists longer than ten rows have search and show up to 25 rows per page.
+Filter deliveries by result. Counts include every row in the section.
+Follow a blocking profile to its ClusterSummary on that cluster. During cleanup,
+follow the delivery that still needs this profile. For a Helm conflict, Radar
+checks the named manager’s release record before linking it. A former match
+shows the saved cleanup rule for OneTime or when deletion starts and the
+profile agrees. During deletion the ClusterSummary lists
+features awaiting cleanup and the last releases recorded as managed. Another profile
+can take over a release before cleanup finishes.
+
 **Delivered earlier** marks a past success Radar can't confirm for the current
 profile: the profile is paused, suspended or unreadable, the
 SveltosCluster is paused, down or not ready, all features were last applied
@@ -1255,6 +1269,9 @@ Radar strips Helm repository URLs from ClusterConfiguration responses because th
 Hub requests the record automatically only when Radar advertises `sveltosInventory`.
 Failed attempts can leave gaps and dry runs preserve earlier records. Radar links only
 management-cluster objects and doesn’t verify current presence or enumerate objects inside releases.
+
+ClusterConfiguration links to the labeled cluster and each recorded profile.
+Search long inventories by kind, namespace or name.
 
 ### Which cluster a registration points to
 

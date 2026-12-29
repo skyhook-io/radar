@@ -184,8 +184,10 @@ export interface AppHistorySummary {
   timestamp?: string;
 }
 
+import type { GitOpsHistoryGit } from '../types/gitops-insights'
+
 export interface AppHistoryAnchor {
-  git?: { repoURL: string; path?: string; previousRevision?: string; historyID?: string };
+  git?: GitOpsHistoryGit;
   type: "gitops" | "helm" | string;
   title: string;
   status?: string;

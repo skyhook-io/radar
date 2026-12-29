@@ -32,7 +32,7 @@ import { toneFillClass } from '../ui/status-tone'
 import { HEALTH_BADGE_COLORS } from '../../utils/badge-colors'
 import { Badge } from '../ui/Badge'
 import { SVELTOS_CONFIG_GROUP, getSveltosColumnValue } from '../resources/resource-utils-sveltos'
-import { stripUrlCredentials } from '../resources/resource-utils-dynamo-kubeai'
+import { profileSource } from './sveltos-source'
 import { profileDelivery, sveltosLevel } from './sveltos-display'
 import { HealthStatusBadge, ReconcilingIndicator, SyncStatusBadge } from './GitOpsStatusBadge'
 import { TruncatedText } from '../ui/TruncatedText'
@@ -159,6 +159,8 @@ export interface GitOpsRow {
   reconciling?: boolean
   reconcilingSince?: string
   repository: string
+  repositoryTitle?: string
+  pathTitle?: string
   targetRevision: string
   path: string
   chart: string
@@ -1411,8 +1413,8 @@ function GitOpsTable({
                   : <HealthStatusBadge health={row.health as any} />}
               </TableCell>}
               <TableCell>
-                <div className="truncate text-theme-text-primary">{row.repository || row.chart || '-'}</div>
-                <div className="truncate text-xs text-theme-text-tertiary">{[row.targetRevision, row.path || row.chart].filter(Boolean).join(' · ') || '-'}</div>
+                <div title={row.repositoryTitle} className="truncate text-theme-text-primary">{row.repository || row.chart || '-'}</div>
+                <div title={row.pathTitle} className="truncate text-xs text-theme-text-tertiary">{[row.targetRevision, row.path || row.chart].filter(Boolean).join(' · ') || '-'}</div>
               </TableCell>
               {showDestination && (
                 <TableCell>
@@ -1655,7 +1657,7 @@ function GitOpsTile({
         </div>
         <div className="flex flex-col gap-1 text-[12px]">
           {source && (
-            <div className="truncate text-theme-text-secondary">{source}</div>
+            <div title={row.repositoryTitle && [row.repositoryTitle, row.pathTitle].filter(Boolean).join(' · ')} className="truncate text-theme-text-secondary">{source}</div>
           )}
           {revision && (
             <div className="truncate font-mono text-[11px] text-theme-text-tertiary">{shortRevision(revision)}</div>
@@ -2033,15 +2035,7 @@ export function normalizeSveltosProfile(resource: any, rollup?: SveltosDeliveryR
   const outcome = result && (severity === 'unhealthy' || (text === 'Dry run' && severity === 'degraded')) ? result : text
   const suspended = text === 'Paused' || text === 'Suspended'
   const reconciling = ['Pending', 'In progress', 'Cleaning up', 'Pause requested', 'Resume requested'].includes(outcome)
-  const chart = spec.helmCharts?.[0]
-  const ref = spec.policyRefs?.[0] ?? spec.kustomizationRefs?.[0] ?? spec.templateResourceRefs?.[0]?.resource
-  const sources = [spec.helmCharts, spec.policyRefs, spec.kustomizationRefs, spec.templateResourceRefs]
-    .reduce((n, refs) => n + (refs?.length ?? 0), 0)
-  const repository = chart ? stripUrlCredentials(chart.repositoryURL || chart.repositoryName || '') : ref?.name ?? ''
-  const source = chart?.helmChartAction === 'Uninstall'
-    ? ['Uninstall', [chart.releaseNamespace, chart.releaseName].filter(Boolean).join('/')]
-    : chart ? [chart.chartName, chart.chartVersion] : [ref?.kind, ref?.namespace]
-  const path = [...source, sources > 1 && `+${sources - 1} more`].filter(Boolean).join(' · ')
+  const source = profileSource(spec, kind === 'Profile' ? metadata.namespace : undefined)
   return {
     id: `sveltos/${kindName}/${metadata.namespace ?? ''}/${metadata.name}`,
     tool: 'sveltos', kindName, kind, group: SVELTOS_CONFIG_GROUP,
@@ -2049,7 +2043,7 @@ export function normalizeSveltosProfile(resource: any, rollup?: SveltosDeliveryR
     sync: outcome === 'Paused' ? 'Suspended' : outcome === 'Delivered' ? 'Synced' : reconciling ? 'Reconciling' : outcome,
     delivery: { outcome, ...deliveryDetails(counts, text, result), readable: total > unread, partial: !rollup || unread > 0 },
     health: '', suspended, autoSync: false,
-    repository, path, chart: '', targetRevision: '', destination, destinationNamespace: '',
+    ...source, chart: '', targetRevision: '', destination, destinationNamespace: '',
     createdAt: metadata.creationTimestamp ?? '', lastSync: '',
     terminating: isTerminating(resource), terminationStartedAt: terminationStartedAt(resource), raw: resource,
   }

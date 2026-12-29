@@ -1,3 +1,4 @@
+import { controllerText } from './sveltos-source'
 import type { SveltosPendingChange, SveltosResumePreview } from '../../types/sveltos'
 
 const fields: Record<string, string> = {
@@ -19,7 +20,7 @@ const reasons: Record<string, string> = {
 }
 
 export function formatPendingFeature(feature: Pick<SveltosPendingChange, 'reason' | 'message'>) {
-  return [reasons[feature.reason], feature.message].filter(Boolean).join(' · ')
+  return controllerText([reasons[feature.reason], feature.message].filter(Boolean).join(' · '))
 }
 
 export function formatPendingItem(item: Pick<SveltosPendingChange, 'change' | 'kind' | 'namespace' | 'name' | 'detail' | 'required'>) {
@@ -31,7 +32,7 @@ export function formatPendingItem(item: Pick<SveltosPendingChange, 'change' | 'k
       : `${subject} ${name} is missing or no longer used`
   }
   const verb = item.change === 'Added' ? 'added' : item.change === 'Removed' ? 'marked for removal' : 'changed'
-  const detail = item.detail?.replaceAll(' -> ', ' → ').replace('referenced in templateResourceRefs', 'used in a template')
+  const detail = controllerText(item.detail || '').replaceAll(' -> ', ' → ').replace('referenced in templateResourceRefs', 'used in a template')
   return [subject, name, verb].filter(Boolean).join(' ') + (detail ? ` (${detail})` : '')
 }
 

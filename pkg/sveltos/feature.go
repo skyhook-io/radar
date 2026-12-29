@@ -7,7 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-var resourceConflictPattern = regexp.MustCompile(`The Sveltos profile currently deploying this resource is (ClusterProfile|Profile) [a-z0-9][a-z0-9.-]*(?:;|[[:space:]]|$)`)
+var resourceConflictPattern = regexp.MustCompile(`The Sveltos profile currently deploying this resource is ((?:[A-Za-z0-9]+ [a-z0-9][a-z0-9.-]*;)+|(?:ClusterProfile|Profile) [a-z0-9][a-z0-9.-]*(?:[[:space:]]|$))`)
 
 const (
 	retrying     = "Failed · retrying"
@@ -108,6 +108,16 @@ func describeSummary(u *unstructured.Unstructured, spec, status map[string]any) 
 	return facts
 }
 
+func currentReleases(status map[string]any, state string) []any {
+	releases, _ := status["helmReleaseSummaries"].([]any)
+	// Sveltos rewrites release summaries only when it attempts a deployment, so here they describe an older one.
+	switch state {
+	case "Blocked", "Provisioning", "Dry run", "Removing", "AgentRemoving", "Removed":
+		return nil
+	}
+	return releases
+}
+
 func summaryFailures(status map[string]any, reported []any, features map[string]string) (p deliveryProblem) {
 	message := stringField(status, "failureMessage")
 	if match := resourceConflictPattern.FindStringIndex(message); match != nil {
@@ -119,13 +129,7 @@ func summaryFailures(status map[string]any, reported []any, features map[string]
 	}
 	var releaseError string
 	conflicts := map[string]bool{}
-	releases, _ := status["helmReleaseSummaries"].([]any)
-	// Sveltos rewrites release summaries only when it attempts a deployment, so here they describe an older one.
-	switch features["Helm"] {
-	case "Blocked", "Provisioning", "Dry run", "Removing", "AgentRemoving", "Removed":
-		releases = nil
-	}
-	for _, item := range releases {
+	for _, item := range currentReleases(status, features["Helm"]) {
 		r, _ := item.(map[string]any)
 		if msg := strings.TrimSpace(stringField(r, "failureMessage")); msg != "" {
 			releaseError = msg

@@ -1315,11 +1315,17 @@ func IsFullGitSHA(revision string) bool { return fullGitSHA.MatchString(revision
 // ArgoSyncRevisionPair identifies the Git inputs to two consecutive syncs.
 type ArgoSyncRevisionPair struct{ Previous, Revision string }
 
-// RenderableArgoSyncPairs indexes consecutive syncs that can be rendered with
-// today's local, single-source Application. GetManifests overrides targetRevision
-// with each SHA. All other source settings must agree with both history entries.
-func RenderableArgoSyncPairs(app *unstructured.Unstructured) map[int64]ArgoSyncRevisionPair {
-	if !IsInClusterDestination(app) {
+// RenderableArgoSyncRevisions indexes retained history IDs that can be rendered
+// with today's local, single-source Application. GetManifests overrides
+// targetRevision with each SHA, so every other source setting must match the
+// current spec (normalizing only known Argo CD omitempty defaults while
+// preserving source-type selector blocks and arbitrary user-supplied values
+// such as helm.valuesObject and kustomize.commonLabels verbatim).
+// Applications targeting another cluster or whose last recorded comparison
+// targeted another cluster return nil. Entries with duplicate IDs or mismatched
+// source settings are omitted rather than stored with a sentinel.
+func RenderableArgoSyncRevisions(app *unstructured.Unstructured) map[int64]string {
+	if !IsInClusterDestination(app) || ArgoAppliesElsewhere(app) {
 		return nil
 	}
 	spec, _, _ := unstructured.NestedFieldNoCopy(app.Object, "spec")
@@ -1328,23 +1334,13 @@ func RenderableArgoSyncPairs(app *unstructured.Unstructured) map[int64]ArgoSyncR
 	if len(sources) > 0 || settings["sourceHydrator"] != nil {
 		return nil
 	}
-	renderOptions := func(raw any) map[string]any {
-		source, _ := raw.(map[string]any)
-		repo, _ := source["repoURL"].(string)
-		if repo == "" || !jsonValueIsZero(source["chart"]) {
-			return nil
-		}
-		options := maps.Clone(source)
-		delete(options, "targetRevision")
-		delete(options, "chart")
-		return options
-	}
-	current := renderOptions(settings["source"])
+	current := normalizeArgoRenderSource(settings["source"])
 	if current == nil {
 		return nil
 	}
 	history, _, _ := unstructured.NestedFieldNoCopy(app.Object, "status", "history")
 	entries, _ := history.([]any)
+	seen := make(map[int64]bool, len(entries))
 	revisions := make(map[int64]string, len(entries))
 	for _, raw := range entries {
 		entry, _ := raw.(map[string]any)
@@ -1352,15 +1348,312 @@ func RenderableArgoSyncPairs(app *unstructured.Unstructured) map[int64]ArgoSyncR
 		if !ok || id < 0 {
 			continue
 		}
-		revision, _ := entry["revision"].(string)
-		if !IsFullGitSHA(revision) || !jsonValueIsZero(entry["sources"]) || !jsonValueIsZero(entry["revisions"]) || !reflect.DeepEqual(current, renderOptions(entry["source"])) {
-			revision = ""
+		if seen[id] {
+			// Duplicate IDs make the entry ambiguous; never let a third entry resurrect it.
+			delete(revisions, id)
+			continue
 		}
-		// Duplicate IDs make the predecessor ambiguous.
-		if _, duplicate := revisions[id]; duplicate {
-			revision = ""
+		seen[id] = true
+		revision, _ := entry["revision"].(string)
+		if !IsFullGitSHA(revision) || !jsonValueIsZero(entry["sources"]) || !jsonValueIsZero(entry["revisions"]) || !reflect.DeepEqual(current, normalizeArgoRenderSource(entry["source"])) {
+			continue
 		}
 		revisions[id] = revision
+	}
+	return revisions
+}
+
+// normalizeArgoRenderSource normalizes an Argo CD ApplicationSource map for
+// equality comparison across spec.source and status.history[].source.
+//
+// Only known Go omitempty default fields on Argo CD's ApplicationSource structs
+// are stripped. Pointer-backed source-type selector blocks (directory,
+// kustomize, helm, plugin) are preserved as empty maps whenever non-nil because
+// Argo CD marshals non-nil pointers as `{}` and checks pointer presence in
+// ExplicitType() to select the renderer. Arbitrary user maps (helm.valuesObject,
+// kustomize.commonLabels, kustomize.commonAnnotations, etc.) and unknown fields
+// are preserved verbatim so zero overrides (e.g. replicas: 0, enabled: false)
+// never compare equal to absent overrides.
+func normalizeArgoRenderSource(raw any) map[string]any {
+	source, _ := raw.(map[string]any)
+	repo, _ := source["repoURL"].(string)
+	if repo == "" || !jsonValueIsZero(source["chart"]) {
+		return nil
+	}
+	out := make(map[string]any, len(source))
+	for k, v := range source {
+		if k == "targetRevision" || k == "chart" || v == nil {
+			continue
+		}
+		switch k {
+		case "path", "ref", "name":
+			if s, ok := v.(string); ok && s == "" {
+				continue
+			}
+			out[k] = v
+		case "directory":
+			if m, ok := v.(map[string]any); ok {
+				out[k] = normalizeArgoDirectorySource(m)
+			} else {
+				out[k] = v
+			}
+		case "kustomize":
+			if m, ok := v.(map[string]any); ok {
+				out[k] = normalizeArgoKustomizeSource(m)
+			} else {
+				out[k] = v
+			}
+		case "helm":
+			if m, ok := v.(map[string]any); ok {
+				out[k] = normalizeArgoHelmSource(m)
+			} else {
+				out[k] = v
+			}
+		case "plugin":
+			if m, ok := v.(map[string]any); ok {
+				out[k] = normalizeArgoPluginSource(m)
+			} else {
+				out[k] = v
+			}
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func normalizeArgoDirectorySource(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "recurse":
+			if b, ok := v.(bool); ok && !b {
+				continue
+			}
+		case "exclude", "include":
+			if s, ok := v.(string); ok && s == "" {
+				continue
+			}
+		case "jsonnet":
+			if jm, ok := v.(map[string]any); ok {
+				if norm := normalizeArgoJsonnetSource(jm); len(norm) > 0 {
+					out[k] = norm
+				}
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func normalizeArgoJsonnetSource(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "libs":
+			if s, ok := v.([]any); ok && len(s) == 0 {
+				continue
+			}
+		case "extVars", "tlas":
+			if s, ok := v.([]any); ok {
+				if len(s) == 0 {
+					continue
+				}
+				items := make([]any, len(s))
+				for i, item := range s {
+					if im, ok := item.(map[string]any); ok {
+						cloned := maps.Clone(im)
+						if b, ok := cloned["code"].(bool); ok && !b {
+							delete(cloned, "code")
+						}
+						items[i] = cloned
+					} else {
+						items[i] = item
+					}
+				}
+				out[k] = items
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func normalizeArgoKustomizeSource(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "namePrefix", "nameSuffix", "version", "namespace", "kubeVersion":
+			if s, ok := v.(string); ok && s == "" {
+				continue
+			}
+		case "forceCommonLabels", "forceCommonAnnotations", "commonAnnotationsEnvsubst",
+			"ignoreMissingComponents", "labelWithoutSelector", "labelIncludeTemplates":
+			if b, ok := v.(bool); ok && !b {
+				continue
+			}
+		case "images", "apiVersions", "components", "patches", "replicas":
+			if s, ok := v.([]any); ok && len(s) == 0 {
+				continue
+			}
+		case "commonLabels", "commonAnnotations":
+			// Only omit an empty map; non-empty entries (including "") are preserved verbatim.
+			if cm, ok := v.(map[string]any); ok && len(cm) == 0 {
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func normalizeArgoHelmSource(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "releaseName", "values", "version", "kubeVersion", "namespace":
+			if s, ok := v.(string); ok && s == "" {
+				continue
+			}
+		case "passCredentials", "ignoreMissingValueFiles", "skipCrds", "skipSchemaValidation", "skipTests":
+			if b, ok := v.(bool); ok && !b {
+				continue
+			}
+		case "valueFiles", "apiVersions", "fileParameters":
+			if s, ok := v.([]any); ok && len(s) == 0 {
+				continue
+			}
+		case "parameters":
+			if s, ok := v.([]any); ok {
+				if len(s) == 0 {
+					continue
+				}
+				items := make([]any, len(s))
+				for i, item := range s {
+					if im, ok := item.(map[string]any); ok {
+						cloned := maps.Clone(im)
+						if b, ok := cloned["forceString"].(bool); ok && !b {
+							delete(cloned, "forceString")
+						}
+						if s, ok := cloned["name"].(string); ok && s == "" {
+							delete(cloned, "name")
+						}
+						if s, ok := cloned["value"].(string); ok && s == "" {
+							delete(cloned, "value")
+						}
+						items[i] = cloned
+					} else {
+						items[i] = item
+					}
+				}
+				out[k] = items
+				continue
+			}
+		}
+		// valuesObject and any other fields are preserved verbatim.
+		out[k] = v
+	}
+	return out
+}
+
+// SameArgoRenderSettings reports whether two single-source Argo Application
+// specs have identical manifest-rendering settings (project, destination,
+// single Git source ignoring targetRevision, and absence of multi-source or
+// sourceHydrator). Used by sync-diff to detect spec edits without tripping on
+// status-only metadata.generation bumps.
+func SameArgoRenderSettings(localSpec, remoteSpec map[string]any) bool {
+	if len(localSpec) == 0 || len(remoteSpec) == 0 {
+		return false
+	}
+	localProject := StringValue(localSpec["project"])
+	if localProject == "" {
+		localProject = "default"
+	}
+	remoteProject := StringValue(remoteSpec["project"])
+	if remoteProject == "" {
+		remoteProject = "default"
+	}
+	if localProject != remoteProject {
+		return false
+	}
+	if !jsonValueIsZero(localSpec["sources"]) || !jsonValueIsZero(remoteSpec["sources"]) {
+		return false
+	}
+	if !jsonValueIsZero(localSpec["sourceHydrator"]) || !jsonValueIsZero(remoteSpec["sourceHydrator"]) {
+		return false
+	}
+	if !reflect.DeepEqual(normalizeArgoDestination(localSpec["destination"]), normalizeArgoDestination(remoteSpec["destination"])) {
+		return false
+	}
+	localSrc := normalizeArgoRenderSource(localSpec["source"])
+	remoteSrc := normalizeArgoRenderSource(remoteSpec["source"])
+	if localSrc == nil || remoteSrc == nil {
+		return false
+	}
+	// Compare via canonical JSON encoding so equivalent integer values decoded as
+	// int64 vs float64 (e.g. Kubernetes unstructured vs standard encoding/json)
+	// match cleanly while distinct JSON types (0 vs false vs "" vs null) stay distinct.
+	localJSON, err1 := json.Marshal(localSrc)
+	remoteJSON, err2 := json.Marshal(remoteSrc)
+	return err1 == nil && err2 == nil && string(localJSON) == string(remoteJSON)
+}
+
+func normalizeArgoDestination(raw any) map[string]string {
+	m, _ := raw.(map[string]any)
+	out := map[string]string{}
+	for _, k := range []string{"server", "name", "namespace"} {
+		if s := StringValue(m[k]); s != "" {
+			out[k] = s
+		}
+	}
+	return out
+}
+
+func normalizeArgoPluginSource(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "name":
+			if s, ok := v.(string); ok && s == "" {
+				continue
+			}
+		case "env", "parameters":
+			if s, ok := v.([]any); ok && len(s) == 0 {
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// RenderableArgoSyncPairs indexes consecutive syncs that can be rendered with
+// today's local, single-source Application. The returned map is keyed by the
+// later (target) sync's history ID; its predecessor must exist at exact id-1
+// with a distinct Git SHA. Entries across an ID gap or with equal revisions are
+// omitted. GetManifests overrides targetRevision with each SHA; all other
+// source settings must agree across both history entries and spec.source.
+func RenderableArgoSyncPairs(app *unstructured.Unstructured) map[int64]ArgoSyncRevisionPair {
+	revisions := RenderableArgoSyncRevisions(app)
+	if len(revisions) == 0 {
+		return nil
 	}
 	out := make(map[int64]ArgoSyncRevisionPair)
 	for id, revision := range revisions {

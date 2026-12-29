@@ -860,6 +860,27 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 	canAccess := func(ref gitopsinsights.Ref) bool {
 		return remoteDeclarations[ref] || s.canAccessGitOpsRef(r, req, ref.Group, ref.Kind, ref.Namespace, ref.Name, false)
 	}
+	remoteDestination := tree != nil && tree.RemoteDestination
+	// Wave blockers come from syncResult (which can include hooks or removed
+	// CRDs absent from discovery/tree), so require positive authorization
+	// rather than treating unknown discovery as visible. For remote-destination
+	// Applications, never fall through to local-cluster RBAC for operation-only
+	// blockers absent from remoteDeclarations. Memoized per unique ref so large
+	// waves authorize each distinct blocker once.
+	blockerAccessCache := make(map[gitopsinsights.Ref]bool)
+	canAccessBlocker := func(ref gitopsinsights.Ref) bool {
+		if allowed, cached := blockerAccessCache[ref]; cached {
+			return allowed
+		}
+		var allowed bool
+		if remoteDestination {
+			allowed = remoteDeclarations[ref]
+		} else {
+			allowed = s.canAccessGitOpsRefStrict(r, req, ref.Group, ref.Kind, ref.Namespace, ref.Name)
+		}
+		blockerAccessCache[ref] = allowed
+		return allowed
+	}
 
 	// Allocate fresh slices rather than the `[:0]` in-place pattern.
 	// `insight` is value-received, so its slice *headers* are local copies,
@@ -883,15 +904,26 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 			changed = true
 			continue
 		}
-		blockedBy := make([]gitopsinsights.Ref, 0, len(item.BlockedBy))
-		for _, ref := range item.BlockedBy {
-			if canAccess(ref) {
-				blockedBy = append(blockedBy, ref)
-			} else {
+		if len(item.BlockedBy) > 0 {
+			if remoteDestination && !remoteDeclarations[item.Ref] {
+				item.BlockedBy = nil
 				changed = true
+			} else {
+				allBlockersAllowed := true
+				for _, ref := range item.BlockedBy {
+					if !canAccessBlocker(ref) {
+						allBlockersAllowed = false
+						changed = true
+						break
+					}
+				}
+				if allBlockersAllowed {
+					item.BlockedBy = append([]gitopsinsights.Ref(nil), item.BlockedBy...)
+				} else {
+					item.BlockedBy = nil
+				}
 			}
 		}
-		item.BlockedBy = blockedBy
 		plan = append(plan, item)
 	}
 	insight.Plan = plan
@@ -902,9 +934,13 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 			issues = append(issues, issue)
 			continue
 		}
+		refAllowed := canAccess
+		if issue.Reason == gitopsinsights.ReasonSyncWaveBlocked {
+			refAllowed = canAccessBlocker
+		}
 		refs := make([]gitopsinsights.Ref, 0, len(issue.Refs))
 		for _, ref := range issue.Refs {
-			if canAccess(ref) {
+			if refAllowed(ref) {
 				refs = append(refs, ref)
 			} else {
 				changed = true
@@ -919,6 +955,15 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 				issues = append(issues, issue)
 				continue
 			}
+		}
+		if issue.Reason == gitopsinsights.ReasonSyncWaveBlocked {
+			rebuilt, keep := gitopsinsights.ReconcileWaveBlockedIssue(issue, refs, insight.Plan)
+			if !keep {
+				changed = true
+				continue
+			}
+			issues = append(issues, rebuilt)
+			continue
 		}
 		if len(refs) == 0 {
 			changed = true
@@ -955,13 +1000,21 @@ func appendWarnings(existing []string, warnings ...string) []string {
 }
 
 func (s *Server) canAccessGitOpsRef(r *http.Request, req *gitopsRequest, group, kind, namespace, name string, root bool) bool {
+	return s.canAccessGitOpsRefWithDiscoveryPolicy(r, req, group, kind, namespace, name, root, true)
+}
+
+func (s *Server) canAccessGitOpsRefStrict(r *http.Request, req *gitopsRequest, group, kind, namespace, name string) bool {
+	return s.canAccessGitOpsRefWithDiscoveryPolicy(r, req, group, kind, namespace, name, false, false)
+}
+
+func (s *Server) canAccessGitOpsRefWithDiscoveryPolicy(r *http.Request, req *gitopsRequest, group, kind, namespace, name string, root, allowUnknownNamespacedDiscovery bool) bool {
 	if auth.UserFromContext(r.Context()) == nil {
 		return true
 	}
 	if root {
 		return true
 	}
-	if strings.EqualFold(kind, "Namespace") || strings.EqualFold(kind, "namespaces") {
+	if group == "" && (strings.EqualFold(kind, "Namespace") || strings.EqualFold(kind, "namespaces")) {
 		if s.canRead(r, "", "namespaces", "", "list") {
 			return true
 		}
@@ -972,6 +1025,13 @@ func (s *Server) canAccessGitOpsRef(r *http.Request, req *gitopsRequest, group, 
 		return !readscope.NoNamespaceAccess(allowed)
 	}
 	discovery := k8s.BoundOrCurrent(r.Context()).Discovery()
+	// Check cluster scope BEFORE honoring namespace != "": Argo sync tasks for
+	// cluster-scoped kinds (ClusterRole, CRD, PriorityClass, ...) can still carry
+	// the Application's destination namespace in syncResult/status, and must be
+	// authorized with a cluster-scoped SAR rather than a namespaced get.
+	if gvrGroup, gvrResource, clusterScoped, ok := discovery.ResolveChangeGVR(kind, group); ok && clusterScoped {
+		return s.canRead(r, gvrGroup, gvrResource, "", "list")
+	}
 	if namespace != "" {
 		if !namespaceAllowedForGitOps(req.AllowedNamespaces, namespace) {
 			return false
@@ -980,13 +1040,10 @@ func (s *Server) canAccessGitOpsRef(r *http.Request, req *gitopsRequest, group, 
 			return s.canRead(r, "", "pods", namespace, "get")
 		}
 		gvrGroup, resource := discovery.LookupResourceGVR(kind, group)
-		// Unknown discovery is not a permission denial. The dynamic getter
-		// returns unknown-kind rather than local metadata for an unserved kind,
-		// and remote inventory declarations must remain available for Hub merge.
-		return resource == "" || s.canRead(r, gvrGroup, resource, namespace, "get")
-	}
-	if clusterScoped, gvrGroup, gvrResource := discovery.ClassifyKindScope(kind, group); clusterScoped {
-		return s.canRead(r, gvrGroup, gvrResource, "", "list")
+		if resource == "" {
+			return allowUnknownNamespacedDiscovery
+		}
+		return s.canRead(r, gvrGroup, resource, namespace, "get")
 	}
 	return false
 }

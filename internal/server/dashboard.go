@@ -1479,7 +1479,7 @@ func (s *Server) collectClusterScopedCRDCounts(r *http.Request) []DashboardCRDCo
 		if !dynamicCache.IsSynced(gvr) {
 			continue
 		}
-		items, err := dynamicCache.List(gvr, "")
+		items, err := dynamicCache.ListReadOnly(gvr, "")
 		if err != nil {
 			log.Printf("WARNING [dashboard] Failed to count cluster-scoped CRD %s.%s: %v", res.Name, res.Group, err)
 			continue
@@ -1551,7 +1551,7 @@ func (s *Server) collectNamespacedCRDCounts(r *http.Request, allowed []string) [
 		total := 0
 		if scope == nil {
 			// Cluster-wide list across all namespaces.
-			items, err := dynamicCache.List(gvr, "")
+			items, err := dynamicCache.ListReadOnly(gvr, "")
 			if err != nil {
 				log.Printf("WARNING [dashboard] Failed to count namespaced CRD %s.%s cluster-wide: %v", k8s.SanitizeForLog(res.Name), k8s.SanitizeForLog(res.Group), err)
 				continue
@@ -1559,7 +1559,7 @@ func (s *Server) collectNamespacedCRDCounts(r *http.Request, allowed []string) [
 			total = len(items)
 		} else {
 			for _, ns := range scope {
-				items, err := dynamicCache.List(gvr, ns)
+				items, err := dynamicCache.ListReadOnly(gvr, ns)
 				if err != nil {
 					log.Printf("WARNING [dashboard] Failed to count namespaced CRD %s.%s in ns=%s: %v", k8s.SanitizeForLog(res.Name), k8s.SanitizeForLog(res.Group), k8s.SanitizeForLog(ns), err)
 					continue
