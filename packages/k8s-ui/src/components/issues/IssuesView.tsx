@@ -778,9 +778,11 @@ function Diagnosis({
     loopExitCode !== undefined &&
     !source?.cause &&
     causeMentionsExitCode(issue.cause, loopExitCode);
-  // When restart_loop is present, keep reason and exit code paired from the
-  // same looping container rather than mixing pod-wide last_terminated_reason
-  // (which on multi-container structural probe issues can name another container).
+  // When restart_loop is present, keep restart count, reason, and exit code
+  // paired from the same looping container rather than mixing pod-wide counts
+  // or termination reasons (which on multi-container structural probe issues
+  // can belong to another container).
+  const displayRestarts = loop ? loop.restart_count : issue.restart_count;
   const lastReason = loop ? loop.last_reason : issue.last_terminated_reason;
   const lastExitMeta = lastReason
     ? loopExitCode !== undefined && !exitCodeAlreadyInProse
@@ -790,10 +792,12 @@ function Diagnosis({
       ? `last exit code ${loopExitCode}`
       : null;
   const crash =
-    issue.restart_count || lastExitMeta
+    displayRestarts || lastExitMeta
       ? [
-          loop?.container && source?.cause ? `container ${loop.container}` : null,
-          issue.restart_count ? `${issue.restart_count} restart${issue.restart_count === 1 ? '' : 's'}` : null,
+          loop?.container && (source?.cause || issue.reason !== 'CrashLoopBackOff')
+            ? `container ${loop.container}`
+            : null,
+          displayRestarts ? `${displayRestarts} restart${displayRestarts === 1 ? '' : 's'}` : null,
           lastExitMeta,
           loop?.workload_pods && loop.workload_pods > 1
             ? `${loop.looping_pods} of ${loop.workload_pods} pods looping`

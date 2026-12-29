@@ -143,7 +143,7 @@ var (
 	// or bare downstream `context canceled` errors with generic lifecycle messages.
 	failedServicesUnstructuredRe = regexp.MustCompile(`(?i)\berror running application(?::\s*|\s+(?:err=)?|\s*-\s*)failed services\s*$`)
 	cascadeDependencyRe          = regexp.MustCompile(`(?is)\bbecause it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed(?::\s*(.*))?`)
-	cascadeLeadingWrapperRe      = regexp.MustCompile(`(?i)^(?:invalid service state:\s*failed(?:,\s*expected:\s*running)?(?:,\s*failure:)?|(?:starting|stopping)\s+(?:module|service|component)\s+[^:\n]+:)\s*`)
+	cascadeLeadingWrapperRe      = regexp.MustCompile(`(?i)^(?:invalid service state:\s*failed(?:,\s*expected:\s*running)?(?:,\s*failure:)?|(?:starting|stopping)\s+(?:module|service|component)\s+[^:\n]+:|(?:failed to start\s+[^,\n]+,\s*)?because it depends on (?:module|service|component)\s+[^,\n]+,\s*which has failed(?::|\s*$))\s*`)
 	cascadeGenericTailRe         = regexp.MustCompile(`(?i)^(?:context cancel(?:ed|led)|failed services|invalid service state:\s*failed(?:,\s*expected:\s*running)?)$`)
 	goStackFileLineRe            = regexp.MustCompile(`^\t\S+:\d+(?:\s+\+0x[0-9a-fA-F]+)?$`)
 	goStackFuncLineRe            = regexp.MustCompile(`^(?:main\.\S+|runtime\.\S+|\S+/\S+\.\S+)$`)
@@ -239,9 +239,12 @@ func classifyLine(p parsedLine, inTrailingWindow bool) lineEvidence {
 		if !hasConcreteCause && !ev.wrapper && isPureTeardownLine(p) {
 			ev.teardown = true
 		} else if ev.tier == tierError && !ev.wrapper {
-			if isWrap, hasCause := isAppOrCascadeWrapper(p, fields, hasConcreteCause); isWrap {
+			if isWrap, hasCause, cascadeAnchor := isAppOrCascadeWrapper(p, fields, hasConcreteCause); isWrap {
 				ev.wrapper = true
 				ev.cascadeCause = hasCause
+				if cascadeAnchor != "" && ev.anchor == "" {
+					ev.anchor = cascadeAnchor
+				}
 			}
 		}
 	}
@@ -592,7 +595,10 @@ func isPureTeardownText(text string) bool {
 }
 
 func hasExtraStructuredCause(p parsedLine) bool {
-	return p.structured.hasUnparsedErr || p.structured.hasExtraCause || p.structured.stack != ""
+	return p.structured.hasUnparsedErr ||
+		p.structured.hasExtraCause ||
+		p.structured.stack != "" ||
+		(p.structured.signal != "" && !isGracefulSignalToken(p.structured.signal))
 }
 
 func isPureTeardownLine(p parsedLine) bool {
@@ -662,7 +668,7 @@ func isFailedServicesStackOnly(errText string) bool {
 
 func normalizeCascadeTail(tail string) string {
 	s := strings.Trim(strings.TrimSpace(tail), ".!:; ")
-	for range 6 {
+	for range 12 {
 		next := strings.Trim(strings.TrimSpace(cascadeLeadingWrapperRe.ReplaceAllString(s, "")), ".!:; ")
 		if next == s {
 			break
@@ -672,9 +678,9 @@ func normalizeCascadeTail(tail string) string {
 	return s
 }
 
-func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bool) (wrapper bool, cascadeCause bool) {
+func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bool) (wrapper bool, cascadeCause bool, cascadeAnchor string) {
 	if p.structured.kind != structuredNone && hasExtraStructuredCause(p) {
-		return false, false
+		return false, false, ""
 	}
 	for _, f := range fields {
 		if f.role == fieldStack {
@@ -689,35 +695,48 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 			if m := cascadeDependencyRe.FindStringSubmatch(f.text); m != nil {
 				tail := normalizeCascadeTail(m[1])
 				hasSubstantiveTail := tail != "" && !cascadeGenericTailRe.MatchString(tail)
-				return true, hasConcreteCause || hasSubstantiveTail
+				anchor := ""
+				if hasSubstantiveTail {
+					anchor = firstLine(tail)
+					if len(anchor) > 160 {
+						// In long Go error chains (`outer: middle: leaf cause`), anchor
+						// on the trailing leaf so bounded excerpts preserve the root cause.
+						if idx := strings.LastIndex(anchor[:len(anchor)-40], ": "); idx >= 0 {
+							anchor = strings.TrimSpace(anchor[idx+2:])
+						} else if idx := strings.IndexByte(anchor[len(anchor)-120:], ' '); idx >= 0 {
+							anchor = strings.TrimSpace(anchor[len(anchor)-120+idx+1:])
+						}
+					}
+				}
+				return true, hasConcreteCause || hasSubstantiveTail, anchor
 			}
 		}
 	}
 	if hasConcreteCause {
-		return false, false
+		return false, false, ""
 	}
 	if p.structured.kind != structuredNone {
 		fullErr := strings.TrimSpace(p.structured.err)
 		if isFailedServicesStackOnly(fullErr) && isGenericAppExitMsg(p.structured.msg) {
-			return true, false
+			return true, false, ""
 		}
 		if (strings.EqualFold(fullErr, "context canceled") || strings.EqualFold(fullErr, "context cancelled")) && isGenericAppExitMsg(p.structured.msg) {
-			return true, false
+			return true, false, ""
 		}
 		if (p.structured.msg != "" || p.structured.err != "") &&
 			(p.structured.msg == "" || isGenericExitBanner(p.structured.msg)) &&
 			(p.structured.err == "" || isGenericExitBanner(p.structured.err)) {
-			return true, false
+			return true, false, ""
 		}
-		return false, false
+		return false, false, ""
 	}
 	if containsASCIIFold(p.body, "failed services") && failedServicesUnstructuredRe.MatchString(strings.TrimSpace(stripDedupSuffix(p.body))) {
-		return true, false
+		return true, false, ""
 	}
 	if isGenericExitBanner(p.body) {
-		return true, false
+		return true, false, ""
 	}
-	return false, false
+	return false, false, ""
 }
 
 func isGenericExitBanner(text string) bool {

@@ -249,30 +249,19 @@ func extractJSONRecord(obj map[string]json.RawMessage, detected detectedLogLevel
 
 	// Extract primary diagnostic text fields from top-level object, falling back
 	// to common wrapper containers (`fields`, `attr`) when absent at top level.
-	extractJSONTextFields(obj, &rec)
-	if rec.err == "" || rec.stack == "" || rec.msg == "" {
-		for _, wrapperKey := range []string{"fields", "attr"} {
-			if raw := obj[wrapperKey]; len(raw) > 0 && raw[0] == '{' {
-				var nested map[string]json.RawMessage
-				if json.Unmarshal(raw, &nested) == nil {
-					extractJSONTextFields(nested, &rec)
-				}
-			}
-		}
-	}
-	// On explicit error/fatal records, also accept `cause` as error text if `err` is empty.
-	// Any non-empty `cause` that was not consumed into `rec.err` (including structured objects)
-	// marks `hasExtraCause` so demotion rules never hide it.
 	effLevel := detected.Level
 	if effLevel == logLevelUnknown && rec.hintLevel != "" {
 		effLevel = rec.hintLevel
 	}
-	if causeRaw := obj["cause"]; len(causeRaw) > 0 && isNonEmptyJSONErrorRaw(causeRaw) {
-		causeText := decodeJSONErrorField(causeRaw)
-		if rec.err == "" && effLevel == logLevelError && causeText != "" && !isEmptyErrorSentinel(causeText) {
-			rec.err = causeText
-		} else if causeText == "" || !isEmptyErrorSentinel(causeText) {
-			rec.hasExtraCause = true
+	extractJSONTextFields(obj, effLevel, &rec)
+	if rec.err == "" || rec.stack == "" || rec.msg == "" || !rec.hasExtraCause {
+		for _, wrapperKey := range []string{"fields", "attr"} {
+			if raw := obj[wrapperKey]; len(raw) > 0 && raw[0] == '{' {
+				var nested map[string]json.RawMessage
+				if json.Unmarshal(raw, &nested) == nil {
+					extractJSONTextFields(nested, effLevel, &rec)
+				}
+			}
 		}
 	}
 	return rec
@@ -389,7 +378,7 @@ func extractJSONSeverityHints(obj map[string]json.RawMessage, detected detectedL
 	}
 }
 
-func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord) {
+func extractJSONTextFields(obj map[string]json.RawMessage, effLevel logLevel, rec *structuredRecord) {
 	if rec.msg == "" {
 		for _, k := range diagMsgKeys {
 			if text := decodeJSONText(obj[k]); text != "" {
@@ -413,6 +402,16 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 			}
 		} else {
 			rec.hasUnparsedErr = true
+		}
+	}
+	if causeRaw := obj["cause"]; len(causeRaw) > 0 && isNonEmptyJSONErrorRaw(causeRaw) {
+		causeText := decodeJSONErrorField(causeRaw)
+		if rec.err == "" && effLevel == logLevelError && causeText != "" && !isEmptyErrorSentinel(causeText) {
+			rec.err = causeText
+		} else if causeText == "" || (isEmptyErrorSentinel(causeText) && causeRaw[0] == '{') {
+			rec.hasUnparsedErr = true
+		} else if !isEmptyErrorSentinel(causeText) && causeText != rec.err {
+			rec.hasExtraCause = true
 		}
 	}
 	for _, k := range diagExtraCauseKeys {

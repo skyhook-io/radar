@@ -557,6 +557,7 @@ describe('IssuesView expanded crash-log evidence', () => {
       ...baseIssue,
       reason: 'LivenessProbeInvalid',
       cause: 'liveness probe targets missing port "admin".',
+      restart_count: 99,
       last_terminated_reason: 'OOMKilled',
       restart_loop: {
         container: 'vllm',
@@ -573,7 +574,8 @@ describe('IssuesView expanded crash-log evidence', () => {
         expandedIssue={expansion}
       />,
     )
-    expect(mixedRow.host.textContent).toContain('last exit: Error (exit 1)')
+    expect(mixedRow.host.textContent).toContain('container vllm · 8 restarts · last exit: Error (exit 1)')
+    expect(mixedRow.host.textContent).not.toContain('99 restarts')
     expect(mixedRow.host.textContent).not.toContain('OOMKilled (exit 1)')
 
     act(() => {

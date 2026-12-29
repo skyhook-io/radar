@@ -945,6 +945,60 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("non-graceful signal, nested fields.cause, and multi-hop cancellation cascades behave safely", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			line string
+			want string
+		}{
+			{
+				"SIGKILL with generic exiting msg is not demoted",
+				`{"level":"error","msg":"exiting","signal":"SIGKILL"}`,
+				`"signal":"SIGKILL"`,
+			},
+			{
+				"numeric signal 11 with generic exiting msg is not demoted",
+				`{"level":"error","msg":"exiting","signal":11}`,
+				`"signal":11`,
+			},
+			{
+				"nested fields.cause with received SIGTERM msg is not demoted",
+				`{"level":"ERROR","fields":{"message":"received SIGTERM","cause":"WAL checksum mismatch"}}`,
+				"WAL checksum mismatch",
+			},
+			{
+				"object cause with sentinel message and code is not demoted",
+				`{"level":"error","msg":"exiting","cause":{"message":"none","code":"WAL_CORRUPT"}}`,
+				"WAL_CORRUPT",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := strings.Join([]string{
+					`level=warn msg="earlier warning"`,
+					`level=error msg="earlier non-fatal cache miss"`,
+					tc.line,
+				}, "\n")
+				if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, tc.want) {
+					t.Fatalf("got %q, want %q", got.CrashLine, tc.want)
+				}
+			})
+		}
+
+		// Multi-hop dskit cascade ending in context canceled yields to earlier concrete cascade,
+		// and a long non-OS cascade preserves its terminal cause anchor in CrashExcerptWithAnchor.
+		rawMultiHop := strings.Join([]string{
+			`level=error msg="module failed" module=server err="failed to start server, because it depends on module sanity-check, which has failed: ` + strings.Repeat("wrapper context ", 18) + `x509: certificate signed by unknown authority"`,
+			`level=error msg="module failed" module=querier err="failed to start querier, because it depends on module ring, which has failed: invalid service state: Failed, expected: Running, failure: starting module ring: failed to start ring, because it depends on module memberlist-kv, which has failed: context canceled"`,
+		}, "\n")
+		got := AnalyzeLogs(rawMultiHop)
+		if !strings.Contains(got.CrashLine, "x509: certificate signed by unknown authority") {
+			t.Fatalf("multi-hop cancellation cascade overwrote earlier concrete cascade: %q", got.CrashLine)
+		}
+		if excerpt := CrashExcerptWithAnchor(got.CrashLine, got.CrashAnchor, 220); !strings.Contains(excerpt, "x509: certificate signed by unknown authority") {
+			t.Fatalf("bounded excerpt dropped cascade x509 cause: %q (anchor=%q)", excerpt, got.CrashAnchor)
+		}
+	})
 }
 
 func BenchmarkAnalyzeLogs_1000LinesJSON(b *testing.B) {
