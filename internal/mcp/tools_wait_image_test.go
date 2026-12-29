@@ -134,6 +134,11 @@ func TestWaitImageStates(t *testing.T) {
 	argo := func(status map[string]any) *unstructured.Unstructured {
 		return waitTestObject("Rollout", "argoproj.io/v1alpha1", "web", status)
 	}
+	refused := func(phase string) *unstructured.Unstructured {
+		return argo(map[string]any{"observedGeneration": "1", "phase": phase, "conditions": []any{
+			map[string]any{"type": "Progressing", "status": "False", "reason": "ReplicaSetCreateError", "message": "exceeded quota"},
+		}})
+	}
 	stsGVR, dsGVR, argoGVR := waitImageGVR("apps", "statefulsets"), waitImageGVR("apps", "daemonsets"), waitImageGVR("argoproj.io", "rollouts")
 	for _, tc := range []struct {
 		name     string
@@ -162,6 +167,8 @@ func TestWaitImageStates(t *testing.T) {
 		{"rollout healthy", argoGVR, argo(map[string]any{"observedGeneration": "1", "phase": "Healthy"}), true, "", "Healthy", ""},
 		{"rollout stale", argoGVR, argo(map[string]any{"observedGeneration": "0", "phase": "Healthy"}), false, "", "observe", ""},
 		{"rollout degraded", argoGVR, argo(map[string]any{"observedGeneration": "1", "phase": "Degraded"}), false, "blocked", "Degraded", ""},
+		{"rollout healthy but the new version was refused", argoGVR, refused("Healthy"), false, "blocked", "exceeded quota", ""},
+		{"rollout progressing but the new version was refused", argoGVR, refused("Progressing"), false, "blocked", "exceeded quota", ""},
 		{"rollout not reconciled yet", argoGVR, argo(map[string]any{}), false, "", "observe", ""},
 		{"rollout healthy without a counter", argoGVR, argo(map[string]any{"phase": "Healthy"}), false, "", "observe", ""},
 		{"rollout with a hash counter", argoGVR, argo(map[string]any{"observedGeneration": "6f7b9", "phase": "Healthy"}), false, "", "", "generation"},

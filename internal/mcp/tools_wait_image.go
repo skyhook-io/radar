@@ -11,6 +11,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/imageid"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
@@ -66,6 +67,14 @@ func evaluateWaitImage(ctx context.Context, dyn dynamic.Interface, gvr schema.Gr
 	}
 	if !present || observed < obj.GetGeneration() {
 		return s, nil
+	}
+
+	// Argo keeps reporting the previous version as Healthy when it can't create
+	// the new one; only its conditions show the failure.
+	if argo && s.state == "" {
+		if activity := health.WorkloadRollout(obj); activity.Phase == health.RolloutStalled {
+			return hold("blocked", "rollout stalled: "+activity.Detail, waitDiagnoseNext(obj))
+		}
 	}
 
 	if paused, _, _ := unstructured.NestedBool(obj.Object, "spec", "paused"); paused && !argo {

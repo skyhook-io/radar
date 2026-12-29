@@ -499,7 +499,7 @@ After a push, pass `image` with `name` to wait for one version. Without it, a ro
 
 - The call stays `waiting` until a regular container in the pod template names the image, and shows the images there now. Problems of the previous version don't make it `blocked`.
 - `repo:tag` matches that tag, with or without a digest pinned beside it. `repo@sha256:…` needs the same digest in the same repository; a template that names only a tag can't confirm a digest, and one that names only a digest can't confirm a tag.
-- A paused Deployment, or a StatefulSet whose `partition` keeps pods on the earlier revision, is `blocked`. At zero replicas the call is `met` and says that zero pods are desired; pods may still be shutting down.
+- A Deployment paused before all its pods were updated, a StatefulSet whose `partition` keeps pods on the earlier revision, or an Argo Rollout whose controller reports that the change failed, is `blocked`. At zero replicas the call is `met` and says that zero pods are desired; pods may still be shutting down.
 - An Argo Rollout that takes its template from `workloadRef` is refused, because its status can't be tied to one version of that template.
 
 `met` means the template names the image and its rollout finished. It doesn't show that traffic reaches it, and it can't tell a tag that was pushed again (such as `latest`) from the earlier image.
