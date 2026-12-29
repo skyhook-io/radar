@@ -233,19 +233,31 @@ func classifyLine(p parsedLine, inTrailingWindow bool) lineEvidence {
 	if ev.tier == tierError || ev.tier == tierWarn {
 		var concreteOSAnchor string
 		if ev.anchor == "" || !ev.dnsSymptom {
-			concreteOSAnchor = findConcreteOSAnchor(fields, p.structured.extraCause)
+			concreteOSAnchor = findConcreteOSAnchor(fields)
 			if concreteOSAnchor != "" && ev.anchor == "" {
 				ev.anchor = concreteOSAnchor
 			}
 		}
-		// Only anchor on secondary `extraCause` (reason/detail/displaced err) when
-		// the primary err/msg carry only generic/teardown text, so trailing metadata
-		// like `reason:"Invalid"` never pushes a substantive primary error out of
-		// the 320-rune excerpt window.
-		if ev.anchor == "" && p.structured.extraCause != "" && isPrimaryGenericOrTeardown(p) {
-			ev.anchor = anchorForCascadeTail(p.structured.extraCause)
+		primaryGeneric := isPrimaryGenericOrTeardown(p)
+		reasonOSAnchor := ""
+		if concreteOSAnchor == "" && p.structured.extraReason != "" {
+			reasonOSAnchor = findConcreteOSAnchorInText(p.structured.extraReason)
+			if reasonOSAnchor != "" && ev.anchor == "" && primaryGeneric {
+				ev.anchor = reasonOSAnchor
+			}
 		}
-		hasConcreteCause := concreteOSAnchor != "" || ev.dnsSymptom
+		// Only anchor on secondary `extraErrs`/`extraReason` when the primary
+		// err/msg carry only generic/teardown text, so trailing metadata like
+		// `reason:"Invalid"` or `reason:"permission denied"` never pushes a
+		// substantive primary error out of the 320-rune excerpt window.
+		if ev.anchor == "" && primaryGeneric {
+			if len(p.structured.extraErrs) > 0 {
+				ev.anchor = anchorForCascadeTail(p.structured.extraErrs[0])
+			} else if p.structured.extraReason != "" {
+				ev.anchor = anchorForCascadeTail(p.structured.extraReason)
+			}
+		}
+		hasConcreteCause := concreteOSAnchor != "" || reasonOSAnchor != "" || ev.dnsSymptom
 		if !hasConcreteCause && !ev.wrapper && isPureTeardownLine(p) {
 			ev.teardown = true
 		} else if ev.tier == tierError && !ev.wrapper {
@@ -580,7 +592,7 @@ func findConcreteOSAnchorInText(text string) string {
 	return matched
 }
 
-func findConcreteOSAnchor(fields []textField, extraCause string) string {
+func findConcreteOSAnchor(fields []textField) string {
 	for _, f := range fields {
 		if f.role == fieldStack && isGoStackLinesOnly(f.text) {
 			continue
@@ -588,9 +600,6 @@ func findConcreteOSAnchor(fields []textField, extraCause string) string {
 		if matched := findConcreteOSAnchorInText(f.text); matched != "" {
 			return matched
 		}
-	}
-	if extraCause != "" {
-		return findConcreteOSAnchorInText(extraCause)
 	}
 	return ""
 }
@@ -620,11 +629,17 @@ func isPureTeardownText(text string) bool {
 	return pureTeardownBodyRe.MatchString(rest)
 }
 
-func hasExtraStructuredCause(p parsedLine) bool {
-	return p.structured.hasUnparsedErr ||
-		p.structured.hasExtraCause ||
+func hasHardExtraCause(p parsedLine) bool {
+	return p.structured.hasOpaqueObj ||
+		p.structured.hasStderr ||
 		(p.structured.stack != "" && !isGoStackLinesOnly(p.structured.stack)) ||
 		(p.structured.signal != "" && !isGracefulSignalToken(p.structured.signal))
+}
+
+func hasExtraStructuredCause(p parsedLine) bool {
+	return hasHardExtraCause(p) ||
+		len(p.structured.extraErrs) > 0 ||
+		p.structured.extraReason != ""
 }
 
 func isPureTeardownLine(p parsedLine) bool {
@@ -727,25 +742,25 @@ func anchorForCascadeTail(tail string) string {
 	return anchor
 }
 
+func isGenericOrTeardownMsg(msg string) bool {
+	trimmed := strings.Trim(strings.TrimSpace(stripDedupSuffix(msg)), ".!:; ")
+	if trimmed == "" {
+		return true
+	}
+	return isGenericAppExitMsg(trimmed) || isPureTeardownText(trimmed) || signalReceiptMsgRe.MatchString(trimmed)
+}
+
 func isPrimaryGenericOrTeardown(p parsedLine) bool {
 	if p.structured.kind == structuredNone {
 		return false
 	}
-	errGeneric := p.structured.err == "" || isPureTeardownText(p.structured.err) || isGenericAppExitMsg(p.structured.err)
-	msgGeneric := p.structured.msg == "" || isPureTeardownText(p.structured.msg) || isGenericAppExitMsg(p.structured.msg)
-	return errGeneric && msgGeneric
+	return isGenericOrTeardownMsg(p.structured.err) && isGenericOrTeardownMsg(p.structured.msg)
 }
 
 func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bool) (wrapper bool, cascadeCause bool, cascadeAnchor string) {
-	// Detect dependency cascades before the generic extra-cause guard so a
-	// downstream cascade carrying `reason="context canceled"` still demotes,
-	// while unparsed objects / substantive stderr / non-graceful signals stay
-	// protected as rankError.
-	hardExtraCause := p.structured.kind != structuredNone &&
-		(p.structured.hasUnparsedErr ||
-			(p.structured.stack != "" && !isGoStackLinesOnly(p.structured.stack)) ||
-			(p.structured.signal != "" && !isGracefulSignalToken(p.structured.signal)))
-	if hardExtraCause {
+	// Hard-protected records (opaque/multi-property error objects, substantive
+	// stderr, non-Go-stack traces, or non-graceful signals) are never demoted.
+	if p.structured.kind != structuredNone && hasHardExtraCause(p) {
 		return false, false, ""
 	}
 	for idx, f := range fields {
@@ -765,10 +780,13 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 				if hasSubstantiveTail {
 					anchor = anchorForCascadeTail(tail)
 				} else {
-					// If the cascade sentence lives in `msg` while `err` or `extraCause`
-					// holds a substantive detail, keep that detail as the cascade cause.
+					// Check sibling error/substantive-msg fields and extraReason so
+					// a cascade in one field never loses a substantive cause in another.
 					for j, other := range fields {
-						if j == idx || other.role == fieldStack || other.role == fieldMsg {
+						if j == idx || other.role == fieldStack {
+							continue
+						}
+						if other.role == fieldMsg && isGenericOrTeardownMsg(other.text) {
 							continue
 						}
 						otherTail := normalizeCascadeTail(other.text)
@@ -778,9 +796,9 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 							break
 						}
 					}
-					if !hasSubstantiveTail && p.structured.extraCause != "" {
-						extraTail := normalizeCascadeTail(p.structured.extraCause)
-						if extraTail != "" && !cascadeGenericTailRe.MatchString(extraTail) && !isFailedServicesStackOnly(p.structured.extraCause) {
+					if !hasSubstantiveTail && p.structured.extraReason != "" {
+						extraTail := normalizeCascadeTail(p.structured.extraReason)
+						if extraTail != "" && !cascadeGenericTailRe.MatchString(extraTail) && !isFailedServicesStackOnly(p.structured.extraReason) {
 							hasSubstantiveTail = true
 							anchor = anchorForCascadeTail(extraTail)
 						}
@@ -806,11 +824,11 @@ func isAppOrCascadeWrapper(p parsedLine, fields []textField, hasConcreteCause bo
 			return true, false, ""
 		}
 		normErr := normalizeCascadeTail(fullErr)
-		if (strings.EqualFold(normErr, "context canceled") || strings.EqualFold(normErr, "context cancelled")) && isGenericAppExitMsg(p.structured.msg) {
+		if (strings.EqualFold(normErr, "context canceled") || strings.EqualFold(normErr, "context cancelled")) && isGenericOrTeardownMsg(p.structured.msg) {
 			return true, false, ""
 		}
 		if (p.structured.msg != "" || p.structured.err != "") &&
-			(p.structured.msg == "" || isGenericExitBanner(p.structured.msg)) &&
+			(p.structured.msg == "" || isGenericAppExitMsg(p.structured.msg)) &&
 			(p.structured.err == "" || isGenericExitBanner(p.structured.err)) {
 			return true, false, ""
 		}

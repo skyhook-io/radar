@@ -1128,6 +1128,55 @@ func TestAnalyzeLogs_TeardownAndAppExitWrappers(t *testing.T) {
 		if got := AnalyzeLogs(rawProseFailedValidation); !strings.Contains(got.CrashLine, "missing spec.template") {
 			t.Fatalf("unanchored cascade regex demoted prose validation error: %q", got.CrashLine)
 		}
+
+		// WARN/INFO `cause` must not promote to fatal_pattern ahead of a real ERROR (JSON and logfmt).
+		for _, tc := range []struct {
+			name string
+			warn string
+		}{
+			{"JSON WARN cause", `{"level":"warn","msg":"retrying broker","cause":"TimeoutError: broker 1"}`},
+			{"logfmt WARN cause before level", `msg="retrying broker" cause="TimeoutError: broker 1" level=warn`},
+		} {
+			raw := strings.Join([]string{
+				tc.warn,
+				`{"level":"error","msg":"invalid listen address, shutting down server"}`,
+			}, "\n")
+			if got := AnalyzeLogs(raw); !strings.Contains(got.CrashLine, "invalid listen address") {
+				t.Fatalf("%s wrongly outranked real ERROR: [%s] %q", tc.name, got.CrashLineKind, got.CrashLine)
+			}
+		}
+
+		// Primary error stays anchored even when trailing `reason` contains an OS phrase.
+		rawPrimaryOverOSReason := `{"error":"admission webhook denied pod: missing required securityContext field ` + strings.Repeat("details ", 45) + `","level":"error","msg":"reconcile failed","reason":"permission denied"}`
+		gotPrimOS := AnalyzeLogs(rawPrimaryOverOSReason)
+		if excerpt := CrashExcerptWithAnchor(gotPrimOS.CrashLine, gotPrimOS.CrashAnchor, 180); !strings.Contains(excerpt, "admission webhook denied pod") {
+			t.Fatalf("trailing OS reason displaced primary error from excerpt: %q (anchor=%q)", excerpt, gotPrimOS.CrashAnchor)
+		}
+
+		// Multiple secondary errors (error.message + stderr + cause) all stay inspectable,
+		// cascade with shadowed stderr stays rankError, and bare error running application +
+		// received SIGTERM with context canceled + signal="0" demote cleanly.
+		rawMultiExtra := `{"level":"error","error.message":"startup aborted","stacktrace":"main.main\n\t/app/main.go:42","stderr":"worker exited","cause":"RuntimeError: NCCL timeout"}`
+		if got := AnalyzeLogs(rawMultiExtra); got.CrashLineKind != CrashLineFatalPattern {
+			t.Fatalf("multi-secondary fatal cause was dropped: [%s] %q", got.CrashLineKind, got.CrashLine)
+		}
+
+		rawCascadeStderr := strings.Join([]string{
+			`level=error msg="earlier non-fatal cache miss"`,
+			`{"level":"error","msg":"failed to start server, because it depends on module ring, which has failed: context canceled","stacktrace":"main.main\n\t/app/main.go:42","stderr":"failed to flush WAL: corrupt checksum"}`,
+		}, "\n")
+		if got := AnalyzeLogs(rawCascadeStderr); !strings.Contains(got.CrashLine, "corrupt checksum") {
+			t.Fatalf("cascade with shadowed stderr lost to earlier error: %q", got.CrashLine)
+		}
+
+		rawBareExitAndCancel := strings.Join([]string{
+			`level=error msg="module failed" module=server err="failed to start server, because it depends on module sanity-check, which has failed: invalid ring config"`,
+			`level=error msg="received SIGTERM" err="context canceled" signal=0`,
+			`level=error msg="error running application" stacktrace="main.main\n\t/app/main.go:42" stack="main.main\n\t/app/main.go:43"`,
+		}, "\n")
+		if got := AnalyzeLogs(rawBareExitAndCancel); !strings.Contains(got.CrashLine, "invalid ring config") {
+			t.Fatalf("bare app-exit / SIGTERM+cancel / dual-stack logfmt hid concrete cascade: %q", got.CrashLine)
+		}
 	})
 }
 

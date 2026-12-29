@@ -38,28 +38,42 @@ type structuredRecord struct {
 	hintFatal    bool
 	softFatal    bool // alert/crit (nginx, supervisord) that yields to emerg/FATAL/hard crashes
 
-	msg            string
-	err            string
-	extraErr       string // secondary error / cause / shadowed stderr text inspected for fatal/DNS/OS signals
-	stack          string
-	signal         string
-	extraCause     string // decoded text from secondary error / reason / detail for fallback excerpt anchoring
-	hasRawErr      bool   // non-empty error/err/exception field present (even if non-string JSON)
-	hasUnparsedErr bool   // non-empty error key whose value could not be decoded as text (e.g. JSON object)
-	hasExtraCause  bool   // additional non-empty cause/reason/detail or secondary error field present
+	msg          string
+	err          string
+	extraErrs    []string // distinct secondary error / error-level cause / stderr values inspected for fatal/DNS/OS signals
+	stack        string
+	signal       string
+	extraReason  string // decoded `reason`/`detail` (or low-level `cause`) metadata for guarded demotion/anchoring
+	hasRawErr    bool   // non-empty error/err/exception field present (even if non-string JSON)
+	hasOpaqueObj bool   // unparsed or multi-property JSON object in error/cause/reason/detail (blocks all demotion)
+	hasStderr    bool   // non-empty substantive `stderr` field present (blocks all demotion even if stacktrace is set)
 }
 
 func (r *structuredRecord) recordExtraErr(text string) {
-	r.hasExtraCause = true
-	if text == "" || text == r.err || text == r.extraErr {
+	if text == "" || text == r.err {
 		return
 	}
-	if r.extraErr == "" {
-		r.extraErr = text
+	for _, existing := range r.extraErrs {
+		if existing == text {
+			return
+		}
 	}
-	if r.extraCause == "" {
-		r.extraCause = text
+	r.extraErrs = append(r.extraErrs, text)
+}
+
+func (r *structuredRecord) recordExtraReason(text string) {
+	if text == "" || r.extraReason != "" {
+		return
 	}
+	r.extraReason = text
+}
+
+func isZeroOrEmptySignal(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" || trimmed == "0" {
+		return true
+	}
+	return isEmptyErrorSentinel(trimmed)
 }
 
 // parsedLine is the immutable Stage 1 representation of a single redacted log line.
@@ -173,15 +187,15 @@ func (p parsedLine) fieldsForInspection() []textField {
 		}
 		return []textField{{role: fieldConsole, text: p.body}}
 	}
-	fields := make([]textField, 0, 4)
+	fields := make([]textField, 0, 3+len(p.structured.extraErrs))
 	if p.structured.stack != "" {
 		fields = append(fields, textField{role: fieldStack, text: p.structured.stack})
 	}
 	if p.structured.err != "" {
 		fields = append(fields, textField{role: fieldErr, text: p.structured.err})
 	}
-	if p.structured.extraErr != "" {
-		fields = append(fields, textField{role: fieldErr, text: p.structured.extraErr})
+	for _, extra := range p.structured.extraErrs {
+		fields = append(fields, textField{role: fieldErr, text: extra})
 	}
 	if p.structured.msg != "" {
 		fields = append(fields, textField{role: fieldMsg, text: p.structured.msg})
@@ -275,15 +289,14 @@ func extractJSONRecord(obj map[string]json.RawMessage, detected detectedLogLevel
 	if effLevel == logLevelUnknown && rec.hintLevel != "" {
 		effLevel = rec.hintLevel
 	}
+	isErrorLevel := effLevel == logLevelError
 	var errAliasCandidate, causeCandidate string
-	extractJSONTextFields(obj, &rec, &errAliasCandidate, &causeCandidate)
-	if rec.err == "" || rec.stack == "" || rec.msg == "" || !rec.hasExtraCause || errAliasCandidate == "" || causeCandidate == "" {
-		for _, wrapperKey := range []string{"fields", "attr"} {
-			if raw := obj[wrapperKey]; len(raw) > 0 && raw[0] == '{' {
-				var nested map[string]json.RawMessage
-				if json.Unmarshal(raw, &nested) == nil {
-					extractJSONTextFields(nested, &rec, &errAliasCandidate, &causeCandidate)
-				}
+	extractJSONTextFields(obj, isErrorLevel, &rec, &errAliasCandidate, &causeCandidate)
+	for _, wrapperKey := range []string{"fields", "attr"} {
+		if raw := obj[wrapperKey]; len(raw) > 0 && raw[0] == '{' {
+			var nested map[string]json.RawMessage
+			if json.Unmarshal(raw, &nested) == nil {
+				extractJSONTextFields(nested, isErrorLevel, &rec, &errAliasCandidate, &causeCandidate)
 			}
 		}
 	}
@@ -295,10 +308,14 @@ func extractJSONRecord(obj map[string]json.RawMessage, detected detectedLogLevel
 		}
 	}
 	if causeCandidate != "" {
-		if rec.err == "" && effLevel == logLevelError {
-			rec.err = causeCandidate
-		} else if causeCandidate != rec.err {
-			rec.recordExtraErr(causeCandidate)
+		if isErrorLevel {
+			if rec.err == "" {
+				rec.err = causeCandidate
+			} else if causeCandidate != rec.err {
+				rec.recordExtraErr(causeCandidate)
+			}
+		} else {
+			rec.recordExtraReason(causeCandidate)
 		}
 	}
 	return rec
@@ -415,7 +432,7 @@ func extractJSONSeverityHints(obj map[string]json.RawMessage, detected detectedL
 	}
 }
 
-func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord, errAliasCandidate, causeCandidate *string) {
+func extractJSONTextFields(obj map[string]json.RawMessage, isErrorLevel bool, rec *structuredRecord, errAliasCandidate, causeCandidate *string) {
 	if rec.msg == "" {
 		for _, k := range diagMsgKeys {
 			if text := decodeJSONText(obj[k]); text != "" {
@@ -432,7 +449,7 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 		rec.hasRawErr = true
 		text, objHasExtra := decodeJSONErrorFieldWithExtra(raw)
 		if objHasExtra {
-			rec.hasExtraCause = true
+			rec.hasOpaqueObj = true
 		}
 		if text != "" && !isEmptyErrorSentinel(text) {
 			if rec.err == "" {
@@ -441,7 +458,7 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 				rec.recordExtraErr(text)
 			}
 		} else {
-			rec.hasUnparsedErr = true
+			rec.hasOpaqueObj = true
 		}
 	}
 	for _, k := range diagErrAliasKeys {
@@ -452,7 +469,7 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 		rec.hasRawErr = true
 		text, objHasExtra := decodeJSONErrorFieldWithExtra(raw)
 		if objHasExtra {
-			rec.hasExtraCause = true
+			rec.hasOpaqueObj = true
 		}
 		if text != "" && !isEmptyErrorSentinel(text) {
 			if *errAliasCandidate == "" {
@@ -461,21 +478,25 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 				rec.recordExtraErr(text)
 			}
 		} else {
-			rec.hasUnparsedErr = true
+			rec.hasOpaqueObj = true
 		}
 	}
 	if causeRaw := obj["cause"]; len(causeRaw) > 0 && isNonEmptyJSONErrorRaw(causeRaw) {
 		causeText, objHasExtra := decodeJSONErrorFieldWithExtra(causeRaw)
 		if objHasExtra {
-			rec.hasExtraCause = true
+			rec.hasOpaqueObj = true
 		}
 		if causeText == "" || (isEmptyErrorSentinel(causeText) && causeRaw[0] == '{') {
-			rec.hasUnparsedErr = true
+			rec.hasOpaqueObj = true
 		} else if !isEmptyErrorSentinel(causeText) {
 			if *causeCandidate == "" {
 				*causeCandidate = causeText
 			} else if causeText != *causeCandidate {
-				rec.recordExtraErr(causeText)
+				if isErrorLevel {
+					rec.recordExtraErr(causeText)
+				} else {
+					rec.recordExtraReason(causeText)
+				}
 			}
 		}
 	}
@@ -484,12 +505,14 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 		if len(raw) == 0 || !isNonEmptyJSONErrorRaw(raw) {
 			continue
 		}
-		text := decodeJSONErrorField(raw)
-		if text == "" || !isEmptyErrorSentinel(text) || raw[0] == '{' {
-			rec.hasExtraCause = true
-			if text != "" && !isEmptyErrorSentinel(text) && rec.extraCause == "" {
-				rec.extraCause = text
-			}
+		text, objHasExtra := decodeJSONErrorFieldWithExtra(raw)
+		if raw[0] == '{' && (text == "" || isEmptyErrorSentinel(text) || objHasExtra) {
+			rec.hasOpaqueObj = true
+		}
+		if text != "" && !isEmptyErrorSentinel(text) {
+			rec.recordExtraReason(text)
+		} else if text == "" {
+			rec.hasOpaqueObj = true
 		}
 	}
 	if rec.stack == "" {
@@ -500,15 +523,21 @@ func extractJSONTextFields(obj map[string]json.RawMessage, rec *structuredRecord
 			}
 		}
 	}
-	// Preserve subprocess `stderr` even when a higher-priority Go `stacktrace`
-	// already populated `rec.stack`, so zap stacktrace fields never hide stderr.
-	if stderrText := decodeJSONText(obj["stderr"]); stderrText != "" && !isEmptyErrorSentinel(stderrText) && stderrText != rec.stack {
-		rec.recordExtraErr(stderrText)
+	// Preserve subprocess `stderr` provenance even when a higher-priority Go
+	// `stacktrace` already populated `rec.stack`, so zap stacktrace fields never
+	// hide substantive stderr.
+	if stderrText := decodeJSONText(obj["stderr"]); stderrText != "" && !isEmptyErrorSentinel(stderrText) {
+		if !isGoStackLinesOnly(stderrText) {
+			rec.hasStderr = true
+		}
+		if stderrText != rec.stack {
+			rec.recordExtraErr(stderrText)
+		}
 	}
 	if rec.signal == "" {
 		for _, k := range diagSignalKeys {
 			raw := obj[k]
-			if s, ok := decodeJSONString(raw); ok && s != "" {
+			if s, ok := decodeJSONString(raw); ok && !isZeroOrEmptySignal(s) {
 				rec.signal = strings.TrimSpace(s)
 				break
 			}
@@ -668,6 +697,8 @@ func extractLogfmtRecord(body string, detected detectedLogLevel) structuredRecor
 	sigPrio := len(diagSignalKeys)
 
 	var hintSel hintLevelSelector
+	var logfmtCauses []string
+	stderrStackIdx := len(diagStackKeys) - 1
 	forEachLogfmtPair(body, masked, len(body), func(_, _, keyStart, keyEnd, valStart, valEnd int) {
 		key := body[keyStart:keyEnd]
 		lowKey := strings.ToLower(key)
@@ -705,32 +736,48 @@ func extractLogfmtRecord(body string, detected detectedLogLevel) structuredRecor
 				}
 			}
 		} else if p := keyPriority(lowKey, diagStackKeys); p >= 0 && val != "" {
+			if lowKey == "stderr" && !isEmptyErrorSentinel(val) && !isGoStackLinesOnly(val) {
+				rec.hasStderr = true
+			}
 			if p < stackPrio {
+				prevWasStderr := stackPrio == stderrStackIdx
 				prev := rec.stack
 				rec.stack = val
 				stackPrio = p
-				if lowKey != "stderr" && prev != "" && prev != val && !isEmptyErrorSentinel(prev) {
+				if prevWasStderr && prev != "" && prev != val && !isEmptyErrorSentinel(prev) {
 					rec.recordExtraErr(prev)
 				}
 			} else if lowKey == "stderr" && !isEmptyErrorSentinel(val) && val != rec.stack {
 				rec.recordExtraErr(val)
 			}
-		} else if p := keyPriority(lowKey, diagSignalKeys); p >= 0 && p < sigPrio && val != "" {
+		} else if p := keyPriority(lowKey, diagSignalKeys); p >= 0 && p < sigPrio && !isZeroOrEmptySignal(val) {
 			rec.signal = val
 			sigPrio = p
 		} else if lowKey == "cause" && val != "" && !isEmptyErrorSentinel(val) {
-			rec.recordExtraErr(val)
+			logfmtCauses = append(logfmtCauses, val)
 		} else if (lowKey == "reason" || lowKey == "detail") && val != "" && !isEmptyErrorSentinel(val) {
-			rec.hasExtraCause = true
-			if rec.extraCause == "" {
-				rec.extraCause = val
-			}
+			rec.recordExtraReason(val)
 		}
 	})
 	if picked, ok := hintSel.result(); ok {
 		rec.hintLevel = picked.level
 		rec.hintFatal = picked.fatal
 		rec.softFatal = picked.softFatal
+	}
+	effLevel := detected.Level
+	if effLevel == logLevelUnknown && rec.hintLevel != "" {
+		effLevel = rec.hintLevel
+	}
+	for _, c := range logfmtCauses {
+		if effLevel == logLevelError {
+			if rec.err == "" {
+				rec.err = c
+			} else {
+				rec.recordExtraErr(c)
+			}
+		} else {
+			rec.recordExtraReason(c)
+		}
 	}
 	return rec
 }
