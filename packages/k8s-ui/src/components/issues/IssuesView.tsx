@@ -10,6 +10,7 @@ import { CardSection, ClusterName, Disclosure, EmptyState, KIND_CHIP_CLASS, Term
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse';
 import { Tooltip } from '../ui/Tooltip';
 import { formatCompactAge, formatRelativeAgeTime } from '../../utils/format';
+import { issueReasonLabel } from '../../utils/issue-reason-labels';
 import { diagnosticRoleLabel, diagnosticFactLabel, confidenceTitle, incidentParentLabel } from './diagnostic';
 import { issueFirstSeenTitle, issueResourceCreatedTitle, issueTimingForDisplay } from './issue-timing';
 import {
@@ -387,6 +388,17 @@ export function IssueRow({
   const affected = affectedSummary(issue.affected);
   const { headline } = issueMessageParts(issue);
   const schedulingCause = compact && issue.reason === 'Unschedulable' ? summarizeSchedulerMessage(issue.cause || issue.message || headline || '', { plain: true }) : undefined;
+  const reasonLabel = issue.reason ? issueReasonLabel(issue.reason) : undefined;
+  const collapsedHeadline = (() => {
+    if (!headline) return null;
+    if (reasonLabel && headline.startsWith(`${reasonLabel}: `)) {
+      return <span> — {headline.slice(reasonLabel.length + 2)}</span>;
+    }
+    if (reasonLabel && headline.startsWith(`${reasonLabel} `)) {
+      return <span> {headline.slice(reasonLabel.length + 1)}</span>;
+    }
+    return <span> — {headline}</span>;
+  })();
   const { panelId, buttonProps } = useDisclosure(open);
   const Container = as;
   const severity = normalizeIssueSeverity(issue.severity);
@@ -576,8 +588,13 @@ export function IssueRow({
               ) : issue.reason ? (
                 <Collapse open={!open} unmountOnExit>
                   <div className="pt-1 line-clamp-2 text-xs leading-relaxed text-theme-text-tertiary">
-                    <span className="font-medium text-theme-text-secondary">{issue.reason}</span>
-                    {headline ? <span> — {headline}</span> : null}
+                    <span
+                      title={reasonLabel !== issue.reason ? issue.reason : undefined}
+                      className="font-medium text-theme-text-secondary"
+                    >
+                      {reasonLabel}
+                    </span>
+                    {collapsedHeadline}
                   </div>
                 </Collapse>
               ) : null}
@@ -624,8 +641,13 @@ export function IssueRow({
                     aria-hidden={open || undefined}
                     className={`min-w-0 flex-1 truncate text-xs text-theme-text-tertiary transition-opacity duration-200 ${open ? 'opacity-0' : 'opacity-100'}`}
                   >
-                    <span className="font-medium text-theme-text-secondary">{issue.reason}</span>
-                    {headline ? <span> — {headline}</span> : null}
+                    <span
+                      title={reasonLabel !== issue.reason ? issue.reason : undefined}
+                      className="font-medium text-theme-text-secondary"
+                    >
+                      {reasonLabel}
+                    </span>
+                    {collapsedHeadline}
                   </span>
                 ) : null}
               </div>

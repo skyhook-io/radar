@@ -380,7 +380,7 @@ func TestActionForFluxReason(t *testing.T) {
 
 func TestParseArgoOperationError_EmptyAutoSync(t *testing.T) {
 	got := ParseArgoOperationError("Skipping sync attempt to [abc123]: auto-sync will wipe out all resources")
-	if got.Cause != "The latest render lists none of this Application's managed resources, so Argo CD blocked auto-sync to avoid deleting them." {
+	if got.Cause != "Argo CD blocked auto-sync because its reported render included none of this Application's managed resources." {
 		t.Fatalf("missing empty-state cause: %+v", got)
 	}
 	// The list row shows the summary; a leading revision SHA would push the
@@ -388,8 +388,8 @@ func TestParseArgoOperationError_EmptyAutoSync(t *testing.T) {
 	if got.Reason != ReasonAutoSyncBlockedEmpty || got.Summary != "Auto-sync blocked to prevent deleting managed resources" || strings.Contains(got.Summary, "abc123") {
 		t.Fatalf("summary must lead with the meaning: %+v", got)
 	}
-	if !strings.HasPrefix(got.ActionPrimary, "A sync with Prune enabled could delete every listed resource") {
-		t.Fatalf("ActionPrimary must lead with deletion risk: %q", got.ActionPrimary)
+	if !strings.HasPrefix(got.ActionPrimary, "Argo CD marked every listed resource for pruning, so a sync with Prune enabled could delete all of them") {
+		t.Fatalf("ActionPrimary must explain why and lead with deletion risk: %q", got.ActionPrimary)
 	}
 	if !strings.Contains(got.Action, "Check the source path, targetRevision, Helm values") {
 		t.Fatalf("guard advice must point to source checks: %q", got.Action)
@@ -429,7 +429,7 @@ func TestEmptyAutoSyncAdviceOrderAndSafety(t *testing.T) {
 	if source < 0 || generator <= source || recreation <= generator || survivor <= recreation || removal <= survivor || allow <= removal {
 		t.Fatalf("expected source checks, generator removal and recreation warning, surviving child deletion, plain Application deletion, then allowEmpty: %s", action)
 	}
-	for _, required := range []string{"A sync with Prune enabled could delete every listed resource", "Prune=false blocks direct Argo pruning", "Prune=confirm requires confirmation", "pruning a rendered Namespace deletes its contents, regardless of their Prune options", "Delete=false / Delete=confirm, not Prune options", "targetRevision", "Helm values", "include/exclude", "resources finalizer", "remove it from the ApplicationSet generator", "all future syncs", "To keep an empty Application"} {
+	for _, required := range []string{"Argo CD marked every listed resource for pruning, so a sync with Prune enabled could delete all of them", "Prune=false blocks direct Argo pruning", "Prune=confirm requires confirmation", "pruning a rendered Namespace deletes its contents, regardless of their Prune options", "Delete=false / Delete=confirm, not Prune options", "targetRevision", "Helm values", "include/exclude", "resources finalizer", "remove it from the ApplicationSet generator", "all future syncs", "To keep an empty Application"} {
 		if !strings.Contains(action, required) {
 			t.Errorf("missing %q: %s", required, action)
 		}
@@ -471,8 +471,8 @@ func TestSharedResourceWarningAction(t *testing.T) {
 	for _, want := range []string{
 		"To leave it with Application live-shared-a, remove it from this Application's source.",
 		"Check this Application's sync options for FailOnSharedResource=true",
-		"Note the resource's live UID first, before changing sync settings or stopping operations.",
-		"Disable auto-sync on Application live-shared-a — and if an ApplicationSet or parent Application manages it, disable auto-sync in its template or Git too, then confirm live auto-sync is off",
+		"Note the resource's live UID first.",
+		"Note the current auto-sync settings on Application live-shared-a (including prune and self-heal), then disable auto-sync if it is on.",
 	} {
 		if !strings.Contains(one, want) {
 			t.Fatalf("ownership advice missing %q: %q", want, one)
@@ -482,20 +482,21 @@ func TestSharedResourceWarningAction(t *testing.T) {
 	for _, step := range []string{
 		"FailOnSharedResource=true",
 		"Note the resource's live UID first",
-		"Disable auto-sync on Application live-shared-a",
+		"Note the current auto-sync settings on Application live-shared-a (including prune and self-heal)",
+		"disable auto-sync if it is on",
 		"template or Git too",
-		"confirm live auto-sync is off",
-		"Do not sync it manually during the move",
-		"Disabling auto-sync does not stop a running sync",
-		"finish or terminate any active or retrying operation on Application live-shared-a and confirm none remains",
+		"do not sync it manually during the move",
+		"Confirm live auto-sync is off on Application live-shared-a",
+		"finish or terminate any active or retrying operation and confirm none remains",
+		"disabling auto-sync does not stop a running sync",
 		"Confirm neither Application live-shared-a nor the resource is being deleted",
-		"if deletion started, stop and recover",
+		"if deletion has started, stop and recover",
 		"Sync this Application",
 		"tracking metadata names this Application",
 		"its UID is unchanged",
 		"not deleting, deleted, or replaced",
 		"Remove the resource from the source of Application live-shared-a",
-		"restore previous auto-sync settings on Application live-shared-a",
+		"restore the previous auto-sync settings on Application live-shared-a",
 	} {
 		at := strings.Index(one, step)
 		if at <= last {
@@ -586,7 +587,7 @@ func TestSharedResourceGuidanceSteps(t *testing.T) {
 		if got.ActionPrimary != "To leave it with "+owner+", remove it from this Application's source." || got.ActionSecondaryTitle != "To move it to this Application" {
 			t.Fatalf("wrong presentation: %+v", got)
 		}
-		if len(got.ActionSecondary) != 6 || !strings.Contains(got.ActionSecondary[0], "FailOnSharedResource=true") || !strings.Contains(got.ActionSecondary[1], "live UID first") {
+		if len(got.ActionSecondary) != 7 || !strings.Contains(got.ActionSecondary[0], "FailOnSharedResource=true") || !strings.Contains(got.ActionSecondary[1], "live UID first") || !strings.Contains(got.ActionSecondary[2], "including prune and self-heal") {
 			t.Fatalf("guard must precede any move: %+v", got)
 		}
 		want := got.ActionPrimary + " " + got.ActionSecondaryTitle + ": " + strings.Join(got.ActionSecondary, " ")

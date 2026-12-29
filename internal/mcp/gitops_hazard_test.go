@@ -78,7 +78,7 @@ func TestGitOpsEmptyRenderHazardRemainsSelfContainedInMCP(t *testing.T) {
 		if issue.Reason != "OperationFailed" {
 			continue
 		}
-		const hazard = "A sync with Prune enabled could delete every listed resource (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."
+		const hazard = "Argo CD marked every listed resource for pruning, so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."
 		if !strings.Contains(issue.Action, hazard) || !strings.Contains(issue.Action, "Check the source path") || issue.RemediationKind != "" {
 			t.Fatalf("MCP issue lost self-contained hazard guidance: %+v", issue)
 		}

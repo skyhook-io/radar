@@ -89,7 +89,7 @@ func TestGitOpsConditionsFixtureThroughIssues(t *testing.T) {
 				if err != nil || !strings.Contains(string(wire), `"action_primary":`) || !strings.Contains(string(wire), `"action_secondary":`) || !strings.Contains(string(wire), "syncPolicy.automated.allowEmpty: true") {
 					t.Fatalf("API/MCP response must include all guidance: %s, %v", wire, err)
 				}
-				if row.Category != issuesapi.CategoryGitOpsSyncFailed || row.Severity != SeverityCritical || !strings.Contains(row.Action, "A sync with Prune enabled") || row.RemediationKind != "" {
+				if row.Category != issuesapi.CategoryGitOpsSyncFailed || row.Severity != SeverityCritical || !strings.Contains(row.Action, "a sync with Prune enabled could delete all of them") || row.RemediationKind != "" {
 					t.Fatalf("lost safe blocked-auto-sync diagnosis: %+v", row)
 				}
 			case "SharedResourceWarning", "OrphanedResourceWarning":
@@ -117,7 +117,7 @@ func TestGitOpsConditionsFixtureThroughIssues(t *testing.T) {
 		t.Fatalf("detail must retain one condition row each, got %+v", detail.Issues)
 	}
 	for _, issue := range detail.Issues {
-		if issue.Reason == "SharedResourceWarning" && (issue.ActionPrimary == "" || issue.ActionSecondaryTitle != "To move it to this Application" || len(issue.ActionSecondary) != 6 || issue.Action != issue.ActionPrimary+" "+issue.ActionSecondaryTitle+": "+strings.Join(issue.ActionSecondary, " ")) {
+		if issue.Reason == "SharedResourceWarning" && (issue.ActionPrimary == "" || issue.ActionSecondaryTitle != "To move it to this Application" || len(issue.ActionSecondary) != 7 || issue.Action != issue.ActionPrimary+" "+issue.ActionSecondaryTitle+": "+strings.Join(issue.ActionSecondary, " ")) {
 			t.Fatalf("detail insights lost ordered move guidance: %+v", issue)
 		}
 		if issue.Reason == "RepeatedResourceWarning" && issue.Severity != insights.SeverityInfo {

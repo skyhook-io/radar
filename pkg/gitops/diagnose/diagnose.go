@@ -132,7 +132,7 @@ func ParseArgoOperationError(msg string) ParsedFailure {
 	if strings.Contains(msg, "auto-sync will wipe out all resources") {
 		out.Reason = ReasonAutoSyncBlockedEmpty
 		out.Summary = "Auto-sync blocked to prevent deleting managed resources"
-		out.Cause = "The latest render lists none of this Application's managed resources, so Argo CD blocked auto-sync to avoid deleting them."
+		out.Cause = "Argo CD blocked auto-sync because its reported render included none of this Application's managed resources."
 		out.ActionPrimary = emptyRenderActionPrimary
 		out.ActionSecondaryTitle = "If removing all managed resources is intended"
 		out.ActionSecondary = []string{
@@ -265,7 +265,7 @@ const ReasonAutoSyncBlockedEmpty = "AutoSyncBlockedEmpty"
 // ArgoSyncHazardAction(prunesEverything=true, comparisonFailed=false) so
 // cluster Issues deduplicates hazard vs action_primary cleanly while both
 // surfaces stay aligned.
-const emptyRenderActionPrimary = "A sync with Prune enabled could delete every listed resource (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation. Check the source path, targetRevision, Helm values, and Kustomize or directory include/exclude settings first."
+const emptyRenderActionPrimary = "Argo CD marked every listed resource for pruning, so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation. Check the source path, targetRevision, Helm values, and Kustomize or directory include/exclude settings first."
 
 // argoSharedResourceRE matches Argo's SharedResourceWarning message:
 // "<Kind>/<name> is part of applications <this app> and <other app>".
@@ -354,11 +354,12 @@ func sharedResourceAdvice(owner string) ParsedFailure {
 		ActionSecondaryTitle: "To move it to this Application",
 		ActionSecondary: []string{
 			"Check this Application's sync options for FailOnSharedResource=true — if set, sync refuses takeover. Stop unless taking ownership is intended and allowed.",
-			"Note the resource's live UID first, before changing sync settings or stopping operations.",
-			"Disable auto-sync on " + owner + " — and if an ApplicationSet or parent Application manages it, disable auto-sync in its template or Git too, then confirm live auto-sync is off (ApplicationSet sync policies can block template updates). Do not sync it manually during the move.",
-			"Disabling auto-sync does not stop a running sync: finish or terminate any active or retrying operation on " + owner + " and confirm none remains. Confirm neither " + owner + " nor the resource is being deleted (if deletion started, stop and recover).",
+			"Note the resource's live UID first.",
+			"Note the current auto-sync settings on " + owner + " (including prune and self-heal), then disable auto-sync if it is on. If an ApplicationSet or parent Application manages it, disable auto-sync in its template or Git too, and do not sync it manually during the move.",
+			"Confirm live auto-sync is off on " + owner + " (ApplicationSet sync policies can block template updates), then finish or terminate any active or retrying operation and confirm none remains (disabling auto-sync does not stop a running sync).",
+			"Confirm neither " + owner + " nor the resource is being deleted (if deletion has started, stop and recover).",
 			"Sync this Application, then confirm the live resource's tracking metadata names this Application, its UID is unchanged, and it is not deleting, deleted, or replaced (if so, stop and recover).",
-			"Remove the resource from the source of " + owner + ", then restore previous auto-sync settings on " + owner + ".",
+			"Remove the resource from the source of " + owner + ", then restore the previous auto-sync settings on " + owner + ".",
 		},
 	}
 	out.Action = out.ActionPrimary + " " + out.ActionSecondaryTitle + ": " + strings.Join(out.ActionSecondary, " ")
