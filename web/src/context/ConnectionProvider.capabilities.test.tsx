@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
-import { ConnectionProvider } from './ConnectionContext'
+import { ConnectionProvider, refreshQueriesAfterReconnect } from './ConnectionContext'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -132,5 +132,38 @@ it('does not keep an in-flight namespace capabilities answer on a warm-cache con
   })
   expect(fetchCaps).toHaveBeenCalledTimes(2)
   expect(client.getQueryData(['capabilities', 'default'])).toEqual({ exec: true })
+  act(() => root.unmount())
+})
+
+// A reconnect the UI starts refreshes twice: when the request returns and when
+// the event stream announces it, with the first refresh's fetch still in flight.
+it.each([
+  ['global', ['capabilities']],
+  ['namespace', ['capabilities', 'default']],
+])('shows the server %s capabilities after two refreshes in a row', async (_scope, queryKey) => {
+  vi.useFakeTimers()
+  const fetchCaps = vi.fn(() => new Promise<{ exec: boolean }>(resolve => setTimeout(() => resolve({ exec: false }), 50)))
+  function Holder() {
+    const { data } = useQuery({ queryKey, queryFn: fetchCaps, staleTime: 60_000 })
+    return <>{data ? `exec:${data.exec}` : 'loading'}</>
+  }
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const render = () => root.render(<QueryClientProvider client={client}><Holder /></QueryClientProvider>)
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  act(render)
+  await wait(100)
+  expect(container.textContent).toBe('exec:false')
+
+  act(() => {
+    refreshQueriesAfterReconnect(client, 'prod', 'prod')
+    render()
+  })
+  await wait(30)
+  expect(container.textContent).toBe('loading')
+  act(() => refreshQueriesAfterReconnect(client, 'prod', 'prod'))
+  await wait(100)
+  expect(container.textContent).toBe('exec:false')
   act(() => root.unmount())
 })

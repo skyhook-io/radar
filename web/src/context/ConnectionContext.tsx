@@ -105,11 +105,16 @@ export function refreshQueriesAfterReconnect(queryClient: QueryClient, previousC
       // A context_changed frame can arrive before the operation's terminal poll.
       // Connection status is process-wide and keeps that poll alive.
       if (query.queryKey[0] === 'connection-status') return false
+      if (query.queryKey[0] === 'capabilities') return false
       if (query.queryKey[0] !== 'node-drain-activity') return true
       const activity = queryClient.getQueryData<NodeDrainActivity | null>(query.queryKey)
       return activity?.contextName ? activity.contextName !== nextContext : previousContext !== nextContext
     },
   })
+  // Removing a query doesn't notify its observers. One UI-started reconnect runs
+  // this twice, and CapabilitiesProvider would keep its permissive loading
+  // defaults if the second run removed the request it is waiting on.
+  void queryClient.resetQueries({ queryKey: ['capabilities'] })
   queryClient.invalidateQueries()
 }
 
