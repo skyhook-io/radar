@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -65,6 +66,9 @@ func BuildJobRerun(job *unstructured.Unstructured) (*unstructured.Unstructured, 
 	// A hand-written selector would match the original's Pods too.
 	if manual, _, _ := unstructured.NestedBool(spec, "manualSelector"); manual {
 		return nil, &JobRerunRefusal{"the Job sets its own Pod selector, so a copy would clash with it", ErrJobRerunUnsupported}
+	}
+	if managedBy, _, _ := unstructured.NestedString(spec, "managedBy"); managedBy != "" && managedBy != batchv1.JobControllerName {
+		return nil, &JobRerunRefusal{fmt.Sprintf("the Job is run by %s; run it again from there", managedBy), ErrJobRerunUnsupported}
 	}
 
 	rerun := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "batch/v1", "kind": "Job"}}

@@ -5734,6 +5734,7 @@ interface BulkRestartTarget {
 interface BulkRestartOutcome {
   requested: number;
   failed: string[];
+  failedItems: BulkRestartTarget[];
   // The request may have reached the cluster: say so instead of inviting a retry.
   unconfirmed: string[];
 }
@@ -5746,6 +5747,7 @@ async function runBulkRestart(
   run: (item: BulkRestartTarget) => Promise<string | undefined>,
 ): Promise<BulkRestartOutcome> {
   const failed: string[] = [];
+  const failedItems: BulkRestartTarget[] = [];
   const unconfirmed: string[] = [];
   await Promise.all(items.map(async (item) => {
     const label = `${item.namespace}/${item.name}`;
@@ -5754,12 +5756,13 @@ async function runBulkRestart(
       if (unknown) unconfirmed.push(`${label} (${unknown})`);
     } catch (error) {
       failed.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+      failedItems.push(item);
     }
   }));
   if (items.length > 0 && failed.length === items.length) {
     throw new Error(`Could not ${verb} ${failed.length} ${noun}${failed.length === 1 ? "" : "s"}:\n${failed.join("\n")}`);
   }
-  return { requested: items.length, failed, unconfirmed };
+  return { requested: items.length, failed, failedItems, unconfirmed };
 }
 
 function reportBulkRestart({ requested, failed, unconfirmed }: BulkRestartOutcome, noun: string, past: string, ongoing: string) {

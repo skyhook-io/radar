@@ -31,7 +31,7 @@ async function run(kind: 'pods' | 'jobs', answers: Record<string, () => Response
   }))
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
   client.setQueryData(['capabilities'], { features: { jobRerun } })
-  let mutate: () => Promise<unknown>
+  let mutate: () => Promise<{ failedItems: Array<{ name: string }> }>
   function Probe() {
     const pods = useBulkRestartPods()
     const jobs = useBulkRerunJobs()
@@ -42,10 +42,11 @@ async function run(kind: 'pods' | 'jobs', answers: Record<string, () => Response
   const root = createRoot(document.createElement('div'))
   await act(async () => { root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>) })
   let failure: unknown
-  await act(async () => { try { await mutate() } catch (error) { failure = error } })
+  let refused: string[] = []
+  await act(async () => { try { refused = (await mutate()).failedItems.map(item => item.name) } catch (error) { failure = error } })
   act(() => root.unmount())
   client.clear()
-  return { writes, failure, text: logged.join('\n') }
+  return { writes, failure, refused, text: logged.join('\n') }
 }
 
 it('restarts Pods by deleting exactly the ones chosen', async () => {
@@ -65,12 +66,13 @@ it('re-runs exactly the Jobs chosen', async () => {
 })
 
 it.each(['pods', 'jobs'] as const)('%s: a partial failure counts only what was accepted and names the rest', async kind => {
-  const { failure, text } = await run(kind, {
+  const { failure, refused, text } = await run(kind, {
     good: () => json({}),
     denied: () => json({ error: 'forbidden for you' }, 403),
     lost: () => json({ error: 'timed out' }, 504),
   })
   expect(failure).toBeUndefined()
+  expect(refused).toEqual(['denied'])
   expect(text).toMatch(/Re(started|-ran) 1 of 3/)
   expect(text).toContain('shop/denied: forbidden for you')
   expect(text).toContain('Not confirmed, check the list before trying again: shop/lost (timed out)')

@@ -333,6 +333,18 @@ it('restarts only the Pods a controller replaces, and says which are left alone'
   expect(restart.mock.calls[0][0]).toEqual([{ kind: 'pods', group: '', namespace: 'test', name: 'web', uid: 'web-uid' }])
 })
 
+it('keeps only the refused Pods selected after a partial restart', () => {
+  const { render, restart } = renderBulkTable()
+  render(pods, [owned('web', 'StatefulSet'), owned('db', 'StatefulSet')])
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  clickButton('Restart')
+  clickButton('Restart 2 Pods', dialog())
+  act(() => restart.mock.calls[0][1]?.onSuccess?.([{ namespace: 'test', name: 'db', uid: 'db-uid' }]))
+  expect(host.textContent).toContain('1 selected')
+  expect(required<HTMLInputElement>('input[aria-label="Select db"]').checked).toBe(true)
+  expect(required<HTMLInputElement>('input[aria-label="Select web"]').checked).toBe(false)
+})
+
 it('offers nothing to confirm when no selected Pod would come back', () => {
   const { render } = renderBulkTable()
   render(pods, [owned('bare')])

@@ -4173,7 +4173,8 @@ interface ResourcesViewProps {
   // Bulk operations
   onBulkDelete?: (items: BulkResourceItem[], options?: { force?: boolean; onSuccess?: () => void }) => void
   isBulkDeleting?: boolean
-  onBulkRestart?: (items: BulkResourceItem[], options?: { onSuccess?: () => void }) => void
+  /** onSuccess gets the items the cluster refused, so they can stay selected. */
+  onBulkRestart?: (items: BulkResourceItem[], options?: { onSuccess?: (refused?: Array<Pick<BulkResourceItem, 'namespace' | 'name' | 'uid'>>) => void }) => void
   isBulkRestarting?: boolean
   onBulkScale?: (items: BulkResourceItem[], replicas: number, options?: { onSuccess?: () => void }) => void
   isBulkScaling?: boolean
@@ -8521,8 +8522,10 @@ export function ResourcesView({
             name: r.metadata?.name || '',
             uid: r.metadata?.uid,
           })), {
-            onSuccess: () => {
+            // An unconfirmed one may have run, so it is not left one click from running twice.
+            onSuccess: refused => {
               clearBulkSelection()
+              if (refused?.length) setCheckedResources(new Set(refused.map(({ uid, namespace, name }) => uid || `${namespace}/${name}`)))
               setShowBulkRestartConfirm(false)
             },
           })

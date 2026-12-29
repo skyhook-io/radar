@@ -8,7 +8,7 @@ interface PlannedResource {
     deletionTimestamp?: string
     ownerReferences?: Array<{ apiVersion?: string; kind?: string; name?: string; uid?: string; controller?: boolean }>
   }
-  spec?: { suspend?: boolean; manualSelector?: boolean }
+  spec?: { suspend?: boolean; manualSelector?: boolean; managedBy?: string }
   status?: { phase?: string; conditions?: Array<{ type?: string; status?: string }> }
 }
 
@@ -40,17 +40,18 @@ export function planPodRestart<T extends PlannedResource>(selected: readonly T[]
 
   const running = new Map<string, number>()
   for (const pod of loaded) {
-    const uid = controllerOf(pod)?.uid
-    if (uid && !pod.metadata?.deletionTimestamp && !isFinishedPod(pod)) running.set(uid, (running.get(uid) ?? 0) + 1)
+    if (!controllerOf(pod) || pod.metadata?.deletionTimestamp || isFinishedPod(pod)) continue
+    const key = workloadOf(pod).key
+    running.set(key, (running.get(key) ?? 0) + 1)
   }
   const restarting = new Map<string, T[]>()
   for (const pod of eligible) {
-    const uid = controllerOf(pod)?.uid
-    if (uid) restarting.set(uid, [...(restarting.get(uid) ?? []), pod])
+    const key = workloadOf(pod).key
+    restarting.set(key, [...(restarting.get(key) ?? []), pod])
   }
   const fullyRestarted = [...restarting]
-    .filter(([uid, pods]) => pods.length >= (running.get(uid) ?? 0))
-    .map(([, pods]) => workloadName(pods[0]))
+    .filter(([key, pods]) => pods.length >= (running.get(key) ?? 0))
+    .map(([, pods]) => workloadOf(pods[0]).name)
     .sort((a, b) => a.localeCompare(b))
   return { eligible, skipped, fullyRestarted, fromCronJob: 0 }
 }
@@ -71,12 +72,16 @@ function podSkipReason(pod: PlannedResource): string | null {
   return null
 }
 
-function workloadName(pod: PlannedResource): string {
+// During a rollout a Deployment's Pods sit in several ReplicaSets, so they are
+// grouped by the Deployment.
+function workloadOf(pod: PlannedResource): { key: string; name: string } {
   const owner = controllerOf(pod)
   const hash = pod.metadata?.labels?.['pod-template-hash']
   const name = owner?.name ?? ''
-  const workload = owner?.kind === 'ReplicaSet' && hash && name.endsWith(`-${hash}`) ? name.slice(0, -hash.length - 1) : name
-  return pod.metadata?.namespace ? `${pod.metadata.namespace}/${workload}` : workload
+  const inDeployment = owner?.kind === 'ReplicaSet' && !!hash && name.endsWith(`-${hash}`)
+  const workload = inDeployment ? name.slice(0, -hash.length - 1) : name
+  const label = pod.metadata?.namespace ? `${pod.metadata.namespace}/${workload}` : workload
+  return { key: `${groupOf(owner?.apiVersion)}/${inDeployment ? 'Deployment' : owner?.kind}/${label}`, name: label }
 }
 
 export function planJobRerun<T extends PlannedResource>(selected: readonly T[]): BulkRestartPlan<T> {
@@ -97,6 +102,8 @@ function jobSkipReason(job: PlannedResource): string | null {
   const finished = job.status?.conditions?.some(c => (c.type === 'Complete' || c.type === 'Failed') && c.status === 'True')
   if (!finished) return job.spec?.suspend ? 'Suspended. Resume it instead.' : 'Not finished yet.'
   if (job.spec?.manualSelector) return 'Sets its own pod selector, so a copy would clash with it.'
+  const managedBy = job.spec?.managedBy
+  if (managedBy && managedBy !== 'kubernetes.io/job-controller') return `Run by ${managedBy}. Run it again from there.`
   const owner = controllerOf(job)
   if (owner && !(owner.kind === 'CronJob' && groupOf(owner.apiVersion) === 'batch')) {
     return `Run by ${owner.kind} ${owner.name}. Run it again from there.`

@@ -47,6 +47,16 @@ describe('planPodRestart', () => {
   })
 })
 
+it('counts a Deployment across its ReplicaSets during a rollout', () => {
+  const inSet = (name: string, hash: string) => pod(name, owner('ReplicaSet', `web-${hash}`), { labels: { 'pod-template-hash': hash } })
+  const before = [inSet('web-1', 'abc12'), inSet('web-2', 'abc12')]
+  const after = inSet('web-3', 'def34')
+  const sameNameSet = pod('web-0', owner('StatefulSet', 'web'))
+  const loaded = [...before, after, sameNameSet]
+  expect(planPodRestart(before, loaded).fullyRestarted).toEqual([])
+  expect(planPodRestart([...before, after], loaded).fullyRestarted).toEqual(['shop/web'])
+})
+
 describe('planJobRerun', () => {
   const job = (name: string, over: { spec?: object; type?: string; owner?: ReturnType<typeof owner>; deletionTimestamp?: string } = {}) => ({
     metadata: { name, namespace: 'shop', ownerReferences: over.owner, deletionTimestamp: over.deletionTimestamp },
@@ -61,15 +71,18 @@ describe('planJobRerun', () => {
       job('nightly-1', { owner: owner('CronJob', 'nightly', 'batch/v1') }),
       job('running', { type: 'none' }),
       job('paused', { type: 'none', spec: { suspend: true } }),
+      job('explicit', { spec: { managedBy: 'kubernetes.io/job-controller' } }),
+      job('queued', { spec: { managedBy: 'kueue.x-k8s.io/multikueue' } }),
       job('pinned', { spec: { manualSelector: true } }),
       job('train-0', { owner: owner('JobSet', 'train', 'jobset.x-k8s.io/v1alpha2') }),
       job('gone', { deletionTimestamp: '2030-01-01T00:00:00Z' }),
     ])
-    expect(plan.eligible.map(j => j.metadata.name)).toEqual(['done', 'failed', 'nightly-1'])
+    expect(plan.eligible.map(j => j.metadata.name)).toEqual(['done', 'failed', 'nightly-1', 'explicit'])
     expect(plan.fromCronJob).toBe(1)
     expect(reasons(plan)).toEqual({
       running: 'Not finished yet.',
       paused: 'Suspended. Resume it instead.',
+      queued: 'Run by kueue.x-k8s.io/multikueue. Run it again from there.',
       pinned: 'Sets its own pod selector, so a copy would clash with it.',
       'train-0': 'Run by JobSet train. Run it again from there.',
       gone: 'Already being deleted.',

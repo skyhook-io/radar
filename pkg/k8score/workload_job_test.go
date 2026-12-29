@@ -134,6 +134,9 @@ func TestBuildJobRerunRefusals(t *testing.T) {
 			now := metav1.Now()
 			job.SetDeletionTimestamp(&now)
 		}, ErrJobRerunConflict, "being deleted"},
+		"other job controller": {func(job *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(job.Object, "kueue.x-k8s.io/multikueue", "spec", "managedBy")
+		}, ErrJobRerunUnsupported, "kueue.x-k8s.io/multikueue"},
 		"own selector": {func(job *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(job.Object, true, "spec", "manualSelector")
 		}, ErrJobRerunUnsupported, "Pod selector"},

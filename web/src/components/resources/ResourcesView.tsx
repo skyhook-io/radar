@@ -517,7 +517,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       // A Velero backup is deleted one at a time, through Velero (Delete backup in its drawer).
       onBulkDelete={isVeleroBackupKind(selectedKind?.name, selectedKind?.group) ? undefined : (items, options) => bulkDeleteMutation.mutate({ items, force: options?.force }, { onSuccess: results => { if (!results.some(({ result }) => result.outcomeUnknown)) options?.onSuccess?.() } })}
       isBulkDeleting={bulkDeleteMutation.isPending}
-      onBulkRestart={bulkRestart ? (items, options) => bulkRestart.mutate({ items }, { onSuccess: options?.onSuccess }) : undefined}
+      onBulkRestart={bulkRestart ? (items, options) => bulkRestart.mutate({ items }, { onSuccess: result => options?.onSuccess?.('failedItems' in result ? result.failedItems : []) }) : undefined}
       isBulkRestarting={bulkRestart?.isPending ?? false}
       onBulkScale={canBulkScaleSelectedKind ? (items, replicas, options) => bulkScaleMutation.mutate({ items, replicas }, { onSuccess: options?.onSuccess }) : undefined}
       isBulkScaling={canBulkScaleSelectedKind && bulkScaleMutation.isPending}
