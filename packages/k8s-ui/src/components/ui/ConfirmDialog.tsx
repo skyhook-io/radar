@@ -126,8 +126,8 @@ export function ConfirmDialog({
             variant === 'default'
               ? 'btn-brand'
               : isDanger
-                ? 'bg-red-600 hover:bg-red-700 text-theme-text-primary'
-                : 'bg-amber-600 hover:bg-amber-700 text-theme-text-primary'
+                ? 'bg-red-600 hover:bg-red-700 text-white'
+                : 'bg-amber-700 hover:bg-amber-800 text-white'
           )}
         >
           {isLoading && (
