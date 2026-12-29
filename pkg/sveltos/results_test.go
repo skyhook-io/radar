@@ -1198,6 +1198,8 @@ func TestDeliveryBlockers(t *testing.T) {
 		{"appeared", missing, "", "", true, false},
 		{"template", "", "missing input", manager, false, false},
 		{"local mixed", "", holder, manager, true, true},
+		{"dependent", "infra-east still depends on this profile and has not been removed yet", "", "", false, false},
+		{"transition", "ClusterProfile infra is replacing this profile on this cluster but has not deployed yet", "", "", false, false},
 		{"resource", "", holder, "", true, true},
 		{"feature", "", "A conflict was detected while deploying resource Service:apps/web. " + holder + "\nThis resource is currently deployed because of ConfigMap ns/web.", "", true, true},
 		{"chart", "", "", manager, true, true},
