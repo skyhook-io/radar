@@ -14,6 +14,7 @@ import {
 const OPERATOR_RUNS = 'check that the KEDA operator (usually keda-operator in the keda namespace) is running and watches this namespace.'
 const CHECK_OPERATOR = 'Check that the KEDA operator (usually keda-operator in the keda namespace) is running and watches this namespace.'
 const SWITCHED_DETAIL = 'If a one-way pause was set first, KEDA 2.18 and 2.19 keep scaling until every pause annotation is removed and you pause again.'
+const SWITCHED_REPLACE_DETAIL = 'Replacing a one-way pause with a full pause on KEDA 2.18 or 2.19 can also leave scaling active until all pause annotations are removed and you pause again.'
 const MIN_REPLICA_DETAILS = 'KEDA can still raise the workload to its minimum, except from 0 while a trigger is active or when idleReplicaCount is set.'
 
 interface Notice {
@@ -41,6 +42,10 @@ function resumeStep(data: any): string {
   const oneWay = keys.filter((key) => !isFull(key))
   if (full.length === 0 || oneWay.length === 0) return `To resume, remove ${annotationNames(keys)}.`
   return `To resume, remove ${annotationNames(full)}. ${oneWay.join(' and ')} ${oneWay.length === 1 ? 'stays' : 'stay'} in effect until removed too.`
+}
+
+function endPauseInsteadStep(data: any): string {
+  return `To end the pause instead, ${resumeStep(data).replace(/^To resume, /, '')}`
 }
 
 function pauseRequested(data: any, consequence: string, mayBeUnsupported = false): string {
@@ -124,9 +129,10 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
     if (held === undefined) {
       if (switched) {
         return {
-          title: 'Autoscaling paused',
-          message: `KEDA reports this workload as paused, but because a one-way pause is also set, KEDA may still be scaling. Remove all pause annotations, wait until KEDA no longer reports a pause, then pause again. ${resumeStep(data)}`,
-          detailsTitle: 'Why KEDA may still be scaling',
+          variant: 'warning',
+          title: 'Pause may not be in effect',
+          message: `KEDA reports this workload as paused, but scaling may still be active because a one-way pause is also set. Check its HPA and replica behavior. If replicas still change with load, remove all pause annotations, wait until KEDA no longer reports a pause, then pause again (KEDA can scale the workload in between). ${endPauseInsteadStep(data)}`,
+          detailsTitle: 'Why scaling may still be active',
           details: [SWITCHED_DETAIL],
         }
       }
@@ -138,8 +144,9 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
     if (!pause.replicasReported) {
       if (switched) {
         return {
-          title: `Autoscaling paused, ${replicaCount(held)} requested`,
-          message: `KEDA reports this workload as paused, but because a one-way pause is also set, KEDA may still be scaling and hasn't recorded the requested count yet. Remove all pause annotations, wait until KEDA no longer reports a pause, then pause again. ${resumeStep(data)}`,
+          variant: 'warning',
+          title: `Pause may not be in effect (requested ${replicaCount(held)})`,
+          message: `KEDA reports this workload as paused, but scaling may still be active because a one-way pause is also set, and it hasn't recorded the requested count yet. Check its HPA and replica behavior. If replicas still change with load, remove all pause annotations, wait until KEDA no longer reports a pause, then pause again (KEDA can scale the workload in between). ${endPauseInsteadStep(data)}`,
           detailsTitle: 'Version & troubleshooting details',
           details: [
             SWITCHED_DETAIL,
@@ -154,6 +161,7 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
         detailsTitle: 'If the count does not appear',
         details: [
           'This normally takes seconds. Some KEDA versions, including 2.18 and 2.19, omit status.pausedReplicaCount when the workload already runs that count.',
+          SWITCHED_REPLACE_DETAIL,
           `Otherwise, ${OPERATOR_RUNS}`,
         ],
       }

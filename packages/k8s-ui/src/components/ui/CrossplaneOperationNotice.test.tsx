@@ -124,6 +124,40 @@ describe('Crossplane operation context', () => {
     expect(duplicated.match(/defers/g)).toHaveLength(1)
     expect(duplicated.match(/does not guarantee removing a live pause/g)).toHaveLength(1)
   })
+  it('never deduplicates unnamed generateName documents in create mode', () => {
+    const first = { ...mr, metadata: { generateName: 'alpha-', annotations: { 'crossplane.io/paused': 'true' } } }
+    const second = { ...mr, metadata: { generateName: 'beta-', annotations: { 'crossplane.io/paused': 'true' } } }
+    const result = html(<CrossplaneYamlApplyNotice yaml={`${stringify(first)}\n---\n${stringify(second)}`} mode="create" />)
+    expect(result).toContain('Pause affects reconciliation')
+    expect(result).toContain('Bucket alpha-, Bucket beta-')
+    expect(result).not.toContain('Unnamed')
+
+    const samePrefix = html(<CrossplaneYamlApplyNotice yaml={`${stringify(first)}\n---\n${stringify(first)}`} mode="create" />)
+    expect(samePrefix).toContain('Bucket alpha-, Bucket alpha-')
+  })
+  it('warns about lifting a live pause instead of SSA omission when paused is explicitly false without a baseline', () => {
+    const explicitFalse = { ...mr, metadata: { ...mr.metadata, annotations: { 'crossplane.io/paused': 'false' } } }
+    const result = html(<CrossplaneYamlApplyNotice yaml={stringify(explicitFalse)} baselineUnavailable />)
+    expect(result).toContain('Existing pause state is unknown')
+    expect(result).toContain('If this resource is currently paused, applying this change can lift the pause and allow pending work, including deletion.')
+    expect(result).not.toContain('Omitting')
+    expect(result).not.toContain('does not guarantee removing a live pause')
+  })
+  it('reports conflicting server preview outcomes instead of printing contradictory verdicts for one target', () => {
+    const baselineYaml = stringify(mr)
+    const clearedYaml = stringify({ ...mr, metadata: { ...mr.metadata, annotations: { 'crossplane.io/paused': 'false' } } })
+    const result = html(<CrossplaneYamlApplyNotice
+      yaml={`${baselineYaml}\n---\n${clearedYaml}`}
+      baselineYaml={`${baselineYaml}\n---\n${baselineYaml}`}
+      previewDocuments={[
+        { index: 0, status: 'accepted', action: 'update', baselineYaml, predictedYaml: baselineYaml },
+        { index: 1, status: 'accepted', action: 'update', baselineYaml, predictedYaml: clearedYaml },
+      ]}
+    />)
+    expect(result).toContain('Server preview has conflicting pause outcomes for Bucket archive.')
+    expect(result).not.toContain('Server preview keeps')
+    expect(result).not.toContain('Server preview clears')
+  })
   it('recognizes acknowledged ref-less objects without broadening annotation-only detection', () => {
     const raw = { ...mr, kind: 'Claim', spec: {}, status: { conditions: [{ type: 'Synced', status: 'False', reason: 'ReconcilePaused' }] } }
     expect(html(<CrossplaneDeleteNotice resources={[raw]} />)).toContain('This resource holds a Crossplane finalizer')
