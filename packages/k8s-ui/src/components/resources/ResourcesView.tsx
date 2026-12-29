@@ -5126,6 +5126,13 @@ export function ResourcesView({
   // Radar Hub's `/fleet/compare` with cluster IDs).
   const compareEnabled = !!onNavigate || !!onCompareSubmit
   const [compareMode, setCompareMode] = useState(false)
+  const selectedKindName = selectedKind.name.toLowerCase()
+  const canBulkRestartSelectedKind = onBulkRestart != null && BULK_RESTART_WORKLOAD_KINDS.has(selectedKindName)
+  const canBulkScaleSelectedKind = onBulkScale != null && BULK_SCALE_WORKLOAD_KINDS.has(selectedKindName)
+  // Phones skip bulk selection and create (see the toolbar): phone triage
+  // is one resource at a time.
+  const canBulkSelect = !isPhone && (onBulkDelete != null || canBulkRestartSelectedKind || canBulkScaleSelectedKind)
+  const isCheckboxMode = canBulkSelect && !compareMode
   const [comparePicks, setComparePicks] = useState<CompareTrayPick[]>([])
 
   // Kind change invalidates picks AND mode — leaving the tray on with empty
@@ -5381,9 +5388,8 @@ export function ResourcesView({
       description: 'Always show selection checkboxes, or only on hover',
       category: 'Table',
       scope: 'resources',
-      handler: () => {
-        if (canBulkSelect) toggleCheckboxVisibility()
-      },
+      handler: () => toggleCheckboxVisibility(),
+      enabled: canBulkSelect,
     },
     {
       id: 'resources-select-row',
@@ -5393,9 +5399,9 @@ export function ResourcesView({
       scope: 'resources',
       handler: () => {
         const res = getHighlightedResource()
-        if (res && isCheckboxMode) toggleChecked(res)
+        if (res) toggleChecked(res)
       },
-      enabled: highlightedIndex >= 0,
+      enabled: highlightedIndex >= 0 && isCheckboxMode,
     },
     {
       id: 'resources-clear-highlight',
@@ -6689,12 +6695,6 @@ export function ResourcesView({
     return checkedItems.map(r => `${r.metadata?.namespace ? r.metadata.namespace + '/' : ''}${r.metadata?.name}`).join('\n')
   }, [checkedItems])
 
-  const selectedKindName = selectedKind.name.toLowerCase()
-  const canBulkRestartSelectedKind = onBulkRestart != null && BULK_RESTART_WORKLOAD_KINDS.has(selectedKindName)
-  const canBulkScaleSelectedKind = onBulkScale != null && BULK_SCALE_WORKLOAD_KINDS.has(selectedKindName)
-  // Phones skip bulk selection and create (see the toolbar): phone triage
-  // is one resource at a time.
-  const canBulkSelect = !isPhone && (onBulkDelete != null || canBulkRestartSelectedKind || canBulkScaleSelectedKind)
   const isBulkMutating = isBulkDeleting || isBulkRestarting || isBulkScaling
 
   const commonBulkScaleReplicas = useMemo(() => {
@@ -6779,7 +6779,6 @@ export function ResourcesView({
     catch { /* Keep the choice for this session when storage is unavailable. */ }
   }, [compareMode, showCheckboxes, exitCompareMode])
 
-  const isCheckboxMode = canBulkSelect && !compareMode
   const checkboxColumnWidth = !isCheckboxMode ? 0 : showCheckboxes ? CHECKBOX_COLUMN_WIDTH : HOVER_CHECKBOX_COLUMN_WIDTH
   // Once a row is selected, every box shows so the next one is easy to find.
   const checkboxesOnHover = !showCheckboxes && checkedItems.length === 0
@@ -7860,10 +7859,11 @@ export function ResourcesView({
         </div>
 
         {/* Floats over the end of the table, so selecting a row never moves the
-            rows under the pointer. Centered, except beside the detail drawer,
-            which would cover it. `order-last` keeps it ahead of the rows in tab order. */}
+            rows under the pointer. An open detail drawer can leave no room beside
+            it, so the bar moves left and layers above the drawer. `order-last`
+            keeps it ahead of the rows in tab order. */}
         {bulkBar.shouldRender && (
-          <div className="order-last relative h-0 shrink-0 z-30">
+          <div className="order-last relative h-0 shrink-0 z-[39]">
             <div className={clsx('absolute bottom-6 inset-x-4 flex pointer-events-none', selectedResource ? 'justify-start pl-6' : 'justify-center')}>
               <div
                 role="region"

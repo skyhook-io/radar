@@ -278,6 +278,24 @@ it('selects the highlighted row from the keyboard', () => {
   expect(host.textContent).not.toContain('1 selected')
 })
 
+it('leaves x to the page where rows cannot be selected', () => {
+  const claimsX = () => {
+    const event = new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true })
+    act(() => { document.body.dispatchEvent(event) })
+    return event.defaultPrevented
+  }
+  renderBulkTable(pods, false)
+  key('j')
+  expect(claimsX()).toBe(false)
+  act(() => root.unmount()); host.remove()
+
+  renderBulkTable()
+  key('j')
+  expect(claimsX()).toBe(true)
+  act(() => required<HTMLButtonElement>('button:has(.lucide-git-compare)').click())
+  expect(claimsX()).toBe(false)
+})
+
 it('remembers both visibility choices across remounts without remembering selected rows', () => {
   renderBulkTable()
   key('b')

@@ -30,7 +30,7 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 | `bg-theme-field` | `--bg-field` | = well | = well | Text inputs, selects and checkboxes drawn as wells |
 | `bg-theme-elevated` | `--bg-elevated` | `#EBEFF6` | `#142238` | Fills inside a panel: inputs, chips, count badges, header strips, subtle hover fills. Never a floating surface |
 | `bg-theme-hover` | `--bg-hover` | `#E1E7F2` | `#1F2F4A` | Hover states on interactive elements |
-| `bg-theme-active` | `--bg-active` | `#D3DCEC` | `#2E4366` tinted with brand | Active/pressed states |
+| `bg-theme-active` | `--bg-active` | `#D3DCEC` | `#283B59` tinted with brand | Active/pressed states |
 
 ### Text
 | Token | CSS Variable | Light | Dark | Use for |
