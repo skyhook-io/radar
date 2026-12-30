@@ -72,9 +72,12 @@ export function adaptTopResources(
     const namespace = nonEmptyString(item.namespace)
       ? item.namespace
       : undefined;
-    const group = nonEmptyString(item.group)
-      ? item.group
-      : builtinGroupForKind(item.kind);
+    const group =
+      value.kind !== "workloads"
+        ? undefined
+        : nonEmptyString(item.group)
+          ? item.group
+          : builtinGroupForKind(item.kind);
     const target =
       (item.kind === "Pod" && builder.establishedTargetPods.has(item.name)) ||
       (sameKind(item.kind, builder.target.kind) &&

@@ -142,6 +142,12 @@ describe("ranking card (top_resources)", () => {
     expect(html).toContain("512Mi");
     expect(html).toContain("/600Mi");
     expect(html).toContain("3 restarts");
+    const excerpt = storyExcerpt(
+      group.latest,
+      [{ subject: { kind: "Pod", name: "worker-1", group: "apps" } }],
+      { compact: false },
+    );
+    expect(excerpt).toEqual({ kind: "ranking", rows: data.rows });
   });
 
   it("says when a pod ranking of the workload's namespace holds none of its pods, and how many the tool skipped", () => {
