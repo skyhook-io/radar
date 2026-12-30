@@ -236,3 +236,47 @@ export function getMetalLBSortValue(data: any, column: string): string | number 
   if (column === 'peerASN' || column === 'myASN') return count(data.spec?.[column]) || -1
   return value
 }
+
+export interface MetalLBAnnouncement {
+  mode: 'layer2' | 'bgp'
+  node: string
+  interfaces?: string[]
+  peers?: string[]
+}
+
+export interface MetalLBAnnouncementGap {
+  mode: 'layer2' | 'bgp'
+  reason: string
+}
+
+export interface MetalLBAnnouncements {
+  items: MetalLBAnnouncement[]
+  gaps: MetalLBAnnouncementGap[]
+  truncated: boolean
+}
+
+export function describeMetalLBAnnouncementGap(gap: MetalLBAnnouncementGap): string {
+  const mode = gap.mode === 'bgp' ? 'BGP' : 'Layer 2'
+  switch (gap.reason) {
+    case 'kind_unknown': return `${mode}: this cluster's MetalLB doesn't report announcing nodes.`
+    case 'user_forbidden': return `${mode}: you don't have permission to list MetalLB's announcement statuses.`
+    case 'radar_forbidden': return `${mode}: Radar doesn't have permission to list MetalLB's announcement statuses.`
+    case 'outside_namespace_pin': return `${mode}: MetalLB's namespace is outside the one Radar is limited to.`
+    default: return `${mode}: couldn't read MetalLB's announcement statuses.`
+  }
+}
+
+/** The current annotation name wins whenever present, as MetalLB reads them. */
+function metalLBAnnotation(service: any, name: string): string | undefined {
+  const annotations = service?.metadata?.annotations
+  return nonEmptyString(annotations?.[`metallb.io/${name}`] ?? annotations?.[`metallb.universe.tf/${name}`])
+}
+
+/** The pool a Service asks for, and the one its address came from. */
+export function getMetalLBServicePools(service: any): { requested?: string; assigned?: string } {
+  const hasAddress = (service?.status?.loadBalancer?.ingress?.length ?? 0) > 0
+  return {
+    requested: metalLBAnnotation(service, 'address-pool'),
+    assigned: hasAddress ? metalLBAnnotation(service, 'ip-allocated-from-pool') : undefined,
+  }
+}

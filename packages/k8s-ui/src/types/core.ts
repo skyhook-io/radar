@@ -325,6 +325,7 @@ export interface FeatureCapabilities {
   gitopsWriteEvidence?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
+  metalLBAnnouncements?: boolean // GET /api/services/{namespace}/{name}/metallb-announcements
   gatewayRoutes?: boolean // GET /api/gateways/{namespace}/{name}/routes
   trafficRecords?: boolean
   argoRollbackSync?: boolean

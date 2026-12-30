@@ -1,4 +1,5 @@
 import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from './prometheusCharts'
+import type { MetalLBAnnouncements } from '@skyhook-io/k8s-ui/components/resources/resource-utils-metallb'
 import type { RightsizingRow, WorkloadRightsizingEvidence } from '@skyhook-io/k8s-ui/types/rightsizing'
 import { followSwitch, switchFinished, switchInProgress, type ContextSwitchOperation } from './contextSwitch'
 import { createListRefetchInterval, normalizeResourceList, type ResourceListBody, type ResourceListResult } from './resourceLists'
@@ -4068,6 +4069,30 @@ export function useServiceEndpointSlices(namespace: string, name: string, enable
       guard(() =>
         fetchJSON<ServiceEndpointSlicesResult>(
           `/services/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/endpointslices`,
+          signal,
+        ),
+      ),
+    retry: shouldRetryRadarQuery,
+    refetchInterval: (query) =>
+      query.state.error instanceof RadarFeatureUnsupportedError ? false : 30000,
+    enabled,
+  });
+  const { error, refetch } = query;
+  useEffect(() => {
+    if (support === "supported" && error instanceof RadarFeatureUnsupportedError) void refetch();
+  }, [support, error, refetch]);
+  return query;
+}
+
+// The nodes MetalLB reports as announcing one Service.
+export function useServiceMetalLBAnnouncements(namespace: string, name: string, enabled = true) {
+  const { guard, gatedKey, support } = useRadarFeature("metalLBAnnouncements");
+  const query = useQuery<MetalLBAnnouncements>({
+    queryKey: ["service-metallb-announcements", namespace, name, ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() =>
+        fetchJSON<MetalLBAnnouncements>(
+          `/services/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/metallb-announcements`,
           signal,
         ),
       ),
