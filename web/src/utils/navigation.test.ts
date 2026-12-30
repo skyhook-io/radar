@@ -1,11 +1,26 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   initNavigationMap,
   resetNavigationMap,
 } from '@skyhook-io/k8s-ui/utils/navigation'
-import { relatedResourcePath, resourcePath, withCrossViewParams, writeViewParams } from './navigation'
+import { openExternal, relatedResourcePath, resourcePath, runGroupHistoryPath, withCrossViewParams, writeViewParams } from './navigation'
 
 afterEach(resetNavigationMap)
+
+describe('openExternal', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each([
+    ['the desktop endpoint is unavailable', () => Promise.resolve({ ok: false })],
+    ['the request fails', () => Promise.reject(new Error('offline'))],
+  ])('opens an isolated tab when %s', async (_, fetchResult) => {
+    const open = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(fetchResult))
+    vi.stubGlobal('window', { open })
+    openExternal('https://example.com/')
+    await vi.waitFor(() => expect(open).toHaveBeenCalledWith('https://example.com/', '_blank', 'noopener,noreferrer'))
+  })
+})
 
 describe('resource navigation paths', () => {
   it('routes the native PodGroup by its scheduling API group', () => {
@@ -45,6 +60,25 @@ describe('resource navigation paths', () => {
 })
 
 
+describe('run group box navigation', () => {
+  const box = (kind: string, group: string, namespace: string, name: string) => ({ definition: { kind, group, namespace, name } })
+
+  it('opens the page of the definition whose runs the box stands for', () => {
+    expect(runGroupHistoryPath(box('CronJob', 'batch', 'ops', 'backup'))).toBe('/workload/cronjobs/ops/backup?apiGroup=batch')
+    expect(runGroupHistoryPath(box('WorkflowTemplate', 'argoproj.io', 'ci', 'build')))
+      .toBe('/workload/workflowtemplates/ci/build?apiGroup=argoproj.io')
+  })
+
+  it('opens a cluster-scoped template without a namespace', () => {
+    expect(runGroupHistoryPath(box('ClusterWorkflowTemplate', 'argoproj.io', '', 'shared')))
+      .toBe('/workload/clusterworkflowtemplates/_/shared?apiGroup=argoproj.io')
+  })
+
+  it('opens nothing for a box that names no definition', () => {
+    expect(runGroupHistoryPath({ hiddenRuns: 4 })).toBeUndefined()
+  })
+})
+
 describe('JobSet investigation navigation', () => {
   it('preserves selected member and tab on the exact JobSet route', () => {
     expect(relatedResourcePath({ kind: 'jobsets', namespace: 'training', name: 'wide', group: 'jobset.x-k8s.io', run: 'jobs/training/worker-240', tab: 'logs' })).toBe('/workload/jobsets/training/wide?apiGroup=jobset.x-k8s.io&run=jobs%2Ftraining%2Fworker-240&tab=logs')
@@ -75,11 +109,20 @@ describe('withCrossViewParams', () => {
 describe('writeViewParams', () => {
   it('keeps topology mode and grouping only on topology', () => {
     const topology = new URLSearchParams('namespace=old&apiGroup=example.com')
-    writeViewParams(topology, [], { mode: 'traffic', grouping: 'app' })
-    expect(topology.toString()).toBe('apiGroup=example.com&mode=traffic&group=app')
+    writeViewParams(topology, [], { mode: 'architecture', grouping: 'app' })
+    expect(topology.toString()).toBe('apiGroup=example.com&mode=architecture&group=app')
 
-    const issues = new URLSearchParams('mode=traffic&group=app&kind=Widget&apiGroup=example.com&resource=ns%2Fw')
+    const issues = new URLSearchParams('mode=architecture&group=app&kind=Widget&apiGroup=example.com&resource=ns%2Fw')
     writeViewParams(issues, ['ns'], null)
     expect(issues.toString()).toBe('kind=Widget&apiGroup=example.com&resource=ns%2Fw&namespaces=ns')
+
+    // Legacy ?mode=traffic normalizes to default resources (mode param removed).
+    const legacy = new URLSearchParams('mode=traffic&group=app')
+    writeViewParams(legacy, [], { mode: 'resources', grouping: 'app' })
+    expect(legacy.toString()).toBe('group=app')
+
+    const deprecatedTrafficArg = new URLSearchParams('mode=traffic')
+    writeViewParams(deprecatedTrafficArg, [], { mode: 'traffic', grouping: 'none' })
+    expect(deprecatedTrafficArg.toString()).toBe('')
   })
 })

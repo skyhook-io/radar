@@ -19,6 +19,9 @@ import (
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
+// LegacyOffer describes previous global settings after context filtering.
+// Error blocks adoption even if the invalid credential was filtered out.
+// NoticeDismissed is shared by all offers. HeaderKeys includes EnvHeaderKeys.
 type LegacyOffer struct {
 	URL           string   `json:"url"`
 	HeaderKeys    []string `json:"headerKeys"`
@@ -53,21 +56,32 @@ type StoredSettingsView struct {
 	Error         string             `json:"error,omitempty"`
 }
 
+// ProfileView describes one integration on the current target. State auto
+// means no saved entry. A saved reset has state saved and mode auto. An
+// invalid entry reports error before target_changed. PreviousIdentity can
+// be absent in both cases. A launch override keeps its state on failure,
+// so check Error before treating an empty URL as discovery.
+// HeaderKeys includes EnvHeaderKeys. SecretSet includes tenant headers.
+// ClusterID is the Kubecost filter, empty for detection. Legacy is offered
+// only for a detailed, unset, previously unimported integration.
 type ProfileView struct {
-	Target           k8s.ProfileTarget      `json:"target"`
-	Revision         string                 `json:"revision"`
-	State            string                 `json:"state"`
-	Mode             string                 `json:"mode"`
-	URL              string                 `json:"url"`
-	HeaderKeys       []string               `json:"headerKeys"`
-	EnvHeaderKeys    []string               `json:"envHeaderKeys"`
-	HeadersManaged   bool                   `json:"headersManaged"`
-	SecretSet        bool                   `json:"secretSet"`
-	InsecureTLS      bool                   `json:"insecureTls"`
-	ClusterID        string                 `json:"clusterId"`
-	PreviousIdentity *config.TargetIdentity `json:"previousIdentity,omitempty"`
-	Error            string                 `json:"error,omitempty"`
-	Legacy           *LegacyOffer           `json:"legacy,omitempty"`
+	Target         k8s.ProfileTarget `json:"target"`
+	Revision       string            `json:"revision"`
+	State          string            `json:"state"`
+	Mode           string            `json:"mode"`
+	URL            string            `json:"url"`
+	HeaderKeys     []string          `json:"headerKeys"`
+	EnvHeaderKeys  []string          `json:"envHeaderKeys"`
+	HeadersManaged bool              `json:"headersManaged"`
+	SecretSet      bool              `json:"secretSet"`
+	InsecureTLS    bool              `json:"insecureTls"`
+	ClusterID      string            `json:"clusterId"`
+	// Retain the stored filter so the UI can require confirmation before removal.
+	// Copy and repair drafts must ignore an invalid filter or a changed or unknown target.
+	ClusterIDNeedsReview bool                   `json:"clusterIdNeedsReview,omitempty"`
+	PreviousIdentity     *config.TargetIdentity `json:"previousIdentity,omitempty"`
+	Error                string                 `json:"error,omitempty"`
+	Legacy               *LegacyOffer           `json:"legacy,omitempty"`
 }
 
 type Bundle struct {
@@ -177,6 +191,20 @@ func settingsView(s config.IntegrationSettings) StoredSettingsView {
 	return v
 }
 
+// LocalSettingsMessage gives CLI and Desktop users instructions for their own settings.
+func LocalSettingsMessage(err error) string {
+	switch {
+	case errors.Is(err, prom.ErrHeadersRequireURL):
+		return "Prometheus headers require an explicit server URL. Enter the URL or remove the headers."
+	case errors.Is(err, argoapi.ErrTokenRequiresURL):
+		return "An Argo CD token requires an explicit server URL. Enter the URL and token again or use discovery without a token."
+	case errors.Is(err, opencost.ErrAPIKeyRequiresURL):
+		return "A Kubecost API key requires an explicit Aggregator URL. Enter the URL and key again or reset to Automatic."
+	default:
+		return err.Error()
+	}
+}
+
 func (p *Resolver) Catalog() ([]StoredSettingsView, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -200,7 +228,7 @@ func (p *Resolver) Catalog() ([]StoredSettingsView, error) {
 				v.Availability = "removed"
 			}
 			if err := settings.Validate(kind); err != nil {
-				v.Error = err.Error()
+				v.Error = LocalSettingsMessage(err)
 			}
 			items = append(items, v)
 		}
@@ -251,8 +279,14 @@ func (p *Resolver) resolve(file config.ClusterProfiles, revision string, err err
 		}
 		if err := a.Validate(kind); err != nil {
 			s.Err = err
+			// A credential error can mask a changed target. Validate just the
+			// saved filter before offering it for copy or repair.
+			if kind == config.IntegrationCost && a.ClusterID != "" {
+				filter := config.IntegrationSettings{Target: a.Target, ClusterID: a.ClusterID}
+				s.View.ClusterIDNeedsReview = a.Target != target.Fingerprint || filter.Validate(kind) != nil
+			}
 		}
-		if a.NeedsTarget() && a.Target != target.Fingerprint {
+		if s.Err == nil && a.NeedsTarget() && a.Target != target.Fingerprint {
 			s.View.State = "target_changed"
 			s.View.PreviousIdentity = a.Identity
 			s.Err = errors.New("the cluster behind this context changed; confirm in Settings that its saved settings still apply")
@@ -262,7 +296,9 @@ func (p *Resolver) resolve(file config.ClusterProfiles, revision string, err err
 			kept := legacySettingsForTarget(kind, target, legacy)
 			omitted := omittedForTarget(kind, legacy, kept)
 			legacy.Settings = kept
-			if hasLegacy(legacy) {
+			// A missing binding can filter the last value out. Keep the
+			// blocked offer visible without restoring its credentials.
+			if hasLegacy(legacy) || legacy.Err != nil {
 				v := settingsView(legacy.Settings)
 				s.View.Legacy = &LegacyOffer{URL: v.URL, HeaderKeys: v.HeaderKeys, EnvHeaderKeys: v.EnvHeaderKeys, SecretSet: v.SecretSet, InsecureTLS: v.InsecureTLS, Mode: legacy.Settings.EffectiveMode(kind), ClusterID: legacy.Settings.ClusterID, Revision: p.Revision(digest), Omitted: omitted, NoticeDismissed: file.PreviousNoticeDismissed}
 				if legacy.Err != nil {
@@ -277,6 +313,7 @@ func (p *Resolver) resolve(file config.ClusterProfiles, revision string, err err
 		s.View.State = "launch"
 		s.View.Mode = launch.Settings.EffectiveMode(kind)
 		s.View.ClusterID = launch.Settings.ClusterID
+		s.View.ClusterIDNeedsReview = false
 		s.View.Legacy = nil
 	}
 	s.Settings = settingsWithDefaults(kind, s.Settings)
@@ -303,7 +340,11 @@ func (p *Resolver) resolve(file config.ClusterProfiles, revision string, err err
 		if s.View.State != "target_changed" && s.View.State != "launch" {
 			s.View.State = "error"
 		}
-		s.View.Error = s.Err.Error()
+		if s.View.State == "launch" {
+			s.View.Error = s.Err.Error()
+		} else {
+			s.View.Error = LocalSettingsMessage(s.Err)
+		}
 	}
 	return s
 }
@@ -346,6 +387,9 @@ func Legacy(kind config.Integration) (Bundle, string) {
 		b.Settings.ArgoCD = &argoapi.Connection{URL: c.ArgoCDURL, Token: c.ArgoCDToken, InsecureTLS: c.ArgoCDInsecureTLS}
 		b.Settings.Target = c.ArgoCDTokenBinding
 		b.Err = b.Settings.ArgoCD.Validate()
+		if errors.Is(b.Err, argoapi.ErrTokenRequiresURL) {
+			b.Err = errors.New("the previous Argo CD token has no server URL")
+		}
 	case config.IntegrationCost:
 		// Normalized as the global startup path read these fields.
 		b.Settings.Kubecost = &opencost.Connection{URL: strings.TrimSpace(c.KubecostURL), APIKey: c.KubecostAPIKey}
@@ -359,6 +403,9 @@ func Legacy(kind config.Integration) (Bundle, string) {
 			b.Settings.ClusterID = ""
 		}
 		b.Err = b.Settings.Kubecost.Validate()
+		if errors.Is(b.Err, opencost.ErrAPIKeyRequiresURL) {
+			b.Err = errors.New("the previous Kubecost API key has no Aggregator URL")
+		}
 		if b.Err == nil && !slices.Contains([]string{"auto", "prometheus", "kubecost"}, b.Settings.Mode) {
 			b.Err = errors.New("cost source must be auto, prometheus, or kubecost")
 		}

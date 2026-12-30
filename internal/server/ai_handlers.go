@@ -48,6 +48,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/auditcontext"
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/kueuevisibility"
@@ -320,7 +321,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.writeJSON(w, results)
+	s.writeRedactedJSON(w, results)
 }
 
 // issueIndexNamespaces returns the namespace slice to scope the issue
@@ -379,7 +380,7 @@ func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8
 		return
 	}
 
-	s.writeJSON(w, results)
+	s.writeRedactedJSON(w, results)
 }
 
 // handleAIGetResource returns a single minified resource for AI consumption,
@@ -509,13 +510,20 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if level == aicontext.LevelDetail {
+		if secret, ok := obj.(*corev1.Secret); ok && s.secretValuesWithheldFor(r, secret.Namespace) == nil {
+			if detailMap, ok := minified.(map[string]any); ok {
+				aicontext.AttachSecretCertificateInfo(detailMap, secret)
+			}
+		}
+	}
 
 	if skipContext {
 		if readCache(conn) != cache {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 			return
 		}
-		s.writeJSON(w, minified)
+		s.writeRedactedJSON(w, minified)
 		return
 	}
 
@@ -539,7 +547,7 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
-	s.writeJSON(w, response)
+	s.writeRedactedJSON(w, response)
 }
 
 // fetchAIResource resolves the resource from the typed cache or dynamic cache.
@@ -633,7 +641,7 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 
 	opts := resourcecontext.Options{
 		RelatedFindings: issues.CachedStrimziEvidence(conn, obj, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }),
-		Reflections:     k8s.ReflectionLookup{Cache: cache},
+		Reflections:     k8s.ReflectionLookup{Cache: cache, User: auth.UserFromContext(r.Context())},
 		Tier:            resourcecontext.TierBasic,
 		AccessChecker:   s.newRequestScopedChecker(r),
 		IssueSummary:    issueSum,

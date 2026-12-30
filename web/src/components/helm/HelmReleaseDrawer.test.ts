@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { NavCustomizationProvider } from '../../context/NavCustomization'
+import { MemoryRouter } from 'react-router-dom'
+import { describe, expect, it, vi } from 'vitest'
 import { controllerManagedText, otherController, releaseControllerOf } from './releaseController'
-import { DEFAULT_SHOW_EFFECTIVE_VALUES, effectiveHelmStorageNamespace, isUpgradeSourceIssueActionable, upgradePickerVersions } from './HelmReleaseDrawer'
+import { HelmReleaseDrawer, DEFAULT_SHOW_EFFECTIVE_VALUES, effectiveHelmStorageNamespace, isUpgradeSourceIssueActionable, upgradePickerVersions } from './HelmReleaseDrawer'
 
 describe('Helm values view', () => {
   it('opens on user overrides', () => {
@@ -92,5 +98,132 @@ describe('controllers other than Flux', () => {
     expect(otherController({ controller: { tool: 'k3s', kind: 'HelmChart', group: 'helm.cattle.io', namespace: 'kube-system', name: 'traefik' } })?.tool).toBe('k3s')
     expect(otherController({ managedByFluxHelmRelease: 'flux-system/x' })).toBeUndefined()
     expect(otherController({})).toBeUndefined()
+  })
+})
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+
+const drawer = vi.hoisted(() => ({
+  allowed: true,
+  target: 7 as number | undefined,
+  stuck: false,
+  error: null as Error | null,
+  rollback: vi.fn(),
+}))
+
+vi.mock('./TrackChartSourceDialog', () => ({ TrackChartSourceDialog: () => null }))
+
+vi.mock('../../api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/client')>()),
+  useCanHelmAct: () => ({ allowed: drawer.allowed }),
+  useHelmRelease: () => ({
+    error: drawer.error,
+    data: {
+      name: 'web', namespace: 'apps', revision: 9, status: drawer.stuck ? 'pending-upgrade' : 'failed', history: [], resources: [],
+      lastOperation: drawer.stuck
+        ? { kind: 'pending', status: 'stuck_pending', pendingStatus: 'pending-upgrade', revision: 9, message: 'Pending' }
+        : { kind: 'upgrade_failed', status: 'failed', revision: 9, message: 'Upgrade failed' },
+      operationInsight: { state: 'active', suggestedCompare: { revision1: 7, revision2: 9 } },
+      suggestedRollbackRevision: drawer.target,
+    },
+    refetch: vi.fn(),
+  }),
+  useRadarFeature: () => ({ support: 'supported' }),
+  useHelmManifest: () => ({}),
+  useHelmValues: () => ({}),
+  useHelmUpgradeInfo: () => ({ data: { updateAvailable: true, latestVersion: '3.4.5' } }),
+  useHelmReleaseVersions: () => ({}),
+  useHelmSourceVersions: () => ({}),
+  useHelmUninstall: () => ({}),
+  useHelmPreviewValues: () => ({}),
+  rollbackWithProgress: drawer.rollback,
+}))
+
+describe('Sveltos delivery', () => {
+  it.each([
+    ['Continuous', 'Failed', true],
+    ['Continuous', 'Cleaning up', true],
+    ['OneTime', 'Delivered', false],
+    ['DryRun', 'Dry run', false],
+  ] as const)('shows the release holder and routes upgrades for %s / %s', async (syncMode, state, active) => {
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    let resolve!: () => void
+    const promise = new Promise<void>(done => { resolve = done })
+    const remoteManagers = async () => {
+      await promise
+      return [{
+        ref: { group: 'config.projectsveltos.io', kind: 'Profile', namespace: 'team', name: 'catalog' },
+        clusterName: 'central', href: '/central/catalog', syncMode, state, reason: active ? 'Chart download failed' : 'Checked yesterday.',
+        releases: [{ namespace: 'apps', name: 'web' }],
+      }]
+    }
+    drawer.allowed = true
+    try {
+      await act(async () => root.render(createElement(QueryClientProvider, { client: new QueryClient() },
+        createElement(NavCustomizationProvider, {
+          value: { remoteManagers },
+          children: createElement(MemoryRouter, {}, createElement(HelmReleaseDrawer, {
+            release: { name: 'web', namespace: 'apps' }, onClose: vi.fn(),
+          })),
+        }),
+      )))
+      expect(document.body.textContent).toContain('3.4.5')
+      await act(async () => resolve())
+      await vi.waitFor(() => expect(document.querySelector('a[href="/central/catalog"]')?.textContent).toContain('Profile team/catalog on central'))
+      expect(document.body.textContent).toContain(active ? 'Chart download failed.' : syncMode === 'OneTime' ? 'delivers here only once' : 'from an earlier delivery')
+      expect(document.body.textContent?.includes('A direct Helm change can be overwritten.')).toBe(active)
+      expect(document.body.textContent).toContain('3.4.5')
+      expect(Array.from(document.querySelectorAll('button')).some(button => button.textContent?.includes('3.4.5'))).toBe(!active)
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+})
+
+describe('upgrade failure banner', () => {
+  it('only opens the existing confirmation for a writer with an explicit rollback target', async () => {
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    const client = new QueryClient()
+    const render = () => act(() => root.render(createElement(QueryClientProvider, { client },
+      createElement(MemoryRouter, {}, createElement(HelmReleaseDrawer, {
+        release: { name: 'web', namespace: 'apps', storageNamespace: 'storage' }, onClose: vi.fn(),
+      })),
+    )))
+    const button = (text: string) => Array.from(document.querySelectorAll('button')).find(b => b.textContent === text)
+    const label = 'Roll back to revision 7'
+    try {
+      drawer.allowed = false
+      render()
+      expect(button('Compare rev 7 to 9')).toBeDefined()
+      expect(button(label)).toBeUndefined()
+      drawer.allowed = true
+      drawer.target = undefined
+      render()
+      expect(button(label)).toBeUndefined()
+      drawer.target = 7
+      drawer.error = new Error('Refresh failed')
+      render()
+      expect(button(label)).toBeUndefined()
+      drawer.error = null
+      render()
+      expect(document.body.textContent).not.toContain('Check that the upgrade has stopped before rolling back.')
+      expect(button(label)).toBeDefined()
+      act(() => button(label)!.click())
+      expect(document.body.textContent).toContain('Rollback "web" to revision 7?')
+      expect(drawer.rollback).not.toHaveBeenCalled()
+      act(() => button('Cancel')!.click())
+      expect(drawer.rollback).not.toHaveBeenCalled()
+      drawer.stuck = true
+      render()
+      expect(document.body.textContent).toContain('Check that the upgrade has stopped before rolling back.')
+      act(() => button(label)!.click())
+      drawer.rollback.mockRejectedValueOnce(new Error('Release changed'))
+      await act(async () => button('Rollback')!.click())
+      expect(drawer.rollback).toHaveBeenCalledWith('storage', 'web', 7, expect.any(Function))
+      expect(document.body.textContent).toContain('Release changed')
+    } finally {
+      act(() => root.unmount())
+      document.body.replaceChildren()
+    }
   })
 })

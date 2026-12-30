@@ -76,7 +76,10 @@ describe('Local saved connections', () => {
     expect(html).toContain('Review Metrics')
     expect(html).not.toContain('Review Argo CD')
     expect(html).not.toContain('Review Cost')
-    profiles.metrics.legacy = { ...legacy, noticeDismissed: true }
+    profiles.metrics.legacy = { ...legacy, error: 'Missing URL' }
+    expect(notice()).toContain('Missing URL')
+    expect(notice()).not.toContain('Copy settings from')
+    profiles.metrics.legacy = { ...legacy, error: 'Missing URL', noticeDismissed: true }
     expect(notice()).toBe('')
     delete profiles.metrics.legacy
     expect(notice()).toBe('')
@@ -154,13 +157,14 @@ describe('Local saved connections', () => {
     expect(html).not.toContain('Save changes')
   })
   it.each(['argocd', 'cost'] as const)(
-    'lets paused discovery credentials be replaced without accepting them for %s',
+    'offers repair when a saved credential has no URL for %s',
     (kind) => {
       const html = render(
-        { state: 'target_changed', url: '', secretSet: true, error: 'The cluster behind this context changed' },
+        { state: 'error', url: '', secretSet: true, error: 'Missing URL' },
         kind
       )
-      expect(html).toContain('Review changes')
+      expect(html).toContain('Missing URL')
+      expect(html).not.toContain('Review changes')
       expect(html).toContain('Use a different connection')
     }
   )

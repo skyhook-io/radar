@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/settings"
+	"github.com/skyhook-io/radar/pkg/argoapi"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -79,7 +81,10 @@ func (s *Server) handleGetOperatorConfig(w http.ResponseWriter, r *http.Request)
 	}
 	argoError := ""
 	if configured.ArgoError != nil {
-		argoError = "Argo CD startup configuration is invalid. Ask the operator to check Radar's logs."
+		argoError = argoStartupErrorMessage
+		if errors.Is(configured.ArgoError, argoapi.ErrTokenRequiresURL) {
+			argoError = configured.ArgoError.Error()
+		}
 	}
 	s.writeJSON(w, configResponse{
 		Management:               "operator",

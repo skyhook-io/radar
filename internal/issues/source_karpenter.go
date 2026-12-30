@@ -355,7 +355,7 @@ func RedactIssueRelatedRefs(issue Issue, canRead func(Ref) bool) Issue {
 	kept := make([]issuesapi.DiagnosticFact, 0, len(facts))
 	changed := false
 	for _, fact := range facts {
-		if (fact.Type == karpenterFactReferencedByNodePools || fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool || isKueueLinkFact(fact.Type)) && !diagnosticRefsReadable(fact.Refs, canRead) {
+		if (fact.Type == karpenterFactReferencedByNodePools || fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool || fact.Type == factActiveChaosExperiment || fact.Type == factCertificateIssuance || isKueueLinkFact(fact.Type)) && !diagnosticRefsReadable(fact.Refs, canRead) {
 			changed = true
 			continue
 		}
@@ -424,7 +424,7 @@ func CanReadIssueRelatedRefs(issue Issue, canRead func(Ref) bool) bool {
 
 func karpenterMissingNodeClassIssue(pool *unstructured.Unstructured, ref karpenter.NodeClassRef, reason string) Issue {
 	message := fmt.Sprintf("Referenced %s %q was not found.", ref.Kind, ref.Name)
-	cause := fmt.Sprintf("The NodePool references %s %q, but the authoritative cache contains no such object.", ref.Kind, ref.Name)
+	cause := fmt.Sprintf("The NodePool references %s %q, which was not found in the cluster.", ref.Kind, ref.Name)
 	action := fmt.Sprintf("Create the referenced %s or update spec.template.spec.nodeClassRef to an existing object.", ref.Kind)
 	if reason == ReasonKarpenterNodeClassKindNotInstalled {
 		message = fmt.Sprintf("Referenced NodeClass API %s/%s is not installed.", ref.Group, ref.Kind)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SelectedResource, Topology, TopologyNode } from '@skyhook-io/k8s-ui/types/core'
-import { findSelectedTopologyNode } from './topology-selection'
+import { findSelectedTopologyNode, pickedPodGroupAfter } from './topology-selection'
 
 function node(id: string, kind: string, name: string, apiVersion?: string): TopologyNode {
   return {
@@ -92,5 +92,32 @@ describe('findSelectedTopologyNode', () => {
       { nodes: [one, two], edges: [] },
       { kind: 'widgets', namespace: 'default', name: 'same' },
     )).toBeUndefined()
+  })
+})
+
+describe('pickedPodGroupAfter', () => {
+  const group = node('podgroup-default-Job-run-3', 'PodGroup', 'run-3')
+  const cronJob = node('cronjob/default/report', 'CronJob', 'report', 'batch/v1')
+  const topology: Topology = { nodes: [group, cronJob], edges: [] }
+
+  it('keeps the pod group that was picked', () => {
+    expect(pickedPodGroupAfter(undefined, group, topology)).toBe(group.id)
+  })
+
+  it('moves to the next pod group picked', () => {
+    expect(pickedPodGroupAfter('podgroup-default-Job-run-1', group, topology)).toBe(group.id)
+  })
+
+  it('keeps the group while one of its expanded Pods is picked', () => {
+    expect(pickedPodGroupAfter(group.id, node('pod/default/run-3-abc', 'Pod', 'run-3-abc'), topology)).toBe(group.id)
+  })
+
+  it('lets go when another resource is picked', () => {
+    expect(pickedPodGroupAfter(group.id, cronJob, topology)).toBeUndefined()
+  })
+
+  it('does not keep a scheduling.k8s.io PodGroup, which is a real resource', () => {
+    const real = node('real', 'PodGroup', 'gang', 'scheduling.k8s.io/v1alpha1')
+    expect(pickedPodGroupAfter(undefined, real, { nodes: [real], edges: [] })).toBeUndefined()
   })
 })

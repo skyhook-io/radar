@@ -4,10 +4,13 @@ import { AlertTriangle, CheckCircle2, CircleAlert, Loader2, RefreshCw, ShieldChe
 import { DialogPortal } from '../ui/DialogPortal'
 import { Input } from '../ui/Input'
 import { Tooltip } from '../ui/Tooltip'
-import { AlertBanner } from '../ui/drawer-components'
+import { AlertBanner } from '../ui/AlertBanner'
+export { argoSyncOptionsForRequest } from './sync-options'
 import { RawErrorDetails } from '../ui/RawErrorDetails'
 import { SEVERITY_TEXT } from '../../utils/badge-colors'
-import type { GitOpsInsightRef } from '../../types/gitops-insights'
+import type { GitOpsInsightRef, GitOpsSyncWindowSummary } from '../../types/gitops-insights'
+import { SyncWindowDialogNotice } from './SyncWindowDialogNotice'
+import { formatBlockedByNames } from './insights/insights-helpers'
 
 // =============================================================================
 // SyncOptionsDialog — Argo CD Sync drawer, shared between per-cluster
@@ -54,6 +57,18 @@ export interface SyncOptionsDialogProps {
   // when the sync runs.
   pinsComparedRevision?: boolean
   resource?: GitOpsInsightRef
+  // Earlier failed sync-wave/PreSync blockers currently gating this resource.
+  // When set on a selective resource sync, warns that syncing skips hooks and
+  // earlier waves (including the failed prerequisite) and relabels the CTA.
+  waveBlockedBy?: GitOpsInsightRef[]
+  // Failed sync hook(s) (PreSync or Sync-phase) currently blocking the Application.
+  // When set and the user enables "Apply only" on a full-application sync, warns
+  // that Apply only skips those failed hooks and relabels the CTA.
+  waveHookBlockers?: GitOpsInsightRef[]
+  // Active Application-level sync hazard (e.g. SharedResourceWarning or
+  // empty-render guard). Prevents wave-bypass guidance from recommending a
+  // hazardous full-application sync.
+  syncHazard?: string
   disabledReason?: string
   // The Application's spec.syncPolicy.syncOptions. Without it the toggles
   // are disabled and the submitted syncOptions are omitted.
@@ -68,6 +83,15 @@ export interface SyncOptionsDialogProps {
   // Why the last confirm failed, for a host that keeps the dialog open to retry.
   syncError?: string | null
   syncRawError?: string
+  // Active AppProject sync-window summary from insights. When manualBlocked is
+  // true, warns that Radar submits the operation immediately (so Argo CD may
+  // hold it — including dry-runs — as Running while the window holds, or start
+  // immediately if the window changes) and relabels the CTA to "Submit ...".
+  syncWindow?: GitOpsSyncWindowSummary | null
+  // Loading / unknown state of the sync-window policy check so dialogs opened
+  // from fleet or workload views never imply "no freeze" while checking or when
+  // the AppProject policy could not be verified.
+  syncWindowState?: 'loading' | 'unknown' | 'ready'
   onCancel: () => void
   onConfirm: (opts: ArgoSyncOpts) => void
   onValidate?: (opts: ArgoSyncOpts) => void
@@ -83,7 +107,7 @@ export interface ResourceValidationResult {
   }
 }
 
-export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevision, pinsComparedRevision, resource, disabledReason, applicationSyncOptions, pending, autoSyncEnabled, validationPending, operationInProgress, validationResult, validationError, validationRawError, syncError, syncRawError, onCancel, onConfirm, onValidate, onValidationReset }: SyncOptionsDialogProps) {
+export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevision, pinsComparedRevision, resource, waveBlockedBy, waveHookBlockers, syncHazard, disabledReason, applicationSyncOptions, pending, autoSyncEnabled, validationPending, operationInProgress, validationResult, validationError, validationRawError, syncError, syncRawError, syncWindow, syncWindowState, onCancel, onConfirm, onValidate, onValidationReset }: SyncOptionsDialogProps) {
   const titleId = useId()
   const syncOptionsUnknown = applicationSyncOptions === undefined
   const liveAppOptions = applicationSyncOptions ?? EMPTY_OPTIONS
@@ -163,7 +187,14 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
   const disruptive = !dryRun || richResourceValidation
     ? [replace && 'replace', force && 'force'].filter((mode): mode is string => !!mode)
     : []
-  const syncLabel = resource ? 'Sync resource' : 'Sync now'
+  const hasResourceWaveBypass = !!(resource && waveBlockedBy && waveBlockedBy.length > 0)
+  const hasApplyOnlyHookBypass = !!(!resource && applyOnly && !dryRun && waveHookBlockers && waveHookBlockers.length > 0)
+  const hasWaveBypassRisk = hasResourceWaveBypass || hasApplyOnlyHookBypass
+  const manualSyncWindowBlocked = !!syncWindow?.manualBlocked
+  const isApplicationDryRun = dryRun && !richResourceValidation
+  const syncLabel = manualSyncWindowBlocked
+    ? (isApplicationDryRun ? 'Submit dry-run' : resource ? 'Submit resource sync' : 'Submit sync')
+    : (isApplicationDryRun ? 'Run dry-run' : hasWaveBypassRisk ? 'Sync anyway' : resource ? 'Sync resource' : 'Sync now')
   const showSyncError = !!syncError && !pending
   const showValidationError = richResourceValidation && !!validationError && !validationPending
 
@@ -247,7 +278,7 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
         )}
         <fieldset className="space-y-2 border-t border-theme-border pt-3">
           <legend className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Advanced</legend>
-          {!resource && <Toggle label="Apply only" checked={applyOnly} onChange={setApplyOnly} disabled={optionsDisabled} hint="Skip PreSync / PostSync / SyncFail hooks." />}
+          {!resource && <Toggle label="Apply only" checked={applyOnly} onChange={setApplyOnly} disabled={optionsDisabled} hint="Skip PreSync / Sync / PostSync / SyncFail hooks." />}
           <Toggle label="Force" checked={force} onChange={(value) => updateValidationOption(setForce, value)} disabled={optionsDisabled} hint="Use kubectl --force; required for some immutable-field changes." />
           <Toggle label="Replace" checked={replace} onChange={(value) => updateSyncOption(setReplace, value)} disabled={optionsDisabled || syncOptionsUnknown} hint={`kubectl replace instead of apply (drops fields not in source).${appReplace ? FROM_APPLICATION : ''}`} />
           <Toggle label="Server-side apply" checked={serverSideApply} onChange={(value) => updateSyncOption(setServerSideApply, value)} disabled={optionsDisabled || syncOptionsUnknown} hint={`Use the K8s server-side apply mechanism for ownership tracking.${appServerSideApply ? FROM_APPLICATION : ''}`} />
@@ -266,6 +297,33 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
             </div>
           )}
         </fieldset>
+        {hasResourceWaveBypass && (
+          <AlertBanner
+            variant="warning"
+            className=""
+            title="This sync skips a failed prerequisite"
+            message={
+              syncHazard
+                ? `Syncing only this resource skips hooks and earlier waves, including failed ${formatBlockedByNames(waveBlockedBy!)}. ${syncHazard}`
+                : `Syncing only this resource skips hooks and earlier waves, including failed ${formatBlockedByNames(waveBlockedBy!)}. Fix the blocker and run a full application sync unless you intend to bypass it.`
+            }
+          />
+        )}
+        {hasApplyOnlyHookBypass && (
+          <AlertBanner
+            variant="warning"
+            className=""
+            title={waveHookBlockers!.length === 1 ? 'Apply only skips a failed hook' : 'Apply only skips failed hooks'}
+            message={`Apply only skips failed ${formatBlockedByNames(waveHookBlockers!)} and applies the remaining resources anyway. Uncheck Apply only unless you intend to bypass it.`}
+          />
+        )}
+        <SyncWindowDialogNotice
+          operation="sync"
+          syncWindow={syncWindow}
+          syncWindowState={syncWindowState}
+          dryRun={isApplicationDryRun}
+          richResourceValidation={richResourceValidation}
+        />
         {disruptive.length > 0 && (
           <p className={`flex items-start gap-1.5 text-xs ${SEVERITY_TEXT.warning}`}>
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -318,7 +376,7 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
               </button>
             </Tooltip>
           )}
-          <PrimaryButton onClick={submit} disabled={optionsDisabled} icon={pending ? Loader2 : RefreshCw} loading={pending} label={dryRun && !richResourceValidation ? 'Run dry-run' : disruptive.length > 0 ? `${syncLabel === 'Sync now' ? 'Sync' : syncLabel} with ${disruptive.join(' and ')}` : syncLabel} warning={disruptive.length > 0} />
+          <PrimaryButton onClick={submit} disabled={optionsDisabled} icon={pending ? Loader2 : RefreshCw} loading={pending} label={isApplicationDryRun ? syncLabel : disruptive.length > 0 ? `${syncLabel === 'Sync now' ? 'Sync' : syncLabel} with ${disruptive.join(' and ')}` : syncLabel} warning={disruptive.length > 0 || manualSyncWindowBlocked || hasWaveBypassRisk} />
         </div>
       </div>
     </DialogPortal>
@@ -426,16 +484,6 @@ export function buildArgoSyncOpts({ resourceMode, revision, prune, dryRun, force
   return { ...opts, syncOptions }
 }
 
-// argoSyncOptionsForRequest is the syncOptions to send for a sync whose
-// options are `syncOptions` (undefined = the Application's own). Only a Radar
-// advertising `argoSyncInheritance` reads an omitted list as the
-// Application's own; an older one syncs with none, so it is sent the
-// Application's options as the caller last read them.
-export function argoSyncOptionsForRequest(syncOptions: string[] | undefined, applicationSyncOptions: string[] | undefined, serverInheritsOptions: boolean): string[] | undefined {
-  if (syncOptions !== undefined || serverInheritsOptions) return syncOptions
-  return applicationSyncOptions && applicationSyncOptions.length > 0 ? applicationSyncOptions : undefined
-}
-
 function Toggle({ label, checked, onChange, disabled, hint }: { label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; hint?: string }) {
   return (
     <label className="flex items-start gap-2">
@@ -460,7 +508,7 @@ function PrimaryButton({ onClick, disabled, icon: Icon, loading, label, warning 
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`${warning ? 'bg-amber-600 text-theme-text-primary hover:bg-amber-700' : 'btn-brand'} inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50`}
+      className={`${warning ? 'bg-amber-700 text-white hover:bg-amber-800' : 'btn-brand'} inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50`}
     >
       <Icon className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
       {label}

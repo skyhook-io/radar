@@ -29,7 +29,7 @@ func (d *DynamicResourceCache) ListDirectBounded(ctx context.Context, gvr schema
 			return nil, ErrResourceListTooLarge
 		}
 		for i := range page.Items {
-			items = append(items, StripUnstructuredFields(&page.Items[i]))
+			items = append(items, d.stripDirect(&page.Items[i], false))
 		}
 		if page.GetContinue() == "" {
 			return items, nil

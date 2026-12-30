@@ -472,12 +472,15 @@ export const Omnibar = forwardRef<OmnibarHandle, OmnibarProps>(function Omnibar(
     if (!open || !el) return
     const header = el.closest('header')
     const update = () => {
+      // The panel is placed in the page's own pixels, which CSS zoom (Radar
+      // Desktop on Windows) makes a different size from the measured ones.
+      const zoom = document.body.currentCSSZoom ?? 1
       const r = el.getBoundingClientRect()
       const gutter = 16
-      const viewportWidth = document.documentElement.clientWidth
-      const width = Math.min(size === 'hero' ? Math.round(r.width) : 640, viewportWidth - 2 * gutter)
-      const left = Math.min(Math.max(gutter, r.left + (r.width - width) / 2), viewportWidth - gutter - width)
-      setAnchor({ left, top: header ? header.getBoundingClientRect().bottom : r.bottom, width })
+      const viewportWidth = document.documentElement.clientWidth / zoom
+      const width = Math.min(size === 'hero' ? Math.round(r.width / zoom) : 640, viewportWidth - 2 * gutter)
+      const left = Math.min(Math.max(gutter, (r.left + r.width / 2) / zoom - width / 2), viewportWidth - gutter - width)
+      setAnchor({ left, top: (header ? header.getBoundingClientRect().bottom : r.bottom) / zoom, width })
     }
     update()
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update)
@@ -517,7 +520,7 @@ export const Omnibar = forwardRef<OmnibarHandle, OmnibarProps>(function Omnibar(
   // reads as a glitch. The last open-frame content is frozen for the exit.
   const panelContent = (
     <>
-          <div ref={listRef} className="max-h-[60vh] overflow-y-auto py-1">
+          <div ref={listRef} className="max-h-[calc(60vh/var(--radar-zoom,1))] overflow-y-auto py-1">
             {recentRows.length > 0 && (
               <div>
                 <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-theme-text-tertiary">Recently viewed</div>

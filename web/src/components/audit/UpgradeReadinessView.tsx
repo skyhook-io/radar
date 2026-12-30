@@ -17,6 +17,7 @@ import {
   Badge,
   Collapse,
   CollapseChevron,
+  Disclosure,
   EmptyState,
   FreshnessControl,
   getRadarUpgradeRequirement,
@@ -141,6 +142,7 @@ export function UpgradeReadinessView({ namespaces, onNavigateToResource }: Upgra
   const unsupportedTarget = compareMinor(data.targetVersion, data.reviewedThrough) > 0
   const scopedKinds = Object.entries(data.coverage.scopedKinds ?? {})
   const showingPreviousTarget = Boolean(isPlaceholderData && requestedTarget && requestedTarget !== data.targetVersion)
+  const coverageNotices = buildCoverageNotices(data, namespaces, unsupportedTarget, scopedKinds)
 
   return (
     <div aria-busy={isFetching} className="flex-1 flex flex-col min-h-0 p-4 gap-4 overflow-auto">
@@ -199,39 +201,7 @@ export function UpgradeReadinessView({ namespaces, onNavigateToResource }: Upgra
         />
       )}
 
-      {unsupportedTarget && data.coverage.state !== 'no_access' && (
-        <CoverageNotice
-          headline={`Coverage ends at Kubernetes ${data.reviewedThrough}`}
-          body={`Known results are shown, but checks added after ${data.reviewedThrough} are not included for ${data.targetVersion}. Update Radar when a release with ${data.targetVersion} coverage is available, then run this scan again.`}
-        />
-      )}
-      {data.coverage.state !== 'no_access' && (data.coverage.scopedNamespaces?.length ?? 0) > 0 && (
-        <CoverageNotice
-          headline={`Scoped to ${data.coverage.scopedNamespaces!.length} ${data.coverage.scopedNamespaces!.length === 1 ? 'namespace' : 'namespaces'}`}
-          body={`Results do not cover namespaced configuration outside ${formatNamespaceScope(data.coverage.scopedNamespaces!)}.`}
-        />
-      )}
-      {namespaces.length > 0 && !data.coverage.scopedNamespaces?.length && scopedKinds.length === 0 && data.coverage.state !== 'no_access' && (
-        <CoverageNotice
-          headline="Cluster-wide upgrade scan"
-          body="The current namespace browsing filter does not limit upgrade checks. Radar evaluates every namespace your identity can read."
-        />
-      )}
-      {data.coverage.state !== 'no_access' && (data.coverage.unavailableKinds?.length ?? 0) > 0 && (
-        <CoverageNotice
-          headline="Some live resources were unavailable"
-          body={upgradeUnavailableKindsMessage(data.coverage.unavailableKinds ?? [])}
-        />
-      )}
-      {data.coverage.state !== 'no_access' && scopedKinds.length > 0 && (
-        <CoverageNotice
-          headline={`${scopedKinds.length} cached ${scopedKinds.length === 1 ? 'resource kind has' : 'resource kinds have'} narrower coverage`}
-          body={`Informer evidence is namespace-limited for ${formatScopedKinds(scopedKinds)}. Radar does not treat absence outside those per-kind scopes as proof.`}
-        />
-      )}
-      {data.coverage.state === 'partial' && !data.coverage.scopedNamespaces?.length && !data.coverage.unavailableKinds?.length && scopedKinds.length === 0 && (
-        <CoverageNotice headline="Some evidence is incomplete" body="Evidence labels on affected rows explain what Radar could not verify." />
-      )}
+      {coverageNotices.length > 0 && <CoverageNotices items={coverageNotices} />}
       {plansNotice}
       {data.coverage.state === 'no_access' ? (
         <section className="shrink-0">
@@ -346,7 +316,7 @@ function CoverageMethodology({ data }: { data: UpgradeReadinessResponse }) {
             Results use live cluster resources and the row-specific evidence scope shown below. {unavailable.length > 0
               ? upgradeUnavailableKindsMessage(unavailable)
               : scopedKinds.length > 0
-                ? `Cached evidence has per-kind namespace ceilings for ${formatScopedKinds(scopedKinds)}.`
+                ? `Namespace coverage is limited for ${formatScopedKinds(scopedKinds)}.`
               : data.coverage.state === 'complete'
                 ? 'Every required evidence source for the displayed checks was readable.'
                 : 'Coverage is partial; affected rows explain which evidence was missing, unreadable, or outside the scan scope.'}
@@ -425,9 +395,9 @@ export function summaryMeta(
   if (verdict === 'unknown') return {
     headline: 'Upgrade evidence is incomplete',
     body: summary.unknown > 0
-      ? `${summary.unknown} ${summary.unknown === 1 ? 'check is' : 'checks are'} incomplete, so this is not a readiness guarantee.`
+      ? `${summary.unknown} ${summary.unknown === 1 ? 'check is' : 'checks are'} incomplete, so upgrade readiness is not fully verified.`
       : coverageState !== 'complete'
-        ? 'No blocker was found in the evidence Radar could inspect; this is not a cluster-wide readiness guarantee.'
+        ? 'No blockers were found in the inspected resources, but coverage is incomplete.'
         : `Checks are reviewed through Kubernetes ${reviewedThrough}, not ${target}.`,
     icon: CircleDashed, iconClass: 'text-theme-text-tertiary', className: 'border-theme-border bg-theme-elevated',
   }
@@ -476,6 +446,109 @@ export function UpgradePlansNotice({ plans, partial, onNavigateToResource }: { p
             </li>
           ))}
         </ul>
+      </div>
+    </div>
+  )
+}
+
+export interface CoverageNoticeItem {
+  headline: string
+  body: string
+  /** True for material coverage gaps that limit how results should be interpreted; false for informational notes. */
+  gap: boolean
+}
+
+export function buildCoverageNotices(
+  data: Pick<UpgradeReadinessResponse, 'targetVersion' | 'reviewedThrough' | 'coverage'>,
+  namespaces: string[],
+  unsupportedTarget: boolean,
+  scopedKinds: [string, string[]][],
+): CoverageNoticeItem[] {
+  if (data.coverage.state === 'no_access') return []
+  const items: CoverageNoticeItem[] = []
+  if ((data.coverage.unavailableKinds?.length ?? 0) > 0) {
+    items.push({
+      headline: 'Some live resources were unavailable',
+      body: upgradeUnavailableKindsMessage(data.coverage.unavailableKinds ?? []),
+      gap: true,
+    })
+  }
+  if ((data.coverage.scopedNamespaces?.length ?? 0) > 0) {
+    const count = data.coverage.scopedNamespaces!.length
+    items.push({
+      headline: `Workload checks limited to ${count} ${count === 1 ? 'namespace' : 'namespaces'}`,
+      body: `Workload checks are limited to ${formatNamespaceScope(data.coverage.scopedNamespaces!)}. Most checks did not cover namespaced resources outside this scope.`,
+      gap: true,
+    })
+  }
+  if (scopedKinds.length > 0) {
+    items.push({
+      headline: `Partial namespace coverage for ${scopedKinds.length} ${scopedKinds.length === 1 ? 'resource type' : 'resource types'}`,
+      body: `Collection coverage is namespace-limited for ${formatScopedKinds(scopedKinds)}.`,
+      gap: true,
+    })
+  }
+  if (unsupportedTarget) {
+    items.push({
+      headline: `Coverage ends at Kubernetes ${data.reviewedThrough}`,
+      body: `Checks added after ${data.reviewedThrough} aren't included yet. Update Radar when ${data.targetVersion} coverage is available, then re-run.`,
+      gap: true,
+    })
+  }
+  if (data.coverage.state === 'partial' && !data.coverage.scopedNamespaces?.length && !data.coverage.unavailableKinds?.length && scopedKinds.length === 0) {
+    items.push({
+      headline: 'Some evidence is incomplete',
+      body: 'Labels on affected rows explain what could not be verified.',
+      gap: true,
+    })
+  }
+  if (namespaces.length > 0 && !data.coverage.scopedNamespaces?.length && scopedKinds.length === 0) {
+    items.push({
+      headline: 'Cluster-wide upgrade scan',
+      body: 'Your namespace filter does not narrow upgrade checks; Radar scans all readable namespaces.',
+      gap: false,
+    })
+  }
+  return items
+}
+
+export function CoverageNotices({ items }: { items: CoverageNoticeItem[] }) {
+  if (items.length === 0) return null
+  if (items.length === 1) {
+    return <CoverageNotice headline={items[0].headline} body={items[0].body} />
+  }
+  const gaps = items.filter((item) => item.gap)
+  const visibleSummary = gaps.length > 0
+    ? gaps.map((item) => item.headline).join(' · ')
+    : items[0].headline
+  return (
+    <div className="rounded-lg border border-theme-border bg-theme-elevated px-3 py-2 text-xs">
+      <div className="flex items-start gap-2">
+        <FileSearch className="mt-0.5 h-4 w-4 shrink-0 text-theme-text-tertiary" />
+        <div className="min-w-0 flex-1">
+          <div data-testid="coverage-notices-summary">
+            <span className="font-medium text-theme-text-secondary">
+              {gaps.length > 1 ? 'Partial coverage:' : `${visibleSummary}.`}
+            </span>{' '}
+            <span className="text-theme-text-tertiary">
+              {gaps.length > 1 ? visibleSummary : items[0].body}
+            </span>
+          </div>
+          <Disclosure
+            className="mt-1.5"
+            summary={gaps.length > 1 ? `Coverage details (${items.length})` : `+${items.length - 1} more coverage ${items.length - 1 === 1 ? 'note' : 'notes'}`}
+            summaryClassName="text-[11px] font-medium text-theme-text-secondary hover:text-theme-text-primary"
+          >
+            <ul className="mt-1.5 space-y-1 border-t border-theme-border/60 pt-1.5">
+              {(gaps.length > 1 ? items : items.slice(1)).map((item) => (
+                <li key={item.headline}>
+                  <span className="font-medium text-theme-text-secondary">{item.headline}.</span>{' '}
+                  <span className="text-theme-text-tertiary">{item.body}</span>
+                </li>
+              ))}
+            </ul>
+          </Disclosure>
+        </div>
       </div>
     </div>
   )

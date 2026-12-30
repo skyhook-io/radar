@@ -146,6 +146,10 @@ func (s *Server) handleSealedSecretsCert(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	proxyName := utilnet.JoinSchemeNamePort("http", name, port.Name)
+	if _, refused := k8s.BlockedRefusal(user, ns, "get", "", "services", "proxy", proxyName); refused {
+		s.writeErrorCode(w, http.StatusForbidden, string(readreason.RadarNamespaceProtected), "Radar protects its own namespace and cannot fetch the sealing certificate from a Service there.")
+		return
+	}
 	allowed, err := sealingServiceProxyAllowed(r.Context(), conn, user, ns, proxyName)
 	if err != nil {
 		log.Printf("[sealedsecrets] Failed to check proxy access for %s/%s: %v", ns, name, err)

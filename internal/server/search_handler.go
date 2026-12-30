@@ -125,7 +125,8 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.writeJSON(w, result)
+	// Agents read this through the Hub.
+	s.writeRedactedJSON(w, result, search.TermFields...)
 }
 
 func parseLimit(v string) int {

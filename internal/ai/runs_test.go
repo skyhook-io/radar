@@ -793,6 +793,23 @@ func TestApplyDoesNotVerifyAgainstDifferentClusterContext(t *testing.T) {
 	}
 }
 
+func TestSveltosApplyEvidence(t *testing.T) {
+	var tracker applyMutationTracker
+	for _, step := range []struct {
+		id, result string
+		want       ApplyMutationOutcome
+	}{
+		{"preview", `{"status":"ok","outcome":"preview","dry_run":true}`, ApplyMutationFailed},
+		{"repeat", `{"status":"ok","outcome":"noop","noChange":true}`, ApplyMutationFailed},
+		{"apply", `{"status":"ok","outcome":"applied"}`, ApplyMutationConfirmed},
+	} {
+		tracker.observe(StreamEvent{Type: "step", Step: &StepInfo{ID: step.id, Tool: "manage_sveltos", Summary: `{"action":"pause"}`, Status: "done", IsError: boolPointer(false), Result: step.result}})
+		if got := tracker.outcome(ExecutionProfileSafeguarded); got != step.want {
+			t.Fatalf("%s: got %s, want %s", step.id, got, step.want)
+		}
+	}
+}
+
 func TestApplyMutationTrackerTreatsMixedOrUnresolvedWritesAsUnknown(t *testing.T) {
 	var mixed applyMutationTracker
 	mixed.observe(StreamEvent{Type: "step", Step: &StepInfo{ID: "ok", Tool: "radar.manage_workload", Status: "running"}})
@@ -864,6 +881,12 @@ func TestWriteProducerEvidenceClassification(t *testing.T) {
 			name: "apply multi document dry run from result",
 			step: applyMutationStep{tool: "apply_resource", done: true, isError: success,
 				result: `{"status":"ok","resources":[{"status":"applied","dry_run":true}]}`},
+			want: mutationEvidenceNone,
+		},
+		{
+			name: "apply partial dry run",
+			step: applyMutationStep{tool: "apply_resource", done: true, isError: success,
+				result: `{"status":"partial_failure","dry_run":true,"resources":[{"status":"previewed","dry_run":true},{"status":"failed"}]}`},
 			want: mutationEvidenceNone,
 		},
 		{

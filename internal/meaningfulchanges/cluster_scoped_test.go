@@ -55,7 +55,7 @@ func TestWebhookChangeApplicability(t *testing.T) {
 		{"cluster-scoped rules only", update("cluster", issuesapi.ChangeField{Path: "webhooks[cluster.example]", OldValue: "failurePolicy=Ignore rules=x", NewValue: "failurePolicy=Fail rules=x"}), known, true, "", ""},
 		{"deleted", issuesapi.RecentChange{Kind: "MutatingWebhookConfiguration", Name: "gone", ChangeType: "delete"}, known, true, issuesapi.ClusterScopedMayApply, "deleted"},
 		{"no longer exists", update("gone"), known, true, issuesapi.ClusterScopedMayApply, "no longer exists"},
-		{"cache not loaded", update("elsewhere"), known, false, issuesapi.ClusterScopedMayApply, "not cached"},
+		{"cache not loaded", update("elsewhere"), known, false, issuesapi.ClusterScopedMayApply, "not available"},
 		{"re-scoped away", update("elsewhere", issuesapi.ChangeField{Path: "webhooks[elsewhere.example]", OldValue: "failurePolicy=Fail namespaceSelector={team=shop} rules=x", NewValue: "failurePolicy=Fail namespaceSelector={team=other} rules=x"}), known, true, issuesapi.ClusterScopedMayApply, "re-scoped webhook elsewhere.example"},
 		{"webhook removed", update("elsewhere", issuesapi.ChangeField{Path: "webhooks[dropped.example]", OldValue: "rules=x"}), known, true, issuesapi.ClusterScopedMayApply, "removed or re-scoped webhook dropped.example"},
 		{"match conditions edited", update("elsewhere", issuesapi.ChangeField{Path: "webhooks[elsewhere.example].matchConditions[c0].expression", OldValue: "true", NewValue: "false"}), known, true, issuesapi.ClusterScopedMayApply, "re-scoped webhook elsewhere.example"},
@@ -171,7 +171,7 @@ func TestClusterScopedForNamespaceBudgetsAndAuthorizesBeforeCapping(t *testing.T
 
 	// A kind the caller cannot read is said to be unread, never queried.
 	denied := ClusterScopedForNamespace(context.Background(), "shop", shop, time.Hour, func(kind string) bool { return kind != "MutatingWebhookConfiguration" }, false)
-	if len(denied.Changes) != 0 || !strings.HasPrefix(denied.Incomplete, "MutatingWebhookConfiguration changes are not readable by the caller.") || strings.Contains(denied.Incomplete, "watched MutatingWebhookConfigurations") || !denied.Informative() {
+	if len(denied.Changes) != 0 || !strings.HasPrefix(denied.Incomplete, "MutatingWebhookConfiguration changes could not be checked with your permissions.") || strings.Contains(denied.Incomplete, "watched MutatingWebhookConfigurations") || !denied.Informative() {
 		t.Fatalf("denied section=%+v", denied)
 	}
 
@@ -322,7 +322,7 @@ func TestClusterScopedForNamespaceDisclosesEvictedHistoryAndUncachedKinds(t *tes
 	if oldest := timeline.GetStore().Stats().OldestEvent.UTC().Format(time.RFC3339); strings.Contains(got.Incomplete, oldest) {
 		t.Fatalf("eviction note exposes another kind's event time %s: %s", oldest, got.Incomplete)
 	}
-	if !strings.Contains(got.Incomplete, "Current ValidatingWebhookConfigurations are not cached") || strings.Contains(got.Incomplete, "Current MutatingWebhookConfigurations") {
+	if !strings.Contains(got.Incomplete, "Current ValidatingWebhookConfigurations are not available") || strings.Contains(got.Incomplete, "Current MutatingWebhookConfigurations") {
 		t.Fatalf("per-kind cache coverage: %+v", got)
 	}
 

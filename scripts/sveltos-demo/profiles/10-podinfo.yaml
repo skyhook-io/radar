@@ -1,0 +1,28 @@
+# The chain's headline profile. Helm chart podinfo, version read from each
+# cluster's podinfo-version label: spoke-a pins a real version and is
+# Provisioned, spoke-b pins one that doesn't exist and is Failed.
+apiVersion: config.projectsveltos.io/v1beta1
+kind: ClusterProfile
+metadata:
+  name: podinfo
+spec:
+  clusterSelector:
+    matchLabels:
+      env: demo
+  syncMode: Continuous
+  helmCharts:
+  - repositoryURL: https://stefanprodan.github.io/podinfo
+    repositoryName: podinfo
+    chartName: podinfo/podinfo
+    chartVersion: '{{ index .Cluster.metadata.labels "podinfo-version" }}'
+    releaseName: podinfo
+    releaseNamespace: podinfo
+    helmChartAction: Install
+    values: |
+      replicaCount: 1
+      ui:
+        message: "Delivered by Sveltos ClusterProfile podinfo"
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi

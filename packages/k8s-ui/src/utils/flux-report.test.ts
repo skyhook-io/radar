@@ -55,12 +55,11 @@ describe('summarizeFluxReport', () => {
     expect(s.operatorVersion).toBe('v0.62.1')
   })
 
-  it('notes the HelmRelease inventory whenever there are HelmReleases', () => {
+  it('notes missing HelmRelease inventory only on Flux < 2.8 with HelmReleases', () => {
     expect(summarizeFluxReport(report('v2.7.5', [rec('HelmRelease', 1)]), 1).needsInventoryNote).toBe(true)
     expect(summarizeFluxReport(report('v2.7.5', [rec('HelmRelease', 0, 0, 1)]), 1).needsInventoryNote).toBe(true)
-    // A release installed before 2.8 and not upgraded since has none on 2.8 either.
-    expect(summarizeFluxReport(report('v2.8.0', [rec('HelmRelease', 1)]), 1).needsInventoryNote).toBe(true)
-    expect(summarizeFluxReport(report('dev', [rec('HelmRelease', 1)]), 1).needsInventoryNote).toBe(true)
+    expect(summarizeFluxReport(report('v2.8.0', [rec('HelmRelease', 1)]), 1).needsInventoryNote).toBe(false)
+    expect(summarizeFluxReport(report('dev', [rec('HelmRelease', 1)]), 1).needsInventoryNote).toBe(false)
     expect(summarizeFluxReport(report('v2.7.5', [rec('Kustomization', 4)]), 1).needsInventoryNote).toBe(false)
   })
 

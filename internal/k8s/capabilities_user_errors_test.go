@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	authv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -49,7 +50,7 @@ func TestCheckCapabilitiesForUserDoesNotCacheFailedChecks(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	caps, err := CheckCapabilitiesForUser(t.Context(), "alice", nil)
+	caps, err := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func TestCheckCapabilitiesForUserDoesNotCacheFailedChecks(t *testing.T) {
 		value.(*userCapEntry).expiresAt = value.(*userCapEntry).expiresAt.Add(-capabilitiesErrorTTL)
 		return true
 	})
-	caps, err = CheckCapabilitiesForUser(t.Context(), "alice", nil)
+	caps, err = CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestCheckCapabilitiesForUserFallbackGrantIsComplete(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	caps, err := CheckCapabilitiesForUser(t.Context(), "alice", nil)
+	caps, err := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -308,12 +308,12 @@ func TestWriteResourceListIncludesCoverageWithoutTable(t *testing.T) {
 	s := &Server{}
 	rec := httptest.NewRecorder()
 	coverage := listTarget{namespaces: []string{"alpha"}}.coverage(nil, nil)
-	s.writeResourceList(rec, httptest.NewRequest("GET", "/api/resources/widgets", nil), nil, false, "widgets", "example.com", []any{}, coverage)
+	s.writeResourceList(rec, httptest.NewRequest("GET", "/api/resources/widgets", nil), nil, false, "widgets", "example.com", []any{}, coverage, false)
 	var got resourceTableResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Coverage.Status != "complete" || got.Columns != nil || got.Cells != nil || !bytes.Contains(rec.Body.Bytes(), []byte(`"items":[]`)) {
+	if bytes.Contains(rec.Body.Bytes(), []byte(`"sveltos"`)) || got.Coverage.Status != "complete" || got.Columns != nil || got.Cells != nil || !bytes.Contains(rec.Body.Bytes(), []byte(`"items":[]`)) {
 		t.Fatalf("unexpected envelope: %s", rec.Body.String())
 	}
 }

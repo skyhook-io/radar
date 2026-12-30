@@ -2,7 +2,8 @@ import { Minus, Plus } from 'lucide-react'
 
 export function ReplicaStepper({ value, current, disabled, onChange }: {
   value: number
-  current: number
+  /** Omit when the current count isn't known. */
+  current?: number
   disabled: boolean
   onChange: (next: number) => void
 }) {
@@ -39,14 +40,16 @@ export function ReplicaStepper({ value, current, disabled, onChange }: {
           <Plus className="w-5 h-5" />
         </button>
       </div>
-      <div className="text-xs text-theme-text-tertiary text-center">
-        Current: {current} replicas
-        {value !== current && (
-          <span className="text-theme-text-secondary">
-            {' '}→ {value}
-          </span>
-        )}
-      </div>
+      {current !== undefined && (
+        <div className="text-xs text-theme-text-tertiary text-center">
+          Current: {current} replicas
+          {value !== current && (
+            <span className="text-theme-text-secondary">
+              {' '}→ {value}
+            </span>
+          )}
+        </div>
+      )}
     </>
   )
 }

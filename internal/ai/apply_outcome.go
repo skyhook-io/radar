@@ -98,6 +98,10 @@ func (s applyMutationStep) evidence() mutationStepEvidence {
 	status, _ := result["status"].(string)
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "partial", "partial_failure":
+		// Only an explicit batch-wide dry run rules out partial persistence.
+		if s.tool == "apply_resource" && boolResultField(result, "dry_run") {
+			return mutationEvidenceNone
+		}
 		return mutationEvidenceUnknown
 	case "ok":
 		// Continue below: the producer accepted the operation, but explicit
@@ -130,9 +134,8 @@ func (s applyMutationStep) evidence() mutationStepEvidence {
 			return mutationEvidenceNone
 		}
 	case "apply_resource":
-		// A multi-document dry run carries dry_run on each resource rather than
-		// on the top-level envelope. The running args are the simplest complete
-		// signal, while the result field above covers a single document.
+		// The running arguments also identify a preview when the host
+		// provides only a summary of the successful result.
 		if inputDryRun(s.summary) {
 			return mutationEvidenceNone
 		}

@@ -188,19 +188,13 @@ func createMenu(desktopApp *DesktopApp, version, goos string) *menu.Menu {
 	})
 	viewMenu.AddSeparator()
 	viewMenu.AddText("Zoom In", keys.CmdOrCtrl("="), func(_ *menu.CallbackData) {
-		runtime.WindowExecJS(desktopApp.ctx, `
-			var z = parseFloat(document.body.style.zoom || '1');
-			document.body.style.zoom = String(Math.min(2.0, z + 0.1));
-		`)
+		desktopApp.zoomBy(zoomStep)
 	})
 	viewMenu.AddText("Zoom Out", keys.CmdOrCtrl("-"), func(_ *menu.CallbackData) {
-		runtime.WindowExecJS(desktopApp.ctx, `
-			var z = parseFloat(document.body.style.zoom || '1');
-			document.body.style.zoom = String(Math.max(0.5, z - 0.1));
-		`)
+		desktopApp.zoomBy(-zoomStep)
 	})
 	viewMenu.AddText("Reset Zoom", keys.CmdOrCtrl("0"), func(_ *menu.CallbackData) {
-		runtime.WindowExecJS(desktopApp.ctx, "document.body.style.zoom = '1';")
+		desktopApp.resetZoom()
 	})
 
 	// Help menu

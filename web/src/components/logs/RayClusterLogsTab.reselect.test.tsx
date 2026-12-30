@@ -12,7 +12,7 @@ vi.mock('../../api/client', async (original) => ({
 }))
 vi.mock('../../contexts/CapabilitiesContext', () => ({ useNamespacedCapabilities: () => ({ canViewLogs: true, logsUnknown: false }) }))
 vi.mock('./MultiPodLogsTab', () => ({ MultiPodLogsTab: () => null }))
-vi.mock('@skyhook-io/k8s-ui', () => ({ AlertBanner: () => null, PaneLoader: () => null, RadarUpgradeNote: () => null }))
+vi.mock('@skyhook-io/k8s-ui', () => ({ AlertBanner: () => null, Disclosure: () => null, PaneLoader: () => null, RadarUpgradeNote: () => null }))
 const { RayClusterLogsTab } = await import('./RayClusterLogsTab')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

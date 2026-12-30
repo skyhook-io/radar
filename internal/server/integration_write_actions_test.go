@@ -28,7 +28,7 @@ var (
 	// the caller (resources), Helm, Radar's own settings, sessions and
 	// connections, and read-only queries sent as POST.
 	nonIntegrationRouteFamilies = []string{
-		"agent", "application-evidence", "cloud", "cluster", "config", "connection", "contexts", "cronjobs", "curl",
+		"agent", "application-evidence", "cloud", "cluster", "cluster-proxies", "config", "connection", "contexts", "cronjobs", "curl",
 		"desktop", "diagnose", "github", "helm", "integrations", "nodes", "opencost", "pods", "poll",
 		"portforwards", "prometheus", "resources", "secrets", "settings", "trace", "traffic", "usage-data",
 		"version-check", "whats-new",
@@ -155,6 +155,7 @@ func TestIntegrationWriteActionClassification(t *testing.T) {
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/retry",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/rollback",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/scale",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=cert-manager.io/Certificate/renew",
 	} {
 		if !slices.Contains(execActions, wantAction) {
 			t.Errorf("execute actions %v missing %q", execActions, wantAction)

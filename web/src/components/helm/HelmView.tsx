@@ -1,9 +1,11 @@
 import { useState, useMemo, useRef, useEffect, useCallback, forwardRef } from 'react'
+import { canHaveRemoteManager, RemoteManagerLinks, remoteUpgradeHint, reconciles, releaseManagers, useRemoteManagers } from '../gitops/RemoteManagers'
+import type { RemoteManager } from '../../context/NavCustomization'
 import { HiddenK3sBadge, ReleaseControllerBadge, managedByOtherController, releaseControllerOf } from './releaseController'
 import type { HelmReleaseController } from '@skyhook-io/k8s-ui'
 import { useRegisterShortcuts } from '../../hooks/useKeyboardShortcuts'
 import { GitBranch, Package, Search, ArrowUpCircle, LayoutGrid, List, Shield, ChevronRight, RotateCcw, Clock } from 'lucide-react'
-import { CertaintyGlyph, PaneLoader, PageHeader, SortableTh, FreshnessControl, type SortDir, Input, usePhoneLayout } from '@skyhook-io/k8s-ui'
+import { CertaintyGlyph, PaneLoader, PageHeader, SortableTh, FreshnessControl, type SortDir, Input, naturalSort, usePhoneLayout } from '@skyhook-io/k8s-ui'
 import { useConnection } from '../../context/ConnectionContext'
 import { clsx } from 'clsx'
 import { useHelmInventory, useHelmBatchUpgradeInfo, isForbiddenError } from '../../api/client'
@@ -54,10 +56,10 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
   const { connection } = useConnection()
   // A manual refetch ignores the query's enabled flag, and with no rows from
   // Helm there is nothing to check.
-  const refetchAll = () => Promise.all([refetchReleases(), ...(releases?.length ? [refetchUpgradeInfo()] : [])])
+  const refetchAll = () => Promise.all([refetchReleases(), refresh(), ...(releases?.length ? [refetchUpgradeInfo()] : [])])
 
   // Filter releases by search term
-  // Resources-table cycle: asc → desc → off (null restores the server's order).
+  // Resources-table cycle: asc → desc → off (null restores the default order).
   const [sort, setSort] = useState<{ key: HelmSortKey; dir: SortDir } | null>(null)
   const onSort = useCallback(
     (key: HelmSortKey) =>
@@ -70,14 +72,15 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
   )
   // Phones hide these columns, so a sort on one of them (set at a wider
   // width) would order the list with no visible header; fall back to the
-  // server's order there instead.
+  // default order there instead.
   const isPhone = usePhoneLayout()
   const effectiveSort = isPhone && sort && PHONE_HIDDEN_SORT_KEYS.has(sort.key) ? null : sort
 
   const filteredReleases = useMemo(() => {
+    const defaultKey = (release: HelmRelease | ObservedHelmRelease) => `${release.namespace} ${release.name}`
     const rows: HelmListRow[] = [
-      ...(releases ?? []).map((release): HelmListRow => ({ observed: false, release })),
-      ...(observed ?? []).map((release): HelmListRow => ({ observed: true, release })),
+      ...naturalSort(releases ?? [], defaultKey).map((release): HelmListRow => ({ observed: false, release })),
+      ...naturalSort(observed ?? [], defaultKey).map((release): HelmListRow => ({ observed: true, release })),
     ]
     const term = searchTerm.trim().toLowerCase()
     const filtered = term
@@ -90,9 +93,10 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
         )
       : rows
 
-    if (!effectiveSort) return filtered
-    return [...filtered].sort((a, b) => compareRows(a, b, effectiveSort.key, effectiveSort.dir === 'asc' ? 1 : -1))
+    return effectiveSort ? sortRows(filtered, effectiveSort.key, effectiveSort.dir) : filtered
   }, [releases, observed, searchTerm, effectiveSort])
+
+  const { index: managerIndex, refresh } = useRemoteManagers(activeTab === 'releases' && filteredReleases.some(row => canHaveRemoteManager(row.release)))
 
   // Keyboard navigation state
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -352,6 +356,7 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
                     {filteredReleases.map((row, index) => {
                       const { release } = row
                       const shared = {
+                        managers: releaseManagers(managerIndex, release),
                         ref: index === highlightedIndex ? highlightedRowRef : null,
                         isSelected:
                           selectedRelease?.namespace === release.namespace &&
@@ -404,34 +409,20 @@ const PHONE_HIDDEN_SORT_KEYS: ReadonlySet<HelmSortKey> = new Set<HelmSortKey>(['
 // A row read from Helm's storage, or one built from the stamps on its objects.
 type HelmListRow = { observed: false; release: HelmRelease } | { observed: true; release: ObservedHelmRelease }
 
-function compareReleases(a: HelmRelease, b: HelmRelease, key: HelmSortKey): number {
-  let cmp: number
-  switch (key) {
-    case 'revision':
-      cmp = a.revision - b.revision
-      break
-    case 'updated':
-      cmp = (Date.parse(a.updated) || 0) - (Date.parse(b.updated) || 0)
-      break
-    default:
-      cmp = String(a[key] ?? '').localeCompare(String(b[key] ?? ''))
-  }
-  return cmp || a.name.localeCompare(b.name)
-}
-
 // A value only Helm's storage has is unknown on an observed row, and unknown
 // sorts last in both directions rather than passing for a low value.
-export function compareRows(a: HelmListRow, b: HelmListRow, key: HelmSortKey, direction: 1 | -1): number {
-  if (!a.observed && !b.observed) return compareReleases(a.release, b.release, key) * direction
-  if (key === 'status' || key === 'revision' || key === 'updated') {
-    if (a.observed !== b.observed) return a.observed ? 1 : -1
-    return a.release.name.localeCompare(b.release.name)
+export function sortRows(rows: HelmListRow[], key: HelmSortKey, dir: SortDir): HelmListRow[] {
+  const byName = naturalSort(rows, (row) => row.release.name)
+  if (key !== 'status' && key !== 'revision' && key !== 'updated') {
+    return naturalSort(byName, (row) => row.release[key] ?? '', dir)
   }
-  const cmp = String(a.release[key] ?? '').localeCompare(String(b.release[key] ?? ''))
-  return (cmp || a.release.name.localeCompare(b.release.name)) * direction
+  const value = (release: HelmRelease) => (key === 'updated' ? Date.parse(release.updated) || 0 : release[key])
+  const stored = byName.filter((row) => !row.observed)
+  return [...naturalSort(stored, (row) => value(row.release), dir), ...byName.filter((row) => row.observed)]
 }
 
 interface ReleaseRowProps {
+  managers?: RemoteManager[]
   release: HelmRelease
   upgradeInfo?: UpgradeInfo
   isSelected: boolean
@@ -600,7 +591,7 @@ function observedChartLabel(release: ObservedHelmRelease): { text: string; toolt
 }
 
 const ObservedReleaseRow = forwardRef<HTMLTableRowElement, ObservedReleaseRowProps>(
-  function ObservedReleaseRow({ release, showHelmColumns, isSelected, isHighlighted, onClick, onMouseEnter }, ref) {
+  function ObservedReleaseRow({ release, managers, showHelmColumns, isSelected, isHighlighted, onClick, onMouseEnter }, ref) {
   const chart = observedChartLabel(release)
   return (
     <tr
@@ -621,7 +612,7 @@ const ObservedReleaseRow = forwardRef<HTMLTableRowElement, ObservedReleaseRowPro
           <Package className="w-4 h-4 text-theme-text-tertiary shrink-0" />
           <span className="min-w-0 truncate text-sm font-medium text-theme-text-primary phone:max-w-[calc(100%-1.5rem)] phone:shrink-0">{release.name}</span>
           <ReleaseHealthBadge release={release} observed />
-          <ControllerBadge release={release} />
+          {managers ? <RemoteManagerLinks managers={managers} variant="badge" openRelease={onClick} /> : <ControllerBadge release={release} />}
         </div>
         <span className="hidden truncate pl-6 text-xs text-theme-text-tertiary phone:block">{release.namespace}</span>
       </td>
@@ -694,7 +685,7 @@ function HiddenFluxBadge() {
 }
 
 const ReleaseRow = forwardRef<HTMLTableRowElement, ReleaseRowProps>(
-  function ReleaseRow({ release, upgradeInfo, isSelected, isHighlighted, onClick, onMouseEnter }, ref) {
+  function ReleaseRow({ release, managers, upgradeInfo, isSelected, isHighlighted, onClick, onMouseEnter }, ref) {
   const listOperation = getListOperation(release)
 
   return (
@@ -718,9 +709,9 @@ const ReleaseRow = forwardRef<HTMLTableRowElement, ReleaseRowProps>(
           <ReleaseHealthBadge release={release} />
           <NotCheckedBadge count={release.statusUnreadCount} />
           {listOperation && <HelmOperationChip operation={listOperation} />}
-          <ControllerBadge release={release} />
+          {managers ? <RemoteManagerLinks managers={managers} variant="badge" openRelease={onClick} /> : <ControllerBadge release={release} />}
           {upgradeInfo?.updateAvailable && !managedByOtherController(release) && (
-            <Tooltip content={`Upgrade available: ${release.chartVersion} → ${upgradeInfo.latestVersion}`}>
+            <Tooltip content={managers?.some(reconciles) ? remoteUpgradeHint(managers, upgradeInfo.latestVersion) : `Upgrade available: ${release.chartVersion} → ${upgradeInfo.latestVersion}`}>
               <span className={clsx('badge-sm shrink-0', SEVERITY_BADGE.warning)}>
                 <ArrowUpCircle className="w-3 h-3" />
               </span>

@@ -93,7 +93,7 @@ func TestCertificateRenewalFailureEvidence(t *testing.T) {
 			if tc.mutate != nil {
 				tc.mutate(u)
 			}
-			got := detectCertificateRenewalFailure(gvr, u, now)
+			got := detectCertificateRenewalFailure(gvr, u, now, nil)
 			if !tc.want {
 				if len(got) != 0 {
 					t.Fatalf("unexpected finding: %+v", got)
@@ -123,7 +123,7 @@ func TestCertificateRenewalFailureEvidence(t *testing.T) {
 			t.Run(field+value, func(t *testing.T) {
 				u := renewalCertificate(now)
 				unstructured.SetNestedField(u.Object, value, "status", field)
-				if got := detectCertificateRenewalFailure(gvr, u, now); len(got) != 0 {
+				if got := detectCertificateRenewalFailure(gvr, u, now, nil); len(got) != 0 {
 					t.Fatalf("malformed evidence yielded finding: %+v", got)
 				}
 			})
@@ -180,25 +180,31 @@ func TestCertificateRenewalFailureExpiryAndMessage(t *testing.T) {
 	u := renewalCertificate(now)
 	condition := u.Object["status"].(map[string]any)["conditions"].([]any)[1].(map[string]any)
 	condition["message"] = "DNS challenge rejected"
-	before := detectCertificateRenewalFailure(gvr, u, now)[0]
+	before := detectCertificateRenewalFailure(gvr, u, now, nil)[0]
 	if !strings.Contains(before.Message, "DNS challenge rejected") || !strings.Contains(before.Message, now.Add(-time.Hour).Format(time.RFC3339)) {
 		t.Fatal(before.Message)
 	}
 	for _, expiry := range []time.Time{now, now.Add(-time.Minute)} {
 		unstructured.SetNestedField(u.Object, expiry.Format(time.RFC3339), "status", "notAfter")
-		got := detectCertificateRenewalFailure(gvr, u, now)
+		got := detectCertificateRenewalFailure(gvr, u, now, nil)
 		if len(got) != 1 || got[0].Severity != SeverityCritical || !strings.Contains(got[0].Message, "recorded certificate expired") || got[0].ID != before.ID {
 			t.Fatalf("expiry lost finding or identity: %+v", got)
 		}
 	}
 	condition["message"] = strings.Repeat("界", 600)
-	got := detectCertificateRenewalFailure(gvr, u, now)[0]
+	got := detectCertificateRenewalFailure(gvr, u, now, nil)[0]
 	if !strings.Contains(got.Message, strings.Repeat("界", 500)+"…") || strings.Contains(got.Message, strings.Repeat("界", 501)) {
 		t.Fatal("controller detail not bounded on rune boundary")
 	}
+	// Once hidden, the rest of the message is short enough to be shown whole.
+	condition["message"] = "DNS01 failed: password=" + strings.Repeat("a1b2c3d4", 70)
+	got = detectCertificateRenewalFailure(gvr, u, now, nil)[0]
+	if !strings.Contains(got.Message, "DNS01 failed: password=[REDACTED]") || strings.Contains(got.Message, "a1b2c3d4") {
+		t.Fatal(got.Message)
+	}
 	condition["status"] = "True"
 	condition["message"] = "Issuing renewal"
-	got = detectCertificateRenewalFailure(gvr, u, now)[0]
+	got = detectCertificateRenewalFailure(gvr, u, now, nil)[0]
 	if strings.Contains(got.Message, "Controller report:") || !strings.Contains(got.Message, "retry is in progress") {
 		t.Fatal(got.Message)
 	}

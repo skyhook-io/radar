@@ -146,6 +146,8 @@ type HelmReleaseDetail struct {
 	LastOperation    *HelmOperation        `json:"lastOperation,omitempty"`
 	Operations       []HelmOperation       `json:"operations,omitempty"`
 	OperationInsight *HelmOperationInsight `json:"operationInsight,omitempty"`
+
+	SuggestedRollbackRevision int `json:"suggestedRollbackRevision,omitempty"`
 	// See HelmRelease.ManagedByFluxHelmRelease.
 	ManagedByFlux            bool   `json:"managedByFlux,omitempty"`
 	ManagedByFluxHelmRelease string `json:"managedByFluxHelmRelease,omitempty"`

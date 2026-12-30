@@ -2,6 +2,7 @@ package issues
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -178,6 +179,9 @@ func TestComposeKarpenterMissingNodeClassRequiresAuthoritativeCoverage(t *testin
 	}
 	if byName["missing-object"].Reason != ReasonKarpenterNodeClassNotFound {
 		t.Errorf("missing-object issue = %+v", byName["missing-object"])
+	}
+	if !strings.Contains(byName["missing-object"].Cause, "which was not found in the cluster.") || strings.Contains(byName["missing-object"].Cause, "authoritative cache") {
+		t.Errorf("missing-object cause = %q, want plain-English missing-in-cluster wording", byName["missing-object"].Cause)
 	}
 	if !byName["missing-object"].FirstSeen.IsZero() || !byName["missing-object"].OnsetUnknown || byName["missing-object"].IssueTiming != "" || byName["missing-object"].IssueTimingBasis != "" {
 		t.Errorf("missing-object fabricated age evidence: firstSeen:%s timing:%q/%q", byName["missing-object"].FirstSeen, byName["missing-object"].IssueTiming, byName["missing-object"].IssueTimingBasis)

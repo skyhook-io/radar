@@ -260,3 +260,24 @@ func TestEvaluateVRAMFromNewestReading(t *testing.T) {
 		})
 	}
 }
+
+func TestEvaluateServingUnknownOnlyWithholdsAFire(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		serving bool
+		samples []Sample
+		want    Reason
+	}{
+		{name: "quiet", samples: window(0), want: ReasonServingUnknown},
+		{name: "busy", samples: window(50), want: ReasonActive},
+		{name: "shared", samples: edit(window(0), Window, func(s *Sample) { s.SharingMode = accelerators.SharingTimeSliced }), want: ReasonTimeSliced},
+		{name: "known serving wins", serving: true, samples: window(0), want: ReasonServing},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Evaluate(Input{Now: now, Telemetry: TelemetryAvailable, LivePodUID: liveUID, Serving: tt.serving, ServingUnknown: true, Samples: tt.samples})
+			if got.Fire || got.Reason != tt.want {
+				t.Fatalf("got fire=%v reason=%q, want reason %q", got.Fire, got.Reason, tt.want)
+			}
+		})
+	}
+}

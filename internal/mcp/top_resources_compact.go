@@ -1,0 +1,71 @@
+package mcp
+
+import "github.com/skyhook-io/radar/internal/k8s"
+
+// topResourcesAnswer is top_resources for pods and workloads: the REST
+// /api/metrics/top/resources body with each figure once, in millicores and
+// MiB. The nanocore and byte copies stay on the REST route.
+type topResourcesAnswer struct {
+	Kind             string            `json:"kind"`
+	Sort             string            `json:"sort"`
+	Namespace        string            `json:"namespace,omitempty"`
+	MetricsAvailable bool              `json:"metricsAvailable"`
+	Reason           string            `json:"reason,omitempty"`
+	Items            []topResourceItem `json:"items,omitempty"`
+	Workloads        []topWorkloadItem `json:"workloads,omitempty"`
+	SkippedNoMetrics int               `json:"skippedNoMetrics,omitempty"`
+	NarrowHint       string            `json:"narrowHint,omitempty"`
+}
+
+type topResourceItem struct {
+	Kind            string            `json:"kind"`
+	Namespace       string            `json:"namespace,omitempty"`
+	Name            string            `json:"name"`
+	CPUMilli        int64             `json:"cpuMilli"`
+	MemoryMi        int64             `json:"memoryMi"`
+	CPURequestMilli int64             `json:"cpuRequestMilli,omitempty"`
+	CPULimitMilli   int64             `json:"cpuLimitMilli,omitempty"`
+	MemoryRequestMi int64             `json:"memoryRequestMi,omitempty"`
+	MemoryLimitMi   int64             `json:"memoryLimitMi,omitempty"`
+	Ready           string            `json:"ready,omitempty"`
+	Status          string            `json:"status,omitempty"`
+	Restarts        int32             `json:"restarts,omitempty"`
+	Node            string            `json:"node,omitempty"`
+	Owner           *k8s.TopOwnerInfo `json:"owner,omitempty"`
+}
+
+type topWorkloadItem struct {
+	Kind            string `json:"kind"`
+	Namespace       string `json:"namespace"`
+	Name            string `json:"name"`
+	Pods            int    `json:"pods"`
+	ReadyPods       int    `json:"readyPods"`
+	CPUMilli        int64  `json:"cpuMilli"`
+	MemoryMi        int64  `json:"memoryMi"`
+	CPURequestMilli int64  `json:"cpuRequestMilli,omitempty"`
+	CPULimitMilli   int64  `json:"cpuLimitMilli,omitempty"`
+	MemoryRequestMi int64  `json:"memoryRequestMi,omitempty"`
+	MemoryLimitMi   int64  `json:"memoryLimitMi,omitempty"`
+	Restarts        int32  `json:"restarts,omitempty"`
+}
+
+func compactTopResources(resp k8s.TopMetricsResponse, narrowHint string) topResourcesAnswer {
+	answer := topResourcesAnswer{
+		Kind: resp.Kind, Sort: resp.Sort, Namespace: resp.Namespace, MetricsAvailable: resp.MetricsAvailable,
+		Reason: resp.Reason, SkippedNoMetrics: resp.SkippedNoMetrics, NarrowHint: narrowHint,
+	}
+	for _, item := range resp.Items {
+		answer.Items = append(answer.Items, topResourceItem{
+			Kind: item.Kind, Namespace: item.Namespace, Name: item.Name, CPUMilli: item.CPUMilli, MemoryMi: item.MemoryMi,
+			CPURequestMilli: item.CPURequestMilli, CPULimitMilli: item.CPULimitMilli, MemoryRequestMi: item.MemoryRequestMi,
+			MemoryLimitMi: item.MemoryLimitMi, Ready: item.Ready, Status: item.Status, Restarts: item.Restarts, Node: item.Node, Owner: item.Owner,
+		})
+	}
+	for _, w := range resp.Workloads {
+		answer.Workloads = append(answer.Workloads, topWorkloadItem{
+			Kind: w.Kind, Namespace: w.Namespace, Name: w.Name, Pods: w.Pods, ReadyPods: w.ReadyPods, CPUMilli: w.CPUMilli, MemoryMi: w.MemoryMi,
+			CPURequestMilli: w.CPURequestMilli, CPULimitMilli: w.CPULimitMilli, MemoryRequestMi: w.MemoryRequestMi, MemoryLimitMi: w.MemoryLimitMi, Restarts: w.Restarts,
+		})
+	}
+	return answer
+}

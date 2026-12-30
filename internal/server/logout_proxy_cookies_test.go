@@ -44,6 +44,28 @@ func TestLogoutDeletesConfiguredProxyCookies(t *testing.T) {
 	}
 }
 
+func TestProxyLogoutClearsOldSessionAndProxyCookies(t *testing.T) {
+	s := New(Config{DevMode: true, AuthConfig: auth.Config{
+		Mode: "proxy", Secret: "test-secret", UserHeader: "X-Forwarded-User",
+		ProxyLogoutCookies: []string{"_oauth2_proxy*"},
+	}})
+	t.Cleanup(s.Stop)
+	for _, user := range []string{"alice", ""} {
+		req := httptest.NewRequest(http.MethodGet, "/auth/logout", nil)
+		if user != "" {
+			req.Header.Set("X-Forwarded-User", user)
+		}
+		req.AddCookie(&http.Cookie{Name: auth.DefaultCookieName, Value: "old-session"})
+		req.AddCookie(&http.Cookie{Name: "_oauth2_proxy_0", Value: "proxy-session"})
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		deleted := expiredCookieNames(rec.Result())
+		if rec.Code != http.StatusOK || !deleted[auth.DefaultCookieName] || !deleted["_oauth2_proxy_0"] {
+			t.Errorf("logout user %q returned %d, deleted %v", user, rec.Code, deleted)
+		}
+	}
+}
+
 func TestLogoutKeepsProxyCookiesOutsideProxyMode(t *testing.T) {
 	s := &Server{basePath: "/radar", authConfig: auth.Config{Mode: "oidc", ProxyLogoutCookies: []string{"_oauth2_proxy*"}}}
 	rec := httptest.NewRecorder()

@@ -86,12 +86,15 @@ func preparePrometheusConfiguration(cfg AppConfig) (AppConfig, error) {
 	}
 	argo, argoManaged, err := argocd.EnvironmentConfiguration()
 	if err != nil {
-		log.Printf("[argocd] ERROR: ignoring the environment Argo CD config: %v", err)
+		log.Printf("[argocd] ERROR: Argo CD unavailable with invalid environment configuration: %v", err)
 	}
 	if argoManaged {
 		launches[config.IntegrationArgoCD] = connections.Bundle{Settings: config.IntegrationSettings{ArgoCD: &argo}, Err: err}
 	}
 	cost, costManaged, err := opencost.EnvironmentConfiguration()
+	if err != nil {
+		log.Printf("[opencost] ERROR: cost integration unavailable with invalid environment configuration: %v", err)
+	}
 	if costManaged {
 		launches[config.IntegrationCost] = connections.Bundle{Settings: config.IntegrationSettings{Kubecost: &pkgopencost.Connection{URL: cost.URL, APIKey: cost.APIKey}, Mode: string(cost.Source), ClusterID: cost.ClusterID}, Err: err}
 	}

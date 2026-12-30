@@ -243,6 +243,48 @@ func TestCachedFilters_EmptyExpressionReturnsNil(t *testing.T) {
 	}
 }
 
+func TestFilter_ReferencesType(t *testing.T) {
+	var nilFilter *Filter
+	if nilFilter.ReferencesType() {
+		t.Fatal("nil Filter must not report ReferencesType")
+	}
+
+	cases := []struct {
+		expr string
+		want bool
+	}{
+		{`apiVersion.startsWith("chaos-mesh.org")`, true},
+		{`kind == "NetworkChaos"`, true},
+		{`object.apiVersion.startsWith("argoproj.io")`, true},
+		{`object.kind == "Application"`, true},
+		{`object["apiVersion"] == "v1"`, true},
+		{`object["kind"] == "Pod"`, true},
+		{`has(object.apiVersion)`, true},
+		{`metadata.name == "apiVersion"`, false},
+		{`metadata.name == "kind"`, false},
+		{`has(labels.kind) && labels["kind"] == "web"`, false},
+		{`has(spec.template) && has(spec.template.kind)`, false},
+		{`status.phase == "Running"`, false},
+		{`[1].exists(kind, kind == 1)`, false},
+		{`[{"kind":"Pod"}].exists(object, object.kind == "Pod")`, false},
+		{`[1].exists(kind, .kind == "Pod")`, true},
+		{`[{"kind":"Pod"}].exists(object, .object.kind == "Pod")`, true},
+		{`[1].exists(apiVersion, .apiVersion.startsWith("chaos-mesh.org"))`, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.expr, func(t *testing.T) {
+			f, err := CompileObjectFilter(tc.expr)
+			if err != nil {
+				t.Fatalf("compile %q: %v", tc.expr, err)
+			}
+			if got := f.ReferencesType(); got != tc.want {
+				t.Fatalf("ReferencesType(%q) = %v, want %v", tc.expr, got, tc.want)
+			}
+		})
+	}
+}
+
 // An age filter compares first_seen (unix seconds) with int(timestamp(...)).
 // timestamp(...).getSeconds() is the seconds field (0-59), so a filter written
 // with it compiles and silently matches nothing; this pins the semantics the
