@@ -237,8 +237,23 @@ export function supportsBatchExecution(kind: string, apiKind: string, group?: st
 
 // Longhorn serves a `nodes` plural whose objects are also Kind Node; node metrics
 // only exist for the core Node.
-export function isPrometheusMetricsAvailable(kind: string, resource: any, coreNodeRoute: boolean): boolean {
+const PROMETHEUS_KIND_GROUPS: Record<string, string> = {
+  Pod: '',
+  Node: '',
+  Deployment: 'apps',
+  StatefulSet: 'apps',
+  DaemonSet: 'apps',
+  ReplicaSet: 'apps',
+  Job: 'batch',
+  CronJob: 'batch',
+}
+
+export function isPrometheusMetricsAvailable(kind: string, resource: any, coreNodeRoute: boolean, group?: string): boolean {
   if (!isPrometheusSupported(kind)) return false
+  if (group !== undefined) {
+    const expected = PROMETHEUS_KIND_GROUPS[kind]
+    if (expected !== undefined && group !== '' && group !== expected) return false
+  }
   if (kind === 'Node') return coreNodeRoute && isCoreNodeObject(resource)
   return !(kind === 'Pod' && resource?.status?.phase === 'Pending')
 }
@@ -1722,7 +1737,18 @@ export function WorkloadView({
         ) : substratePodPool ? (
           <div className="flex h-full min-h-0 flex-col gap-2">
             <SubstrateWorkerPodScope namespace={ns} pool={substratePodPool} pod={n} tab="metrics" />
-            <div className="min-h-0 flex-1 overflow-auto"><MetricsTabContent kind={kind} namespace={ns} name={n} resource={resource} expanded={expanded} /></div>
+            <div className="min-h-0 flex-1 overflow-auto">
+              <MetricsTabContent
+                kind={kind}
+                group={effectiveGroup}
+                namespace={ns}
+                name={n}
+                resource={resource}
+                relationships={resourceError || (resourceLoading && !resourceResponse) ? null : (relationships ?? {})}
+                onNavigateToResource={rest.onNavigateToResource}
+                expanded={expanded}
+              />
+            </div>
           </div>
         ) : (
           <>
@@ -1730,9 +1756,12 @@ export function WorkloadView({
             {expanded && <WorkloadServingMetrics kind={kind} namespace={ns} name={n} resource={resource} />}
             <MetricsTabContent
               kind={kind}
+              group={effectiveGroup}
               namespace={ns}
               name={n}
               resource={resource}
+              relationships={resourceError || (resourceLoading && !resourceResponse) ? null : (relationships ?? {})}
+              onNavigateToResource={rest.onNavigateToResource}
               expanded={expanded}
               fill={!(isNode && servesSubstrate) && !(gpuTelemetrySupport === 'supported' && workloadRequestsDcgmGpu(resource))}
             />
@@ -1743,7 +1772,14 @@ export function WorkloadView({
         costTabIcon={costDisabled ? <Gauge className="w-4 h-4" /> : undefined}
         renderCostTab={({ kind, namespace: ns, name: n }) => (
           <div className="space-y-4">
-            <WorkloadCostRightsizing kind={kind} namespace={ns} name={n} />
+            <WorkloadCostRightsizing
+              kind={kind}
+              group={effectiveGroup}
+              namespace={ns}
+              name={n}
+              relationships={resourceError || (resourceLoading && !resourceResponse) ? null : (relationships ?? {})}
+              onNavigateToResource={rest.onNavigateToResource}
+            />
             {!costDisabled && <WorkloadCostTab kind={kind} namespace={ns} name={n} />}
           </div>
         )}
@@ -1769,9 +1805,9 @@ export function WorkloadView({
           />
         )}
         isMetricsAvailable={(kind, res) =>
-          isSubstrateWorkerPool || isPrometheusMetricsAvailable(kind, res, isNode)
+          isSubstrateWorkerPool || isPrometheusMetricsAvailable(kind, res, isNode, effectiveGroup)
         }
-        isCostAvailable={(kind) => isOpenCostWorkloadKind(kind)}
+        isCostAvailable={(kind) => (!effectiveGroup || effectiveGroup === 'apps') && isOpenCostWorkloadKind(kind)}
         onDuplicate={handleDuplicate}
         onDownload={desktopDownload}
         actionsBarProps={actionsBarProps}
@@ -2705,23 +2741,29 @@ function DiagnoseInlineSection({ kind, namespace, name, group, onOpenReachabilit
 // compared side-by-side without tab switching.
 export function MetricsTabContent({
   kind,
+  group,
   namespace,
   name,
   resource,
+  relationships,
+  onNavigateToResource,
   expanded,
   fill = true,
 }: {
   kind: string
+  group?: string
   namespace: string
   name: string
   resource: any
+  relationships?: Relationships | null
+  onNavigateToResource?: NavigateToResource
   expanded: boolean
   /** False when content follows, so the tab scrolls everything as one. */
   fill?: boolean
 }) {
   const [params] = useSearchParams()
   const range = TIME_RANGES.find((option) => option.value === params.get('metricsRange'))?.value ?? '1h'
-  const workload = { kind, namespace, name }
+  const workload = { kind, group, namespace, name, relationships, onNavigateToResource }
   const { embedded = false } = useNavCustomization()
   const { charts, rightsizing, checking, configured, setup } = useDatadogWorkloadCharts(workload, range, embedded)
   if (configured) {
@@ -2764,11 +2806,13 @@ export function MetricsTabContent({
 
 function DrawerMetricsContent({
   kind,
+  group,
   namespace,
   name,
   resource,
 }: {
   kind: string
+  group?: string
   namespace: string
   name: string
   resource: any
@@ -2779,7 +2823,7 @@ function DrawerMetricsContent({
 
   return (
     <div className="flex flex-col">
-      {['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind) && (
+      {(!group || group === 'apps') && ['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind) && (
         <div className="px-4 pt-3">
           <button className="text-xs text-accent hover:underline" onClick={() => navigate(`${buildWorkloadPath({ kind, namespace, name })}?tab=metrics&metricsRange=${chartRange}`)}>
             Open request and resource dashboard →

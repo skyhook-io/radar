@@ -41,6 +41,8 @@ import { HistoryNotice, WorkloadMetricsSection } from "./WorkloadMetricsSection"
 import { GPUHistoryLatest, GPUHistoryPlot, useGPUHistory, type GPUHistoryPanel } from "./GPUHistoryCharts";
 import { previousPodsSharingNote } from "./gpuHistorySeries";
 import { RightsizingStrip } from "./RightsizingStrip";
+import type { Relationships } from "@skyhook-io/k8s-ui";
+import type { NavigateToResource } from "../../utils/navigation";
 import { leastCertainScope, NAME_MATCHED_CLUSTER_NOTE, NAME_MATCHED_SUMMARY } from "./nameMatchedScope";
 import { MetricsNotConnected, OpenObserveUnavailable } from "./MetricsNotConnected";
 
@@ -49,10 +51,13 @@ import { MetricsNotConnected, OpenObserveUnavailable } from "./MetricsNotConnect
 // can't fit the grid cleanly.
 export interface PrometheusChartsGridProps {
   kind: string;
+  group?: string;
   namespace: string;
   name: string;
   /** Optional full K8s resource for request/limit overlay derivation. */
   resource?: any;
+  relationships?: Relationships | null;
+  onNavigateToResource?: NavigateToResource;
   /** Fill and scroll its container (default). False lets the parent scroll it with content below. */
   fill?: boolean;
   workloadTotals?: ReactNode;
@@ -72,9 +77,12 @@ const SUPPORTED_KINDS = new Set([
 
 export function PrometheusChartsGrid({
   kind,
+  group,
   namespace,
   name,
   resource,
+  relationships,
+  onNavigateToResource,
   fill = true,
   workloadTotals,
   showRightsizing = true,
@@ -282,7 +290,9 @@ export function PrometheusChartsGrid({
         category={isWorkload ? "network_rx" : "cpu"}
       />
       {showRightsizing && status?.connected && isWorkload && (
-        <div className="px-4 pb-4 empty:hidden"><RightsizingStrip kind={kind} namespace={namespace} name={name} /></div>
+        <div className="px-4 pb-4 empty:hidden">
+          <RightsizingStrip kind={kind} group={group} namespace={namespace} name={name} relationships={relationships} onNavigateToResource={onNavigateToResource} />
+        </div>
       )}
     </div>
   );

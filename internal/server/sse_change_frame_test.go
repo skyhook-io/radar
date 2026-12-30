@@ -31,6 +31,8 @@ func TestStreamsChangeFrame(t *testing.T) {
 		{"ConfigMap update without a diff", k8s.ResourceChange{Kind: "ConfigMap", Operation: "update"}, false},
 		{"delete", k8s.ResourceChange{Kind: "ConfigMap", Operation: "delete"}, true},
 		{"Pod add", k8s.ResourceChange{Kind: "Pod", Operation: "add"}, true},
+		{"VPA add", k8s.ResourceChange{Kind: "VerticalPodAutoscaler", Group: "autoscaling.k8s.io", Operation: "add"}, true},
+		{"foreign VPA add", k8s.ResourceChange{Kind: "VerticalPodAutoscaler", Group: "example.com", Operation: "add"}, false},
 		{"Event", k8s.ResourceChange{Kind: "Event", Operation: "update"}, true},
 	}
 	for _, tc := range cases {
@@ -66,6 +68,38 @@ func TestGitOpsAddFrameIsGatedPerClient(t *testing.T) {
 	case <-allowed:
 	case <-time.After(time.Second):
 		t.Fatal("a client that can read Kustomizations did not receive the add")
+	}
+	for name, ch := range map[string]chan SSEEvent{"denied": denied, "other namespace": otherNS} {
+		select {
+		case ev := <-ch:
+			t.Fatalf("%s client received %+v", name, ev)
+		default:
+		}
+	}
+}
+
+func TestVPAAddFrameIsGatedPerClient(t *testing.T) {
+	b := &SSEBroadcaster{clients: map[chan SSEEvent]ClientInfo{}}
+	allowed := make(chan SSEEvent, 1)
+	denied := make(chan SSEEvent, 1)
+	otherNS := make(chan SSEEvent, 1)
+	canReadVPAs := func(group, resource, namespace, verb string) bool {
+		return group == "autoscaling.k8s.io" && resource == "verticalpodautoscalers"
+	}
+	b.clients[allowed] = ClientInfo{Authorize: canReadVPAs}
+	b.clients[denied] = ClientInfo{Authorize: func(string, string, string, string) bool { return false }}
+	b.clients[otherNS] = ClientInfo{Namespaces: []string{"other"}, Authorize: canReadVPAs}
+
+	change := k8s.ResourceChange{Kind: "VerticalPodAutoscaler", Namespace: "shop", Name: "web-vpa", Operation: "add", Group: "autoscaling.k8s.io", Resource: "verticalpodautoscalers"}
+	if !streamsChangeFrame(change) {
+		t.Fatal("a VerticalPodAutoscaler add should stream")
+	}
+	b.broadcastResourceChange(SSEEvent{Event: "k8s_event", Data: resourceChangeEventData(change, change.Group)}, change.Namespace, change.Group, change.Resource, change.Kind)
+
+	select {
+	case <-allowed:
+	case <-time.After(time.Second):
+		t.Fatal("a client that can read VerticalPodAutoscalers did not receive the add")
 	}
 	for name, ch := range map[string]chan SSEEvent{"denied": denied, "other namespace": otherNS} {
 		select {

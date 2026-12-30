@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { expect, it, vi } from 'vitest'
 import { RightsizingPanel } from './RightsizingStrip'
 
+vi.mock('../../api/podVPA', () => ({ useVPARecommendation: () => undefined }))
 vi.mock('../../api/client', () => ({
   useAutoPromConnect: () => {},
   usePrometheusStatus: () => ({ data: { connected: true } }),
