@@ -82,6 +82,12 @@ describe('ManagedResourceRenderer links', () => {
       .toEqual({ kind: 'providerconfigs', group: undefined, namespace: '', name: 'default' })
   })
 
+  it("does not reach another provider's group when the family's own is missing", async () => {
+    initNavigationMap([served('upbound.io', 'ProviderConfig', 'providerconfigs', false)])
+    expect(await clickLink(managed('s3.aws.upbound.io/v1beta1', undefined, { name: 'default' }), 'default'))
+      .toEqual({ kind: 'providerconfigs', group: undefined, namespace: '', name: 'default' })
+  })
+
   it('updates both links when discovery loads after the first render', async () => {
     const data = managed(namespacedMR, 'shop', { kind: 'ProviderConfig', name: 'default' })
     const discoveryLoads = () => initNavigationMap(discovered)

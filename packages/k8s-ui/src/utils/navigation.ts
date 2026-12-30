@@ -330,14 +330,13 @@ export function objectReferenceToResourceRef(ref: {
   return { kind: ref.kind, group, namespace: namespaced === false ? '' : ref.namespace!, name: ref.name }
 }
 
-/** The nearest group serving `kind`, from `group` up through its parent domains
- *  (s3.aws.upbound.io, then aws.upbound.io). Undefined when discovery has none. */
+/** The group serving `kind`: `group` itself or its direct parent domain
+ *  (s3.aws.upbound.io, then aws.upbound.io). It stops there because the next
+ *  parent, upbound.io, belongs to a different provider. */
 export function nearestServedGroup(kind: string, group: string): string | undefined {
   const kindLower = kind.toLowerCase()
-  for (let g = group; g; g = g.includes('.') ? g.slice(g.indexOf('.') + 1) : '') {
-    if (discoveredGroupKindToPlural?.[`${g}/${kindLower}`]) return g
-  }
-  return undefined
+  return [group, group.slice(group.indexOf('.') + 1)]
+    .find(g => g && discoveredGroupKindToPlural?.[`${g}/${kindLower}`])
 }
 
 /** The owner of a timeline event in `namespace`. Older stored rows and Radar
