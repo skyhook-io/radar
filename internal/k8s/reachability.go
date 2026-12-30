@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -24,9 +25,11 @@ var reachabilitySettings atomic.Pointer[reachabilityConfig]
 type reachabilityConfig struct {
 	interval time.Duration
 	recheck  time.Duration
-	// Credential-free: it never runs an exec plugin (a hung plugin holds
-	// client-go's credential lock) and counts any HTTP response as reachable,
-	// leaving credential loss to the auth pipeline.
+	// Never runs an exec or auth-provider plugin (a hung plugin holds
+	// client-go's credential lock): credential-free in kubeconfig mode, and
+	// uses the ServiceAccount bearer token over verified HTTPS in-cluster.
+	// Any non-gateway HTTP response (anything except 502/503/504) counts as
+	// reachable, leaving credential loss to the auth pipeline.
 	probe func(context.Context, *rest.Config) error
 }
 
@@ -62,17 +65,26 @@ func defaultReachabilityProbe(ctx context.Context, probeConfig *rest.Config) err
 }
 
 // reachabilityProbeConfig starts from the credential-free endpointProbeConfig
-// so an exec plugin can never hang client-go's credential lock, and keeps the
-// ServiceAccount bearer token when running in-cluster so periodic /version
-// checks authenticate instead of hitting the API server as system:anonymous.
-func reachabilityProbeConfig(config *rest.Config) (*rest.Config, error) {
+// so an exec or auth-provider plugin can never hang client-go's credential
+// lock, and keeps the ServiceAccount bearer token over verified HTTPS when
+// conn uses Radar's own in-cluster ServiceAccount. Reading conn directly
+// avoids clientMu, so a slow kubeconfig refresh cannot stall liveness checks.
+func reachabilityProbeConfig(conn *Connection) (*rest.Config, error) {
+	config := conn.Config()
 	probeConfig, err := endpointProbeConfig(config)
 	if err != nil {
 		return nil, err
 	}
-	if IsInCluster() && config.ExecProvider == nil && config.AuthProvider == nil {
-		probeConfig.BearerToken = config.BearerToken
-		probeConfig.BearerTokenFile = config.BearerTokenFile
+	if conn.ownServiceAccount &&
+		config.ExecProvider == nil &&
+		config.AuthProvider == nil &&
+		!probeConfig.Insecure &&
+		strings.HasPrefix(probeConfig.Host, "https://") {
+		if config.BearerTokenFile != "" {
+			probeConfig.BearerTokenFile = config.BearerTokenFile
+		} else {
+			probeConfig.BearerToken = config.BearerToken
+		}
 	}
 	return probeConfig, nil
 }
@@ -82,7 +94,7 @@ func reachabilityProbeConfig(config *rest.Config) (*rest.Config, error) {
 // state: the admission keeps serving its caches whether or not the server
 // answers, and credential loss stays with the auth pipeline.
 func watchReachability(conn *Connection, id string, done <-chan struct{}, settings reachabilityConfig) {
-	config, err := reachabilityProbeConfig(conn.Config())
+	config, err := reachabilityProbeConfig(conn)
 	if err != nil {
 		return
 	}

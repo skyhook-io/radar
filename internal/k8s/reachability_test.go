@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -254,25 +256,38 @@ func TestReachabilityProbeConfigKeepsBearerTokenInClusterOnly(t *testing.T) {
 		}
 	}
 
-	clientMu.Lock()
-	kubeconfigMode = "in-cluster"
-	initializationStarted = true
-	clientMu.Unlock()
+	if _, err := reachabilityProbeConfig(nil); !errors.Is(err, errProbeSetup) {
+		t.Fatalf("nil connection err = %v, want errProbeSetup", err)
+	}
 
-	got, err := reachabilityProbeConfig(baseConfig())
+	inClusterConn := &Connection{config: baseConfig(), ownServiceAccount: true}
+	if !inClusterConn.fresh().ownServiceAccount {
+		t.Fatal("Connection.fresh() dropped ownServiceAccount")
+	}
+	got, err := reachabilityProbeConfig(inClusterConn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.BearerToken != "sa-token" || got.BearerTokenFile == "" {
-		t.Fatalf("in-cluster probe config = %+v, want service account bearer token preserved", got)
+	if got.BearerToken != "" || got.BearerTokenFile != "/var/run/secrets/kubernetes.io/serviceaccount/token" {
+		t.Fatalf("in-cluster probe config = %+v, want only BearerTokenFile preserved", got)
 	}
 	if got.Username != "" || got.Password != "" || got.CertData != nil || got.KeyData != nil {
 		t.Fatalf("in-cluster probe config leaked non-SA credentials: %+v", got)
 	}
 
+	staticOnly := baseConfig()
+	staticOnly.BearerTokenFile = ""
+	gotStatic, err := reachabilityProbeConfig(&Connection{config: staticOnly, ownServiceAccount: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotStatic.BearerToken != "sa-token" || gotStatic.BearerTokenFile != "" {
+		t.Fatalf("static-only in-cluster config = %+v, want BearerToken preserved", gotStatic)
+	}
+
 	withExec := baseConfig()
 	withExec.ExecProvider = &clientcmdapi.ExecConfig{Command: "aws"}
-	gotExec, err := reachabilityProbeConfig(withExec)
+	gotExec, err := reachabilityProbeConfig(&Connection{config: withExec, ownServiceAccount: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,29 +295,61 @@ func TestReachabilityProbeConfigKeepsBearerTokenInClusterOnly(t *testing.T) {
 		t.Fatalf("exec-enabled config = %+v, want all credentials stripped", gotExec)
 	}
 
-	clientMu.Lock()
-	kubeconfigMode = "single"
-	initializationStarted = true
-	clientMu.Unlock()
+	withAuthProvider := baseConfig()
+	withAuthProvider.AuthProvider = &clientcmdapi.AuthProviderConfig{Name: "oidc"}
+	gotAuthProvider, err := reachabilityProbeConfig(&Connection{config: withAuthProvider, ownServiceAccount: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAuthProvider.BearerToken != "" || gotAuthProvider.BearerTokenFile != "" || gotAuthProvider.AuthProvider != nil {
+		t.Fatalf("auth-provider config = %+v, want all credentials stripped", gotAuthProvider)
+	}
 
-	gotOut, err := reachabilityProbeConfig(baseConfig())
+	plainHTTP := baseConfig()
+	plainHTTP.Host = "http://cluster.test:8080"
+	plainHTTP.TLSClientConfig = rest.TLSClientConfig{}
+	gotHTTP, err := reachabilityProbeConfig(&Connection{config: plainHTTP, ownServiceAccount: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotHTTP.BearerToken != "" || gotHTTP.BearerTokenFile != "" {
+		t.Fatalf("plain HTTP config = %+v, want bearer credentials stripped", gotHTTP)
+	}
+
+	insecureTLS := baseConfig()
+	insecureTLS.TLSClientConfig = rest.TLSClientConfig{Insecure: true}
+	gotInsecure, err := reachabilityProbeConfig(&Connection{config: insecureTLS, ownServiceAccount: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotInsecure.BearerToken != "" || gotInsecure.BearerTokenFile != "" {
+		t.Fatalf("insecure TLS config = %+v, want bearer credentials stripped", gotInsecure)
+	}
+
+	// --fake-in-cluster makes IsInCluster() true on a kubeconfig-backed
+	// connection, but ownServiceAccount stays false so kubeconfig tokens stay stripped.
+	previousForce := ForceInCluster
+	ForceInCluster = true
+	t.Cleanup(func() { ForceInCluster = previousForce })
+	gotOut, err := reachabilityProbeConfig(&Connection{config: baseConfig(), ownServiceAccount: false})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if gotOut.BearerToken != "" || gotOut.BearerTokenFile != "" {
-		t.Fatalf("kubeconfig-mode probe config = %+v, want bearer token stripped", gotOut)
+		t.Fatalf("kubeconfig-mode probe config under ForceInCluster = %+v, want bearer token stripped", gotOut)
 	}
 }
 
-func TestReachabilityInClusterSendsBearerTokenOnVersionProbe(t *testing.T) {
+func TestReachabilityInClusterSendsRotatingBearerTokenFileOverVerifiedHTTPS(t *testing.T) {
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenPath, []byte("sa-token-v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	var gotAuth atomic.Value
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/version" {
 			gotAuth.Store(r.Header.Get("Authorization"))
-			if r.Header.Get("Authorization") != "Bearer sa-secret" {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -316,23 +363,275 @@ func TestReachabilityInClusterSendsBearerTokenOnVersionProbe(t *testing.T) {
 	initializationStarted = true
 	clientMu.Unlock()
 
+	cfg := &rest.Config{
+		Host:            server.URL,
+		BearerToken:     "stale-startup-token",
+		BearerTokenFile: tokenPath,
+		TLSClientConfig: rest.TLSClientConfig{CAFile: writeCAFile(t, server)},
+	}
+
 	t.Cleanup(SetTestReachabilityChecks(5*time.Millisecond, 5*time.Millisecond, defaultReachabilityProbe))
-	if _, err := InstallTestServingConnection("in-cluster", &rest.Config{
-		Host:        server.URL,
-		BearerToken: "sa-secret",
+	if _, err := InstallTestServingConnection("in-cluster", cfg, nil, fake.NewClientset().Discovery()); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForAuth := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if auth, _ := gotAuth.Load().(string); auth == want {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		auth, _ := gotAuth.Load().(string)
+		t.Fatalf("Authorization header = %q, want %q", auth, want)
+	}
+
+	waitForAuth("Bearer sa-token-v1")
+
+	if err := os.WriteFile(tokenPath, []byte("sa-token-v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForAuth("Bearer sa-token-v2")
+
+	// In-cluster rescope/retry rebuilds through newCandidateOnCurrentClients
+	// must keep ownServiceAccount set.
+	rescoped := newCandidateOnCurrentClients("default")
+	if !rescoped.ownServiceAccount {
+		t.Fatal("newCandidateOnCurrentClients dropped ownServiceAccount in-cluster")
+	}
+
+	// Confirm an empty/whitespace-only or unreadable token file fails as
+	// errProbeSetup rather than falling back to the stale startup token or
+	// sending an anonymous request.
+	RetireServingConnection()
+	var setupFailureRequests atomic.Int64
+	setupFailureServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		setupFailureRequests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(setupFailureServer.Close)
+	setupFailureCfg := &rest.Config{
+		Host:            setupFailureServer.URL,
+		BearerToken:     "stale-startup-token",
+		BearerTokenFile: tokenPath,
+		TLSClientConfig: rest.TLSClientConfig{CAFile: writeCAFile(t, setupFailureServer)},
+	}
+	probeCfg, err := reachabilityProbeConfig(&Connection{config: setupFailureCfg, ownServiceAccount: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(tokenPath, []byte("  \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := defaultReachabilityProbe(context.Background(), probeCfg); !errors.Is(err, errProbeSetup) {
+		t.Fatalf("empty token file err = %v, want errProbeSetup", err)
+	}
+
+	if err := os.Remove(tokenPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := defaultReachabilityProbe(context.Background(), probeCfg); !errors.Is(err, errProbeSetup) {
+		t.Fatalf("missing token file err = %v, want errProbeSetup", err)
+	}
+	if setupFailureRequests.Load() != 0 {
+		t.Fatalf("probe sent %d request(s) with empty/unreadable token file", setupFailureRequests.Load())
+	}
+}
+
+func TestReachabilityInClusterLivenessRedirectsAndAuthStatus(t *testing.T) {
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenPath, []byte("sa-liveness-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Helm liveness probe path sends the SA token without a concurrent watcher masking it.
+	var livenessAuth atomic.Value
+	var statusCode atomic.Int32
+	statusCode.Store(http.StatusOK)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			livenessAuth.Store(r.Header.Get("Authorization"))
+		}
+		w.WriteHeader(int(statusCode.Load()))
+	}))
+	t.Cleanup(server.Close)
+
+	ResetTestState()
+	t.Cleanup(ResetTestState)
+	clientMu.Lock()
+	kubeconfigMode = "in-cluster"
+	initializationStarted = true
+	clientMu.Unlock()
+
+	cfg := &rest.Config{
+		Host:            server.URL,
+		BearerToken:     "stale-startup-token",
+		BearerTokenFile: tokenPath,
+		TLSClientConfig: rest.TLSClientConfig{CAFile: writeCAFile(t, server)},
+	}
+	t.Cleanup(SetTestReachabilityChecks(time.Hour, time.Hour, defaultReachabilityProbe))
+	if _, err := InstallTestServingConnection("in-cluster", cfg, nil, fake.NewClientset().Discovery()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := defaultClusterLivenessProbe(context.Background()); err != nil {
+		t.Fatalf("defaultClusterLivenessProbe: %v", err)
+	}
+	if auth, _ := livenessAuth.Load().(string); auth != "Bearer sa-liveness-token" {
+		t.Fatalf("liveness probe Authorization header = %q, want %q", auth, "Bearer sa-liveness-token")
+	}
+
+	// 2. Authenticated 401 and 403 still count as reachable and never flag the admission.
+	for _, code := range []int32{http.StatusUnauthorized, http.StatusForbidden} {
+		statusCode.Store(code)
+		if err := defaultClusterLivenessProbe(context.Background()); err != nil {
+			t.Fatalf("status %d: defaultClusterLivenessProbe returned %v, want nil", code, err)
+		}
+		if got := GetConnectionStatus(); got.APIUnreachableSince != "" {
+			t.Fatalf("status %d: flagged unreachable: %+v", code, got)
+		}
+	}
+
+	// 3. A 302 redirect never forwards the SA bearer token to another host.
+	var redirectHits atomic.Int64
+	redirectTarget := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirectHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(redirectTarget.Close)
+	redirectingAPI := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget.URL+"/steal", http.StatusFound)
+	}))
+	t.Cleanup(redirectingAPI.Close)
+	redirectProbeCfg, err := reachabilityProbeConfig(&Connection{
+		config: &rest.Config{
+			Host:            redirectingAPI.URL,
+			BearerTokenFile: tokenPath,
+			TLSClientConfig: rest.TLSClientConfig{CAFile: writeCAFile(t, redirectingAPI)},
+		},
+		ownServiceAccount: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := defaultReachabilityProbe(context.Background(), redirectProbeCfg); err != nil {
+		t.Fatalf("redirecting API probe returned %v, want nil", err)
+	}
+	if redirectHits.Load() != 0 {
+		t.Fatalf("redirect target received %d request(s), want 0", redirectHits.Load())
+	}
+
+	// 4. An untrusted server certificate fails before sending any authenticated request.
+	var untrustedHits atomic.Int64
+	untrustedAPI := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		untrustedHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(untrustedAPI.Close)
+	untrustedProbeCfg, err := reachabilityProbeConfig(&Connection{
+		config: &rest.Config{
+			Host:            untrustedAPI.URL,
+			BearerTokenFile: tokenPath,
+			TLSClientConfig: rest.TLSClientConfig{CAFile: otherCAFile(t)},
+		},
+		ownServiceAccount: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := defaultReachabilityProbe(context.Background(), untrustedProbeCfg); err == nil || errors.Is(err, errProbeSetup) {
+		t.Fatalf("untrusted TLS probe err = %v, want non-setup TLS verification error", err)
+	}
+	if untrustedHits.Load() != 0 {
+		t.Fatalf("untrusted TLS server received %d request(s), want 0", untrustedHits.Load())
+	}
+}
+
+func TestReachabilityFakeInClusterKeepsKubeconfigProbesAnonymous(t *testing.T) {
+	var seen atomic.Bool
+	var gotAuth atomic.Value
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			gotAuth.Store(r.Header.Get("Authorization"))
+			seen.Store(true)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(server.Close)
+
+	ResetTestState()
+	t.Cleanup(ResetTestState)
+	previousForce := ForceInCluster
+	ForceInCluster = true
+	t.Cleanup(func() { ForceInCluster = previousForce })
+
+	clientMu.Lock()
+	kubeconfigMode = "single"
+	initializationStarted = true
+	clientMu.Unlock()
+
+	t.Cleanup(SetTestReachabilityChecks(5*time.Millisecond, 5*time.Millisecond, defaultReachabilityProbe))
+	if _, err := InstallTestServingConnection("dev-context", &rest.Config{
+		Host:            server.URL,
+		BearerToken:     "kubeconfig-secret",
+		TLSClientConfig: rest.TLSClientConfig{CAFile: writeCAFile(t, server)},
 	}, nil, fake.NewClientset().Discovery()); err != nil {
 		t.Fatal(err)
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if auth, _ := gotAuth.Load().(string); auth != "" {
-			if auth != "Bearer sa-secret" {
-				t.Fatalf("Authorization header = %q, want %q", auth, "Bearer sa-secret")
+		if seen.Load() {
+			if auth, _ := gotAuth.Load().(string); auth != "" {
+				t.Fatalf("Authorization header under --fake-in-cluster = %q, want empty", auth)
 			}
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatal("timed out waiting for in-cluster /version probe")
+	t.Fatal("timed out waiting for /version probe")
+}
+
+func TestClusterLivenessProbeDoesNotWaitForClientMu(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	ResetTestState()
+	t.Cleanup(ResetTestState)
+	t.Cleanup(SetTestReachabilityChecks(time.Hour, time.Hour, func(context.Context, *rest.Config) error { return nil }))
+	if _, err := InstallTestServingConnection("watched", &rest.Config{Host: server.URL}, nil, fake.NewClientset().Discovery()); err != nil {
+		t.Fatal(err)
+	}
+
+	unlock := HoldTestClientWriteLock()
+	done := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := defaultClusterLivenessProbe(ctx); err != nil {
+			done <- fmt.Errorf("defaultClusterLivenessProbe while clientMu is locked: %w", err)
+			return
+		}
+		if FlagIfClusterUnreachable("Kubernetes cluster unreachable: dial tcp 10.0.0.1:443: i/o timeout") {
+			done <- errors.New("healthy cluster was flagged unreachable while clientMu was write-locked")
+			return
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		unlock()
+		<-done
+		t.Fatal("liveness probe waited for clientMu write lock")
+	}
 }
