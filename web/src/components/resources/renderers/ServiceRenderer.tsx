@@ -1,8 +1,9 @@
 import { useMemo, useState, useCallback } from 'react'
 import { ServiceRenderer as BaseServiceRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/ServiceRenderer'
+import { getMetalLBServicePools } from '@skyhook-io/k8s-ui/components/resources/resource-utils-metallb'
 import { PortForwardInlineButton } from '../../portforward/PortForwardButton'
 import { CurlButton, CurlPanel, isHttpishPort, defaultScheme, defaultPathForPort } from '../../curl/ServiceCurlButton'
-import { useResources, useServiceEndpointSlices } from '../../../api/client'
+import { useResources, useServiceEndpointSlices, useServiceMetalLBAnnouncements } from '../../../api/client'
 import { isRadarFeatureUnsupported } from '../../../api/radarFeatures'
 import { useNamespacedCapabilities } from '../../../contexts/CapabilitiesContext'
 import type { ResourceRef } from '../../../types'
@@ -46,6 +47,9 @@ export function ServiceRenderer({ data, onCopy, copied, onNavigate }: ServiceRen
     () => (namespaceSlices || []).filter((slice: any) => slice.metadata?.labels?.['kubernetes.io/service-name'] === serviceName),
     [namespaceSlices, serviceName]
   )
+  const fromMetalLB = Boolean(spec.type === 'LoadBalancer' && getMetalLBServicePools(data).assigned)
+  const announcements = useServiceMetalLBAnnouncements(namespace, serviceName, fromMetalLB)
+  const showAnnouncements = fromMetalLB && !isRadarFeatureUnsupported(announcements.error, 'metalLBAnnouncements')
 
   return (
     <BaseServiceRenderer
@@ -57,6 +61,7 @@ export function ServiceRenderer({ data, onCopy, copied, onNavigate }: ServiceRen
       endpointSlicesEnabled={!legacy && canListEndpointSlices}
       endpointSlicesError={(legacy ? namespaceSlicesError : serviceSlices.error)?.message}
       endpointSlicesTruncated={!legacy && serviceSlices.data?.truncated}
+      metalLBAnnouncements={showAnnouncements ? { data: announcements.data, loading: announcements.isLoading, error: announcements.error?.message } : undefined}
       onNavigate={onNavigate}
       renderPortAction={({ port, name, appProtocol, protocol }) => (
         <>

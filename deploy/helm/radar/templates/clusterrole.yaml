@@ -562,11 +562,11 @@ rules:
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.metallb }}
-  # The kinds Radar curates and the controller's ConfigurationState reports.
-  # BGPPeers are granted with Secrets, below. BFD profiles, communities and
-  # the per-Service announcement statuses are not read.
+  # The kinds Radar curates, the controller's ConfigurationState reports and
+  # the per-Service announcement statuses. BGPPeers are granted with Secrets,
+  # below. BFD profiles and communities are not read.
   - apiGroups: ["metallb.io"]
-    resources: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates"]
+    resources: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates", "servicel2statuses", "servicebgpstatuses"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.multus }}
