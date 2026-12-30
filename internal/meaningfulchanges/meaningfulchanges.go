@@ -3,6 +3,7 @@ package meaningfulchanges
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -832,9 +833,20 @@ func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, ki
 	return append(events, owned...), saturated, nil
 }
 
+var podImagePath = regexp.MustCompile(`^spec\.(containers|initContainers)\[[a-z0-9-]+\]\.image$`)
+
 func ownedBuiltinChange(e timeline.TimelineEvent) bool {
 	if e.Owner == nil || isRBACKind(e.Kind) {
 		return false
+	}
+	// A controller normally replaces its Pods. A recorded in-place image
+	// edit on one Pod can differ from its controller template.
+	if e.Kind == "Pod" && e.APIVersion == "v1" && e.EventType == timeline.EventTypeUpdate && e.Diff != nil {
+		for _, field := range e.Diff.Fields {
+			if podImagePath.MatchString(field.Path) {
+				return true
+			}
+		}
 	}
 	expected, tracked := trackedKindGroups[e.Kind]
 	group, _, err := resourceid.ParseAPIVersion(e.APIVersion)

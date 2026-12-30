@@ -2205,10 +2205,16 @@ owned Deployments, StatefulSets, DaemonSets, CronJobs, Services, Ingresses,
 NetworkPolicies, HPAs, PodDisruptionBudgets, ResourceQuotas, LimitRanges
 and ConfigMaps. Ownership doesn't establish who made a change.
 
+For a controller-owned Pod, the same three filters show in-place edits
+to regular and init container images. Radar compares the Pod spec only
+when the UID stays the same. An edit can differ from the controller
+template and does not establish that the new image ran. Pod replacements
+and status-only updates do not qualify.
+
 This applies to records with a matching API group. Check each row's
 `apiVersion` when a custom kind shares a name with a built-in. The lookup
 can span multiple incarnations of the object. Status-only and running-code
-updates on owned built-ins stay out, as do owned Pods, ReplicaSets, Jobs,
+updates on owned built-ins stay out, as do owned ReplicaSets, Jobs,
 Endpoints, Secrets and RBAC objects. The additional rows appear only in
 `get_changes`, outside the automatic history in resource and issue reports.
 Frequent updates can still crowd out older edits. Check `narrowHint`
