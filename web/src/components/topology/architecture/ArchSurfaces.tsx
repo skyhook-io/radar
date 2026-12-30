@@ -150,7 +150,7 @@ export function ArchitectureGraphSurface({
   )
 
   const { fitView, fitBounds, getViewport, setViewport } = useReactFlow()
-  useToastRightInset()
+  useToastRightInset(useStore((s) => s.domNode))
   const containerRef = useRef<HTMLDivElement>(null)
   // Cache container dimensions via ResizeObserver so 60fps onMove pan/zoom never triggers
   // a forced synchronous layout reflow (style write -> getBoundingClientRect read).

@@ -192,13 +192,32 @@ export const TOAST_BOTTOM_INSET_VAR = '--toast-bottom-inset'
 const TOAST_RIGHT_INSET_VAR = '--toast-right-inset'
 const TOAST_RIGHT = `var(${TOAST_RIGHT_INSET_VAR}, 16px)`
 
-/** For a view with graph controls at the bottom right: 56px clears React Flow's 15px margin and 28px buttons. */
-export function useToastRightInset() {
+// Clears React Flow's 15px margin and 28px buttons.
+const GRAPH_CONTROLS_WIDTH = 56
+const TOAST_MIN_WIDTH = 320
+
+/** Keeps toasts left of the controls in a graph's bottom-right corner, also when a
+ *  docked panel moves the graph. A window too narrow for that keeps the default place. */
+export function useToastRightInset(graph: HTMLElement | null) {
   useEffect(() => {
+    if (!graph) return
     const { style } = document.documentElement
-    style.setProperty(TOAST_RIGHT_INSET_VAR, '56px')
-    return () => { style.removeProperty(TOAST_RIGHT_INSET_VAR) }
-  }, [])
+    const place = () => {
+      const { right } = graph.getBoundingClientRect()
+      const inset = Math.max(0, Math.round(window.innerWidth - right)) + GRAPH_CONTROLS_WIDTH
+      if (window.innerWidth - inset - 16 < TOAST_MIN_WIDTH) style.removeProperty(TOAST_RIGHT_INSET_VAR)
+      else style.setProperty(TOAST_RIGHT_INSET_VAR, `${inset}px`)
+    }
+    place()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
+    observer?.observe(graph)
+    window.addEventListener('resize', place)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', place)
+      style.removeProperty(TOAST_RIGHT_INSET_VAR)
+    }
+  }, [graph])
 }
 
 function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string, shown: number) => void }) {
