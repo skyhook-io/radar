@@ -330,6 +330,16 @@ export function objectReferenceToResourceRef(ref: {
   return { kind: ref.kind, group, namespace: namespaced === false ? '' : ref.namespace!, name: ref.name }
 }
 
+/** The nearest group serving `kind`, from `group` up through its parent domains
+ *  (s3.aws.upbound.io, then aws.upbound.io). Undefined when discovery has none. */
+export function nearestServedGroup(kind: string, group: string): string | undefined {
+  const kindLower = kind.toLowerCase()
+  for (let g = group; g; g = g.includes('.') ? g.slice(g.indexOf('.') + 1) : '') {
+    if (discoveredGroupKindToPlural?.[`${g}/${kindLower}`]) return g
+  }
+  return undefined
+}
+
 /** The owner of a timeline event in `namespace`. Older stored rows and Radar
  *  versions omit its apiVersion; those keep the kind and name with no group. */
 export function timelineOwnerRef(owner: OwnerInfo, namespace: string): ResourceRef {
