@@ -1,0 +1,882 @@
+{
+ "limit": 8,
+ "dispositions": [
+  {
+   "name": "running workflow",
+   "node": {
+    "kind": "Workflow",
+    "name": "a",
+    "status": "unknown",
+    "data": {
+     "phase": "Running"
+    }
+   },
+   "want": "active"
+  },
+  {
+   "name": "pending workflow",
+   "node": {
+    "kind": "Workflow",
+    "name": "a",
+    "status": "unknown",
+    "data": {
+     "phase": "Pending"
+    }
+   },
+   "want": "active"
+  },
+  {
+   "name": "failed workflow",
+   "node": {
+    "kind": "Workflow",
+    "name": "a",
+    "status": "unhealthy",
+    "data": {
+     "phase": "Failed"
+    }
+   },
+   "want": "failed"
+  },
+  {
+   "name": "errored workflow",
+   "node": {
+    "kind": "Workflow",
+    "name": "a",
+    "status": "unhealthy",
+    "data": {
+     "phase": "Error"
+    }
+   },
+   "want": "failed"
+  },
+  {
+   "name": "succeeded workflow",
+   "node": {
+    "kind": "Workflow",
+    "name": "a",
+    "status": "healthy",
+    "data": {
+     "phase": "Succeeded"
+    }
+   },
+   "want": "succeeded"
+  },
+  {
+   "name": "running wins over an unhealthy status",
+   "node": {
+    "kind": "Workflow",
+    "name": "a",
+    "status": "unhealthy",
+    "data": {
+     "phase": "Running"
+    }
+   },
+   "want": "active"
+  },
+  {
+   "name": "workflow with no phase yet",
+   "node": {
+    "kind": "Workflow",
+    "name": "a",
+    "status": "unknown",
+    "data": {}
+   },
+   "want": "other"
+  },
+  {
+   "name": "job with active pods",
+   "node": {
+    "kind": "Job",
+    "name": "a",
+    "status": "healthy",
+    "data": {
+     "active": 1,
+     "succeeded": 0,
+     "startTime": "2026-03-01T01:00:00Z"
+    }
+   },
+   "want": "active"
+  },
+  {
+   "name": "active pods win over an unhealthy status",
+   "node": {
+    "kind": "Job",
+    "name": "a",
+    "status": "unhealthy",
+    "data": {
+     "active": 2,
+     "succeeded": 0,
+     "startTime": "2026-03-01T01:00:00Z"
+    }
+   },
+   "want": "active"
+  },
+  {
+   "name": "failed job",
+   "node": {
+    "kind": "Job",
+    "name": "a",
+    "status": "unhealthy",
+    "data": {
+     "active": 0,
+     "succeeded": 0,
+     "startTime": "2026-03-01T01:00:00Z"
+    }
+   },
+   "want": "failed"
+  },
+  {
+   "name": "completed job",
+   "node": {
+    "kind": "Job",
+    "name": "a",
+    "status": "healthy",
+    "data": {
+     "active": 0,
+     "succeeded": 1,
+     "startTime": "2026-03-01T01:00:00Z",
+     "completionTime": "2026-03-01T02:00:00Z"
+    }
+   },
+   "want": "succeeded"
+  },
+  {
+   "name": "job with a succeeded pod and a degraded status",
+   "node": {
+    "kind": "Job",
+    "name": "a",
+    "status": "degraded",
+    "data": {
+     "active": 0,
+     "succeeded": 1,
+     "startTime": "2026-03-01T01:00:00Z"
+    }
+   },
+   "want": "succeeded"
+  },
+  {
+   "name": "job that has not started",
+   "node": {
+    "kind": "Job",
+    "name": "a",
+    "status": "unknown",
+    "data": {
+     "active": 0,
+     "succeeded": 0
+    }
+   },
+   "want": "active"
+  },
+  {
+   "name": "finished job with nothing succeeded",
+   "node": {
+    "kind": "Job",
+    "name": "a",
+    "status": "neutral",
+    "data": {
+     "active": 0,
+     "succeeded": 0,
+     "startTime": "2026-03-01T01:00:00Z",
+     "completionTime": "2026-03-01T02:00:00Z"
+    }
+   },
+   "want": "other"
+  }
+ ],
+ "representatives": [
+  {
+   "name": "one of each",
+   "runs": [
+    {
+     "kind": "Workflow",
+     "name": "ok",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T01:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "bad",
+     "status": "unhealthy",
+     "data": {
+      "phase": "Failed",
+      "startedAt": "2026-03-01T02:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "now",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T03:00:00Z"
+     }
+    }
+   ],
+   "want": [
+    "now",
+    "bad",
+    "ok"
+   ]
+  },
+  {
+   "name": "many finished runs keep the latest failed and the latest succeeded",
+   "runs": [
+    {
+     "kind": "Workflow",
+     "name": "run-00",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T00:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-01",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T01:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-02",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T02:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-03",
+     "status": "unhealthy",
+     "data": {
+      "phase": "Failed",
+      "startedAt": "2026-03-01T03:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-04",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T04:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-05",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T05:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-06",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T06:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-07",
+     "status": "unhealthy",
+     "data": {
+      "phase": "Failed",
+      "startedAt": "2026-03-01T07:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-08",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T08:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-09",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T09:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-10",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T10:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-11",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T11:00:00Z"
+     }
+    }
+   ],
+   "want": [
+    "run-07",
+    "run-11"
+   ]
+  },
+  {
+   "name": "eight active runs are all kept",
+   "runs": [
+    {
+     "kind": "Workflow",
+     "name": "live-0",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T00:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-1",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T01:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-2",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T02:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-3",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T03:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-4",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T04:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-5",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T05:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-6",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T06:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-7",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T07:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "old",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T00:30:00Z"
+     }
+    }
+   ],
+   "want": [
+    "live-7",
+    "live-6",
+    "live-5",
+    "live-4",
+    "live-3",
+    "live-2",
+    "live-1",
+    "live-0",
+    "old"
+   ]
+  },
+  {
+   "name": "more than eight active runs keep the seven newest and the oldest",
+   "runs": [
+    {
+     "kind": "Workflow",
+     "name": "live-00",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T00:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-01",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T01:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-02",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T02:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-03",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T03:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-04",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T04:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-05",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T05:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-06",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T06:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-07",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T07:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-08",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T08:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-09",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T09:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "live-10",
+     "status": "unknown",
+     "data": {
+      "phase": "Running",
+      "startedAt": "2026-03-01T10:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "bad",
+     "status": "unhealthy",
+     "data": {
+      "phase": "Failed",
+      "startedAt": "2026-03-01T20:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "ok",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T21:00:00Z"
+     }
+    }
+   ],
+   "want": [
+    "live-10",
+    "live-09",
+    "live-08",
+    "live-07",
+    "live-06",
+    "live-05",
+    "live-04",
+    "live-00",
+    "bad",
+    "ok"
+   ]
+  },
+  {
+   "name": "no failed run",
+   "runs": [
+    {
+     "kind": "Workflow",
+     "name": "run-0",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T00:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-1",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T01:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-2",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T02:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-3",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T03:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-4",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T04:00:00Z"
+     }
+    }
+   ],
+   "want": [
+    "run-4"
+   ]
+  },
+  {
+   "name": "no succeeded run",
+   "runs": [
+    {
+     "kind": "Workflow",
+     "name": "run-0",
+     "status": "unhealthy",
+     "data": {
+      "phase": "Failed",
+      "startedAt": "2026-03-01T00:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-1",
+     "status": "unhealthy",
+     "data": {
+      "phase": "Failed",
+      "startedAt": "2026-03-01T01:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-2",
+     "status": "unhealthy",
+     "data": {
+      "phase": "Failed",
+      "startedAt": "2026-03-01T02:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-3",
+     "status": "unhealthy",
+     "data": {
+      "phase": "Failed",
+      "startedAt": "2026-03-01T03:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-4",
+     "status": "unhealthy",
+     "data": {
+      "phase": "Failed",
+      "startedAt": "2026-03-01T04:00:00Z"
+     }
+    }
+   ],
+   "want": [
+    "run-4"
+   ]
+  },
+  {
+   "name": "only runs in no known state keep the newest",
+   "runs": [
+    {
+     "kind": "Workflow",
+     "name": "run-0",
+     "status": "unknown",
+     "data": {
+      "startedAt": "2026-03-01T00:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-1",
+     "status": "unknown",
+     "data": {
+      "startedAt": "2026-03-01T01:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-2",
+     "status": "unknown",
+     "data": {
+      "startedAt": "2026-03-01T02:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-3",
+     "status": "unknown",
+     "data": {
+      "startedAt": "2026-03-01T03:00:00Z"
+     }
+    }
+   ],
+   "want": [
+    "run-3"
+   ]
+  },
+  {
+   "name": "equal times fall back to the later name",
+   "runs": [
+    {
+     "kind": "Workflow",
+     "name": "run-a",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T05:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "run-b",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T05:00:00Z"
+     }
+    }
+   ],
+   "want": [
+    "run-b"
+   ]
+  },
+  {
+   "name": "a run with no time is the oldest",
+   "runs": [
+    {
+     "kind": "Workflow",
+     "name": "untimed",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "timed",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T01:00:00Z"
+     }
+    }
+   ],
+   "want": [
+    "timed"
+   ]
+  },
+  {
+   "name": "jobs read their start time",
+   "runs": [
+    {
+     "kind": "Job",
+     "name": "job-0",
+     "status": "healthy",
+     "data": {
+      "active": 0,
+      "succeeded": 1,
+      "startTime": "2026-03-01T00:00:00Z",
+      "completionTime": "2026-03-01T00:05:00Z"
+     }
+    },
+    {
+     "kind": "Job",
+     "name": "job-1",
+     "status": "healthy",
+     "data": {
+      "active": 0,
+      "succeeded": 1,
+      "startTime": "2026-03-01T01:00:00Z",
+      "completionTime": "2026-03-01T01:05:00Z"
+     }
+    },
+    {
+     "kind": "Job",
+     "name": "job-2",
+     "status": "unhealthy",
+     "data": {
+      "active": 0,
+      "succeeded": 0,
+      "startTime": "2026-03-01T02:00:00Z",
+      "completionTime": "2026-03-01T02:05:00Z"
+     }
+    },
+    {
+     "kind": "Job",
+     "name": "job-3",
+     "status": "healthy",
+     "data": {
+      "active": 0,
+      "succeeded": 1,
+      "startTime": "2026-03-01T03:00:00Z",
+      "completionTime": "2026-03-01T03:05:00Z"
+     }
+    },
+    {
+     "kind": "Job",
+     "name": "job-4",
+     "status": "healthy",
+     "data": {
+      "active": 0,
+      "succeeded": 1,
+      "startTime": "2026-03-01T04:00:00Z",
+      "completionTime": "2026-03-01T04:05:00Z"
+     }
+    },
+    {
+     "kind": "Job",
+     "name": "job-5",
+     "status": "healthy",
+     "data": {
+      "active": 0,
+      "succeeded": 1,
+      "startTime": "2026-03-01T05:00:00Z",
+      "completionTime": "2026-03-01T05:05:00Z"
+     }
+    },
+    {
+     "kind": "Job",
+     "name": "job-live",
+     "status": "healthy",
+     "data": {
+      "active": 1,
+      "succeeded": 0,
+      "startTime": "2026-03-01T09:00:00Z"
+     }
+    }
+   ],
+   "want": [
+    "job-live",
+    "job-2",
+    "job-5"
+   ]
+  },
+  {
+   "name": "the finish time stands in for a missing start",
+   "runs": [
+    {
+     "kind": "Workflow",
+     "name": "early",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "startedAt": "2026-03-01T01:00:00Z"
+     }
+    },
+    {
+     "kind": "Workflow",
+     "name": "late",
+     "status": "healthy",
+     "data": {
+      "phase": "Succeeded",
+      "finishedAt": "2026-03-01T03:00:00Z"
+     }
+    }
+   ],
+   "want": [
+    "late"
+   ]
+  }
+ ]
+}

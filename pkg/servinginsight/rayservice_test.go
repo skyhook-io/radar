@@ -216,3 +216,38 @@ func TestDeclaredUpgradeStrategyDoesNotInferDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestRayServiceProjectionLeavesInputUnchanged(t *testing.T) {
+	obj := fixture(t)
+	before := obj.DeepCopy()
+	got := ForResource(obj).RayService
+	got.Active.Applications[0].Status = "changed"
+	*got.Active.TargetCapacityPercent = 0
+	if !reflect.DeepEqual(obj.Object, before.Object) {
+		t.Fatal("serving summary modified the source RayService")
+	}
+}
+
+func BenchmarkRayServiceApplications(b *testing.B) {
+	for _, count := range []int{1, 100, 1000} {
+		b.Run(fmt.Sprintf("apps-%d", count), func(b *testing.B) {
+			obj := newRayService()
+			apps := make(map[string]any, count)
+			for i := 0; i < count; i++ {
+				apps[fmt.Sprintf("app-%04d", i)] = map[string]any{
+					"status": "RUNNING",
+					"serveDeploymentStatuses": map[string]any{
+						"model": map[string]any{"status": "HEALTHY"},
+					},
+				}
+			}
+			obj.Object["status"] = map[string]any{
+				"activeServiceStatus": map[string]any{"rayClusterName": "active", "applicationStatuses": apps},
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				ForResource(obj)
+			}
+		})
+	}
+}

@@ -1,6 +1,7 @@
-import { Server, HardDrive, Globe, Activity, ExternalLink, Gauge } from 'lucide-react'
+import { Server, HardDrive, Globe, Activity, ExternalLink, Gauge, AlertTriangle } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner } from '../../ui/drawer-components'
+import { Disclosure } from '../../ui/Disclosure'
 import { Badge } from '../../ui/Badge'
 import { CertaintyGlyph, type Certainty } from '../../facts/certainty'
 import { MetricsChart } from '../../ui/MetricsChart'
@@ -24,12 +25,12 @@ import {
 } from '../../../utils/extended-resources'
 import { getNodeLifecycle } from '../../../utils/node-lifecycle'
 import { pluralize } from '../../../utils/pluralize'
-import { primaryCoverageGapCode } from '../../../utils/resource-coverage'
+import { describeNodePodCoverage, formatExactRequestPercent } from '../../../utils/node-requests'
 import type { DrainPlan } from '../../shared/DrainPlanDialog'
 import type { MetricsDataPoint, NodeAllocatedResources } from '../../../types/core'
 import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
-import type { ResourceReadCoverage } from '../../../types/resource-coverage'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
+import { NoneVisible } from '../node-metric-cells'
 import { NodeGPUTelemetryStrip, type GPUTelemetryInput, type NodeGPUAdvisoryInput } from '../GPUTelemetryStrip'
 
 function trimTrailingPeriods(value: string): string {
@@ -55,6 +56,8 @@ interface NodeRendererProps {
   allocatedError?: string
   allocatedUnsupported?: boolean
   allocatedUpgrade?: RadarUpgradeRequirement
+  /** Show summed Pod limits under requests; leave off for a Radar that doesn't report them. */
+  showLimits?: boolean
   removalPlan?: DrainPlan
   removalPlanLoading?: boolean
   removalPlanError?: string
@@ -91,77 +94,6 @@ function formatMemory(value: string | undefined): string {
 // Format storage values the same way as memory
 function formatStorage(value: string | undefined): string {
   return formatMemory(value)
-}
-
-function hiddenNamespaceCountForCode(coverage: ResourceReadCoverage, code: string | undefined): number | undefined {
-  if (!code) return undefined
-  let count = 0
-  let hasKnown = false
-  for (const gap of coverage.gaps) {
-    if (gap.code !== code) continue
-    if (gap.namespaces && !gap.namespaces.extent && gap.namespaces.count !== undefined && gap.namespaces.count > 0) {
-      count += gap.namespaces.count
-      hasKnown = true
-    }
-  }
-  return hasKnown ? count : undefined
-}
-
-function describeNodePodCoverage(
-  certainty: Certainty,
-  coverage: ResourceReadCoverage,
-  upToMore?: number,
-): string {
-  const gapCode = primaryCoverageGapCode(coverage)
-  if (certainty === 'unknown') {
-    switch (gapCode) {
-      case 'user_forbidden':
-      case 'user_no_namespace_access':
-        return 'Pods could not be read — your permissions exclude listing pods on this cluster.'
-      case 'user_namespace_not_visible':
-        return "Pods could not be read — no namespaces are visible to you on this cluster."
-      case 'outside_namespace_pin':
-        return 'Pods could not be read — Radar is pinned to another namespace with --namespace-scope.'
-      case 'user_permission_check_failed':
-        return 'Pods could not be read — pod permissions could not be verified.'
-      case 'radar_forbidden':
-      case 'radar_kind_not_collected':
-      case 'radar_namespace_not_collected':
-        return "Pods could not be read — Radar's collector cannot list pods on this cluster."
-      case 'radar_credentials_rejected':
-        return "Pods could not be read — Kubernetes rejected Radar's credentials for pods."
-      case 'kind_sync_pending':
-      case 'kind_sync_timed_out':
-        return 'Pods are still loading on this cluster.'
-      default:
-        return 'Pods could not be read on this cluster.'
-    }
-  }
-
-  const tail = upToMore !== undefined && upToMore > 0
-    ? `; up to ${upToMore} more within allocatable`
-    : ''
-  const missingCount = hiddenNamespaceCountForCode(coverage, gapCode)
-
-  if (coverage.narrowedBy?.includes('namespace_pin')) {
-    return `Radar is pinned with --namespace-scope; pods in other namespaces are excluded${tail}.`
-  }
-  if (missingCount !== undefined) {
-    if (gapCode === 'user_forbidden' || gapCode === 'user_namespace_not_visible') {
-      return `Pods in ${pluralize(missingCount, 'namespace')} aren't visible to you${tail}.`
-    }
-    if (gapCode === 'kind_sync_pending' || gapCode === 'kind_sync_timed_out') {
-      return `Pods in ${pluralize(missingCount, 'namespace')} are still loading${tail}.`
-    }
-    return `Pods in ${pluralize(missingCount, 'namespace')} could not be read${tail}.`
-  }
-  if (coverage.narrowedBy?.includes('user_access') || gapCode === 'user_forbidden' || gapCode === 'user_namespace_not_visible') {
-    return `Pods in other namespaces aren't visible to you${tail}.`
-  }
-  if (coverage.narrowedBy?.includes('namespace_collection') || gapCode === 'radar_namespace_not_collected') {
-    return `Radar collects pods only in a subset of namespaces${tail}.`
-  }
-  return `Pods in some namespaces could not be read${tail}.`
 }
 
 function upgradeNoteText(upgrade?: RadarUpgradeRequirement): string {
@@ -318,20 +250,6 @@ function formatLowerBoundMemory(raw: string): string {
   return `${Math.floor(bytes)} B`
 }
 
-// Preserve the 0% and 100% scheduling boundaries so rounding never hides a
-// small positive request as "0%" (or rounds <1% up to "1%") or conflates
-// under-allocatable (<100%) and overcommitted (>100%) totals with an exact 100% fit.
-function formatExactRequestPercent(reqVal: number, allocVal: number): string | null {
-  if (!(allocVal > 0 && Number.isFinite(reqVal) && reqVal >= 0)) return null
-  if (reqVal === 0) return '0%'
-  const pct = (reqVal / allocVal) * 100
-  if (pct < 1) return '<1%'
-  const rounded = Math.round(pct)
-  if (reqVal < allocVal && rounded >= 100) return '<100%'
-  if (reqVal > allocVal && rounded <= 100) return '>100%'
-  return `${rounded}%`
-}
-
 function NodeInUseLabel({ hasAllocatable }: { hasAllocatable: boolean }) {
   const tip = hasAllocatable
     ? 'Live whole-node usage from metrics-server vs. allocatable (includes system daemons).'
@@ -443,13 +361,9 @@ function NodePodsCapacityCard({
     const podsNum = rawPods !== undefined ? parseQuantityToNumber(rawPods) : 0
     const coverageDetail = describeNodePodCoverage(allocated.certainty, allocated.podCoverage)
     if (!Number.isFinite(podsNum) || podsNum <= 0) {
-      const zeroBoundTitle = `Pods scheduled: none observed in scope. ${coverageDetail}`
       body = (
         <div>
-          <div className="inline-flex items-center gap-1 text-sm font-semibold text-theme-text-secondary tabular-nums">
-            <CertaintyGlyph certainty="lower_bound" title={zeroBoundTitle} />
-            <span>None in scope</span>
-          </div>
+          <NoneVisible of="Pods scheduled" note={coverageDetail} />
           <div className="text-[11px] text-theme-text-tertiary">{podsAllocFmt} alloc</div>
         </div>
       )
@@ -568,15 +482,7 @@ function NodeCapacityRequestedRow({
     const rawRequested = allocated.requests[resourceKey] ?? '0'
     const reqVal = parseValue(rawRequested)
     if (!Number.isFinite(reqVal) || reqVal <= 0) {
-      const zeroBoundTitle = coverageDetail
-        ? `${resourceLabel} requested: none observed in scope. ${coverageDetail}`
-        : `${resourceLabel} requested: none observed in scope.`
-      valueNode = (
-        <span className="inline-flex items-center gap-1 text-theme-text-secondary">
-          <CertaintyGlyph certainty="lower_bound" title={zeroBoundTitle} />
-          <span>None in scope</span>
-        </span>
-      )
+      valueNode = <NoneVisible of={`${resourceLabel} requested`} note={coverageDetail} />
     } else {
       const lowerFmt = formatLowerBound(rawRequested)
       const lowerBoundTitle = coverageDetail
@@ -620,6 +526,110 @@ function NodeCapacityRequestedRow({
     <div className="pt-1.5 border-t border-theme-border-subtle flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
       <span className="text-theme-text-tertiary">Requested</span>
       {valueNode}
+    </div>
+  )
+}
+
+const LIMITS_TIP = 'Summed Pod limits. Limits can exceed allocatable; they are not enforced per node.'
+
+function NodeCapacityLimitsRow({
+  allocated,
+  allocatedLoading,
+  allocatedUnavailable,
+  allocatedError,
+  resourceKey,
+  allocValue,
+  parseValue,
+  formatValue,
+  formatLowerBound,
+}: {
+  allocated?: NodeAllocatedResources
+  allocatedLoading?: boolean
+  allocatedUnavailable?: boolean
+  allocatedError?: string
+  resourceKey: 'cpu' | 'memory'
+  allocValue: number
+  parseValue: (value: string) => number
+  formatValue: (value: string) => string
+  formatLowerBound: (value: string) => string
+}) {
+  if (!allocated && !allocatedUnavailable && !allocatedLoading) return null
+  // A payload with requests but no limits comes from a Radar that doesn't sum them.
+  if (allocated && allocated.certainty !== 'unknown' && !allocated.limits) return null
+
+  const resourceLabel = resourceKey === 'cpu' ? 'CPU' : 'Memory'
+  const coverageDetail = allocated && allocated.certainty !== 'exact'
+    ? describeNodePodCoverage(allocated.certainty, allocated.podCoverage)
+    : undefined
+  const unlimited = allocated?.certainty === 'exact' || allocated?.certainty === 'lower_bound'
+    ? allocated.unlimitedPods?.[resourceKey] ?? 0
+    : 0
+  const caption = unlimited > 0
+    ? `${allocated?.certainty === 'lower_bound' ? 'At least ' : ''}${pluralize(unlimited, 'Pod')} ${unlimited === 1 ? 'has' : 'have'} no limit`
+    : undefined
+
+  let valueNode: React.ReactNode
+  if (allocatedLoading && !allocated && !allocatedUnavailable) {
+    valueNode = (
+      <span className="font-mono font-medium text-theme-text-tertiary tabular-nums">
+        <span aria-hidden="true">–</span>
+        <span className="sr-only">{resourceLabel} limits: loading</span>
+      </span>
+    )
+  } else if (allocatedUnavailable || !allocated || allocated.certainty === 'unknown') {
+    const unavailableTitle = allocatedUnavailable
+      ? (allocatedError ? `Pod limits unavailable: ${allocatedError}` : 'Pod limits unavailable — failed to load scheduled Pods.')
+      : coverageDetail
+    valueNode = (
+      <span className="inline-flex items-center gap-1 text-theme-text-secondary">
+        <CertaintyGlyph certainty="unknown" title={unavailableTitle} />
+        <span>Unavailable</span>
+      </span>
+    )
+  } else {
+    const rawLimits = allocated.limits?.[resourceKey] ?? '0'
+    const limVal = parseValue(rawLimits)
+    if (allocated.certainty === 'lower_bound') {
+      if (!Number.isFinite(limVal) || limVal <= 0) {
+        valueNode = <NoneVisible of={`${resourceLabel} limits`} note={coverageDetail} />
+      } else {
+        const lowerFmt = formatLowerBound(rawLimits)
+        valueNode = (
+          <span className="inline-flex items-center gap-1 font-mono font-medium text-theme-text-primary tabular-nums">
+            <CertaintyGlyph certainty="lower_bound" title={`${resourceLabel} limits: at least ${lowerFmt}. ${LIMITS_TIP}${coverageDetail ? ` ${coverageDetail}` : ''}`} />
+            <span>{lowerFmt}</span>
+          </span>
+        )
+      }
+    } else {
+      const limFmt = formatValue(rawLimits)
+      const limPct = formatExactRequestPercent(limVal, allocValue)
+      const tip = `${LIMITS_TIP}${limPct !== null ? ` ${limPct} of allocatable.` : ''}`
+      valueNode = (
+        <WithTooltip tip={tip}>
+          <span
+            tabIndex={0}
+            role="note"
+            aria-label={`${resourceLabel} limits: ${limFmt} (${tip})`}
+            className="cursor-help rounded font-mono font-medium text-theme-text-primary tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500"
+          >
+            {limFmt}
+            {limPct !== null && (
+              <span className="font-normal text-theme-text-tertiary"> ({limPct})</span>
+            )}
+          </span>
+        </WithTooltip>
+      )
+    }
+  }
+
+  return (
+    <div className="text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+        <span className="text-theme-text-tertiary">Limits</span>
+        {valueNode}
+      </div>
+      {caption && <div className="text-right text-theme-text-tertiary">{caption}</div>}
     </div>
   )
 }
@@ -814,6 +824,7 @@ export function NodeRenderer({
   allocatedError,
   allocatedUnsupported,
   allocatedUpgrade,
+  showLimits,
   removalPlan,
   removalPlanLoading,
   removalPlanError,
@@ -836,6 +847,7 @@ export function NodeRenderer({
   const problems = getNodeProblems(data, lifecycle)
   const hasProblems = problems.length > 0
   const isCordoned = !!spec.unschedulable
+  const activeRemoval = lifecycle.removing && !lifecycle.pending
   const nodeConditions: any[] = status.conditions || []
   const drainInProgressCond = nodeConditions.find((c: any) => c.type === 'DrainInProgress' && c.status === 'True')
   const drainedCond = nodeConditions.find((c: any) => c.type === 'Drained' && c.status === 'True')
@@ -908,13 +920,23 @@ export function NodeRenderer({
         <AlertBanner variant={lifecycle.level === 'unhealthy' ? 'error' : 'warning'} title="Issues Detected" items={problems} />
       )}
 
-      {lifecycle.removing ? (
+      {lifecycle.pending && (
+        <AlertBanner
+          variant={lifecycle.level === 'unhealthy' ? 'error' : 'warning'}
+          title={lifecycle.label}
+          message={lifecycle.pending === 'replacement'
+            ? 'Marked for SageMaker HyperPod replacement (runs only when automatic node recovery is enabled). Replacement destroys its local volumes and may not evict pods first—drain the node to stop workloads cleanly.'
+            : 'Marked for a SageMaker HyperPod reboot (runs only when automatic node recovery is enabled). The node comes back afterwards, but running pods will be interrupted.'}
+        />
+      )}
+
+      {activeRemoval ? (
         <AlertBanner
           variant={lifecycle.level === 'unhealthy' ? 'error' : lifecycle.level === 'degraded' ? 'warning' : 'info'}
           title={lifecycle.delayed ? `${lifecycle.label} — taking longer than expected` : lifecycle.label}
           message={lifecycle.delayed
-            ? 'Check remaining pods, disruption budgets and controller events. Do not uncordon during removal.'
-            : 'This node is marked for removal. New pods are kept off it while the controller prepares or completes removal.'}
+            ? 'Check remaining pods, disruption budgets, and controller events. Do not uncordon during removal.'
+            : 'This node is being removed.'}
         >
           <div className="mt-2 space-y-2 text-xs">
             <p>{lifecycle.startedAt !== undefined ? `Marked for removal ${formatRelativeAgeTime(new Date(lifecycle.startedAt).toISOString())}.` : 'Removal start time is not reported.'}</p>
@@ -923,9 +945,21 @@ export function NodeRenderer({
             {!removalPlanLoading && !removalPlanError && !currentPlan && <p>Pod and disruption-budget checks are not available from this host.</p>}
             {currentPlan && (
               <>
-                <p>{currentPlan.pods.length} pods in the current snapshot · {terminationKnown ? `${terminatingPods} terminating` : 'termination state unavailable from this Radar'} · {currentPlan.summary.skip} skipped by drain estimate (DaemonSet, static or completed).</p>
-                <p className="text-theme-text-secondary">Checked {formatRelativeAgeTime(currentPlan.generatedAt)}. This is a snapshot, not an eviction history. Disruption-budget checks estimate what the Eviction API would allow now.</p>
-                <p className="text-theme-text-secondary">Removal controllers can also hold pods marked karpenter.sh/do-not-disrupt or cluster-autoscaler.kubernetes.io/safe-to-evict=false. Those policies are not evaluated by this drain estimate.</p>
+                <p>{currentPlan.pods.length} pods in the current snapshot · {terminationKnown ? `${terminatingPods} terminating` : 'termination state unavailable from this Radar'} · {currentPlan.summary.skip} skipped by drain estimate (DaemonSet, static, or completed).</p>
+                {!currentPlan.pdbsEvaluated && <p>Disruption-budget checks are incomplete: {currentPlan.pdbError}</p>}
+                {possibleBlockers.length > 0 && (
+                  <div className="rounded border border-amber-500/30 bg-theme-surface px-2.5 py-2 space-y-1">
+                    <p className="flex items-center gap-1.5 font-medium text-warning-text">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      Disruption budgets may block removal of {pluralize(possibleBlockers.length, 'pod')}
+                    </p>
+                    <ul className="max-h-32 overflow-y-auto list-disc pl-4 space-y-0.5 text-theme-text-secondary">
+                      {possibleBlockers.map(pod => (
+                        <li key={`${pod.namespace}/${pod.name}`}>{pod.namespace}/{pod.name}: {pod.reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 <ul className="max-h-48 overflow-y-auto space-y-1">
                   {currentPlan.pods.map(pod => (
                     <li key={`${pod.namespace}/${pod.name}`} className="flex justify-between gap-2">
@@ -934,10 +968,15 @@ export function NodeRenderer({
                     </li>
                   ))}
                 </ul>
-                {!currentPlan.pdbsEvaluated && <p>Disruption-budget checks are incomplete: {currentPlan.pdbError}</p>}
-                {possibleBlockers.length > 0 && (
-                  <AlertBanner variant="warning" title="Disruption budgets may block removal" items={possibleBlockers.map(pod => `${pod.namespace}/${pod.name}: ${pod.reason}`)} />
-                )}
+                <Disclosure
+                  summary={`Checked ${formatRelativeAgeTime(currentPlan.generatedAt)} · About this estimate`}
+                  summaryClassName="text-[11px] text-theme-text-secondary hover:text-theme-text-primary"
+                >
+                  <div className="mt-1 space-y-1 text-[11px] text-theme-text-secondary">
+                    <p>Estimates eviction blockers from current pods and disruption budgets; does not track eviction history.</p>
+                    <p>Controllers may also respect <code className="font-mono">karpenter.sh/do-not-disrupt</code> or <code className="font-mono">cluster-autoscaler.kubernetes.io/safe-to-evict=false</code>, which this estimate does not evaluate.</p>
+                  </div>
+                </Disclosure>
               </>
             )}
           </div>
@@ -946,17 +985,17 @@ export function NodeRenderer({
         <AlertBanner
           variant="warning"
           title="Cordoned by NVSentinel"
-          message="New pods won't be scheduled here. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once the fault clears; the conditions below show what it found."
+          message="Normal scheduling is paused. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once it clears; see conditions below."
         />
       ) : isCordoned ? (
         <AlertBanner
           variant="warning"
           title="Cordoned"
-          message="New pods won't be scheduled here. The node may be under maintenance; who cordoned it is not recorded. Resume scheduling only after confirming maintenance has finished."
+          message="Normal scheduling is paused (who cordoned it is not recorded). Confirm maintenance is finished before uncordoning."
         />
       ) : null}
 
-      {!lifecycle.removing && isCordoned && (drainInProgressCond || drainedCond || drainFailedCond) && (() => {
+      {!activeRemoval && isCordoned && (drainInProgressCond || drainedCond || drainFailedCond) && (() => {
         const formatCondTime = (cond: any) =>
           cond?.lastTransitionTime ? `reported ${formatRelativeAgeTime(cond.lastTransitionTime)}` : 'timestamp not reported'
         if (drainInProgressCond) {
@@ -965,7 +1004,7 @@ export function NodeRenderer({
             <AlertBanner
               variant="info"
               title="Drain condition reported in progress"
-              message={`${detail}DrainInProgress=True (${formatCondTime(drainInProgressCond)}). An interrupted drain can leave this condition set; check remaining pods before assuming eviction is still active.`}
+              message={`${detail}DrainInProgress=True (${formatCondTime(drainInProgressCond)}). Check remaining pods—an interrupted drain can leave this condition set.`}
             />
           )
         }
@@ -974,7 +1013,7 @@ export function NodeRenderer({
             <AlertBanner
               variant="info"
               title="Drain condition reported completed"
-              message={`Drained=True (${formatCondTime(drainedCond)}). Check remaining pods before removing this node; an earlier uncordon outside kubectl can leave Drained=True set.`}
+              message={`Drained=True (${formatCondTime(drainedCond)}). Check remaining pods before removing this node; uncordoning outside kubectl can leave this set.`}
             />
           )
         }
@@ -1022,18 +1061,33 @@ export function NodeRenderer({
                 </div>
               )}
             </div>
-            <NodeCapacityRequestedRow
-              allocated={currentAllocated}
-              allocatedLoading={allocatedRefreshing}
-              allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
-              allocatedError={allocatedError}
-              allocatedUnsupported={allocatedUnsupported}
-              resourceKey="cpu"
-              allocValue={cpuAllocNano}
-              parseValue={parseCPUToNanocores}
-              formatValue={formatCPUString}
-              formatLowerBound={formatLowerBoundCPU}
-            />
+            <div className="space-y-1 empty:hidden">
+              <NodeCapacityRequestedRow
+                allocated={currentAllocated}
+                allocatedLoading={allocatedRefreshing}
+                allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
+                allocatedError={allocatedError}
+                allocatedUnsupported={allocatedUnsupported}
+                resourceKey="cpu"
+                allocValue={cpuAllocNano}
+                parseValue={parseCPUToNanocores}
+                formatValue={formatCPUString}
+                formatLowerBound={formatLowerBoundCPU}
+              />
+              {showLimits && !allocatedUnsupported && (
+                <NodeCapacityLimitsRow
+                  allocated={currentAllocated}
+                  allocatedLoading={allocatedRefreshing}
+                  allocatedUnavailable={allocatedUnavailable}
+                  allocatedError={allocatedError}
+                  resourceKey="cpu"
+                  allocValue={cpuAllocNano}
+                  parseValue={parseCPUToNanocores}
+                  formatValue={formatCPUString}
+                  formatLowerBound={formatLowerBoundCPU}
+                />
+              )}
+            </div>
           </div>
 
           {/* Memory */}
@@ -1069,18 +1123,33 @@ export function NodeRenderer({
                 </div>
               )}
             </div>
-            <NodeCapacityRequestedRow
-              allocated={currentAllocated}
-              allocatedLoading={allocatedRefreshing}
-              allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
-              allocatedError={allocatedError}
-              allocatedUnsupported={allocatedUnsupported}
-              resourceKey="memory"
-              allocValue={memAllocBytes}
-              parseValue={parseMemoryToBytes}
-              formatValue={formatMemoryString}
-              formatLowerBound={formatLowerBoundMemory}
-            />
+            <div className="space-y-1 empty:hidden">
+              <NodeCapacityRequestedRow
+                allocated={currentAllocated}
+                allocatedLoading={allocatedRefreshing}
+                allocatedUnavailable={allocatedUnavailable && !allocatedUnsupported}
+                allocatedError={allocatedError}
+                allocatedUnsupported={allocatedUnsupported}
+                resourceKey="memory"
+                allocValue={memAllocBytes}
+                parseValue={parseMemoryToBytes}
+                formatValue={formatMemoryString}
+                formatLowerBound={formatLowerBoundMemory}
+              />
+              {showLimits && !allocatedUnsupported && (
+                <NodeCapacityLimitsRow
+                  allocated={currentAllocated}
+                  allocatedLoading={allocatedRefreshing}
+                  allocatedUnavailable={allocatedUnavailable}
+                  allocatedError={allocatedError}
+                  resourceKey="memory"
+                  allocValue={memAllocBytes}
+                  parseValue={parseMemoryToBytes}
+                  formatValue={formatMemoryString}
+                  formatLowerBound={formatLowerBoundMemory}
+                />
+              )}
+            </div>
           </div>
 
           {/* Pods — cluster-wide non-terminal Pod count from /allocated with honest certainty */}

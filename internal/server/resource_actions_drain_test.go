@@ -113,6 +113,13 @@ func TestMountedD4NodeDrainAccessChecksEvictionPerNamespace(t *testing.T) {
 	}
 
 	mu.Lock()
+	deniedReason = "Blocked in Radar: you can't change anything, open a shell or forward a port in namespace \"shop\" here. Use Helm or kubectl, or ask a cluster admin."
+	mu.Unlock()
+	if got := answer(); got.Access != pkgactions.AccessDenied || got.ReasonCode != string(k8s.ReasonNamespaceProtected) {
+		t.Fatalf("drain affecting protected pods = %+v", got)
+	}
+
+	mu.Lock()
 	deniedReason = string(k8s.ReasonRadarCeiling)
 	mu.Unlock()
 	if got := answer(); got.Access != pkgactions.AccessDenied || got.ReasonCode != string(k8s.ReasonRadarCeiling) {

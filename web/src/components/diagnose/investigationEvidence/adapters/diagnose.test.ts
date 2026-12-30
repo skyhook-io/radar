@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { investigationEvidenceSubjectRef } from "../index";
+import {
+  investigationEvidenceSubjectRef,
+  projectInvestigationEvidence,
+} from "../index";
 import {
   criticalIssue,
   deployment,
@@ -161,6 +164,243 @@ describe("semantic diagnose evidence projection", () => {
       return latest.tone;
     });
     expect(tones).toEqual(["warning", "info"]);
+  });
+
+  it("projects activeChaos from diagnose with supporting/warning only when injecting and context/info for non-injecting states", () => {
+    const injectedResult = project([
+      tool("diagnose-chaos-injected", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 1,
+        events: [],
+        activeChaos: {
+          experiments: [
+            {
+              ref: {
+                group: "chaos-mesh.org",
+                kind: "NetworkChaos",
+                namespace: "chaos-ops",
+                name: "net-loss",
+              },
+              state: "injecting",
+              action: "loss (50%)",
+              mode: "all",
+              namespaces: ["shop"],
+              selector: "labels=app=api",
+              duration: "30m",
+              injected_pods: 2,
+              scheduled_by: {
+                group: "chaos-mesh.org",
+                kind: "Schedule",
+                namespace: "chaos-ops",
+                name: "nightly-loss",
+              },
+            },
+          ],
+          omitted: 1,
+        },
+      }),
+    ]);
+    const injectedGroup = groupsOf(injectedResult.groups, "chaos");
+    expect(injectedGroup).toHaveLength(1);
+    expect(injectedGroup[0].latest).toMatchObject({
+      tier: "supporting",
+      relevance: "producer-related",
+      tone: "warning",
+      title: "Active chaos injection",
+      summary: "2 active chaos experiments · 1 injecting",
+      data: {
+        type: "chaos",
+        chaos: {
+          omitted: 1,
+          experiments: [
+            {
+              ref: {
+                group: "chaos-mesh.org",
+                kind: "NetworkChaos",
+                namespace: "chaos-ops",
+                name: "net-loss",
+              },
+              state: "injecting",
+              action: "loss (50%)",
+              mode: "all",
+              injected_pods: 2,
+            },
+          ],
+        },
+      },
+    });
+
+    for (const nonInjectingState of [
+      "recovering",
+      "recently_injected",
+      "selected",
+      "scheduled",
+    ] as const) {
+      const result = project([
+        tool(`diagnose-chaos-${nonInjectingState}`, "diagnose", {
+          resource: deployment,
+          resourceContext: { tier: "basic" },
+          pods: 1,
+          events: [],
+          activeChaos: {
+            experiments: [
+              {
+                ref: {
+                  group: "chaos-mesh.org",
+                  kind: nonInjectingState === "scheduled" ? "Schedule" : "PodChaos",
+                  namespace: "chaos-ops",
+                  name: "nightly-kill",
+                },
+                state: nonInjectingState,
+                chaos_kind: nonInjectingState === "scheduled" ? "PodChaos" : undefined,
+                action: "pod-kill",
+                mode: "one",
+                schedule: nonInjectingState === "scheduled" ? "@every 10m" : undefined,
+                last_run: nonInjectingState === "scheduled" ? "2026-12-16T10:00:00Z" : undefined,
+                namespaces: ["shop"],
+                selector: "labels=app=api",
+              },
+            ],
+          },
+        }),
+      ]);
+      expect(groupsOf(result.groups, "chaos")[0].latest).toMatchObject({
+        tier: "context",
+        relevance: "producer-related",
+        tone: "info",
+        title: "Chaos Mesh experiments",
+      });
+    }
+  });
+
+  it("projects activeChaos from network trace diagnose responses for Service/Ingress/HTTPRoute", () => {
+    const result = projectInvestigationEvidence(
+      [
+        {
+          timeline: [
+            tool("diagnose-service-chaos", "diagnose", {
+              subject: { kind: "Service", namespace: "shop", name: "api" },
+              verdict: "degraded",
+              summary: {
+                tested: 2,
+                passed: 1,
+                failed: 1,
+                skipped: 0,
+                headline: "1 of 2 routes returned 503",
+              },
+              routes: [],
+              activeChaos: {
+                experiments: [
+                  {
+                    ref: {
+                      group: "chaos-mesh.org",
+                      kind: "HTTPChaos",
+                      namespace: "chaos-ops",
+                      name: "api-503",
+                    },
+                    state: "injecting",
+                    action: "replace (HTTP 503)",
+                    mode: "all",
+                    namespaces: ["shop"],
+                    selector: "labels=app=api",
+                    injected_pods: 1,
+                  },
+                ],
+              },
+            }),
+          ],
+        },
+      ],
+      { kind: "Service", group: "", namespace: "shop", name: "api" },
+    );
+    expect(groupsOf(result.groups, "network")).toHaveLength(1);
+    expect(groupsOf(result.groups, "chaos")).toHaveLength(1);
+    expect(groupsOf(result.groups, "chaos")[0].latest).toMatchObject({
+      tier: "supporting",
+      tone: "warning",
+      title: "Active chaos injection",
+      summary: "HTTPChaos chaos-ops/api-503 · replace (HTTP 503) · mode all · injecting",
+    });
+
+    const limited = project([
+      tool("diagnose-chaos-limit", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 1,
+        events: [],
+        limitations: [
+          "Chaos Mesh experiments in other namespaces could not be checked without cluster-wide chaos-mesh.org read access.",
+        ],
+      }),
+    ]);
+    expect(
+      limited.limitations.some(
+        (item) =>
+          item.source === "Chaos context" &&
+          item.message.includes("other namespaces"),
+      ),
+    ).toBe(true);
+  });
+
+  it("projects cluster_context.active_chaos from issues and flags malformed chaos payloads", () => {
+    const result = project([
+      tool("issues-chaos", "issues", {
+        issues: [],
+        total: 0,
+        total_matched: 0,
+        cluster_context: {
+          active_chaos: {
+            experiments: [
+              {
+                ref: {
+                  group: "chaos-mesh.org",
+                  kind: "StressChaos",
+                  namespace: "shop",
+                  name: "cpu-burn",
+                },
+                state: "injecting",
+                action: "cpu (2 workers, 80%)",
+                mode: "one",
+                injected_pods: 1,
+              },
+            ],
+          },
+        },
+      }),
+    ]);
+    expect(groupsOf(result.groups, "chaos")[0].latest).toMatchObject({
+      tier: "context",
+      relevance: "broader",
+      tone: "warning",
+      title: "Active chaos injection",
+      summary: "StressChaos shop/cpu-burn · cpu (2 workers, 80%) · mode one · injecting",
+    });
+
+    const malformed = project([
+      tool("diagnose-chaos-bad", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 0,
+        events: [],
+        activeChaos: { experiments: [{ ref: { kind: "PodChaos" } }] },
+      }),
+      tool("issues-chaos-bad", "issues", {
+        issues: [],
+        total: 0,
+        total_matched: 0,
+        cluster_context: { active_chaos: "not-an-object" },
+      }),
+    ]);
+    expect(groupsOf(malformed.groups, "chaos")).toHaveLength(0);
+    const chaosLimits = malformed.limitations.filter(
+      (item) => item.source === "Chaos context",
+    );
+    expect(chaosLimits).toHaveLength(1);
+    expect(chaosLimits[0].sources.map((s) => s.stepId)).toEqual([
+      "diagnose-chaos-bad",
+      "issues-chaos-bad",
+    ]);
   });
 
   it("promotes only classified smoking guns and audits every partiality signal", () => {

@@ -14,6 +14,7 @@ import {
 } from "./workload";
 import { ChangesBody, EventsBody, LogsBody } from "./streams";
 import {
+  ChaosBody,
   DNSBody,
   NetworkBody,
   RelationshipsBody,
@@ -58,6 +59,8 @@ export function EvidenceBody({
       return <ChangesBody data={data} />;
     case "dns":
       return <DNSBody data={data} />;
+    case "chaos":
+      return <ChaosBody data={data} />;
     case "network":
       return <NetworkBody data={data} />;
     case "relationships":

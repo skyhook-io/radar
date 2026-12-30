@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 
 const useNodeAllocatedMock = vi.fn()
 const useNodeGPUTelemetryMock = vi.fn()
+const nodeLimitsSupport = { current: 'supported' as 'supported' | 'unsupported' | 'unknown' }
 
 vi.mock('../../../api/gpus', () => ({
   useNodeGPUTelemetry: (...args: unknown[]) => useNodeGPUTelemetryMock(...args),
@@ -21,6 +22,7 @@ vi.mock('../../../api/client', async () => {
     useNodeMetricsHistory: () => ({ data: undefined, isFetched: false, isError: false }),
     usePrometheusResourceMetrics: () => ({ data: undefined, isLoading: false, error: null }),
     usePrometheusStatus: () => ({ data: undefined }),
+    useRadarFeature: (feature: string) => ({ support: feature === 'nodeLimits' ? nodeLimitsSupport.current : 'supported' }),
   }
 })
 
@@ -30,6 +32,7 @@ describe('web NodeRenderer /allocated polling', () => {
   beforeEach(() => {
     useNodeAllocatedMock.mockReset()
     useNodeGPUTelemetryMock.mockReset()
+    nodeLimitsSupport.current = 'supported'
     useNodeGPUTelemetryMock.mockReturnValue({ supported: true, data: undefined, isLoading: true, error: null })
     useNodeAllocatedMock.mockReturnValue({
       data: undefined,
@@ -159,5 +162,34 @@ describe('web NodeRenderer /allocated polling', () => {
 
     useNodeGPUTelemetryMock.mockReturnValue({ supported: false, data: undefined, isLoading: false, error: null })
     expect(render(node({ cpu: '4', 'nvidia.com/gpu': '2' }))).not.toContain('GPU activity')
+  })
+
+  it('shows the limits row only while the connected Radar may report limits', () => {
+    const cpuNode = {
+      metadata: { name: 'cpu-node-1', uid: 'uid-cpu-1', labels: {} },
+      spec: {},
+      status: { nodeInfo: {}, capacity: { cpu: '4', memory: '8Gi', pods: '110' }, allocatable: { cpu: '4', memory: '8Gi', pods: '110' }, conditions: [] },
+    }
+    useNodeAllocatedMock.mockReturnValue({
+      data: {
+        node: 'cpu-node-1', nodeUid: 'uid-cpu-1', certainty: 'exact', generatedAt: '2026-12-06T00:00:00Z',
+        podCoverage: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
+        requests: { cpu: '1', memory: '2Gi' }, limits: { cpu: '6', memory: '4Gi' }, unlimitedPods: { cpu: 0, memory: 0 },
+      },
+      isError: false, error: null, unsupported: false, upgrade: null, checking: false, unavailable: false, errorMessage: undefined,
+    })
+    const render = () => renderToStaticMarkup(<MemoryRouter><NodeRenderer data={cpuNode} /></MemoryRouter>)
+
+    expect(render()).toContain('aria-label="CPU limits: 6 cores (Summed Pod limits. Limits can exceed allocatable; they are not enforced per node. 150% of allocatable.)"')
+    nodeLimitsSupport.current = 'unknown'
+    expect(render()).toContain('CPU limits: 6 cores')
+    nodeLimitsSupport.current = 'unsupported'
+    expect(render()).not.toContain('Limits')
+
+    nodeLimitsSupport.current = 'unknown'
+    useNodeAllocatedMock.mockReturnValue({
+      data: undefined, isError: false, error: null, unsupported: false, upgrade: null, checking: true, unavailable: false, errorMessage: undefined,
+    })
+    expect(render()).toContain('<span class="sr-only">CPU limits: loading</span>')
   })
 })

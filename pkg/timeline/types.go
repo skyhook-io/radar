@@ -184,7 +184,6 @@ func DefaultFilterPresets() map[string]FilterPreset {
 			Name:         "default",
 			ExcludeKinds: []string{"Lease", "Endpoints", "EndpointSlice"},
 			ExcludeNamePatterns: []string{
-				"-lock$", "-lease$", "-leader-election$", "-heartbeat$",
 				"cluster-kubestore", "cluster-autoscaler-status",
 				"datadog-token", "datadog-operator-lock", "datadog-leader-election",
 				"kube-root-ca.certs",

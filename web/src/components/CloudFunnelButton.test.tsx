@@ -37,6 +37,8 @@ let client: QueryClient
 let lane: 'driver' | 'wizard'
 let deploymentMode: 'local' | 'in-cluster'
 let selfBody: Record<string, unknown>
+// What the Hub answers with; null means it can't be reached.
+let hubInfo: { freeTier?: string; assurances?: string[] } | null
 let discovery: { connected: { namespace: string; deployment: string; clusterUrl: string }[] }
 let discoveryStatus: number
 let flowState: 'idle' | 'awaiting_approval'
@@ -51,6 +53,7 @@ beforeEach(() => {
   lane = 'driver'
   deploymentMode = 'local'
   selfBody = { ownership: 'unknown' }
+  hubInfo = {}
   discovery = { connected: [] }
   discoveryStatus = 200
   flowState = 'idle'
@@ -71,11 +74,12 @@ beforeEach(() => {
       '/api/cloud/install/status': statusBody ?? { state: flowState },
       '/api/cloud/install/discover': discoveryStatus === 200 ? discovery : { error: 'Discovery failed' },
       '/api/cloud/install/prepare': { error: 'Not connected to cluster' },
-      '/api/connect/info': {},
+      '/api/connect/info': hubInfo,
       '/api/cloud/connect/self': selfBody,
     }
     if (!(url.pathname in bodies)) throw new Error(`Unexpected request: ${input}`)
     if (url.pathname.endsWith('/prepare') && prepareReply) return prepareReply.promise
+    if (url.pathname === '/api/connect/info' && !hubInfo) throw new TypeError('Failed to fetch')
     const status = url.pathname.endsWith('/prepare') ? 503 : url.pathname.endsWith('/discover') ? discoveryStatus : 200
     return new Response(JSON.stringify(bodies[url.pathname]), { status })
   }))
@@ -144,10 +148,9 @@ describe('Cloud dialog connection availability', () => {
     expect(button('Try again')).toBeUndefined()
     expect(requests).not.toContain('/api/cloud/install/discover')
     expect(requests).not.toContain('/api/cloud/install/prepare')
-    await act(async () => { button('How it works and what it costs')!.click() })
-    expect(document.body.textContent).toContain('Radar runs in your cluster and tunnels outward to Radar Cloud')
-    expect(document.body.textContent).not.toContain('Setup runs here in the app')
-    expect(document.body.textContent).not.toContain('see what gets installed')
+    await act(async () => { button('What it installs, stores and costs')!.click() })
+    expect(document.body.textContent).toContain('It connects out to Radar Cloud')
+    expect(document.body.textContent).not.toContain('Nothing installs until you approve it.')
   })
 
   it('restores cluster discovery and Connect in the open dialog when the connection recovers', async () => {
@@ -157,6 +160,7 @@ describe('Cloud dialog connection availability', () => {
     await until(() => expect(button('Connect this cluster…')?.disabled).toBe(false))
     expect(requests).toContain('/api/cloud/install/discover')
     expect(requests).toContain('/api/connect/info?lane=driver&mode=local')
+    expect(document.body.textContent).toContain('Nothing installs until you approve it. Or set up in the browser →')
     connection.state = 'disconnected'
     await render()
     expect(button('Connect this cluster…')).toBeUndefined()
@@ -343,6 +347,85 @@ describe('Cloud connect preparation progress', () => {
   })
 })
 
+describe('Cloud dialog free-plan line', () => {
+  const served = {
+    freeTier: 'free up to 7 widgets',
+    assurances: ['Secure outbound-only tunnel', 'Free up to 7 widgets, no card required'],
+  }
+  const text = () => document.body.textContent ?? ''
+  const count = (needle: string) => text().toLowerCase().split(needle.toLowerCase()).length - 1
+  // Collapsed content stays mounted but inert, so only these are on screen.
+  const shownPricingLinks = () =>
+    Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href="https://radarhq.io/pricing"]')).filter((a) => !a.closest('[inert]'))
+  const line = () => shownPricingLinks()[0]?.closest('p')?.textContent
+  const infoSettled = () => until(() => expect(client.getQueryCache().findAll({ queryKey: ['cloud-connect-info'] }).at(-1)?.state.status).toMatch(/success|error/))
+
+  it("states the Hub's terms once, beside a pricing link that needs no expanding", async () => {
+    hubInfo = served
+    connection.state = 'connected'
+    await openDialog()
+    await until(() => expect(line()).toBe('Free up to 7 widgets, no card required See pricing →'))
+    expect(shownPricingLinks()).toHaveLength(1)
+    expect(shownPricingLinks()[0].target).toBe('_blank')
+    expect(count('free up to 7 widgets')).toBe(1)
+    expect(count('no card required')).toBe(1)
+    const tick = Array.from(document.querySelectorAll('li')).find((el) => el.textContent === 'Secure outbound-only tunnel')
+    expect(tick?.closest('[inert]')).toBeTruthy()
+    await act(async () => { button('What it installs, stores and costs')!.click() })
+    expect(tick?.closest('[inert]')).toBeNull()
+    expect(count('free up to 7 widgets')).toBe(1)
+  })
+
+  it.each([
+    ['cannot be reached', null],
+    ['predates the field', { assurances: ['Secure outbound-only tunnel', 'Free tier, no card required'] }],
+  ])('names no limit when the Hub %s', async (_when, info) => {
+    hubInfo = info
+    connection.state = 'connected'
+    await openDialog()
+    await infoSettled()
+    expect(line()).toBe('Free to start, no card required See pricing →')
+    expect(line()).not.toMatch(/\d/)
+    expect(count('no card required')).toBe(1)
+    const costs = Array.from(document.querySelectorAll('h4')).find((el) => el.textContent === 'What it costs')?.parentElement
+    expect(costs?.textContent).toContain('pay by vCPU')
+    expect(costs?.textContent).not.toMatch(/[\d$]/)
+  })
+
+  it.each([
+    ['free for small teams, no credit card needed', 'Free for small teams, no credit card needed See pricing →'],
+    ['Free for small teams.', 'Free for small teams, no card required See pricing →'],
+  ])('reads naturally when the Hub words it as "%s"', async (freeTier, expected) => {
+    hubInfo = { freeTier }
+    await openDialog()
+    await until(() => expect(line()).toBe(expected))
+  })
+
+  it.each([
+    ["the Hub's terms", served, 'Free up to 7 widgets, no card required See pricing →'],
+    ['no limit when the Hub cannot be reached', null, 'Free to start, no card required See pricing →'],
+  ])('states %s for running it yourself', async (_what, info, expected) => {
+    hubInfo = info
+    await openDialog()
+    await act(async () => { button('Run Radar Cloud yourself')!.click() })
+    await until(() => expect(document.querySelector('a[href*="self-managed-signup"]')).not.toBeNull())
+    await infoSettled()
+    await until(() => expect(line()).toBe(expected))
+    expect(count('no card required')).toBe(1)
+    expect(count('free to start')).toBe(info ? 0 : 1)
+  })
+
+  it('leaves the ticks alone, without the line, for a cluster already in Radar Cloud', async () => {
+    hubInfo = served
+    connection.state = 'connected'
+    discovery.connected = [{ namespace: 'radar', deployment: 'radar', clusterUrl: 'https://cloud.example/clusters/one' }]
+    await openDialog()
+    await until(() => expect(text()).toContain('This cluster is already connected to Radar Cloud.'))
+    await until(() => expect(text()).toContain('Free up to 7 widgets, no card required'))
+    expect(shownPricingLinks()).toHaveLength(0)
+  })
+})
+
 describe('Cloud dialog opened from an in-context hint', () => {
   async function renderReady() {
     await render()
@@ -441,7 +524,8 @@ describe('Cloud dialog opened from an in-context hint', () => {
     expect(new URL(signupLink()!.href).searchParams.get('utm_term')).toBe('share')
     // A feature dialog stays about the feature: no assurance ticks, so no
     // free-tier line, and nothing tucked behind a disclosure.
-    expect(text).not.toContain('clusters free')
+    expect(text).not.toContain('no card required')
+    expect(text).not.toContain('See pricing')
     expect(text).not.toContain('SOC 2')
   })
 })
@@ -510,5 +594,155 @@ describe('Cloud dialog actions for a cluster already in Radar Cloud', () => {
     await until(() => expect(cloudLinks().length).toBeGreaterThan(0))
     expect(cloudLinks().some((a) => new URL(a.href).pathname.includes('/resources/'))).toBe(false)
     expect(document.body.textContent).not.toContain('Open checkout-api in Radar Cloud')
+  })
+})
+
+describe('Cloud unseen attention cue', () => {
+  let visibility: DocumentVisibilityState
+  let reducedMotion: boolean
+  const motionListeners = new Set<() => void>()
+
+  const setVisibility = (next: DocumentVisibilityState) => {
+    visibility = next
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  const setReducedMotion = (reduced: boolean) => {
+    reducedMotion = reduced
+    for (const listener of motionListeners) listener()
+  }
+
+  const dispatchAnimationEnd = (el: Element) => {
+    el.dispatchEvent(new Event('animationend', { bubbles: true }))
+    if (el.isConnected) el.dispatchEvent(new Event('webkitAnimationEnd', { bubbles: true }))
+  }
+
+  const ripples = () =>
+    document.querySelectorAll('.cloud-cue-ripple-initial, .cloud-cue-ripple-initial-delayed, .cloud-cue-ripple-reminder, .cloud-cue-ripple-reminder-delayed')
+
+  beforeEach(() => {
+    localStorage.removeItem('radar.cloudFunnel.seen')
+    visibility = 'visible'
+    reducedMotion = false
+    motionListeners.clear()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility })
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      get matches() { return reducedMotion },
+      addEventListener: (_type: string, cb: () => void) => motionListeners.add(cb),
+      removeEventListener: (_type: string, cb: () => void) => motionListeners.delete(cb),
+    })))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    motionListeners.clear()
+    localStorage.removeItem('radar.cloudFunnel.seen')
+  })
+
+  it('plays a finite initial burst, unmounts ripples on animationend, and reminds every 30s until seen', async () => {
+    vi.useFakeTimers()
+    await render()
+    // Wait for /api/capabilities to resolve under fake timers
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull()
+    expect(ripples()).toHaveLength(0)
+
+    // Initial burst triggers after delay
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(document.querySelector('.cloud-cue-ripple-initial')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-ripple-initial-delayed')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-icon-initial')).not.toBeNull()
+
+    // Unmounts cleanly on animationend of the delayed ring
+    await act(async () => {
+      dispatchAnimationEnd(document.querySelector('.cloud-cue-ripple-initial-delayed')!)
+    })
+    expect(ripples()).toHaveLength(0)
+    expect(document.querySelector('.cloud-cue-icon-initial')).toBeNull()
+
+    // 30s periodic reminder fires while unseen and visible
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(document.querySelector('.cloud-cue-ripple-reminder')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-ripple-reminder-delayed')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-icon-initial')).toBeNull()
+
+    // Fallback timeout clears reminder if animationend never fires
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100) })
+    expect(ripples()).toHaveLength(0)
+
+    // Opening marks seen and stops all future reminders
+    await act(async () => { (document.querySelector('[aria-label="Radar Cloud"]') as HTMLButtonElement).click() })
+    await act(async () => { closeButton().click() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(ripples()).toHaveLength(0)
+  })
+
+  it('defers the initial burst while hidden without truncating it when foregrounded late', async () => {
+    vi.useFakeTimers()
+    visibility = 'hidden'
+    await render()
+    // Foreground at 29s — previously an already-armed 30s interval would truncate the burst at 30s
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_000) })
+    expect(ripples()).toHaveLength(0)
+
+    await act(async () => { setVisibility('visible') })
+    expect(document.querySelector('.cloud-cue-ripple-initial')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-icon-initial')).not.toBeNull()
+
+    // Still in initial burst 1.5s later (not overwritten by a reminder)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
+    expect(document.querySelector('.cloud-cue-ripple-initial')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-icon-initial')).not.toBeNull()
+
+    // Hiding the tab mid-burst immediately unmounts ripples
+    await act(async () => { setVisibility('hidden') })
+    expect(ripples()).toHaveLength(0)
+
+    // Periodic reminder does not fire while hidden
+    await act(async () => { await vi.advanceTimersByTimeAsync(35_000) })
+    expect(ripples()).toHaveLength(0)
+  })
+
+  it('suppresses animation when prefers-reduced-motion is enabled and reacts to runtime toggles', async () => {
+    vi.useFakeTimers()
+    reducedMotion = true
+    await render()
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull()
+
+    // Check inside the initial burst window and the 30s reminder window
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(ripples()).toHaveLength(0)
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(ripples()).toHaveLength(0)
+
+    // Turning reduced motion off at runtime activates the initial burst
+    await act(async () => { setReducedMotion(false) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(document.querySelector('.cloud-cue-ripple-initial')).not.toBeNull()
+
+    // Turning reduced motion back on mid-burst immediately clears it
+    await act(async () => { setReducedMotion(true) })
+    expect(ripples()).toHaveLength(0)
+  })
+
+  it('does not re-register the open-event window listener across unrelated re-renders', async () => {
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+
+    const addSpy = vi.spyOn(window, 'addEventListener')
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    try {
+      await render()
+      await render()
+      expect(addSpy.mock.calls.filter(([type]) => type === OPEN_CLOUD_FUNNEL_EVENT)).toHaveLength(0)
+      expect(removeSpy.mock.calls.filter(([type]) => type === OPEN_CLOUD_FUNNEL_EVENT)).toHaveLength(0)
+
+      await act(async () => { openCloudFunnel('share') })
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    } finally {
+      addSpy.mockRestore()
+      removeSpy.mockRestore()
+    }
   })
 })

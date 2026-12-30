@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // ClaimSource names the metadata a claim was read from.
@@ -14,6 +15,7 @@ const (
 	ClaimFluxKustomization ClaimSource = "flux-kustomize-labels"
 	ClaimArgoTrackingID    ClaimSource = "argo-tracking-id"
 	ClaimArgoInstanceLabel ClaimSource = "argo-instance-label"
+	ClaimSveltosProfile    ClaimSource = "sveltos-profile"
 	ClaimHelmRelease       ClaimSource = "helm-release"
 )
 
@@ -60,7 +62,7 @@ type Claim struct {
 }
 
 // Claims returns every claim the metadata of object makes, in a fixed order
-// (Flux, Argo CD, Helm). A Flux label without its namespace pair or an Argo
+// (Flux, Argo CD, Helm, Sveltos). A Flux label without its namespace pair or an Argo
 // CD value that doesn't parse makes no claim; names are not otherwise
 // validated, and a Helm release annotation may name no namespace.
 func Claims(object resourceid.Ref, labels, annotations map[string]string) []Claim {
@@ -94,10 +96,21 @@ func Claims(object resourceid.Ref, labels, annotations map[string]string) []Clai
 			out = append(out, Claim{Manager: app, Source: ClaimArgoInstanceLabel})
 		}
 	}
-	if name := annotations[helmReleaseNameAnno]; name != "" {
-		out = append(out, Claim{Manager: resourceid.Ref{Kind: nativeHelmReleaseKind.Kind, Namespace: annotations[helmReleaseNSAnno], Name: name}, Source: ClaimHelmRelease})
+	if release := HelmReleaseFromAnnotations(annotations); release.Name != "" {
+		out = append(out, Claim{Manager: release, Source: ClaimHelmRelease})
+	}
+	if owner := sveltos.OwnerFromAnnotations(annotations); owner.Profile.Name != "" {
+		out = append(out, Claim{Manager: owner.Profile, Source: ClaimSveltosProfile})
 	}
 	return out
+}
+
+func HelmReleaseFromAnnotations(annotations map[string]string) resourceid.Ref {
+	name := annotations[helmReleaseNameAnno]
+	if name == "" {
+		return resourceid.Ref{}
+	}
+	return resourceid.Ref{Kind: nativeHelmReleaseKind.Kind, Namespace: annotations[helmReleaseNSAnno], Name: name}
 }
 
 // parseTrackingID parses Argo CD's tracking annotation,

@@ -16,12 +16,11 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/pkg/argoapi"
-	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/urlutil"
 )
 
 // handleArgoCDStatus reports the live Argo CD integration state for the Settings
-// Overview: configured (a URL or token is set), connected (a probe has landed),
+// Overview: configured (saved settings or an effective launch configuration), connected (a probe has landed),
 // and the resolved address. Read-only and NOT owner-gated — the Overview is shown
 // to every user, and this mirrors the Prometheus status endpoint. It reports
 // state and never waits on the server. Get() nudges a throttled background
@@ -43,7 +42,7 @@ func (s *Server) handleArgoCDStatus(w http.ResponseWriter, r *http.Request) {
 	}{}
 	if manager == nil || set.ArgoSettingsError() != nil {
 		if err := set.ArgoSettingsError(); err != nil {
-			resp.Reason = prom.RedactURLs(err.Error())
+			resp.Reason = argoSettingsGuidance(err)
 		}
 		if s.localConnections != nil {
 			view := s.readLocalConnectionViews()[config.IntegrationArgoCD]
@@ -66,10 +65,10 @@ func (s *Server) handleArgoCDStatus(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// While a reconnect runs, the last failure still says why it is needed.
 		resp.Connecting = manager.Connecting()
-		if manager.TokenBindingUpgradeRequired() {
-			resp.Reason = "Re-enter the Argo CD token in Settings to bind it to this kubeconfig source."
+		if manager.TokenRequiresURL() {
+			resp.Reason = "Argo CD token requires an explicit server URL. Set the Argo CD server URL in Settings, or remove the token to use credential-free discovery."
 			if s.configManagement() == "operator" {
-				resp.Reason = "The saved Argo CD token is not bound to this kubeconfig source. Ask the operator to provision the token through startup configuration."
+				resp.Reason = "Argo CD token requires an explicit server URL. Ask the operator to set RADAR_ARGOCD_URL (Helm: argocd.url) or remove the token."
 			}
 		} else if err := manager.LastProbeError(); err != nil && (resp.Configured || errors.Is(err, portforward.ErrAutoDisabled)) {
 			resp.Reason = "Radar couldn't connect to Argo CD: " + argoAPIHealthFailure(err, manager.TokenSet()) + "."
@@ -105,6 +104,8 @@ func (s *Server) handleApplyArgoCDConfig(w http.ResponseWriter, r *http.Request)
 			"Argo CD is configured from the environment (RADAR_ARGOCD_TOKEN) — edit the deployment to change it.")
 		return
 	}
+	// PUT resets an omitted URL or TLS flag. A CLI import takes precedence
+	// over a supplied token and requires its own explicit URL.
 	var body struct {
 		ArgoCDURL string `json:"argoCdUrl"`
 		// ArgoCDToken is a pointer so "not editing the token" (nil — keep
@@ -159,6 +160,15 @@ func (s *Server) handleApplyArgoCDConfig(w http.ResponseWriter, r *http.Request)
 		token = cliToken
 	}
 
+	// Never send an Argo CD token to an auto-discovered Service. Any
+	// credentialed configuration — new or reusing a previously saved token —
+	// requires an explicit trusted server URL.
+	if argoapi.TokenRequiresURL(rawURL, token) {
+		s.writeError(w, http.StatusBadRequest,
+			"Argo CD token requires an explicit server URL — enter the trusted Argo CD server URL (e.g. https://argocd.example.com), or remove the token to use credential-free discovery.")
+		return
+	}
+
 	// A token is minted for one Argo CD server; carrying a stored token to a
 	// DIFFERENT origin would both fail and leak the credential to whatever host
 	// the new URL points at (Radar probes it with Bearer <token>). So when the
@@ -171,15 +181,13 @@ func (s *Server) handleApplyArgoCDConfig(w http.ResponseWriter, r *http.Request)
 	}
 
 	argo := argoapi.Connection{URL: rawURL, Token: token, InsecureTLS: body.ArgoCDInsecureTLS}
+	if err := argo.Validate(); err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	tokenContext, tokenBinding := prev.ArgoCDTokenContext, prev.ArgoCDTokenBinding
 	if suppliesNewToken {
 		tokenContext, tokenBinding = "", ""
-		if rawURL == "" && token != "" {
-			tokenContext, tokenBinding = conn.ContextName(), conn.ContextBinding()
-			if k8s.IsInCluster() {
-				tokenBinding = argocd.InClusterTokenBinding
-			}
-		}
 	}
 	edit := s.integrationRuntime.PrepareShared(conn, base, func(next *connectionruntime.Settings) {
 		next.ArgoCD = argo
@@ -201,12 +209,13 @@ func (s *Server) handleApplyArgoCDConfig(w http.ResponseWriter, r *http.Request)
 		}
 		log.Printf("[argocd] Probe of candidate settings failed: %s", sanitizeForLog(manager.RedactToken(err.Error())))
 		switch {
-		case errors.Is(err, argocd.ErrTokenBindingUpgrade):
-			s.writeError(w, http.StatusBadRequest, "Re-enter the Argo CD token in Settings to bind it to this kubeconfig source.")
+		case errors.Is(err, argocd.ErrTokenRequiresURL):
+			s.writeError(w, http.StatusBadRequest,
+				"Argo CD token requires an explicit server URL — enter the trusted Argo CD server URL (e.g. https://argocd.example.com), or remove the token to use credential-free discovery.")
 		case errors.Is(err, argocd.ErrTokenInvalid):
 			s.writeError(w, http.StatusBadRequest, "Argo CD rejected the token — check that it is valid and not expired.")
 		default:
-			s.writeError(w, http.StatusBadRequest, "Argo CD server unreachable — check the URL and network path.")
+			s.writeError(w, http.StatusBadRequest, "Argo CD server unreachable — check the URL and network path. Enter the final URL directly if the server redirects to a different scheme, host or port.")
 		}
 		return
 	}
@@ -234,21 +243,13 @@ func (s *Server) handleApplyArgoCDConfig(w http.ResponseWriter, r *http.Request)
 }
 
 // sameIntegrationOrigin reports whether two integration URLs address the same server.
-// Empty means auto-discovery (the in-cluster argocd-server); two empties are
-// the same origin, and empty vs explicit is a change. Comparison is on
-// scheme + host + effective port (default ports normalized, so
-// https://host and https://host:443 are the same origin), case-insensitive —
-// a token is bound to an origin, not a path.
+// Two empty settings mean discovery is unchanged. Each integration separately
+// rejects credentials when discovery would be used.
 func sameIntegrationOrigin(a, b string) bool {
 	a = strings.TrimSpace(a)
 	b = strings.TrimSpace(b)
 	if a == "" || b == "" {
 		return a == b
 	}
-	na, oka := urlutil.NormalizeOrigin(a)
-	nb, okb := urlutil.NormalizeOrigin(b)
-	if !oka || !okb {
-		return a == b
-	}
-	return na == nb
+	return urlutil.SameOrigin(a, b)
 }

@@ -4,6 +4,7 @@ import type { TimelineEvent, Topology } from '../types/core'
 
 import { buildResourceHierarchy, eventsForApplication, extractPinnedLanes, removePinnedLanes, resolvePinnedLaneIds, isPinnedLaneRef, pinnedLaneRefMatches, laneTrackEvents, laneHasEventInWindow, isChildVisibleInWindow, subtreeEvents, getAllEventsFromHierarchy, collidingLaneKeys, laneCollisionKey, matchLaneByMemberNamePrefix, type ResourceLane } from './resource-hierarchy'
 import { buildAppMembershipIndex, type AppMembershipIndex, type AppMembership } from './applications'
+import { initNavigationMap, resetNavigationMap } from './navigation'
 
 function svcEvent(namespace: string, name: string): TimelineEvent {
   return {
@@ -1409,6 +1410,38 @@ describe('group-qualified lane identity', () => {
 
     const kustomizationLane = lanes.find((lane) => lane.name === 'app' && lane.kind === 'Kustomization')
     expect(kustomizationLane).toBeDefined()
+  })
+
+  it('nests under the owner whose API group the event recorded', () => {
+    const pod = changeEvent('Pod', 'prod', 'main-1', { apiVersion: 'v1', owner: { kind: 'Cluster', name: 'main', apiVersion: 'postgresql.cnpg.io/v1' } })
+    const owners = (events: TimelineEvent[]) => buildResourceHierarchy({ events, grouping: 'owner' })
+      .filter((lane) => lane.children?.length)
+      .map(({ id, group, identityResolved }) => ({ id, group, identityResolved }))
+    const cnpg = { id: 'Cluster.postgresql.cnpg.io/prod/main', group: 'postgresql.cnpg.io', identityResolved: true }
+    expect(owners([pod])).toEqual([cnpg])
+    expect(owners([capiCluster(), pod])).toEqual([cnpg])
+    expect(owners([capiCluster(), cnpgCluster(), pod])).toEqual([cnpg])
+    const withoutGroup = cnpgCluster({ id: 'stored', apiVersion: undefined })
+    expect(owners([withoutGroup, pod])).toEqual([cnpg])
+    expect(buildResourceHierarchy({ events: [withoutGroup, pod], grouping: 'owner' })).toHaveLength(1)
+  })
+
+  it('nests a namespaced resource under its cluster-scoped owner', () => {
+    initNavigationMap([{ group: 'kubeflow.org', version: 'v1', kind: 'Profile', name: 'profiles', namespaced: false, isCrd: true, verbs: ['list'] }])
+    try {
+      const lanes = buildResourceHierarchy({
+        events: [
+          changeEvent('Profile', '', 'team-a', { apiVersion: 'kubeflow.org/v1' }),
+          changeEvent('RoleBinding', 'team-a', 'admin', { apiVersion: 'rbac.authorization.k8s.io/v1', owner: { kind: 'Profile', name: 'team-a', apiVersion: 'kubeflow.org/v1' } }),
+        ],
+        grouping: 'owner',
+      })
+      expect(lanes.map((lane) => [lane.id, lane.children?.map((c) => c.id)])).toEqual([
+        ['Profile.kubeflow.org//team-a', ['RoleBinding/team-a/admin']],
+      ])
+    } finally {
+      resetNavigationMap()
+    }
   })
 
   it('leaves a historical group-less owner unresolved when live identities collide', () => {

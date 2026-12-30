@@ -41,7 +41,6 @@ vi.mock('./components/applications/ApplicationsView', () => ({
 const eventSource = {
   topology,
   topologyStatus: { requiresNamespaceFilter: false },
-  events: [],
   connected: true,
   connecting: false,
   reconnect: () => {},

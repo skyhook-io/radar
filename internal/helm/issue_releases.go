@@ -133,6 +133,9 @@ func IssueReadUnchecked(ctx context.Context, err error) (issuesapi.UncheckedSour
 }
 
 func uncheckedReason(err error) issuesapi.UncheckedReason {
+	if err != nil && k8s.IsBlockedRefusal(err.Error()) {
+		return issuesapi.UncheckedReasonNamespaceProtected
+	}
 	if errors.Is(err, k8s.ErrSecretCollectionDisabled) {
 		return issuesapi.UncheckedReasonCollectionDisabledByPolicy
 	}
@@ -166,6 +169,8 @@ func AddUnreadNamespaces(unchecked issuesapi.UncheckedSource, incomplete bool, u
 	reason := issuesapi.UncheckedReasonCallerAccessDenied
 	if !checked {
 		reason = issuesapi.UncheckedReasonReadFailed
+	} else if len(unread) == 1 && unread[0] != "" && unread[0] == k8s.ProtectedNamespace() {
+		reason = issuesapi.UncheckedReasonNamespaceProtected
 	}
 	if !incomplete {
 		namespaces := slices.Clone(unread)
@@ -215,7 +220,7 @@ func ReportIssueRead(ctx context.Context, err error, username string, groups []s
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
 		// The caller went away; nobody is left to tell.
-	case unchecked.Reason == issuesapi.UncheckedReasonCollectionDisabledByPolicy:
+	case unchecked.Reason == issuesapi.UncheckedReasonCollectionDisabledByPolicy, unchecked.Reason == issuesapi.UncheckedReasonNamespaceProtected:
 		// A setting, logged once at startup, not a failure to log per poll.
 	case unchecked.Reason == issuesapi.UncheckedReasonCallerAccessDenied:
 		if _, seen := issueReadDeniedLogged.LoadOrStore(pkgauth.IdentityCacheKey(username, groups), struct{}{}); !seen {

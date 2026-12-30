@@ -83,9 +83,11 @@ export function summarizeFluxReport(report: any, total: number): FluxReportSumma
     failing: all.length > 0 ? all.reduce((n, r) => n + r.failing, 0) : undefined,
     rows,
     also: counted.filter(folded).map((r) => ({ kind: r.kind, total: r.total })),
-    // From 2.8 too: helm-controller records the inventory only at an install
-    // or upgrade, so a release not upgraded since has none.
-    needsInventoryNote: !!helmReleases && helmReleases.total + helmReleases.failing > 0,
+    // Only note missing HelmRelease inventories when running Flux < 2.8.
+    needsInventoryNote:
+      !!helmReleases &&
+      helmReleases.total + helmReleases.failing > 0 &&
+      fluxVersionAtLeast(spec.distribution?.version, 2, 8) === false,
     total,
   }
 }

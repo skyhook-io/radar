@@ -3,10 +3,14 @@ package config
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/skyhook-io/radar/pkg/argoapi"
+	"github.com/skyhook-io/radar/pkg/opencost"
 )
 
 func jsonDocument(t *testing.T, data []byte) any {
@@ -32,8 +36,25 @@ func TestClusterFileRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.ValidateChanges(ClusterProfiles{}); err != nil {
-		t.Fatal(err)
+	if err := p.ValidateChanges(ClusterProfiles{}); !errors.Is(err, argoapi.ErrTokenRequiresURL) && !errors.Is(err, opencost.ErrAPIKeyRequiresURL) {
+		t.Fatalf("expected legacy keyed-discovery records in v1 fixture to fail ValidateChanges, got %v", err)
+	}
+	for _, kind := range IntegrationKinds {
+		if err := p.Settings("local-entry", kind).Validate(kind); err != nil {
+			t.Fatalf("local-entry %s should validate: %v", kind, err)
+		}
+	}
+	if err := p.Settings("prometheus-cost-entry", IntegrationCost).Validate(IntegrationCost); err != nil {
+		t.Fatalf("prometheus-cost-entry cost should validate: %v", err)
+	}
+	if err := p.Settings("capi-entry", IntegrationMetrics).Validate(IntegrationMetrics); err != nil {
+		t.Fatalf("capi-entry metrics should validate: %v", err)
+	}
+	if err := p.Settings("capi-entry", IntegrationArgoCD).Validate(IntegrationArgoCD); !errors.Is(err, argoapi.ErrTokenRequiresURL) {
+		t.Fatalf("capi-entry argocd validate = %v, want ErrTokenRequiresURL", err)
+	}
+	if err := p.Settings("capi-entry", IntegrationCost).Validate(IntegrationCost); !errors.Is(err, opencost.ErrAPIKeyRequiresURL) {
+		t.Fatalf("capi-entry cost validate = %v, want ErrAPIKeyRequiresURL", err)
 	}
 	if _, err := s.Update(context.Background(), revision, func(*ClusterProfiles) error { return nil }); err != nil {
 		t.Fatal(err)
@@ -147,8 +168,10 @@ func TestClusterFileSemanticBoundary(t *testing.T) {
 		{"credentials in URL", `{"target":"a","argocd":{"url":"https://user:secret@argo.example"}}`, IntegrationArgoCD},
 		{"headers without URL", `{"prometheus":{"url":"","headers":{"Authorization":"synthetic"}}}`, IntegrationMetrics},
 		{"duplicate header sources", `{"target":"a","prometheus":{"url":"https://metrics.example","headers":{"Authorization":"synthetic"},"headersFromEnv":{"authorization":"TEST_TOKEN"}}}`, IntegrationMetrics},
-		{"token line break", `{"target":"a","argocd":{"url":"","token":"a\nb"}}`, IntegrationArgoCD},
-		{"key line break", `{"target":"a","kubecost":{"url":"","apiKey":"a\nb"}}`, IntegrationCost},
+		{"token line break", `{"target":"a","argocd":{"url":"https://server.example","token":"a\nb"}}`, IntegrationArgoCD},
+		{"key line break", `{"target":"a","kubecost":{"url":"https://server.example","apiKey":"a\nb"}}`, IntegrationCost},
+		{"token without URL", `{"target":"a","argocd":{"url":"","token":"synthetic"}}`, IntegrationArgoCD},
+		{"key without URL", `{"target":"a","kubecost":{"url":"","apiKey":"synthetic"}}`, IntegrationCost},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := []byte(`{"version":1,"profiles":{"a":{"context":"dev","integrations":{"` + string(tc.kind) + `":` + tc.settings + `}}}}`)

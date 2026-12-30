@@ -94,6 +94,10 @@ func manageRolloutActionBinding() mcpToolActionBinding {
 	}
 }
 
+func manageSveltosActionBinding() mcpToolActionBinding {
+	return mcpToolActionBinding{ActionIDs: resourceactions.Default().FamilyActionIDs(resourceactions.FamilySveltos)}
+}
+
 func manageCronJobActionBinding() mcpToolActionBinding {
 	return mcpToolActionBinding{ActionIDs: sortedActionIDsFromMap(cronJobActionIDs)}
 }

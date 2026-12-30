@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
-import { AlertBanner, EventsSection, PodAggregateResources, PodTemplateSection, ProblemAlerts, OperationalIssuesShownContext, RelatedResourcesSection, defaultConditionTone } from './drawer-components'
+import { AlertBanner, EventsSection, ExternalLinksSection, PodAggregateResources, PodTemplateSection, ProblemAlerts, OperationalIssuesShownContext, RelatedResourcesSection, defaultConditionTone } from './drawer-components'
 import type { Relationships } from '../../types'
 
 const problems = [
@@ -727,5 +727,54 @@ describe('references the viewer may not read', () => {
     expect(html).toContain('not viewable')
     expect(buttons.some((b) => b.includes('web-config'))).toBe(true)
     expect(buttons.some((b) => b.includes('web-tls'))).toBe(false)
+  })
+})
+
+describe('ExternalLinksSection', () => {
+  const render = (annotations: Record<string, string>) => {
+    const html = renderToString(<ExternalLinksSection data={{ metadata: { annotations } }} />)
+    return { html, hrefs: [...html.matchAll(/href="([^"]*)"/g)].map(m => m[1]) }
+  }
+
+  it('links titled Argo CD annotations and a8r.io addresses', () => {
+    const { html, hrefs } = render({
+      'link.argocd.argoproj.io/dashboard': 'Grafana|https://grafana.example.com/d/1',
+      'a8r.io/runbook': 'https://runbooks.example.com/app',
+    })
+    expect(hrefs).toEqual(['https://grafana.example.com/d/1', 'https://runbooks.example.com/app'])
+    expect(html).toContain('>Grafana<')
+    expect(html).not.toContain('Grafana|')
+    expect(html).toContain('>grafana.example.com<')
+    expect(html).toContain('>runbooks.example.com<')
+  })
+
+  it('drops user info from both the shown and the opened address', () => {
+    const { html, hrefs } = render({ 'link.argocd.argoproj.io/x': 'https://grafana.example.com@other.example/login' })
+    expect(html).toContain('>https://other.example/login<')
+    expect(hrefs).toEqual(['https://other.example/login'])
+  })
+
+  it('shows a8r.io values that are not http(s) addresses as text', () => {
+    const { html, hrefs } = render({ 'a8r.io/chat': '#team-payments', 'a8r.io/logs': 'javascript:alert(1)' })
+    expect(hrefs).toEqual([])
+    expect(html).toContain('#team-payments')
+    expect(html).toContain('javascript:alert(1)')
+  })
+
+  it('links a Slack address only as the a8r.io chat value', () => {
+    const slack = 'slack://channel?team=T1&id=C1'
+    const { html, hrefs } = render({ 'a8r.io/chat': slack, 'a8r.io/logs': slack, 'link.argocd.argoproj.io/x': slack })
+    expect(hrefs).toEqual(['slack://channel?team=T1&amp;id=C1'])
+    expect(html).toContain('>Slack app<')
+  })
+
+  it.each(['javascript:alert(1)', 'javascript://slack/%0aalert(1)', 'slack:', 'slackx://channel', 'sl\nack://channel', 'java\nscript:alert(1)'])('keeps the chat value %j as text', value => {
+    expect(render({ 'a8r.io/chat': value }).hrefs).toEqual([])
+  })
+
+  it('shows an unsafe Argo CD value as text, without a link', () => {
+    const { html, hrefs } = render({ 'link.argocd.argoproj.io/x': 'click me|javascript:alert(1)' })
+    expect(hrefs).toEqual([])
+    expect(html).toContain('click me|javascript:alert(1)')
   })
 })

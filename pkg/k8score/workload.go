@@ -127,6 +127,12 @@ type ApplyResourceResult struct {
 	// the apply — the apply succeeded if no error was returned. Treat each
 	// entry as a self-contained sentence.
 	Warnings []string `json:"warnings,omitempty"`
+
+	// ConsumerRefs and ConsumersPartial carry the structured ConfigMap/Secret
+	// consumer scan (Kind/Name) so callers such as MCP can attach tool-specific
+	// guidance without parsing warning strings.
+	ConsumerRefs     []string `json:"-"`
+	ConsumersPartial bool     `json:"-"`
 }
 
 // WorkloadManager provides workload lifecycle operations using injected clients.
@@ -187,6 +193,11 @@ func (m *WorkloadManager) PreviewUpdateResource(ctx context.Context, opts Update
 	}, nil
 }
 
+// ApplyInputError is a local validation message that contains no manifest values.
+type ApplyInputError string
+
+func (e ApplyInputError) Error() string { return string(e) }
+
 // A client editing a masked Secret may send back nulls for untouched keys.
 // Applying those would erase data. An intentional empty value is encoded as "".
 func rejectMaskedSecret(obj *unstructured.Unstructured, gvr schema.GroupVersionResource) error {
@@ -195,12 +206,12 @@ func rejectMaskedSecret(obj *unstructured.Unstructured, gvr schema.GroupVersionR
 	}
 	raw, present := obj.Object["data"]
 	if present && raw == nil {
-		return fmt.Errorf("invalid YAML: Secret data must be a map when present. Null is not allowed")
+		return ApplyInputError("invalid YAML: Secret data must be a map when present. Null is not allowed")
 	}
 	data, _ := raw.(map[string]any)
 	for _, value := range data {
 		if value == nil {
-			return fmt.Errorf("invalid YAML: Secret data contains hidden or null values. Reveal the full Secret before editing")
+			return ApplyInputError("invalid YAML: Secret data contains hidden or null values. Reveal the full Secret before editing")
 		}
 	}
 	return nil
@@ -223,28 +234,29 @@ func (m *WorkloadManager) prepareUpdateResource(opts UpdateResourceOptions) (*un
 	if obj.GetKind() != "" {
 		kindForLookup = obj.GetKind()
 	}
-	apiGroup := resourceid.GroupFromAPIVersion(obj.GetAPIVersion())
 	var gvr schema.GroupVersionResource
-	var ok bool
-	if apiGroup != "" {
-		gvr, ok = m.discovery.GetGVRWithGroup(kindForLookup, apiGroup)
-		if !ok {
-			if fallbackGVR, fallbackOK := m.discovery.GetGVR(kindForLookup); fallbackOK && fallbackGVR.Group == apiGroup {
-				gvr, ok = fallbackGVR, true
-			}
+	if apiVersion := obj.GetAPIVersion(); apiVersion != "" {
+		res, err := m.discovery.ResolveResourceForAPIVersion(kindForLookup, apiVersion)
+		if err != nil {
+			return nil, schema.GroupVersionResource{}, nil, err
 		}
+		gvr = schema.GroupVersionResource{Group: res.Group, Version: res.Version, Resource: res.Name}
 	} else {
+		var ok bool
 		gvr, ok = m.discovery.GetGVR(kindForLookup)
+		if !ok {
+			return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("%w: %s", ErrUnknownResourceKind, kindForLookup)
+		}
 	}
-	if !ok {
-		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("unknown resource kind: %s", kindForLookup)
+	requestedGVR, requestedOK := m.discovery.GetGVRWithGroupVersion(opts.Kind, gvr.Group, gvr.Version)
+	if !requestedOK {
+		requestedGVR, requestedOK = m.discovery.GetGVRWithGroup(opts.Kind, gvr.Group)
 	}
-	requestedGVR, requestedOK := m.discovery.GetGVRWithGroup(opts.Kind, apiGroup)
 	if !requestedOK {
 		requestedGVR, requestedOK = m.discovery.GetGVR(opts.Kind)
 	}
 	if !requestedOK {
-		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("unknown resource kind: %s", opts.Kind)
+		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("%w: %s", ErrUnknownResourceKind, opts.Kind)
 	}
 	if requestedGVR.Group != gvr.Group || requestedGVR.Resource != gvr.Resource {
 		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("resource kind mismatch: expected %s, got %s", opts.Kind, kindForLookup)
@@ -365,11 +377,11 @@ func (m *WorkloadManager) ApplyResource(ctx context.Context, opts ApplyResourceO
 	}
 	apiVersion := obj.GetAPIVersion()
 	if apiVersion == "" {
-		return nil, fmt.Errorf("YAML must include 'apiVersion'")
+		return nil, ApplyInputError("YAML must include 'apiVersion'")
 	}
 	name := obj.GetName()
 	if name == "" {
-		return nil, fmt.Errorf("YAML must include 'metadata.name'")
+		return nil, ApplyInputError("YAML must include 'metadata.name'")
 	}
 
 	// Apply namespace override if provided
@@ -377,19 +389,14 @@ func (m *WorkloadManager) ApplyResource(ctx context.Context, opts ApplyResourceO
 		obj.SetNamespace(opts.NamespaceOverride)
 	}
 
-	// Resolve GVR using group from apiVersion for disambiguation
-	group := resourceid.GroupFromAPIVersion(apiVersion)
-
-	var gvr schema.GroupVersionResource
-	var ok bool
-	if group != "" {
-		gvr, ok = m.discovery.GetGVRWithGroup(kind, group)
-	} else {
-		gvr, ok = m.discovery.GetGVR(kind)
+	// Resolve GVR using the exact group and version from apiVersion so
+	// multi-version resources (e.g., v1beta1 when v1 is preferred) target the
+	// endpoint matching the submitted manifest.
+	res, err := m.discovery.ResolveResourceForAPIVersion(kind, apiVersion)
+	if err != nil {
+		return nil, err
 	}
-	if !ok {
-		return nil, fmt.Errorf("unknown resource kind: %s (apiVersion: %s)", kind, apiVersion)
-	}
+	gvr := schema.GroupVersionResource{Group: res.Group, Version: res.Version, Resource: res.Name}
 
 	if err := rejectMaskedSecret(obj, gvr); err != nil {
 		return nil, err
@@ -435,7 +442,7 @@ func (m *WorkloadManager) ApplyResource(ctx context.Context, opts ApplyResourceO
 	} else {
 		preGetErr = getErr
 		result.Action = "unknown"
-		log.Printf("[k8s] apply_resource: pre-apply GET %s/%s/%s failed: %v", kind, ns, name, getErr)
+		log.Printf("[k8s] apply_resource: pre-apply GET %s/%s/%s failed: %v", kind, ns, name, applyReadDiagnostic(gvr, getErr))
 	}
 	result.Previous = pre
 	if opts.ExpectedResourceAbsent {
@@ -541,7 +548,7 @@ func (m *WorkloadManager) ApplyResource(ctx context.Context, opts ApplyResourceO
 			post = got
 			result.Object = got
 		} else {
-			log.Printf("[k8s] apply_resource: post-apply GET %s/%s/%s failed: %v", kind, ns, name, getErr)
+			log.Printf("[k8s] apply_resource: post-apply GET %s/%s/%s failed: %v", kind, ns, name, applyReadDiagnostic(gvr, getErr))
 		}
 	}
 
@@ -586,10 +593,19 @@ func (m *WorkloadManager) populateApplyWarnings(ctx context.Context, result *App
 	// premature (and the namespace-wide LISTs wasted).
 	if !dryRun && (kind == "ConfigMap" || kind == "Secret") && namespace != "" {
 		consumers, partial := findConfigMapSecretConsumers(ctx, m.dynClient, m.discovery, namespace, kind, name)
+		result.ConsumerRefs = consumers
+		result.ConsumersPartial = partial
 		if w := formatConsumerWarning(kind, name, consumers, partial); w != "" {
 			result.Warnings = append(result.Warnings, w)
 		}
 	}
+}
+
+func applyReadDiagnostic(gvr schema.GroupVersionResource, err error) error {
+	if gvr.Group == "" && gvr.Resource == "secrets" {
+		return errors.New("Secret read error omitted")
+	}
+	return err
 }
 
 func boolPtr(b bool) *bool { return &b }

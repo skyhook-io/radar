@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -74,14 +75,14 @@ func TestHelmWriteCapabilityWithSecretCollectionDisabled(t *testing.T) {
 				t.Fatalf("Radar's own namespace capabilities: helmWrite=%v errored=%v logs=%v, want helmWrite=%v", nsCaps.HelmWrite, nsCaps.Errors.HelmWrite, nsCaps.Logs, tc.wantOwnWrite)
 			}
 
-			userCaps, err := CheckCapabilitiesForUser(t.Context(), "alice", nil)
+			userCaps, err := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !userCaps.HelmWrite {
 				t.Fatal("a signed-in person's Helm write capability changed with Secret collection")
 			}
-			userNSCaps, err := CheckNamespaceCapabilitiesForUser(t.Context(), "alice", nil, "team-a")
+			userNSCaps, err := CheckNamespaceCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"}, "team-a")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -108,6 +109,21 @@ func TestHelmWriteAvailable(t *testing.T) {
 		ForceDisableHelmWrite, ForceDisableSecretCollection = tc.disableHelm, tc.disableSecrets
 		if got := HelmWriteAvailable(tc.authEnabled); got != tc.want {
 			t.Errorf("disable-helm-write=%v secret-access-none=%v auth=%v: got %v, want %v", tc.disableHelm, tc.disableSecrets, tc.authEnabled, got, tc.want)
+		}
+	}
+}
+
+func TestUserTokenOwnerCannotWriteHelmInInstallNamespace(t *testing.T) {
+	installAllowAllClient(t)
+	t.Cleanup(SetTestProtectedNamespace("", "radar"))
+	owner := &pkgauth.User{Username: "alice", Groups: []string{"system:authenticated"}, Token: "t", HubGroups: []string{"radar:owner"}}
+	for _, ns := range []string{"radar", "shop"} {
+		caps, err := CheckNamespaceCapabilitiesForUser(t.Context(), owner, ns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if caps.HelmWrite != (ns == "shop") {
+			t.Errorf("helmWrite for %s = %v", ns, caps.HelmWrite)
 		}
 	}
 }

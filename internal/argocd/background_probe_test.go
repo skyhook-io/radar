@@ -423,19 +423,18 @@ func TestSlowRecheck_LeavesNoFailureBehind(t *testing.T) {
 // answers either (here discovery finds no Service), the server is slow:
 // the connection and its forward stay.
 func TestSlowRecheckThroughAPortForwardKeepsTheConnection(t *testing.T) {
-	a, srv := newSwitchableArgo(t, "argo-secret")
+	a, srv := newSwitchableArgo(t, "")
 	m := newTestManager(config.Config{})
-	m.SetConfig(srv.URL, "argo-secret", false, true)
+	m.SetConfig(srv.URL, "", false, false)
 	mustConnect(t, m)
 	stopped := make(chan struct{})
 	fwd := &testForward{localPort: 1, cancel: func() { close(stopped) }}
 	m.mu.Lock()
 	m.forward = fwd
-	// The forward belongs to a discovered connection: no URL configured,
-	// and the token bound to the current context.
+	// The forward belongs to a credential-free discovered connection: no URL
+	// or token configured, with an anonymous read already verified.
 	m.manualURL = ""
-	m.contextName = func() string { return "kind-argo" }
-	m.tokenBinding = "kind-argo"
+	m.anonymousRead = anonymousReadAllowed
 	m.mu.Unlock()
 
 	a.slow.Store(true)
@@ -470,18 +469,18 @@ func TestSlowRecheckThroughAPortForward_ReplacesOnlyAVerifiedForward(t *testing.
 	}
 	for _, tc := range []struct {
 		name         string
-		newTokenSlow bool
+		newSlow      bool
 		newExits     bool // the new tunnel dies after the server answered through it
 		wantReplaced bool
 	}{
 		{"the tunnel was dead: the new forward answers", false, false, true},
-		{"the server is slow: the new forward's token check times out", true, false, false},
+		{"the server is slow: the new forward times out", true, false, false},
 		{"the new forward exits before it is installed", false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			old, oldSrv := newSwitchableArgo(t, "argo-secret")
-			fresh, freshSrv := newSwitchableArgo(t, "argo-secret")
+			old, oldSrv := newSwitchableArgo(t, "")
+			fresh, freshSrv := newSwitchableArgo(t, "")
 			port := func(srv *httptest.Server) int {
 				u, _ := url.Parse(srv.URL)
 				var p int
@@ -514,7 +513,7 @@ func TestSlowRecheckThroughAPortForward_ReplacesOnlyAVerifiedForward(t *testing.
 				fwd.exited = tc.newExits && p == port(freshSrv)
 				return fwd, nil
 			}
-			m.SetConfig("", "argo-secret", false, true)
+			m.SetConfig("", "", false, false)
 			mustConnect(t, m)
 			m.mu.Lock()
 			oldClient, oldForward := m.client, m.forward
@@ -524,8 +523,8 @@ func TestSlowRecheckThroughAPortForward_ReplacesOnlyAVerifiedForward(t *testing.
 			}
 
 			old.slow.Store(true)
-			if tc.newTokenSlow {
-				fresh.slowUserInfo.Store(true)
+			if tc.newSlow {
+				fresh.slow.Store(true)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), probeEndpointTimeout+time.Second)
 			defer cancel()

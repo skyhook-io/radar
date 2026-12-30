@@ -4,6 +4,8 @@ import { History, Loader2 } from 'lucide-react'
 import { DialogPortal } from '../ui/DialogPortal'
 import { AlertBanner } from '../ui/drawer-components'
 import { Tooltip } from '../ui/Tooltip'
+import type { GitOpsSyncWindowSummary } from '../../types/gitops-insights'
+import { SyncWindowDialogNotice } from './SyncWindowDialogNotice'
 
 // =============================================================================
 // RollbackDialog — Argo CD Application rollback confirmation. Shared
@@ -31,14 +33,17 @@ export interface RollbackDialogProps {
   multiSourceWarning?: boolean
   pending?: boolean
   blockedReason?: string
+  syncWindow?: GitOpsSyncWindowSummary | null
+  syncWindowState?: 'loading' | 'unknown' | 'ready'
   onCancel: () => void
   onConfirm: (opts: { prune: boolean; dryRun: boolean }) => void
 }
 
-export function RollbackDialog({ open, appLabel, revision, historyId, source, multiSourceWarning, disabledReason, pending, blockedReason, onCancel, onConfirm }: RollbackDialogProps) {
+export function RollbackDialog({ open, appLabel, revision, historyId, source, multiSourceWarning, disabledReason, pending, blockedReason, syncWindow, syncWindowState, onCancel, onConfirm }: RollbackDialogProps) {
   const titleId = useId()
   const [prune, setPrune] = useState(false)
   const [dryRun, setDryRun] = useState(false)
+  const manualSyncWindowBlocked = !!syncWindow?.manualBlocked
 
   useEffect(() => {
     if (open) {
@@ -48,13 +53,13 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
   }, [open])
 
   return (
-    <DialogPortal ariaLabelledBy={titleId} open={open} onClose={pending ? () => {} : onCancel} className="w-[440px]" closable={!pending}>
-      <div className="border-b border-theme-border px-4 py-3">
+    <DialogPortal ariaLabelledBy={titleId} open={open} onClose={pending ? () => {} : onCancel} className="flex max-h-[calc(100vh-2rem)] w-[440px] flex-col" closable={!pending}>
+      <div className="shrink-0 border-b border-theme-border px-4 py-3">
         <h2 id={titleId} className="text-sm font-semibold text-theme-text-primary">Roll back application</h2>
         <p className="mt-0.5 text-xs text-theme-text-tertiary">{appLabel}</p>
       </div>
-      <div className="space-y-4 px-4 py-4 text-sm">
-        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 text-sm">
+        <div className="rounded-md border border-theme-border-subtle bg-theme-well px-3 py-2 text-xs text-theme-text-secondary">
           {dryRun
             ? 'Argo will preview syncing this application to a previous revision without applying changes.'
             : 'Argo will sync this application to a previous revision. Auto-sync is off. Later changes can still cause drift. Syncing or enabling auto-sync deploys the current revision and can undo the rollback.'}
@@ -65,6 +70,12 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           </p>
         )}
         {blockedReason && <p className="text-xs text-theme-text-secondary">{blockedReason}</p>}
+        <SyncWindowDialogNotice
+          operation="rollback"
+          syncWindow={syncWindow}
+          syncWindowState={syncWindowState}
+          dryRun={dryRun}
+        />
         <dl className="grid grid-cols-[80px_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
           <dt className="text-theme-text-tertiary">Revision</dt>
           <dd className="min-w-0">
@@ -115,7 +126,7 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           </label>
         </div>
       </div>
-      <div className="border-t border-theme-border bg-theme-base px-4 py-3">
+      <div className="shrink-0 border-t border-theme-border bg-theme-base px-4 py-3">
         {disabledReason && <AlertBanner variant="warning" title="Action unavailable" message={disabledReason} />}
         <div className="flex items-center justify-end gap-2">
         <button
@@ -130,10 +141,16 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           type="button"
           onClick={() => !blockedReason && !disabledReason && onConfirm({ prune, dryRun })}
           disabled={pending || !!blockedReason || !!disabledReason}
-          className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-amber-400"
+          className={
+            manualSyncWindowBlocked
+              ? 'inline-flex items-center gap-1.5 rounded-md bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50'
+              : 'inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-amber-400'
+          }
         >
           {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <History className="h-3.5 w-3.5" />}
-          {dryRun ? 'Run dry-run' : 'Roll back'}
+          {manualSyncWindowBlocked
+            ? (dryRun ? 'Submit dry-run' : 'Submit rollback')
+            : (dryRun ? 'Run dry-run' : 'Roll back')}
         </button>
         </div>
       </div>

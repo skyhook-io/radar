@@ -5,7 +5,8 @@ import { createRoot } from 'react-dom/client'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { TerminalTabProps } from '@skyhook-io/k8s-ui'
 import { TerminalTab } from './TerminalTab'
-vi.mock('./PodDebugSession', () => ({ PodDebugSession: ({ children }: { children: React.ReactNode }) => children }))
+const debugStopped = vi.hoisted(() => ({ current: false }))
+vi.mock('./PodDebugSession', () => ({ PodDebugSession: ({ children }: { children: (stopped: boolean) => React.ReactNode }) => children(debugStopped.current) }))
 const captured = vi.hoisted(() => ({ props: null as TerminalTabProps | null, read: vi.fn((): { data?: unknown } => ({})) }))
 vi.mock('../../api/client', () => ({ useResource: captured.read }))
 vi.mock('@skyhook-io/k8s-ui', async original => ({ ...await original<typeof import('@skyhook-io/k8s-ui')>(), TerminalTab: (props: TerminalTabProps) => { captured.props = props; return null } }))
@@ -53,6 +54,14 @@ it('shows the ended state with Close once the connection the tab opened on is re
   expect(onLeaveTerminal).toHaveBeenCalledTimes(1)
   await act(async () => root.unmount())
   resetConnectionBindingForTest()
+})
+
+it.each([[true, 'This debug container was stopped'], [false, undefined]])('ends a debug terminal once Radar stopped its container (%s)', (stopped, notice) => {
+  debugStopped.current = stopped
+  renderToString(<TerminalTab namespace="app" podName="worker" containerName="debug-1" containers={['debug-1']} debugSession={{ apiBase: '/api', podUID: 'reviewed', image: 'busybox' }} />)
+  debugStopped.current = false
+  if (notice) expect(captured.props!.endedNotice).toContain(notice)
+  else expect(captured.props!.endedNotice).toBeUndefined()
 })
 
 it('treats a changed API base as a closed connection', async () => {

@@ -1,16 +1,13 @@
+import { Suspense } from 'react'
 import { useRadarFeature } from '../../api/client'
-import { useState } from 'react'
-import { isApiGroup } from '@skyhook-io/k8s-ui'
+import { isApiGroup, PaneLoader } from '@skyhook-io/k8s-ui'
 import type { RenderDiagnoseAction } from '../../context/DiagnoseCustomization'
-import { CNPGClustersKindView } from './CNPGClustersKindView'
-import { CNPGCreateClusterDialog } from './CNPGCreateClusterDialog'
-import { CNPGClusterLogs } from './CNPGClusterLogs'
+import { lazyNamed } from '../../utils/lazyNamed'
 import { CNPGDrawerTrailBack } from './CNPGDrawerTrail'
 import { CNPGInvestigationAction } from './CNPGClusterTabs'
-import { renderCNPGSummary } from './CNPGSummaryHost'
 import { renderCNPGHeaderActions } from './actions/renderCNPGHeaderActions'
-import { CNPG_CLUSTER_KIND, CNPG_DETAIL_KINDS, cnpgClusterKindListMode, cnpgDetailKindFor, cnpgDetailPath } from './routes'
-import type { DetailSlots, HostResource, KindListProps, ResourceHost } from '../../integrations/resourceHost'
+import { CNPG_CLUSTER_KIND, CNPG_DETAIL_KINDS, cnpgDetailKindFor, cnpgDetailPath, hasCNPGSummary } from './routes'
+import type { DetailSlots, HostResource, ResourceHost } from '../../integrations/resourceHost'
 import { kindToPluralWithGroup } from '../../utils/navigation'
 import { CNPGObjectStoreRenderer } from '../resources/renderers/CNPGObjectStoreRenderer'
 import { CNPGClusterRenderer } from '../resources/renderers/CNPGClusterRenderer'
@@ -20,6 +17,9 @@ import {
   CNPGPublicationRenderer,
   CNPGSubscriptionRenderer,
 } from '../resources/renderers/CNPGDeclarativeRenderer'
+
+const LazyCNPGSummarySlot = lazyNamed(() => import('./CNPGSummaryHost'), 'CNPGSummarySlot')
+const LazyCNPGClusterLogs = lazyNamed(() => import('./CNPGClusterLogs'), 'CNPGClusterLogs')
 
 export const cnpgHost = {
   clusterKind: CNPG_CLUSTER_KIND,
@@ -42,7 +42,14 @@ export const cnpgHost = {
   detailSlots(namespace: string, name: string, group?: string): DetailSlots {
     return {
       renderHeaderActions: ({ resource, context, onNavigate }) => renderCNPGHeaderActions({ resource, namespace, name, compact: context === 'drawer', onNavigate }),
-      renderSummary: (props) => renderCNPGSummary({ ...props, group }),
+      renderSummary: (props) => {
+        if (!hasCNPGSummary(props.resource, group)) return null
+        return (
+          <Suspense fallback={<PaneLoader label="Loading summary…" className="h-40" />}>
+            <LazyCNPGSummarySlot {...props} group={group} />
+          </Suspense>
+        )
+      },
     }
   },
 
@@ -53,7 +60,12 @@ export const cnpgHost = {
   },
 
   logs(kind: string, resource: { apiVersion?: string } | null | undefined, namespace: string, name: string) {
-    return kind === 'Cluster' && isApiGroup(resource?.apiVersion, 'postgresql.cnpg.io') ? <CNPGClusterLogs namespace={namespace} name={name} /> : null
+    if (kind !== 'Cluster' || !isApiGroup(resource?.apiVersion, 'postgresql.cnpg.io')) return null
+    return (
+      <Suspense fallback={<PaneLoader label="Loading…" className="flex-1" />}>
+        <LazyCNPGClusterLogs namespace={namespace} name={name} />
+      </Suspense>
+    )
   },
 }
 
@@ -62,14 +74,6 @@ function CNPGDiagnoseForServer({ render, context }: { render: RenderDiagnoseActi
   return support === 'supported'
     ? <CNPGInvestigationAction namespace={context.namespace} name={context.name} render={render} context={context} />
     : render(context)
-}
-
-function CNPGKindList(props: KindListProps) {
-  const [creating, setCreating] = useState(false)
-  return <>
-    <CNPGClustersKindView {...props} onCreate={() => setCreating(true)} />
-    {creating && <CNPGCreateClusterDialog namespaces={props.namespaces} onClose={() => setCreating(false)} onCreated={props.onInspect} />}
-  </>
 }
 
 export const cnpgResourceHost: ResourceHost = {
@@ -90,10 +94,4 @@ export const cnpgResourceHost: ResourceHost = {
     ownsPath: pathname => pathname === '/cnpg' || pathname.startsWith('/cnpg/'),
     Component: CNPGDrawerTrailBack,
   },
-  kindLists: [{
-    kind: cnpgHost.clusterKind,
-    title: 'CloudNativePG Clusters',
-    mode: (support, pending) => cnpgClusterKindListMode(cnpgHost.clusterKind, support, pending),
-    Component: CNPGKindList,
-  }],
 }

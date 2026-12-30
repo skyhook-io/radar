@@ -3,6 +3,8 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
+import { KedaScaledObjectRenderer } from './KedaScaledObjectRenderer'
+import { KedaScaledJobRenderer } from './KedaScaledJobRenderer'
 import { KedaTriggerAuthRenderer } from './KedaTriggerAuthRenderer'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const spec = {
@@ -82,4 +84,28 @@ it('does not accept the previously invented shallow GCP reference shape', () => 
     />,
   )
   expect(html).not.toContain('fictional')
+})
+
+it.each([KedaScaledJobRenderer, KedaScaledObjectRenderer])('links both trigger auth scopes in %s', async Renderer => {
+  const element = document.createElement('div')
+  const root = createRoot(element)
+  const onNavigate = vi.fn()
+  const data = { metadata: { namespace: 'shop' }, spec: { triggers: [
+    { type: 'redis', metricType: 'AverageValue', authenticationRef: { name: 'local' } },
+    { type: 'redis', authenticationRef: { name: 'global', kind: 'ClusterTriggerAuthentication' } },
+    { type: 'cron' },
+  ] } }
+  try {
+    await act(async () => root.render(<Renderer data={data} onNavigate={onNavigate} />))
+    expect(element.textContent?.match(/AverageValue/g)).toHaveLength(1)
+    const links = [...element.querySelectorAll('button')].filter(b => b.textContent?.startsWith('auth:'))
+    expect(links.map(b => b.textContent)).toEqual(['auth: local', 'auth: global'])
+    links.forEach(link => link.click())
+    expect(onNavigate.mock.calls).toEqual([
+      [{ name: 'local', kind: 'TriggerAuthentication', group: 'keda.sh', namespace: 'shop' }],
+      [{ name: 'global', kind: 'ClusterTriggerAuthentication', group: 'keda.sh', namespace: '' }],
+    ])
+  } finally {
+    await act(async () => root.unmount())
+  }
 })

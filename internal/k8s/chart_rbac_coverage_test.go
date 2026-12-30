@@ -234,3 +234,25 @@ func TestRelationshipChartGrantsPodTemplatesAndKnativeSinks(t *testing.T) {
 		}
 	}
 }
+
+// Radar hides the attachment metadata it reads. A default grant to people would
+// let them read it with kubectl, so the collector must be the only one.
+func TestChartGrantsVolumeAttachmentsOnlyToRadar(t *testing.T) {
+	grants := func(rules []rbacv1.PolicyRule) bool {
+		return slices.ContainsFunc(rules, func(rule rbacv1.PolicyRule) bool {
+			return slices.Contains(rule.APIGroups, "storage.k8s.io") && slices.Contains(rule.Resources, "volumeattachments") &&
+				slices.Contains(rule.Verbs, "get") && slices.Contains(rule.Verbs, "list") && slices.Contains(rule.Verbs, "watch")
+		})
+	}
+	if !grants(renderCollectorClusterRole(t, "").Rules) {
+		t.Error("the default chart does not let Radar read volumeattachments")
+	}
+	rendered := renderCloudChart(t, "", nil)
+	manifest, ok := rendered["radar/templates/cloud-rbac-cluster-read.yaml"]
+	if !ok || !strings.Contains(manifest, "storageclasses") {
+		t.Fatal("the cluster-read add-on did not render")
+	}
+	if strings.Contains(manifest, "volumeattachments") {
+		t.Error("the cluster-read add-on grants volumeattachments to Cloud's default roles")
+	}
+}

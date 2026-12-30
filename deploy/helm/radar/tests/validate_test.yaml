@@ -1491,7 +1491,11 @@ tests:
   - it: accepts Radar's own namespace in rbac.namespaces for a remote-cluster Radar that renders no RBAC
     set:
       rbac.create: false
-      auth.mode: proxy
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: prod
+      cloud.existingSecret: radar-cloud-config
+      cloud.defaultRbac.create: false
       rbac.namespaces: [radar]
       remoteCluster.kubeconfigSecret.name: target-kubeconfig
     asserts:

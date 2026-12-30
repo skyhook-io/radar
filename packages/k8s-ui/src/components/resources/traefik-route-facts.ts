@@ -32,7 +32,7 @@ export type TraefikTLSFact =
   | { mode: 'default' }
   | { mode: 'none' }
 
-export type TraefikRouteProblem = 'backend_missing' | 'backend_port_missing' | 'backend_not_ready' | 'middleware_missing' | 'cert_expired' | 'cert_expiring' | 'duplicate_host'
+export type TraefikRouteProblem = 'backend_missing' | 'backend_port_missing' | 'backend_not_ready' | 'middleware_missing' | 'cert_expired' | 'cert_expiring' | 'duplicate_host' | 'gateway_route_host'
 
 export interface TraefikRouteFacts {
   ref: { group: string; namespace: string; name: string }
@@ -46,6 +46,8 @@ export interface TraefikRouteFacts {
   middlewares: TraefikRefFact[]
   services: TraefikBackendFact[]
   tls: TraefikTLSFact
+  /** Gateway API routes naming one of the rule's Host() values (hostname as written in the route). Absent from older Radar. */
+  gatewayRoutes?: { kind: string; namespace: string; name: string; hostname: string }[]
   problems: TraefikRouteProblem[]
 }
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/probe"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	authzv1 "k8s.io/api/authorization/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -778,6 +779,7 @@ func probeRunID() string {
 }
 
 func truncate(s string, n int) string {
+	s = redaction.BeforeCut(s, n)
 	if len(s) <= n {
 		return s
 	}

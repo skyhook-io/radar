@@ -9,6 +9,7 @@ import {
   shouldExitUnavailableWorkspace,
   workspaceRunIDFromPath,
   resolveSetupState,
+  shouldMoveCursorToSafeguards,
 } from "./DiagnoseContext";
 
 describe("investigation workspace routes", () => {
@@ -144,5 +145,26 @@ describe("resolveSetupState", () => {
         eligibilityResolved: false,
       }),
     ).toBe("ready");
+  });
+});
+
+describe("shouldMoveCursorToSafeguards", () => {
+  it("moves a Cursor user off the profile that was once the only one, a single time", () => {
+    const both = ["safeguarded", "full-local"] as const;
+    expect(
+      shouldMoveCursorToSafeguards("cursor-agent", [...both], "full-local", false),
+    ).toBe(true);
+    // Already looked at, or picked since: the stored profile stands.
+    expect(
+      shouldMoveCursorToSafeguards("cursor-agent", [...both], "full-local", true),
+    ).toBe(false);
+    // A CLI that cannot be limited to Radar's tools keeps its only profile.
+    expect(
+      shouldMoveCursorToSafeguards("cursor-agent", ["full-local"], "full-local", false),
+    ).toBe(false);
+    // Another agent's full-local was chosen, not inherited.
+    expect(
+      shouldMoveCursorToSafeguards("claude", [...both], "full-local", false),
+    ).toBe(false);
   });
 });

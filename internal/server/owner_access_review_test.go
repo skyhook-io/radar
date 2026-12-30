@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
@@ -29,6 +31,7 @@ func TestOwnerAccessReviewMatchesChart(t *testing.T) {
 	var policy struct {
 		Entries []struct {
 			Capability string
+			Scope      string
 			Group      string
 			Resources  []string
 			Verbs      []string
@@ -41,7 +44,7 @@ func TestOwnerAccessReviewMatchesChart(t *testing.T) {
 	for _, entry := range policy.Entries {
 		for _, resource := range entry.Resources {
 			for _, verb := range entry.Verbs {
-				expected = append(expected, strings.Join([]string{entry.Capability, entry.Group, resource, verb}, ":"))
+				expected = append(expected, strings.Join([]string{entry.Capability, entry.Group, resource, verb, entry.Scope}, ":"))
 			}
 		}
 	}
@@ -51,8 +54,12 @@ func TestOwnerAccessReviewMatchesChart(t *testing.T) {
 			if permission.subresource != "" {
 				resource += "/" + permission.subresource
 			}
+			scope := ""
+			if permission.clusterScoped {
+				scope = "Cluster"
+			}
 			for _, verb := range permission.verbs {
-				checked = append(checked, strings.Join([]string{id, grant.group, resource, verb}, ":"))
+				checked = append(checked, strings.Join([]string{id, grant.group, resource, verb, scope}, ":"))
 			}
 		}
 	}
@@ -122,6 +129,67 @@ func TestOwnerAccessReviewReportsEffectInEachScope(t *testing.T) {
 	}
 	if result.Account != nil || personal.Grants != nil {
 		t.Fatal("grant and personal checks must remain separate")
+	}
+}
+
+func TestOwnerAccessSetupScope(t *testing.T) {
+	t.Setenv("RADAR_CLOUD_OWNER_ACCESS_SETUP", `{"mode":"standard"}`)
+	previous := k8s.RBACNamespaces()
+	t.Cleanup(func() { k8s.SetRBACNamespaces(previous) })
+	for _, namespaces := range [][]string{nil, {"fleet"}} {
+		k8s.SetRBACNamespaces(namespaces)
+		setup := readOwnerAccessSetup()
+		data, err := json.Marshal(setup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			NamespaceScoped *bool `json:"namespaceScoped"`
+		}
+		if err := json.Unmarshal(data, &wire); err != nil || wire.NamespaceScoped == nil || *wire.NamespaceScoped != (len(namespaces) > 0) {
+			t.Errorf("setup for namespaces %v = %s, error %v", namespaces, data, err)
+		}
+	}
+}
+
+func TestOwnerAccessReviewSveltosScope(t *testing.T) {
+	const group = pkgauth.OwnerAccessGroupPrefix + "sveltos"
+	owner := &auth.User{Username: "owner", Groups: []string{"radar:owner", group}}
+	for _, tc := range []struct {
+		name       string
+		namespaces []string
+		denied     string
+		grant      ownerAccessReviewResult
+		account    ownerAccountAccessReview
+	}{
+		{"Profiles only", []string{"apps", "ops"}, "patch clusterprofiles", ownerAccessReviewResult{Verified: 2}, ownerAccountAccessReview{Added: 2}},
+		{"whole cluster", nil, "", ownerAccessReviewResult{Verified: 1}, ownerAccountAccessReview{Added: 1}},
+		{"missing cluster patch", nil, "patch clusterprofiles", ownerAccessReviewResult{Incomplete: 1}, ownerAccountAccessReview{Incomplete: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset()
+			client.PrependReactor("create", "selfsubjectaccessreviews", func(action clienttesting.Action) (bool, runtime.Object, error) {
+				review := action.(clienttesting.CreateAction).GetObject().(*authv1.SelfSubjectAccessReview)
+				review.Status.Allowed = true
+				return true, review, nil
+			})
+			client.PrependReactor("create", "subjectaccessreviews", func(action clienttesting.Action) (bool, runtime.Object, error) {
+				review := action.(clienttesting.CreateAction).GetObject().(*authv1.SubjectAccessReview)
+				attrs := review.Spec.ResourceAttributes
+				if attrs.Resource == "clusterprofiles" && attrs.Namespace != "" {
+					t.Errorf("unexpected namespaced ClusterProfile review: %+v", attrs)
+				}
+				review.Status.Allowed = slices.Contains(review.Spec.Groups, group) && attrs.Verb+" "+attrs.Resource != tc.denied
+				return true, review, nil
+			})
+			ids := []string{"sveltos"}
+			if got := reviewOwnerAccess(context.Background(), client, nil, ids, tc.namespaces, nil).Grants["sveltos"]; got != tc.grant {
+				t.Errorf("grant = %+v, want %+v", got, tc.grant)
+			}
+			if got := reviewOwnerAccess(context.Background(), client, owner, ids, tc.namespaces, nil).Account["sveltos"]; got != tc.account {
+				t.Errorf("personal = %+v, want %+v", got, tc.account)
+			}
+		})
 	}
 }
 

@@ -1,0 +1,628 @@
+package logs
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+// TestAnalyzeLogs_VLLMBuriedRootCauseAcrossTailLengths verifies that a buried
+// multi-worker NCCL root cause stays pinned as tail_lines grows: 4 worker
+// processes emit 42 ERROR frames each + NCCL RuntimeError, followed by
+// EngineCore frames + WorkerProc wrapper, followed by 98 APIServer INFO frames
+// + EngineCore wrapper. CrashLine must remain pinned to the real NCCL root
+// cause instead of jumping to the wrapper line.
+func TestAnalyzeLogs_VLLMBuriedRootCauseAcrossTailLengths(t *testing.T) {
+	var b strings.Builder
+	for i := range 60 {
+		fmt.Fprintf(&b, "2026-09-29T05:23:10Z (Init) INFO loading weight shard %d\n", i)
+	}
+	for w := 1; w <= 4; w++ {
+		for i := range 42 {
+			fmt.Fprintf(&b, "2026-09-29T05:23:15Z (Worker pid=505%d) ERROR 09-29 05:23:15 [multiproc_executor.py:944] frame %d\n", w, i)
+		}
+		fmt.Fprintf(&b, "2026-09-29T05:23:15Z (Worker pid=505%d) ERROR 09-29 05:23:15 [multiproc_executor.py:944] RuntimeError: NCCL error: unhandled cuda error (run with NCCL_DEBUG=INFO for details)\n", w)
+	}
+	for i := range 30 {
+		fmt.Fprintf(&b, "2026-09-29T05:23:15Z (EngineCore pid=4662) ERROR frame %d\n", i)
+	}
+	b.WriteString("2026-09-29T05:23:15Z (EngineCore pid=4662) Exception: WorkerProc initialization failed due to an exception in a background process. See stack trace for root cause.\n")
+	for i := range 98 {
+		fmt.Fprintf(&b, "2026-09-29T05:23:16Z (APIServer pid=3686) INFO frame %d\n", i)
+	}
+	b.WriteString("2026-09-29T05:23:16Z (APIServer pid=3686) RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}\n")
+
+	all := strings.Split(strings.TrimSpace(b.String()), "\n")
+
+	for _, tail := range []int{150, 175, 200, 250, 300, 350} {
+		raw := strings.Join(all[len(all)-tail:], "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "NCCL error") {
+			t.Errorf("tail=%d: got [%s] %q, want fatal_pattern with NCCL error", tail, got.CrashLineKind, got.CrashLine)
+		}
+		if len(got.Filtered.Lines) > maxFilteredLines {
+			t.Errorf("tail=%d: rendered %d lines, exceeds cap %d", tail, len(got.Filtered.Lines), maxFilteredLines)
+		}
+		if !strings.Contains(strings.Join(got.Filtered.Lines, "\n"), "NCCL error") {
+			t.Errorf("tail=%d: pinned NCCL error missing from Filtered.Lines", tail)
+		}
+	}
+
+	// Short tail that only reaches the APIServer wrapper degrades honestly to
+	// last_matched_line instead of claiming fatal_pattern on a delegation wrapper.
+	short := strings.Join(all[len(all)-50:], "\n")
+	gotShort := AnalyzeLogs(short)
+	if gotShort.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(gotShort.CrashLine, "Engine core initialization failed") {
+		t.Fatalf("short tail: got [%s] %q, want last_matched_line wrapper", gotShort.CrashLineKind, gotShort.CrashLine)
+	}
+}
+
+func TestAnalyzeLogs_FatalStrengthHierarchy(t *testing.T) {
+	cases := []struct {
+		name     string
+		lines    []string
+		wantSub  string
+		wantKind string
+	}{
+		{
+			name: "hard panic beats earlier handled exception and declared FATAL",
+			lines: []string{
+				"ERROR ValueError: invalid header",
+				"FATAL shutting down worker",
+				"panic: runtime error: invalid memory address or nil pointer dereference",
+			},
+			wantSub:  "panic: runtime error",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name: "substantive FATAL beats earlier handled exception",
+			lines: []string{
+				"ERROR ValidationError: bad email format",
+				"FATAL cannot connect to primary database after 5 retries",
+			},
+			wantSub:  "FATAL cannot connect to primary database",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name: "concrete exception beats generic exit banners",
+			lines: []string{
+				"ERROR RuntimeError: CUDA out of memory",
+				"[CRITICAL] Worker failed to boot.",
+				"CRITICAL Shutting down",
+				"INFO gave up: app entered FATAL state",
+			},
+			wantSub:  "CUDA out of memory",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name: "FATAL with concrete detail is not treated as generic banner",
+			lines: []string{
+				"ERROR ValidationError: bad query param",
+				"FATAL: cannot bind port 8080, exiting",
+			},
+			wantSub:  "cannot bind port 8080",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name: "secondary SIGABRT and Fatal Python error do not hide earlier root exception",
+			lines: []string{
+				"(Worker pid=10) ERROR RuntimeError: NCCL error: unhandled cuda error",
+				"*** SIGABRT received ***",
+				"Fatal Python error: Aborted",
+			},
+			wantSub:  "NCCL error",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name: "non-abort SIGSEGV outranks earlier handled exception",
+			lines: []string{
+				"ERROR KeyError: 'optional_flag'",
+				"worker terminated by signal 11 (SIGSEGV) during install",
+			},
+			wantSub:  "SIGSEGV",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name: "nginx alert and crit yield to emerg",
+			lines: []string{
+				"2026/09/29 05:00:01 [alert] 1#1: worker process 42 exited on signal 9",
+				"2026/09/29 05:00:02 [crit] 1#1: connect() to unix:/run/app.sock failed",
+				"2026/09/29 05:00:03 [emerg] 1#1: bind() to 0.0.0.0:80 failed (98: Address already in use)",
+			},
+			wantSub:  "[emerg]",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name: "supervisord CRIT yields to FATAL",
+			lines: []string{
+				"2026-09-29 05:00:01,000 CRIT Supervisor is running as root.",
+				"2026-09-29 05:00:05,000 FATAL Exited too quickly (process log may have details)",
+			},
+			wantSub:  "FATAL Exited too quickly",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name: "Go recovered panic yields to real crash",
+			lines: []string{
+				"ERROR http: recovered panic: nil pointer dereference in /healthz",
+				"FATAL database migration checksum mismatch",
+			},
+			wantSub:  "FATAL database migration checksum mismatch",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name: "recovered panic alone degrades to last_matched_line",
+			lines: []string{
+				"INFO starting server",
+				"ERROR http: recovered panic: nil pointer dereference",
+			},
+			wantSub:  "recovered panic",
+			wantKind: CrashLineLastMatchedLine,
+		},
+		{
+			name: "delegation wrapper even with FATAL prefix stays demoted below concrete crash",
+			lines: []string{
+				"ERROR RuntimeError: missing checkpoint weights",
+				"FATAL: Engine core initialization failed. See root cause above.",
+			},
+			wantSub:  "missing checkpoint weights",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name: "SQL single-quoted literal inside INFO query does not false-trigger hard crash",
+			lines: []string{
+				`INFO db executing SELECT * FROM events WHERE message = 'panic: boom'`,
+				"ERROR connection pool closed",
+			},
+			wantSub:  "connection pool closed",
+			wantKind: CrashLineLastMatchedLine,
+		},
+		{
+			name: "single-quoted subprocess panic in non-SQL INFO line is rescued",
+			lines: []string{
+				`INFO worker stderr: 'panic: assignment to entry in nil map'`,
+				"WARN retry aborted",
+			},
+			wantSub:  "panic: assignment to entry in nil map",
+			wantKind: CrashLineFatalPattern,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := AnalyzeLogs(strings.Join(tc.lines, "\n"))
+			if got.CrashLineKind != tc.wantKind || !strings.Contains(got.CrashLine, tc.wantSub) {
+				t.Fatalf("got [%s] %q, want [%s] containing %q", got.CrashLineKind, got.CrashLine, tc.wantKind, tc.wantSub)
+			}
+		})
+	}
+}
+
+func TestAnalyzeLogs_StructuredFormats(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		wantSub  string
+		wantKind string
+	}{
+		{
+			name:     "JSON structlog exc_info carries real exception under generic msg",
+			raw:      "{\"level\":\"error\",\"msg\":\"request failed\",\"exc_info\":\"Traceback (most recent call last):\\n  File \\\"/app/a.py\\\", line 9, in f\\n    raise RuntimeError('echo')\\nRuntimeError: cuda driver version insufficient\"}\n",
+			wantSub:  "cuda driver version insufficient",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name:     "JSON stack array scanned cleanly",
+			raw:      `{"level":"error","msg":"worker crashed","stack":["goroutine 1 [running]:","panic: close of closed channel"]}`,
+			wantSub:  "panic: close of closed channel",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name:     "JSON structured signal SIGSEGV is hard fatal",
+			raw:      "ERROR ValueError: bad input\n" + `{"level":"error","msg":"child exited","signal":"SIGSEGV"}`,
+			wantSub:  `"signal":"SIGSEGV"`,
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name:     "JSON structured signal SIGABRT preserves earlier root exception",
+			raw:      "ERROR RuntimeError: NCCL timeout\n" + `{"level":"error","msg":"child exited","signal":"SIGABRT"}`,
+			wantSub:  "NCCL timeout",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name:     "JSON aliased numeric logLevel 60 and MongoDB s:F",
+			raw:      `{"logLevel":60,"msg":"cannot open WAL segment"}`,
+			wantSub:  "cannot open WAL segment",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name:     "JSON MongoDB s:F",
+			raw:      `{"s":"F","msg":"WiredTiger metadata corrupted"}`,
+			wantSub:  "WiredTiger metadata corrupted",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name:     "JSON nested error object error.message",
+			raw:      `{"level":"error","msg":"startup failed","error":{"message":"OutOfMemoryError: Java heap space"}}`,
+			wantSub:  "OutOfMemoryError",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name:     "JSON wrapper fields.error and fields.stack",
+			raw:      `{"level":"error","msg":"handler crash","fields":{"error":"panic: slice bounds out of range"}}`,
+			wantSub:  "slice bounds out of range",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name:     "CloudNativePG postgres record FATAL",
+			raw:      `{"level":"info","logger":"postgres","msg":"record","record":{"error_severity":"FATAL","message":"password authentication failed for user \"app\""}}`,
+			wantSub:  "password authentication failed",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name:     "logfmt escaped newline in stack field",
+			raw:      `level=error msg="worker died" stack="Traceback (most recent call last):\n  File \"a.py\", line 1\n    raise ValueError()\nRuntimeError: gpu lost"`,
+			wantSub:  "RuntimeError: gpu lost",
+			wantKind: CrashLineFatalPattern,
+		},
+		{
+			name:     "structured DEBUG suppresses soft exception prose while rescuing hard panic",
+			raw:      "{\"level\":\"debug\",\"msg\":\"ValueError: dry-run check\"}\n{\"level\":\"info\",\"msg\":\"ready\"}\n",
+			wantSub:  `"ready"`,
+			wantKind: CrashLineLogTail,
+		},
+		{
+			name:     "structured DEBUG rescues hard panic",
+			raw:      `{"level":"debug","msg":"panic: invariant violated"}`,
+			wantSub:  "panic: invariant violated",
+			wantKind: CrashLineFatalPattern,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := AnalyzeLogs(tc.raw)
+			if got.CrashLineKind != tc.wantKind || !strings.Contains(got.CrashLine, tc.wantSub) {
+				t.Fatalf("got [%s] %q, want [%s] containing %q", got.CrashLineKind, got.CrashLine, tc.wantKind, tc.wantSub)
+			}
+		})
+	}
+}
+
+func TestAnalyzeLogs_WorkerScopedPythonContext(t *testing.T) {
+	t.Run("interleaved worker destructor does not mask other worker crash", func(t *testing.T) {
+		raw := strings.Join([]string{
+			"(Worker pid=101) Exception ignored in: <function ResourceTracker.__del__ at 0x7f>",
+			"(Worker pid=101) Traceback (most recent call last):",
+			`(Worker pid=101)   File "/usr/lib/python3.12/multiprocessing/resource_tracker.py", line 100, in __del__`,
+			"(Worker pid=101)     os.unlink(name)",
+			"(Worker pid=102) RuntimeError: NCCL communicator init failed",
+			"(Worker pid=101) FileNotFoundError: [Errno 2] No such file or directory",
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "NCCL communicator init failed") {
+			t.Fatalf("got [%s] %q, want worker 102 NCCL error", got.CrashLineKind, got.CrashLine)
+		}
+		if strings.Contains(strings.Join(got.Filtered.Lines, "\n"), "FileNotFoundError") {
+			t.Fatalf("destructor FileNotFoundError should be suppressed: %#v", got.Filtered.Lines)
+		}
+	})
+
+	t.Run("destructor-only tail falls back to non-destructor line", func(t *testing.T) {
+		raw := strings.Join([]string{
+			"INFO shutting down cleanly",
+			"Exception ignored in: <function Socket.__del__ at 0x7f>",
+			"Traceback (most recent call last):",
+			`  File "/app/sock.py", line 10, in __del__`,
+			"    self.close()",
+			"OSError: bad file descriptor",
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if !got.Filtered.Fallback {
+			t.Fatalf("expected Fallback=true for destructor-only logs, got %+v", got.Filtered)
+		}
+		if got.CrashLineKind != CrashLineLogTail || got.CrashLine != "INFO shutting down cleanly" {
+			t.Fatalf("got [%s] %q, want non-destructor fallback line", got.CrashLineKind, got.CrashLine)
+		}
+	})
+
+	t.Run("traceback source echo lines with raise/except are not chosen over real exception", func(t *testing.T) {
+		raw := strings.Join([]string{
+			"Traceback (most recent call last):",
+			`  File "/app/main.py", line 42, in run`,
+			"    except (ValueError, RuntimeError) as exc:",
+			`  File "/app/main.py", line 50, in init_db`,
+			"    raise ConnectionError('db down')",
+			"psycopg2.OperationalError: FATAL: role \"app\" does not exist",
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "OperationalError") {
+			t.Fatalf("got [%s] %q, want final OperationalError", got.CrashLineKind, got.CrashLine)
+		}
+	})
+}
+
+func TestAnalyzeLogs_PlainStderrOSRescueAndDNS(t *testing.T) {
+	t.Run("plain stderr bind failure rescued over earlier warnings", func(t *testing.T) {
+		raw := strings.Join([]string{
+			"WARN config key deprecated",
+			"listen tcp :8080: bind: address already in use",
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.Filtered.Fallback {
+			t.Fatal("expected matched=true for OS bind failure")
+		}
+		if got.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(got.CrashLine, "address already in use") {
+			t.Fatalf("got [%s] %q, want bind address already in use", got.CrashLineKind, got.CrashLine)
+		}
+	})
+
+	t.Run("exec no such file or directory rescued", func(t *testing.T) {
+		raw := "exec /usr/local/bin/entrypoint: no such file or directory\n"
+		got := AnalyzeLogs(raw)
+		if got.Filtered.Fallback || !strings.Contains(got.CrashLine, "no such file or directory") {
+			t.Fatalf("exec rescue failed: %+v", got)
+		}
+	})
+
+	t.Run("benign read-only mount notice does not false-trigger", func(t *testing.T) {
+		raw := "INFO /etc/config mounted as read-only file system\nINFO server ready\n"
+		got := AnalyzeLogs(raw)
+		if !got.Filtered.Fallback {
+			t.Fatalf("benign mount notice triggered diagnostic filter: %+v", got.Filtered)
+		}
+	})
+
+	t.Run("early DNS symptom pinned even in fallback mode and survives 50-line cap", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("2026-09-29T05:00:00Z INFO dial tcp: lookup db.prod.svc.cluster.local: no such host\n")
+		for i := range 30 {
+			fmt.Fprintf(&b, "2026-09-29T05:00:%02dZ INFO retrying connection %d\n", i+1, i)
+		}
+		got := AnalyzeLogs(b.String())
+		if !got.HasDNSSymptom || !got.Filtered.Fallback {
+			t.Fatalf("expected HasDNSSymptom=true and Fallback=true, got %+v", got)
+		}
+		if len(got.Filtered.Lines) == 0 || !strings.Contains(got.Filtered.Lines[0], "no such host") {
+			t.Fatalf("expected early DNS line pinned at head of fallback lines, got %#v", got.Filtered.Lines)
+		}
+	})
+
+	t.Run("CoreDNS INFO NXDOMAIN access log suppressed", func(t *testing.T) {
+		raw := `[INFO] 10.0.0.1:53 - 1 "A IN nope.default.svc.cluster.local. udp" NXDOMAIN`
+		got := AnalyzeLogs(raw)
+		if got.HasDNSSymptom {
+			t.Fatalf("CoreDNS access log falsely set HasDNSSymptom")
+		}
+		if LineHasDNSSymptom(raw, false) {
+			t.Fatalf("LineHasDNSSymptom falsely flagged CoreDNS INFO access log")
+		}
+	})
+}
+
+func TestCrashExcerpt_CentersAnchorAndProtectsSecrets(t *testing.T) {
+	longJSON := `{"level":"error","msg":"request failed","blob":"` + strings.Repeat("a", 600) + `","stack":"Traceback (most recent call last):\nRuntimeError: CUDA out of memory"}`
+	excerpt := CrashExcerpt(longJSON, 200)
+	if utf8.RuneCountInString(excerpt) > 200 {
+		t.Fatalf("excerpt exceeded 200 runes: %d", utf8.RuneCountInString(excerpt))
+	}
+	if !strings.Contains(excerpt, "CUDA out of memory") {
+		t.Fatalf("excerpt lost crash anchor: %q", excerpt)
+	}
+
+	// Secret spanning cut boundary must never appear partially.
+	withSecret := strings.Repeat("x", 180) + " postgres://app:hunter2-swordfish@db.prod.svc/app " + strings.Repeat("y", 200) + " panic: boom"
+	secExcerpt := CrashExcerpt(withSecret, 160)
+	if strings.Contains(secExcerpt, "hunter2") {
+		t.Fatalf("excerpt leaked secret: %q", secExcerpt)
+	}
+	if !strings.Contains(secExcerpt, "panic: boom") {
+		t.Fatalf("excerpt lost panic anchor: %q", secExcerpt)
+	}
+}
+
+func TestAnalyzeLogs_TieredRenderingPreservesFatalAndBoundsLines(t *testing.T) {
+	var b strings.Builder
+	for i := range 40 {
+		fmt.Fprintf(&b, "2026-09-29T05:00:%02dZ WARN slow query %d\n", i, i)
+	}
+	b.WriteString("2026-09-29T05:00:45Z FATAL disk quota exceeded on /var/lib/data\n")
+	for i := range 40 {
+		fmt.Fprintf(&b, "2026-09-29T05:01:%02dZ WARN retry backoff %d\n", i, i)
+	}
+	got := AnalyzeLogs(b.String())
+	if len(got.Filtered.Lines) > maxFilteredLines {
+		t.Fatalf("rendered %d lines, exceeds cap %d", len(got.Filtered.Lines), maxFilteredLines)
+	}
+	joined := strings.Join(got.Filtered.Lines, "\n")
+	if !strings.Contains(joined, "FATAL disk quota exceeded") {
+		t.Fatalf("FATAL line dropped by cap: %#v", got.Filtered.Lines)
+	}
+	if !strings.Contains(joined, "lines omitted") {
+		t.Fatalf("expected omission sentinel in capped output: %#v", got.Filtered.Lines)
+	}
+}
+
+func TestAnalyzeLogs_ArchitecturalInvariants(t *testing.T) {
+	t.Run("vLLM advisory INFO out of memory does not beat real RuntimeError", func(t *testing.T) {
+		raw := strings.Join([]string{
+			"INFO 09-29 05:23:10 If you are running out of memory, consider decreasing gpu_memory_utilization",
+			`{"level":"info","msg":"previous container OOMKilled"}`,
+			`{"level":"debug","msg":"configured out of memory limit 4Gi"}`,
+			"(Worker pid=5051) ERROR RuntimeError: NCCL error: unhandled cuda error",
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "NCCL error") {
+			t.Fatalf("got [%s] %q, want NCCL error", got.CrashLineKind, got.CrashLine)
+		}
+	})
+
+	t.Run("trailing INFO DNS retry does not displace explicit ERROR", func(t *testing.T) {
+		raw := strings.Join([]string{
+			"ERROR invalid model configuration",
+			"INFO retry dial tcp: lookup db.default.svc: no such host",
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(got.CrashLine, "invalid model configuration") {
+			t.Fatalf("got [%s] %q, want explicit ERROR over weak INFO DNS retry", got.CrashLineKind, got.CrashLine)
+		}
+		if !got.HasDNSSymptom {
+			t.Fatal("expected HasDNSSymptom=true")
+		}
+	})
+
+	t.Run("successful INFO svc lookup and dnsmasq/unbound NXDOMAIN are not DNS failures", func(t *testing.T) {
+		for _, line := range []string{
+			"INFO lookup payments.shop.svc -> 10.0.0.4",
+			"dnsmasq[123]: reply foo.default.svc is NXDOMAIN",
+			"unbound[123]: info: 10.0.0.1 foo.default.svc. A IN NXDOMAIN",
+		} {
+			got := AnalyzeLogs(line)
+			if got.HasDNSSymptom || !got.Filtered.Fallback {
+				t.Errorf("%q falsely flagged DNS: hasDNS=%v fallback=%v", line, got.HasDNSSymptom, got.Filtered.Fallback)
+			}
+		}
+	})
+
+	t.Run("trailing logfmt level=debug never overrides authoritative ERROR header", func(t *testing.T) {
+		raw := "ERROR failed to apply config level=debug component=api\n"
+		got := AnalyzeLogs(raw)
+		if got.Filtered.Fallback || got.CrashLineKind != CrashLineLastMatchedLine || !strings.Contains(got.CrashLine, "failed to apply config") {
+			t.Fatalf("header ERROR overridden by trailing level=debug: %+v", got)
+		}
+	})
+
+	t.Run("wrapper msg does not suppress real exception in exc_info of same JSON record", func(t *testing.T) {
+		raw := `{"level":"error","msg":"Engine core initialization failed. See root cause above.","exc_info":"Traceback (most recent call last):\n  File \"/app/w.py\", line 9\n    raise RuntimeError('echo')\nRuntimeError: NCCL timeout"}`
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashAnchor, "NCCL timeout") {
+			t.Fatalf("got [%s] anchor=%q, want fatal_pattern with NCCL timeout anchor", got.CrashLineKind, got.CrashAnchor)
+		}
+	})
+
+	t.Run("hard panic in non-standard JSON output field is rescued", func(t *testing.T) {
+		raw := `{"level":"info","msg":"child output","output":"panic: unexpected nil deref"}`
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashAnchor, "panic:") {
+			t.Fatalf("got [%s] anchor=%q, want rescued hard panic", got.CrashLineKind, got.CrashAnchor)
+		}
+	})
+
+	t.Run("uniformly indented traceback and Django ImproperlyConfigured promote cleanly", func(t *testing.T) {
+		raw1 := strings.Join([]string{
+			"  Traceback (most recent call last):",
+			`  File "/app/worker.py", line 14, in run`,
+			"    raise RuntimeError('echo')",
+			"  RuntimeError: worker pool crashed",
+		}, "\n")
+		got1 := AnalyzeLogs(raw1)
+		if got1.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got1.CrashLine, "worker pool crashed") {
+			t.Fatalf("uniformly indented traceback failed: [%s] %q", got1.CrashLineKind, got1.CrashLine)
+		}
+
+		raw2 := strings.Join([]string{
+			"Traceback (most recent call last):",
+			`  File "/app/settings.py", line 5, in <module>`,
+			"    load_secret()",
+			"django.core.exceptions.ImproperlyConfigured: SECRET_KEY must not be empty",
+		}, "\n")
+		got2 := AnalyzeLogs(raw2)
+		if got2.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got2.CrashLine, "ImproperlyConfigured") {
+			t.Fatalf("non-*Error Python exception failed: [%s] %q", got2.CrashLineKind, got2.CrashLine)
+		}
+	})
+
+	t.Run("earlier startup WARN does not hide later bare traceback header", func(t *testing.T) {
+		raw := "WARN deprecated config flag\nTraceback (most recent call last):\n"
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineHeaderOnly || !strings.Contains(got.CrashLine, "Traceback") {
+			t.Fatalf("got [%s] %q, want traceback_header_only", got.CrashLineKind, got.CrashLine)
+		}
+	})
+
+	t.Run("mixed timestamped and untimestamped identical lines do not merge", func(t *testing.T) {
+		raw := "2026-09-29T05:23:15Z ERROR timeout\nERROR timeout\n"
+		got := AnalyzeLogs(raw)
+		joined := strings.Join(got.Filtered.Lines, "\n")
+		if strings.Contains(joined, "00:00:00") || len(got.Filtered.Lines) != 2 {
+			t.Fatalf("mixed timestamp lines merged unexpectedly: %#v", got.Filtered.Lines)
+		}
+	})
+
+	t.Run("fallback pinned early DNS line inserts omission sentinel when non-adjacent", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("2026-09-29T05:00:00Z INFO dial tcp: lookup db.prod.svc: no such host\n")
+		for i := range 30 {
+			fmt.Fprintf(&b, "2026-09-29T05:00:%02dZ INFO heartbeat %d\n", i+1, i)
+		}
+		got := AnalyzeLogs(b.String())
+		if !got.Filtered.Fallback || len(got.Filtered.Lines) < 2 || !strings.Contains(got.Filtered.Lines[1], "lines omitted") {
+			t.Fatalf("expected omission sentinel after pinned early DNS line, got %#v", got.Filtered.Lines[:min(3, len(got.Filtered.Lines))])
+		}
+	})
+
+	t.Run("FATAL with concrete exception beats earlier handled exception", func(t *testing.T) {
+		raw := strings.Join([]string{
+			"ERROR ValidationError: invalid email format",
+			"FATAL ConnectionError: cannot reach primary database",
+		}, "\n")
+		got := AnalyzeLogs(raw)
+		if got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "ConnectionError") {
+			t.Fatalf("got [%s] %q, want FATAL ConnectionError over earlier ValidationError", got.CrashLineKind, got.CrashLine)
+		}
+	})
+
+	t.Run("DNS offset scan handles invalid UTF-8 and byte-expanding Unicode without panicking", func(t *testing.T) {
+		for name, line := range map[string]string{
+			"invalid_latin1": "\xe9\xe9\xe9\xe9\xe9\xe9\xe9 no such host",
+			"unicode_expand": "ȺȺȺȺȺȺȺȺ dial tcp: lookup db.prod.svc: no such host",
+		} {
+			got := AnalyzeLogs(line)
+			if !got.HasDNSSymptom {
+				t.Errorf("%s: expected HasDNSSymptom=true", name)
+			}
+			excerpt := CrashExcerpt(strings.Repeat("x", 300)+line, 120)
+			if !strings.Contains(excerpt, "no such host") {
+				t.Errorf("%s: excerpt lost DNS anchor: %q", name, excerpt)
+			}
+		}
+	})
+
+	t.Run("linear O(n) rendering on 5000 matched lines", func(t *testing.T) {
+		var b strings.Builder
+		for i := range 5000 {
+			fmt.Fprintf(&b, "ERROR request %d failed\n", i)
+		}
+		b.WriteString("FATAL out of file descriptors\n")
+		got := AnalyzeLogs(b.String())
+		if len(got.Filtered.Lines) > maxFilteredLines {
+			t.Fatalf("rendered %d lines, exceeds cap %d", len(got.Filtered.Lines), maxFilteredLines)
+		}
+		if got.CrashLineKind != CrashLineFatalPattern || !strings.Contains(got.CrashLine, "out of file descriptors") {
+			t.Fatalf("got [%s] %q, want FATAL", got.CrashLineKind, got.CrashLine)
+		}
+	})
+}
+
+func BenchmarkAnalyzeLogs_1000LinesJSON(b *testing.B) {
+	var sb strings.Builder
+	for i := range 1000 {
+		switch {
+		case i == 420:
+			fmt.Fprintf(&sb, "2026-09-29T05:23:15Z {\"level\":\"error\",\"msg\":\"worker failed\",\"exc_info\":\"Traceback (most recent call last):\\n  File \\\"/app/w.py\\\", line 9\\n    raise RuntimeError()\\nRuntimeError: NCCL error %d\"}\n", i)
+		case i%10 == 0:
+			fmt.Fprintf(&sb, "2026-09-29T05:23:15Z {\"level\":\"warn\",\"msg\":\"slow downstream call\",\"latency_ms\":%d}\n", i)
+		default:
+			fmt.Fprintf(&sb, "2026-09-29T05:23:15Z {\"level\":\"info\",\"msg\":\"handled request\",\"id\":%d,\"path\":\"/v1/chat/completions\"}\n", i)
+		}
+	}
+	raw := sb.String()
+	b.ResetTimer()
+	for range b.N {
+		res := AnalyzeLogs(raw)
+		if res.CrashLineKind != CrashLineFatalPattern {
+			b.Fatalf("unexpected crash kind %q", res.CrashLineKind)
+		}
+	}
+}
