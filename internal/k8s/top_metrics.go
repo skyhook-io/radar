@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -58,6 +59,7 @@ type TopMetricsResponse struct {
 	Sort             string               `json:"sort"`
 	Namespace        string               `json:"namespace,omitempty"`
 	MetricsAvailable bool                 `json:"metricsAvailable"`
+	UsageFreshness   *UsageFreshness      `json:"usageFreshness,omitempty"`
 	Reason           string               `json:"reason,omitempty"`
 	Items            []TopMetricsItem     `json:"items,omitempty"`
 	Workloads        []TopWorkloadMetrics `json:"workloads,omitempty"`
@@ -98,6 +100,8 @@ type TopMetricsItem struct {
 	Restarts            int32         `json:"restarts,omitempty"`
 	Node                string        `json:"node,omitempty"`
 	Owner               *TopOwnerInfo `json:"owner,omitempty"`
+
+	timing k8score.MetricsTiming
 }
 
 type TopWorkloadMetrics struct {
@@ -124,6 +128,8 @@ type TopWorkloadMetrics struct {
 	MemoryLimit     int64 `json:"memoryLimit,omitempty"`
 	MemoryLimitMi   int64 `json:"memoryLimitMi,omitempty"`
 	Restarts        int32 `json:"restarts,omitempty"`
+
+	timing k8score.MetricsTiming
 }
 
 type TopOwnerInfo struct {
@@ -173,11 +179,15 @@ func BuildTopMetrics(conn *Connection, opts TopMetricsOptions) TopMetricsRespons
 	}
 	cache := conn.ResourceCache()
 
+	var poll k8score.MetricsPollStatus
 	switch opts.Kind {
 	case TopMetricsKindNodes:
-		resp.Items, resp.SkippedNoMetrics = buildTopNodeItems(store, cache, opts.AllPodsVisible && cache != nil && cache.IsKindReady(k8score.Pods) && cache.KindNamespaces(k8score.Pods) == nil)
+		metrics, status := store.NodeMetricsSnapshot()
+		poll = status
+		resp.Items, resp.SkippedNoMetrics = buildTopNodeItems(metrics, cache, opts.AllPodsVisible && cache != nil && cache.IsKindReady(k8score.Pods) && cache.KindNamespaces(k8score.Pods) == nil)
 	case TopMetricsKindWorkloads, TopMetricsKindPods:
-		metricsMap := podMetricsMap(store, opts.Namespace)
+		metricsMap, status := podMetricsMap(store, opts.Namespace)
+		poll = status
 		if opts.Kind == TopMetricsKindWorkloads {
 			buildTopWorkloadItems(metricsMap, cache, &resp)
 		} else if opts.PodScope != nil {
@@ -194,6 +204,14 @@ func BuildTopMetrics(conn *Connection, opts TopMetricsOptions) TopMetricsRespons
 		resp.Reason = "no metrics samples available"
 	}
 	sortAndLimitTopMetrics(&resp, opts.Sort, opts.Limit)
+	var timing k8score.MetricsTiming
+	for _, item := range resp.Items {
+		timing.Include(item.timing)
+	}
+	for _, item := range resp.Workloads {
+		timing.Include(item.timing)
+	}
+	resp.UsageFreshness = SummarizeUsageTiming(poll, timing, time.Now())
 	return resp
 }
 
@@ -209,14 +227,13 @@ func hasTopMetrics(resp TopMetricsResponse) bool {
 	return len(resp.Items) > 0 || len(resp.Workloads) > 0
 }
 
-func podMetricsMap(store *MetricsHistoryStore, namespace string) map[string]TopPodMetrics {
-	metricsMap := map[string]TopPodMetrics{}
-	for _, m := range store.GetAllPodMetricsLatest() {
-		if namespace == "" || m.Namespace == namespace {
-			metricsMap[m.Namespace+"/"+m.Name] = m
-		}
+func podMetricsMap(store *MetricsHistoryStore, namespace string) (map[string]TopPodMetrics, k8score.MetricsPollStatus) {
+	metrics, poll := store.PodMetricsSnapshot(namespace)
+	metricsMap := make(map[string]TopPodMetrics, len(metrics))
+	for _, m := range metrics {
+		metricsMap[m.Namespace+"/"+m.Name] = m
 	}
-	return metricsMap
+	return metricsMap, poll
 }
 
 func buildTopPodItems(metricsMap map[string]TopPodMetrics, cache *ResourceCache, namespace string) (items []TopMetricsItem, skippedNoMetrics int) {
@@ -275,9 +292,9 @@ func sampledPodItems(metricsMap map[string]TopPodMetrics, cache *ResourceCache, 
 	return items, skippedNoMetrics
 }
 
-func buildTopNodeItems(store *MetricsHistoryStore, cache *ResourceCache, allPods bool) (items []TopMetricsItem, skippedNoMetrics int) {
+func buildTopNodeItems(metrics []TopNodeMetrics, cache *ResourceCache, allPods bool) (items []TopMetricsItem, skippedNoMetrics int) {
 	metricsMap := map[string]TopNodeMetrics{}
-	for _, m := range store.GetAllNodeMetricsLatest() {
+	for _, m := range metrics {
 		metricsMap[m.Name] = m
 	}
 	podCounts := map[string]int{}
@@ -323,6 +340,7 @@ func buildTopNodeItems(store *MetricsHistoryStore, cache *ResourceCache, allPods
 			count := podCounts[node.Name]
 			entry.PodCount = &count
 		}
+		entry.timing = m.Timing
 		entry.CPU = m.CPU
 		entry.CPUMilli = nanoToMilli(m.CPU)
 		entry.Memory = m.Memory
@@ -378,6 +396,7 @@ func buildTopWorkloadItems(metricsMap map[string]TopPodMetrics, cache *ResourceC
 		if !sampled {
 			continue
 		}
+		wl.timing.Include(m.Timing)
 		wl.Pods++
 		if isPodReadyForProblem(pod) {
 			wl.ReadyPods++
@@ -495,6 +514,7 @@ func topPodMetricsOnly(m TopPodMetrics) TopMetricsItem {
 
 func topNodeMetricsOnly(m TopNodeMetrics) TopMetricsItem {
 	return TopMetricsItem{
+		timing:   m.Timing,
 		Kind:     "Node",
 		Name:     m.Name,
 		CPU:      m.CPU,
@@ -651,6 +671,7 @@ func BuildPodContainerMetrics(pod *corev1.Pod, usage map[string]ContainerResourc
 }
 
 func applyPodUsage(item *TopMetricsItem, m TopPodMetrics) {
+	item.timing = m.Timing
 	item.CPU = m.CPU
 	item.CPUMilli = nanoToMilli(m.CPU)
 	item.Memory = m.Memory

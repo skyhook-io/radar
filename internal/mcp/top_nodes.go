@@ -16,6 +16,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
@@ -41,6 +42,7 @@ type topNodesAnswer struct {
 	// MetricsAvailable and Reason are about usage alone: without samples
 	// the rows still carry allocatable and the Pod sums.
 	MetricsAvailable bool                  `json:"metricsAvailable"`
+	UsageFreshness   *k8s.UsageFreshness   `json:"usageFreshness,omitempty"`
 	Reason           string                `json:"reason,omitempty"`
 	Summary          string                `json:"summary"`
 	Next             string                `json:"next,omitempty"`
@@ -121,10 +123,9 @@ func handleTopNodes(ctx context.Context, input topResourcesInput) (any, error) {
 		return nil, readErrorf(readreason.ReadError, "Radar failed to list nodes (%w).", err)
 	}
 	usage := map[string]k8s.TopNodeMetrics{}
-	if store := conn.MetricsHistory(); store != nil {
-		for _, m := range store.GetAllNodeMetricsLatest() {
-			usage[m.Name] = m
-		}
+	metrics, poll := conn.MetricsHistory().NodeMetricsSnapshot()
+	for _, m := range metrics {
+		usage[m.Name] = m
 	}
 
 	read, err := planNodePodReadMCP(ctx, cache)
@@ -159,6 +160,13 @@ func handleTopNodes(ctx context.Context, input topResourcesInput) (any, error) {
 		items = items[:limit]
 	}
 	answer.Items = items
+	var timing k8score.MetricsTiming
+	for _, item := range items {
+		if m, ok := usage[item.Name]; ok {
+			timing.Include(m.Timing)
+		}
+	}
+	answer.UsageFreshness = k8s.SummarizeUsageTiming(poll, timing, time.Now())
 	answer.MetricsAvailable = answer.NoMetrics < answer.TotalNodes
 	if !answer.MetricsAvailable {
 		answer.Reason = "no metrics samples available"
