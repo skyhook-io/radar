@@ -1981,7 +1981,9 @@ Checked against a running Strimzi 1.3.1 operator, which serves only `kafka.strim
 
 Related Resources links a Kafka to its KafkaNodePools (Manages) and each pool back to its Kafka (Managed By), from the `strimzi.io/cluster` label: Strimzi sets no owner reference between them. Below a pool, owner references lead to its StrimziPodSet and on to the broker and controller Pods, and back.
 
-Not covered: Kafka and KafkaNodePool nodes in the Topology graph, curated screens for kinds other than Kafka, KafkaNodePool and KafkaConnector, and any connection to Kafka itself.
+Topology draws the same chain: Kafka → KafkaNodePool → StrimziPodSet → Pods, plus the Deployments Strimzi runs for the Kafka (such as the entity operator) and the Services that select the pod sets' Pods. Each Kafka and pool shows its status badge's text, and a pod set shows its ready Pods (`2/2 ready`). A pool whose Kafka doesn't exist is drawn on its own. Pod sets of other Strimzi kinds, such as KafkaConnect, are drawn with their Pods but not linked to that kind.
+
+Not covered: PodDisruptionBudget and NetworkPolicy links to the pod sets in Topology, curated screens for kinds other than Kafka, KafkaNodePool and KafkaConnector, and any connection to Kafka itself.
 
 ## CloudNativePG
 
