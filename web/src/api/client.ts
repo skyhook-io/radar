@@ -201,15 +201,19 @@ export function apiFetch(
     ) {
       let authMode: string | undefined;
       let errorCode: string | undefined;
+      let registryType: string | undefined;
       try {
         const body = await response.clone().json();
         authMode = body.authMode;
+        registryType = body.registryType;
         if (typeof body.code === "string") errorCode = body.code;
       } catch {
         console.warn("Authentication required (unable to determine auth mode)");
       }
 
-      if (!authMode && errorCode === "identity_required") {
+      // Not an expired session: the action needs a user identity, or an image's
+      // registry needs credentials. The caller shows the error.
+      if (!authMode && (errorCode === "identity_required" || registryType)) {
         return response;
       }
 
@@ -221,7 +225,7 @@ export function apiFetch(
         sessionStorage.setItem(
           'radar_return_path',
           stripBasename(window.location.pathname) + window.location.search,
-        )
+        );
       } catch {
         /* best-effort */
       }

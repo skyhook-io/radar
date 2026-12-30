@@ -197,19 +197,25 @@ describe('apiFetch OIDC 401 -> login redirect (single-flight)', () => {
     expect(rec.urls).not.toContain('/auth/login')
   })
 
-  it('remembers the page for an expired session, not for an identity refusal', async () => {
+  it.each([
+    ['an identity refusal', { code: 'identity_required' }],
+    ['an image registry that needs credentials', { registryType: 'github' }],
+  ])('leaves the page alone for %s', async (_, body) => {
     const rec = installDom('/resources/secrets')
-    const fetchMock = vi.fn(async () => respond401({ code: 'identity_required' }))
-    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('fetch', vi.fn(async () => respond401(body)))
     const { apiFetch } = await import('./client')
 
-    await apiFetch('/api/secrets/prod/db/reveal')
+    expect((await apiFetch('/api/x')).status).toBe(401)
     expect(rec.count).toBe(0)
     expect(sessionStorage.getItem('radar_return_path')).toBeNull()
+  })
 
-    fetchMock.mockImplementation(async () => make401('oidc'))
+  it.each(['oidc', 'proxy'])('remembers the page when a %s session expires', async (authMode) => {
+    installDom('/resources/secrets')
+    vi.stubGlobal('fetch', vi.fn(async () => make401(authMode)))
+    const { apiFetch } = await import('./client')
+
     await apiFetch('/api/connection')
-    expect(rec.urls).toEqual(['/auth/login'])
     expect(sessionStorage.getItem('radar_return_path')).toBe('/resources/secrets')
   })
 })
