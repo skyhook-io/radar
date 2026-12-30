@@ -9,7 +9,7 @@ import { CURRENT_ROUND, POLL_COPY } from './pollDefinition'
 import { readPollState, writePollState } from './pollStorage'
 
 const recordPollShown = vi.hoisted(() => vi.fn())
-const submitPoll = vi.hoisted(() => vi.fn(async (_body: { answers: Record<string, unknown> }) => ({})))
+const submitPoll = vi.hoisted(() => vi.fn<(body: { answers: Record<string, unknown> }) => Promise<object>>(async () => ({})))
 vi.mock('../../api/client', () => ({ useCapabilities: () => ({ data: { deployment: { mode: 'local' } } }) }))
 vi.mock('../../api/usage-data', () => ({ recordUsageEvent: vi.fn() }))
 vi.mock('../cloudHints/cloudHints', () => ({ useCloudHintsEnabled: () => false }))
