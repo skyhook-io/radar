@@ -2279,6 +2279,8 @@ summary, finalizers, propagation, the shared observed-impact preview, and a
 five-minute signed confirmation. `dry_run: false` requires that confirmation.
 It binds the caller and groups, captured cluster context, root UID,
 generation/finalizers (resourceVersion for kinds without generation), and propagation policy.
+For a Flux Operator ResourceSet it also binds whether reconciliation is disabled
+and whether its inventory contains any entries; a change to either requires another preview.
 Root spec/finalizer/incarnation or policy changes require another preview. For roots
 with generation, status-only changes before confirmation can proceed with fresh
 resourceVersion preconditions. Kinds without generation require another preview

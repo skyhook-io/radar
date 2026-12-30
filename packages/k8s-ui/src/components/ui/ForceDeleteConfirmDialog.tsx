@@ -217,23 +217,31 @@ function ControllerTeardownNotice({ teardown, force }: { teardown: NonNullable<C
         message={<>
           {destinationNotice && <>{destinationNotice} </>}
           {teardown.terminating
-            ? `This is already being deleted, so ${teardown.controller} may already be working to ${what}. Force delete removes its finalizer but can't undo that.`
-            : `Force delete removes ${teardown.controller}'s finalizer, so ${teardown.controller}'s remaining cleanup may be skipped. Cleanup may already have started; removing the finalizer cannot undo it.`}
+            ? `This is already being deleted, so ${teardown.controller} may already be working to ${what}. Force delete removes finalizers but can't undo that.`
+            : `Force delete removes finalizers, so ${teardown.controller}'s remaining cleanup may be skipped. Cleanup may already have started; removing finalizers cannot undo it.`}
         </>}
         className="mb-0"
       />
     )
   }
   const title = teardown.destination === 'unknown'
-    ? `${teardown.controller} has a cleanup finalizer`
+    ? teardown.action === 'uninstall'
+      ? `${teardown.controller} may uninstall the Helm release`
+      : `${teardown.controller} may prune managed resources`
     : teardown.action === 'uninstall'
     ? `${teardown.controller} is configured to uninstall the Helm release`
     : `${teardown.controller} is configured to prune managed resources`
+  const optOutAnnotation = optOut(teardown)
+  const optOutNote = !optOutAnnotation
+    ? ''
+    : teardown.action === 'uninstall'
+      ? ` Helm skips manifest documents marked ${optOutAnnotation}; deleting their Namespace, CRD, or owner can still remove them.`
+      : ` ${teardown.controller} skips resources marked ${optOutAnnotation}; deleting their Namespace, CRD, or owner can still remove them.`
   return (
     <CascadeDependentsList
       dependents={resources}
       title={resources.length > 0 ? `${title} (${resources.length} shown)` : title}
-      summary={`${destinationNotice ? destinationNotice + ' ' : ''}${teardown.action === 'uninstall' ? 'Helm uninstalls resources in its stored release manifest' : `${teardown.controller} deletes what its own inventory records`}, which can include resources Radar doesn't show.${optOut(teardown) ? ` Resources marked ${optOut(teardown)} stay.` : ''}`}
+      summary={`${destinationNotice ? destinationNotice + ' ' : ''}${teardown.action === 'uninstall' ? 'Helm uninstalls resources in its stored release manifest' : `${teardown.controller} deletes what its own inventory records`}, which can include resources Radar doesn't show.${optOutNote}`}
     />
   )
 }

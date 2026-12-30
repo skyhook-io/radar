@@ -346,7 +346,7 @@ func ControllerSyncPolicy(group, kind string, obj *unstructured.Unstructured) (S
 	case group == "fluxcd.controlplane.io" && strings.EqualFold(kind, "ResourceSet"):
 		// Flux Operator has no spec.suspend and no switch for drift correction or
 		// pruning on the ResourceSet; objects opt out by their own annotations.
-		suspended := strings.EqualFold(obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"], "disabled")
+		suspended := FluxOperatorReconcileDisabled(obj)
 		return SyncPolicy{
 			Auto:      boolPtr(!suspended),
 			SelfHeal:  boolPtr(!suspended),
@@ -355,6 +355,16 @@ func ControllerSyncPolicy(group, kind string, obj *unstructured.Unstructured) (S
 		}, true
 	}
 	return SyncPolicy{}, false
+}
+
+// FluxOperatorReconcileDisabled reports whether a Flux Operator object has
+// reconciliation disabled via fluxcd.controlplane.io/reconcile, matching the
+// upstream controller's strings.ToLower(value) == "disabled" check.
+func FluxOperatorReconcileDisabled(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	return strings.ToLower(obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"]) == "disabled"
 }
 
 // FluxHelmTarget names the Helm release a Flux HelmRelease's spec implies: the
