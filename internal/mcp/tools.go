@@ -885,21 +885,11 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 
 	resp := k8s.BuildTopMetrics(k8s.BoundOrCurrent(ctx), opts)
 	// Two narrowHint conditions can fire together:
-	//   1. results at/above the limit suggest the cap was reached
-	//   2. some resources were skipped because metrics-server hasn't
-	//      scraped them yet (new pods, Pending, scrape gap) — useful
-	//      to surface so the agent knows "no top consumers" isn't
-	//      necessarily "no data" when SkippedNoMetrics is high.
-	itemCount := len(resp.Items)
-	if itemCount == 0 {
-		itemCount = len(resp.Workloads)
-	}
+	//   1. rows ranked below the limit
+	//   2. resources skipped before ranking because they lack metrics
 	var hints []string
-	if opts.Limit > 0 && itemCount >= opts.Limit {
-		hints = append(hints, fmt.Sprintf(
-			"returned %d rows at limit — narrow with namespace= (for pods/workloads), tighten sort by switching cpu/memory, or raise limit (cap 100)",
-			itemCount,
-		))
+	if hint := topResourcesLimitHint(resp.OmittedByLimit, opts.Limit, opts.Namespace == "" && !k8s.ForceNamespaceScope); hint != "" {
+		hints = append(hints, hint)
 	}
 	if resp.SkippedNoMetrics > 0 {
 		hints = append(hints, fmt.Sprintf(
@@ -908,6 +898,20 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		))
 	}
 	return toJSONResult(compactTopResources(resp, strings.Join(hints, "; ")))
+}
+
+func topResourcesLimitHint(omitted, limit int, canNarrow bool) string {
+	if omitted <= 0 {
+		return ""
+	}
+	hint := fmt.Sprintf("lowest-ranked rows omitted by limit: %d", omitted)
+	if limit < k8s.MaxTopMetricsLimit {
+		hint += fmt.Sprintf("; raise limit up to %d", k8s.MaxTopMetricsLimit)
+	}
+	if canNarrow && limit+omitted > k8s.MaxTopMetricsLimit {
+		hint += "; set namespace to rank one namespace"
+	}
+	return hint
 }
 
 func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input listResourcesInput) (*mcp.CallToolResult, any, error) {
