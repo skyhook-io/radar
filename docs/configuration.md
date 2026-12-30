@@ -446,7 +446,7 @@ operator can change the process-wide default with `RADAR_AI_TURN_TIMEOUT`
 AI investigations → Turn timeout** can instead set a limit for one browser tab
 without restarting Radar. The value is kept in that tab's session storage,
 accepts 1 to 1440 minutes, and applies to investigations started afterwards.
-A run keeps its limit for follow-up turns and automatic verification;
+A run started with an explicit limit keeps it for follow-up turns and automatic verification;
 existing runs are unchanged. Leave the field empty to use the server default.
 The equivalent start request field is `turnTimeoutSeconds` (60 to 86400).
 

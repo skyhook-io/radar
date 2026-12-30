@@ -62,9 +62,9 @@ function TurnTimeoutField({
       </div>
       <p className="mt-1 text-[11px] leading-snug text-theme-text-tertiary">
         For investigations started in this browser tab. Empty uses the server
-        default{defaultLabel ? ` (${defaultLabel})` : ""}. A run keeps this
-        limit for its follow-up and automatic verification turns; existing runs
-        are not changed.
+        default{defaultLabel ? ` (${defaultLabel})` : ""}. A run started with an
+        explicit limit keeps it for follow-up and automatic verification turns;
+        existing runs are not changed.
       </p>
       {parsed.error && (
         <p role="alert" className="mt-1 text-[11px] font-medium text-red-400">

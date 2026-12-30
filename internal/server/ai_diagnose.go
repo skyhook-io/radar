@@ -246,7 +246,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		"eligible":           eligible,
 		"unavailableReason":  unavailableReason,
 		"cliOverride":        strings.TrimSpace(os.Getenv("RADAR_AI_CLI_BIN")) != "",
-		"turnTimeoutSeconds": int(ai.DefaultTurnTimeout() / time.Second),
+		"turnTimeoutSeconds": ai.DefaultTurnTimeout().Seconds(),
 		"consented":          currentConsents(),
 	})
 }

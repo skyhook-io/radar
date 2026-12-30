@@ -486,6 +486,7 @@ describe("turn timeout contract", () => {
     expect(parseTurnTimeoutMinutes("1.5").error).toContain("whole number");
     expect(formatTurnTimeout(900)).toBe("15m");
     expect(formatTurnTimeout(90)).toBe("90s");
+    expect(formatTurnTimeout(90.5)).toBe("90.5s");
     expect(formatTurnTimeout(null)).toBe("");
   });
 

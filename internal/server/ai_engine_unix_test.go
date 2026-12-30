@@ -350,13 +350,32 @@ func TestListAgentsExposesDefaultTurnTimeout(t *testing.T) {
 		t.Fatalf("agents = %d %s", rec.Code, rec.Body.String())
 	}
 	var body struct {
-		TurnTimeoutSeconds int `json:"turnTimeoutSeconds"`
+		TurnTimeoutSeconds float64 `json:"turnTimeoutSeconds"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
 	if body.TurnTimeoutSeconds != 2700 {
-		t.Fatalf("agent timeout = %d seconds, want 2700", body.TurnTimeoutSeconds)
+		t.Fatalf("agent timeout = %v seconds, want 2700", body.TurnTimeoutSeconds)
+	}
+}
+
+func TestListAgentsKeepsFractionalDefaultTurnTimeout(t *testing.T) {
+	t.Setenv("RADAR_AI_TURN_TIMEOUT", "90.5s")
+	s := diagnoseTestServer(t)
+	rec := httptest.NewRecorder()
+	s.handleListAgents(rec, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agents = %d %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		TurnTimeoutSeconds float64 `json:"turnTimeoutSeconds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.TurnTimeoutSeconds != 90.5 {
+		t.Fatalf("agent timeout = %v seconds, want 90.5", body.TurnTimeoutSeconds)
 	}
 }
 
@@ -372,12 +391,12 @@ func TestDiagnoseStartUsesSessionTurnTimeout(t *testing.T) {
 		t.Fatalf("start = %d %s", rec.Code, rec.Body.String())
 	}
 	var run struct {
-		TurnTimeoutSeconds int `json:"turnTimeoutSeconds"`
+		TurnTimeoutSeconds float64 `json:"turnTimeoutSeconds"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
 		t.Fatal(err)
 	}
 	if run.TurnTimeoutSeconds != 3600 {
-		t.Fatalf("started run timeout = %d seconds, want 3600", run.TurnTimeoutSeconds)
+		t.Fatalf("started run timeout = %v seconds, want 3600", run.TurnTimeoutSeconds)
 	}
 }

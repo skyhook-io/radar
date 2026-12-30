@@ -170,9 +170,10 @@ type RunSummary struct {
 	Profile   ExecutionProfile `json:"profile"`
 	Model     string           `json:"model,omitempty"`
 	Effort    string           `json:"effort,omitempty"`
-	// TurnTimeoutSeconds is the effective per-turn limit for this run. Older
-	// stored summaries omit it and fall back to the process default.
-	TurnTimeoutSeconds int                   `json:"turnTimeoutSeconds,omitempty"`
+	// TurnTimeoutSeconds is this run's explicit per-turn override. It is zero
+	// when the run follows the process default, so changing RADAR_AI_TURN_TIMEOUT
+	// and restarting also updates runs that never set a run-level limit.
+	TurnTimeoutSeconds float64               `json:"turnTimeoutSeconds,omitempty"`
 	ManagedBy          string                `json:"managedBy,omitempty"`
 	Health             *ResourceHealthSignal `json:"health,omitempty"`
 
@@ -357,7 +358,7 @@ func (m *RunManager) loadPersisted() {
 		r := &Run{
 			ID: s.ID, Kind: s.Kind, Group: s.Group, Namespace: s.Namespace, Name: s.Name,
 			Context: s.Context, Agent: s.Agent, Profile: s.Profile,
-			Model: s.Model, Effort: s.Effort, TurnTimeout: time.Duration(s.TurnTimeoutSeconds) * time.Second, ManagedBy: s.ManagedBy,
+			Model: s.Model, Effort: s.Effort, TurnTimeout: time.Duration(s.TurnTimeoutSeconds * float64(time.Second)), ManagedBy: s.ManagedBy,
 			Health: s.Health, IssueID: s.IssueID, IssueSnapshot: s.IssueSnapshot,
 			Question: s.Question, Namespaces: s.Namespaces, LookBack: s.LookBack,
 			AskedAt:   derefTime(s.AskedAt),
@@ -1546,7 +1547,7 @@ func (r *Run) summaryLocked() RunSummary {
 	return RunSummary{
 		ID: r.ID, Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name,
 		Context: r.Context, Agent: r.Agent, Profile: r.Profile,
-		Model: r.Model, Effort: r.Effort, TurnTimeoutSeconds: int(r.effectiveTurnTimeout() / time.Second), ManagedBy: r.ManagedBy,
+		Model: r.Model, Effort: r.Effort, TurnTimeoutSeconds: r.TurnTimeout.Seconds(), ManagedBy: r.ManagedBy,
 		Health: r.Health, IssueID: r.IssueID, IssueSnapshot: r.IssueSnapshot,
 		Question: r.Question, Namespaces: r.Namespaces, LookBack: r.LookBack,
 		AskedAt: optionalTime(r.AskedAt),

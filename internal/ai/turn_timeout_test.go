@@ -37,15 +37,18 @@ func TestTurnTimeoutFromSeconds(t *testing.T) {
 	}
 }
 
-func TestRunTurnTimeoutOverridesDefaultInSummary(t *testing.T) {
+func TestRunTurnTimeoutSummaryRecordsOnlyOverride(t *testing.T) {
 	t.Setenv("RADAR_AI_TURN_TIMEOUT", "45m")
 	run := &Run{TurnTimeout: 2 * time.Hour}
 	if got := run.Summary().TurnTimeoutSeconds; got != 7200 {
-		t.Fatalf("override summary = %d seconds, want 7200", got)
+		t.Fatalf("override summary = %v seconds, want 7200", got)
 	}
 	run.TurnTimeout = 0
-	if got := run.Summary().TurnTimeoutSeconds; got != 2700 {
-		t.Fatalf("default summary = %d seconds, want 2700", got)
+	if got := run.Summary().TurnTimeoutSeconds; got != 0 {
+		t.Fatalf("summary of default run = %v seconds, want no override", got)
+	}
+	if got := run.effectiveTurnTimeout(); got != 45*time.Minute {
+		t.Fatalf("effective timeout = %s, want the process default 45m", got)
 	}
 }
 
@@ -86,9 +89,42 @@ func TestStartKeepsTurnTimeoutOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	if summary.TurnTimeoutSeconds != 5400 {
-		t.Fatalf("summary timeout = %d seconds, want 5400", summary.TurnTimeoutSeconds)
+		t.Fatalf("summary timeout = %v seconds, want 5400", summary.TurnTimeoutSeconds)
 	}
 	if _, err := m.Start(StartSpec{Question: "why?", TurnTimeout: 30 * time.Second}); !errors.Is(err, ErrInvalidTurnTimeout) {
 		t.Fatalf("invalid override error = %v, want ErrInvalidTurnTimeout", err)
+	}
+}
+
+func TestDefaultRunTimeoutFollowsChangedServerDefault(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ai-runs.db")
+	st, err := OpenRunStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SaveRun(RunSummary{
+		ID: "run-default", Kind: "Pod", Name: "p", Context: "ctx-a",
+		Agent: "claude", Profile: ExecutionProfileSafeguarded,
+		Status: "done", CreatedAt: nowUTC(), UpdatedAt: nowUTC(),
+	})
+	st.Close()
+
+	t.Setenv("RADAR_AI_TURN_TIMEOUT", "90.5s")
+	st2, err := OpenRunStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewRunManager(nil, func() string { return "" }, "", func() string { return "ctx-a" }, st2)
+	defer m.Shutdown()
+	run := m.get("run-default")
+	if run == nil {
+		t.Fatal("persisted run was not loaded")
+	}
+	if run.TurnTimeout != 0 || run.effectiveTurnTimeout() != 90500*time.Millisecond {
+		t.Fatalf("default run timeout = %s, want current process default 90.5s", run.effectiveTurnTimeout())
+	}
+	t.Setenv("RADAR_AI_TURN_TIMEOUT", "2m")
+	if got := run.effectiveTurnTimeout(); got != 2*time.Minute {
+		t.Fatalf("default run after operator change = %s, want 2m", got)
 	}
 }
