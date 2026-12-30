@@ -15,7 +15,7 @@ interface CronJobRendererProps {
       startingDeadlineSeconds?: number
       successfulJobsHistoryLimit?: number
       failedJobsHistoryLimit?: number
-      jobTemplate?: { spec?: { ttlSecondsAfterFinished?: number } }
+      jobTemplate?: { spec?: { template?: unknown; ttlSecondsAfterFinished?: number } }
     }
     status?: {
       lastScheduleTime?: string
