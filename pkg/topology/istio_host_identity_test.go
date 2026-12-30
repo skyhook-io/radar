@@ -17,47 +17,35 @@ func TestIstioHostsJoinOnlyKubernetesServiceNames(t *testing.T) {
 		{"api.example.com", ""}, {"api.example", ""}, {"api.example.svc", ""},
 		{"api.example.svc.other.local", ""}, {"*.example.svc.cluster.local", ""}, {"*", ""}, {"", ""},
 	} {
-		for _, view := range []ViewMode{ViewModeResources, ViewModeTraffic} {
-			t.Run(tc.host+"/"+string(view), func(t *testing.T) {
-				vs := genericIdentityObject(vsGVR, "VirtualService", "rules", "route")
-				vs.Object["spec"] = map[string]any{"hosts": []any{tc.host}, "http": []any{map[string]any{"route": []any{map[string]any{"destination": map[string]any{"host": tc.host}}}}}}
-				dr := genericIdentityObject(drGVR, "DestinationRule", "rules", "policy")
-				dr.Object["spec"] = map[string]any{"host": tc.host}
-				d := &genericIdentityDynamic{watched: []schema.GroupVersionResource{vsGVR, drGVR}, kinds: map[schema.GroupVersionResource]string{vsGVR: "VirtualService", drGVR: "DestinationRule"}, resources: map[schema.GroupVersionResource][]*unstructured.Unstructured{vsGVR: {vs}, drGVR: {dr}}, listCalls: map[schema.GroupVersionResource]int{}}
-				provider := &mockProvider{services: []*corev1.Service{{ObjectMeta: metav1.ObjectMeta{Namespace: "rules", Name: "api"}}, {ObjectMeta: metav1.ObjectMeta{Namespace: "example", Name: "api"}}}}
-				opts := DefaultBuildOptions()
-				opts.ViewMode = view
-				topo, err := NewBuilder(provider).WithDynamic(d).Build(opts)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, id := range []string{"virtualservice/rules/route", "destinationrule/rules/policy"} {
-					if view == ViewModeTraffic && id == "destinationrule/rules/policy" {
-						continue
-					}
-					var targets []string
-					for _, e := range topo.Edges {
-						if e.Source == id {
-							targets = append(targets, e.Target)
-						}
-					}
-					if tc.target == "" {
-						if len(targets) > 0 {
-							t.Errorf("%s joined %v for %q", id, targets, tc.host)
-						}
-					} else if len(targets) != 1 || targets[0] != tc.target {
-						t.Errorf("%s targets=%v want %s", id, targets, tc.target)
+		t.Run(tc.host, func(t *testing.T) {
+			vs := genericIdentityObject(vsGVR, "VirtualService", "rules", "route")
+			vs.Object["spec"] = map[string]any{"hosts": []any{tc.host}, "http": []any{map[string]any{"route": []any{map[string]any{"destination": map[string]any{"host": tc.host}}}}}}
+			dr := genericIdentityObject(drGVR, "DestinationRule", "rules", "policy")
+			dr.Object["spec"] = map[string]any{"host": tc.host}
+			d := &genericIdentityDynamic{watched: []schema.GroupVersionResource{vsGVR, drGVR}, kinds: map[schema.GroupVersionResource]string{vsGVR: "VirtualService", drGVR: "DestinationRule"}, resources: map[schema.GroupVersionResource][]*unstructured.Unstructured{vsGVR: {vs}, drGVR: {dr}}, listCalls: map[schema.GroupVersionResource]int{}}
+			provider := &mockProvider{services: []*corev1.Service{{ObjectMeta: metav1.ObjectMeta{Namespace: "rules", Name: "api"}}, {ObjectMeta: metav1.ObjectMeta{Namespace: "example", Name: "api"}}}}
+			opts := DefaultBuildOptions()
+			opts.ViewMode = ViewModeResources
+			topo, err := NewBuilder(provider).WithDynamic(d).Build(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"virtualservice/rules/route", "destinationrule/rules/policy"} {
+				var targets []string
+				for _, e := range topo.Edges {
+					if e.Source == id {
+						targets = append(targets, e.Target)
 					}
 				}
-				if view == ViewModeTraffic && tc.target == "" {
-					for _, id := range []string{"service/rules/api", "service/example/api"} {
-						if nodeByID(topo.Nodes, id) != nil {
-							t.Errorf("invalid host pulled in %s", id)
-						}
+				if tc.target == "" {
+					if len(targets) > 0 {
+						t.Errorf("%s joined %v for %q", id, targets, tc.host)
 					}
+				} else if len(targets) != 1 || targets[0] != tc.target {
+					t.Errorf("%s targets=%v want %s", id, targets, tc.target)
 				}
-			})
-		}
+			}
+		})
 	}
 }
 
@@ -120,14 +108,12 @@ func TestIstioGatewayBindings(t *testing.T) {
 			t.Errorf("gateways bound = %v, want %v", got, want)
 		}
 	}
-	for _, mode := range []ViewMode{ViewModeResources, ViewModeTraffic} {
-		t.Run(string(mode)+"/all namespaces", func(t *testing.T) {
-			check(t, vs, mode, nil, []string{"istiogateway/rules/edge", "istiogateway/infra/shared"})
-		})
-		t.Run(string(mode)+"/rules only", func(t *testing.T) {
-			check(t, vs, mode, []string{"rules"}, []string{"istiogateway/rules/edge"})
-		})
-	}
+	t.Run("all namespaces", func(t *testing.T) {
+		check(t, vs, ViewModeResources, nil, []string{"istiogateway/rules/edge", "istiogateway/infra/shared"})
+	})
+	t.Run("rules only", func(t *testing.T) {
+		check(t, vs, ViewModeResources, []string{"rules"}, []string{"istiogateway/rules/edge"})
+	})
 	t.Run("resources/duplicate alias", func(t *testing.T) {
 		aliases := vs.DeepCopy()
 		aliases.Object["spec"] = map[string]any{"gateways": []any{"edge", "rules/edge"}}

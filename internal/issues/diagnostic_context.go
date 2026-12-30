@@ -260,7 +260,7 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
 				case factKueueAffectedRuns, factNodeFaultAcceleratorPods:
 					b.add(issuesapi.DiagnosticRoleAffected, fact)
-				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning, factKarpenterPinnedPool:
+				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning, factKarpenterPinnedPool, factCertificateIssuance:
 					b.add(issuesapi.DiagnosticRoleContext, fact)
 				}
 			}
@@ -492,9 +492,9 @@ func rewriteSealedSecretProducerActions(out []Issue) {
 		parent := byID[p.ID]
 		decrypt := parent != nil && strings.Contains(strings.ToLower(parent.Message), "no key could decrypt")
 		if decrypt {
-			sym.Action = fmt.Sprintf("This Secret is produced by SealedSecret %q, which can't be decrypted (Synced=False), so the Secret isn't created. Fix it at the SealedSecret: confirm its name and namespace still match how it was sealed and that the controller still holds the key that sealed it — otherwise re-seal it from the plaintext with the current controller key. As a temporary workaround, restore Secret %q manually to unblock the workload — this does not fix reconciliation, and the controller may not adopt a Secret it doesn't own once decryption is fixed.", name, name)
+			sym.Action = fmt.Sprintf("SealedSecret %q can't be decrypted, so this Secret isn't created. Confirm its name and namespace still match how it was sealed and that the controller still holds the sealing key — otherwise re-seal from plaintext with the current controller key. As a temporary workaround, restore Secret %q manually to unblock the workload; this won't fix reconciliation, and the controller may not adopt an unowned Secret once decryption is fixed.", name, name)
 		} else {
-			sym.Action = fmt.Sprintf("This Secret is produced by SealedSecret %q, which is failing to reconcile (Synced=False) — see its row. As a temporary workaround, restore Secret %q manually to unblock the workload (temporary; may need cleanup once reconciliation is fixed).", name, name)
+			sym.Action = fmt.Sprintf("SealedSecret %q produces this Secret and is failing to reconcile (Synced=False) — inspect its issue. As a temporary workaround, restore Secret %q manually to unblock the workload (it may need cleanup once reconciliation recovers).", name, name)
 		}
 	}
 }
@@ -1094,10 +1094,21 @@ func symptomNamesSecret(symptom Issue, name string) bool {
 		return true
 	}
 	// Namespaced path form — kubelet's missing-key text `... in Secret <ns>/foo`.
-	if ns := strings.ToLower(symptom.Namespace); ns != "" && strings.Contains(text, "secret "+ns+"/"+n) {
-		return true
+	if ns := strings.ToLower(symptom.Namespace); ns != "" {
+		for _, after := range strings.Split(text, "secret "+ns+"/"+n)[1:] {
+			if !continuesName(after) {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+// continuesName reports whether lowercase text that follows a name makes it
+// part of a longer one: "-backup" does, a full stop at the end doesn't.
+func continuesName(after string) bool {
+	rest := strings.TrimLeft(after, "-.")
+	return rest != "" && (rest[0] >= 'a' && rest[0] <= 'z' || rest[0] >= '0' && rest[0] <= '9')
 }
 
 // symptomMentionsVolume reports whether a scheduling / waiting symptom's text

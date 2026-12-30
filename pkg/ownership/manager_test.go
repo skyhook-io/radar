@@ -2,6 +2,7 @@ package ownership_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/skyhook-io/radar/pkg/ownership"
@@ -28,6 +29,40 @@ func checkOf(e ownership.ManagerEvidence, manager resourceid.Ref) ownership.Clai
 		}
 	}
 	return ""
+}
+
+func TestUnservedArgoClaim(t *testing.T) {
+	b := ownershiptest.NewBuilder()
+	cm := b.Meta(b.Add("", "ConfigMap", "shop", "cfg"), nil, map[string]string{trackingID: "argocd_shop:/ConfigMap:shop/cfg"})
+	w := b.World()
+	w.Resources = slices.DeleteFunc(w.Resources, func(r ownership.ServedResource) bool { return r.Group == "argoproj.io" })
+	if got := checkOf(view(t, w, access{}).Manager(cm.Ref).Direct, app("shop")); got != ownership.ClaimUnchecked {
+		t.Fatalf("unserved Application: got %s, want unchecked", got)
+	}
+}
+
+func TestProfileClaimAsCaller(t *testing.T) {
+	b := ownershiptest.NewBuilder()
+	marks := map[string]string{"projectsveltos.io/owner-kind": "Profile", "projectsveltos.io/owner-name": "settings"}
+	cm := b.Meta(b.Add("", "ConfigMap", "app", "cfg"), nil, marks)
+	w := b.World()
+	profile := resourceid.NewRef("config.projectsveltos.io", "Profile", "team", "settings")
+	w.Resources = append(w.Resources, ownership.ServedResource{Group: profile.Group, Kind: profile.Kind, Version: "v1beta1", Resource: "profiles", Namespaced: true})
+	w.Objects = append(w.Objects, ownershiptest.Object{Ref: profile})
+	check := func(caller access, want ownership.ClaimCheck) {
+		t.Helper()
+		a := view(t, w, caller).Manager(cm.Ref)
+		if a.State != ownership.ManagerClaimed || a.Direct.Claims[0].Check != want {
+			t.Fatalf("want %s, got %+v", want, a)
+		}
+	}
+	check(access{}, ownership.ClaimUnresolved)
+	marks["projectsveltos.io/cluster"] = "sveltos/team/one"
+	check(access{}, ownership.ClaimNotRecording)
+	check(access{namespaces: []string{"app"}}, ownership.ClaimWithheld)
+	check(access{undecided: []resourceid.GroupKind{profile.GroupKind()}}, ownership.ClaimUnchecked)
+	w.Objects = w.Objects[:1]
+	check(access{}, ownership.ClaimMissing)
 }
 
 func TestManagerStates(t *testing.T) {
@@ -172,6 +207,38 @@ func TestManagerStates(t *testing.T) {
 			check: func(t *testing.T, a ownership.ManagerAnswer) {
 				if got := checkOf(a.Direct, app("gone")); got != ownership.ClaimMissing {
 					t.Errorf("check %q, want missing", got)
+				}
+			},
+		},
+		{
+			name: "claimed: Sveltos through a Deployment despite copied annotations",
+			build: func(b *ownershiptest.Builder) resourceid.Ref {
+				marks := map[string]string{"projectsveltos.io/owner-kind": "Profile", "projectsveltos.io/owner-name": "base", "projectsveltos.io/cluster": "sveltos/team/target"}
+				d := b.Meta(b.Add("apps", "Deployment", "shop", "web"), nil, marks)
+				rs := b.Meta(b.Add("apps", "ReplicaSet", "shop", "web-1", d.OwnerRef(true)), nil, marks)
+				return b.Add("", "Pod", "shop", "web-1-a", rs.OwnerRef(true)).Ref
+			},
+			state: ownership.ManagerClaimed, lead: &resourceid.Ref{Group: "config.projectsveltos.io", Kind: "Profile", Namespace: "team", Name: "base"},
+			check: func(t *testing.T, a ownership.ManagerAnswer) {
+				if a.Via == nil || a.Via.Object.Kind != "Deployment" || a.Via.Claims[0].Check != ownership.ClaimMissing || len(a.Between) != 1 || !a.Between[0].Claims[0].Weak {
+					t.Fatalf("unexpected chain: %+v", a)
+				}
+			},
+		},
+		{
+			name: "claimed: conflicting delivery metadata has no single lead",
+			build: func(b *ownershiptest.Builder) resourceid.Ref {
+				labels := map[string]string{"kustomize.toolkit.fluxcd.io/name": "deploy", "kustomize.toolkit.fluxcd.io/namespace": "ops"}
+				marks := map[string]string{
+					trackingID:                     "argocd_shop:/ConfigMap:shop/settings",
+					"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "base",
+				}
+				return b.Meta(b.Add("", "ConfigMap", "shop", "settings"), labels, marks).Ref
+			},
+			state: ownership.ManagerClaimed,
+			check: func(t *testing.T, a ownership.ManagerAnswer) {
+				if len(a.Direct.Claims) != 3 {
+					t.Fatalf("claims %+v", a.Direct.Claims)
 				}
 			},
 		},

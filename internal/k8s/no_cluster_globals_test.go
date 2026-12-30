@@ -94,7 +94,7 @@ func checkClusterGlobals(t *testing.T, dir string, exports map[string]string) {
 			"Configure", "SetManualURL", "SetHeaders", "HasHeaders", "CurrentHeaders", "CurrentConfig", "SetWorkloadMetricsScope", "Availability", "Prewarm"},
 		"argocd": {"defaultManager", "CurrentManager", "ReadMayRecover", "ManagedResourcesCached", "ApplicationHealthCached", "RevisionMetadataCached", "RepositoriesCached",
 			"SetConfig", "RestoreConfig", "SeedFromEnvVars", "SeedFromEnv", "SeedFromEnvFailed", "IsEnvManaged", "EnvManagedConfig", "EnvManagedError",
-			"IsConfigured", "AnonymousReadAllowed", "TokenSet", "LastProbeError", "TokenContext", "TokenBinding", "TokenBindingUpgradeRequired",
+			"IsConfigured", "AnonymousReadAllowed", "TokenSet", "LastProbeError", "TokenContext", "TokenBinding", "TokenRequiresURL",
 			"Reset", "Get", "Probe", "Prewarm", "Connecting", "Retrying", "LastReadError", "Address", "RedactToken"},
 		"opencost": {"defaultManager", "CurrentManager", "processCurrencyResolver", "PublishCurrencyResolver", "ResolveCurrency", "InvalidateCurrency", "Selected",
 			"ConfigSnapshot", "Reset", "Configure", "ConfigureStartup", "DisableLocal", "IsEnvManaged", "EnvManagedError", "SelectedSourceSnapshot"},

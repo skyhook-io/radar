@@ -328,7 +328,10 @@ describe('logical replication summaries', () => {
     expect(t).toContain('orders_pub')
     expect(t).toContain('Slot orders_sub: not read')
     expect(t).toContain('Lost on failover')
-    expect(t).toContain('no pg_stat_subscription query')
+    expect(t).toContain('Declared config')
+    expect(t).toContain('Apply errors and replication lag are not reported')
+    expect(t).not.toContain('spec.replicationSlots.highAvailability')
+    expect(t).not.toContain('pg_stat_subscription')
   })
 
   it('never says no Publication declares it when Publications are unreadable', () => {

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -81,6 +82,19 @@ func TestDescribeNodeNamesSuspension(t *testing.T) {
 	} {
 		if got := describeNode(&tc.node); got != tc.want {
 			t.Errorf("describeNode = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestGetTopologyRejectsLegacyTrafficView(t *testing.T) {
+	seedTwoTeamCache(t)
+	_, _, err := handleGetTopology(context.Background(), nil, topologyInput{View: "traffic"})
+	if err == nil {
+		t.Fatal("expected error for removed view=traffic, got nil")
+	}
+	for _, want := range []string{"resources", "architecture", "get_neighborhood"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing guidance %q", err.Error(), want)
 		}
 	}
 }

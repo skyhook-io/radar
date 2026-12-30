@@ -3,8 +3,6 @@ package server
 import (
 	"log"
 	"net/http"
-	"sort"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"k8s.io/client-go/kubernetes"
@@ -13,6 +11,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 // authorizeCNPGRuntime gates like the logs endpoint — namespace, the owning
@@ -93,9 +92,7 @@ func (s *Server) handleCNPGPoolerRuntime(w http.ResponseWriter, r *http.Request)
 func cnpgRuntimeIdentity(r *http.Request) string {
 	id := k8s.BoundOrCurrent(r.Context()).ContextName()
 	if user := auth.UserFromContext(r.Context()); user != nil {
-		groups := append([]string(nil), user.Groups...)
-		sort.Strings(groups)
-		id += "\x00" + user.Username + "\x00" + strings.Join(groups, ",")
+		id += "\x00" + pkgauth.UserIdentityCacheKey(user)
 	}
 	return id
 }

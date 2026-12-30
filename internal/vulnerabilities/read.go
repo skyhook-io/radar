@@ -90,17 +90,6 @@ func intelOf(snap *vulnintel.Snapshot) *Intel {
 	return &Intel{KEV: snap.KEVStatus, EPSS: snap.EPSSStatus}
 }
 
-// Served is whether the connected cluster serves the report kind the rollup
-// reads: false without Trivy Operator, or before discovery has run.
-func Served(ctx context.Context) bool {
-	discovery := k8s.BoundOrCurrent(ctx).Discovery()
-	if discovery == nil {
-		return false
-	}
-	_, ok := discovery.GetGVRWithGroup("VulnerabilityReport", aicontext.TrivyGroup)
-	return ok
-}
-
 // Read rolls up the reports the caller may read, joined with what runs in
 // those namespaces.
 func Read(ctx context.Context, cache *k8s.ResourceCache, req Request) (Response, error) {
@@ -111,7 +100,10 @@ func Read(ctx context.Context, cache *k8s.ResourceCache, req Request) (Response,
 	}
 	gvr, ok := discovery.GetGVRWithGroup("VulnerabilityReport", aicontext.TrivyGroup)
 	if !ok {
-		return Response{}, ErrNotInstalled
+		if discovery.AllKindsConfirmedAbsent(schema.GroupKind{Group: aicontext.TrivyGroup, Kind: "VulnerabilityReport"}) {
+			return Response{}, ErrNotInstalled
+		}
+		return Response{}, ErrNotReady
 	}
 	if req.Intel == nil {
 		req.Intel = IntelSnapshot(ctx)

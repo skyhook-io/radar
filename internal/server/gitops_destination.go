@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -72,8 +73,9 @@ func (s *Server) handleGitOpsDestination(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		cache := conn.ResourceCache()
+		blocked := k8s.BlockedSecretNamespaces(auth.UserFromContext(r.Context()), "", "secrets")
 		server = argoDestinationServer(app, func(appNamespace, name string) []string {
-			return argoClusterServers(cache, appNamespace, name)
+			return argoClusterServers(cache, blocked, appNamespace, name)
 		})
 	} else {
 		obj, err := dyn.Resource(gvr).Namespace(namespace).Get(r.Context(), name, metav1.GetOptions{})
@@ -164,8 +166,9 @@ func argoDestinationServer(app *unstructured.Unstructured, clusterServers func(a
 }
 
 // argoClusterServers returns the servers registered under a destination
-// name, from the cached Argo cluster Secrets.
-func argoClusterServers(cache *k8s.ResourceCache, appNamespace, name string) []string {
+// name, from the cached Argo cluster Secrets. blocked are the namespaces
+// whose Secrets the requesting person can't read.
+func argoClusterServers(cache *k8s.ResourceCache, blocked []string, appNamespace, name string) []string {
 	if cache == nil {
 		return nil
 	}
@@ -184,7 +187,7 @@ func argoClusterServers(cache *k8s.ResourceCache, appNamespace, name string) []s
 			scopedTo = scope.Namespace
 		}
 	}
-	return registeredClusterServers(secrets, scopedTo, appNamespace, name)
+	return registeredClusterServers(secrets, scopedTo, blocked, appNamespace, name)
 }
 
 // registeredClusterServers resolves a destination name only within the Argo
@@ -192,8 +195,10 @@ func argoClusterServers(cache *k8s.ResourceCache, appNamespace, name string) []s
 // different clusters under one name. Cluster Secrets in the Application's
 // own namespace win; otherwise a lone install namespace is used. With several
 // installs, or a Secrets cache limited to another namespace, the owner can't
-// be told and nothing resolves.
-func registeredClusterServers(secrets []*corev1.Secret, scopedTo, appNamespace, name string) []string {
+// be told and nothing resolves. An owning install in a blocked namespace
+// resolves nothing either; dropping its Secrets first could instead leave
+// another install looking like the only one.
+func registeredClusterServers(secrets []*corev1.Secret, scopedTo string, blocked []string, appNamespace, name string) []string {
 	if scopedTo != "" && scopedTo != appNamespace {
 		return nil
 	}
@@ -210,6 +215,9 @@ func registeredClusterServers(secrets []*corev1.Secret, scopedTo, appNamespace, 
 			registry = ns
 		}
 	default:
+		return nil
+	}
+	if slices.Contains(blocked, registry) {
 		return nil
 	}
 	var out []string

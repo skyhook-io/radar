@@ -64,13 +64,13 @@ func (f *fakeProvider) WatchedDynamic() []schema.GroupVersionResource {
 	}
 	return out
 }
-func (f *fakeProvider) ListDynamic(gvr schema.GroupVersionResource, _ string) ([]*unstructured.Unstructured, error) {
+func (f *fakeProvider) ListDynamicReadOnly(gvr schema.GroupVersionResource, _ string) ([]*unstructured.Unstructured, error) {
 	if err := f.listErr[gvr]; err != nil {
 		return nil, err
 	}
 	return f.dynamic[gvr], nil
 }
-func (f *fakeProvider) ListDynamicAllNamespaces(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
+func (f *fakeProvider) ListDynamicAllNamespacesReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
 	return f.dynamic[gvr], nil
 }
 func (f *fakeProvider) KindForGVR(gvr schema.GroupVersionResource) string {
@@ -1989,7 +1989,7 @@ func TestClusterDNSContextRequiresTriggerSignal(t *testing.T) {
 	}
 	provider := &CacheProvider{cache: k8s.GetResourceCache()}
 
-	if got := provider.ClusterContextForIssues([]string{"prod"}, nil); got != nil {
+	if got := provider.ClusterContextForIssues([]string{"prod"}, nil, nil); got != nil {
 		t.Fatalf("stored CoreDNS rules should not produce cluster context without symptoms/change evidence: %+v", got)
 	}
 }
@@ -2017,7 +2017,7 @@ func TestClusterDNSContextScansAllNamespacesForSymptoms(t *testing.T) {
 	}
 	provider := &CacheProvider{cache: k8s.GetResourceCache()}
 
-	got := provider.ClusterContextForIssues(nil, nil)
+	got := provider.ClusterContextForIssues(nil, nil, nil)
 	if got == nil || got.DNSConfig == nil || len(got.DNSConfig.Signals) == 0 {
 		t.Fatalf("cluster DNS context = %+v, want namespace DNS symptom signal", got)
 	}
@@ -2060,7 +2060,7 @@ func TestClusterDNSContextNeedsAStoredRule(t *testing.T) {
 	}
 	provider := &CacheProvider{cache: k8s.GetResourceCache()}
 
-	if got := provider.ClusterContextForIssues(nil, nil); got != nil {
+	if got := provider.ClusterContextForIssues(nil, nil, nil); got != nil {
 		t.Fatalf("cluster DNS context = %+v, want none without a stored rule", got.DNSConfig)
 	}
 }
@@ -2123,7 +2123,7 @@ func TestClusterDNSContextFiresOnStoredRuleAndRecentRollout(t *testing.T) {
 	}
 	provider := &CacheProvider{cache: k8s.GetResourceCache()}
 
-	got := provider.ClusterContextForIssues([]string{"prod"}, nil)
+	got := provider.ClusterContextForIssues([]string{"prod"}, nil, nil)
 	if got == nil || got.DNSConfig == nil || len(got.DNSConfig.Rules) != 1 || len(got.DNSConfig.Signals) == 0 {
 		t.Fatalf("cluster DNS context = %+v, want DNS finding with rollout signal", got)
 	}
@@ -2137,12 +2137,12 @@ func TestClusterDNSContextFiresOnStoredRuleAndRecentRollout(t *testing.T) {
 
 	// A caller that can't read kube-system CoreDNS sources must not learn its
 	// config via the cluster-context side channel.
-	if denied := provider.ClusterContextForIssues([]string{"prod"}, func(string, string) bool { return false }); denied != nil {
+	if denied := provider.ClusterContextForIssues([]string{"prod"}, nil, func(string, string, string) bool { return false }); denied != nil {
 		t.Fatalf("cluster DNS context must be suppressed when caller can't read CoreDNS: %+v", denied)
 	}
 
-	configMapOnly := provider.ClusterContextForIssues([]string{"prod"}, func(group, resource string) bool {
-		return group == "" && resource == "configmaps"
+	configMapOnly := provider.ClusterContextForIssues([]string{"prod"}, nil, func(group, resource, namespace string) bool {
+		return group == "" && resource == "configmaps" && namespace == "kube-system"
 	})
 	if configMapOnly != nil {
 		t.Fatalf("rollout-only DNS context must be suppressed without Deployment/ReplicaSet access: %+v", configMapOnly)
@@ -2608,20 +2608,20 @@ type countingProvider struct {
 	listCalls map[schema.GroupVersionResource]int
 }
 
-func (c *countingProvider) ListDynamic(gvr schema.GroupVersionResource, ns string) ([]*unstructured.Unstructured, error) {
+func (c *countingProvider) ListDynamicReadOnly(gvr schema.GroupVersionResource, ns string) ([]*unstructured.Unstructured, error) {
 	if c.listCalls == nil {
 		c.listCalls = map[schema.GroupVersionResource]int{}
 	}
 	c.listCalls[gvr]++
-	return c.fakeProvider.ListDynamic(gvr, ns)
+	return c.fakeProvider.ListDynamicReadOnly(gvr, ns)
 }
 
-func (c *countingProvider) ListDynamicAllNamespaces(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
+func (c *countingProvider) ListDynamicAllNamespacesReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
 	if c.listCalls == nil {
 		c.listCalls = map[schema.GroupVersionResource]int{}
 	}
 	c.listCalls[gvr]++
-	return c.fakeProvider.ListDynamicAllNamespaces(gvr)
+	return c.fakeProvider.ListDynamicAllNamespacesReadOnly(gvr)
 }
 
 // TestDetectGenericCRDIssues_SkipsListWhenKindFiltered pins the
@@ -2667,7 +2667,7 @@ func TestDetectGenericCRDIssues_SkipsListWhenKindFiltered(t *testing.T) {
 	// be listed. detectGenericCRDIssues lowercases the kind comparison
 	// (mirrors applyFilters), so the canonical "ScaledObject" matches the
 	// emitted Kind for the keda.sh GVR.
-	_ = detectGenericCRDIssues(p, Filters{Kinds: []string{"ScaledObject"}}, nil, nil)
+	_ = detectGenericCRDIssues(p, Filters{Kinds: []string{"ScaledObject"}}, nil, nil, nil)
 
 	if got := p.listCalls[podGVR]; got != 0 {
 		t.Errorf("Pod GVR ListDynamic calls = %d, want 0 (kind filter must skip non-matching GVRs)", got)
@@ -2683,7 +2683,7 @@ func TestDetectGenericCRDIssues_SkipsListWhenKindFiltered(t *testing.T) {
 	// when caller didn't ask for one). Pins that the fix is filter-aware
 	// rather than always-skip.
 	p.listCalls = nil
-	_ = detectGenericCRDIssues(p, Filters{}, nil, nil)
+	_ = detectGenericCRDIssues(p, Filters{}, nil, nil, nil)
 	for gvr, want := range map[schema.GroupVersionResource]bool{podGVR: true, soGVR: true, npGVR: true} {
 		if got := p.listCalls[gvr] > 0; got != want {
 			t.Errorf("no kind filter: GVR %s called=%v, want %v", gvr.Resource, got, want)
@@ -3221,8 +3221,10 @@ func TestSymptomNamesSecret(t *testing.T) {
 	}{
 		{`references Secret "foo" which does not exist`, "prod", true},
 		{`MountVolume.SetUp failed: secret "foo" not found`, "prod", true},
-		{`secrets "foo" not found`, "prod", true},                          // plural kubelet path
-		{`couldn't find key tls.crt in Secret prod/foo`, "prod", true},     // namespaced missing-key
+		{`secrets "foo" not found`, "prod", true},                      // plural kubelet path
+		{`couldn't find key tls.crt in Secret prod/foo`, "prod", true}, // namespaced missing-key
+		{`couldn't find key tls.crt in Secret prod/foo-backup`, "prod", false},
+		{`couldn't find key tls.crt in Secret prod/foo-backup, or in Secret prod/foo.`, "prod", true},
 		{`references ConfigMap "foo" which does not exist`, "prod", false}, // same name, wrong kind
 		{`waiting on something else`, "prod", false},
 	}
@@ -3314,7 +3316,7 @@ func TestSealedSecretProducerLink(t *testing.T) {
 		if got.IncidentParent == nil || got.IncidentParent.ID != "ss-1" || got.IncidentParent.Confidence != issuesapi.ConfidenceHigh {
 			t.Fatalf("expected a high-confidence link to the SealedSecret, got %+v", got.IncidentParent)
 		}
-		if !strings.Contains(got.Action, `SealedSecret "app-secret"`) || !strings.Contains(got.Action, "re-seal") || !strings.Contains(got.Action, "workaround") {
+		if !strings.Contains(got.Action, `SealedSecret "app-secret"`) || !strings.Contains(got.Action, "can't be decrypted") || !strings.Contains(got.Action, "re-seal") || !strings.Contains(got.Action, "current controller key") || !strings.Contains(got.Action, `restore Secret "app-secret" manually`) || !strings.Contains(got.Action, "workaround") || !strings.Contains(got.Action, "won't fix reconciliation") || !strings.Contains(got.Action, "unowned Secret") {
 			t.Fatalf("action not rewritten with re-seal + workaround guidance: %q", got.Action)
 		}
 		if got.Action == genericAction {
@@ -3361,6 +3363,9 @@ func TestSealedSecretProducerLink(t *testing.T) {
 		}
 		if !strings.Contains(got.Action, "failing to reconcile") || strings.Contains(got.Action, "re-seal") {
 			t.Fatalf("non-decrypt action should be neutral (no re-seal claim): %q", got.Action)
+		}
+		if strings.Count(strings.ToLower(got.Action), "temporary") != 1 {
+			t.Fatalf("non-decrypt action should mention temporary once: %q", got.Action)
 		}
 	})
 

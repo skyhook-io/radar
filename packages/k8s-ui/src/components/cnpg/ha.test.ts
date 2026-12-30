@@ -147,25 +147,42 @@ describe('cnpgPDBFact', () => {
   it('keeps the plain budget line when Radar did not classify the primary budget', () => {
     expect(fact(primary())).toEqual({ text: 'primary: 0 disruptions allowed (1/1 healthy)', tone: 'neutral', source: 'PodDisruptionBudget status' })
   })
-  it('explains the expected primary budget without promising a switchover', () => {
-    const f = fact(primary({ protection: 'expected' }))
+  it('keeps the expected primary budget concise inline and puts switchover caveat on hover', () => {
+    const f = cnpgPDBFact({
+      state: 'ok',
+      enabled: true,
+      items: [
+        primary({ protection: 'expected' }),
+        { name: 'pg', role: 'replicas', expectedPods: 2, currentHealthy: 2, desiredHealthy: 1, disruptionsAllowed: 1, observed: true },
+      ],
+    })
     expect(f.tone).toBe('neutral')
-    expect(f.text).toBe(
-      "primary: 0 disruptions allowed (1/1 healthy) — expected. CloudNativePG holds the primary in place; when its node is cordoned or drained, the operator first tries to switch over to a ready standby on a schedulable node. Radar can't see replication state, so it can't confirm that a switchover will succeed.",
-    )
+    expect(f.text).toBe('primary: 0 disruptions allowed (1/1 healthy · expected) · standbys: 1 disruption allowed (2/2 healthy)')
+    expect(f.detail).toContain('tries to switch over to a ready standby on a schedulable node')
+    expect(f.detail).toContain("Check replication lag before draining; Radar can't confirm the switchover will succeed.")
   })
-  it('names the single-instance drain wait and the downtime of a maintenance window', () => {
+  it('keeps single-instance drain wait and downtime inline and puts maintenance-window steps on hover', () => {
     const f = fact(primary({ protection: 'singleInstance' }))
     expect(f.tone).toBe('neutral')
-    expect(f.text).toBe(
-      "primary: 0 disruptions allowed (1/1 healthy) — a drain of this instance's node waits: there is no standby. For planned maintenance use spec.nodeMaintenanceWindow with reusePVC: true and expect downtime until the node returns.",
-    )
+    expect(f.text).toBe('primary: 0 disruptions allowed (1/1 healthy · no standby; drains wait, maintenance means downtime)')
     expect(f.text).not.toContain('enablePDB')
+    expect(f.text).not.toContain('nodeMaintenanceWindow')
+    expect(f.detail).toContain('nodeMaintenanceWindow')
+    expect(f.detail).toContain('reusePVC: true')
   })
-  it('says why an HA primary budget is not in its idle state', () => {
-    const f = fact(primary({ protection: 'blocking', protectionReason: "a standby shares the primary's node" }))
-    expect(f.tone).toBe('degraded')
-    expect(f.text).toBe("primary: 0 disruptions allowed (1/1 healthy) — not the normal idle state (a standby shares the primary's node); a drain of the primary's node may stall.")
+  it('says concisely why an HA primary budget may stall drains and adds blocking guidance that holds for every reason', () => {
+    for (const reason of [
+      "the primary's node is cordoned, draining or not ready",
+      'reconciliation is disabled on this Cluster',
+      'no CloudNativePG operator instance is leading: its leader Lease has expired',
+      'another PodDisruptionBudget selects the primary',
+      "a standby shares the primary's node",
+    ]) {
+      const f = fact(primary({ protection: 'blocking', protectionReason: reason }))
+      expect(f.tone).toBe('degraded')
+      expect(f.text).toBe(`primary: 0 disruptions allowed (1/1 healthy · drain may stall: ${reason})`)
+      expect(f.detail).toBe("A drain of the primary's node may wait while this holds. Address the reason shown; if the node is already cordoned for a drain, leave it cordoned and check for a ready standby on another schedulable node. Relaxing this budget by hand doesn't fix it.")
+    }
   })
   it('summarises a blocking primary budget as a drain risk, not a missing budget', () => {
     const summary = cnpgHASummary(ha({ pdbs: { state: 'ok', enabled: true, items: [primary({ protection: 'blocking', protectionReason: 'x' })] }, operatorLease: { state: 'ok' } }), [] as never)

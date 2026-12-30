@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -623,8 +624,25 @@ func TestDetectSchedulingProblems_PinnedNotReadyAndUntoleratedPoolsZeroTimelineQ
 	if got, checked := matchKarpenterPinnedPoolBlocker(untoleratedPod, allTaintedTotal, allTaintedReasons, offPoolNodes, poolsInput); got == nil || !checked {
 		t.Errorf("all-tainted off-pool nodes: got diag=%+v checked=%v, want UntoleratedTaint+checked", got, checked)
 	}
-	if got, _ := matchKarpenterPinnedPoolBlocker(notReadyPod, totalCordoned, cordonedReasons, offPoolNodes[:1], poolsInput); got != nil {
-		t.Errorf("partial node snapshot must fail closed, got %+v", got)
+	joined := append(slices.Clone(offPoolNodes), NodeFacts{Name: "cpu-2", Labels: map[string]string{karpenter.NodePoolLabelKey: "core-on-demand"}})
+	for _, nodes := range [][]NodeFacts{offPoolNodes[:1], joined} {
+		if got, checked := matchKarpenterPinnedPoolBlocker(notReadyPod, totalCordoned, cordonedReasons, nodes, poolsInput); got == nil || !checked {
+			t.Errorf("%d off-pool nodes against a verdict on 2: got diag=%+v checked=%v, want NotReady+checked", len(nodes), got, checked)
+		}
+	}
+	if got, _ := matchKarpenterPinnedPoolBlocker(notReadyPod, totalCordoned, cordonedReasons, nil, poolsInput); got != nil {
+		t.Errorf("no known nodes must fail closed, got %+v", got)
+	}
+	if got, _ := matchKarpenterPinnedPoolBlocker(notReadyPod, 0, cordonedReasons, offPoolNodes, poolsInput); got != nil {
+		t.Errorf("a verdict without a node count must fail closed, got %+v", got)
+	}
+	registering := NodeFacts{Name: "new-1", Taints: []corev1.Taint{{Key: "karpenter.sh/unregistered", Effect: corev1.TaintEffectNoExecute}}}
+	if got, _ := matchKarpenterPinnedPoolBlocker(notReadyPod, totalCordoned, cordonedReasons, append(slices.Clone(offPoolNodes), registering), poolsInput); got != nil {
+		t.Errorf("a node Karpenter hasn't labelled yet may be the pool's, got %+v", got)
+	}
+	registering.Labels = map[string]string{karpenter.NodePoolLabelKey: "core-on-demand"}
+	if got, _ := matchKarpenterPinnedPoolBlocker(notReadyPod, totalCordoned, cordonedReasons, append(slices.Clone(offPoolNodes), registering), poolsInput); got == nil {
+		t.Error("a registering node labelled for another pool must not hide the diagnosis")
 	}
 	if got, _ := matchKarpenterPinnedPoolBlocker(notReadyPod, totalCordoned, cordonedReasons, onPoolNodes, poolsInput); got != nil {
 		t.Errorf("live node in pinned pool must fail closed, got %+v", got)

@@ -156,7 +156,7 @@ func (s *Reader) readCNPGOperatorFacts(ctx context.Context) cnpgOperatorFacts {
 		case integration.KindCoverageError:
 			out.deploymentsUnknown = "Radar could not load Deployments, so the operator's status is unknown"
 		case integration.KindCoverageUncached:
-			out.deploymentsUnknown = "Deployments are outside Radar's cache scope, so the operator may be out of view"
+			out.deploymentsUnknown = "Deployments are outside Radar's access, so the operator may be out of view"
 		}
 	}
 	for _, d := range deployments {

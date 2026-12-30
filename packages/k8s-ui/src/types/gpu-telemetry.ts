@@ -25,6 +25,16 @@ export interface GPUPodRef {
   uid?: string
 }
 
+/** One step of a range read; a missing value is a gap, never 0. */
+export interface GPUSamplePoint {
+  timestamp: number
+  computePercent?: number
+  fbUsedBytes?: number
+  fbFreeBytes?: number
+  /** Only when computePercent comes from another metric than the device's computeMetricFamily. */
+  computeMetricFamily?: GPUMetricFamily | string
+}
+
 export interface GPUDeviceTelemetry {
   node: string
   gpu?: string
@@ -35,6 +45,8 @@ export interface GPUDeviceTelemetry {
   migComputeInstanceId?: string
   migProfile?: string
   sharing: GPUSharingMode | string
+  /** `sharing` is unknown only because the readings include replaced Pods. */
+  sharingUnknownFromPreviousPods?: boolean
   readingScope: 'pod' | 'device'
   provenance: GPUAttributionProvenance | string
   pod?: GPUPodRef
@@ -52,6 +64,8 @@ export interface GPUDeviceTelemetry {
   sampleAgeSeconds: number
   fresh: boolean
   sampleCount: number
+  /** Only on range reads. */
+  samples?: GPUSamplePoint[]
 }
 
 export interface GPUTelemetryResponse {
@@ -62,6 +76,12 @@ export interface GPUTelemetryResponse {
   schema: string
   clusterScope?: ClusterScope
   evaluatedAt: number
+  /** Range reads only, Unix seconds. */
+  start?: number
+  end?: number
+  stepSeconds?: number
+  /** Which Pods a range read with previousPods covers. */
+  history?: { mode: 'workload-history' | 'current-pods' | 'unavailable'; reason?: string }
   /** Only on `available` answers. */
   observedPhysicalDeviceCount?: number
   pods?: number

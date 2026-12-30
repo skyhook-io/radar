@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, it, expect } from 'vitest'
-import { batchRunParentNodes, jobSetMemberRunKey, neighborhoodFor, tagWorkloadOwnership, workloadKey } from './topology-neighborhood'
+import { BATCH_RUN_FANOUT_LIMIT, batchRunParentNodes, jobSetMemberRunKey, neighborhoodFor, representativeRuns, runDisposition, tagWorkloadOwnership, workloadKey } from './topology-neighborhood'
 import type { Topology, NodeKind, EdgeType } from '../types/core'
 
 function node(id: string, kind: string, ns: string, name: string): Topology['nodes'][number] {
@@ -543,4 +545,28 @@ describe('JobSet member cap', () => {
     expect(ids.has('workload/ml/big')).toBe(true)
     expect(out.warnings).toEqual(['Topology view: showing 24 of 40 member Jobs of JobSet/big, failed and active first. Find any member in the Overview\'s member list.'])
   })
+})
+
+describe('representative runs', () => {
+  type RunNode = Topology['nodes'][number]
+  const fixture: {
+    limit: number
+    dispositions: { name: string; node: Omit<RunNode, 'id'>; want: string }[]
+    representatives: { name: string; runs: Omit<RunNode, 'id'>[]; want: string[] }[]
+  } = JSON.parse(readFileSync(fileURLToPath(new URL('./testdata/representative-runs.json', import.meta.url)), 'utf8'))
+  const withId = (run: Omit<RunNode, 'id'>): RunNode => ({ ...run, id: run.name })
+
+  it('uses the limit the cases were written for', () => {
+    expect(BATCH_RUN_FANOUT_LIMIT).toBe(fixture.limit)
+  })
+  for (const vector of fixture.dispositions) {
+    it(`disposition: ${vector.name}`, () => {
+      expect(runDisposition(withId(vector.node))).toBe(vector.want)
+    })
+  }
+  for (const vector of fixture.representatives) {
+    it(`shows: ${vector.name}`, () => {
+      expect(representativeRuns(vector.runs.map(withId)).map((run) => run.name)).toEqual(vector.want)
+    })
+  }
 })

@@ -16,8 +16,8 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/search"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
@@ -123,15 +123,8 @@ func mcpHelmObjectScope(ctx context.Context, namespace string) *helm.ObjectScope
 	return &helm.ObjectScope{Pin: pin, Provider: provider, Access: access, Requested: helm.RequestedNamespaces(named, pin)}
 }
 
-func resolveHelmListNamespaces(ctx context.Context, namespace string) []string {
-	namespaces, _, _ := resolveHelmStorageScope(ctx, namespace)
-	return namespaces
-}
-
-// resolveHelmStorageScope is resolveHelmListNamespaces that also says whether
-// every Secrets check behind the answer was answered (when one wasn't, a
-// namespace can be missing without being denied), and returns the namespaces it
-// left out because the reading identity can't list Secrets there.
+// resolveHelmStorageScope returns the storage read, whether its access
+// checks completed, and any namespaces skipped before the read.
 func resolveHelmStorageScope(ctx context.Context, namespace string) (namespaces []string, checked bool, unread []string) {
 	if namespace != "" {
 		return []string{namespace}, true, nil
@@ -142,7 +135,7 @@ func resolveHelmStorageScope(ctx context.Context, namespace string) (namespaces 
 			return allowed, true, nil
 		}
 		if clusterWide, _ := canReadInNamespaceDecision(ctx, "", "secrets", "", "list"); clusterWide {
-			return nil, true, nil
+			return nil, true, k8s.BlockedSecretNamespaces(pkgauth.UserFromContext(ctx), "", "secrets")
 		}
 		all := mcpAllNamespaceNames(ctx)
 		scoped, complete := filterNamespacesByCanReadDecision(ctx, "", "secrets", "list", all)
@@ -362,7 +355,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 				log.Printf("[mcp] Failed to get values diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["valuesDiffError"] = err.Error()
 			} else {
-				diff.Diff = aicontext.RedactSecrets(diff.Diff)
+				diff.Diff = redaction.RedactSecrets(diff.Diff)
 				result["valuesDiff"] = diff
 			}
 		}
@@ -460,7 +453,7 @@ func redactedHelmValues(values map[string]any) map[string]any {
 	if !ok {
 		return map[string]any{}
 	}
-	aicontext.RedactHelmValues(cloned)
+	redaction.RedactHelmValues(cloned)
 	return cloned
 }
 

@@ -28,7 +28,7 @@ export function PreviousIntegrationSettingsNotice({ profiles, onNavigate, onDism
   const available = (['metrics', 'argocd', 'cost'] as const).filter(kind => {
     if (kind === 'cost' && costDisabled) return false
     const legacy = profiles[kind].legacy
-    return profiles[kind].state === 'auto' && legacy && !legacy.error && !legacy.noticeDismissed
+    return profiles[kind].state === 'auto' && legacy && !legacy.noticeDismissed
   })
   if (available.length === 0) return null
   const dismiss = async () => {
@@ -54,9 +54,19 @@ export function PreviousIntegrationSettingsNotice({ profiles, onNavigate, onDism
     <section aria-label="Previous integration settings" className="mt-3 rounded-lg border border-theme-border bg-accent-muted p-3">
       <h4 className="text-sm font-medium text-theme-text-primary">Integration settings are now saved per cluster</h4>
       <p className="mt-1 text-xs text-theme-text-secondary">
-        Your previous global settings no longer apply automatically. To use them for this cluster, choose{' '}
-        <span className="font-medium">Copy settings from… → Previous global settings</span> in its tab.
+        Your previous global settings no longer apply automatically.
+        {available.some(kind => !profiles[kind].legacy?.error) && (
+          <> To use valid settings, choose <span className="font-medium">Copy settings from… → Previous global settings</span> in the integration tab.</>
+        )}
       </p>
+      {available.map(kind => {
+        const reason = profiles[kind].legacy?.error
+        return reason && (
+          <p key={kind} className="mt-1 text-xs text-warning-text">
+            {integrationNames[kind]} could not be imported. {reason.charAt(0).toUpperCase()}{reason.slice(1).replace(/\.$/, '')}. Set up this connection again in its tab.
+          </p>
+        )
+      })}
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
         {available.map(kind => (
           <button key={kind} type="button" className="text-xs text-accent-text hover:underline"

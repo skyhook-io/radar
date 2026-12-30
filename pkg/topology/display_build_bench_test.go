@@ -13,14 +13,12 @@ import (
 // relationship-cache options the GitOps tree uses, at census fractions the
 // large-cluster guard still draws.
 func BenchmarkDisplayTopologyBuild(b *testing.B) {
-	traffic := func() BuildOptions { o := DefaultBuildOptions(); o.ViewMode = ViewModeTraffic; return o }
 	cases := []struct {
 		name string
 		opts func() BuildOptions
 		dens []int
 	}{
 		{"resources", DefaultBuildOptions, []int{256}},
-		{"traffic", traffic, []int{256}},
 		{"relcache", relationshipCacheOptions, []int{256, 64, 16}},
 	}
 	for _, c := range cases {
@@ -64,18 +62,16 @@ func BenchmarkDisplayTopologyBuild(b *testing.B) {
 }
 
 // BenchmarkScopedDisplayTopologyBuild measures one namespace of the full field
-// census in each view mode: how a large cluster's Topology screen is viewed.
+// census: how a large cluster's Topology screen is viewed.
 func BenchmarkScopedDisplayTopologyBuild(b *testing.B) {
 	shape := fieldShape()
 	provider := newSyntheticProvider(shape)
-	for _, view := range []ViewMode{ViewModeResources, ViewModeTraffic} {
-		b.Run(string(view), func(b *testing.B) {
-			opts := DefaultBuildOptions()
-			opts.ViewMode = view
-			opts.Namespaces = []string{synthNames{shape: shape}.namespace(0)}
-			benchmarkBuild(b, NewBuilder(provider), opts)
-		})
-	}
+	b.Run(string(ViewModeResources), func(b *testing.B) {
+		opts := DefaultBuildOptions()
+		opts.ViewMode = ViewModeResources
+		opts.Namespaces = []string{synthNames{shape: shape}.namespace(0)}
+		benchmarkBuild(b, NewBuilder(provider), opts)
+	})
 }
 
 func benchmarkBuild(b *testing.B, builder *Builder, opts BuildOptions) {

@@ -1,6 +1,14 @@
 import { useContext } from "react";
 import { AlertTriangle } from "lucide-react";
-import { Badge, StatusDot, ResourceLink } from "@skyhook-io/k8s-ui";
+import {
+  Badge,
+  StatusDot,
+  ResourceLink,
+  chaosStateLabel,
+  formatChaosDetails,
+  formatChaosTarget,
+} from "@skyhook-io/k8s-ui";
+import { type DiagnosisChaosExperiment } from "../../diagnoseEvidenceTypes";
 import { EvidenceNavigationContext } from "../navigation";
 import { type EvidenceDataOf } from "../cardParts";
 
@@ -86,6 +94,106 @@ export function DNSBody({ data }: { data: EvidenceDataOf<"dns"> }) {
           )}
         </div>
       ))}
+    </div>
+  );
+}
+
+export function ChaosExperimentRow({
+  experiment: exp,
+}: {
+  experiment: DiagnosisChaosExperiment;
+}) {
+  const { onOpenResource } = useContext(EvidenceNavigationContext);
+  const group = exp.ref.group ?? "chaos-mesh.org";
+  const label = exp.ref.namespace
+    ? `${exp.ref.namespace}/${exp.ref.name}`
+    : exp.ref.name;
+  const details = formatChaosDetails(exp);
+  const targetScope = formatChaosTarget(exp);
+  return (
+    <div className="rounded-md border border-theme-border bg-theme-well/40 p-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge tone="structural" size="sm">
+          {exp.ref.kind}
+        </Badge>
+        <span className="font-mono text-xs">
+          <ResourceLink
+            name={exp.ref.name}
+            kind={exp.ref.kind}
+            namespace={exp.ref.namespace}
+            group={group}
+            label={label}
+            onNavigate={
+              onOpenResource ? (target) => onOpenResource(target) : undefined
+            }
+          />
+        </span>
+        {exp.ref.kind === "Schedule" && exp.chaos_kind ? (
+          <Badge tone="structural" size="sm">
+            {exp.chaos_kind}
+          </Badge>
+        ) : null}
+        {exp.state === "injecting" ? (
+          <Badge severity="warning" size="sm">
+            {chaosStateLabel(exp.state)}
+          </Badge>
+        ) : (
+          <Badge tone="structural" size="sm">
+            {chaosStateLabel(exp.state)}
+          </Badge>
+        )}
+      </div>
+      {details ? (
+        <p className="mt-1 text-xs leading-relaxed text-theme-text-secondary">
+          {details}
+        </p>
+      ) : null}
+      {targetScope ? (
+        <p className="mt-0.5 font-mono text-xs text-theme-text-tertiary">
+          Target: {targetScope}
+        </p>
+      ) : null}
+      {exp.scheduled_by ? (
+        <p className="mt-1 flex flex-wrap items-center gap-1 text-xs text-theme-text-tertiary">
+          <span>Scheduled by</span>
+          <span className="font-mono">
+            <ResourceLink
+              name={exp.scheduled_by.name}
+              kind={exp.scheduled_by.kind}
+              namespace={exp.scheduled_by.namespace}
+              group={exp.scheduled_by.group ?? "chaos-mesh.org"}
+              label={
+                exp.scheduled_by.namespace
+                  ? `${exp.scheduled_by.namespace}/${exp.scheduled_by.name}`
+                  : exp.scheduled_by.name
+              }
+              onNavigate={
+                onOpenResource ? (target) => onOpenResource(target) : undefined
+              }
+            />
+          </span>
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export function ChaosBody({ data }: { data: EvidenceDataOf<"chaos"> }) {
+  const { experiments, omitted } = data.chaos;
+  return (
+    <div className="space-y-2">
+      {experiments.map((exp) => (
+        <ChaosExperimentRow
+          key={`${exp.ref.kind}-${exp.ref.namespace ?? ""}-${exp.ref.name}`}
+          experiment={exp}
+        />
+      ))}
+      {(omitted ?? 0) > 0 ? (
+        <p className="text-xs text-theme-text-tertiary">
+          {omitted} more {omitted === 1 ? "experiment is" : "experiments are"}{" "}
+          not shown.
+        </p>
+      ) : null}
     </div>
   );
 }

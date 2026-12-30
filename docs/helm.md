@@ -17,6 +17,21 @@ The Helm list shows:
 
 When `storageNamespace` is present, use it for Helm detail/API/MCP calls. Helm stores release history there even when the chart deploys resources into another namespace. Rollback, upgrade, values preview/apply, and uninstall use the release’s recorded target namespace for objects without an explicit `metadata.namespace`, while history stays in the storage namespace. Objects with an explicit namespace retain it.
 
+## Sveltos in Radar Hub
+
+A release that a Sveltos profile manages from another cluster has a **Sveltos**
+badge in the list. Hover to see the profile, its management cluster and how
+delivery stands, and select it to open the profile. If several profiles match, it
+opens the release, which links each one.
+
+Sveltos can overwrite a direct Helm upgrade, so Radar shows the available version
+and links to the profile instead of offering the upgrade. It still offers it when
+the profile delivers only once or is in dry run. If Flux or k3s on this cluster
+manages the release, Radar shows that instead.
+
+Hub supplies these links from [Sveltos delivery results](integrations.md#resources-delivered-by-sveltos).
+The Helm API and MCP tools know only the controllers on this cluster.
+
 ## Without Access To Secrets
 
 Helm stores each release as a Secret, and Kubernetes has no metadata-only permission, so someone who can't read Secrets can't read Helm's records. The Helm list then shows what it can from objects that carry Helm's metadata, and says so in a callout above the list. It reads no Secret to do this, as the caller or as Radar. A row is a claim made by those objects, not proof of a release: nothing here can confirm that Helm installed it, and anyone who can edit an object can set the same metadata.
@@ -49,7 +64,9 @@ What this can miss, by design:
 
 Measured in November 2026 on one test cluster against `helm list`, over 20 kinds: 22 of 23 releases found with no false ones, and no wrong chart or version where one was shown.
 
-The list comes from `GET /api/helm/inventory`, which returns `{releases, observed, storageDenied?, storageNotCollected?, storageReadNowhere?, objectCoverage?}`. `releases` are ordinary rows from Helm's storage. `observed` rows exist only for releases whose storage the caller didn't read, so anyone who can read Secrets gets exactly what `GET /api/helm/releases` returns, without any object read. Access is judged per namespace: someone with Secrets in `team-a` and `view` on `team-b` gets full rows for `team-a` and observed rows for `team-b`, and a release in `team-a` that Helm no longer has stays gone even if objects from it remain. `storageDenied` names what wasn't read; `storageReadNowhere` says no namespace's storage was read at all, which a named `storageDenied` can't say on its own for a caller confined to a few namespaces; and `objectCoverage` is what the object read reached, in the [search coverage](mcp.md#search-coverage-and-cel-object-filters) shape. A namespace filter selects by storage namespace for `releases`, as `/api/helm/releases` does, and by release namespace for `observed`, so a Flux release stored elsewhere can answer differently depending on access. On an observed row, an empty `storageNamespace`, `managedByFluxHelmRelease` or `fluxHistory` means Radar got no such evidence, not that there's none.
+When the denied namespaces include Radar’s protected installation namespace by name, `storageProtectedNamespace` identifies it. Additional Kubernetes grants cannot make those release records readable in Radar.
+
+The list comes from `GET /api/helm/inventory`, which returns `{releases, observed, storageDenied?, storageProtectedNamespace?, storageNotCollected?, storageReadNowhere?, objectCoverage?}`. `releases` are ordinary rows from Helm's storage. `observed` rows exist only for releases whose storage the caller didn't read, so anyone who can read Secrets gets exactly what `GET /api/helm/releases` returns, without any object read. Access is judged per namespace: someone with Secrets in `team-a` and `view` on `team-b` gets full rows for `team-a` and observed rows for `team-b`, and a release in `team-a` that Helm no longer has stays gone even if objects from it remain. `storageDenied` names what wasn't read; `storageReadNowhere` says no namespace's storage was read at all, which a named `storageDenied` can't say on its own for a caller confined to a few namespaces; and `objectCoverage` is what the object read reached, in the [search coverage](mcp.md#search-coverage-and-cel-object-filters) shape. A namespace filter selects by storage namespace for `releases`, as `/api/helm/releases` does, and by release namespace for `observed`, so a Flux release stored elsewhere can answer differently depending on access. On an observed row, an empty `storageNamespace`, `managedByFluxHelmRelease` or `fluxHistory` means Radar got no such evidence, not that there's none.
 
 `GET /api/helm/inventory/{namespace}/{name}` returns one observed release with its resources and Flux history. The namespace is the release's, and a 404 means no object the caller can read counts toward the release, not that the release doesn't exist. A 503 means the read may still settle, so it's safe to retry, and a 409 with `error_code: connection_changed` means Radar's cluster connection changed during the read, so confirm the cluster first. `fluxHistory` is newest first, and its `digest` is Flux's checksum of the stored Helm release. `GET /api/helm/releases/{namespace}/{name}` returns 403 with `error_code: release_read_denied` when the caller's own read of Helm's storage was refused, which is what sends a shared link to the observed drawer. Any other 403, such as Radar's ServiceAccount being refused impersonation, isn't one and shows as an error.
 
@@ -84,6 +101,10 @@ Radar derives a Helm operation signal from release history and the current relea
 
 For active failed or stuck releases, Radar ranks the rendered live resources and surfaces the best resource to inspect when one is unhealthy or not ready. Workloads rank above leaf resources, but a Service or Ingress with a concrete issue can still be selected when it is the strongest signal.
 
+When an upgrade fails or stays pending for at least ten minutes, the banner offers **Roll back to revision N** to callers who can roll back from History. It opens the same confirmation. Check that a pending upgrade has stopped before rolling back. Elapsed time alone cannot tell whether Helm is still running.
+
+The release detail's optional `suggestedRollbackRevision` identifies the latest earlier revision Helm recorded as deployed or superseded for this installation, even across consecutive failures. It does not guarantee workload health. If history no longer contains a completed revision, the release has already recovered, or Radar omits the field, the shortcut stays hidden.
+
 For recovered operations, Radar suggests the revision comparison most likely to explain the recovery:
 
 - Previous completed revision to failed upgrade revision.
@@ -101,6 +122,8 @@ Helm rewrites `Info.Deleted` at the start of every uninstall attempt, before the
 The issue suggests checking pre-delete hook Jobs and surviving resources with finalizers before retrying the uninstall (Helm re-runs an uninstall stuck in this state). When a hook is the blocker, `helm uninstall --no-hooks` completes the uninstall, but Helm does not remove the Jobs and Pods the hook created, and resources held by finalizers stay Terminating. Radar no longer ties either to the release afterwards, so the issue tells the operator to delete the hook's leftovers and check for Terminating resources. These are investigation steps, not verified blocker diagnoses.
 
 To find them, Radar first lists only the labels of the Helm release Secrets the caller can read. Helm labels each one with the release name, revision and status. Radar then reads in full only the releases whose newest revision is failed or pending, plus any release with the same name in the same read. If any release Secret lacks those labels, Radar reads them all in full, as before. Releases stored with Helm's ConfigMap or SQL drivers are not read for issues. `/api/issues` waits for this read, and the read stops as soon as the caller disconnects.
+
+When Radar skips Helm storage solely because it protects its own namespace, Issues reports `radar_namespace_protected`. Home and Issues show the exclusion without treating it as a failed check. Visits with the same protection scope remain comparable.
 
 When that read fails, for example because the API server returns an error or Radar's 60-second request limit runs out, `/api/issues` still answers, with `"unchecked_sources": [{"source": "helm", "reason": "read_failed"}]`: failed or stuck Helm releases may be missing from the response. The MCP `issues` tool returns the same field. A caller denied every release Secret it asked about gets no Helm issues and `{"source": "helm", "reason": "caller_access_denied"}`, because the Helm view still lists releases for them and an empty answer would read as those releases being fine. A caller denied only some namespaces keeps the issues from the others, and the entry names the denied ones, `{"source": "helm", "reason": "caller_access_denied", "namespaces": ["team-b"]}`, whether Radar tried them and was refused or left them out up front because the caller can't list Secrets there. When a permission check behind that choice goes unanswered, the namespaces it left out are reported as `read_failed` instead, since they may not be denied.
 
@@ -229,3 +252,43 @@ MCP can't register sources. An MCP install needs a source already configured for
 Radar (locally, `helm repo add NAME URL`). A version change needs a confirmed
 source on the release; a same-version values change can reuse a complete stored
 chart.
+
+## Workload health per release
+
+`GET /api/workloads/managed-health` answers "are the workloads this release installed healthy?" for every release at once, and the same for what a Sveltos profile applied, as far as the caller can read. It takes no parameters and is advertised by `features.managedWorkloadHealth`.
+
+```json
+{
+  "observedAt": "2026-12-24T09:30:00Z",
+  "rollups": [{
+    "owners": {
+      "helm": { "releaseNamespace": "shop", "releaseName": "web" },
+      "sveltos": {
+        "profile": { "group": "config.projectsveltos.io", "kind": "ClusterProfile", "namespace": "", "name": "base" },
+        "cluster": { "group": "lib.projectsveltos.io", "kind": "SveltosCluster", "namespace": "fleet", "name": "east" },
+        "deploymentType": "Remote"
+      }
+    },
+    "level": "degraded",
+    "graded": 3, "notGraded": 0, "impaired": 1, "progressing": 1, "podsNotRead": 0,
+    "worst": { "group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "reason": "ImagePullBackOff" }
+  }],
+  "coverage": { "status": "complete", "gaps": [] }
+}
+```
+
+- **Grouping:** Deployments, StatefulSets, DaemonSets, Jobs, CronJobs and Argo Rollouts are grouped by the owners recorded in their annotations. Workloads with neither owner are left out, and so are workloads controlled by another one in the answer.
+  - **`helm`** comes from the `meta.helm.sh/release-*` annotations Helm puts on what it installs. Helm hook Jobs, such as a pre-upgrade migration, don't have them. No Secret is read, so a row is what the annotations say, not a stored release: two releases with the same name and target namespace, stored in different namespaces (possible with Flux), share a row, and `releaseNamespace` is empty when the annotations give only a name.
+  - **`sveltos`** is the profile named in the workload's annotations, the `cluster` it was delivered for, as registered on the management cluster, and where Sveltos applied it: `deploymentType` is `Remote` for that cluster and `Local` for the management cluster itself. Radar leaves out `cluster` or `deploymentType` when the annotation is missing or invalid. Clusters in pull mode record neither, and Sveltos before 1.17 doesn't record the cluster. A `Profile` takes its namespace from `cluster`, so without one its namespace is empty, as it always is for a `ClusterProfile`. A Radar without `features.managedWorkloadHealthSveltos` never reports this owner. [Sveltos](integrations.md#resources-delivered-by-sveltos) explains how to go from a profile to its workloads, Helm charts included.
+- **`level`** is the worst graded workload, on Radar's usual scale: `unhealthy`, `degraded`, `healthy`, `neutral` (scaled to zero, starting, a Job that is running or completed, or a CronJob with nothing wrong) and `unknown` when none could be graded. A release with one healthy workload and the rest neutral is `healthy`.
+- **Counts:** `graded` and `notGraded` together are every workload in the row; `notGraded` ones have too little status to give a level. `impaired` (degraded or unhealthy) and `progressing` are separate parts of `graded`. `podsNotRead` can include either kind.
+- **`progressing`** counts workloads that are rolling out, starting or running to completion with nothing wrong found. A CronJob is not counted while its Job runs.
+- **`worst`** is present when something is impaired. Its `reason` is text to show, not a fixed set of values: the Pod's own when there is one (`ImagePullBackOff`, `Unschedulable`), else the controller's (`FailedCreate`, `BackoffLimitExceeded`) or Radar's (`PartiallyReady`, `NoneReady`, or `RolloutStalled` for a rollout that passed its deadline, failed or was aborted).
+- **Merging rows:** a row is one combination of owners, so a workload with both owners counts once, and one release or profile can span several rows. To merge them, add the counts and take the worst `level` of the rows where `graded` is above zero. If you only want releases, skip the rows without `helm`; they come last, so the size limit drops them first.
+- **Starting is not failing:** too few ready replicas is `neutral` and `progressing` for a workload's first five minutes, and later while a Pod newer than that is getting ready or a ready one is waiting out `minReadySeconds`. It is `degraded` or `unhealthy` as soon as a Pod can't start, Kubernetes rejects the new Pods or the rollout stalls, and when a workload older than five minutes has nothing available and isn't rolling out. Scaling such a workload up from zero can therefore read as `unhealthy` until its first replica is available: its status can't be told apart from an outage. The same goes for a DaemonSet that runs on one node while its new Pod starts. An Argo Rollout whose new Pods are refused is `degraded`, or `unhealthy` when nothing is available, until its updated and available replicas both reach the desired count. A Job is `unhealthy` only once Kubernetes gives up retrying it or one of its Pods can't run. A started Job that still expects a Pod is `degraded` after more than 15 minutes without an active or terminating Pod, measured from the Job's start or its latest Pod's finish. Radar skips that check when it can't see all the Pods the Job counts as succeeded or failed, because they were deleted or can't be read. Suspended Jobs and Jobs with parallelism set to zero are `neutral` and not `progressing`.
+- **Pods can lower a grade:** a Deployment that still reports itself available is `degraded` when one of its current Pods can't start. A Job can be `degraded` when a scheduled Pod is still waiting to start after five minutes. The clock starts at the latest of Pod creation, scheduling, initialization or the last init container finish. A scheduling gate or a running init container does not count as stuck. Neither does `ContainerCreating` or `PodInitializing` once Kubernetes reports the Pod's volumes and sandbox ready (`PodReadyToStartContainers` is `True`): the image is still being pulled. Kubelets that report this late can still make a slow pull read `degraded`. A CronJob is graded by its active Jobs, or its latest one; a suspended CronJob only by active ones. A failed run whose Job is already gone, for example with `failedJobsHistoryLimit: 0`, is not seen.
+- **Access:** each kind needs the caller's own list permission, cluster-wide or per namespace. When Pods, ReplicaSets or a CronJob's Jobs can't be read, a workload is graded from what could be and counted in `podsNotRead`: a `healthy` row may then hide a failing Pod, and a `degraded` or `unhealthy` one may only be starting.
+- **Coverage:** `coverage` names every kind that was denied, not checked or still loading, and such a gap can affect any row. `complete` means complete within the scope `narrowedBy` lists: the namespaces the caller can read (`user_access`), Radar's `--namespace-scope` (`namespace_pin`) or the namespaces Radar collects, which can differ by kind (`namespace_collection`). A caller who can read nothing gets `200` with no rows and the gaps, not `403`. The answer is capped at 1 MiB and says so with `response_truncated`; the rows it kept are whole.
+- **`observedAt`** is when Radar graded the workloads. The cached objects it read can be older.
+
+This is not the `resourceHealth` that `/api/helm/releases` and `/api/helm/inventory` return, and the two can disagree about a release. `resourceHealth` calls a rollout in progress `degraded` and any failing Pod `unhealthy`, and doesn't count Jobs, CronJobs or Argo Rollouts.

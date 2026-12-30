@@ -127,6 +127,8 @@ type Input struct {
 	// HelmUnavailableNamespaces names namespaces whose stored release
 	// manifests could not be read while other namespaces were inspected.
 	HelmUnavailableNamespaces []string
+	// Only explains a gap already present in HelmUnavailableNamespaces.
+	HelmProtectedNamespace string
 	// HelmScopedNamespaces records a Secret-RBAC ceiling narrower than the
 	// workload scan scope.
 	HelmScopedNamespaces []string

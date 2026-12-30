@@ -139,7 +139,7 @@ func TestCacheScopedKindsRemainExplicitPerKind(t *testing.T) {
 	}
 	for _, id := range []string{"gitrepo-volume-removed", "service-externalips-deprecated", "node-drain-feasibility"} {
 		check := checkByID(t, got, id)
-		if check.Status != CheckUnknown || !strings.Contains(check.Caveat, "Cached evidence is namespace-limited") {
+		if check.Status != CheckUnknown || !strings.Contains(check.Caveat, "Namespace coverage is limited") {
 			t.Fatalf("%s = %+v, want incomplete per-kind cache evidence", id, check)
 		}
 	}
@@ -243,7 +243,7 @@ func TestScanDeprecatedAPIRequests(t *testing.T) {
 	input.DeprecatedAPIMetricsFailure = APIMetricsRadarCeiling
 	got, _ = Scan(input, "1.35", "1.36")
 	check = checkByID(t, got, "deprecated-api-requests")
-	if check.Status != CheckUnknown || !strings.HasPrefix(check.Caveat, "Not enabled for Radar on this cluster") || strings.Contains(check.Caveat, "Grant") || !strings.Contains(check.Caveat, "read includes") {
+	if check.Status != CheckUnknown || !strings.HasPrefix(check.Caveat, "Not enabled for Radar on this cluster") || strings.Contains(check.Caveat, "Grant") || !strings.Contains(check.Caveat, "constrained impersonation") {
 		t.Fatalf("a ceiling refusal should name Radar's limit, not the user's access: %+v", check)
 	}
 }
@@ -348,6 +348,18 @@ func TestUpgradeSourceObjectCandidatesFollowChecksAndDeprecationCatalog(t *testi
 	}
 	if IsUpgradeSourceObjectCandidate("Ingress", "example.io") || IsUpgradeSourceObjectCandidate("Event", "") || IsUpgradeSourceObjectCandidate("Service", "anything.io") {
 		t.Fatal("same-kind resources from unrelated API groups must not become source evidence")
+	}
+}
+
+func TestScanManifestsExplainsProtectedNamespace(t *testing.T) {
+	input := completeInput()
+	input.HelmUnavailableNamespaces = []string{"radar", "payments"}
+	input.HelmProtectedNamespace = "radar"
+	input.ManifestResources = []ManifestResource{{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "web", Name: "api", Source: "Helm"}}
+	got, _ := Scan(input, "1.35", "1.36")
+	check := checkByID(t, got, "manifest-api-compatibility")
+	if check.Status != CheckUnknown || !strings.Contains(check.Caveat, "protects its own namespace radar") || !strings.Contains(check.Caveat, "in: payments.") {
+		t.Fatalf("expected distinct reasons for missing Helm evidence: %+v", check)
 	}
 }
 

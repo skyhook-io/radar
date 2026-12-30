@@ -5,6 +5,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
+	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 )
 
 type kubecostTarget struct {
@@ -29,12 +30,18 @@ func kubecostTargetFor(conn *k8s.Connection, inCluster bool) kubecostTarget {
 	}
 }
 
-// PrepareCandidate captures discovery and transport before releasing the cluster
+// PrepareCandidateFor expects a normalized cost source. It returns no probe
+// and no error for OpenCost metrics or Automatic without explicit settings.
+// Offline profile saves may defer ErrKubecostClusterID until reconnect.
+// It captures discovery and transport before releasing the cluster
 // configuration lock. The returned probe uses only the captured client and
 // config, so a context switch cannot redirect it.
 func PrepareCandidateFor(conn *k8s.Connection, inCluster bool, config ManagerConfig) (func(context.Context) error, error) {
 	if config.Source == SourcePrometheus || config.Source == SourceAuto && !hasExplicitKubecostConfig(config) {
 		return nil, nil
+	}
+	if pkgopencost.APIKeyRequiresURL(config.URL, config.APIKey) {
+		return nil, pkgopencost.ErrAPIKeyRequiresURL
 	}
 	target := kubecostTargetFor(conn, inCluster)
 	if err := validateKubecostConfigContext(config, target.contextName); err != nil {

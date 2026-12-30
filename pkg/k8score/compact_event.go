@@ -1,6 +1,7 @@
 package k8score
 
 import (
+	"maps"
 	"time"
 	"unique"
 
@@ -30,6 +31,7 @@ type compactEventExtra struct {
 	involvedFieldPath       unique.Handle[string]
 	related                 *corev1.ObjectReference
 	series                  *corev1.EventSeries
+	labels                  map[string]string
 }
 
 // compactEvent is the internal informer-store representation of corev1.Event.
@@ -152,6 +154,9 @@ func newCompactEvent(e *corev1.Event) *compactEvent {
 		ser := *e.Series
 		ensureExtra().series = &ser
 	}
+	if len(e.Labels) > 0 {
+		ensureExtra().labels = maps.Clone(e.Labels)
+	}
 	ce.extra = extra
 	return ce
 }
@@ -204,6 +209,9 @@ func (c *compactEvent) toCoreEvent() *corev1.Event {
 			ser := *c.extra.series
 			ev.Series = &ser
 		}
+		if len(c.extra.labels) > 0 {
+			ev.Labels = maps.Clone(c.extra.labels)
+		}
 	}
 	return ev
 }
@@ -240,11 +248,16 @@ func (c *compactEvent) GetCreationTimestamp() metav1.Time {
 func (c *compactEvent) SetCreationTimestamp(t metav1.Time) {
 	c.creationUnixNano = timeToUnixNano(t.Time)
 }
-func (c *compactEvent) GetDeletionTimestamp() *metav1.Time            { return nil }
-func (c *compactEvent) SetDeletionTimestamp(*metav1.Time)             {}
-func (c *compactEvent) GetDeletionGracePeriodSeconds() *int64         { return nil }
-func (c *compactEvent) SetDeletionGracePeriodSeconds(*int64)          {}
-func (c *compactEvent) GetLabels() map[string]string                  { return nil }
+func (c *compactEvent) GetDeletionTimestamp() *metav1.Time    { return nil }
+func (c *compactEvent) SetDeletionTimestamp(*metav1.Time)     {}
+func (c *compactEvent) GetDeletionGracePeriodSeconds() *int64 { return nil }
+func (c *compactEvent) SetDeletionGracePeriodSeconds(*int64)  {}
+func (c *compactEvent) GetLabels() map[string]string {
+	if c.extra != nil && len(c.extra.labels) > 0 {
+		return maps.Clone(c.extra.labels)
+	}
+	return nil
+}
 func (c *compactEvent) SetLabels(map[string]string)                   {}
 func (c *compactEvent) GetAnnotations() map[string]string             { return nil }
 func (c *compactEvent) SetAnnotations(map[string]string)              {}
@@ -311,12 +324,13 @@ func materializeEvents(items []any, selector labels.Selector) []*corev1.Event {
 	if len(items) == 0 {
 		return nil
 	}
-	matchesNil := selector == nil || selector.Empty() || selector.Matches(labels.Set(nil))
-	if !matchesNil {
+	if selector != nil && !selector.Empty() {
 		var out []*corev1.Event
 		for _, item := range items {
-			ev := itemToCoreEvent(item)
-			if ev != nil && selector.Matches(labels.Set(ev.Labels)) {
+			if !selector.Matches(labels.Set(itemLabels(item))) {
+				continue
+			}
+			if ev := itemToCoreEvent(item); ev != nil {
 				out = append(out, ev)
 			}
 		}
@@ -329,6 +343,23 @@ func materializeEvents(items []any, selector labels.Selector) []*corev1.Event {
 		}
 	}
 	return out
+}
+
+func itemLabels(item any) map[string]string {
+	switch v := item.(type) {
+	case *compactEvent:
+		if v != nil && v.extra != nil {
+			return v.extra.labels
+		}
+		return nil
+	case *corev1.Event:
+		if v != nil {
+			return v.Labels
+		}
+		return nil
+	default:
+		return nil
+	}
 }
 
 func itemToCoreEvent(item any) *corev1.Event {

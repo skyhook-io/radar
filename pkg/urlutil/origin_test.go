@@ -26,3 +26,35 @@ func TestNormalizeOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestSameOriginRequiresExplicitDestinations(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"", "", false},
+		{"https://cost.example", "", false},
+		{"https://cost.example:99999", "https://cost.example:99999", false},
+		{"https://cost.example", "https://COST.example:443/model", true},
+		{"https://cost.example", "https://cost.example:8443", false},
+		{"https://cost.example", "http://cost.example", false},
+		{"https://cost.example", "https://other.example", false},
+	} {
+		if got := SameOrigin(tc.a, tc.b); got != tc.want {
+			t.Errorf("SameOrigin(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestValidateHTTPBaseURL(t *testing.T) {
+	for _, raw := range []string{"", "https://example.org/model", "http://[::1]:9090"} {
+		if err := ValidateHTTPBaseURL(raw); err != nil {
+			t.Errorf("%q: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"relative", "file:///tmp", "https://user@example.org", "https://example.org?key=value", "https://example.org#fragment", "https://example.org:65536"} {
+		if ValidateHTTPBaseURL(raw) == nil {
+			t.Errorf("accepted invalid endpoint %q", raw)
+		}
+	}
+}

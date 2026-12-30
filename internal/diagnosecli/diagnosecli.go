@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -182,7 +183,7 @@ Flags:
 			fmt.Fprintln(os.Stderr, localNoAgentHint())
 			return 1
 		}
-		profile, err := executionProfile(effective, o.profile)
+		profile, err := executionProfile(effective, o.profile, ai.ProfilesFor(effective))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 2
@@ -238,12 +239,23 @@ Flags:
 	}
 
 	effective := ai.EffectiveAgent(o.agent, agents.Agents)
-	profile, err := executionProfile(effective, o.profile)
+	// The profiles are the server's: what an agent offers depends on the CLI
+	// that Radar found, which this process may see differently.
+	var offered ai.AgentInfo
+	for _, a := range agents.Agents {
+		if a.Name == effective {
+			offered = a
+		}
+	}
+	profile, err := executionProfile(effective, o.profile, offered.Profiles)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	surface := ai.ConsentSurfaceFor(effective, profile)
+	surface := offered.ConsentSurfaces[profile]
+	if surface == "" {
+		surface = effective + ":" + string(profile)
+	}
 	if !agents.Consented[surface] {
 		if o.yes {
 			// --yes acknowledges the disclosure; the server enforces consent at
@@ -403,15 +415,20 @@ func localNoAgentHint() string {
 	return noAgentCLIHint
 }
 
-func executionProfile(agent, requested string) (ai.ExecutionProfile, error) {
+// executionProfile picks the requested profile, or the first of those offered,
+// which is the safest.
+func executionProfile(agent, requested string, offered []ai.ExecutionProfile) (ai.ExecutionProfile, error) {
 	if agent == "" {
 		return "", errors.New("no supported AI agent found")
 	}
-	profile := ai.DefaultProfileFor(agent)
+	var profile ai.ExecutionProfile
+	if len(offered) > 0 {
+		profile = offered[0]
+	}
 	if requested != "" {
 		profile = ai.ExecutionProfile(requested)
 	}
-	if !ai.SupportsProfile(agent, profile) {
+	if !slices.Contains(offered, profile) {
 		return "", fmt.Errorf("%s does not support the %q execution profile", consentLabel(agent), profile)
 	}
 	return profile, nil
@@ -430,8 +447,8 @@ tools and MCP servers. Radar cannot constrain that external tooling; it may
 access local files or the network and may be able to change your cluster.
 `, agentLabel)
 		if agent == "cursor-agent" {
-			notice += `Radar passes Cursor --force so headless tool calls can run. This
-auto-approves Cursor's built-in tools and every MCP server it loads, including
+			notice += `Radar passes Cursor --force (--always-approve on newer CLIs) so headless
+tool calls can run. This auto-approves Cursor's built-in tools and every MCP server it loads, including
 your global servers. Cursor's sandbox does not reliably confine those tools to
 Radar's temporary working directory.
 `
@@ -458,6 +475,12 @@ CLAUDE.md instructions still apply and are outside Radar's control.
 			notice += `Radar safeguards exclude your Codex configuration and other MCP servers.
 Codex's sandboxed shell can still read files on this machine; it cannot
 write or reach the network.
+`
+		} else if agent == "cursor-agent" {
+			notice += `Radar safeguards disable Cursor's built-in tools and limit MCP access to
+Radar's investigation tools. Your other MCP servers still start, but Cursor
+refuses calls to them. Your Cursor settings, rules, and hooks still apply and
+are outside Radar's control.
 `
 		}
 	}

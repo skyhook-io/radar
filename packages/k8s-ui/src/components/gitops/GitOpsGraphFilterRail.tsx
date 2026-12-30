@@ -3,6 +3,7 @@ import { CheckCircle2, CircleDot, GitBranch, HeartPulse, LayoutGrid, List, Searc
 import { GitOpsFacetButton, GitOpsFilterSection } from './GitOpsTableView'
 import { Input } from '../ui/Input'
 import type { GitOpsResourceTree } from '../../types/gitops-tree'
+import { syncStatusLabel } from '../../types/gitops'
 import type { GitOpsTreePreset } from './tree'
 import { treeNodeFilterRole, treeNodeHealth } from './tree/tree-helpers'
 
@@ -124,7 +125,7 @@ export function GitOpsGraphFilterRail({
         {facets.sync.map((item) => (
           <GitOpsFacetButton
             key={item.name}
-            label={item.name}
+            label={syncStatusLabel(item.name)}
             count={item.count}
             active={sync.has(item.name)}
             tone={syncTone(item.name)}

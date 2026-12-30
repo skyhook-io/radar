@@ -126,3 +126,7 @@ const (
 	IncludeRaw                 // wire include=raw: detail-minified, with redaction and pruning
 	IncludeNone                // omit Summary and Raw; matching evidence and requested context remain
 )
+
+// TermFields are the fields of a Result that hold the words of the search that
+// matched. They are called token but hold no secret: the caller sent them.
+var TermFields = []string{"hits.matched.token", "hits.snippets.token"}

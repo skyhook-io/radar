@@ -70,6 +70,7 @@ const (
 	CategoryInvalidConfiguration Category = "invalid_configuration"
 	CategoryPDBBlocksEvictions   Category = "pdb_blocks_evictions"
 	CategorySecretSyncFailed     Category = "secret_sync_failed"
+	CategorySecretRefreshOverdue Category = "secret_refresh_overdue"
 	// CategoryAgentConfiguration is an AI agent runtime object (kagent's
 	// api.kagent.dev kinds) whose configuration, or a model, MCP server or
 	// egress policy it uses, its controller reports a problem with.
@@ -164,6 +165,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryInvalidConfiguration:     GroupConfiguration,
 	CategoryPDBBlocksEvictions:       GroupConfiguration,
 	CategorySecretSyncFailed:         GroupConfiguration,
+	CategorySecretRefreshOverdue:     GroupConfiguration,
 	CategoryAgentConfiguration:       GroupConfiguration,
 	CategoryServiceNoEndpoints:       GroupNetworking,
 	CategoryServiceMixedBackends:     GroupNetworking,
@@ -437,8 +439,47 @@ type CreatedObjects struct {
 
 // ClusterContext is cluster-wide context attached to an issues response.
 // DNSConfig holds the CoreDNS rules and the DNS signals that make them relevant.
+// ActiveChaos lists active Chaos Mesh experiments targeting the queried scope.
 type ClusterContext struct {
-	DNSConfig *ClusterDNSContext `json:"dns_config,omitempty"`
+	DNSConfig   *ClusterDNSContext   `json:"dns_config,omitempty"`
+	ActiveChaos *ClusterChaosContext `json:"active_chaos,omitempty"`
+}
+
+// ClusterChaosContext lists active Chaos Mesh experiments targeting the
+// queried scope, including cross-namespace experiments the caller can read.
+type ClusterChaosContext struct {
+	Experiments []ChaosExperimentSummary `json:"experiments"`
+	Omitted     int                      `json:"omitted,omitempty"`
+	Hint        string                   `json:"hint,omitempty"`
+}
+
+// ChaosExperimentState reports the observed lifecycle state of a Chaos Mesh
+// experiment or Schedule relative to the queried scope.
+type ChaosExperimentState string
+
+const (
+	ChaosStateInjecting        ChaosExperimentState = "injecting"
+	ChaosStateRecovering       ChaosExperimentState = "recovering"
+	ChaosStateRecentlyInjected ChaosExperimentState = "recently_injected"
+	ChaosStateSelected         ChaosExperimentState = "selected"
+	ChaosStateScheduled        ChaosExperimentState = "scheduled"
+)
+
+// ChaosExperimentSummary describes one active Chaos Mesh experiment or
+// recurring Schedule targeting workloads in the queried scope.
+type ChaosExperimentSummary struct {
+	Ref          Ref                  `json:"ref"`
+	State        ChaosExperimentState `json:"state"`
+	ChaosKind    string               `json:"chaos_kind,omitempty"`
+	Action       string               `json:"action,omitempty"`
+	Mode         string               `json:"mode,omitempty"`
+	Schedule     string               `json:"schedule,omitempty"`
+	LastRun      string               `json:"last_run,omitempty"`
+	Namespaces   []string             `json:"namespaces,omitempty"`
+	Selector     string               `json:"selector,omitempty"`
+	Duration     string               `json:"duration,omitempty"`
+	InjectedPods int                  `json:"injected_pods,omitempty"`
+	ScheduledBy  *Ref                 `json:"scheduled_by,omitempty"`
 }
 
 // ClusterDNSContext is attached when DNS is already the subject: DNS failures
@@ -545,6 +586,10 @@ type DegradedFinding struct {
 	// populates RawMessage when supporting evidence is present produces the
 	// exact same wire payload as the baseline finding when evidence is denied.
 	ClearRawMessage bool `json:"-"`
+	// RequiredReads and Degraded nest a further degraded form, for a degraded
+	// form that itself rests on reads the caller may not be able to make.
+	RequiredReads []EvidenceRead   `json:"-"`
+	Degraded      *DegradedFinding `json:"-"`
 }
 
 // ConditionalCleanup is a step that is right only when Condition holds. It is
@@ -1060,6 +1105,8 @@ const (
 	// not read, so Radar does not answer it for them. Radar's other answers
 	// are unaffected.
 	UncheckedReasonCallerAccessDenied UncheckedReason = "caller_access_denied"
+	// The installation namespace is outside the Helm check by policy.
+	UncheckedReasonNamespaceProtected UncheckedReason = "radar_namespace_protected"
 	// UncheckedReasonCollectionDisabledByPolicy: the check reads data Radar
 	// was configured not to collect (Secrets, with rbac.secretAccess: none),
 	// so its own identities never read it. Granting access does not help;

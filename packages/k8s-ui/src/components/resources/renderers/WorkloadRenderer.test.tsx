@@ -171,6 +171,34 @@ describe('WorkloadRenderer', () => {
     expect(html).toContain('1 of 3 replicas are not ready')
   })
 
+  it('shows a StatefulSet\'s PVC policy, Retain unless set', () => {
+    const strategy = (spec: any) => renderToString(
+      <WorkloadRenderer kind="statefulsets" data={{ metadata: { name: 'db', namespace: 'prod' }, spec: { replicas: 1, ...spec }, status: { replicas: 1, readyReplicas: 1 } }} />,
+    ).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')
+    const volumeClaimTemplates = [{ metadata: { name: 'data' } }]
+
+    const scaled = strategy({ volumeClaimTemplates, persistentVolumeClaimRetentionPolicy: { whenScaled: 'Delete', whenDeleted: 'Retain' } })
+    expect(scaled).toContain('PVC Policy on Scale-down Delete template claims of removed pods')
+    expect(scaled).toContain('PVC Policy on Delete Retain')
+    expect(strategy({ volumeClaimTemplates, persistentVolumeClaimRetentionPolicy: { whenDeleted: 'Delete' } })).toContain('PVC Policy on Delete Delete template claims')
+    expect(strategy({ volumeClaimTemplates })).toContain('PVC Policy on Scale-down Retain')
+    expect(strategy({})).not.toContain('PVC Policy')
+  })
+
+  it('names the pods a StatefulSet update partition leaves on the old template', () => {
+    const strategy = (spec: any) => renderToString(
+      <WorkloadRenderer kind="statefulsets" data={{ metadata: { name: 'db', namespace: 'prod' }, spec: { replicas: 5, ...spec }, status: {} }} />,
+    ).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')
+    const partitioned = (partition: number, type = 'RollingUpdate') => ({ updateStrategy: { type, rollingUpdate: { partition } } })
+
+    expect(strategy(partitioned(3))).toContain('Update Partition 3: only pods numbered 3 and up are updated')
+    // The partition counts replicas from the first ordinal, not from zero.
+    expect(strategy({ ...partitioned(3), ordinals: { start: 5 } })).toMatch(/only pods numbered 8 and up are updated, counting from ordinals\.start 5.*First Pod Number 5/)
+    expect(strategy(partitioned(5))).toContain('5: no pods are updated')
+    expect(strategy(partitioned(0))).not.toContain('Update Partition')
+    expect(strategy(partitioned(3, 'OnDelete'))).not.toContain('Update Partition')
+  })
+
   it('keeps outage problems visible when an OnDelete workload has no update pending', () => {
     const html = renderToString(
       <WorkloadRenderer
@@ -253,6 +281,33 @@ describe('WorkloadRenderer', () => {
     expect(html).toContain('Wants more; capped at maxReplicas=5')
     expect(html).not.toContain('HPA wants more replicas but is capped at maxReplicas=5')
     expect(html).toContain('px-2 py-1.5')
+  })
+
+  it('does not say an HPA wants more when its latest recommendation may be below the maximum', () => {
+    const summary = 'HPA is capped at maxReplicas=5, following the highest recommendation in its scale-down stabilization window'
+    const html = renderToString(
+      <WorkloadRenderer
+        kind="deployments"
+        data={deployment}
+        onScale={async () => {}}
+        scaleBlockedBy={[{ kind: 'HorizontalPodAutoscaler', namespace: 'prod', name: 'api' }]}
+        scalerDiagnostics={[
+          {
+            ref: { kind: 'HorizontalPodAutoscaler', namespace: 'prod', name: 'api' },
+            diagnosis: {
+              state: 'limited_max',
+              summary,
+              target: { kind: 'Deployment', name: 'api' },
+              bounds: { min: 2, max: 5, current: 5, desired: 5 },
+              reasons: [{ id: 'limited_max', message: 'HPA is capped at maxReplicas=5' }, { id: 'scale_down_stabilized', message: 'waiting' }],
+            },
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain(summary)
+    expect(html).not.toContain('Wants more')
   })
 
   it('uses compact missing-metrics copy in workload autoscaler context', () => {

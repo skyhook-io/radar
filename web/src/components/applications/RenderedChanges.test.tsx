@@ -36,8 +36,14 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 async function render(node: ReactNode) { await act(async () => root.render(node)); }
-async function open(disclosure: HTMLDetailsElement) {
-  await act(async () => { disclosure.open = true; disclosure.dispatchEvent(new Event("toggle")); });
+async function open(button: HTMLButtonElement) {
+  await act(async () => { button.click(); });
+}
+function findDisclosure(text: string): HTMLButtonElement {
+  const btn = [...container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")]
+    .find(b => b.textContent?.includes(text));
+  if (!btn) throw new Error(`Disclosure button not found: ${text}`);
+  return btn;
 }
 
 describe("rendered resource changes", () => {
@@ -60,7 +66,7 @@ describe("rendered resource changes", () => {
     expect(container.textContent).toContain("Deployment metadata (3 changes)");
     expect(container.textContent).not.toContain("deployment-timestamp");
     expect(container.querySelector("a")?.href).toBe("https://ci.example/build/4");
-    await open(container.querySelector("details")!);
+    await open(findDisclosure("Deployment metadata"));
     expect(container.textContent).toContain("deployment-id");
     expect(container.textContent).toContain("deployment-timestamp");
   });
@@ -96,12 +102,13 @@ describe("rendered resource changes", () => {
     expect(container.textContent).toContain("spec.replicas");
     expect(container.textContent).toContain('spec.selector.matchLabels["app.kubernetes.io/version"]');
     expect(container.textContent).toContain("v0");
-    const group = [...container.querySelectorAll("details")].find(d => d.querySelector("summary")?.textContent?.includes("Version label"))!;
-    expect(group.querySelector("summary")?.textContent).toBe("Version label Previous sync: v1 → Selected sync: v2 on 2 resources");
-    await open(group);
-    expect(group.querySelectorAll("li")).toHaveLength(3);
-    expect(group.textContent).toContain('spec.template.metadata.labels["app.kubernetes.io/version"]');
-    expect(group.textContent).toContain("Service prod/checkout");
+    const groupBtn = findDisclosure("Version label");
+    expect(groupBtn.textContent).toBe("Version label Previous sync: v1 → Selected sync: v2 on 2 resources");
+    await open(groupBtn);
+    const groupPanel = container.querySelector(`#${CSS.escape(groupBtn.getAttribute("aria-controls")!)}`)!;
+    expect(groupPanel.querySelectorAll("li")).toHaveLength(3);
+    expect(groupPanel.textContent).toContain('spec.template.metadata.labels["app.kubernetes.io/version"]');
+    expect(groupPanel.textContent).toContain("Service prod/checkout");
   });
 
   it("names existing containers and distinguishes adding a sidecar from changing an existing image", async () => {
@@ -155,6 +162,48 @@ describe("rendered resource changes", () => {
     expect(container.textContent).not.toContain("can trigger a rollout");
     await render(<RenderedChanges diff={{ changes: [] }} />);
     expect(container.textContent).toContain("No rendered resource changes.");
+  });
+
+  it("collapses added and removed resource field tables by default and supports embedded mode", async () => {
+    const removedHpa: RenderedResourceChange = {
+      group: "autoscaling",
+      kind: "HorizontalPodAutoscaler",
+      namespace: "prod",
+      name: "checkout",
+      operation: "removed",
+      fields: [
+        { path: ["spec", "maxReplicas"], before: 5 },
+        { path: ["spec", "minReplicas"], before: 2 },
+      ],
+    };
+    await render(<RenderedChanges diff={{ changes: [removedHpa] }} embedded />);
+    const region = container.querySelector('section[aria-label="Rendered changes"]');
+    expect(region).not.toBeNull();
+    expect(region?.className).not.toContain("border-theme-border");
+    expect(region?.textContent).toContain("Rendered with current settings");
+    expect(region?.textContent).toContain("1 removed");
+    expect(region?.querySelector('[role="img"]')?.getAttribute("aria-label")).toContain("current source settings");
+    expect(region?.querySelector('[role="img"]')?.getAttribute("aria-label")).toContain("not live cluster state");
+    expect(container.textContent).toContain("HorizontalPodAutoscaler");
+    expect(container.textContent).toContain("Removed");
+    expect(container.textContent).toContain("Show 2 removed fields");
+    expect(container.textContent).not.toContain("spec.maxReplicas");
+    await open(findDisclosure("Show 2 removed fields"));
+    expect(container.textContent).toContain("spec.maxReplicas");
+  });
+
+  it("shows 3 modified fields inline instead of hiding 1 leftover field and names build run revision", async () => {
+    const changes = [resource([
+      { path: ["spec", "replicas"], before: 1, after: 2 },
+      { path: ["spec", "minReadySeconds"], before: 0, after: 10 },
+      { path: ["spec", "revisionHistoryLimit"], before: 10, after: 5 },
+      { ...annotation("build.run.url"), after: "https://ci.example/build/17" },
+    ])];
+    await render(<RenderedChanges diff={{ changes }} fromLabel="Revision #26 (0d7dccf)" toLabel="Revision #17 (e71f84d)" embedded />);
+    expect(container.textContent).toContain("1 modified");
+    expect(container.textContent).toContain("spec.revisionHistoryLimit");
+    expect(container.textContent).not.toContain("1 more field change");
+    expect(container.querySelector("a")?.textContent).toContain("View build run (Revision #17)");
   });
 
   it("offers Argo settings when disconnected, keeps stale or denied results hidden and skips same-revision comparisons", async () => {

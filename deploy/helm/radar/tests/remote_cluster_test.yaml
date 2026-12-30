@@ -2,8 +2,34 @@ suite: Reading another cluster through a kubeconfig Secret
 templates:
   - deployment.yaml
   - validate.yaml
+set:
+  cloud:
+    enabled: true
+    url: wss://hub.example.com/agent
+    existingSecret: radar-cloud-config
+    clusterName: prod
 tests:
+  - it: requires Radar Cloud for a remote kubeconfig
+    template: validate.yaml
+    set:
+      cloud.enabled: false
+      remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
+    asserts:
+      - failedTemplate:
+          errorMessage: "remoteCluster.kubeconfigSecret requires cloud.enabled=true"
+
+  - it: requires Radar Cloud for remote mode in extraArgs
+    template: validate.yaml
+    set:
+      cloud.enabled: false
+      extraArgs: ["--remote-cluster"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --remote-cluster requires cloud.enabled=true"
+
   - it: reads the cluster Radar runs in by default
+    set:
+      cloud.enabled: false
     templates:
       - deployment.yaml
     asserts:
@@ -96,6 +122,7 @@ tests:
     templates:
       - deployment.yaml
     set:
+      cloud.enabled: false
       extraArgs:
         - --kubeconfig=/mounted-kubeconfig/config
     asserts:

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HomeAgentBlock } from './HomeAgentBlock'
 
 const diagnose = vi.hoisted(() => ({ current: {} as Record<string, unknown> }))
@@ -46,6 +46,8 @@ function render(props: { readOnly?: boolean } = {}) {
 
 const button = (name: RegExp) =>
   [...host.querySelectorAll('button')].find((b) => name.test(b.textContent ?? ''))
+
+beforeAll(() => import('./MCPSetupDialog'))
 
 beforeEach(() => {
   nav.embedded = false
@@ -107,22 +109,22 @@ describe('HomeAgentBlock', () => {
     expect(host.textContent).toContain('MCP live')
   })
 
-  it('keeps the MCP endpoint and opens the setup dialog', () => {
+  it('keeps the MCP endpoint and opens the setup dialog', async () => {
     render({ readOnly: true })
     expect(host.textContent).toContain('MCP live (read-only)')
     expect(host.textContent).toContain('localhost:9280/mcp')
     expect(host.querySelector('[data-testid="mcp-dialog"]')).toBeNull()
-    act(() => button(/^Connect$/)!.click())
+    await act(async () => button(/^Connect$/)!.click())
     expect(host.querySelector('[data-testid="mcp-dialog"]')?.textContent).toContain('read-only')
   })
 
   it.each([
     [true, 'openQuestion'],
     [false, 'openWorkspace'],
-  ])('lets the dialog open the composer when an agent is ready (questions=%s)', (questions, opener) => {
+  ])('lets the dialog open the composer when an agent is ready (questions=%s)', async (questions, opener) => {
     setDiagnose({ questions })
     render()
-    act(() => button(/^Connect$/)!.click())
+    await act(async () => button(/^Connect$/)!.click())
     act(() => button(/dialog-investigate/)!.click())
     expect(diagnose.current[opener]).toHaveBeenCalled()
   })
@@ -131,10 +133,10 @@ describe('HomeAgentBlock', () => {
     ['no agent is ready', () => setDiagnose({ available: false, setupState: 'needs-install' })],
     ['investigations are off', () => setDiagnose({ available: false, setupState: 'off' })],
     ['the host is embedded', () => { nav.embedded = true }],
-  ])('gives the dialog no in-Radar link when %s', (_, arrange) => {
+  ])('gives the dialog no in-Radar link when %s', async (_, arrange) => {
     arrange()
     render()
-    act(() => button(/^Connect$/)!.click())
+    await act(async () => button(/^Connect$/)!.click())
     expect(host.querySelector('[data-testid="mcp-dialog"]')).toBeTruthy()
     expect(button(/dialog-investigate/)).toBeUndefined()
   })

@@ -3,7 +3,23 @@ import {
   parseColumnFilters,
   serializeColumnFilters,
   parseColumnFilterExcludes,
+  unreadableColumnFilters,
 } from './resource-utils'
+
+describe('unreadableColumnFilters', () => {
+  it.each([
+    ['status:Running|label%3Ateam:', ['label%3Ateam:']],
+    ['status', ['status']],
+    ['label%3Ateam:exclude:', ['label%3Ateam:exclude:']],
+    ['foo|status:Running|bar:', ['foo', 'bar:']],
+    ['status:Running|label%3Ateam:exclude:web', []],
+    ['|| |', []],
+    ['', []],
+    [null, []],
+  ])('finds the parts of %j that name no column or no value', (param, expected) => {
+    expect(unreadableColumnFilters(param)).toEqual(expected)
+  })
+})
 
 describe('column filter serialization round-trip', () => {
   it('round-trips built-in keys', () => {

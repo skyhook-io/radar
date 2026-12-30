@@ -20,6 +20,8 @@ var historicalPartitionProbeBudget = 8 * time.Second
 
 const historyScopeRemedy = "Historical cluster scope could not be verified. An operator can configure a verified scope override; see Troubleshooting identity matching in About these metrics."
 
+const historyNoSamplesReason = "This source has current-Pod observations but no usable history under the verified cluster and ownership scope."
+
 type workloadPartitionMemo struct {
 	generation uint64
 	epoch      uint64
@@ -44,6 +46,16 @@ type workloadHistoryPlan struct {
 
 func (p workloadHistoryPlan) awaitingAttribution(state string) bool {
 	return p.history == nil && state != "available"
+}
+
+// planWorkloadHistory proves the cluster scope and retained ownership that let
+// a chart of scope include replaced Pods.
+func (c *Client) planWorkloadHistory(ctx context.Context, scope PodScope, start, end time.Time, step time.Duration) workloadHistoryPlan {
+	config, err := c.historicalClusterScope(ctx, scope, c.cache)
+	if err != nil {
+		return workloadHistoryPlan{err: err, reason: "Historical cluster identity lookup failed. Retrying automatically."}
+	}
+	return chooseWorkloadHistory(ctx, workloadRangeClient{c}, scope, config, start, end, step)
 }
 
 func (c *Client) historicalClusterScope(ctx context.Context, scope PodScope, cache *k8s.ResourceCache) (prom.WorkloadMetricsScope, error) {
