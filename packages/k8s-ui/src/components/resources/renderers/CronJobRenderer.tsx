@@ -15,6 +15,7 @@ interface CronJobRendererProps {
       startingDeadlineSeconds?: number
       successfulJobsHistoryLimit?: number
       failedJobsHistoryLimit?: number
+      jobTemplate?: { spec?: { template?: unknown; ttlSecondsAfterFinished?: number } }
     }
     status?: {
       lastScheduleTime?: string
@@ -29,6 +30,7 @@ interface CronJobRendererProps {
 export function CronJobRenderer({ data, onNavigate, sourceSection }: CronJobRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
+  const ttl = spec.jobTemplate?.spec?.ttlSecondsAfterFinished
 
   const isSuspended = spec.suspend === true
   const hasNeverRun = !status.lastScheduleTime
@@ -87,6 +89,7 @@ export function CronJobRenderer({ data, onNavigate, sourceSection }: CronJobRend
           <Property label="Starting Deadline" value={spec.startingDeadlineSeconds != null ? `${spec.startingDeadlineSeconds}s` : 'None'} />
           <Property label="Success History" value={spec.successfulJobsHistoryLimit ?? 3} />
           <Property label="Failed History" value={spec.failedJobsHistoryLimit ?? 1} />
+          {ttl != null && <Property label="TTL After Finish" value={`${ttl}s`} />}
         </PropertyList>
       </Section>
 
