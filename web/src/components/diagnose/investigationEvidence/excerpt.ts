@@ -69,11 +69,20 @@ export function storyExcerpt(
     };
   }
   if (options.compact) return undefined;
-  const named = (row: { kind: string; namespace?: string; name: string }) =>
+  const named = (row: {
+    kind: string;
+    group?: string;
+    namespace?: string;
+    name: string;
+  }) =>
     items.some(
       (item) =>
         item.subject?.name === row.name &&
         sameKind(item.subject.kind, row.kind) &&
+        (data.type !== "ranking" ||
+          !item.subject.group ||
+          !row.group ||
+          item.subject.group === row.group) &&
         (!item.subject.namespace ||
           row.namespace === undefined ||
           item.subject.namespace === row.namespace),

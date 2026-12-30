@@ -21,6 +21,41 @@ const targetBundle = {
 };
 
 describe("ranking card (top_resources)", () => {
+  it("qualifies partial workloads and distinguishes same-named controllers", () => {
+    const api = {
+      kind: "Deployment",
+      namespace: "shop",
+      name: "api",
+      pods: 1,
+      readyPods: 1,
+      cpuMilli: 50,
+      memoryMi: 100,
+    };
+    const projection = project([
+      tool("top", "top_resources", {
+        kind: "workloads",
+        sort: "cpu",
+        metricsAvailable: true,
+        skippedNoMetrics: 1,
+        workloadCoverage: "Partial samples.",
+        workloads: [
+          { ...api, visiblePods: 3 },
+          { ...api, group: "custom.example.io" },
+        ],
+      }),
+    ]);
+    const [group] = groupsOf(projection.groups, "ranking");
+    expect(group.latest.summary).toContain("1 workload omitted");
+    expect(group.latest.summary).toContain("partial samples");
+    const data = group.latest.data;
+    if (data.type !== "ranking") throw new Error("expected a ranking");
+    expect(data.rows.map((row) => row.target)).toEqual([true, false]);
+    const html = renderToStaticMarkup(<RankingBody data={data} />);
+    expect(html).toContain("1 of 3 Pods sampled");
+    expect(html).toContain("custom.example.io");
+    expect(html.match(/Pods sampled/g)).toHaveLength(1);
+  });
+
   it("marks the target's own pod and renders the rows", () => {
     const projection = project([
       tool("diag", "diagnose", targetBundle),
