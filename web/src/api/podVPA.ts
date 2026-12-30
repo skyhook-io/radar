@@ -55,9 +55,9 @@ type AppsWorkload = { kind: string; namespace: string; name: string }
  * whether one does. No lookup when there is no VPA to show. */
 export function useWorkloadVPAs(namespaces: string[], enabled: boolean): ((workload: AppsWorkload) => VPARecommendation | 'several' | 'unknown' | undefined) | undefined {
   const served = useVPAServed()
-  const { data, coverage, error } = useResources<VPA>('verticalpodautoscalers', namespaces, VPA_GROUP, { enabled: enabled && served })
+  const { data, coverage } = useResources<VPA>('verticalpodautoscalers', namespaces, VPA_GROUP, { enabled: enabled && served })
   return useMemo(() => {
-    if (!served || error || !data?.length) return undefined
+    if (!served || !data?.length) return undefined
     // Past 64 namespaces an answer only counts them; one that nothing narrowed
     // still covers every namespace asked for, and so every row of the scan.
     const readAll = coverage?.status === 'complete' && !coverage.narrowedBy?.length
@@ -78,5 +78,5 @@ export function useWorkloadVPAs(namespaces: string[], enabled: boolean): ((workl
         updateMode: vpa.spec?.updatePolicy?.updateMode,
       }
     }
-  }, [served, data, coverage, error])
+  }, [served, data, coverage])
 }

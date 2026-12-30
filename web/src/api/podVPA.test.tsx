@@ -134,14 +134,14 @@ describe('useWorkloadVPAs', () => {
     vi.stubGlobal('fetch', undefined)
   })
 
-  it('has no lookup when the read fails', () => {
+  it('keeps the last list when a later read fails', () => {
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retryOnMount: false } } })
     const key = ['resources', 'verticalpodautoscalers', VPA_GROUP, undefined]
     client.setQueryData(key, { items: [vpa('shop', 'a', {})], coverage: all })
-    client.getQueryCache().find({ queryKey: key })!.setState({ status: 'error', error: new Error('denied') })
+    client.getQueryCache().find({ queryKey: key })!.setState({ status: 'error', error: new Error('unreachable') })
     let result: ReturnType<typeof useWorkloadVPAs>
     const Probe = () => { result = useWorkloadVPAs([], true); return null }
     renderToStaticMarkup(<QueryClientProvider client={client}><Probe /></QueryClientProvider>)
-    expect(result).toBeUndefined()
+    expect(result!(web('shop'))).toMatchObject({ vpa: { name: 'a' } })
   })
 })

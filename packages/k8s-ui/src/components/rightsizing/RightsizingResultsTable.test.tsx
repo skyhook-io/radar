@@ -344,6 +344,11 @@ describe('VPA target column', () => {
     expect(text(() => ({ ...vpa, updateMode }))).toContain('Can set Pod requests')
   })
 
+  it('says so before the VPA recommends anything, but not for a container it leaves out', () => {
+    expect(text(() => ({ ...vpa, targets: {}, updateMode: 'Recreate' }))).toMatch(/No recommendation\s+Can set Pod requests/)
+    expect(text(() => ({ ...vpa, targets: { sidecar: { cpu: '1m' } }, updateMode: 'Recreate' }))).not.toContain('Can set Pod requests')
+  })
+
   it.each([['several', 'Several VPAs'], ['unknown', 'Unknown'], [undefined, '—']] as const)('tells %s apart', (state, shown) => {
     expect(text(() => state)).toContain(`VPA target: ${shown}`)
   })

@@ -156,17 +156,21 @@ function ScanResultRow({
 
 function VPATargetCell({ vpa, container }: { vpa: RightsizingRowVPA; container: string }) {
   const target = typeof vpa === 'object' ? vpa.targets[container] : undefined
+  const hasTarget = !!(target?.cpu || target?.memory)
   return (
     <div className="relative min-w-0 text-xs text-theme-text-tertiary">
       {/* The row is one button, so its name needs the column's. */}
       <span className="sr-only">VPA target: </span>
-      {typeof vpa !== 'object' ? (vpa ? vpaStateText[vpa] : '—') : !target?.cpu && !target?.memory ? 'No recommendation' : (
+      {typeof vpa !== 'object' ? (vpa ? vpaStateText[vpa] : '—') : (
         <>
-          <div className="tabular-nums text-theme-text-primary">
-            {target.cpu && <div>CPU {formatVPATarget('cpu', target.cpu)}</div>}
-            {target.memory && <div>Memory {formatVPATarget('memory', target.memory)}</div>}
-          </div>
-          {vpa.updateMode !== 'Off' && <div className="mt-0.5">Can set Pod requests</div>}
+          {hasTarget ? (
+            <div className="tabular-nums text-theme-text-primary">
+              {target.cpu && <div>CPU {formatVPATarget('cpu', target.cpu)}</div>}
+              {target.memory && <div>Memory {formatVPATarget('memory', target.memory)}</div>}
+            </div>
+          ) : 'No recommendation'}
+          {/* A VPA that recommends only for other containers leaves this one alone. */}
+          {vpa.updateMode !== 'Off' && (hasTarget || Object.keys(vpa.targets).length === 0) && <div className="mt-0.5">Can set Pod requests</div>}
         </>
       )}
     </div>
