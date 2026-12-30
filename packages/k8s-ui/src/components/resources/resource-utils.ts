@@ -190,7 +190,10 @@ export function podMatchesProblemCategory(problems: PodProblem[], restarts: numb
       return msgs.includes('Failed') || msgs.includes('Unknown')
     case 'Other': {
       const knownPatterns = ['CrashLoopBackOff', 'ImagePull', 'ErrImagePull', 'OOMKilled', 'Unschedulable', 'Not Ready', 'Probe', 'Readiness Gate', 'Init:', 'Exit Code', 'Failed', 'Unknown']
-      return problems.some(p => !knownPatterns.some(pat => p.message.includes(pat)) && p.message !== `${restarts} restarts`)
+      // The per-container "N restarts" problem is the High Restarts signal, not an unrecognised
+      // problem. Match its format rather than the pod total: getPodRestarts also adds native sidecar
+      // restarts, so the total can differ from the container's own count in the message.
+      return problems.some(p => !knownPatterns.some(pat => p.message.includes(pat)) && !/^\d+ restarts$/.test(p.message))
     }
     default:
       return false

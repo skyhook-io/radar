@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { getPodRestarts } from './resource-utils'
+import { getPodProblems, getPodRestarts, podMatchesProblemCategory } from './resource-utils'
 
-const podWith = (appRestarts: number) => ({
+const podWith = (appRestarts: number, sidecarRestarts = 7) => ({
   metadata: { name: 'mesh-app', namespace: 'default' },
   spec: {
     initContainers: [
@@ -15,8 +15,8 @@ const podWith = (appRestarts: number) => ({
     initContainerStatuses: [
       // A regular init container that retried before it completed.
       { name: 'db-migrate', ready: false, restartCount: 3, state: { terminated: { exitCode: 0 } } },
-      // A native sidecar that the kubelet has restarted 7 times.
-      { name: 'envoy', ready: true, restartCount: 7, state: { running: {} } },
+      // A native sidecar that the kubelet has restarted `sidecarRestarts` times (7 by default).
+      { name: 'envoy', ready: true, restartCount: sidecarRestarts, state: { running: {} } },
     ],
     containerStatuses: [{ name: 'app', ready: true, restartCount: appRestarts, state: { running: {} } }],
   },
@@ -58,5 +58,33 @@ describe('getPodRestarts', () => {
 
   it('returns 0 for a missing pod instead of throwing', () => {
     expect(getPodRestarts(undefined)).toBe(0)
+  })
+})
+
+describe('Other problem filter with native sidecar restarts', () => {
+  it('does not match a pod whose app container has 6 restarts and whose sidecar has 1', () => {
+    const pod = podWith(6, 1)
+    const restarts = getPodRestarts(pod)
+    const problems = getPodProblems(pod)
+    // The pod total (6 + 1) differs from the per-container message ("6 restarts").
+    expect(restarts).toBe(7)
+    expect(problems.map(p => p.message)).toEqual(['6 restarts'])
+    expect(podMatchesProblemCategory(problems, restarts, 'Other')).toBe(false)
+    expect(podMatchesProblemCategory(problems, restarts, 'High Restarts')).toBe(true)
+  })
+
+  it('does not match Other when the pod total equals the container restart count', () => {
+    const pod = podWith(6, 0)
+    const restarts = getPodRestarts(pod)
+    expect(restarts).toBe(6)
+    expect(podMatchesProblemCategory(getPodProblems(pod), restarts, 'Other')).toBe(false)
+  })
+
+  it('still matches Other for an unrecognised problem next to a restart message', () => {
+    const problems = [
+      { severity: 'medium' as const, message: '6 restarts' },
+      { severity: 'high' as const, message: 'Evicted' },
+    ]
+    expect(podMatchesProblemCategory(problems, 7, 'Other')).toBe(true)
   })
 })
