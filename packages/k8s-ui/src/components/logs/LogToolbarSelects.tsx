@@ -69,27 +69,30 @@ export function LogRangeSelect({
   const palette = getLogPalette(isDark)
   return (
     <Tooltip content={disabled && disabledReason ? disabledReason : tooltip} position="bottom">
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        disabled={disabled}
-        className={`${selectClass(palette)} pr-5 ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
-      >
-        <optgroup label="Lines">
-          {lineOptions.map(n => (
-            <option key={n} value={String(n)}>
-              {n.toLocaleString()} lines
-            </option>
-          ))}
-        </optgroup>
-        <optgroup label="Time">
-          <option value="since:60">Last 1 min</option>
-          <option value="since:300">Last 5 min</option>
-          <option value="since:900">Last 15 min</option>
-          <option value="since:1800">Last 30 min</option>
-          <option value="since:3600">Last 1 hour</option>
-        </optgroup>
-      </select>
+      <div className="relative">
+        <select
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          disabled={disabled}
+          className={`${selectClass(palette)} pr-6 ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+        >
+          <optgroup label="Lines">
+            {lineOptions.map(n => (
+              <option key={n} value={String(n)}>
+                {n.toLocaleString()} lines
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="Time">
+            <option value="since:60">Last 1 min</option>
+            <option value="since:300">Last 5 min</option>
+            <option value="since:900">Last 15 min</option>
+            <option value="since:1800">Last 30 min</option>
+            <option value="since:3600">Last 1 hour</option>
+          </optgroup>
+        </select>
+        <ChevronDown className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-3 h-3 ${palette.textSecondary} pointer-events-none ${disabled ? 'opacity-50' : ''}`} />
+      </div>
     </Tooltip>
   )
 }
