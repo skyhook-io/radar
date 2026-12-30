@@ -430,8 +430,9 @@ different cluster labels:
   just checked. The server reuses a check for one minute. An open panel asks again
   every 10 minutes, and not while its tab is hidden. A fleet scan checks once, can
   run for 3 minutes, and its result is kept for 15 minutes after it ends; an open
-  scan page shows it until it is reloaded or another scan runs. A
-  cluster that was down during the check and comes back under other values is
+  scan page shows it until it is reloaded or another scan runs.
+
+  A cluster that was down during the check and comes back under other values is
   ignored. One that differs only by another label, such as `prometheus`, by none,
   or by a new combination of the checked values, can be mixed in until then.
 
@@ -445,6 +446,7 @@ different cluster labels:
   reporting, one whose scrape targets carry exactly the same labels, and one that
   reuses a Node name where this cluster runs none of the Pods being checked or
   its container metrics there carry no `id`.
+
   Views that sum usage don't do this, because a container scraped twice would
   count twice.
 - A metric absent for the subject (no terminations this week, for example)
