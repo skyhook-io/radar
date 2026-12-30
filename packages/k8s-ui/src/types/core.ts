@@ -139,9 +139,10 @@ export interface Capabilities {
   podDebugImage?: string
   podDebug?: boolean
   exec: boolean           // Terminal feature (pods/exec)
-  /** Whether the node terminal can run (its debug pod lives in default). Set under constrained impersonation, and false on a shared Radar without sign-in; absent means it follows exec. */
+  /** Node terminal permission. False for Cloud non-owners and shared installs without sign-in. When absent, follow exec. */
   nodeDebug?: boolean
   localTerminal: boolean  // Local terminal available (not in-cluster, not disabled)
+  clusterProxy?: boolean  // A per-context proxy can be saved; absent on older Radar
   /** Shell family where a hand-off command runs; absent from older Radars. */
   localShell?: 'powershell' | 'posix'
   logs: boolean           // Log viewer (pods/log)
@@ -324,6 +325,7 @@ export interface FeatureCapabilities {
   gitopsWriteEvidence?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
+  metalLBAnnouncements?: boolean // GET /api/services/{namespace}/{name}/metallb-announcements
   gatewayRoutes?: boolean // GET /api/gateways/{namespace}/{name}/routes
   trafficRecords?: boolean
   argoRollbackSync?: boolean
@@ -350,6 +352,7 @@ export interface FeatureCapabilities {
   traefikRoutes?: boolean // GET /api/traefik/routes
   cronJobTriggerJobName?: boolean
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
+  jobRerun?: boolean // POST /api/jobs/{namespace}/{name}/rerun
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
   kedaPause?: boolean // POST /api/resource-actions/keda.sh/{ScaledObject,ScaledJob}/{pause,resume}/...
@@ -731,6 +734,14 @@ export interface ContextInfo {
   /** AWS profile extracted from the exec plugin's --profile arg or AWS_PROFILE
    *  env var. Present only for EKS contexts that pin a profile. */
   awsProfile?: string
+  /** Proxy saved for this context in Radar, without credentials. */
+  proxyUrl?: string
+  /** Why Radar can't read its saved proxies; it then connects without one. */
+  proxyError?: string
+  /** Why Radar doesn't use the proxy saved for this context; it connects without it. */
+  proxyIssue?: 'invalid' | 'server_changed' | 'insecure_tls'
+  /** The connection to this context doesn't use what is saved now: reconnecting applies it. */
+  proxyPending?: boolean
 }
 
 // Namespace
@@ -1013,7 +1024,7 @@ export interface ManagerEvidence {
 export interface ManagerClaim {
   /** Its namespace is "" when the metadata doesn't say. */
   manager: ResourceRef
-  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release' | 'sveltos-profile'
+  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'flux-resourceset-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release' | 'sveltos-profile'
   check: 'recorded' | 'omitted' | 'unreadable' | 'remote' | 'missing' | 'not-recording' | 'unresolved' | 'withheld' | 'unchecked'
   /** An Argo CD tracking ID naming another object. */
   copied?: boolean

@@ -381,9 +381,10 @@ type RecentChange struct {
 	Fields                    []ChangeField `json:"fields,omitempty"`
 	// ConsumedBy lists workloads or Pods whose specs reference this ConfigMap
 	// or Secret, capped at five. References do not establish runtime use.
-	// Only names the caller may read are listed; ConsumedByWithheld counts
-	// the rest.
-	ConsumedBy []string `json:"consumed_by,omitempty"`
+	// ConsumedByTruncated marks extra readable names beyond the cap.
+	// ConsumedByWithheld counts only names hidden by permissions.
+	ConsumedBy          []string `json:"consumed_by,omitempty"`
+	ConsumedByTruncated bool     `json:"consumed_by_truncated,omitempty"`
 	// ConsumedByWithheld counts referencing workloads or Pods left out of
 	// ConsumedBy because the caller may not read them. Absent when none were.
 	ConsumedByWithheld *Withheld `json:"consumed_by_withheld,omitempty"`
@@ -403,13 +404,15 @@ type RecentChange struct {
 // RunningPreviousValue describes Pods that likely retain an earlier env value.
 // It is set only for callers who may read Pods in the namespace, so Pods
 // counts Pods the caller can read. Workloads lists the owners the caller may
-// read, capped at five; Withheld counts the owners left out for access.
+// read, capped at five. WorkloadsTruncated marks extra readable owners.
+// Withheld counts only owners left out for access.
 type RunningPreviousValue struct {
-	Workloads []string  `json:"workloads"`
-	Withheld  *Withheld `json:"withheld,omitempty"`
-	Pods      int       `json:"pods"`
-	Keys      []string  `json:"keys"`
-	Note      string    `json:"note"`
+	Workloads          []string  `json:"workloads"`
+	WorkloadsTruncated bool      `json:"workloads_truncated,omitempty"`
+	Withheld           *Withheld `json:"withheld,omitempty"`
+	Pods               int       `json:"pods"`
+	Keys               []string  `json:"keys"`
+	Note               string    `json:"note"`
 }
 
 // Withheld counts names the caller's access kept out of a list, without
@@ -435,6 +438,8 @@ type CreatedObjects struct {
 	Count       int               `json:"count"`
 	APIVersions map[string]string `json:"apiVersions,omitempty"`
 	Objects     []string          `json:"objects"`
+	// All creates of a given Kind/name share the same query-time references.
+	ConsumersTruncatedFor []string `json:"consumersTruncatedFor,omitempty"`
 }
 
 // ClusterContext is cluster-wide context attached to an issues response.

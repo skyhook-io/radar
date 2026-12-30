@@ -9,7 +9,7 @@ Deploy Radar to your Kubernetes cluster for web-based cluster visualization and 
 ## Prerequisites
 
 - Kubernetes 1.21+
-- Helm 3.0+
+- Helm 3.10+
 
 ## Installation
 
@@ -181,9 +181,10 @@ restrictions apply to every application there.
 - This also applies to background identities such as `radar:system`. Helm
   storage there is unchecked. Inventory can still show releases inferred from
   readable objects. Owners can still upgrade Radar through Radar Cloud.
-- This is a check inside Radar. Kubernetes RBAC, GitOps controllers, external
-  clients and privileged workloads in other namespaces (including node debug)
-  are unchanged. Enforce Pod Security at admission to restrict privileged Pods.
+- Only Cloud owners can open **Debug Shell** on a node, subject to Kubernetes permissions.
+  Namespace protection does not limit privileged workloads in other namespaces,
+  GitOps controllers or external clients. Enforce Pod Security at admission to
+  restrict privileged Pods.
 
 The rule takes effect when the upgraded agent starts, including after an
 image-only upgrade. Before upgrading, check for other workloads in the same
@@ -675,7 +676,8 @@ refuses to render.
 | `auth.userTokenServer.url` | User-token mode only: `https://` address of an OIDC proxy that gets every call Radar makes with a person's token, instead of the API server. See [Sending people's calls through an OIDC proxy](#sending-peoples-calls-through-an-oidc-proxy) | `""` |
 | `auth.userTokenServer.caBundle` | PEM CA certificates Radar trusts for that proxy. Set at most one of `caBundle`, `caBundleExistingConfigMap` and `caBundleExistingSecret`; none uses the system roots | `""` |
 | `auth.userTokenServer.caBundleExistingConfigMap` | ConfigMap in Radar's namespace holding those CA certificates. Radar picks up a changed CA without a restart | `""` |
-| `auth.userTokenServer.caBundleExistingSecret` | Secret in Radar's namespace holding those CA certificates, such as a cert-manager one. Radar picks up a changed CA without a restart | `""` |
+| `auth.userTokenServer.caBundleExistingSecret` | Secret holding those CA certificates, such as a cert-manager one. Radar picks up a changed CA without a restart (within a minute when it's in another namespace) | `""` |
+| `auth.userTokenServer.caBundleExistingSecretNamespace` | Namespace of `caBundleExistingSecret` when it isn't Radar's own, such as the proxy's namespace. The chart adds a Role there that lets Radar read only that Secret | `""` |
 | `auth.userTokenServer.caBundleExistingKey` | Key holding the PEM in that ConfigMap or Secret | `""` (`ca.crt`) |
 | `auth.userTokenServer.tlsServerName` | Name to check the proxy's certificate against, when it differs from the host in `url` | `""` |
 | `remoteCluster.kubeconfigSecret.name` | Radar Cloud only. Secret in Radar's namespace holding a kubeconfig for another cluster. See [Reading another cluster](#reading-another-cluster) | `""` |
@@ -1074,7 +1076,7 @@ With sign-in on (`auth.mode` proxy or oidc) or Radar Cloud, Radar acts as each p
 
 In constrained mode you set a ceiling and Kubernetes enforces it: every request Radar sends as a person must pass both the ceiling and that person's own permissions. Radar can't go past the ceiling, even for an admin. An admin who can delete namespaces with their own credentials can't delete one through Radar unless the ceiling names it.
 
-Requirements: Kubernetes 1.36 or later (or 1.35 with the `ConstrainedImpersonation` feature gate on), Radar 1.23.2 or later, and `auth.kubernetesCredentials: impersonate`.
+Requirements: Kubernetes 1.36 or later (or 1.35 with the `ConstrainedImpersonation` feature gate on), Radar 1.24.0 or later, and `auth.kubernetesCredentials: impersonate`.
 
 Reading is always on. Everything else is a grant: a capability allowed in a list of namespaces. Grants are a map keyed by a name you pick, so values files merge grant by grant.
 
@@ -1109,7 +1111,7 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 | `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
 | `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. With `edit`, also changing the [kinds that can hold credentials](#kinds-that-can-hold-credentials), such as MetalLB BGPPeers. Off unless granted | Reads every Secret, and every object of those kinds, the person can read there |
 | `nodes` | Cordon, uncordon and drain. Cluster-wide: list no namespaces | Can disrupt the cluster |
-| `node-debug` | Node debug pods, which Radar creates in `default`. Cluster-wide: list no namespaces | Root on every node |
+| `node-debug` | Node debug pods in `default`. Radar Cloud also requires the owner role. Cluster-wide: list no namespaces | Root on every node |
 
 Helm install, upgrade, rollback and uninstall need `edit` and `secrets` in the same namespace: Helm stores releases in Secrets, so the chart adds create, update and delete on Secrets (`<release>-ceiling-helm`) where both meet. That can create Secrets of any type, including ServiceAccount token Secrets, which gives no more than `edit` already does. Charts that create ServiceAccounts or RBAC are refused: neither is in the catalogue. Destroying a CloudNativePG instance deletes or detaches its PVCs, so it needs `edit`. Port-forward stays off in constrained mode.
 
@@ -1118,7 +1120,7 @@ Some custom resources can hold a password, token or key in their own spec, so ch
 
 | Collection | Kinds that need `secrets` | Kinds `edit` covers in the same API group |
 |---|---|---|
-| `metallb` | `bgppeers` (`metallb.io`) | `ipaddresspools`, `l2advertisements`, `bgpadvertisements`, `configurationstates` |
+| `metallb` | `bgppeers` (`metallb.io`) | `ipaddresspools`, `l2advertisements`, `bgpadvertisements`, `configurationstates`, `servicel2statuses`, `servicebgpstatuses` |
 | `kagent` | `remotemcpservers`, `modelconfigs`, `harnesses`, `sandboxtemplates` (`api.kagent.dev`) | `agents`, `agenttemplates`, `modelproviderconfigs`, `egresspolicies` |
 | `externalSecrets` | `fakes`, `generatorstates`, `webhooks`, `clustergenerators` (`generators.external-secrets.io`) | The other generators Radar reads, such as `passwords` and `ecrauthorizationtokens` |
 | `loggingOperator` | `outputs`, `clusteroutputs`, `syslogngoutputs`, `syslogngclusteroutputs` (`logging.banzaicloud.io`) | `loggings`, the flow kinds, `fluentbitagents`, `fluentdconfigs`, `syslogngconfigs`, `axosyslogs`, `loggingroutes` |
@@ -1147,7 +1149,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Agent Substrate actors, templates, worker status and actor logs (from Substrate's API) | `operate` in `ate-system` | Same. WorkerPools come from Kubernetes and need nothing |
 | Terminals, pod debug | `shell` | Same |
 | Cordon, drain | `nodes` | Same |
-| Node debug | `node-debug` | Same |
+| Node debug | `node-debug` and, in Radar Cloud, the owner role | **Debug Shell** is hidden |
 | YAML edit, apply, delete of a [kind that can hold credentials](#kinds-that-can-hold-credentials) | `edit` + `secrets` | Refused, naming what is missing |
 | Secret detail page and YAML | `secrets` | Values hidden, with the reason |
 | Pod environment values from Secrets | `secrets` | Secret and key shown, not the value |
@@ -1228,7 +1230,7 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 - An `rbac.additionalRules` rule in the core group or every group on an `exec`, `attach`, `portforward` or `proxy` subresource, or on every resource. Other `rbac.additionalRules` are Radar's own access and sit outside the ceiling.
 - A `clusterScoped` entry naming a built-in namespaced type or a subresource of one.
 - ServiceAccount grants that would get around the ceiling: `rbac.podExec`, `rbac.portForward`, `rbac.selfUpgrade`, `rbac.viewNodeRuntime`, `rbac.crdGroups.all`, and an empty or wildcard `rbac.additionalCrdGroups` entry.
-- An `image.tag` older than 1.23.2.
+- An `image.tag` older than 1.24.0.
 
 Every refusal says how to fix it.
 
@@ -1500,7 +1502,7 @@ retain their finite grants.
 | `loggingOperator` | `logging.banzaicloud.io` (every kind except `outputs`, `clusteroutputs`, `syslogngoutputs` and `syslogngclusteroutputs`, which are granted only when Secrets are granted, see below), `logging-extensions.banzaicloud.io` |
 | `longhorn` | `longhorn.io` (`volumes`, `engines`, `replicas`), read-only volume health; on by default. |
 | `mariadb` | `mariadb.mmontes.io` |
-| `metallb` | `metallb.io` (`ipaddresspools`, `l2advertisements`, `bgpadvertisements`, `configurationstates` only; `bgppeers` only when Secrets are granted, see below) |
+| `metallb` | `metallb.io` (`ipaddresspools`, `l2advertisements`, `bgpadvertisements`, `configurationstates`, `servicel2statuses`, `servicebgpstatuses` only; `bgppeers` only when Secrets are granted, see below) |
 | `multus` | `k8s.cni.cncf.io` (`network-attachment-definitions`) |
 | `networkPolicyApi` | `policy.networking.k8s.io` |
 | `nginx` | `nginx.org` |

@@ -144,17 +144,61 @@ describe("Secret and ConfigMap change evidence", () => {
     },
   );
 
-  it("marks a full list of five references and stale workloads as capped", () => {
+  it("shows a neutral count for unmarked fives, including saved results", () => {
     const five = ["a", "b", "c", "d", "e"].map((name) => `Deployment/${name}`);
     const html = render({
       ...secretChange,
       consumed_by: five,
       running_previous_value: { ...annotation, pods: 7, workloads: five },
     });
-    expect(html.match(/\(first 5\)/g)).toHaveLength(2);
+    expect(html.match(/\(5 shown\)/g)).toHaveLength(2);
+    expect(html).not.toMatch(/more references|more workloads/);
     expect(html).toContain("In workloads you can view:");
-    expect(render(secretChange)).not.toContain("(first 5)");
+    expect(render(secretChange)).not.toContain("(5 shown)");
   });
+
+  it("distinguishes each shortened list from permission omissions", () => {
+    const five = ["Pod/a", "Pod/b", "Pod/c", "Pod/d", "Pod/e"];
+    const withheld = { count: 2, reason: "user_forbidden" };
+    const row = {
+      ...secretChange,
+      consumed_by: five,
+      consumed_by_withheld: withheld,
+      running_previous_value: { ...annotation, pods: 8, workloads: five },
+    };
+    const refs = render({ ...row, consumed_by_truncated: true });
+    expect(refs).toContain("(more references omitted)");
+    expect(refs).not.toContain("(more workloads omitted)");
+    expect(refs).toContain("+2 more you");
+    const stale = render({
+      ...row,
+      consumed_by_truncated: "false",
+      running_previous_value: {
+        ...row.running_previous_value,
+        workloads_truncated: true,
+      },
+    });
+    expect(stale).toContain("(more workloads omitted)");
+    expect(stale).not.toContain("(more references omitted)");
+  });
+
+  it.each([{ names: null }, { names: [] }, { names: [42] }, { names: "bad" }])(
+    "drops markers without valid nonempty names (%j)",
+    ({ names }) => {
+      const row = recentChange({
+        ...secretChange,
+        consumed_by: names,
+        consumed_by_truncated: true,
+        running_previous_value: {
+          ...annotation,
+          workloads: names,
+          workloads_truncated: true,
+        },
+      });
+      expect(row?.consumed_by_truncated).toBeUndefined();
+      expect(row?.running_previous_value?.workloads_truncated).toBeUndefined();
+    },
+  );
 
   it("renders references as text when the row has no namespace", () => {
     render({ ...secretChange, namespace: undefined });

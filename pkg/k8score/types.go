@@ -161,8 +161,8 @@ type CacheConfig struct {
 	// follow every transformed informer version. May be nil.
 	OnObservedChange func(change ResourceChange, obj, oldObj any)
 
-	// OnChange is called for each non-Event resource change after the
-	// change is sent to the changes channel. It receives the change plus
+	// OnChange is called for each non-Event resource change that survives
+	// filtering, before the channel send. It receives the change plus
 	// the raw new and old objects for application-specific processing
 	// (e.g., timeline recording). May be nil.
 	OnChange func(change ResourceChange, obj, oldObj any)
@@ -181,10 +181,14 @@ type CacheConfig struct {
 	ComputeDiff func(kind string, oldObj, newObj any) *DiffInfo
 
 	// IsNoisyResource returns true if this resource change should skip both the
-	// OnChange callback and the changes channel. Noisy resources are silently
-	// dropped to reduce pressure on the event pipeline.
-	// May be nil (nothing is treated as noisy).
+	// OnChange callback and the changes channel. Both noise filters report
+	// drops through OnDrop when configured. May be nil to skip this filter.
 	IsNoisyResource func(kind, name, op string) bool
+
+	// IsNoisyUpdate optionally filters non-Event updates that pass IsNoisyResource.
+	// Both objects are read-only informer values. Returning true skips OnChange
+	// and the channel send, but not ComputeDiff or OnObservedChange.
+	IsNoisyUpdate func(oldObj, newObj any) bool
 
 	// ChannelSize is the buffer size for the changes channel. Defaults to 10000.
 	ChannelSize int
@@ -352,6 +356,11 @@ type DynamicCacheConfig struct {
 	// cache runs, such as the kinds user-declared relationship rules read.
 	// Call ReconcileWatches after they change.
 	ExtraWatchKinds func() []schema.GroupKind
+
+	// SkipEagerWatch, when set, reports kinds that CRD discovery must not watch
+	// however few objects they have, because their count grows with the cluster.
+	// A read of the kind still starts its watch.
+	SkipEagerWatch func(schema.GroupVersionResource) bool
 
 	// DynamicClient is the dynamic Kubernetes client used to create informers.
 	DynamicClient dynamic.Interface

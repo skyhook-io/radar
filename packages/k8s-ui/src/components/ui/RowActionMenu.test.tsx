@@ -242,3 +242,85 @@ describe('portal menu keyboard and pointer', () => {
     expect(document.activeElement).toBe(trigger())
   })
 })
+
+describe('placement in a short window', () => {
+  const MENU_HEIGHT = 216
+  const TRIGGER_HEIGHT = 24
+  const menu = () => document.body.querySelector<HTMLElement>('[role="menu"]')!
+  let triggerTop = 0
+
+  beforeEach(() => {
+    vi.stubGlobal('innerHeight', 380)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(300, triggerTop, 24, TRIGGER_HEIGHT))
+    // Two border pixels sit outside scrollHeight, as in a browser.
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(MENU_HEIGHT - 2)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(MENU_HEIGHT)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(MENU_HEIGHT - 2)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  const openAt = (top: number, props: { portal?: boolean; variant?: 'row' | 'toolbar' } = { portal: true }) => {
+    triggerTop = top
+    act(() => root.render(<RowActionMenu {...props} items={[
+      { key: 'a', label: 'First', onClick: vi.fn() },
+      { key: 'b', label: 'Last', onClick: vi.fn() },
+    ]} />))
+    act(() => trigger().click())
+  }
+
+  it.each([
+    ['opens down when the whole menu fits below', 100, 'top', 380 - 124 - 8],
+    ['opens up when the whole menu fits only above', 300, 'bottom', 300 - 8],
+    ['opens toward the roomier side, below, when it fits on neither', 150, 'top', 380 - 174 - 8],
+    ['opens toward the roomier side, above, when it fits on neither', 200, 'bottom', 200 - 8],
+  ] as const)('%s', (_name, top, edge, maxHeight) => {
+    openAt(top)
+    expect(menu().style[edge]).not.toBe('')
+    expect(menu().style[edge === 'top' ? 'bottom' : 'top']).toBe('')
+    expect(menu().style.maxHeight).toBe(`${maxHeight}px`)
+  })
+
+  it.each(['row', 'toolbar'] as const)('never caps a %s menu to more than the room it has', (variant) => {
+    vi.stubGlobal('innerHeight', 220)
+    openAt(98, { variant })
+    expect(menu().style.maxHeight).toContain(`${220 - 98 - TRIGGER_HEIGHT - 8}px`)
+  })
+
+  it('places an inline menu again when the window is resized', () => {
+    openAt(100, {})
+    expect(menu().className).toContain('top-full')
+    triggerTop = 200
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(trigger().getAttribute('aria-expanded')).toBe('true')
+    expect(menu().className).toContain('bottom-full')
+    expect(menu().style.maxHeight).toBe(`${200 - 8}px`)
+  })
+
+  it('starts at the top when reopened before its exit finishes', () => {
+    openAt(150)
+    const first = menu()
+    first.scrollTop = 40
+    act(() => { first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    act(() => trigger().click())
+    expect(menu()).toBe(first)
+    expect(first.scrollTop).toBe(0)
+  })
+
+  it('leaves a menu that just fits uncapped', () => {
+    openAt(380 - TRIGGER_HEIGHT - MENU_HEIGHT - 8)
+    expect(menu().style.top).not.toBe('')
+    expect(parseFloat(menu().style.maxHeight)).toBeGreaterThanOrEqual(MENU_HEIGHT)
+  })
+
+  it('stays open while it scrolls inside and closes when the page scrolls', () => {
+    openAt(150)
+    act(() => { menu().dispatchEvent(new Event('scroll')) })
+    expect(trigger().getAttribute('aria-expanded')).toBe('true')
+    act(() => { document.dispatchEvent(new Event('scroll')) })
+    expect(trigger().getAttribute('aria-expanded')).toBe('false')
+  })
+})

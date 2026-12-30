@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
-import { ConfigToggle, SubHeading } from './controls'
+import { ConfigToggle } from './controls'
 import { isRecording, useSetUsageData, useUsageData, type UsageDataStatus } from '../../api/usage-data'
 
 const DOCS_URL = 'https://radarhq.io/docs/configuration/usage-stats'
@@ -25,38 +25,38 @@ export function PrivacySection({ active }: { active: boolean }) {
   const recording = isRecording(status)
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <p className="text-sm text-theme-text-secondary">
         {status.preview.mode === 'in-cluster' || status.preview.mode === 'cloud'
           ? 'Radar reads this cluster from inside it and keeps what it reads there.'
           : 'Radar reads your cluster from this machine and keeps what it reads here.'}
       </p>
 
-      <section className="space-y-3">
-        <SubHeading>Usage stats</SubHeading>
-        <ConfigToggle
-          label="Send anonymous usage stats"
-          description={<>Shows us which features get used, so we know what to build next.<br />Sent straight to us, with no third-party trackers.</>}
-          value={recording}
-          disabled={!status.canChange || setUsageData.isPending}
-          onChange={(v) => setUsageData.mutate(v)}
-        />
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
-          <dt className="text-theme-text-tertiary">What's sent</dt>
+      <section className="rounded-xl border border-theme-border bg-theme-surface">
+        <div className="space-y-1 px-4 py-2.5">
+          <ConfigToggle
+            label="Send anonymous usage stats"
+            description="Helps us decide what to build next."
+            value={recording}
+            disabled={!status.canChange || setUsageData.isPending}
+            onChange={(v) => setUsageData.mutate(v)}
+          />
+          <ManagedReason status={status} />
+          <SharedNote status={status} />
+        </div>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-theme-border px-4 pt-3 text-xs">
+          <dt className="text-theme-text-tertiary">Sent</dt>
           <dd className="text-theme-text-secondary">
-            The views you open, the actions and MCP tools you use, and each cluster's version,
-            platform, size range and known integrations.
+            Views, actions and MCP tools you use, and each cluster's version, platform, size range and known
+            integrations.
           </dd>
-          <dt className="text-theme-text-tertiary">What isn't</dt>
+          <dt className="text-theme-text-tertiary">Never sent</dt>
           <dd className="text-theme-text-secondary">
-            Names, contents, logs, identifiers, timestamps, or the resources in your clusters.
+            Names, identifiers, timestamps, logs, or the contents of your resources.
           </dd>
         </dl>
-        <ManagedReason status={status} />
-        <SharedNote status={status} />
         <ReportPreview status={status} />
       </section>
-
     </div>
   )
 }
@@ -100,13 +100,13 @@ function ReportPreview({ status }: { status: UsageDataStatus }) {
   const logsOnly = status.developmentBuild
   const next = status.nextReportAt ? new Date(status.nextReportAt) : null
   return (
-    <div className="space-y-1.5">
+    <div className="px-4 pt-2 pb-3">
       <div className="flex items-center justify-between gap-3">
         <button
           type="button"
           onClick={() => setOpen(o => !o)}
           {...disclosure.buttonProps}
-          className="flex items-center gap-1 text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary"
+          className="-ml-1 flex items-center gap-1 text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary"
         >
           <CollapseChevron open={open} />
           {recording ? 'See the next report' : 'See an example report'}
@@ -126,12 +126,14 @@ function ReportPreview({ status }: { status: UsageDataStatus }) {
         </a>
       </div>
       <Collapse open={open} id={disclosure.panelId}>
-        <pre className="max-h-80 overflow-auto rounded-md border border-theme-border bg-theme-elevated px-3 py-2 text-[11px] leading-relaxed font-mono text-theme-text-primary">
-          {JSON.stringify(status.preview, null, 2)}
-        </pre>
+        <div className="pt-2.5 pb-1">
+          <pre className="max-h-80 overflow-auto rounded-md border border-theme-border bg-theme-well px-3 py-2 text-[11px] leading-relaxed font-mono text-theme-text-primary">
+            {JSON.stringify(status.preview, null, 2)}
+          </pre>
+        </div>
       </Collapse>
       {recording && status.canChange && (
-        <p className="text-xs text-theme-text-tertiary">
+        <p className="pt-1.5 text-xs text-theme-text-tertiary">
           Waiting in <code className="inline-code">~/.radar/usage-report.json</code>. Turning this off deletes it.
         </p>
       )}

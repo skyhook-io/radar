@@ -1286,6 +1286,10 @@ func TestSelectDeployedManager_PreInventoryAndDeletedFluxHelmRelease(t *testing.
 	if gotKSUnknown != nil || gotKS != fluxKS {
 		t.Fatalf("claimed Flux Kustomization = (%+v, %+v), want (%+v, nil)", gotKS, gotKSUnknown, fluxKS)
 	}
+	set := resourceid.NewRef("fluxcd.controlplane.io", "ResourceSet", "flux-system", "tenants")
+	if got, unknown := SelectDeployedManager("claimed", &set, []ManagerClaimSummary{{Source: ClaimFluxResourceSet, Check: "unreadable"}}); unknown != nil || got != set {
+		t.Fatalf("claimed ResourceSet = (%+v, %+v), want (%+v, nil)", got, unknown, set)
+	}
 
 	// Deleted Flux HelmRelease (missing) plus leftover native Helm annotation -> no_manager (not manager_ambiguous).
 	gotDelRef, gotDelUnknown := SelectDeployedManager("claimed", &fluxHR, []ManagerClaimSummary{

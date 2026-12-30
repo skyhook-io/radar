@@ -14,7 +14,7 @@ import (
 )
 
 // GitOpsController describes one readable Argo CD Application or Flux
-// Kustomization/HelmRelease whose local status or inventory records the
+// Kustomization/HelmRelease/ResourceSet whose local status or inventory records the
 // workload (or its controller ancestor), with controller-wide sync policy
 // flags when the controller object is cached.
 type GitOpsController struct {

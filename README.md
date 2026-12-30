@@ -290,7 +290,7 @@ radar
 | `--no-mcp` | `false` | Disable all MCP endpoints |
 | `--mcp-read-only` | `false` | Expose only read-only MCP tools; disable `/mcp` (env: `RADAR_MCP_READ_ONLY`) |
 
-<a id="tuning-for-slow-or-high-latency-clusters"></a>The [Configuration Guide](docs/configuration.md#cli-flags) describes every startup flag in the table above and 29 more, plus tuning for slow or high-latency clusters, kubeconfig precedence, and context switching.
+<a id="tuning-for-slow-or-high-latency-clusters"></a>The [Configuration Guide](docs/configuration.md#cli-flags) describes every startup flag in the table above and 29 more, plus tuning for slow or high-latency clusters, kubeconfig precedence, context switching, and a per-context HTTP or SOCKS5 proxy saved in Radar instead of the kubeconfig.
 
 <details>
 <summary>The other 29 flags</summary>
@@ -385,8 +385,10 @@ See which resource changes happened just before a warning or failure. Open any c
 </p>
 
 - Filter by event type (all or warnings only)
-- Resource change diffs showing what changed (replicas, images, etc.)
+- Resource change diffs showing what changed (replicas, images, ConfigMap keys, etc.)
 - Real-time updates as new events occur
+
+Radar skips routine leader renewals but keeps configuration edits even when a ConfigMap is named `distributed-lock` or `session-lease`. The default timeline also shows previously recorded events for resources with these suffixes. Radar still filters updates from frequent status publishers, including `cluster-autoscaler-status` and GKE’s `kube-system/gke-common-webhook-heartbeat` ConfigMap.
 
 ### Helm
 
@@ -415,7 +417,7 @@ View TLS certificate details and expiry dates across all namespaces — catch ex
 
 ### GitOps
 
-Monitor, diagnose, and manage FluxCD and ArgoCD resources in one place.
+Monitor, diagnose, and manage FluxCD, ArgoCD and Sveltos resources in one place.
 
 <p align="center">
   <img src="docs/screenshots/gitops-view.png" alt="GitOps fleet view" width="800">
@@ -424,6 +426,7 @@ Monitor, diagnose, and manage FluxCD and ArgoCD resources in one place.
 
 - Fleet view + per-app detail page for **ArgoCD** (`Application`, `ApplicationSet`, `AppProject`) and **FluxCD** (`GitRepository`, `OCIRepository`, `HelmRepository`, `Bucket`, `ExternalArtifact`, `ArtifactGenerator`, `Kustomization`, `HelmRelease`, `Alert`)
 - **Flux Operator** — a Flux card on the GitOps page (version, controllers, reconciler counts from `FluxReport`) and views for `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider`
+- **[Sveltos](docs/integrations.md#sveltos)** — open a `ClusterProfile` or `Profile` to see the delivery result on each target cluster and why one failed or is held up. Preview dry runs, and pause or resume a profile. A **Clusters** list shows the clusters Sveltos manages and which ones have problems
 - **Diagnosis** — field-level drift, recent events per resource, stuck-drift-loop detection, parsed operation failures, one-click remediation
 - Sync, suspend, resume, reconcile, and rollback from the UI or through MCP
 
@@ -548,6 +551,7 @@ The Helm chart grants read access to common built-in Kubernetes kinds; Secrets, 
 | **GitOps (FluxCD)** | GitRepository, OCIRepository, HelmRepository, ExternalArtifact, ArtifactGenerator, Kustomization, HelmRelease, Alert |
 | **GitOps (Flux Operator)** | FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider |
 | **GitOps (ArgoCD)** | Application, ApplicationSet, AppProject |
+| **[Sveltos](docs/integrations.md#sveltos)** | ClusterProfile, Profile, ClusterSummary, ClusterReport, ClusterConfiguration, SveltosCluster, Set, ClusterSet, Classifier, ManagementClusterClassifier |
 | **Argo Rollouts** | Rollout |
 | **Argo Workflows** | Workflow, WorkflowTemplate |
 | **[Reflector](docs/integrations.md#configmap-and-secret-reflection-reflector)** | ConfigMap/Secret reflection details, source and mirror relationships, recorded copy evidence |

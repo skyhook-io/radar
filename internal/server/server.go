@@ -890,6 +890,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/environment/reveal", resourceactions.ActionPodRevealEnvironment, s.handleRevealPodEnvironment)
 
 			r.Get("/services/{namespace}/{name}/endpointslices", s.handleServiceEndpointSlices)
+			r.Get("/services/{namespace}/{name}/metallb-announcements", s.handleServiceMetalLBAnnouncements)
 			r.Get("/gateways/{namespace}/{name}/routes", s.handleGatewayRoutes)
 
 			// Pod debug (ephemeral container)
@@ -938,6 +939,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/trigger", resourceactions.ActionCronJobTrigger, s.bindWrite(s.handleTriggerCronJob))
 			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/suspend", resourceactions.ActionCronJobSuspend, s.bindWrite(s.handleSuspendCronJob))
 			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/resume", resourceactions.ActionCronJobResume, s.bindWrite(s.handleResumeCronJob))
+			s.bindAction(r, http.MethodPost, "/jobs/{namespace}/{name}/rerun", resourceactions.ActionJobRerun, s.bindWrite(s.handleRerunJob))
 
 			s.bindAction(r, http.MethodPost, "/workflows/{namespace}/{name}/stop", resourceactions.ActionWorkflowStop, s.bindWrite(s.handleWorkflowStop))
 			s.bindAction(r, http.MethodPost, "/workflowtemplates/{namespace}/{name}/submit", resourceactions.ActionWorkflowTemplateSubmit, s.bindWrite(s.handleWorkflowTemplateSubmit))
@@ -1076,6 +1078,9 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// Context routes
 			r.Get("/contexts", s.handleListContexts)
 			r.Post("/contexts/{name}", s.handleSwitchContext)
+			r.Put("/contexts/{name}/proxy", s.handleSetContextProxy)
+			r.Get("/cluster-proxies/unused", s.handleListUnusedClusterProxies)
+			r.Delete("/cluster-proxies/unused/{id}", s.handleDeleteUnusedClusterProxy)
 
 			// Active namespace switcher (k9s :ns equivalent for the
 			// namespace-scoped path; informational filter for cluster-wide users)
@@ -1748,6 +1753,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		VeleroRunArtifacts:           true,
 		VeleroLogDownload:            true,
 		ServiceEndpointSlices:        true,
+		MetalLBAnnouncements:         true,
 		GatewayRoutes:                true,
 		TrafficRecords:               true,
 		GitOpsWriteEvidence:          true,
@@ -1777,6 +1783,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		RuntimeAdvisoryProgress:      true,
 		VulnerabilityIntel:           true,
 		CronJobTriggerJobName:        true,
+		JobRerun:                     true,
 		WorkflowStop:                 true,
 		AgentSandboxWorkspace:        true,
 		WorkflowTemplateSubmit:       true,
@@ -1858,11 +1865,13 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.SubstrateLocalConnection = s.substrateLocal()
 	caps.AuthEnabled = s.authConfig.Enabled()
 	caps.ConfigManagement = s.configManagement()
-	if s.nodeDebugNeedsSignIn() {
+	if s.nodeDebugNeedsSignIn() || (cloudMode() && auth.CloudRoleFromContext(r.Context()) != auth.RoleOwner) {
 		caps.NodeDebug = new(bool)
 	}
 	status, _ := s.localTerminalUnavailable(r)
 	caps.LocalTerminal = status == 0
+	proxyStatus, _ := s.clusterProxyUnavailable(r)
+	caps.ClusterProxy = proxyStatus == 0
 	caps.LocalShell = "posix"
 	if runtime.GOOS == "windows" {
 		caps.LocalShell = "powershell"
@@ -4163,27 +4172,15 @@ func (s *Server) handleTopPods(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conn := k8s.BoundOrCurrent(r.Context())
-	// Build metrics lookup (may be empty if metrics-server is unavailable)
-	metricsMap := make(map[string]*k8s.TopPodMetrics)
-	var containerUsage map[string]map[string]k8s.ContainerResourceMetrics
-	if store := conn.MetricsHistory(); store != nil {
-		raw := store.GetAllPodMetricsLatest()
-		for i := range raw {
-			metricsMap[raw[i].Namespace+"/"+raw[i].Name] = &raw[i]
-		}
-		containerUsage = store.GetAllPodContainerMetricsLatest()
-	}
-
-	// Get pod lister from cache to enrich with requests/limits
+	store := conn.MetricsHistory()
 	cache := conn.ResourceCache()
 	if cache == nil || cache.Pods() == nil {
-		// No cache — return metrics-only data
-		result := make([]k8s.TopPodMetrics, 0, len(metricsMap))
-		for _, m := range metricsMap {
-			if !namespaceAllowed(namespaces, m.Namespace) {
-				continue
+		raw := store.GetAllPodMetricsLatest()
+		result := make([]k8s.TopPodMetrics, 0, len(raw))
+		for _, m := range raw {
+			if namespaceAllowed(namespaces, m.Namespace) {
+				result = append(result, m)
 			}
-			result = append(result, *m)
 		}
 		s.writeJSON(w, result)
 		return
@@ -4210,39 +4207,31 @@ func (s *Server) handleTopPods(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Read once so a poll between the total and the breakdown can't mix samples.
+	usage := store.GetAllPodContainerMetricsLatest()
 	result := make([]k8s.TopPodMetrics, 0, len(pods))
 	for _, pod := range pods {
-		key := pod.Namespace + "/" + pod.Name
-		entry := k8s.TopPodMetrics{
-			Namespace: pod.Namespace,
-			Name:      pod.Name,
-		}
-
-		// Merge usage metrics if available
-		if m, ok := metricsMap[key]; ok {
-			entry.CPU = m.CPU
-			entry.Memory = m.Memory
-		}
-
-		// Sum requests and limits over the pod's running containers (regular
-		// containers plus native sidecars) so they align with how usage is
-		// summed — otherwise a native sidecar's usage inflates the pod's
-		// over-limit percentage.
-		totals := k8s.SumRunningContainerResources(pod)
-		entry.CPURequest = totals.CPURequest
-		entry.CPULimit = totals.CPULimit
-		entry.MemoryRequest = totals.MemoryRequest
-		entry.MemoryLimit = totals.MemoryLimit
-
-		// Per-container breakdown drives the table's per-container display.
-		// Nil for single-running-container pods without a pod-level budget,
-		// where the client falls back to the pod-level sums above.
-		entry.Containers = k8s.BuildPodContainerMetrics(pod, containerUsage[key])
-
-		result = append(result, entry)
+		result = append(result, podMetricsForTable(pod, usage[pod.Namespace+"/"+pod.Name]))
 	}
-
 	s.writeJSON(w, result)
+}
+
+func podMetricsForTable(pod *corev1.Pod, usage map[string]k8s.ContainerResourceMetrics) k8s.TopPodMetrics {
+	totals := k8s.SumRunningContainerResources(pod)
+	entry := k8s.TopPodMetrics{
+		Namespace:     pod.Namespace,
+		Name:          pod.Name,
+		CPURequest:    totals.CPURequest,
+		CPULimit:      totals.CPULimit,
+		MemoryRequest: totals.MemoryRequest,
+		MemoryLimit:   totals.MemoryLimit,
+		Containers:    k8s.BuildPodContainerMetrics(pod, usage),
+	}
+	for _, c := range usage {
+		entry.CPU += c.CPU
+		entry.Memory += c.Memory
+	}
+	return entry
 }
 
 // handleTopResources returns ranked live metrics for agents and compact
@@ -5167,10 +5156,15 @@ func (s *Server) handleGetSessions(w http.ResponseWriter, r *http.Request) {
 // Context switching handlers
 
 func (s *Server) handleListContexts(w http.ResponseWriter, r *http.Request) {
-	contexts, err := k8s.GetAvailableContexts()
+	contexts, err := availableContexts()
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if status, _ := s.clusterProxyUnavailable(r); status == 0 {
+		if err := k8s.AnnotateContextProxies(contexts); err != nil {
+			log.Printf("[proxy] Failed to read saved cluster proxies: %v", err)
+		}
 	}
 
 	s.writeJSON(w, contexts)
@@ -5841,7 +5835,7 @@ func (s *Server) requireCloudRole(w http.ResponseWriter, r *http.Request, min au
 	// Cloud every person carries a tier, so a caller without one is a
 	// synthetic identity (radar:system) and must not reach Radar's own config.
 	if role == auth.RoleNone && cloudMode() {
-		log.Printf("[settings] Denied %s for %q: no Radar Cloud role on a Cloud request: %q", opName, username, r.URL.Path)
+		log.Printf("[auth] Denied %s for %q: no Radar Cloud role on a Cloud request: %q", opName, username, r.URL.Path)
 		s.writeErrorCode(w, http.StatusForbidden, auth.ErrCodeCloudRoleInsufficient,
 			"This request has no Radar Cloud role, so it cannot "+opName+".")
 		return false
@@ -5849,7 +5843,7 @@ func (s *Server) requireCloudRole(w http.ResponseWriter, r *http.Request, min au
 	if role.AtLeast(min) {
 		return true
 	}
-	log.Printf("[settings] Cloud role %q denied %s for user %q (need at least %q): %q", role, opName, username, min, r.URL.Path)
+	log.Printf("[auth] Cloud role %q denied %s for user %q (need at least %q): %q", role, opName, username, min, r.URL.Path)
 	s.writeErrorCode(w, http.StatusForbidden, auth.ErrCodeCloudRoleInsufficient,
 		"Your Radar Cloud role ("+role.String()+") cannot "+opName+". Requires "+string(min)+" or higher.")
 	return false

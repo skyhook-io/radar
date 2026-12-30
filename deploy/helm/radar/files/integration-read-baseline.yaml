@@ -109,6 +109,13 @@ entries:
     reason: "Status only: whether each MetalLB component accepted the configuration, its per-reconciler conditions and the parse errors. Labels name the component and node."
     source: "https://github.com/metallb/metallb/blob/v0.16.2/api/v1beta1/configurationstate_types.go"
   - group: "metallb.io"
+    resources: ["servicel2statuses", "servicebgpstatuses"]
+    scope: Namespaced
+    collection: "metallb"
+    decision: grant
+    reason: "Status only: the node that announces a Service, its interfaces, and the names of the BGP peers it is configured to be advertised to. No credentials."
+    source: "https://github.com/metallb/metallb/tree/v0.16.2/api/v1beta1"
+  - group: "metallb.io"
     resources: ["bgppeers"]
     scope: Namespaced
     collection: "metallb"

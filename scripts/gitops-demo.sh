@@ -40,6 +40,10 @@ FLUX_VERSION="${FLUX_VERSION:-v2.4.0}"
 # ArtifactGenerator, and the ExternalArtifact feature gate its consumers need;
 # the artifact-chain fixture applies only then.
 FLUX_SOURCE_WATCHER="${FLUX_SOURCE_WATCHER:-0}"
+# FLUX_OPERATOR=1 also installs Flux Operator, which reconciles ResourceSets;
+# the flux-operator fixture applies only then.
+FLUX_OPERATOR="${FLUX_OPERATOR:-0}"
+FLUX_OPERATOR_VERSION="${FLUX_OPERATOR_VERSION:-v0.64.0}"
 
 # The argo3-health Application sources its manifests from this repository
 # on GitHub. Point it at a branch to test fixture changes before they land.
@@ -87,6 +91,7 @@ cmd_up() {
   install_argocd
   install_flux
   install_source_watcher
+  install_flux_operator
   apply_fixtures
   mint_radar_token
   print_summary
@@ -188,6 +193,15 @@ install_source_watcher() {
   ok "source-watcher healthy"
 }
 
+install_flux_operator() {
+  [ "${FLUX_OPERATOR}" = "1" ] || return 0
+  step "Installing Flux Operator (${FLUX_OPERATOR_VERSION})"
+  kubectl --context "${KUBECTL_CTX}" apply --server-side --force-conflicts \
+    -f "https://github.com/controlplaneio-fluxcd/flux-operator/releases/download/${FLUX_OPERATOR_VERSION}/install.yaml" >/dev/null
+  kubectl --context "${KUBECTL_CTX}" -n flux-system rollout status deployment/flux-operator --timeout=180s >/dev/null
+  ok "Flux Operator healthy"
+}
+
 # --- Demo fixtures ---------------------------------------------------------
 
 apply_fixtures() {
@@ -211,6 +225,10 @@ apply_fixtures() {
     if [ "$(basename "$f")" = "15-flux-artifacts.yaml" ] \
         && { [ "${FLUX_SOURCE_WATCHER}" != "1" ] || ! kubectl --context "${KUBECTL_CTX}" get crd artifactgenerators.source.extensions.fluxcd.io >/dev/null 2>&1; }; then
       note "skipping $(basename "$f") (source-watcher not set up; set FLUX_SOURCE_WATCHER=1)"
+      continue
+    fi
+    if [ "$(basename "$f")" = "16-flux-operator.yaml" ] && [ "${FLUX_OPERATOR}" != "1" ]; then
+      note "skipping $(basename "$f") (set FLUX_OPERATOR=1)"
       continue
     fi
     note "applying $(basename "$f")"

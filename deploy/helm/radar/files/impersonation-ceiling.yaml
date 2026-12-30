@@ -598,7 +598,7 @@ credentialKinds:
     other: ["loggings", "flows", "clusterflows", "syslogngflows", "syslogngclusterflows", "fluentbitagents", "fluentdconfigs", "syslogngconfigs", "axosyslogs", "loggingroutes"]
   metallb.io:
     credential: ["bgppeers"]
-    other: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates"]
+    other: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates", "servicel2statuses", "servicebgpstatuses"]
 
 # Built-in groups, left out of edit's collection groups: built-in types come
 # from the catalogue, and these groups hold RBAC, Secrets, webhooks and CRDs.

@@ -47,8 +47,13 @@ describe('manager answer chip', () => {
       "This resource's label names HelmRelease demo/web, but its inventory doesn't list it; it may be a Helm hook, kept by helm.sh/resource-policy: keep, or the latest release hasn't finished."],
     [{ kind: 'HelmRelease', group: 'helm.toolkit.fluxcd.io', namespace: 'demo', name: 'web' }, 'withheld',
       "This resource's label names HelmRelease demo/web, but you can't view it."],
+    [{ kind: 'ResourceSet', group: 'fluxcd.controlplane.io', namespace: 'flux-system', name: 'tenants' }, 'omitted',
+      "This resource's label names ResourceSet flux-system/tenants, but its inventory doesn't list it; it may no longer be rendered but kept by fluxcd.controlplane.io/prune: disabled, or the latest reconcile hasn't finished."],
   ] as const)('claimed explains a Flux %o %s in Flux terms', (manager, check, reason) => {
-    const html = render({ state: 'claimed', lead: manager, direct: { object, claims: [{ manager, source: manager.kind === 'HelmRelease' ? 'flux-helm-labels' : 'flux-kustomize-labels', check }] } })
+    const source = manager.kind === 'HelmRelease' ? 'flux-helm-labels'
+      : manager.kind === 'ResourceSet' ? 'flux-resourceset-labels'
+      : 'flux-kustomize-labels'
+    const html = render({ state: 'claimed', lead: manager, direct: { object, claims: [{ manager, source, check }] } })
     expect(html).toContain(reason)
   })
   it('disagree names the claim and recorder with a warning', () => {

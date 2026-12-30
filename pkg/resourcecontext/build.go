@@ -11,6 +11,7 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/kagent"
+	"github.com/skyhook-io/radar/pkg/longhorn"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/relations"
@@ -1053,8 +1054,9 @@ func dependencyContext(ctx context.Context, obj runtime.Object, ident resourceId
 // storageChain maps a claim, volume or class's storage relationships into
 // dependencies and dependents: a claim depends on its volume and class, a
 // volume on its class and is used by its claim, and a class is used by its
-// volumes and claims. A class can back thousands of volumes, so the caller
-// bounds both lists.
+// volumes and claims. A volume Longhorn provides also depends on its Longhorn
+// Volume, which is used by it. A class can back thousands of volumes, so the
+// caller bounds both lists.
 func storageChain(group, kind string, rel *topology.Relationships) (dependencies, dependents []ContextRef) {
 	if rel == nil {
 		return nil, nil
@@ -1075,7 +1077,10 @@ func storageChain(group, kind string, rel *topology.Relationships) (dependencies
 		dependencies = pick(dependencies, rel.ConfigRefs, "storage.k8s.io", "StorageClass")
 	case resourceid.ResourceKey("", "PersistentVolume", "", ""):
 		dependencies = pick(dependencies, rel.ConfigRefs, "storage.k8s.io", "StorageClass")
+		dependencies = pick(dependencies, rel.StorageRefs, longhorn.Group, "Volume")
 		dependents = pick(dependents, rel.Consumers, "", "PersistentVolumeClaim")
+	case resourceid.ResourceKey(longhorn.Group, "Volume", "", ""):
+		dependents = pick(dependents, rel.Consumers, "", "PersistentVolume")
 	case resourceid.ResourceKey("storage.k8s.io", "StorageClass", "", ""):
 		dependents = pick(dependents, rel.Consumers, "", "PersistentVolume")
 		dependents = pick(dependents, rel.Consumers, "", "PersistentVolumeClaim")

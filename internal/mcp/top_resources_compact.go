@@ -1,20 +1,46 @@
 package mcp
 
-import "github.com/skyhook-io/radar/internal/k8s"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+)
 
 // topResourcesAnswer is top_resources for pods and workloads: the REST
 // /api/metrics/top/resources body with each figure once, in millicores and
 // MiB. The nanocore and byte copies stay on the REST route.
 type topResourcesAnswer struct {
-	Kind             string            `json:"kind"`
-	Sort             string            `json:"sort"`
-	Namespace        string            `json:"namespace,omitempty"`
-	MetricsAvailable bool              `json:"metricsAvailable"`
+	Kind             string `json:"kind"`
+	Sort             string `json:"sort"`
+	Namespace        string `json:"namespace,omitempty"`
+	MetricsAvailable bool   `json:"metricsAvailable"`
+
+	UsageFreshness *k8s.UsageFreshness `json:"usageFreshness,omitempty"`
+
 	Reason           string            `json:"reason,omitempty"`
 	Items            []topResourceItem `json:"items,omitempty"`
 	Workloads        []topWorkloadItem `json:"workloads,omitempty"`
+	WorkloadCoverage string            `json:"workloadCoverage,omitempty"`
 	SkippedNoMetrics int               `json:"skippedNoMetrics,omitempty"`
 	NarrowHint       string            `json:"narrowHint,omitempty"`
+	Workload         string            `json:"workload,omitempty"`
+	VisiblePods      *int              `json:"visiblePods,omitempty"`
+}
+
+func compactWorkloadPods(resp k8s.TopMetricsResponse, scope *k8s.TopPodScope, limit int) topResourcesAnswer {
+	visible := len(scope.Pods)
+	var hints []string
+	if omitted := visible - resp.SkippedNoMetrics - len(resp.Items); resp.MetricsAvailable && omitted > 0 {
+		hints = append(hints, fmt.Sprintf("lowest-ranked measured Pods omitted by limit: %d", omitted))
+		if limit < k8s.MaxTopMetricsLimit {
+			hints = append(hints, fmt.Sprintf("raise limit up to %d", k8s.MaxTopMetricsLimit))
+		}
+	}
+	answer := compactTopResources(resp, strings.Join(hints, ". "))
+	answer.Workload = scope.Owner.Kind + "/" + scope.Owner.Name
+	answer.VisiblePods = &visible
+	return answer
 }
 
 type topResourceItem struct {
@@ -35,10 +61,12 @@ type topResourceItem struct {
 }
 
 type topWorkloadItem struct {
+	Group           string `json:"group,omitempty"`
 	Kind            string `json:"kind"`
 	Namespace       string `json:"namespace"`
 	Name            string `json:"name"`
 	Pods            int    `json:"pods"`
+	VisiblePods     int    `json:"visiblePods,omitempty"`
 	ReadyPods       int    `json:"readyPods"`
 	CPUMilli        int64  `json:"cpuMilli"`
 	MemoryMi        int64  `json:"memoryMi"`
@@ -51,8 +79,9 @@ type topWorkloadItem struct {
 
 func compactTopResources(resp k8s.TopMetricsResponse, narrowHint string) topResourcesAnswer {
 	answer := topResourcesAnswer{
-		Kind: resp.Kind, Sort: resp.Sort, Namespace: resp.Namespace, MetricsAvailable: resp.MetricsAvailable,
-		Reason: resp.Reason, SkippedNoMetrics: resp.SkippedNoMetrics, NarrowHint: narrowHint,
+		UsageFreshness: resp.UsageFreshness,
+		Kind:           resp.Kind, Sort: resp.Sort, Namespace: resp.Namespace, MetricsAvailable: resp.MetricsAvailable,
+		WorkloadCoverage: resp.WorkloadCoverage, Reason: resp.Reason, SkippedNoMetrics: resp.SkippedNoMetrics, NarrowHint: narrowHint,
 	}
 	for _, item := range resp.Items {
 		answer.Items = append(answer.Items, topResourceItem{
@@ -63,7 +92,7 @@ func compactTopResources(resp k8s.TopMetricsResponse, narrowHint string) topReso
 	}
 	for _, w := range resp.Workloads {
 		answer.Workloads = append(answer.Workloads, topWorkloadItem{
-			Kind: w.Kind, Namespace: w.Namespace, Name: w.Name, Pods: w.Pods, ReadyPods: w.ReadyPods, CPUMilli: w.CPUMilli, MemoryMi: w.MemoryMi,
+			Group: w.Group, VisiblePods: w.VisiblePods, Kind: w.Kind, Namespace: w.Namespace, Name: w.Name, Pods: w.Pods, ReadyPods: w.ReadyPods, CPUMilli: w.CPUMilli, MemoryMi: w.MemoryMi,
 			CPURequestMilli: w.CPURequestMilli, CPULimitMilli: w.CPULimitMilli, MemoryRequestMi: w.MemoryRequestMi, MemoryLimitMi: w.MemoryLimitMi, Restarts: w.Restarts,
 		})
 	}

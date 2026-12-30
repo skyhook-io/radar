@@ -10,11 +10,13 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/rolloutdiag"
@@ -345,7 +347,35 @@ func untrackedSpecChanges(oldObj, newObj, oldProjected, newProjected any, root s
 		reported[change.Path] = true
 	}
 	untracked = collapseUntracked(untracked, covered, reported)
+	// A custom kind's targetPort may be arbitrary text, even at the same path.
+	_, typedService := newObj.(*corev1.Service)
+	_, projectedService := newProjected.(*corev1.Service)
+	if typedService || projectedService {
+		rows := untracked[:0]
+		for _, c := range untracked {
+			segments := splitSpecPath(c.path)
+			if len(segments) == 4 && segments[0] == "spec" && segments[1] == "ports" &&
+				strings.HasPrefix(segments[2], "[") && segments[3] == "targetPort" {
+				c.serviceTarget = true
+				c.oldV, c.newV = serviceTargetValue(c.oldV), serviceTargetValue(c.newV)
+				if c.oldV == nil && c.newV == nil {
+					continue
+				}
+			}
+			rows = append(rows, c)
+		}
+		untracked = rows
+	}
 	return untrackedSpecRows(root, untracked)
+}
+
+// A typed unset target serializes as zero. Helm's JSON decoder uses float64.
+func serviceTargetValue(v any) any {
+	switch v {
+	case int64(0), float64(0), "":
+		return nil
+	}
+	return v
 }
 
 func untrackedSpecRows(root string, untracked []changedSpecPath) ([]FieldChange, []string) {
@@ -384,7 +414,7 @@ func untrackedSpecRows(root string, untracked []changedSpecPath) ([]FieldChange,
 			changes = append(changes, FieldChange{Path: c.path, OldValue: c.oldOrder, NewValue: c.newOrder})
 			continue
 		}
-		oldShown, newShown := untrackedDisplayValues(c.path, oldVal, newVal)
+		oldShown, newShown := untrackedDisplayValues(c)
 		changes = append(changes, FieldChange{Path: c.path, OldValue: oldShown, NewValue: newShown})
 	}
 	if len(omitted) > 0 {
@@ -438,6 +468,7 @@ func shortSpecPath(path string) string {
 type changedSpecPath struct {
 	path               string
 	order              bool
+	serviceTarget      bool
 	oldOrder, newOrder []string
 	// absentRoot is the outermost enclosing block that exists on only one
 	// side, or "" when the path's parent exists on both.
@@ -1124,15 +1155,17 @@ func lookupSpecPath(rootValue any, root, path string) (any, bool) {
 // env values, args, exec hooks and header values carry credentials whose
 // sensitivity only the explicit differs' key-aware redaction can judge, and a
 // value they redacted to an equal marker reaches here as "untracked".
-func untrackedDisplayValues(path string, oldV, newV any) (any, any) {
-	if untrackedValueHidden(path, oldV) || untrackedValueHidden(path, newV) {
+func untrackedDisplayValues(c changedSpecPath) (any, any) {
+	oldV, newV := c.oldV, c.newV
+	if c.valueHidden(oldV) || c.valueHidden(newV) {
 		return hiddenValues(oldV != nil, newV != nil)
 	}
 	return untrackedScalar(oldV), untrackedScalar(newV)
 }
 
-func untrackedValueHidden(path string, v any) bool {
-	switch v.(type) {
+func (c changedSpecPath) valueHidden(v any) bool {
+	path := c.path
+	switch v := v.(type) {
 	case nil:
 		return false
 	case bool, int64, float64:
@@ -1140,6 +1173,9 @@ func untrackedValueHidden(path string, v any) bool {
 		// sensitive path or a free-form map hides every scalar.
 		return untrackedPathSensitive(path) || inFreeFormMap(path)
 	case string:
+		if c.serviceTarget {
+			return untrackedPathSensitive(path) || len(validation.IsValidPortName(v)) != 0
+		}
 		return untrackedPathSensitive(path) || !safeStringField(path)
 	default:
 		return true

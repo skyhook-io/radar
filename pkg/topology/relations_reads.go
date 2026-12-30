@@ -33,6 +33,19 @@ func (n *neighborhood) allowed(r resourceid.Ref) bool {
 	return false
 }
 
+// allowedIn is allowed for an object field would list, marking the field too.
+func (n *neighborhood) allowedIn(field string, r resourceid.Ref) bool {
+	if n.allowed(r) {
+		return true
+	}
+	c := relations.Coverage{Narrowed: true}
+	if n.decide(r) == ownership.Undecided {
+		c = relations.Coverage{NotChecked: []ownership.Gap{{Kind: r.GroupKind(), Reason: readreason.UserPermissionCheckFailed}}}
+	}
+	n.extras.cover(field, c)
+	return false
+}
+
 // decide is the caller's access to r's kind in r's namespace, asked once per
 // answer.
 func (n *neighborhood) decide(r resourceid.Ref) ownership.Decision {

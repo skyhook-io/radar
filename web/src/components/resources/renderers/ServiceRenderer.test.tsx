@@ -10,9 +10,12 @@ const mock = vi.hoisted(() => ({
   namespaceQuery: {} as any,
   serviceReads: [] as any[],
   namespaceReads: [] as any[],
+  metalLBQuery: {} as any,
+  metalLBReads: [] as any[],
 }))
 vi.mock('../../../api/client', () => ({
   useServiceEndpointSlices: (...args: any[]) => { mock.serviceReads.push(args); return mock.serviceQuery },
+  useServiceMetalLBAnnouncements: (...args: any[]) => { mock.metalLBReads.push(args); return mock.metalLBQuery },
   useResources: (...args: any[]) => { mock.namespaceReads.push(args); return mock.namespaceQuery },
 }))
 vi.mock('../../../contexts/CapabilitiesContext', () => ({ useNamespacedCapabilities: () => ({ showPortForward: !mock.local && !mock.hideConnectionActions, showCurl: !mock.local && !mock.hideConnectionActions }) }))
@@ -32,6 +35,8 @@ beforeEach(() => {
   mock.namespaceQuery = {}
   mock.serviceReads = []
   mock.namespaceReads = []
+  mock.metalLBQuery = {}
+  mock.metalLBReads = []
 })
 
 it('renders the server-selected slices for a selector Service without listing the namespace', () => {
@@ -103,4 +108,30 @@ it('offers neither Curl nor Forward in a namespace blocked in Radar', () => {
   mock.hideConnectionActions = true
   expect(render(data)).not.toContain('Service curl')
   expect(render(data)).not.toContain('Service forward')
+})
+
+const metalLBService = {
+  ...service,
+  metadata: { ...service.metadata, annotations: { 'metallb.io/ip-allocated-from-pool': 'small' } },
+  spec: { ...service.spec, type: 'LoadBalancer' },
+  status: { loadBalancer: { ingress: [{ ip: '172.18.0.10' }] } },
+}
+
+it('reads announcing nodes only for a Service whose address came from MetalLB', () => {
+  render()
+  render({ ...metalLBService, metadata: service.metadata })
+  render({ ...metalLBService, status: {} })
+  expect(mock.metalLBReads.map((args) => args[2])).toEqual([false, false, false])
+
+  mock.metalLBReads = []
+  mock.metalLBQuery = { data: { items: [{ mode: 'layer2', node: 'node-a' }], gaps: [], truncated: false } }
+  expect(render(metalLBService)).toContain('node-a')
+  expect(mock.metalLBReads[0]).toEqual(['team', 'web', true])
+})
+
+it('keeps the pool and drops the announcing nodes on an older Radar', () => {
+  mock.metalLBQuery = { error: new RadarFeatureUnsupportedError('metalLBAnnouncements', { currentVersion: 'v1.7.0' }) }
+  const html = render(metalLBService)
+  expect(html).toContain('small')
+  expect(html).not.toContain('announces')
 })

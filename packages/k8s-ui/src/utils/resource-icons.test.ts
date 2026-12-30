@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { Database, Network, Server, ShieldCheck, Puzzle } from 'lucide-react'
+import { Database, Network, Server, ShieldCheck, Puzzle, Waypoints } from 'lucide-react'
 import { getResourceIcon, getTopologyIcon, DEFAULT_RESOURCE_ICON } from './resource-icons'
 
 describe('getResourceIcon', () => {
@@ -18,6 +18,12 @@ describe('getResourceIcon', () => {
     expect(getResourceIcon('IPPool', 'networking.example.io')).toBe(DEFAULT_RESOURCE_ICON)
     expect(getResourceIcon('IPPool', 'extension.projectcalico.org')).toBe(DEFAULT_RESOURCE_ICON)
     expect(getResourceIcon('Tier', 'extension.projectcalico.org')).toBe(DEFAULT_RESOURCE_ICON)
+  })
+
+  it('resolves Kafka only for Strimzi', () => {
+    expect(getResourceIcon('Kafka', 'kafka.strimzi.io')).toBe(Waypoints)
+    expect(getResourceIcon('Kafka', 'platform.confluent.io')).toBe(DEFAULT_RESOURCE_ICON)
+    expect(getTopologyIcon('Kafka')).toBe(Waypoints)
   })
 
   it('resolves Calico IPPool only for Calico API groups', () => {

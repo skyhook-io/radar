@@ -195,6 +195,7 @@ export function recentChange(value: unknown): IssueRecentChange | undefined {
     updates_in_window,
     first_update_at,
     consumed_by,
+    consumed_by_truncated,
     consumed_by_withheld,
     ...change
   } = candidate;
@@ -215,6 +216,9 @@ export function recentChange(value: unknown): IssueRecentChange | undefined {
       ? {
           running_previous_value: {
             workloads,
+            ...(running.workloads_truncated === true && workloads.length
+              ? { workloads_truncated: true }
+              : {}),
             ...(runningWithheld ? { withheld: runningWithheld } : {}),
             pods: running.pods,
             keys,
@@ -230,6 +234,9 @@ export function recentChange(value: unknown): IssueRecentChange | undefined {
       ? { first_update_at }
       : {}),
     ...(consumers ? { consumed_by: consumers } : {}),
+    ...(consumed_by_truncated === true && consumers?.length
+      ? { consumed_by_truncated: true }
+      : {}),
     ...(consumersWithheld ? { consumed_by_withheld: consumersWithheld } : {}),
   } as unknown as IssueRecentChange;
 }

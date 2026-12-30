@@ -1,9 +1,10 @@
 package topology
 
 import (
-	"strings"
-
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/pkg/gitops"
 )
 
 // ControllerTeardown is what a GitOps controller deletes when its object is
@@ -12,7 +13,7 @@ import (
 // teardown.
 type ControllerTeardown struct {
 	Destination string `json:"destination"`
-	Controller  string `json:"controller"` // "Argo CD" or "Flux"
+	Controller  string `json:"controller"` // "Argo CD", "Flux" or "Flux Operator"
 	// Action is "prune" (managed resources are deleted) or "uninstall" (the
 	// Helm release is uninstalled).
 	Action string `json:"action"`
@@ -32,30 +33,64 @@ type ControllerTeardown struct {
 // foreground-cascade key; Flux's shared key and its per-controller keys.
 const argoResourcesFinalizer = "resources-finalizer.argocd.argoproj.io"
 
-var fluxTeardownFinalizers = map[string]bool{
-	"finalizers.fluxcd.io":                   true,
-	"finalizers.kustomize.toolkit.fluxcd.io": true,
-	"finalizers.helm.toolkit.fluxcd.io":      true,
+const fluxOperatorFinalizer = "fluxcd.controlplane.io/finalizer"
+
+func isFluxTeardownFinalizer(f, action string) bool {
+	if f == "finalizers.fluxcd.io" {
+		return true
+	}
+	if action == "uninstall" {
+		return f == "finalizers.helm.toolkit.fluxcd.io"
+	}
+	return f == "finalizers.kustomize.toolkit.fluxcd.io"
 }
 
-func tearsDown(obj *unstructured.Unstructured, controller, action string) bool {
+func isArgoTeardownFinalizer(f string) bool {
+	switch f {
+	case argoResourcesFinalizer,
+		argoResourcesFinalizer + "/background",
+		argoResourcesFinalizer + "/foreground",
+		"foreground-cascade.argocd.argoproj.io":
+		return true
+	}
+	return false
+}
+
+func tearsDown(obj *unstructured.Unstructured, controller, action string, propagation metav1.DeletionPropagation) bool {
+	heldOpen := len(obj.GetFinalizers()) > 0 ||
+		propagation == metav1.DeletePropagationForeground ||
+		propagation == metav1.DeletePropagationOrphan
 	switch controller {
 	case "Argo CD":
 		for _, f := range obj.GetFinalizers() {
-			if f == argoResourcesFinalizer || strings.HasPrefix(f, argoResourcesFinalizer+"/") || f == "foreground-cascade.argocd.argoproj.io" {
+			if isArgoTeardownFinalizer(f) {
 				return true
 			}
 		}
 		return false
+	case "Flux Operator":
+		// Flux Operator enters deletion reconciliation whenever
+		// DeletionTimestamp is set, so any existing finalizer or a foreground/
+		// orphan GC finalizer added on DELETE can hold the object in
+		// Terminating and trigger pruning unless reconciliation is disabled or
+		// nothing has been applied. deletion.go still flags foreign finalizers.
+		entries, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "inventory", "entries")
+		applied, _ := entries.([]any)
+		return heldOpen && len(applied) > 0 && !gitops.FluxOperatorReconcileDisabled(obj)
 	case "Flux":
-		hasFinalizer := false
-		for _, f := range obj.GetFinalizers() {
-			hasFinalizer = hasFinalizer || fluxTeardownFinalizers[f]
+		// Both Flux controllers enter deletion reconciliation whenever
+		// DeletionTimestamp is set (before checking for their own finalizer),
+		// so any existing finalizer or a foreground/orphan GC finalizer added
+		// on DELETE can trigger teardown unless suspended or configured to
+		// orphan. deletion.go still flags any finalizer other than the
+		// controller's own.
+		if !heldOpen {
+			return false
 		}
 		// Both controllers skip teardown for a suspended object and only
 		// release the finalizer.
 		suspended, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend")
-		if !hasFinalizer || suspended {
+		if suspended {
 			return false
 		}
 		if action == "uninstall" {

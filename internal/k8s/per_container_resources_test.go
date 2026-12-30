@@ -113,11 +113,8 @@ func TestBuildPodContainerMetrics(t *testing.T) {
 		byName[c.Name] = c
 	}
 
-	// Only the pod's declared long-running containers are reported: the regular
-	// container and the native sidecar. The regular init container is excluded,
-	// and so is the usage-only "extra" — a name present only in the metrics
-	// buffer (a completed init / removed ephemeral container whose buffer was
-	// never pruned) must not surface as a phantom row.
+	// Usage from a temporary container must not create a phantom row
+	// with no limit in the long-running container breakdown.
 	if _, ok := byName["app"]; !ok {
 		t.Error("regular container app missing from breakdown")
 	}
@@ -125,7 +122,7 @@ func TestBuildPodContainerMetrics(t *testing.T) {
 		t.Error("native sidecar istio-proxy missing from breakdown")
 	}
 	if _, ok := byName["extra"]; ok {
-		t.Error("usage-only container extra (not in spec) should be excluded as stale")
+		t.Error("usage-only container extra (not in spec) should be excluded from breakdown")
 	}
 	if _, ok := byName["setup"]; ok {
 		t.Error("regular init container setup should be excluded from breakdown")

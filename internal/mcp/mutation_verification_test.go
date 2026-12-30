@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -25,6 +26,7 @@ func TestSummarizeWorkloadRolloutDeployment(t *testing.T) {
 		"spec": map[string]any{"replicas": int64(2)},
 		"status": map[string]any{
 			"observedGeneration": int64(3),
+			"replicas":           int64(2),
 			"updatedReplicas":    int64(2),
 			"availableReplicas":  int64(2),
 			"conditions": []any{
@@ -45,6 +47,78 @@ func TestSummarizeWorkloadRolloutDeployment(t *testing.T) {
 	}
 }
 
+func TestMutationVerificationDeploymentReplicas(t *testing.T) {
+	for _, tc := range []struct {
+		name                               string
+		desired, total, updated, available int64
+		complete                           bool
+	}{
+		{"surge with an old replica", 2, 3, 2, 2, false},
+		{"surge finished", 2, 2, 2, 2, true},
+		{"old replica at zero desired", 0, 1, 0, 0, false},
+		{"scaled to zero", 0, 0, 0, 0, true},
+		{"downscale still pending", 1, 2, 2, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dep := deploymentObj("web", 3, 3, tc.desired, tc.total, tc.updated, tc.available)
+			if tc.desired == 0 {
+				unstructured.RemoveNestedField(dep.Object, "status", "updatedReplicas")
+				unstructured.RemoveNestedField(dep.Object, "status", "availableReplicas")
+				if tc.total == 0 {
+					unstructured.RemoveNestedField(dep.Object, "status", "replicas")
+				}
+			}
+			verification := buildMutationVerification(t.Context(), nil, mutationVerificationOptions{Post: dep})
+			rollout, ok := verification["rollout"].(map[string]any)
+			if !ok || rollout["complete"] != tc.complete || rollout["replicas"] != tc.total {
+				t.Fatalf("rollout = %v, want complete=%v with %d replicas", rollout, tc.complete, tc.total)
+			}
+			next, _ := rollout["next"].(string)
+			if strings.Contains(next, "wait_for") == tc.complete || strings.Contains(next, "status.replicas") != (tc.updated > tc.desired) {
+				t.Fatalf("unexpected follow-up guidance: %v", rollout)
+			}
+		})
+	}
+}
+
+func TestMutationVerificationRolloutGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		spec map[string]any
+		hint string
+	}{
+		{"Deployment", map[string]any{"paused": true}, "paused"},
+		{"Deployment", map[string]any{"strategy": map[string]any{"type": "Recreate"}}, "wait_for Deployment"},
+		{"StatefulSet", map[string]any{"updateStrategy": map[string]any{"type": "OnDelete"}}, "OnDelete"},
+		{"DaemonSet", map[string]any{"updateStrategy": map[string]any{"type": "OnDelete"}}, "OnDelete"},
+		{"StatefulSet", map[string]any{"updateStrategy": map[string]any{"rollingUpdate": map[string]any{"partition": int64(1)}}}, "partition"},
+	} {
+		t.Run(tc.kind+"/"+tc.hint, func(t *testing.T) {
+			obj := waitTestObject(tc.kind, "apps/v1", "web", map[string]any{})
+			obj.Object["spec"] = tc.spec
+			verification := buildMutationVerification(t.Context(), nil, mutationVerificationOptions{Post: obj})
+			rollout := verification["rollout"].(map[string]any)
+			next, _ := rollout["next"].(string)
+			if !strings.Contains(next, tc.hint) || (tc.hint == "OnDelete" && strings.Contains(next, "wait_for")) {
+				t.Fatalf("unexpected guidance: %v", rollout)
+			}
+		})
+	}
+	dep := deploymentObj("web", 3, 2, 2, 5, 5, 5)
+	if next := rolloutNext(dep); !strings.Contains(next, "wait_for") || !strings.Contains(next, "status.replicas") {
+		t.Fatalf("a stale pre-scale snapshot still needs a rollout check: %s", next)
+	}
+	dep.Object["spec"].(map[string]any)["paused"] = true
+	if next := rolloutNext(dep); !strings.Contains(next, "paused") {
+		t.Fatalf("downscale obscured pause: %s", next)
+	}
+	foreign := deploymentObj("web", 2, 2, 1, 1, 1, 1)
+	foreign.SetAPIVersion("example.org/v1")
+	if got := summarizeWorkloadRollout(foreign); got != nil {
+		t.Fatalf("custom Deployment received apps rollout: %v", got)
+	}
+}
+
 func TestSummarizeWorkloadRolloutRequiresObservedGeneration(t *testing.T) {
 	dep := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apps/v1",
@@ -56,6 +130,7 @@ func TestSummarizeWorkloadRolloutRequiresObservedGeneration(t *testing.T) {
 		},
 		"spec": map[string]any{"replicas": int64(2)},
 		"status": map[string]any{
+			"replicas":          int64(2),
 			"updatedReplicas":   int64(2),
 			"availableReplicas": int64(2),
 		},

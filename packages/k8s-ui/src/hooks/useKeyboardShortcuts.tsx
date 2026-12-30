@@ -68,10 +68,17 @@ function getSuppressionLevel(e: KeyboardEvent): SuppressionLevel {
   if (!target) return 'none'
   if (e.key === 'Escape') return 'none'
   if (target.closest('.monaco-editor') || target.closest('.xterm')) return 'hard'
+  // Ticking a table row must not switch the table's keys off.
+  if (target instanceof HTMLInputElement && target.type === 'checkbox' && target.closest('td, th')) return 'none'
   const tagName = target.tagName
   if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') return 'soft'
   if (target.isContentEditable) return 'soft'
   return 'none'
+}
+
+// A dialog still animating out is inert and no longer covers the page.
+function isModalOpen(): boolean {
+  return Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some(d => !d.closest('[inert]'))
 }
 
 // Parse a key string like "Shift+N", "Cmd+K", "g g" into match criteria
@@ -169,12 +176,13 @@ export function KeyboardShortcutProvider({ children }: { children: ReactNode }) 
       const suppressed = suppression !== 'none'
 
       // Get all enabled shortcuts, sorted by scope priority (highest first).
-      // While a fullscreen overlay covers the page, drop the view-level scopes
-      // (the hidden page's keys) but keep `global` (⌘K, the overlay's Escape) and
-      // `drawer` so the overlay still works.
+      // While a fullscreen overlay or a modal dialog covers the page, drop the
+      // view-level scopes (the hidden page's keys) but keep `global` (⌘K, the
+      // overlay's Escape) and `drawer` so the overlay still works.
+      const pageCovered = baseSuppressedRef.current || isModalOpen()
       const shortcuts = Array.from(shortcutsRef.current.values())
         .filter(s => s.enabled !== false)
-        .filter(s => !baseSuppressedRef.current || s.scope === 'global' || s.scope === 'drawer')
+        .filter(s => !pageCovered || s.scope === 'global' || s.scope === 'drawer')
         .sort((a, b) => SCOPE_PRIORITY[b.scope] - SCOPE_PRIORITY[a.scope])
 
       // Check for multi-key sequence completion

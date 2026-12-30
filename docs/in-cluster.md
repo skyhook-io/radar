@@ -41,7 +41,7 @@ and that nobody changed it.
   repository above is unsigned.
 - A valid signature proves who published the chart and that it is unchanged. It
   does not mean the chart is safe to run.
-- You need Helm 3.8 or later and
+- You need Helm 3.10 or later and
   [Cosign 3.1.4 or later](https://docs.sigstore.dev/cosign/system_config/installation/).
   There is no key to download: GitHub issues the signing certificate during the
   release, and Cosign checks it against the identity in the command.

@@ -2,7 +2,7 @@ package topology
 
 import (
 	"context"
-	"strings"
+	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -19,6 +19,12 @@ import (
 // view's session before serving it. The result assumes cascading propagation;
 // an orphan delete still permits namespace, CRD and controller cleanup.
 func PreviewDeletion(ctx context.Context, v *ownership.View, obj *unstructured.Unstructured) *CascadeDeletePreview {
+	return PreviewDeletionWithPropagation(ctx, v, obj, "")
+}
+
+// PreviewDeletionWithPropagation projects deletion using the requested
+// propagation policy when no pending GC finalizer already fixes it.
+func PreviewDeletionWithPropagation(ctx context.Context, v *ownership.View, obj *unstructured.Unstructured, propagation metav1.DeletionPropagation) *CascadeDeletePreview {
 	ref := resourceid.Ref{Group: obj.GroupVersionKind().Group, Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName()}
 	p := &CascadeDeletePreview{Root: refOf(ref), Dependents: []ResourceRef{}, Basis: "ownerReferences"}
 	v.Seed(ownership.Observe(ref, obj))
@@ -41,7 +47,11 @@ func PreviewDeletion(ctx context.Context, v *ownership.View, obj *unstructured.U
 	p.RootResolved = true
 	policy, pending := k8score.PendingDeletionPolicy(obj.GetFinalizers())
 	if !pending {
-		policy = metav1.DeletePropagationBackground
+		if propagation != "" {
+			policy = propagation
+		} else {
+			policy = metav1.DeletePropagationBackground
+		}
 	}
 	p.Propagation = string(policy)
 	a := v.Deletion(ctx, ref, 1000)
@@ -52,7 +62,10 @@ func PreviewDeletion(ctx context.Context, v *ownership.View, obj *unstructured.U
 	for _, o := range a.Possible {
 		p.PossibleDependents = append(p.PossibleDependents, refOf(o.Ref))
 	}
-	if len(obj.GetFinalizers()) > 0 {
+	// Flux Operator only releases its own finalizer when it prunes nothing.
+	if slices.ContainsFunc(obj.GetFinalizers(), func(f string) bool {
+		return f != fluxOperatorFinalizer || ref.GroupKind() != ownership.FluxResourceSet
+	}) {
 		p.NotEnumerated = []string{"cleanup performed by unrecognized finalizers or other controllers"}
 	}
 	if ref.Group == "" && ref.Kind == "Namespace" {
@@ -62,15 +75,18 @@ func PreviewDeletion(ctx context.Context, v *ownership.View, obj *unstructured.U
 		p.NotEnumerated = append(p.NotEnumerated, "all CRD instances; deleting a CRD removes them regardless of owner references or orphan propagation")
 	}
 	var members []ownership.Observation
-	p.ControllerTeardown, members = previewControllerTeardown(v, ref, obj)
+	p.ControllerTeardown, members = previewControllerTeardown(v, ref, obj, policy)
 	if p.ControllerTeardown != nil {
 		p.NotEnumerated = nil
 		for _, f := range obj.GetFinalizers() {
 			known := f == metav1.FinalizerDeleteDependents || f == metav1.FinalizerOrphanDependents
-			if p.ControllerTeardown.Controller == "Argo CD" {
-				known = known || f == argoResourcesFinalizer || strings.HasPrefix(f, argoResourcesFinalizer+"/") || f == "foreground-cascade.argocd.argoproj.io"
-			} else {
-				known = known || fluxTeardownFinalizers[f]
+			switch p.ControllerTeardown.Controller {
+			case "Argo CD":
+				known = known || isArgoTeardownFinalizer(f)
+			case "Flux Operator":
+				known = known || f == fluxOperatorFinalizer
+			default:
+				known = known || isFluxTeardownFinalizer(f, p.ControllerTeardown.Action)
 			}
 			if !known {
 				p.NotEnumerated = []string{"cleanup performed by other finalizers"}
@@ -102,7 +118,7 @@ func PreviewDeletion(ctx context.Context, v *ownership.View, obj *unstructured.U
 	return p
 }
 
-func previewControllerTeardown(v *ownership.View, ref resourceid.Ref, obj *unstructured.Unstructured) (*ControllerTeardown, []ownership.Observation) {
+func previewControllerTeardown(v *ownership.View, ref resourceid.Ref, obj *unstructured.Unstructured, propagation metav1.DeletionPropagation) (*ControllerTeardown, []ownership.Observation) {
 	controller, action := "", "prune"
 	switch ref.GroupKind() {
 	case ownership.ArgoApplication:
@@ -111,10 +127,12 @@ func previewControllerTeardown(v *ownership.View, ref resourceid.Ref, obj *unstr
 		controller = "Flux"
 	case ownership.FluxHelmRelease:
 		controller, action = "Flux", "uninstall"
+	case ownership.FluxResourceSet:
+		controller = "Flux Operator"
 	default:
 		return nil, nil
 	}
-	if !tearsDown(obj, controller, action) {
+	if !tearsDown(obj, controller, action, propagation) {
 		return nil, nil
 	}
 	destination := "local"

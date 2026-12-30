@@ -80,6 +80,11 @@ func TriggerCronJobWithClient(ctx context.Context, namespace, name, jobName stri
 	return getWorkloadManagerWithClient(ctx, client).TriggerCronJobNamed(ctx, namespace, name, jobName)
 }
 
+// RerunJobWithClient creates a new Job from a finished one using the provided client.
+func RerunJobWithClient(ctx context.Context, namespace, name, uid string, client dynamic.Interface) (*unstructured.Unstructured, error) {
+	return getWorkloadManagerWithClient(ctx, client).RerunJob(ctx, namespace, name, uid)
+}
+
 // SetCronJobSuspendWithClient sets the suspend field on a CronJob using the provided client.
 func SetCronJobSuspendWithClient(ctx context.Context, namespace, name string, suspend bool, client dynamic.Interface) error {
 	return getWorkloadManagerWithClient(ctx, client).SetCronJobSuspend(ctx, namespace, name, suspend)

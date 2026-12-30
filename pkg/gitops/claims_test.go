@@ -68,6 +68,18 @@ func TestClaims(t *testing.T) {
 			}},
 		},
 		{
+			name:   "Flux Operator labels need both name and namespace",
+			labels: map[string]string{fluxResourceSetNameLabel: "tenants", fluxResourceSetNSLabel: "flux-system"},
+			want: []Claim{{
+				Manager: resourceid.Ref{Group: "fluxcd.controlplane.io", Kind: "ResourceSet", Namespace: "flux-system", Name: "tenants"},
+				Source:  ClaimFluxResourceSet,
+			}},
+		},
+		{
+			name:   "a Flux Operator label without its namespace makes no claim",
+			labels: map[string]string{fluxResourceSetNameLabel: "tenants"},
+		},
+		{
 			// Every candidate survives, so a resolver can see the disagreement.
 			name:        "several sources",
 			labels:      map[string]string{fluxKustomizeNameLabel: "apps", fluxKustomizeNSLabel: "flux-system", argoInstanceLabel: "shop"},

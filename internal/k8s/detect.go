@@ -817,7 +817,7 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 			}
 			ageDur := now.Sub(svc.CreationTimestamp.Time)
 			if svc.Spec.Type == corev1.ServiceTypeLoadBalancer && len(svc.Status.LoadBalancer.Ingress) == 0 && ageDur > 5*time.Minute {
-				problems = append(problems, Detection{
+				det := Detection{
 					Kind:              "Service",
 					Namespace:         svc.Namespace,
 					Name:              svc.Name,
@@ -830,7 +830,9 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 					AgeSeconds:        int64(ageDur.Seconds()),
 					OnsetUnknown:      true,
 					ResourceCreatedAt: svc.CreationTimestamp.Time,
-				})
+				}
+				explainMetalLBPending(&det, svc, watchedMetalLBPools(cache, scope))
+				problems = append(problems, det)
 			}
 			problems = append(problems, detectServiceBackendProblems(cache, svc, podsByNamespace[svc.Namespace], now)...)
 		}

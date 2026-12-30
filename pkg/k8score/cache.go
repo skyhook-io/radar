@@ -1380,15 +1380,14 @@ func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, ob
 	// Check if noisy — skip OnChange callback and don't send to changes channel.
 	// Noisy resources (Lease, Endpoints, EndpointSlice updates, etc.) fire constantly
 	// and don't affect topology or produce meaningful k8s_event broadcasts.
-	skipCallback := false
-	isNoisy := false
-	if rc.config.IsNoisyResource != nil && rc.config.IsNoisyResource(kind, name, op) {
-		skipCallback = true
-		isNoisy = true
-		if rc.config.OnDrop != nil {
-			rc.config.OnDrop(kind, ns, name, "noisy_filter", op)
-		}
+	isNoisy := rc.config.IsNoisyResource != nil && rc.config.IsNoisyResource(kind, name, op)
+	if !isNoisy && op == OpUpdate && rc.config.IsNoisyUpdate != nil {
+		isNoisy = rc.config.IsNoisyUpdate(oldObj, obj)
 	}
+	if isNoisy && rc.config.OnDrop != nil {
+		rc.config.OnDrop(kind, ns, name, "noisy_filter", op)
+	}
+	skipCallback := isNoisy
 
 	// SuppressInitialAdds: during initial sync, skip OnChange for adds
 	if op == "add" && rc.config.SuppressInitialAdds && !rc.syncComplete.Load() {
@@ -1595,8 +1594,8 @@ func (rc *ResourceCache) Client() kubernetes.Interface {
 
 // Changes returns a read-only channel for resource change notifications.
 // It is lossy and meant for one reader that refreshes views: changes that
-// IsNoisyResource marks are never sent, and a send to a full buffer is dropped
-// and reported through OnDrop. Code that must see every change uses
+// IsNoisyResource or IsNoisyUpdate marks are never sent. A full buffer drops
+// the change and reports it through OnDrop. Code that must see every change uses
 // OnObservedChange instead.
 func (rc *ResourceCache) Changes() <-chan ResourceChange {
 	if rc == nil {

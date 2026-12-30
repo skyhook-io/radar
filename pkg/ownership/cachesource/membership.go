@@ -26,7 +26,7 @@ func membersOf(gk resourceid.GroupKind, u *unstructured.Unstructured) recordedMe
 	switch gk {
 	case ownership.ArgoApplication:
 		list, ok = gitops.ArgoMembers(u)
-	case ownership.FluxHelmRelease, ownership.FluxKustomization:
+	case ownership.FluxHelmRelease, ownership.FluxKustomization, ownership.FluxResourceSet:
 		list, ok = gitops.FluxMembers(u)
 	}
 	switch {
@@ -46,7 +46,7 @@ func memberState(gk resourceid.GroupKind, u *unstructured.Unstructured) ownershi
 	switch gk {
 	case ownership.ArgoApplication:
 		ok = gitops.ArgoMembersReadable(u)
-	case ownership.FluxHelmRelease, ownership.FluxKustomization:
+	case ownership.FluxHelmRelease, ownership.FluxKustomization, ownership.FluxResourceSet:
 		ok = gitops.FluxMembersReadable(u)
 	}
 	switch {

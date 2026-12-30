@@ -104,6 +104,31 @@ it('updates a previously open recovery screen when the connection changes', () =
   expect(host.textContent).not.toContain('Ask your cluster admin for access')
 })
 
+it('uses the Pod check for possible Cloud node shells despite namespace exec', () => {
+  function Consumer() {
+    const access = usePodDetailAccess(f.pod, { canExec: true, canOpenEphemeralTerminal: true })
+    return <>{access.canExec && 'Terminal'}{access.canOpenEphemeralTerminal && ' Reopen'}</>
+  }
+  f.installation = { deployment: { mode: 'cloud' }, nodeDebug: false }
+  f.pod.metadata.namespace = 'default'
+  f.pod.metadata.name = 'radar-node-debug-worker-1800000000'
+  f.access = 'unavailable'
+  act(() => root.render(<Consumer />))
+  expect(f.probe.mock.lastCall?.[3]).toBe(true)
+  expect(host.textContent).toBe('')
+
+  f.pod.metadata.name = 'radar-node-debug-app-0'
+  f.namedExec = true
+  act(() => root.render(<Consumer />))
+  expect(host.textContent).toBe('Terminal Reopen')
+
+  f.pod.metadata.name = 'web'
+  f.namedExec = false
+  act(() => root.render(<Consumer />))
+  expect(f.probe.mock.lastCall?.[3]).toBe(false)
+  expect(host.textContent).toBe('Terminal Reopen')
+})
+
 it('supplies named-only exec to the Pod header and existing terminals independently of update', () => {
   function Consumer() {
     const access = usePodDetailAccess(f.pod, {canExec:false, canOpenEphemeralTerminal:false})
