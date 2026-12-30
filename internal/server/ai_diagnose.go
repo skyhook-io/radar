@@ -170,7 +170,8 @@ func managedByFromMeta(obj *unstructured.Unstructured) string {
 	// HelmRelease even when Helm stamped the object), then plain Helm.
 	case has(ann, "argocd.argoproj.io/tracking-id") || has(labels, "argocd.argoproj.io/instance"):
 		return "Argo CD"
-	case has(labels, "kustomize.toolkit.fluxcd.io/name") || has(labels, "helm.toolkit.fluxcd.io/name"):
+	case has(labels, "kustomize.toolkit.fluxcd.io/name") || has(labels, "helm.toolkit.fluxcd.io/name") ||
+		has(labels, "resourceset.fluxcd.controlplane.io/name"):
 		return "Flux"
 	case has(ann, "meta.helm.sh/release-name") || labels["app.kubernetes.io/managed-by"] == "Helm":
 		return "Helm"

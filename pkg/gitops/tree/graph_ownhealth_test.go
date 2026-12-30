@@ -44,7 +44,7 @@ func TestOwnHealthReadsFluxOperatorKinds(t *testing.T) {
 		{"ResourceSet ready", fluxOperatorObject("ResourceSet", nil, ready), "Healthy"},
 		{"ResourceSetInputProvider failed", fluxOperatorObject("ResourceSetInputProvider", nil, failed), "Degraded"},
 		{"FluxInstance stalled", fluxOperatorObject("FluxInstance", nil, stalled), "Degraded"},
-		{"ResourceSet reconcile disabled", fluxOperatorObject("ResourceSet", map[string]any{"fluxcd.controlplane.io/reconcile": "disabled"}, ready), "Suspended"},
+		{"ResourceSet reconcile disabled", fluxOperatorObject("ResourceSet", map[string]any{"fluxcd.controlplane.io/reconcile": "Disabled"}, ready), "Suspended"},
 		{"ResourceSet before its first reconcile", fluxOperatorObject("ResourceSet", nil), "Unknown"},
 		// FluxReport is a read-only summary the operator writes, not a reconciler.
 		{"FluxReport", fluxOperatorObject("FluxReport", nil, ready), ""},

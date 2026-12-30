@@ -1,0 +1,35 @@
+{{- $uts := include "radar.userTokenServer" . | fromJson }}
+{{- if and $uts.set $uts.secretRemote .Values.rbac.create (not (include "radar.secretAccessRestricted" . | eq "true")) }}
+{{- /* Radar reads the user-token server CA from a Secret in another
+       namespace with its ServiceAccount: that one Secret, read only. An rbacOnly
+       release carries it for the Radar installed beside it. Under
+       rbac.create=false or secretAccess=manual the admin grants it. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "radar.fullname" . }}-user-token-server-ca
+  namespace: {{ $uts.secretNamespace | quote }}
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ $uts.secret | quote }}]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "radar.fullname" . }}-user-token-server-ca
+  namespace: {{ $uts.secretNamespace | quote }}
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "radar.fullname" . }}-user-token-server-ca
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "radar.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace | quote }}
+{{- end }}

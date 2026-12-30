@@ -2,15 +2,17 @@ import roundJSON from './round.json'
 
 export type QuestionKind = 'single' | 'multi' | 'text'
 
-export interface PollOption {
-  id: string
-  label: string
-}
-
-/** Shows a question only when an earlier one was answered with one of `anyOf`. */
+/** Met when an earlier question was answered with one of `anyOf`. */
 export interface PollCondition {
   question: string
   anyOf: string[]
+}
+
+export interface PollOption {
+  id: string
+  label: string
+  /** Leaves the option out for people it can't apply to. */
+  hideIf?: PollCondition
 }
 
 export interface PollQuestion {
@@ -28,7 +30,7 @@ export interface PollQuestion {
   screen?: string
   /** The heading of a shared screen, set on its first question. */
   screenTitle?: string
-  /** Options are shown in a per-person order; the exclusive option stays last. */
+  /** Options are shown in a per-person order; the exclusive and free-text options stay last. */
   shuffle?: boolean
   options: PollOption[]
 }
@@ -52,7 +54,7 @@ export const CURRENT_ROUND = roundJSON as PollRound
 
 export const POLL_COPY = {
   cardTitle: 'Got two minutes to help us improve Radar OSS?',
-  cardBody: 'Seven quick questions about how you use it. Anonymous.',
+  cardBody: 'A few quick questions about how you use it. Anonymous.',
   cardAccept: 'Sure',
   cardLater: 'Not now',
   cardNever: "Don't ask again",
@@ -73,13 +75,15 @@ export const POLL_COPY = {
   sending: 'Sending…',
   thanks: 'Thanks. This goes straight into what we build next.',
   enough: 'Good to hear. Thanks for using Radar.',
-  selfHost: "You said a hosted service isn't an option. Radar Cloud also runs inside your own network, including air-gapped ones.",
+  selfHost: "If a hosted service isn't for you, Radar Cloud also runs inside your own network, including air-gapped ones.",
+  selfHostSetUp: 'You can set up Radar Cloud in your own network yourself.',
+  selfHostSteps: 'See the steps',
   freeTier: 'You mentioned price. Radar Cloud has a free tier, so you can start using it without paying.',
   // One sentence, then a pointer at the header's Radar Cloud button.
   pointerLeadFirstHeard: "You hadn't heard of it, so in short:",
   pointerLeadHeard: 'In case you want a quick look:',
   pointerLeadLooked: "In case it's been a while since you looked:",
-  pointerWhat: "Radar Cloud is our hosted service for teams: alerts, AI root cause and every cluster in one place. There's a free tier.",
+  pointerWhat: "Radar Cloud is Radar for your team, hosted by us or run in your own network. You get alerts, AI root cause and every cluster in one place, and there's a free tier.",
   pointerWhere: "It's the cloud button in the top bar, whenever you want a look.",
   sendFailed: "Couldn't send your answers. Try again in a moment.",
   closed: 'This poll has closed. Thanks for taking the time.',

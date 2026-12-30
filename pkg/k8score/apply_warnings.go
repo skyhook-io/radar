@@ -66,6 +66,14 @@ func externalManagers(obj *unstructured.Unstructured) []externalManager {
 		}
 		out = append(out, externalManager{"Flux (HelmRelease)", instance, ns != ""})
 	}
+	if v := labels["resourceset.fluxcd.controlplane.io/name"]; v != "" {
+		ns := labels["resourceset.fluxcd.controlplane.io/namespace"]
+		instance := v
+		if ns != "" {
+			instance = ns + "/" + v
+		}
+		out = append(out, externalManager{"Flux Operator (ResourceSet)", instance, ns != ""})
+	}
 
 	helmRelease := annotations["meta.helm.sh/release-name"]
 	helmManaged := strings.EqualFold(labels["app.kubernetes.io/managed-by"], "Helm")

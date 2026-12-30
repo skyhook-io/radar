@@ -78,6 +78,7 @@ func BuildSummary(obj runtime.Object, opts SummaryOptions) *ResourceSummaryConte
 // Source classification:
 //   - "argocd" for argoproj.io kinds (Application, ApplicationSet, Rollout)
 //   - "flux" for *.fluxcd.io kinds (Kustomization, HelmRelease, GitRepository, …)
+//     and Flux Operator's (ResourceSet)
 //   - "helm" for the native Helm release pseudo-owner (kind "HelmRelease"
 //     with no group — emitted by topology's ManagedByFromMeta to
 //     distinguish from Flux's HelmRelease CR in helm.toolkit.fluxcd.io)
@@ -111,7 +112,7 @@ func sourceForOwner(ownerKind, group string) string {
 	case "argoproj.io":
 		return "argocd"
 	}
-	if strings.HasSuffix(group, ".fluxcd.io") {
+	if strings.HasSuffix(group, ".fluxcd.io") || group == "fluxcd.controlplane.io" {
 		return "flux"
 	}
 	return "native"

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Link, useLocation } from 'react-router-dom'
 import { ExternalLink, Gauge, HelpCircle } from 'lucide-react'
 import { RightsizingScanLink } from '../rightsizing/RightsizingScanLink'
 import {
@@ -7,12 +8,15 @@ import {
 } from '@skyhook-io/k8s-ui/components/rightsizing/RightsizingEvidence'
 import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
 import { isClusterScopeWithheld } from '@skyhook-io/k8s-ui/types/cluster-scope'
+import type { Relationships } from '@skyhook-io/k8s-ui'
 import {
   usePrometheusRightsizing,
   usePrometheusStatus,
   useAutoPromConnect,
   type PrometheusRightsizing,
 } from '../../api/client'
+import { useVPARecommendation, type VPARecommendation } from '../../api/podVPA'
+import { refToSelectedResource, resourcePath, withCrossViewParams, type NavigateToResource } from '../../utils/navigation'
 import { Tooltip } from '../ui/Tooltip'
 import { metricsSourceLine } from '../settings/openobserveStatus'
 
@@ -25,8 +29,11 @@ export const RIGHTSIZING_METHODOLOGY =
 
 interface RightsizingProps {
   kind: string
+  group?: string
   namespace: string
   name: string
+  relationships?: Relationships | null
+  onNavigateToResource?: NavigateToResource
 }
 
 export function useRightsizingSource() {
@@ -36,11 +43,15 @@ export function useRightsizingSource() {
   return { connected: status?.connected === true, statusLoading, sourceName }
 }
 
-function useRightsizingEvidence({ kind, namespace, name }: RightsizingProps) {
+function useRightsizingEvidence({ kind, group, namespace, name, relationships }: RightsizingProps) {
   const source = useRightsizingSource()
-  const supported = RIGHTSIZING_KINDS.has(kind)
+  const supported = RIGHTSIZING_KINDS.has(kind) && (!group || group === 'apps')
   const query = usePrometheusRightsizing(kind, namespace, name, source.connected && supported)
-  return { ...source, supported, ...query }
+  const vpa = useVPARecommendation(
+    source.connected && supported ? { kind, group: 'apps', namespace, name } : undefined,
+    relationships,
+  )
+  return { ...source, supported, vpa, ...query }
 }
 
 export function RightsizingPanel(props: RightsizingProps) {
@@ -49,6 +60,7 @@ export function RightsizingPanel(props: RightsizingProps) {
   return (
     <RightsizingSection
       state={state}
+      onNavigateToResource={props.onNavigateToResource}
       action={
         <RightsizingScanLink className="text-xs font-medium text-accent-text hover:underline">
           Scan visible workloads
@@ -58,10 +70,11 @@ export function RightsizingPanel(props: RightsizingProps) {
   )
 }
 
-export function RightsizingSection({ state, action, note }: {
+export function RightsizingSection({ state, action, note, onNavigateToResource }: {
   state: RightsizingBodyState & { sourceName: string }
   action?: ReactNode
   note?: ReactNode
+  onNavigateToResource?: NavigateToResource
 }) {
   return (
     <section className="mx-auto w-full max-w-[1600px] rounded-lg border border-theme-border bg-theme-surface/50">
@@ -97,7 +110,7 @@ export function RightsizingSection({ state, action, note }: {
         </div>
       </header>
       <div className="p-4">
-        <RightsizingBody state={state} compact={false} />
+        <RightsizingBody state={state} compact={false} onNavigateToResource={onNavigateToResource} />
         {note}
       </div>
     </section>
@@ -145,7 +158,7 @@ export function RightsizingStrip(props: RightsizingProps) {
         </div>
         {!state.error && state.data && <RightsizingContext data={state.data} compact />}
       </header>
-      <RightsizingBody state={state} compact />
+      <RightsizingBody state={state} compact onNavigateToResource={props.onNavigateToResource} />
     </section>
   )
 }
@@ -153,14 +166,16 @@ export function RightsizingStrip(props: RightsizingProps) {
 type RightsizingBodyState = Pick<
   ReturnType<typeof useRightsizingEvidence>,
   'statusLoading' | 'connected' | 'isLoading' | 'error' | 'data'
->
+> & { vpa?: VPARecommendation }
 
 export function RightsizingBody({
   state,
   compact,
+  onNavigateToResource,
 }: {
   state: RightsizingBodyState
   compact: boolean
+  onNavigateToResource?: NavigateToResource
 }) {
   if (state.statusLoading) {
     return <EmptyState text="Checking Prometheus connection…" loading />
@@ -179,7 +194,36 @@ export function RightsizingBody({
   if (isClusterScopeWithheld(state.data.clusterScope)) {
     return <ClusterScopeNote scope={state.data.clusterScope} title="Recommendations withheld" />
   }
-  return <RightsizingEvidence data={state.data} compact={compact} />
+  const vpa = state.vpa && {
+    ...state.vpa,
+    label: <VPALink vpa={state.vpa.vpa} onNavigateToResource={onNavigateToResource} />,
+  }
+  return <RightsizingEvidence data={state.data} compact={compact} vpa={vpa} />
+}
+
+function VPALink({
+  vpa,
+  onNavigateToResource,
+}: {
+  vpa: VPARecommendation['vpa']
+  onNavigateToResource?: NavigateToResource
+}) {
+  const { search } = useLocation()
+  return (
+    <Link
+      to={withCrossViewParams(resourcePath(vpa), search)}
+      onClick={(e) => {
+        if (!onNavigateToResource || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+          return
+        }
+        e.preventDefault()
+        onNavigateToResource(refToSelectedResource(vpa))
+      }}
+      className="text-accent-text hover:underline"
+    >
+      {vpa.name}
+    </Link>
+  )
 }
 
 function RightsizingContext({

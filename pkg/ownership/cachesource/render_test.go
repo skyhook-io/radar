@@ -116,7 +116,7 @@ func apiObject(t testing.TB, o ownershiptest.Object) (runtime.Object, bool) {
 	switch o.Ref.GroupKind() {
 	case ownership.ArgoApplication:
 		renderApplication(u, o)
-	case ownership.FluxHelmRelease, ownership.FluxKustomization:
+	case ownership.FluxHelmRelease, ownership.FluxKustomization, ownership.FluxResourceSet:
 		renderFluxManager(u, o)
 	}
 	ownershiptest.ApplyDeclarations(u, o.Declares)

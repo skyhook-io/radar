@@ -320,6 +320,10 @@
       ]
     },
     {
+      "object": "ResourceSet.fluxcd.controlplane.io flux-system/tenants",
+      "subject": "denied"
+    },
+    {
       "object": "HelmRelease.helm.toolkit.fluxcd.io flux-system/chart",
       "subject": "denied"
     },
@@ -595,6 +599,15 @@
       "children": [
         "ConfigMap alpha/shared"
       ]
+    },
+    {
+      "object": "ResourceSet.fluxcd.controlplane.io flux-system/tenants",
+      "subject": "present",
+      "members": [
+        "Node n1",
+        "Widget.example.io alpha/w1"
+      ],
+      "membership": "recorded; 0 missing, 0 withheld, 0 unknown"
     },
     {
       "object": "HelmRelease.helm.toolkit.fluxcd.io flux-system/chart",

@@ -41,7 +41,6 @@ updates:
       prefix: "deps(actions):"
     cooldown:
       default-days: 7
-      semver-major-days: 14
     groups:
       actions-minor-patch:
         update-types:

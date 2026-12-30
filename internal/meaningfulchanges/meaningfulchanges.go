@@ -3,6 +3,7 @@ package meaningfulchanges
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -832,9 +833,20 @@ func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, ki
 	return append(events, owned...), saturated, nil
 }
 
+var podImagePath = regexp.MustCompile(`^spec\.(containers|initContainers)\[[a-z0-9-]+\]\.image$`)
+
 func ownedBuiltinChange(e timeline.TimelineEvent) bool {
 	if e.Owner == nil || isRBACKind(e.Kind) {
 		return false
+	}
+	// A controller normally replaces its Pods. A recorded in-place image
+	// edit on one Pod can differ from its controller template.
+	if e.Kind == "Pod" && e.APIVersion == "v1" && e.EventType == timeline.EventTypeUpdate && e.Diff != nil {
+		for _, field := range e.Diff.Fields {
+			if podImagePath.MatchString(field.Path) {
+				return true
+			}
+		}
 	}
 	expected, tracked := trackedKindGroups[e.Kind]
 	group, _, err := resourceid.ParseAPIVersion(e.APIVersion)
@@ -982,6 +994,7 @@ const maxConsumersPerEntry = 5
 type configConsumers struct {
 	referenced bool
 	names      []string
+	truncated  bool
 	// withheld holds the names the caller may not read; only their count
 	// leaves this package.
 	withheld []string
@@ -1005,6 +1018,7 @@ func annotateConfigConsumers(ctx context.Context, changes []issuesapi.RecentChan
 		}
 		entry := index[resourceKey(changes[i].Kind, changes[i].Namespace, changes[i].Name)]
 		changes[i].ConsumedBy = entry.names
+		changes[i].ConsumedByTruncated = entry.truncated
 		changes[i].ConsumedByWithheld = withheldCount(len(entry.withheld))
 	}
 	return index, pods
@@ -1109,6 +1123,7 @@ func configConsumerIndex(ctx context.Context, cache *k8s.ResourceCache, namespac
 		entry.names = slices.Compact(entry.names)
 		entry.withheld = withheldNames(entry.withheld, entry.names)
 		if len(entry.names) > maxConsumersPerEntry {
+			entry.truncated = true
 			entry.names = entry.names[:maxConsumersPerEntry]
 		}
 		index[key] = entry

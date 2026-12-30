@@ -69,6 +69,14 @@ export function canTriggerCronJob(writes: WorkloadWritePermissions | undefined):
   return writes?.createJobs !== false
 }
 
+export function canRerunJobs(
+  kind: BulkWorkloadKindInfo | null | undefined,
+  writes: WorkloadWritePermissions | undefined,
+  supported: boolean,
+): boolean {
+  return supported && kind?.name.toLowerCase() === 'jobs' && kind.group === 'batch' && writes?.createJobs === true
+}
+
 export function canSuspendCronJob(writes: WorkloadWritePermissions | undefined): boolean {
   return writes?.cronJobs !== false
 }
@@ -102,5 +110,6 @@ export function intersectWorkloadWrites(
     daemonSets: capabilities.every(c => c.workloadWrites?.daemonSets === true),
     statefulSets: capabilities.every(c => c.workloadWrites?.statefulSets === true),
     rollouts: capabilities.every(c => c.workloadWrites?.rollouts === true),
+    createJobs: capabilities.every(c => c.workloadWrites?.createJobs === true),
   }
 }

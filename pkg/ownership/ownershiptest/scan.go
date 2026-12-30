@@ -340,7 +340,7 @@ func compareGaps(a, b ownership.Gap) int {
 
 // managers are the kinds whose status lists their members, as the contract
 // names them.
-var managers = []resourceid.GroupKind{ownership.ArgoApplication, ownership.FluxHelmRelease, ownership.FluxKustomization}
+var managers = []resourceid.GroupKind{ownership.ArgoApplication, ownership.FluxResourceSet, ownership.FluxHelmRelease, ownership.FluxKustomization}
 
 func (s scanSession) Members(manager resourceid.Ref) ownership.MembersRead {
 	if !slices.Contains(managers, manager.GroupKind()) {

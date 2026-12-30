@@ -58,3 +58,37 @@ func TestMatchesTemplateImage(t *testing.T) {
 		}
 	}
 }
+
+func TestSatisfiesImage(t *testing.T) {
+	shaA := "@sha256:" + strings.Repeat("a", 64)
+	shaB := "@sha256:" + strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name, declared, expected string
+		want                     bool
+	}{
+		{"short form", "docker.io/library/nginx:1.25", "nginx:1.25", true},
+		{"other tag", "acme/web:v1", "acme/web:v2", false},
+		{"tag case matters", "acme/web:V2", "acme/web:v2", false},
+		{"registry port", "localhost:5000/web:v2", "localhost:5000/web:v2", true},
+		{"registry port without tag", "localhost:5000/web", "localhost:5000/web:latest", true},
+		{"declared digest ignored for a tag", "acme/web:v2" + shaA, "acme/web:v2", true},
+		{"declared digest only can't prove a tag", "acme/web" + shaA, "acme/web:v2", false},
+		{"declared digest only is not latest", "acme/web" + shaA, "acme/web", false},
+		{"digest with declared tag", "acme/web:v2" + shaA, "acme/web" + shaA, true},
+		{"digest with both tags", "acme/web:v2" + shaA, "acme/web:release" + shaA, true},
+		{"other digest", "acme/web:v2" + shaA, "acme/web:v2" + shaB, false},
+		{"digest in another repository", "mirror/web" + shaA, "acme/web" + shaA, false},
+		{"digest against a tag", "acme/web:v2", "acme/web:v2" + shaA, false},
+		{"empty declared", "", "acme/web:v2", false},
+		{"empty both", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SatisfiesImage(tc.declared, tc.expected); got != tc.want {
+				t.Fatalf("SatisfiesImage(%q, %q) = %v", tc.declared, tc.expected, got)
+			}
+		})
+	}
+	if !SameRepository("nginx:1", "docker.io/library/nginx"+shaA) || SameRepository("acme/web:v1", "acme/api:v1") {
+		t.Fatal("SameRepository")
+	}
+}

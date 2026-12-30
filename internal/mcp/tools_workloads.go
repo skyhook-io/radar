@@ -158,13 +158,32 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 			return nil, nil, restartFailure(k8score.ErrUnsupportedRestartKind)
 		}
 		warnings := schedulingBlockerWarnings(ctx, kind, input.Namespace, input.Name)
-		if _, err := k8s.RestartWorkloadWithClient(ctx, kind, input.Namespace, input.Name, dynClient); err != nil {
+		restart, err := k8s.RestartWorkloadWithClient(ctx, kind, input.Namespace, input.Name, dynClient)
+		if err != nil {
 			return nil, nil, restartFailure(err)
 		}
-		resp := map[string]any{
-			"next":    fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
-			"status":  "ok",
-			"message": fmt.Sprintf("Rolling restart initiated for %s %s/%s", kind, input.Namespace, input.Name),
+		target := fmt.Sprintf("%s %s/%s", k8s.CanonicalWorkloadKind(kind), input.Namespace, input.Name)
+		resp := map[string]any{}
+		if !restart.Changed {
+			resp["status"] = "unconfirmed"
+			resp["message"] = fmt.Sprintf("Kubernetes accepted the patch for %s but did not confirm a new restart marker.", target)
+			resp["next"] = "Use get_resource to check the Pod template's kubectl.kubernetes.io/restartedAt annotation. Check Pod creation times before retrying."
+			if kind == "rollouts" {
+				resp["next"] = "Use get_resource to check spec.restartAt. Check Pod creation times before retrying."
+			}
+		} else {
+			resp["status"] = "ok"
+			resp["message"] = fmt.Sprintf("Kubernetes stored the restart marker for %s.", target)
+			switch kind {
+			case "rollouts":
+				resp["next"] = fmt.Sprintf("Compare Pod creation times with spec.restartAt (%s) to verify replacement.", restart.RestartedAt)
+			case "statefulsets":
+				resp["next"] = "Use wait_for for RollingUpdate. A partition can leave Pods unchanged. OnDelete leaves existing Pods in place."
+			case "daemonsets":
+				resp["next"] = "Use wait_for for RollingUpdate. OnDelete leaves existing Pods in place."
+			default:
+				resp["next"] = fmt.Sprintf("wait_for Deployment %s in %s to follow the rollout", input.Name, input.Namespace)
+			}
 		}
 		if len(warnings) > 0 {
 			resp["warnings"] = warnings
