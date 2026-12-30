@@ -42,7 +42,7 @@ Every CNPG kind's full detail is `/cnpg/<plural>/<namespace|_>/<name>`, also the
 | Overview | What needs attention, and where to act | Notices and problems; **At a glance** (one line per health dimension, instances, the controller phase, standby cloning progress); **About**; every operator condition, folded |
 | Replication | Diagnose instances and assess a primary change | One card per instance (Pod readiness, node, role, timeline, streaming state, backlog, the HA slot kept for it), other slots, the Serving verdict, the HA configuration. Instance actions live here |
 | Storage | What occupies space, why, and resize | Volumes and usage, what holds WAL (archive queue, slot retention per standby), resize |
-| Performance | Connections, blocking and database health | **Sessions** (headroom, blocking tree, cancel/terminate), **Database health**, **History** charts |
+| Performance | Connections, blocking and database health | **Sessions** (headroom, blocking tree, cancel/terminate), **Database health**, **History** charts, **Rightsizing** |
 | Backups | Recovery evidence and backups | **Restore to a new cluster**, the archiving repair panel (below), recovery evidence, runs, schedules, destination, restore validation |
 | Activity, Logs | What happened | Events and changes; merged instance logs |
 | Configuration | What is declared, and what the instances report | **Connect**, **PostgreSQL parameters** (declared vs each instance's value), declaration cards naming their spec paths, **Certificates** |
@@ -93,6 +93,7 @@ Every value is something the cluster reports, labelled with where it came from. 
 | Connect | Service addresses and the database, owner and Secret resolved from the Cluster spec as CloudNativePG resolves them. The Secret is linked, **never read**; connection strings carry a `<password>` placeholder. Availability comes from ready `-rw` endpoints and instance roles; it is not a login check | "Not checked" with the reason or missing grant |
 | Checkpoints | Exporter `pg_stat_checkpointer` (PostgreSQL 17+) or `pg_stat_bgwriter` | "Unknown: the exporter reported neither" |
 | Instance CPU / memory | metrics-server usage of the postgres container, against its limit | "not measured: the metrics API is not available" |
+| Suggested requests | Seven days of the postgres container's CPU and memory in Prometheus, against `spec.resources.requests` ([Rightsizing](#rightsizing)) | No number, with the reason |
 | ScheduledBackup cron | Worded and previewed as the operator parses it (robfig/cron v1: six fields, seconds first), counted from `status.lastCheckTime`; when a due time has passed since then, the operator runs one backup as soon as it sees the schedule, and the UI says so. Times are in the operator's declared `TZ` when readable, otherwise a labelled UTC estimate | Verbatim only, without the capabilities read; a schedule no time satisfies reads "the operator would never run it" |
 
 **Barman-cloud destinations.** Every backup takes its destination from the **Cluster's** plugin entry: `barmanObjectName` selects the ObjectStore, `serverName` the archive server (default: the Cluster name). The plugin ignores those parameters on Backups and ScheduledBackups, so they never satisfy a missing Cluster destination, and **Back up now** refuses them (400). Backup-to-ObjectStore links and restore sources are therefore inferred from the current Cluster configuration, which may have changed since a run. Third-party plugin destinations are not modeled.
@@ -186,6 +187,22 @@ Certificate expiry is also an Issues-engine finding. A certificate you renew war
 **Intervals.** Selecting an interval opens Logs and Activity for it. Logs read each instance **from the start of the interval** — the pod log API has no upper bound, so a tail would return the lines nearest now — including the previous container run when the interval spans a restart.
 
 **Access.** `get clusters`; CNPG series need the Prometheus pod-metrics grant (`get pods` in the namespace), and the volume chart `list persistentvolumeclaims` plus the PVC chart grant. Without Prometheus the response is `source: "none"` with the reason.
+
+## Rightsizing
+
+`GET /api/cnpg/clusters/{ns}/{name}/rightsizing` backs **Performance › Rightsizing**. It answers in the shape of `/api/prometheus/rightsizing/{kind}/{ns}/{name}` and follows the same policy (`pkg/rightsizing`). It has its own route because the kind `Cluster` alone doesn't say CloudNativePG: Cluster API has one too.
+
+**What is sized.** The `postgres` container, whose requests are the Cluster's `spec.resources`. Sidecars that plugins inject are not sized, and Clusters are not in the fleet scan or MCP `get_rightsizing`.
+
+**shared_buffers.** CloudNativePG refuses a memory request below `spec.postgresql.parameters.shared_buffers`, unless huge pages cover it. A lower suggestion is withheld with the reason `below_shared_buffers`; it is not raised to the floor, because usage doesn't support that number either. A value without a unit is megabytes, as CloudNativePG reads it.
+
+**Incarnations.** A Cluster younger than seven days is sized only from samples taken after its creation plus the first rate window, so one recreated under the same name doesn't inherit its predecessor's usage.
+
+**Through Radar Hub.** On a metrics store without cluster labels, Hub's views accept only current Pods verified against their workload's template. A Cluster has no Pod template, so there Radar gives no figures.
+
+**Hibernated Clusters** are for review, like a workload scaled to zero.
+
+**Access.** `get clusters`, and the Prometheus pod-metrics grant (`get pods` in the namespace).
 
 ## Actions
 
@@ -296,6 +313,7 @@ All routes are registered in `internal/server/server.go`; the handler files and 
 | `GET /clusters/{ns}/{name}/storage`, `GET /disk` | Volumes, WAL facts and usage; the fleet's fullest volume | `get clusters`; claims, WAL and usage each with their own coverage | `cnpg_storage.go` |
 | `GET /clusters/{ns}/{name}/ha` | HA facts | `get clusters`; each sub-read gated on its own | `cnpg_cluster_ha.go` |
 | `GET /clusters/{ns}/{name}/history`, `GET /fleet-metrics` | Prometheus charts; fleet lag, WAL receivers, inactive slots, growth | `get clusters` (403); `get pods` for CNPG series | `cnpg_history.go` |
+| `GET /clusters/{ns}/{name}/rightsizing` | Suggested CPU and memory requests for the postgres container | `get clusters` and `get pods` (403) | `cnpg_rightsizing.go` |
 | `GET /clusters/{ns}/{name}/logs`, `.../logs/stream` | Merged instance logs, from Pods labelled `cnpg.io/cluster` **and** controlled by the Cluster's UID | `get clusters`, `list pods`, `get pods/log` | `cnpg_cluster_logs.go` |
 | `GET /clusters/{ns}/{name}/activity` | Timeline of the Cluster and its children | Kinds the caller cannot list are dropped | `cnpg_cluster_activity.go` |
 | `GET .../capabilities`, `POST .../actions/{action}` on clusters, scheduledbackups, poolers | Action verdicts; reviewed writes | Per action | `cnpg_actions.go`, `cnpg_pooler_actions.go` |

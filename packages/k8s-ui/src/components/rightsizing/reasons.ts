@@ -27,6 +27,8 @@ const reasonText: Record<string, string> = {
     'The evidence-based request would exceed the current limit; review the limit first.',
   requests_exceed_pod_limit:
     "Together with the other containers' requests and suggested increases, this request would take the pod above its pod-level limit (spec.resources), which Kubernetes rejects. Decide how to split the limit between containers, or raise the pod limit.",
+  below_shared_buffers:
+    'Usage alone would suggest less, but CloudNativePG refuses a memory request below shared_buffers. Lower shared_buffers first if the database can spare it.',
   scaled_to_zero: 'This workload currently has no replicas.',
   cpu_peak_unavailable: 'CPU peak usage is unavailable. Review bursts before lowering the request.',
   qos_unavailable: 'Radar could not verify the QoS class of the current pods.',

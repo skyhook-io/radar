@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { ExternalLink, Gauge, HelpCircle } from 'lucide-react'
 import { RightsizingScanLink } from '../rightsizing/RightsizingScanLink'
 import {
@@ -28,20 +29,40 @@ interface RightsizingProps {
   name: string
 }
 
-function useRightsizingEvidence({ kind, namespace, name }: RightsizingProps) {
+export function useRightsizingSource() {
   useAutoPromConnect()
   const { data: status, isLoading: statusLoading } = usePrometheusStatus()
-  const connected = status?.connected === true
-  const supported = RIGHTSIZING_KINDS.has(kind)
-  const query = usePrometheusRightsizing(kind, namespace, name, connected && supported)
   const sourceName = metricsSourceLine(status?.source) ? 'OpenObserve' : 'Prometheus'
-  return { connected, supported, statusLoading, sourceName, ...query }
+  return { connected: status?.connected === true, statusLoading, sourceName }
+}
+
+function useRightsizingEvidence({ kind, namespace, name }: RightsizingProps) {
+  const source = useRightsizingSource()
+  const supported = RIGHTSIZING_KINDS.has(kind)
+  const query = usePrometheusRightsizing(kind, namespace, name, source.connected && supported)
+  return { ...source, supported, ...query }
 }
 
 export function RightsizingPanel(props: RightsizingProps) {
   const state = useRightsizingEvidence(props)
   if (!state.supported) return null
+  return (
+    <RightsizingSection
+      state={state}
+      action={
+        <RightsizingScanLink className="text-xs font-medium text-accent-text hover:underline">
+          Scan visible workloads
+        </RightsizingScanLink>
+      }
+    />
+  )
+}
 
+export function RightsizingSection({ state, action, note }: {
+  state: RightsizingBodyState & { sourceName: string }
+  action?: ReactNode
+  note?: ReactNode
+}) {
   return (
     <section className="mx-auto w-full max-w-[1600px] rounded-lg border border-theme-border bg-theme-surface/50">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-theme-border px-4 py-3">
@@ -72,15 +93,12 @@ export function RightsizingPanel(props: RightsizingProps) {
         </div>
         <div className="flex items-center gap-3">
           {!state.error && state.data && <RightsizingContext data={state.data} />}
-          <RightsizingScanLink
-            className="text-xs font-medium text-accent-text hover:underline"
-          >
-            Scan visible workloads
-          </RightsizingScanLink>
+          {action}
         </div>
       </header>
       <div className="p-4">
         <RightsizingBody state={state} compact={false} />
+        {note}
       </div>
     </section>
   )

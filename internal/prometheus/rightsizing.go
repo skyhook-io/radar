@@ -177,6 +177,10 @@ func (client *Client) RightsizingForWorkload(ctx context.Context, kind, namespac
 	if err != nil {
 		return RightsizingResponse{}, err
 	}
+	return client.rightsizeLoaded(ctx, kind, namespace, name, workload)
+}
+
+func (client *Client) rightsizeLoaded(ctx context.Context, kind, namespace, name string, workload rightsizingWorkload) (RightsizingResponse, error) {
 	if len(workload.containers) == 0 {
 		return RightsizingResponse{
 			Kind: kind, Namespace: namespace, Name: name,
@@ -330,6 +334,11 @@ type rightsizingWorkload struct {
 	// empty because nothing answered — not because the workload has no pods.
 	liveInventoryUnavailable bool
 	managedBy                *WorkloadManager
+	// sharedBuffers is the least memory a CloudNativePG Cluster may request.
+	sharedBuffers *resource.Quantity
+	// measuredSince, when set, leaves out samples of an earlier workload with
+	// the same name.
+	measuredSince time.Time
 }
 
 // warmingRetryBudget bounds how long a rightsizing read waits for an informer
@@ -449,19 +458,24 @@ func loadRightsizingWorkload(ctx context.Context, cache *k8s.ResourceCache, kind
 		workload.liveInventoryUnavailable = true
 		return workload, nil
 	}
-	collectPodIdentities := cloud.IsAuthenticatedTunnelRequest(ctx)
-	windowEnd := time.Now()
-	for _, pod := range pods {
-		workload.qos.Observe(pod.Status.QOSClass)
-		workload.podNames = append(workload.podNames, pod.Name)
-		if collectPodIdentities {
+	if cloud.IsAuthenticatedTunnelRequest(ctx) {
+		for _, pod := range pods {
 			workload.observeSizingPodIdentity(ctx, cache, pod)
 		}
-		workload.observePodResize(pod)
-		workload.observePodTerminations(pod, windowEnd)
 	}
-	sort.Strings(workload.podNames)
+	workload.observePods(pods)
 	return workload, nil
+}
+
+func (w *rightsizingWorkload) observePods(pods []*corev1.Pod) {
+	windowEnd := time.Now()
+	for _, pod := range pods {
+		w.qos.Observe(pod.Status.QOSClass)
+		w.podNames = append(w.podNames, pod.Name)
+		w.observePodResize(pod)
+		w.observePodTerminations(pod, windowEnd)
+	}
+	sort.Strings(w.podNames)
 }
 
 func (w *rightsizingWorkload) observePodTerminations(pod *corev1.Pod, windowEnd time.Time) {
@@ -636,7 +650,7 @@ func computeRightsizing(ctx context.Context, client rightsizingQuerier, kind, na
 		}
 	}
 	client = strictRightsizingQuerier{client}
-	selection, coverage, ownerErr := workloadSelection(ctx, client, kind, namespace, name, workload.podNames, scope)
+	selection, coverage, ownerErr := workloadSelection(ctx, client, kind, namespace, name, workload.podNames, scope, workload.measuredSince)
 	if isIncompleteAnswer(ownerErr) {
 		// Ownership answered in part may have left out Pods the workload
 		// ran this week; the current Pods alone would size it from some of
@@ -661,6 +675,9 @@ func computeRightsizing(ctx context.Context, client rightsizingQuerier, kind, na
 			row := buildRightsizingRow(container, resourceName, expected, coverage, workload, results)
 			resp.Rows = append(resp.Rows, row)
 		}
+	}
+	if workload.sharedBuffers != nil {
+		rightsizing.WithholdBelowSharedBuffers(resp.Rows, *workload.sharedBuffers)
 	}
 	rightsizing.Finalize(resp.Rows, workload.podSpec, workload.qos, workload.scaledToZero)
 	if workload.podResizeInfeasible {
@@ -757,14 +774,18 @@ type metricSelection struct {
 
 // workloadSelection selects the workload's Pods by retained ownership, else
 // by its current Pods. The error is the ownership probe's, when it failed.
-func workloadSelection(ctx context.Context, client rightsizingQuerier, kind, namespace, name string, podNames []string, scope ViewScope) (metricSelection, OwnerCoverage, error) {
+func workloadSelection(ctx context.Context, client rightsizingQuerier, kind, namespace, name string, podNames []string, scope ViewScope, since time.Time) (metricSelection, OwnerCoverage, error) {
+	cutoff := ""
+	if !since.IsZero() {
+		cutoff = fmt.Sprintf(` and on () (vector(time()) >= %d)`, since.Unix())
+	}
 	owner := ownerSelection(kind, namespace, name, scope)
 	var probeErr error
 	if owner != "" {
-		probe := fmt.Sprintf(`sum(count_over_time((%s)[7d:5m]))`, owner)
+		probe := fmt.Sprintf(`sum(count_over_time((%s%s)[7d:5m]))`, owner, cutoff)
 		result, err := client.Query(ctx, probe)
 		if err == nil && firstValue(result) != nil && *firstValue(result) > 0 {
-			return metricSelection{join: fmt.Sprintf(`* on (namespace,pod) group_left() (%s)`, owner), scope: scope}, OwnerCoverageKSMHistory, nil
+			return metricSelection{join: fmt.Sprintf(`* on (namespace,pod) group_left() (%s)%s`, owner, cutoff), scope: scope}, OwnerCoverageKSMHistory, nil
 		}
 		probeErr = err
 	}
@@ -775,7 +796,7 @@ func workloadSelection(ctx context.Context, client rightsizingQuerier, kind, nam
 	for _, podName := range podNames {
 		escaped = append(escaped, prom.EscapeRegexMeta(prom.SanitizeLabelValue(podName)))
 	}
-	return metricSelection{podPattern: fmt.Sprintf("^(%s)$", strings.Join(escaped, "|")), scope: scope}, OwnerCoverageCurrentPods, probeErr
+	return metricSelection{join: cutoff, podPattern: fmt.Sprintf("^(%s)$", strings.Join(escaped, "|")), scope: scope}, OwnerCoverageCurrentPods, probeErr
 }
 
 func ownerSelection(kind, namespace, name string, scope ViewScope) string {

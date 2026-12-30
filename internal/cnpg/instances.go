@@ -52,6 +52,11 @@ func clusterInstancePods(cache *k8s.ResourceCache, cluster *unstructured.Unstruc
 	return pods, nil
 }
 
+// InstancePods is clusterInstancePods for the host's other per-Cluster reads.
+func InstancePods(cache *k8s.ResourceCache, cluster *unstructured.Unstructured) ([]*corev1.Pod, error) {
+	return clusterInstancePods(cache, cluster)
+}
+
 func instanceRole(p *corev1.Pod) string { return cnpg.InstanceRole(p) }
 
 const Group = cnpg.Group
