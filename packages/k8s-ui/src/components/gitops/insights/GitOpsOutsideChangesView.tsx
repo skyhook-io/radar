@@ -25,6 +25,8 @@ export function outsideOutcomeText(code: GitOpsOutsideOutcome): string {
       return 'This object is excluded from drift detection; a Helm upgrade or rollback resets this field if the chart sets it'
     case 'opted-out':
       return 'This object opts out of Flux reconciliation'
+    case 'unconfirmed':
+      return "Flux may overwrite this on its next run: this object's IfNotPresent annotation protects it only if the source sets it, which Radar can't confirm"
     case 'suspended':
       return 'Flux is suspended and changes nothing until it resumes'
   }
@@ -171,7 +173,10 @@ function outsideCoverageNotes(data: GitOpsOutsideChanges): string[] {
   const c = data.coverage
   const notes: string[] = []
   if (c.truncated) notes.push(`Radar stopped after ${c.listed} objects or its time limit; the list is incomplete.`)
-  if (c.denied?.length) notes.push(`You can't list ${c.denied.map((d) => `${d.resource} in ${d.namespace}`).join(', ')}.`)
+  const byRadar = c.denied?.filter((d) => d.by === 'radar') ?? []
+  const byUser = c.denied?.filter((d) => d.by !== 'radar') ?? []
+  if (byUser.length) notes.push(`You can't list ${byUser.map((d) => `${d.resource} in ${d.namespace}`).join(', ')}.`)
+  if (byRadar.length) notes.push(`Radar's Kubernetes identity can't list ${byRadar.map((d) => `${d.resource} in ${d.namespace}`).join(', ')}.`)
   if (c.failed?.length) notes.push(`Radar couldn't list ${c.failed.map((d) => `${d.resource} in ${d.namespace}`).join(', ')}.`)
   if (c.remote) notes.push("This root applies to another cluster, whose objects Radar doesn't read.")
   if (c.noInventory) notes.push("Radar can't read an inventory in this Kustomization's status, so it can't tell which objects it applies; Flux records one once an apply succeeds.")

@@ -53,6 +53,23 @@ describe('GitOpsOutsideChangesView', () => {
     expect(html).toContain("Radar couldn&#x27;t read this object&#x27;s Flux policy.")
   })
 
+  it('does not call a live IfNotPresent annotation an opt-out', () => {
+    const change: GitOpsOutsideChange = { manager: 'kubectl-set', tool: 'kubectl set', operation: 'Update', paths: ['spec.replicas'], morePaths: 0, outcome: 'unconfirmed', harmless: false }
+    const objects = [{ ref: { group: 'apps', kind: 'Deployment', namespace: 'prod', name: 'api' }, changes: [change] }]
+    const html = render({ count: 1, objects })
+    expect(html).toContain('Flux may overwrite this on its next run')
+    expect(html).not.toContain('opts out')
+    expect(outsideChangesCounts({ ...base, count: 1, objects }).attention).toBe(1)
+  })
+
+  it('names whose access each denial is', () => {
+    const html = render({ coverage: { listed: 0, denied: [{ resource: 'deployments', namespace: 'prod', by: 'user' }, { resource: 'services', namespace: 'prod', by: 'radar' }] } })
+    expect(html).toContain('You can&#x27;t list deployments in prod.')
+    expect(html).toContain('Radar&#x27;s Kubernetes identity can&#x27;t list services in prod.')
+    const radarOnly = render({ coverage: { listed: 0, denied: [{ resource: 'services', namespace: 'prod', by: 'radar' }] } })
+    expect(radarOnly).not.toContain('You can&#x27;t list')
+  })
+
   it('lists drift Flux reported', () => {
     const html = render({ driftEvents: [{ type: 'Warning', reason: 'DriftDetected', message: 'Deployment/prod/api drifted', lastTimestamp: '2026-11-09T10:00:00Z' }] })
     expect(html).toContain('Flux reported drift')
