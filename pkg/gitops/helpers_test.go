@@ -201,3 +201,15 @@ func TestToolForDecidesByAPIGroup(t *testing.T) {
 		}
 	}
 }
+
+// Flux Operator pauses a ResourceSet by annotation, in any letter case.
+func TestControllerSyncPolicyOfAResourceSet(t *testing.T) {
+	for value, suspended := range map[string]bool{"": false, "enabled": false, "disabled": true, "Disabled": true} {
+		set := &unstructured.Unstructured{Object: map[string]any{}}
+		set.SetAnnotations(map[string]string{"fluxcd.controlplane.io/reconcile": value})
+		p, ok := ControllerSyncPolicy("fluxcd.controlplane.io", "ResourceSet", set)
+		if !ok || *p.Suspended != suspended || *p.Auto == suspended || *p.SelfHeal == suspended || !*p.Prune {
+			t.Errorf("reconcile=%q: policy %+v, known %v", value, p, ok)
+		}
+	}
+}

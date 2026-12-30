@@ -1317,7 +1317,12 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 	var jobSets jobSetRoots
 	nodes, warnings, jobSets = b.addJobSetNodes(nodes, warnings, opts)
 
-	// 1i-b. Add Cluster API (CAPI) nodes and edges
+	// 1i-b. Add Strimzi nodes. Pods and Services attach in their own passes.
+	var strimzi strimziGraph
+	nodes, edges, warnings, strimzi = b.addStrimziNodes(nodes, edges, warnings, opts)
+	edges = append(edges, strimzi.deploymentEdges(deployments, deploymentIDs)...)
+
+	// 1i-c. Add Cluster API (CAPI) nodes and edges
 	capiClusterIDs := make(map[string]string) // ns/name -> clusterID
 	var cachedCAPIClusters []*unstructured.Unstructured
 
@@ -3287,7 +3292,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 			if !opts.MatchesNamespaceFilter(pod.Namespace) {
 				continue
 			}
-			workloadID := b.resolvePodWorkloadID(pod, existingNodeIDs, replicaSetToDeployment, replicaSetToRollout, jobIDs, jobIncarnation, workflowIDs)
+			workloadID := b.resolvePodWorkloadID(pod, existingNodeIDs, replicaSetToDeployment, replicaSetToRollout, jobIDs, jobIncarnation, workflowIDs, strimzi.podSets)
 			if workloadID == "" {
 				addPodHealth(orphanByNS, pod.Namespace, pod)
 				orphanRestarts[pod.Namespace] += ComputePodRestarts(pod)
@@ -3325,7 +3330,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 					nodes = append(nodes, podNode)
 
 					// Connect to owner (resources view specific)
-					edges = append(edges, b.createPodOwnerEdges(pod, podID, opts, replicaSetIDs, replicaSetToDeployment, replicaSetToRollout, standaloneReplicaSets, rolloutTrafficByID, jobIDs, jobToCronJob, jobToScaledJob, jobIncarnation, workflowIDs, workflowToCronWorkflow)...)
+					edges = append(edges, b.createPodOwnerEdges(pod, podID, opts, replicaSetIDs, replicaSetToDeployment, replicaSetToRollout, standaloneReplicaSets, rolloutTrafficByID, jobIDs, jobToCronJob, jobToScaledJob, jobIncarnation, workflowIDs, workflowToCronWorkflow, strimzi.podSets)...)
 				}
 			} else {
 				// Large group - create PodGroup
@@ -3379,7 +3384,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				// below and pod_grouping.go's "ownerKey" on each pod.
 				ownerKeyToSourceIDs := map[string][]string{}
 				for ownerKey, p := range ownerReps {
-					for _, e := range b.createPodOwnerEdges(p, podGroupID, opts, replicaSetIDs, replicaSetToDeployment, replicaSetToRollout, standaloneReplicaSets, rolloutTrafficByID, jobIDs, jobToCronJob, jobToScaledJob, jobIncarnation, workflowIDs, workflowToCronWorkflow) {
+					for _, e := range b.createPodOwnerEdges(p, podGroupID, opts, replicaSetIDs, replicaSetToDeployment, replicaSetToRollout, standaloneReplicaSets, rolloutTrafficByID, jobIDs, jobToCronJob, jobToScaledJob, jobIncarnation, workflowIDs, workflowToCronWorkflow, strimzi.podSets) {
 						ownerKeyToSourceIDs[ownerKey] = append(ownerKeyToSourceIDs[ownerKey], e.Source)
 						if !seenEdgeID[e.ID] {
 							seenEdgeID[e.ID] = true
@@ -3576,6 +3581,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				}
 			}
 		}
+		edges = append(edges, strimzi.serviceEdges(svcID, svc)...)
 		// Check Jobs
 		for _, job := range activeJobsByNS[svc.Namespace] {
 			b.serviceJobComparisons++
@@ -4949,7 +4955,9 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 	// Only includes CRDs already being watched and with owner refs to existing nodes
 	if opts.IncludeGenericCRDs {
 		var issuance []declaredDependency
-		nodes, edges, issuance = b.enrollGenericCRDNodes(nodes, edges, opts, jobSets.uids())
+		ownerUIDs := jobSets.uids()
+		maps.Copy(ownerUIDs, strimzi.uids)
+		nodes, edges, issuance = b.enrollGenericCRDNodes(nodes, edges, opts, ownerUIDs)
 		var issuerWarnings []string
 		nodes, edges, issuerWarnings = addObservedDependencyEdges(nodes, edges, issuance, b.dynamic, opts)
 		warnings = append(warnings, issuerWarnings...)
@@ -5104,6 +5112,7 @@ func (b *Builder) resolvePodWorkloadID(
 	jobIDs map[string]string,
 	jobs jobIncarnations,
 	workflowIDs map[string]string,
+	strimziPodSets map[types.UID]string,
 ) string {
 	if workflowName := pod.Labels["workflows.argoproj.io/workflow"]; workflowName != "" {
 		if workflowID, ok := workflowIDs[pod.Namespace+"/"+workflowName]; ok {
@@ -5157,6 +5166,8 @@ func (b *Builder) resolvePodWorkloadID(
 				return jobID
 			}
 			return ""
+		case string(KindStrimziPodSet):
+			return strimziPodSets[ownerRef.UID]
 		}
 	}
 	return ""
@@ -5224,6 +5235,7 @@ func (b *Builder) createPodOwnerEdges(
 	jobs jobIncarnations,
 	workflowIDs map[string]string,
 	workflowToCronWorkflow map[string]string,
+	strimziPodSets map[types.UID]string,
 ) []Edge {
 	var edges []Edge
 	if workflowName := pod.Labels["workflows.argoproj.io/workflow"]; workflowName != "" {
@@ -5337,6 +5349,15 @@ func (b *Builder) createPodOwnerEdges(
 				Target: targetID,
 				Type:   EdgeManages,
 			})
+		case string(KindStrimziPodSet):
+			if ownerID := strimziPodSets[ownerRef.UID]; ownerID != "" {
+				edges = append(edges, Edge{
+					ID:     fmt.Sprintf("%s-to-%s", ownerID, targetID),
+					Source: ownerID,
+					Target: targetID,
+					Type:   EdgeManages,
+				})
+			}
 		case "StatefulSet":
 			ownerID := fmt.Sprintf("statefulset/%s/%s", pod.Namespace, ownerRef.Name)
 			edges = append(edges, Edge{

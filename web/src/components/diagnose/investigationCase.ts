@@ -451,7 +451,7 @@ function observationIdentities(
           );
     const seen = new Set<string>();
     for (const row of rows) {
-      const key = `${row.kind}/${row.namespace ?? ""}/${row.name}`;
+      const key = `${row.group ?? ""}/${row.kind}/${row.namespace ?? ""}/${row.name}`;
       if (seen.has(key)) continue;
       seen.add(key);
       identities.push({

@@ -398,6 +398,14 @@ func TestManagedByFromOwner(t *testing.T) {
 			want:      &ManagedByRef{Kind: "HelmRelease", Source: "flux", Name: "prod-apps", Namespace: "flux-system"},
 		},
 		{
+			name:      "flux_operator_resourceset",
+			kind:      "ResourceSet",
+			group:     "fluxcd.controlplane.io",
+			namespace: "flux-system",
+			ownerName: "tenants",
+			want:      &ManagedByRef{Kind: "ResourceSet", Source: "flux", Name: "tenants", Namespace: "flux-system"},
+		},
+		{
 			name:      "flux_gitrepository",
 			kind:      "GitRepository",
 			group:     "source.toolkit.fluxcd.io",

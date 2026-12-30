@@ -8,6 +8,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 // PodGroup represents a collection of pods grouped by app label or owner
@@ -101,6 +103,12 @@ func determineGroupKey(pod *corev1.Pod) (key, kind, name string) {
 	}
 	if jobName := pod.Labels["job-name"]; jobName != "" {
 		return fmt.Sprintf("%s/Job/%s", pod.Namespace, jobName), "Job", jobName
+	}
+
+	// Strimzi puts the same app label on every broker and controller Pod in
+	// the namespace, whichever Kafka or pool they belong to.
+	if ref := metav1.GetControllerOf(pod); ref != nil && ref.Kind == string(KindStrimziPodSet) && resourceid.GroupFromAPIVersion(ref.APIVersion) == strimziCoreGroup {
+		return fmt.Sprintf("%s/%s/%s/%s", pod.Namespace, ref.Kind, ref.Name, ref.UID), ref.Kind, ref.Name
 	}
 
 	// First try app labels (groups all pods of the same app together)

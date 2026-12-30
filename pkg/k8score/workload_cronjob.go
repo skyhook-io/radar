@@ -161,7 +161,7 @@ func BuildCronJobJob(cronJob *unstructured.Unstructured, namespace, cronJobName,
 	if jobName != "" {
 		job.SetName(jobName)
 	} else {
-		job.SetGenerateName(manualJobGenerateName(cronJobName, indexRoom))
+		job.SetGenerateName(jobGenerateName(cronJobName, "-manual-", indexRoom))
 	}
 
 	if jobSpec != nil {

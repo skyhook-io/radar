@@ -186,6 +186,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 // raised from inside an open dialog stays visible. Tooltips stay above toasts.
 const TOAST_Z_INDEX = 200
 
+/** Set on the root element by a bar floating at the bottom edge. */
+export const TOAST_BOTTOM_INSET_VAR = '--toast-bottom-inset'
+
 function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string, shown: number) => void }) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [hovered, setHovered] = useState(false)
@@ -219,7 +222,7 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string,
       }
     : {
         position: 'fixed',
-        bottom: 16,
+        bottom: `var(${TOAST_BOTTOM_INSET_VAR}, 16px)`,
         right: 16,
         zIndex: TOAST_Z_INDEX,
       }
@@ -302,7 +305,7 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string,
               tabIndex={toast.rawDetail ? 0 : undefined}
               className={clsx(
                 'mt-1 whitespace-pre-line text-xs [overflow-wrap:anywhere]',
-                toast.rawDetail && 'max-h-[min(8rem,25dvh)] overflow-y-auto',
+                'overflow-y-auto', toast.rawDetail ? 'max-h-[min(8rem,25dvh)]' : 'max-h-[40dvh]',
                 isError ? 'text-red-300/80' : isSuccess ? 'text-emerald-300/80' : 'text-theme-text-secondary',
               )}
             >

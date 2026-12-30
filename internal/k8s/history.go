@@ -613,6 +613,27 @@ func diffPod(oldObj, newObj any) ([]FieldChange, []string) {
 	var changes []FieldChange
 	var summary []string
 
+	// Kubernetes allows editing images in place but fixes the names and
+	// order of a Pod's containers. A replacement is a different Pod.
+	if oldPod.UID != "" && oldPod.UID == newPod.UID {
+		images := func(path string, before, after []corev1.Container) {
+			for i := range before {
+				if i >= len(after) || before[i].Name != after[i].Name || before[i].Image == after[i].Image {
+					continue
+				}
+				name := after[i].Name
+				changes = append(changes, FieldChange{
+					Path:     path + "[" + name + "].image",
+					OldValue: before[i].Image,
+					NewValue: after[i].Image,
+				})
+				summary = append(summary, "image changed ("+name+")")
+			}
+		}
+		images("spec.containers", oldPod.Spec.Containers, newPod.Spec.Containers)
+		images("spec.initContainers", oldPod.Spec.InitContainers, newPod.Spec.InitContainers)
+	}
+
 	// A label edit changes which Services and NetworkPolicies select the pod.
 	if !equalStringMaps(oldPod.Labels, newPod.Labels) {
 		changes = append(changes, FieldChange{

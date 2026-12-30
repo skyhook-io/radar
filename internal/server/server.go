@@ -939,6 +939,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/trigger", resourceactions.ActionCronJobTrigger, s.bindWrite(s.handleTriggerCronJob))
 			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/suspend", resourceactions.ActionCronJobSuspend, s.bindWrite(s.handleSuspendCronJob))
 			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/resume", resourceactions.ActionCronJobResume, s.bindWrite(s.handleResumeCronJob))
+			s.bindAction(r, http.MethodPost, "/jobs/{namespace}/{name}/rerun", resourceactions.ActionJobRerun, s.bindWrite(s.handleRerunJob))
 
 			s.bindAction(r, http.MethodPost, "/workflows/{namespace}/{name}/stop", resourceactions.ActionWorkflowStop, s.bindWrite(s.handleWorkflowStop))
 			s.bindAction(r, http.MethodPost, "/workflowtemplates/{namespace}/{name}/submit", resourceactions.ActionWorkflowTemplateSubmit, s.bindWrite(s.handleWorkflowTemplateSubmit))
@@ -1782,6 +1783,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		RuntimeAdvisoryProgress:      true,
 		VulnerabilityIntel:           true,
 		CronJobTriggerJobName:        true,
+		JobRerun:                     true,
 		WorkflowStop:                 true,
 		AgentSandboxWorkspace:        true,
 		WorkflowTemplateSubmit:       true,

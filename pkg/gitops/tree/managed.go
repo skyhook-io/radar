@@ -26,29 +26,20 @@ const (
 )
 
 // ArgoTrackingMatches reports whether the given resource carries an Argo CD
-// tracking identifier whose application name matches `app`.
+// tracking identifier for `app`, the Application's instance name: `<name>`, or
+// `<namespace>_<name>` for an Application outside Argo CD's own namespace.
 //
-// Returns true when EITHER:
-//   - annotation `argocd.argoproj.io/tracking-id` starts with `<app>:`
-//     (modern Argo). The colon anchor matters — without it `web` would
-//     accidentally claim `web-staging`'s resources.
-//   - label `app.kubernetes.io/instance == <app>` (legacy / operator
-//     opt-in).
+// A tracking annotation decides on its own: the label is also Helm's
+// release-name label, so a chart can set it to a name another Application has.
+// The colon anchor keeps `web` from claiming `web-staging`'s resources.
 func ArgoTrackingMatches(obj *unstructured.Unstructured, app string) bool {
 	if obj == nil || app == "" {
 		return false
 	}
-	if ann := obj.GetAnnotations(); ann != nil {
-		if tid, ok := ann[ArgoTrackingAnnotation]; ok && strings.HasPrefix(tid, app+":") {
-			return true
-		}
+	if tid := obj.GetAnnotations()[ArgoTrackingAnnotation]; tid != "" {
+		return strings.HasPrefix(tid, app+":")
 	}
-	if lbl := obj.GetLabels(); lbl != nil {
-		if v, ok := lbl[ArgoInstanceLabel]; ok && v == app {
-			return true
-		}
-	}
-	return false
+	return obj.GetLabels()[ArgoInstanceLabel] == app
 }
 
 // BuildManagedTree assembles a `ResourceTree` from a flat list of resources

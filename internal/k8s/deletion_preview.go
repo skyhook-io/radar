@@ -8,6 +8,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/ownership"
@@ -18,6 +19,12 @@ import (
 // DeletionPreview shares the caller-scoped deletion projection between REST
 // and MCP. It refuses an answer across cache replacement or discovery startup.
 func DeletionPreview(ctx context.Context, obj *unstructured.Unstructured, operation context.Context, access func(*ownership.Catalog) ownership.Access) *topology.CascadeDeletePreview {
+	return DeletionPreviewWithPropagation(ctx, obj, "", operation, access)
+}
+
+// DeletionPreviewWithPropagation projects deletion with an explicit requested
+// propagation policy (for example MCP's foreground or orphan preview).
+func DeletionPreviewWithPropagation(ctx context.Context, obj *unstructured.Unstructured, propagation metav1.DeletionPropagation, operation context.Context, access func(*ownership.Catalog) ownership.Access) *topology.CascadeDeletePreview {
 	p := &topology.CascadeDeletePreview{Root: topology.ResourceRef{Group: obj.GroupVersionKind().Group, Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName()}, Dependents: []topology.ResourceRef{}, UnavailableReason: string(readreason.ClusterConnecting)}
 	if operation.Err() != nil {
 		p.UnavailableReason = string(readreason.ConnectionChanged)
@@ -33,7 +40,7 @@ func DeletionPreview(ctx context.Context, obj *unstructured.Unstructured, operat
 		}
 		return p
 	}
-	result := topology.PreviewDeletion(ctx, ownership.NewView(s, access(s.Catalog())), obj)
+	result := topology.PreviewDeletionWithPropagation(ctx, ownership.NewView(s, access(s.Catalog())), obj, propagation)
 	if s.ValidateCaches() != nil || operation.Err() != nil {
 		p.UnavailableReason = string(readreason.ConnectionChanged)
 		return p

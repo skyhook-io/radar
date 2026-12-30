@@ -37,6 +37,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
     params: [
       { arg: 'kind', desc: 'pods (default), workloads, or nodes' },
       { arg: 'namespace', desc: 'filter pods/workloads to a namespace' },
+      { arg: 'workload', desc: 'compare replicas of one controller, e.g. Deployment/checkout (pods only, requires namespace)' },
       { arg: 'sort', desc: 'cpu (default) or memory; for nodes also cpu_requested, memory_requested, cpu_limits, memory_limits' },
       { arg: 'limit', desc: 'max rows (default 20, max 100)' },
     ],
@@ -392,7 +393,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   {
     name: 'manage_workload',
     write: true,
-    desc: 'Operate on a workload: restart triggers a rolling restart, scale changes the replica count, rollback reverts to a previous revision, pause holds a Deployment\'s rollouts until resume releases them. Roll back a native Helm release\'s workload as the Helm release, not the workload alone. Rollout rollback re-runs every canary step — pair it with manage_rollout promote-full, or abort instead.',
+    desc: 'Operate on a workload: restart requests Pod replacement, scale changes the replica count, rollback reverts to a previous revision, pause holds a Deployment\'s rollouts until resume releases them. Roll back a native Helm release\'s workload as the Helm release, not the workload alone. Rollout rollback re-runs every canary step — pair it with manage_rollout promote-full, or abort instead.',
     params: [
       { arg: 'action', required: true, desc: 'restart, scale, rollback, pause, or resume (pause and resume are Deployment only)' },
       { arg: 'kind', required: true, desc: 'deployment, statefulset, daemonset, or rollout' },
@@ -515,6 +516,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'namespace', desc: 'namespace for namespaced kinds' },
       { arg: 'group', desc: 'API group when the kind is ambiguous' },
       { arg: 'condition', desc: 'rollout, complete, ready, deleted, Type[=Status], or jsonpath={.status.path}=value; defaults by kind' },
+      { arg: 'image', desc: 'rollout by name only: the image (repo:tag or repo@digest) the pod template must name before the rollout can be met' },
       { arg: 'timeout_seconds', desc: '1-45 seconds (default 45); larger values wait 45' },
     ],
   },

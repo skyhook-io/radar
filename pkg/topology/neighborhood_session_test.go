@@ -192,3 +192,32 @@ func membersFollowTheReadManager(t *testing.T, hops int, dep, svc runtime.Object
 		t.Error("a member the manager listed only after the walk read it was drawn")
 	}
 }
+
+// From one tenant's object a ResourceSet is a neighbor, and the other tenants'
+// objects it applied aren't; from the ResourceSet they all are.
+func TestWalkNeighborhoodFollowsAResourceSetOnlyFromItself(t *testing.T) {
+	deployment := func(ns string) runtime.Object {
+		return projectionObject(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns, UID: types.UID(ns)}}, "apps", "Deployment")
+	}
+	a, b := deployment("tenant-a"), deployment("tenant-b")
+	set := projectionCR("fluxcd.controlplane.io", "ResourceSet", "flux-system", "tenants", map[string]any{"status": map[string]any{"inventory": map[string]any{"entries": []any{
+		map[string]any{"id": "tenant-a_web_apps_Deployment", "v": "v1"}, map[string]any{"id": "tenant-b_web_apps_Deployment", "v": "v1"},
+	}}}})
+	set.SetUID("tenants")
+	for _, tc := range []struct {
+		name string
+		root resourceid.Ref
+		want int
+	}{{"from a tenant's object", projectionRef(a), 2}, {"from the ResourceSet", projectionRef(set), 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &inventorySession{projectionSession: newRecordingProjectionSession(t, a, b, set), liveInventory: map[resourceid.Ref]*unstructured.Unstructured{projectionRef(set): set}}
+			sub, err := WalkNeighborhood(context.Background(), s, refOf(tc.root), NeighborhoodOptions{Hops: 2}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(sub.Nodes) != tc.want || len(sub.Edges) != tc.want-1 {
+				t.Fatalf("nodes %+v edges %+v, want %d nodes", sub.Nodes, sub.Edges, tc.want)
+			}
+		})
+	}
+}
