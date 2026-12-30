@@ -88,3 +88,39 @@ it('keeps each Job reason and scheduler disclosure inside its own block', () => 
     expect(blocks[i].textContent).not.toContain(jobs[1 - i].name)
   }
 })
+
+it('omits the raw status.certificates.expirations path from inline certificate rows and exposes it via focusable tooltip', () => {
+  const ha: CNPGClusterHA = {
+    ...noInstances,
+    certificates: [{ secret: 'pg-server', raw: '2026-12-31T00:00:00Z', expiresAt: '2026-12-31T00:00:00Z', renewal: 'operator' }],
+  }
+  const html = renderToStaticMarkup(<CNPGClusterHASection ha={ha} />)
+  expect(html).toContain('pg-server')
+  expect(html).toContain('tabindex="0"')
+  expect(html).toContain('aria-description="From Cluster status.certificates.expirations"')
+  const host = document.createElement('div')
+  host.innerHTML = html
+  expect(host.textContent).not.toContain('status.certificates.expirations')
+})
+
+it('renders a focusable non-button info cue when disruption budget detail is present', () => {
+  const withDetail: CNPGClusterHA = {
+    ...noInstances,
+    pdbs: {
+      state: 'ok',
+      enabled: true,
+      items: [{ name: 'pg-primary', role: 'primary', expectedPods: 1, currentHealthy: 1, desiredHealthy: 1, disruptionsAllowed: 0, observed: true, protection: 'expected' }],
+    },
+  }
+  const host = document.createElement('div')
+  host.innerHTML = renderToStaticMarkup(<CNPGClusterHASection ha={withDetail} showCertificates={false} />)
+  const cue = host.querySelector('[aria-label="Disruption budget details"]')
+  expect(cue?.tagName).toBe('SPAN')
+  expect(cue?.getAttribute('tabindex')).toBe('0')
+  expect(cue?.getAttribute('role')).toBe('img')
+  expect(cue?.getAttribute('aria-description')).toContain("Radar can't confirm the switchover will succeed")
+
+  const plainHost = document.createElement('div')
+  plainHost.innerHTML = renderToStaticMarkup(<CNPGClusterHASection ha={noInstances} showCertificates={false} />)
+  expect(plainHost.querySelector('[aria-label="Disruption budget details"]')).toBeNull()
+})

@@ -158,13 +158,32 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 			return nil, nil, restartFailure(k8score.ErrUnsupportedRestartKind)
 		}
 		warnings := schedulingBlockerWarnings(ctx, kind, input.Namespace, input.Name)
-		if _, err := k8s.RestartWorkloadWithClient(ctx, kind, input.Namespace, input.Name, dynClient); err != nil {
+		restart, err := k8s.RestartWorkloadWithClient(ctx, kind, input.Namespace, input.Name, dynClient)
+		if err != nil {
 			return nil, nil, restartFailure(err)
 		}
-		resp := map[string]any{
-			"next":    fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
-			"status":  "ok",
-			"message": fmt.Sprintf("Rolling restart initiated for %s %s/%s", kind, input.Namespace, input.Name),
+		target := fmt.Sprintf("%s %s/%s", k8s.CanonicalWorkloadKind(kind), input.Namespace, input.Name)
+		resp := map[string]any{}
+		if !restart.Changed {
+			resp["status"] = "unconfirmed"
+			resp["message"] = fmt.Sprintf("Kubernetes accepted the patch for %s but did not confirm a new restart marker.", target)
+			resp["next"] = "Use get_resource to check the Pod template's kubectl.kubernetes.io/restartedAt annotation. Check Pod creation times before retrying."
+			if kind == "rollouts" {
+				resp["next"] = "Use get_resource to check spec.restartAt. Check Pod creation times before retrying."
+			}
+		} else {
+			resp["status"] = "ok"
+			resp["message"] = fmt.Sprintf("Kubernetes stored the restart marker for %s.", target)
+			switch kind {
+			case "rollouts":
+				resp["next"] = fmt.Sprintf("Compare Pod creation times with spec.restartAt (%s) to verify replacement.", restart.RestartedAt)
+			case "statefulsets":
+				resp["next"] = "Use wait_for for RollingUpdate. A partition can leave Pods unchanged. OnDelete leaves existing Pods in place."
+			case "daemonsets":
+				resp["next"] = "Use wait_for for RollingUpdate. OnDelete leaves existing Pods in place."
+			default:
+				resp["next"] = fmt.Sprintf("wait_for Deployment %s in %s to follow the rollout", input.Name, input.Namespace)
+			}
 		}
 		if len(warnings) > 0 {
 			resp["warnings"] = warnings
@@ -553,7 +572,7 @@ func describeMCPWorkflowLogEmpty(ctx context.Context, cache *k8s.ResourceCache, 
 	if cache == nil {
 		return metadata
 	}
-	workflow, err := cache.GetDynamicWithGroup(ctx, "Workflow", namespace, name, "argoproj.io")
+	workflow, err := cache.GetDynamicWithGroupCached(ctx, "Workflow", namespace, name, "argoproj.io")
 	if err != nil {
 		return metadata
 	}
@@ -749,6 +768,13 @@ type podLogEntry struct {
 	// previousLogNotFound distinguishes the specific kubelet absence response
 	// from denied, unavailable, or interrupted reads. Never serialized.
 	previousLogNotFound bool
+	// Pre-cap diagnostic metadata computed by radarlogs.AnalyzeLogs. Private;
+	// never serialized.
+	analyzed           bool
+	crashLine          string
+	crashAnchor        string
+	crashLineSelection string
+	hasDNSSymptom      bool
 }
 
 // MarshalJSON omits the zero-value logs stub on error rows (encoding/json
@@ -815,6 +841,18 @@ func fetchPodLogs(ctx context.Context, pods []*corev1.Pod, namespace, containerF
 			wg.Add(1)
 			go func(podName, containerName string, expectedPreviousAbsence bool) {
 				defer wg.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						log.Printf("[mcp] Panic fetching logs for %s/%s: %v", podName, containerName, r)
+						mu.Lock()
+						allLogs = append(allLogs, podLogEntry{
+							Pod:       podName,
+							Container: containerName,
+							Error:     "internal error processing container logs",
+						})
+						mu.Unlock()
+					}
+				}()
 
 				opts := &corev1.PodLogOptions{
 					Container:    containerName,
@@ -859,19 +897,7 @@ func fetchPodLogs(ctx context.Context, pods []*corev1.Pod, namespace, containerF
 					return
 				}
 
-				// Capture pre-grep line count so callers can detect upstream
-				// truncation even when grep filters heavily — see RawLines.
-				entry.RawLines = countLines(string(data))
-				// handleGetWorkloadLogs pre-validates the regex, but this
-				// helper is exported within the package — propagate any
-				// filter error per-entry so a future caller that skips
-				// pre-validation doesn't silently lose log lines.
-				filtered, filterErr := radarlogs.FilterLogsByPattern(string(data), grep)
-				if filterErr != nil {
-					entry.Error = formatLogGrepError(filterErr).Error()
-				} else {
-					entry.Logs = filtered
-				}
+				populatePodLogEntry(&entry, string(data), grep)
 
 				mu.Lock()
 				allLogs = append(allLogs, entry)
@@ -889,6 +915,38 @@ func fetchPodLogs(ctx context.Context, pods []*corev1.Pod, namespace, containerF
 		return allLogs[i].Container < allLogs[j].Container
 	})
 	return allLogs
+}
+
+func populatePodLogEntry(entry *podLogEntry, rawLogs, grep string) {
+	// Capture pre-grep line count so callers can detect upstream truncation
+	// even when grep filters heavily — see RawLines.
+	entry.RawLines = countLines(rawLogs)
+	entry.analyzed = false
+	entry.crashLine = ""
+	entry.crashAnchor = ""
+	entry.crashLineSelection = ""
+	entry.hasDNSSymptom = false
+	if strings.TrimSpace(grep) == "" {
+		analysis := radarlogs.AnalyzeLogs(rawLogs)
+		entry.analyzed = true
+		entry.Logs = analysis.Filtered
+		entry.hasDNSSymptom = analysis.HasDNSSymptom
+		if analysis.CrashLine != "" {
+			entry.crashLine = strings.Clone(analysis.CrashLine)
+			entry.crashAnchor = strings.Clone(analysis.CrashAnchor)
+			entry.crashLineSelection = analysis.CrashLineKind
+		}
+		return
+	}
+	// handleGetWorkloadLogs pre-validates the regex, but fetchPodLogs is
+	// package-internal — propagate any filter error per-entry so a caller
+	// that skips pre-validation doesn't silently lose log lines.
+	filtered, filterErr := radarlogs.FilterLogsByPattern(rawLogs, grep)
+	if filterErr != nil {
+		entry.Error = formatLogGrepError(filterErr).Error()
+	} else {
+		entry.Logs = filtered
+	}
 }
 
 // Node tool input and handler

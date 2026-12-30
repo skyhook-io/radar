@@ -684,3 +684,20 @@ func TestSummarizeCustomResourceDefinition(t *testing.T) {
 		}
 	})
 }
+
+func TestSveltosProfileWriteConflicts(t *testing.T) {
+	east := map[string]any{"kind": "SveltosCluster", "name": "east", "namespace": "fleet"}
+	west := map[string]any{"kind": "SveltosCluster", "name": "west", "namespace": "fleet"}
+	status := map[string]any{
+		"matchingClusters": []any{east, west},
+		"failedClusters":   []any{map[string]any{"clusterRef": east, "failureMessage": "the object has been modified"}},
+	}
+	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "status": status}}
+	if s := summarizeUnstructured(obj); s.Issue != "" {
+		t.Fatal(s)
+	}
+	status["failedClusters"] = append(status["failedClusters"].([]any), map[string]any{"clusterRef": west, "failureMessage": "admission denied"})
+	if s := summarizeUnstructured(obj); s.Issue != "SveltosCluster/fleet/west: admission denied" {
+		t.Fatal(s)
+	}
+}

@@ -738,6 +738,10 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
   )
 }
 
+// The API server doesn't default a toleration's operator: an omitted one
+// arrives unset and still means Equal.
+const TOLERATION_VALUE_OPERATORS = new Map([['', '='], ['Equal', '='], ['Lt', '<'], ['Gt', '>']])
+
 export function PodSchedulingSection({
   data,
   onNavigate,
@@ -830,8 +834,9 @@ export function PodSchedulingSection({
           </div>
           <div className="flex flex-wrap gap-1">
             {tolerations.map((t, i) => {
+              const valueOp = TOLERATION_VALUE_OPERATORS.get(t.operator ?? '')
               const expr = t.key
-                ? `${t.key}${t.operator === 'Equal' && t.value ? `=${t.value}` : ''}${t.effect ? `:${t.effect}` : ''}`
+                ? `${t.key}${valueOp && t.value ? `${valueOp}${t.value}` : ''}${t.effect ? `:${t.effect}` : ''}`
                 : t.effect
                   ? `*:${t.effect}`
                   : '*'

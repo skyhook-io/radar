@@ -23,7 +23,7 @@ export function ConfigToggle({
   onChange: (value: boolean) => void
 }) {
   return (
-    <label className={clsx('flex items-start justify-between gap-3 py-1', disabled ? 'cursor-not-allowed' : 'cursor-pointer')}>
+    <label className={clsx('flex items-center justify-between gap-3 py-1', disabled ? 'cursor-not-allowed' : 'cursor-pointer')}>
       <span className="min-w-0">
         <span className={clsx('block text-sm', disabled ? 'text-theme-text-secondary' : 'text-theme-text-primary')}>{label}</span>
         {description && (
@@ -39,7 +39,7 @@ export function ConfigToggle({
         onClick={() => onChange(!value)}
         className={clsx(
           'relative w-9 h-5 shrink-0 rounded-full transition-colors',
-          value ? 'bg-skyhook-600' : 'bg-theme-elevated border border-theme-border',
+          value ? 'bg-skyhook-600' : 'bg-theme-text-tertiary/75',
           disabled && 'opacity-50'
         )}
       >

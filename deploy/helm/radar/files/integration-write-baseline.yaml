@@ -13,6 +13,9 @@ capabilities:
   keda:
     default: true
     defaultForBuiltInOwnerOnly: true
+  sveltos:
+    default: true
+    defaultForBuiltInOwnerOnly: true
   velero-download:
     default: false
 entries:
@@ -66,3 +69,14 @@ entries:
     verbs: ["get", "patch"]
     collection: "keda"
     capability: keda
+  - group: "config.projectsveltos.io"
+    resources: ["profiles"]
+    verbs: ["get", "patch"]
+    collection: "sveltos"
+    capability: sveltos
+  - group: "config.projectsveltos.io"
+    resources: ["clusterprofiles"]
+    verbs: ["get", "patch"]
+    collection: "sveltos"
+    capability: sveltos
+    scope: Cluster

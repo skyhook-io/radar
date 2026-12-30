@@ -9,6 +9,7 @@ import {
   useReactFlow,
   useOnViewportChange,
   useNodes,
+  useStore,
   type Node,
   type Edge,
   type NodeTypes,
@@ -537,6 +538,7 @@ export function TopologyGraph({
   // Bumped each time an ELK layout lands; the visual-sync effect depends on it so a
   // probe that arrives mid-layout still gets its fresh styles re-applied afterward.
   const [layoutEpoch, setLayoutEpoch] = useState(0)
+  const [laidOutStructureKey, setLaidOutStructureKey] = useState('')
 
   // Keep the layout worker warm while Topology is mounted; releasing on unmount
   // arms the idle teardown grace window once the last consumer leaves.
@@ -946,6 +948,7 @@ export function TopologyGraph({
       // Every landed layout bumps the epoch: the syncs below re-apply anything
       // that changed while it ran (the reachability restyle only in 'none').
       setLayoutEpoch(e => e + 1)
+      setLaidOutStructureKey(structureKey)
     }).catch((err) => {
       console.error('[TopologyGraph] Layout post-processing error:', err)
       setLayoutError(err instanceof Error ? err.message : String(err))
@@ -1398,6 +1401,7 @@ export function TopologyGraph({
           focusNonce={focusNonce}
           onFocusConsumed={onFocusConsumed}
           onRequestExpandForNode={expandGroupForNode}
+          layoutPending={structureKey !== laidOutStructureKey && !layoutError}
           fitViewPadding={fitViewPadding}
           onGraphVisualReady={onGraphVisualReady}
         />
@@ -1479,6 +1483,7 @@ function ViewportController({
   focusNonce = 0,
   onFocusConsumed,
   onRequestExpandForNode,
+  layoutPending,
   fitViewPadding,
   onGraphVisualReady,
 }: {
@@ -1491,11 +1496,14 @@ function ViewportController({
   focusNonce?: number
   onFocusConsumed?: (nonce: number) => void
   onRequestExpandForNode?: (nodeId: string) => boolean
+  /** The graph changed and its layout has not landed. */
+  layoutPending: boolean
   fitViewPadding: FitViewOptions['padding']
   onGraphVisualReady?: () => void
 }) {
   const { fitView, zoomIn, zoomOut, setViewport, getViewport, getInternalNode, setCenter } = useReactFlow()
   const nodes = useNodes() // Reactive hook to watch node changes
+  const focusNodeMeasured = useStore((s) => Boolean(focusNodeId && s.nodeLookup.get(focusNodeId)?.measured.width))
   const onGraphVisualReadyRef = useRef(onGraphVisualReady)
   onGraphVisualReadyRef.current = onGraphVisualReady
 
@@ -1638,7 +1646,9 @@ function ViewportController({
   }, [viewMode, layoutRetryCount, fitViewCounter, nodes.length, fitView, fitViewPadding, focusNodeId, focusNonce])
 
   // Pan/zoom to a single searched or deep-linked node. Waits until nodes are laid out
-  // so fresh mounts (e.g. Architecture -> View in Resources) center cleanly after render.
+  // so fresh mounts (e.g. Architecture -> View in Resources) center cleanly after render,
+  // and so a node the same change adds to the graph (a run unfolded from its run group
+  // box) is centered instead of missed.
   // Mark prevFocusNonceRef inside the rAF callback so a dependency change cancelling the
   // pending frame retries cleanly instead of silently dropping onFocusConsumed.
   useEffect(() => {
@@ -1650,14 +1660,23 @@ function ViewportController({
     }
     if (nodes.length === 0) return
     const frameId = requestAnimationFrame(() => {
+      // A node the same change adds to the graph is drawn when that layout
+      // lands, and React Flow sizes and places it only once it has rendered:
+      // until then its position is not the one it will be drawn at.
+      const target = getInternalNode(focusNodeId)
+      if (target ? !target.measured.width : layoutPending) return
       prevFocusNonceRef.current = focusNonce
-      if (!centerOnNode(focusNodeId) && !onRequestExpandForNode?.(focusNodeId)) {
+      if (centerOnNode(focusNodeId)) {
+        // The layout that drew this node may also have asked to re-frame the
+        // whole graph, which would undo the zoom a moment later.
+        if (fitAllAfterLayoutRef) fitAllAfterLayoutRef.current = false
+      } else if (!onRequestExpandForNode?.(focusNodeId)) {
         fitView({ padding: fitViewPadding, duration: 0 })
       }
       onFocusConsumed?.(focusNonce)
     })
     return () => cancelAnimationFrame(frameId)
-  }, [focusNonce, focusNodeId, nodes.length, centerOnNode, onRequestExpandForNode, onFocusConsumed, fitView, fitViewPadding])
+  }, [focusNonce, focusNodeId, nodes.length, layoutPending, focusNodeMeasured, getInternalNode, centerOnNode, onRequestExpandForNode, onFocusConsumed, fitView, fitViewPadding, fitAllAfterLayoutRef])
 
   // After a single-group expand/collapse, fit the viewport to that group, once
   // the relayout has SETTLED. Debounced (reschedules on each nodes update) so
@@ -1689,6 +1708,7 @@ function ViewportController({
   useEffect(() => {
     if (!fitAllAfterLayoutRef?.current) return
     const id = setTimeout(() => {
+      if (!fitAllAfterLayoutRef.current) return
       fitAllAfterLayoutRef.current = false
       fitView({ padding: fitViewPadding, duration: VIEWPORT_ANIMATION_DURATION })
     }, 250)

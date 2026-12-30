@@ -544,7 +544,7 @@ auth:
     # person against the ceiling set below, so Radar can't go past it, even
     # for admins. Needs Kubernetes 1.36+
     # (or 1.35 with the ConstrainedImpersonation feature gate) and Radar
-    # 1.23.2 or later. Not with kubernetesCredentials=user-token.
+    # 1.24.0 or later. Not with kubernetesCredentials=user-token.
     # The ceiling only holds if nothing outside this chart grants Radar's
     # ServiceAccount impersonation or admin rights. Radar's own reads (its
     # cache, which holds every Secret when auth is on) are outside it.
@@ -704,6 +704,17 @@ cloud:
     key: ""
     existingSecret: ""
     existingSecretKey: key
+    # Join with no key at all: Radar uses its own short-lived ServiceAccount
+    # token, and the Hub checks it with Cluster API. Only for a workload
+    # cluster created by Cluster API, joining a self-hosted Hub whose admin
+    # turned Cluster API join on. Set hubURL to the address the Hub is served
+    # on, and leave every other key and token above empty. The Hub names the
+    # cluster after its Cluster API cluster, so leave clusterName,
+    # clusterNamePrefix and clusterNameSuffix empty too. Anyone who can run
+    # a pod as Radar's ServiceAccount in this cluster can join the Hub as this
+    # cluster. Needs Radar 1.25.1 or later.
+    serviceAccountToken:
+      enabled: false
   # Wrap the cluster name Radar picks when clusterName is empty: the API
   # server host from kube-public/cluster-info, else cluster-<first 8
   # characters of the kube-system namespace UID>. With clusterName set, that
@@ -830,6 +841,10 @@ cloud:
       # role. Set owner to true or false to decide it yourself.
       cnpg: {}
       keda: {}
+      # Owners can change what Sveltos installs with its own credentials on every target
+      # cluster and on the management cluster (deploymentType: Local).
+      # With rbac.namespaces set, this grants access only to Profiles in those namespaces.
+      sveltos: {}
       # Approving backup data gives Owners access to archives whenever Velero is on in Hub.
       velero-download:
         owner: false

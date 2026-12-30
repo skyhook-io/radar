@@ -793,6 +793,23 @@ func TestApplyDoesNotVerifyAgainstDifferentClusterContext(t *testing.T) {
 	}
 }
 
+func TestSveltosApplyEvidence(t *testing.T) {
+	var tracker applyMutationTracker
+	for _, step := range []struct {
+		id, result string
+		want       ApplyMutationOutcome
+	}{
+		{"preview", `{"status":"ok","outcome":"preview","dry_run":true}`, ApplyMutationFailed},
+		{"repeat", `{"status":"ok","outcome":"noop","noChange":true}`, ApplyMutationFailed},
+		{"apply", `{"status":"ok","outcome":"applied"}`, ApplyMutationConfirmed},
+	} {
+		tracker.observe(StreamEvent{Type: "step", Step: &StepInfo{ID: step.id, Tool: "manage_sveltos", Summary: `{"action":"pause"}`, Status: "done", IsError: boolPointer(false), Result: step.result}})
+		if got := tracker.outcome(ExecutionProfileSafeguarded); got != step.want {
+			t.Fatalf("%s: got %s, want %s", step.id, got, step.want)
+		}
+	}
+}
+
 func TestApplyMutationTrackerTreatsMixedOrUnresolvedWritesAsUnknown(t *testing.T) {
 	var mixed applyMutationTracker
 	mixed.observe(StreamEvent{Type: "step", Step: &StepInfo{ID: "ok", Tool: "radar.manage_workload", Status: "running"}})
@@ -895,6 +912,12 @@ func TestWriteProducerEvidenceClassification(t *testing.T) {
 			step: applyMutationStep{tool: "manage_workload", done: true, isError: success,
 				result: `{"status":"ok","replicas":2}`},
 			want: mutationEvidenceConfirmed,
+		},
+		{
+			name: "restart marker unconfirmed",
+			step: applyMutationStep{tool: "manage_workload", done: true, isError: success,
+				result: `{"status":"unconfirmed"}`},
+			want: mutationEvidenceUnknown,
 		},
 		{
 			name: "rollout mutation",

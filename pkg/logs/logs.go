@@ -16,7 +16,7 @@ type FilteredLogs struct {
 	Lines        []string `json:"lines"`
 	TotalLines   int      `json:"totalLines"`
 	MatchedLines int      `json:"matchedLines"`
-	Fallback     bool     `json:"fallback"` // true if no error patterns matched, using last N raw lines
+	Fallback     bool     `json:"fallback"` // true when no strong diagnostic lines matched (returns last N raw lines, optionally preceded by a pinned earlier DNS failure)
 }
 
 type logTimestampPattern struct {
@@ -25,13 +25,6 @@ type logTimestampPattern struct {
 }
 
 var (
-	// Beyond level words and structured-log levels: `panicked at` is Rust's
-	// stable panic marker; SIG*/segmentation fault mark signal deaths; the
-	// case-sensitive class alternative catches conventionally-named exception
-	// finals ("KeyError: ...", "Caused by: java.net.ConnectException: ...",
-	// "(NoMethodError)") that carry no standalone level word — case-sensitive
-	// so lowercase prose such as "an error:" never matches.
-	errorPatterns        = regexp.MustCompile(`(?i)(\bERROR\b|\bFATAL\b|\bWARN(?:ING)?\b|\bException\b|\bpanic:|\bpanicked at\b|\bTraceback\b|\bCRITICAL\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|segmentation fault|"level"\s*:\s*"(?:error|fatal|warn)"|(?-i:\b[A-Z][A-Za-z]*(?:Error|Exception)[:)]))`)
 	rfc3339LogPrefix     = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) (.*)$`)
 	bracketedLogPrefix   = regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\] (.*)$`)
 	spaceDateLogPrefix   = regexp.MustCompile(`^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) (.*)$`)
@@ -49,40 +42,12 @@ const (
 	fallbackLines    = 20
 )
 
-// FilterLogs extracts diagnostically relevant log lines (errors, warnings, panics).
-// If no error patterns match, falls back to the last 20 raw lines.
+// FilterLogs extracts diagnostically relevant log lines (panics, errors,
+// warnings), preserving higher-severity failures over noisy errors/warnings
+// when capped. When no strong diagnostic patterns match, falls back to the last
+// 20 raw lines (optionally preceded by a pinned earlier DNS failure).
 func FilterLogs(rawLogs string) FilteredLogs {
-	if rawLogs == "" {
-		return FilteredLogs{}
-	}
-
-	totalLines := countLogLines(rawLogs)
-	allLines := splitLogLines(redaction.RedactLog(rawLogs))
-
-	// Match error/warning patterns
-	var matched []string
-	for _, line := range allLines {
-		if errorPatterns.MatchString(line) {
-			matched = append(matched, line)
-		}
-	}
-
-	if len(matched) == 0 {
-		// Fallback: include last N raw lines
-		start := 0
-		if len(allLines) > fallbackLines {
-			start = len(allLines) - fallbackLines
-		}
-		lines := deduplicateStackTraces(allLines[start:])
-		return FilteredLogs{
-			Lines:        lines,
-			TotalLines:   totalLines,
-			MatchedLines: 0,
-			Fallback:     true,
-		}
-	}
-
-	return formatMatchedLogs(totalLines, matched)
+	return AnalyzeLogs(rawLogs).Filtered
 }
 
 func formatMatchedLogs(totalLines int, matched []string) FilteredLogs {
@@ -179,6 +144,16 @@ func normalizeLogLine(line string) normalizedLogLine {
 	return normalizedLogLine{raw: line, key: line}
 }
 
+func formatDedupRun(first, last normalizedLogLine, count int) string {
+	if count <= 1 {
+		return first.raw
+	}
+	if first.hasTimestamp {
+		return fmt.Sprintf("%s (repeated ×%d, %s→%s)", first.raw, count, first.timestamp.Format("15:04:05"), last.timestamp.Format("15:04:05"))
+	}
+	return fmt.Sprintf("%s (repeated x%d)", first.raw, count)
+}
+
 func deduplicateLogRuns(lines []string, timestampedOnly bool) []deduplicatedLogRun {
 	if len(lines) == 0 {
 		return nil
@@ -190,15 +165,7 @@ func deduplicateLogRuns(lines []string, timestampedOnly bool) []deduplicatedLogR
 	count := 1
 
 	flush := func() {
-		text := first.raw
-		if count > 1 {
-			if first.hasTimestamp {
-				text = fmt.Sprintf("%s (repeated ×%d, %s→%s)", first.raw, count, first.timestamp.Format("15:04:05"), last.timestamp.Format("15:04:05"))
-			} else {
-				text = fmt.Sprintf("%s (repeated x%d)", first.raw, count)
-			}
-		}
-		result = append(result, deduplicatedLogRun{text: text, occurrences: count})
+		result = append(result, deduplicatedLogRun{text: formatDedupRun(first, last, count), occurrences: count})
 	}
 
 	for _, line := range lines[1:] {

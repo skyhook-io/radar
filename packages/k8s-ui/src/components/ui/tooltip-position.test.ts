@@ -119,6 +119,39 @@ describe('computeTooltipPosition', () => {
     expect(result!.left).toBe(506)
   })
 
+  it('flips a right-placed tooltip to the left when it would cover a trigger at the right edge', () => {
+    const result = computeTooltipPosition({
+      triggerRect: { top: 200, left: 1246, width: 26, height: 26 },
+      tooltipSize: { width: 90, height: 26 },
+      position: 'right',
+      viewport: VIEWPORT,
+    })
+    // 1246 - 90 - 6
+    expect(result!.left).toBe(1150)
+  })
+
+  it('flips a left-placed tooltip to the right when it would cover a trigger at the left edge', () => {
+    const result = computeTooltipPosition({
+      triggerRect: { top: 200, left: 8, width: 26, height: 26 },
+      tooltipSize: { width: 90, height: 26 },
+      position: 'left',
+      viewport: VIEWPORT,
+    })
+    // 8 + 26 + 6
+    expect(result!.left).toBe(40)
+  })
+
+  it('keeps a side-placed tooltip on screen when neither side has room', () => {
+    const result = computeTooltipPosition({
+      triggerRect: { top: 200, left: 100, width: 100, height: 26 },
+      tooltipSize: { width: 250, height: 26 },
+      position: 'right',
+      viewport: { width: 300, height: 800 },
+    })
+    // 300 - 250 - 8
+    expect(result!.left).toBe(42)
+  })
+
   it('respects a custom padding', () => {
     const result = computeTooltipPosition({
       triggerRect: { top: 100, left: 4, width: 30, height: 28 },

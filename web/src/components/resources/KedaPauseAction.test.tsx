@@ -61,20 +61,22 @@ function preview(actionId: string, body: { parameters?: Record<string, unknown> 
     target: { namespace: 'shop', name: 'web-scaler', uid: 'so-uid', apiVersion: 'keda.sh/v1alpha1' },
     previewedAs: { user: 'alice@example.com' },
     summary: `server summary ${JSON.stringify(body.parameters ?? {})}`,
-    changes: [],
+    changes: actionId.endsWith('/Profile/resume') || actionId.endsWith('/Profile/pause') ? [{ object: { apiVersion: 'config.projectsveltos.io/v1beta1', kind: 'Profile', name: 'web-scaler', uid: 'so-uid' }, changeType: 'update', deltas: [{ path: 'metadata.annotations', before: 'present' }] }] : [],
     facts: { gitops: { state: 'incomplete', reason: 'user_forbidden' } },
     warnings: [],
     fromPreview: { digest: `v1:sha256:${'a'.repeat(64)}`, actionVersion: 1, apiVersion: 'keda.sh/v1alpha1', preconditions: [{ strategy: 'resource_version', uid: 'so-uid', resourceVersion: '10' }] },
   }
 }
 
-function Harness({ data }: { data: KedaScaler }) {
+function Harness({ data, menu }: { data: KedaScaler; menu?: boolean }) {
   const adapter = useResourceActionAdapter()
   if (data.kind === 'Profile' || data.kind === 'ClusterProfile') {
+    const profile = { ...data, spec: { syncMode: 'Continuous' } }
+    if (menu) return <SveltosPauseAction profile={profile} adapter={adapter} enabled menu />
     return <ResourceActionsBar
       resource={{ kind: data.kind.toLowerCase() + 's', group: SVELTOS_CONFIG_GROUP, namespace: data.metadata?.namespace ?? '', name: 'web-scaler' }}
       data={data}
-      integrationActions={<SveltosPauseAction profile={data} adapter={adapter} enabled />}
+      integrationActions={<SveltosPauseAction profile={profile} adapter={adapter} enabled />}
     />
   }
   return (
@@ -93,6 +95,8 @@ describe('KedaPauseAction', () => {
   let calls: Array<{ url: string; body?: Record<string, any> }>
   let originalApiBase: string
   let access: Record<string, unknown>
+  let profileRead: Promise<Response> | undefined
+  let alreadyResumed: boolean
   let replicas: number | Promise<number> | undefined
 
   beforeEach(() => {
@@ -100,6 +104,8 @@ describe('KedaPauseAction', () => {
     setApiBase('/api')
     calls = []
     access = { access: 'allowed' }
+    profileRead = undefined
+    alreadyResumed = false
     replicas = 2
     Object.assign(blocked, { reason: undefined, upgrade: undefined, sharedAccount: false })
     Object.assign(cloud, { role: undefined, caps: {} })
@@ -117,8 +123,16 @@ describe('KedaPauseAction', () => {
       const url = String(input)
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
       calls.push({ url, body })
+      if (profileRead && url.includes('/resources/profiles/')) return profileRead
       if (url.endsWith('/access')) return Response.json(access)
-      if (url.endsWith('/preview')) return Response.json(preview(url.slice('/api/resource-actions/'.length, -'/preview'.length), body))
+      if (url.endsWith('/preview')) {
+        const reviewed = preview(url.slice('/api/resource-actions/'.length, -'/preview'.length), body)
+        if (alreadyResumed) {
+          reviewed.changes = []
+          reviewed.summary = "This profile isn't paused."
+        }
+        return Response.json(reviewed)
+      }
       if (url.endsWith('/execute')) return Response.json({ executionId: body.executionId, outcome: 'applied', executedAs: { user: 'alice@example.com' }, effects: [] })
       if (url.includes('/resources/deployments/shop/web')) {
         return replicas === undefined ? Response.json({ error: 'forbidden' }, { status: 403 }) : Response.json({ resource: { spec: { replicas: await replicas } } })
@@ -138,8 +152,8 @@ describe('KedaPauseAction', () => {
     vi.clearAllMocks()
   })
 
-  const render = (data: KedaScaler) =>
-    act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter><Harness data={data} /></MemoryRouter></QueryClientProvider>))
+  const render = (data: KedaScaler, menu = false) =>
+    act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter><Harness data={data} menu={menu} /></MemoryRouter></QueryClientProvider>))
   const buttons = (label: string) => [...document.querySelectorAll('button')].filter((b) => b.textContent?.trim() === label)
   const labels = () => [...host.querySelectorAll('[data-action-group] button')].map((b) => b.textContent?.trim()).filter((t) => t?.endsWith('…'))
   const text = () => document.body.textContent ?? ''
@@ -163,6 +177,73 @@ describe('KedaPauseAction', () => {
   }
 
   const profile = (annotations: Record<string, string> = {}) => scaler(annotations, 'Profile', { apiVersion: SVELTOS_CONFIG_GROUP + '/v1beta1' })
+
+  it.each([false, true])('checks permission on menu open and offers the right action (paused %s)', async paused => {
+    const data = profile(paused ? { [SVELTOS_PAUSE_ANNOTATION]: '' } : {})
+    await render(data, true)
+    expect(calls.some(c => c.url.endsWith('/access'))).toBe(false)
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-haspopup]')!.click())
+    const verb = paused ? 'resume' : 'pause'
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+      const item = document.querySelector<HTMLButtonElement>('[role="menuitem"]')
+      expect(item?.textContent).toContain(paused ? 'Resume…' : 'Pause…')
+      expect(item?.getAttribute('aria-disabled')).not.toBe('true')
+    })
+    expect(calls.filter(c => c.url.endsWith('/Profile/' + verb + '/access'))).toHaveLength(1)
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click())
+    await vi.waitFor(() => expect(text()).toContain('server summary'))
+  })
+
+  it('opens the older-version explanation on click', async () => {
+    await open(profile(), 'Pause…')
+    await vi.waitFor(() => expect(text()).toContain('On Sveltos before 1.19'))
+    await press('On Sveltos before 1.19')
+    expect(text()).toContain('apply source changes')
+  })
+
+  it('reads changes afresh on each review and keeps the server warning on failure', async () => {
+    const data = profile({ [SVELTOS_PAUSE_ANNOTATION]: '' })
+    let resolve!: (response: Response) => void
+    profileRead = new Promise(done => { resolve = done })
+    await open(data, 'Resume…')
+    await vi.waitFor(() => expect(text()).toContain('Checking what will change'))
+    expect(buttons('Resume')[0].disabled).toBe(true)
+    const reviewed = { ...data, spec: { syncMode: 'ContinuousWithDriftDetection' }, metadata: { ...data.metadata, resourceVersion: '10' } }
+    await act(async () => resolve(Response.json({ resource: reviewed, sveltos: { results: { resume: {
+      leaving: ['west', 'south', 'east', 'north', 'central'].map(name => ({ kind: 'Cluster', namespace: 'lab', name, keepsResources: true })),
+      changedFields: ['helmCharts'], removals: [{ kind: 'HelmChart', name: 'shop', clusters: 1, targets: [{ kind: 'SveltosCluster', namespace: 'fleet', name: 'east' }] }],
+    } } } })))
+    expect(text()).toContain('lab/west')
+    expect(text()).not.toContain('server summary')
+    expect(text()).toContain('1 more')
+    expect(text()).not.toContain('lab/central')
+    expect(text()).toContain('will keep deployed resources')
+    expect(text()).toContain('may be uninstalled')
+    expect(text()).toContain('can be overwritten')
+    expect(text()).toContain('Helm charts')
+    expect(buttons('Resume')[0].disabled).toBe(false)
+    await press('Cancel')
+    profileRead = Promise.resolve(Response.json({}, { status: 403 }))
+    await open(data, 'Resume…')
+    await vi.waitFor(() => expect(text()).toContain('Radar couldn’t check'))
+    expect(buttons('Resume')[0].disabled).toBe(false)
+    await press('Cancel')
+    profileRead = Promise.resolve(Response.json({ resource: { ...data, metadata: { ...data.metadata, resourceVersion: '9' } }, sveltos: { results: { resume: { changedFields: ['helmCharts'] } } } }))
+    await open(data, 'Resume…')
+    await vi.waitFor(() => expect(text()).toContain('Radar couldn’t check'))
+    expect(text()).not.toContain('Helm charts')
+    expect(text()).not.toContain('lab/west')
+    expect(text()).toContain('server summary')
+  })
+
+  it('skips the impact read when the live profile already resumed', async () => {
+    alreadyResumed = true
+    await open(profile({ [SVELTOS_PAUSE_ANNOTATION]: '' }), 'Resume…')
+    await vi.waitFor(() => expect(text()).toContain("This profile isn't paused."))
+    expect(calls.some(({ url }) => url.includes('/resources/profiles/'))).toBe(false)
+    expect(text()).not.toContain('Radar couldn’t check')
+  })
 
   it('reviews the Sveltos annotation even when its value is false', async () => {
     await open(profile({ [SVELTOS_PAUSE_ANNOTATION]: 'false' }), 'Resume…')
@@ -241,6 +322,29 @@ describe('KedaPauseAction', () => {
     cloud.caps = { deployment: { mode: 'cloud' }, ...caps }
     await render(scaler())
     await vi.waitFor(async () => expect(await reason()).toBe(`You don’t have permission to pause this ScaledObject. ${want}`))
+  })
+
+  const wide = { ownerAccess: ['sveltos'], ownerAccessSetup: { mode: 'standard', namespaceScoped: false } }
+  const scoped = { ownerAccess: ['sveltos'], ownerAccessSetup: { mode: 'standard', namespaceScoped: true } }
+  const checkSwitch = 'Check the Sveltos switch in Clusters → Manage access.'
+  const profilesOnly = 'With rbac.namespaces set, the Sveltos switch covers only Profiles. Ask a cluster admin to grant get and patch on clusterprofiles.config.projectsveltos.io cluster-wide.'
+  const unknownScope = 'A Helm chart upgrade can give Owners Sveltos access to this resource only if rbac.namespaces is unset. Ask a cluster admin to grant get and patch on clusterprofiles.config.projectsveltos.io cluster-wide.'
+  it.each([
+    ['Profile', 'owner', wide, checkSwitch],
+    ['Profile', 'owner', scoped, checkSwitch],
+    ['ClusterProfile', 'owner', wide, checkSwitch],
+    ['ClusterProfile', 'owner', scoped, profilesOnly],
+    ['ClusterProfile', 'member', scoped, profilesOnly],
+    ['ClusterProfile', 'owner', standard([]), unknownScope],
+    ['ClusterProfile', 'member', standard([]), unknownScope],
+    ['ClusterProfile', 'owner', { impersonation: {} }, unknownScope],
+  ] as const)('explains %s access for %s with %j', async (kind, role, caps, want) => {
+    access = { access: 'denied' }
+    cloud.role = role
+    cloud.caps = { deployment: { mode: 'cloud' }, ...caps }
+    const data = profile()
+    await render(kind === 'Profile' ? data : { ...data, kind, metadata: { name: 'web-scaler', uid: 'cp' } })
+    await vi.waitFor(async () => expect(await reason()).toBe(`You don’t have permission to pause this ${kind}. ${want}`))
   })
 
   it('names the action each button is off for', async () => {

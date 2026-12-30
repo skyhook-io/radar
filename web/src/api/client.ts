@@ -91,7 +91,7 @@ import type {
 import type { GitOpsOperationResponse } from '../types/gitops'
 import { apiUrl, automaticRequestHeaders, getApiBase, getAuthHeaders, getCredentialsMode, getBasename, routePath, stripBasename } from './config'
 import { CONNECTION_HEADER, connectionHeaderValue, useCurrentConnectionId } from './connectionBinding'
-import { GitOpsActionError, httpStatusMessage, markShownInline, readErrorBody, readErrorResponse } from './httpErrors'
+import { GitOpsActionError, httpStatusMessage, markShownInline, readErrorBody, readErrorResponse, type ErrorBody } from './httpErrors'
 import {
   isRadarFeatureUnsupported,
   RadarFeatureUnsupportedError,
@@ -775,19 +775,14 @@ export interface DashboardGitOpsControllers {
   controllers: DashboardGitOpsController[];
   // Controller namespaces whose Pods the caller can't list. Older Radars omit it.
   unreadNamespaces?: string[];
-  // Tools ("argocd", "fluxcd") whose controller namespace the caller can't list
+  // Tools ("argocd", "fluxcd", "sveltos") whose controller namespace the caller can't list
   // Pods in, including one they can't see. Older Radars omit it.
   uncheckedTools?: string[];
 }
 
 export interface DashboardGitOpsController {
   name: string;
-  // Tool vocabulary aligns with the backend `ctrlTool*` constants in
-  // internal/server/dashboard_gitops.go and the GitOps tree-builder
-  // tags in pkg/gitops/tree/graph.go (`gitopsTool`). Keep these three
-  // surfaces in sync — diverging vocabulary across surfaces was a real
-  // source of confusion until consolidated.
-  tool: "argocd" | "fluxcd";
+  tool: "argocd" | "fluxcd" | "sveltos";
   namespace: string;
   ready: number;
   total: number;
@@ -3182,7 +3177,7 @@ const ARGO_CONNECTING_POLL_MS = 2000;
 const ARGO_RETRYING_POLL_MS = 30_000;
 
 type PollState<T> = {
-  state: { status: string; data?: T; error?: unknown };
+  state: { status: string; data?: T; error?: unknown; dataUpdateCount?: number };
 };
 
 function afterFailedFetch(error: unknown, wanted: number | false): number | false {
@@ -3236,11 +3231,16 @@ export function useGitOpsTree(
 // operationState.phase from Running/Terminating to a terminal phase, so this
 // auto-quiesces on completion.
 const INSIGHTS_RUNNING_POLL_MS = 2000;
+const EVENTS_PENDING_POLL_MS = 5000;
+const EVENTS_PENDING_FAST_POLLS = 12;
 
 export function gitopsInsightsRefetchInterval(
   query: PollState<{
     summary?: Partial<
-      Pick<GitOpsInsight["summary"], "operationPhase" | "resourceHealthApiPending" | "resourceHealthApiRetrying">
+      Pick<
+        GitOpsInsight["summary"],
+        "operationPhase" | "resourceHealthApiPending" | "resourceHealthApiRetrying" | "rootEventsStatus"
+      >
     >;
     capabilities?: Pick<NonNullable<GitOpsInsight["capabilities"]>, "argoConnecting" | "argoRetrying">;
   }>,
@@ -3252,6 +3252,11 @@ export function gitopsInsightsRefetchInterval(
     wanted = INSIGHTS_RUNNING_POLL_MS;
   } else if (data?.summary?.resourceHealthApiPending || data?.capabilities?.argoConnecting) {
     wanted = ARGO_CONNECTING_POLL_MS;
+  } else if (data?.summary?.rootEventsStatus === "pending") {
+    wanted =
+      (query.state.dataUpdateCount ?? 0) >= EVENTS_PENDING_FAST_POLLS
+        ? ARGO_RETRYING_POLL_MS
+        : EVENTS_PENDING_POLL_MS;
   } else if (data?.summary?.resourceHealthApiRetrying || data?.capabilities?.argoRetrying) {
     wanted = ARGO_RETRYING_POLL_MS;
   }
@@ -3273,9 +3278,10 @@ export function useGitOpsInsights(
 
   return useQuery<GitOpsInsight>({
     queryKey: ["gitops-insights", kind, namespace, name, group, namespaces],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchJSON(
         `/gitops/insights/${kind}/${ns}/${name}${queryString ? `?${queryString}` : ""}`,
+        signal,
       ),
     enabled: Boolean(kind && name),
     staleTime: 5000,
@@ -3358,11 +3364,32 @@ export interface RenderedSyncDiff {
   secretsMasked?: boolean;
 }
 
-export function useArgoSyncDiff(namespace: string, name: string, syncID: string, previous: string, revision: string) {
+// Compares rendered Argo CD manifests between two retained sync revisions.
+// When `previousSyncID` is omitted (undefined or ""), uses legacy adjacent mode
+// (`syncID >= 1` compared against `syncID - 1`). When `previousSyncID` is set
+// (including `"0"`), compares arbitrary distinct retained syncs (`previousSyncID`
+// → `syncID`) with their recorded 40-hex Git SHAs (`previous` → `revision`).
+// Optional `renderKey` (UID + render-relevant spec fingerprint, excluding
+// `metadata.generation` which Argo CD bumps on routine status writes) scopes
+// the query key so an open comparison re-fetches only when render settings or
+// Application identity actually change.
+export function useArgoSyncDiff(
+  namespace: string,
+  name: string,
+  syncID: string,
+  previous: string,
+  revision: string,
+  previousSyncID?: string,
+  renderKey?: string,
+) {
   const params = new URLSearchParams({ syncID, previous, revision });
+  if (previousSyncID !== undefined && previousSyncID !== "") {
+    params.set("previousSyncID", previousSyncID);
+  }
   return useQuery<RenderedSyncDiff>({
-    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision],
+    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision, previousSyncID ?? "", renderKey ?? ""],
     queryFn: ({ signal }) => fetchJSON(`/argo/applications/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/sync-diff?${params}`, signal),
+    enabled: Boolean(namespace && name && syncID !== "" && previous && revision),
     // Results depend on today's render settings and the viewer's access.
     gcTime: 0,
     staleTime: 0,
@@ -3710,7 +3737,7 @@ export function useResources<T>(
     retryDelay: (failureCount, error) =>
       isStillLoadingError(error) ? 2000 : Math.min(1000 * 2 ** failureCount, 30000),
   });
-  return { ...query, data: query.data?.items, coverage: query.data?.coverage };
+  return { ...query, data: query.data?.items, coverage: query.data?.coverage, sveltos: query.data?.sveltos };
 }
 
 // Timeline changes (unified view of changes + K8s events)
@@ -5418,6 +5445,11 @@ interface DeleteResourceResult {
   outcomeUnknown?: boolean;
 }
 
+// Radar answers cluster_unavailable before it sends anything to the cluster.
+function mayHaveBeenApplied(response: Response, body: ErrorBody): boolean {
+  return (response.status >= 500 || response.status === 408) && body.error_code !== "cluster_unavailable";
+}
+
 async function readDeleteResult(request: Promise<Response>): Promise<DeleteResourceResult> {
   let response: Response;
   try {
@@ -5427,7 +5459,7 @@ async function readDeleteResult(request: Promise<Response>): Promise<DeleteResou
   }
   if (!response.ok) {
     const error = await readErrorBody(response);
-    if (response.status >= 500 || response.status === 408) {
+    if (mayHaveBeenApplied(response, error)) {
       return { outcomeUnknown: true, observationError: error.error || `HTTP ${response.status}` };
     }
     throw new Error(error.error || `HTTP ${response.status}`);
@@ -5693,6 +5725,131 @@ export function useBulkRestartWorkloads() {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["resources"] });
+      queryClient.invalidateQueries({ queryKey: ["topology"] });
+    },
+  });
+}
+
+interface BulkRestartTarget {
+  namespace: string;
+  name: string;
+  uid?: string;
+}
+
+interface BulkRestartOutcome {
+  requested: number;
+  failed: string[];
+  failedItems: BulkRestartTarget[];
+  // The request may have reached the cluster: say so instead of inviting a retry.
+  unconfirmed: string[];
+}
+
+async function runBulkRestart(
+  items: BulkRestartTarget[],
+  verb: string,
+  noun: string,
+  // Returns why the outcome is unknown, or nothing once the change is accepted.
+  run: (item: BulkRestartTarget) => Promise<string | undefined>,
+): Promise<BulkRestartOutcome> {
+  const failed: string[] = [];
+  const failedItems: BulkRestartTarget[] = [];
+  const unconfirmed: string[] = [];
+  await Promise.all(items.map(async (item) => {
+    const label = `${item.namespace}/${item.name}`;
+    try {
+      const unknown = await run(item);
+      if (unknown) unconfirmed.push(`${label} (${unknown})`);
+    } catch (error) {
+      failed.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+      failedItems.push(item);
+    }
+  }));
+  if (items.length > 0 && failed.length === items.length) {
+    throw new Error(`Could not ${verb} ${failed.length} ${noun}${failed.length === 1 ? "" : "s"}:\n${failed.join("\n")}`);
+  }
+  return { requested: items.length, failed, failedItems, unconfirmed };
+}
+
+function reportBulkRestart({ requested, failed, unconfirmed }: BulkRestartOutcome, noun: string, past: string, ongoing: string) {
+  const things = (n: number) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const partial = `${past} ${requested - failed.length - unconfirmed.length} of ${things(requested)}`;
+  if (unconfirmed.length > 0) {
+    // Nothing else on screen says which ones to check, so it stays until dismissed.
+    showApiNotice(
+      failed.length > 0 ? `${partial}, ${unconfirmed.length} not confirmed` : `Could not confirm ${unconfirmed.length} of ${things(requested)}`,
+      [
+        "Not confirmed, check the list before trying again:",
+        ...unconfirmed,
+        ...(failed.length > 0 ? ["Refused:", ...failed] : []),
+      ].join("\n"),
+      "warning",
+      { duration: 0 },
+    );
+  } else if (failed.length > 0) {
+    showApiError(partial, failed.join("\n"));
+  } else {
+    showApiSuccess(`${ongoing} ${things(requested)}`);
+  }
+}
+
+/** Restarts Pods by deleting them. The caller passes only Pods a controller replaces. */
+export function useBulkRestartPods() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ items }: { items: BulkRestartTarget[] }) =>
+      runBulkRestart(items, "restart", "Pod", async ({ namespace, name, uid }) => {
+        const url = new URL(
+          apiUrl(`/resources/${resourcePathSegments("pods", namespace, name)}`),
+          window.location.origin,
+        );
+        if (uid) url.searchParams.set("uid", uid);
+        const result = await readDeleteResult(apiFetch(url.toString(), { method: "DELETE" }));
+        return result.outcomeUnknown ? result.observationError || "no answer" : undefined;
+      }),
+    meta: { errorMessage: "Failed to restart Pods" },
+    onSuccess: (outcome) => reportBulkRestart(outcome, "Pod", "Restarted", "Restarting"),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["resources"] });
+      queryClient.invalidateQueries({ queryKey: ["resource-counts"] });
+      queryClient.invalidateQueries({ queryKey: ["topology"] });
+    },
+  });
+}
+
+/** Runs finished Jobs again, each as a new Job. */
+export function useBulkRerunJobs() {
+  const queryClient = useQueryClient();
+  const { guard } = useRadarFeature("jobRerun");
+
+  return useMutation({
+    mutationFn: ({ items }: { items: BulkRestartTarget[] }) =>
+      guard(() => runBulkRestart(items, "re-run", "Job", async ({ namespace, name, uid }) => {
+        let response: Response;
+        try {
+          response = await apiFetch(
+            apiUrl(`/jobs/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/rerun`),
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ uid }),
+            },
+          );
+        } catch (error) {
+          return String(error);
+        }
+        if (response.ok) return undefined;
+        const body = await readErrorBody(response);
+        const message = body.error || `HTTP ${response.status}`;
+        if (mayHaveBeenApplied(response, body)) return message;
+        throw new Error(message);
+      })),
+    meta: { errorMessage: "Failed to re-run Jobs" },
+    onSuccess: (outcome) => reportBulkRestart(outcome, "Job", "Re-ran", "Re-running"),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["workload-runs"] });
+      queryClient.invalidateQueries({ queryKey: ["resources"] });
+      queryClient.invalidateQueries({ queryKey: ["resource-counts"] });
       queryClient.invalidateQueries({ queryKey: ["topology"] });
     },
   });
@@ -8630,6 +8787,69 @@ export class SwitchContextError extends Error {
     super(message);
     this.name = "SwitchContextError";
   }
+}
+
+export interface ContextProxyResult {
+  context: string;
+  proxyUrl?: string;
+  /** The context is the active one; retry the connection to use the proxy. */
+  current: boolean;
+}
+
+// Saves (or, with an empty proxyUrl, removes) the proxy Radar uses for a
+// context. The server saves a proxy only after the cluster answered through it.
+export function useSetContextProxy() {
+  const queryClient = useQueryClient();
+  return useMutation<ContextProxyResult, Error, { name: string; proxyUrl: string; acknowledgeInsecureTls?: boolean }>({
+    mutationFn: async ({ name, proxyUrl, acknowledgeInsecureTls }) => {
+      const resp = await apiFetch(`${getApiBase()}/contexts/${encodeURIComponent(name)}/proxy`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ proxyUrl, acknowledgeInsecureTls }),
+      });
+      if (!resp.ok) {
+        const body = await readErrorBody(resp);
+        // The body carries error_code: the form asks before an unverified cluster.
+        throw new ApiError(body.error || `HTTP ${resp.status}`, resp.status, body as Record<string, unknown>);
+      }
+      return resp.json();
+    },
+    // No toasts: the form's save row reports the result, like the other Settings forms.
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["contexts"] });
+      queryClient.invalidateQueries({ queryKey: ["cluster-proxies-unused"] });
+    },
+  });
+}
+
+export interface UnusedClusterProxy {
+  id: string;
+  proxyUrl: string;
+}
+
+// Saved proxies that no kubeconfig context Radar sees now would use.
+export function useUnusedClusterProxies() {
+  return useQuery<UnusedClusterProxy[]>({
+    queryKey: ["cluster-proxies-unused"],
+    queryFn: () => fetchJSON("/cluster-proxies/unused"),
+    staleTime: 30000,
+  });
+}
+
+export function useRemoveUnusedClusterProxy() {
+  const queryClient = useQueryClient();
+  return useMutation<void, Error, string>({
+    mutationFn: async (id) => {
+      const resp = await apiFetch(`${getApiBase()}/cluster-proxies/unused/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!resp.ok) {
+        const body = await readErrorBody(resp);
+        throw new Error(body.error || `HTTP ${resp.status}`);
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["cluster-proxies-unused"] });
+    },
+  });
 }
 
 export function useSwitchContext() {

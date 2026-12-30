@@ -72,6 +72,20 @@ func TestArgoTrackingMatches_AnnotationPrefix(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "annotation naming another Application wins over a matching label",
+			ann:  map[string]string{ArgoTrackingAnnotation: "team_web:apps/Deployment:prod/web"},
+			lbl:  map[string]string{ArgoInstanceLabel: "web"},
+			app:  "web",
+			want: false,
+		},
+		{
+			name: "Application outside Argo CD's namespace",
+			ann:  map[string]string{ArgoTrackingAnnotation: "team_web:apps/Deployment:prod/web"},
+			lbl:  map[string]string{ArgoInstanceLabel: "web"},
+			app:  "team_web",
+			want: true,
+		},
+		{
 			name: "no tracking signal",
 			app:  "web",
 			want: false,

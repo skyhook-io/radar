@@ -1,8 +1,11 @@
 package sveltos
 
 import (
+	"strings"
 	"testing"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -13,6 +16,7 @@ func TestSveltosVerdicts(t *testing.T) {
 	}{
 		{"ClusterSummary", `{"helmReleaseSummaries":[{"failureMessage":"invalid chart"}]}`, "SveltosDeliveryFailed", false},
 		{"ClusterSummary", `{"featureSummaries":[{"featureID":"Helm","status":"FailedNonRetriable","failureMessage":"cannot manage chart ns/shop. ClusterSummary second managing it."}],"helmReleaseSummaries":[{"status":"Conflict","releaseNamespace":"ns","releaseName":"shop","conflictMessage":"ClusterSummary second managing it"}]}`, "SveltosDeliveryConflict", false},
+		{"ClusterSummary", `{"featureSummaries":[{"featureID":"Resources","status":"Failed","failureMessage":"A conflict was detected while deploying resource ConfigMap:apps/shop. The Sveltos profile currently deploying this resource is ClusterProfile second;\n"}]}`, "SveltosDeliveryConflict", false},
 		{"ClusterSummary", `{"failureMessage":"failed","reconciliationSuspended":true}`, "", false},
 		{"ClusterSummary", `{"dependencies":"Waiting for network"}`, "", false},
 		{"SveltosCluster", `{"ready":true,"connectionStatus":"Down"}`, "SveltosClusterDown", true},
@@ -29,6 +33,9 @@ func TestSveltosVerdicts(t *testing.T) {
 		got := ObjectFinding(u)
 		if (got == nil) != (tc.reason == "") || got != nil && (got.Reason != tc.reason || got.Critical != tc.critical) {
 			t.Errorf("%s: %+v", tc.status, got)
+		}
+		if tc.reason == "SveltosDeliveryConflict" && !strings.Contains(got.Message, " second") {
+			t.Fatalf("missing manager: %+v", got)
 		}
 		if tc.kind == "ClusterSummary" {
 			u.Object["spec"] = map[string]any{"clusterProfileSpec": map[string]any{"syncMode": "DryRun"}}
@@ -84,5 +91,57 @@ func TestHelmDelivery(t *testing.T) {
 	status["failureMessage"] = "current error"
 	if got := ObjectFinding(u); got == nil || got.Message != "shop: current error" {
 		t.Fatalf("independent error: %+v", got)
+	}
+}
+
+func TestSveltosRegistration(t *testing.T) {
+	u := &unstructured.Unstructured{}
+	u.SetKind("SveltosCluster")
+	u.SetAPIVersion(ClusterGroup + "/v1beta1")
+	u.Object["status"] = map[string]any{"ready": true, "failureMessage": "one failed check"}
+	u.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-time.Hour)))
+	if got := ObjectFinding(u); got != nil {
+		t.Fatal(got)
+	}
+	u.Object["status"] = map[string]any{"failureMessage": "waiting for credentials"}
+	u.SetCreationTimestamp(metav1.Now())
+	if ObjectFinding(u) != nil {
+		t.Fatal("new registration")
+	}
+	u.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-20 * time.Minute)))
+	if got := ObjectFinding(u); got == nil || got.Reason != "SveltosClusterNotReady" || got.Critical {
+		t.Fatalf("waiting: %+v", got)
+	}
+	u.Object["status"].(map[string]any)["connectionStatus"] = "Down"
+	if got := ObjectFinding(u); got == nil || got.Reason != "SveltosClusterDown" || !got.Critical {
+		t.Fatalf("down: %+v", got)
+	}
+	u.Object["spec"] = map[string]any{"paused": true}
+	if ObjectFinding(u) != nil {
+		t.Fatal("paused registration")
+	}
+}
+
+func TestSveltosPullRegistration(t *testing.T) {
+	u := &unstructured.Unstructured{}
+	u.SetKind("SveltosCluster")
+	u.SetAPIVersion(ClusterGroup + "/v1beta1")
+	u.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-time.Hour)))
+	if got := ObjectFinding(u); got != nil {
+		t.Fatalf("silent push registration: %+v", got)
+	}
+	u.Object["spec"] = map[string]any{"pullMode": true}
+	u.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-10 * time.Minute)))
+	if got := ObjectFinding(u); got != nil {
+		t.Fatalf("agent installation in progress: %+v", got)
+	}
+	u.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-16 * time.Minute)))
+	if got := ObjectFinding(u); got == nil || got.Reason != "SveltosClusterNotReady" || got.Critical ||
+		!strings.Contains(got.Message, "waiting") || !strings.Contains(got.Action, "sveltos-applier") {
+		t.Fatalf("silent pull registration: %+v", got)
+	}
+	u.Object["status"] = map[string]any{"agentLastReportTime": time.Now().UTC().Format(time.RFC3339)}
+	if got := ObjectFinding(u); got != nil {
+		t.Fatalf("agent has reported: %+v", got)
 	}
 }

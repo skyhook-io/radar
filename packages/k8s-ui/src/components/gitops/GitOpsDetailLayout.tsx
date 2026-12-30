@@ -11,10 +11,11 @@ import { GitOpsDetailFact, GitOpsDetailHeader, GitOpsDetailTabBar, type GitOpsDe
 import { GitOpsIssuesBand, GitOpsStatusStrip } from './insights/GitOpsInsightViews'
 import { gitOpsSummaryParts } from './insights/GitOpsInsightViews'
 import { compactSource } from './insights/insights-helpers'
+import { formatSyncWindowNextChange, formatSyncWindowSentenceTiming, formatSyncWindowTimingPhrase } from './useSyncWindowRefresh'
 import { GitOpsHealthSourceNotice } from './GitOpsHealthSourceNotice'
 import { Tooltip } from '../ui/Tooltip'
 import { RadarUpgradeNote, radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
-import type { GitOpsHealthStatus, GitOpsInsight, GitOpsIssue, GitOpsRemediation, SyncStatus } from '../../types'
+import type { GitOpsHealthStatus, GitOpsInsight, GitOpsIssue, GitOpsRemediation, GitOpsSyncWindowSummary, SyncStatus } from '../../types'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 
 function argoAutoSyncControllerNote(controller: ArgoActionHandlers['autoSyncController'], enabling = false): string {
@@ -461,7 +462,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
   )
 
   const headerFacts = !terminating && (detail || parts?.revision) ? (
-    <AppMetadata key={JSON.stringify([identity.namespace, identity.name, identity.kind])} detail={detail} revision={parts?.revision} />
+    <AppMetadata key={JSON.stringify([identity.namespace, identity.name, identity.kind])} detail={detail} revision={parts?.revision} syncWindow={insight?.summary?.syncWindow} />
   ) : terminating && detail?.destination ? (
     <div className="min-w-0 text-[11px]"><GitOpsDetailFact label="Destination" value={detail.destination} /></div>
   ) : undefined
@@ -527,7 +528,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
             {argo.autoSyncEnabled ? (
               <ActionButton
                 label="Disable auto-sync"
-                description={`Stop Argo from automatically syncing Git changes.${argoSyncDisabled ? '' : ' Manual Sync still works.'}${argoAutoSyncControllerNote(argo.autoSyncController)}`}
+                description={`Stop Argo from automatically syncing Git changes.${argoSyncDisabled || insight?.summary?.syncWindow?.manualBlocked || insight?.summary?.syncWindowStatus === 'unknown' ? '' : ' Manual Sync still works.'}${argoAutoSyncControllerNote(argo.autoSyncController)}`}
                 icon={Pause}
                 loading={argo.suspending}
                 onClick={argo.onSuspend}
@@ -645,6 +646,8 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
           <GitOpsHealthSourceNotice compact summary={insight?.summary} changes={insight?.changes} docsUrl={healthDocsUrl} remoteDestinationHint={remoteDestinationHint} onOpenSettings={onOpenSettings} settingsNote={settingsNote} />
           <GitOpsIssuesBand
             issues={insight?.issues}
+            plan={insight?.plan}
+            syncWindow={insight?.summary?.syncWindow}
             terminating={terminating}
             onSelectIssue={onSelectIssue}
             remediationPending={remediationPending}
@@ -716,7 +719,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
 // caller needs it standalone we can export it later.
 // ---------------------------------------------------------------------------
 
-function AppMetadata({ detail, revision }: { detail?: GitOpsDetailMetadata; revision?: ReactNode }) {
+function AppMetadata({ detail, revision, syncWindow }: { detail?: GitOpsDetailMetadata; revision?: ReactNode; syncWindow?: GitOpsSyncWindowSummary }) {
   const [open, setOpen] = useState(false)
   const { panelId, buttonProps } = useDisclosure(open)
   const sourcePath = detail?.path || detail?.chart
@@ -725,6 +728,28 @@ function AppMetadata({ detail, revision }: { detail?: GitOpsDetailMetadata; revi
     : sourcePath
   const sources = detail?.sources ?? []
   const hasDetails = detail?.repository || sourcePath || detail?.project || sources.length > 0
+  const isManualApp = detail?.autoSyncMode === 'Manual'
+  const activeSyncWindow = syncWindow && (syncWindow.manualBlocked || (syncWindow.autoBlocked && !isManualApp)) ? syncWindow : undefined
+  const formattedWindowChange = activeSyncWindow ? formatSyncWindowNextChange(activeSyncWindow.nextChange) : null
+  const windowTimingPhrase = activeSyncWindow ? formatSyncWindowTimingPhrase(activeSyncWindow, formattedWindowChange) : null
+  const syncWindowValue = activeSyncWindow
+    ? [
+        activeSyncWindow.manualBlocked ? 'Syncs blocked' : 'Auto-sync paused',
+        windowTimingPhrase,
+      ].filter(Boolean).join(' · ')
+    : undefined
+  const syncWindowProjects = activeSyncWindow?.blockingProjects?.length
+    ? activeSyncWindow.blockingProjects
+    : [activeSyncWindow?.project || 'default']
+  const syncWindowProjectLabel = syncWindowProjects.length > 1
+    ? `AppProjects ${syncWindowProjects.join(', ')}`
+    : `AppProject ${syncWindowProjects[0]}`
+  const syncWindowSentenceTiming = activeSyncWindow ? formatSyncWindowSentenceTiming(activeSyncWindow, formattedWindowChange) : ''
+  const syncWindowTooltip = activeSyncWindow
+    ? activeSyncWindow.invalidWindow
+      ? `${syncWindowProjectLabel} has an invalid sync window blocking syncs.`
+      : `${syncWindowProjectLabel} blocks ${activeSyncWindow.manualBlocked ? 'all syncs' : 'auto-sync (manual allowed)'}${syncWindowSentenceTiming}.${formattedWindowChange ? ` (${formattedWindowChange.tooltip})` : ''}`
+    : undefined
   return (
     <div className="min-w-0 flex-[1_1_28rem] text-[11px] text-theme-text-tertiary">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -740,6 +765,14 @@ function AppMetadata({ detail, revision }: { detail?: GitOpsDetailMetadata; revi
         </div>
         {detail?.destination && <GitOpsDetailFact label="Destination" value={detail.destination} />}
         {detail?.autoSyncMode && <GitOpsDetailFact label="Sync mode" value={detail.autoSyncMode === 'Manual' ? 'Auto-sync off' : detail.autoSyncMode} />}
+        {syncWindowValue && (
+          <Tooltip content={syncWindowTooltip} delay={250} wrapperClassName="inline-flex min-w-0 max-w-full">
+            <span className="inline-flex min-w-0 items-baseline gap-1 rounded border border-theme-border bg-theme-surface px-1.5 py-0.5 text-[11px] text-theme-text-secondary">
+              <Clock3 className="h-3 w-3 shrink-0 self-center text-theme-text-tertiary" />
+              <span className="truncate font-medium text-theme-text-primary">{syncWindowValue}</span>
+            </span>
+          </Tooltip>
+        )}
         {detail?.project && detail.project !== 'default' && <GitOpsDetailFact label="Project" value={detail.project} />}
         {revision}
       </div>

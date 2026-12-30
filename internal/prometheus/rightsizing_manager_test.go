@@ -15,11 +15,12 @@ import (
 func TestDetectWorkloadManager(t *testing.T) {
 	controller := true
 	cases := []struct {
-		name       string
-		meta       metav1.ObjectMeta
-		wantTool   string
-		wantName   string
-		wantSignal string
+		name          string
+		meta          metav1.ObjectMeta
+		wantTool      string
+		wantName      string
+		wantSignal    string
+		wantNamespace string
 	}{
 		{
 			// An operator reconciles its workloads continuously, so it wins
@@ -28,6 +29,12 @@ func TestDetectWorkloadManager(t *testing.T) {
 			meta: metav1.ObjectMeta{Namespace: "monitoring", Annotations: map[string]string{"meta.helm.sh/release-name": "kps"},
 				OwnerReferences: []metav1.OwnerReference{{APIVersion: "monitoring.coreos.com/v1", Kind: "Prometheus", Name: "k8s", Controller: &controller}}},
 			wantTool: "controller", wantName: "k8s", wantSignal: "controller ownerReference",
+		},
+		{
+			name: "Sveltos deployment", meta: metav1.ObjectMeta{Annotations: map[string]string{"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "base"}}, wantTool: "sveltos", wantName: "base",
+		},
+		{
+			name: "namespaced Sveltos profile", meta: metav1.ObjectMeta{Namespace: "workloads", Annotations: map[string]string{"projectsveltos.io/owner-kind": "Profile", "projectsveltos.io/owner-name": "tenant", "projectsveltos.io/cluster": "sveltos/fleet/east"}}, wantTool: "sveltos", wantName: "tenant", wantNamespace: "fleet",
 		},
 		{
 			name:     "flux helmrelease",
@@ -58,6 +65,9 @@ func TestDetectWorkloadManager(t *testing.T) {
 		}
 		if got.Tool != tc.wantTool || got.Name != tc.wantName || (tc.wantSignal != "" && got.Signal != tc.wantSignal) {
 			t.Errorf("%s: got %+v", tc.name, got)
+		}
+		if tc.wantNamespace != "" && got.Namespace != tc.wantNamespace {
+			t.Fatal(got)
 		}
 		if got.Signal == "" {
 			t.Errorf("%s: a detected manager must say which metadata named it", tc.name)

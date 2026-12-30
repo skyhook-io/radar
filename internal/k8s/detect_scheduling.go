@@ -423,6 +423,10 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			ownerGroup, ownerKind, ownerName := podOwnerKindName(cache, pod)
 			total, reasons := parseSchedulerMessage(cond.Message)
 			vol := volumePlacementFor(cache, pod, pods, ownerKind, ownerName, reasons)
+			var gpuHolder *acceleratorRolloutHolder
+			if vol == nil {
+				gpuHolder = acceleratorRolloutHolderFor(cache, pod, reasons, nodesLoaded, now)
+			}
 			nodeReasons := withNVSentinelCordonReason(pod, cond.Message, reasons, nodes)
 			pools := karpenterPools()
 			var karpenterProv *KarpenterPoolProvisioning
@@ -472,6 +476,25 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 					withBoth := form(nodes, vol, nodeCause)
 					withBoth.RequiredReads, withBoth.Degraded = slices.Concat(listNodesRead, listPersistentVolumesRead), told
 					told = withBoth
+				}
+				if gpuHolder != nil && vol == nil {
+					holderCause := gpuHolder.cause()
+					if nodeCause != "" {
+						holderCause = strings.TrimSpace(holderCause + " " + nodeCause)
+					}
+					holderAction := gpuHolder.action()
+					if keep := quarantineKeepAdvice(pod, nodeReasons, nodes); keep != "" {
+						holderAction = strings.TrimSpace(holderAction + " " + keep)
+					}
+					withHolder := &issuesapi.DegradedFinding{
+						Message:          told.Message,
+						Cause:            holderCause,
+						Action:           holderAction,
+						KeepSubjectOnset: true,
+						RequiredReads:    gpuHolder.requiredReads(pod.Namespace),
+						Degraded:         told,
+					}
+					told = withHolder
 				}
 				return told
 			}

@@ -88,6 +88,7 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 	for _, wantTool := range []string{
 		"manage_workload",
 		"manage_rollout",
+		"manage_sveltos",
 		"manage_cronjob",
 		"manage_node",
 		"manage_gitops",
@@ -147,6 +148,9 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 		"argoproj.io/Rollout/promote-full",
 		"argoproj.io/Rollout/retry",
 		"argoproj.io/Rollout/skip-step",
+	}
+	if !slices.Equal(boundTools["manage_sveltos"].ActionIDs, sortedActionIDsFromMap(sveltosActions)) {
+		t.Errorf("manage_sveltos ActionIDs = %v, want %v", boundTools["manage_sveltos"].ActionIDs, sortedActionIDsFromMap(sveltosActions))
 	}
 	if !slices.Equal(boundTools["manage_rollout"].ActionIDs, wantRolloutIDs) {
 		t.Errorf("manage_rollout ActionIDs = %v, want %v", boundTools["manage_rollout"].ActionIDs, wantRolloutIDs)
@@ -349,6 +353,19 @@ func TestMCPInstalledPatchOnlyWithGetDenied(t *testing.T) {
 	assertPatchOnly(t, depDyn, "manage_workload", map[string]any{
 		"action": "scale", "kind": "deployment", "namespace": "shop", "name": "web", "replicas": 4,
 	})
+
+	for _, kind := range []string{"StatefulSet", "DaemonSet"} {
+		obj := waitTestObject(kind, "apps/v1", "web", map[string]any{})
+		name := strings.ToLower(kind) + "s"
+		dyn := setupMCPDynamicResource(t,
+			schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: name}, kind+"List",
+			k8s.APIResource{Group: "apps", Version: "v1", Kind: kind, Name: name, Namespaced: true}, obj,
+		).(*dynamicfake.FakeDynamicClient)
+		denyGets(dyn)
+		assertPatchOnly(t, dyn, "manage_workload", map[string]any{
+			"action": "restart", "kind": strings.ToLower(kind), "namespace": "shop", "name": "web",
+		})
+	}
 
 	cj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "batch/v1", "kind": "CronJob",

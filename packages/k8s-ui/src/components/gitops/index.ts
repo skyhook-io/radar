@@ -1,3 +1,4 @@
+export { SveltosResume } from './SveltosResume'
 export { SveltosClusterTable, managedCluster } from './SveltosClusterTable'
 export { GitOpsStatusBadge, SyncStatusBadge, HealthStatusBadge } from './GitOpsStatusBadge'
 export { SyncCountdown, IntervalDisplay } from './SyncCountdown'
@@ -38,6 +39,8 @@ export {
   formatGitOpsSourceUrl,
   formatGitOpsDestination,
   gitOpsInsightChangeKey,
+  gitOpsInsightResourceKey,
+  resolveGitOpsIssueSelection,
   parseArgoRollbackID,
   describeGitOpsTerminating,
   getGitOpsResourceStatus,
@@ -45,6 +48,7 @@ export {
   gitOpsDetailGroup,
   isDestinationRef,
 } from './detail-helpers'
+export type { GitOpsIssueSelectResolution } from './detail-helpers'
 export { SyncOptionsDialog } from './SyncOptionsDialog'
 export { argoSyncOptionsForRequest } from './sync-options'
 export type { SyncOptionsDialogProps, ArgoSyncOpts } from './SyncOptionsDialog'
@@ -67,3 +71,5 @@ export { GitOpsHealthSourceNotice, healthSourceNoticeKind, hasRadarFinding, APP_
 export { hasHealthSettingsHint } from './GitOpsHealthSourceNotice'
 export { radarHealthNote, RADAR_HEALTH_NOTE } from './health-provenance'
 export { FluxReportCard } from './FluxReportCard'
+export { useSyncWindowRefresh, deriveArgoSyncWindowState } from './useSyncWindowRefresh'
+export type { UseSyncWindowRefreshOptions, SyncWindowDialogState } from './useSyncWindowRefresh'

@@ -1,5 +1,5 @@
 import { ServerOff, RefreshCw, Loader2, Copy, Check, TerminalSquare, ArrowLeft } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ConnectionState } from '../context/ConnectionContext'
 import { ContextSwitcher } from './ContextSwitcher'
 import { parseContextName } from '../utils/context-name'
@@ -12,6 +12,7 @@ import { allShellSafe, awsProfileFlag, isShellSafeContextName } from '../utils/s
 import { apiUrl } from '../api/config'
 import { useCapabilitiesContext } from '../contexts/CapabilitiesContext'
 import { outageSinceLabel } from './outageSince'
+import { ClusterProxyForm } from './settings/ClusterProxyForm'
 import { useNavCustomization } from '../context/NavCustomization'
 
 interface ConnectionErrorViewProps {
@@ -385,7 +386,7 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
   const originalContext = matchedContext?.originalName
   const awsProfile = contextsLoading ? undefined : matchedContext?.awsProfile
   const since = outageSinceLabel(connection.disconnectedAt)
-  const { localTerminal } = useCapabilitiesContext()
+  const { localTerminal, clusterProxy } = useCapabilitiesContext()
   // After a refused switch the terminal opens on the current cluster's
   // kubeconfig, which may not hold the target context, so that screen is copy-only.
   const commandInfo = selectConnectionHints(connection.errorType, connection.context || '', originalContext, awsProfile, variant === 'connection' && !connection.autoRetryStopped, variant === 'connection')
@@ -395,6 +396,22 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
   const headerHidden = useNavCustomization().embedded === true
   const rawErrorDefaultOpen = !connection.errorType || connection.errorType === 'unknown'
   const [showRawError, setShowRawError] = useState(rawErrorDefaultOpen)
+  const savedProxyUrl = matchedContext?.proxyUrl
+  const proxyStoreError = matchedContext?.proxyError
+  // Opens on its own when a proxy is already saved, or the saved proxies
+  // can't be read, since either may be the cause.
+  const [showProxy, setShowProxy] = useState<boolean | null>(null)
+  const proxyOpen = showProxy ?? !!(savedProxyUrl || proxyStoreError)
+  // A proxy save outlives this screen. Its retry must not: the user may have
+  // gone back, or be looking at another cluster's failure by then.
+  const shownContext = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    shownContext.current = connection.context
+    return () => { shownContext.current = undefined }
+  }, [connection.context])
+  const retryAfterProxySave = () => {
+    if (shownContext.current === connection.context) onRetry()
+  }
 
   useEffect(() => {
     setShowRawError(rawErrorDefaultOpen)
@@ -597,6 +614,26 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
               </div>
             )}
           </div>
+
+          {clusterProxy && connection.context && connection.errorType !== 'config' && (
+            <div className="w-full bg-theme-surface border border-theme-border rounded-lg p-4 mt-4 text-left">
+              <button
+                type="button"
+                aria-expanded={proxyOpen}
+                aria-controls="connection-proxy"
+                onClick={() => setShowProxy(!proxyOpen)}
+                className="flex items-center gap-1 text-sm font-medium text-theme-text-primary"
+              >
+                <CollapseChevron open={proxyOpen} className="h-3.5 w-3.5" />
+                Connect through a proxy
+              </button>
+              <Collapse open={proxyOpen} id="connection-proxy">
+                <div className="mt-3">
+                  <ClusterProxyForm key={connection.context} context={connection.context} savedProxyUrl={savedProxyUrl} issue={matchedContext?.proxyIssue} storeError={proxyStoreError} onSaved={retryAfterProxySave} />
+                </div>
+              </Collapse>
+            </div>
+          )}
         </div>
       </div>
       <div className="flex-[3_1_0] min-h-6" />

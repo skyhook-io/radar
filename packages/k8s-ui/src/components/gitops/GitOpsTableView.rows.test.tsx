@@ -4,6 +4,7 @@ import {
   buildFluxSourceUrlMap,
   GitOpsTableView,
   normalizeArgoApplication,
+  normalizeSveltosProfile,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
 } from './GitOpsTableView'
@@ -60,6 +61,22 @@ describe('GitOps board rows for Argo CD and Flux', () => {
       fluxSourceUrls,
     )
     expect(sameNamespace.repository).toBe('https://github.com/org/infra.git')
+  })
+
+  it('only offers profile actions supplied by the host, including in a profiles-only table', () => {
+    const row = normalizeSveltosProfile({ kind: 'Profile', metadata: { name: 'team', namespace: 'lab' } })
+    const props = { rows: [row], counts: { profiles: 1 }, onRowClick: () => {}, onRowAction: () => {} }
+    const without = renderToString(<GitOpsTableView {...props} />)
+    expect(without).not.toContain('Row actions')
+    expect(without).not.toContain('>Actions<')
+    const withMenu = renderToString(<GitOpsTableView {...props} renderSveltosActions={profile => <button>{`Pause ${profile.name}`}</button>} />)
+    expect(withMenu).toContain('Pause team')
+    const resumed = normalizeSveltosProfile({
+      kind: 'Profile', metadata: { name: 'team', namespace: 'lab' },
+      apiVersion: 'config.projectsveltos.io/v1beta1',
+      status: { reconciliationSuspended: true, suspensionReason: 'Profile is paused' },
+    }, { state: 'Paused', worst: 'In progress', counts: { 'In progress': 1, Paused: 1 } })
+    expect(resumed.delivery?.outcome).toBe('Resume requested')
   })
 
   it('resolves a Flux HelmRelease spec.chartRef across namespaces', () => {

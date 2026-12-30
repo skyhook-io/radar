@@ -124,14 +124,18 @@ func (s *Server) offeredResourceActionIDs(r *http.Request) []pkgactions.ActionID
 }
 
 func (s *Server) enforceResourceActionCaller(r *http.Request, def resourceactions.ActionDefinition, execute bool) (pkgactions.CallerIdentity, *resourceactions.Error) {
-	if s.resourceActionNeedsSignIn(r, def) {
+	return ResourceActionCaller(r.Context(), s.resourceActionNeedsSignIn(r, def), s.requiresAuthenticatedIdentity(r), execute)
+}
+
+func ResourceActionCaller(ctx context.Context, needsSignIn, requiresIdentity, execute bool) (pkgactions.CallerIdentity, *resourceactions.Error) {
+	if needsSignIn {
 		return pkgactions.CallerIdentity{}, resourceactions.ErrIdentityRequired(
 			http.StatusForbidden,
 			"This Radar has no sign-in, so it can't tell who is asking. Turn on sign-in to use this action.",
 		)
 	}
-	user := auth.UserFromContext(r.Context())
-	if !s.requiresAuthenticatedIdentity(r) {
+	user := auth.UserFromContext(ctx)
+	if !requiresIdentity {
 		if user != nil && strings.TrimSpace(user.Username) != "" {
 			return callerFromUser(user), nil
 		}
@@ -357,11 +361,15 @@ func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Reque
 // blockedNamespaceActionRefusal refuses to preview an action Radar would then
 // refuse to run because it changes a blocked namespace.
 func blockedNamespaceActionRefusal(r *http.Request, def resourceactions.ActionDefinition, namespace, name string) *resourceactions.Error {
-	user := auth.UserFromContext(r.Context())
+	return BlockedNamespaceActionRefusal(r.Context(), def, namespace, name)
+}
+
+func BlockedNamespaceActionRefusal(ctx context.Context, def resourceactions.ActionDefinition, namespace, name string) *resourceactions.Error {
+	user := auth.UserFromContext(ctx)
 	if user == nil || k8s.ProtectedNamespace() == "" {
 		return nil
 	}
-	checks, ok := resourceActionAccessChecks(def, k8s.BoundOrCurrent(r.Context()).Discovery(), namespace, name)
+	checks, ok := resourceActionAccessChecks(def, k8s.BoundOrCurrent(ctx).Discovery(), namespace, name)
 	if !ok {
 		return nil
 	}

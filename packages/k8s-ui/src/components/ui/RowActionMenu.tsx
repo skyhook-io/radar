@@ -55,15 +55,16 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
   // viewport bottom. The GitOps table's bottom rows sit at the end of a scroll
   // container with the app's fixed overlay buttons below them, so a
   // downward-opening menu there clips its lowest items with no way to scroll
-  // them into view. Measured on mount and when its note changes (useLayoutEffect,
-  // pre-paint, no flicker). The last placement is kept through the exit
+  // them into view. When neither side holds the whole menu it opens toward the
+  // roomier one. Measured on mount, on resize and when its note
+  // changes (useLayoutEffect, pre-paint, no flicker). The last placement is kept through the exit
   // transition — resetting at logical close would snap the menu to the other
   // side mid-fade — and re-measured on the next open.
   const [openUp, setOpenUp] = useState(false)
   // The same for the side: a menu that would cross the viewport's edge opens
   // from the trigger's other edge (a narrow drawer near the window's right).
   const [flipSide, setFlipSide] = useState(false)
-  // A toolbar menu is capped to the room on the side it opens toward.
+  // The menu is capped to the room on the side it opens toward and scrolls inside.
   const [fitHeight, setFitHeight] = useState<number | undefined>(undefined)
   const ref = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -74,26 +75,27 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     if (!open || !shouldRender) return
     const measure = () => {
       const trigger = ref.current?.getBoundingClientRect()
-      const menuHeight = menuRef.current?.offsetHeight ?? 0
-      const menuWidth = menuRef.current?.offsetWidth ?? 0
-      if (!trigger) return
+      const menu = menuRef.current
+      if (!trigger || !menu) return
+      const menuWidth = menu.offsetWidth
+      // The uncapped height, borders included.
+      const fullHeight = menu.scrollHeight + menu.offsetHeight - menu.clientHeight
       const spaceBelow = window.innerHeight - trigger.bottom
-      if (variant === 'toolbar') {
-        const natural = menuRef.current?.scrollHeight ?? menuHeight
-        const up = natural + 8 > spaceBelow && trigger.top > spaceBelow
-        setOpenUp(up)
-        setFitHeight(Math.max(120, (up ? trigger.top : spaceBelow) - 12))
-      } else {
-        setOpenUp(menuHeight + 8 > spaceBelow && trigger.top > menuHeight + 8)
-      }
+      const up = fullHeight + 8 > spaceBelow && trigger.top > spaceBelow
+      setOpenUp(up)
+      setFitHeight((up ? trigger.top : spaceBelow) - 8)
       setFlipSide(align === 'start' ? trigger.left + menuWidth > window.innerWidth - 8 && trigger.right - menuWidth >= 8 : trigger.right - menuWidth < 8 && trigger.left + menuWidth <= window.innerWidth - 8)
     }
     measure()
-    if (!renderOpenItems || !menuRef.current || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(menuRef.current)
-    return () => observer.disconnect()
-  }, [open, shouldRender, note, renderOpenItems, align, variant])
+    // A portaled menu closes on resize instead.
+    if (!portal) window.addEventListener('resize', measure)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    if (menuRef.current) observer?.observe(menuRef.current)
+    return () => {
+      window.removeEventListener('resize', measure)
+      observer?.disconnect()
+    }
+  }, [open, shouldRender, note, align, portal])
 
   // Focus the first item once the menu is mounted, as a menu does, so the
   // keyboard is already in it. Unavailable items with a reason are focusable
@@ -102,6 +104,8 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
   // document, where Tab from the trigger would never reach it.
   useEffect(() => {
     if (!open || !shouldRender) return
+    // Reopened during its exit, the menu is the same element, still scrolled.
+    if (menuRef.current) menuRef.current.scrollTop = 0
     const first = menuRef.current?.querySelector<HTMLButtonElement>('[role^=menuitem]:not(:disabled)')
     if (first) first.focus({ preventScroll: true })
     else if (portal) menuRef.current?.focus({ preventScroll: true })
@@ -151,14 +155,18 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey, true)
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) return
+      dismiss()
+    }
     if (portal) {
-      window.addEventListener('scroll', dismiss, true)
+      window.addEventListener('scroll', onScroll, true)
       window.addEventListener('resize', dismiss)
     }
     return () => {
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey, true)
-      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', dismiss)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- returnFocus reads only refs and portal
@@ -305,10 +313,9 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
           inert={!open}
           tabIndex={portal ? -1 : undefined}
           className={clsx(
-            'z-50 min-w-[180px] rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
-            portal ? 'fixed outline-none' : 'absolute',
+            'z-50 min-w-[180px] overflow-y-auto rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
+            portal ? 'fixed overscroll-contain outline-none' : 'absolute',
             described && 'w-72',
-            variant === 'toolbar' && 'max-h-[min(70vh,32rem)] overflow-y-auto',
             !portal && (side === 'start' ? 'left-0' : 'right-0'),
             !portal && (openUp ? 'bottom-full mb-1' : 'top-full mt-1'),
             openUp
@@ -322,7 +329,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
                 : 'opacity-0 -translate-y-1 scale-[0.97]',
             !open && 'pointer-events-none',
           )}
-          style={{ ...portalPlacement, ...overlayTransitionStyle(isOpen, 'menu'), ...(variant === 'toolbar' && fitHeight ? { maxHeight: `min(70vh, 32rem, ${fitHeight}px)` } : {}) }}
+          style={{ ...portalPlacement, ...overlayTransitionStyle(isOpen, 'menu'), maxHeight: variant === 'toolbar' ? `min(70vh, 32rem${fitHeight ? `, ${fitHeight}px` : ''})` : fitHeight }}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={portal ? onPortalKeyDown : undefined}
         >

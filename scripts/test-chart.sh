@@ -770,8 +770,8 @@ check_advice "constrained impersonation turned on through the variable" "" RADAR
 # The variable leaves Radar offering owners Argo CD writes only, so the roles
 # for the other integrations serve nothing.
 check_advice "owner access narrowed through the variable" "" RADAR_CLOUD_OWNER_ACCESS \
-  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd" "--set cloud.defaultRbac.integrationWrite.cnpg.owner=false --set cloud.defaultRbac.integrationWrite.keda.owner=false --set cloud.defaultRbac.integrationWrite.velero.owner=false" \
-  "" "" '^ClusterRole/radar-owner-access-(cnpg|keda|velero) '
+  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd" "--set cloud.defaultRbac.integrationWrite.cnpg.owner=false --set cloud.defaultRbac.integrationWrite.keda.owner=false --set cloud.defaultRbac.integrationWrite.sveltos.owner=false --set cloud.defaultRbac.integrationWrite.velero.owner=false" \
+  "" "" '^ClusterRole/radar-owner-access-(cnpg|keda|sveltos|velero) '
 echo
 
 CHART_DIR="$CHECKED_CHART_DIR"

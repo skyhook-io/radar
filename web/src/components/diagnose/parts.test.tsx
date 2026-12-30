@@ -936,6 +936,18 @@ function renderAgent(
 }
 
 describe("AgentControls execution profile explanation", () => {
+  it("explains Cursor's safeguards when the installed CLI offers them", () => {
+    const html = renderAgent(
+      "cursor-agent",
+      ["safeguarded", "full-local"],
+      "safeguarded",
+    );
+    expect(html).toContain("Radar safeguards");
+    expect(html).toContain("built-in tools are disabled");
+    expect(html).toContain("Cursor refuses calls to them");
+    expect(html).not.toContain("--force");
+  });
+
   it("shows Cursor's fixed full-local warning even when the stored profile is stale", () => {
     const html = renderAgent("cursor-agent", ["full-local"], "safeguarded");
     expect(html).toContain("must use this agent");

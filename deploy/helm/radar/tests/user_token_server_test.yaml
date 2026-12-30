@@ -163,7 +163,7 @@ tests:
       image.tag: 1.24.1
     asserts:
       - failedTemplate:
-          errorPattern: "requires Radar 1.24.2 or later"
+          errorPattern: "requires Radar 1.25.0 or later"
   - it: refuses the flag in extraArgs
     template: templates/validate.yaml
     set:

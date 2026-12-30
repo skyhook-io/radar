@@ -412,6 +412,15 @@ Cursor and OpenCode aren't checked:
 `cursor-agent status` contacts Cursor's servers, and OpenCode signs in per
 model provider.
 
+Which modes Cursor offers depends on the installed CLI. A `cursor-agent` whose
+`--help` lists `--permission-mode`, `--allow`, `--deny` and `--tools` offers
+**Radar safeguards**, as the default, and **Your agent setup**. With safeguards
+Radar starts it with no approve-everything flag: its built-in tools are removed,
+only Radar's tools are allowed, and calls to every other MCP server are denied.
+That also works where a Cursor team policy turns off Run Everything. An older
+`cursor-agent` has no such rules and offers **Your agent setup** alone, which
+needs Run Everything.
+
 If the CLI is somewhere else, for example an npm global install under nvm, start
 Radar from a terminal where the CLI works, or set `RADAR_AI_CLI_BIN` to its full
 path:
@@ -666,6 +675,17 @@ Switching contexts in the UI never rewrites your kubeconfig — `kubectl` keeps 
 While you're connected, Radar first checks that the new cluster answers and accepts your credentials. If it doesn't, Radar shows why and how to fix it, and your current cluster stays connected: **Back to** returns to it at once. If a switch fails after Radar has already left the previous cluster, the same button switches back to it.
 
 In local Radar, **Cancel switch** keeps the current cluster while Radar checks the target. Once Radar begins closing the old cluster's sessions, it shows progress as the new cluster's resources load. **Stop switch** stops loading the target and lets you choose a cluster to reconnect. Sessions on the previous cluster have already closed; an open Logs tab keeps its lines, and **Stream** follows the new cluster. A change made from another tab that still shows the previous cluster is refused, and nothing changes on either cluster. **Hide progress** lets the switch continue. Select the switching indicator to reopen progress, or refresh the tab to follow the same switch. The connectivity timeout and initial workload sync limit apply to different stages.
+
+### Cluster proxy
+
+A context can reach its API server through an HTTP, HTTPS or SOCKS5 proxy saved in Radar, without editing the kubeconfig. **Settings → Connection → Cluster proxy** lists every kubeconfig context with its saved proxy, so you can set one before switching to a cluster Radar can only reach through it. A context that fails to connect also offers **Connect through a proxy** on the screen Radar shows. Radar saves a proxy only after the cluster answered through it; saving one for the current context reconnects.
+
+- Accepted URLs: `http://host:port`, `https://host:port` and `socks5://host:port`, the same schemes as a kubeconfig `proxy-url`. They may include `user:password@`; nothing may follow the host and port. Radar checks an `https://` proxy's certificate with the cluster's certificate settings, as `kubectl` does, so it must be one those settings trust.
+- A saved proxy takes precedence over the context's kubeconfig `proxy-url` and over `HTTPS_PROXY`. It carries all of Radar's Kubernetes traffic for that context, including exec, logs, port-forward and Helm, and the kubeconfig the local terminal hands to `kubectl` carries it as `proxy-url`. Prometheus, Argo CD or Kubecost that Radar finds in the cluster are reached through the API server, so through the proxy too; a URL you entered for them doesn't use it. The proxy doesn't change how exec credential plugins (`aws`, `gke-gcloud-auth-plugin`, `kubelogin`) reach their identity provider, and the `radar check` and `radar cloud` commands read only the kubeconfig.
+- Saving checks that the API server answers through the proxy. An answer that rejects the credentials still proves the proxy works, so the proxy is saved. For a context that skips certificate checks (`insecure-skip-tls-verify`), Radar asks first: the proxy could read what Radar sends to that cluster, including a sign-in token, and the check already sends it. Saving from Settings while port forwards or terminals are open asks first, because reconnecting ends them.
+- Each proxy is saved for one context, identified by its kubeconfig file and its name in that file, so a context that gains a source suffix in the switcher keeps its proxy. Renaming the context or moving the file drops it; Settings lists a saved proxy that no context Radar sees now would use, by its address, so you can remove it. A proxy is also saved for the API server it was tested against: when the context later points at another server, stops verifying the API server's certificate, or the saved address isn't valid, Radar connects without the proxy and Settings says so until you save it again or remove it. If the current connection doesn't use what is saved, Settings says so and offers to reconnect.
+- Proxies live in `~/.radar/cluster-proxies.json` (mode `0600`), not in `settings.json`. A user and password in the address are stored there in plain text: protect the file and your OS account. The context list and the API return them without credentials. If Radar can't read that file, it connects without a saved proxy, says so where a proxy is set, and refuses to save until the file is fixed or removed, so nothing in it is overwritten.
+- Available only in local CLI and Desktop Radar opened over a loopback address. With authentication, in a cluster, connected to Radar Hub, or on a shared listener, the setting is hidden and `PUT /api/contexts/{name}/proxy` returns 403. A proxy saved earlier still applies there, and Radar logs which one it uses.
 
 ### Expired credentials
 
@@ -1787,7 +1807,8 @@ none containing your resources, logs or events. They go to Skyhook unless noted:
   OSS" poll, to `usage.radarhq.io/poll`. Answers are sent each time you move
   to the next screen, so they count even if you stop partway; closing the
   poll sends nothing more. Every send
-  carries all your answers so far, a random ID made for that one response, and
+  carries all your answers so far, the furthest screen you got to, a random ID
+  made for that one response, and
   coarse facts about the install: Radar version, OS, install method, local or
   in-cluster, and install age in three buckets. A changed or skipped answer
   replaces the earlier one. It carries no install or browser identifier. Your

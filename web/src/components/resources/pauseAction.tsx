@@ -18,13 +18,19 @@ import { radarRefusalCopy } from './KueueWorkloadActiveAction'
  * What a Radar Cloud user can do about a missing permission the Helm chart can
  * give Owners. Undefined when Radar's own roles don't decide access here.
  */
-export function useOwnerGrantHint(id: string, name: string, permission: string): string | undefined {
+export function useOwnerGrantHint(id: string, name: string, permission: string, namespacedOnly?: string): string | undefined {
   const { role } = useCloudRole()
   const { deployment, ownerAccess, ownerAccessSetup: setup, impersonation } = useCapabilitiesContext()
   // A chart from before this setup existed reports none. People's own
   // Kubernetes credentials decide when there is no impersonation either.
   const managed = setup ? setup.mode === 'standard' || setup.mode === 'custom-owner' : !!impersonation
   if (deployment?.mode !== 'cloud' || !role || !managed) return undefined
+  if (namespacedOnly && setup?.namespaceScoped !== false) {
+    const scope = setup?.namespaceScoped
+      ? `With rbac.namespaces set, the ${name} switch covers only ${namespacedOnly}.`
+      : `A Helm chart upgrade can give Owners ${name} access to this resource only if rbac.namespaces is unset.`
+    return `${scope} Ask a cluster admin to grant ${permission} cluster-wide.`
+  }
   if (role !== 'owner') return `Ask an Owner, or a cluster admin who can grant ${permission}.`
   if (ownerAccess?.includes(id)) return `Check the ${name} switch in Clusters → Manage access.`
   const reason = setup?.blocked?.[id]

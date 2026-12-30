@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	archsvc "github.com/skyhook-io/radar/internal/architecture"
 	"github.com/skyhook-io/radar/internal/filter"
@@ -36,6 +37,7 @@ import (
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/resourcecontextrefs"
 	"github.com/skyhook-io/radar/internal/search"
+	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/summarycontext"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/architecture"
@@ -50,6 +52,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 	"github.com/skyhook-io/radar/pkg/servinginsight"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
@@ -102,14 +105,14 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "top_resources",
 		Description: "Use when investigating high CPU, memory pressure, OOMKills, " +
-			"slow services, noisy pods, or uneven node load. Returns live metrics " +
+			"slow services, noisy pods, or uneven node load. Returns cached metrics " +
 			"ranked like `kubectl top pods | sort`, joined with Kubernetes " +
 			"context: pod status, readiness, restarts, owner workload, requests, and " +
-			"limits. kind=pods ranks individual Pods, kind=workloads aggregates Pods " +
-			"to Deployments/StatefulSets/DaemonSets/Jobs, and kind=nodes ranks by share of allocatable, with Pod requests and " +
+			"limits. kind=pods can filter by workload. kind=workloads " +
+			"groups by controller. kind=nodes ranks by share of allocatable, with Pod requests and " +
 			"summed limits (not a cap); certainty lower_bound: at least, these rank by amount. " +
-			"This is live usage, not recommendations — for whether requests/limits should " +
-			"change, use get_rightsizing. " +
+			"Check usageFreshness. Polls may return old samples. For request or limit " +
+			"advice use get_rightsizing. " +
 			"Use before reading logs when the symptom mentions CPU, memory, GC, OOM, " +
 			"latency, or load.",
 		Annotations: readOnly,
@@ -200,7 +203,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_pod_logs",
 		Description: "Use only after narrowing to a specific Pod/container. Returns " +
-			"diagnostically relevant log lines (errors, panics, stack traces, warnings) " +
+			"diagnostically relevant log lines (errors, panics, stack traces, warnings; " +
+			"when capped at 50 lines, prioritizes higher-severity lines and marks omitted ranges) " +
 			"or falls back to recent tail lines. When grep is set, it replaces diagnostic " +
 			"filtering and returns only regex matches, like `kubectl logs | grep PATTERN`. " +
 			"Use it when you know an error string, request path, " +
@@ -221,9 +225,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		autoInstrumentationContract + " " +
 		"Warning events are a capped sample for the observed resource and Pods; an event without a UID may belong to an earlier object of the same name. Use get_events for a broader, dedicated event read, including history. " +
 		"`crashCause` is evidence, not a root-cause verdict. `logLineSelection` ranks " +
-		"`" + crashLineFatalPattern + "`, `" + crashLineHeaderOnly + "`, `" +
-		crashLineLastMatchedLine + "`, then `" + crashLineLogTail + "`. Inspect source logs for low-confidence " +
-		"selections; `traceback_header_only` means the informative line was not captured. " +
+		"`" + crashLineFatalPattern + "` (highest-priority crash marker; may be handled), `" + crashLineLastMatchedLine + "` (preferred non-fatal diagnostic match; may be warning/wrapper), `" +
+		crashLineHeaderOnly + "` (exception not captured), then `" + crashLineLogTail + "`. For low-confidence or inconclusive selections, call `get_pod_logs` " +
+		"with `container`, `previous=true` if `logSource`=\"previous\", and larger `tail_lines` or targeted `grep`. " +
 		"`auditSummary.highestSeverity` uses critical|high|medium|low (built-ins high|medium), posture-remediation priority " +
 		"on a separate scale from live `issueSummary` critical|warning. `application_configuration_change: true` marks " +
 		"an application configuration edit; it is a ranking hint, not proof of cause, and unflagged changes may still matter. Application, Kustomization and Flux HelmRelease return " +
@@ -272,11 +276,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"`application_configuration_change: true` identifies a workload-runtime or " +
 			"referenced-ConfigMap edit or likely stale Secret env readers. It is a ranking hint, not proof of cause; " +
 			"unflagged changes may still matter. Helm operation entries rank by category and recency " +
-			"and are not raised by this flag. This is " +
-			"often faster than reading " +
-			"ReplicaSet histories or audit/log streams, especially when issues " +
-			"are empty or dominated by baseline failures. Bound the window with since; narrow by " +
-			"namespace, kind or name; custom-resource kinds outside Argo CD, Flux, Rollouts and " +
+			"and are not raised by this flag. Often faster than ReplicaSet histories or logs " +
+			"when issues are empty or routine. Bound with since. For owned Deployments, Services " +
+			"and ConfigMaps, pass namespace, kind and name. Custom kinds outside Argo CD, Flux, Rollouts and " +
 			"Gateway API appear only with kind or name. Runs of 5+ plain creates are listed " +
 			"in `created` as `+<seconds after first>s Kind/name` lines, counted in limit. " +
 			"A namespace query (no kind/name) adds clusterScopedChanges: webhook config " +
@@ -548,7 +550,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"PromQL against the cluster's Prometheus (auto-discovered or configured in Radar; also " +
 			"works with PromQL-compatible backends: Thanos, VictoriaMetrics, Mimir, OpenObserve). " +
 			"type=instant returns current values; type=range returns time series for a window " +
-			"(since=1h default). For live top-N snapshots prefer top_resources; for metric/label " +
+			"(since=1h default). For top-N snapshots prefer top_resources; for metric/label " +
 			"name discovery use discover_metrics first — do not guess metric names. " +
 			"For cluster or namespace spend use get_cost rather than hand-writing cost queries — " +
 			"it handles currency, idle attribution, and the Kubecost vs OpenCost source split. " +
@@ -584,7 +586,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name:        "get_cost",
 		InputSchema: costInputSchema(),
-		Description: "Read estimated Kubernetes costs from OpenCost or Kubecost. Choose summary, workloads (needs namespace; add kind+name for one workload), nodes, or trend. Use get_rightsizing for request recommendations and top_resources for live usage. Check availability, scope, and cost basis before reporting totals.",
+		Description: "Read estimated Kubernetes costs from OpenCost or Kubecost. Choose summary, workloads (needs namespace; add kind+name for one workload), nodes, or trend. Use get_rightsizing for request recommendations and top_resources for usage. Check availability, scope, and cost basis before reporting totals.",
 		Annotations: readOnly,
 	}, logToolCall("get_cost", handleGetCost))
 
@@ -599,9 +601,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "get_workload_logs",
 		Description: "Get aggregated logs from all pods of a workload (Deployment, StatefulSet, " +
 			"DaemonSet, Argo Rollout, Job, or Argo Workflow). Logs are collected from all matching pods concurrently, then " +
-			"server-side filtered to errors, warnings, panics, and stack traces using " +
-			"deterministic regex patterns and deduplicated. When grep is set, it replaces " +
-			"diagnostic filtering and returns only regex matches, like `kubectl logs --timestamps | grep PATTERN`. " +
+			"server-side filtered to errors, panics, stack traces, and warnings (when capped at 50 lines per stream, " +
+			"prioritizes higher-severity lines and marks omitted ranges) and deduplicated. When grep is set, it replaces " +
+			"diagnostic filtering with capped, deduplicated regex matches. " +
 			"More useful than get_pod_logs when you need logs across all replicas of a workload. " +
 			"If the target is a config value, feature flag, CRD field, env ref, or YAML/spec " +
 			"content, use search rather than logs.",
@@ -610,7 +612,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name:        "wait_for",
-		Description: "Wait until a change takes effect, like kubectl rollout status and kubectl wait; use it after a fix instead of sleeping and re-reading. condition: rollout (default for Deployment, StatefulSet, DaemonSet, Argo Rollout), complete (default for Job), ready (default for Pod), deleted, a status condition type that must be True (Type=Status for another value), or jsonpath={.status.field}=value. Target one object by name, every match of label_selector, or all of the kind in the namespace. One call waits at most 45s and returns state: met; waiting (not yet: call again, passing back uid if one was returned, until your own time limit); blocked (stalled on the problem in blockers; it may clear, but usually needs a fix); failed (Job failed or Pod finished). Not a timer: to let time pass, run the check that needs it.",
+		Description: "Wait until a change takes effect, like kubectl rollout status and kubectl wait; use it after a fix instead of sleeping and re-reading. condition: rollout (default for Deployment, StatefulSet, DaemonSet, Argo Rollout), complete (default for Job), ready (default for Pod), deleted, a status condition type that must be True (Type=Status for another value), or jsonpath={.status.field}=value. Target one object by name, every match of label_selector, or all of the kind in the namespace. After a push, pass image so the previous version's finished rollout doesn't count as met. One call waits at most 45s and returns state: met; waiting (not yet: call again, passing back uid if one was returned, until your own time limit); blocked (stalled on the problem in blockers; it may clear, but usually needs a fix); failed (Job failed or Pod finished). Not a timer: to let time pass, run the check that needs it.",
 		Annotations: readOnly,
 	}, logToolCall("wait_for", handleWaitFor))
 
@@ -640,7 +642,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_workload",
 		Description: "Perform operations on a Kubernetes workload (Deployment, StatefulSet, DaemonSet, or Argo Rollout). " +
-			"Supported actions: 'restart' triggers a rolling restart, 'scale' changes the replica count " +
+			"Supported actions: 'restart' requests Pod replacement (OnDelete or partitions may keep Pods), 'scale' changes the replica count " +
 			"(requires 'replicas' parameter; scaling a StatefulSet down also deletes the removed pods' PVCs when its " +
 			"persistentVolumeClaimRetentionPolicy.whenScaled is Delete, so check it with get_resource first), 'rollback' reverts to a previous revision " +
 			"(requires 'revision'; enumerate valid numbers with get_resource include=revisions), " +
@@ -687,6 +689,12 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"Requires 'kind' parameter (kustomization, helmrelease, gitrepository, etc.).",
 		Annotations: writeTool,
 	}, manageGitOpsActionBinding(), logToolCall("manage_gitops", handleManageGitOps))
+
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
+		Name:        "manage_sveltos",
+		Description: "Pause or resume a Sveltos Profile or ClusterProfile. Resume can remove deployed resources. Preview first with dry_run=true, then pass previewDigest as preview_digest to resume.",
+		Annotations: writeTool,
+	}, manageSveltosActionBinding(), logToolCall("manage_sveltos", handleManageSveltos))
 
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "apply_resource",
@@ -751,10 +759,11 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 // Tool input types
 
 type topResourcesInput struct {
-	Kind      string `json:"kind,omitempty" jsonschema:"what to rank: pods (default), workloads, or nodes"`
-	Namespace string `json:"namespace,omitempty" jsonschema:"filter pods/workloads to a namespace. Required for namespace-restricted users unless they have cluster-wide namespace access."`
-	Sort      string `json:"sort,omitempty" jsonschema:"cpu (default) or memory; nodes also cpu_requested, memory_requested, cpu_limits, memory_limits"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"max rows returned, default 20, max 100"`
+	Kind      string  `json:"kind,omitempty" jsonschema:"pods (default), workloads, nodes"`
+	Namespace string  `json:"namespace,omitempty" jsonschema:"Required for workload or restricted users. Ignored for nodes."`
+	Workload  *string `json:"workload,omitempty" jsonschema:"Pod mode only. Compare replicas by Kind/name, e.g. Deployment/checkout."`
+	Sort      string  `json:"sort,omitempty" jsonschema:"cpu (default) or memory; nodes also cpu_requested, memory_requested, cpu_limits, memory_limits"`
+	Limit     int     `json:"limit,omitempty" jsonschema:"rows (default 20, max 100)"`
 }
 
 type listResourcesInput struct {
@@ -774,6 +783,8 @@ type getResourceInput struct {
 	Include      string `json:"include,omitempty" jsonschema:"comma-separated: events, metrics, changes, revisions, issues, scheduling-blocker (local issues with verified blocker membership), drain-plan, identity (observed uid + resourceVersion), source (repo/commit, GitOps rev), gpu (DCGM readings for GPU Pods/workloads/Nodes; check gpu.status), gpu-advisory (GPU compute-quiet, if on). Before manage_workload rollback, get revisions for Deployment/StatefulSet/DaemonSet/Rollout; isStable is the Rollout abort target. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Independent of context. Logs: get_pod_logs, get_workload_logs or diagnose."`
 	Relationship string `json:"relationship,omitempty" jsonschema:"a field a partial-preview warning named, e.g. dependents: returns up to 200 of it"`
 	Context      string `json:"context,omitempty" jsonschema:"resourceContext tier: 'basic' (default; attaches relationships and available resource-specific summaries) or 'none' (bare minified resource, wrapped as {resource, ...} when warnings note Pod/template divergence or staleEnv lists env holding a pre-write Secret/ConfigMap value). For full diagnostic tier with logs + events bundled, use the diagnose tool for supported kinds."`
+
+	sveltosDiagnostic bool
 }
 
 type topologyInput struct {
@@ -838,6 +849,9 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		Sort:      input.Sort,
 		Limit:     input.Limit,
 	})
+	if input.Workload != nil && (opts.Kind != k8s.TopMetricsKindPods || strings.TrimSpace(opts.Namespace) == "") {
+		return nil, nil, fmt.Errorf("workload requires kind=pods and an explicit namespace")
+	}
 	switch opts.Kind {
 	case k8s.TopMetricsKindPods, k8s.TopMetricsKindWorkloads:
 		if sortBy := strings.ToLower(strings.TrimSpace(input.Sort)); sortBy != "" && sortBy != k8s.TopMetricsSortCPU && sortBy != k8s.TopMetricsSortMemory {
@@ -875,31 +889,65 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		}
 	}
 
-	resp := k8s.BuildTopMetrics(k8s.BoundOrCurrent(ctx), opts)
+	conn := k8s.BoundOrCurrent(ctx)
+	if input.Workload != nil {
+		kind, name, ok := strings.Cut(*input.Workload, "/")
+		kind = k8s.CanonicalWorkloadKind(kind)
+		group, resource, supported := server.WorkloadSourceTarget(kind, "")
+		if !ok || !supported || len(validation.IsDNS1123Subdomain(name)) != 0 {
+			return nil, nil, fmt.Errorf("workload must be Kind/name, e.g. Deployment/checkout, with namespace passed separately. Supported kinds are Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob, Rollout and Workflow")
+		}
+		if !namespaceWithinPin(ctx, opts.Namespace) {
+			return nil, nil, fmt.Errorf("namespace %q is outside Radar's namespace scope", opts.Namespace)
+		}
+		cache := conn.ResourceCache()
+		if cache == nil {
+			return nil, nil, errNotConnected()
+		}
+		if allowed, checked := canReadInNamespaceDecision(ctx, group, resource, opts.Namespace, "get"); !allowed {
+			return nil, nil, resourcePermissionError(ctx, checked, "get", group, resource, opts.Namespace)
+		}
+		if allowed, checked := canReadInNamespaceDecision(ctx, "", "pods", opts.Namespace, "list"); !allowed {
+			return nil, nil, resourcePermissionError(ctx, checked, "list", "", "pods", opts.Namespace)
+		}
+		scope, err := k8s.TopPodsForWorkload(ctx, cache, opts.Namespace, k8s.TopOwnerInfo{Kind: kind, Group: group, Name: name})
+		if err != nil {
+			return nil, nil, workloadSelectorMCPError(ctx, err, kind, opts.Namespace, name)
+		}
+		opts.PodScope = scope
+		return toJSONResult(compactWorkloadPods(k8s.BuildTopMetrics(conn, opts), scope, opts.Limit))
+	}
+	resp := k8s.BuildTopMetrics(conn, opts)
 	// Two narrowHint conditions can fire together:
-	//   1. results at/above the limit suggest the cap was reached
-	//   2. some resources were skipped because metrics-server hasn't
-	//      scraped them yet (new pods, Pending, scrape gap) — useful
-	//      to surface so the agent knows "no top consumers" isn't
-	//      necessarily "no data" when SkippedNoMetrics is high.
-	itemCount := len(resp.Items)
-	if itemCount == 0 {
-		itemCount = len(resp.Workloads)
-	}
+	//   1. rows ranked below the limit
+	//   2. resources skipped before ranking because they lack metrics
 	var hints []string
-	if opts.Limit > 0 && itemCount >= opts.Limit {
-		hints = append(hints, fmt.Sprintf(
-			"returned %d rows at limit — narrow with namespace= (for pods/workloads), tighten sort by switching cpu/memory, or raise limit (cap 100)",
-			itemCount,
-		))
+	if hint := topResourcesLimitHint(resp.OmittedByLimit, opts.Limit, opts.Namespace == "" && !k8s.ForceNamespaceScope); hint != "" {
+		hints = append(hints, hint)
 	}
-	if resp.SkippedNoMetrics > 0 {
+	if resp.SkippedNoMetrics > 0 && opts.Kind == k8s.TopMetricsKindWorkloads {
+		hints = append(hints, fmt.Sprintf("workloads omitted without any Pod metrics: %d", resp.SkippedNoMetrics))
+	} else if resp.SkippedNoMetrics > 0 {
 		hints = append(hints, fmt.Sprintf(
-			"%d %s skipped (no metrics samples yet — typically new/Pending pods or a metrics-server scrape gap)",
+			"%d %s skipped (no metrics samples)",
 			resp.SkippedNoMetrics, opts.Kind,
 		))
 	}
 	return toJSONResult(compactTopResources(resp, strings.Join(hints, "; ")))
+}
+
+func topResourcesLimitHint(omitted, limit int, canNarrow bool) string {
+	if omitted <= 0 {
+		return ""
+	}
+	hint := fmt.Sprintf("lowest-ranked rows omitted by limit: %d", omitted)
+	if limit < k8s.MaxTopMetricsLimit {
+		hint += fmt.Sprintf("; raise limit up to %d", k8s.MaxTopMetricsLimit)
+	}
+	if canNarrow && limit+omitted > k8s.MaxTopMetricsLimit {
+		hint += "; set namespace to rank one namespace"
+	}
+	return hint
 }
 
 func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input listResourcesInput) (*mcp.CallToolResult, any, error) {
@@ -1311,8 +1359,21 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	}
 
 	var responseContext any = resourceCtx
-	if page, ok := rawObj.(*unstructured.Unstructured); ok && resourceCtx != nil && tier == resourcecontext.TierBasic {
-		responseContext = sveltosContext(ctx, cache, page, resourceCtx)
+	if page, ok := rawObj.(*unstructured.Unstructured); ok {
+		if resourceCtx != nil && (tier == resourcecontext.TierBasic || input.sveltosDiagnostic) {
+			responseContext = sveltosContext(ctx, cache, page, resourceCtx, input.sveltosDiagnostic)
+		}
+		if resourceCtx != nil && page.GroupVersionKind().Group == sveltos.ConfigGroup && (page.GetKind() == "Profile" || page.GetKind() == "ClusterProfile") {
+			if detail, ok := resourceData.(map[string]any); ok {
+				status, _ := detail["status"].(map[string]any)
+				for _, key := range []string{"matchingClusters", "updatedClusters", "updatingClusters", "failedClusters"} {
+					delete(status, key)
+				}
+				if len(status) == 0 {
+					delete(detail, "status")
+				}
+			}
+		}
 	}
 	if !resourceReadCacheIsCurrent(conn, cache) {
 		return nil, nil, errConnectionChanged()
@@ -1328,7 +1389,9 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	}
 
 	result := map[string]any{"resource": resourceData}
-	if tier == resourcecontext.TierDiagnostic {
+	if input.sveltosDiagnostic {
+		result["coverage"] = "Delivery shows the last report. Check workloads for current health."
+	} else if tier == resourcecontext.TierDiagnostic {
 		result["coverage"] = "Cached resource and Issues evidence, with a bounded sample of this resource's events. Pods, runtime logs and metrics were not collected. An empty Issues list does not establish runtime health. Follow Workload references with get_resource or diagnose for admission context, and Pod references with diagnose for runtime evidence."
 	}
 	if nodeCertificateReport != nil {
@@ -1774,6 +1837,8 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 	if input.Kind != "" {
 		query.Kinds = []string{input.Kind}
 	}
+	query.IncludeOwnedChanges = strings.TrimSpace(input.Namespace) != "" &&
+		strings.TrimSpace(input.Kind) != "" && strings.TrimSpace(input.Name) != ""
 
 	var recentResult meaningfulchanges.RecentResult
 	if allowed == nil || len(allowed) > 0 {
@@ -1836,12 +1901,23 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 		hints = append(hints, "No change is recorded under this name in the kinds Radar collects; pass kind= to check whether Radar collects the kind.")
 	}
 	if recentResult.FetchSaturated {
-		hints = append(hints, meaningfulchanges.FetchSaturatedGuidance+
-			" Narrow with namespace=, kind= or name=. limit changes how many rows are returned, not the fetch bound."+
+		guidance := meaningfulchanges.FetchSaturatedGuidance
+		if !query.IncludeOwnedChanges {
+			guidance += " Narrow with namespace=, kind= or name=."
+		}
+		hints = append(hints, guidance+" limit changes how many rows are returned, not the fetch bound."+
 			" Shorten since= only if the shorter window still covers the incident.")
 	} else if recentResult.OutputCapped || totalMatched > len(changes) {
-		hints = append(hints, "Radar fetched every recorded change in this window but returned only the highest-ranked; lower-ranked changes were omitted."+
-			" Narrow with namespace=, kind=, name=, shorten since= (e.g. 15m), or raise limit (cap 50).")
+		if query.IncludeOwnedChanges {
+			guidance := "Only the highest-ranked changes are shown."
+			if limit < 50 {
+				guidance += " Raise limit up to 50."
+			}
+			hints = append(hints, guidance+" Shorten since= only if the shorter window still covers the incident.")
+		} else {
+			hints = append(hints, "Radar fetched every recorded change in this window but returned only the highest-ranked; lower-ranked changes were omitted."+
+				" Narrow with namespace=, kind=, name=, shorten since= (e.g. 15m), or raise limit (cap 50).")
+		}
 	}
 	if resp.HistoryCoverage != nil {
 		hints = append(hints, meaningfulchanges.HistoryCoverageGuidance(*resp.HistoryCoverage))

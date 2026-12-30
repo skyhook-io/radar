@@ -2,6 +2,7 @@ package meaningfulchanges
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -39,6 +40,8 @@ var standaloneCreateKinds = map[string]bool{
 	"Application":                    true,
 	"Kustomization":                  true,
 	"HelmRelease":                    true,
+	"Profile":                        true,
+	"ClusterProfile":                 true,
 }
 
 // CompactCreates moves runs of plain creates out of changes into compact
@@ -115,6 +118,12 @@ func CompactCreates(changes []issuesapi.RecentChange) ([]issuesapi.RecentChange,
 					entry.APIVersions[change.Kind] = change.APIVersion
 				}
 				entry.Objects = append(entry.Objects, createdObjectLine(change, int(member.at.Sub(run[0].at)/time.Second)))
+				if change.ConsumedByTruncated {
+					ref := change.Kind + "/" + change.Name
+					if !slices.Contains(entry.ConsumersTruncatedFor, ref) {
+						entry.ConsumersTruncatedFor = append(entry.ConsumersTruncatedFor, ref)
+					}
+				}
 				moved[member.index] = true
 			}
 			created = append(created, entry)

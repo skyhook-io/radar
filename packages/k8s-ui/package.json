@@ -47,6 +47,7 @@
       "./src/components/ui/*.ts"
     ],
     "./components/gitops/gitops-count-group": "./src/components/gitops/gitops-count-group.ts",
+    "./components/gitops/sveltos-display": "./src/components/gitops/sveltos-display.ts",
     "./components/gitops/sync-options": "./src/components/gitops/sync-options.ts",
     "./components/gitops/*": [
       "./src/components/gitops/*.tsx",
@@ -98,7 +99,7 @@
     "html-to-image": "^1.11.0",
     "monaco-yaml": "5.5.1",
     "react-virtuoso": "^4.18.26",
-    "shiki": "^4.6.1"
+    "shiki": "^4.8.2"
   },
   "peerDependencies": {
     "@xterm/addon-fit": ">=0.10.0",

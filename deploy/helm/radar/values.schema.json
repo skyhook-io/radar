@@ -564,6 +564,13 @@
                     "owner": { "type": "boolean" }
                   }
                 },
+                "sveltos": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                },
                 "velero-download": {
                   "type": "object",
                   "additionalProperties": false,
@@ -588,7 +595,14 @@
           "properties": {
             "key": { "type": "string" },
             "existingSecret": { "type": "string" },
-            "existingSecretKey": { "type": "string" }
+            "existingSecretKey": { "type": "string" },
+            "serviceAccountToken": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" }
+              }
+            }
           }
         },
         "clusterNamePrefix": { "type": "string" },

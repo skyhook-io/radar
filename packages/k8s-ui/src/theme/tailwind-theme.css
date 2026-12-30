@@ -18,6 +18,7 @@
   --color-theme-surface: var(--bg-surface);
   --color-theme-elevated: var(--bg-elevated);
   --color-theme-raised: var(--bg-raised);
+  --color-theme-floating: var(--bg-floating);
   --color-theme-sheet: var(--bg-sheet);
   --color-theme-sheet-expanded: var(--bg-sheet-expanded);
   --color-theme-well: var(--bg-well);
@@ -40,6 +41,9 @@
   --color-theme-border: var(--border-default);
   --color-theme-border-light: var(--border-light);
   --color-theme-border-subtle: var(--border-subtle);
+
+  /* Shadows used by the shared components, so every app that embeds them gets them */
+  --shadow-floating: var(--shadow-floating);
 
   /* Accent */
   --color-accent: var(--accent);

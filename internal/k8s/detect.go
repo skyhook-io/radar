@@ -1383,11 +1383,11 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 		} else {
 			switch rolloutLookup {
 			case rolloutLookupForbidden:
-				message += "; couldn't check Argo Rollouts (no RBAC to list rollouts.argoproj.io) - if this is a Rollout intentionally scaled to zero, ignore this"
+				message += "; Radar doesn't have permission to list Argo Rollouts — if the backing workload is a Rollout scaled to 0 on purpose, this is expected"
 			case rolloutLookupTransient:
-				message += "; couldn't verify the backing workload yet (cache still syncing) - re-check shortly"
+				message += "; couldn't verify the backing workload yet (still loading) — re-check shortly"
 			case rolloutLookupScopeUnverifiable:
-				message += "; the backing workload is outside this session's cache scope, so a scale-to-zero couldn't be confirmed - check the workload directly"
+				message += "; Radar can't read all workloads in this namespace, so scale-to-zero couldn't be confirmed — check the backing workload directly"
 			case rolloutLookupRefUnresolved:
 				message += "; a backing Argo Rollout delegates its pod template to a workload Radar couldn't resolve, so a scale-to-zero couldn't be confirmed - check the Rollout directly"
 			}
@@ -1439,7 +1439,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 				ageDur,
 				"warning",
 				fmt.Sprintf("0/%d selected pods ready", len(selected)),
-				"no ready endpoints; the backing workload's namespace isn't covered by this session's cache scope, so we can't confirm whether it's intentionally scaled to 0 - check the workload directly",
+				"no ready endpoints; Radar can't read all workloads in this namespace, so scale-to-zero couldn't be confirmed — check the backing workload directly",
 				NoReadyEndpointsFingerprint,
 			)}
 		}
@@ -1452,14 +1452,14 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 			NoReadyEndpointsFingerprint,
 		)
 		if rolloutLookup == rolloutLookupForbidden {
-			det.Message = "no ready endpoints; couldn't check Argo Rollouts (no RBAC to list rollouts.argoproj.io) - if this workload is a Rollout intentionally scaled to zero, ignore this"
+			det.Message = "no ready endpoints; Radar doesn't have permission to list Argo Rollouts — if the backing workload is a Rollout scaled to 0 on purpose, this is expected"
 		}
 		// An unresolvable Rollout workloadRef can't confirm an intentional
 		// scale-to-zero, but it must NOT soften a real zero-ready-pods outage: an
 		// unrelated broken reference in the namespace would otherwise downgrade this
 		// Service. Keep it critical and caveat it, as with a Rollout we can't list.
 		if rolloutLookup == rolloutLookupRefUnresolved {
-			det.Message = "no ready endpoints; couldn't check an Argo Rollout that delegates its pod template to a workload Radar couldn't resolve - if this workload is a Rollout intentionally scaled to zero, ignore this"
+			det.Message = "no ready endpoints; couldn't check an Argo Rollout that delegates its pod template to a workload Radar couldn't resolve — if the backing workload is a Rollout scaled to 0 on purpose, this is expected"
 		}
 		problems = append(problems, det)
 	}

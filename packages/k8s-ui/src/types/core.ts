@@ -139,9 +139,10 @@ export interface Capabilities {
   podDebugImage?: string
   podDebug?: boolean
   exec: boolean           // Terminal feature (pods/exec)
-  /** Whether the node terminal can run (its debug pod lives in default). Set under constrained impersonation, and false on a shared Radar without sign-in; absent means it follows exec. */
+  /** Node terminal permission. False for Cloud non-owners and shared installs without sign-in. When absent, follow exec. */
   nodeDebug?: boolean
   localTerminal: boolean  // Local terminal available (not in-cluster, not disabled)
+  clusterProxy?: boolean  // A per-context proxy can be saved; absent on older Radar
   /** Shell family where a hand-off command runs; absent from older Radars. */
   localShell?: 'powershell' | 'posix'
   logs: boolean           // Log viewer (pods/log)
@@ -179,7 +180,7 @@ export interface Capabilities {
   /** Integration permissions this install's Helm chart lets Radar Cloud Owners have. Radar Cloud only. */
   ownerAccess?: string[]
   /** Who decides Owners' access, and why the chart leaves out each integration it knows. An older chart leaves out newer integrations, or reports nothing. */
-  ownerAccessSetup?: { mode: 'standard' | 'custom-owner' | 'kubernetes' | 'owner-disabled'; blocked?: Record<string, string> }
+  ownerAccessSetup?: { mode: 'standard' | 'custom-owner' | 'kubernetes' | 'owner-disabled'; blocked?: Record<string, string>; namespaceScoped?: boolean }
   // Which Cloud-connect lane this deployment gets. Optional on the wire:
   // older backends don't advertise it — consumers fall back to wizard links.
   cloudConnect?: CloudConnectCapability
@@ -350,6 +351,7 @@ export interface FeatureCapabilities {
   traefikRoutes?: boolean // GET /api/traefik/routes
   cronJobTriggerJobName?: boolean
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
+  jobRerun?: boolean // POST /api/jobs/{namespace}/{name}/rerun
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
   kedaPause?: boolean // POST /api/resource-actions/keda.sh/{ScaledObject,ScaledJob}/{pause,resume}/...
@@ -415,6 +417,7 @@ export type CoreNodeKind =
   | 'ReplicaSet'
   | 'Pod'
   | 'PodGroup'
+  | 'RunGroup' // folded runs of one Job or Workflow definition, added in the browser
   | 'ConfigMap'
   | 'Secret'
   | 'ServiceAccount'
@@ -730,6 +733,14 @@ export interface ContextInfo {
   /** AWS profile extracted from the exec plugin's --profile arg or AWS_PROFILE
    *  env var. Present only for EKS contexts that pin a profile. */
   awsProfile?: string
+  /** Proxy saved for this context in Radar, without credentials. */
+  proxyUrl?: string
+  /** Why Radar can't read its saved proxies; it then connects without one. */
+  proxyError?: string
+  /** Why Radar doesn't use the proxy saved for this context; it connects without it. */
+  proxyIssue?: 'invalid' | 'server_changed' | 'insecure_tls'
+  /** The connection to this context doesn't use what is saved now: reconnecting applies it. */
+  proxyPending?: boolean
 }
 
 // Namespace

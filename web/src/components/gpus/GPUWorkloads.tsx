@@ -397,8 +397,8 @@ function GPUWorkloadsList({
       ? 'GPU workloads are still syncing — Pods or DRA ResourceClaims are still loading.'
       : podsIncomplete || claimsIncomplete
         ? hasFilters
-          ? 'No visible GPU workloads match this filter; workload visibility is limited with your current access or cache scope.'
-          : 'GPU workload visibility is unavailable or incomplete with your current access or cache scope.'
+          ? 'No visible GPU workloads match this filter; some GPU workloads could not be checked.'
+          : 'Some GPU workloads could not be checked.'
         : data?.unresolvedDemand
           ? 'No resolved GPU workloads match this filter yet; active Pods with unresolved DRA claims are present in this scope.'
           : hasFilters

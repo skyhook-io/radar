@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkScaleWorkloads, useAuditBadges, useIssues, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature } from '../../api/client'
+import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkRestartPods, useBulkRerunJobs, useBulkScaleWorkloads, useAuditBadges, useIssues, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature } from '../../api/client'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { isBadgeWorthy } from '../../utils/auditBadges'
 import { ISSUE_SEVERITY_RANK } from '@skyhook-io/k8s-ui'
@@ -21,6 +21,7 @@ import { renderResourceKindList, resourceKindListMode, useResourceHostFeatures }
 import { useOpenLogs, useOpenWorkloadLogs } from '../dock'
 import {
   canBulkRestartKind,
+  canRerunJobs,
   canBulkScaleKind,
   ResourcesView as BaseResourcesView,
   CORE_RESOURCES,
@@ -70,6 +71,7 @@ const deniedWorkloadWrites: WorkloadWritePermissions = {
   daemonSets: false,
   statefulSets: false,
   rollouts: false,
+  createJobs: false,
 }
 
 function resourceCountKey(kind: NonNullable<SelectedKindInfo>): string {
@@ -311,6 +313,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       resourceName: selectedKind.name,
       group: selectedKind.group,
       coverage: selectedKindQuery.data?.coverage,
+      sveltosClassifications: selectedKindQueryBlocked ? undefined : selectedKindQuery.data?.sveltosClassifications,
       data: selectedKindQueryBlocked ? [] : selectedKindQuery.data?.items,
       isLoading: waitingForGuardCount || selectedKindQuery.isLoading,
       error: selectedKindQueryBlocked ? undefined : selectedKindQuery.error,
@@ -319,7 +322,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
         : refetchSelectedKind,
       dataUpdatedAt: selectedKindQuery.dataUpdatedAt,
     }
-  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, refetchSelectedKind, selectedKindQuery.dataUpdatedAt, selectedKindReadLive, refetchCertExpiry])
+  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.sveltosClassifications, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, refetchSelectedKind, selectedKindQuery.dataUpdatedAt, selectedKindReadLive, refetchCertExpiry])
 
   // An empty filtered list reads as "there are none" unless it says what the
   // filter hides. Under --namespace-scope the cache holds no other namespace,
@@ -386,6 +389,17 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // Bulk delete
   const bulkDeleteMutation = useBulkDeleteResources()
   const bulkRestartMutation = useBulkRestartWorkloads()
+  const restartPodsMutation = useBulkRestartPods()
+  const rerunJobsMutation = useBulkRerunJobs()
+  const { support: jobRerunSupport } = useRadarFeature('jobRerun')
+  const { support: exactDeleteSupport } = useRadarFeature('resourceDeletePreconditions')
+  // Restarting a Pod is a delete, so the API server refuses it the same way. An older
+  // Radar ignores the uid and could delete a replacement with the same name.
+  const bulkRestart = selectedKind?.name === 'pods' && !selectedKind.group
+    ? exactDeleteSupport === 'supported' ? restartPodsMutation : null
+    : canRerunJobs(selectedKind, workloadWrites, jobRerunSupport === 'supported')
+      ? rerunJobsMutation
+      : canBulkRestartSelectedKind ? bulkRestartMutation : null
   const bulkScaleMutation = useBulkScaleWorkloads()
   const resourceActionAdapter = useResourceActionAdapter()
 
@@ -504,8 +518,8 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       // A Velero backup is deleted one at a time, through Velero (Delete backup in its drawer).
       onBulkDelete={isVeleroBackupKind(selectedKind?.name, selectedKind?.group) ? undefined : (items, options) => bulkDeleteMutation.mutate({ items, force: options?.force }, { onSuccess: results => { if (!results.some(({ result }) => result.outcomeUnknown)) options?.onSuccess?.() } })}
       isBulkDeleting={bulkDeleteMutation.isPending}
-      onBulkRestart={canBulkRestartSelectedKind ? (items, options) => bulkRestartMutation.mutate({ items }, { onSuccess: options?.onSuccess }) : undefined}
-      isBulkRestarting={canBulkRestartSelectedKind && bulkRestartMutation.isPending}
+      onBulkRestart={bulkRestart ? (items, options) => bulkRestart.mutate({ items }, { onSuccess: result => options?.onSuccess?.('failedItems' in result ? result.failedItems : []) }) : undefined}
+      isBulkRestarting={bulkRestart?.isPending ?? false}
       onBulkScale={canBulkScaleSelectedKind ? (items, replicas, options) => bulkScaleMutation.mutate({ items, replicas }, { onSuccess: options?.onSuccess }) : undefined}
       isBulkScaling={canBulkScaleSelectedKind && bulkScaleMutation.isPending}
       resourceActionAdapter={resourceActionAdapter}

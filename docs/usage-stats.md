@@ -34,7 +34,8 @@ Once a day, and only if Radar was used:
 - How often each view, action and MCP tool was used, how often the command
   palette and search were opened, which buttons on an issue were used (such as
   Investigate), how often a link was copied or Radar Cloud was opened from the
-  share menu, which requests failed, and which screens crashed. Actions are
+  share menu, how often the feedback poll's card was shown, opened, put off or
+  turned off, which requests failed, and which screens crashed. Actions are
   named by Radar's own route, never by what they acted on, for example
   `POST /api/helm/releases/{namespace}/{name}/rollback`. A failed request
   carries its status code when it is a common one, such as `403` or `503`, and
@@ -67,8 +68,8 @@ each report in our product analytics under a new random ID, without
 your IP address or its location. It is not used for sales.
 
 The same host has one other address, `usage.radarhq.io/poll`, for the in-app
-feedback poll. That is not usage stats: it sends only the answers you give,
-each time you move to the next screen. An email you add at the end, to set up
+feedback poll. That is not usage stats: it sends only the answers you give and
+how far you got, each time you move to the next screen. An email you add at the end, to set up
 a call, goes to our CRM so we can reach you. Blocking `usage.radarhq.io` blocks both. See
 [What Radar sends](configuration.md#what-radar-sends).
 

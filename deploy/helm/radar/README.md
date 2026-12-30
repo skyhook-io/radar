@@ -181,9 +181,10 @@ restrictions apply to every application there.
 - This also applies to background identities such as `radar:system`. Helm
   storage there is unchecked. Inventory can still show releases inferred from
   readable objects. Owners can still upgrade Radar through Radar Cloud.
-- This is a check inside Radar. Kubernetes RBAC, GitOps controllers, external
-  clients and privileged workloads in other namespaces (including node debug)
-  are unchanged. Enforce Pod Security at admission to restrict privileged Pods.
+- Only Cloud owners can open **Debug Shell** on a node, subject to Kubernetes permissions.
+  Namespace protection does not limit privileged workloads in other namespaces,
+  GitOps controllers or external clients. Enforce Pod Security at admission to
+  restrict privileged Pods.
 
 The rule takes effect when the upgraded agent starts, including after an
 image-only upgrade. Before upgrading, check for other workloads in the same
@@ -277,6 +278,7 @@ there removes it.
 | `cloud.hubURL` | The Hub's address, with its path when the Hub is served under one (`https://example.com/hub`). `https://`, or `http://` for localhost only. |
 | `cloud.enrollment.existingSecret` / `existingSecretKey` | The Secret holding the key (key `key` by default). |
 | `cloud.enrollment.key` | The key (`rhe_...`) inline, for trials. It ends up in the Helm release; prefer `existingSecret`. |
+| `cloud.enrollment.serviceAccountToken.enabled` | Join with Radar's own ServiceAccount token instead of a key. Only for Cluster API workload clusters on a Hub with Cluster API join turned on. Needs Radar 1.25.1 or later. See [docs/service-account-token-enrollment.md](../../../docs/service-account-token-enrollment.md). |
 | `cloud.clusterName` | The exact name shown in the Hub. |
 | `cloud.clusterNamePrefix` / `clusterNameSuffix` | Text put before or after the name Radar picks. Ignored when `clusterName` is set. |
 | `cloud.caBundle` | Extra CA certificates (PEM) for a Hub with a self-signed or private certificate. Used for joining and for the tunnel. Read once at startup; a `helm upgrade` with a new bundle restarts Radar. |
@@ -406,6 +408,7 @@ serves the Velero API separately from whether the install approves Velero grants
 | Argo CD (`argocd`) | On | Refresh, sync and edit Argo CD Applications |
 | CloudNativePG (`cnpg`) | On for built-in Owners | Administer existing clusters, backups, schedules and poolers. Creating a cluster for a restore requires separate permission |
 | KEDA (`keda`) | On for built-in Owners | Pause, resume and edit ScaledObjects and ScaledJobs, and set the replicas of a paused ScaledObject |
+| Sveltos (`sveltos`) | On for built-in Owners | Pause, resume and edit Profiles and ClusterProfiles. Owners can choose what Sveltos installs with its own credentials on every target cluster and on the management cluster (`deploymentType: Local`). Set `cloud.defaultRbac.integrationWrite.sveltos.owner=false` to leave this out. |
 | Velero backups and schedules (`velero`) | On for cluster-wide built-in Owners | Start backups and manage schedules |
 | Velero backup data (`velero-download`) | Helm opt-in | Read logs and full backup archives, which can include Secrets |
 
@@ -420,8 +423,8 @@ Velero namespace. Bind the role to the users or identity provider groups who
 should be able to delete backups.
 If Access says the cluster does not accept a
 permission, check that chart-managed Owner RBAC and the matching collection
-(`rbac.crdGroups.argo`, `rbac.crdGroups.cloudnativePg`, `rbac.crdGroups.keda`
-or `rbac.crdGroups.velero`) are enabled. `rbac.crdGroups.all=true` also enables them.
+(`rbac.crdGroups.argo`, `rbac.crdGroups.cloudnativePg`, `rbac.crdGroups.keda`,
+`rbac.crdGroups.sveltos` or `rbac.crdGroups.velero`) are enabled. `rbac.crdGroups.all=true` also enables them.
 
 If Access can change a grant but cannot verify it on an older Radar version,
 update Radar. If the cluster already approves the grant and Kubernetes
@@ -430,10 +433,13 @@ You can also give people access directly through Kubernetes role bindings.
 Access switches apply only to the managed grants.
 
 **Check the scope.** Argo CD defaults on for chart-managed Owner roles,
-including custom roles. CloudNativePG and KEDA default on for the built-in
+including custom roles. CloudNativePG, KEDA and Sveltos default on for the built-in
 `admin` and `cluster-admin` Owner roles. For a custom Owner role, approve them
-with `cloud.defaultRbac.integrationWrite.cnpg.owner=true` and
-`cloud.defaultRbac.integrationWrite.keda.owner=true`. `rbac.namespaces` limits
+with `cloud.defaultRbac.integrationWrite.cnpg.owner=true`,
+`cloud.defaultRbac.integrationWrite.keda.owner=true` or
+`cloud.defaultRbac.integrationWrite.sveltos.owner=true`. With `rbac.namespaces` set,
+the Sveltos grant and its access check cover only Profiles in those namespaces.
+A Profile can still deploy outside its namespace. `rbac.namespaces` limits
 the objects these grants can change. The grants apply to whole Kubernetes objects,
 including writes through the resource editor and direct MCP. Argo CD deploys
 with its controller’s credentials and can reach other namespaces or clusters. See
@@ -486,7 +492,7 @@ CA needs no restart.
 The proxy must pass requests on as the person, forwarding the token or
 impersonating them, with no access rules of its own. If the proxy is down or
 its certificate doesn't check out, the call fails; Radar never retries it on
-the API server. Needs Radar 1.24.2 or later. Details: [API servers that accept the token only through a
+the API server. Needs Radar 1.25.0 or later. Details: [API servers that accept the token only through a
 proxy](../../../docs/authentication.md#user-token-mode).
 
 ### Radar Cloud background services (`radar:system`)
@@ -1069,7 +1075,7 @@ With sign-in on (`auth.mode` proxy or oidc) or Radar Cloud, Radar acts as each p
 
 In constrained mode you set a ceiling and Kubernetes enforces it: every request Radar sends as a person must pass both the ceiling and that person's own permissions. Radar can't go past the ceiling, even for an admin. An admin who can delete namespaces with their own credentials can't delete one through Radar unless the ceiling names it.
 
-Requirements: Kubernetes 1.36 or later (or 1.35 with the `ConstrainedImpersonation` feature gate on), Radar 1.23.2 or later, and `auth.kubernetesCredentials: impersonate`.
+Requirements: Kubernetes 1.36 or later (or 1.35 with the `ConstrainedImpersonation` feature gate on), Radar 1.24.0 or later, and `auth.kubernetesCredentials: impersonate`.
 
 Reading is always on. Everything else is a grant: a capability allowed in a list of namespaces. Grants are a map keyed by a name you pick, so values files merge grant by grant.
 
@@ -1104,7 +1110,7 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 | `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
 | `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. With `edit`, also changing the [kinds that can hold credentials](#kinds-that-can-hold-credentials), such as MetalLB BGPPeers. Off unless granted | Reads every Secret, and every object of those kinds, the person can read there |
 | `nodes` | Cordon, uncordon and drain. Cluster-wide: list no namespaces | Can disrupt the cluster |
-| `node-debug` | Node debug pods, which Radar creates in `default`. Cluster-wide: list no namespaces | Root on every node |
+| `node-debug` | Node debug pods in `default`. Radar Cloud also requires the owner role. Cluster-wide: list no namespaces | Root on every node |
 
 Helm install, upgrade, rollback and uninstall need `edit` and `secrets` in the same namespace: Helm stores releases in Secrets, so the chart adds create, update and delete on Secrets (`<release>-ceiling-helm`) where both meet. That can create Secrets of any type, including ServiceAccount token Secrets, which gives no more than `edit` already does. Charts that create ServiceAccounts or RBAC are refused: neither is in the catalogue. Destroying a CloudNativePG instance deletes or detaches its PVCs, so it needs `edit`. Port-forward stays off in constrained mode.
 
@@ -1118,7 +1124,7 @@ Some custom resources can hold a password, token or key in their own spec, so ch
 | `externalSecrets` | `fakes`, `generatorstates`, `webhooks`, `clustergenerators` (`generators.external-secrets.io`) | The other generators Radar reads, such as `passwords` and `ecrauthorizationtokens` |
 | `loggingOperator` | `outputs`, `clusteroutputs`, `syslogngoutputs`, `syslogngclusteroutputs` (`logging.banzaicloud.io`) | `loggings`, the flow kinds, `fluentbitagents`, `fluentdconfigs`, `syslogngconfigs`, `axosyslogs`, `loggingroutes` |
 | `clickhouse` | `clickhouseinstallations`, `clickhouseinstallationtemplates`, `clickhouseoperatorconfigurations` (`clickhouse.altinity.com`) | `clickhousebackups`, `clickhousebackupschedules`, `clickhouserestores` |
-| `sveltos` | `clusterreports`, `clusterconfigurations` (`config.projectsveltos.io`), `configurationbundles`, `healthcheckreports`, `eventreports` (`lib.projectsveltos.io`) | `clusterprofiles`, `profiles`, `clustersummaries` (config), `sveltosclusters`, `sets`, `clustersets` (lib) |
+| `sveltos` | `clusterreports`, `clusterconfigurations` (`config.projectsveltos.io`), `configurationbundles`, `healthcheckreports`, `eventreports` (`lib.projectsveltos.io`) | `clusterprofiles`, `profiles`, `clustersummaries` (config), `sveltosclusters`, `sets`, `clustersets`, `classifiers`, `managementclusterclassifiers`, `classifierreports`, `managementclusterclassifierreports` (lib) |
 | `trivy` | `exposedsecretreports` (`aquasecurity.github.io`) | Every other Trivy report |
 
 Sveltos `clusterconfigurations` need the same protection because they list other teams’ deployments. The collector gets single ClusterConfigurations with the Sveltos group enabled and reads ClusterReports only with the Secrets grant. Signed-in viewers need their own access to each kind.
@@ -1142,7 +1148,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Agent Substrate actors, templates, worker status and actor logs (from Substrate's API) | `operate` in `ate-system` | Same. WorkerPools come from Kubernetes and need nothing |
 | Terminals, pod debug | `shell` | Same |
 | Cordon, drain | `nodes` | Same |
-| Node debug | `node-debug` | Same |
+| Node debug | `node-debug` and, in Radar Cloud, the owner role | **Debug Shell** is hidden |
 | YAML edit, apply, delete of a [kind that can hold credentials](#kinds-that-can-hold-credentials) | `edit` + `secrets` | Refused, naming what is missing |
 | Secret detail page and YAML | `secrets` | Values hidden, with the reason |
 | Pod environment values from Secrets | `secrets` | Secret and key shown, not the value |
@@ -1223,7 +1229,7 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 - An `rbac.additionalRules` rule in the core group or every group on an `exec`, `attach`, `portforward` or `proxy` subresource, or on every resource. Other `rbac.additionalRules` are Radar's own access and sit outside the ceiling.
 - A `clusterScoped` entry naming a built-in namespaced type or a subresource of one.
 - ServiceAccount grants that would get around the ceiling: `rbac.podExec`, `rbac.portForward`, `rbac.selfUpgrade`, `rbac.viewNodeRuntime`, `rbac.crdGroups.all`, and an empty or wildcard `rbac.additionalCrdGroups` entry.
-- An `image.tag` older than 1.23.2.
+- An `image.tag` older than 1.24.0.
 
 Every refusal says how to fix it.
 

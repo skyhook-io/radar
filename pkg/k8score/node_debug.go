@@ -31,6 +31,17 @@ var nodeNameSanitizer = regexp.MustCompile(`[^a-z0-9-]`)
 var collapseDashes = regexp.MustCompile(`-{2,}`)
 var trimDashes = regexp.MustCompile(`^-+|-+$`)
 
+const nodeDebugPrefix = "radar-node-debug-"
+const nodeDebugNamespace = "default"
+
+var nodeDebugName = regexp.MustCompile(`^` + nodeDebugPrefix + `[a-z0-9-]{0,40}-[0-9]{10,}$`)
+
+// IsNodeDebugPodName matches the namespace and name reserved for Radar node
+// shells. Unlike labels, both are immutable and identical across label versions.
+func IsNodeDebugPodName(namespace, name string) bool {
+	return namespace == nodeDebugNamespace && nodeDebugName.MatchString(name)
+}
+
 // sanitizeNodeName replaces characters not allowed in pod names with dashes.
 func sanitizeNodeName(name string) string {
 	s := nodeNameSanitizer.ReplaceAllString(name, "-")
@@ -69,12 +80,12 @@ func CreateNodeDebugPod(ctx context.Context, client kubernetes.Interface, nodeNa
 	containerName := "debug"
 	sanitized := sanitizeNodeName(nodeName)
 	labelValue := sanitizeLabelValue(nodeName)
-	podName := fmt.Sprintf("radar-node-debug-%s-%d", sanitized, time.Now().Unix())
+	podName := fmt.Sprintf("%s%s-%d", nodeDebugPrefix, sanitized, time.Now().Unix())
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      podName,
-			Namespace: "default",
+			Namespace: nodeDebugNamespace,
 			Labels: map[string]string{
 				"app.kubernetes.io/managed-by": "radar",
 				"radarhq.io/debug-node":        labelValue,
@@ -115,7 +126,7 @@ func CreateNodeDebugPod(ctx context.Context, client kubernetes.Interface, nodeNa
 		},
 	}
 
-	created, err := client.CoreV1().Pods("default").Create(ctx, pod, metav1.CreateOptions{})
+	created, err := client.CoreV1().Pods(nodeDebugNamespace).Create(ctx, pod, metav1.CreateOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create debug pod on node %s: %w", nodeName, err)
 	}
@@ -177,7 +188,7 @@ func DeleteNodeDebugPods(ctx context.Context, client kubernetes.Interface, nodeN
 	}
 	var errs []error
 	for _, sel := range selectors {
-		if err := client.CoreV1().Pods("default").DeleteCollection(ctx,
+		if err := client.CoreV1().Pods(nodeDebugNamespace).DeleteCollection(ctx,
 			metav1.DeleteOptions{GracePeriodSeconds: &gracePeriod},
 			metav1.ListOptions{LabelSelector: sel},
 		); err != nil {

@@ -15,6 +15,11 @@ import (
 // the root's notable events. Without history it keeps the condition rows, so
 // an older Flux still shows something.
 func BuildFluxActivity(root *unstructured.Unstructured, resolver Resolver) []HistoryItem {
+	rows, _ := buildFluxActivityWithAccess(root, resolver)
+	return rows
+}
+
+func buildFluxActivityWithAccess(root *unstructured.Unstructured, resolver Resolver) ([]HistoryItem, RootEventsResult) {
 	var rows []HistoryItem
 	for _, e := range gitops.FluxKustomizationHistory(root) {
 		row := HistoryItem{Kind: "revision", ID: e.Digest, Revision: e.Revision, FirstAt: e.FirstReconciled, DeployedAt: e.LastReconciled, Duration: e.Duration, Runs: e.Runs, Phase: "Applied"}
@@ -37,14 +42,30 @@ func BuildFluxActivity(root *unstructured.Unstructured, resolver Resolver) []His
 		}
 	}
 
-	if resolver != nil {
+	var eventsStatus RootEventsResult
+	isRoutineFluxNormal := func(reason string) bool {
+		return reason == "ReconciliationSucceeded" || reason == "ArtifactUpToDate"
+	}
+	if rer, ok := resolver.(RootEventsResolver); ok && rer != nil {
+		eventsStatus = rer.RootEvents(root, RootEventsFilter{SkipNormal: isRoutineFluxNormal})
+		for _, ev := range eventsStatus.Events {
+			// Populate both Reason (canonical event reason across Argo and Flux)
+			// and ID (compatibility mirror for older UIs; safe because Flux has
+			// Capabilities.Rollback=false).
+			firstAt := ""
+			if ev.FirstTimestamp != "" && ev.FirstTimestamp != ev.LastTimestamp {
+				firstAt = ev.FirstTimestamp
+			}
+			rows = append(rows, HistoryItem{Kind: "event", ID: ev.Reason, Reason: ev.Reason, Phase: ev.Type, Message: ev.Message, FirstAt: firstAt, DeployedAt: ev.LastTimestamp, Runs: int64(ev.Count)})
+		}
+	} else if resolver != nil {
 		group := resourceid.GroupFromAPIVersion(root.GetAPIVersion())
 		for _, ev := range resolver.RecentEvents(group, root.GetKind(), root.GetNamespace(), root.GetName()) {
 			// Flux emits these every interval; status.history already covers them.
-			if ev.Type != "Warning" && (ev.Reason == "ReconciliationSucceeded" || ev.Reason == "ArtifactUpToDate") {
+			if ev.Type != "Warning" && isRoutineFluxNormal(ev.Reason) {
 				continue
 			}
-			rows = append(rows, HistoryItem{Kind: "event", ID: ev.Reason, Phase: ev.Type, Message: ev.Message, DeployedAt: ev.LastTimestamp, Runs: int64(ev.Count)})
+			rows = append(rows, HistoryItem{Kind: "event", ID: ev.Reason, Reason: ev.Reason, Phase: ev.Type, Message: ev.Message, DeployedAt: ev.LastTimestamp, Runs: int64(ev.Count)})
 		}
 	}
 	// Event times carry the server's local offset and history times are UTC,
@@ -52,15 +73,15 @@ func BuildFluxActivity(root *unstructured.Unstructured, resolver Resolver) []His
 	sort.SliceStable(rows, func(i, j int) bool { return activityTime(rows[i].DeployedAt).After(activityTime(rows[j].DeployedAt)) })
 
 	if !hasHistory {
-		return rows
+		return rows, eventsStatus
 	}
 	for _, c := range conditions(root) {
 		if (c.typ == "Ready" && c.status == "False") || (c.typ == "Stalled" && c.status == "True") {
 			failing := HistoryItem{Kind: "condition", ID: c.typ, Phase: fluxPhaseLabel(c.status, c.reason), Message: c.message, DeployedAt: c.lastTransitionTime}
-			return append([]HistoryItem{failing}, rows...)
+			return append([]HistoryItem{failing}, rows...), eventsStatus
 		}
 	}
-	return rows
+	return rows, eventsStatus
 }
 
 func capitalize(s string) string {

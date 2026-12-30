@@ -12,9 +12,8 @@ import (
 //
 // CloudRole gates Radar's own features — settings, integrations, self-upgrade —
 // which run as Radar's service account, so nothing else checks them. It must
-// not gate operations that run as the impersonated user (Helm, probe pods):
-// Kubernetes RBAC decides those, and when IdP groups grant access the role
-// says nothing about what the user may do in the cluster.
+// not be used to infer Kubernetes permissions. The node debug shell additionally
+// requires a Cloud owner because it requests root access to the host.
 type CloudRole string
 
 const (

@@ -6,6 +6,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/rightsizing"
 	"github.com/skyhook-io/radar/pkg/subject"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -37,6 +38,9 @@ func DetectWorkloadManager(obj metav1.Object) *WorkloadManager {
 			namespace = ""
 		}
 		return &WorkloadManager{Tool: "controller", Kind: owner.Kind, Group: group, Namespace: namespace, Name: owner.Name, Signal: "controller ownerReference"}
+	}
+	if p := sveltos.OwnerFromAnnotations(obj.GetAnnotations()).Profile; p.Name != "" {
+		return &WorkloadManager{Tool: "sveltos", Kind: p.Kind, Group: p.Group, Namespace: p.Namespace, Name: p.Name, Signal: "projectsveltos.io owner annotations on the workload. Edit the profile on the management cluster."}
 	}
 	if overlay := subject.ResolveOverlay(obj, false); overlay != nil && overlay.Winner.Tier <= subject.TierHelmRelease {
 		winner := overlay.Winner

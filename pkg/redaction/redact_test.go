@@ -25,9 +25,11 @@ func TestRedactSecrets_GitHubPAT(t *testing.T) {
 }
 
 func TestRedactSecrets_AWSAccessKey(t *testing.T) {
-	input := "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE"
+	// Use a synthetic non-placeholder key (skyhook-io/redact v0.4.2+ ignores
+	// AWS's documented example key AKIAIOSFODNN7EXAMPLE as a provider example).
+	input := "AWS_ACCESS_KEY_ID=AKIAQ7X9M2K4P8R5T3W1"
 	result := RedactSecrets(input)
-	if strings.Contains(result, "AKIAIOSFODNN7EXAMPLE") {
+	if strings.Contains(result, "AKIAQ7X9M2K4P8R5T3W1") {
 		t.Errorf("AWS key not redacted: %s", result)
 	}
 }
@@ -165,9 +167,9 @@ func TestRedactSecrets_GitHubAppToken(t *testing.T) {
 }
 
 func TestRedactSecrets_MultipleSecrets(t *testing.T) {
-	input := "key1=sk-abc123def456ghi789jkl012mno and key2=AKIAIOSFODNN7EXAMPLE"
+	input := "key1=sk-abc123def456ghi789jkl012mno and key2=AKIAQ7X9M2K4P8R5T3W1"
 	result := RedactSecrets(input)
-	if strings.Contains(result, "sk-abc") || strings.Contains(result, "AKIAIOSF") {
+	if strings.Contains(result, "sk-abc") || strings.Contains(result, "AKIAQ7X9") {
 		t.Errorf("Not all secrets redacted: %s", result)
 	}
 }
@@ -289,5 +291,78 @@ func TestRedactInlineSecrets_AkeylessAccessKey(t *testing.T) {
 	}
 	if params["objects"] != "- secretPath: /prod/db\n  fileName: db" {
 		t.Errorf("objects should survive, got %v", params["objects"])
+	}
+}
+
+func TestRedactLog_Base64ParityAfterJSONRedaction(t *testing.T) {
+	// Non-timestamped RedactLog applies base64 redaction when RedactJSONLine
+	// mutates a line, matching the timestamped RedactLog path.
+	b64 := "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU2Nzg5QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="
+	raw := `{"args":["redis-cli","-a","hunter2-swordfish"],"blob":"` + b64 + `"}`
+	got := RedactLog(raw)
+	if strings.Contains(got, "hunter2") || strings.Contains(got, b64) {
+		t.Fatalf("non-timestamped RedactLog missed secret or base64 after JSON redaction: %q", got)
+	}
+}
+
+func TestRedactLog_UnicodeEscapedDelimiters(t *testing.T) {
+	// skyhook-io/redact v0.4.3 handles credentials behind Unicode-escaped JSON
+	// delimiters (\u0040, \u003a, \u002f, \u003d) natively inside RedactSecrets/RedactLog.
+	for name, line := range map[string]string{
+		"dsn_at_escape":    `{"msg":"postgres://svc:hunter2-swordfish\u0040db.internal:5432/prod"}`,
+		"dsn_colon_escape": `{"msg":"postgres://svc\u003ahunter2-swordfish@db.internal:5432/prod"}`,
+		"dsn_slash_escape": `{"msg":"https:\u002f\u002fsvc:hunter2-swordfish@api.internal/v1"}`,
+		"kv_eq_escape":     `{"msg":"password\u003dhunter2-swordfish"}`,
+		"prefixed_escape":  `INFO payload={"msg":"postgres://svc:hunter2-swordfish\u0040db.internal:5432/prod"}`,
+	} {
+		got := RedactLog(line)
+		if strings.Contains(got, "hunter2") || !strings.Contains(got, "[REDACTED]") {
+			t.Fatalf("%s leaked credential: %q", name, got)
+		}
+	}
+}
+
+func TestRedactLog_PasswordOnTheNextLine(t *testing.T) {
+	const timestamp = "2026-01-01T00:00:00.123456789Z "
+	for name, tc := range map[string]struct{ in, want string }{
+		"plain":              {"password:\nhunter2\nready", "password:\n[REDACTED]\nready"},
+		"prefixed name":      {"DB_PASSWORD:\nhunter2", "DB_PASSWORD:\n[REDACTED]"},
+		"text before":        {"INFO generated Passphrase: \nhunter2", "INFO generated Passphrase: \n[REDACTED]"},
+		"space before colon": {"password :\nhunter2", "password :\n[REDACTED]"},
+		"quoted name":        {"'password':\nhunter2", "'password':\n[REDACTED]"},
+		"pwd":                {"pwd:\nhunter2", "pwd:\n[REDACTED]"},
+		"prefixed pwd":       {"DB_PWD:\nhunter2", "DB_PWD:\n[REDACTED]"},
+		"carriage returns":   {"password:\r\nhunter2\r\nready", "password:\r\n[REDACTED]\r\nready"},
+		"colors":             {"\x1b[1mpassword\x1b[0m:\n\x1b[0m\n\x1b[32mhunter2\x1b[0m", "\x1b[1mpassword\x1b[0m:\n\x1b[0m\n\x1b[32m[REDACTED]\x1b[0m"},
+		"blank line between": {"password:\n\nhunter2", "password:\n\n[REDACTED]"},
+		"quoted":             {"password:\n\"hunter2\"", "password:\n\"[REDACTED]\""},
+		"symbols":            {"password:\n!@#$%^&*", "password:\n[REDACTED]"},
+		"starts with brace":  {"password:\n{hunter2", "password:\n[REDACTED]"},
+		"not ASCII":          {"password:\n密碼", "password:\n[REDACTED]"},
+		"generated password": {"Generated password:\ncorrecthorse", "Generated password:\n[REDACTED]"},
+		"leading slash":      {"Generated password:\n/q8F3kLz+W1xT5v=", "Generated password:\n[REDACTED]"},
+		"leading dollar":     {"Generated password:\n$9xK2vLmQ7pR", "Generated password:\n[REDACTED]"},
+		"plain word":         {"Password:\ncorrecthorse", "Password:\ncorrecthorse"},
+		"command output":     {"Password:\nready", "Password:\nready"},
+		"error status":       {"invalid password:\nretrying", "invalid password:\nretrying"},
+		"secret reference":   {"DB_PASSWORD:\nvault:secret/data/app", "DB_PASSWORD:\nvault:secret/data/app"},
+
+		"next field":       {"password:\nusername:\nbob", "password:\nusername:\nbob"},
+		"sentence":         {"password:\nLogin failed for bob", "password:\nLogin failed for bob"},
+		"directory":        {"pwd:\n/home/app", "pwd:\n/home/app"},
+		"prompt":           {"Enter password:\n$", "Enter password:\n$"},
+		"JSON record":      {"invalid password:\n{\"level\":\"error\",\"exitCode\":137}", "invalid password:\n{\"level\":\"error\",\"exitCode\":137}"},
+		"empty assignment": {"DB_PASSWORD=\nREDIS_HOST=foo", "DB_PASSWORD=\nREDIS_HOST=foo"},
+		"end of log":       {"ready\npassword:\n", "ready\npassword:\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := RedactLog(tc.in); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+			in, want := timestamp+strings.ReplaceAll(tc.in, "\n", "\n"+timestamp), timestamp+strings.ReplaceAll(tc.want, "\n", "\n"+timestamp)
+			if got := RedactLog(in); got != want {
+				t.Errorf("with timestamps: got %q, want %q", got, want)
+			}
+		})
 	}
 }

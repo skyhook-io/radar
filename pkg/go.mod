@@ -3,6 +3,7 @@ module github.com/skyhook-io/radar/pkg
 go 1.27.4
 
 require (
+	github.com/gobwas/glob v0.2.3
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/netresearch/go-cron v0.15.0
@@ -11,7 +12,7 @@ require (
 	github.com/prometheus/prometheus v0.316.0
 	github.com/robfig/cron v1.2.0
 	github.com/robfig/cron/v3 v3.0.1
-	github.com/skyhook-io/redact v0.4.0
+	github.com/skyhook-io/redact v0.4.4
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
 	k8s.io/api v0.37.4

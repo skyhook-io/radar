@@ -370,18 +370,18 @@ func TestSveltosProfilePauseResume(t *testing.T) {
 		deleting                                     bool
 		status                                       int
 	}{
-		{"ClusterProfile", "", "pause", "", "Continuous", "status", "ConfigMaps, Secrets and Flux sources, retry failures and correct drift if drift detection is enabled", false, 200},
+		{"ClusterProfile", "", "pause", "", "Continuous", "status", "stops rolling out profile edits", false, 200},
 		{"Profile", "shop", "resume", "false", "Continuous", "", "right away", false, 200},
-		{"Profile", "shop", "pause", "", "DryRun", "", "In DryRun, Sveltos stops checking for new matches and deploys nothing. Before Sveltos 1.19, previews for existing clusters can still refresh.", false, 200},
-		{"ClusterProfile", "", "pause", "", "OneTime", "", "newly matching clusters", false, 200},
-		{"Profile", "shop", "resume", "false", "OneTime", "", "start or finish OneTime deployments right away but skips completed ones on clusters that still match", false, 200},
-		{"ClusterProfile", "", "resume", "private", "DryRun", "", "In DryRun it deploys nothing", false, 200},
-		{"Profile", "shop", "resume", "private", "Continuous", "", "lets the deletion finish, which can remove what the profile deployed", true, 200},
+		{"Profile", "shop", "pause", "", "DryRun", "", "stops checking for new matches", false, 200},
+		{"ClusterProfile", "", "pause", "", "OneTime", "", "new deployments", false, 200},
+		{"Profile", "shop", "resume", "false", "OneTime", "", "can start or finish deployments", false, 200},
+		{"ClusterProfile", "", "resume", "private", "DryRun", "", "without deploying changes", false, 200},
+		{"Profile", "shop", "resume", "private", "Continuous", "", "remove deployed resources", true, 200},
 		{"Profile", "shop", "pause", "", "Continuous", "", "", true, 422},
-		{"Profile", "shop", "pause", "", "Continuous", "spec", "Before Sveltos 1.19", false, 409},
+		{"Profile", "shop", "pause", "", "Continuous", "spec", "stops rolling out profile edits", false, 409},
 		{"Profile", "shop", "resume", "false", "Continuous", "annotation", "right away", false, 409},
 		{"ClusterProfile", "", "resume", "false", "Continuous", "deletion", "right away", false, 409},
-		{"ClusterProfile", "", "pause", "", "Continuous", "denied", "Before Sveltos 1.19", false, 403},
+		{"ClusterProfile", "", "pause", "", "Continuous", "denied", "stops rolling out profile edits", false, 403},
 		{"Profile", "shop", "pause", "false", "Continuous", "noop", "already paused", false, 200},
 		{"ClusterProfile", "", "resume", "", "Continuous", "noop", "isn't paused", false, 200},
 	} {
@@ -433,10 +433,7 @@ func TestSveltosProfilePauseResume(t *testing.T) {
 			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &prev) != nil || !strings.Contains(prev.Summary, tc.summary) || strings.Contains(rec.Body.String(), "private") || strings.Contains(rec.Body.String(), "sensitive") {
 				t.Fatal(rec.Code, rec.Body.String())
 			}
-			if tc.verb == "resume" && tc.value != "" && !tc.deleting && tc.mode != "DryRun" && !strings.Contains(prev.Summary, "no longer match can lose what") {
-				t.Fatal(prev.Summary)
-			}
-			if strings.Contains(prev.Summary, "last matched") != (tc.change == "status") || tc.change == "status" && !strings.Contains(prev.Summary, "last matched 1 cluster.") {
+			if tc.verb == "resume" && tc.value != "" && !tc.deleting && tc.mode != "DryRun" && !strings.Contains(prev.Summary, "no longer match may lose deployed resources") {
 				t.Fatal(prev.Summary)
 			}
 			stub.mu.Lock()

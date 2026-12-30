@@ -24,6 +24,7 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 | `bg-theme-base` | `--bg-base` | `#F0F3F9` | `#050B14` | Page background, header, toolbar chrome |
 | `bg-theme-surface` | `--bg-surface` | `#F8FBFE` | `#0E1A2C` | Panels: cards, tables, side panes, graph nodes |
 | `bg-theme-raised` | `--bg-raised` | `#FFFFFF` | `#17253D` | Small things that float over the page: menus, popovers, dialogs, chart tooltips, canvas controls |
+| `bg-theme-floating` | `--bg-floating` | `#FFFFFF` | `#2E4366` | A bar that floats over dense rows and must stand out from them, such as the table selection bar |
 | `bg-theme-sheet` | `--bg-sheet` | = surface | = surface | Drawers and side sheets. `bg-theme-sheet-expanded` (= sheet) is a drawer opened to full page |
 | `bg-theme-well` | `--bg-well` | `#F1F4F9` | `#0A1626` | A recessed area inside a panel or sheet: inner cards (`.card-inner`, `.card-inner-lg`), code and log blocks, inline code chips |
 | `bg-theme-field` | `--bg-field` | = well | = well | Text inputs, selects and checkboxes drawn as wells |
@@ -67,7 +68,7 @@ One place each, so a change of look is a change there, not at every use:
 | Page drawings | The renderer given to `PageArtProvider` (`packages/k8s-ui/src/components/ui/PageArt.tsx`); none by default | `PageHeader` (`page` prop), `WorkspaceHeader`, `PageArtFrame` on headers with their own layout |
 | Primary nav item states | `.nav-rail-item*` in `web/src/index.css` | `PrimaryNavRail` |
 | Typeface of figures | `.num` in `components.css` | Counts and totals shown as figures (Home's counts and amounts) |
-| Surfaces | `--bg-sidebar`, `--bg-base`, `--bg-surface`, `--bg-raised`, `--bg-sheet`, `--bg-well`, `--bg-field`, `--bg-elevated` in `variables.css` | Each surface by its role (Backgrounds above) |
+| Surfaces | `--bg-sidebar`, `--bg-base`, `--bg-surface`, `--bg-raised`, `--bg-floating`, `--bg-sheet`, `--bg-well`, `--bg-field`, `--bg-elevated` in `variables.css` | Each surface by its role (Backgrounds above) |
 | Page floor decoration | `--canvas-decoration` in `variables.css` (`none` by default) | `.app-canvas` on the app shell |
 
 New page headers use `PageHeader` with a `page`, or `WorkspaceHeader` for a workspace screen, so they get the page's drawing when there is one.
@@ -99,6 +100,7 @@ Crossplane’s declared reconciliation pause is neutral context alongside record
 | `shadow-theme-md` | `--shadow-md` | Medium elevation (cards, dropdowns) |
 | `shadow-theme-lg` | `--shadow-lg` | High elevation (modals, popovers) |
 | `shadow-drawer` | `--shadow-drawer` | Slide-out drawers |
+| `shadow-floating` | `--shadow-floating` | A bar floating over dense rows; includes its own 1px edge, so no border |
 | `shadow-glow-brand-sm` | `--glow-brand-sm` | Subtle brand glow |
 | `shadow-glow-brand-md` | `--glow-brand-md` | Medium brand glow |
 
@@ -125,6 +127,10 @@ Standard Tailwind type scale. No custom sizes or tracking. Use Tailwind utilitie
 | `.btn-brand-toggle` | Toggle buttons — 50% brand bg, primary text |
 
 Hover/disabled states are built into the classes. For non-brand buttons, use shadcn/ui `<Button>` variants.
+
+### Selects and switches
+- A native `<select>` gets its arrow, and the room for it, from the theme (`components.css`). Don't add your own arrow or right padding. `appearance-none` opts out, and then you must draw an arrow yourself.
+- An on/off setting uses `ConfigToggle`. The off track stays clearly visible against the panel, never the panel's own fill.
 
 ### Object actions (drawer and page action rows)
 An integration's actions on one object follow the regular resource actions, in the drawer and on the page (where they sit at the end of the tab bar, see [Detail page headers](#detail-page-headers)):
@@ -221,6 +227,36 @@ Resource tables size their columns from the data (rules in `packages/k8s-ui/src/
 
 Keep unavailable values visible and name why they could not be read; never substitute zero, “none” or a healthy tone. Partial totals are bounds (`CertaintyGlyph`), not exact counts. Recorded declarations and observed state need distinct source labels. Use `FactValue` with `FactSource` for values and their provenance, and `worseTone` when combining health readings so an unread part cannot produce a healthy result. Workspace problem presentation maps issue severity to the canonical health tones; it does not classify evidence or authorize reads.
 
+**Honesty is not verbosity.** Keeping provenance honest does *not* mean printing a multi-sentence epistemic proof inline under every card or inside every tooltip. Name the uncertainty concisely (`"Estimated"`, `"Partial"`, `"Permissions needed"`) and tuck source/methodology details behind `<Disclosure>` or an `(i)` tooltip.
+
+### Operator Copy and Progressive Disclosure
+
+**Prefer good UI/UX/design over "technically correct but less usable."** Operators scan Radar during incidents — walls of reviewer-defensive caveats, raw Kubernetes plumbing, and upstream version changelogs bury the signal and make the screen harder to act on.
+
+**Accuracy and safety floor:** Shorter copy may omit secondary detail, but must never become false in the remaining cases. Irreversible or data-loss outcomes (drain, delete, rollback, finalizer removal) stay visible however rare. Never dismiss a finding that copy is factually wrong; rewrite it clearly and accurately.
+
+**Clarity and UX per surface — not word counts:** Do not enforce arbitrary word or sentence limits. Optimize each surface for how an operator actually reads it:
+- **Always-visible primary surfaces** (banners, dialogs, issue rows, property cells) should stay scannable so an operator immediately sees *what happened* and *what to do next*.
+- **On-demand surfaces** (hover tooltips, `(i)` info tooltips, collapsed `<Disclosure>` sections) hold secondary caveats, methodology notes, upstream version quirks (`before 2.11`, `2.18/2.19`), and raw API field paths. Because hover tooltips are already hidden until requested, keep genuinely useful operational gotchas in them instead of shaving them down to hit a length target.
+
+**Surface guidance:**
+| Surface | Good UX | Anti-pattern to avoid |
+|---|---|---|
+| Table-header / control tooltip | Clearly state what the value means plus any non-obvious operational gotcha | Multi-sentence release notes, `"X does not establish / prove / guarantee Y"` legalisms, or deleting useful gotchas just to shorten the string |
+| `(i)` info tooltip vs `<Disclosure>` | Use `(i)` for concise on-demand context; use `<Disclosure>` for multi-part explanations, command snippets, or deeper caveats | Multi-paragraph essays crammed into a hover tooltip |
+| Property cell / badge | Scannable value or status label | Multi-sentence paragraphs inside a key-value cell; contradictory pairs like `Missing` + `Found by Radar` |
+| `<AlertBanner>` / issue row | Scannable summary of the problem and next step; tuck methodology details into `<Disclosure>` | Nesting an `AlertBanner` inside an `AlertBanner`; stacking >2 full-width banners above content (consolidate secondary coverage notes into one strip) |
+| Confirmation modal warning | Focused risk block keeping all destructive/data-loss risks visible | Stacking multiple amber alert boxes that crowd the modal, or printing upstream version matrices inline |
+
+**Write for humans, not code reviewers or MCP agents:**
+| Avoid in browser UI | Write instead |
+|---|---|
+| `"does not establish / prove / confirm / guarantee"` | State what it *does* show concisely (`"Estimated from current pods"`), details on hover/disclosure |
+| Radar-internal PascalCase/snake_case codes (`AutoSyncBlockedEmpty`, `lower_bound`) | Human-readable labels (`"Auto-sync blocked"`, `"At least"`); keep standard Kubernetes-native reasons, kinds, and conditions (`CrashLoopBackOff`, `ImagePullBackOff`, `OOMKilled`) as-is |
+| Client-go & Radar internals (`informer scope`, `authoritative cache`, `observedGeneration`, `RBAC ceiling`, `event store's ring`) | Plain operator words (`"outside Radar's namespace access"`, `"status may be out of date"`, `"permissions needed"`) |
+| MCP / raw API leaks (`manage_workload restart`, `dry_run=false`, `POST /api/...`, `"the caller"`) | UI-appropriate instructions (split UI copy from MCP tool guidance when they diverge) |
+| Upstream version matrices (`KEDA 2.18/2.19`, `Velero 1.16–1.18.4`, `Argo < 2.12`) in primary prose | State the practical risk clearly; put version-specific details in a collapsed `<Disclosure>` unless Radar detected the affected version |
+
 ### Times and Ages
 Every relative time uses the shared tiers — seconds, minutes, hours, days (`45s`, `12m`, `4h`, `212d`) — never months or years, matching kubectl. What the text says depends on what the reader is asking:
 
@@ -286,6 +322,7 @@ Wider than Tailwind defaults — Radar is a desktop-first tool.
 | Fill | `bg-theme-elevated` | Inputs, chips, badges inside a panel |
 | Raised | `bg-theme-raised`, `shadow-theme-md` | Dropdowns, popovers |
 | Floating | `bg-theme-raised`, `shadow-theme-lg` | Modals, command palette |
+| Floating bar | `bg-theme-floating`, `shadow-floating`, `rounded-full` | Selection bar over a table |
 | Drawer | `bg-theme-sheet`, `shadow-drawer` | Slide-out resource drawers |
 | Inner card | `.card-inner` / `.card-inner-lg` (`bg-theme-well`) | A card inside a panel or drawer |
 
@@ -348,6 +385,8 @@ The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out 
 - Don't use `dark:` variants for colors that have theme tokens — the theme handles light/dark automatically
 - Don't use template literals to construct Tailwind class names — Tailwind can't scan dynamic strings
 - Don't hand-roll a `grid-template-rows` transition, write `duration-200` / `ease-out` / a bezier inline, render a disclosure with `open && (...)` (it snaps shut), or reach for native `<details>` — see §7 Motion
+- Don't dump reviewer-defensive footnotes, upstream version matrices, MCP tool names (`dry_run=false`, `manage_workload`), client-go internals (`informer`, `cache scope`), or Radar-internal PascalCase/snake_case enums into primary UI copy (keep standard Kubernetes-native reasons/kinds/conditions as-is) — prefer clear, scannable operator copy with progressive disclosure (`<Disclosure>` / `(i)` tooltip)
+- Don't nest an `<AlertBanner>` inside another `<AlertBanner>` or stack >2 full-width banners above content
 
 **Exceptions:** Raw Tailwind color scales (`red-*`, `emerald-*`, etc.) are acceptable in:
 - `Badge.tsx` and `badge-colors.ts` — static color definitions that Tailwind scans

@@ -111,7 +111,7 @@ func Classify(in classifyInput) issuesapi.Category {
 		// well-known controller families by API group.
 		g := strings.ToLower(in.APIGroup)
 		switch {
-		case g == sveltos.ConfigGroup && in.Kind == "ClusterSummary":
+		case g == sveltos.ConfigGroup && (in.Kind == "ClusterSummary" || in.Kind == "Profile" || in.Kind == "ClusterProfile"):
 			return issuesapi.CategoryGitOpsSyncFailed
 		case g == sveltos.ClusterGroup && in.Kind == "SveltosCluster":
 			return issuesapi.CategoryOperatorConditionFail
@@ -492,7 +492,7 @@ func classifyGitOpsReason(reason string, fallback issuesapi.Category) issuesapi.
 		return issuesapi.CategoryGitOpsSpecInvalid
 	case "OperationFailed", "SyncError", "StuckDriftLoop", "RollbackRevisionMismatch":
 		return issuesapi.CategoryGitOpsOperationFailed
-	case "AutoSyncBlockedEmpty":
+	case "AutoSyncBlockedEmpty", "SyncWindowBlocked":
 		return issuesapi.CategoryGitOpsSyncFailed
 	case "SharedResourceWarning", "RepeatedResourceWarning", "OrphanedResourceWarning":
 		return issuesapi.CategoryGitOpsResourceWarning

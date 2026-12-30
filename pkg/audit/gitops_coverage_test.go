@@ -15,7 +15,7 @@ func gitopsWorkload(name, ns string, labels, annos map[string]string) *appsv1.De
 }
 
 // TestCheckGitOpsCoverage_Classification pins each management tier to its
-// finding: Flux/Argo signals pass, native-Helm is helm-only, generic app labels
+// finding: Flux/Argo/Sveltos signals pass, native-Helm is helm-only, generic app labels
 // (or no labels) are unmanaged. Every eligible subject is recorded as evaluated
 // against BOTH checks regardless of outcome.
 func TestCheckGitOpsCoverage_Classification(t *testing.T) {
@@ -32,6 +32,10 @@ func TestCheckGitOpsCoverage_Classification(t *testing.T) {
 		{
 			name:   "flux kustomize labels",
 			labels: map[string]string{"kustomize.toolkit.fluxcd.io/name": "apps", "kustomize.toolkit.fluxcd.io/namespace": "flux-system"},
+		},
+		{
+			name:  "applied by a sveltos profile",
+			annos: map[string]string{"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "baseline"},
 		},
 		{
 			name:      "native helm only",

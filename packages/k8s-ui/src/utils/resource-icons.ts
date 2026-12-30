@@ -11,6 +11,7 @@ import {
   Play,
   Timer,
   Boxes,
+  History,
 
   // Networking
   Plug,
@@ -93,6 +94,8 @@ const KIND_ICON_MAP: Record<string, LucideIcon> = {
   job: Play,
   cronjob: Timer,
   jobset: ListVideo,
+  kafkanodepool: Server,
+  strimzipodset: Boxes,
   rollout: Rocket,
 
   // Networking
@@ -303,6 +306,7 @@ const GROUP_QUALIFIED_KIND_ICONS: Record<string, Record<string, LucideIcon>> = {
   backup: { 'postgresql.cnpg.io': DatabaseBackup },
   scheduledbackup: { 'postgresql.cnpg.io': DatabaseBackup },
   pooler: { 'postgresql.cnpg.io': Waypoints },
+  kafka: { 'kafka.strimzi.io': Waypoints },
   networkpolicy: {
     'networking.k8s.io': ShieldCheck,
     'crd.projectcalico.org': ShieldCheck,
@@ -318,6 +322,7 @@ const GROUP_QUALIFIED_KIND_ICONS: Record<string, Record<string, LucideIcon>> = {
 }
 
 const TOPOLOGY_KIND_ICONS: Record<string, LucideIcon> = {
+  Kafka: Waypoints,
   CalicoNetworkPolicy: ShieldCheck,
   CalicoGlobalNetworkPolicy: ShieldCheck,
   CalicoStagedNetworkPolicy: ShieldCheck,
@@ -334,10 +339,11 @@ export function getResourceIcon(kind: string, group?: string): LucideIcon {
   return KIND_ICON_MAP[k] ?? Puzzle
 }
 
-/** Get the icon for a topology node kind, including virtual kinds (Internet, PodGroup). */
+/** Get the icon for a topology node kind, including virtual kinds (Internet, PodGroup, RunGroup). */
 export function getTopologyIcon(kind: string): LucideIcon {
   if (kind === 'Internet') return Globe
   if (kind === 'PodGroup') return Boxes
+  if (kind === 'RunGroup') return History
   if (TOPOLOGY_KIND_ICONS[kind]) return TOPOLOGY_KIND_ICONS[kind]
   return getResourceIcon(kind)
 }

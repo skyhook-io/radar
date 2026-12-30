@@ -529,18 +529,18 @@ entries:
     reason: "Namespaced configuration and delivery status, including the profile spec copied into each summary."
     source: "deploy/helm/radar/templates/clusterrole.yaml (sveltos)"
   - group: "lib.projectsveltos.io"
-    resources: ["sveltosclusters","sets"]
+    resources: ["sveltosclusters","sets","classifierreports","managementclusterclassifierreports"]
     scope: Namespaced
     collection: "sveltos"
     decision: grant
-    reason: "Cluster registrations, connection status and selected clusters. Kubeconfigs are referenced by Secret name."
+    reason: "Cluster registrations, connection status, selected clusters and label reports. Kubeconfigs are referenced by Secret name."
     source: "deploy/helm/radar/templates/clusterrole.yaml (sveltos)"
   - group: "lib.projectsveltos.io"
-    resources: ["clustersets"]
+    resources: ["clustersets","classifiers","managementclusterclassifiers"]
     scope: Cluster
     collection: "sveltos"
     decision: grant
-    reason: "Cluster selectors and selected cluster references."
+    reason: "Cluster selectors, selected cluster references and classifier rules."
     source: "deploy/helm/radar/templates/clusterrole.yaml (sveltos)"
   - group: "config.projectsveltos.io"
     resources: ["clusterreports","clusterconfigurations"]

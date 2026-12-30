@@ -87,7 +87,9 @@ entries:
     source: "internal/resourceactions/sveltos_pause.go"
     actions:
       - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=config.projectsveltos.io/ClusterProfile/pause"
+      - "MCP manage_sveltos action=config.projectsveltos.io/ClusterProfile/pause"
       - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=config.projectsveltos.io/ClusterProfile/resume"
+      - "MCP manage_sveltos action=config.projectsveltos.io/ClusterProfile/resume"
   - group: "config.projectsveltos.io"
     resources: ["profiles"]
     verbs: ["get", "patch"]
@@ -96,7 +98,9 @@ entries:
     source: "internal/resourceactions/sveltos_pause.go"
     actions:
       - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=config.projectsveltos.io/Profile/pause"
+      - "MCP manage_sveltos action=config.projectsveltos.io/Profile/pause"
       - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=config.projectsveltos.io/Profile/resume"
+      - "MCP manage_sveltos action=config.projectsveltos.io/Profile/resume"
   - group: "keda.sh"
     resources: ["scaledobjects", "scaledjobs"]
     verbs: ["get", "patch"]

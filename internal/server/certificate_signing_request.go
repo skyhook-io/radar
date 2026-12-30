@@ -22,7 +22,7 @@ type resourceReadResponse struct {
 func newResourceReadResponse(read topology.ResourceWithRelationships) resourceReadResponse {
 	out := resourceReadResponse{ResourceWithRelationships: read}
 	if u, ok := read.Resource.(*unstructured.Unstructured); ok {
-		out.Sveltos = sveltos.DescribeObject(u)
+		out.Sveltos = sveltos.DescribeForDisplay(u)
 		if csr.IsObject(u.Object) {
 			details := csr.Describe(u.Object, time.Now())
 			out.CertificateSigningRequest = &details

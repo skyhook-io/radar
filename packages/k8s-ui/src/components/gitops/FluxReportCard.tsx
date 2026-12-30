@@ -1,8 +1,7 @@
 import { useState } from 'react'
-import { fluxVersionAtLeast, type FluxReportSummary } from '../../utils/flux-report'
+import type { FluxReportSummary } from '../../utils/flux-report'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { StatusDot } from '../ui/status-tone'
-import { AlertBanner } from '../ui/drawer-components'
 
 const OPEN_KEY = 'radar.gitops.fluxCard.open'
 
@@ -77,16 +76,9 @@ export function FluxReportCard({
             )}
           </div>
           {summary.needsInventoryNote && (
-            <AlertBanner
-              variant="info"
-              title="HelmRelease inventory"
-              className="mb-0"
-              message={
-                fluxVersionAtLeast(summary.version, 2, 8) === false
-                  ? `This cluster runs ${version}, whose helm-controller records no HelmRelease inventory, so Radar attributes HelmRelease resources by Flux labels and shows "Tracked by".`
-                  : 'Flux records a HelmRelease inventory from version 2.8, at each install or upgrade, so a release installed earlier and not upgraded since has none. Radar attributes its resources by Flux labels and shows "Tracked by".'
-              }
-            />
+            <p className="text-xs text-theme-text-tertiary">
+              Flux {version} does not record HelmRelease inventories; Radar maps HelmRelease resources from Flux labels.
+            </p>
           )}
           <div className="grid gap-4 md:grid-cols-2">
             <div>

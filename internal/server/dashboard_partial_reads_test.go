@@ -866,3 +866,74 @@ func TestNoteSoonestKeepsTheFiveThatExpireFirst(t *testing.T) {
 		t.Fatalf("soonest days = %v", got)
 	}
 }
+
+func TestDashboardGitOpsSveltos(t *testing.T) {
+	manager := pod("connections", corev1.PodRunning, readyContainer())
+	manager.Namespace = "projectsveltos"
+	manager.Labels = map[string]string{"control-plane": "sc-manager"}
+	agent := pod("spoke", corev1.PodRunning, readyContainer())
+	agent.Namespace = manager.Namespace
+	agent.Labels = map[string]string{"control-plane": "sveltos-agent"}
+	client := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: manager.Namespace}}, manager, agent)
+	installDashboardCache(t, func() error { return k8s.InitTestResourceCache(client) })
+	restore, err := k8s.SetTestResourceDiscovery(fake.NewClientset().Discovery())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	env := newAuthTestServer(t)
+	read := func(user, namespace string, allowed bool) *DashboardGitOpsControllers {
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{namespace}}
+		perms.SetCanI("list", "", "pods", manager.Namespace, allowed)
+		env.srv.seedUserPerms(user, nil, perms)
+		return decodeDashboard(t, env.authGet(t, "/api/dashboard", user, "")).GitOpsControllers
+	}
+	if got := read("spoke-reader", manager.Namespace, true); got != nil && len(got.Controllers) > 0 {
+		t.Fatalf("without profile APIs: %+v", got)
+	}
+	k8s.GetResourceDiscovery().AddAPIResource(k8s.APIResource{Group: "config.projectsveltos.io", Version: "v1beta1", Kind: "Profile", Name: "profiles", Namespaced: true, Verbs: []string{"list"}})
+	got := read("fleet-reader", manager.Namespace, true)
+	if got == nil || got.Status != ctrlStatusDegraded || len(got.Controllers) != 2 || !slices.ContainsFunc(got.Controllers, func(c DashboardGitOpsController) bool {
+		return c.Tool == ctrlToolSveltos && c.Name == "addon-controller" && c.Total == 0 && c.Status == ctrlStatusDegraded
+	}) {
+		t.Fatalf("want stopped addon-controller beside sc-manager: %+v", got)
+	}
+	denied := read("fleet-limited", manager.Namespace, false)
+	if denied == nil || len(denied.Controllers) != 0 || !slices.Contains(denied.UncheckedTools, ctrlToolSveltos) || !slices.Equal(denied.UnreadNamespaces, []string{manager.Namespace}) {
+		t.Fatalf("want unchecked Sveltos: %+v", denied)
+	}
+	hidden := read("fleet-hidden", "orchard", false)
+	if hidden == nil || !slices.Contains(hidden.UncheckedTools, ctrlToolSveltos) || len(hidden.UnreadNamespaces) != 0 {
+		t.Fatalf("want unnamed unchecked controller namespace: %+v", hidden)
+	}
+}
+
+func TestDashboardGitOpsSveltosWithoutPods(t *testing.T) {
+	for _, present := range []bool{false, true} {
+		t.Run(map[bool]string{true: "stopped", false: "leftover CRDs"}[present], func(t *testing.T) {
+			client := fake.NewClientset()
+			if present {
+				client = fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "projectsveltos"}})
+			}
+			installDashboardCache(t, func() error { return k8s.InitTestResourceCache(client) })
+			restore, err := k8s.SetTestResourceDiscovery(fake.NewClientset().Discovery())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(restore)
+			k8s.GetResourceDiscovery().AddAPIResource(k8s.APIResource{Group: "config.projectsveltos.io", Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Verbs: []string{"list"}})
+			env := newAuthTestServer(t)
+			perms := &auth.UserPermissions{}
+			perms.SetCanI("list", "", "pods", "projectsveltos", true)
+			env.srv.seedUserPerms("viewer", nil, perms)
+			got := decodeDashboard(t, env.authGet(t, "/api/dashboard", "viewer", "")).GitOpsControllers
+			if present {
+				if got == nil || len(got.Controllers) != 1 || got.Controllers[0].Name != "addon-controller" || got.Controllers[0].Status != ctrlStatusDegraded {
+					t.Fatalf("want stopped addon-controller: %+v", got)
+				}
+			} else if got != nil && len(got.Controllers) != 0 {
+				t.Fatalf("unexpected controller without namespace: %+v", got)
+			}
+		})
+	}
+}

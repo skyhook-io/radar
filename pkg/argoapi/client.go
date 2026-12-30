@@ -95,6 +95,20 @@ func New(opts Options) *Client {
 	}
 }
 
+// WithContextTimeout returns a shallow clone sharing the underlying transport
+// and redirect policy with http.Client.Timeout cleared so the caller's request
+// context deadline governs long-running calls such as RevisionManifests.
+func (c *Client) WithContextTimeout() *Client {
+	if c == nil || c.hc == nil || c.hc.Timeout == 0 {
+		return c
+	}
+	hcCopy := *c.hc
+	hcCopy.Timeout = 0
+	clone := *c
+	clone.hc = &hcCopy
+	return &clone
+}
+
 // ManagedResources returns the managed-resource diffs for an application via
 // GET /api/v1/applications/{name}/managed-resources.
 func (c *Client) ManagedResources(ctx context.Context, q ManagedResourcesQuery) ([]ResourceDiff, error) {

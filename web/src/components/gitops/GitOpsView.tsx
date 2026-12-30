@@ -1,4 +1,4 @@
-import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
+import { RESOURCE_ACTION_IDS, type ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
@@ -24,6 +24,7 @@ import {
   buildFluxSourceUrlMap,
   buildTreeFacets,
   describeGitOpsTerminating,
+  deriveArgoSyncWindowState,
   formatGitOpsDestination,
   formatGitOpsSourceUrl,
   getGitOpsResourceStatus,
@@ -36,7 +37,8 @@ import {
   argoResumeSettings,
   isArgoOperationInProgress,
   isArgoSuspendedByRadar,
-  gitOpsInsightChangeKey,
+  gitOpsInsightResourceKey,
+  resolveGitOpsIssueSelection,
   kindToPluralWithGroup,
   normalizeArgoApplication,
   normalizeArgoApplicationSet,
@@ -46,6 +48,7 @@ import {
   parseArgoRollbackID,
   radarUpgradeNoteText,
   toggleSet,
+  useSyncWindowRefresh,
   type APIResource,
   type ArgoActionHandlers,
   type FluxActionHandlers,
@@ -64,6 +67,8 @@ import {
 import { GitOpsActionError } from '../../api/httpErrors'
 import { buildWorkloadPath, withCrossViewParams } from '../../utils/navigation'
 import { SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
+import { SveltosPauseAction } from '../resources/SveltosPauseAction'
+import { useResourceActionAdapter } from '../../api/resourceActions'
 import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
 import { useToast } from '../ui/Toast'
 import { useContextSwitchFlow } from '../useContextSwitchFlow'
@@ -100,7 +105,9 @@ import { connectionHeaderValue } from '../../api/connectionBinding'
 import { combinedListStatus, narrowedByUserAccess } from '../../api/resourceLists'
 import { useConnection } from '../../context/ConnectionContext'
 import { useRegisterShortcut } from '../../hooks/useKeyboardShortcuts'
+import { fnv1a32 } from '@skyhook-io/k8s-ui/utils/structure-hash'
 import { CodeViewer } from '../ui/CodeViewer'
+import { ArgoHistoryDiffLoader } from './ArgoHistoryDiffLoader'
 import { ArgoResourceDiffLoader } from './ArgoResourceDiffLoader'
 import { RevisionMetaChip } from './RevisionMetaChip'
 import { RemoteDestinationCloudHint } from './RemoteDestinationCloudHint'
@@ -158,6 +165,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const namespacesParam = namespaces.join(',')
   const { data: apiResources, isLoading: apiResourcesLoading } = useAPIResources()
   const location = useLocation()
+  const adapter = useResourceActionAdapter()
   const served = hasAPIResource(apiResources, 'sveltosclusters', SVELTOS_CLUSTER_GROUP)
   const clusters = (served || apiResourcesLoading) && new URLSearchParams(location.search).get('view') === 'clusters'
   const fluxReportsServed = !!apiResources?.some((r) => r.name === 'fluxreports' && r.group === 'fluxcd.controlplane.io')
@@ -286,6 +294,18 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const { disabledReasons: syncDialogDisabledReasons } = useGitOpsActionCapabilities(
     syncDialogRow?.kindName ?? '', syncDialogRow?.group, syncDialogRow?.namespace ?? '', syncDialogRow?.name ?? '', !!syncDialogRow,
   )
+  const syncDialogInsightsQ = useGitOpsInsights(
+    syncDialogRow?.tool === 'argo' ? syncDialogRow.kindName : '',
+    syncDialogRow?.namespace ?? '',
+    syncDialogRow?.tool === 'argo' ? syncDialogRow.name : '',
+    syncDialogRow?.group,
+  )
+  useSyncWindowRefresh({
+    appKey: JSON.stringify([clusterKey, syncDialogRow?.kindName ?? '', syncDialogRow?.group ?? '', syncDialogRow?.namespace ?? '', syncDialogRow?.name ?? '']),
+    syncWindow: syncDialogRow?.tool === 'argo' ? syncDialogInsightsQ.data?.summary?.syncWindow : undefined,
+    recheckAt: syncDialogRow?.tool === 'argo' ? syncDialogInsightsQ.data?.summary?.syncWindowRecheckAt : undefined,
+    refetch: syncDialogInsightsQ.refetch,
+  })
   useEffect(() => {
     if (syncDialogRowId && !syncDialogRow) setSyncSelection(null)
   }, [syncDialogRowId, syncDialogRow])
@@ -419,6 +439,11 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           params.set('apiGroup', row.group)
           navigate(`${gitOpsDetailPath(row.kindName, ns, row.name)}?${params}`)
         }}
+        renderSveltosActions={adapter.support === 'supported' && profileKinds.some(kind => kind === 'profiles'
+          ? adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosProfilePause) || adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosProfileResume)
+          : adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosClusterProfilePause) || adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosClusterProfileResume))
+          ? row => <SveltosPauseAction profile={row.raw} adapter={adapter} enabled menu onCompleted={refetchTableAfterMutation} />
+          : undefined}
         renderRowActions={(row, items) => <GitOpsPermissionRowActions row={row} items={items} />}
         onRowAction={handleRowAction}
         pendingRowActions={pendingActions}
@@ -444,6 +469,10 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         pending={argoSync.isPending}
         syncError={argoSync.error?.message}
         syncRawError={argoSync.error?.rawDetail}
+        syncWindow={syncDialogInsightsQ.isError ? undefined : syncDialogInsightsQ.data?.summary?.syncWindow}
+        syncWindowState={syncDialogRow?.tool === 'argo'
+          ? deriveArgoSyncWindowState(syncDialogInsightsQ, !!syncDialogRow)
+          : undefined}
         onCancel={() => setSyncSelection(null)}
         onConfirm={(opts) => {
           if (!syncDialogRow || syncDialogDisabledReasons.sync) return
@@ -581,7 +610,19 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const fluxResume = useFluxResume()
 
   const appKey = JSON.stringify([getApiBase(), connection.context, kind, effectiveGroup, namespace, name])
-  const [syncDialog, setSyncDialog] = useState<{ appKey: string; target: ArgoSyncDialogTarget } | null>(null)
+  useSyncWindowRefresh({
+    appKey,
+    syncWindow: insightsQ.data?.summary?.syncWindow,
+    recheckAt: insightsQ.data?.summary?.syncWindowRecheckAt,
+    refetch: insightsQ.refetch,
+  })
+  const [syncDialog, setSyncDialog] = useState<{
+    appKey: string
+    target: ArgoSyncDialogTarget
+    waveBlockedBy?: GitOpsInsightRef[]
+    waveHookBlockers?: GitOpsInsightRef[]
+    syncHazard?: string
+  } | null>(null)
   if (syncDialog && syncDialog.appKey !== appKey) setSyncDialog(null)
   const syncDialogTarget = syncDialog?.appKey === appKey ? syncDialog.target : null
   const activeSyncDialog = useActiveSyncDialog(syncDialogTarget ? syncDialog : null)
@@ -589,8 +630,11 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const [validatedTargetKey, setValidatedTargetKey] = useState<string | null>(null)
   const validationStale = validatedTargetKey !== null && validatedTargetKey !== deployTargetKey
   // Doubles as the "open" flag (truthy = dialog open) and the data carrier
-  // for which history entry to roll back to.
-  const [rollbackTarget, setRollbackTarget] = useState<GitOpsHistoryItem | null>(null)
+  // for which history entry to roll back to, bound to appKey so switching
+  // cluster or Application never leaks an open dialog across apps.
+  const [rollbackDialog, setRollbackDialog] = useState<{ appKey: string; item: GitOpsHistoryItem } | null>(null)
+  if (rollbackDialog && rollbackDialog.appKey !== appKey) setRollbackDialog(null)
+  const rollbackTarget = rollbackDialog?.appKey === appKey ? rollbackDialog.item : null
   // Disambiguates which refresh button is in flight (both share argoRefresh).
   const [refreshKind, setRefreshKind] = useState<'normal' | 'hard'>('normal')
 
@@ -598,7 +642,20 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
     if (argoSyncBusy) return
     argoSync.reset()
     argoResourceValidation.reset()
-    setSyncDialog({ appKey, target })
+    // Snapshot wave-gating evidence + active sync hazard when the dialog opens
+    // so running Dry-run (which replaces Argo's operationState and invalidates
+    // insights) never silently drops the bypass warning while the dialog is open.
+    const plan = insightsQ.data?.plan ?? []
+    const issuesList = insightsQ.data?.issues ?? []
+    const waveBlockedBy = target.scope === 'resource'
+      ? plan.find((p) => gitOpsInsightResourceKey(p.ref) === gitOpsInsightResourceKey(target.resource))?.blockedBy
+      : undefined
+    const waveIssue = issuesList.find((i) => i.reason === 'SyncWaveBlocked')
+    const waveHookBlockers = target.scope === 'application' && waveIssue?.hookRefs?.length
+      ? waveIssue.hookRefs
+      : undefined
+    const syncHazard = issuesList.find((i) => !!i.hazard)?.hazard
+    setSyncDialog({ appKey, target, waveBlockedBy, waveHookBlockers, syncHazard })
   }
 
   function closeArgoSyncDialog() {
@@ -864,14 +921,36 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
           : undefined
       }
       onSelectIssue={(issue) => {
-        const ref = issue.refs?.[0]
-        if (!ref) return
+        const target = resolveGitOpsIssueSelection(issue, insightsQ.data?.changes ?? [])
+        if (!target) return
+        if (target.kind === 'open-resource') {
+          const targetKey = gitOpsInsightResourceKey(target.ref)
+          const treeMatch = tree?.nodes?.find((n) => gitOpsInsightResourceKey(n.ref) === targetKey)
+          const confirmedAbsent = !!(treeMatch?.missing || treeMatch?.health === 'Missing')
+          const confirmedLive = !confirmedAbsent && !!treeMatch
+          if (issue.reason === 'SyncWaveBlocked') {
+            if (confirmedLive) {
+              openResourceFromTree(target.ref)
+              return
+            }
+            // Deleted or ephemeral hooks have no live object to inspect; jump to Activity
+            // where the failed sync operation record lives instead of opening a 404 drawer.
+            setAppView('activity')
+            return
+          }
+          if (!confirmedAbsent) {
+            openResourceFromTree(target.ref)
+            return
+          }
+        }
         setAppView('changes')
-        setChangesFocusKey(gitOpsInsightChangeKey(ref))
-        // Window the highlight: 4s is long enough to find the row visually
-        // but short enough that it doesn't linger if the user navigates
-        // away and back.
-        window.setTimeout(() => setChangesFocusKey(null), 4000)
+        if (target.kind === 'focus-change') {
+          setChangesFocusKey(target.focusKey)
+          // Window the highlight: 4s is long enough to find the row visually
+          // but short enough that it doesn't linger if the user navigates
+          // away and back.
+          window.setTimeout(() => setChangesFocusKey(null), 4000)
+        }
       }}
       remediationPending={argoSyncBusy}
       onRemediate={(remediation) => {
@@ -888,8 +967,14 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
                 // sync was triggered, so a successful create-namespace + sync
                 // failure doesn't yield a misleading "sync triggered" toast.
                 if (isArgoApp) {
+                  const windowBlocksManual = !!insight?.summary?.syncWindow?.manualBlocked
                   void remediationSync.mutateAsync({ namespace, name, applicationSyncOptions: appSyncOptions, expectedConnection }).then(
-                    () => showSuccess(`Created namespace ${nsName}`, 'Sync triggered to retry the apply.'),
+                    () => showSuccess(
+                      `Created namespace ${nsName}`,
+                      windowBlocksManual
+                        ? 'Sync submitted — Argo CD may hold it while the sync window is active, or run it immediately depending on controller version.'
+                        : 'Sync triggered to retry the apply.',
+                    ),
                     (error: Error) => {
                       const title = `Created namespace ${nsName}, but sync failed`
                       if (error instanceof GitOpsActionError) {
@@ -964,17 +1049,39 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       )}
       renderTabBody={({ tab }) => {
         if (tab === 'activity') {
+          const argoRenderSpec = isArgoApp && resourceQ.data ? JSON.stringify([
+            resourceQ.data.spec?.project ?? '',
+            resourceQ.data.spec?.source ?? null,
+            resourceQ.data.spec?.sources ?? null,
+            resourceQ.data.spec?.sourceHydrator ?? null,
+            resourceQ.data.spec?.destination ?? null,
+          ]) : undefined
+          const argoRenderKey = argoRenderSpec !== undefined
+            ? `${resourceQ.data.metadata?.uid ?? ''}:${argoRenderSpec.length}:${fnv1a32(argoRenderSpec).toString(36)}`
+            : undefined
           return (
             <GitOpsActivityInsightView
+              key={resourceQ.data?.metadata?.uid || `${kind}/${namespace}/${name}`}
               insight={insightsQ.data}
               error={insightsQ.error as Error | null}
+              onRetry={() => { void insightsQ.refetch() }}
               rollbackDisabledReason={actionDisabledReasons.rollback}
               onRollback={isArgoApp && !operationInProgress ? (item) => {
                 if (argoRollbackUpgrade || argoRollbackBlockedReason || parseArgoRollbackID(item.id) == null) return
-                setRollbackTarget(item)
+                setRollbackDialog({ appKey, item })
               } : undefined}
               rollbackUpgrade={argoRollbackUpgrade}
               rollbackBlockedReason={argoRollbackBlockedReason}
+              renderHistoryDiff={isArgoApp ? ({ base, target }) => (
+                <ArgoHistoryDiffLoader
+                  appNamespace={namespace}
+                  appName={name}
+                  renderKey={argoRenderKey}
+                  base={base}
+                  target={target}
+                  onOpenSettings={onOpenSettings}
+                />
+              ) : undefined}
             />
           )
         }
@@ -1055,6 +1162,9 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             multiSource={isArgoMultiSource(resourceQ.data)}
             pinsComparedRevision={argoInheritanceSupport === 'supported' && argoComparedRevisionCurrent(resourceQ.data)}
             resource={syncDialogTarget?.scope === 'resource' ? syncDialogTarget.resource : undefined}
+            waveBlockedBy={syncDialog?.appKey === appKey ? syncDialog.waveBlockedBy : undefined}
+            waveHookBlockers={syncDialog?.appKey === appKey ? syncDialog.waveHookBlockers : undefined}
+            syncHazard={syncDialog?.appKey === appKey ? syncDialog.syncHazard : undefined}
             disabledReason={actionDisabledReasons.sync}
             comparedRevision={resourceQ.data?.status?.sync?.revision}
             applicationSyncOptions={appSyncOptions}
@@ -1067,6 +1177,8 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             validationRawError={validationStale ? undefined : argoResourceValidation.error?.rawDetail}
             syncError={argoSync.error?.message}
             syncRawError={argoSync.error?.rawDetail}
+            syncWindow={insightsQ.isError ? undefined : insightsQ.data?.summary?.syncWindow}
+            syncWindowState={deriveArgoSyncWindowState(insightsQ, !!syncDialogTarget)}
             onCancel={closeArgoSyncDialog}
             onValidationReset={() => argoResourceValidation.reset()}
             onValidate={syncDialogTarget?.scope === 'resource' ? (opts) => {
@@ -1097,22 +1209,25 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             multiSourceWarning={rollbackTarget?.rollbackMultiSourceWarning}
             pending={argoRollback.isPending}
             blockedReason={argoRollbackBlockedReason || (argoRollbackUpgrade ? radarUpgradeNoteText(argoRollbackUpgrade) : undefined)}
-            onCancel={() => setRollbackTarget(null)}
+            syncWindow={insightsQ.isError ? undefined : insightsQ.data?.summary?.syncWindow}
+            syncWindowState={deriveArgoSyncWindowState(insightsQ, !!rollbackTarget)}
+            onCancel={() => setRollbackDialog(null)}
             onConfirm={(opts) => {
+              const activeDialog = rollbackDialog
               if (argoRollbackUpgrade || argoRollbackBlockedReason) {
                 showError('Rollback unavailable', argoRollbackBlockedReason || radarUpgradeNoteText(argoRollbackUpgrade!))
-                setRollbackTarget(null)
+                setRollbackDialog(null)
                 return
               }
               if (actionDisabledReasons.rollback) return
               const id = parseArgoRollbackID(rollbackTarget?.id)
               if (id == null) {
                 showError('Rollback target became invalid', 'The history entry changed while the dialog was open. Reselect a target and try again.')
-                setRollbackTarget(null)
+                setRollbackDialog(null)
                 return
               }
               argoRollback.mutate({ namespace, name, id, ...opts }, {
-                onSettled: () => setRollbackTarget(null),
+                onSettled: () => setRollbackDialog((curr) => (curr === activeDialog ? null : curr)),
               })
             }}
           />

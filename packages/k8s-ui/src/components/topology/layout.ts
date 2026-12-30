@@ -771,7 +771,7 @@ export function buildHierarchicalElkGraph(
           const uniqueKinds = new Set<string>()
           for (const nId of memberIds) {
             const n = nodeMapForGroups.get(nId)
-            if (n && n.kind !== 'PodGroup') uniqueKinds.add(n.kind)
+            if (n && n.kind !== 'PodGroup' && n.kind !== 'RunGroup') uniqueKinds.add(n.kind)
           }
           const maxPills = [2, 5, 8, 12][tier]
           const pillCount = Math.min(maxPills, uniqueKinds.size)
@@ -1023,7 +1023,7 @@ export function computeWorkloadCards(
       subtitle = (d.schedule as string) || ''
     } else if (primary.kind === 'CronWorkflow') {
       subtitle = (d.schedule as string) || ''
-    } else if (primary.kind === 'JobSet') {
+    } else if (primary.kind === 'JobSet' || primary.kind === 'Kafka' || primary.kind === 'KafkaNodePool' || primary.kind === 'StrimziPodSet') {
       subtitle = (d.phase as string) || ''
     } else if (primary.kind === 'Job') {
       subtitle = (d.phase as string) || ''
@@ -1062,6 +1062,8 @@ export function computeWorkloadCards(
 
 // Shared kind priority map — used by both pickGroupName and computeWorkloadCards
 const KIND_PRIORITY: Record<string, number> = {
+  // Above Deployment: a Kafka also owns its entity operator's Deployment.
+  'Kafka': 0.5, 'KafkaNodePool': 2, 'StrimziPodSet': 2,
   'Deployment': 1, 'Rollout': 1, 'StatefulSet': 2, 'DaemonSet': 3,
   'CronJob': 4, 'CronWorkflow': 4, 'JobSet': 4, 'Job': 5, 'Workflow': 5, 'Service': 6, 'Gateway': 7, 'ListenerSet': 7,
   'HTTPRoute': 6, 'GRPCRoute': 6, 'TCPRoute': 6, 'TLSRoute': 6, 'UDPRoute': 6, 'Ingress': 7,
@@ -1443,7 +1445,7 @@ export async function applyHierarchicalLayout(
       const kindCounts: Record<string, number> = {}
       for (const id of memberIds) {
         const node = nodeMap.get(id)
-        if (!node || node.kind === 'PodGroup') continue
+        if (!node || node.kind === 'PodGroup' || node.kind === 'RunGroup') continue
         kindCounts[node.kind] = (kindCounts[node.kind] || 0) + 1
       }
 

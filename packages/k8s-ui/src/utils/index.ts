@@ -37,6 +37,7 @@ export {
   type RegistryAccessMode,
 } from './registry-access'
 export * from './topology-neighborhood'
+export * from './topology-run-folding'
 export * from './application-topology'
 export * from './application-history'
 export * from './bulk-workload-actions'

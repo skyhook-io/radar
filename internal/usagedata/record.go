@@ -66,6 +66,10 @@ var allowedUIEvents = map[string]bool{
 	"issue_action:capacity":    true,
 	"share:copy-link":          true,
 	"share:cloud":              true,
+	"poll:shown":               true,
+	"poll:opened":              true,
+	"poll:later":               true,
+	"poll:never":               true,
 }
 
 // The screens a crash is counted under: CRASH_LABELS in web/src/App.tsx
@@ -230,7 +234,9 @@ func RecordRequest(r APIRequest) {
 	ok := r.Status == 0 || (r.Status >= 100 && r.Status < 400)
 	switch {
 	case ok && (!read || isActionRead(r.Pattern)):
-		if r.Automatic || automaticReads[key] {
+		// The poll reports its own showing and sends its answers step by step;
+		// none of that is an action on the cluster. A failed send still counts.
+		if r.Automatic || automaticReads[key] || strings.HasPrefix(r.Pattern, "/api/poll/") {
 			return
 		}
 		kindKey := actionKindKey(key, r.Kind, r.Group)

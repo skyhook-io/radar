@@ -26,7 +26,7 @@ Cluster-scoped drawers retain refresh-on-reopen/focus instead of automatic polli
 - **Last seen by Longhorn:** the PVC and pods from `status.kubernetesStatus`, as history. Each row has its time: "last seen 3h ago" from `lastPVCRefAt` / `lastPodRefAt`, or "no end recorded" when Longhorn records none (it clears the time while the reference holds, as of its last update). A time Radar can't place (in the future, unparseable) is shown as written. They are plain text, never relationships or topology edges. With auth on, the section shows only when the caller's namespace list includes that namespace; this tidies the view and is not access control. The recorded namespace, claim and pod names are fields of the Volume itself, so anyone who can read the Volume sees them in its YAML, the API and the AI context, as with kubectl; the drawer only leaves the section out for users who can't see that namespace. With auth off (the default for a Radar you run yourself) it always shows, so a deleted namespace's history stays visible; with auth on, a deleted namespace isn't in anyone's list, so its history shows only in the YAML.
 - **Current use** is under Related Resources: the PV whose `spec.csi.driver` is `driver.longhorn.io` and whose `volumeHandle` is the Volume's name. From there the PV leads on to its claim and the pods using it.
 
-**PersistentVolume drawer:** a Longhorn PV's Related Resources include its Volume, when Radar has exactly one cached Volume with that name and the caller may list Longhorn Volumes in its namespace. Two Volumes with one name (a leftover second install) link neither way. Until Radar has read every Volume (while it starts, or after a list error), neither direction links, and the answer reports that it couldn't check rather than an empty one.
+**PersistentVolume drawer:** a Longhorn PV's Related Resources include its Volume, when Radar has exactly one cached Volume with that name and the caller may list Longhorn Volumes in its namespace. Two Volumes with one name (a leftover second install) link neither way. Until Radar has read every Volume (while it starts, or after a list error), neither direction links, and the answer reports that it couldn't check rather than an empty one. AI context lists the same links, the Volume under the PV's `dependencies` and the PV under the Volume's `dependents`, and marks the field when a link was withheld or couldn't be checked.
 
 **Status badge (drawer header):** Healthy, Degraded (amber), Faulted (red), Detached (neutral), Unknown. The Volumes table keeps the CRD's printer columns (State, Robustness, Scheduled, Size, Node), so robustness reads there as Longhorn writes it.
 
@@ -1094,23 +1094,70 @@ are redacted in its column and drawer; the YAML view shows the object as stored,
 
 ## Sveltos
 
+[Sveltos](https://projectsveltos.github.io/sveltos/) deploys add-ons and applications from one
+management cluster to many others. Connect Radar to the management cluster to see which clusters each
+profile targets, what Sveltos delivered to them and why a delivery failed.
+
+Start in **GitOps**. [Sveltos profiles](gitops.md#sveltos-profiles) appear beside Argo CD and Flux, and
+[**Clusters**](gitops.md#managed-clusters) lists the clusters Sveltos manages. Failed deliveries also
+appear in Issues. When you connect Radar to a managed cluster, it names the profile behind resources
+delivered from manifests or Kustomize.
+
+<p align="center">
+  <img src="screenshots/integrations/sveltos-profiles-list.png" alt="Sveltos profiles in the GitOps view" width="800">
+  <br><em>Sveltos profiles in GitOps — how many clusters failed, and why</em>
+</p>
+
+<p align="center">
+  <img src="screenshots/integrations/sveltos-profile-detail.png" alt="Sveltos ClusterProfile detail page" width="800">
+  <br><em>A profile's page — what it deploys and the result on each matching cluster</em>
+</p>
+
 The Helm chart enables read-only access to ClusterProfiles, Profiles, ClusterSummaries,
-SveltosClusters, Sets and ClusterSets by default (`rbac.crdGroups.sveltos`). Browse them
-in Resources. Profiles and summaries can include inline Helm values.
+SveltosClusters, Sets, ClusterSets, both kinds of Classifier and their reports by default (`rbac.crdGroups.sveltos`). Browse them
+in Resources. Profiles and summaries can include inline Helm values. Classifiers can contain
+scripts and reports can contain controller errors.
 
 - **ClusterProfile and Profile** show the sources, sync mode, reconciliation state
-  and last recorded matches. A missing match list is not a count. A profile
+  and last recorded matches. **Deployment sources** lists Helm releases, policies
+  and Kustomize inputs, including values sources and management-cluster deployments.
+  Template inputs, patches and checks appear separately. Hover over an underlined
+  **Set per cluster** to see the template. Links use the Profile namespace or, for a ClusterProfile,
+  the explicit source namespace. A missing match list is not a count. A profile
   paused before its first evaluation has no recorded targets.
-  Choose **Pause…** or **Resume…** in the drawer or on the full page.
+  Choose **Pause…** or **Resume…** in the GitOps row menu, drawer or full page.
   Pausing leaves deployed resources in place. Before Sveltos 1.19, clusters that
   already have the profile can still apply changes from referenced ConfigMaps,
   Secrets and Flux sources, retry failures and correct drift if drift detection
   is enabled. On those versions, resume a paused profile to let deletion proceed.
   Resuming can roll out pending changes immediately and remove resources from
-  clusters that no longer match. OneTime skips completed deployments on clusters
-  that still match. DryRun previews changes without deploying them. Before 1.19,
+  clusters that no longer match. OneTime can retry all configured features if any
+  are unfinished. DryRun previews changes without deploying them. Before 1.19,
   previews for existing clusters can still refresh during a pause, and a change
   to the sync mode reaches those clusters only after you resume.
+  **On resume** compares the profile with the copy each readable ClusterSummary
+  received. It names sections that differ, including edits made before the pause.
+  A namespaced Profile pins its management references to its namespace. OneTime
+  skips later edits for existing matches. Radar checks current matches against
+  the last recorded list and excludes clusters it can see are paused.
+  Sveltos 1.19 and later also record pending changes to sources and Helm releases
+  while paused. Radar counts clusters with the same change together. New changes
+  can take several seconds to appear or go unreported. DryRun records no
+  pending deployments.
+  The review uses the same access as delivery results. Radar reports gaps and
+  lists up to 50 distinct changes, with removals first. Counts and edits exclude
+  departing clusters.
+  On clusters that still match, dropping a Helm release, policy or Kustomization
+  can uninstall the release or remove resources even with LeavePolicies. Radar
+  names the release or source and the clusters affected. Setting a chart to
+  Uninstall removes the release even if this profile never installed it. Local
+  sources deploy on the management cluster. Radar says so when an edited template
+  or remote URL can't be compared. Another profile can take over a release.
+  OneTime cleanup follows each departing summary’s saved policy. A missing
+  required source can block deployment. Open a ClusterSummary for individual changes.
+  The dialog reads the profile again after the action preview. Sources and matches
+  can still change before confirmation.
+
 - **ClusterSummary** shows what one cluster received. Follow the profile and
   cluster references, inspect failures by feature, see who manages a conflicting
   Helm release and read dependency messages. Pending changes appear only while
@@ -1126,23 +1173,79 @@ in Resources. Profiles and summaries can include inline Helm values.
 - **SveltosCluster** shows readiness, connection failures, Kubernetes version,
   push or pull mode, pause state and the kubeconfig Secret reference.
 - **Cluster API Cluster** shows the same profile results and installation records below its Cluster API details when Sveltos is installed. The status badge describes the Cluster API object.
-- **Set and ClusterSet** show the selector and the members Sveltos selected.
+- **Classifier and ManagementClusterClassifier** show the labels to set, version checks,
+  resource filters and scripts, followed by the clusters with problems first. Radar never
+  runs a script. A Classifier evaluates managed clusters. A ManagementClusterClassifier
+  runs on the management cluster and records only the clusters its script returned.
+  Its own status carries script and permission failures.
+- **Labels from Sveltos** groups the current value, managing classifier and competing
+  requests by key on both kinds of cluster. Radar flags a missing or changed value
+  against the manager’s request. A conflict links to the reported holder only when
+  Radar can read that classifier.
+- **Set and ClusterSet** show the recorded selection first, then other matches,
+  explicitly listed clusters and clusters whose labels match now. Profiles that use
+  the set follow. A missing or zero replica limit selects nothing. Sveltos keeps
+  eligible selections before filling free slots and skips disconnected SveltosClusters.
+  A missing explicitly listed SveltosCluster stops selection updates, even if it was
+  selected before deletion. Remove the reference or register the cluster. A cluster
+  matched only by selector drops out after deletion. Sveltos skips the connection
+  lookup for Cluster API references.
+
+Radar joins ClassifierReports and ManagementClusterClassifierReports in each
+target namespace and skips the agent’s local copy. A failed evaluation can leave
+an earlier match in place. “No match reported” can also mean a script failed silently.
+The list shows requested labels and counts distinct matching clusters. A failed evaluation
+or deployment, a contested key or a missing or changed managed label counts once
+per affected cluster. “Failed” beside the count means the management classifier
+itself failed. Counts can still reflect its last successful run. A pending evaluation
+alone needs no action.
+
+Names recorded in a readable set or report remain visible. Radar counts every
+recorded selection against the limit, even when a cluster appears twice. It needs
+cluster access to check the current labels and a complete read for that kind
+in that namespace to confirm absence.
+Only readable profiles and classifiers contribute their own details. Counts marked
+“in view” cover readable evidence. Radar names the resources it couldn’t check.
+
+Resource details include `sveltos.classification.labels` on a cluster,
+`sveltos.classification.clusters` on a classifier and `sveltos.selection` on a set.
+Classifier list responses include `sveltosClassifications` keyed by object UID.
+Radar shows up to 200 clusters, 200 profiles or 200 label keys. Omitted counts
+distinguish these limits from incomplete reads.
 
 With normal signed-in impersonation, your Kubernetes identity needs `get` and
 `patch` on `profiles.config.projectsveltos.io` in its namespace or on
-`clusterprofiles.config.projectsveltos.io` cluster-wide. With constrained
-impersonation, the ceiling also needs `edit` in the Profile namespace or
+`clusterprofiles.config.projectsveltos.io` cluster-wide. In Radar Cloud, Owners with the built-in
+`admin` or `cluster-admin` role get both by default through the
+[managed Sveltos grant](../deploy/helm/radar/README.md#cloud-owner-permissions).
+With `rbac.namespaces` set, it covers only Profiles in those namespaces.
+With constrained impersonation, the ceiling also needs `edit` in the Profile namespace or
 `{resource: clusterprofiles.config.projectsveltos.io, verbs: [patch]}` under
 `auth.impersonation.clusterScoped`. In shared mode without sign-in, the chart's ServiceAccount
 needs patch access through `rbac.additionalRules`.
 
 A profile's **Matching clusters** and a managed cluster's **Profiles on this
-cluster** show each delivery result, problems first. They are joined from the
-ClusterSummaries the viewer can read. Results for former matches are listed
-separately. **Delivered earlier** marks a past success Radar can't confirm for
-the current profile: the profile is paused, suspended or unreadable, the
-SveltosCluster is paused, down or not ready, or the cluster may still be waiting
-for a profile edit. Radar doesn't judge delivery by the readiness of Cluster API clusters.
+cluster** show each delivery result, problems first. Radar uses readable
+ClusterSummaries and the profile’s own record of failed writes. A failed write
+takes precedence for a current match unless the summary is being deleted. When
+another write got there first, Sveltos retries within seconds and the result
+reads **Pending**. Results for former matches are listed separately.
+
+Lists longer than ten rows have search and show up to 25 rows per page.
+Filter deliveries by result. Counts include every row in the section.
+Follow a blocking profile to its ClusterSummary on that cluster. During cleanup,
+follow the delivery that still needs this profile. For a Helm conflict, Radar
+checks the named manager’s release record before linking it. A former match
+shows the saved cleanup rule for OneTime or when deletion starts and the
+profile agrees. During deletion the ClusterSummary lists
+features awaiting cleanup and the last releases recorded as managed. Another profile
+can take over a release before cleanup finishes.
+
+**Delivered earlier** marks a past success Radar can't confirm for the current
+profile: the profile is paused, suspended or unreadable, the
+SveltosCluster is paused, down or not ready, all features were last applied
+before this registration, or the cluster may still be waiting for a profile edit.
+Radar doesn't judge delivery by the readiness of Cluster API clusters.
 **Dry run failed** means the preview failed; nothing was deployed.
 
 **Clusters not matched** and **Profiles not on this cluster** explain what is in the
@@ -1164,9 +1267,10 @@ pages don't carry the field.
 With an update limit, a cluster holds its rollout slot until delivery succeeds
 or the cluster is paused. A failing cluster can therefore stop the others.
 Radar shows the progress while clusters are waiting, and warns when every slot
-is held by a cluster that needs attention. **Updated** counts clusters that
-received the current profile, even if a delivery failed since. The limit doesn't
-cover changes inside a referenced ConfigMap, Secret or Flux source.
+is held by a cluster that needs attention and a waiting cluster may be ready.
+**Updated** counts clusters that received the current profile, even if a
+delivery failed since. The limit doesn't cover changes inside a referenced
+ConfigMap, Secret or Flux source.
 
 MCP exposes the same [delivery results and profile counts](mcp.md#sveltos-delivery).
 
@@ -1182,6 +1286,9 @@ Radar strips Helm repository URLs from ClusterConfiguration responses because th
 Hub requests the record automatically only when Radar advertises `sveltosInventory`.
 Failed attempts can leave gaps and dry runs preserve earlier records. Radar links only
 management-cluster objects and doesn’t verify current presence or enumerate objects inside releases.
+
+ClusterConfiguration links to the labeled cluster and each recorded profile.
+Search long inventories by kind, namespace or name.
 
 ### Which cluster a registration points to
 
@@ -1293,12 +1400,29 @@ from the registration itself.
 
 ### Dry runs
 
-Open **View dry run** beside a matching cluster on a dry-run profile or on its
-ClusterSummary. Each ClusterReport lists what Sveltos would change on one cluster.
-Compare action counts in Resources, then open the report for release and resource
-diffs, errors and conflicts. On push-mode clusters, Helm reports releases only.
-An empty report can mean the controller has yet to record a result or has nothing
-to report.
+On a DryRun Profile or ClusterProfile, expand a group to see the clusters
+and objects behind its counts. For one or two clusters, expand the counts
+on each row. Groups share actions, sources and object identities, including
+Helm chart versions where Sveltos reports them. Open a cluster’s report for its diffs. Large previews keep
+counts and link to reports when the object lists exceed 256 KiB.
+
+On push-mode clusters, Helm reports releases only. Open **View dry run** on a
+ClusterSummary for its report.
+
+Reports can be empty, partial or left over from earlier settings. Sveltos writes
+each feature separately and records no profile revision. A matching ClusterSummary
+can’t date a report. Pull-mode agents report objects separately from Helm releases.
+A pull-mode release can report Upgrade even on first install. An explicit
+uninstall can report just a release delete without any Helm objects. Local sources can
+be absent. Object ages use resource.lastAppliedTime where present, excluding
+deletes and releases. They date individual checks. Former matches retain their
+reports even on failure. Mixed actions can include an old install preview.
+
+If you want to discard pending changes, request deletion first. Switching to
+Continuous beforehand can deploy them. In dry run Sveltos retains ClusterSummaries
+for removal previews, blocking deletion while any remain. Once deletion is pending,
+switching to Continuous lets Sveltos use the profile’s cleanup rule.
+LeavePolicies can keep resources despite reported deletes. OneTime can keep an older rule because it skips the usual summary refresh.
 
 The chart grants the ServiceAccount read access to ClusterReports with
 `rbac.crdGroups.sveltos` enabled and `rbac.secretAccess=auto` when sign-in,
@@ -1339,6 +1463,11 @@ Drift detection can undo a manual change. Continuous can overwrite it on the nex
 the resource. OneTime leaves the change alone. The annotations don't say which mode applies.
 See [ownership](ownership.md#what-manages-an-object) for the metadata and local checks.
 
+For ClusterProfile and Profile lists, `?include=summary&targets=1` adds
+`sveltos[uid].targets` to the delivery results. Each matching target with readable results includes
+a cluster reference, its delivery state and any managed Helm releases (namespace and name).
+Dry runs and targets being removed are excluded. If the targets take more than 1.5 MiB, the list leaves them all out.
+
 A delivered workload can still be failing. For a profile and one of its clusters, read
 [`GET /api/workloads/managed-health`](helm.md#workload-health-per-release) on that cluster and on the management
 cluster, and count each matching row once:
@@ -1357,24 +1486,61 @@ If a row's two owners lead to different profiles or clusters, call it ambiguous 
 repeat what the annotations say: a copied object keeps its marks, and two management clusters with the same profile and
 cluster names look alike. Deleted workloads and other kinds of objects aren't covered.
 
-Radar watches profiles, summaries, Sets, ClusterSets and cluster registrations at startup.
-Opening the ClusterReport list starts its watch. AI summaries use the same status
+Radar watches profiles, summaries, Sets, ClusterSets, cluster registrations,
+and classifiers at startup. Classifier reports follow normal CRD discovery.
+A collection above the eager limit (100 objects) starts its watch on demand when
+a classifier list, classifier detail or cluster detail needs it. The first read
+can show incomplete results while the cache fills.
+A dry-run profile or the ClusterReport list starts the report watch. AI summaries use the same status
 as the resource pages for profiles, summaries and cluster registrations.
 
 | Resource | Timeline updates |
 |---|---|
-| ClusterProfile, Profile | Match counts with a preview of added and removed targets, pause and resume, spec edits (inline values hidden) |
-| ClusterSummary | Changes detected on the cluster (latest objects per feature), delivery and feature state changes, including when Sveltos marks a failure non-retriable. A copied profile edit, a retry or a new error message alone adds no row. |
+| ClusterProfile, Profile | Matches, clusters starting and finishing updates, targets where setup failed, pause, resume, forced redeploys, the service account labels, spec edits (inline values hidden) |
+| ClusterSummary | Changes detected on the cluster (latest objects per feature), delivery and feature states, requested chart versions per release, redeploy requests, changes waiting for resume, and profiles holding up delivery or deletion. |
 | ClusterReport (on demand) | Dry run plan changed, without values. Timestamp updates alone add no row. |
-| SveltosCluster | Connection state, Kubernetes version and spec field changes |
+| SveltosCluster | Connection state, Kubernetes version, labels and spec edits |
+
+Radar records when deletion starts. For a rollout with an update limit, it shows
+up to three names per list and counts the rest. Sveltos clears its progress lists
+when it sends the last batch. Open the ClusterSummaries to check how that batch
+finished. A requested version on a summary shows when the target received the
+request. Check the next delivery result to see whether it succeeded. Radar skips
+other copied profile settings, retry counts,
+repeated errors, hashes and timers.
+
+Timeline colors follow the registration and delivery states. A paused profile or
+successful dry run is neutral. A planned conflict or suspended rollout is amber.
+A failed cleanup is red. Dry run report rows and active profiles without
+delivery results have no health color.
+Recent changes beside Issues and in AI tools include profile edits, pause and
+resume requests, forced redeploys, changes to a profile’s service account labels, and registration label edits that can change which profiles match.
+To see delivery on a target, filter recent changes by ClusterSummary. The default
+list shows the initiating profile edit once. A summary only records selected
+delivery changes, so Radar can’t rule out a recent profile edit from its history alone.
 
 | Issue | Severity |
 |---|---|
 | Sveltos marked the cluster down | Critical when `status.connectionStatus` is `Down` |
+| SveltosCluster is not ready | Warning 15 minutes after registration if Sveltos reports a readiness problem or a pull-mode cluster has yet to report. Down takes priority. |
+| The latest profile didn’t reach a cluster | One warning per profile for current matches in `status.failedClusters`. The Issue names up to three targets and quotes the first target’s error. |
 | Sveltos delivery failed | Critical after three consecutive failures of a feature or when Sveltos marks the failure non-retriable. Warning otherwise, including summary and chart errors without a feature count. |
 | Sveltos profiles are in conflict | Warning when profiles claim the same resource or Helm release |
 
-Radar groups summaries by profile and reason when you can read the owner. A conflict
+The grace period gives you time to install `sveltos-applier` on the managed
+cluster in pull mode. An empty status leaves timeline health unknown in both
+modes. In push mode, Radar waits for a readiness result or error before warning.
+
+A reader limited to one namespace sees the registrations, Profiles and summaries
+they can read there. A ClusterProfile’s own history and setup errors require
+cluster-wide access to that kind. Radar reads target names from the visible
+object’s status. A pause or dry run suppresses Issues on that object.
+
+Radar skips a ClusterSummary awaiting deletion and the API server’s concurrent
+update retry.
+
+Radar groups summaries by profile and reason when you can read the owner.
+Each group lists up to three cluster names from visible summaries and counts the rest. A conflict
 and a failed delivery on different summaries of a profile have separate rows. A summary
 with both counts as failed until the failure is fixed, and its page shows both. If the owner
 is hidden, you see each readable summary separately. Open a summary for the target cluster and the
@@ -1384,8 +1550,7 @@ being removed, Radar ignores release errors and conflicts from the previous atte
 check can mark a reachable cluster down. An unreachable cluster can cause delivery failures
 on each profile targeting it.
 
-Open profile, ClusterSummary and SveltosCluster overviews refresh every 30 seconds to pick up
-message changes between state transitions. Retries without a diff send no change frame.
+Open overviews for profiles, ClusterSummaries, SveltosClusters, Sets, ClusterSets and both classifier kinds refresh every 30 seconds to pick up changes between state transitions. Retries without a diff send no change frame.
 
 Search, MCP and AI context omit inline chart values, Kustomize values, patch bodies
 and SveltosCluster data from redacted objects. They and Issues also hide template and
@@ -1894,7 +2059,11 @@ A `NotReady=True` Kafka whose status matches its current generation produces one
 
 Checked against a running Strimzi 1.3.1 operator, which serves only `kafka.strimzi.io/v1`. Earlier releases serving `v1beta2` are read with the same field paths but were not run.
 
-Not covered: relationships beyond the exact references above (for example Pods managed through `StrimziPodSet`), curated screens for kinds other than Kafka, KafkaNodePool and KafkaConnector, and any connection to Kafka itself.
+Related Resources links a Kafka to its KafkaNodePools (Manages) and each pool back to its Kafka (Managed By), from the `strimzi.io/cluster` label: Strimzi sets no owner reference between them. Below a pool, owner references lead to its StrimziPodSet and on to the broker and controller Pods, and back.
+
+Topology draws the same chain: Kafka → KafkaNodePool → StrimziPodSet → Pods, plus the Deployments Strimzi runs for the Kafka (such as the entity operator) and the Services that select the pod sets' Pods. Each Kafka and pool shows its status badge's text, and a pod set shows its ready Pods (`2/2 ready`). A pool whose Kafka doesn't exist is drawn on its own. Pod sets of other Strimzi kinds, such as KafkaConnect, are drawn with their Pods but not linked to that kind.
+
+Not covered: PodDisruptionBudget and NetworkPolicy links to the pod sets in Topology, curated screens for kinds other than Kafka, KafkaNodePool and KafkaConnector, and any connection to Kafka itself.
 
 ## CloudNativePG
 
@@ -2658,6 +2827,8 @@ All five kinds have curated table columns, which keep the fields of MetalLB's ow
 | ConfigurationState | Not reported | No `status.result` yet |
 
 MetalLB reports the largest 64-bit count for an IPv6 range with 62 or more host bits; Radar shows any count beyond 2^53 as unlimited. Advertisements and peers are configuration and carry no status. None of these views show which node announces a Service, whether a BGP session is established, or whether an address is reachable.
+
+**Related Resources:** a LoadBalancer Service that has an address links to the pool MetalLB took it from, and the pool lists its Services. The Service names only the pool, not its namespace, so neither direction links while two pools share a name or Radar hasn't read every pool. An advertisement links to the pools it names or selects, or to every pool when it does neither; a BGPAdvertisement also links to its peers, or to every peer when it names none. These links are configuration, not proof of announcement. They are not drawn in the Topology graph.
 
 **Issues:** a ConfigurationState whose result is `Invalid` produces a warning, `MetalLBConfigurationInvalid`, quoting the component's errors. Invalid means a reconciler could not parse the configuration; the component keeps the last configuration it accepted. Failures that are not parse errors leave the result Valid, so Valid does not prove addresses are announced. Every speaker parses the same objects, so one bad object makes them all Invalid: states with the same errors in the same namespace produce one Issue, on the controller's state when it shares them and otherwise on the first speaker's by name, and the message counts the others. A speaker that alone rejects a node-scoped object (a BGPPeer or BGPAdvertisement whose node selector matches only some nodes) reports different errors and gets its own Issue. The reconcilers rewrite the condition time on every pass, so the onset is unknown.
 
