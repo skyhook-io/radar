@@ -120,10 +120,9 @@ describe('mergeGitOpsTrees', () => {
     expect(dep?.info).toEqual([{ name: 'replicas', value: '3/3' }])
   })
 
-  // The whole point of the merge: destination-side descendants (ReplicaSet,
-  // Pod) that Argo never sees get appended to the tree. Their ids get a
-  // `dest:` prefix to avoid collision with controller ids.
-  test('destination-only descendants get prefixed ids + edges follow', () => {
+  // The instance label is also Helm's release-name label and operators copy it,
+  // so the destination returns objects Argo CD doesn't manage.
+  test('leaves out live objects Argo CD did not record', () => {
     const controller: GitOpsResourceTree = {
       root: ctrlNode('app1', 'Application', 'app1', 'argocd', { role: 'root' }),
       nodes: [
@@ -133,102 +132,44 @@ describe('mergeGitOpsTrees', () => {
       edges: [{ source: 'app1', target: 'dep1', type: 'owns' }],
     }
     const destination: GitOpsResourceTree = {
-      root: destNode('dest-root', 'Application', 'app1', 'argocd', { role: 'root' }),
+      root: destNode('dest-root', 'Application', 'app1', '', { role: 'root' }),
       nodes: [
-        destNode('dest-root', 'Application', 'app1', 'argocd', { role: 'root' }),
+        destNode('dest-root', 'Application', 'app1', '', { role: 'root' }),
         destNode('d1', 'Deployment', 'web', 'prod'),
-        destNode('rs1', 'ReplicaSet', 'web-abc', 'prod'),
-        destNode('p1', 'Pod', 'web-abc-xy', 'prod'),
+        destNode('d2', 'Deployment', 'web', 'someone-elses-release'),
       ],
       edges: [
-        { source: 'd1', target: 'rs1', type: 'owns' },
-        { source: 'rs1', target: 'p1', type: 'owns' },
+        { source: 'dest-root', target: 'd1', type: 'owns' },
+        { source: 'dest-root', target: 'd2', type: 'owns' },
       ],
     }
     const merged = mergeGitOpsTrees(controller, destination)
-    // 2 controller nodes + 2 destination-only descendants.
-    expect(merged.nodes).toHaveLength(4)
-    // Destination-only nodes carry the dest: prefix.
-    const rs = merged.nodes.find((n) => n.ref.kind === 'ReplicaSet')
-    const pod = merged.nodes.find((n) => n.ref.kind === 'Pod')
-    expect(rs?.id).toBe('dest:rs1')
-    expect(pod?.id).toBe('dest:p1')
-    // Edge from Deployment (matched: id becomes controller's `dep1`) to
-    // the prefixed ReplicaSet — proves the matched-id remap entry wires
-    // descendant edges to the correct parent.
-    expect(merged.edges).toContainEqual({ source: 'dep1', target: 'dest:rs1', type: 'owns' })
-    expect(merged.edges).toContainEqual({ source: 'dest:rs1', target: 'dest:p1', type: 'owns' })
-    // Controller's original edge survives.
-    expect(merged.edges).toContainEqual({ source: 'app1', target: 'dep1', type: 'owns' })
+    expect(merged.nodes.map((n) => n.id)).toEqual(['app1', 'dep1'])
+    expect(merged.edges).toEqual(controller.edges)
   })
 
-  test('drops a same-named Application’s destination Deployment and Pods', () => {
-    const root = ctrlNode('app', 'Application', 'web', 'team', { role: 'root' })
+  // Argo CD empties the record when it loses access to the destination, while
+  // the workloads keep running.
+  test('shows live objects under the Application when Argo CD recorded none', () => {
     const controller: GitOpsResourceTree = {
-      root,
-      nodes: [root, ctrlNode('dep', 'Deployment', 'web', 'prod')],
-      edges: [{ source: 'app', target: 'dep', type: 'owns' }],
+      root: ctrlNode('app1', 'Application', 'app1', 'argocd', { role: 'root' }),
+      nodes: [ctrlNode('app1', 'Application', 'app1', 'argocd', { role: 'root' })],
+      edges: [],
     }
-    const destRoot = destNode('dest-root', 'Application', 'web', 'prod', { role: 'root' })
     const destination: GitOpsResourceTree = {
-      root: destRoot,
+      root: destNode('dest-root', 'Application', 'app1', '', { role: 'root' }),
       nodes: [
-        destRoot,
-        destNode('own-dep', 'Deployment', 'web', 'prod', { health: 'Healthy' }),
-        destNode('own-rs', 'ReplicaSet', 'web-abc', 'prod', { role: 'generated' }),
-        destNode('own-pod', 'Pod', 'web-abc-xyz', 'prod', { role: 'generated' }),
-        destNode('foreign-dep', 'Deployment', 'web', 'other', { health: 'Degraded' }),
-        destNode('foreign-rs', 'ReplicaSet', 'web-def', 'other', { role: 'generated' }),
-        destNode('foreign-pod', 'Pod', 'web-def-xyz', 'other', { role: 'generated' }),
+        destNode('dest-root', 'Application', 'app1', '', { role: 'root' }),
+        destNode('d1', 'Deployment', 'web', 'prod', { sync: 'Synced' }),
       ],
-      edges: [
-        { source: 'dest-root', target: 'own-dep', type: 'owns' },
-        { source: 'dest-root', target: 'foreign-dep', type: 'owns' },
-        { source: 'foreign-dep', target: 'foreign-rs', type: 'owns' },
-        { source: 'foreign-rs', target: 'foreign-pod', type: 'owns' },
-        { source: 'own-rs', target: 'own-pod', type: 'owns' },
-        { source: 'own-dep', target: 'own-rs', type: 'owns' },
-      ],
+      edges: [{ source: 'dest-root', target: 'd1', type: 'owns' }],
     }
     const merged = mergeGitOpsTrees(controller, destination)
-    expect(merged.nodes.map(n => n.id)).toEqual(['app', 'dep', 'dest:own-rs', 'dest:own-pod'])
-    expect(merged.nodes.find(n => n.id === 'dep')?.health).toBe('Healthy')
-    expect(merged.edges).toEqual([
-      ...controller.edges,
-      { source: 'dest:own-rs', target: 'dest:own-pod', type: 'owns' },
-      { source: 'dep', target: 'dest:own-rs', type: 'owns' },
+    expect(merged.nodes.map((n) => [n.ref.kind, n.sync, n.data?.[MERGED_NODE_SOURCE_KEY]])).toEqual([
+      ['Application', undefined, 'controller'],
+      ['Deployment', 'Unknown', 'destination'],
     ])
-  })
-
-  // Edge dedup must key on type — different edge types between the same
-  // nodes are distinct and both should survive. A regression that drops
-  // the type from the key would silently lose `owns` vs `dependsOn`.
-  test('edges deduped by source+target+type tuple, not just source+target', () => {
-    const controller: GitOpsResourceTree = {
-      root: ctrlNode('app', 'Application', 'app', 'argocd', { role: 'root' }),
-      nodes: [
-        ctrlNode('app', 'Application', 'app', 'argocd', { role: 'root' }),
-        ctrlNode('svc', 'Service', 'web', 'prod'),
-      ],
-      edges: [{ source: 'app', target: 'svc', type: 'owns' }],
-    }
-    const destination: GitOpsResourceTree = {
-      root: destNode('dr', 'Application', 'app', 'argocd', { role: 'root' }),
-      nodes: [
-        destNode('dr', 'Application', 'app', 'argocd', { role: 'root' }),
-        destNode('s', 'Service', 'web', 'prod'),
-      ],
-      edges: [
-        { source: 'dr', target: 's', type: 'owns' }, // duplicate (different ids but same matched node) — should dedup
-        { source: 'dr', target: 's', type: 'dependsOn' }, // distinct type — should survive
-      ],
-    }
-    const merged = mergeGitOpsTrees(controller, destination)
-    // dr is the synthetic dest root — dropped. So both edges in the
-    // destination tree have an undefined remapped source (the dropped
-    // root) and get filtered out. The controller edge survives.
-    expect(merged.edges).toHaveLength(1)
-    expect(merged.edges[0]).toEqual({ source: 'app', target: 'svc', type: 'owns' })
+    expect(merged.edges).toEqual([{ source: 'app1', target: merged.nodes[1].id, type: 'owns' }])
   })
 
   // Warnings concat from both sides. Hub-only concern: per-cluster RBAC
@@ -289,10 +230,9 @@ describe('mergeGitOpsTrees', () => {
       root: destNode('dr', 'Application', 'app', 'argocd', { role: 'root' }),
       nodes: [
         destNode('dr', 'Application', 'app', 'argocd', { role: 'root' }),
-        destNode('dep', 'Deployment', 'web', 'prod'), // matches controller node
-        destNode('pod', 'Pod', 'web-xyz', 'prod', { role: 'generated' }),
+        destNode('dep', 'Deployment', 'web', 'prod'),
       ],
-      edges: [{ source: 'dep', target: 'pod', type: 'owns' }],
+      edges: [],
     }
     const merged = mergeGitOpsTrees(controller, destination)
     for (const n of merged.nodes) {
@@ -304,10 +244,8 @@ describe('mergeGitOpsTrees', () => {
     expect(merged.root.data?.[MERGED_NODE_SOURCE_KEY]).toBe('controller')
     const app = merged.nodes.find((n) => n.ref.kind === 'Application')
     const dep = merged.nodes.find((n) => n.ref.kind === 'Deployment')
-    const pod = merged.nodes.find((n) => n.ref.kind === 'Pod')
     expect(app?.data?.[MERGED_NODE_SOURCE_KEY]).toBe('controller')
     expect(dep?.data?.[MERGED_NODE_SOURCE_KEY]).toBe('controller') // matched: controller wins
-    expect(pod?.data?.[MERGED_NODE_SOURCE_KEY]).toBe('destination')
   })
 })
 
