@@ -31,6 +31,14 @@ export function isGraphImageFormat(format: GraphExportFormat): format is GraphIm
   return GRAPH_IMAGE_FORMATS.some(f => f === format)
 }
 
+/** A canvas returns a PNG, without an error, for a type the browser can't encode:
+ *  WebP in Safari and WebKit webviews. */
+export function encodableImageFormats(): readonly GraphImageFormat[] {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 1
+  return GRAPH_IMAGE_FORMATS.filter(f => canvas.toDataURL(f).startsWith(`data:${f}`))
+}
+
 const EXPORT_PADDING = 16
 const EXPORT_TIMEOUT_MS = 30_000
 // What the browser paints when no element sets a background.
