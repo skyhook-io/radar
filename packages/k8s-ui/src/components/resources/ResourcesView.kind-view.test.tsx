@@ -211,6 +211,7 @@ const clickButton = (label: string, parent: ParentNode = host) => {
 }
 const renderBulkTable = (initialKind = pods, bulkEnabled = true) => {
   const selected = vi.fn()
+  const restart = vi.fn<NonNullable<ComponentProps<typeof ResourcesView>['onBulkRestart']>>()
   const remove = vi.fn<NonNullable<ComponentProps<typeof ResourcesView>['onBulkDelete']>>()
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   const render = (kind = initialKind, items = [pod]) => act(() => root.render(<VirtuosoMockContext.Provider value={{ viewportHeight: 1000, itemHeight: 36 }}><KeyboardShortcutProvider><ResourcesView
@@ -223,9 +224,10 @@ const renderBulkTable = (initialKind = pods, bulkEnabled = true) => {
     onNavigate={() => {}}
     onResourceClick={selected}
     onBulkDelete={bulkEnabled ? remove : undefined}
+    onBulkRestart={bulkEnabled ? restart : undefined}
   /></KeyboardShortcutProvider></VirtuosoMockContext.Provider>))
   render()
-  return { selected, remove, render }
+  return { selected, remove, restart, render }
 }
 
 const alwaysShow = 'button[aria-label="Always show selection checkboxes"]'
@@ -398,6 +400,107 @@ it('remembers both visibility choices across remounts without remembering select
   act(() => root.unmount()); host.remove()
   renderBulkTable()
   expect(pinned()).toBe('false')
+})
+
+const owned = (name: string, kind?: string, apiVersion = 'apps/v1') => ({
+  ...pod,
+  metadata: { ...pod.metadata, name, uid: `${name}-uid`, ownerReferences: kind ? [{ apiVersion, kind, name: 'owner', uid: 'owner-uid', controller: true }] : undefined },
+})
+const dialog = () => required<HTMLElement>('[role="dialog"]', document)
+
+it('restarts only the Pods a controller replaces, and says which are left alone', () => {
+  const { render, restart } = renderBulkTable()
+  render(pods, [owned('web', 'StatefulSet'), owned('bare')])
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  clickButton('Restart')
+  expect(dialog().textContent).toContain('Restart 1 Pod?')
+  expect(dialog().textContent).toContain('PodDisruptionBudgets are not checked.')
+  expect(dialog().textContent).toContain('1 Pod left alone')
+  expect(dialog().textContent).toContain('test/bareNo controller, so nothing would bring it back.')
+  clickButton('Restart 1 Pod', dialog())
+  expect(restart).toHaveBeenCalledTimes(1)
+  expect(restart.mock.calls[0][0]).toEqual([{ kind: 'pods', group: '', namespace: 'test', name: 'web', uid: 'web-uid' }])
+})
+
+it('keeps only the refused Pods selected after a partial restart', () => {
+  const { render, restart } = renderBulkTable()
+  render(pods, [owned('web', 'StatefulSet'), owned('db', 'StatefulSet')])
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  clickButton('Restart')
+  clickButton('Restart 2 Pods', dialog())
+  act(() => restart.mock.calls[0][1]?.onSuccess?.([{ namespace: 'test', name: 'db', uid: 'db-uid' }]))
+  expect(host.textContent).toContain('1 selected')
+  expect(required<HTMLInputElement>('input[aria-label="Select test/db"]').checked).toBe(true)
+  expect(required<HTMLInputElement>('input[aria-label="Select test/web"]').checked).toBe(false)
+})
+
+it('keeps rows selected while a restart was running', () => {
+  const { render, restart } = renderBulkTable()
+  render(pods, [owned('web', 'StatefulSet'), owned('db', 'StatefulSet'), owned('bare')])
+  act(() => required<HTMLInputElement>('input[aria-label="Select test/web"]').click())
+  act(() => required<HTMLInputElement>('input[aria-label="Select test/bare"]').click())
+  clickButton('Restart')
+  clickButton('Restart 1 Pod', dialog())
+  act(() => required<HTMLInputElement>('input[aria-label="Select test/db"]').click())
+  act(() => restart.mock.calls[0][1]?.onSuccess?.([]))
+  const checked = (name: string) => required<HTMLInputElement>(`input[aria-label="Select test/${name}"]`).checked
+  expect([checked('web'), checked('bare'), checked('db')]).toEqual([false, false, true])
+})
+
+it('closes the restart confirmation at once, and a late answer leaves a newer one open', () => {
+  const { render, restart } = renderBulkTable()
+  render(pods, [owned('web', 'StatefulSet'), owned('db', 'StatefulSet')])
+  act(() => required<HTMLInputElement>('input[aria-label="Select test/web"]').click())
+  clickButton('Restart')
+  clickButton('Restart 1 Pod', dialog())
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  act(() => required<HTMLInputElement>('input[aria-label="Select test/db"]').click())
+  clickButton('Restart')
+  act(() => restart.mock.calls[0][1]?.onSuccess?.([]))
+  expect(dialog().textContent).toContain('PodDisruptionBudgets are not checked.')
+  expect(dialog().textContent).toContain('Restart 2 Pods?')
+})
+
+it('offers nothing to confirm when no selected Pod would come back', () => {
+  const { render } = renderBulkTable()
+  render(pods, [owned('bare')])
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  clickButton('Restart')
+  expect(dialog().textContent).toContain('Nothing to restart')
+  const confirm = [...dialog().querySelectorAll('button')].find(b => b.textContent === 'Restart 0 Pods')
+  expect(confirm?.disabled).toBe(true)
+})
+
+it('never adds a Job that finishes while the confirmation is open', () => {
+  const jobs: APIResource = { ...pods, group: 'batch', kind: 'Job', name: 'jobs' }
+  const { render, restart } = renderBulkTable(jobs)
+  const job = (name: string, finished: boolean) => ({ ...owned(name), apiVersion: 'batch/v1', kind: 'Job', spec: {}, status: { conditions: finished ? [{ type: 'Complete', status: 'True' }] : [] } }) as never
+  render(jobs, [job('done', true), job('busy', false)])
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  clickButton('Re-run')
+  render(jobs, [job('done', true), job('busy', true)])
+  expect(dialog().textContent).toContain('Re-run 1 Job?')
+  clickButton('Re-run 1 Job', dialog())
+  expect(restart.mock.calls[0][0].map(item => item.name)).toEqual(['done'])
+})
+
+it('re-runs built-in Jobs, not Jobs of another API group', () => {
+  const jobs: APIResource = { ...pods, group: 'batch', kind: 'Job', name: 'jobs' }
+  const { render, restart } = renderBulkTable(jobs)
+  const done = { ...owned('nightly-1', 'CronJob', 'batch/v1'), apiVersion: 'batch/v1', kind: 'Job', spec: {}, status: { conditions: [{ type: 'Complete', status: 'True' }] } }
+  render(jobs, [done as never])
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  clickButton('Re-run')
+  expect(dialog().textContent).toContain('1 came from a CronJob.')
+  expect(dialog().textContent).toContain('older runs and their logs may be removed')
+  expect(dialog().textContent).not.toContain('The original stays')
+  clickButton('Re-run 1 Job', dialog())
+  expect(restart.mock.calls[0][0]).toEqual([{ kind: 'jobs', group: 'batch', namespace: 'test', name: 'nightly-1', uid: 'nightly-1-uid' }])
+
+  act(() => root.unmount()); host.remove()
+  renderBulkTable({ ...jobs, group: 'batch.volcano.sh', isCrd: true })
+  act(() => required<HTMLInputElement>('input[title="Select all"]').click())
+  expect([...host.querySelectorAll('button')].some(b => ['Re-run', 'Restart'].includes(b.textContent ?? ''))).toBe(false)
 })
 
 it('keeps keyboard activation for inspection while checkboxes select', () => {

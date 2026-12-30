@@ -4,6 +4,7 @@ import {
   canBulkScaleKind,
   canPatchWorkloadKind,
   canPauseDeployment,
+  canRerunJobs,
   canSetWorkloadImages,
   canStopWorkflow,
   canSuspendCronJob,
@@ -98,6 +99,7 @@ describe('bulk workload action gating', () => {
       daemonSets: false,
       statefulSets: true,
       rollouts: false,
+      createJobs: false,
     })
   })
 })
@@ -139,6 +141,22 @@ describe('Deployment pause', () => {
     expect(isPausedDeployment({ ...paused, apiVersion: 'vendor.io/v1' })).toBe(false)
     expect(isPausedDeployment({ ...paused, kind: 'Rollout', apiVersion: 'argoproj.io/v1alpha1' })).toBe(false)
     expect(isPausedDeployment(undefined)).toBe(false)
+  })
+})
+
+describe('Job re-run', () => {
+  it('needs the endpoint, permission to create Jobs and a built-in Job', () => {
+    const canCreate = writes({ createJobs: true })
+    expect(canRerunJobs({ name: 'jobs', group: 'batch' }, canCreate, true)).toBe(true)
+    expect(canRerunJobs({ name: 'jobs', group: 'batch' }, canCreate, false)).toBe(false)
+    expect(canRerunJobs({ name: 'jobs', group: 'batch' }, writes({ createJobs: false }), true)).toBe(false)
+    expect(canRerunJobs({ name: 'jobs', group: 'batch' }, undefined, true)).toBe(false)
+    expect(canRerunJobs({ name: 'jobs', group: 'batch.volcano.sh' }, canCreate, true)).toBe(false)
+    expect(canRerunJobs({ name: 'cronjobs', group: 'batch' }, canCreate, true)).toBe(false)
+  })
+
+  it('needs permission in every selected namespace', () => {
+    expect(intersectWorkloadWrites([caps(writes({ createJobs: true })), caps(writes({ createJobs: false }))])?.createJobs).toBe(false)
   })
 })
 
