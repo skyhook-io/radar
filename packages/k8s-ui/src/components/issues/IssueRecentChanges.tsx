@@ -387,14 +387,15 @@ function ChangeRow({
 } & IssueTimelineLinks) {
   const subjectName = `${issue.kind}/${issue.name}`;
   const referencedBySubject = change.consumed_by?.includes(subjectName);
-  const otherReferences = (change.consumed_by ?? []).filter((r) => r !== subjectName);
   const summary = change.summary && change.summary !== change.changeType ? change.summary : null;
   // Helm rows carry synthetic field names; they say nothing a reader can use.
   const paths = isHelmSource(change) ? [] : (change.fields ?? []).slice(0, 5).map((field) => field.path);
   const exact = new Date(changeTime(change)).toLocaleString();
-  const references = referencedBySubject
+  const references = referencedBySubject && !change.consumed_by_truncated
     ? `Referenced by ${thisSubject(issue)}`
-    : otherReferences.length > 0 ? `Referenced by ${otherReferences.join(', ')}` : null;
+    : change.consumed_by?.length
+      ? `Referenced by ${change.consumed_by.join(', ')}${change.consumed_by_truncated ? ' and others' : ''}`
+      : null;
   const shownPaths = !summary && paths.length > 0 ? paths.join(', ') : null;
   // A change read from one timeline event links to that event; the object is
   // then named, not linked, so the row has one way out. A change with no

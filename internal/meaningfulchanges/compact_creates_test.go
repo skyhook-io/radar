@@ -135,6 +135,11 @@ func TestCompactCreatesKeepsFullRows(t *testing.T) {
 		{"application configuration flag", func(c *issuesapi.RecentChange) { c.ApplicationConfigurationChange = true }},
 		{"different rank reason", func(c *issuesapi.RecentChange) { c.RankReason = "something else" }},
 		{"cluster scoped", func(c *issuesapi.RecentChange) { c.Namespace = "" }},
+		{"shortened consumer list", func(c *issuesapi.RecentChange) {
+			c.Kind = "ConfigMap"
+			c.ConsumedBy = []string{"Pod/a", "Pod/b", "Pod/c", "Pod/d", "Pod/e"}
+			c.ConsumedByTruncated = true
+		}},
 		{"some consumers withheld", func(c *issuesapi.RecentChange) {
 			c.Kind = "ConfigMap"
 			c.ConsumedBy = []string{"Deployment/web"}
@@ -169,6 +174,20 @@ func TestCompactCreatesKeepsFullRows(t *testing.T) {
 }
 
 func TestCompactCreatesRunRule(t *testing.T) {
+	t.Run("shortened list leaves only four compactable rows", func(t *testing.T) {
+		in := installRun("shop", 5, 0)
+		in[2].Kind = "ConfigMap"
+		in[2].ConsumedBy = []string{"Pod/a", "Pod/b", "Pod/c", "Pod/d", "Pod/e"}
+		rest, created := CompactCreates(in)
+		if len(rest) != 0 || len(created) != 1 || created[0].Count != 5 {
+			t.Fatalf("exactly five names should compact: %+v", created)
+		}
+		in[2].ConsumedByTruncated = true
+		rest, created = CompactCreates(in)
+		if created != nil || !reflect.DeepEqual(rest, in) {
+			t.Fatalf("rest=%+v created=%+v, want unchanged", rest, created)
+		}
+	})
 	t.Run("fewer than five stay rows", func(t *testing.T) {
 		in := installRun("shop", 4, 0)
 		rest, created := CompactCreates(in)

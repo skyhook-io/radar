@@ -279,9 +279,11 @@ export function ChangesBody({ data }: { data: EvidenceDataOf<"changes"> }) {
                       references={change.running_previous_value.workloads ?? []}
                       namespace={change.namespace}
                     />
-                    {(change.running_previous_value.workloads ?? []).length >=
-                    REFERENCE_LIST_CAP ? (
-                      <span>(first {REFERENCE_LIST_CAP})</span>
+                    {change.running_previous_value.workloads_truncated ? (
+                      <span>(more workloads)</span>
+                    ) : (change.running_previous_value.workloads ?? []).length >=
+                      REFERENCE_LIST_CAP ? (
+                      <span>({REFERENCE_LIST_CAP} shown)</span>
                     ) : null}
                     {change.running_previous_value.withheld ? (
                       <span>
@@ -308,8 +310,10 @@ export function ChangesBody({ data }: { data: EvidenceDataOf<"changes"> }) {
                 references={change.consumed_by ?? []}
                 namespace={change.namespace}
               />
-              {(change.consumed_by?.length ?? 0) >= REFERENCE_LIST_CAP ? (
-                <span>(first {REFERENCE_LIST_CAP})</span>
+              {change.consumed_by_truncated ? (
+                <span>(more references)</span>
+              ) : (change.consumed_by?.length ?? 0) >= REFERENCE_LIST_CAP ? (
+                <span>({REFERENCE_LIST_CAP} shown)</span>
               ) : null}
               {change.consumed_by_withheld ? (
                 <span>

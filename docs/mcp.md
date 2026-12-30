@@ -2215,6 +2215,8 @@ before treating an empty result as evidence.
 
 Secret data updates enter the default `get_changes` and issues `recent_changes` feed when referenced by a workload template or current Pod spec at query time; `kind=Secret` lists all updates. `consumed_by` means referenced by, and `running_previous_value` names Pods likely retaining earlier env values after an observed write; its absence means not established, rather than no stale Pods. Both lists name only workloads and Pods the caller may read: `consumed_by_withheld` and `running_previous_value.withheld` count the rest as `{count, reason: "user_forbidden"}`, so a filtered list is not read as complete. `running_previous_value` appears only for callers who may read Pods in the namespace, and its `pods` count covers only those Pods.
 
+For ConfigMaps and Secrets, each list shows up to five distinct readable names. `consumed_by_truncated: true` means Radar omitted more readable references. `running_previous_value.workloads_truncated: true` means it omitted more readable owners from that list. Each flag appears only when Radar shortens that list. Permission omissions are counted separately. An absent flag does not establish that Radar observed every consumer.
+
 Repeated Secret updates collapse into the newest row with merged changed keys, `updates_in_window` and `first_update_at`; rows carrying stale evidence for different keys stay separate. `kind=Secret` and `name=` queries retain every update.
 
 A namespace `get_changes` (no `kind` or `name`) adds `clusterScopedChanges`; a
