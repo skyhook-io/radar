@@ -438,6 +438,8 @@ type CreatedObjects struct {
 	Count       int               `json:"count"`
 	APIVersions map[string]string `json:"apiVersions,omitempty"`
 	Objects     []string          `json:"objects"`
+	// All creates of a given Kind/name share the same query-time references.
+	ConsumersTruncatedFor []string `json:"consumersTruncatedFor,omitempty"`
 }
 
 // ClusterContext is cluster-wide context attached to an issues response.

@@ -2,6 +2,7 @@ package meaningfulchanges
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -117,6 +118,12 @@ func CompactCreates(changes []issuesapi.RecentChange) ([]issuesapi.RecentChange,
 					entry.APIVersions[change.Kind] = change.APIVersion
 				}
 				entry.Objects = append(entry.Objects, createdObjectLine(change, int(member.at.Sub(run[0].at)/time.Second)))
+				if change.ConsumedByTruncated {
+					ref := change.Kind + "/" + change.Name
+					if !slices.Contains(entry.ConsumersTruncatedFor, ref) {
+						entry.ConsumersTruncatedFor = append(entry.ConsumersTruncatedFor, ref)
+					}
+				}
 				moved[member.index] = true
 			}
 			created = append(created, entry)
@@ -166,8 +173,8 @@ func isPlainCreate(c issuesapi.RecentChange) bool {
 		!c.ApplicationConfigurationChange &&
 		!c.NotLinkedToReturnedIssues &&
 		len(c.Fields) == 0 &&
-		// The line grammar cannot represent omitted consumers.
-		!c.ConsumedByTruncated &&
+		// The line grammar has no place for a withheld count; a create whose
+		// consumers were partly hidden keeps its full row.
 		c.ConsumedByWithheld == nil &&
 		!standaloneCreateKinds[c.Kind] &&
 		createdObjectNamePlain(c.Kind) &&

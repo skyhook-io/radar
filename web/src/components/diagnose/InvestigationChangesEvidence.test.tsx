@@ -167,8 +167,8 @@ describe("Secret and ConfigMap change evidence", () => {
       running_previous_value: { ...annotation, pods: 8, workloads: five },
     };
     const refs = render({ ...row, consumed_by_truncated: true });
-    expect(refs).toContain("(more references)");
-    expect(refs).not.toContain("(more workloads)");
+    expect(refs).toContain("(more references omitted)");
+    expect(refs).not.toContain("(more workloads omitted)");
     expect(refs).toContain("+2 more you");
     const stale = render({
       ...row,
@@ -178,8 +178,8 @@ describe("Secret and ConfigMap change evidence", () => {
         workloads_truncated: true,
       },
     });
-    expect(stale).toContain("(more workloads)");
-    expect(stale).not.toContain("(more references)");
+    expect(stale).toContain("(more workloads omitted)");
+    expect(stale).not.toContain("(more references omitted)");
   });
 
   it.each([{ names: null }, { names: [] }, { names: [42] }, { names: "bad" }])(

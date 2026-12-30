@@ -280,7 +280,7 @@ export function ChangesBody({ data }: { data: EvidenceDataOf<"changes"> }) {
                       namespace={change.namespace}
                     />
                     {change.running_previous_value.workloads_truncated ? (
-                      <span>(more workloads)</span>
+                      <span>(more workloads omitted)</span>
                     ) : (change.running_previous_value.workloads ?? []).length >=
                       REFERENCE_LIST_CAP ? (
                       <span>({REFERENCE_LIST_CAP} shown)</span>
@@ -311,7 +311,7 @@ export function ChangesBody({ data }: { data: EvidenceDataOf<"changes"> }) {
                 namespace={change.namespace}
               />
               {change.consumed_by_truncated ? (
-                <span>(more references)</span>
+                <span>(more references omitted)</span>
               ) : (change.consumed_by?.length ?? 0) >= REFERENCE_LIST_CAP ? (
                 <span>({REFERENCE_LIST_CAP} shown)</span>
               ) : null}
