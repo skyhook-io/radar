@@ -189,6 +189,18 @@ const TOAST_Z_INDEX = 200
 /** Set on the root element by a bar floating at the bottom edge. */
 export const TOAST_BOTTOM_INSET_VAR = '--toast-bottom-inset'
 
+const TOAST_RIGHT_INSET_VAR = '--toast-right-inset'
+const TOAST_RIGHT = `var(${TOAST_RIGHT_INSET_VAR}, 16px)`
+
+/** For a view with graph controls at the bottom right: 56px clears React Flow's 15px margin and 28px buttons. */
+export function useToastRightInset() {
+  useEffect(() => {
+    const { style } = document.documentElement
+    style.setProperty(TOAST_RIGHT_INSET_VAR, '56px')
+    return () => { style.removeProperty(TOAST_RIGHT_INSET_VAR) }
+  }, [])
+}
+
 function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string, shown: number) => void }) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [hovered, setHovered] = useState(false)
@@ -223,7 +235,8 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string,
     : {
         position: 'fixed',
         bottom: `var(${TOAST_BOTTOM_INSET_VAR}, 16px)`,
-        right: 16,
+        right: TOAST_RIGHT,
+        maxWidth: `calc(100vw - 16px - ${TOAST_RIGHT})`,
         zIndex: TOAST_Z_INDEX,
       }
 

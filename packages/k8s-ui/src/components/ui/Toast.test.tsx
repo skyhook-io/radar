@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { GitOpsTreeGraph } from '../gitops/tree/GitOpsTreeGraph'
 import { ToastProvider, useToast } from './Toast'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -121,4 +122,15 @@ it('ignores an expired timer when a replacement is queued before React commits i
   await advance(1000)
   expect(toast().textContent).toContain("You're up to date")
   expect(toast().classList.contains('animate-out')).toBe(false)
+})
+it('moves left of the graph controls while the GitOps graph is open', async () => {
+  const inset = () => document.documentElement.style.getPropertyValue('--toast-right-inset')
+  const graph = createRoot(document.createElement('div'))
+  expect(toast().style.right).toBe('var(--toast-right-inset, 16px)')
+  expect(toast().style.maxWidth).toContain('var(--toast-right-inset, 16px)')
+  expect(inset()).toBe('')
+  await act(async () => graph.render(<GitOpsTreeGraph tree={null} />))
+  expect(inset()).toBe('56px')
+  await act(async () => graph.unmount())
+  expect(inset()).toBe('')
 })
