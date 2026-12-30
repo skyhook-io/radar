@@ -173,6 +173,10 @@ export function managerChipPresentation(answer: ManagerAnswer): { prefix: string
       omitted: "its inventory doesn't list this resource; it may be a Helm hook, kept by helm.sh/resource-policy: keep, or the latest release hasn't finished",
       unreadable: "Radar can't read an inventory in its status; Flux records one from version 2.8, at each install or upgrade, so a release installed earlier and not upgraded since has none",
     },
+    'fluxcd.controlplane.io': {
+      omitted: "its inventory doesn't list this resource; it may no longer be rendered but kept by fluxcd.controlplane.io/prune: disabled, or the latest reconcile hasn't finished",
+      unreadable: "Radar can't read an inventory in its status; Flux Operator records one once it applies resources",
+    },
   }
   const subject = answer.via ? managerRefLabel(evidence.object) : 'this resource'
   const details: string[] = []

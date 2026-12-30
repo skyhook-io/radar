@@ -15,7 +15,7 @@ The hard part of GitOps tooling isn't sync — it's diagnosis. Radar surfaces dr
 |------|-------|
 | **FluxCD** | `GitRepository`, `OCIRepository`, `HelmRepository`, `Bucket`, `Kustomization`, `HelmRelease`, `Alert` |
 | **ArgoCD** | `Application`, `ApplicationSet`, `AppProject` |
-| **Flux Operator** | `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider` (resource views and the Flux card; not GitOps rows) |
+| **Flux Operator** | `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider` (resource views and the Flux card; not GitOps rows). What a `ResourceSet` applied reads **Managed by** it |
 | **Sveltos** | `ClusterProfile`, `Profile` |
 
 ## Home

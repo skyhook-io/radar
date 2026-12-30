@@ -50,6 +50,7 @@ var Kinds = []Kind{
 	{GroupKind: resourceid.GroupKind{Group: "example.io", Kind: "Summary"}, Version: "v1", Resource: "summaries", Namespaced: true},
 	{GroupKind: resourceid.GroupKind{Group: "example.io", Kind: "Node"}, Version: "v1", Resource: "nodes", Namespaced: true, HasGCVerbs: true},
 	{GroupKind: ownership.ArgoApplication, Version: "v1alpha1", Resource: "applications", Namespaced: true, HasGCVerbs: true},
+	{GroupKind: ownership.FluxResourceSet, Version: "v1", Resource: "resourcesets", Namespaced: true, HasGCVerbs: true},
 	{GroupKind: ownership.FluxHelmRelease, Version: "v2", Resource: "helmreleases", Namespaced: true, HasGCVerbs: true},
 	{GroupKind: ownership.FluxKustomization, Version: "v1", Resource: "kustomizations", Namespaced: true, HasGCVerbs: true},
 	{GroupKind: ArgoRollout, Version: "v1alpha1", Resource: "rollouts", Namespaced: true, HasGCVerbs: true},
@@ -151,6 +152,7 @@ func Fixture() World {
 	b.manager(ks, "flux-system", "empty", ownership.MembersRecorded, 1, "")
 	b.manager(ks, "flux-system", "remote", ownership.MembersRemote, 0, "", cfg.Ref)
 	b.manager(ks, "flux-system", "bad-id", ownership.MembersUnreadable, 1, "", web.Ref)
+	b.manager(ownership.FluxResourceSet, "flux-system", "tenants", ownership.MembersRecorded, 0, "", w1.Ref, n1.Ref)
 	b.manager(hr, "flux-system", "chart", ownership.MembersRecorded, 0, "", cfg.Ref, web.Ref)
 	b.manager(hr, "flux-system", "legacy", ownership.MembersUnreadable, 0, "")
 	b.manager(hr, "flux-system", "no-id", ownership.MembersUnreadable, 2, "", cfg.Ref)
@@ -261,8 +263,8 @@ func Generate(seed uint64) World {
 				destination = ""
 			}
 			b.manager(ownership.ArgoApplication, ns(), name+"-app", membership(), uint8(r.IntN(3)), destination, members(name)...)
-		case 9: // a Flux Kustomization or HelmRelease
-			kind := pickKind(ownership.FluxKustomization, ownership.FluxHelmRelease)
+		case 9: // a Flux Kustomization, HelmRelease or ResourceSet
+			kind := pickKind(ownership.FluxKustomization, ownership.FluxHelmRelease, ownership.FluxResourceSet)
 			b.manager(kind, ns(), name+"-flux", membership(), uint8(r.IntN(3)), "", members(name)...)
 		}
 	}

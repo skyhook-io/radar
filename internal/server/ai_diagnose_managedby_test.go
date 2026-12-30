@@ -27,6 +27,7 @@ func TestManagedByFromMeta(t *testing.T) {
 		{"argo annotation", obj(nil, map[string]string{"argocd.argoproj.io/tracking-id": "app:apps/Deployment"}), "Argo CD"},
 		{"flux kustomize", obj(map[string]string{"kustomize.toolkit.fluxcd.io/name": "ks"}, nil), "Flux"},
 		{"flux helm", obj(map[string]string{"helm.toolkit.fluxcd.io/name": "hr"}, nil), "Flux"},
+		{"flux operator", obj(map[string]string{"resourceset.fluxcd.controlplane.io/name": "rs"}, nil), "Flux"},
 		{"helm", obj(map[string]string{"app.kubernetes.io/managed-by": "Helm"}, map[string]string{"meta.helm.sh/release-name": "r"}), "Helm"},
 		{"flux owns helm-installed → Flux wins", obj(map[string]string{"helm.toolkit.fluxcd.io/name": "hr", "app.kubernetes.io/managed-by": "Helm"}, nil), "Flux"},
 		{"unmanaged", obj(map[string]string{"app": "x"}, nil), ""},

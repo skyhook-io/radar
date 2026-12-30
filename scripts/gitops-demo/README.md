@@ -37,6 +37,10 @@ ship with the `ExternalArtifact` feature gate off and refuse an ExternalArtifact
 and the rest of the demo is unchanged. With it, a failed download stops the run rather than
 finishing without source-watcher.
 
+`FLUX_OPERATOR=1` also installs Flux Operator (`FLUX_OPERATOR_VERSION`, default v0.64.0) beside
+Flux and applies `16-flux-operator.yaml`. To see a paused ResourceSet, set
+`fluxcd.controlplane.io/reconcile=disabled` on it: deleting it then removes nothing it applied.
+
 ## What's in the cluster
 
 ### Argo CD scenarios
@@ -73,6 +77,7 @@ finishing without source-watcher.
 | `flux-system/podinfo-stale` | GitRepository | Fetches `master`, then `setup_stale_source` points it at a missing branch: `Ready=False` but its last artifact stays. `podinfo-stale-source` stays `Ready=True` on the old revision — Ready, but new commits won't land. |
 | `flux-system/podinfo-artifacts` | ArtifactGenerator | Only with `FLUX_SOURCE_WATCHER=1`: composes `podinfo-chart` (ExternalArtifact) from GitRepository `podinfo-charts` (alias `podinfo`, copy `@podinfo/charts/podinfo/ → @artifact/`). |
 | `flux-system/podinfo-from-artifact` | HelmRelease | Only with `FLUX_SOURCE_WATCHER=1`: installs the chart through `chartRef: {kind: ExternalArtifact}` into `demo-flux-artifacts`. Its Topology tab shows GitRepository → ArtifactGenerator → ExternalArtifact → HelmRelease. |
+| `flux-system/demo-tenants` | ResourceSet | Only with `FLUX_OPERATOR=1`: applies a Namespace, Deployment and ConfigMap for each of two tenants. Each reads **Managed by** it, and deleting it prunes all but the ConfigMaps (`prune: disabled`). |
 
 ### State coverage matrix
 

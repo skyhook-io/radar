@@ -12,8 +12,8 @@ Three kinds of evidence, kept apart:
 | Evidence | Where it comes from | What it proves |
 |---|---|---|
 | **Owner references** | `metadata.ownerReferences` on the dependent | What Kubernetes' garbage collector links. A reference names its owner's UID; whether it resolves to the owner is a rule's call (`ResolveOwner`). |
-| **Recorded membership** | A GitOps manager's status: an Argo CD Application's `status.resources`, a Flux Kustomization's or HelmRelease's `status.inventory` | That the manager recorded the object: for Argo CD, the objects its last comparison covered (desired objects not yet created, live ones awaiting pruning, objects another Application also tracks); for Flux, its last apply. Not that it applied the object or alone manages it. |
-| **Claims** | Labels and annotations on the object (Argo CD's tracking annotation or label, Flux's `*.toolkit.fluxcd.io/name` labels, Helm's release annotations, Sveltos's `projectsveltos.io/owner-*` annotations) | What the object says manages it: a candidate, not a verdict. Argo CD decides membership by its configured tracking method and installation ID, which Radar may not be able to read. Parsed by `pkg/gitops/claims.go`, every candidate kept. |
+| **Recorded membership** | A GitOps manager's status: an Argo CD Application's `status.resources`, a Flux Kustomization's or HelmRelease's, or a Flux Operator ResourceSet's, `status.inventory` | That the manager recorded the object: for Argo CD, the objects its last comparison covered (desired objects not yet created, live ones awaiting pruning, objects another Application also tracks); for Flux, its last apply. Not that it applied the object or alone manages it. |
+| **Claims** | Labels and annotations on the object (Argo CD's tracking annotation or label, Flux's `*.toolkit.fluxcd.io/name` labels, Flux Operator's `resourceset.fluxcd.controlplane.io/name` label, Helm's release annotations, Sveltos's `projectsveltos.io/owner-*` annotations) | What the object says manages it: a candidate, not a verdict. Argo CD decides membership by its configured tracking method and installation ID, which Radar may not be able to read. Parsed by `pkg/gitops/claims.go`, every candidate kept. |
 
 Answers report what they couldn't read. Even a complete empty answer establishes absence only within its evidence model
 and scope; it never proves that no external controller or writer exists.
@@ -34,7 +34,7 @@ The four `managedBy` fields answer different questions; read `manager` for "whic
 
 Topology draws a manages edge from a GitOps manager to what its status records: an Application's `status.resources`, a Kustomization's or HelmRelease's inventory. A HelmRelease that records no inventory draws them by the same origin-label rule the resource tree uses.
 
-The [GitOps resource tree](gitops.md#topology-tab) also uses `View.Children`, with a namespace-scoped private view and separate per-kind output checks. It can traverse cached hidden intermediates without emitting their identity or metadata. Display topology supplies presentation, observed spec links, and label-based roots for HelmReleases without inventory (`gitops.FluxHelmLabelledRelease`: both origin labels, no hooks, nothing a controller generated). Owner-reference truth comes from the ownership view. The traversal rules (work budget, destination checks, display Pod groups, hidden parents, which gaps raise a notice) live in `pkg/gitops/tree` (`builder.go`, `ownership.go`) and their tests.
+The [GitOps resource tree](gitops.md#topology-tab) also uses `View.Children`, with a namespace-scoped private view and separate per-kind output checks. It can traverse cached hidden intermediates without emitting their identity or metadata. Display topology supplies presentation, observed spec links, and label-based roots for HelmReleases without inventory (`gitops.FluxHelmLabelledRelease`: both origin labels, no hooks, nothing a controller generated). Owner-reference truth comes from the ownership view. A ResourceSet stays a leaf there: it can render an app per tenant, so following its list would pull every tenant's resources into the tree of the Kustomization that applied it. For the same reason a resource neighborhood follows a ResourceSet's list only when the ResourceSet is its root. The traversal rules (work budget, destination checks, display Pod groups, hidden parents, which gaps raise a notice) live in `pkg/gitops/tree` (`builder.go`, `ownership.go`) and their tests.
 
 ## Layers
 
@@ -54,7 +54,7 @@ The [GitOps resource tree](gitops.md#topology-tab) also uses `View.Children`, wi
   - `ResolveOwner` judges one owner reference as the collector does: found, gone, replaced, unresolvable, excluded or
     unknown (`resolve.go`).
 - **`pkg/k8score`: the indexes.** Every informer except Events' indexes objects by owner UID (`owner_index.go`), and
-  every Argo CD Application, Flux Kustomization and HelmRelease informer indexes its recorded members
+  every Argo CD Application, Flux Kustomization, HelmRelease and Flux Operator ResourceSet informer indexes its recorded members
   (`gitops_members_index.go`). Both are always on. Reads answer only from stores loaded in full
   (`ReadableIndexedObjects` for typed kinds, `ReadableIndexed` for dynamic ones).
 - **`pkg/ownership/cachesource`: the cache source.** One traversal (`dynamicIndexed`) reads either index for custom
@@ -346,7 +346,7 @@ Execution and caching details live in [summarycontext](../internal/summarycontex
   read-only, may be shared across searches, and is never changed by later session reads; clone it before modifying it.
   The cache source prepares each scope when first searched and shares equal coverage arrays, but still reads watched
   stores and their readiness on each search.
-- `RecordingManagersRead.Complete()`: no gaps, no unreadable and no remote managers, among the three manager kinds.
+- `RecordingManagersRead.Complete()`: no gaps, no unreadable and no remote managers, among the manager kinds Radar reads lists from.
   An object with no recorders may still be managed by something Radar doesn't read.
 - Answers can be stale, never confidently wrong: a store answers as fresh as its informer, and a manager's list as fresh
   as its last status write.

@@ -273,7 +273,7 @@ func inherited(source gitops.ClaimSource, check ClaimCheck) bool {
 	switch source {
 	case gitops.ClaimArgoInstanceLabel, gitops.ClaimHelmRelease, gitops.ClaimSveltosProfile:
 		return true
-	case gitops.ClaimFluxKustomization, gitops.ClaimFluxHelmRelease:
+	case gitops.ClaimFluxKustomization, gitops.ClaimFluxHelmRelease, gitops.ClaimFluxResourceSet:
 		return check == ClaimOmitted || check == ClaimMissing
 	}
 	return false

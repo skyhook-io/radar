@@ -21,6 +21,11 @@ describe('owner', () => {
     expect(shortRepo('ssh://git@github.com/acme/fleet')).toBe('git@github.com/acme/fleet')
   })
 
+  it("names a Flux Operator ResourceSet", () => {
+    expect(managerLabel({ tool: 'fluxcd', kind: 'ResourceSet', group: 'fluxcd.controlplane.io', namespace: 'flux-system', name: 'tenants' })).toBe('Flux ResourceSet')
+    expect(uncheckedReadsText([{ kind: 'ResourceSet', group: 'fluxcd.controlplane.io' }])).toContain('Flux ResourceSets')
+  })
+
   it('says what Radar knows and nothing when it knows nothing', () => {
     expect(ownerTip(helm)).toBe('Deployed by Helm release shop/web, chart web-1.2.0. Team payments.')
     expect(ownerTip({ ...helm, manager: { tool: 'argocd', kind: 'Application', group: 'argoproj.io', namespace: 'argocd', name: 'shop', sources: [{ repo: 'https://github.com/acme/deploy.git', path: 'apps' }] }, team: undefined }))

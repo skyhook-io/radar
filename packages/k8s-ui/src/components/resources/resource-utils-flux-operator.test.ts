@@ -9,8 +9,8 @@ describe('Flux Operator status', () => {
     expect(getFluxOperatorStatus({ status: ready('False') }).text).toBe('Not Ready')
     expect(getFluxOperatorStatus({}).text).toBe('Unknown')
   })
-  it('reads the reconcile-disabled annotation as suspended, like the drawer', () => {
-    const disabled = { metadata: { annotations: { 'fluxcd.controlplane.io/reconcile': 'disabled' } }, status: ready('True') }
+  it.each(['disabled', 'Disabled'])('reads the reconcile annotation %s as suspended, like the drawer', value => {
+    const disabled = { metadata: { annotations: { 'fluxcd.controlplane.io/reconcile': value } }, status: ready('True') }
     expect(getFluxOperatorStatus(disabled).text).toBe('Suspended')
   })
   it('shows no failing count for a report without reconcilers', () => {
