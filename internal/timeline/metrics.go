@@ -372,7 +372,7 @@ func GetDiagnosis(kind, namespace, name, clusterContext string, filter *Diagnosi
 		resp.Recommendations = append(resp.Recommendations,
 			"No events found in timeline store and no recent drops recorded.")
 		resp.Recommendations = append(resp.Recommendations,
-			"The resource may not have been created/updated since Explorer started.")
+			"The resource may not have been created/updated since Radar started.")
 		resp.Recommendations = append(resp.Recommendations,
 			"Check if the resource exists with: kubectl get "+kind+" -n "+namespace+" "+name)
 	}
@@ -386,7 +386,7 @@ func GetDiagnosis(kind, namespace, name, clusterContext string, filter *Diagnosi
 			switch reason {
 			case DropReasonNoisyFilter:
 				resp.Recommendations = append(resp.Recommendations,
-					"Resource was filtered "+strconv.Itoa(count)+" times by noisy_filter - check isNoisyResource() patterns in cache.go")
+					"Resource was filtered "+strconv.Itoa(count)+" times as routine high-frequency noise.")
 			case DropReasonChannelFull:
 				resp.Recommendations = append(resp.Recommendations,
 					"Resource events dropped due to channel full - the system may be under heavy load")

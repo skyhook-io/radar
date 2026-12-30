@@ -132,7 +132,7 @@ func TestStrimziConnectorCompositionRouting(t *testing.T) {
 		gvr.Group = group
 		p := &fakeProvider{dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {strimziConnectorFixture()}}, kinds: map[schema.GroupVersionResource]string{gvr: "KafkaConnector"}, namespaced: map[schema.GroupVersionResource]bool{gvr: true}}
 		got := Compose(p, Filters{})
-		if (len(got) == 1) != (group == "kafka.strimzi.io") {
+		if len(got) != 1 || strings.HasPrefix(got[0].Reason, "Strimzi") != (group == "kafka.strimzi.io") {
 			t.Fatalf("wrong group dispatch: %s %+v", group, got)
 		}
 		if got = Compose(p, Filters{Kinds: []string{"Pod"}}); len(got) != 0 {
@@ -153,7 +153,7 @@ func TestStrimziConnectorCompositionRouting(t *testing.T) {
 
 type strimziScopedProvider struct{ *fakeProvider }
 
-func (p strimziScopedProvider) ListDynamic(gvr schema.GroupVersionResource, ns string) ([]*unstructured.Unstructured, error) {
+func (p strimziScopedProvider) ListDynamicReadOnly(gvr schema.GroupVersionResource, ns string) ([]*unstructured.Unstructured, error) {
 	var out []*unstructured.Unstructured
 	for _, u := range p.dynamic[gvr] {
 		if u.GetNamespace() == ns {

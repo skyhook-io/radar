@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { CronJobRenderer } from './CronJobRenderer'
+import { CronWorkflowRenderer } from './CronWorkflowRenderer'
+import { WorkloadView } from '../../workload/WorkloadView'
 import { getCronJobStatus } from '../resource-utils'
 
 describe('CronJob scheduling and execution evidence', () => {
@@ -27,5 +29,24 @@ describe('CronJob scheduling and execution evidence', () => {
 
   it('does not grade enabled configuration as successful scheduling', () => {
     expect(getCronJobStatus({ spec: { schedule: '* * * * *' }, status: {} })).toMatchObject({ text: 'Enabled', level: 'neutral' })
+  })
+})
+
+describe('a schedule Radar has no plain-English reading for', () => {
+  const surfaces: Array<[string, (schedule: string) => string]> = [
+    ['CronJob', (schedule) => renderToStaticMarkup(<CronJobRenderer data={{ spec: { schedule } }} />)],
+    ['CronWorkflow', (schedule) => renderToStaticMarkup(<CronWorkflowRenderer data={{ spec: { schedules: [schedule] } }} />)],
+    ['workload view', (schedule) => renderToStaticMarkup(
+      <WorkloadView kind="cronjobs" group="batch" namespace="shop" name="nightly" onBack={() => {}}
+        resource={{ apiVersion: 'batch/v1', kind: 'CronJob', metadata: { name: 'nightly', namespace: 'shop' }, spec: { schedule } }} />,
+    )],
+  ]
+  it.each(surfaces)('is not repeated as its own reading: %s', (_, render) => {
+    const count = (html: string, text: string) => html.split(`>${text}<`).length - 1
+    const described = render('0 9 * * *')
+    const raw = render('0 9-17 * * *')
+    expect(count(described, 'Daily at 9:00')).toBeGreaterThan(0)
+    expect(count(raw, '0 9-17 * * *')).toBe(count(described, '0 9 * * *'))
+    expect(raw).not.toContain('>Human<')
   })
 })

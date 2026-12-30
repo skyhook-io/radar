@@ -2238,7 +2238,7 @@ func TestListDynamicResourcesRejectsRetiredCacheHandle(t *testing.T) {
 	retired := k8s.GetResourceCache()
 	k8s.ResetResourceCache()
 	target := readTarget{namespaces: []string{"alpha", "beta"}}
-	_, _, err := listDynamicResources(context.Background(), retired, "widgets", "example.test", target, target.namespaces, gapSet{}, false, "none")
+	_, _, err := listDynamicResources(context.Background(), retired, "widgets", "example.test", target, target.namespaces, gapSet{}, false, listOptions{contextMode: "none"})
 	if err == nil || !strings.HasPrefix(err.Error(), "connection_changed:") {
 		t.Fatalf("retired cache served a multi-namespace read: %v", err)
 	}
@@ -2897,5 +2897,19 @@ func TestResourceReadsReportSecretCollectionDisabledByPolicy(t *testing.T) {
 		if err == nil || !strings.HasPrefix(err.Error(), "radar_kind_not_collected: ") || !strings.Contains(err.Error(), "rbac.secretAccess: none") {
 			t.Fatalf("%s: want the policy not-collected error, got %v", verb, err)
 		}
+	}
+}
+
+// A read refused because the namespace is blocked in Radar says so, rather
+// than blaming the person's Kubernetes access.
+func TestResourcePermissionErrorInBlockedNamespace(t *testing.T) {
+	t.Cleanup(k8s.SetTestProtectedNamespace("https://api.example", "radar"))
+	member := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "alice", Groups: []string{"radar:member"}})
+	msg := resourcePermissionError(member, true, "get", "", "secrets", "radar").Error()
+	if !k8s.IsBlockedRefusal(msg) || strings.Contains(msg, "cluster admin can grant") {
+		t.Fatalf("member get secrets in radar = %q, want the blocked-namespace message", msg)
+	}
+	if msg := resourcePermissionError(member, true, "get", "", "secrets", "shop").Error(); k8s.IsBlockedRefusal(msg) {
+		t.Fatalf("another namespace = %q, want the access message", msg)
 	}
 }

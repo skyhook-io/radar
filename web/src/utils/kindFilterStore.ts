@@ -1,4 +1,4 @@
-import { kindFiltersFromSearch, kindFiltersToSearch } from '../components/resources/resource-utils'
+import { kindFiltersFromSearch, kindFiltersToSearch } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import { RESOURCE_LIST_PATH } from './navigation'
 import { createTabStorage } from './tabStorage'
 

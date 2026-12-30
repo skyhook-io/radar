@@ -140,6 +140,15 @@ describe('visibility', () => {
   const limited = visibilityKey({ state: 'limited', impact: 'Secrets are hidden.' })
   const issue = { id: 'x', namespace: 'db', first_seen: iso(t0 + ONSET_MARGIN_MS + 60_000) }
 
+  it('compares visits with the same Helm exclusion and resets when it changes', () => {
+    const visibility = visibilityKey(undefined, 'radar')
+    const r = noteListed({ lastActiveAt: t0 }, [], t0, { ...all, visibility })
+    expect(startedSince(issue, { listed: none, cover: r.curCover, visibility })).toBe(true)
+    for (const scope of [undefined, 'other']) {
+      expect(startedSince(issue, { listed: none, cover: r.curCover, visibility: visibilityKey(undefined, scope) })).toBe(false)
+    }
+  })
+
   it('compares only lists read with the same permissions', () => {
     const r = noteListed({ lastActiveAt: t0 }, [], t0, { ...all, visibility: limited })
     expect(startedSince(issue, { listed: none, cover: r.curCover, visibility: limited })).toBe(true)

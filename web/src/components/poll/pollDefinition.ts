@@ -74,7 +74,7 @@ export const POLL_COPY = {
   thanks: 'Thanks. This goes straight into what we build next.',
   enough: 'Good to hear. Thanks for using Radar.',
   selfHost: "You said a hosted service isn't an option. Radar Cloud also runs inside your own network, including air-gapped ones.",
-  freeTier: 'You mentioned price. Radar Cloud has a free tier, so you can try it on a few clusters without paying.',
+  freeTier: 'You mentioned price. Radar Cloud has a free tier, so you can start using it without paying.',
   // One sentence, then a pointer at the header's Radar Cloud button.
   pointerLeadFirstHeard: "You hadn't heard of it, so in short:",
   pointerLeadHeard: 'In case you want a quick look:',

@@ -8,6 +8,7 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/karpenter"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 const (
@@ -434,6 +435,7 @@ func truncateFailureMessage(msg string) string {
 		return ""
 	}
 	msg = strings.Join(strings.Fields(msg), " ")
+	msg = redaction.BeforeCut(msg, maxLaunchFailureMessageLen)
 	runes := []rune(msg)
 	if len(runes) <= maxLaunchFailureMessageLen {
 		return msg

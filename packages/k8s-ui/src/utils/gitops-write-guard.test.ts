@@ -690,6 +690,31 @@ it('a ReplicaSet of a plain Helm Deployment is generated from it, not claimed', 
   expect(g.requiresAck).toBe(false)
 })
 
+it('warns about Sveltos on writes, and explains copied marks on generated replicas', () => {
+  const lead = { kind: 'Profile', group: 'config.projectsveltos.io', namespace: 'team', name: 'base' }
+  const claim = { manager: lead, source: 'sveltos-profile' as const, check: 'missing' as const }
+  const manager = { state: 'claimed' as const, lead, direct: { object: target, claims: [claim] } }
+  for (const scope of ['metadata', 'spec'] as const) {
+    const g = guard({ manager, writes: [{ scope }] })
+    expect(g.requiresAck).toBe(true)
+    expect(g.summary).toContain('Sveltos Profile team/base')
+    expect(g.summary).toContain('may overwrite this change on sync. For a lasting change, open the profile on the Sveltos management cluster and update the manifest or configuration it uses.')
+  }
+  expect(guard({ manager, writes: [hibernate], evidence: evidence(null, [pathEvidence({ empty: true })]) }).level).toBe('none')
+  const local = { ...manager, direct: { object: target, claims: [{ ...claim, check: 'not-recording' as const }] } }
+  expect(guard({ manager: local, writes: [hibernate] }).summary).toContain('If this is the management cluster, open the profile and update the manifest or configuration it uses.')
+  const release = { group: '', kind: 'HelmRelease', namespace: 'db', name: 'chart' }
+  const mixed = { ...manager, direct: { object: target, claims: [claim, { manager: release, source: 'helm-release' as const, check: 'not-recording' as const }] } }
+  expect(guard({ manager: mixed, writes: [hibernate] }).summary).toContain('Helm release db/chart')
+  const app = { group: 'argoproj.io', kind: 'Application', namespace: 'ops', name: 'web' }
+  const conflict = { state: 'claimed' as const, direct: { object: target, claims: [claim, { manager: app, source: 'argo-tracking-id' as const, check: 'unchecked' as const }] } }
+  expect(guard({ manager: conflict, writes: [hibernate] }).summary).toContain('Sveltos Profile team/base and Application ops/web')
+  const replica = { kind: 'ReplicaSet', namespace: 'db', name: 'web-1' }
+  const g = guard({ manager: { ...manager, direct: { object: replica, claims: [{ ...claim, weak: true }] }, via: manager.direct }, writes: [hibernate] })
+  expect(g.level).toBe('info')
+  expect(g.summary).toContain('Sveltos Profile team/base')
+})
+
 describe('unconfirmed manager boundaries', () => {
   const app = { kind: 'Application', group: 'argoproj.io', namespace: 'argocd', name: 'candidate' }
   const claimed: import('../types/core').ManagerAnswer = { state: 'claimed', lead: app, direct: { object: target, claims: [{ manager: app, source: 'argo-tracking-id', check: 'omitted' }] } }

@@ -1083,6 +1083,7 @@ var hubbleFlowFields = []string{
 	"IP", "l4", "l7", "is_reply", "traffic_direction",
 	"source.namespace", "source.pod_name", "source.labels", "source.workloads",
 	"destination.namespace", "destination.pod_name", "destination.labels", "destination.workloads",
+	"source_names", "destination_names",
 	"source_service.name", "destination_service.name",
 	"ingress_allowed_by", "egress_allowed_by", "ingress_denied_by", "egress_denied_by",
 }
@@ -1623,8 +1624,8 @@ func convertHubbleFlow(pbFlow *flowpb.Flow) Flow {
 	}
 
 	flow := Flow{
-		Source:      convertEndpoint(pbFlow.GetSource(), srcIP),
-		Destination: convertEndpoint(pbFlow.GetDestination(), dstIP),
+		Source:      applyExternalDNSName(convertEndpoint(pbFlow.GetSource(), srcIP), pbFlow.GetSourceNames()),
+		Destination: applyExternalDNSName(convertEndpoint(pbFlow.GetDestination(), dstIP), pbFlow.GetDestinationNames()),
 		Verdict:     strings.ToLower(pbFlow.GetVerdict().String()),
 		Connections: 1,
 	}
@@ -1755,6 +1756,15 @@ func convertEndpoint(ep *flowpb.Endpoint, ip string) Endpoint {
 	}
 
 	return endpoint
+}
+
+// applyExternalDNSName attaches Hubble's resolved DNS attribution to External
+// endpoints without mutating ep.Name so traffic aggregation identity stays stable.
+func applyExternalDNSName(ep Endpoint, dnsNames []string) Endpoint {
+	if ep.Kind == EndpointKindExternal && len(dnsNames) > 0 && dnsNames[0] != "" {
+		ep.DNSName = dnsNames[0]
+	}
+	return ep
 }
 
 // rolloutOfReplicaSet names the Argo Rollout behind a ReplicaSet Cilium

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -76,6 +75,7 @@ func (u *Updater) StartDownload(parentCtx context.Context) error {
 
 	u.state = StateDownloading
 	u.progress = 0
+	u.version = ""
 	u.err = nil
 	u.assetPath = ""
 
@@ -97,26 +97,15 @@ func (u *Updater) doDownload(ctx context.Context) {
 		u.mu.Unlock()
 	}()
 
-	// Fetch latest release
-	log.Printf("[updater] Fetching latest release...")
-	release, err := version.FetchRelease(ctx)
+	log.Printf("[updater] Looking for the newest desktop release...")
+	release, asset, err := version.FetchDesktopUpdate(ctx)
 	if err != nil {
-		u.setError(fmt.Errorf("fetch release: %w", err))
+		u.setError(err)
 		return
 	}
-
-	targetVersion := strings.TrimPrefix(release.TagName, "v")
 	u.mu.Lock()
-	u.version = targetVersion
+	u.version = strings.TrimPrefix(release.TagName, "v")
 	u.mu.Unlock()
-
-	// Find matching desktop asset
-	asset := version.FindDesktopAsset(release, runtime.GOOS, runtime.GOARCH)
-	if asset == nil {
-		u.setError(fmt.Errorf("no desktop build found for %s/%s in release %s",
-			runtime.GOOS, runtime.GOARCH, release.TagName))
-		return
-	}
 	log.Printf("[updater] Found asset: %s (%d bytes)", asset.Name, asset.Size)
 
 	// Download to updates dir

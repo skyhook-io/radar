@@ -113,7 +113,9 @@ capability, and the bindings the grants ask for.
 {{- $helm := include "radar.ceilingRules" (dict "root" . "rules" $caps.helm "write" true) | fromJsonArray -}}
 {{- range $group := $credentialGroups | uniq | sortAlpha -}}
 {{- $kinds := index $data.credentialKinds $group -}}
+{{- if $kinds.other -}}
 {{- $edit = append $edit (include "radar.ceilingRule" (dict "groups" (list $group) "resources" $kinds.other "verbs" $editVerbs) | fromJson) -}}
+{{- end -}}
 {{- $secrets = append $secrets (include "radar.ceilingRule" (dict "groups" (list $group) "resources" $kinds.credential "verbs" (list "get" "list")) | fromJson) -}}
 {{- $helm = append $helm (include "radar.ceilingRule" (dict "groups" (list $group) "resources" $kinds.credential "verbs" (list "create" "update" "patch" "delete") "write" true) | fromJson) -}}
 {{- end -}}
@@ -171,8 +173,8 @@ capability, and the bindings the grants ask for.
 {{- fail (printf "%s needs auth.mode=proxy or oidc, or cloud.enabled=true: without sign-in Radar acts as its ServiceAccount and never impersonates anyone, so there is nothing to constrain." $p) -}}
 {{- end -}}
 {{- $tag := regexReplaceAll "[+@].*$" (toString .Values.image.tag) "" -}}
-{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $tag) (semverCompare "<1.23.2-0" $tag) -}}
-{{- fail (printf "%s requires Radar 1.23.2 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.23.2 or later." $p $tag) -}}
+{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $tag) (semverCompare "<1.24.0-0" $tag) -}}
+{{- fail (printf "%s requires Radar 1.24.0 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.24.0 or later." $p $tag) -}}
 {{- end -}}
 {{- if not (kindIs "map" ($imp.grants | default dict)) -}}
 {{- fail "auth.impersonation.grants must be a map of named grants, e.g. grants: {prod: {allow: [operate], namespaces: [shop]}}." -}}

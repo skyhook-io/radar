@@ -232,3 +232,38 @@ describe('Node debug shell', () => {
     refused.cleanup()
   })
 })
+
+describe('Node scheduling actions', () => {
+  const labels = (container: HTMLElement) => [...container.querySelectorAll('button')].map((b) => b.textContent).filter((t) => t === 'Cordon' || t === 'Drain')
+  const mountNode = (metadata: object) =>
+    mount({
+      kind: 'nodes',
+      namespace: '',
+      data: { apiVersion: 'v1', kind: 'Node', metadata: { name: 'web', ...metadata }, spec: {}, status: { conditions: [{ type: 'Ready', status: 'True' }] } },
+      extra: { canNodeWrite: true, onCordonNode: vi.fn(), onUncordonNode: vi.fn(), onDrainNode: vi.fn() },
+    })
+
+  it('stay on a node waiting for HyperPod to replace it, and leave once it is deleted', () => {
+    const hyperPod = { labels: { 'sagemaker.amazonaws.com/node-health-status': 'UnschedulablePendingReplacement' } }
+    const pending = mountNode(hyperPod)
+    expect(labels(pending.container)).toEqual(['Cordon', 'Drain'])
+    pending.cleanup()
+    const deleted = mountNode({ ...hyperPod, deletionTimestamp: '2026-10-10T12:00:00Z' })
+    expect(labels(deleted.container)).toEqual([])
+    deleted.cleanup()
+  })
+
+  it.each([
+    ['conditions is an object', { spec: {}, status: { conditions: { Ready: 'True' } } }],
+    ['taints is not a list', { spec: { taints: { key: 'a' } }, status: {} }],
+  ])('leaves a custom resource alone when its %s', (_, body) => {
+    const custom = mount({
+      kind: 'widgets',
+      data: { apiVersion: 'example.com/v1', kind: 'Widget', metadata: { name: 'web', namespace: 'shop' }, ...body },
+      extra: { canNodeWrite: true, onCordonNode: vi.fn(), onDrainNode: vi.fn() },
+    })
+    expect(deleteButton(custom.container)).toBeTruthy()
+    expect(labels(custom.container)).toEqual([])
+    custom.cleanup()
+  })
+})

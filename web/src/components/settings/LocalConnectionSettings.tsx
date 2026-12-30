@@ -39,6 +39,10 @@ interface Target {
   operationGeneration: number
   identity: TargetIdentity
 }
+// Reconnecting to a cluster changes its target's generations, not the cluster.
+// A part Radar could not read is empty, which says nothing about the cluster.
+export const isOtherCluster = (from: Target, to: Target) =>
+  (['binding', 'fingerprint'] as const).some((part) => from[part] && to[part] && from[part] !== to[part])
 export interface StoredConnection {
   revision: string
   binding: string
@@ -68,6 +72,7 @@ export interface IntegrationProfile {
   secretSet: boolean
   insecureTls: boolean
   clusterId: string
+  clusterIdNeedsReview?: boolean
   previousIdentity?: TargetIdentity
   error?: string
   legacy?: {
@@ -109,16 +114,9 @@ interface Update {
 }
 type Task = 'main' | 'reconfirm' | 'replace'
 const previousSource = '__previous__'
-const savedCredential: Record<IntegrationKind, string> = {
-  metrics: 'saved headers',
-  argocd: 'a saved token',
-  cost: 'a saved API key',
-  loki: 'saved headers'
-}
-function describeSource(kind: IntegrationKind, source: { url: string; secretSet: boolean; headerKeys: string[]; mode?: string; clusterId?: string }) {
+function describeSource(kind: IntegrationKind, source: { url: string; mode?: string; clusterId?: string }) {
   if (source.url) return source.url
   if (kind === 'cost' && source.mode === 'prometheus') return 'OpenCost metrics'
-  if (source.secretSet || source.headerKeys.length > 0) return `Auto-discovery with ${savedCredential[kind]}`
   if (source.clusterId) return 'Auto-discovery with a Kubecost cluster mapping'
   return 'Auto-discovery'
 }
@@ -304,21 +302,35 @@ export function LocalConnectionSettings({
     }
   }, [busy, pending, task])
   useEffect(() => {
-    if (
-      !dirty &&
-      task === 'main' &&
-      profiles[kind].revision !== snapshot[kind].revision
-    ) {
+    // While the saved settings are unchanged, a draft started from them can be
+    // saved through the newest connection to the same cluster.
+    const { target, revision } = profiles[kind]
+    const from = snapshot[kind].target
+    const reconnected =
+      revision === snapshot[kind].revision &&
+      !!target.fingerprint &&
+      !isOtherCluster(from, target) &&
+      (['fingerprint', 'clientGeneration', 'operationGeneration'] as const).some((part) => target[part] !== from[part])
+    // An earlier refusal told the user to discard this draft, or a warning to connect.
+    if (reconnected) {
+      setError('')
+      setMessage('')
+    }
+    // Confirming applies to the settings the user was shown.
+    if (!dirty && !pending && task === 'main' && (reconnected || revision !== snapshot[kind].revision)) {
       setSnapshot(profiles)
       resetDraft(profiles[kind])
-    } else if (
+      return
+    }
+    if (
+      reconnected ||
       (Object.keys(profiles) as IntegrationKind[]).some(
         (k) => k !== kind && profiles[k] !== snapshot[k]
       )
     ) {
-      setSnapshot({ ...profiles, [kind]: snapshot[kind] })
+      setSnapshot(reconnected ? profiles : { ...profiles, [kind]: snapshot[kind] })
     }
-  }, [profiles, snapshot, kind, dirty, task])
+  }, [profiles, snapshot, kind, dirty, pending, task])
   const leaveTask = () => {
     restoreTriggerFocus.current = true
     setConfirmBack(false)
@@ -526,13 +538,16 @@ export function LocalConnectionSettings({
     task === 'reconfirm'
         ? 'Do these settings still apply to this cluster?'
         : 'Use a different connection'
+  const destinationClusterId = profile.state === 'target_changed' || profile.clusterIdNeedsReview || !profile.target.fingerprint
+    ? ''
+    : profile.clusterId
   const beginReplace = () => {
     resetDraft({
       ...profile,
       url: '',
       insecureTls: false,
       mode: 'auto',
-      clusterId: ''
+      clusterId: kind === 'cost' && profile.state === 'error' ? destinationClusterId : ''
     })
     openTask('replace')
   }
@@ -576,7 +591,7 @@ export function LocalConnectionSettings({
     setInsecureTls(source.insecureTls)
     if (kind === 'cost') {
       setMode('kubecost')
-      setClusterId(profile.state === 'target_changed' ? '' : profile.clusterId)
+      setClusterId(destinationClusterId)
     }
     setDiscoveryDraft(false)
     setCredentialDirty(false)
@@ -590,7 +605,7 @@ export function LocalConnectionSettings({
       value: previousSource,
       label: 'Previous global settings',
       description: previous.error
-        ? `Can’t be used: ${previous.error.replace(/\.$/, '')}. Fix it in ~/.radar/config.json.`
+        ? `Can’t be used: ${previous.error.replace(/\.$/, '')}. Set up this connection again here or fix ~/.radar/config.json.`
         : describeSource(kind, previous),
       disabled: !!previous.error,
     }] : []),
@@ -795,7 +810,7 @@ export function LocalConnectionSettings({
             <div className="card-inner-lg space-y-2">
               <Badge tone="note">Set for this launch</Badge>
               <p className="text-sm break-all">
-                {profile.url || 'Auto-discovery'}
+                {profile.url || (profile.error ? 'Connection unavailable' : 'Auto-discovery')}
               </p>
               <p className="text-xs text-theme-text-secondary">
                 This override stays with this context. Restart without its

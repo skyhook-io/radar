@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
@@ -32,6 +33,26 @@ const (
 	DiscoveryKueueWorkloads DiscoverySource = "kueueWorkloads"
 	DiscoveryResourceSlices DiscoverySource = "resourceSlices"
 	DiscoveryResourceClaims DiscoverySource = "resourceClaims"
+)
+
+// GPUPresence is the single Radar-owned GPU discovery presence state shared by
+// GET /api/gpus/workspace?view=sidebar and GET /api/gpus/fleet-summary.
+type GPUPresence string
+
+const (
+	// GPUPresencePositive means at least one positive GPU evidence source
+	// (Nodes, Pods, populated DRA ResourceSlices, allocated DRA ResourceClaims,
+	// or active Kueue Workloads) was observed within the caller's access scope.
+	GPUPresencePositive GPUPresence = "positive"
+	// GPUPresenceCheckedEmpty means zero positive GPU evidence was observed AND
+	// all 5 evidence kinds were completely checked (Nodes and Pods full; optional
+	// DRA ResourceSlices, DRA ResourceClaims, and Kueue Workloads full or
+	// notInstalled) with no incomplete DRA pool.
+	GPUPresenceCheckedEmpty GPUPresence = "checked_empty"
+	// GPUPresenceUnchecked means zero positive GPU evidence was observed, but at
+	// least one evidence kind was denied, partial, syncing, uncached, error, or
+	// had an incomplete DRA pool publication.
+	GPUPresenceUnchecked GPUPresence = "unchecked"
 )
 
 // AttentionCategory classifies a GPU attention item by subject scope.
@@ -129,6 +150,29 @@ type AttentionItem struct {
 	RequestedByKey      []PendingResourceRequest `json:"requestedByKey,omitempty"`
 	WaitingSince        *time.Time               `json:"waitingSince,omitempty"`
 	IssueTarget         *AttentionTarget         `json:"issueTarget,omitempty"`
+	// MoreFaults and AffectedPods are set only on a Node's accelerator fault
+	// row: its other accelerator faults, and the caller-visible Pods on the
+	// Node whose kubelet reports an unhealthy device. Sharing the Node is all
+	// that links them; the device may differ from the faulted one.
+	MoreFaults   []AttentionFault       `json:"moreFaults,omitempty"`
+	AffectedPods []AttentionAffectedPod `json:"affectedPods,omitempty"`
+}
+
+// AttentionFault is a further fault folded into its Node's attention row.
+type AttentionFault struct {
+	ID       string             `json:"id"`
+	Severity issuesapi.Severity `json:"severity"`
+	Reason   string             `json:"reason"`
+	Title    string             `json:"title"`
+}
+
+// AttentionAffectedPod is a Pod whose device issue is folded into its Node's
+// attention row. Workload is its caller-authorized controller root, if any.
+type AttentionAffectedPod struct {
+	Namespace string           `json:"namespace"`
+	Name      string           `json:"name"`
+	Message   string           `json:"message,omitempty"`
+	Workload  *AttentionTarget `json:"workload,omitempty"`
 }
 
 // AttentionInput wraps an AttentionItem with optional permission-filtered
@@ -143,6 +187,10 @@ type AttentionInput struct {
 	OwnerNamespace string
 	OwnerName      string
 	IssueTarget    *AttentionTarget
+	// AcceleratorNodeFault marks a health monitor's accelerator fault on a Node;
+	// UnhealthyDevice marks a Pod's kubelet-reported unhealthy device.
+	AcceleratorNodeFault bool
+	UnhealthyDevice      bool
 }
 
 // AttentionDedupKey returns the canonical deduplication key for an
@@ -154,13 +202,22 @@ func AttentionDedupKey(item AttentionItem) string {
 	return SubjectKey(item.Group, item.Kind, item.Namespace, item.Name) + "\x00" + item.Reason
 }
 
+// NodePending is the Nodes list's status for a node that waits for its repair
+// system to replace or reboot it.
+type NodePending struct {
+	Label string       `json:"label"`
+	Level health.Level `json:"level"`
+}
+
 // DeviceRow is one node/resource-key or DRA ResourceSlice accelerator entry
 // for /gpus/devices. For non-node-local DRA pool slices, NodeName is empty and
-// PoolName identifies the DRA pool. NodeReady and Unschedulable are omitted
-// when Node metadata is unavailable.
+// PoolName identifies the DRA pool. NodeReady, Unschedulable and NodePending
+// are omitted when Node metadata is unavailable. NodeUID is set only when the
+// Node itself was read, so a client can bind an action to the Node it saw.
 type DeviceRow struct {
 	ID             string                   `json:"id"`
 	NodeName       string                   `json:"nodeName"`
+	NodeUID        string                   `json:"nodeUid,omitempty"`
 	PoolName       string                   `json:"poolName,omitempty"`
 	SliceName      string                   `json:"sliceName,omitempty"`
 	NodeAccessible bool                     `json:"nodeAccessible"`
@@ -184,6 +241,7 @@ type DeviceRow struct {
 	Pods           accelerators.CountFact   `json:"pods"`
 	NodeReady      *bool                    `json:"nodeReady,omitempty"`
 	Unschedulable  *bool                    `json:"unschedulable,omitempty"`
+	NodePending    *NodePending             `json:"nodePending,omitempty"`
 	Issues         []AttentionItem          `json:"issues"`
 }
 
@@ -224,6 +282,7 @@ type WorkspaceInput struct {
 // and /api/gpus/devices.
 type WorkspaceModel struct {
 	Discovered             bool
+	Presence               GPUPresence
 	DiscoverySources       []DiscoverySource
 	PhysicalInventory      PhysicalGPUInventory
 	Classes                []AcceleratorClass
@@ -261,6 +320,10 @@ type WorkspaceModel struct {
 	// lacks status.allocation (excluding positively allocated non-GPU claims),
 	// so bound holder rankings report lowerBound instead of claiming exactness.
 	UnresolvedBoundDRAPodNamespaces map[string]bool
+	// HasUnresolvedKueueDRADemand is true when any readable active (non-finished)
+	// Kueue Workload carries an unresolved DRA DeviceClass key or PodSet
+	// resourceClaims reference whose GPU backing cannot yet be proven or excluded.
+	HasUnresolvedKueueDRADemand bool
 }
 
 // PodGPURequestUnit is the unit-honest classification of one non-DRA GPU
@@ -309,6 +372,9 @@ func HasGPUEvidence(in WorkspaceInput) bool {
 				return true
 			}
 		}
+		if accelerators.HasFractionalGPURequest(pod) {
+			return true
+		}
 	}
 	for _, wl := range in.KueueWorkloads {
 		if KueueWorkloadRequestsGPU(wl) {
@@ -331,4 +397,84 @@ func HasGPUEvidence(in WorkspaceInput) bool {
 		}
 	}
 	return false
+}
+
+// ComputePresence returns the single Radar-owned GPUPresence state for in:
+//   - "positive" when strict GPU evidence exists across Nodes, Pods, populated
+//     DRA ResourceSlices, allocated DRA ResourceClaims, or active Kueue Workloads
+//     (never promoting an incomplete-only DRA pool with zero devices to positive).
+//   - "checked_empty" when no positive GPU evidence exists AND all 5 evidence
+//     kinds were completely checked (Nodes/Pods full; optional DRA ResourceSlices,
+//     DRA ResourceClaims, and Kueue Workloads full or notInstalled) with no
+//     incomplete DRA pool and no unresolved DRA Pod or Kueue Workload demand.
+//   - "unchecked" otherwise.
+func ComputePresence(in WorkspaceInput) GPUPresence {
+	strictIn := in
+	strictIn.IncludeIncompleteDRA = false
+	if HasGPUEvidence(strictIn) {
+		return GPUPresencePositive
+	}
+	draIncomplete := false
+	if in.ParsedDRA != nil {
+		draIncomplete = in.ParsedDRA.Incomplete
+	} else if len(in.ResourceSlices) > 0 {
+		draIncomplete = ParseDRASlices(in.ResourceSlices).Incomplete
+	}
+	return presenceFromCoverage(
+		false,
+		in.NodesState,
+		in.PodsState,
+		in.ResourceSlicesState,
+		in.ResourceClaimsState,
+		in.KueueWorkloadsState,
+		draIncomplete || hasUnresolvedDRADemand(in),
+	)
+}
+
+func hasUnresolvedDRADemand(in WorkspaceInput) bool {
+	// Invoked only when HasGPUEvidence is false, so no allocated GPU claims or
+	// GPU-requesting Kueue Workloads are present.
+	allocatedNonGPU := make(map[string]bool, len(in.ResourceClaims))
+	for _, claim := range in.ResourceClaims {
+		if claim != nil && draClaimAllocatedNonGPU(claim) {
+			allocatedNonGPU[claim.GetNamespace()+"/"+claim.GetName()] = true
+		}
+	}
+	for _, pod := range in.Pods {
+		if pod == nil || isTerminalPod(pod) {
+			continue
+		}
+		if podHasUnresolvedDRAClaim(pod, allocatedNonGPU, nil) ||
+			podHasUnresolvedDeviceClassKey(pod, allocatedNonGPU, nil) {
+			return true
+		}
+	}
+	for _, wl := range in.KueueWorkloads {
+		if _, _, unresolvedDRA := kueueWorkloadGPUState(wl); unresolvedDRA {
+			return true
+		}
+	}
+	return false
+}
+
+func presenceFromCoverage(discovered bool, nodesState, podsState, slicesState, claimsState, kueueState SourceState, draUnresolved bool) GPUPresence {
+	if discovered {
+		return GPUPresencePositive
+	}
+	if nodesState != SourceFull || podsState != SourceFull {
+		return GPUPresenceUnchecked
+	}
+	if !optionalSourceChecked(slicesState) ||
+		!optionalSourceChecked(claimsState) ||
+		!optionalSourceChecked(kueueState) {
+		return GPUPresenceUnchecked
+	}
+	if draUnresolved {
+		return GPUPresenceUnchecked
+	}
+	return GPUPresenceCheckedEmpty
+}
+
+func optionalSourceChecked(state SourceState) bool {
+	return state == SourceFull || state == SourceNotInstalled
 }

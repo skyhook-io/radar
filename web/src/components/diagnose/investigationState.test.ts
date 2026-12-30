@@ -959,6 +959,7 @@ describe("adverse evidence and the healthy-conflict banner", () => {
     // not a problem in it.
     for (const kind of [
       "changes",
+      "chaos",
       "receipt",
       "metrics",
       "permissions",

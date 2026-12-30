@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { fetchJSON, createWorkloadLogStream } from '../../api/client'
 import { WorkloadLogsViewer as SharedWorkloadLogsViewer } from '@skyhook-io/k8s-ui'
+import { StoredLogsAction } from './WithStoredLogs'
 import type { WorkloadLogsFetchParams, WorkloadLogsResult } from '@skyhook-io/k8s-ui'
 import { useDesktopDownload } from '../../hooks/useDesktopDownload'
 import { useTheme } from '../../context/ThemeContext'
@@ -23,7 +24,7 @@ export function WorkloadLogsViewer({ kind, namespace, name, autoStream = true, s
     const query = new URLSearchParams()
     if (params.container) query.set('container', params.container)
     if (role) query.set('role', role)
-    if (params.tailLines) query.set('tailLines', String(params.tailLines))
+    if (params.tailLines && !(snapshotOnly && params.sinceSeconds)) query.set('tailLines', String(params.tailLines))
     if (params.sinceSeconds) query.set('sinceSeconds', String(params.sinceSeconds))
     const qs = query.toString()
     const data = await fetchJSON<WorkloadLogsResult>(
@@ -38,6 +39,7 @@ export function WorkloadLogsViewer({ kind, namespace, name, autoStream = true, s
 
   return (
     <SharedWorkloadLogsViewer
+      key={`${kind}/${namespace}/${name}/${role ?? ''}`}
       name={name}
       fetchAll={fetchAll}
       createStream={snapshotOnly ? undefined : makeStream}
@@ -47,6 +49,7 @@ export function WorkloadLogsViewer({ kind, namespace, name, autoStream = true, s
       forceDark={theme === 'dark' ? true : undefined}
       defaultDark={false}
       autoStream={autoStream}
+      emptySourceAction={<StoredLogsAction />}
     />
   )
 }

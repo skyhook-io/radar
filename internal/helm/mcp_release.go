@@ -7,7 +7,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
@@ -75,7 +75,7 @@ func mcpUpgradeResult(conn *k8s.Connection, before, after *release.Release, dryR
 	if err != nil {
 		return nil, fmt.Errorf("summarize preview values: %w", err)
 	}
-	out.ValuesDiff = aicontext.RedactSecrets(out.ValuesDiff)
+	out.ValuesDiff = redaction.RedactSecrets(out.ValuesDiff)
 	left, leftErrors := parseManifestResourceObjects(conn, before.Manifest, before.Namespace)
 	right, rightErrors := parseManifestResourceObjects(conn, after.Manifest, after.Namespace)
 	// Helm matches live resources without API version: changing the served

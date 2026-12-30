@@ -9,6 +9,7 @@ const cluster = { metadata: { name: 'orders', namespace: 'radar-cnpg-prod' }, sp
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
 it('pairs a namespace-qualified port-forward with matching loopback templates and copies each', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const writeText = vi.fn().mockResolvedValue(undefined)
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
   const host = document.createElement('div'); const root = createRoot(host)
@@ -36,6 +37,22 @@ it('pairs a namespace-qualified port-forward with matching loopback templates an
     ['connection string', 'postgresql://app:<password>@orders-rw.radar-cnpg-prod.svc:5432/appdb'],
   ])
   act(() => root.unmount())
+  expect(vi.getTimerCount()).toBe(0)
+  vi.useRealTimers()
+})
+
+it('arms no Copied timer when the copy finishes after the section unmounts', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  let finish!: () => void
+  const writeText = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  const host = document.createElement('div'); const root = createRoot(host)
+  act(() => root.render(<CNPGConnectSection cluster={cluster} />))
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="Copy password command"]')!.click())
+  act(() => root.unmount())
+  await act(async () => finish())
+  expect(vi.getTimerCount()).toBe(0)
+  vi.useRealTimers()
 })
 
 it('uses one three-column grid with every explanation under its own host', () => {

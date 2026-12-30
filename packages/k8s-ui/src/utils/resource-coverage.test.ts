@@ -112,6 +112,8 @@ describe('empty lists and counts', () => {
  it('names a small excluded namespace set with its kind', () => {
   const coverage: ResourceReadCoverage = { status: 'partial', scope: { type: 'all_namespaces' }, read: { type: 'namespaces', namespaces: { count: 1, names: ['read-a'] } }, gaps: [{ code: 'user_forbidden', namespaces: { count: 1, names: ['read-b'] } }] }
   expect(resourceCoverageNotice(coverage, 'Secrets')).toBe('Partial results. Radar read read-a; your permissions exclude Secrets in read-b.')
+  expect(resourceCoverageNotice({ ...coverage, gaps: [{ ...coverage.gaps[0], code: 'radar_namespace_protected' }] }, 'Secrets'))
+    .toContain('Radar protects its own namespace and hides Secrets in read-b')
   coverage.gaps[0].namespaces = { count: 3, names: ['b', 'c', 'd'] }
   expect(resourceCoverageNotice(coverage, 'Secrets')).toContain('Secrets in b, c, d.')
   coverage.gaps[0].namespaces = { count: 4, names: ['b', 'c', 'd', 'e'] }

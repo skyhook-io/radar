@@ -20,6 +20,14 @@ afterEach(async () => {
 })
 
 describe('Deletion preview states', () => {
+  it.each(['Profile', 'ClusterProfile'])('warns about dry run deletion only on Sveltos %s', async kind => {
+    for (const syncMode of ['DryRun', 'Continuous']) {
+      const resourceData = { apiVersion: 'config.projectsveltos.io/v1beta1', kind, spec: { syncMode } }
+      await act(async () => root.render(<ForceDeleteConfirmDialog {...base} resourceKind={kind} resourceData={resourceData} />))
+      expect(document.body.textContent?.includes('This profile is in dry run')).toBe(syncMode === 'DryRun')
+    }
+  })
+
   it('takes the host’s action name and consequence line, and can leave out Force delete', async () => {
     await act(async () => root.render(<ForceDeleteConfirmDialog {...base} resourceKind="Backup" actionLabel="Delete object" details="Deletes the Backup object. Nothing of it is in storage." allowForce={false} />))
     const text = document.body.textContent ?? ''
@@ -33,6 +41,13 @@ describe('Deletion preview states', () => {
     const text = document.body.textContent ?? ''
     expect(text).toContain('Nothing of this backup is in storage')
     expect(text.indexOf('Nothing of this backup')).toBeLessThan(text.indexOf('Force delete'))
+  })
+  it('warns about the disk before it deletes a VolumeAttachment', async () => {
+    const resourceData = { apiVersion: 'storage.k8s.io/v1', kind: 'VolumeAttachment', metadata: { name: 'csi-1' }, spec: { nodeName: 'node-1', source: { persistentVolumeName: 'pv-1' } }, status: { attached: true } }
+    await act(async () => root.render(<ForceDeleteConfirmDialog {...base} resourceKind="VolumeAttachment" resourceName="csi-1" namespaceName="" resourceData={resourceData} />))
+    expect(document.body.textContent).toContain('This can detach the disk from its node')
+    await act(async () => document.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
+    expect(document.body.textContent).toContain('The disk can stay attached')
   })
   it('states the namespace-wide deletion consequence without relying on topology', async () => {
     await act(async () => root.render(<ForceDeleteConfirmDialog {...base} resourceKind="Namespace" resourceName="demo" namespaceName="" cascadeRootResolved={false} />))
@@ -99,7 +114,7 @@ describe('Deletion preview states', () => {
   expect(document.body.textContent).not.toContain('Garbage collection is expected')
   await act(async () => (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
   expect(document.body.textContent).not.toContain('dependents are orphaned')
-  expect(document.body.textContent).toContain('Force delete removes the orphan finalizer')
+  expect(document.body.textContent).toContain('Force delete overrides the orphan policy')
   expect(document.body.textContent).toContain('Garbage collection is expected')
  })
 

@@ -4,6 +4,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/skyhook-io/radar/pkg/subject"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // GitOps coverage check IDs. Two IDs (not one) so an operator can toggle the
@@ -28,6 +29,7 @@ var gitopsCoverageCheckIDs = []string{checkGitOpsUnmanaged, checkGitOpsHelmOnly}
 // Management is classified with subject.ResolveOverlay (the same tier ladder the
 // topology/overlay surfaces use) rather than hand-rolled label matching:
 //   - tiers 1-4 (Flux / Argo) → GitOps-managed → no finding
+//   - applied by a Sveltos profile (its owner annotations) → no finding
 //   - tier 5 (native Helm, meta.helm.sh/release-name) → helm-only finding
 //   - tiers 6-9 (generic app labels) or no overlay → unmanaged finding
 //
@@ -52,6 +54,8 @@ func checkGitOpsCoverage(tr *evalTracker, input *CheckInput) []Finding {
 		switch {
 		case overlay != nil && overlay.Winner.Tier <= subject.TierArgoInstance:
 			return // GitOps-managed (Flux / Argo) — the good case, no finding.
+		case sveltos.OwnerFromAnnotations(obj.GetAnnotations()).Profile.Name != "":
+			return
 		case overlay != nil && overlay.Winner.Tier == subject.TierInstance && argoAppTracksByLabel(input, obj):
 			// Argo label-tracking mode: app.kubernetes.io/instance naming a real
 			// Application IS Argo management, not a generic app label.

@@ -26,6 +26,7 @@ import (
 	mcppkg "github.com/skyhook-io/radar/internal/mcp"
 	internalopencost "github.com/skyhook-io/radar/internal/opencost"
 	"github.com/skyhook-io/radar/internal/openobserve"
+	"github.com/skyhook-io/radar/internal/podlogs"
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/settings"
@@ -68,6 +69,7 @@ type AppConfig struct {
 	RemoteCluster               bool // --remote-cluster: Kubeconfig names a cluster this pod is not part of
 	DisableHelmWrite            bool
 	DisableExec                 bool
+	ShowSecretsInLogs           bool
 	DisableSelfUpgrade          bool
 	SecretAccess                k8s.SecretAccess
 	DisableAutoPortForward      bool
@@ -137,6 +139,7 @@ func SetGlobals(cfg AppConfig) {
 	mcppkg.SetHTTPToolsEnabled(cfg.MCPEnabled && cfg.MCPHTTPTools && !cfg.MCPReadOnly && k8s.IsInCluster())
 	k8s.ForceDisableHelmWrite = cfg.DisableHelmWrite
 	k8s.ForceDisableExec = cfg.DisableExec
+	podlogs.ShowSecrets = cfg.ShowSecretsInLogs
 	// In remote cluster mode Radar's own Deployment is not in the cluster it
 	// reads, so an upgrade would patch the wrong cluster.
 	k8s.ForceDisableSelfUpgrade = cfg.DisableSelfUpgrade || cfg.RemoteCluster
@@ -152,7 +155,7 @@ func SetGlobals(cfg AppConfig) {
 	mcppkg.SetAuthEnabled(cfg.AuthConfig.Enabled())
 	portforward.SetAutoDisabled(cfg.DisableAutoPortForward)
 	if cfg.DisableAutoPortForward {
-		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD and Agent Substrate will not open port-forwards")
+		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads will not open port-forwards")
 	}
 	k8s.ForceDisableLocalTerminal = cfg.DisableLocalTerminal
 	k8s.ListPageSize = cfg.ListPageSize
@@ -217,6 +220,9 @@ func validateNamespaceFanout(namespaces []string, ctxNs string, maxCandidates in
 
 // InitializeK8s creates and configures the Kubernetes client.
 func InitializeK8s(cfg AppConfig) error {
+	if cfg.RemoteCluster && (!cfg.CloudTunnelConfigured || cfg.AuthConfig.Mode != "proxy") {
+		return fmt.Errorf("remote cluster access requires a configured Radar Cloud tunnel with Hub authentication")
+	}
 	preferredContext, err := startupContextPreference(cfg)
 	if err != nil {
 		log.Printf("[context] failed to read the remembered Desktop context: %v", err)
@@ -427,9 +433,12 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 			APIKey: cfg.KubecostAPIKey, APIKeyContext: cfg.KubecostAPIKeyContext,
 			ClusterID: cfg.KubecostClusterID, ClusterIDContext: cfg.KubecostClusterIDContext,
 		})
+		if startup.CostError != nil {
+			log.Printf("[opencost] ERROR: cost integration unavailable with invalid environment configuration: %v", startup.CostError)
+		}
 		startup.ArgoCD, startup.ArgoEnv, startup.ArgoError = argocd.EnvironmentConfiguration()
 		if startup.ArgoError != nil {
-			log.Printf("[argocd] ERROR: ignoring the environment Argo CD config: %v", startup.ArgoError)
+			log.Printf("[argocd] ERROR: Argo CD unavailable with invalid environment configuration: %v", startup.ArgoError)
 		}
 		if !startup.ArgoEnv {
 			file := config.Load()
@@ -448,17 +457,12 @@ func persistKubecostContextBindings(cfg AppConfig) AppConfig {
 		return cfg
 	}
 	stored := config.Load()
-	bindAPIKey := strings.TrimSpace(cfg.KubecostURL) == "" && cfg.KubecostAPIKey != "" && strings.TrimSpace(cfg.KubecostAPIKeyContext) == "" &&
-		strings.TrimSpace(stored.KubecostURL) == "" && stored.KubecostAPIKey == cfg.KubecostAPIKey && strings.TrimSpace(stored.KubecostAPIKeyContext) == ""
 	bindClusterID := strings.TrimSpace(cfg.KubecostClusterID) != "" && strings.TrimSpace(cfg.KubecostClusterIDContext) == "" &&
 		stored.KubecostClusterID == cfg.KubecostClusterID && strings.TrimSpace(stored.KubecostClusterIDContext) == ""
-	if !bindAPIKey && !bindClusterID {
+	if !bindClusterID {
 		return cfg
 	}
 	updated, err := config.Update(func(c *config.Config) {
-		if bindAPIKey && strings.TrimSpace(c.KubecostURL) == "" && c.KubecostAPIKey == cfg.KubecostAPIKey && strings.TrimSpace(c.KubecostAPIKeyContext) == "" {
-			c.KubecostAPIKeyContext = contextName
-		}
 		if bindClusterID && c.KubecostClusterID == cfg.KubecostClusterID && strings.TrimSpace(c.KubecostClusterIDContext) == "" {
 			c.KubecostClusterIDContext = contextName
 		}
@@ -466,9 +470,6 @@ func persistKubecostContextBindings(cfg AppConfig) AppConfig {
 	if err != nil {
 		log.Printf("[opencost] Failed to persist Kubecost context binding: %v", err)
 		return cfg
-	}
-	if updated.KubecostAPIKey == cfg.KubecostAPIKey && strings.TrimSpace(updated.KubecostURL) == strings.TrimSpace(cfg.KubecostURL) {
-		cfg.KubecostAPIKeyContext = updated.KubecostAPIKeyContext
 	}
 	if updated.KubecostClusterID == cfg.KubecostClusterID {
 		cfg.KubecostClusterIDContext = updated.KubecostClusterIDContext
@@ -523,6 +524,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 		PrometheusHeadersFromEnv:  cfg.PrometheusHeadersFromEnv,
 		DebugImage:                cfg.DebugImage,
 		ReachabilityImage:         cfg.ReachabilityImage,
+		ShowSecretsInLogs:         cfg.ShowSecretsInLogs,
 		MCP:                       &cfg.MCPEnabled,
 		MCPReadOnly:               &cfg.MCPReadOnly,
 		MCPExecTools:              &cfg.MCPExecTools,

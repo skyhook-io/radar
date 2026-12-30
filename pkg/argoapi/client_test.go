@@ -482,3 +482,85 @@ func TestApplicationAndResourceTreeHealth(t *testing.T) {
 		t.Error("Application without AppName must error")
 	}
 }
+
+func TestConnectionValidateRequiresURLWithToken(t *testing.T) {
+	if err := (Connection{Token: "argo-secret-token"}).Validate(); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("token without URL = %v, want ErrTokenRequiresURL", err)
+	} else if strings.Contains(err.Error(), "argo-secret-token") {
+		t.Fatalf("error echoed token: %v", err)
+	}
+	if err := (Connection{URL: "   ", Token: "argo-secret-token"}).Validate(); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("whitespace URL with token = %v, want ErrTokenRequiresURL", err)
+	}
+	if err := (Connection{}).Validate(); err != nil {
+		t.Fatalf("credential-free discovery should validate: %v", err)
+	}
+	if err := (Connection{URL: "https://argocd.example.com", Token: "argo-secret-token"}).Validate(); err != nil {
+		t.Fatalf("explicit URL with token should validate: %v", err)
+	}
+}
+
+func TestClientRefusesCrossOriginRedirectsAndPreservesSameOriginRedirects(t *testing.T) {
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		_, _ = w.Write([]byte(`{"loggedIn": true}`))
+	}))
+	defer target.Close()
+
+	var sameOriginAuth string
+	var redirectURL string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/session/userinfo":
+			http.Redirect(w, r, redirectURL, http.StatusFound)
+		case "/redirected":
+			sameOriginAuth = r.Header.Get("Authorization")
+			_, _ = w.Write([]byte(`{"loggedIn": true, "username": "alice"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer origin.Close()
+
+	// Cross-origin redirect must be refused and must never forward the token.
+	redirectURL = target.URL + "/api/v1/session/userinfo"
+	customClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
+	}
+	c := New(Options{BaseURL: origin.URL, Token: "bearer-secret", HTTPClient: customClient})
+	if _, err := c.UserInfo(context.Background()); err == nil || !strings.Contains(err.Error(), "cross-origin redirect refused") {
+		t.Fatalf("cross-origin redirect = %v, want refusal", err)
+	} else if strings.Contains(err.Error(), "bearer-secret") {
+		t.Fatalf("redirect error echoed token: %v", err)
+	}
+	if targetHits != 0 {
+		t.Fatalf("cross-origin redirect target received %d request(s), want 0", targetHits)
+	}
+
+	// Same-origin path redirect stays allowed and sends the token.
+	redirectURL = "/redirected"
+	info, err := c.UserInfo(context.Background())
+	if err != nil || !info.LoggedIn || info.Username != "alice" || sameOriginAuth != "Bearer bearer-secret" {
+		t.Fatalf("same-origin redirect: info=%+v auth=%q err=%v", info, sameOriginAuth, err)
+	}
+}
+
+func TestClientKeepsCallerRedirectPolicy(t *testing.T) {
+	caller := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	c := New(Options{BaseURL: "https://argo.example", HTTPClient: caller})
+	if c.hc == caller {
+		t.Fatal("New changed the caller-owned HTTP client")
+	}
+	first, _ := http.NewRequest(http.MethodGet, "https://argo.example/start", nil)
+	next, _ := http.NewRequest(http.MethodGet, "https://argo.example/end", nil)
+	if err := c.hc.CheckRedirect(next, []*http.Request{first}); err != http.ErrUseLastResponse {
+		t.Fatalf("stricter policy lost: %v", err)
+	}
+	other, _ := http.NewRequest(http.MethodGet, "https://other.example/end", nil)
+	if err := caller.CheckRedirect(other, []*http.Request{first}); err != http.ErrUseLastResponse {
+		t.Fatalf("caller policy changed: %v", err)
+	}
+}

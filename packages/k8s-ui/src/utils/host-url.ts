@@ -312,3 +312,80 @@ export function routeHostTarget(hostname: string | undefined | null, route: any,
   if (!servesRoot && literals.length === 0 && (route?.spec?.rules ?? []).length > 0) return { kind: 'hostname', hostname: host }
   return { kind: 'url', url: `${origin}${choosePath(literals, servesRoot)}` }
 }
+
+/** The hostname a request must carry to match both a listener and a route
+ * hostname ('' for any), or null when they don't intersect. A wildcard on one
+ * side narrows to the other side's more specific name. */
+function intersectHostnames(listenerHost: string | undefined, routeHost: string): string | null {
+  const l = normalizeHost(listenerHost)
+  const r = normalizeHost(routeHost)
+  if (!l) return r
+  if (!r || l === r) return l
+  if (listenerHostSpecificity(l, r) >= 0) return r
+  if (listenerHostSpecificity(r, l) >= 0) return l
+  return null
+}
+
+/**
+ * The hostnames an HTTPRoute is served on: each route hostname (or, when it
+ * names none, the listener's) intersected with the hostname of every listener
+ * the route attaches to, as the Gateway API defines it. `anyHost` when some
+ * listener and the route both leave the hostname open. Listeners that rejected
+ * the route, that failed, or whose allowedRoutes exclude it are skipped.
+ * A request goes to the most specific listener on its port, so a name a more
+ * specific listener takes is left out, or listed in `except` when it sits
+ * inside a served wildcard. `uncertain` holds names served only through a
+ * namespace selector Radar can't evaluate ('' for any hostname).
+ * Undefined until every parent Gateway is read.
+ */
+export function routeServedHostnames(route: any, gateways: GatewayLookup[] | undefined): { hosts: string[]; anyHost: boolean; except: string[]; uncertain: string[] } | undefined {
+  if (!gateways) return undefined
+  const routeNamespace = route?.metadata?.namespace ?? ''
+  const routeHosts: string[] = route?.spec?.hostnames?.length ? route.spec.hostnames : ['']
+  const lookups = new Map(gateways.map(g => [`${g.namespace}/${g.name}`, g]))
+  const hosts = new Set<string>()
+  // Each served name with the names a narrower listener takes from it there.
+  const covering: Array<{ host: string; except: string[] }> = []
+  const uncertain = new Set<string>()
+  let anyHost = false
+  for (const ref of routeParentRefs(route)) {
+    const namespace = ref.namespace ?? routeNamespace
+    const gateway = lookups.get(`${namespace}/${ref.name}`)?.gateway
+    if (!gateway) return undefined
+    const rejected = routeRejections(route, namespace, ref.name!, routeNamespace)
+    if (rejected.all) continue
+    const serving = (gateway.spec?.listeners ?? []).filter(l => (l.protocol === 'HTTP' || l.protocol === 'HTTPS') && !listenerFailed(gateway, l.name))
+    for (const l of serving) {
+      if (ref.sectionName && l.name !== ref.sectionName) continue
+      if (ref.port !== undefined && Number(l.port) !== Number(ref.port)) continue
+      if ((l.name && rejected.sections.has(l.name)) || rejected.ports.has(Number(l.port))) continue
+      const admission = listenerAdmitsRoute(l, namespace, routeNamespace)
+      if (admission === 'no') continue
+      const lh = normalizeHost(l.hostname)
+      // Same-port listeners with a narrower hostname than this one.
+      const narrower = serving.filter(o => o !== l && Number(o.port) === Number(l.port) && normalizeHost(o.hostname) && normalizeHost(o.hostname) !== lh && intersectHostnames(lh, normalizeHost(o.hostname)) === normalizeHost(o.hostname)).map(o => normalizeHost(o.hostname))
+      for (const h of routeHosts) {
+        const served = intersectHostnames(l.hostname, h)
+        if (served === null) continue
+        if (served && !served.startsWith('*.')) {
+          if (narrower.some(o => listenerHostSpecificity(o, served) > listenerHostSpecificity(lh, served))) continue
+        } else if (narrower.includes(served)) {
+          continue
+        }
+        if (admission === 'maybe') {
+          uncertain.add(served)
+          continue
+        }
+        if (served === '') anyHost = true
+        else hosts.add(served)
+        const shadowed = !served || served.startsWith('*.') ? narrower.filter(o => intersectHostnames(served, o) === o) : []
+        covering.push({ host: served, except: shadowed })
+      }
+    }
+  }
+  // A name is excepted only when no other listener or parent serves it to the route.
+  const except = new Set(covering.flatMap(c => c.except).filter(e => !covering.some(c => !c.except.includes(e) && intersectHostnames(c.host, e) === e)))
+  for (const h of hosts) uncertain.delete(h)
+  if (anyHost) uncertain.delete('')
+  return { hosts: [...hosts].sort(), anyHost, except: [...except].sort(), uncertain: [...uncertain].sort() }
+}

@@ -25,7 +25,7 @@ import { ForceDeleteConfirmDialog, type CascadeDependent, type CascadeDetail } f
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { AlertBanner } from '../ui/drawer-components'
 import { DialogPortal } from '../ui/DialogPortal'
-import type { AccessReason, CeilingNeed, DeleteAccess, ImpersonationCapability, SelectedResource, WorkloadRevision } from '../../types'
+import type { AccessReason, CeilingNeed, DeleteAccess, GitOpsSyncWindowSummary, ImpersonationCapability, SelectedResource, WorkloadRevision } from '../../types'
 import { accessReasonCopy, deniedAccessCopy, isRadarAccessReason, radarCapabilityCopy } from '../../utils/access-reason'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { displayKindName } from '../ui/drawer-components'
@@ -118,6 +118,8 @@ interface ResourceActionsBarProps {
   renderPodDebug?: (pod: any) => React.ReactNode
   podEvictAction?: React.ReactNode
   kueueWorkloadAction?: React.ReactNode
+  /** An integration's own actions on this object, after the regular ones. */
+  integrationActions?: React.ReactNode
 
   // Port forward render prop (injected by platform)
   renderPortForward?: (props: { type: 'pod' | 'service'; namespace: string; name: string; className?: string }) => React.ReactNode
@@ -220,7 +222,12 @@ interface ResourceActionsBarProps {
   // the options dialog. Without it Sync syncs at once with the Application's
   // own options. pinsComparedRevision: the Radar pins an omitted revision
   // (argoSyncInheritance).
-  argoSyncDialog?: { pinsComparedRevision: boolean }
+  argoSyncDialog?: {
+    pinsComparedRevision: boolean
+    syncWindow?: GitOpsSyncWindowSummary | null
+    syncWindowState?: 'loading' | 'unknown' | 'ready'
+    onOpenChange?: (open: boolean) => void
+  }
   onArgoRefresh?: (params: { namespace: string; name: string; hard: boolean }) => void
   isArgoRefreshing?: boolean
   onArgoSuspend?: (params: { namespace: string; name: string }) => void
@@ -291,7 +298,7 @@ export function ResourceActionsBar({
   onUncordonNode, isUncordoningNode,
   onDrainNode, isDrainingNode,
   onPlanDrain, onPlanDrainReset, drainPlan, isPlanningDrain, drainPlanError, drainPlanUpgrade,
-  renderPodDebug, podDebugAction, podEvictAction, kueueWorkloadAction,
+  renderPodDebug, podDebugAction, podEvictAction, kueueWorkloadAction, integrationActions,
 }: ResourceActionsBarProps) {
   const kind = resource.kind.toLowerCase()
   const isFluxAction = FLUX_ACTION_KINDS.has(kind) && getGitOpsTool(kind, apiVersionToGroup(data?.apiVersion)) === 'flux'
@@ -476,6 +483,7 @@ export function ResourceActionsBar({
     )
   }
 
+  const nodeLifecycle = kind === 'nodes' && isCoreNode(data) ? getNodeLifecycle(data) : undefined
   const isRunning = kind === 'pods' ? data?.status?.phase === 'Running' : true
   const containers = data?.spec?.containers?.map((c: any) => c.name) || []
   const logContainers = getLogContainerNames(data)
@@ -612,7 +620,7 @@ export function ResourceActionsBar({
             </button>
           )}
 
-          {canNodeWrite && !getNodeLifecycle(data).removing && (
+          {canNodeWrite && (!nodeLifecycle?.removing || nodeLifecycle.pending) && (
             <>
               {data?.spec?.unschedulable ? (
                 onUncordonNode && (
@@ -992,6 +1000,8 @@ export function ResourceActionsBar({
           Logs
         </button>
       )}
+
+      {integrationActions}
 
       </div>
       <div className="ml-auto flex flex-wrap items-center gap-1.5" data-action-group="utility">
@@ -1376,7 +1386,12 @@ function ArgoActions({ disabledReasons, resource, data, onSync, isSyncing, syncD
   disabledReasons?: Record<string, string | undefined>
   resource: SelectedResource; data: any
   onSync?: (params: ArgoSyncRequest) => void | Promise<unknown>; isSyncing?: boolean
-  syncDialog?: { pinsComparedRevision: boolean }
+  syncDialog?: {
+    pinsComparedRevision: boolean
+    syncWindow?: GitOpsSyncWindowSummary | null
+    syncWindowState?: 'loading' | 'unknown' | 'ready'
+    onOpenChange?: (open: boolean) => void
+  }
   onRefresh?: (params: { namespace: string; name: string; hard: boolean }) => void; isRefreshing?: boolean
   onSuspend?: (params: { namespace: string; name: string }) => void; isSuspending?: boolean
   onResume?: (params: { namespace: string; name: string }) => void; isResuming?: boolean
@@ -1396,11 +1411,20 @@ function ArgoActions({ disabledReasons, resource, data, onSync, isSyncing, syncD
   const [syncSelection, setSyncSelection] = useState<{ appKey: string } | null>(null)
   if (syncSelection && syncSelection.appKey !== appKey) setSyncSelection(null)
   const dialog = syncSelection?.appKey === appKey ? syncSelection : null
+  const syncDialogOpen = dialog !== null
   const activeSyncDialog = useRef<typeof dialog>(null)
   useLayoutEffect(() => {
     activeSyncDialog.current = dialog
     return () => { activeSyncDialog.current = null }
   }, [dialog])
+  const onSyncDialogOpenChangeRef = useRef(syncDialog?.onOpenChange)
+  onSyncDialogOpenChangeRef.current = syncDialog?.onOpenChange
+  useEffect(() => {
+    onSyncDialogOpenChangeRef.current?.(syncDialogOpen)
+    return () => {
+      if (syncDialogOpen) onSyncDialogOpenChangeRef.current?.(false)
+    }
+  }, [syncDialogOpen])
   const [syncError, setSyncError] = useState<(Error & { rawDetail?: string }) | null>(null)
   const operationRunning = isArgoOperationInProgress(data)
   const applicationSyncOptions = argoApplicationSyncOptions(data)
@@ -1448,6 +1472,8 @@ function ArgoActions({ disabledReasons, resource, data, onSync, isSyncing, syncD
           operationInProgress={operationRunning}
           syncError={syncError?.message}
           syncRawError={syncError?.rawDetail}
+          syncWindow={syncDialog.syncWindow}
+          syncWindowState={syncDialog.syncWindowState}
           disabledReason={disabledReasons?.sync}
           onCancel={() => setSyncSelection(null)}
           onConfirm={(opts) => {

@@ -179,3 +179,34 @@ func TestAgentStatusClientRejectsRedirects(t *testing.T) {
 		t.Fatalf("Get error = %v", err)
 	}
 }
+
+func TestAgentStatusClientKeepsTheHubPath(t *testing.T) {
+	c, err := NewAgentStatusClient("wss://example.com/hub/agent")
+	if err != nil {
+		t.Fatalf("NewAgentStatusClient: %v", err)
+	}
+	var called []string
+	c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		called = append(called, r.URL.String())
+		body := `{"cluster_id":"clus_123","status":"connected"}`
+		if strings.HasSuffix(r.URL.Path, "/api/config") {
+			body = `{"frontend_url":"https://example.com/hub"}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+
+	if _, err := c.Get(context.Background(), "rhc_secret"); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	frontend, err := c.GetFrontendURL(context.Background())
+	if err != nil {
+		t.Fatalf("GetFrontendURL: %v", err)
+	}
+	if frontend != "https://example.com/hub" {
+		t.Errorf("frontend URL = %q, want the Hub's address with its path", frontend)
+	}
+	want := []string{"https://example.com/hub/api/agent/status", "https://example.com/hub/api/config"}
+	if strings.Join(called, " ") != strings.Join(want, " ") {
+		t.Errorf("called %v, want %v", called, want)
+	}
+}

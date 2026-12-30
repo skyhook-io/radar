@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
   CapacityActivityEpisode,
@@ -1696,7 +1696,7 @@ describe("Capacity scale-down observations", () => {
 });
 
 describe("CapacityView pool detail", () => {
-  it("renders the capacity ledger with headers and a certainty legend", () => {
+  it("renders the capacity ledger with headers and a collapsed computation disclosure", () => {
     const html = renderCapacity("/capacity/pools/default", (client) =>
       client.setQueryData(
         ["capacity", "pool", "default"],
@@ -1709,6 +1709,8 @@ describe("CapacityView pool detail", () => {
     expect(html).toContain("Unallocated");
     expect(html).toContain("CPU");
     expect(html).toContain("Memory");
+    expect(html).toContain("How these numbers are computed");
+    expect(html).toContain('aria-expanded="false"');
     expect(html).toContain("Certainty glyphs:");
   });
 
@@ -1889,14 +1891,15 @@ describe("CapacityView pool detail", () => {
         }),
       ),
     );
-    expect(html).toContain("No nodes exist in this pool right now");
+    expect(html).toContain("No nodes currently exist in this pool.");
+    expect(html).not.toContain("true zeros");
     const populated = renderCapacity("/capacity/pools/default", (client) =>
       client.setQueryData(
         ["capacity", "pool", "default"],
         poolDetailResponse(cleanPoolDetail),
       ),
     );
-    expect(populated).not.toContain("No nodes exist in this pool right now");
+    expect(populated).not.toContain("No nodes currently exist in this pool.");
   });
 
   it("renders structured issue diagnosis in pool posture", () => {
@@ -2082,7 +2085,7 @@ describe("CapacityView pool detail", () => {
 });
 
 describe("CapacityView demand", () => {
-  it("never mixes the global denominator into an owner-scoped header", () => {
+  it("never mixes the global denominator into an owner-scoped header and renders an inline scope chip", () => {
     const html = renderCapacity(
       "/capacity/demand?owner=payments%2FDeployment%2Fcheckout",
       (client) =>
@@ -2102,9 +2105,10 @@ describe("CapacityView demand", () => {
     );
     expect(html).toContain("for this workload");
     expect(html).not.toContain("showing");
-    expect(html).toContain(
-      "the state counts below describe all observed demand",
-    );
+    expect(html).toContain('aria-label="Active scope filters"');
+    expect(html).toContain("Workload: Deployment checkout");
+    expect(html).toContain("State counts above describe all observed demand.");
+    expect(html).not.toContain("Show all demand");
   });
 
   it("headlines the dominant reason when every pool rules the group out", () => {
@@ -2172,6 +2176,102 @@ describe("CapacityView demand", () => {
       ),
     );
     expect(mixed).not.toContain("No pool can take this group");
+
+    const singlePoolScoped = renderCapacity("/capacity/demand?pool=spot", (client) =>
+      client.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, "spot", undefined, undefined],
+        demandResponse({
+          items: [
+            {
+              ...blockedGroup,
+              state: "awaiting_capacity",
+              poolEvaluationCounts: { declaredCompatible: 0, incompatible: 1, unknown: 0 },
+              poolEvaluations: [blockedGroup.poolEvaluations[1]],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(singlePoolScoped).toContain("spot cannot take this group");
+    expect(singlePoolScoped).not.toContain("No pool can take this group");
+
+    // Stale/mismatched pool evaluation must never be attributed to the selected pool.
+    const mismatchedPool = renderCapacity("/capacity/demand?pool=gpu", (client) =>
+      client.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, "gpu", undefined, undefined],
+        demandResponse({
+          items: [
+            {
+              ...blockedGroup,
+              state: "awaiting_capacity",
+              poolEvaluationCounts: { declaredCompatible: 0, incompatible: 1, unknown: 0 },
+              poolEvaluations: [blockedGroup.poolEvaluations[1]],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(mismatchedPool).not.toContain("gpu cannot take this group");
+    expect(mismatchedPool).not.toContain("No pool can take this group");
+
+    // Switching pools while the next pool's fetch is in flight (placeholderData)
+    // must not attribute the previous pool's failure verdict to the new pool.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(
+      ["capacity", "demand", 25, undefined, undefined, "spot", undefined, undefined],
+      demandResponse({
+        items: [
+          {
+            ...blockedGroup,
+            state: "awaiting_capacity",
+            poolEvaluationCounts: { declaredCompatible: 0, incompatible: 1, unknown: 0 },
+            poolEvaluations: [blockedGroup.poolEvaluations[1]],
+          },
+        ],
+      }),
+    );
+    queryClient.setQueryData(
+      ["capacity", "pools", 100, undefined],
+      poolListResponse(["spot", "gpu"]),
+    );
+    queryClient.setQueryDefaults(
+      ["capacity", "demand", 25, undefined, undefined, "gpu", undefined, undefined],
+      { queryFn: () => new Promise(() => {}) },
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      act(() => {
+        root.render(
+          <MemoryRouter initialEntries={["/capacity/demand?pool=spot"]}>
+            <QueryClientProvider client={queryClient}>
+              <CapacityView onOpenResource={() => {}} />
+            </QueryClientProvider>
+          </MemoryRouter>,
+        );
+      });
+      expect(container.textContent).toContain("spot cannot take this group");
+      const select = container.querySelector("select");
+      expect(select).not.toBeNull();
+      act(() => {
+        const valueSetter = Object.getOwnPropertyDescriptor(
+          HTMLSelectElement.prototype,
+          "value",
+        )?.set;
+        valueSetter?.call(select, "gpu");
+        select!.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(container.textContent).not.toContain("gpu cannot take this group");
+      expect(container.textContent).not.toContain("No pool can take this group");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("celebrates the unfiltered empty state instead of blaming inactive filters", () => {
@@ -2181,8 +2281,8 @@ describe("CapacityView demand", () => {
         demandResponse({ items: [] }),
       ),
     );
-    expect(html).toContain("Nothing is pending");
-    expect(html).toContain("Every pod the scheduler knows about is placed");
+    expect(html).toContain("No pending capacity demand");
+    expect(html).toContain("No unscheduled pods matching this view were found.");
     expect(html).not.toContain("match these filters");
   });
 
@@ -2200,7 +2300,7 @@ describe("CapacityView demand", () => {
       ),
     );
     expect(html).toContain("No pending demand observed");
-    expect(html).not.toContain("Every pod the scheduler knows about is placed");
+    expect(html).not.toContain("No unscheduled pods matching this view were found.");
   });
 
   it("names the state when a state filter empties the list, and success copy under pool-only", () => {
@@ -2219,11 +2319,11 @@ describe("CapacityView demand", () => {
         demandResponse({ items: [] }),
       ),
     );
-    expect(poolOnly).toContain("Nothing is pending");
+    expect(poolOnly).toContain("No pending capacity demand");
     expect(poolOnly).not.toContain("match these filters");
   });
 
-  it("lands the pod-drawer bridge on the pod's workload, filtered and labeled", () => {
+  it("lands the pod-drawer bridge on the pod's workload, filtered with an inline dismissible chip", () => {
     const html = renderCapacity("/capacity/demand?pod=payments%2Fcheckout-abc12", (client) =>
       client.setQueryData(
         [
@@ -2240,13 +2340,14 @@ describe("CapacityView demand", () => {
       ),
     );
     expect(html).toContain("pod checkout-abc12&#x27;s workload");
-    expect(html).toContain("Show all demand");
+    expect(html).toContain('aria-label="Active scope filters"');
+    expect(html).toContain("Remove pod checkout-abc12&#x27;s workload filter");
     expect(html).toContain("for this workload");
     expect(html).not.toContain("showing");
   });
 
-  it("reports a true zero when the bridged pod has no pending demand", () => {
-    const html = renderCapacity("/capacity/demand?pod=payments%2Fcheckout-abc12", (client) =>
+  it("reports plain empty copy for bridged pod, owner+state, and partial-coverage scopes", () => {
+    const podEmpty = renderCapacity("/capacity/demand?pod=payments%2Fcheckout-abc12", (client) =>
       client.setQueryData(
         [
           "capacity",
@@ -2261,8 +2362,276 @@ describe("CapacityView demand", () => {
         { ...demandResponse(), items: [] },
       ),
     );
-    expect(html).toContain("No pending demand for pod checkout-abc12&#x27;s workload");
-    expect(html).toContain("true zero");
+    expect(podEmpty).toContain("No matching demand found for this pod link");
+    expect(podEmpty).toContain(
+      "The pod may have been scheduled, replaced, or removed. Its workload may still have other pending pods.",
+    );
+    expect(podEmpty).toContain("Show all demand");
+    expect(podEmpty).not.toContain("Clear state filter");
+    expect(podEmpty).not.toContain("true zero");
+    expect(podEmpty).not.toContain("paging artifact");
+
+    const podAndState = renderCapacity(
+      "/capacity/demand?pod=payments%2Fcheckout-abc12&state=blocked",
+      (client) =>
+        client.setQueryData(
+          [
+            "capacity",
+            "demand",
+            25,
+            undefined,
+            "blocked",
+            undefined,
+            undefined,
+            "payments/checkout-abc12",
+          ],
+          { ...demandResponse(), items: [] },
+        ),
+    );
+    expect(podAndState).toContain("No blocked demand found for this pod link");
+    expect(podAndState).toContain(
+      "It may be pending in another state, or the pod may have been scheduled, replaced, or removed. Its workload may still have other pending pods.",
+    );
+    expect(podAndState).toContain("Clear state filter");
+    expect(podAndState).toContain("Show all demand");
+
+    // Verify "Show all demand" clears both pod and state params, while "Clear state filter" clears only state.
+    const runPodEmptyAction = (buttonLabel: string) => {
+      let currentSearch = "";
+      function LocationProbe() {
+        currentSearch = useLocation().search;
+        return null;
+      }
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+      });
+      const empty = { ...demandResponse(), items: [] };
+      queryClient.setQueryData(
+        ["capacity", "demand", 25, undefined, "blocked", undefined, undefined, "payments/checkout-abc12"],
+        empty,
+      );
+      queryClient.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, undefined, undefined, "payments/checkout-abc12"],
+        empty,
+      );
+      queryClient.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, undefined, undefined, undefined],
+        empty,
+      );
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      try {
+        act(() => {
+          root.render(
+            <MemoryRouter initialEntries={["/capacity/demand?pod=payments%2Fcheckout-abc12&state=blocked"]}>
+              <QueryClientProvider client={queryClient}>
+                <LocationProbe />
+                <CapacityView onOpenResource={() => {}} />
+              </QueryClientProvider>
+            </MemoryRouter>,
+          );
+        });
+        const button = Array.from(container.querySelectorAll("button")).find(
+          (btn) => btn.textContent?.trim() === buttonLabel,
+        );
+        expect(button).toBeDefined();
+        act(() => {
+          button?.click();
+        });
+        return currentSearch;
+      } finally {
+        act(() => root.unmount());
+        container.remove();
+        vi.unstubAllGlobals();
+      }
+    };
+    expect(runPodEmptyAction("Show all demand")).toBe("");
+    expect(runPodEmptyAction("Clear state filter")).toBe("?pod=payments%2Fcheckout-abc12");
+
+    const ownerAndState = renderCapacity(
+      "/capacity/demand?owner=payments%2FDeployment%2Fcheckout&state=blocked",
+      (client) =>
+        client.setQueryData(
+          [
+            "capacity",
+            "demand",
+            25,
+            undefined,
+            "blocked",
+            undefined,
+            "payments/Deployment/checkout",
+            undefined,
+          ],
+          { ...demandResponse(), items: [] },
+        ),
+    );
+    expect(ownerAndState).toContain(
+      "No blocked demand for Deployment checkout. It may be pending in another state.",
+    );
+    expect(ownerAndState).toContain("Clear state filter");
+    expect(ownerAndState).not.toContain("may have scheduled");
+
+    const ownerStatePartial = renderCapacity(
+      "/capacity/demand?owner=payments%2FDeployment%2Fcheckout&state=blocked",
+      (client) =>
+        client.setQueryData(
+          [
+            "capacity",
+            "demand",
+            25,
+            undefined,
+            "blocked",
+            undefined,
+            "payments/Deployment/checkout",
+            undefined,
+          ],
+          demandResponse({
+            items: [],
+            coverage: {
+              ...meta.coverage,
+              pods: sourceCoverage("available", undefined, "all_authorized_namespaces"),
+            },
+          }),
+        ),
+    );
+    expect(ownerStatePartial).toContain(
+      "No blocked demand observed for Deployment checkout in the namespaces you can read.",
+    );
+    expect(ownerStatePartial).toContain("Clear state filter");
+    expect(ownerStatePartial).not.toContain(
+      "No blocked demand for Deployment checkout.",
+    );
+
+    const ownerPartial = renderCapacity(
+      "/capacity/demand?owner=payments%2FDeployment%2Fcheckout",
+      (client) =>
+        client.setQueryData(
+          [
+            "capacity",
+            "demand",
+            25,
+            undefined,
+            undefined,
+            undefined,
+            "payments/Deployment/checkout",
+            undefined,
+          ],
+          demandResponse({
+            items: [],
+            coverage: {
+              ...meta.coverage,
+              pods: sourceCoverage("available", undefined, "all_authorized_namespaces"),
+            },
+          }),
+        ),
+    );
+    expect(ownerPartial).toContain(
+      "No pending demand observed for Deployment checkout in the namespaces you can read.",
+    );
+    expect(ownerPartial).not.toContain("may have scheduled");
+
+    const ownerFull = renderCapacity(
+      "/capacity/demand?owner=payments%2FDeployment%2Fcheckout",
+      (client) =>
+        client.setQueryData(
+          [
+            "capacity",
+            "demand",
+            25,
+            undefined,
+            undefined,
+            undefined,
+            "payments/Deployment/checkout",
+            undefined,
+          ],
+          demandResponse({ items: [] }),
+        ),
+    );
+    expect(ownerFull).toContain(
+      "Its pods may have scheduled or been removed since this link was created.",
+    );
+  });
+
+  it("lazily mounts pool evaluations and humanizes predicate keys and confidence labels when expanded", () => {
+    const evaluatedGroup = {
+      ...demandGroup,
+      poolEvaluations: [
+        {
+          pool: { kind: "NodePool", name: "general" },
+          result: "incompatible" as const,
+          evidence: [
+            {
+              predicate: "permanentTaint",
+              sourcePath: "spec.template.spec.taints",
+              observedValues: ["gpu=true:NoSchedule"],
+              expectedValues: ["matching toleration"],
+              confidence: "high" as const,
+              explanation: "The Pod does not tolerate a permanent NodePool taint.",
+            },
+          ],
+          evidenceMeta: boundedMeta(1),
+          unknownPredicates: [
+            "nodePool.limits.cpu.capacityShape",
+            "providerOfferings.topology.kubernetes.io/zone",
+            "nodeSelector.operator.custom/key",
+            "instanceShape.cpu.memory.nvidia.com/gpu.pods",
+            "interPodAffinity",
+            "staticCapacity",
+          ],
+          unknownPredicatesMeta: boundedMeta(6),
+        },
+      ],
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(
+      ["capacity", "demand", 25, undefined, undefined, undefined, undefined, undefined],
+      demandResponse({ items: [evaluatedGroup] }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      act(() => {
+        root.render(
+          <MemoryRouter initialEntries={["/capacity/demand"]}>
+            <QueryClientProvider client={queryClient}>
+              <CapacityView onOpenResource={() => {}} />
+            </QueryClientProvider>
+          </MemoryRouter>,
+        );
+      });
+      // Collapsed PoolEvaluationCard is mounted lazily: no predicate table yet.
+      expect(container.querySelector("table")).toBeNull();
+      const poolToggle = Array.from(container.querySelectorAll("button")).find(
+        (btn) => btn.textContent?.includes("general") && btn.textContent?.includes("7 predicates"),
+      );
+      expect(poolToggle).toBeDefined();
+      act(() => {
+        poolToggle?.click();
+      });
+      const html = container.innerHTML;
+      expect(html).toContain('tabindex="0"');
+      expect(html).toContain("Permanent taint");
+      expect(html).toContain(">High<");
+      expect(html).toContain("NodePool CPU limit (capacity shape)");
+      expect(html).toContain("Provider offerings (topology.kubernetes.io/zone)");
+      expect(html).toContain("Node selector operator (custom/key)");
+      expect(html).toContain(">No observed node shape fits<");
+      expect(html).not.toContain("nvidia.com/gpu.pods");
+      expect(html).toContain("Inter-pod affinity");
+      expect(html).toContain("Static capacity");
+      expect(html).not.toContain(">nodePool.limits.cpu.capacityShape<");
+      expect(html).not.toContain(">high<");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("groups pending pods by scheduling signature with pool evaluations", () => {
@@ -2383,7 +2752,10 @@ describe("CapacityView demand", () => {
     expect(html).toContain("Evaluate against");
     expect(html).toContain("All NodePools");
     expect(html).toContain('<option value="spot" selected="">spot</option>');
-    expect(html).toContain("Evaluated against NodePool");
+    expect(html).toContain("NodePool: spot");
+    expect(html).toContain('aria-label="Remove NodePool: spot filter"');
+    expect(html).toContain("State counts reflect all NodePools.");
+    expect(html).not.toContain("Evaluate against all NodePools");
   });
 
   it("keeps paginated NodePool discovery available beyond the first 100 pools", () => {
@@ -2702,6 +3074,80 @@ describe("CapacityView activity", () => {
     );
     expect(html).toContain("All · 3");
     expect(html).not.toContain("All · ≥3");
+  });
+
+  it("humanizes activity cursor gaps and primary reason codes", () => {
+    const evictedHtml = renderCapacity("/capacity/activity", (client) =>
+      client.setQueryData(
+        [
+          "capacity",
+          "activity",
+          50,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+        ],
+        {
+          ...activityResponse(),
+          cursorStatus: "evicted" as const,
+          cursorGap: { reason: "timeline_cursor_evicted" },
+          items: [
+            {
+              ...activityResponse().items[0],
+              primaryReasonCode: "no_compatible_instance_types",
+            },
+          ],
+        },
+      ),
+    );
+    expect(evictedHtml).toContain("Earlier activity is no longer retained.");
+    expect(evictedHtml).not.toContain("timeline_cursor_evicted");
+    expect(evictedHtml).not.toContain("continuous history");
+    expect(evictedHtml).not.toContain("reload");
+    expect(evictedHtml.replaceAll("<!-- -->", "")).toContain(
+      "Reason: No compatible instance types",
+    );
+    expect(evictedHtml).not.toContain("no_compatible_instance_types");
+
+    const epochHtml = renderCapacity("/capacity/activity", (client) =>
+      client.setQueryData(
+        [
+          "capacity",
+          "activity",
+          50,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+        ],
+        {
+          ...activityResponse(),
+          cursorStatus: "epoch_changed" as const,
+          cursorGap: { reason: "timeline_epoch_changed" },
+          items: [
+            {
+              ...activityResponse().items[0],
+              primaryReasonCode: "draining_failed",
+            },
+          ],
+        },
+      ),
+    );
+    expect(epochHtml).toContain(
+      "Radar restarted or reconnected, so this page can&#x27;t continue from where you were.",
+    );
+    expect(epochHtml).not.toContain("timeline_epoch_changed");
+    expect(epochHtml).not.toContain("Cluster activity reset");
+    expect(epochHtml.replaceAll("<!-- -->", "")).toContain(
+      "Reason: Still draining",
+    );
+    expect(epochHtml).not.toContain("Draining failed");
+    expect(epochHtml).not.toContain("draining_failed");
   });
 });
 

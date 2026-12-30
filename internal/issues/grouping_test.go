@@ -100,6 +100,26 @@ func TestGroupIssuesPreservesUnknownOnsetOnlyWithoutKnownMemberTime(t *testing.T
 	}
 }
 
+func TestGroupIssuesQuotesTheSameMemberInAnyOrder(t *testing.T) {
+	dep := Ref{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "web"}
+	a := flatPod("web-a", "CrashLoopBackOff", SeverityWarning, dep, time.Time{}, time.Unix(1000, 0))
+	b := flatPod("web-b", "CrashLoopBackOff", SeverityWarning, dep, time.Time{}, time.Unix(3000, 0))
+	c := flatPod("web-c", "CrashLoopBackOff", SeverityWarning, dep, time.Unix(500, 0), time.Unix(2000, 0))
+	a.OnsetUnknown, b.OnsetUnknown = true, true
+	a.Message, b.Message, c.Message = "a", "b", "c"
+	for _, tc := range []struct {
+		want  string
+		order []Issue
+	}{
+		{"a", []Issue{a, b}}, {"a", []Issue{b, a}},
+		{"c", []Issue{a, b, c}}, {"c", []Issue{c, b, a}}, {"c", []Issue{a, c, b}},
+	} {
+		if got := GroupIssues(tc.order); len(got) != 1 || got[0].Message != tc.want {
+			t.Fatalf("want %s: %+v", tc.want, got)
+		}
+	}
+}
+
 func TestLessIssueUsesResourceCreationOnlyAsUnknownOnsetFallback(t *testing.T) {
 	known := Issue{Name: "known", Severity: SeverityWarning, Source: SourceProblem, FirstSeen: time.Unix(2000, 0), ResourceCreatedAt: time.Unix(500, 0)}
 	unknownNewerResource := Issue{Name: "unknown-new", Severity: SeverityWarning, Source: SourceProblem, OnsetUnknown: true, ResourceCreatedAt: time.Unix(3000, 0)}

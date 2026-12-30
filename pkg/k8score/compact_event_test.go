@@ -446,3 +446,64 @@ func TestCompactEventListCountDoesNotMaterializeEvents(t *testing.T) {
 		t.Fatalf("ListCountNamespaced([ns-0]) allocated %.1f times for %d events (expected O(1) without materializing Events)", nsAllocs, total/2)
 	}
 }
+
+func TestCompactEventPreservesLabelsAndSelectors(t *testing.T) {
+	labeled := &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "ev-labeled",
+			Namespace: "alpha",
+			Labels:    map[string]string{"app": "api", "env": "prod"},
+		},
+		Type:   corev1.EventTypeWarning,
+		Reason: "BackOff",
+	}
+	unlabeled := &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "ev-plain",
+			Namespace: "alpha",
+		},
+		InvolvedObject: corev1.ObjectReference{Namespace: "alpha"},
+		Type:           corev1.EventTypeNormal,
+		Reason:         "Started",
+	}
+
+	// Round-trip matches DropManagedFields and clones the map.
+	dropped, err := DropManagedFields(labeled.DeepCopy())
+	if err != nil {
+		t.Fatalf("DropManagedFields: %v", err)
+	}
+	ceLabeled := newCompactEvent(labeled.DeepCopy())
+	gotLabeled := ceLabeled.toCoreEvent()
+	if !reflect.DeepEqual(gotLabeled, dropped) {
+		t.Fatalf("labeled compactEvent diverged from DropManagedFields:\ngot:  %#v\nwant: %#v", gotLabeled, dropped)
+	}
+	gotLabeled.Labels["app"] = "mutated"
+	if ceLabeled.GetLabels()["app"] != "api" {
+		t.Fatalf("mutating materialized Event mutated compactEvent labels")
+	}
+
+	// Unlabeled Event keeps extra == nil (zero per-event overhead on common path).
+	if cePlain := newCompactEvent(unlabeled); cePlain.extra != nil {
+		t.Fatalf("unlabeled Event allocated compactEventExtra: %+v", cePlain.extra)
+	}
+
+	// Compact event lister handles both equality and negated existence selectors.
+	idx := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{
+		cache.NamespaceIndex: cache.MetaNamespaceIndexFunc,
+	})
+	_ = idx.Add(ceLabeled)
+	_ = idx.Add(newCompactEvent(unlabeled))
+	lister := newCompactEventLister(idx)
+
+	eqSel, _ := labels.Parse("app=api")
+	gotEq, err := lister.Events("alpha").List(eqSel)
+	if err != nil || len(gotEq) != 1 || gotEq[0].Name != "ev-labeled" {
+		t.Fatalf("List(app=api) = %v, %v; want [ev-labeled]", gotEq, err)
+	}
+
+	notSel, _ := labels.Parse("!app")
+	gotNot, err := lister.Events("alpha").List(notSel)
+	if err != nil || len(gotNot) != 1 || gotNot[0].Name != "ev-plain" {
+		t.Fatalf("List(!app) = %v, %v; want [ev-plain]", gotNot, err)
+	}
+}

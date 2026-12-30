@@ -34,6 +34,11 @@ export interface NamedInventoryRow {
    * only these namespaces.
    */
   readOnlyIn?: readonly string[];
+  /**
+   * No row matches, on a listing filtered by this label selector: a missing
+   * entry may still exist without matching the selector.
+   */
+  labelSelector?: string;
 }
 
 // The rows the citations on a card name, in citation order: one row when the
@@ -47,6 +52,8 @@ export function namedInventoryRows(
   /** Set when Radar's collector read the listed kind only in these namespaces. */
   namespacesRead?: readonly string[],
   namespacesReadOmitted = 0,
+  /** Set when the listing was filtered by a Kubernetes label selector. */
+  labelSelector?: string,
 ): NamedInventoryRow[] {
   const observedNamespaces = new Set(
     resources
@@ -112,6 +119,8 @@ export function namedInventoryRows(
               namespace,
             }
           : undefined,
+      labelSelector:
+        matches.length === 0 && labelSelector ? labelSelector : undefined,
     });
   }
   return out;

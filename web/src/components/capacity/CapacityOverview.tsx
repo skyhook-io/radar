@@ -31,6 +31,7 @@ import {
   kueueCoverageCertainty,
   kueueCoverageSummary,
 } from "./KueueAdmissionSection";
+import { KueueFlavorCapacityCard } from "./KueueFlavorCapacitySection";
 import { Badge } from "@skyhook-io/k8s-ui/components/ui/Badge";
 import { useCapabilities, type useCapacityOverview } from "../../api/client";
 import { radarFeatureSupport } from "../../api/radarFeatures";
@@ -337,6 +338,7 @@ export function CapacityOverview({
   const kueueAdmission = kueueCapabilityEnabled
     ? data.kueueAdmission
     : undefined;
+  const kueueFlavorCapacity = data.kueueFlavorCapacity;
   const kueueAwaiting = kueueAdmission?.awaiting;
   const kueueDeclaredGpu = formatKueueGpuResources(
     kueueAwaiting?.declaredDemand,
@@ -563,6 +565,13 @@ export function CapacityOverview({
         <KueueAdmissionCard
           overview={kueueAdmission}
           sectionRef={kueueRef}
+          onOpenResource={onOpenResource}
+        />
+      )}
+
+      {kueueFlavorCapacity && (
+        <KueueFlavorCapacityCard
+          overview={kueueFlavorCapacity}
           onOpenResource={onOpenResource}
         />
       )}

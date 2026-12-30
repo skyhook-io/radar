@@ -50,6 +50,8 @@ type ActionCall struct {
 	Caller       pkgactions.CallerIdentity
 	Now          time.Time
 	CollectFacts FactsCollector
+
+	CheckJobQueue func(job *unstructured.Unstructured) error
 	// ExpectedUID is set during execute so Prepare can report target_replaced
 	// before applicability checks when the target was recreated.
 	ExpectedUID string
@@ -107,6 +109,9 @@ type ActionDefinition struct {
 	Family           Family
 	Scope            pkgactions.TargetScope
 	NeedsTypedClient bool
+	// SignInWhenShared refuses the action on a Radar that others can reach but
+	// that has no sign-in.
+	SignInWhenShared bool
 	ParametersSchema func() map[string]any
 	Permissions      []Permission
 	ResolveGVR       func(resolver GVRResolver) (schema.GroupVersionResource, string, error)
@@ -428,7 +433,7 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to verify preview digest", err).WithExecutionID(req.ExecutionID)
 		}
 		if liveDigest != req.FromPreview.Digest {
-			return nil, ErrPreviewMismatch("target state or intended change no longer matches preview digest").WithExecutionID(req.ExecutionID)
+			return nil, ErrPreviewMismatch("This change no longer matches what was previewed. Review the new preview before you confirm.").WithExecutionID(req.ExecutionID)
 		}
 		if err := validatePreparedPreconditions(pres, prepared.Preconditions); err != nil {
 			return nil, err.WithExecutionID(req.ExecutionID)

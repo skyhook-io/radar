@@ -73,7 +73,7 @@ it.each(['apply', 'create'] as const)('handles a not-previewable Crossplane docu
   const submittedYaml = 'apiVersion: example.test/v1\nkind: Bucket\nmetadata:\n  name: archive\nspec:\n  providerConfigRef:\n    name: default\n'
   const result = renderToString(<YamlReview submittedYaml={submittedYaml} mode={mode} documents={[{ index: 0, status: 'unavailable', submittedYaml }]} onBack={() => {}} onApply={() => {}} />)
   expect(result.includes('Existing pause state is unknown')).toBe(mode === 'apply')
-  expect(result.includes('Omitting the annotation from server-side apply YAML does not guarantee its removal')).toBe(mode === 'apply')
+  expect(result.includes('Omitting <code>crossplane.io/paused</code> from server-side apply YAML does not guarantee removing a live pause — and if applying does remove it, pending work (including deletion) may proceed.')).toBe(mode === 'apply')
   expect(result).not.toContain('Server preview clears')
 })
 
@@ -89,4 +89,17 @@ it.each(['create', 'unavailable'] as const)('keeps per-document pause evidence p
   expect(result).not.toContain('Server preview clears the pause request')
   expect(result).not.toContain('Server preview requests a pause on Bucket archive')
   expect(result.includes('Live pause state is unverified for Bucket fresh')).toBe(firstState === 'unavailable')
+})
+
+it.each([
+  { offersApply: true, action: 'update', error: 'failed to create resource: configmaps "settings" already exists', hint: true },
+  { offersApply: false, action: 'update', error: 'failed to create resource: configmaps "settings" already exists', hint: false },
+  { offersApply: true, action: 'unknown', error: 'failed to create resource: configmaps "settings" already exists', hint: true },
+  { offersApply: true, action: 'update', error: 'Kubernetes rejected this Secret.', hint: true },
+  { offersApply: true, action: 'create', error: 'spec.foo: unknown field', hint: false },
+] as const)('points a refused create at Apply when the object exists: $offersApply $action $error', ({ offersApply, action, error, hint }) => {
+  const submittedYaml = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n'
+  const result = renderToString(<YamlReview submittedYaml={submittedYaml} mode="create" offersApply={offersApply} documents={[{ index: 0, status: 'rejected', action, submittedYaml, error }]} onBack={() => {}} onApply={() => {}} />).replaceAll('<!-- -->', '')
+  expect(result.includes('switch to Apply')).toBe(hint)
+  expect(result).not.toContain('Will ')
 })

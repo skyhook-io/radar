@@ -196,8 +196,13 @@ describe('PVC scope remedies', () => {
       expect(html).toContain('not available in Settings or Desktop')
       expect(html).not.toContain('Configure metrics')
       expect(html).not.toContain('verified labels')
+      const leadMatch = html.match(/data-testid="pvc-scope-lead"[^>]*>(.*?)<\/p>/)
+      expect(leadMatch).not.toBeNull()
+      if (scope === 'ambiguous_scope') {
+        expect(leadMatch![1]).toContain('tell Radar which metrics labels identify this cluster')
+      }
       if (scope === 'scope_mismatch') {
-        expect(html).toContain('align cluster labels')
+        expect(leadMatch![1]).toContain('align cluster labels')
         expect(html).toContain('affects all these charts')
         expect(html).toContain('dedicated to this cluster')
       }

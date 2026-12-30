@@ -2,11 +2,19 @@ package portforward
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/portforward"
 )
 
 func relayPod(name string, ready bool, deleting bool) *corev1.Pod {
@@ -84,4 +92,84 @@ func TestFindPodForServicePrefersAPodThatCanServe(t *testing.T) {
 			t.Errorf("got %q, want an error: no pod can serve", got)
 		}
 	})
+}
+
+type openTunnel struct{ closed chan bool }
+
+func (t openTunnel) Dial(...string) (httpstream.Connection, string, error) {
+	return t, portforward.PortForwardProtocolV1Name, nil
+}
+func (t openTunnel) CreateStream(http.Header) (httpstream.Stream, error) {
+	return nil, errors.New("no streams in this test")
+}
+func (t openTunnel) Close() error                       { return nil }
+func (t openTunnel) CloseChan() <-chan bool             { return t.closed }
+func (t openTunnel) SetIdleTimeout(time.Duration)       {}
+func (t openTunnel) RemoveStreams(...httpstream.Stream) {}
+
+func TestForwardNeverSharesItsPort(t *testing.T) {
+	for _, held := range []string{"127.0.0.1", "::1"} {
+		t.Run(held, func(t *testing.T) {
+			other, err := net.Listen("tcp", net.JoinHostPort(held, "0"))
+			if err != nil && held == "::1" {
+				t.Skipf("no ::1 here: %v", err)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			stop, ready := make(chan struct{}), make(chan int, 1)
+			ended := make(chan error, 1)
+			go func() {
+				ended <- forwardPort(openTunnel{make(chan bool)}, other.Addr().(*net.TCPAddr).Port, 80, stop, ready)
+			}()
+			select {
+			case err := <-ended:
+				if err == nil || !strings.Contains(err.Error(), held) {
+					t.Fatalf("error %v does not name %s", err, held)
+				}
+			case port := <-ready:
+				close(stop)
+				t.Fatalf("the forward is ready on port %d, which another program holds on %s", port, held)
+			case <-time.After(5 * time.Second):
+				close(stop)
+				t.Fatal("the forward neither failed nor became ready")
+			}
+		})
+	}
+}
+
+func TestLoopbackAddresses(t *testing.T) {
+	v4 := &net.IPNet{IP: net.IPv4(127, 0, 0, 1), Mask: net.CIDRMask(8, 32)}
+	v6 := &net.IPNet{IP: net.IPv6loopback, Mask: net.CIDRMask(128, 128)}
+	other := &net.IPNet{IP: net.ParseIP("fe80::1"), Mask: net.CIDRMask(64, 128)}
+	both := []string{"127.0.0.1", "::1"}
+	for name, tc := range map[string]struct {
+		machine []net.Addr
+		err     error
+		want    []string
+	}{
+		"has ::1":       {[]net.Addr{v4, v6}, nil, both},
+		"has no ::1":    {[]net.Addr{v4, other}, nil, []string{"127.0.0.1"}},
+		"lookup failed": {nil, errors.New("too many open files"), both},
+	} {
+		if got := loopbackAddresses(tc.machine, tc.err); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestForwardReportsNothingAfterItEnds(t *testing.T) {
+	listened := 0
+	for range 200 {
+		stop, ready := make(chan struct{}), make(chan int, 1)
+		close(stop)
+		if err := forwardPort(openTunnel{make(chan bool)}, 0, 80, stop, ready); err == nil {
+			listened++
+		}
+		close(ready)
+	}
+	if listened == 0 {
+		t.Fatal("no forward got as far as listening")
+	}
 }

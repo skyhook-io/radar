@@ -25,6 +25,10 @@ describe('cronToHuman', () => {
     ['0 9 * * 1-5', 'Weekdays at 9:00'],
     ['0 9 * * MON-FRI', 'Weekdays at 9:00'],
     ['30 14 * * 1-5', 'Weekdays at 14:30'],
+    // The Quartz "?" reads as "*" in any field.
+    ['0 9 ? * MON-FRI', 'Weekdays at 9:00'],
+    ['0 9 * ? 1-5', 'Weekdays at 9:00'],
+    ['0 0 ? * *', 'Daily at midnight'],
     // A literal time with minutes, daily or on one weekday.
     ['15 1 * * *', 'Daily at 1:15'],
     ['0 2 * * 0', 'Weekly on Sunday at 2:00'],
@@ -33,6 +37,16 @@ describe('cronToHuman', () => {
     ['0 1,13 * * 0', '0 1,13 * * 0'],
     ['0 2 * * 1,3', '0 2 * * 1,3'],
     ['70 2 * * *', '70 2 * * *'],
+    ['0 9-17 * * *', '0 9-17 * * *'],
+    ['0 8,20 * * *', '0 8,20 * * *'],
+    ['0 1-23/2 * * *', '0 1-23/2 * * *'],
+    ['0 9-17 * * 1-5', '0 9-17 * * 1-5'],
+    ['1-5 9 * * 1-5', '1-5 9 * * 1-5'],
+    ['0,30 * * * *', '0,30 * * * *'],
+    ['15-45 * * * *', '15-45 * * * *'],
+    // Weekdays in only some months, or also on a day of the month, is not every weekday.
+    ['0 9 * 1 1-5', '0 9 * 1 1-5'],
+    ['0 9 15 * 1-5', '0 9 15 * 1-5'],
     // Constrained step-minute must NOT claim an unconstrained interval — these run
     // only in a window, so we fall back to the raw cron rather than mislead.
     ['*/5 9 * * *', '*/5 9 * * *'],

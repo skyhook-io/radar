@@ -37,7 +37,7 @@ async function renderAt(windowWidth: number) {
   // them: the table can't make room by leaving columns out.
   localStorage.setItem('radar-columns-nodes', JSON.stringify({
     visible: ['name', 'status', 'roles', 'cpu', 'memory', 'pods', 'conditions', 'taints', 'version', 'age', 'label:team'],
-    hidden: [], kept: ['roles', 'pods', 'taints', 'version'], widthsVersion: 2,
+    hidden: [], kept: ['roles', 'pods', 'conditions', 'taints', 'version'], widthsVersion: 2,
     // A label column too, so the default columns plus it are wider than the room.
     custom: [{ source: 'label', path: 'team' }],
   }))

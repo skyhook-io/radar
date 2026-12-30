@@ -1,6 +1,8 @@
 import { KeyRound, RefreshCw, CloudCog } from 'lucide-react'
+import type { ResourceRef } from '../../../types'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { TimeValue } from '../../ui/ScheduleValue'
+import { SyncRequestedProperty } from './SyncRequestedProperty'
 import {
   getExternalSecretStatus,
   getExternalSecretStore,
@@ -10,11 +12,12 @@ import {
   getExternalSecretTargetDeletionPolicy,
   getExternalSecretDataMappings,
   getExternalSecretDataFromSources,
+  getExternalSecretSyncNoEffectReason,
 } from '../resource-utils-eso'
 
 interface ExternalSecretRendererProps {
   data: any
-  onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
+  onNavigate?: (ref: ResourceRef) => void
 }
 
 export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRendererProps) {
@@ -25,7 +28,13 @@ export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRende
   const store = getExternalSecretStore(data)
   const dataMappings = getExternalSecretDataMappings(data)
   const dataFromSources = getExternalSecretDataFromSources(data)
+  const refreshPolicy = data.spec?.refreshPolicy
   const targetTemplate = data.spec?.target?.template
+
+  const overrideLink = (ref: typeof store) => (
+    <ResourceLink name={ref.name} kind={ref.kind} group="external-secrets.io" label={`${ref.kind}/${ref.name}`}
+      namespace={ref.kind === 'ClusterSecretStore' ? '' : data.metadata?.namespace} onNavigate={onNavigate} />
+  )
 
   // Problem detection
   const readyCond = conditions.find((c: any) => c.type === 'Ready')
@@ -46,9 +55,13 @@ export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRende
       {/* Status section */}
       <Section title="Sync Status" icon={RefreshCw} defaultExpanded>
         <PropertyList>
-          <Property label="Status" value={esStatus.text} />
+          <Property label="Reported Status" value={esStatus.text} />
           <Property label="Last Sync" value={<TimeValue timestamp={data.status?.refreshTime} />} />
-          <Property label="Refresh Interval" value={getExternalSecretRefreshInterval(data)} />
+          <SyncRequestedProperty resource={data} noEffectReason={getExternalSecretSyncNoEffectReason(data)} />
+          {refreshPolicy && refreshPolicy !== 'Periodic'
+            ? <Property label="Refresh Policy" value={refreshPolicy} />
+            : <Property label="Refresh Interval" value={getExternalSecretRefreshInterval(data)} />}
+          {data.spec?.target?.immutable === true && <Property label="Immutable" value="Yes" />}
           <Property label="Target Secret" value={(() => {
             const targetName = getExternalSecretTargetName(data)
             if (targetName && targetName !== '-') {
@@ -109,7 +122,10 @@ export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRende
                 {dataMappings.map((mapping, i) => (
                   <tr key={i} className="border-t border-theme-border/50">
                     <td className="py-1.5 pr-3 text-theme-text-primary font-mono text-xs">{mapping.secretKey || '-'}</td>
-                    <td className="py-1.5 pr-3 text-theme-text-secondary font-mono text-xs break-all">{mapping.remoteKey || '-'}</td>
+                    <td className="py-1.5 pr-3 text-theme-text-secondary font-mono text-xs break-all">
+                      {mapping.remoteKey || '-'}
+                      {mapping.store && <div className="text-theme-text-tertiary">{overrideLink(mapping.store)}</div>}
+                    </td>
                     <td className="py-1.5 text-theme-text-secondary text-xs">
                       {mapping.remoteProperty || '-'}
                       {mapping.remoteVersion && (
@@ -130,10 +146,11 @@ export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRende
           <div className="space-y-1">
             {dataFromSources.map((source, i) => (
               <div key={i} className="card-inner">
-                <div className="flex items-center gap-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="badge-sm bg-theme-hover text-theme-text-secondary">
                     {source.type}
                   </span>
+                  {source.store && <span className="text-xs text-theme-text-secondary break-all">{overrideLink(source.store)}</span>}
                   {source.details && (
                     <span className="text-theme-text-tertiary text-xs font-mono break-all">{source.details}</span>
                   )}

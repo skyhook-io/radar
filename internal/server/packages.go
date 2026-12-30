@@ -384,7 +384,8 @@ func (s *Server) handleListPackages(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.writeJSON(w, resp)
+	// Agents read this through the Hub.
+	s.writeRedactedJSON(w, resp)
 }
 
 // computePackagesInternal reads from all sources, merges via

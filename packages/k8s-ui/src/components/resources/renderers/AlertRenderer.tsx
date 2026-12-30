@@ -11,6 +11,8 @@ interface AlertRendererProps {
 export function AlertRenderer({ data }: AlertRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
+  // Notification v1 moved the summary into eventMetadata; older Alerts may still set spec.summary.
+  const summary = spec.eventMetadata?.summary || spec.summary
   const conditions = (status.conditions || []) as FluxCondition[]
 
   // Convert to unified GitOps status
@@ -100,7 +102,7 @@ export function AlertRenderer({ data }: AlertRendererProps) {
               </span>
             }
           />
-          {spec.summary && <Property label="Summary" value={spec.summary} />}
+          {summary && <Property label="Summary" value={summary} />}
         </PropertyList>
       </Section>
 
