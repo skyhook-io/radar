@@ -60,13 +60,9 @@ func (c *Client) ownIdentitiesScope(ctx context.Context, req ViewScopeRequest, a
 	if err != nil {
 		return ViewScope{}, false, nil
 	}
-	own, err := identitiesAreOwn(ctx, strictInstantQuerier{c}, req, at, pods, nodes, system.CreationTimestamp.Time)
-	if err != nil || !own {
+	filters, err := ownIdentityFilters(ctx, strictInstantQuerier{c}, req, at, pods, nodes, system.CreationTimestamp.Time)
+	if err != nil || filters == nil {
 		return ViewScope{}, false, err
-	}
-	filters := make(map[string]string, len(req.Metrics))
-	for _, m := range req.Metrics {
-		filters[m.Name] = ""
 	}
 	return ViewScope{State: ViewScopeUnlabeled, Filters: filters, Note: viewScopeOwnIdentitiesNote, CollectedTwice: true}, true, nil
 }
@@ -98,9 +94,11 @@ func ownIdentityPods(pods []*corev1.Pod, namespace string, metrics []ViewMetric)
 	return append(local, rest...)
 }
 
-func identitiesAreOwn(ctx context.Context, q instantQuerier, req ViewScopeRequest, at time.Time, pods []*corev1.Pod, nodes []*corev1.Node, clusterCreated time.Time) (bool, error) {
+// ownIdentityFilters returns each metric's matchers when the store holds only
+// this cluster, else nil.
+func ownIdentityFilters(ctx context.Context, q instantQuerier, req ViewScopeRequest, at time.Time, pods []*corev1.Pod, nodes []*corev1.Node, clusterCreated time.Time) (map[string]string, error) {
 	if len(pods) == 0 || len(nodes) == 0 || len(nodes) > ownIdentityNodeLimit {
-		return false, nil
+		return nil, nil
 	}
 	uidOf := map[[2]string]string{}
 	static := map[[2]string]bool{}
@@ -115,11 +113,11 @@ func identitiesAreOwn(ctx context.Context, q instantQuerier, req ViewScopeReques
 		uids, names = append(uids, string(p.UID)), append(names, regexp.QuoteMeta(p.Name))
 	}
 	if len(uids) == 0 {
-		return false, nil
+		return nil, nil
 	}
 	cgroups, err := prom.PodCgroupPatternForUIDs(uids)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 
 	usage := slices.DeleteFunc(slices.Clone(req.Metrics), func(m ViewMetric) bool { return !strings.HasPrefix(m.Name, "container_") })
@@ -171,7 +169,7 @@ func identitiesAreOwn(ctx context.Context, q instantQuerier, req ViewScopeReques
 		})
 	}
 	if err := group.Wait(); err != nil {
-		return false, err
+		return nil, err
 	}
 
 	own := map[string]bool{}
@@ -183,11 +181,11 @@ func identitiesAreOwn(ctx context.Context, q instantQuerier, req ViewScopeReques
 	placeOnly := false
 	for _, rows := range answers[1] {
 		if len(rows) > ownIdentityLimit {
-			return false, nil
+			return nil, nil
 		}
 		for _, row := range rows {
 			if !own[identityKey(row, partitionLabels)] {
-				return false, nil
+				return nil, nil
 			}
 			placeOnly = placeOnly || (hasClusterQualifier(row) && !slices.ContainsFunc(clusterIdentityLabels, func(key string) bool { return row[key] != "" }))
 		}
@@ -202,19 +200,19 @@ func identitiesAreOwn(ctx context.Context, q instantQuerier, req ViewScopeReques
 	for _, rows := range answers[2] {
 		for _, row := range rows {
 			if !known[row["node"]] {
-				return false, nil
+				return nil, nil
 			}
 		}
 	}
 	// A project or location alone is routinely shared, so silence about Nodes
 	// can't clear it.
 	if placeOnly && len(answers[2]) == 0 {
-		return false, nil
+		return nil, nil
 	}
 	// A series that names neither its Node nor its Pod's UID can't be checked,
 	// and another source's Nodes say nothing about it.
 	if len(answers[3]) > 0 {
-		return false, nil
+		return nil, nil
 	}
 	// A Pod this cluster doesn't have may have just been replaced, or be another
 	// cluster's. It counts as replaced only when its Node is known or its scrape
@@ -222,7 +220,7 @@ func identitiesAreOwn(ctx context.Context, q instantQuerier, req ViewScopeReques
 	ownSources, unknownSources := map[string]bool{}, map[string]bool{}
 	for _, rows := range answers[4] {
 		if len(rows) > ownIdentitySubjectLimit {
-			return false, nil
+			return nil, nil
 		}
 		for _, row := range rows {
 			name, uid := [2]string{row["namespace"], row["pod"]}, strings.ReplaceAll(row["uid"], "_", "-")
@@ -231,10 +229,10 @@ func identitiesAreOwn(ctx context.Context, q instantQuerier, req ViewScopeReques
 			case exists && uid == want:
 				ownSources[identityKey(row, podInventorySourceLabels)] = true
 			case exists && uid != "":
-				return false, nil
+				return nil, nil
 			case row["node"] != "" || static[name] || row[viewScopeMetricLabel] == metricPodInfo:
 			case row["instance"] == "":
-				return false, nil
+				return nil, nil
 			default:
 				unknownSources[identityKey(row, podInventorySourceLabels)] = true
 			}
@@ -242,10 +240,50 @@ func identitiesAreOwn(ctx context.Context, q instantQuerier, req ViewScopeReques
 	}
 	for source := range unknownSources {
 		if !ownSources[source] {
-			return false, nil
+			return nil, nil
 		}
 	}
 	// A cluster that stopped reporting leaves only history. When its kube-system
 	// was created tells it apart, and kube-state-metrics keeps that all along.
-	return len(answers[5]) == 0, nil
+	if len(answers[5]) > 0 {
+		return nil, nil
+	}
+	return pinIdentities(req.Metrics, answers[1]), nil
+}
+
+// pinIdentities limits each metric to the label values just checked, absent
+// ones included: a cluster whose store was down during the check can come back
+// while the decision is cached. Each label is matched on its own, so with
+// several identities a new combination of checked values still passes.
+func pinIdentities(metrics []ViewMetric, seen map[string][]map[string]string) map[string]string {
+	var all []map[string]string
+	for _, m := range metrics {
+		all = append(all, seen[m.Name]...)
+	}
+	filters := make(map[string]string, len(metrics))
+	for _, m := range metrics {
+		rows := seen[m.Name]
+		if len(rows) == 0 {
+			rows = all
+		}
+		matchers := make([]string, len(partitionLabels))
+		for i, key := range partitionLabels {
+			var values []string
+			for _, row := range rows {
+				values = append(values, row[key])
+			}
+			slices.Sort(values)
+			values = slices.Compact(values)
+			if len(values) == 1 {
+				matchers[i] = key + "=" + strconv.Quote(values[0])
+				continue
+			}
+			for j, value := range values {
+				values[j] = regexp.QuoteMeta(value)
+			}
+			matchers[i] = key + "=~" + strconv.Quote(strings.Join(values, "|"))
+		}
+		filters[m.Name] = strings.Join(matchers, ",")
+	}
+	return filters
 }

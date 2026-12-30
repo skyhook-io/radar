@@ -420,6 +420,12 @@ different cluster labels:
   - No other cluster's `kube-system` creation time (`kube_namespace_created`)
     appears in the window.
 
+  Until the next check, about a minute later, it reads only the cluster, project
+  and location labels it just checked. A cluster that was down during the check
+  and comes back under other values is ignored. One that differs only by another
+  label, such as `prometheus`, by none, or by a new combination of the checked
+  values, can be mixed in until then.
+
   It still marks them `unlabeled`. Radar needs to see Nodes and Namespaces for
   this, and checks up to 6,000 Pod series per metric (3,000 Pods scraped twice). A
   cluster that stopped reporting and never sent `kube_namespace_created`, or one

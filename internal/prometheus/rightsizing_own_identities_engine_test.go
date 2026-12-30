@@ -60,6 +60,52 @@ func TestEngineRightsizingOwnIdentities(t *testing.T) {
 	prod, eu := map[string]string{"cluster": "prod"}, map[string]string{"location": "eu"}
 	managed := map[string]string{"cluster": "prod", "project_id": "p", "location": "eu"}
 
+	families := func(sources []source, noPodInfo bool) []engineFamily {
+		var info, namespaces, owners, memory, cpu, periods, throttled []engineSeries
+		for _, s := range sources {
+			series := func(value float64, labels map[string]string) engineSeries {
+				all := map[string]string{"namespace": "shop", "pod": s.pod}
+				maps.Copy(all, s.extra)
+				maps.Copy(all, labels)
+				return engineSeries{labels: all, value: value, rate: value, start: s.from, end: s.to}
+			}
+			if s.inventory {
+				clusterCreated := float64(created.Unix())
+				if s.uid != ownUID {
+					clusterCreated += 86400
+				}
+				namespaces = append(namespaces, series(clusterCreated, map[string]string{"namespace": "kube-system", "pod": "", "instance": "ksm-" + s.uid[:1]}))
+				info = append(info, series(1, map[string]string{"uid": s.uid, "node": s.node}))
+				owners = append(owners, series(1, map[string]string{"owner_kind": "StatefulSet", "owner_name": "api", "owner_is_controller": "true"}))
+			}
+			if s.usage {
+				container := map[string]string{"container": "app", "id": "/kubepods/burstable/pod" + s.uid + "/c"}
+				if s.blind {
+					container["id"] = ""
+				}
+				if s.node != "" {
+					container["node"] = s.node
+				}
+				if !s.cpuOnly {
+					memory = append(memory, series(s.mib*engineMiB, container))
+					periods = append(periods, series(10, container))
+					throttled = append(throttled, series(1, container))
+				}
+				container = maps.Clone(container)
+				container["cpu"] = "total"
+				cpu = append(cpu, series(s.mib/400, container))
+			}
+		}
+		families := []engineFamily{
+			{name: metricPodOwner, series: owners}, {name: metricMemoryWorkingSet, series: memory},
+			{name: metricCPUUsage, counter: true, series: cpu}, {name: metricCFSPeriods, counter: true, series: periods}, {name: metricThrottledPeriods, counter: true, series: throttled},
+		}
+		if !noPodInfo {
+			families = append(families, engineFamily{name: metricPodInfo, series: info}, engineFamily{name: metricNamespaceCreated, series: namespaces})
+		}
+		return families
+	}
+
 	for _, tc := range []struct {
 		name      string
 		sources   []source
@@ -83,49 +129,7 @@ func TestEngineRightsizingOwnIdentities(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var info, namespaces, owners, memory, cpu, periods, throttled []engineSeries
-			for _, s := range tc.sources {
-				series := func(value float64, labels map[string]string) engineSeries {
-					all := map[string]string{"namespace": "shop", "pod": s.pod}
-					maps.Copy(all, s.extra)
-					maps.Copy(all, labels)
-					return engineSeries{labels: all, value: value, rate: value, start: s.from, end: s.to}
-				}
-				if s.inventory {
-					clusterCreated := float64(created.Unix())
-					if s.uid != ownUID {
-						clusterCreated += 86400
-					}
-					namespaces = append(namespaces, series(clusterCreated, map[string]string{"namespace": "kube-system", "pod": "", "instance": "ksm-" + s.uid[:1]}))
-					info = append(info, series(1, map[string]string{"uid": s.uid, "node": s.node}))
-					owners = append(owners, series(1, map[string]string{"owner_kind": "StatefulSet", "owner_name": "api", "owner_is_controller": "true"}))
-				}
-				if s.usage {
-					container := map[string]string{"container": "app", "id": "/kubepods/burstable/pod" + s.uid + "/c"}
-					if s.blind {
-						container["id"] = ""
-					}
-					if s.node != "" {
-						container["node"] = s.node
-					}
-					if !s.cpuOnly {
-						memory = append(memory, series(s.mib*engineMiB, container))
-						periods = append(periods, series(10, container))
-						throttled = append(throttled, series(1, container))
-					}
-					container = maps.Clone(container)
-					container["cpu"] = "total"
-					cpu = append(cpu, series(.25, container))
-				}
-			}
-			families := []engineFamily{
-				{name: metricPodOwner, series: owners}, {name: metricMemoryWorkingSet, series: memory},
-				{name: metricCPUUsage, counter: true, series: cpu}, {name: metricCFSPeriods, counter: true, series: periods}, {name: metricThrottledPeriods, counter: true, series: throttled},
-			}
-			if !tc.noPodInfo {
-				families = append(families, engineFamily{name: metricPodInfo, series: info}, engineFamily{name: metricNamespaceCreated, series: namespaces})
-			}
-			c := engineClient(startEnginePrometheus(t, families), nil)
+			c := engineClient(startEnginePrometheus(t, families(tc.sources, tc.noPodInfo)), nil)
 			req := rightsizingScopeRequest(`namespace="shop"`, "shop", false, rightsizingAnchors{podNamespace: "shop", pods: []string{"api-0"}}, end)
 			scope, err := c.ResolveViewScope(context.Background(), req, cache)
 			if err != nil || scope.State != tc.want || scope.Withheld != (tc.want != ViewScopeUnlabeled) {
@@ -139,10 +143,21 @@ func TestEngineRightsizingOwnIdentities(t *testing.T) {
 			if scope.Withheld {
 				return
 			}
+			if ttl := viewScopeTTL(scope); ttl != viewScopeUnscopedTTL {
+				t.Errorf("decision kept for %v, want %v", ttl, viewScopeUnscopedTTL)
+			}
 			queries := buildRightsizingScanQueries([]scanWorkload{scanTestWorkload("StatefulSet", "shop", "api", "app")}, scope)
-			for family, want := range map[string]float64{"memory": 100 * engineMiB, "cpu": .25, "throttle": .1} {
-				if got := scalarAt(t, c, queries[family], end); got < want*.999 || got > want*1.001 {
-					t.Errorf("%s = %g, want %g", family, got, want)
+			// A global view drops a cluster whose store is down, history included,
+			// and shows it again while this decision is still cached.
+			returned := append(slices.Clone(tc.sources), foreign(map[string]string{"location": "us"}, "node-b", "api-0"))
+			for name, store := range map[string]*Client{
+				"alone":                         c,
+				"after another cluster returns": engineClient(startEnginePrometheus(t, families(returned, tc.noPodInfo)), nil),
+			} {
+				for family, want := range map[string]float64{"memory": 100 * engineMiB, "cpu": .25, "throttle": .1} {
+					if got := scalarAt(t, store, queries[family], end); got < want*.999 || got > want*1.001 {
+						t.Errorf("%s: %s = %g, want %g", name, family, got, want)
+					}
 				}
 			}
 		})
@@ -243,8 +258,8 @@ func TestEngineRightsizingOwnIdentitiesChecksEveryPod(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := engineClient(startEnginePrometheus(t, []engineFamily{{name: metricMemoryWorkingSet, series: tc.series}}), nil)
-			if own, err := identitiesAreOwn(context.Background(), strictInstantQuerier{c}, req, end, pods, nodes, time.Unix(1700000000, 0)); err != nil || own != tc.want {
-				t.Fatalf("own = %v, error = %v, want %v", own, err, tc.want)
+			if filters, err := ownIdentityFilters(context.Background(), strictInstantQuerier{c}, req, end, pods, nodes, time.Unix(1700000000, 0)); err != nil || (filters != nil) != tc.want {
+				t.Fatalf("filters = %v, error = %v, want own = %v", filters, err, tc.want)
 			}
 		})
 	}

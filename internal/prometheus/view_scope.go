@@ -487,7 +487,7 @@ func viewScopeTTL(scope ViewScope) time.Duration {
 	switch {
 	case scope.State == ViewScopeUnknown:
 		return 0
-	case scope.Withheld:
+	case scope.Withheld, scope.CollectedTwice:
 		return viewScopeUnscopedTTL
 	}
 	for _, filter := range scope.Filters {
