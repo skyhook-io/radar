@@ -61,6 +61,9 @@ const (
 	KindScaledObject                   NodeKind = "ScaledObject"         // KEDA ScaledObject
 	KindScaledJob                      NodeKind = "ScaledJob"            // KEDA ScaledJob
 	KindJobSet                         NodeKind = "JobSet"               // jobset.x-k8s.io JobSet
+	KindKafka                          NodeKind = "Kafka"                // Strimzi Kafka
+	KindKafkaNodePool                  NodeKind = "KafkaNodePool"        // Strimzi KafkaNodePool
+	KindStrimziPodSet                  NodeKind = "StrimziPodSet"        // Strimzi StrimziPodSet
 	KindGatewayClass                   NodeKind = "GatewayClass"         // Gateway API GatewayClass
 	KindVirtualService                 NodeKind = "VirtualService"       // Istio VirtualService
 	KindDestinationRule                NodeKind = "DestinationRule"      // Istio DestinationRule

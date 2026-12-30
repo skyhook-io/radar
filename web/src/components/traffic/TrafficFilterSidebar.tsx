@@ -141,7 +141,7 @@ function ToggleOption({
         onClick={onToggle}
         className={clsx(
           'w-7 h-4 rounded-full transition-colors relative shrink-0',
-          enabled ? 'bg-skyhook-500' : 'bg-theme-elevated'
+          enabled ? 'bg-skyhook-500' : 'bg-theme-text-tertiary/75'
         )}
       >
         <div className={clsx(

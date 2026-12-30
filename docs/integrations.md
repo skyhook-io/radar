@@ -1103,6 +1103,25 @@ are redacted in its column and drawer; the YAML view shows the object as stored,
 
 ## Sveltos
 
+[Sveltos](https://projectsveltos.github.io/sveltos/) deploys add-ons and applications from one
+management cluster to many others. Connect Radar to the management cluster to see which clusters each
+profile targets, what Sveltos delivered to them and why a delivery failed.
+
+Start in **GitOps**. [Sveltos profiles](gitops.md#sveltos-profiles) appear beside Argo CD and Flux, and
+[**Clusters**](gitops.md#managed-clusters) lists the clusters Sveltos manages. Failed deliveries also
+appear in Issues. When you connect Radar to a managed cluster, it names the profile behind resources
+delivered from manifests or Kustomize.
+
+<p align="center">
+  <img src="screenshots/integrations/sveltos-profiles-list.png" alt="Sveltos profiles in the GitOps view" width="800">
+  <br><em>Sveltos profiles in GitOps — how many clusters failed, and why</em>
+</p>
+
+<p align="center">
+  <img src="screenshots/integrations/sveltos-profile-detail.png" alt="Sveltos ClusterProfile detail page" width="800">
+  <br><em>A profile's page — what it deploys and the result on each matching cluster</em>
+</p>
+
 The Helm chart enables read-only access to ClusterProfiles, Profiles, ClusterSummaries,
 SveltosClusters, Sets, ClusterSets, both kinds of Classifier and their reports by default (`rbac.crdGroups.sveltos`). Browse them
 in Resources. Profiles and summaries can include inline Helm values. Classifiers can contain
@@ -1990,7 +2009,9 @@ Checked against a running Strimzi 1.3.1 operator, which serves only `kafka.strim
 
 Related Resources links a Kafka to its KafkaNodePools (Manages) and each pool back to its Kafka (Managed By), from the `strimzi.io/cluster` label: Strimzi sets no owner reference between them. Below a pool, owner references lead to its StrimziPodSet and on to the broker and controller Pods, and back.
 
-Not covered: Kafka and KafkaNodePool nodes in the Topology graph, curated screens for kinds other than Kafka, KafkaNodePool and KafkaConnector, and any connection to Kafka itself.
+Topology draws the same chain: Kafka → KafkaNodePool → StrimziPodSet → Pods, plus the Deployments Strimzi runs for the Kafka (such as the entity operator) and the Services that select the pod sets' Pods. Each Kafka and pool shows its status badge's text, and a pod set shows its ready Pods (`2/2 ready`). A pool whose Kafka doesn't exist is drawn on its own. Pod sets of other Strimzi kinds, such as KafkaConnect, are drawn with their Pods but not linked to that kind.
+
+Not covered: PodDisruptionBudget and NetworkPolicy links to the pod sets in Topology, curated screens for kinds other than Kafka, KafkaNodePool and KafkaConnector, and any connection to Kafka itself.
 
 ## CloudNativePG
 
@@ -2754,6 +2775,8 @@ All five kinds have curated table columns, which keep the fields of MetalLB's ow
 | ConfigurationState | Not reported | No `status.result` yet |
 
 MetalLB reports the largest 64-bit count for an IPv6 range with 62 or more host bits; Radar shows any count beyond 2^53 as unlimited. Advertisements and peers are configuration and carry no status. None of these views show which node announces a Service, whether a BGP session is established, or whether an address is reachable.
+
+**Related Resources:** a LoadBalancer Service that has an address links to the pool MetalLB took it from, and the pool lists its Services. The Service names only the pool, not its namespace, so neither direction links while two pools share a name or Radar hasn't read every pool. An advertisement links to the pools it names or selects, or to every pool when it does neither; a BGPAdvertisement also links to its peers, or to every peer when it names none. These links are configuration, not proof of announcement. They are not drawn in the Topology graph.
 
 **Issues:** a ConfigurationState whose result is `Invalid` produces a warning, `MetalLBConfigurationInvalid`, quoting the component's errors. Invalid means a reconciler could not parse the configuration; the component keeps the last configuration it accepted. Failures that are not parse errors leave the result Valid, so Valid does not prove addresses are announced. Every speaker parses the same objects, so one bad object makes them all Invalid: states with the same errors in the same namespace produce one Issue, on the controller's state when it shares them and otherwise on the first speaker's by name, and the message counts the others. A speaker that alone rejects a node-scoped object (a BGPPeer or BGPAdvertisement whose node selector matches only some nodes) reports different errors and gets its own Issue. The reconcilers rewrite the condition time on every pass, so the onset is unknown.
 

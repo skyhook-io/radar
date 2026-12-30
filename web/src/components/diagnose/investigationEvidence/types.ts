@@ -320,6 +320,8 @@ export interface InvestigationHelmHook {
 /** One row of a live-metrics ranking, as the tool returned it. */
 export interface InvestigationRankingRow {
   kind: string;
+  group?: string;
+  sampling?: string;
   namespace?: string;
   name: string;
   cpu: string;

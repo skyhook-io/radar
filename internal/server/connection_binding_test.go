@@ -239,6 +239,7 @@ func TestBoundWriteRoutesRefuseStaleConnection(t *testing.T) {
 		{http.MethodPost, "/api/cronjobs/default/nightly/trigger"},
 		{http.MethodPost, "/api/cronjobs/default/nightly/suspend"},
 		{http.MethodPost, "/api/cronjobs/default/nightly/resume"},
+		{http.MethodPost, "/api/jobs/default/nightly-1/rerun"},
 		{http.MethodPost, "/api/workflows/default/nightly/stop"},
 		{http.MethodPost, "/api/workflowtemplates/default/nightly/submit"},
 		{http.MethodPost, "/api/rollouts/default/web/promote"},

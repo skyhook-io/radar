@@ -293,10 +293,11 @@ func TestToolCatalogContextBudget(t *testing.T) {
 		// list_resources label_selector and include_labels parameters add 215.
 		// top_resources node requests, limits, certainty and node sorts add 63.
 		// manage_sveltos adds 667, listed only where Sveltos is installed.
+		// wait_for's expected image adds 235.
 		// Every tool description and schema is sent to each MCP client and spends
 		// its context, so the cap makes any growth a deliberate choice.
 		// Opt-in Service curl and exec remain a separate allowance below.
-		maxCatalogBytes         = 77796
+		maxCatalogBytes         = 77895
 		maxToolDescriptionBytes = 3200
 	)
 

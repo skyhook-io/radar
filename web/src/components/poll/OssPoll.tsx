@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import { clsx } from 'clsx'
@@ -6,6 +6,7 @@ import { ArrowLeft, Cloud, MessageSquareHeart, X } from 'lucide-react'
 import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { useCapabilities } from '../../api/client'
 import { getApiBase } from '../../api/config'
+import { recordUsageEvent } from '../../api/usage-data'
 import { PollSubmitError, dismissPoll, recordPollShown, submitPoll, usePollStatus } from '../../api/poll'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
@@ -16,7 +17,9 @@ import { CURRENT_ROUND, POLL_COPY, type PollAnswers, type PollQuestion } from '.
 import {
   type ClosingLine,
   type PollScreen,
+  REACHED_CALL,
   closingLine,
+  furthestScreen,
   looksLikeEmail,
   newSubmissionId,
   orderedOptions,
@@ -45,6 +48,13 @@ function storage(): Storage | null {
     return null
   }
 }
+
+function subscribeTabVisible(onChange: () => void) {
+  document.addEventListener('visibilitychange', onChange)
+  return () => document.removeEventListener('visibilitychange', onChange)
+}
+
+const isTabVisible = () => document.visibilityState === 'visible'
 
 /**
  * The in-product "help us improve Radar OSS" poll: a corner card that opens a
@@ -118,13 +128,16 @@ export function OssPoll() {
   // The dialog mounts on Sure and stays mounted through its closing animation.
   const [opened, setOpened] = useState(false)
   const othersShowing = useOtherNudgeVisible(NUDGE_ID)
+  const tabVisible = useSyncExternalStore(subscribeTabVisible, isTabVisible)
 
   useEffect(() => {
     if (preview && offerable && !othersShowing) setPhase((p) => (p === 'idle' ? 'card' : p))
   }, [preview, offerable, othersShowing])
 
   useEffect(() => {
-    if (preview || phase !== 'idle' || !allowed || !delayPassed || othersShowing) return
+    // A card nobody can see is not a showing: it would start the quiet period
+    // unseen, so a background tab waits until the person comes back to it.
+    if (preview || phase !== 'idle' || !allowed || !delayPassed || othersShowing || !tabVisible) return
     // One ask per visit: a load that already showed another nudge (an upgrade's
     // What's New, the usage-stats card, a star callout) is not the one to poll.
     if (otherNudgeSeenThisLoad(NUDGE_ID)) return
@@ -138,8 +151,9 @@ export function OssPoll() {
     }
     setPhase('card')
     recordPollShown()
+    recordUsageEvent({ type: 'ui', name: 'poll:shown' })
     updateBrowserState({ lastShownAt: Date.now() })
-  }, [preview, phase, allowed, delayPassed, othersShowing, updateBrowserState, apiBase])
+  }, [preview, phase, allowed, delayPassed, othersShowing, tabVisible, updateBrowserState, apiBase])
 
   // The card also steps aside for a nudge that arrives after it, such as an
   // update notice whose version check lands late. The dialog, once opened, is
@@ -148,12 +162,16 @@ export function OssPoll() {
   useNudgeVisible(NUDGE_ID, cardVisible || phase === 'dialog')
 
   const later = () => {
-    if (!preview) dismissPoll('snooze')
+    if (!preview) {
+      dismissPoll('snooze')
+      recordUsageEvent({ type: 'ui', name: 'poll:later' })
+    }
     setPhase('done')
   }
   const never = () => {
     if (!preview) {
       dismissPoll('never')
+      recordUsageEvent({ type: 'ui', name: 'poll:never' })
       updateBrowserState({ never: true })
     }
     setPhase('done')
@@ -164,6 +182,7 @@ export function OssPoll() {
       <PollCard
         show={cardVisible}
         onAccept={() => {
+          if (!preview) recordUsageEvent({ type: 'ui', name: 'poll:opened' })
           setOpened(true)
           setPhase('dialog')
         }}
@@ -290,6 +309,8 @@ function PollDialog({
   const [answers, setAnswers] = useState<PollAnswers>({})
   const screens = useMemo(() => pollScreens(answers), [answers])
   const [step, setStep] = useState(0)
+  // The furthest screen opened, which going Back doesn't lower.
+  const reached = useRef<string | null>(null)
   const [phase, setPhase] = useState<'questions' | 'contact' | 'thanks'>('questions')
   const [email, setEmail] = useState('')
   const [emailMissing, setEmailMissing] = useState(false)
@@ -323,7 +344,8 @@ function PollDialog({
       void finish(false)
       return
     }
-    sender?.progress(pruneAnswers(answers))
+    reached.current = furthestScreen(reached.current, screens[step + 1]?.id ?? REACHED_CALL)
+    sender?.progress(pruneAnswers(answers), reached.current)
     if (step + 1 < screens.length) setStep(step + 1)
     else setPhase('contact')
   }
@@ -359,10 +381,11 @@ function PollDialog({
     try {
       const result = await sender!.finish({
         answers: clean,
+        reached: contactAllowed ? REACHED_CALL : screens[screens.length - 1].id,
         ...(withCall ? { email: trimmedEmail, wantsCall: true } : {}),
       })
       setSubmitted(clean)
-      setContact(withCall ? (result.contact === 'ok' ? 'ok' : 'failed') : 'none')
+      setContact(withCall ? (result?.contact === 'ok' ? 'ok' : 'failed') : 'none')
       setSend({ kind: 'idle' })
       setPhase('thanks')
       onSubmitted()
@@ -797,9 +820,12 @@ const POINTER_LEADS = {
 // One sentence that answers what the person said, then a pointer at the
 // header's Radar Cloud button, which glows while this screen is up.
 function CloudPointerLine({ line, onOpen, glow }: { line: CloudReply; onOpen: () => void; glow: boolean }) {
+  const wantsSetUp = line.kind === 'self_host' && line.interested
   const text =
     line.kind === 'self_host'
-      ? POLL_COPY.selfHost
+      ? wantsSetUp
+        ? POLL_COPY.selfHostSetUp
+        : POLL_COPY.selfHost
       : line.kind === 'free_tier'
         ? POLL_COPY.freeTier
         : line.lead
@@ -818,7 +844,7 @@ function CloudPointerLine({ line, onOpen, glow }: { line: CloudReply; onOpen: ()
         className="mt-2 inline-flex items-center gap-1.5 text-left text-theme-text-primary hover:underline underline-offset-2"
       >
         <Cloud className="w-3.5 h-3.5 shrink-0 text-emerald-500" aria-hidden />
-        {POLL_COPY.pointerWhere}
+        {wantsSetUp ? POLL_COPY.selfHostSteps : POLL_COPY.pointerWhere}
       </button>
       {glow && <CloudButtonGlow onOpen={open} />}
     </div>

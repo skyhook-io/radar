@@ -606,7 +606,7 @@ func TestSecretPreviousValueCountsPodsAndCapsWorkloads(t *testing.T) {
 		t.Fatalf("rows=%+v", rows)
 	}
 	annotation := rows[0].RunningPreviousValue
-	if annotation.Pods != 6 || len(annotation.Workloads) != 5 || len(rows[0].ConsumedBy) != 5 || len(annotation.Keys) != 1 {
+	if !rows[0].ConsumedByTruncated || !annotation.WorkloadsTruncated || annotation.Pods != 6 || len(annotation.Workloads) != 5 || len(rows[0].ConsumedBy) != 5 || len(annotation.Keys) != 1 {
 		t.Fatalf("annotation=%+v consumers=%v", annotation, rows[0].ConsumedBy)
 	}
 	config := issuesapi.RecentChange{Kind: "ConfigMap", Timestamp: now.Format(time.RFC3339), ChangeCategory: issuesapi.ChangeCategorySpecConfig, ConsumedBy: []string{"Deployment/app"}, Fields: []issuesapi.ChangeField{{Path: "data (modified keys)"}}, RunningPreviousValue: annotation}
@@ -614,6 +614,39 @@ func TestSecretPreviousValueCountsPodsAndCapsWorkloads(t *testing.T) {
 	RankAndCap(&ranked, 2)
 	if ranked[0].Kind != "Secret" {
 		t.Fatalf("stale Secret must lead tier 105: %+v", ranked)
+	}
+}
+
+func TestConsumerTruncationAfterVisibilityAndDedup(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	objects := []runtime.Object{feedSecret("db")}
+	for i := 0; i < 5; i++ {
+		objects = append(objects, feedPod(fmt.Sprintf("reader-%d", i), now.Add(-10*time.Minute), feedEnv("Secret", "db", "A")))
+	}
+	controller := true
+	for _, name := range []string{"one", "two"} {
+		pod := feedPod(name, now.Add(-10*time.Minute), feedEnv("Secret", "db", "B"))
+		pod.OwnerReferences = []metav1.OwnerReference{{Kind: "Rollout", APIVersion: "argoproj.io/v1alpha1", Name: "canary", Controller: &controller}}
+		objects = append(objects, pod)
+	}
+	store := secretFeedFixture(t, objects...)
+	appendFeedWrite(t, store, "Secret", "db", now.Add(-2*time.Minute), "A")
+	appendFeedWrite(t, store, "Secret", "db", now.Add(-time.Minute), "A")
+	rows := feedRecent(t, Query{})
+	if len(rows) != 1 || !rows[0].ConsumedByTruncated || len(rows[0].ConsumedBy) != 5 {
+		t.Fatalf("expected shortened references after collapsing writes: %+v", rows)
+	}
+	if a := rows[0].RunningPreviousValue; a == nil || len(a.Workloads) != 5 || a.WorkloadsTruncated {
+		t.Fatalf("expected exactly five stale owners: %+v", a)
+	}
+
+	rows = feedRecent(t, Query{Viewer: Viewer{CanReadConsumer: func(c issuesapi.RecentChange) bool { return c.Kind != "Rollout" }}})
+	if len(rows) != 1 || len(rows[0].ConsumedBy) != 5 || rows[0].ConsumedByWithheld == nil || rows[0].ConsumedByWithheld.Count != 1 {
+		t.Fatalf("one withheld owner for two replicas: %+v", rows)
+	}
+	wire, err := json.Marshal(rows)
+	if err != nil || strings.Contains(string(wire), "truncated") || strings.Contains(string(wire), "canary") {
+		t.Fatalf("unexpected marker or hidden name: %s, %v", wire, err)
 	}
 }
 

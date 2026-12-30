@@ -91,7 +91,7 @@ import type {
 import type { GitOpsOperationResponse } from '../types/gitops'
 import { apiUrl, automaticRequestHeaders, getApiBase, getAuthHeaders, getCredentialsMode, getBasename, routePath, stripBasename } from './config'
 import { CONNECTION_HEADER, connectionHeaderValue, useCurrentConnectionId } from './connectionBinding'
-import { GitOpsActionError, httpStatusMessage, markShownInline, readErrorBody, readErrorResponse } from './httpErrors'
+import { GitOpsActionError, httpStatusMessage, markShownInline, readErrorBody, readErrorResponse, type ErrorBody } from './httpErrors'
 import {
   isRadarFeatureUnsupported,
   RadarFeatureUnsupportedError,
@@ -5445,6 +5445,11 @@ interface DeleteResourceResult {
   outcomeUnknown?: boolean;
 }
 
+// Radar answers cluster_unavailable before it sends anything to the cluster.
+function mayHaveBeenApplied(response: Response, body: ErrorBody): boolean {
+  return (response.status >= 500 || response.status === 408) && body.error_code !== "cluster_unavailable";
+}
+
 async function readDeleteResult(request: Promise<Response>): Promise<DeleteResourceResult> {
   let response: Response;
   try {
@@ -5454,7 +5459,7 @@ async function readDeleteResult(request: Promise<Response>): Promise<DeleteResou
   }
   if (!response.ok) {
     const error = await readErrorBody(response);
-    if (response.status >= 500 || response.status === 408) {
+    if (mayHaveBeenApplied(response, error)) {
       return { outcomeUnknown: true, observationError: error.error || `HTTP ${response.status}` };
     }
     throw new Error(error.error || `HTTP ${response.status}`);
@@ -5720,6 +5725,131 @@ export function useBulkRestartWorkloads() {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["resources"] });
+      queryClient.invalidateQueries({ queryKey: ["topology"] });
+    },
+  });
+}
+
+interface BulkRestartTarget {
+  namespace: string;
+  name: string;
+  uid?: string;
+}
+
+interface BulkRestartOutcome {
+  requested: number;
+  failed: string[];
+  failedItems: BulkRestartTarget[];
+  // The request may have reached the cluster: say so instead of inviting a retry.
+  unconfirmed: string[];
+}
+
+async function runBulkRestart(
+  items: BulkRestartTarget[],
+  verb: string,
+  noun: string,
+  // Returns why the outcome is unknown, or nothing once the change is accepted.
+  run: (item: BulkRestartTarget) => Promise<string | undefined>,
+): Promise<BulkRestartOutcome> {
+  const failed: string[] = [];
+  const failedItems: BulkRestartTarget[] = [];
+  const unconfirmed: string[] = [];
+  await Promise.all(items.map(async (item) => {
+    const label = `${item.namespace}/${item.name}`;
+    try {
+      const unknown = await run(item);
+      if (unknown) unconfirmed.push(`${label} (${unknown})`);
+    } catch (error) {
+      failed.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+      failedItems.push(item);
+    }
+  }));
+  if (items.length > 0 && failed.length === items.length) {
+    throw new Error(`Could not ${verb} ${failed.length} ${noun}${failed.length === 1 ? "" : "s"}:\n${failed.join("\n")}`);
+  }
+  return { requested: items.length, failed, failedItems, unconfirmed };
+}
+
+function reportBulkRestart({ requested, failed, unconfirmed }: BulkRestartOutcome, noun: string, past: string, ongoing: string) {
+  const things = (n: number) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const partial = `${past} ${requested - failed.length - unconfirmed.length} of ${things(requested)}`;
+  if (unconfirmed.length > 0) {
+    // Nothing else on screen says which ones to check, so it stays until dismissed.
+    showApiNotice(
+      failed.length > 0 ? `${partial}, ${unconfirmed.length} not confirmed` : `Could not confirm ${unconfirmed.length} of ${things(requested)}`,
+      [
+        "Not confirmed, check the list before trying again:",
+        ...unconfirmed,
+        ...(failed.length > 0 ? ["Refused:", ...failed] : []),
+      ].join("\n"),
+      "warning",
+      { duration: 0 },
+    );
+  } else if (failed.length > 0) {
+    showApiError(partial, failed.join("\n"));
+  } else {
+    showApiSuccess(`${ongoing} ${things(requested)}`);
+  }
+}
+
+/** Restarts Pods by deleting them. The caller passes only Pods a controller replaces. */
+export function useBulkRestartPods() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ items }: { items: BulkRestartTarget[] }) =>
+      runBulkRestart(items, "restart", "Pod", async ({ namespace, name, uid }) => {
+        const url = new URL(
+          apiUrl(`/resources/${resourcePathSegments("pods", namespace, name)}`),
+          window.location.origin,
+        );
+        if (uid) url.searchParams.set("uid", uid);
+        const result = await readDeleteResult(apiFetch(url.toString(), { method: "DELETE" }));
+        return result.outcomeUnknown ? result.observationError || "no answer" : undefined;
+      }),
+    meta: { errorMessage: "Failed to restart Pods" },
+    onSuccess: (outcome) => reportBulkRestart(outcome, "Pod", "Restarted", "Restarting"),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["resources"] });
+      queryClient.invalidateQueries({ queryKey: ["resource-counts"] });
+      queryClient.invalidateQueries({ queryKey: ["topology"] });
+    },
+  });
+}
+
+/** Runs finished Jobs again, each as a new Job. */
+export function useBulkRerunJobs() {
+  const queryClient = useQueryClient();
+  const { guard } = useRadarFeature("jobRerun");
+
+  return useMutation({
+    mutationFn: ({ items }: { items: BulkRestartTarget[] }) =>
+      guard(() => runBulkRestart(items, "re-run", "Job", async ({ namespace, name, uid }) => {
+        let response: Response;
+        try {
+          response = await apiFetch(
+            apiUrl(`/jobs/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/rerun`),
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ uid }),
+            },
+          );
+        } catch (error) {
+          return String(error);
+        }
+        if (response.ok) return undefined;
+        const body = await readErrorBody(response);
+        const message = body.error || `HTTP ${response.status}`;
+        if (mayHaveBeenApplied(response, body)) return message;
+        throw new Error(message);
+      })),
+    meta: { errorMessage: "Failed to re-run Jobs" },
+    onSuccess: (outcome) => reportBulkRestart(outcome, "Job", "Re-ran", "Re-running"),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["workload-runs"] });
+      queryClient.invalidateQueries({ queryKey: ["resources"] });
+      queryClient.invalidateQueries({ queryKey: ["resource-counts"] });
       queryClient.invalidateQueries({ queryKey: ["topology"] });
     },
   });

@@ -1,6 +1,6 @@
 # GitOps (Argo CD, Flux and Sveltos)
 
-Radar's GitOps view gives Argo CD and Flux first-class treatment. Instead of treating Applications and Kustomizations as generic CRDs, you get a typed fleet view, a per-app detail page that diagnoses *why* something is misbehaving, and the controls you'd otherwise reach for `argocd` / `flux` CLI to run.
+Radar's GitOps view gives Argo CD and Flux first-class treatment. Instead of treating Applications and Kustomizations as generic CRDs, you get a typed fleet view, a per-app detail page that diagnoses *why* something is misbehaving, and the controls you'd otherwise reach for `argocd` / `flux` CLI to run. [Sveltos profiles](#sveltos-profiles) appear in the same view with their delivery result on each cluster.
 
 The hard part of GitOps tooling isn't sync — it's diagnosis. Radar surfaces drift, recent events, controller-failure attribution, and lifecycle state inline so you don't have to context-switch between `kubectl get`, `argocd app diff`, controller logs, and a YAML viewer to understand a stuck reconcile.
 
@@ -92,6 +92,8 @@ In the Resources table, **Last Updated** uses the recorded Flux apply or Helm de
 Graph or table sub-modes. The graph starts from the resources the controller recorded and follows owner references to what they create: Prometheus → StatefulSet → Pod, Certificate → CertificateRequest, and on into nested Applications and Kustomizations. A HelmRelease without a recorded inventory is found by Flux's origin labels (`helm.toolkit.fluxcd.io/name` and `/namespace`), leaving out Helm hooks and objects a controller generated, which show under that controller when the tree reaches it. Filter by kind, sync, health, role, namespace, or search. Large Pod sets appear as groups; click a group to expand.
 
 You see only the resources you can read. A readable resource under a hidden parent stays visible. Resources on another cluster, from a remote Application or a Flux object with `spec.kubeConfig`, are not expanded. When Radar can't read part of the tree, a **Limited resource view** notice says so.
+
+Radar Hub also reads the destination cluster of a remote Argo CD Application. It shows the resources Argo CD recorded, with their rollout and deletion state from the cluster they run in. When Argo CD has recorded none, as when it lost access to the destination, Hub shows the live resources that carry the Application's tracking metadata, with an unknown sync state.
 
 For Flux, the graph also shows where the root's content comes from. Its sources sit to the left of the root, with arrows pointing into it: the GitRepository, OCIRepository, Bucket or ExternalArtifact a Kustomization reads, the Kustomizations it `dependsOn`, and for a HelmRelease the chart chain. An inline `spec.chart` release draws release ← generated HelmChart (`status.helmChart`) ← the chart's source (HelmRepository, GitRepository or Bucket), so a chart that fails to pull shows as its own red node; `spec.chartRef` draws the referenced HelmChart, OCIRepository or ExternalArtifact; an ExternalArtifact made by an ArtifactGenerator (Flux 2.7+, source-watcher) continues to that generator and its sources, labelled with their aliases. A generator fed by another generator's artifact is followed the same way. Only the artifact the root consumes is drawn, never the generator's other artifacts. The walk stops after eight upstream levels (four nested generators), and never revisits an object, so a cycle ends; when it stops with more to follow, the card where it stopped reads **chain continues…** and a notice names the object to open to follow it further. A generator paused with `source.extensions.fluxcd.io/reconcile: disabled` reads as Suspended, not failing, even though it keeps its last Ready condition. Source cards show what each kind has: the URL, the fetched revision, for a HelmChart the requested chart and version, or for an ArtifactGenerator how many ExternalArtifacts its inventory lists (not the Namespaces it manages; no count when Radar can't read an inventory). A generator that isn't Ready, and isn't paused, raises a warning, since the artifacts it generates may then be out of date. The Kustomization and HelmRelease drawers list `spec.healthCheckExprs` (HelmRelease from Flux 2.8) under **Health checks (expressions)**; Flux records no result per expression, so the Ready condition still names what failed. Sources are dependencies, not managed resources: they are counted separately and listed under the **Dependency** role. A source the root also manages, like a bootstrap Kustomization's own GitRepository, stays with the managed resources.
 
@@ -518,7 +520,7 @@ Scoping and lifecycle:
 
 ## Cross-linking from the rest of Radar
 
-The GitOps tab isn't the only place Argo/Flux ownership matters. Surfaces across Radar know about GitOps and route into the right detail page when they should:
+The GitOps tab isn't the only place GitOps ownership matters. Surfaces across Radar know about GitOps and route into the right detail page when they should:
 
 - **K8s resource drawer** — the header chip reads `relationships.ownership.manager` ([states](ownership.md#what-manages-an-object)): **Managed by** for `agree`, **Listed by** for `listed` and `shared`, **Tracked by** for `claimed` and `disagree` (with a warning for `disagree`), and **via <Kind>** when a controller ancestor answers. `unknown`/`none` show no chip; native Helm keeps its Helm chip. The tooltip says what names each manager; the manager's sync status shows only for `agree`. Several candidates open a menu naming each; only managers Radar found are linked, and an Application's namespace is never guessed. Older Radars without the answer keep the metadata-based chip. For a Flux manager, the tooltip of a **Tracked by** chip says what its inventory shows. A Kustomization whose `status.inventory` doesn't list the object usually means the object was removed from the source while `prune: false`, or the latest apply hasn't finished. For a HelmRelease, the usual causes are a Helm hook, an object kept by `helm.sh/resource-policy: keep`, or an unfinished release. When Radar can't read an inventory at all, the tooltip says so: a Kustomization records one once an apply succeeds, and a HelmRelease from Flux 2.8, whose helm-controller records it at each install or upgrade, so one on older Flux, or not upgraded since then, has none. An inventory with an entry Radar can't parse reads the same way.
 - **Flux `dependsOn`** — a Kustomization or HelmRelease listed in another one's `spec.dependsOn` shows that one under **Required By**, and the dependent shows it under **Depends On**. Only the same kind counts, as in Flux; an entry without a namespace means the dependent's namespace. The Revision section of both drawers is open by default and marks an attempted revision that differs from the applied one (for a HelmRelease, the deployed chart version, or `status.lastAppliedRevision` when there is no release history) as **not the last successful apply**. Flux records the applied revision only after the apply and its health checks succeed, so the attempted revision's objects may already be in the cluster.
@@ -568,10 +570,12 @@ The classification is `evaluateGitOpsWriteGuard` in k8s-ui (`utils/gitops-write-
 
 ## MCP integration
 
-`manage_gitops` MCP tool exposes the same actions to AI agents with per-action input validation:
+`manage_gitops` MCP tool exposes the Argo CD and Flux actions to AI agents with per-action input validation:
 
 - Argo: `sync`, `refresh`, `terminate`, `rollback`, `suspend`, `resume`
 - Flux: `reconcile`, `sync-with-source`, `suspend`, `resume`
+
+Where Sveltos is installed, `manage_sveltos` pauses and resumes its profiles.
 
 Argo `sync` doesn't prune unless `prune: true`, and uses the Application's own sync options unless `sync_options` names others. See [How Radar performs Argo actions](#how-radar-performs-argo-actions).
 
@@ -594,10 +598,10 @@ Fixtures cover healthy + drifted + broken-sync + broken-path + manual-sync + sus
 
 ## RBAC
 
-Reading status only needs the default ClusterRole's read access on `argoproj.io` / `*.toolkit.fluxcd.io` (enabled by default in the Helm chart's `rbac.crdGroups.argo` / `.flux`).
+Reading status only needs the default ClusterRole's read access on `argoproj.io` / `*.toolkit.fluxcd.io` / `*.projectsveltos.io` (enabled by default in the Helm chart's `rbac.crdGroups.argo` / `.flux` / `.sveltos`).
 
 Kubernetes RBAC controls [GitOps actions](#action-permissions). Standard
-Radar Cloud Owners receive the [managed Argo CD Application grant](../deploy/helm/radar/README.md#cloud-owner-permissions).
+Radar Cloud Owners receive the [managed Argo CD and Sveltos grants](../deploy/helm/radar/README.md#cloud-owner-permissions).
 Flux uses the caller's Kubernetes roles. For a shared Radar install with
 authentication disabled, actions use Radar's ServiceAccount. Configure that
 account's grants with `rbac.additionalRules`.
