@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/readreason"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -81,10 +82,14 @@ func (s *Server) secretReadableNamespaces(r *http.Request, namespaces []string) 
 func (s *Server) secretReadableNamespacesDecision(r *http.Request, namespaces []string) ([]string, bool) {
 	if namespaces == nil {
 		allowed, decided := s.canReadDecision(r, "", "secrets", "", "list")
-		if allowed {
-			return nil, decided
+		if !allowed {
+			return []string{}, decided
 		}
-		return []string{}, decided
+		// A cluster-wide grant doesn't reach namespaces blocked in Radar.
+		if rest, _, narrowed := k8s.WithoutBlockedSecretNamespaces(k8s.BoundOrCurrent(r.Context()), auth.UserFromContext(r.Context()), "", "secrets", nil); narrowed {
+			return rest, decided
+		}
+		return nil, decided
 	}
 	return s.filterNamespacesByCanReadDecision(r, "", "secrets", "list", namespaces)
 }

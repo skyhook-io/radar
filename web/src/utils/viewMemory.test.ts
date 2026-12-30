@@ -19,6 +19,13 @@ describe('createViewMemory', () => {
     expect(memory.sectionPath('resources')).toBe('/resources/pods?problems=failed')
   })
 
+  it("forgets a workload's View Pods filter but keeps the list's own", () => {
+    const memory = createViewMemory('/api|ctx')
+    memory.record('resources', '/resources/pods', '?ownerGroup=apps&ownerKind=Deployment&ownerName=api&ownerNamespace=shop&problems=failed')
+
+    expect(memory.sectionPath('resources')).toBe('/resources/pods?problems=failed')
+  })
+
   it('returns to the list, not to a detail view opened on top of it', () => {
     const memory = createViewMemory('/api|ctx')
     memory.record('helm', '/helm', '?release=default/web&releaseStorage=secret')
@@ -35,12 +42,19 @@ describe('createViewMemory', () => {
   it("keeps only the params that shape that section's list", () => {
     const memory = createViewMemory('/api|ctx')
     memory.record('timeline', '/timeline', '?app=default/Deployment/web&scopeNamespaces=default&time=all&whats-new=1')
-    memory.record('topology', '/topology', '?mode=traffic&group=namespace&unknown=x')
+    memory.record('topology', '/topology', '?mode=architecture&group=namespace&unknown=x')
     memory.record('traffic', '/traffic', '?q=web')
 
     expect(memory.sectionPath('timeline')).toBe('/timeline?app=default%2FDeployment%2Fweb&scopeNamespaces=default&time=all')
-    expect(memory.sectionPath('topology')).toBe('/topology?mode=traffic&group=namespace')
+    expect(memory.sectionPath('topology')).toBe('/topology?mode=architecture&group=namespace')
     expect(memory.sectionPath('traffic')).toBe('/traffic')
+  })
+
+  it('drops legacy topology ?mode=traffic bookmarks on record', () => {
+    const memory = createViewMemory('/api|ctx')
+    memory.record('topology', '/topology', '?mode=traffic&group=namespace')
+
+    expect(memory.sectionPath('topology')).toBe('/topology?group=namespace')
   })
 
   it('remembers section list routes but not their detail pages', () => {
@@ -71,6 +85,9 @@ describe('createViewMemory', () => {
 
     expect(createViewMemory('/api|ctx').sectionPath('timeline')).toBe('/timeline?activity=warnings')
     expect(createViewMemory('/api|other').sectionPath('timeline')).toBeUndefined()
+
+    for (const [key, value] of items) items.set(key, value + '&event=e1')
+    expect(createViewMemory('/api|ctx').sectionPath('timeline')).toBe('/timeline?activity=warnings')
 
     items.clear()
     expect(createViewMemory('/api|ctx').sectionPath('timeline')).toBeUndefined()

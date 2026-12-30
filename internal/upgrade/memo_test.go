@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
 
@@ -178,22 +179,28 @@ func TestUpgradeScanMemoSeparateInstancesDoNotShareEntries(t *testing.T) {
 }
 
 func TestUpgradeScanKeySeparatesIdentityTargetAndScope(t *testing.T) {
-	base := upgradeScanKey("alice", nil, "1.34", nil)
+	base := upgradeScanKey(&auth.User{Username: "alice"}, "1.34", nil)
 	for name, other := range map[string]string{
-		"different user":       upgradeScanKey("bob", nil, "1.34", nil),
-		"different groups":     upgradeScanKey("alice", []string{"admins"}, "1.34", nil),
-		"different target":     upgradeScanKey("alice", nil, "1.35", nil),
-		"namespace ceiling":    upgradeScanKey("alice", nil, "1.34", []string{"team-a"}),
-		"no-access vs cluster": upgradeScanKey("alice", nil, "1.34", []string{}),
+		"different user":       upgradeScanKey(&auth.User{Username: "bob"}, "1.34", nil),
+		"different groups":     upgradeScanKey(&auth.User{Username: "alice", Groups: []string{"admins"}}, "1.34", nil),
+		"different target":     upgradeScanKey(&auth.User{Username: "alice"}, "1.35", nil),
+		"namespace ceiling":    upgradeScanKey(&auth.User{Username: "alice"}, "1.34", []string{"team-a"}),
+		"no-access vs cluster": upgradeScanKey(&auth.User{Username: "alice"}, "1.34", []string{}),
+		// User-token mode: same Kubernetes identity, different Hub groups.
+		"different hub groups": upgradeScanKey(&auth.User{Username: "alice", HubGroups: []string{"radar:member"}}, "1.34", nil),
 	} {
 		if other == base {
 			t.Fatalf("%s produced the same memo key — identities would share scans", name)
 		}
 	}
-	if upgradeScanKey("alice", nil, "1.34", []string{"b", "a"}) != upgradeScanKey("alice", nil, "1.34", []string{"a", "b"}) {
+	if upgradeScanKey(&auth.User{Username: "alice"}, "1.34", []string{"b", "a"}) != upgradeScanKey(&auth.User{Username: "alice"}, "1.34", []string{"a", "b"}) {
 		t.Fatal("namespace order changed the memo key — the same ceiling would fork the memo")
 	}
-	if upgradeScanKey("alice", []string{"dev", "ops"}, "1.34", nil) != upgradeScanKey("alice", []string{"ops", "dev"}, "1.34", nil) {
+	member := upgradeScanKey(&auth.User{Username: "alice", HubGroups: []string{"radar:member"}}, "1.34", nil)
+	if member == upgradeScanKey(&auth.User{Username: "alice", HubGroups: []string{"radar:owner"}}, "1.34", nil) {
+		t.Fatal("a member and an owner on one Kubernetes identity share the memo key")
+	}
+	if upgradeScanKey(&auth.User{Username: "alice", Groups: []string{"dev", "ops"}}, "1.34", nil) != upgradeScanKey(&auth.User{Username: "alice", Groups: []string{"ops", "dev"}}, "1.34", nil) {
 		t.Fatal("group order changed the memo key — the same identity would fork the memo")
 	}
 }

@@ -39,7 +39,7 @@ import { getHealthBadgeColor, SEVERITY_BADGE } from '../../utils/badge-colors'
 import { ResourceRefBadge } from '../ui/drawer-components'
 import type { NavigateToResource } from '../../utils/navigation'
 import { builtinGroupForKind } from '../../utils/api-resources'
-import { kindToPluralWithGroup, refToSelectedResource, apiVersionToGroup } from '../../utils/navigation'
+import { kindToPluralWithGroup, refToSelectedResource, apiVersionToGroup, timelineOwnerRef } from '../../utils/navigation'
 import { pluralize } from '../../utils/pluralize'
 import { formatCompactAge } from '../../utils/format'
 
@@ -1216,7 +1216,7 @@ function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, sele
                     />
                   ) : (
                     <ResourceRefBadge
-                      resourceRef={{ kind: item.owner.kind, namespace: item.namespace, name: item.owner.name }}
+                      resourceRef={timelineOwnerRef(item.owner, item.namespace)}
                       onClick={(ref) => onResourceClick?.(refToSelectedResource(ref))}
                     />
                   )}

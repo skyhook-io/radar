@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowRight, Clock } from 'lucide-react'
-import { CertaintyGlyph, Tooltip, formatAge } from '@skyhook-io/k8s-ui'
+import { CertaintyGlyph, Tooltip, TruncatedText, formatAge } from '@skyhook-io/k8s-ui'
 import type {
   GPUHolderRow,
   GPUHolderUnit,
@@ -12,6 +12,7 @@ import type { SelectedResource } from '../../types'
 import { coverageLabel } from '../workspace/coverage'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { gpusDevicesPath, gpusWorkloadsPath } from './routes'
+import { formatUnitNoun } from './shared'
 
 type HolderView = 'workload' | 'namespace'
 
@@ -27,7 +28,7 @@ function compactProductName(product: string): string {
 
 function formatHolderUnits(units?: GPUHolderUnit[]): string {
   if (!units || units.length === 0) return ''
-  return units.map((u) => `${u.quantity.toLocaleString()} ${u.unitLabel}`).join(' · ')
+  return units.map((u) => `${u.quantity.toLocaleString()} ${formatUnitNoun(u.unitLabel, u.quantity)}`).join(' · ')
 }
 
 function formatHolderCount(
@@ -88,10 +89,25 @@ function HolderBarRow({
 
   const titleBlock = (
     <div className="min-w-0">
-      <div className="truncate text-xs font-medium text-theme-text-primary group-hover:text-accent">
-        {title}
-      </div>
-      <div className="truncate text-[11px] text-theme-text-tertiary">{subtitle}</div>
+      {tooltip ? (
+        <>
+          <div className="truncate text-xs font-medium text-theme-text-primary group-hover:text-accent">
+            {title}
+          </div>
+          <div className="truncate text-[11px] text-theme-text-tertiary">{subtitle}</div>
+        </>
+      ) : (
+        <>
+          <TruncatedText
+            text={title}
+            className="text-xs font-medium text-theme-text-primary group-hover:text-accent"
+          />
+          <TruncatedText
+            text={subtitle}
+            className="text-[11px] text-theme-text-tertiary"
+          />
+        </>
+      )}
     </div>
   )
 

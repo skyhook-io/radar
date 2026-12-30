@@ -11,7 +11,6 @@ interface UseEventSourceReturn {
   topology: Topology | null
   /** From topology_status frames, or from topology frames (an older Radar sends those to every tab). */
   topologyStatus: TopologyStatus | null
-  events: K8sEvent[]
   connected: boolean
   connecting: boolean
   reconnect: () => void
@@ -27,8 +26,6 @@ interface UseEventSourceOptions {
   onDeferredReady?: () => void
   onK8sEvent?: (event: K8sEvent) => void
 }
-
-const MAX_EVENTS = 100 // Keep last 100 events
 
 // Dynamic throttle based on cluster size - fast for small, protective for large
 function getTopologyThrottleMs(nodeCount: number): number {
@@ -57,7 +54,6 @@ interface Drain {
 }
 
 export function useEventSource(
-  namespaces: string[],
   viewMode: ViewMode = 'resources',
   options?: UseEventSourceOptions,
   /** When set, SSE reconnects with this namespace filter (for large clusters that require server-side filtering) */
@@ -69,7 +65,6 @@ export function useEventSource(
 ): UseEventSourceReturn {
   const [topology, setTopology] = useState<Topology | null>(null)
   const [topologyStatus, setTopologyStatus] = useState<TopologyStatus | null>(null)
-  const [events, setEvents] = useState<K8sEvent[]>([])
   const [connected, setConnected] = useState(false)
   const [connecting, setConnecting] = useState(true)
   const eventSourceRef = useRef<EventSource | null>(null)
@@ -90,9 +85,6 @@ export function useEventSource(
   const pendingTopologyRef = useRef<Topology | null>(null)
   const throttleTimeoutRef = useRef<number | null>(null)
   const currentNodeCountRef = useRef<number>(0) // Track node count for dynamic throttle
-
-  // Serialize namespaces for stable dependency (used for events clearing)
-  const namespacesKey = namespaces.join(',')
 
   // SSE namespace filter: only used for large clusters that require server-side filtering.
   // Small/medium clusters get all-namespace data and filter on the frontend.
@@ -134,7 +126,6 @@ export function useEventSource(
     waitingForTopologyAfterSwitch.current = true
     setTopology(null)
     setTopologyStatus(null)
-    setEvents([])
     optionsRef.current?.onContextChanged?.(context)
     return true
   }, [])
@@ -398,7 +389,6 @@ export function useEventSource(
       try {
         const data = JSON.parse(event.data) as K8sEvent
         data.timestamp = Date.now()
-        setEvents((prev) => [data, ...prev].slice(0, MAX_EVENTS))
         optionsRef.current?.onK8sEvent?.(data)
       } catch (e) {
         console.error('Failed to parse event:', e)
@@ -505,15 +495,9 @@ export function useEventSource(
     open(sameScope)
   }, [streamParams, open])
 
-  // Clear events when namespaces change
-  useEffect(() => {
-    setEvents([])
-  }, [namespacesKey])
-
   return {
     topology,
     topologyStatus,
-    events,
     connected,
     connecting,
     reconnect,

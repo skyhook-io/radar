@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString, renderToStaticMarkup } from 'react-dom/server'
 import { NodeRenderer } from './NodeRenderer'
+import type { ResourceReadCoverage } from '../../../types/resource-coverage'
 
 const node = {
   metadata: { name: 'kind-worker', labels: {} },
@@ -114,6 +115,17 @@ describe('NodeRenderer removal advice', () => {
     expect(html).not.toContain('Issues Detected')
     expect(html).not.toContain('Uncordon')
     expect(html).toContain('Pod and disruption-budget checks are not available')
+  })
+  it.each([
+    ['UnschedulablePendingReplacement', 'Pending replacement (HyperPod)', 'drain the node'],
+    ['UnschedulablePendingReboot', 'Pending reboot (HyperPod)', 'comes back afterwards'],
+  ])('names HyperPod on a node labeled %s, and keeps the cordon banner', (value, title, advice) => {
+    const data = { ...node, metadata: { ...node.metadata, labels: { 'sagemaker.amazonaws.com/node-health-status': value } }, spec: { unschedulable: true } }
+    const html = renderToStaticMarkup(<NodeRenderer data={data} />)
+    expect(html).toContain(title)
+    expect(html).toContain(advice)
+    expect(html).toContain('who cordoned it is not recorded')
+    expect(html).not.toContain('marked for removal')
   })
   it('does not assert who caused a bare cordon', () => {
     const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, spec: { unschedulable: true } }} />)
@@ -290,7 +302,7 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).not.toContain('Unavailable')
   })
 
-  it('preserves 0%, <1%, <100%, 100%, and >100% boundaries on exact Requested percentages and reports (0 Pods) for exact zero', () => {
+  it('preserves 0%, <1%, 99.9%, 100%, and >100% boundaries on exact Requested percentages and reports (0 Pods) for exact zero', () => {
     const renderReq = (cpu: string, memory: string, requestingPods?: Record<string, number>) => renderToStaticMarkup(
       <NodeRenderer
         data={node}
@@ -323,12 +335,12 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(subOneHtml).not.toContain('(1%)')
 
     const justUnderHtml = renderReq('3999m', '7167Mi', { cpu: 3, memory: 3 })
-    expect(justUnderHtml).toContain('(&lt;100%)')
-    expect(justUnderHtml).toContain('· &lt;100% of allocatable (3 Pods)')
+    expect(justUnderHtml).toContain('(99.9%)')
+    expect(justUnderHtml).toContain('· 99.9% of allocatable (3 Pods)')
 
     const exactFullHtml = renderReq('4', '7Gi', { cpu: 4, memory: 4 })
     expect(exactFullHtml).toContain('(100%)')
-    expect(exactFullHtml).not.toContain('&lt;100%')
+    expect(exactFullHtml).not.toContain('99.9%')
     expect(exactFullHtml).not.toContain('&gt;100%')
 
     const justOverHtml = renderReq('4001m', '7169Mi', { cpu: 5, memory: 5 })
@@ -481,9 +493,10 @@ describe('NodeRenderer allocated extended resources', () => {
         }}
       />,
     )
-    expect(partialZeroHtml).toContain('None in scope')
-    expect(partialZeroHtml).toContain('CPU requested: none observed in scope. Pods in 2 namespaces aren&#x27;t visible to you.')
-    expect(partialZeroHtml).toContain('Memory requested: none observed in scope. Pods in 2 namespaces aren&#x27;t visible to you.')
+    expect(partialZeroHtml).toContain('None visible')
+    expect(partialZeroHtml).not.toContain('≥')
+    expect(partialZeroHtml).toContain('CPU requested: none visible. Pods in 2 namespaces aren&#x27;t visible to you.')
+    expect(partialZeroHtml).toContain('Memory requested: none visible. Pods in 2 namespaces aren&#x27;t visible to you.')
     expect(partialZeroHtml).not.toContain('>0 cores<')
     expect(partialZeroHtml).not.toContain('>0 B<')
   })
@@ -1165,7 +1178,7 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(siHtml).toContain('/ 1000 alloc')
     expect(siHtml).toContain('scheduled · &lt;1%')
 
-    // Lower bound with visible pods shows >= N without implying an upper bound; zero visible pods shows None in scope (never 0).
+    // Lower bound with visible pods shows >= N without implying an upper bound; zero visible pods shows None visible (never 0).
     const lowerHtml = renderToStaticMarkup(
       <NodeRenderer
         data={node}
@@ -1210,7 +1223,7 @@ describe('NodeRenderer allocated extended resources', () => {
         }}
       />,
     )
-    expect(lowerZeroHtml).toContain('Pods scheduled: none observed in scope. Pods in 2 namespaces aren&#x27;t visible to you.')
+    expect(lowerZeroHtml).toContain('Pods scheduled: none visible. Pods in 2 namespaces aren&#x27;t visible to you.')
     expect(lowerZeroHtml).not.toContain('up to 110 more')
 
     // Unknown (RBAC denied) and unavailable (fetch error) show ? Unavailable and never fall back to relationships.pods.
@@ -1526,5 +1539,79 @@ describe('NodeRenderer accelerators not allocatable', () => {
     const html = renderToStaticMarkup(<NodeRenderer data={data} />)
     expect(html).toContain(' · 8 of 8 not allocatable')
     expect(html).toContain(' · 3 of 7 not allocatable')
+  })
+})
+
+describe('NodeRenderer Pod limits', () => {
+  const exactCoverage: ResourceReadCoverage = { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] }
+  const partialCoverage: ResourceReadCoverage = {
+    status: 'partial',
+    scope: { type: 'all_namespaces' },
+    narrowedBy: ['user_access'],
+    read: { type: 'namespaces', namespaces: { count: 1, names: ['team-a'] } },
+    gaps: [{ code: 'user_forbidden', namespaces: { count: 2, names: ['secret-a', 'secret-b'] } }],
+  }
+  const render = (props: Partial<React.ComponentProps<typeof NodeRenderer>>) => renderToStaticMarkup(
+    <NodeRenderer data={node} metrics={{ usage: { cpu: '500m', memory: '1Gi' } }} showLimits {...props} />,
+  )
+
+  it('shows exact limits with their share of allocatable, over 100% without a warning, and Pods with no limit', () => {
+    const html = render({
+      allocated: {
+        node: 'kind-worker', nodeUid: '', certainty: 'exact', generatedAt: '2026-12-06T00:00:00Z', podCoverage: exactCoverage,
+        requests: { cpu: '1', memory: '2Gi' },
+        limits: { cpu: '10', memory: '3584Mi' },
+        unlimitedPods: { cpu: 2, memory: 0 },
+      },
+    })
+    expect(html).toContain('>Limits</span>')
+    expect(html).toContain('aria-label="CPU limits: 10 cores (Summed Pod limits. Limits can exceed allocatable; they are not enforced per node. 250% of allocatable.)"')
+    expect(html).toContain('aria-label="Memory limits: 3.50 GiB (Summed Pod limits. Limits can exceed allocatable; they are not enforced per node. 50% of allocatable.)"')
+    expect(html).toContain('2 Pods have no limit')
+    expect(html.match(/no limit/g)).toHaveLength(1)
+    const limitsRow = html.slice(html.indexOf('>Limits</span>'), html.indexOf('2 Pods have no limit'))
+    expect(limitsRow).not.toMatch(/red|amber|orange|warning|danger|alert/)
+    // The usage bars keep only the requests line.
+    expect(html.match(/data-marker-percent/g)).toHaveLength(2)
+  })
+
+  it('shows a lower bound with ≥, None visible for zero, and at least N Pods with no limit', () => {
+    const html = render({
+      allocated: {
+        node: 'kind-worker', nodeUid: '', certainty: 'lower_bound', generatedAt: '2026-12-06T00:00:00Z', podCoverage: partialCoverage,
+        requests: { cpu: '1', memory: '2Gi' },
+        limits: { cpu: '2', memory: '0' },
+        unlimitedPods: { cpu: 1, memory: 3 },
+      },
+    })
+    expect(html).toContain('CPU limits: at least 2 cores.')
+    expect(html).not.toContain('(50%)')
+    expect(html).toContain('Memory limits: none visible.')
+    expect(html).toContain('At least 1 Pod has no limit')
+    expect(html).toContain('At least 3 Pods have no limit')
+  })
+
+  it('shows Unavailable when Pods cannot be read or the request fails, and a placeholder while loading', () => {
+    const unknown = render({
+      allocated: { node: 'kind-worker', nodeUid: '', certainty: 'unknown', generatedAt: '2026-12-06T00:00:00Z', podCoverage: { status: 'partial', scope: { type: 'all_namespaces' }, gaps: [{ code: 'user_forbidden' }] } },
+    })
+    expect(unknown.match(/>Limits</g)).toHaveLength(2)
+    expect(unknown.match(/Unavailable/g)?.length).toBeGreaterThanOrEqual(4)
+    expect(render({ allocatedUnavailable: true, allocatedError: 'boom' })).toContain('Pod limits unavailable: boom')
+    const loading = render({ allocatedLoading: true })
+    expect(loading).toContain('<span class="sr-only">CPU limits: loading</span>')
+    expect(loading).toContain('<span class="sr-only">Memory limits: loading</span>')
+  })
+
+  it('shows no limits row for an older Radar, its payload, or an unsupported endpoint', () => {
+    const allocated = {
+      node: 'kind-worker', nodeUid: '', certainty: 'exact' as const, generatedAt: '2026-12-06T00:00:00Z', podCoverage: exactCoverage,
+      requests: { cpu: '1', memory: '2Gi' },
+      limits: { cpu: '10', memory: '1Gi' },
+    }
+    expect(render({ allocated, showLimits: false })).not.toContain('Limits')
+    expect(render({ allocated: { ...allocated, limits: undefined } })).not.toContain('Limits')
+    expect(render({ allocated: { ...allocated, limits: undefined } })).toContain('Requested')
+    expect(render({ allocatedLoading: true, allocatedUnsupported: true })).not.toContain('Limits')
   })
 })

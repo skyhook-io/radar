@@ -5,8 +5,8 @@ version: 2
 
 before:
   hooks:
-    # Build frontend before Go compilation (gets embedded)
-    - sh -c "npm ci && npm --workspace web run build"
+    # Frontend dependency scripts do not need the publishers’ credentials.
+    - sh -c "unset GITHUB_TOKEN HOMEBREW_TAP_TOKEN SCOOP_BUCKET_TOKEN; npm ci && npm --workspace web run build"
     # Clean stale files from previous builds before copying fresh output
     - sh -c "rm -rf internal/static/dist && mkdir -p internal/static/dist"
     - sh -c "cp -r web/dist/* internal/static/dist/"
@@ -149,6 +149,11 @@ release:
     ### CLI
 
     Then run: `kubectl radar`
+  footer: |
+
+    ---
+
+    Questions, feedback, or just want to talk Kubernetes? Come say hi in [Slack](https://radarhq.io/slack).
 
 # Homebrew formula (publishes to skyhook-io/homebrew-tap)
 brews:

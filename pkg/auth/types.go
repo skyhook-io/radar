@@ -31,6 +31,10 @@ type Config struct {
 	// TokenReviewer resolves the Kubernetes identity of a user token in
 	// user-token mode (a SelfSubjectReview against the API server).
 	TokenReviewer func(ctx context.Context, token string) (*User, error)
+	// TokenReviewViaProxy is set when TokenReviewer and every call made with
+	// a person's token go to a proxy in front of the API server, so errors
+	// about the token name the proxy.
+	TokenReviewViaProxy bool
 
 	// OIDC mode
 	OIDCIssuer                string

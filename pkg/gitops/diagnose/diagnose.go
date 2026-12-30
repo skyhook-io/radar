@@ -131,13 +131,13 @@ func ParseArgoOperationError(msg string) ParsedFailure {
 	out := ParsedFailure{}
 	if strings.Contains(msg, "auto-sync will wipe out all resources") {
 		out.Reason = ReasonAutoSyncBlockedEmpty
-		out.Summary = "Auto-sync blocked: the render includes none of the managed resources"
-		out.Cause = "Argo CD blocked auto-sync because the render includes none of the resources this Application manages."
-		out.ActionPrimary = "The render includes none of the resources this Application manages. A sync with Prune enabled could delete all of them. Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation. Pruning a rendered Namespace deletes its contents, regardless of their Prune options. Check the source path, targetRevision, Helm values, and Kustomize or directory include/exclude settings first."
+		out.Summary = "Auto-sync blocked to prevent deleting managed resources"
+		out.Cause = "Argo CD blocked auto-sync because its reported render included none of this Application's managed resources."
+		out.ActionPrimary = emptyRenderActionPrimary
 		out.ActionSecondaryTitle = "If removing all managed resources is intended"
 		out.ActionSecondary = []string{
-			"If this Application should go away: remove it from the ApplicationSet generator if generated; while the generator still emits it, the ApplicationSet recreates it. Check whether the generated Application survives; its ApplicationSet sync policy may keep it. If it survives, delete it explicitly with the intended cascade choice. For a plain Application, delete the Application. Cleanup follows the cascade/resources finalizer choice and Delete=false / Delete=confirm, not Prune options.",
-			"If it should render empty: set syncPolicy.automated.allowEmpty: true in the Application or its ApplicationSet template. This turns off the empty-render guard for all future syncs.",
+			"To remove this Application: if generated, remove it from the ApplicationSet generator first (otherwise it will be recreated). For a surviving generated child or a plain Application, choose whether managed resources should be deleted or retained, then delete the Application explicitly with the intended cascade choice. Cleanup follows your cascade/resources finalizer choice and Delete=false / Delete=confirm, not Prune options.",
+			"To keep an empty Application: set syncPolicy.automated.allowEmpty: true on the Application or its ApplicationSet template. This disables the empty-render guard for all future syncs.",
 		}
 		out.Action = out.ActionPrimary + " " + strings.Join(out.ActionSecondary, " ")
 	}
@@ -261,6 +261,12 @@ func isHTTPVerb(s string) bool {
 // ReasonAutoSyncBlockedEmpty names Argo's empty-render auto-sync guard.
 const ReasonAutoSyncBlockedEmpty = "AutoSyncBlockedEmpty"
 
+// emptyRenderActionPrimary is shared by AutoSyncBlockedEmpty.ActionPrimary and
+// ArgoSyncHazardAction(prunesEverything=true, comparisonFailed=false) so
+// cluster Issues deduplicates hazard vs action_primary cleanly while both
+// surfaces stay aligned.
+const emptyRenderActionPrimary = "Argo CD marked every listed resource for pruning (usually because the source rendered none of them), so a sync with Prune enabled could delete all of them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation. Check the source path, targetRevision, Helm values, and Kustomize or directory include/exclude settings first."
+
 // argoSharedResourceRE matches Argo's SharedResourceWarning message:
 // "<Kind>/<name> is part of applications <this app> and <other app>".
 var argoSharedResourceRE = regexp.MustCompile(`^\S+ is part of applications \S+ and (\S+)$`)
@@ -324,10 +330,10 @@ func ArgoConditionGuidance(condType, appName string, messages []string) ParsedFa
 // the current render, so the advice asks for a successful comparison first.
 func ArgoSyncHazardAction(prunesEverything, comparisonFailed bool, sharedResourceMessages []string) string {
 	if prunesEverything && comparisonFailed {
-		return "Argo CD's last reported resource list marks every listed resource for pruning, and its latest comparison reported an error. Fix the comparison error and refresh before syncing: if the render still includes none of them, a sync with Prune enabled could delete all of them. Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation. Pruning a rendered Namespace deletes its contents, regardless of their Prune options."
+		return "Argo CD marked every listed resource for pruning, but the latest comparison may be incomplete — the resource list may be stale or partial. Resolve any comparison issue and confirm a clean refresh before syncing; if pruning is still proposed on a fresh render, a sync with Prune enabled could delete them (pruning a rendered Namespace deletes its contents, regardless of their Prune options). Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation."
 	}
 	if prunesEverything {
-		return "The render includes none of the resources this Application manages. A sync with Prune enabled could delete all of them. Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation. Pruning a rendered Namespace deletes its contents, regardless of their Prune options. Check the source path, targetRevision, Helm values, and Kustomize or directory include/exclude settings first."
+		return emptyRenderActionPrimary
 	}
 	if len(sharedResourceMessages) == 0 {
 		return ""
@@ -336,7 +342,7 @@ func ArgoSyncHazardAction(prunesEverything, comparisonFailed bool, sharedResourc
 	if owners := argoSharedResourceTrackers(sharedResourceMessages); len(owners) > 0 {
 		owner = applicationList(owners)
 	}
-	return "Resolve shared ownership before syncing: some resources are also tracked by " + owner + ". A successful sync can take over their tracking unless it uses FailOnSharedResource=true. While " + owner + " still declares them, its next successful sync can take tracking back. If they should stay with " + owner + ", remove them from this Application's source before syncing."
+	return "Resolve shared ownership before syncing: some resources are also tracked by " + owner + ". A successful sync can take over their tracking unless FailOnSharedResource=true is set; while " + owner + " still declares them, its next sync can take tracking back. If they should stay with " + owner + ", remove them from this Application's source before syncing."
 }
 
 // Pause the current tracker so it cannot take tracking back before its source
@@ -347,18 +353,13 @@ func sharedResourceAdvice(owner string) ParsedFailure {
 		ActionPrimary:        "To leave it with " + owner + ", remove it from this Application's source.",
 		ActionSecondaryTitle: "To move it to this Application",
 		ActionSecondary: []string{
-			"Check this Application's sync options for FailOnSharedResource=true. If set, the sync will refuse the takeover. Stop unless taking it over is intended and allowed.",
-			"Note the resource's live UID.",
-			"Note whether " + owner + " has auto-sync on, and turn it off if so. Do not sync it manually during the move.",
-			"For an ApplicationSet or parent-managed Application, disable auto-sync in the template or Git so it stays off.",
-			"For a generated child, confirm its live auto-sync is off. Its ApplicationSet sync policy may prevent a template change from reaching it.",
-			"Finish or terminate any running or retrying operation on " + owner + ", and confirm none is left. Turning off auto-sync does not stop it.",
-			"Check that " + owner + " and the resource are not being deleted. If deletion has started, stop the move and recover.",
-			"Sync this Application.",
-			"Confirm the live resource's tracking metadata names this Application.",
-			"Confirm its UID is unchanged and it is not being deleted. If it is deleting, was deleted, or was replaced, stop the move and recover.",
-			"Remove it from the source of " + owner + ".",
-			"Restore " + owner + "'s previous auto-sync setting.",
+			"Check this Application's sync options for FailOnSharedResource=true — if set, sync refuses takeover. Stop unless taking ownership is intended and allowed.",
+			"Note the resource's live UID first.",
+			"Note the current auto-sync settings on " + owner + " (including prune and self-heal), then disable auto-sync if it is on. Do not sync " + owner + " manually during the move. If an ApplicationSet or parent Application manages it, disable auto-sync in its template or Git too.",
+			"Confirm live auto-sync is off on " + owner + " (ApplicationSet sync policies can block template updates), then finish or terminate any active or retrying operation and confirm none remains (disabling auto-sync does not stop a running sync).",
+			"Confirm neither " + owner + " nor the resource is being deleted (if deletion has started, stop and recover).",
+			"Sync this Application, then confirm the live resource's tracking metadata names this Application and its UID is unchanged. If tracking did not move, the UID changed, or the resource is deleting, was deleted, or was replaced, stop and recover.",
+			"Remove the resource from the source of " + owner + ", then restore the previous auto-sync settings on " + owner + " (including its ApplicationSet template or Git, if changed).",
 		},
 	}
 	out.Action = out.ActionPrimary + " " + out.ActionSecondaryTitle + ": " + strings.Join(out.ActionSecondary, " ")

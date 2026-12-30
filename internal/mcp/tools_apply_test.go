@@ -9,6 +9,8 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -347,6 +349,225 @@ func TestApplyConflictDetailsKeepsGenericConflictsGeneric(t *testing.T) {
 	}
 }
 
+func TestHandleApplyResourceMultiVersionTargetsSubmittedGVR(t *testing.T) {
+	v1GVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "referencegrants"}
+	v1beta1GVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1beta1", Resource: "referencegrants"}
+	coreSvcGVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}
+	knativeSvcGVR := schema.GroupVersionResource{Group: "serving.knative.dev", Version: "v1", Resource: "services"}
+
+	existingBeta := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1beta1",
+		"kind":       "ReferenceGrant",
+		"metadata":   map[string]any{"name": "allow-cert", "namespace": "certs"},
+		"spec":       map[string]any{"from": []any{map[string]any{"kind": "Gateway"}}},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		v1GVR:         "ReferenceGrantList",
+		v1beta1GVR:    "ReferenceGrantList",
+		coreSvcGVR:    "ServiceList",
+		knativeSvcGVR: "ServiceList",
+	}, existingBeta)
+	dyn.PrependReactor("patch", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		patch := action.(clienttesting.PatchAction)
+		obj := &unstructured.Unstructured{}
+		if err := json.Unmarshal(patch.GetPatch(), &obj.Object); err != nil {
+			return true, nil, err
+		}
+		return true, obj, nil
+	})
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: v1GVR.Group, Version: v1GVR.Version, Kind: "ReferenceGrant", Name: v1GVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"create", "get", "list", "patch"}},
+		{Group: v1beta1GVR.Group, Version: v1beta1GVR.Version, Kind: "ReferenceGrant", Name: v1beta1GVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"create", "get", "list", "patch"}},
+		{Group: coreSvcGVR.Group, Version: coreSvcGVR.Version, Kind: "Service", Name: coreSvcGVR.Resource, Namespaced: true, Verbs: []string{"create", "get", "list", "patch"}},
+		{Group: knativeSvcGVR.Group, Version: knativeSvcGVR.Version, Kind: "Service", Name: knativeSvcGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"create", "get", "list", "patch"}},
+	}); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	t.Run("non-preferred served version uses submitted GVR for both pre-read and apply", func(t *testing.T) {
+		dyn.ClearActions()
+		res, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+			DryRun: true,
+			YAML: `apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-cert
+  namespace: certs
+spec:
+  from:
+  - kind: HTTPRoute
+`,
+		})
+		if err != nil {
+			t.Fatalf("handleApplyResource(v1beta1): %v", err)
+		}
+		got := decodeToolResult(t, res)
+		if got["status"] != "ok" {
+			t.Fatalf("result = %+v, want ok", got)
+		}
+		if len(dyn.Actions()) == 0 {
+			t.Fatal("expected dynamic client actions")
+		}
+		for _, act := range dyn.Actions() {
+			if act.GetResource() != v1beta1GVR {
+				t.Errorf("action %s targeted %v, want %v", act.GetVerb(), act.GetResource(), v1beta1GVR)
+			}
+		}
+	})
+
+	t.Run("core v1 targets core group", func(t *testing.T) {
+		dyn.ClearActions()
+		_, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+			YAML: `apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: default
+`,
+		})
+		if err != nil {
+			t.Fatalf("handleApplyResource(core v1 Service): %v", err)
+		}
+		for _, act := range dyn.Actions() {
+			if act.GetResource() != coreSvcGVR {
+				t.Errorf("action %s targeted %v, want %v", act.GetVerb(), act.GetResource(), coreSvcGVR)
+			}
+		}
+	})
+
+	t.Run("unserved version returns actionable error without cluster writes", func(t *testing.T) {
+		dyn.ClearActions()
+		_, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+			YAML: `apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: ReferenceGrant
+metadata:
+  name: allow-cert
+  namespace: certs
+`,
+		})
+		if !errors.Is(err, k8score.ErrUnsupportedAPIVersion) {
+			t.Fatalf("err = %v, want ErrUnsupportedAPIVersion", err)
+		}
+		if !strings.Contains(err.Error(), "gateway.networking.k8s.io/v1") || !strings.Contains(err.Error(), "gateway.networking.k8s.io/v1beta1") {
+			t.Fatalf("error %q should name served versions", err.Error())
+		}
+		if len(dyn.Actions()) != 0 {
+			t.Fatalf("unexpected cluster actions: %v", dyn.Actions())
+		}
+	})
+
+	t.Run("malformed apiVersion returns ErrInvalidAPIVersion without cluster writes", func(t *testing.T) {
+		dyn.ClearActions()
+		_, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+			YAML: `apiVersion: "gateway.networking.k8s.io/"
+kind: ReferenceGrant
+metadata:
+  name: allow-cert
+  namespace: certs
+`,
+		})
+		if !errors.Is(err, resourceid.ErrInvalidAPIVersion) {
+			t.Fatalf("err = %v, want resourceid.ErrInvalidAPIVersion", err)
+		}
+		if len(dyn.Actions()) != 0 {
+			t.Fatalf("unexpected cluster actions: %v", dyn.Actions())
+		}
+	})
+}
+
+func TestHandleApplyResourceAppendsMCPConsumerRestartHint(t *testing.T) {
+	deployGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	ssGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
+	dsGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}
+	jobGVR := schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
+	cjGVR := schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
+	cmGVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}
+
+	mkConsumer := func(apiVersion, kind, name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": apiVersion,
+				"kind":       kind,
+				"metadata":   map[string]any{"name": name, "namespace": "default"},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"containers": []any{map[string]any{
+								"name":    "app",
+								"envFrom": []any{map[string]any{"configMapRef": map[string]any{"name": "app-cfg"}}},
+							}},
+						},
+					},
+				},
+			},
+		}
+	}
+	allResources := []k8s.APIResource{
+		{Group: "apps", Version: "v1", Name: "deployments", Kind: "Deployment", Namespaced: true},
+		{Group: "apps", Version: "v1", Name: "statefulsets", Kind: "StatefulSet", Namespaced: true},
+		{Group: "apps", Version: "v1", Name: "daemonsets", Kind: "DaemonSet", Namespaced: true},
+		{Group: "batch", Version: "v1", Name: "jobs", Kind: "Job", Namespaced: true},
+		{Group: "batch", Version: "v1", Name: "cronjobs", Kind: "CronJob", Namespaced: true},
+		{Group: "", Version: "v1", Name: "configmaps", Kind: "ConfigMap", Namespaced: true},
+	}
+	listKinds := map[schema.GroupVersionResource]string{
+		deployGVR: "DeploymentList",
+		ssGVR:     "StatefulSetList",
+		dsGVR:     "DaemonSetList",
+		jobGVR:    "JobList",
+		cjGVR:     "CronJobList",
+		cmGVR:     "ConfigMapList",
+	}
+
+	applyCM := func(t *testing.T, resources []k8s.APIResource, objs ...runtime.Object) string {
+		t.Helper()
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objs...)
+		if err := k8s.InitTestDynamicResourceCache(dyn, resources); err != nil {
+			t.Fatalf("InitTestDynamicResourceCache: %v", err)
+		}
+		t.Cleanup(k8s.ResetTestDynamicState)
+
+		verify := false
+		res, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+			Mode:   "create",
+			YAML:   "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app-cfg\n  namespace: default\ndata:\n  k: v\n",
+			Verify: &verify,
+		})
+		if err != nil {
+			t.Fatalf("handleApplyResource: %v", err)
+		}
+		got := decodeToolResult(t, res)
+		rawWarnings, _ := json.Marshal(got["warnings"])
+		return string(rawWarnings)
+	}
+
+	t.Run("mixed Deployment and Job includes restart hint", func(t *testing.T) {
+		raw := applyCM(t, allResources, mkConsumer("apps/v1", "Deployment", "web"), mkConsumer("batch/v1", "Job", "migrate"))
+		if !strings.Contains(raw, "Deployment/web") || !strings.Contains(raw, "Job/migrate") || !strings.Contains(raw, "manage_workload (action=restart)") {
+			t.Fatalf("expected consumer list + manage_workload hint, got warnings=%s", raw)
+		}
+	})
+
+	t.Run("Job-only consumers omit unsupported manage_workload restart hint", func(t *testing.T) {
+		raw := applyCM(t, allResources, mkConsumer("batch/v1", "Job", "migrate"))
+		if !strings.Contains(raw, "Job/migrate") {
+			t.Fatalf("expected Job/migrate in warning, got warnings=%s", raw)
+		}
+		if strings.Contains(raw, "manage_workload (action=restart)") {
+			t.Fatalf("should not suggest manage_workload restart for Job-only consumers, got warnings=%s", raw)
+		}
+	})
+
+	t.Run("partial-empty scan includes restart hint", func(t *testing.T) {
+		onlyCM := []k8s.APIResource{{Group: "", Version: "v1", Name: "configmaps", Kind: "ConfigMap", Namespaced: true}}
+		raw := applyCM(t, onlyCM)
+		if !strings.Contains(raw, "Could not check all workloads") || !strings.Contains(raw, "manage_workload (action=restart)") {
+			t.Fatalf("expected partial-empty warning + manage_workload hint, got warnings=%s", raw)
+		}
+	})
+}
+
 func setupMCPDynamicResource(t *testing.T, gvr schema.GroupVersionResource, listKind string, resource k8s.APIResource, objs ...runtime.Object) dynamic.Interface {
 	t.Helper()
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
@@ -359,18 +580,21 @@ func setupMCPDynamicResource(t *testing.T, gvr schema.GroupVersionResource, list
 	return dyn
 }
 
-func decodeToolResult(t *testing.T, res *mcpsdk.CallToolResult) map[string]any {
+func toolResultText(t *testing.T, res *mcpsdk.CallToolResult) string {
 	t.Helper()
-	if res == nil || len(res.Content) != 1 {
+	text, ok := singleText(res)
+	if !ok {
 		t.Fatalf("result content = %+v, want one text item", res)
 	}
-	text, ok := res.Content[0].(*mcpsdk.TextContent)
-	if !ok {
-		t.Fatalf("result content type = %T, want TextContent", res.Content[0])
-	}
+	return text
+}
+
+func decodeToolResult(t *testing.T, res *mcpsdk.CallToolResult) map[string]any {
+	t.Helper()
+	text := toolResultText(t, res)
 	var out map[string]any
-	if err := json.Unmarshal([]byte(text.Text), &out); err != nil {
-		t.Fatalf("unmarshal result %q: %v", text.Text, err)
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("unmarshal result %q: %v", text, err)
 	}
 	return out
 }

@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -22,13 +21,7 @@ import (
 
 const desktopPortFile = "desktop-port"
 
-func desktopPortPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".radar", desktopPortFile)
-}
+func desktopPortPath() string { return desktopStatePath(desktopPortFile) }
 
 func lastDesktopPort(path string) int {
 	if path == "" {
@@ -128,33 +121,7 @@ func recordDesktopPort(path string, port int) {
 	if path == "" || port <= 0 || port == lastDesktopPort(path) {
 		return
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		log.Printf("[desktop] Failed to record port: %v", err)
-		return
-	}
-	tmp, err := os.CreateTemp(dir, desktopPortFile+".*.tmp")
-	if err != nil {
-		log.Printf("[desktop] Failed to record port: %v", err)
-		return
-	}
-	defer os.Remove(tmp.Name())
-	_, werr := tmp.WriteString(strconv.Itoa(port) + "\n")
-	cerr := tmp.Close()
-	if werr != nil || cerr != nil {
-		log.Printf("[desktop] Failed to record port: %v", firstErr(werr, cerr))
-		return
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := writeDesktopState(path, strconv.Itoa(port)); err != nil {
 		log.Printf("[desktop] Failed to record port: %v", err)
 	}
-}
-
-func firstErr(errs ...error) error {
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"helm.sh/helm/v3/pkg/chart"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -90,7 +90,7 @@ func redactHelmNotes(notes string, values map[string]any) string {
 	for _, secret := range ordered {
 		notes = strings.ReplaceAll(notes, secret, "[REDACTED]")
 	}
-	return aicontext.RedactSecrets(notes)
+	return redaction.RedactSecrets(notes)
 }
 
 // collectSensitiveValues adds to secrets the string form of every value that

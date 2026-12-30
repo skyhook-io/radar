@@ -1,5 +1,7 @@
+import { Info } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { Badge } from '../../ui/Badge'
+import { Tooltip } from '../../ui/Tooltip'
 import { healthToSeverity } from '../../../utils/badge-colors'
 import { Section, Property, PropertyList, ResourceLink, ConditionsSection, AlertBanner, useOperationalIssuesShown } from '../../ui/drawer-components'
 import {
@@ -22,7 +24,7 @@ function sanitizedConditions(status: any) {
     .map((c: any) => ({
       type: c.type,
       status: c.status,
-      message: typeof c.message === 'string' && c.message.trim() ? 'Strimzi condition message withheld; inspect status.conditions in YAML.' : undefined,
+      message: typeof c.message === 'string' && c.message.trim() ? 'Message hidden in summary view to avoid exposing config — inspect status.conditions in YAML.' : undefined,
       reason: typeof c.reason === 'string' ? c.reason : undefined,
       lastTransitionTime: typeof c.lastTransitionTime === 'string' ? c.lastTransitionTime : undefined,
     })) : []
@@ -57,9 +59,7 @@ export function StrimziKafkaRenderer({ data, onNavigate }: { data: any; onNaviga
   const warnings = getStrimziWarningReasons(data)
   return <>
     <Section title="Kafka Cluster" defaultExpanded>
-      <StatusNote>{state.snapshotCurrent
-        ? 'Strimzi operator snapshot of the last reconciliation. A reconciled resource does not establish that clients can connect.'
-        : 'Reconciliation is paused, stale or unreported. These observations do not establish current state.'}</StatusNote>
+      {!state.snapshotCurrent && <StatusNote>Reconciliation is paused, stale, or unreported — status below may be out of date.</StatusNote>}
       <PropertyList>
         <Property label="Operator status" value={<Badge severity={healthToSeverity(state.level)}>{state.text}</Badge>} />
         <Property label="Kafka version" value={describeStrimziVersion(status.kafkaVersion, spec.version)} />
@@ -71,8 +71,8 @@ export function StrimziKafkaRenderer({ data, onNavigate }: { data: any; onNaviga
         {status.operatorLastSuccessfulVersion && <Property label="Last successful operator" value={status.operatorLastSuccessfulVersion} />}
         <ObservedGeneration data={data} />
       </PropertyList>
-      {!operationalIssuesShown && state.level === 'degraded' && <AlertBanner variant="warning" title={state.text} message="Strimzi reports NotReady. Inspect the conditions below, the cluster operator logs and the broker Pods." />}
-      {state.level === 'healthy' && warnings.length > 0 && <AlertBanner variant="warning" title="Strimzi reported warnings" message={`Reconciliation succeeded, but Strimzi flagged the configuration (${warnings.join(', ')}). Some warnings mean data loss on restart or an ignored change; inspect the conditions below.`} />}
+      {!operationalIssuesShown && state.level === 'degraded' && <AlertBanner variant="warning" title={state.text} message="Strimzi reports NotReady. Inspect condition details in YAML, cluster operator logs, and broker Pods." />}
+      {state.level === 'healthy' && warnings.length > 0 && <AlertBanner variant="warning" title="Strimzi reported warnings" message={`Reconciliation succeeded, but Strimzi flagged the configuration (${warnings.join(', ')}). Some warnings mean data loss on restart or an ignored change; inspect condition details in YAML.`} />}
     </Section>
     <Section title={`Node Pools (${pools.length})`} defaultExpanded>
       {pools.length === 0
@@ -99,7 +99,6 @@ export function StrimziKafkaRenderer({ data, onNavigate }: { data: any; onNaviga
             </tr>)}
           </tbody></table></div>}
       {listeners.length > MAX_LISTED && <p className="mt-2 text-xs text-theme-text-secondary">Showing {MAX_LISTED} of {listeners.length} listeners.</p>}
-      <p className="mt-3 text-xs text-theme-text-tertiary">Addresses are reported by Strimzi; reachability from clients is not checked. Listener certificates are not shown.</p>
     </Section>
     {storage.length > 0 && <Section title="Broker Storage (spec.kafka)" defaultExpanded={false}>
       <ul className="text-sm space-y-1">{storage.slice(0, MAX_LISTED).map((line, i) => <li key={i}>{line}</li>)}</ul>
@@ -128,14 +127,25 @@ export function StrimziKafkaNodePoolRenderer({ data, onNavigate }: { data: any; 
         <Property label="Operator status" value={<Badge severity={healthToSeverity(state.level)}>{state.text}</Badge>} />
         <Property label="Kafka" value={cluster ? <ResourceLink kind="Kafka" group={GROUP} name={cluster} namespace={data.metadata?.namespace} onNavigate={onNavigate} /> : 'Not specified (strimzi.io/cluster label missing)'} />
         <Property label="Roles" value={`${roles.length ? roles.join(', ') : 'Not reported'}${drift.roles && drift.declaredRoles ? ` (declared ${drift.declaredRoles.join(', ') || 'none'})` : ''}`} />
-        <Property label="Replicas (assigned / desired)" value={`${status.replicas ?? 'Unknown'} / ${spec.replicas ?? 'Unknown'}`} />
+        <Property
+          label={
+            <span className="inline-flex items-center gap-1">
+              <span>Replicas (assigned / desired)</span>
+              <Tooltip content="Node IDs Strimzi assigned to this pool, not the number of running broker Pods." delay={150}>
+                <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="Node IDs Strimzi assigned to this pool, not the number of running broker Pods.">
+                  <Info className="h-3 w-3" aria-hidden="true" />
+                </span>
+              </Tooltip>
+            </span>
+          }
+          value={`${status.replicas ?? 'Unknown'} / ${spec.replicas ?? 'Unknown'}`}
+        />
         <Property label="CPU request / limit" value={`${requests.cpu ?? 'Not set'} / ${limits.cpu ?? 'Not set'}`} />
         <Property label="Memory request / limit" value={`${requests.memory ?? 'Not set'} / ${limits.memory ?? 'Not set'}`} />
         <ObservedGeneration data={data} />
       </PropertyList>
       {state.text === 'Not applied' && <AlertBanner variant="warning" title="Strimzi did not apply this change" message="Strimzi kept the previous replicas or roles, usually because brokers that would be removed still hold partitions. The Kafka resource carries the reason as a ScaleDownPreventionCheck warning." />}
-      {state.text === 'Warnings' && <AlertBanner variant="warning" title="Strimzi reported a warning" message="Part of this pool's spec may not have been applied. Inspect the conditions below and the cluster operator logs." />}
-      <p className="mt-3 text-xs text-theme-text-tertiary">Assigned counts the node IDs Strimzi allocated for the pool, not the broker Pods that are running.</p>
+      {state.text === 'Warnings' && <AlertBanner variant="warning" title="Strimzi reported a warning" message="Part of this pool's spec may not have been applied. Inspect condition details in YAML and cluster operator logs." />}
     </Section>
     <Section title={`Node IDs (${nodeIds.length})`} defaultExpanded={nodeIds.length > 0}>
       {nodeIds.length === 0

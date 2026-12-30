@@ -73,6 +73,8 @@ var (
 	activeSourceFile   string
 	activeSourceName   string
 	activeSourceConfig *clientcmdapi.Config
+	// activeClusterProxy is the proxy saved in Radar that the active client uses, "" when none.
+	activeClusterProxy string
 	clusterName        string
 	contextNamespace   string   // Default namespace from kubeconfig context
 	fallbackNamespace  string   // Explicit namespace from --namespace flag
@@ -119,9 +121,10 @@ var (
 	// remoteCluster is set by --remote-cluster: Radar runs in a pod on one
 	// cluster and reads another through a mounted kubeconfig.
 	remoteCluster bool
-	// remoteServer is the API server remote cluster mode started on; a
-	// rewritten kubeconfig may rotate credentials but not change it.
-	remoteServer string
+	// pinnedServer is the API server Radar started on, in remote cluster mode
+	// or with a user-token server set; a rewritten kubeconfig may rotate
+	// credentials but not change it.
+	pinnedServer string
 )
 
 // SetEnrichedKubeconfigFromShell records that the desktop app's enrichEnv()
@@ -195,6 +198,9 @@ func MustInitialize(opts InitOptions) {
 func doInit(opts InitOptions) error {
 	var config *rest.Config
 	var err error
+	// ownServiceAccount: config is Radar's ServiceAccount in the cluster its
+	// pod runs in, not a kubeconfig.
+	ownServiceAccount := false
 	// Publish initialization as one coherent state transition. Readers may run
 	// concurrently in embedded uses and on startup failure paths; holding the
 	// same lock they use keeps them from observing a mode without its matching
@@ -234,6 +240,7 @@ func doInit(opts InitOptions) error {
 	if sources.tryInCluster {
 		config, err = rest.InClusterConfig()
 		if err == nil {
+			ownServiceAccount = true
 			contextName = "in-cluster"
 			contextBinding = ""
 			activeSourceFile = ""
@@ -369,6 +376,7 @@ func doInit(opts InitOptions) error {
 			}
 			return fmt.Errorf("failed to build kubeconfig from %s: %w", kubeconfigPath, err)
 		}
+		activeClusterProxy = applyClusterProxy(config, sourceContextBinding(activeSourceFile, activeSourceName), contextName)
 	}
 
 	// Increase QPS/Burst to speed up CRD discovery and reduce throttling
@@ -377,15 +385,18 @@ func doInit(opts InitOptions) error {
 	config.QPS = 50
 	config.Burst = 100
 	guardOwnSecretRequests(config)
+	if err := setInstallIdentity(config, ownServiceAccount); err != nil {
+		return err
+	}
 
 	clients, err := newSharedKubernetesClients(config)
 	if err != nil {
 		return err
 	}
 
-	remoteServer = ""
-	if remoteCluster {
-		remoteServer = config.Host
+	pinnedServer = ""
+	if remoteCluster || UserTokenServerSet() {
+		pinnedServer = config.Host
 	}
 	newCandidateLocked(config, clients, namespaceScopeOverride)
 
@@ -1007,6 +1018,7 @@ func WriteKubeconfigSnapshotForCurrentContext(expectedContext *string) (Kubeconf
 	registry := contextRegistry
 	fileConfigs := perFileConfigs
 	singlePath := kubeconfigPath
+	proxy := activeClusterProxy
 	clientMu.RUnlock()
 
 	if expectedContext != nil && *expectedContext != ctx {
@@ -1067,6 +1079,29 @@ func WriteKubeconfigSnapshotForCurrentContext(expectedContext *string) (Kubeconf
 
 	if currentContextForFile != "" {
 		rawConfig.CurrentContext = currentContextForFile
+	}
+	// kubectl in the local terminal goes through the proxy saved in Radar too.
+	// The loaded config is shared with Radar's caches, so change a copy.
+	if proxy != "" {
+		rawConfig = *rawConfig.DeepCopy()
+		if c := rawConfig.Contexts[rawConfig.CurrentContext]; c != nil && rawConfig.Clusters[c.Cluster] != nil {
+			cluster := rawConfig.Clusters[c.Cluster]
+			// The proxy is saved for this context only, so a cluster entry
+			// another context shares stays as the kubeconfig has it.
+			for other, oc := range rawConfig.Contexts {
+				if other != rawConfig.CurrentContext && oc != nil && oc.Cluster == c.Cluster {
+					name := c.Cluster + "-radar-proxy"
+					for rawConfig.Clusters[name] != nil {
+						name += "-radar-proxy"
+					}
+					cluster = cluster.DeepCopy()
+					rawConfig.Clusters[name] = cluster
+					c.Cluster = name
+					break
+				}
+			}
+			cluster.ProxyURL = proxy
+		}
 	}
 
 	tmpFile, err := os.CreateTemp("", "radar-kubeconfig-*.yaml")
@@ -1176,6 +1211,41 @@ func ClusterIdentity(ctx context.Context) string {
 		return ""
 	}
 	return cachedClusterUIDIdentity(ctx, name, client)
+}
+
+// ClusterUID returns the kube-system namespace UID of the cluster ctx is bound
+// to, whatever the connection mode, or "" when it can't be read. Unlike
+// ClusterIdentity it never falls back to the context name, so two Radars
+// reading the same cluster report the same value.
+func ClusterUID(ctx context.Context) string {
+	return BoundOrCurrent(ctx).ClusterUID(ctx)
+}
+
+// ClusterUID returns the kube-system namespace UID of the cluster this
+// connection reads, or "" when it can't be read. It is read once and kept on
+// the connection, so a new connection (even under the same context name)
+// always asks its own cluster.
+func (c *Connection) ClusterUID(ctx context.Context) string {
+	if c == nil {
+		return ""
+	}
+	return c.readClusterUID(ctx, c.ClientInterface())
+}
+
+func (c *Connection) readClusterUID(ctx context.Context, client kubernetes.Interface) string {
+	if uid := c.clusterUID.Load(); uid != nil {
+		return *uid
+	}
+	if client == nil || time.Now().UnixNano() < c.clusterUIDRetryAt.Load() {
+		return ""
+	}
+	uid := strings.TrimPrefix(clusterUIDIdentity(ctx, client), "cluster-")
+	if uid == "" {
+		c.clusterUIDRetryAt.Store(time.Now().Add(clusterUIDNegativeTTL).UnixNano())
+		return ""
+	}
+	c.clusterUID.Store(&uid)
+	return uid
 }
 
 // cachedClusterUIDIdentity memoizes the kube-system UID lookup per context name:
@@ -1663,19 +1733,27 @@ func IsInCluster() bool {
 	return isInClusterLocked()
 }
 
+// RemoteClusterConfigured reports the startup target even when testing
+// in-cluster UI behavior with --fake-in-cluster.
+func RemoteClusterConfigured() bool {
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	return remoteCluster
+}
+
 func isRemoteCluster() bool {
 	clientMu.RLock()
 	defer clientMu.RUnlock()
 	return remoteCluster && !isInClusterLocked()
 }
 
-// remoteServerChanged reports whether config, prepared from a rewritten
-// kubeconfig in remote cluster mode, names another API server than the one
-// Radar started on.
-func remoteServerChanged(config *rest.Config) bool {
+// pinnedServerChanged reports whether config, prepared from a rewritten
+// kubeconfig in remote cluster mode or with a user-token server set, names
+// another API server than the one Radar started on.
+func pinnedServerChanged(config *rest.Config) bool {
 	clientMu.RLock()
 	defer clientMu.RUnlock()
-	return remoteCluster && !isInClusterLocked() && config.Host != remoteServer
+	return pinnedServer != "" && !isInClusterLocked() && config.Host != pinnedServer
 }
 
 // MayDialServiceAddresses reports whether a Service name, ClusterIP or Pod IP
@@ -1729,10 +1807,24 @@ type ContextInfo struct {
 	// serialized: kubeconfig server URLs can carry credentials in their path
 	// or query.
 	Server string `json:"-"`
+	// InsecureTLS: the context's cluster skips certificate checks.
+	InsecureTLS bool `json:"-"`
 	// AWSProfile is the AWS profile used by this context's exec plugin,
 	// extracted from --profile arg or AWS_PROFILE env var. Set only for
 	// EKS-style exec plugins (aws, aws-iam-authenticator).
 	AWSProfile string `json:"awsProfile,omitempty"`
+	// ProxyURL is the proxy saved for this context in Radar, with any
+	// credentials removed.
+	ProxyURL string `json:"proxyUrl,omitempty"`
+	// ProxyError says why Radar can't read its saved proxies; contexts then
+	// connect without one and saving is refused until the file is fixed.
+	ProxyError string `json:"proxyError,omitempty"`
+	// ProxyIssue says why Radar doesn't use the proxy saved for this context
+	// (ProxyIssueInvalid, ProxyIssueServerChanged); it connects without it.
+	ProxyIssue string `json:"proxyIssue,omitempty"`
+	// ProxyPending is true for the active context when its connection doesn't
+	// use what is saved now: it was saved or removed without a reconnect.
+	ProxyPending bool `json:"proxyPending,omitempty"`
 }
 
 func extractAWSProfile(ai *clientcmdapi.AuthInfo) string {
@@ -1882,6 +1974,7 @@ func availableContexts() ([]ContextInfo, error) {
 				OriginalName: entry.InFileName,
 				Cluster:      ctx.Cluster,
 				Server:       clusterServer(cfg, ctx.Cluster),
+				InsecureTLS:  clusterInsecureTLS(cfg, ctx.Cluster),
 				User:         ctx.AuthInfo,
 				Namespace:    ctx.Namespace,
 				IsCurrent:    qName == currentCtx,
@@ -1922,13 +2015,14 @@ func availableContexts() ([]ContextInfo, error) {
 			awsProfile = extractAWSProfile(ai)
 		}
 		contexts = append(contexts, ContextInfo{
-			Name:       name,
-			Cluster:    ctx.Cluster,
-			Server:     clusterServer(&rawConfig, ctx.Cluster),
-			User:       ctx.AuthInfo,
-			Namespace:  ctx.Namespace,
-			IsCurrent:  name == currentCtx,
-			AWSProfile: awsProfile,
+			Name:        name,
+			Cluster:     ctx.Cluster,
+			Server:      clusterServer(&rawConfig, ctx.Cluster),
+			InsecureTLS: clusterInsecureTLS(&rawConfig, ctx.Cluster),
+			User:        ctx.AuthInfo,
+			Namespace:   ctx.Namespace,
+			IsCurrent:   name == currentCtx,
+			AWSProfile:  awsProfile,
 		})
 	}
 	return contexts, nil
@@ -1939,6 +2033,11 @@ func clusterServer(cfg *clientcmdapi.Config, cluster string) string {
 		return cl.Server
 	}
 	return ""
+}
+
+func clusterInsecureTLS(cfg *clientcmdapi.Config, cluster string) bool {
+	cl := cfg.Clusters[cluster]
+	return cl != nil && cl.InsecureSkipTLSVerify
 }
 
 func validateContextSwitchTarget(name string) error {
@@ -1995,6 +2094,7 @@ type preparedContext struct {
 	clients     *sharedKubernetesClients
 	usesExec    bool
 	fingerprint string
+	proxy       string
 }
 
 // loadContextSource resolves a context name to the one kubeconfig file that
@@ -2103,6 +2203,7 @@ func prepareContext(name string) (*preparedContext, error) {
 		log.Printf("[k8s] Failed to build client config for context %q: %v", name, err)
 		return nil, fmt.Errorf("%w for %q: %s", errKubeconfigClientSetupFailed, name, kubeconfigDiagnosticError(err))
 	}
+	proxy := applyClusterProxy(config, sourceContextBinding(loadingRules.ExplicitPath, inFileName), name)
 
 	// Apply the same QPS/Burst settings as initial client creation.
 	// Without this, new clients use the default 5 QPS / 10 Burst, causing
@@ -2131,6 +2232,7 @@ func prepareContext(name string) (*preparedContext, error) {
 		clients:     clients,
 		usesExec:    usesExec,
 		fingerprint: contextSourceFingerprint(loadingRules.ExplicitPath, inFileName, rawConfig, kubeContext),
+		proxy:       proxy,
 	}, nil
 }
 
@@ -2171,6 +2273,7 @@ func installPreparedContext(p *preparedContext, scopeOverride string) *Connectio
 	activeSourceFile = p.sourceFile
 	activeSourceName = p.inFileName
 	activeSourceConfig = p.rawConfig.DeepCopy()
+	activeClusterProxy = p.proxy
 	clusterName = p.kubeContext.Cluster
 	contextNamespace = p.kubeContext.Namespace
 	contextUsesExec = p.usesExec

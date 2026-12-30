@@ -81,6 +81,8 @@ describe('compareIssues', () => {
 
 describe('category/group label fallbacks', () => {
   it('covers both missing Secret and missing key failures in the credential Issue title', () => {
+    expect(issueTitle({ category: 'operator_condition_fail', reason: 'SveltosClusterNotReady' })).toBe('SveltosCluster is not ready')
+    expect(issueTitle({ category: 'gitops_sync_failed', reason: 'SveltosProfileFailed' })).toBe('The latest profile didn’t reach a cluster')
     expect(issueTitle({ category: 'agent_configuration', reason: 'KagentAPIKeySecretMissing' })).toBe('API key Secret or key missing')
   })
 
@@ -89,6 +91,8 @@ describe('category/group label fallbacks', () => {
     expect(categoryLabel('some_new_future_category')).toBe('Some new future category')
     expect(issueTitle({ category: 'backup_failed', reason: 'CNPGWALArchivingFailing' })).toBe('WAL archiving failing')
     expect(issueTitle({ category: 'backup_failed', reason: 'BackupFailed' })).toBe('Backup failed')
+    expect(issueTitle({ category: 'pvc_resize_failed', reason: 'ModifyVolumeError' })).toBe('PVC attributes class change failed')
+    expect(issueTitle({ category: 'pvc_resize_failed', reason: 'NodeResizeError' })).toBe('PVC resize failed')
   })
   it('humanizes an unmapped group', () => {
     expect(groupLabel('runtime')).toBe('Runtime')

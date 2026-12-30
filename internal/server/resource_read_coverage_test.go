@@ -806,6 +806,26 @@ func TestCancelledDirectNamespaceReadIsNotInformerLoading(t *testing.T) {
 	}
 }
 
+func TestProtectedSecretInventoryStillLoading(t *testing.T) {
+	core, err := k8score.NewResourceCache(k8score.CacheConfig{
+		Client:              fake.NewClientset(),
+		ResourceScopes:      map[string]k8score.ResourceScope{"services": {Enabled: true}, "secrets": {Enabled: true}},
+		DeferredTypes:       map[string]bool{"secrets": true},
+		DebugSyncDelays:     map[string]time.Duration{"secrets": time.Hour},
+		DeferredSyncTimeout: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(core.Stop)
+	cache := &k8s.ResourceCache{ResourceCache: core}
+	_, err = typedReadCoverage(cache, "secrets", []string{}, false, false)
+	var failure *resourceReadFailure
+	if !errors.As(err, &failure) || failure.code != readreason.KindSyncPending {
+		t.Fatalf("empty Secret scope during initial sync = %v", err)
+	}
+}
+
 func TestResourceReadPreservesKnownExclusionBeforeInitialSync(t *testing.T) {
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{Client: fake.NewClientset(), ResourceScopes: map[string]k8score.ResourceScope{"services": {Enabled: true}, "pods": {Enabled: true, Namespace: "alpha"}}, DeferredTypes: map[string]bool{"pods": true}, DebugSyncDelays: map[string]time.Duration{"pods": time.Hour}, DeferredSyncTimeout: time.Minute})
 	if err != nil {

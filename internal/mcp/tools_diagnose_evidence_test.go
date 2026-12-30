@@ -20,7 +20,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/timeline"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/logs"
 )
 
 func TestHandleDiagnoseReturnsSemanticCompleteness(t *testing.T) {
@@ -130,7 +130,7 @@ func TestExpectedPreviousLogAbsencesForDiagnoseUsesStatusAndRetainedContent(t *t
 		{
 			Pod:                     "api-1",
 			Container:               "api",
-			Logs:                    aicontext.FilterLogs(""),
+			Logs:                    logs.FilterLogs(""),
 			expectedPreviousAbsence: true,
 		},
 		{
@@ -142,7 +142,7 @@ func TestExpectedPreviousLogAbsencesForDiagnoseUsesStatusAndRetainedContent(t *t
 			Pod:                     "api-3",
 			Container:               "api",
 			RawLines:                1,
-			Logs:                    aicontext.FilterLogs("unexpected prior output"),
+			Logs:                    logs.FilterLogs("unexpected prior output"),
 			expectedPreviousAbsence: true,
 		},
 		{

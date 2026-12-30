@@ -232,6 +232,10 @@ func (s *Server) handleOpenObserveSetup(w http.ResponseWriter, r *http.Request) 
 		s.writeError(w, http.StatusBadRequest, "The OpenObserve setup request isn't valid.")
 		return
 	}
+	if req.ClusterUID == "" {
+		s.writeError(w, http.StatusBadRequest, "The request doesn't say which cluster it is for. Nothing was changed; reopen Settings and try again.")
+		return
+	}
 	target, t, err := currentOpenObserveTarget(r.Context())
 	if err != nil {
 		s.connectionError(w, err)
@@ -246,7 +250,7 @@ func (s *Server) handleOpenObserveSetup(w http.ResponseWriter, r *http.Request) 
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.ClusterUID != "" && req.ClusterUID != uid {
+	if req.ClusterUID != uid {
 		s.writeError(w, http.StatusConflict, openObserveClusterChanged)
 		return
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
@@ -202,7 +203,7 @@ func selfReportedMutations(pod *corev1.Pod, template *corev1.PodTemplateSpec, di
 		if _, copied := template.Annotations[annotation.key]; copied {
 			continue
 		}
-		if len(value) > 200 {
+		if value = redaction.RedactField(annotation.key, value); len(value) > 200 {
 			value = value[:200] + "…"
 		}
 		out = append(out, fmt.Sprintf("The Pod's %s annotation, absent from the template, reads %q.", annotation.key, value))
@@ -221,9 +222,9 @@ func (p *CacheProvider) templateCandidates(pod *corev1.Pod, differences []templa
 	if needsDefaults {
 		switch {
 		case p.cache.LimitRanges() == nil:
-			coverage = append(coverage, "LimitRange defaults were not inspected: Radar does not cache LimitRanges (its access does not allow it, or they are not watched).")
+			coverage = append(coverage, "LimitRange defaults were not inspected: Radar can't read LimitRanges in this cluster.")
 		case !p.cache.AssessKindRead("limitranges", []string{pod.Namespace}).Complete:
-			coverage = append(coverage, "LimitRange defaults were not inspected: Radar has not finished loading LimitRanges for this namespace.")
+			coverage = append(coverage, "LimitRange defaults were not inspected: Radar can't read LimitRanges or hasn't finished loading them for this namespace.")
 		}
 		unreadable := false
 		for _, lr := range p.templateLimitRanges(pod.Namespace) {
@@ -237,18 +238,18 @@ func (p *CacheProvider) templateCandidates(pod *corev1.Pod, differences []templa
 			}
 		}
 		if unreadable {
-			coverage = append(coverage, "Some LimitRanges in the namespace are not readable by the caller and were not inspected.")
+			coverage = append(coverage, "Some LimitRanges in the namespace could not be inspected with your permissions.")
 		}
 	}
 	priorityRef := Ref{Group: "scheduling.k8s.io", Kind: "PriorityClass", Name: pod.Spec.PriorityClassName}
 	if needsPriority && !access.canRead(priorityRef) {
-		coverage = append(coverage, "PriorityClasses were not inspected: the caller cannot read them.")
+		coverage = append(coverage, "PriorityClasses were not inspected: your permissions do not allow reading them.")
 	} else if needsPriority {
 		p.podTemplateSources.priorityOnce.Do(func() {
 			p.loadTemplatePriorities()
 		})
 		if !p.podTemplateSources.prioritiesLoaded {
-			coverage = append(coverage, "PriorityClasses were not inspected: Radar has not cached them.")
+			coverage = append(coverage, "PriorityClasses were not inspected: Radar can't read them or hasn't loaded them.")
 		}
 		for _, pc := range p.podTemplateSources.priorities {
 			if pc.Name == pod.Spec.PriorityClassName && pc.GlobalDefault {
@@ -258,11 +259,11 @@ func (p *CacheProvider) templateCandidates(pod *corev1.Pod, differences []templa
 	}
 	webhookRef := Ref{Group: "admissionregistration.k8s.io", Kind: "MutatingWebhookConfiguration"}
 	if access.cluster != nil && !access.cluster(webhookRef.Kind, webhookRef.Group) {
-		return candidates, append(coverage, "Mutating webhook configurations were not inspected: the caller cannot list them.")
+		return candidates, append(coverage, "Mutating webhook configurations were not inspected: your permissions do not allow listing them.")
 	}
 	p.podTemplateSources.webhooksOnce.Do(func() { p.loadTemplateWebhooks() })
 	if !p.podTemplateSources.webhooksLoaded {
-		coverage = append(coverage, "Mutating webhook configurations were not inspected: Radar has not cached them.")
+		coverage = append(coverage, "Mutating webhook configurations were not inspected: Radar can't read them or hasn't loaded them.")
 	}
 	var namespaceLabels labels.Set
 	if access.canRead(Ref{Kind: "Namespace", Name: pod.Namespace}) && p.cache.Namespaces() != nil {
@@ -346,7 +347,7 @@ func (p *CacheProvider) templateCandidates(pod *corev1.Pod, differences []templa
 		candidates = append(candidates, templateCandidate{ref: match.ref, message: message, loopback: match.loopback})
 	}
 	if unreadable {
-		coverage = append(coverage, "Some mutating webhook configurations are not readable by the caller and were not inspected.")
+		coverage = append(coverage, "Some mutating webhook configurations could not be inspected with your permissions.")
 	}
 	if unknownNamespace {
 		coverage = append(coverage, "Webhooks with namespace selectors were not evaluated: the Pod's namespace labels are not readable.")

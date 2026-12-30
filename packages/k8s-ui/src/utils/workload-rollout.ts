@@ -1,4 +1,5 @@
 import type { WorkloadPodInfo } from '../types/core'
+import { healthColors, type StatusBadge } from '../components/resources/resource-primitives'
 
 /** Every CanaryStep variant Argo defines; raw JSON is unreadable in a step list. */
 export function canaryStepLabel(step: any): string {
@@ -161,6 +162,15 @@ function deploymentActivity(resource: any): WorkloadRolloutActivity {
   return old === 0 && updated === (status.replicas ?? 0)
     ? merge(base, 'progressing', true, 'Scaling', replicaDetail(updated, desired, available))
     : merge(base, 'progressing', true, 'Rolling out', replicaDetail(updated, desired, available))
+}
+
+/**
+ * Which pods a StatefulSet's partitioned rolling update changes. The partition
+ * counts replicas, so pod numbers start at ordinals.start.
+ */
+export function partitionReach(partition: number, ordinalsStart = 0): string {
+  const counting = ordinalsStart > 0 ? `, counting from ordinals.start ${ordinalsStart}` : ''
+  return `only pods numbered ${ordinalsStart + partition} and up are updated${counting}`
 }
 
 function statefulSetActivity(resource: any): WorkloadRolloutActivity {
@@ -414,4 +424,11 @@ export function rolloutActivityLevel(activity: WorkloadRolloutActivity): 'health
 export function rolloutActivityBadge(activity: WorkloadRolloutActivity): { text: string; color: string; level: 'healthy' | 'neutral' | 'degraded' | 'unhealthy' } {
   const level = rolloutActivityLevel(activity)
   return { text: activity.label, color: `status-${level}`, level }
+}
+
+export function getRolloutStatus(rollout: any): StatusBadge {
+  if (!isArgoRolloutResource(rollout)) {
+    return { text: rollout.status?.phase || 'Unknown', color: healthColors.unknown, level: 'unknown' }
+  }
+  return rolloutActivityBadge(getWorkloadRolloutActivity(rollout, 'rollout'))
 }

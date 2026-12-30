@@ -46,6 +46,8 @@ func TestTitleBarMenusMirrorTheNativeMenu(t *testing.T) {
 		"Edit/Paste":       "Ctrl+V",
 		"View/Reload":      "Ctrl+Shift+R",
 		"View/Zoom In":     "Ctrl+=",
+		"View/Zoom Out":    "Ctrl+-",
+		"View/Reset Zoom":  "Ctrl+0",
 		"Help/About Radar": "",
 	} {
 		if shortcuts[path] != want {

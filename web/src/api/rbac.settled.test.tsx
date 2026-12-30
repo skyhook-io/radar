@@ -33,7 +33,7 @@ async function requestsOverTwoOpens(status: number, error: string) {
 
 describe('useRBACSubject', () => {
   it('asks once when Radar cannot read RBAC', async () => {
-    expect(await requestsOverTwoOpens(503, 'RBAC cache not available (informers not synced)')).toBe(1)
+    expect(await requestsOverTwoOpens(503, 'RBAC cache not available (still loading or Radar lacks RBAC read permissions)')).toBe(1)
   })
 
   it('asks again on the next open after any other failure', async () => {

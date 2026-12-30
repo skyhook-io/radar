@@ -64,11 +64,7 @@ func (m *gitopsIssuesMemo) limit() int {
 func gitopsIssuesMemoKey(user *auth.User, namespaces []string) string {
 	var b strings.Builder
 	if user != nil {
-		b.WriteString(user.Username)
-		groups := append([]string(nil), user.Groups...)
-		sort.Strings(groups)
-		b.WriteString("\x00")
-		b.WriteString(strings.Join(groups, ","))
+		b.WriteString(auth.UserIdentityCacheKey(user))
 	}
 	ns := append([]string(nil), namespaces...)
 	sort.Strings(ns)

@@ -137,6 +137,32 @@ func ResolveOwner(finalizer string, root *unstructured.Unstructured) *Owner {
 		return &fluxNotificationController
 	case "finalizers.image.toolkit.fluxcd.io":
 		return resolveFluxImageOwner(root)
+
+	case "clustersummaryfinalizer.projectsveltos.io",
+		"clusterprofilefinalizer.projectsveltos.io",
+		"profilefinalizer.projectsveltos.io":
+		if root == nil || resourceid.GroupFromAPIVersion(root.GetAPIVersion()) != "config.projectsveltos.io" {
+			return nil
+		}
+		return &Owner{
+			Controller:    "addon-controller",
+			Namespace:     "projectsveltos",
+			SelectorKey:   "control-plane",
+			SelectorValue: "addon-controller",
+			Images:        []string{"projectsveltos/addon-controller"},
+		}
+
+	case "sveltoscluster.finalizer.projectsveltos.io":
+		if root == nil || resourceid.GroupFromAPIVersion(root.GetAPIVersion()) != "lib.projectsveltos.io" {
+			return nil
+		}
+		return &Owner{
+			Controller:    "sc-manager",
+			Namespace:     "projectsveltos",
+			SelectorKey:   "control-plane",
+			SelectorValue: "sc-manager",
+			Images:        []string{"projectsveltos/sveltoscluster-manager"},
+		}
 	}
 	return nil
 }

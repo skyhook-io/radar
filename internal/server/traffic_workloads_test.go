@@ -35,7 +35,7 @@ func TestResolveFlowWorkloads(t *testing.T) {
 		Source:      traffic.Endpoint{Namespace: "shop", Name: "gone-abc", Kind: traffic.EndpointKindPod, Workload: "gone", WorkloadKind: "Deployment"},
 		Destination: traffic.Endpoint{Namespace: "kube-system", Name: "etcd-node-1", Kind: traffic.EndpointKindPod},
 	}}
-	got := resolveFlowWorkloads(k8s.GetResourceCache(), flows)
+	got := traffic.ResolveFlowWorkloads(k8s.GetResourceCache(), flows)
 
 	if s := got[0].Source; s.Workload != "web" || s.WorkloadKind != "Deployment" {
 		t.Errorf("source workload = %s/%s, want the Deployment through its ReplicaSet", s.WorkloadKind, s.Workload)

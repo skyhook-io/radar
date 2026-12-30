@@ -679,7 +679,7 @@ func TestKubeSystemCacheScopesFollowActualEvidence137(t *testing.T) {
 	result := scan137(t, input)
 	for _, id := range []string{"removed-feature-gates", "removed-component-flags"} {
 		check := checkByID(t, result, id)
-		if check.Status != CheckPassed || strings.Contains(check.Caveat, "Cached evidence is namespace-limited") {
+		if check.Status != CheckPassed || strings.Contains(check.Caveat, "Namespace coverage is limited") {
 			t.Fatalf("%s = %+v, kube-system Pod coverage should be sufficient", id, check)
 		}
 	}
@@ -720,7 +720,7 @@ func TestKubeSystemCacheScopesFollowActualEvidence137(t *testing.T) {
 	result = scan137(t, input)
 	for _, id := range []string{"kubeadm-config-v1beta3", "kube-proxy-mode-transition"} {
 		check := checkByID(t, result, id)
-		if check.Status != CheckPassed || strings.Contains(check.Caveat, "Cached evidence is namespace-limited") {
+		if check.Status != CheckPassed || strings.Contains(check.Caveat, "Namespace coverage is limited") {
 			t.Fatalf("%s = %+v, kube-system ConfigMap coverage should be sufficient", id, check)
 		}
 	}
@@ -1003,7 +1003,7 @@ func TestSELinuxMountTransitionEvidenceBoundaries137(t *testing.T) {
 	input = completeInput()
 	input.CacheScopedKinds = map[string][]string{"pods": {"team-a"}, "persistentvolumeclaims": {"team-a"}, "events": {"team-a"}}
 	check = checkByID(t, scan137(t, input), "selinux-mount-transition")
-	if check.Status != CheckUnknown || !strings.Contains(check.Caveat, "Cached evidence is namespace-limited") {
+	if check.Status != CheckUnknown || !strings.Contains(check.Caveat, "Namespace coverage is limited") {
 		t.Fatalf("informer-scoped SELinux evidence = %+v, want unknown with cache-scope caveat", check)
 	}
 }

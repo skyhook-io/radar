@@ -71,7 +71,7 @@ func ClusterScopedForNamespace(ctx context.Context, namespace string, nsLabels N
 		if canReadKind == nil || canReadKind(kind) {
 			readable = append(readable, kind)
 		} else {
-			incomplete = append(incomplete, kind+" changes are not readable by the caller.")
+			incomplete = append(incomplete, kind+" changes could not be checked with your permissions.")
 		}
 	}
 	// The investigation UI tells the startup, watch-start and eviction
@@ -123,7 +123,7 @@ func ClusterScopedForNamespace(ctx context.Context, namespace string, nsLabels N
 	for _, kind := range readable {
 		switch {
 		case !loaded[kind]:
-			incomplete = append(incomplete, fmt.Sprintf("Current %ss are not cached, so their scope could not be checked; their changes are listed as may_apply.", kind))
+			incomplete = append(incomplete, fmt.Sprintf("Current %ss are not available, so their scope could not be checked; their changes are marked as may apply.", kind))
 		case watchedSince[kind].After(windowStart):
 			startup = append(startup, fmt.Sprintf("Radar has watched %ss only since %s; earlier changes in the window are unknown.", kind, watchedSince[kind].UTC().Format(time.RFC3339)))
 		}
@@ -312,7 +312,7 @@ func webhookChangeApplicability(change issuesapi.RecentChange, namespace string,
 		return issuesapi.ClusterScopedMayApply, "the configuration was deleted; its scope before deletion is not recorded"
 	}
 	if !loaded {
-		return issuesapi.ClusterScopedMayApply, "current webhook configurations are not cached, so scope was not checked"
+		return issuesapi.ClusterScopedMayApply, "current webhook configurations are not available, so scope was not checked"
 	}
 	scopes, exists := current[change.Kind+"/"+change.Name]
 	if !exists {

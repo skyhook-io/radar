@@ -35,7 +35,7 @@ func TestDrawnNodesSurviveANodePrependedBetweenUpdates(t *testing.T) {
 	}
 	d := newDrawnNodes()
 	d.update(nodes)
-	// The traffic view prepends its Internet node, moving every node along.
+	// Prepending a synthetic node shifts every existing node's index.
 	nodes = append([]Node{{ID: "internet", Kind: KindInternet, Name: "Internet"}}, nodes...)
 	d.update(nodes)
 	for _, r := range []resourceid.Ref{resourceid.NewRef("", "Service", "shop", "web"), resourceid.NewRef("apps", "Deployment", "shop", "web")} {

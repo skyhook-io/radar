@@ -35,6 +35,8 @@ import {
 import { setApiBase, setBasename } from "./api/config";
 import { shouldRetryRadarQuery } from "./api/radarFeatures";
 import { GitOpsActionError, isShownInline } from "./api/httpErrors";
+import { RegisteredClusterContext, RemoteManagerViewContext } from "@skyhook-io/k8s-ui";
+import { RemoteManagerSlot } from "./components/gitops/RemoteManagers";
 import { NavCustomizationProvider } from "./context/NavCustomization";
 import { FilterLocationBridge } from "./filter/FilterLocationBridge";
 import type { NavCustomization } from "./context/NavCustomization";
@@ -301,11 +303,15 @@ export function RadarApp({
                         forceRouterURLState={router === "memory"}
                         onFocusedRun={onInvestigationFocus}
                       >
-                        <App
-                          manageDocumentTitle={manageDocumentTitle}
-                          documentTitleSuffix={documentTitleSuffix}
-                          onClusterLoadStateChange={onClusterLoadStateChange}
-                        />
+                        <RemoteManagerViewContext.Provider value={navSlots?.remoteManagers ? RemoteManagerSlot : null}>
+                          <RegisteredClusterContext.Provider value={navSlots?.registeredCluster ?? null}>
+                            <App
+                              manageDocumentTitle={manageDocumentTitle}
+                              documentTitleSuffix={documentTitleSuffix}
+                              onClusterLoadStateChange={onClusterLoadStateChange}
+                            />
+                          </RegisteredClusterContext.Provider>
+                        </RemoteManagerViewContext.Provider>
                       </DiagnoseProvider>
                     </DiagnoseCustomizationProvider>
                   </TimelineRetentionNoteProvider>

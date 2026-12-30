@@ -28,7 +28,21 @@ export function adaptTopResources(
     invalidPayload(builder, source);
     return;
   }
-  if (value.metricsAvailable === false) {
+  // A node ranking can be sorted by requests or summed limits; its rows then
+  // show that figure with its share of the node, which is what they are ranked
+  // by. "≥" marks a lower bound, and "–" a node without a usage sample.
+  const nodeFigure =
+    value.kind === "nodes" ? nodeSortFields(value.sort) : undefined;
+  if (nodeFigure?.sum && value.certainty === "unknown") {
+    builder.limit(
+      source,
+      "Pods on nodes",
+      "Requests and limits per node were not available for this ranking.",
+      "unknown",
+    );
+    return;
+  }
+  if (value.metricsAvailable === false && !nodeFigure?.sum) {
     builder.limit(
       source,
       "Live metrics",
@@ -39,6 +53,12 @@ export function adaptTopResources(
     );
     return;
   }
+  const atLeast =
+    value.certainty === "lower_bound" && nodeFigure?.sum ? "≥" : "";
+  const unlimited = (n: unknown) =>
+    typeof n === "number" && n > 0 ? `${atLeast}${n} no limit` : undefined;
+  const shown = (n: unknown, unit: "m" | "Mi") =>
+    typeof n === "number" ? `${atLeast}${n}${unit}` : "–";
   const raw = Array.isArray(value.items)
     ? value.items
     : Array.isArray(value.workloads)
@@ -76,8 +96,24 @@ export function adaptTopResources(
         namespace,
         name: item.name,
         ...(owner ? { owner } : {}),
-        cpu: quantity(item.cpuMilli, "m"),
-        memory: quantity(item.memoryMi, "Mi"),
+        cpu: nodeFigure
+          ? shown(item[nodeFigure.cpu], "m")
+          : quantity(item.cpuMilli, "m"),
+        memory: nodeFigure
+          ? shown(item[nodeFigure.memory], "Mi")
+          : quantity(item.memoryMi, "Mi"),
+        ...(nodeFigure && nonEmptyString(item[nodeFigure.cpuShare])
+          ? { cpuShare: item[nodeFigure.cpuShare] as string }
+          : {}),
+        ...(nodeFigure && nonEmptyString(item[nodeFigure.memoryShare])
+          ? { memoryShare: item[nodeFigure.memoryShare] as string }
+          : {}),
+        ...(nodeFigure?.limits
+          ? {
+              cpuUnlimited: unlimited(item.cpuUnlimitedPods),
+              memoryUnlimited: unlimited(item.memoryUnlimitedPods),
+            }
+          : {}),
         ...(typeof item.cpuLimitMilli === "number" && item.cpuLimitMilli > 0
           ? { cpuLimit: quantity(item.cpuLimitMilli, "m") }
           : {}),
@@ -109,9 +145,11 @@ export function adaptTopResources(
   // row that is not there. "Not in these results" is all that is known: a
   // capped ranking omits low consumers, and the tool's skipped count does
   // not say which pods it skipped.
-  const rankedNamespace = nonEmptyString(args?.namespace)
-    ? args.namespace
-    : undefined;
+  // The tool ignores a namespace for nodes: their figures are whole-node ones.
+  const rankedNamespace =
+    value.kind !== "nodes" && nonEmptyString(args?.namespace)
+      ? args.namespace
+      : undefined;
   const targetPodsAbsent =
     value.kind === "pods" &&
     targetRows === 0 &&
@@ -122,13 +160,23 @@ export function adaptTopResources(
     typeof value.skippedNoMetrics === "number" && value.skippedNoMetrics > 0
       ? value.skippedNoMetrics
       : 0;
+  // Nodes without a metrics sample stay in a node ranking (older Radars
+  // skipped them instead). Requests and limits don't need one.
+  const noMetrics =
+    !nodeFigure?.sum &&
+    typeof value.noMetrics === "number" &&
+    value.noMetrics > 0
+      ? value.noMetrics
+      : 0;
   builder.observe(`ranking:${value.kind}:${sort}:${scope}`, "ranking", source, {
     tier: evidenceTierForRelevance("context", relevance),
     relevance,
     tone: "neutral",
-    title: `Top ${value.kind} by ${sort}`,
+    title: `Top ${value.kind} by ${sort.replace(/_/g, " ")}`,
     summary: [
-      `${rows.length} ranked`,
+      typeof value.totalNodes === "number" && value.totalNodes > rows.length
+        ? `${rows.length} of ${value.totalNodes} ranked`
+        : `${rows.length} ranked`,
       targetRows > 0
         ? `${targetRows === 1 ? "this workload's row" : `${targetRows} of its pods`} marked`
         : undefined,
@@ -139,9 +187,51 @@ export function adaptTopResources(
       skipped > 0
         ? `${skipped} ${value.kind === "nodes" ? (skipped === 1 ? "node" : "nodes") : skipped === 1 ? "pod" : "pods"} omitted: no metrics`
         : undefined,
+      noMetrics > 0
+        ? `${noMetrics} ${noMetrics === 1 ? "node" : "nodes"} without usage metrics`
+        : undefined,
+      atLeast ? "figures are lower bounds" : undefined,
     ]
       .filter(Boolean)
       .join(" · "),
     data: { type: "ranking", kind: value.kind, sort, rows, scope },
   });
+}
+
+// The row fields that hold a node ranking's sorted figure: usage for cpu and
+// memory, the Pods' requests or summed limits for the other sorts.
+function nodeSortFields(sort: unknown): {
+  cpu: string;
+  cpuShare: string;
+  memory: string;
+  memoryShare: string;
+  sum: boolean;
+  limits?: boolean;
+} {
+  if (typeof sort === "string" && sort.endsWith("_requested")) {
+    return {
+      cpu: "cpuRequestMilli",
+      cpuShare: "cpuRequestPercent",
+      memory: "memoryRequestMi",
+      memoryShare: "memoryRequestPercent",
+      sum: true,
+    };
+  }
+  if (typeof sort === "string" && sort.endsWith("_limits")) {
+    return {
+      cpu: "cpuLimitsMilli",
+      cpuShare: "cpuLimitsPercent",
+      memory: "memoryLimitsMi",
+      memoryShare: "memoryLimitsPercent",
+      sum: true,
+      limits: true,
+    };
+  }
+  return {
+    cpu: "cpuMilli",
+    cpuShare: "cpuPercent",
+    memory: "memoryMi",
+    memoryShare: "memoryPercent",
+    sum: false,
+  };
 }

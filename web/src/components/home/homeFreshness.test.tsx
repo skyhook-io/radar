@@ -60,3 +60,13 @@ describe('Home freshness', () => {
     expect(words({ connectionState: 'syncing' })).toMatchObject({ text: 'Loading cluster data…', amber: false })
   })
 })
+
+describe('Non-Home freshness', () => {
+  it('renders a static green dot without idle pulse when non-compact auto-updating is connected', () => {
+    const host = document.createElement('div')
+    host.innerHTML = renderToString(<FreshnessControl mode="auto" dataUpdatedAt={Date.now()} />)
+    const dot = host.querySelector('.rounded-full')
+    expect(dot?.className).toContain('bg-green-500')
+    expect(dot?.className).not.toContain('animate-pulse')
+  })
+})

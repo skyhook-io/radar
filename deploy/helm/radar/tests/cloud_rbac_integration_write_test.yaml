@@ -13,7 +13,7 @@ tests:
       - cloud-rbac-integration-write.yaml
     asserts:
       - hasDocuments:
-          count: 6
+          count: 10
       - equal:
           path: rules
           value:
@@ -54,17 +54,42 @@ tests:
       - equal:
           path: rules
           value:
+            - apiGroups: [keda.sh]
+              resources: [scaledobjects, scaledjobs]
+              verbs: [get, patch]
+        documentIndex: 4
+      - equal:
+          path: subjects[0].name
+          value: radar:owner-access:keda
+        documentIndex: 5
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [config.projectsveltos.io]
+              resources: [profiles]
+              verbs: [get, patch]
+            - apiGroups: [config.projectsveltos.io]
+              resources: [clusterprofiles]
+              verbs: [get, patch]
+        documentIndex: 6
+      - equal:
+          path: subjects[0].name
+          value: radar:owner-access:sveltos
+        documentIndex: 7
+      - equal:
+          path: rules
+          value:
             - apiGroups: [velero.io]
               resources: [schedules]
               verbs: [get, patch]
             - apiGroups: [velero.io]
               resources: [backups]
               verbs: [get, create]
-        documentIndex: 4
+        documentIndex: 8
       - equal:
           path: subjects[0].name
           value: radar:owner-access:velero
-        documentIndex: 5
+        documentIndex: 9
   - it: opts in to backup data without granting stored backup deletion
     templates:
       - cloud-rbac-integration-write.yaml
@@ -72,18 +97,18 @@ tests:
       cloud.defaultRbac.integrationWrite.velero-download.owner: true
     asserts:
       - hasDocuments:
-          count: 8
+          count: 12
       - equal:
           path: rules
           value:
             - apiGroups: [velero.io]
               resources: [downloadrequests]
               verbs: [create, get, delete]
-        documentIndex: 6
+        documentIndex: 10
       - equal:
           path: subjects[0].name
           value: radar:owner-access:velero-download
-        documentIndex: 7
+        documentIndex: 11
   - it: namespace scoping uses RoleBindings and omits all Velero grants
     templates:
       - cloud-rbac-integration-write.yaml
@@ -92,7 +117,7 @@ tests:
       cloud.defaultRbac.integrationWrite.velero-download.owner: true
     asserts:
       - hasDocuments:
-          count: 6
+          count: 12
       - isKind:
           of: RoleBinding
         documentIndex: 1
@@ -111,6 +136,32 @@ tests:
           path: subjects[0].name
           value: radar:owner-access:cnpg
         documentIndex: 4
+      - equal:
+          path: subjects[0].name
+          value: radar:owner-access:keda
+        documentIndex: 7
+      - equal:
+          path: metadata.namespace
+          value: apps
+        documentIndex: 7
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [config.projectsveltos.io]
+              resources: [profiles]
+              verbs: [get, patch]
+        documentIndex: 9
+      - isKind:
+          of: RoleBinding
+        documentIndex: 10
+      - equal:
+          path: subjects[0].name
+          value: radar:owner-access:sveltos
+        documentIndex: 10
+      - equal:
+          path: metadata.namespace
+          value: databases
+        documentIndex: 11
   - it: custom owner roles get Argo CD by default and omit all Velero grants
     templates:
       - cloud-rbac-integration-write.yaml
@@ -131,7 +182,7 @@ tests:
       cloud.defaultRbac.integrationWrite.argocd.owner: false
     asserts:
       - hasDocuments:
-          count: 4
+          count: 8
       - equal:
           path: subjects[0].name
           value: radar:owner-access:cnpg
@@ -143,7 +194,7 @@ tests:
       cloud.defaultRbac.integrationWrite: null
     asserts:
       - hasDocuments:
-          count: 6
+          count: 10
   - it: respects customer-managed Kubernetes roles
     templates:
       - cloud-rbac-integration-write.yaml
@@ -174,6 +225,8 @@ tests:
     set:
       rbac.crdGroups.argo: false
       rbac.crdGroups.cloudnativePg: false
+      rbac.crdGroups.keda: false
+      rbac.crdGroups.sveltos: false
       rbac.crdGroups.velero: false
     asserts:
       - hasDocuments:

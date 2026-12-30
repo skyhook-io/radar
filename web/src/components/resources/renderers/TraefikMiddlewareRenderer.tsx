@@ -1,8 +1,10 @@
 import { useMemo } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { TraefikMiddlewareRenderer as BaseTraefikMiddlewareRenderer, type TraefikMiddlewareUsers } from '@skyhook-io/k8s-ui/components/resources/renderers/TraefikMiddlewareRenderer'
 import type { ResourceRef, TraefikRoutesResponse } from '@skyhook-io/k8s-ui'
 import { isRadarFeatureUnsupported } from '../../../api/radarFeatures'
 import { useTraefikMiddlewareUsers } from '../../../api/traefik'
+import { resourceQueryOptions } from '../../../api/client'
 
 // undefined on an older Radar or while loading (IngressRoutes still syncing
 // included); null when the request failed or Radar couldn't read
@@ -21,9 +23,19 @@ export function middlewareUsers(query: { data?: TraefikRoutesResponse; isError: 
   }
 }
 
-/** Host wrapper: adds which IngressRoutes use the Middleware. */
+const GATEWAY_GROUP = 'gateway.networking.k8s.io'
+
+/** Host wrapper: adds which IngressRoutes use the Middleware, and the Gateway
+ * API routes its Related Resources name as consumers (ExtensionRef filters). */
 export function TraefikMiddlewareRenderer({ data, onNavigate }: { data: any; onNavigate?: (ref: ResourceRef) => void }) {
-  const { data: users, isError, error, support } = useTraefikMiddlewareUsers(data?.metadata?.namespace ?? '', data?.metadata?.name ?? '')
+  const namespace = data?.metadata?.namespace ?? ''
+  const name = data?.metadata?.name ?? ''
+  const { data: users, isError, error, support } = useTraefikMiddlewareUsers(namespace, name)
+  const self = useQuery(resourceQueryOptions<any>('middlewares', namespace, name, data?.apiVersion?.split('/')[0]))
   const usedBy = useMemo(() => middlewareUsers({ data: users, isError, error, support }), [users, isError, error, support])
-  return <BaseTraefikMiddlewareRenderer data={data} onNavigate={onNavigate} usedBy={usedBy} />
+  // Pending or failed reads stay null, so a count never claims to be complete.
+  const gatewayRoutes = useMemo(() => self.isSuccess
+    ? ((self.data?.relationships?.consumers ?? []) as ResourceRef[]).filter(r => r.group === GATEWAY_GROUP)
+    : null, [self.isSuccess, self.data])
+  return <BaseTraefikMiddlewareRenderer data={data} onNavigate={onNavigate} usedBy={usedBy} gatewayRoutes={gatewayRoutes} />
 }

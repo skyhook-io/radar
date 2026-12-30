@@ -18,12 +18,15 @@ var longhornVolumeKind = resourceid.GroupKind{Group: longhorn.Group, Kind: "Volu
 // name, whether or not the caller may see that other one. ok is false when
 // some Volumes couldn't be read, as while the cache warms up: uniqueness is
 // then unproven. The gap is kept without its namespace, which the caller may
-// not be allowed to know.
-func (n *neighborhood) longhornVolumesNamed(session relations.Session, name string) (refs []resourceid.Ref, ok bool) {
+// not be allowed to know, on the answer and on the context field that lists
+// the link.
+func (n *neighborhood) longhornVolumesNamed(session relations.Session, field, name string) (refs []resourceid.Ref, ok bool) {
 	read := session.Indexed(longhornVolumeKind, "", nil, ownership.SearchScope{AllNamespaces: true})
 	if len(read.Gaps) > 0 {
 		for _, gap := range read.Gaps {
-			n.cover("direct", relations.Coverage{NotChecked: []ownership.Gap{{Kind: gap.Kind, Reason: gap.Reason}}})
+			c := relations.Coverage{NotChecked: []ownership.Gap{{Kind: gap.Kind, Reason: gap.Reason}}}
+			n.cover("direct", c)
+			n.extras.cover(field, c)
 		}
 		return nil, false
 	}
@@ -47,17 +50,19 @@ func (n *neighborhood) longhornStorage(session relations.Session, subject resour
 		if handle == "" {
 			return
 		}
-		if volumes, ok := n.longhornVolumesNamed(session, handle); ok && len(volumes) == 1 && n.allowed(volumes[0]) {
+		if volumes, ok := n.longhornVolumesNamed(session, "Dependencies", handle); ok && len(volumes) == 1 && n.allowedIn("Dependencies", volumes[0]) {
 			rel.StorageRefs = appendResourceRef(rel.StorageRefs, refOf(volumes[0]))
 		}
 	case longhornVolumeKind:
-		if volumes, ok := n.longhornVolumesNamed(session, subject.Name); !ok || len(volumes) != 1 || volumes[0] != subject {
+		if volumes, ok := n.longhornVolumesNamed(session, "Dependents", subject.Name); !ok || len(volumes) != 1 || volumes[0] != subject {
 			return
 		}
 		// The shared provider answers a denied kind with an empty list; a
 		// caller who can't read PVs must see a narrowed answer, not "unused".
-		if n.access.CanRead(resourceid.GroupKind{Kind: "PersistentVolume"}, "") == ownership.Denied {
+		pvKind := resourceid.GroupKind{Kind: "PersistentVolume"}
+		if n.access.CanRead(pvKind, "") == ownership.Denied {
 			n.cover("special", relations.Coverage{Narrowed: true})
+			n.extras.cover("Dependents", relations.Coverage{Narrowed: true})
 			return
 		}
 		provider := relationDirectProvider{session: session, n: n}
@@ -65,13 +70,18 @@ func (n *neighborhood) longhornStorage(session relations.Session, subject resour
 		if err != nil {
 			// The read recorded its gap; a partial PV list can't show all
 			// of the Volume's use.
+			for _, gap := range n.coverage["direct"].NotChecked {
+				if gap.Kind == pvKind {
+					n.extras.cover("Dependents", relations.Coverage{NotChecked: []ownership.Gap{gap}})
+				}
+			}
 			return
 		}
 		for _, pv := range pvs {
 			if longhorn.PVHandle(pv) != subject.Name {
 				continue
 			}
-			if ref := resourceid.NewRef("", "PersistentVolume", "", pv.Name); n.allowed(ref) {
+			if ref := resourceid.NewRef("", "PersistentVolume", "", pv.Name); n.allowedIn("Dependents", ref) {
 				rel.Consumers = appendResourceRef(rel.Consumers, refOf(ref))
 			}
 		}

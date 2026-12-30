@@ -85,14 +85,14 @@ describe('empty-render guidance', () => {
     const drift: GitOpsIssue = { severity: 'warning', scope: 'condition', reason: 'OtherWarning', message: 'Another condition' }
     await act(async () => root.render(<GitOpsIssuesBand issues={[guard, drift]} />))
     await checkDisclosure()
-    const stack = [...element.querySelectorAll('button')].find((b) => b.textContent?.includes('AutoSyncBlockedEmpty'))!
+    const stack = [...element.querySelectorAll('button')].find((b) => b.textContent?.includes('Auto-sync blocked'))!
     expect(stack.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('opens guidance on a lower detail row after expanding the stack', async () => {
     const first: GitOpsIssue = { severity: 'critical', scope: 'condition', reason: 'ComparisonError', message: 'Cannot render' }
     await act(async () => root.render(<GitOpsIssuesBand issues={[first, guard]} />))
-    const stack = [...element.querySelectorAll('button')].find((b) => b.textContent?.includes('ComparisonError'))!
+    const stack = [...element.querySelectorAll('button')].find((b) => b.textContent?.includes('Comparison error'))!
     await act(async () => stack.click())
     await checkDisclosure()
   })
@@ -186,5 +186,54 @@ describe('hazard text retained only once in presentation', () => {
     expect(element.textContent!.split(hazard)).toHaveLength(2)
     if (mode === 'hazard only') expect(element.textContent).not.toContain('Next step')
     else expect(element.textContent).toContain(nextStep)
+  })
+})
+
+describe('GitOps reason labels on IssuesView rows', () => {
+  it.each([false, true])('humanizes GitOps reasons on collapsed rows with raw reason on hover (compact=%s)', async (compact) => {
+    await act(async () => root.render(
+      <IssueRow
+        issue={{ ...issue, message: 'Auto-sync blocked to prevent deleting managed resources' }}
+        compact={compact}
+        open={false}
+        onToggle={() => {}}
+      />,
+    ))
+    const labelSpan = [...element.querySelectorAll('span')].find((s) => s.textContent === 'Auto-sync blocked')!
+    expect(labelSpan).toBeDefined()
+    expect(labelSpan.getAttribute('title')).toBe('AutoSyncBlockedEmpty')
+    expect(element.textContent).toContain('Auto-sync blocked to prevent deleting managed resources')
+    expect(element.textContent).not.toContain('Auto-sync blocked — Auto-sync blocked')
+    expect(element.textContent).not.toContain('AutoSyncBlockedEmpty')
+  })
+
+  it('humanizes DeletionError and UnknownError while keeping greppable raw reason in expanded eyebrow', async () => {
+    for (const [raw, label] of [['DeletionError', 'Deletion error'], ['UnknownError', 'Unknown error']] as const) {
+      await act(async () => root.render(
+        <IssueRow
+          issue={{ ...issue, reason: raw, message: 'controller reported an error', cause: 'Controller failed.' }}
+          open={false}
+          onToggle={() => {}}
+        />,
+      ))
+      const labelSpan = [...element.querySelectorAll('span')].find((s) => s.textContent === label)!
+      expect(labelSpan).toBeDefined()
+      expect(labelSpan.getAttribute('title')).toBe(raw)
+    }
+
+    await act(async () => root.render(<IssueRow issue={issue} open={true} onToggle={() => {}} />))
+    expect(element.textContent).toContain('· AutoSyncBlockedEmpty')
+
+    // Expanded row without a parsed cause still humanizes the reason in the body
+    // and surfaces the greppable raw token in the eyebrow.
+    await act(async () => root.render(
+      <IssueRow
+        issue={{ ...issue, reason: 'SharedResourceWarning', cause: undefined, message: '1 resource is also tracked' }}
+        open={true}
+        onToggle={() => {}}
+      />,
+    ))
+    expect(element.textContent).toContain('· SharedResourceWarning')
+    expect(element.textContent).toContain('Shared resource — 1 resource is also tracked')
   })
 })

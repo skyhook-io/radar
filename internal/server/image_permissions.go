@@ -41,6 +41,10 @@ func (s *Server) userPullSecretDecision(r *http.Request, namespace, secretName s
 	if user == nil || s.permCache == nil {
 		return false, false
 	}
+	// Blocked namespaces refuse these whatever Kubernetes allows.
+	if _, refused := k8s.BlockedRefusal(user, namespace, "get", "", "secrets", "", secretName); refused {
+		return false, true
+	}
 	if allowed, authoritative := s.imageExecDecision(r, namespace); allowed && authoritative {
 		return true, true
 	}

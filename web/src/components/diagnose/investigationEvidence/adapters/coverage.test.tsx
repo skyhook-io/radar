@@ -162,6 +162,117 @@ describe("ranking card (top_resources)", () => {
     );
   });
 
+  it("shows a node ranking's sorted figure, marks lower bounds, and counts nodes without usage", () => {
+    const projection = project([
+      tool(
+        "top-nodes",
+        "top_resources",
+        {
+          kind: "nodes",
+          sort: "cpu_requested",
+          metricsAvailable: true,
+          certainty: "lower_bound",
+          noMetrics: 1,
+          items: [
+            { kind: "Node", name: "busy", cpuMilli: 900, memoryMi: 4000, cpuRequestMilli: 2500, memoryRequestMi: 1024 },
+            { kind: "Node", name: "quiet", cpuRequestMilli: 600, memoryRequestMi: 640 },
+          ],
+        },
+        { summary: JSON.stringify({ kind: "nodes", sort: "cpu_requested" }) },
+      ),
+      tool(
+        "top-usage",
+        "top_resources",
+        {
+          kind: "nodes",
+          sort: "memory",
+          metricsAvailable: true,
+          certainty: "exact",
+          noMetrics: 1,
+          items: [
+            { kind: "Node", name: "busy", cpuMilli: 900, memoryMi: 4000, cpuLimitsMilli: 9000, memoryLimitsMi: 20000 },
+            { kind: "Node", name: "quiet", cpuLimitsMilli: 100 },
+          ],
+        },
+        { summary: JSON.stringify({ kind: "nodes", sort: "memory", namespace: "shop" }) },
+      ),
+    ]);
+    const [requested, usage] = groupsOf(projection.groups, "ranking");
+    if (requested.latest.data.type !== "ranking" || usage.latest.data.type !== "ranking") throw new Error("expected rankings");
+    expect(requested.latest.data.rows.map((row) => [row.name, row.cpu, row.memory])).toEqual([
+      ["busy", "≥2500m", "≥1024Mi"],
+      ["quiet", "≥600m", "≥640Mi"],
+    ]);
+    expect(requested.latest.summary).toBe("2 ranked · cluster-wide · figures are lower bounds");
+    expect(usage.latest.data.rows.map((row) => [row.name, row.cpu, row.memory, row.cpuLimit])).toEqual([
+      ["busy", "900m", "4000Mi", undefined],
+      ["quiet", "–", "–", undefined],
+    ]);
+    expect(usage.latest.summary).toBe("2 ranked · cluster-wide · 1 node without usage metrics");
+  });
+
+  it("shows the share node rankings are ordered by, so a smaller node ahead of a bigger one reads right", () => {
+    const projection = project([
+      tool("top-nodes", "top_resources", {
+        kind: "nodes",
+        sort: "memory",
+        metricsAvailable: true,
+        certainty: "exact",
+        items: [
+          { kind: "Node", name: "small", cpuMilli: 200, cpuPercent: "10%", memoryMi: 2961, memoryPercent: "90%" },
+          { kind: "Node", name: "large", cpuMilli: 900, cpuPercent: "23%", memoryMi: 5552, memoryPercent: "79%" },
+        ],
+      }),
+    ]);
+    const [{ latest }] = groupsOf(projection.groups, "ranking");
+    if (latest.data.type !== "ranking") throw new Error("expected a ranking");
+    const html = renderToStaticMarkup(<RankingBody data={latest.data} />);
+    expect(html).toContain("as a share of the node");
+    expect(html.indexOf("90%")).toBeGreaterThan(-1);
+    expect(html.indexOf("90%")).toBeLessThan(html.indexOf("79%"));
+  });
+
+  it("tells a node full of Pods without limits from an empty one", () => {
+    const projection = project([
+      tool("top", "top_resources", {
+        kind: "nodes",
+        sort: "memory_limits",
+        metricsAvailable: true,
+        certainty: "lower_bound",
+        totalNodes: 40,
+        items: [
+          { kind: "Node", name: "unbounded", cpuLimitsMilli: 500, memoryLimitsMi: 0, cpuUnlimitedPods: 0, memoryUnlimitedPods: 30 },
+          { kind: "Node", name: "empty", cpuLimitsMilli: 0, memoryLimitsMi: 0, cpuUnlimitedPods: 0, memoryUnlimitedPods: 0 },
+        ],
+      }),
+    ]);
+    const [{ latest }] = groupsOf(projection.groups, "ranking");
+    if (latest.data.type !== "ranking") throw new Error("expected a ranking");
+    expect(latest.summary).toContain("2 of 40 ranked");
+    const html = renderToStaticMarkup(<RankingBody data={latest.data} />);
+    expect(html.match(/no limit/g)).toHaveLength(1);
+    expect(html).toContain("≥30 no limit");
+  });
+
+  it("ranks nodes by requests without live metrics, and gives no card when Pod figures are unknown", () => {
+    const answer = (extra: object) => ({
+      kind: "nodes",
+      sort: "memory_limits",
+      items: [{ kind: "Node", name: "a", cpuLimitsMilli: 100, memoryLimitsMi: 640, memoryLimitsPercent: "8%" }],
+      ...extra,
+    });
+    const known = project([tool("top", "top_resources", answer({ metricsAvailable: false, certainty: "exact" }))]);
+    const [{ latest }] = groupsOf(known.groups, "ranking");
+    expect(latest.title).toBe("Top nodes by memory limits");
+    expect(known.limitations).toEqual([]);
+
+    const unknown = project([
+      tool("top", "top_resources", answer({ metricsAvailable: true, certainty: "unknown", items: [{ kind: "Node", name: "a" }] })),
+    ]);
+    expect(groupsOf(unknown.groups, "ranking")).toHaveLength(0);
+    expect(unknown.limitations).toContainEqual(expect.objectContaining({ source: "Pods on nodes" }));
+  });
+
   it("records a limit, not a card, when live metrics were unavailable", () => {
     const projection = project([
       tool("top", "top_resources", {

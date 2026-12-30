@@ -1,5 +1,5 @@
-import type { HealthLevel } from '../resources/resource-utils'
-import { cronToHuman, formatAge, formatDuration } from '../resources/resource-utils'
+import type { HealthLevel } from '../resources/resource-primitives'
+import { cronToHuman, formatAge, formatDuration } from '../resources/resource-primitives'
 import { formatRelativeAgeTime } from '../../utils/format'
 import type {
   VeleroDefaultSource,
