@@ -609,7 +609,7 @@ type configKVEntry struct {
 	value string
 }
 
-// stripConfigComments removes XML <!-- ... --> comments, full-line '#' and '//' comments,
+// stripConfigComments removes XML <!-- ... --> comments, full-line '#', '//' and ';' (INI) comments,
 // and unquoted whitespace-preceded trailing '#' / '//' comments while preserving URLs
 // (scheme:// and #fragment).
 func stripConfigComments(body string) string {
@@ -618,7 +618,7 @@ func stripConfigComments(body string) string {
 	out := make([]string, 0, len(lines))
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") {
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, ";") {
 			continue
 		}
 		inSingle := false
