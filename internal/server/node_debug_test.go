@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	corev1 "k8s.io/api/core/v1"
@@ -213,6 +214,34 @@ func TestNodeDebugCloudOwner(t *testing.T) {
 			router.ServeHTTP(cleanup, httptest.NewRequestWithContext(ctx, http.MethodDelete, "/nodes/node-a/debug?namespace=default&podName=pod-a&uid=fdde0bca-d4df-4263-bf04-88ce73cc90c1", nil))
 			if cleanup.Code != http.StatusOK || deletes != 1 {
 				t.Fatalf("cleanup = %d %s, deletes = %d", cleanup.Code, cleanup.Body, deletes)
+			}
+		})
+	}
+}
+
+func TestNodeDebugPodCloudMemberAccess(t *testing.T) {
+	t.Setenv("RADAR_CLOUD_MODE", "true")
+	s := New(Config{DevMode: true, ListenAddress: "127.0.0.1", AuthConfig: auth.Config{Mode: "proxy"}})
+	t.Cleanup(s.Stop)
+	nodeDebugTestRouter(t, s, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected Kubernetes call: %s", r.URL.Path)
+		w.WriteHeader(http.StatusForbidden)
+	})
+	handler := cloud.AuthenticatedTunnelHandler(s.Handler())
+	for _, route := range []string{"GET exec", "GET files", "GET files/download", "GET file", "POST files/save", "POST debug", "POST debug/stop", "GET debug-access"} {
+		t.Run(route, func(t *testing.T) {
+			method, path, _ := strings.Cut(route, " ")
+			req := httptest.NewRequest(method, "/api/pods/default/radar-node-debug-worker-1800000000/"+path, nil)
+			req.Header.Set("X-Forwarded-User", "tester")
+			req.Header.Set("X-Forwarded-Groups", "radar:member")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if path == "debug-access" {
+				if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"unavailable"`) {
+					t.Fatalf("access = %d %s", rec.Code, rec.Body)
+				}
+			} else if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), auth.ErrCodeCloudRoleInsufficient) {
+				t.Fatalf("got %d %s", rec.Code, rec.Body)
 			}
 		})
 	}

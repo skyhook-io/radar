@@ -21,6 +21,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/skyhook-io/radar/internal/cloud"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -2454,6 +2455,15 @@ func addCeilingNeed(needs *map[string]CeilingNeed, key string, reason AccessReas
 // nodeDebugNamespace is where k8score.CreateNodeDebugPod creates node debug
 // pods, and where the chart binds node-debug.
 const nodeDebugNamespace = "default"
+
+// CheckNodeDebugPodAccess applies the Cloud owner rule to existing node
+// shells. Kubernetes still authorizes each operation as the caller.
+func CheckNodeDebugPodAccess(ctx context.Context, namespace, name string) error {
+	if k8score.IsNodeDebugPodName(namespace, name) && cloud.Mode() && pkgauth.CloudRoleFromContext(ctx) != pkgauth.RoleOwner {
+		return errors.New("Only Radar Cloud owners can run commands in a node debug Pod.")
+	}
+	return nil
+}
 
 func addNeed(needs *map[string]CeilingNeed, key string, need CeilingNeed) {
 	if *needs == nil {

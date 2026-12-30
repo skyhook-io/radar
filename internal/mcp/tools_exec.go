@@ -36,7 +36,6 @@ import (
 	k8sexec "k8s.io/client-go/util/exec"
 
 	"github.com/skyhook-io/radar/internal/auth"
-	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -179,9 +178,9 @@ func execPod(ctx context.Context, client kubernetes.Interface, dyn dynamic.Inter
 	if err != nil {
 		return nil, nil, execPodError(err, false)
 	}
-	if cloud.Mode() && k8score.IsNodeDebugPodName(namespace, pod.Name) && auth.CloudRoleFromContext(ctx) != auth.RoleOwner {
+	if err := k8s.CheckNodeDebugPodAccess(ctx, namespace, pod.Name); err != nil {
 		audit.Outcome = "denied"
-		return nil, nil, fmt.Errorf("only Radar Cloud owners can run commands in a node debug Pod")
+		return nil, nil, err
 	}
 	container := strings.TrimSpace(input.Container)
 	if container == "" {
