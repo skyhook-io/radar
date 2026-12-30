@@ -19,6 +19,8 @@ export interface ClusterScope {
   labels?: Record<string, string>
   /** Why, in a sentence the UI shows as is. */
   note: string
+  /** The numbers are shown because this cluster's Pods were found under every identity, which isn't proof: show the note beside them. */
+  ownPodsOnly?: boolean
 }
 
 const WITHHELD_STATES: ReadonlySet<string> = new Set(['several_clusters', 'label_missing', 'unknown'])

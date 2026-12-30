@@ -40,11 +40,12 @@ const (
 
 const (
 	viewScopeSingleRemedy      = "If only this cluster writes to this store, and its metrics are collected once, start Radar with --prometheus-single-cluster (Helm traffic.prometheusSingleCluster: true)."
-	viewScopeSeveralNote       = "These metrics carry more than one cluster identity, and Radar can't tell which series are this cluster's. " + viewScopeSingleRemedy + " If it is shared, set --prometheus-cluster-label (Helm traffic.prometheusClusterLabels)."
+	viewScopeSharedRemedy      = " If it is shared, set --prometheus-cluster-label (Helm traffic.prometheusClusterLabels)."
+	viewScopeSeveralNote       = "These metrics carry more than one cluster identity, and Radar can't tell which series are this cluster's. " + viewScopeSingleRemedy + viewScopeSharedRemedy
 	viewScopeUnknownNote       = "Radar couldn't check which cluster these metrics belong to; try again."
 	viewScopeIncompleteNote    = "The metrics store answered with a warning or only part of its data, so Radar can't rely on these numbers. Check the store's health, for example a Thanos store that is down."
-	viewScopeTimeoutNote       = "The metrics store took too long to answer when Radar checked which cluster these metrics belong to; try again. " + viewScopeSingleRemedy
-	viewScopeOwnIdentitiesNote = "Radar found this cluster's own Pods under every cluster identity these metrics carry."
+	viewScopeTimeoutNote       = "The metrics store took too long to answer when Radar checked which cluster these metrics belong to; try again. " + viewScopeSingleRemedy + viewScopeSharedRemedy
+	viewScopeOwnIdentitiesNote = "Radar found this cluster's own Pods under every cluster identity these metrics carry, but it can't rule out data from another cluster. Confidence describes how much data there is, not which cluster it came from."
 	viewScopeUnlabeledNote     = "Radar couldn't confirm these metrics belong to this exact cluster (no cluster label it could check)."
 	viewScopeConfiguredNote    = "Matched by the cluster labels an operator configured."
 	viewScopeVerifiedNote      = "Matched by cluster labels confirmed against this cluster's Pods."
@@ -192,6 +193,10 @@ type ClusterScope struct {
 	State  ViewScopeState    `json:"state"`
 	Labels map[string]string `json:"labels,omitempty"`
 	Note   string            `json:"note"`
+	// OwnPodsOnly marks an answer that rests on finding this cluster's Pods
+	// under every identity. The state is unlabeled, as for a store that names no
+	// cluster, but here readers should see the note beside the numbers.
+	OwnPodsOnly bool `json:"ownPodsOnly,omitempty"`
 }
 
 func (s ViewScope) Filter(metric string) string {
@@ -199,7 +204,7 @@ func (s ViewScope) Filter(metric string) string {
 }
 
 func (s ViewScope) Wire() *ClusterScope {
-	return &ClusterScope{State: s.State, Labels: maps.Clone(s.Labels), Note: s.Note}
+	return &ClusterScope{State: s.State, Labels: maps.Clone(s.Labels), Note: s.Note, OwnPodsOnly: s.CollectedTwice}
 }
 
 func (s ViewScope) clone() ViewScope {
@@ -439,13 +444,23 @@ func (c *Client) resolveViewScope(ctx context.Context, req ViewScopeRequest, cac
 	})
 	select {
 	case <-ctx.Done():
-		return unknownViewScope(), ctx.Err()
+		return abandonedViewScope(ctx.Err())
 	case result := <-ch:
 		if err := ctx.Err(); err != nil {
-			return unknownViewScope(), err
+			return abandonedViewScope(err)
 		}
 		return result.Val.(ViewScope).clone(), nil
 	}
+}
+
+// abandonedViewScope is the answer for a caller that stopped waiting before the
+// shared check finished.
+func abandonedViewScope(err error) (ViewScope, error) {
+	scope := unknownViewScope()
+	if errors.Is(err, context.DeadlineExceeded) {
+		scope.Note = viewScopeTimeoutNote
+	}
+	return scope, err
 }
 
 func (c *Client) decideViewScopeFor(ctx context.Context, req ViewScopeRequest, at time.Time, config prom.WorkloadMetricsScope, configured bool, cache *k8s.ResourceCache) (ViewScope, error) {
@@ -475,7 +490,12 @@ func (c *Client) decideViewScopeFor(ctx context.Context, req ViewScopeRequest, a
 	}
 	own, ok, err := c.ownIdentitiesScope(ctx, req, at, cache)
 	if err != nil {
-		return unknownViewScope(), err
+		if isIncompleteAnswer(err) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return unknownViewScope(), err
+		}
+		// The first check stands, and names the settings that need no second one.
+		errorlog.Record("prometheus", "warning", "own Pods check for %s failed: %v", req.View, err)
+		return scope, nil
 	}
 	if ok {
 		return own, nil

@@ -416,20 +416,28 @@ different cluster labels:
     of its Pods' names with another UID.
   - A Pod this cluster doesn't have, such as one just replaced, comes from one of
     its Nodes, or from a scrape target (`instance`) that also reports a Pod it has.
+    When a Node it has Pods on is reported by several targets, that Pod's target
+    must report one of them too, because two clusters can reuse a Node name.
   - Each container metric names its Node or carries cAdvisor's `id`.
   - No other cluster's `kube-system` creation time (`kube_namespace_created`)
     appears in the window.
 
-  Until the next check, about a minute later, it reads only the cluster, project
-  and location labels it just checked. A cluster that was down during the check
-  and comes back under other values is ignored. One that differs only by another
-  label, such as `prometheus`, by none, or by a new combination of the checked
-  values, can be mixed in until then.
+  Until the next check, it reads only the cluster, project and location labels it
+  just checked. The panel checks again after about a minute. A fleet scan checks
+  once, at its start, and its results can stay visible for up to 15 minutes. A
+  cluster that was down during the check and comes back under other values is
+  ignored. One that differs only by another label, such as `prometheus`, by none,
+  or by a new combination of the checked values, can be mixed in until then.
 
-  It still marks them `unlabeled`. Radar needs to see Nodes and Namespaces for
-  this, and checks up to 6,000 Pod series per metric (3,000 Pods scraped twice). A
-  cluster that stopped reporting and never sent `kube_namespace_created`, or one
-  whose scrape targets carry exactly the same labels, can't be told apart.
+  It still marks them `unlabeled`, and sets `ownPodsOnly` with a note that another
+  cluster's data can't be ruled out. Agents get both, and the panel and the scan
+  show the note next to the results.
+
+  Radar needs to see Nodes and Namespaces for this, and checks up to 6,000 Pod
+  series per metric (3,000 Pods scraped twice). When they never sent
+  `kube_namespace_created`, some clusters can't be told apart: one that stopped
+  reporting, one whose scrape targets carry exactly the same labels, and one that
+  reuses a Node name where this cluster runs none of the Pods being checked.
   Views that sum usage don't do this, because a container scraped twice would
   count twice.
 - A metric absent for the subject (no terminations this week, for example)

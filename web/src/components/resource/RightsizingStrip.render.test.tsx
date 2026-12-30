@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { PrometheusRightsizing } from '../../api/client'
-import { RightsizingBody } from './RightsizingStrip'
+import { ClusterNotConfirmed, RightsizingBody } from './RightsizingStrip'
 
 const withheld: PrometheusRightsizing = {
   kind: 'Deployment',
@@ -39,6 +39,16 @@ describe('RightsizingBody cluster scope', () => {
       const html = render({ ...withheld, reason: 'No workload usage samples are available in the last 7d.', clusterScope })
       expect(html).toContain('No workload usage samples')
       expect(html).not.toContain('role="note"')
+    }
+  })
+})
+
+describe('ClusterNotConfirmed', () => {
+  it('shows only when the numbers rest on finding this cluster\'s own Pods', () => {
+    const scope = { state: 'unlabeled' as const, note: 'unverified' }
+    expect(renderToStaticMarkup(<ClusterNotConfirmed scope={{ ...scope, ownPodsOnly: true }} />)).toContain('Cluster not fully confirmed')
+    for (const other of [undefined, scope, withheld.clusterScope]) {
+      expect(renderToStaticMarkup(<ClusterNotConfirmed scope={other} />)).toBe('')
     }
   })
 })

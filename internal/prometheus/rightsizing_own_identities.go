@@ -216,8 +216,11 @@ func ownIdentityFilters(ctx context.Context, q instantQuerier, req ViewScopeRequ
 	}
 	// A Pod this cluster doesn't have may have just been replaced, or be another
 	// cluster's. It counts as replaced only when its Node is known or its scrape
-	// target also reports a Pod this cluster has.
+	// target also reports a Pod this cluster has. Clusters can reuse Node names,
+	// so a Node read from several sources must show such a Pod on this one too.
+	type nodeSource struct{ node, source string }
 	ownSources, unknownSources := map[string]bool{}, map[string]bool{}
+	ownNodes, onOwnNode, unknownOnNode := map[string]bool{}, map[nodeSource]bool{}, map[nodeSource]bool{}
 	for _, rows := range answers[4] {
 		if len(rows) > ownIdentitySubjectLimit {
 			return nil, nil
@@ -225,17 +228,28 @@ func ownIdentityFilters(ctx context.Context, q instantQuerier, req ViewScopeRequ
 		for _, row := range rows {
 			name, uid := [2]string{row["namespace"], row["pod"]}, strings.ReplaceAll(row["uid"], "_", "-")
 			want, exists := uidOf[name]
+			source := identityKey(row, podInventorySourceLabels)
 			switch {
 			case exists && uid == want:
-				ownSources[identityKey(row, podInventorySourceLabels)] = true
+				ownSources[source] = true
+				if node := row["node"]; node != "" {
+					ownNodes[node], onOwnNode[nodeSource{node, source}] = true, true
+				}
 			case exists && uid != "":
 				return nil, nil
-			case row["node"] != "" || static[name] || row[viewScopeMetricLabel] == metricPodInfo:
+			case row["node"] != "":
+				unknownOnNode[nodeSource{row["node"], source}] = true
+			case static[name] || row[viewScopeMetricLabel] == metricPodInfo:
 			case row["instance"] == "":
 				return nil, nil
 			default:
-				unknownSources[identityKey(row, podInventorySourceLabels)] = true
+				unknownSources[source] = true
 			}
+		}
+	}
+	for at := range unknownOnNode {
+		if ownNodes[at.node] && !onOwnNode[at] {
+			return nil, nil
 		}
 	}
 	for source := range unknownSources {

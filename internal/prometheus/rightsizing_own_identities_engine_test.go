@@ -146,6 +146,9 @@ func TestEngineRightsizingOwnIdentities(t *testing.T) {
 			if ttl := viewScopeTTL(scope); ttl != viewScopeUnscopedTTL {
 				t.Errorf("decision kept for %v, want %v", ttl, viewScopeUnscopedTTL)
 			}
+			if wire := scope.Wire(); !wire.OwnPodsOnly || wire.Note != viewScopeOwnIdentitiesNote {
+				t.Errorf("wire scope = %+v", wire)
+			}
 			queries := buildRightsizingScanQueries([]scanWorkload{scanTestWorkload("StatefulSet", "shop", "api", "app")}, scope)
 			// A global view drops a cluster whose store is down, history included,
 			// and shows it again while this decision is still cached.
@@ -242,6 +245,13 @@ func TestEngineRightsizingOwnIdentitiesChecksEveryPod(t *testing.T) {
 		return out
 	}
 	kubelet := onTarget(local, "10.0.0.1:10250")
+	onNode := func(series []engineSeries, instance string) []engineSeries {
+		out := onTarget(series, instance)
+		for i := range out {
+			out[i].labels["node"] = "node-a"
+		}
+		return out
+	}
 	const static = "0123456789abcdef0123456789abcdef"
 	pods = append(pods, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "proxy-node-a", UID: types.UID(uid("aaaaaaaa", 99)),
 		Annotations: map[string]string{"kubernetes.io/config.hash": static}, CreationTimestamp: metav1.NewTime(end.Add(time.Hour))}})
@@ -262,6 +272,9 @@ func TestEngineRightsizingOwnIdentitiesChecksEveryPod(t *testing.T) {
 		"that Pod on another scrape target":    {append(slices.Clone(kubelet), onTarget(with(uid("bbbbbbbb", 60), "api-60", prod)[len(local):], "10.0.0.2:10250")...), false},
 		"a Pod that just went away":            {append(slices.Clone(kubelet), onTarget(with(uid("aaaaaaaa", 60), "api-60", prod)[len(local):], "10.0.0.1:10250")...), true},
 		"a Pod that just went away, on a Node": {with(uid("aaaaaaaa", 60), "api-60", map[string]string{"cluster": "prod", "node": "node-a"}), true},
+		"a Pod that just went away, on a Node both agents scrape": {append(append(onNode(local, "10.0.0.1:10250"), onNode(local, "node-a")...),
+			onNode(with(uid("aaaaaaaa", 60), "api-60", prod)[len(local):], "node-a")...), true},
+		"another cluster's Pod on a Node of the same name": {append(onNode(local, "10.0.0.1:10250"), onNode(with(uid("bbbbbbbb", 60), "api-60", prod)[len(local):], "10.9.0.1:10250")...), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := engineClient(startEnginePrometheus(t, []engineFamily{{name: metricMemoryWorkingSet, series: tc.series}}), nil)

@@ -203,7 +203,7 @@ func TestViewScopeSaysWhyTheCheckFailed(t *testing.T) {
 			t.Errorf("%s: scope = %+v, error = %v", warning, scope, err)
 		}
 	}
-	for _, note := range []string{viewScopeSeveralNote, unverifiedClusterQualifier("m", nil).Note} {
+	for _, note := range []string{viewScopeSeveralNote, viewScopeTimeoutNote, unverifiedClusterQualifier("m", nil).Note} {
 		if !strings.Contains(note, "--prometheus-single-cluster") || !strings.Contains(note, "--prometheus-cluster-label") {
 			t.Errorf("note names only one remedy: %s", note)
 		}
@@ -246,19 +246,45 @@ func TestViewScopeSaysWhyTheOwnershipCheckFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestState)
-	store := &viewScopeStore{answer: func(query string) []byte {
-		switch {
-		case strings.Contains(query, "topk(9,"):
-			return attributionEvidence(nil, "warnings")
-		case strings.Contains(query, "topk(2,"):
-			return attributionEvidence([]prom.Series{viewRow(cpuMetric.Name, nil), viewRow(cpuMetric.Name, clusterA)}, "")
-		}
-		return attributionEvidence(nil, "")
-	}}
-	req := viewRequest(true, cpuMetric)
-	req.View, req.Namespace = rightsizingScopeView, "shop"
-	scope, err := newViewScopeClient(t, store).ResolveViewScope(context.Background(), req, k8s.GetResourceCache())
-	if err != nil || !scope.Withheld || !scope.ProbeFailed || scope.Note != viewScopeIncompleteNote {
-		t.Fatalf("scope = %+v, error = %v", scope, err)
+	const refused = `{"status":"error","errorType":"execution","error":"query processing would load too many samples into memory"}`
+	for name, tc := range map[string]struct {
+		answer      []byte
+		delay       time.Duration
+		note        string
+		probeFailed bool
+	}{
+		"partial": {attributionEvidence(nil, "warnings"), 0, viewScopeIncompleteNote, true},
+		"refused": {[]byte(refused), 0, viewScopeSeveralNote, false},
+		"slow":    {attributionEvidence(nil, ""), time.Second, viewScopeTimeoutNote, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &viewScopeStore{answer: func(query string) []byte {
+				switch {
+				case strings.Contains(query, "topk(9,"):
+					time.Sleep(tc.delay)
+					return tc.answer
+				case strings.Contains(query, "topk(2,"):
+					return attributionEvidence([]prom.Series{viewRow(cpuMetric.Name, nil), viewRow(cpuMetric.Name, clusterA)}, "")
+				}
+				return attributionEvidence(nil, "")
+			}}
+			req := viewRequest(true, cpuMetric)
+			req.View, req.Namespace = rightsizingScopeView, "shop"
+			client := newViewScopeClient(t, store)
+			// The caller gives up before the shared check does.
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			scope, err := client.ResolveViewScope(ctx, req, k8s.GetResourceCache())
+			if (err != nil) != (tc.delay > 0) || !scope.Withheld || scope.ProbeFailed != tc.probeFailed || scope.Note != tc.note {
+				t.Fatalf("scope = %+v, error = %v", scope, err)
+			}
+			if name != "refused" {
+				return
+			}
+			asked := store.count()
+			if _, err := client.ResolveViewScope(ctx, req, k8s.GetResourceCache()); err != nil || store.count() != asked {
+				t.Errorf("asked the store again right after it refused: %d queries, then %d, error = %v", asked, store.count(), err)
+			}
+		})
 	}
 }
