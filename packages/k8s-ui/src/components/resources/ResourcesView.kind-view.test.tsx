@@ -442,7 +442,7 @@ it('keeps rows selected while a restart was running', () => {
   clickButton('Restart 1 Pod', dialog())
   act(() => required<HTMLInputElement>('input[aria-label="Select db"]').click())
   act(() => restart.mock.calls[0][1]?.onSuccess?.([]))
-  const checked = (name: string) => required<HTMLInputElement>(`input[aria-label="Select ${name}"]`).checked
+  const checked = (name: string) => required<HTMLInputElement>(`input[aria-label="Select test/${name}"]`).checked
   expect([checked('web'), checked('bare'), checked('db')]).toEqual([false, false, true])
 })
 
