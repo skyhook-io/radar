@@ -570,10 +570,12 @@ The classification is `evaluateGitOpsWriteGuard` in k8s-ui (`utils/gitops-write-
 
 ## MCP integration
 
-`manage_gitops` MCP tool exposes the same actions to AI agents with per-action input validation:
+`manage_gitops` MCP tool exposes the Argo CD and Flux actions to AI agents with per-action input validation:
 
 - Argo: `sync`, `refresh`, `terminate`, `rollback`, `suspend`, `resume`
 - Flux: `reconcile`, `sync-with-source`, `suspend`, `resume`
+
+Where Sveltos is installed, `manage_sveltos` pauses and resumes its profiles.
 
 Argo `sync` doesn't prune unless `prune: true`, and uses the Application's own sync options unless `sync_options` names others. See [How Radar performs Argo actions](#how-radar-performs-argo-actions).
 
@@ -596,7 +598,7 @@ Fixtures cover healthy + drifted + broken-sync + broken-path + manual-sync + sus
 
 ## RBAC
 
-Reading status only needs the default ClusterRole's read access on `argoproj.io` / `*.toolkit.fluxcd.io` (enabled by default in the Helm chart's `rbac.crdGroups.argo` / `.flux`).
+Reading status only needs the default ClusterRole's read access on `argoproj.io` / `*.toolkit.fluxcd.io` / `*.projectsveltos.io` (enabled by default in the Helm chart's `rbac.crdGroups.argo` / `.flux` / `.sveltos`).
 
 Kubernetes RBAC controls [GitOps actions](#action-permissions). Standard
 Radar Cloud Owners receive the [managed Argo CD Application grant](../deploy/helm/radar/README.md#cloud-owner-permissions).
