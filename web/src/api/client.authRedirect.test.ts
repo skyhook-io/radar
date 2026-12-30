@@ -54,17 +54,11 @@ function installDom(pathname = '/traffic'): NavRecorder {
 // A 401 whose body advertises the auth mode, matching what the backend returns
 // on a protected /api/* call with no session.
 function make401(authMode: string): Response {
-  const body = JSON.stringify({ authMode })
-  return {
-    status: 401,
-    ok: false,
-    clone() {
-      return make401(authMode)
-    },
-    async json() {
-      return JSON.parse(body)
-    },
-  } as unknown as Response
+  return respond401({ authMode })
+}
+
+function respond401(body: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), { status: 401 })
 }
 
 // Each test re-imports ./client after resetModules, and the first import in the
@@ -201,5 +195,27 @@ describe('apiFetch OIDC 401 -> login redirect (single-flight)', () => {
 
     expect(rec.urls).toEqual(['[reload]'])
     expect(rec.urls).not.toContain('/auth/login')
+  })
+
+  it.each([
+    ['an identity refusal', { code: 'identity_required' }],
+    ['an image registry that needs credentials', { registryType: 'github' }],
+  ])('leaves the page alone for %s', async (_, body) => {
+    const rec = installDom('/resources/secrets')
+    vi.stubGlobal('fetch', vi.fn(async () => respond401(body)))
+    const { apiFetch } = await import('./client')
+
+    expect((await apiFetch('/api/x')).status).toBe(401)
+    expect(rec.count).toBe(0)
+    expect(sessionStorage.getItem('radar_return_path')).toBeNull()
+  })
+
+  it.each(['oidc', 'proxy'])('remembers the page when a %s session expires', async (authMode) => {
+    installDom('/resources/secrets')
+    vi.stubGlobal('fetch', vi.fn(async () => make401(authMode)))
+    const { apiFetch } = await import('./client')
+
+    await apiFetch('/api/connection')
+    expect(sessionStorage.getItem('radar_return_path')).toBe('/resources/secrets')
   })
 })

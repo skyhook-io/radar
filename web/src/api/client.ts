@@ -200,6 +200,24 @@ export function apiFetch(
       response.status === 401 &&
       !window.location.pathname.startsWith(authPrefix)
     ) {
+      let authMode: string | undefined;
+      let errorCode: string | undefined;
+      let registryType: string | undefined;
+      try {
+        const body = await response.clone().json();
+        authMode = body.authMode;
+        registryType = body.registryType;
+        if (typeof body.code === "string") errorCode = body.code;
+      } catch {
+        console.warn("Authentication required (unable to determine auth mode)");
+      }
+
+      // Not an expired session: the action needs a user identity, or an image's
+      // registry needs credentials. The caller shows the error.
+      if (!authMode && (errorCode === "identity_required" || registryType)) {
+        return response;
+      }
+
       // Save current location so user returns to where they were after re-auth.
       // Stored basename-relative: the restore path replays it through React
       // Router's navigate(), which re-applies the basename itself.
@@ -208,23 +226,9 @@ export function apiFetch(
         sessionStorage.setItem(
           'radar_return_path',
           stripBasename(window.location.pathname) + window.location.search,
-        )
+        );
       } catch {
         /* best-effort */
-      }
-
-      let authMode: string | undefined;
-      let errorCode: string | undefined;
-      try {
-        const body = await response.clone().json();
-        authMode = body.authMode;
-        if (typeof body.code === "string") errorCode = body.code;
-      } catch {
-        console.warn("Authentication required (unable to determine auth mode)");
-      }
-
-      if (!authMode && errorCode === "identity_required") {
-        return response;
       }
 
       if (authMode === "oidc") {
