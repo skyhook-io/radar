@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { getGenericResourceStatus } from './generic-status'
 import { getStrimziClusterStatus, getStrimziClusterColumnValue, getStrimziKafkaListeners, describeStrimziStorage } from './resource-utils-strimzi'
-import sharedCases from '../../../../../testdata/strimzi/cluster-status.json'
+import sharedCases from '../../../../../pkg/topology/testdata/strimzi-cluster-status.json'
 import { StrimziKafkaRenderer, StrimziKafkaNodePoolRenderer } from './renderers/StrimziKafkaRenderer'
 
 const kafka = (): any => ({

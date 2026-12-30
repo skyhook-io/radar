@@ -151,7 +151,7 @@ func (g strimziGraph) deploymentEdges(deployments []*appsv1.Deployment, deployme
 }
 
 // The statuses below match the badges in the k8s-ui package
-// (resource-utils-strimzi.ts); testdata/strimzi/cluster-status.json holds both
+// (resource-utils-strimzi.ts); testdata/strimzi-cluster-status.json holds both
 // to the same cases.
 
 func strimziKafkaStatus(kafka *unstructured.Unstructured) (HealthStatus, string) {

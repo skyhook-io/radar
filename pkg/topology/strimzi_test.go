@@ -230,7 +230,7 @@ func TestStrimziTopologyKeepsTheRestWhenAKindCannotBeListed(t *testing.T) {
 }
 
 func TestStrimziTopologyStatusMatchesTheBadge(t *testing.T) {
-	raw, err := os.ReadFile("../../testdata/strimzi/cluster-status.json")
+	raw, err := os.ReadFile("testdata/strimzi-cluster-status.json")
 	if err != nil {
 		t.Fatal(err)
 	}
