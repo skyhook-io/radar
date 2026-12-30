@@ -440,6 +440,16 @@ Code. If the path is not an executable Radar can run, investigations stay off
 until a working CLI is at that path, or the variable is changed and Radar
 restarted. The startup line names the path.
 
+Each investigation turn has a wall-clock limit, 15 minutes by default. An
+operator can change the process-wide default with `RADAR_AI_TURN_TIMEOUT`
+(a Go duration such as `30m` or `1h`). For local investigations, **Settings →
+AI investigations → Turn timeout** can instead set a limit for one browser tab
+without restarting Radar. The value is kept in that tab's session storage,
+accepts 1 to 1440 minutes, and applies to investigations started afterwards.
+A run keeps its limit for follow-up turns and automatic verification;
+existing runs are unchanged. Leave the field empty to use the server default.
+The equivalent start request field is `turnTimeoutSeconds` (60 to 86400).
+
 ## Persistent Configuration
 
 Local CLI and Desktop Radar store machine defaults (`config.json`), personal

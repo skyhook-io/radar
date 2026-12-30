@@ -103,8 +103,11 @@ type Run struct {
 	Profile   ExecutionProfile // immutable — execution profile chosen at Start
 	Model     string           // immutable — optional model override ("" = agent default)
 	Effort    string           // immutable — optional reasoning effort (Codex; "" = default)
-	ManagedBy string           // immutable — GitOps/Helm owner of the target ("" = none), for the Apply warning
-	Health    *ResourceHealthSignal
+	// TurnTimeout is immutable for this run. Zero uses the process default;
+	// a positive value overrides every later turn and automatic verification.
+	TurnTimeout time.Duration
+	ManagedBy   string // immutable — GitOps/Helm owner of the target ("" = none), for the Apply warning
+	Health      *ResourceHealthSignal
 
 	IssueID       string
 	IssueSnapshot *issuesapi.IssueSnapshot
@@ -157,18 +160,21 @@ type RunEvent struct {
 
 // RunSummary is an immutable snapshot of a run (no event log) for JSON responses.
 type RunSummary struct {
-	ID        string                `json:"id"`
-	Kind      string                `json:"kind"`
-	Group     string                `json:"group"`
-	Namespace string                `json:"namespace"`
-	Name      string                `json:"name"`
-	Context   string                `json:"context"`
-	Agent     string                `json:"agent,omitempty"`
-	Profile   ExecutionProfile      `json:"profile"`
-	Model     string                `json:"model,omitempty"`
-	Effort    string                `json:"effort,omitempty"`
-	ManagedBy string                `json:"managedBy,omitempty"`
-	Health    *ResourceHealthSignal `json:"health,omitempty"`
+	ID        string           `json:"id"`
+	Kind      string           `json:"kind"`
+	Group     string           `json:"group"`
+	Namespace string           `json:"namespace"`
+	Name      string           `json:"name"`
+	Context   string           `json:"context"`
+	Agent     string           `json:"agent,omitempty"`
+	Profile   ExecutionProfile `json:"profile"`
+	Model     string           `json:"model,omitempty"`
+	Effort    string           `json:"effort,omitempty"`
+	// TurnTimeoutSeconds is the effective per-turn limit for this run. Older
+	// stored summaries omit it and fall back to the process default.
+	TurnTimeoutSeconds int                   `json:"turnTimeoutSeconds,omitempty"`
+	ManagedBy          string                `json:"managedBy,omitempty"`
+	Health             *ResourceHealthSignal `json:"health,omitempty"`
 
 	IssueID       string                   `json:"issueId,omitempty"`
 	IssueSnapshot *issuesapi.IssueSnapshot `json:"issueSnapshot,omitempty"`
@@ -214,6 +220,9 @@ var (
 	// no instruction. Automatic post-apply verification uses the server-owned
 	// prompt and does not enter through AddTurn.
 	ErrVerificationQuestionRequired = errors.New("verification requires a question")
+	// ErrInvalidTurnTimeout rejects a per-run override outside the range the
+	// UI can represent. The process-wide environment default is not bounded.
+	ErrInvalidTurnTimeout = errors.New("turn timeout must be between 1 minute and 24 hours")
 )
 
 const (
@@ -228,6 +237,8 @@ const (
 	// deep multi-tool investigation runs minutes, not tens of minutes — while
 	// guaranteeing a hung CLI eventually frees its concurrency slot.
 	defaultTurnTimeout = 15 * time.Minute
+	minTurnTimeout     = time.Minute
+	maxTurnTimeout     = 24 * time.Hour
 
 	// automaticVerificationPrompt is owned by the server so every successful
 	// apply gets the same immediate read-only check even if the initiating browser
@@ -250,6 +261,23 @@ func turnTimeout() time.Duration {
 		}
 	}
 	return defaultTurnTimeout
+}
+
+// DefaultTurnTimeout is the process-wide per-turn limit before a run-level
+// override. The UI shows it as the value an empty override uses.
+func DefaultTurnTimeout() time.Duration { return turnTimeout() }
+
+// TurnTimeoutFromSeconds validates an optional request override. Zero means
+// use the server default; the UI sends whole minutes, so it always sends
+// a multiple of 60.
+func TurnTimeoutFromSeconds(seconds int) (time.Duration, error) {
+	if seconds == 0 {
+		return 0, nil
+	}
+	if seconds < int(minTurnTimeout/time.Second) || seconds > int(maxTurnTimeout/time.Second) {
+		return 0, ErrInvalidTurnTimeout
+	}
+	return time.Duration(seconds) * time.Second, nil
 }
 
 // NewRunManager builds a manager over a resolved Diagnoser. mcpAddress/ctxLabel are
@@ -329,7 +357,7 @@ func (m *RunManager) loadPersisted() {
 		r := &Run{
 			ID: s.ID, Kind: s.Kind, Group: s.Group, Namespace: s.Namespace, Name: s.Name,
 			Context: s.Context, Agent: s.Agent, Profile: s.Profile,
-			Model: s.Model, Effort: s.Effort, ManagedBy: s.ManagedBy,
+			Model: s.Model, Effort: s.Effort, TurnTimeout: time.Duration(s.TurnTimeoutSeconds) * time.Second, ManagedBy: s.ManagedBy,
 			Health: s.Health, IssueID: s.IssueID, IssueSnapshot: s.IssueSnapshot,
 			Question: s.Question, Namespaces: s.Namespaces, LookBack: s.LookBack,
 			AskedAt:   derefTime(s.AskedAt),
@@ -570,6 +598,7 @@ type StartSpec struct {
 	Agent                        string
 	Profile                      ExecutionProfile
 	Model, Effort                string
+	TurnTimeout                  time.Duration
 	ManagedBy                    string
 	Health                       *ResourceHealthSignal
 	IssueID                      string
@@ -582,6 +611,9 @@ type StartSpec struct {
 // question is always new: two questions about one resource are two
 // investigations. Returns ErrAtCapacity when the concurrent-running cap is reached.
 func (m *RunManager) Start(spec StartSpec) (RunSummary, error) {
+	if spec.TurnTimeout != 0 && (spec.TurnTimeout < minTurnTimeout || spec.TurnTimeout > maxTurnTimeout) {
+		return RunSummary{}, ErrInvalidTurnTimeout
+	}
 	cur := m.ctx()
 	m.mu.Lock()
 	// Focus an existing live run for this exact target+mode rather than duplicate it.
@@ -608,7 +640,7 @@ func (m *RunManager) Start(spec StartSpec) (RunSummary, error) {
 	r := &Run{
 		ID: id, Kind: spec.Kind, Group: spec.Group, Namespace: spec.Namespace,
 		Name: spec.Name, Context: cur, Agent: spec.Agent, WorkDir: m.runWorkDir(id), Profile: spec.Profile,
-		Model: spec.Model, Effort: spec.Effort, ManagedBy: spec.ManagedBy, Health: spec.Health, IssueID: spec.IssueID, IssueSnapshot: spec.IssueSnapshot,
+		Model: spec.Model, Effort: spec.Effort, TurnTimeout: spec.TurnTimeout, ManagedBy: spec.ManagedBy, Health: spec.Health, IssueID: spec.IssueID, IssueSnapshot: spec.IssueSnapshot,
 		Question: spec.Question, Namespaces: spec.Namespaces, LookBack: spec.LookBack,
 		AskedAt: spec.AskedAt, CreatedAt: nowUTC(),
 		OwnerPID: os.Getpid(),
@@ -716,7 +748,7 @@ type runTurn struct {
 func (m *RunManager) launchTurn(r *Run, turn runTurn) {
 	// Wall-clock ceiling per turn: a wedged CLI would otherwise hold one of the
 	// maxConcurrent slots forever (maxTurns caps model turns, not real time).
-	timeout := turnTimeout()
+	timeout := r.effectiveTurnTimeout()
 	ctx, cancel := context.WithTimeout(m.baseCtx, timeout)
 	r.mu.Lock()
 	// beginTurn reserves the slot before this method constructs the turn context.
@@ -814,7 +846,7 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 				if outcome == ApplyMutationUnknown {
 					verifyQuestion = automaticUncertainVerificationPrompt
 				}
-				verifyTimeout := turnTimeout()
+				verifyTimeout := turn.timeout
 				verifyCtx, verifyCancel := context.WithTimeout(m.baseCtx, verifyTimeout)
 				terminal := applyTerminalEvent(diag, err, outcome, turn.timeout, true)
 				continued := r.finishApplyAndBeginVerification(terminal, verifyQuestion, verifyCancel)
@@ -1493,6 +1525,14 @@ func (r *Run) removeWorkDir() {
 	}
 }
 
+// effectiveTurnTimeout is the run's immutable override, or the process default.
+func (r *Run) effectiveTurnTimeout() time.Duration {
+	if r.TurnTimeout > 0 {
+		return r.TurnTimeout
+	}
+	return turnTimeout()
+}
+
 // Summary snapshots a run's current state under r.mu.
 func (r *Run) Summary() RunSummary {
 	r.mu.Lock()
@@ -1506,7 +1546,7 @@ func (r *Run) summaryLocked() RunSummary {
 	return RunSummary{
 		ID: r.ID, Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name,
 		Context: r.Context, Agent: r.Agent, Profile: r.Profile,
-		Model: r.Model, Effort: r.Effort, ManagedBy: r.ManagedBy,
+		Model: r.Model, Effort: r.Effort, TurnTimeoutSeconds: int(r.effectiveTurnTimeout() / time.Second), ManagedBy: r.ManagedBy,
 		Health: r.Health, IssueID: r.IssueID, IssueSnapshot: r.IssueSnapshot,
 		Question: r.Question, Namespaces: r.Namespaces, LookBack: r.LookBack,
 		AskedAt: optionalTime(r.AskedAt),
