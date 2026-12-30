@@ -169,6 +169,7 @@ The families so far:
 | `AnalysisRuns` | Argo Rollouts → the AnalysisRuns their status points at | `status_families.go` |
 | `FluxHelmOrigins` | Origin labels on Deployment, Service, StatefulSet, DaemonSet, Job, CronJob and Rollout → Flux HelmRelease; the dark projection uses these only for local releases with no readable inventory | `management_families.go` |
 | `ArgoPodWorkflows` | Pods → Argo Workflow through the workflow label, preserving the graph’s label-only management path | `management_families.go` |
+| `StrimziNodePools` | Strimzi KafkaNodePools → the Kafka their `strimzi.io/cluster` label names | `strimzi.go` |
 | `ArgoWorkflowCronWorkflows` | Argo Workflow → CronWorkflow, preferring the controller reference to the cron-workflow label fallback | `management_families.go` |
 | `SealedSecrets` | Bitnami SealedSecrets → the Secret of their own name they produce | `status_families.go` |
 
@@ -194,6 +195,7 @@ rather than reading as no match.
 | `DisruptionBudgets` | PodDisruptionBudgets → Deployments, StatefulSets, DaemonSets |
 | `NetworkPolicies` | NetworkPolicies and CiliumNetworkPolicies → Deployments, StatefulSets, DaemonSets; Cilium policies match as Cilium does (`netpol.CiliumSelects`: every spec, label sources, identity labels) |
 | `Monitors` | ServiceMonitors → Services; PodMonitors → workloads; in the namespaces their `namespaceSelector` names |
+| `MetalLBAdvertisements` | MetalLB L2Advertisements and BGPAdvertisements → the IPAddressPools they name or select (every pool when they do neither); BGPAdvertisements → the BGPPeers they name (every peer when none) | `metallb.go` |
 | `CalicoPolicies`, `CalicoStagedPolicies` | Calico NetworkPolicies and GlobalNetworkPolicies, and their staged kinds that preview protection → Deployments, StatefulSets, DaemonSets, matched as Calico does (`netpol.CompileCalicoPolicyMatcher`), reading Namespace and ServiceAccount labels, with Radar's identity (they decide a match but are never listed), only once a policy's other selectors match; a policy both Calico groups serve is listed once |
 
 Extractors live in `pkg/configrefs`, and the topology builder calls the same ones, so the topology view and the

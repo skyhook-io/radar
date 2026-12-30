@@ -214,6 +214,7 @@ func TestCreatePodOwnerEdgesAddsScaledJobShortcut(t *testing.T) {
 		jobIncarnations{},
 		nil,
 		nil,
+		nil,
 	)
 
 	if len(edges) != 2 {

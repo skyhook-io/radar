@@ -8736,7 +8736,7 @@ const ResourceRowCells = React.memo(function ResourceRowCells({ resource, kind, 
             type="checkbox"
             checked={!!isChecked}
             onChange={() => {}}
-            aria-label={`Select ${resource.metadata?.name ?? 'row'}`}
+            aria-label={`Select ${resource.metadata?.namespace ? `${resource.metadata.namespace}/` : ''}${resource.metadata?.name ?? 'row'}`}
             className={clsx('block mx-auto w-3.5 h-3.5 rounded border-theme-border accent-skyhook-500 cursor-pointer transition-opacity', checkboxOnHover && !isHighlighted && HOVER_CHECKBOX_CLASS, checkboxOnHover && 'group-hover/row:opacity-100')}
           />
         </td>

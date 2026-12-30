@@ -134,8 +134,9 @@ export function CNPGAttachArchiveDialog({
             )}
           </FactGrid>
           <p className="text-xs text-theme-text-secondary">
-            Kubernetes accepted the server dry-run. This does not verify uploads or archive isolation. The selected
-            ObjectStore is re-read on confirmation; it is not locked against a concurrent change.
+            {reviewed.unchanged
+              ? 'No Cluster change needed. After confirming, verify WAL uploads and run a base backup.'
+              : 'Kubernetes accepted the server dry-run. The ObjectStore is rechecked on save (avoid concurrent changes to the store). After saving, verify WAL uploads and run a base backup.'}
           </p>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
@@ -171,8 +172,9 @@ export function CNPGAttachArchiveDialog({
             />
           </label>
           <p className="text-xs text-theme-text-secondary">
-            This name separates this Cluster’s archive inside the storage destination. A restored Cluster must use a
-            different archive identity from its recovery source. Store names alone do not establish isolation.
+            Separates this Cluster’s archive inside the storage destination. Clusters can share an ObjectStore, but each
+            needs its own server name within the destination — use a distinct name for a restored Cluster so it does not
+            write into its recovery source’s archive.
           </p>
           <p className="text-xs text-theme-text-tertiary">
             Enter an existing store directly if suggestions are unavailable. Creating stores, configuring credentials

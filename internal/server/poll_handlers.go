@@ -205,8 +205,11 @@ type pollSubmitRequest struct {
 	Seq          int                    `json:"seq"`
 	Complete     bool                   `json:"complete,omitempty"`
 	Answers      map[string]poll.Answer `json:"answers"`
-	Email        string                 `json:"email,omitempty"`
-	WantsCall    bool                   `json:"wantsCall,omitempty"`
+	// Reached is the furthest screen the person got to, so a screen left blank
+	// can be told from one never seen.
+	Reached   string `json:"reached,omitempty"`
+	Email     string `json:"email,omitempty"`
+	WantsCall bool   `json:"wantsCall,omitempty"`
 	// ContactOnly resends just the email after the answers already landed.
 	ContactOnly bool `json:"contactOnly,omitempty"`
 }
@@ -225,6 +228,7 @@ type pollUpstreamRequest struct {
 	Seq          int                    `json:"seq,omitempty"`
 	Complete     bool                   `json:"complete,omitempty"`
 	Answers      map[string]poll.Answer `json:"answers,omitempty"`
+	Reached      string                 `json:"reached,omitempty"`
 	Facts        pollFacts              `json:"facts"`
 	Email        string                 `json:"email,omitempty"`
 	WantsCall    bool                   `json:"wantsCall,omitempty"`
@@ -280,6 +284,10 @@ func (s *Server) handlePollSubmit(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusGone, "This poll has closed.")
 		return
 	}
+	if req.Reached != "" && !poll.Current.HasScreen(req.Reached) {
+		s.writeError(w, http.StatusBadRequest, "unknown screen")
+		return
+	}
 	// An email is only ever sent to set up a call.
 	if email != "" && !req.WantsCall {
 		s.writeError(w, http.StatusBadRequest, "an email is only sent with a request for a call")
@@ -321,6 +329,7 @@ func (s *Server) handlePollSubmit(w http.ResponseWriter, r *http.Request) {
 		Seq:          req.Seq,
 		Complete:     req.Complete,
 		Answers:      answers,
+		Reached:      req.Reached,
 		Facts: pollFacts{
 			Version: version.Current,
 			OS:      runtime.GOOS,

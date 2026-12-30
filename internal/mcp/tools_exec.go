@@ -178,6 +178,10 @@ func execPod(ctx context.Context, client kubernetes.Interface, dyn dynamic.Inter
 	if err != nil {
 		return nil, nil, execPodError(err, false)
 	}
+	if err := k8s.CheckNodeDebugPodAccess(ctx, namespace, pod.Name); err != nil {
+		audit.Outcome = "denied"
+		return nil, nil, err
+	}
 	container := strings.TrimSpace(input.Container)
 	if container == "" {
 		container = pod.Annotations[k8score.DefaultContainerAnnotation]

@@ -975,7 +975,7 @@ function PitchBody({ ticks }: { ticks: string[] }) {
         Close the laptop. Radar keeps watching.
       </h3>
       <p className="text-[14px] leading-relaxed text-theme-text-secondary mb-1.5">
-        Radar Cloud is the hosted side of Radar, for you and your team.
+        Radar Cloud is Radar for your team, hosted by us or run in your own network.
       </p>
       <p className="text-[14px] leading-relaxed text-theme-text-secondary mb-6">
         The Radar you're running{' '}

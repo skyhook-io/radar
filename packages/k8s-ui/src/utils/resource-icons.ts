@@ -94,6 +94,8 @@ const KIND_ICON_MAP: Record<string, LucideIcon> = {
   job: Play,
   cronjob: Timer,
   jobset: ListVideo,
+  kafkanodepool: Server,
+  strimzipodset: Boxes,
   rollout: Rocket,
 
   // Networking
@@ -304,6 +306,7 @@ const GROUP_QUALIFIED_KIND_ICONS: Record<string, Record<string, LucideIcon>> = {
   backup: { 'postgresql.cnpg.io': DatabaseBackup },
   scheduledbackup: { 'postgresql.cnpg.io': DatabaseBackup },
   pooler: { 'postgresql.cnpg.io': Waypoints },
+  kafka: { 'kafka.strimzi.io': Waypoints },
   networkpolicy: {
     'networking.k8s.io': ShieldCheck,
     'crd.projectcalico.org': ShieldCheck,
@@ -319,6 +322,7 @@ const GROUP_QUALIFIED_KIND_ICONS: Record<string, Record<string, LucideIcon>> = {
 }
 
 const TOPOLOGY_KIND_ICONS: Record<string, LucideIcon> = {
+  Kafka: Waypoints,
   CalicoNetworkPolicy: ShieldCheck,
   CalicoGlobalNetworkPolicy: ShieldCheck,
   CalicoStagedNetworkPolicy: ShieldCheck,

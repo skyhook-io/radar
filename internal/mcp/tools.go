@@ -274,11 +274,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"`application_configuration_change: true` identifies a workload-runtime or " +
 			"referenced-ConfigMap edit or likely stale Secret env readers. It is a ranking hint, not proof of cause; " +
 			"unflagged changes may still matter. Helm operation entries rank by category and recency " +
-			"and are not raised by this flag. This is " +
-			"often faster than reading " +
-			"ReplicaSet histories or audit/log streams, especially when issues " +
-			"are empty or dominated by baseline failures. Bound the window with since; narrow by " +
-			"namespace, kind or name; custom-resource kinds outside Argo CD, Flux, Rollouts and " +
+			"and are not raised by this flag. Often faster than ReplicaSet histories or logs " +
+			"when issues are empty or routine. Bound with since. For owned Deployments, Services " +
+			"and ConfigMaps, pass namespace, kind and name. Custom kinds outside Argo CD, Flux, Rollouts and " +
 			"Gateway API appear only with kind or name. Runs of 5+ plain creates are listed " +
 			"in `created` as `+<seconds after first>s Kind/name` lines, counted in limit. " +
 			"A namespace query (no kind/name) adds clusterScopedChanges: webhook config " +
@@ -612,7 +610,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name:        "wait_for",
-		Description: "Wait until a change takes effect, like kubectl rollout status and kubectl wait; use it after a fix instead of sleeping and re-reading. condition: rollout (default for Deployment, StatefulSet, DaemonSet, Argo Rollout), complete (default for Job), ready (default for Pod), deleted, a status condition type that must be True (Type=Status for another value), or jsonpath={.status.field}=value. Target one object by name, every match of label_selector, or all of the kind in the namespace. One call waits at most 45s and returns state: met; waiting (not yet: call again, passing back uid if one was returned, until your own time limit); blocked (stalled on the problem in blockers; it may clear, but usually needs a fix); failed (Job failed or Pod finished). Not a timer: to let time pass, run the check that needs it.",
+		Description: "Wait until a change takes effect, like kubectl rollout status and kubectl wait; use it after a fix instead of sleeping and re-reading. condition: rollout (default for Deployment, StatefulSet, DaemonSet, Argo Rollout), complete (default for Job), ready (default for Pod), deleted, a status condition type that must be True (Type=Status for another value), or jsonpath={.status.field}=value. Target one object by name, every match of label_selector, or all of the kind in the namespace. After a push, pass image so the previous version's finished rollout doesn't count as met. One call waits at most 45s and returns state: met; waiting (not yet: call again, passing back uid if one was returned, until your own time limit); blocked (stalled on the problem in blockers; it may clear, but usually needs a fix); failed (Job failed or Pod finished). Not a timer: to let time pass, run the check that needs it.",
 		Annotations: readOnly,
 	}, logToolCall("wait_for", handleWaitFor))
 
@@ -887,21 +885,11 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 
 	resp := k8s.BuildTopMetrics(k8s.BoundOrCurrent(ctx), opts)
 	// Two narrowHint conditions can fire together:
-	//   1. results at/above the limit suggest the cap was reached
-	//   2. some resources were skipped because metrics-server hasn't
-	//      scraped them yet (new pods, Pending, scrape gap) — useful
-	//      to surface so the agent knows "no top consumers" isn't
-	//      necessarily "no data" when SkippedNoMetrics is high.
-	itemCount := len(resp.Items)
-	if itemCount == 0 {
-		itemCount = len(resp.Workloads)
-	}
+	//   1. rows ranked below the limit
+	//   2. resources skipped before ranking because they lack metrics
 	var hints []string
-	if opts.Limit > 0 && itemCount >= opts.Limit {
-		hints = append(hints, fmt.Sprintf(
-			"returned %d rows at limit — narrow with namespace= (for pods/workloads), tighten sort by switching cpu/memory, or raise limit (cap 100)",
-			itemCount,
-		))
+	if hint := topResourcesLimitHint(resp.OmittedByLimit, opts.Limit, opts.Namespace == "" && !k8s.ForceNamespaceScope); hint != "" {
+		hints = append(hints, hint)
 	}
 	if resp.SkippedNoMetrics > 0 {
 		hints = append(hints, fmt.Sprintf(
@@ -910,6 +898,20 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		))
 	}
 	return toJSONResult(compactTopResources(resp, strings.Join(hints, "; ")))
+}
+
+func topResourcesLimitHint(omitted, limit int, canNarrow bool) string {
+	if omitted <= 0 {
+		return ""
+	}
+	hint := fmt.Sprintf("lowest-ranked rows omitted by limit: %d", omitted)
+	if limit < k8s.MaxTopMetricsLimit {
+		hint += fmt.Sprintf("; raise limit up to %d", k8s.MaxTopMetricsLimit)
+	}
+	if canNarrow && limit+omitted > k8s.MaxTopMetricsLimit {
+		hint += "; set namespace to rank one namespace"
+	}
+	return hint
 }
 
 func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input listResourcesInput) (*mcp.CallToolResult, any, error) {
@@ -1799,6 +1801,8 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 	if input.Kind != "" {
 		query.Kinds = []string{input.Kind}
 	}
+	query.IncludeOwnedChanges = strings.TrimSpace(input.Namespace) != "" &&
+		strings.TrimSpace(input.Kind) != "" && strings.TrimSpace(input.Name) != ""
 
 	var recentResult meaningfulchanges.RecentResult
 	if allowed == nil || len(allowed) > 0 {
@@ -1861,12 +1865,23 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 		hints = append(hints, "No change is recorded under this name in the kinds Radar collects; pass kind= to check whether Radar collects the kind.")
 	}
 	if recentResult.FetchSaturated {
-		hints = append(hints, meaningfulchanges.FetchSaturatedGuidance+
-			" Narrow with namespace=, kind= or name=. limit changes how many rows are returned, not the fetch bound."+
+		guidance := meaningfulchanges.FetchSaturatedGuidance
+		if !query.IncludeOwnedChanges {
+			guidance += " Narrow with namespace=, kind= or name=."
+		}
+		hints = append(hints, guidance+" limit changes how many rows are returned, not the fetch bound."+
 			" Shorten since= only if the shorter window still covers the incident.")
 	} else if recentResult.OutputCapped || totalMatched > len(changes) {
-		hints = append(hints, "Radar fetched every recorded change in this window but returned only the highest-ranked; lower-ranked changes were omitted."+
-			" Narrow with namespace=, kind=, name=, shorten since= (e.g. 15m), or raise limit (cap 50).")
+		if query.IncludeOwnedChanges {
+			guidance := "Only the highest-ranked changes are shown."
+			if limit < 50 {
+				guidance += " Raise limit up to 50."
+			}
+			hints = append(hints, guidance+" Shorten since= only if the shorter window still covers the incident.")
+		} else {
+			hints = append(hints, "Radar fetched every recorded change in this window but returned only the highest-ranked; lower-ranked changes were omitted."+
+				" Narrow with namespace=, kind=, name=, shorten since= (e.g. 15m), or raise limit (cap 50).")
+		}
 	}
 	if resp.HistoryCoverage != nil {
 		hints = append(hints, meaningfulchanges.HistoryCoverageGuidance(*resp.HistoryCoverage))

@@ -26,7 +26,7 @@ Cluster-scoped drawers retain refresh-on-reopen/focus instead of automatic polli
 - **Last seen by Longhorn:** the PVC and pods from `status.kubernetesStatus`, as history. Each row has its time: "last seen 3h ago" from `lastPVCRefAt` / `lastPodRefAt`, or "no end recorded" when Longhorn records none (it clears the time while the reference holds, as of its last update). A time Radar can't place (in the future, unparseable) is shown as written. They are plain text, never relationships or topology edges. With auth on, the section shows only when the caller's namespace list includes that namespace; this tidies the view and is not access control. The recorded namespace, claim and pod names are fields of the Volume itself, so anyone who can read the Volume sees them in its YAML, the API and the AI context, as with kubectl; the drawer only leaves the section out for users who can't see that namespace. With auth off (the default for a Radar you run yourself) it always shows, so a deleted namespace's history stays visible; with auth on, a deleted namespace isn't in anyone's list, so its history shows only in the YAML.
 - **Current use** is under Related Resources: the PV whose `spec.csi.driver` is `driver.longhorn.io` and whose `volumeHandle` is the Volume's name. From there the PV leads on to its claim and the pods using it.
 
-**PersistentVolume drawer:** a Longhorn PV's Related Resources include its Volume, when Radar has exactly one cached Volume with that name and the caller may list Longhorn Volumes in its namespace. Two Volumes with one name (a leftover second install) link neither way. Until Radar has read every Volume (while it starts, or after a list error), neither direction links, and the answer reports that it couldn't check rather than an empty one.
+**PersistentVolume drawer:** a Longhorn PV's Related Resources include its Volume, when Radar has exactly one cached Volume with that name and the caller may list Longhorn Volumes in its namespace. Two Volumes with one name (a leftover second install) link neither way. Until Radar has read every Volume (while it starts, or after a list error), neither direction links, and the answer reports that it couldn't check rather than an empty one. AI context lists the same links, the Volume under the PV's `dependencies` and the PV under the Volume's `dependents`, and marks the field when a link was withheld or couldn't be checked.
 
 **Status badge (drawer header):** Healthy, Degraded (amber), Faulted (red), Detached (neutral), Unknown. The Volumes table keeps the CRD's printer columns (State, Robustness, Scheduled, Size, Node), so robustness reads there as Longhorn writes it.
 
@@ -1979,7 +1979,11 @@ A `NotReady=True` Kafka whose status matches its current generation produces one
 
 Checked against a running Strimzi 1.3.1 operator, which serves only `kafka.strimzi.io/v1`. Earlier releases serving `v1beta2` are read with the same field paths but were not run.
 
-Not covered: relationships beyond the exact references above (for example Pods managed through `StrimziPodSet`), curated screens for kinds other than Kafka, KafkaNodePool and KafkaConnector, and any connection to Kafka itself.
+Related Resources links a Kafka to its KafkaNodePools (Manages) and each pool back to its Kafka (Managed By), from the `strimzi.io/cluster` label: Strimzi sets no owner reference between them. Below a pool, owner references lead to its StrimziPodSet and on to the broker and controller Pods, and back.
+
+Topology draws the same chain: Kafka → KafkaNodePool → StrimziPodSet → Pods, plus the Deployments Strimzi runs for the Kafka (such as the entity operator) and the Services that select the pod sets' Pods. Each Kafka and pool shows its status badge's text, and a pod set shows its ready Pods (`2/2 ready`). A pool whose Kafka doesn't exist is drawn on its own. Pod sets of other Strimzi kinds, such as KafkaConnect, are drawn with their Pods but not linked to that kind.
+
+Not covered: PodDisruptionBudget and NetworkPolicy links to the pod sets in Topology, curated screens for kinds other than Kafka, KafkaNodePool and KafkaConnector, and any connection to Kafka itself.
 
 ## CloudNativePG
 
@@ -2743,6 +2747,8 @@ All five kinds have curated table columns, which keep the fields of MetalLB's ow
 | ConfigurationState | Not reported | No `status.result` yet |
 
 MetalLB reports the largest 64-bit count for an IPv6 range with 62 or more host bits; Radar shows any count beyond 2^53 as unlimited. Advertisements and peers are configuration and carry no status. None of these views show which node announces a Service, whether a BGP session is established, or whether an address is reachable.
+
+**Related Resources:** a LoadBalancer Service that has an address links to the pool MetalLB took it from, and the pool lists its Services. The Service names only the pool, not its namespace, so neither direction links while two pools share a name or Radar hasn't read every pool. An advertisement links to the pools it names or selects, or to every pool when it does neither; a BGPAdvertisement also links to its peers, or to every peer when it names none. These links are configuration, not proof of announcement. They are not drawn in the Topology graph.
 
 **Issues:** a ConfigurationState whose result is `Invalid` produces a warning, `MetalLBConfigurationInvalid`, quoting the component's errors. Invalid means a reconciler could not parse the configuration; the component keeps the last configuration it accepted. Failures that are not parse errors leave the result Valid, so Valid does not prove addresses are announced. Every speaker parses the same objects, so one bad object makes them all Invalid: states with the same errors in the same namespace produce one Issue, on the controller's state when it shares them and otherwise on the first speaker's by name, and the message counts the others. A speaker that alone rejects a node-scoped object (a BGPPeer or BGPAdvertisement whose node selector matches only some nodes) reports different errors and gets its own Issue. The reconcilers rewrite the condition time on every pass, so the onset is unknown.
 

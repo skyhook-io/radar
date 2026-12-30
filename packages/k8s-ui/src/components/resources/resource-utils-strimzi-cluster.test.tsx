@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { getGenericResourceStatus } from './generic-status'
 import { getStrimziClusterStatus, getStrimziClusterColumnValue, getStrimziKafkaListeners, describeStrimziStorage } from './resource-utils-strimzi'
+import sharedCases from '../../../../../pkg/topology/testdata/strimzi-cluster-status.json'
 import { StrimziKafkaRenderer, StrimziKafkaNodePoolRenderer } from './renderers/StrimziKafkaRenderer'
 
 const kafka = (): any => ({
@@ -28,6 +29,14 @@ const pool = (): any => ({
   spec: { replicas: 3, roles: ['broker'], storage: { type: 'jbod', volumes: [{ id: 0, type: 'persistent-claim', size: '100Gi', class: 'fast', deleteClaim: false }, { id: 1, type: 'persistent-claim', size: '50Gi', deleteClaim: true }] }, resources: { requests: { cpu: '1', memory: '4Gi' }, limits: { memory: '8Gi' } } },
   // Shaped like Strimzi 1.3's pool status: no Ready/NotReady, only Warning conditions.
   status: { observedGeneration: 2, replicas: 3, roles: ['broker'], nodeIds: [0, 1, 2], clusterId: 'abc123', labelSelector: 'strimzi.io/cluster=main', conditions: [] },
+})
+
+// The Go topology status is held to the same file.
+describe('getStrimziClusterStatus shared cases', () => {
+  for (const c of sharedCases) it(c.name, () => {
+    const s = getStrimziClusterStatus(c.resource)
+    expect([s.text, s.level]).toEqual([c.text, c.level])
+  })
 })
 
 describe('getStrimziClusterStatus', () => {
@@ -79,10 +88,14 @@ describe('getStrimziClusterStatus for KafkaNodePool', () => {
 describe('Kafka renderer', () => {
   it('shows version, pools, listeners and conditions without certificates', () => {
     const html = renderToStaticMarkup(<StrimziKafkaRenderer data={kafka()} />)
-    for (const t of ['4.0.0', 'KRaft', 'abc123', 'brokers', 'controllers', 'Node Pools (2)', 'Listeners (2)', 'scram-sha-512', 'main-kafka-bootstrap.kafka.svc:9092', 'lb.example.com:9094', 'KafkaStorage', 'status.conditions in YAML']) expect(html).toContain(t)
+    for (const t of ['4.0.0', 'KRaft', 'abc123', 'brokers', 'controllers', 'Node Pools (2)', 'Listeners (2)', 'scram-sha-512', 'main-kafka-bootstrap.kafka.svc:9092', 'lb.example.com:9094', 'KafkaStorage', 'Message hidden in summary view to avoid exposing config', 'status.conditions in YAML']) expect(html).toContain(t)
     expect(html).not.toContain('PEM-sentinel')
     expect(html).not.toContain('storage-warning')
+    expect(html).not.toContain('does not establish that clients can connect')
+    expect(html).not.toContain('reachability from clients is not checked')
     expect(html).toContain('Reconciliation succeeded, but Strimzi flagged the configuration (KafkaStorage)')
+    expect(html).toContain('inspect condition details in YAML')
+    expect(html).not.toContain('inspect the conditions below')
   })
   it('shows no warning banner for a clean or failed Kafka', () => {
     const clean = kafka(); clean.status.conditions = [{ type: 'Ready', status: 'True' }]
@@ -129,14 +142,16 @@ describe('Kafka renderer', () => {
 describe('KafkaNodePool renderer', () => {
   it('shows roles, replicas, storage and resources', () => {
     const html = renderToStaticMarkup(<StrimziKafkaNodePoolRenderer data={pool()} />)
-    for (const t of ['broker', '3 / 3', 'persistent-claim 100Gi (id 0, class fast)', 'persistent-claim 50Gi (id 1, PVC deleted once unused, including after scale-down)', 'Node IDs (3)', 'not the broker Pods', '1 / Not set', '4Gi / 8Gi', 'main', 'Accepted', 'reported on the Kafka resource']) expect(html).toContain(t)
+    for (const t of ['broker', '3 / 3', 'persistent-claim 100Gi (id 0, class fast)', 'persistent-claim 50Gi (id 1, PVC deleted once unused, including after scale-down)', 'Node IDs (3)', '1 / Not set', '4Gi / 8Gi', 'main', 'Accepted', 'reported on the Kafka resource', 'role="img"', 'aria-label="Node IDs Strimzi assigned to this pool, not the number of running broker Pods."']) expect(html).toContain(t)
     expect(html).not.toContain('Strimzi reported a warning')
+    expect(html).not.toContain('not the broker Pods')
   })
   it('shows a warning banner without the condition message', () => {
     const d = pool(); d.status.conditions = [{ type: 'Warning', status: 'True', reason: 'KafkaStorage', message: 'storage-sentinel' }]
     const html = renderToStaticMarkup(<StrimziKafkaNodePoolRenderer data={d} />)
-    for (const t of ['Strimzi reported a warning', 'KafkaStorage']) expect(html).toContain(t)
+    for (const t of ['Strimzi reported a warning', 'KafkaStorage', 'condition details in YAML']) expect(html).toContain(t)
     expect(html).not.toContain('storage-sentinel')
+    expect(html).not.toContain('inspect the conditions below')
   })
   it('explains a reverted role change', () => {
     const d = pool(); d.spec.roles = ['broker']; d.status.roles = ['broker', 'controller']

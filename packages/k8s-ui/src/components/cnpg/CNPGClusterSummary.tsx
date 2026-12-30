@@ -377,7 +377,7 @@ export function CNPGClusterBackupFacts({ row, onNavigate }: { row: CNPGFleetRow;
           {p.recoveryWindow.from ? (
             <div>
               <span className={p.recoveryWindow.tone === 'degraded' ? toneTextClass('degraded') : undefined}>
-                from {new Date(p.recoveryWindow.from).toUTCString().replace(' GMT', ' UTC')} {p.recoveryWindow.tone === 'degraded' ? '· not advancing' : 'to the newest archived WAL'}
+                from {Number.isFinite(Date.parse(p.recoveryWindow.from)) ? new Date(p.recoveryWindow.from).toUTCString().replace(' GMT', ' UTC') : p.recoveryWindow.from} {p.recoveryWindow.tone === 'degraded' ? '· not advancing' : 'to the newest archived WAL'}
               </span>
               <FactSource fact={p.recoveryWindow} />
               {p.recoveryWindow.tone === 'degraded' && (
@@ -390,13 +390,25 @@ export function CNPGClusterBackupFacts({ row, onNavigate }: { row: CNPGFleetRow;
         </FactRow>
         <FactRow label="Restore validation">
           {p.restoreValidation.restoredInto ? (
-            <RefLink refTo={{ kind: 'Cluster', group: CNPG_GROUP, ...p.restoreValidation.restoredInto }} onNavigate={onNavigate}>
-              {p.restoreValidation.text}
-            </RefLink>
+            <div>
+              <Tooltip
+                content={[
+                  p.restoreValidation.at
+                    ? (Number.isFinite(Date.parse(p.restoreValidation.at)) ? new Date(p.restoreValidation.at).toUTCString() : p.restoreValidation.at)
+                    : null,
+                  p.restoreValidation.detail,
+                ].filter(Boolean).join(' · ') || undefined}
+                position="top"
+              >
+                <RefLink refTo={{ kind: 'Cluster', group: CNPG_GROUP, ...p.restoreValidation.restoredInto }} onNavigate={onNavigate}>
+                  {p.restoreValidation.text}
+                </RefLink>
+              </Tooltip>
+            </div>
           ) : (
             <FactValue fact={p.restoreValidation} />
           )}
-          <FactSource fact={p.restoreValidation} />
+          <FactSource fact={p.restoreValidation} detailTooltip />
         </FactRow>
       </FactGrid>
 

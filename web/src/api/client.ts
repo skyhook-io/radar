@@ -8789,6 +8789,69 @@ export class SwitchContextError extends Error {
   }
 }
 
+export interface ContextProxyResult {
+  context: string;
+  proxyUrl?: string;
+  /** The context is the active one; retry the connection to use the proxy. */
+  current: boolean;
+}
+
+// Saves (or, with an empty proxyUrl, removes) the proxy Radar uses for a
+// context. The server saves a proxy only after the cluster answered through it.
+export function useSetContextProxy() {
+  const queryClient = useQueryClient();
+  return useMutation<ContextProxyResult, Error, { name: string; proxyUrl: string; acknowledgeInsecureTls?: boolean }>({
+    mutationFn: async ({ name, proxyUrl, acknowledgeInsecureTls }) => {
+      const resp = await apiFetch(`${getApiBase()}/contexts/${encodeURIComponent(name)}/proxy`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ proxyUrl, acknowledgeInsecureTls }),
+      });
+      if (!resp.ok) {
+        const body = await readErrorBody(resp);
+        // The body carries error_code: the form asks before an unverified cluster.
+        throw new ApiError(body.error || `HTTP ${resp.status}`, resp.status, body as Record<string, unknown>);
+      }
+      return resp.json();
+    },
+    // No toasts: the form's save row reports the result, like the other Settings forms.
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["contexts"] });
+      queryClient.invalidateQueries({ queryKey: ["cluster-proxies-unused"] });
+    },
+  });
+}
+
+export interface UnusedClusterProxy {
+  id: string;
+  proxyUrl: string;
+}
+
+// Saved proxies that no kubeconfig context Radar sees now would use.
+export function useUnusedClusterProxies() {
+  return useQuery<UnusedClusterProxy[]>({
+    queryKey: ["cluster-proxies-unused"],
+    queryFn: () => fetchJSON("/cluster-proxies/unused"),
+    staleTime: 30000,
+  });
+}
+
+export function useRemoveUnusedClusterProxy() {
+  const queryClient = useQueryClient();
+  return useMutation<void, Error, string>({
+    mutationFn: async (id) => {
+      const resp = await apiFetch(`${getApiBase()}/cluster-proxies/unused/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!resp.ok) {
+        const body = await readErrorBody(resp);
+        throw new Error(body.error || `HTTP ${resp.status}`);
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["cluster-proxies-unused"] });
+    },
+  });
+}
+
 export function useSwitchContext() {
   const queryClient = useQueryClient();
 
