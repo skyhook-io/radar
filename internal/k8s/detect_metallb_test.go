@@ -56,7 +56,10 @@ func TestExplainMetalLBPending(t *testing.T) {
 		claimed     bool   // rests on the pools, so it needs access to them
 		cloudAdvice bool
 	}{
-		{name: "no MetalLB keeps the cloud advice", message: generic, cloudAdvice: true},
+		{name: "no MetalLB keeps the cloud advice", partial: true, message: generic, cloudAdvice: true},
+		{name: "MetalLB has no pools", message: "MetalLB has no address pools", claimed: true},
+		{name: "a requested pool when there are none", annotations: wants, message: `"small", which doesn't exist`, claimed: true},
+		{name: "a class when there are no pools", mutate: func(s *corev1.Service) { s.Spec.LoadBalancerClass = &class }, message: generic, cloudAdvice: true},
 		{name: "requested pool is full", annotations: wants, pools: []*unstructured.Unstructured{metalLBTestPool("small", nil, 2, 0, 0, 0), metalLBTestPool("free", nil, 0, 9, 0, 0)}, message: `"small", which has no free IPv4 addresses`, claimed: true},
 		{name: "deprecated annotation", annotations: map[string]string{"metallb.universe.tf/address-pool": "small"}, pools: []*unstructured.Unstructured{metalLBTestPool("small", nil, 2, 0, 0, 0)}, message: `"small", which has no free IPv4 addresses`, claimed: true},
 		{name: "requested pool is missing", annotations: wants, pools: []*unstructured.Unstructured{metalLBTestPool("other", nil, 2, 0, 0, 0)}, message: `"small", which doesn't exist`, claimed: true},

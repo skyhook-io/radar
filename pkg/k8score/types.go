@@ -357,6 +357,11 @@ type DynamicCacheConfig struct {
 	// Call ReconcileWatches after they change.
 	ExtraWatchKinds func() []schema.GroupKind
 
+	// SkipEagerWatch, when set, reports kinds that CRD discovery must not watch
+	// however few objects they have, because their count grows with the cluster.
+	// A read of the kind still starts its watch.
+	SkipEagerWatch func(schema.GroupVersionResource) bool
+
 	// DynamicClient is the dynamic Kubernetes client used to create informers.
 	DynamicClient dynamic.Interface
 

@@ -73,7 +73,7 @@ function MetalLBSection({ service, announcements, onNavigate }: {
         <div className="mt-2 space-y-1 text-xs text-theme-text-tertiary">
           {loading && <div>Loading announcing nodes…</div>}
           {error && <div>Couldn't read which node announces this Service: {error}</div>}
-          {data && data.items.length === 0 && data.gaps.length === 0 && <div>No node reports announcing this Service.</div>}
+          {data && data.items.length === 0 && data.gaps.length === 0 && <div>MetalLB hasn't reported a node for this Service.</div>}
           {data?.gaps.map((gap) => <div key={gap.mode}>{describeMetalLBAnnouncementGap(gap)}</div>)}
           {data?.truncated && <div>More nodes report this Service than are shown.</div>}
           {data?.items.some((a) => a.mode === 'bgp') && <div>BGP nodes and peers are as configured. MetalLB doesn't report whether the sessions are up.</div>}

@@ -71,9 +71,9 @@ it('names the announcing node, and does not present BGP configuration as a live 
 
 it('says no node announces only when both modes were read', () => {
   const assigned = loadBalancer({ 'metallb.io/ip-allocated-from-pool': 'small' }, '172.18.0.10')
-  expect(renderToStaticMarkup(<ServiceRenderer {...props} data={assigned} metalLBAnnouncements={announcements([])} />)).toContain('No node reports')
+  expect(renderToStaticMarkup(<ServiceRenderer {...props} data={assigned} metalLBAnnouncements={announcements([])} />)).toContain('reported a node for this Service')
   const denied = renderToStaticMarkup(<ServiceRenderer {...props} data={assigned} metalLBAnnouncements={announcements([], [{ mode: 'layer2', reason: 'user_forbidden' }])} />)
-  expect(denied).not.toContain('No node reports')
+  expect(denied).not.toContain('reported a node for this Service')
   expect(denied).toContain('have permission')
 })
 

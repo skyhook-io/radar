@@ -20,6 +20,12 @@ const (
 	metalLBOtherLB     = " If another load-balancer controller handles this Service, check that one instead."
 )
 
+// isMetalLBAnnouncementStatus matches the kinds holding one object per Service
+// and node, which the Service page lists for its own Service.
+func isMetalLBAnnouncementStatus(gvr schema.GroupVersionResource) bool {
+	return gvr.Group == metalLBPoolGVR.Group && (gvr.Resource == "servicel2statuses" || gvr.Resource == "servicebgpstatuses")
+}
+
 // metalLBPools are the IPAddressPools in every namespace, and whether that is
 // all of them. MetalLB pools are found by name alone, so a partial view can't
 // say that one is missing or that every one is full.
@@ -51,14 +57,14 @@ func metalLBAnnotation(svc *corev1.Service, name string) string {
 // explainMetalLBPending replaces the generic text of a pending LoadBalancer
 // finding when MetalLB is what should assign the address. It names a pool as
 // missing or full only when MetalLB's own counters show it, and only to a
-// caller who can list the pools.
+// caller with access to the pools it read.
 func explainMetalLBPending(det *Detection, svc *corev1.Service, pools metalLBPools) {
 	requested := metalLBAnnotation(svc, "address-pool")
 	requestedIPs := metalLBAnnotation(svc, "loadBalancerIPs")
 	if requested == "" && requestedIPs == "" {
 		// A class can name any controller, and which one MetalLB serves is a
 		// flag on its Deployment.
-		if svc.Spec.LoadBalancerClass != nil || len(pools.items) == 0 {
+		if svc.Spec.LoadBalancerClass != nil || len(pools.items) == 0 && !pools.complete {
 			return
 		}
 	}
@@ -104,6 +110,12 @@ func explainMetalLBPending(det *Detection, svc *corev1.Service, pools metalLBPoo
 					"Check the pool's address ranges, and MetalLB's ConfigurationStates in case it rejected them, or request another pool.")
 			}
 		}
+		return
+	}
+
+	if len(pools.items) == 0 {
+		claim("", "Service has no assigned address, and MetalLB has no address pools",
+			"Create an IPAddressPool in MetalLB's namespace."+metalLBOtherLB)
 		return
 	}
 
