@@ -507,13 +507,8 @@ func viewScopeTTL(scope ViewScope) time.Duration {
 	switch {
 	case scope.State == ViewScopeUnknown:
 		return 0
-	case scope.Withheld, scope.CollectedTwice:
+	case scope.Withheld, scope.State == ViewScopeUnlabeled:
 		return viewScopeUnscopedTTL
-	}
-	for _, filter := range scope.Filters {
-		if filter == "" {
-			return viewScopeUnscopedTTL
-		}
 	}
 	return viewScopeScopedTTL
 }
@@ -683,6 +678,9 @@ func decideLabeledViewScope(ctx context.Context, q instantQuerier, req ViewScope
 				filters[m.Name] = queryMatchers
 			case len(ids) == 1 && anchored[m.Name] && !hasClusterQualifier(queryLabels) && !hasClusterQualifier(ids[0]) && !conflictsWithLabels(ids[0], clusterLabels):
 				filters[m.Name] = ""
+				if req.View == rightsizingScopeView {
+					filters[m.Name] = pinIdentity(ids)
+				}
 				unfiltered = append(unfiltered, m.Name)
 				unfilteredIDs = append(unfilteredIDs, ids[0])
 			default:
@@ -725,10 +723,8 @@ func decideLabeledViewScope(ctx context.Context, q instantQuerier, req ViewScope
 	if configured {
 		scope.State, scope.Note = ViewScopeConfigured, viewScopeConfiguredNote
 	}
-	for _, filter := range filters {
-		if filter == "" {
-			scope.State, scope.Note = ViewScopeUnlabeled, viewScopeUnlabeledNote
-		}
+	if len(unfiltered) > 0 {
+		scope.State, scope.Note = ViewScopeUnlabeled, viewScopeUnlabeledNote
 	}
 	return scope, nil
 }
@@ -803,6 +799,9 @@ func decideUnlabeledViewScope(ctx context.Context, q instantQuerier, req ViewSco
 	}
 	if req.Joined && !joinedIdentitiesAgree(single, partitionLabels) {
 		return several, nil
+	}
+	if req.View == rightsizingScopeView {
+		filters = pinIdentities(req.Metrics, identities)
 	}
 	return ViewScope{State: ViewScopeUnlabeled, Filters: filters, Note: viewScopeUnlabeledNote}, nil
 }

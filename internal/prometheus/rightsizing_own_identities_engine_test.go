@@ -167,6 +167,110 @@ func TestEngineRightsizingOwnIdentities(t *testing.T) {
 	}
 }
 
+// While a decision is cached, another cluster's store can come back. A store
+// accepted without a proven cluster label keeps reading only what was checked.
+func TestEngineRightsizingIgnoresAClusterThatReturns(t *testing.T) {
+	const ownUID, foreignUID = "aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000001"
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web-0", UID: types.UID(ownUID)}, Spec: corev1.PodSpec{NodeName: "node-a"}}
+	system := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(pod, system, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}})); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	cache := k8s.GetResourceCache()
+	end := time.Now().Truncate(30 * time.Second).Add(-90 * time.Second)
+
+	type source struct {
+		uid              string
+		inventory, usage map[string]string
+		mib              float64
+	}
+	families := func(sources ...source) []engineFamily {
+		names := []string{metricPodInfo, metricPodOwner, metricRestarts, metricMemoryWorkingSet, metricCPUUsage, metricCFSPeriods, metricThrottledPeriods}
+		series := map[string][]engineSeries{}
+		for _, s := range sources {
+			add := func(name string, value float64, all ...map[string]string) {
+				labels := map[string]string{"namespace": "shop", "pod": "web-0"}
+				for _, extra := range all {
+					maps.Copy(labels, extra)
+				}
+				series[name] = append(series[name], engineSeries{labels: labels, value: value, rate: value, start: end.Add(-time.Hour), end: end})
+			}
+			container := map[string]string{"container": "app", "id": "/kubepods/burstable/pod" + s.uid + "/c"}
+			add(metricPodInfo, 1, s.inventory, map[string]string{"uid": s.uid, "node": "node-a"})
+			add(metricPodOwner, 1, s.inventory, map[string]string{"uid": s.uid, "owner_kind": "StatefulSet", "owner_name": "web", "owner_is_controller": "true"})
+			add(metricRestarts, 0, s.inventory, map[string]string{"container": "app"})
+			add(metricMemoryWorkingSet, s.mib*engineMiB, s.usage, container)
+			add(metricCPUUsage, s.mib/400, s.usage, container, map[string]string{"cpu": "total"})
+			add(metricCFSPeriods, 10, s.usage, container)
+			add(metricThrottledPeriods, s.mib/100, s.usage, container)
+		}
+		var out []engineFamily
+		for _, name := range names {
+			out = append(out, engineFamily{name: name, counter: name == metricCPUUsage || name == metricCFSPeriods || name == metricThrottledPeriods, series: series[name]})
+		}
+		return out
+	}
+
+	prometheus, prod := map[string]string{"prometheus": "eu"}, map[string]string{"cluster": "prod"}
+	for name, tc := range map[string]struct {
+		inventory, usage, returning map[string]string
+		mixed                       bool
+	}{
+		"prometheus, then location":       {inventory: prometheus, usage: prometheus, returning: map[string]string{"location": "us"}},
+		"prometheus, then cluster":        {inventory: prometheus, usage: prometheus, returning: map[string]string{"cluster": "b"}},
+		"no labels, then cluster":         {returning: map[string]string{"cluster": "b"}},
+		"only inventory labeled":          {inventory: prod, returning: map[string]string{"cluster": "b"}},
+		"nothing but prometheus to go by": {inventory: prometheus, usage: prometheus, returning: map[string]string{"prometheus": "us"}, mixed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			own := source{ownUID, tc.inventory, tc.usage, 100}
+			alone := engineClient(startEnginePrometheus(t, families(own)), nil)
+			returned := engineClient(startEnginePrometheus(t, families(own, source{foreignUID, tc.returning, tc.returning, 900})), nil)
+			req := rightsizingScopeRequest(`namespace="shop"`, "shop", false, rightsizingAnchors{podNamespace: "shop", pods: []string{"web-0"}}, end)
+			scope, err := alone.ResolveViewScope(context.Background(), req, cache)
+			if err != nil || scope.State != ViewScopeUnlabeled || scope.Withheld || scope.Wire().OwnPodsOnly {
+				t.Fatalf("scope = %+v, error = %v", scope, err)
+			}
+			if ttl := viewScopeTTL(scope); ttl != viewScopeUnscopedTTL {
+				t.Errorf("decision kept for %v, want %v", ttl, viewScopeUnscopedTTL)
+			}
+			chart := req
+			chart.View = "chart"
+			if got, err := alone.ResolveViewScope(context.Background(), chart, cache); err != nil || got.Filter(metricMemoryWorkingSet) != "" {
+				t.Errorf("another view's queries changed: %+v, %v", got, err)
+			}
+			batch := []scanWorkload{scanTestWorkload("StatefulSet", "shop", "web", "app")}
+			selection := metricSelection{podPattern: "^web-.*$", scope: scope}
+			unfiltered := selection
+			unfiltered.scope = ViewScope{State: ViewScopeUnlabeled}
+			for _, read := range []struct {
+				name           string
+				query, without string
+				want, mixed    float64
+			}{
+				{"scan memory", buildRightsizingScanQueries(batch, scope)["memory"], buildRightsizingScanQueries(batch, unfiltered.scope)["memory"], 100 * engineMiB, 900 * engineMiB},
+				{"scan CPU", buildRightsizingScanQueries(batch, scope)["cpu"], buildRightsizingScanQueries(batch, unfiltered.scope)["cpu"], .25, 2.25},
+				{"scan throttling", buildRightsizingScanQueries(batch, scope)["throttle"], buildRightsizingScanQueries(batch, unfiltered.scope)["throttle"], .1, .5},
+				{"panel memory", buildRightsizingQueries("shop", selection)["memory_stat"], buildRightsizingQueries("shop", unfiltered)["memory_stat"], 100 * engineMiB, 900 * engineMiB},
+				{"panel CPU", buildRightsizingQueries("shop", selection)["cpu_stat"], buildRightsizingQueries("shop", unfiltered)["cpu_stat"], .25, 2.25},
+			} {
+				if got, before := scalarAt(t, alone, read.query, end), scalarAt(t, alone, read.without, end); got != before || got < read.want*.999 || got > read.want*1.001 {
+					t.Errorf("%s of this cluster alone = %g, without the filter %g, want %g", read.name, got, before, read.want)
+				}
+				want := read.want
+				if tc.mixed {
+					want = read.mixed
+				}
+				if got := scalarAt(t, returned, read.query, end); got < want*.999 || got > want*1.001 {
+					t.Errorf("%s after another cluster returns = %g, want %g", read.name, got, want)
+				}
+			}
+		})
+	}
+}
+
 // A second agent that sees only the quiet replica must not dilute the other's
 // throttling.
 func TestEngineRightsizingUnevenDuplicateThrottling(t *testing.T) {

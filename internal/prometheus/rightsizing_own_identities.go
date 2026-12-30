@@ -267,8 +267,7 @@ func ownIdentityFilters(ctx context.Context, q instantQuerier, req ViewScopeRequ
 
 // pinIdentities limits each metric to the label values just checked, absent
 // ones included: a cluster whose store was down during the check can come back
-// while the decision is cached. Each label is matched on its own, so with
-// several identities a new combination of checked values still passes.
+// while the decision is cached.
 func pinIdentities(metrics []ViewMetric, seen map[string][]map[string]string) map[string]string {
 	var all []map[string]string
 	for _, m := range metrics {
@@ -280,24 +279,30 @@ func pinIdentities(metrics []ViewMetric, seen map[string][]map[string]string) ma
 		if len(rows) == 0 {
 			rows = all
 		}
-		matchers := make([]string, len(partitionLabels))
-		for i, key := range partitionLabels {
-			var values []string
-			for _, row := range rows {
-				values = append(values, row[key])
-			}
-			slices.Sort(values)
-			values = slices.Compact(values)
-			if len(values) == 1 {
-				matchers[i] = key + "=" + strconv.Quote(values[0])
-				continue
-			}
-			for j, value := range values {
-				values[j] = regexp.QuoteMeta(value)
-			}
-			matchers[i] = key + "=~" + strconv.Quote(strings.Join(values, "|"))
-		}
-		filters[m.Name] = strings.Join(matchers, ",")
+		filters[m.Name] = pinIdentity(rows)
 	}
 	return filters
+}
+
+// Each label is matched on its own, so with several identities a new
+// combination of checked values still passes.
+func pinIdentity(identities []map[string]string) string {
+	matchers := make([]string, len(partitionLabels))
+	for i, key := range partitionLabels {
+		var values []string
+		for _, identity := range identities {
+			values = append(values, identity[key])
+		}
+		slices.Sort(values)
+		values = slices.Compact(values)
+		if len(values) <= 1 {
+			matchers[i] = key + "=" + strconv.Quote(strings.Join(values, ""))
+			continue
+		}
+		for j, value := range values {
+			values[j] = regexp.QuoteMeta(value)
+		}
+		matchers[i] = key + "=~" + strconv.Quote(strings.Join(values, "|"))
+	}
+	return strings.Join(matchers, ",")
 }
