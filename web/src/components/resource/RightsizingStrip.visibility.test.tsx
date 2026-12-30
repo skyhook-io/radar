@@ -8,7 +8,7 @@ let isLoading = false
 let error: Error | null = null
 let data: PrometheusRightsizing | undefined
 
-const vpaSpy = vi.fn((..._args: unknown[]) => undefined)
+const vpaSpy = vi.fn<(...args: unknown[]) => undefined>(() => undefined)
 vi.mock('../../api/podVPA', () => ({ useVPARecommendation: (...args: unknown[]) => vpaSpy(...args) }))
 vi.mock('../../api/client', () => ({
   useAutoPromConnect: () => {},
