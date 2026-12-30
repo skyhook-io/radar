@@ -97,7 +97,23 @@ func (s *Server) handleServiceMetalLBAnnouncements(w http.ResponseWriter, r *htt
 		gap := func(reason readreason.Code) {
 			resp.Gaps = append(resp.Gaps, metalLBAnnouncementGap{Mode: kind.mode, Reason: reason})
 		}
-		items, truncated, err := cache.ListDirectSelectedWithGroup(r.Context(), kind.resource, scope, metalLBGroup, selector.String(), metalLBAnnouncementLimit)
+		list := func(ns string) ([]*unstructured.Unstructured, bool, error) {
+			return cache.ListDirectSelectedWithGroup(r.Context(), kind.resource, ns, metalLBGroup, selector.String(), metalLBAnnouncementLimit)
+		}
+		items, truncated, err := list(scope)
+		if apierrors.IsForbidden(err) && scope == "" && len(poolNamespaces) > 0 {
+			err = nil
+			for _, ns := range poolNamespaces {
+				found, more, nsErr := list(ns)
+				items, truncated = append(items, found...), truncated || more
+				err = cmp.Or(err, nsErr)
+			}
+			// One namespace holds every status of a Service, so a denial in
+			// another one hides nothing.
+			if len(items) > 0 {
+				err = nil
+			}
+		}
 		switch {
 		case err == nil:
 		case errors.Is(err, k8s.ErrUnknownDynamicKind) || apierrors.IsNotFound(err):

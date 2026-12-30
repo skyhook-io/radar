@@ -70,6 +70,26 @@ func getMetalLBAnnouncements(t *testing.T, s *Server, user *auth.User) (metalLBA
 	return body, rec.Code
 }
 
+// installMetalLBClientWithPool also watches a pool in metallb-system.
+func installMetalLBClientWithPool(t *testing.T, objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	t.Helper()
+	pool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "metallb.io/v1beta1", "kind": "IPAddressPool",
+		"metadata": map[string]any{"name": "small", "namespace": "metallb-system"},
+	}}
+	dyn := installMetalLBClient(t, append([]string{"IPAddressPool"}, bothMetalLBStatusKinds...), append(objects, pool)...)
+	dynamic := k8s.GetDynamicResourceCache()
+	if err := dynamic.EnsureWatching(metalLBPoolGVR); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); !dynamic.IsSynced(metalLBPoolGVR); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("pools did not sync")
+		}
+	}
+	return dyn
+}
+
 var bothMetalLBStatusKinds = []string{"ServiceL2Status", "ServiceBGPStatus"}
 
 func TestServiceMetalLBAnnouncementsListsAnnouncingNodes(t *testing.T) {
@@ -141,20 +161,7 @@ func TestServiceMetalLBAnnouncementsUsesTheCallersAccess(t *testing.T) {
 }
 
 func TestServiceMetalLBAnnouncementsNoReportWithAccessOnlyToMetalLB(t *testing.T) {
-	pool := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "metallb.io/v1beta1", "kind": "IPAddressPool",
-		"metadata": map[string]any{"name": "small", "namespace": "metallb-system"},
-	}}
-	installMetalLBClient(t, append([]string{"IPAddressPool"}, bothMetalLBStatusKinds...), pool)
-	dynamic := k8s.GetDynamicResourceCache()
-	if err := dynamic.EnsureWatching(metalLBPoolGVR); err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(3 * time.Second); !dynamic.IsSynced(metalLBPoolGVR); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("pools did not sync")
-		}
-	}
+	installMetalLBClientWithPool(t)
 
 	user := &auth.User{Username: "alice"}
 	for _, allowed := range []bool{true, false} {
@@ -168,6 +175,26 @@ func TestServiceMetalLBAnnouncementsNoReportWithAccessOnlyToMetalLB(t *testing.T
 		body, _ := getMetalLBAnnouncements(t, s, user)
 		if wantGaps := map[bool]int{true: 0, false: 2}[allowed]; len(body.Items) != 0 || len(body.Gaps) != wantGaps {
 			t.Errorf("access %v: got %+v, want %d gaps", allowed, body, wantGaps)
+		}
+	}
+}
+
+func TestServiceMetalLBAnnouncementsWhenRadarReadsOnlyMetalLBsNamespace(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		dyn := installMetalLBClientWithPool(t, testMetalLBStatus("ServiceL2Status", "l2-a", "web", "node-a", nil))
+		dyn.PrependReactor("list", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if action.GetResource().Resource == "ipaddresspools" || allowed && action.GetNamespace() == "metallb-system" {
+				return false, nil, nil
+			}
+			return true, nil, apierrors.NewForbidden(action.GetResource().GroupResource(), "", nil)
+		})
+		body, _ := getMetalLBAnnouncements(t, testServerSrv, nil)
+		want := metalLBAnnouncementsResponse{Items: []metalLBAnnouncement{{Mode: "layer2", Node: "node-a"}}, Gaps: []metalLBAnnouncementGap{}}
+		if !allowed {
+			want = metalLBAnnouncementsResponse{Items: []metalLBAnnouncement{}, Gaps: []metalLBAnnouncementGap{{Mode: "layer2", Reason: readreason.RadarForbidden}, {Mode: "bgp", Reason: readreason.RadarForbidden}}}
+		}
+		if !reflect.DeepEqual(body, want) {
+			t.Errorf("MetalLB namespace readable %v: got %+v, want %+v", allowed, body, want)
 		}
 	}
 }
