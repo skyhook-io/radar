@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -189,6 +190,45 @@ func TestStrimziTopologyFollowsTheNamespaceFilter(t *testing.T) {
 }
 
 // The UI badges are held to the same file.
+type strimziUnlistable struct {
+	*genericIdentityDynamic
+	kind string
+}
+
+func (d strimziUnlistable) ListNamespaces(gvr schema.GroupVersionResource, namespaces []string) ([]*unstructured.Unstructured, error) {
+	if d.kinds[gvr] == d.kind {
+		return nil, fmt.Errorf("%s is forbidden", gvr.Resource)
+	}
+	return d.genericIdentityDynamic.ListNamespaces(gvr, namespaces)
+}
+
+func TestStrimziTopologyKeepsTheRestWhenAKindCannotBeListed(t *testing.T) {
+	ids := map[string]string{"Kafka": kafkaDemoID, "KafkaNodePool": brokersPoolID, "StrimziPodSet": brokersPodsID}
+	for denied := range ids {
+		t.Run(denied, func(t *testing.T) {
+			provider, dynamic := strimziDemo(2)
+			topo, err := NewBuilder(provider).WithDynamic(strimziUnlistable{dynamic, denied}).Build(DefaultBuildOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for kind, id := range ids {
+				drawn := slices.ContainsFunc(topo.Nodes, func(n Node) bool { return n.ID == id })
+				if drawn == (kind == denied) {
+					t.Errorf("%s drawn = %v", kind, drawn)
+				}
+			}
+			if !slices.ContainsFunc(topo.Warnings, func(w string) bool { return strings.Contains(w, "Failed to list "+denied+" ") }) {
+				t.Errorf("no warning for %s: %v", denied, topo.Warnings)
+			}
+			for _, e := range topo.Edges {
+				if e.Source == ids[denied] || e.Target == ids[denied] {
+					t.Errorf("link to a card that isn't drawn: %+v", e)
+				}
+			}
+		})
+	}
+}
+
 func TestStrimziTopologyStatusMatchesTheBadge(t *testing.T) {
 	raw, err := os.ReadFile("../../testdata/strimzi/cluster-status.json")
 	if err != nil {
