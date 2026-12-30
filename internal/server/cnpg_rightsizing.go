@@ -2,12 +2,12 @@ package server
 
 import (
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
-	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/portforward"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -56,7 +56,7 @@ func (s *Server) handleCNPGClusterRightsizing(w http.ResponseWriter, r *http.Req
 	case errors.Is(err, portforward.ErrClosed):
 		s.writeError(w, http.StatusServiceUnavailable, prometheuspkg.ConnectionClosedMessage)
 	case err != nil:
-		errorlog.Record("cnpg", "error", "rightsizing %s/%s: %v", sanitizeForLog(namespace), sanitizeForLog(name), err)
+		log.Printf("[cnpg] Failed to size Cluster %s/%s: %v", sanitizeForLog(namespace), sanitizeForLog(name), err)
 		s.writeError(w, http.StatusInternalServerError, "failed to size this Cluster")
 	default:
 		s.writeCNPGMetricsResponse(w, reader, resp)

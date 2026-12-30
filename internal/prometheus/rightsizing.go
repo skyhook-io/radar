@@ -1,6 +1,7 @@
 package prometheus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,8 +18,10 @@ import (
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
+	"github.com/skyhook-io/radar/pkg/cnpg"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/prom"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rightsizing"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -212,7 +215,7 @@ func (client *Client) rightsizeLoaded(ctx context.Context, kind, namespace, name
 
 	var resp RightsizingResponse
 	if cloud.IsAuthenticatedTunnelRequest(ctx) && scope.State == ViewScopeUnlabeled && !scope.Withheld {
-		input := scanWorkload{kind: k8s.CanonicalWorkloadKind(kind), namespace: namespace, name: name, replicas: workload.replicas, workload: workload}
+		input := scanWorkload{kind: cmp.Or(k8s.CanonicalWorkloadKind(kind), kind), namespace: namespace, name: name, replicas: workload.replicas, workload: workload}
 		// Range reads for a large cohort run in bounded chunks. Give them
 		// a separate budget after the store and cluster have been verified.
 		rangeCtx, stop := context.WithTimeout(ctx, rightsizingScanQueryTimeout)
@@ -259,6 +262,10 @@ func currentPodRightsizingDetail(ctx context.Context, store rightsizingScanQueri
 				resp.Reason = "At least one live Pod has a pending or in-progress in-place resource resize."
 				resp.Warnings = append(resp.Warnings, RightsizingScanWarning{Code: ReasonPodResizePending, Message: resp.Reason})
 			default:
+				if input.kind == "Cluster" {
+					resp.Reason = "This metrics store doesn't say which Kubernetes cluster its samples come from, and a CloudNativePG Cluster has no Pod template to verify them by. Configure the Prometheus cluster scope to size it."
+					break
+				}
 				resp.Reason = "Radar could not verify a complete set of ready Pods matching the current workload template."
 			}
 		case errors.Is(evidence.errors["cpu"], context.DeadlineExceeded) || errors.Is(evidence.errors["memory"], context.DeadlineExceeded):
@@ -556,6 +563,10 @@ func loadHPAManagedResources(ctx context.Context, cache *k8s.ResourceCache, kind
 func AddHPATargetResources(managed rightsizing.HPATargets, hpa *autoscalingv2.HorizontalPodAutoscaler, kind, name string) {
 	ref := hpa.Spec.ScaleTargetRef
 	if !strings.EqualFold(ref.Kind, kind) || ref.Name != name {
+		return
+	}
+	// The one sized kind whose name another API group (Cluster API) shares.
+	if kind == "Cluster" && resourceid.GroupFromAPIVersion(ref.APIVersion) != cnpg.Group {
 		return
 	}
 	for _, metric := range hpa.Spec.Metrics {

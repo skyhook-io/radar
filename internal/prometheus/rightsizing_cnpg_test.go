@@ -12,7 +12,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/rightsizing"
 )
@@ -139,5 +141,38 @@ func TestCNPGRightsizingWorkloadDefaults(t *testing.T) {
 	workload, err := cnpgRightsizingWorkload(bare)
 	if err != nil || workload.replicas != 1 || !workload.scaledToZero || len(workload.containers) != 1 || workload.containers[0].memReq != nil {
 		t.Errorf("workload = %+v, %v", workload, err)
+	}
+}
+
+func TestCNPGRightsizingIgnoresAnotherClusterKindsAutoscaler(t *testing.T) {
+	for apiVersion, want := range map[string]bool{"postgresql.cnpg.io/v1": true, "cluster.x-k8s.io/v1beta1": false} {
+		hpa := utilizationHPA("shop", "pg")
+		hpa.Spec.ScaleTargetRef.Kind, hpa.Spec.ScaleTargetRef.APIVersion = "Cluster", apiVersion
+		managed := rightsizing.HPATargets{}
+		AddHPATargetResources(managed, hpa, "Cluster", "pg")
+		if managed["cpu"] != want {
+			t.Errorf("%s: managed = %v, want %v", apiVersion, managed, want)
+		}
+	}
+}
+
+// Hub accepts only Pods verified against a template, which a Cluster lacks.
+func TestCNPGRightsizingThroughHubNamesTheMissingScope(t *testing.T) {
+	if err := k8s.InitTestResourceCache(fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	client := testClient(t, "cnpg-rightsizing-hub", k8s.GetResourceCache())
+	store, _ := bindingTestStore(t)
+	connectBindingTestClient(t, client, store.URL)
+	resolver := resolveRightsizingScope
+	resolveRightsizingScope = func(context.Context, *Client, ViewScopeRequest, *k8s.ResourceCache) (ViewScope, error) {
+		return ViewScope{State: ViewScopeUnlabeled}, nil
+	}
+	t.Cleanup(func() { resolveRightsizingScope = resolver })
+	pod := sizingIdentityPod()
+	resp, err := client.RightsizingForCNPGCluster(sizingTunnelTestContext(context.Background()), cnpgTestCluster("768Mi", ""), []*corev1.Pod{&pod}, nil)
+	if err != nil || resp.Kind != "Cluster" || resp.SampleAvailable || !strings.Contains(resp.Reason, "Configure the Prometheus cluster scope") {
+		t.Errorf("resp = %+v, %v", resp, err)
 	}
 }

@@ -198,7 +198,7 @@ Certificate expiry is also an Issues-engine finding. A certificate you renew war
 
 **Incarnations.** A Cluster younger than seven days is sized only from samples taken after its creation plus the first rate window, so one recreated under the same name doesn't inherit its predecessor's usage.
 
-**Through Radar Hub.** On a metrics store without cluster labels, Hub's views accept only current Pods verified against their workload's template. A Cluster has no Pod template, so there Radar gives no figures.
+**Through Radar Hub.** On a metrics store without cluster labels, Hub's views accept only current Pods verified against their workload's template. A Cluster has no Pod template, so there Radar gives no figures and says why.
 
 **Hibernated Clusters** are for review, like a workload scaled to zero.
 

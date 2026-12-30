@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { clsx } from 'clsx'
 import { PaneLoader, Tooltip, formatAge, toneTextClass, formatGrant } from '@skyhook-io/k8s-ui'
+import { useRadarFeature } from '../../api/client'
 import { useCNPGRuntime, type CNPGRuntimeInstance } from '../../api/cnpg'
 import { useCNPGSessions, type CNPGSessionsResponse } from '../../api/cnpg-sessions'
 import { useCNPGClusterHistory } from '../../api/cnpg-history'
@@ -44,7 +45,10 @@ export function CNPGPerformance({
   // In the URL so Back from Logs or Activity returns to the same section.
   const [searchParams, setSearchParams] = useSearchParams()
   const location = useLocation()
-  const section = SECTIONS.find((x) => x.id === searchParams.get('section'))?.id ?? 'sessions'
+  // An older Radar has no answer for it, not even from a saved link.
+  const rightsizing = useRadarFeature('cnpgRightsizing').support !== 'unsupported'
+  const available = SECTIONS.filter((x) => x.id !== 'rightsizing' || rightsizing)
+  const section = available.find((x) => x.id === searchParams.get('section'))?.id ?? 'sessions'
   const setSection = (next: Section) =>
     setSearchParams(
       (prev) => {
@@ -57,7 +61,7 @@ export function CNPGPerformance({
     )
   const samples = useSampleBuffer(q.data)
 
-  const sections = <Segments label="Performance section" value={section} onChange={setSection} options={SECTIONS} />
+  const sections = <Segments label="Performance section" value={section} onChange={setSection} options={available} />
 
   if (section === 'rightsizing') {
     return (
