@@ -42,6 +42,9 @@
   --color-theme-border-light: var(--border-light);
   --color-theme-border-subtle: var(--border-subtle);
 
+  /* Shadows used by the shared components, so every app that embeds them gets them */
+  --shadow-floating: var(--shadow-floating);
+
   /* Accent */
   --color-accent: var(--accent);
   --color-accent-light: var(--accent-light);

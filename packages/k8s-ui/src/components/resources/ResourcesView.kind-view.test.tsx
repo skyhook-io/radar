@@ -233,7 +233,7 @@ const pinned = () => host.querySelector(alwaysShow)?.getAttribute('aria-pressed'
 
 it.each([pods, deployments, widgets])('shows $kind checkboxes on hover by default, and always once asked', kind => {
   renderBulkTable(kind)
-  const box = () => required<HTMLInputElement>('input[aria-label="Select example"]')
+  const box = () => required<HTMLInputElement>('input[aria-label="Select test/example"]')
   expect(box().className).toContain('opacity-0')
   expect(box().className).toContain('group-hover/row:opacity-100')
   expect(box().className).toContain('focus-visible:opacity-100')
@@ -247,10 +247,10 @@ it.each([pods, deployments, widgets])('shows $kind checkboxes on hover by defaul
 it('shows every checkbox once a row is selected, and keeps the selection when they are set to always show', () => {
   const { render, selected } = renderBulkTable()
   render(pods, [pod, { ...pod, metadata: { ...pod.metadata, name: 'second', uid: 'second-id' } }])
-  act(() => required<HTMLInputElement>('input[aria-label="Select example"]').click())
+  act(() => required<HTMLInputElement>('input[aria-label="Select test/example"]').click())
   expect(selected).not.toHaveBeenCalled()
   expect(host.textContent).toContain('1 selected')
-  expect(required('input[aria-label="Select second"]').className).not.toContain('opacity-0')
+  expect(required('input[aria-label="Select test/second"]').className).not.toContain('opacity-0')
   key('b')
   expect(host.textContent).toContain('1 selected')
 })
@@ -259,7 +259,7 @@ it('floats the selection bar without taking room from the table', () => {
   renderBulkTable()
   const spacer = () => required<HTMLTableCellElement>('tfoot td').style.height
   const before = spacer()
-  act(() => required<HTMLInputElement>('input[aria-label="Select example"]').click())
+  act(() => required<HTMLInputElement>('input[aria-label="Select test/example"]').click())
   const bar = required('[role="region"][aria-label="Selected rows"]')
   expect(bar.textContent).toContain('1 selected')
   expect(bar.parentElement?.className).toContain('absolute')
@@ -272,7 +272,7 @@ it('selects the highlighted row from the keyboard', () => {
   key('x')
   expect(host.textContent).not.toContain('1 selected')
   key('j')
-  expect(required('input[aria-label="Select example"]').className).not.toContain('opacity-0')
+  expect(required('input[aria-label="Select test/example"]').className).not.toContain('opacity-0')
   key('x')
   expect(host.textContent).toContain('1 selected')
   key('x')
@@ -284,7 +284,7 @@ const named = (name: string) => ({ ...pod, metadata: { ...pod.metadata, name, ui
 it('labels the header checkbox by what a click does', () => {
   const { render } = renderBulkTable()
   render(pods, [named('one'), named('two')])
-  act(() => required<HTMLInputElement>('input[aria-label="Select one"]').click())
+  act(() => required<HTMLInputElement>('input[aria-label="Select test/one"]').click())
   act(() => required<HTMLInputElement>('input[title="Select all"]').click())
   expect(host.textContent).toContain('2 selected')
   act(() => required<HTMLInputElement>('input[title="Deselect all"]').click())
@@ -304,7 +304,7 @@ it('marks the highlighted row when it is already selected', () => {
 it('does not change the selection from the keyboard behind an open confirmation', () => {
   const { render, remove } = renderBulkTable()
   render(pods, [named('one'), named('two')])
-  act(() => required<HTMLInputElement>('input[aria-label="Select one"]').click())
+  act(() => required<HTMLInputElement>('input[aria-label="Select test/one"]').click())
   key('j'); key('j')
   clickButton('Delete')
   const dialog = required<HTMLElement>('[role="dialog"]', document)
@@ -319,7 +319,7 @@ it('does not change the selection from the keyboard behind an open confirmation'
 it('keeps the table keys working after a row is ticked with the mouse', () => {
   const { render } = renderBulkTable()
   render(pods, [named('one'), named('two')])
-  const one = required<HTMLInputElement>('input[aria-label="Select one"]')
+  const one = required<HTMLInputElement>('input[aria-label="Select test/one"]')
   act(() => one.click())
   press(one, 'j'); press(one, 'j'); press(one, 'x')
   expect(host.textContent).toContain('2 selected')
