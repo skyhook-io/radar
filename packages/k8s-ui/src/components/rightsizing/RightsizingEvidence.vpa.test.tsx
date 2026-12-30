@@ -55,9 +55,9 @@ describe('RightsizingEvidence with a VPA', () => {
     expect(shown).toContain('can set different requests on Pods')
   })
 
-  it('says the VPA has no recommendation yet instead of hiding it', () => {
+  it('says the VPA has no recommendation instead of hiding it', () => {
     const shown = text(renderToStaticMarkup(<RightsizingEvidence data={data} vpa={{ ...vpa, targets: {} }} />))
-    expect(shown).toContain('no recommendation yet')
+    expect(shown).toContain('no recommendation')
     expect(shown).not.toContain('VPA target')
   })
 

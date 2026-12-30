@@ -162,7 +162,7 @@ function VPASummary({ vpa }: { vpa: RightsizingVPA }) {
     <p className="text-xs text-theme-text-secondary">
       VerticalPodAutoscaler {vpa.label}
       {vpa.updateMode && ` · update mode ${vpa.updateMode}`}
-      {Object.keys(vpa.targets).length === 0 && ' · no recommendation yet'}
+      {Object.keys(vpa.targets).length === 0 && ' · no recommendation'}
       {vpa.updateMode !== 'Off' && ' · can set different requests on Pods than the workload declares'}
     </p>
   )
