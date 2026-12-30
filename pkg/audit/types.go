@@ -54,8 +54,14 @@ type CheckInput struct {
 	// coverage. Visible warnings establish failure even with partial coverage;
 	// a Failed volume's phase establishes it without any.
 	PVDeletionEventsComplete bool
-	// ClusterVersion is the K8s server version (e.g. "1.30"). Used for resource defaulting and deprecated API checks.
+	// ClusterVersion is the effective Kubernetes API version (emulated version
+	// when /version reports emulation, otherwise the server binary version, e.g.
+	// "1.30"). Used for version-gated resource defaulting and deprecated API checks.
 	ClusterVersion string
+	// BinaryVersion is the API server's binary version when distinct from
+	// ClusterVersion (for example, a 1.38 binary emulating 1.37). When empty,
+	// defaulting treats it as ClusterVersion.
+	BinaryVersion string
 	// ServedAPIs lists API group/versions the cluster still serves (e.g. ["apps/v1", "batch/v1beta1"]).
 	// Used to detect deprecated APIs. Callers populate from discovery client.
 	ServedAPIs []string

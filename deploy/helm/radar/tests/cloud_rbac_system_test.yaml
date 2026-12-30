@@ -3,6 +3,7 @@ templates:
   - cloud-rbac-system.yaml
   - cloud-rbac-cluster-read.yaml
   - cloud-rbac-integration-read.yaml
+  - validate.yaml
 tests:
   - it: aggregates the owned read role exactly like view without feeding view
     set:
@@ -191,20 +192,6 @@ tests:
           count: 0
 
   - it: renders nothing outside cloud mode
-    template: cloud-rbac-system.yaml
-    asserts:
-      - hasDocuments:
-          count: 0
-
-  - it: renders nothing when the operator owns all RBAC
-    set:
-      rbac:
-        create: false
-      cloud:
-        enabled: true
-        token: dummy
-        url: "wss://cloud.example"
-        clusterName: test-cluster
     template: cloud-rbac-system.yaml
     asserts:
       - hasDocuments:

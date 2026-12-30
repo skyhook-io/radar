@@ -77,6 +77,13 @@ type Config struct {
 	// its last stored value then.
 	Release string
 
+	// ChartVersion is the version of the Helm chart Radar was installed with,
+	// from RADAR_CHART_VERSION, or from the label on Radar's own Deployment when
+	// that is empty. Older than Version after a one-click upgrade, which
+	// replaces only the image. Empty for non-Helm installs and when the
+	// Deployment can't be read.
+	ChartVersion string
+
 	// APIServerURL is the externally-reachable URL of this cluster's
 	// kube-apiserver, sent to the hub so it can correlate this cluster
 	// with references from other surfaces (most notably Argo CD's
@@ -88,8 +95,14 @@ type Config struct {
 	// is empty.
 	APIServerURL string
 
-	// SelfUpgradeAvailable reports whether this installation has the RBAC
-	// Radar's in-cluster self-upgrade endpoint needs. It is advertised
+	// ClusterCAFingerprints returns the sorted sha256:<hex> fingerprints of
+	// the cluster's configured CA certificates. Re-evaluated on every Cloud
+	// tunnel handshake so CA rotations propagate on reconnect without requiring
+	// a process restart.
+	ClusterCAFingerprints func() []string
+
+	// SelfUpgradeAvailable checks the install method, Helm release storage
+	// and RBAC needed to upgrade this Deployment. It is advertised
 	// explicitly on every Cloud tunnel handshake so the Hub never has to infer
 	// capability from the Radar version.
 	//
@@ -143,6 +156,17 @@ func (c Config) validate() error {
 	return nil
 }
 
+// hubOrigin is the HTTPS origin of the Hub this Radar joins: the enrolled
+// API origin, or the origin of the token-mode WebSocket URL. It is the same
+// address the status page names the Hub from.
+func (cfg Config) hubOrigin() string {
+	if cfg.APIOrigin != "" {
+		return cfg.APIOrigin
+	}
+	origin, _ := HubOriginFromWebSocketURL(cfg.URL) // validate checked the URL
+	return origin
+}
+
 // Run connects to Radar Cloud and serves incoming streams until ctx is
 // cancelled. It reconnects with exponential backoff on disconnect; Run
 // returns only on context cancellation or unrecoverable config errors.
@@ -150,6 +174,11 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
+	if !cfg.Enrolled {
+		// Verified even with InsecureSkipVerify: the answer picks the page's link.
+		setJoinHub(cfg.hubOrigin(), hubTLSConfig(cfg.CA, false))
+	}
+	hubName := HubName(cfg.hubOrigin())
 
 	var sourcePoller *metricsSourcePoller
 	if cfg.OnMetricsSource != nil {
@@ -187,11 +216,13 @@ func Run(ctx context.Context, cfg Config) error {
 			return ctx.Err()
 		}
 
-		log.Printf("[cloud] dialing Radar Cloud: %s cluster=%s", cfg.URL, cfg.ClusterID)
+		log.Printf("[cloud] dialing %s: %s cluster=%s", hubName, HostOf(cfg.URL), cfg.ClusterID)
 		advertised := cfg.SelfUpgradeAvailable != nil && cfg.SelfUpgradeAvailable()
-		sess, err := dial(ctx, cfg, advertised)
+		admission := &tunnelAdmission{}
+		sess, err := dial(ctx, cfg, advertised, admission.handleText)
 		if err != nil {
 			failures++
+			setJoinStatus(tunnelJoinStatus(err, cfg.URL, cfg.Enrolled))
 			if cfg.Enrolled && errors.Is(err, errEnrolledTokenRejected) {
 				return ErrTokenRejected
 			}
@@ -200,7 +231,7 @@ func Run(ctx context.Context, cfg Config) error {
 				warning := escalationWarning(failures, err)
 				var answered *handshakeStatusError
 				if cfg.Enrolled && !errors.As(err, &answered) {
-					warning = fmt.Sprintf("%d consecutive failures: %v. Check that this cluster can reach the Hub's agent address %s", failures, err, cfg.URL)
+					warning = fmt.Sprintf("%d consecutive failures: %v. Check that this cluster can reach the Hub's agent address %s", failures, err, HostOf(cfg.URL))
 				}
 				log.Printf("[cloud] WARN: %s", warning)
 			}
@@ -212,8 +243,9 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		failures = 0
 
-		log.Printf("[cloud] connected to Radar Cloud; serving streams")
+		log.Printf("[cloud] connected to %s; serving streams", hubName)
 		connectedAt := time.Now()
+		admission.connected()
 		publishHubAPI(cfg)
 		if cfg.OnConnected != nil {
 			cfg.OnConnected()
@@ -234,9 +266,21 @@ func Run(ctx context.Context, cfg Config) error {
 		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("[cloud] session ended: %v", err)
 		}
-
 		if ctx.Err() != nil {
+			setJoinStatus(JoinStatus{Phase: JoinConnecting})
 			return ctx.Err()
+		}
+		// A refusal keeps its status until the next dial, which waits long
+		// enough for an owner to make room.
+		if admission.wasRefused() {
+			if !sleep(ctx, admissionRetryInterval) {
+				return ctx.Err()
+			}
+			backoff = 1 * time.Second
+			continue
+		}
+		if !admission.stillPending() {
+			setJoinStatus(JoinStatus{Phase: JoinConnecting})
 		}
 
 		// Only reset backoff if the session stayed up long enough to count

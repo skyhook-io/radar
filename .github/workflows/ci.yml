@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 # A new push to a PR cancels its running checks. Other runs get a unique group:
 # a shared one would queue main pushes and drop the pending ones.
 concurrency:
@@ -64,6 +67,7 @@ jobs:
               - 'pkg/**'
               - '**/testdata/**'
               - 'deploy/helm/**'
+              - 'scripts/release.sh'
               - 'scripts/gpu-ecosystem-demo/**'
               - 'README.md'
               - 'docs/mcp.md'
@@ -121,6 +125,8 @@ jobs:
         working-directory: pkg
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -137,7 +143,12 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # client-go panics with a diff when a test changes an object held in an
+      # informer cache. Cached objects are shared (cached Pods also share
+      # values with each other), so code must copy before modifying one.
       - name: Run tests
+        env:
+          KUBE_CACHE_MUTATION_DETECTOR: "true"
         run: go test -ldflags=-w ./...
 
       - name: Evaluate workload PromQL in Prometheus
@@ -173,6 +184,8 @@ jobs:
           - 5432:5432
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -197,6 +210,7 @@ jobs:
           # it, losing the service or the env block above would leave the whole
           # PostgreSQL backend untested while this job still reported green.
           RADAR_REQUIRE_POSTGRES_TESTS: "1"
+          KUBE_CACHE_MUTATION_DETECTOR: "true"
         run: |
           pkgs=$(go list ./...)
           go test -ldflags=-w $(grep -vx 'github.com/skyhook-io/radar/internal/server' <<<"$pkgs")
@@ -222,6 +236,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -260,6 +276,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check image and release tag rules
+        run: |
+          bash .github/scripts/test-image-tags.sh
+          bash .github/scripts/test-release-tags.sh
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -274,14 +297,16 @@ jobs:
         run: go mod download
 
       - name: Run tests
+        env:
+          KUBE_CACHE_MUTATION_DETECTOR: "true"
         run: go test -ldflags=-w ./internal/server
-
-  # TestNoEffortNotesReferencedFromSource scans the whole repo (.ts, .md, .sh,
-  # .yaml, ...), not only Go code. When Backend is skipped, run it alone.
 
       - name: Save Go build cache
         if: env.GO_CACHE_SAVE == 'true'
         uses: ./.github/actions/go-cache-save
+
+  # Repo-wide hygiene checks (effort-note paths across all file types, plus
+  # .github/workflows/* invariants). When Backend is skipped, run them alone.
   repo-hygiene:
     name: Repo hygiene
     needs: changes
@@ -289,6 +314,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -299,13 +326,15 @@ jobs:
       - name: Restore Go caches
         uses: ./.github/actions/go-cache-restore
 
-      - name: Check for effort-note paths
-        run: go test -ldflags=-w ./internal/server -run '^TestNoEffortNotesReferencedFromSource$'
+      - name: Check repo hygiene
+        run: go test -ldflags=-w ./internal/server -run '^(TestNoEffortNotesReferencedFromSource|TestWorkflowHygiene)$'
 
       - name: Save Go build cache
         if: env.GO_CACHE_SAVE == 'true'
         uses: ./.github/actions/go-cache-save
 
+  # Tests and the checks below run as two jobs so they finish in parallel:
+  # the unit tests alone take as long as everything else here combined.
   frontend:
     name: Frontend
     needs: changes
@@ -313,6 +342,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test
+        run: npm run test
+        working-directory: web
+
+      - name: Test metrics evidence capture
+        run: node --test scripts/workload-metrics-demo/capture.test.mjs
+
+  frontend-checks:
+    name: Frontend (types, lint, build)
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -327,13 +385,6 @@ jobs:
       - name: Type check
         run: npm run tsc
         working-directory: web
-
-      - name: Test
-        run: npm run test
-        working-directory: web
-
-      - name: Test metrics evidence capture
-        run: node --test scripts/workload-metrics-demo/capture.test.mjs
 
       - name: Lint
         run: npm run lint
@@ -355,6 +406,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27'
@@ -393,6 +446,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -420,6 +475,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Helm
         uses: azure/setup-helm@v5
@@ -471,12 +528,14 @@ jobs:
       - name: Render Argo CD integration with existingSecret
         run: |
           helm template radar deploy/helm/radar \
+            --set argocd.url=https://argocd.example.com \
             --set argocd.existingSecret=my-argo-token > /dev/null
 
       - name: Reject Argo CD token and existingSecret together
         run: |
           if helm template radar deploy/helm/radar \
             --set argocd.token=argo_deadbeef \
+            --set argocd.url=https://argocd.example.com \
             --set argocd.existingSecret=my-argo-token 2>/dev/null; then
             echo "ERROR: helm template should have failed with both token and existingSecret set"
             exit 1
@@ -503,7 +562,7 @@ jobs:
         run: ./scripts/test-chart.sh
 
       - name: Intall helmfile
-        uses: helmfile/helmfile-action@v2.4.9
+        uses: helmfile/helmfile-action@v2.5.0
         with:
           # Auto-init bypasses helm-version and keeps the earlier Helm 4 binary.
           helmfile-auto-init: 'false'

@@ -9,6 +9,7 @@ import { CostView } from '../cost/CostView'
 import { CapacityView } from '../capacity/CapacityView'
 import { AuditView } from '../audit/AuditView'
 import { TrafficView } from '../traffic/TrafficView'
+import { GPUView } from '../gpus/GPUView'
 
 vi.mock('../rightsizing/RightsizingScanView', () => ({
   RightsizingScanView: () => <div data-testid="rightsizing-scan-view">RightsizingScanView</div>,
@@ -104,4 +105,25 @@ describe('disabled feature routes render Not available without fetching', () => 
     expect(container.textContent).not.toContain('for your role')
     expect(fetchSpy).not.toHaveBeenCalled()
   })
+
+  it.each(['/gpus', '/gpus/devices', '/gpus/workloads'])(
+    'renders Not available on %s without fetching when gpus is disabled',
+    async (path) => {
+      await renderRoute(
+        path,
+        ['gpus'],
+        <GPUView
+          namespaces={[]}
+          selectedResource={null}
+          onOpenResource={vi.fn()}
+          onCloseResource={vi.fn()}
+          onClearNamespaces={vi.fn()}
+        />,
+      )
+      expect(container.textContent).toContain('Not available')
+      expect(container.textContent).toContain("GPUs isn't available.")
+      expect(container.textContent).not.toContain('for your role')
+      expect(fetchSpy).not.toHaveBeenCalled()
+    },
+  )
 })

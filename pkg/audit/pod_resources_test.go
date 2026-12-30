@@ -51,13 +51,17 @@ func TestResourceDefaultsVersionAndGateAgreement(t *testing.T) {
 		Resources:  &corev1.ResourceRequirements{Requests: resourceBudgets("500m", "")},
 		Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{Requests: resourceBudgets("", "128Mi")}}, {Name: "sidecar"}},
 	}
-	for _, version := range []string{"v1.32.0", "1.33", "v1.34.1-gke.100", "v1.36.1-eks-a1", "1.37", "v1.37.1", "", "not-a-version", "2.0"} {
+	for _, version := range []string{"v1.32.0", "1.33", "v1.34.1-gke.100", "v1.36.1-eks-a1", "1.37", "v1.37.1", "1.38", "v1.38.0-gke.100", "v1.39.0", "", "not-a-version", "2.0"} {
 		t.Run(version, func(t *testing.T) {
 			result := RunChecks(resourceTemplateInput(spec, version))
 			unknown := version == "1.37" || version == "v1.37.1" || version == "" || version == "not-a-version" || version == "2.0"
-			if unknown {
+			locked138Plus := version == "1.38" || version == "v1.38.0-gke.100" || version == "v1.39.0"
+			switch {
+			case unknown:
 				assertResourceCheck(t, result, "memoryRequestMissing", 0, 0)
-			} else {
+			case locked138Plus:
+				assertResourceCheck(t, result, "memoryRequestMissing", 1, 1)
+			default:
 				assertResourceCheck(t, result, "memoryRequestMissing", 1, 0)
 			}
 			if slices.Contains(result.MissingInputs, "pod-resource-defaulting") != unknown {
@@ -138,6 +142,43 @@ func TestResourceDefaultsZeroLimitsCanDeriveSharedLimits(t *testing.T) {
 	for _, id := range []string{"cpuLimitMissing", "memoryLimitMissing"} {
 		assertResourceCheck(t, RunChecks(resourceTemplateInput(spec, "1.35")), id, 1, 0)
 		assertResourceCheck(t, RunChecks(resourceTemplateInput(spec, "1.37")), id, 0, 0)
+		// Kubernetes 1.38+ treats explicit 0 container limits as unset for pod-level limit defaulting.
+		assertResourceCheck(t, RunChecks(resourceTemplateInput(spec, "1.38")), id, 1, 0)
+		// A 1.38 binary emulating 1.37 still filters zero limits unconditionally, so both admission modes agree the limit is missing.
+		emulated := resourceTemplateInput(spec, "1.37")
+		emulated.BinaryVersion = "1.38"
+		assertResourceCheck(t, RunChecks(emulated), id, 1, 0)
+	}
+	zeroCandidates := podResourceCandidates(spec, false, "1.38", "", nil)
+	if len(zeroCandidates) != 1 || len(zeroCandidates[0].Resources.Limits) != 0 {
+		t.Fatalf("1.38 explicit zero limits derived shared limits: %+v", zeroCandidates)
+	}
+	// Non-zero container limits still derive pod-level limits in 1.38+.
+	nonZero := corev1.PodSpec{Resources: &corev1.ResourceRequirements{Requests: resourceBudgets("100m", "64Mi")}, Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{Limits: resourceBudgets("200m", "128Mi")}}}}
+	nonZeroCandidates := podResourceCandidates(nonZero, false, "1.38", "", nil)
+	if len(nonZeroCandidates) != 1 {
+		t.Fatalf("1.38 non-zero candidates = %d, want 1", len(nonZeroCandidates))
+	}
+	derivedLimits := nonZeroCandidates[0].Resources.Limits
+	if got := derivedLimits[corev1.ResourceCPU]; got.Cmp(resource.MustParse("200m")) != 0 {
+		t.Fatalf("derived pod CPU limit = %v, want 200m", got.String())
+	}
+	if got := derivedLimits[corev1.ResourceMemory]; got.Cmp(resource.MustParse("128Mi")) != 0 {
+		t.Fatalf("derived pod memory limit = %v, want 128Mi", got.String())
+	}
+}
+
+func TestResourceDefaultsIgnoreUnsupportedPodResources(t *testing.T) {
+	// Non-compute pod limits (such as pids or swap) must not activate compute pod-level defaulting.
+	for _, resourceName := range []corev1.ResourceName{"pids", "swap"} {
+		t.Run(string(resourceName), func(t *testing.T) {
+			spec := corev1.PodSpec{
+				Resources:  &corev1.ResourceRequirements{Limits: corev1.ResourceList{resourceName: resource.MustParse("100")}},
+				Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{Requests: resourceBudgets("100m", "64Mi")}}, {Name: "sidecar"}},
+			}
+			assertResourceCheck(t, RunChecks(resourceTemplateInput(spec, "1.38")), "cpuRequestMissing", 1, 0)
+			assertResourceCheck(t, RunChecks(resourceTemplateInput(spec, "1.38")), "memoryRequestMissing", 1, 0)
+		})
 	}
 }
 
@@ -163,7 +204,7 @@ func TestResourceDefaultsHugepageActivation(t *testing.T) {
 	assertResourceCheck(t, RunChecks(resourceTemplateInput(spec, "1.35")), "memoryRequestMissing", 1, 1)
 	spec.Resources.Requests[corev1.ResourceName("hugepages-2Mi")] = resource.MustParse("2Mi")
 	for _, version := range []string{"1.33", "1.34"} {
-		candidate := podResourceCandidates(spec, false, version, nil)[0]
+		candidate := podResourceCandidates(spec, false, version, "", nil)[0]
 		_, present := candidate.Resources.Limits[corev1.ResourceName("hugepages-2Mi")]
 		if present != (version == "1.33") {
 			t.Errorf("%s: unexpected hugepage limit defaulting with explicit request", version)
@@ -183,13 +224,18 @@ func TestResourceDefaultsAfterMetadataWebhookPatch(t *testing.T) {
 		}
 	}
 	assertResourceCheck(t, RunChecks(resourceTemplateInput(spec, "1.32", lr)), "memoryRequestMissing", 1, 0)
+	result138 := RunChecks(resourceTemplateInput(spec, "1.38", lr))
+	assertResourceCheck(t, result138, "memoryRequestMissing", 1, 1)
+	if slices.Contains(result138.MissingInputs, "pod-resource-defaulting") {
+		t.Errorf("1.38: unexpected uncertain admission result: %v", result138.MissingInputs)
+	}
 }
 
 func TestResourceDefaultCandidatesDoNotMutateInputs(t *testing.T) {
 	spec := corev1.PodSpec{Resources: &corev1.ResourceRequirements{Limits: resourceBudgets("1", "512Mi")}, Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{Limits: resourceBudgets("100m", "64Mi")}}}, InitContainers: []corev1.Container{{Name: "setup", Resources: corev1.ResourceRequirements{Limits: resourceBudgets("200m", "128Mi")}}}}
 	lr := &corev1.LimitRange{Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{Type: corev1.LimitTypeContainer, Default: resourceBudgets("500m", "256Mi")}}}}
 	before, lrBefore := spec.DeepCopy(), lr.DeepCopy()
-	for _, candidate := range podResourceCandidates(spec, false, "1.37", []*corev1.LimitRange{lr}) {
+	for _, candidate := range podResourceCandidates(spec, false, "1.37", "", []*corev1.LimitRange{lr}) {
 		candidate.Resources.Requests[corev1.ResourceCPU] = resource.MustParse("99")
 	}
 	if !reflect.DeepEqual(spec, *before) || !reflect.DeepEqual(lr, lrBefore) {

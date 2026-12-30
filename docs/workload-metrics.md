@@ -770,6 +770,51 @@ described in [Historical Pods and existing resource queries](#historical-pods-an
 See [what each chart needs](#what-each-chart-needs) before
 treating backend compatibility as automatic chart availability.
 
+## HTTP responses before and after a fix
+
+`GET /api/prometheus/workload/Deployment/{namespace}/{name}/http-recovery?fixedAt=<RFC3339>`
+reads `http_requests_total` by HTTP status from a single Prometheus scrape job on
+the Deployment's pods. This read uses the same Deployment and pod permissions
+as workload metrics. The job name in the response identifies the observer.
+Application, probe, and in-cluster traffic can all contribute. An ingress or
+external endpoint has a different observation point.
+
+The baseline covers the five minutes ending at `fixedAt` (within the past 24
+hours). The second window covers the latest five full minutes after the fix,
+with 30 seconds for scrapes to arrive. An early check returns `pending` and the
+earliest `availableAt`. Running the query again later keeps the same baseline
+and measures a fresh window.
+
+An available response includes the Deployment UID, both observation intervals,
+and estimated requests and 5xx responses from Prometheus counter increases.
+Both intervals require verified cluster scope, historical controller ownership,
+a single consistent scrape source, and controller ownership and counter samples in each
+minute for each pod throughout that window. The two windows may contain different stable
+pod sets after a rollout. If a window includes active pod churn, evidence is withheld.
+A later recheck can move past a changing post window. Churn inside the original baseline
+continues to limit every comparison for that fix time. A new pod can omit a
+5xx counter until its first error. Replacement pods must expose the same
+error-counter dimensions, including any route or method labels. If a previously
+failing counter disappears,
+the response includes the observed request totals and leaves the post-fix
+error count unknown. Missing series, gaps, or a different observer return
+`unavailable` with a reason. This read reports counts. The consumer decides
+whether the measured change meets its recovery criterion.
+
+## LLM serving metrics (vLLM & SGLang)
+
+`GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}?range=<window>` surfaces curated inference telemetry on the workload **Metrics** tab whenever a connected Prometheus-compatible store scrapes vLLM (`vllm:*` or `kserve_vllm:*` with standard `namespace`/`pod` labels) or SGLang (`sglang:*`) metrics for that workload's current Pods.
+
+- **Supported kinds & RBAC:** Accepts `Pod`, `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`, `Job`, and `CronJob` (`Node` returns `400`). Requires `get` on the workload kind and `list pods` in its namespace (`get pods` for a `Pod`); denied callers receive `403` with `status: "access_denied"` and omitted `pods`.
+- **Supported ranges:** `10m`, `30m`, `1h`, `3h`, `6h`, `12h`, `24h`, `48h`, `7d`, and `14d` (unrecognized values normalize to `1h`). Queries match the workload's current Pod names in its namespace (capped at 100 Pods; `pods` vs `podsTotal` records any cap) and resolve multi-cluster scope via `ResolveChartScope` before querying (withholding with `status: "scope_unprovable"` when cluster identity cannot be proven). Presence probes split into batches under 16 KiB and reject partial/warning responses.
+- **Curated panels:**
+  - **Cache occupancy (`cacheOccupancy`):** Plots both `max` (hottest Pod) and `avg` across Pods so one saturated replica is never masked by idle peers. For vLLM, unions v1 `kv_cache_usage_perc` with v0 `gpu_cache_usage_perc` and dedupes duplicate scrapes per `(namespace, pod, engine)`. For SGLang, reads `sglang:token_usage` deduped per `(namespace, pod, dp_rank)` and labels it **Token cache occupancy**.
+  - **Waiting queue (`waitingQueue`):** Sums `vllm:num_requests_waiting` (deduped per `engine`) or `sglang:num_queue_reqs` (deduped per `dp_rank` to avoid tensor-parallel overcounting).
+  - **Time to first token (`ttft`):** Computes `p50` and `p95` in seconds using `WorkloadRateWindow(step)` over `time_to_first_token_seconds_bucket`, preserving SGLang's `is_streaming`, `engine_type`, and `priority` dimensions during scrape deduplication and gating on a positive `+Inf` bucket rate. Emits `state: "no_traffic"` only when the `+Inf` rate explicitly returns finite zeros across the window; scrape gaps emit `state: "unavailable"`. Null samples represent gaps, never measured zeros.
+- **Zero noise on non-LLM workloads:** Workloads with no matching series return `status: "no_serving_series"` after the presence probe without running range queries, and the UI stays hidden.
+
+For hardware GPU compute/VRAM utilization now and [over time](gpu-telemetry.md#charts-over-time), 24h compute-quiet efficiency advisories, and the cluster-wide accelerator ledger, see [GPUs & AI Infrastructure](gpus.md) and [GPU telemetry (DCGM)](gpu-telemetry.md).
+
 ## Reproduce the validation
 
 The [workload metrics demo](../scripts/workload-metrics-demo/README.md) documents

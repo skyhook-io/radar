@@ -15,9 +15,9 @@ type DeprecationEntry struct {
 }
 
 // DeprecationCatalogReviewedThrough is the latest Kubernetes release reviewed for deprecated and removed API entries.
-const DeprecationCatalogReviewedThrough = "1.37"
+const DeprecationCatalogReviewedThrough = "1.38"
 
-// DeprecationTable contains known deprecated K8s APIs from 1.16 through 1.37.
+// DeprecationTable contains known deprecated K8s APIs from 1.16 through 1.38.
 // Sources: https://kubernetes.io/docs/reference/using-api/deprecation-guide/
 var DeprecationTable = []DeprecationEntry{
 	// ── Removed in 1.22 ───────────────────────────────────────────────

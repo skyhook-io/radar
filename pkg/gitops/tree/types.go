@@ -59,6 +59,10 @@ type Node struct {
 	// Dependency marks a node reached only through a Flux source, chart or
 	// dependsOn declaration: the root consumes it but doesn't manage it.
 	Dependency bool `json:"dependency,omitempty"`
+	// OwnStatus marks Health read from the nested GitOps object's own CR
+	// because its parent recorded none. The argocd-server overlay keeps it
+	// when the API has no verdict for the node either.
+	OwnStatus bool `json:"-"`
 }
 
 // HealthSource identifies who assessed a node's Health.

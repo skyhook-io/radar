@@ -10,7 +10,8 @@ import {
   type GitOpsWriteAssessment,
   type GitOpsWriteGuard,
 } from '../../utils/gitops-write-guard'
-import { gitOpsOwnerFromRef, managerChoices, managerRefLabel, type GitOpsOwnerRef } from '../../utils/gitops-owner'
+import { RemoteManagerView, remoteManagerProfile } from './RemoteManagerView'
+import { sveltosEditHint, gitOpsOwnerFromRef, managerChoices, managerRefLabel, type GitOpsOwnerRef } from '../../utils/gitops-owner'
 import { escapeRegExp } from '../../utils/log-format'
 
 export { canConfirmGitOpsWrite }
@@ -110,7 +111,7 @@ export function GitOpsWriteWarning({
     return (
       <div
         className={clsx(
-          'flex items-center gap-2 rounded-lg border border-theme-border bg-theme-base px-3 py-2 text-xs text-theme-text-secondary',
+          'flex items-center gap-2 rounded-lg border border-theme-border bg-theme-well px-3 py-2 text-xs text-theme-text-secondary',
           className,
         )}
       >
@@ -123,11 +124,25 @@ export function GitOpsWriteWarning({
 
   const headline = gitOpsWriteHeadline(guard)
   const links = managerLinks(guard, onOpenManager)
+  const reasons = reasonLines(guard.perWrite, guard.level === 'info' ? ['info'] : ['will-revert', 'may-revert'])
   const { lines, unmentioned } = linkManagers(
-    reasonLines(guard.perWrite, guard.level === 'info' ? ['info'] : ['will-revert', 'may-revert']),
+    reasons,
     links,
     (owner) => onOpenManager?.(owner),
   )
+  const profile = remoteManagerProfile(guard.manager)
+  if (profile) {
+    const hint = sveltosEditHint(profile)
+    reasons.forEach((reason, i) => {
+      const start = reason.indexOf(hint)
+      if (start < 0) return
+      lines[i] = <Fragment key={i}>
+        {reason.slice(0, start)}
+        <RemoteManagerView profile={profile.manager} warning>{hint}</RemoteManagerView>
+        {reason.slice(start + hint.length)}
+      </Fragment>
+    })
+  }
   // Several managers link where the reason names them; one it doesn't name
   // still gets a link of its own.
   const ownerLink = links.length ? (
@@ -161,7 +176,7 @@ export function GitOpsWriteWarning({
     return (
       <div
         className={clsx(
-          'flex items-start gap-2 rounded-lg border border-theme-border bg-theme-base px-3 py-2 text-xs text-theme-text-secondary',
+          'flex items-start gap-2 rounded-lg border border-theme-border bg-theme-well px-3 py-2 text-xs text-theme-text-secondary',
           className,
         )}
       >

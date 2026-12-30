@@ -193,7 +193,8 @@ func testInvestigationHandlerAnnotates(t *testing.T, protocolVersion string) {
 	const payload = `{"kind":"Pod","status":"Running"}`
 	scope := strings.Repeat("a", 26)
 	refs := investigationrefs.NewRegistry()
-	lease, err := refs.Begin(scope)
+	calls := make(map[string]investigationrefs.Call)
+	lease, err := refs.BeginWithCalls(scope, calls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +239,7 @@ func testInvestigationHandlerAnnotates(t *testing.T, protocolVersion string) {
 		if got := session.InitializeResult().ProtocolVersion; got != protocolVersion {
 			t.Fatalf("%s negotiated %q, want %q", endpoint, got, protocolVersion)
 		}
-		result, err := session.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "fixture_read"})
+		result, err := session.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "fixture_read", Arguments: map[string]string{"namespace": "shop"}})
 		if err != nil {
 			t.Fatalf("CallTool %s: %v", endpoint, err)
 		}
@@ -283,6 +284,9 @@ func testInvestigationHandlerAnnotates(t *testing.T, protocolVersion string) {
 	}
 	if issuedPayload := lease.Close()[ref]; issuedPayload != payload {
 		t.Fatalf("issued payload = %q, want %q", issuedPayload, payload)
+	}
+	if call := calls[ref]; len(calls) != 1 || call.Name != "fixture_read" || call.Arguments != `{"namespace":"shop"}` || call.IsError {
+		t.Fatalf("missing private request for issued result: %+v", calls)
 	}
 }
 

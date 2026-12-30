@@ -26,6 +26,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 	k8sexec "k8s.io/client-go/util/exec"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 )
 
@@ -98,6 +99,25 @@ func fakeExec(calls *[]execCall, stdout, stderr string, err error) execStreams {
 	}
 }
 
+func TestExecPodNodeDebugCloudOwner(t *testing.T) {
+	t.Setenv("RADAR_CLOUD_MODE", "true")
+	pod := runningPod("radar-node-debug-worker-1800000000", true, "debug")
+	pod.Namespace = "default"
+	client := fake.NewClientset(pod)
+	for _, role := range []string{"member", "owner"} {
+		ctx := auth.ContextWithUser(t.Context(), &auth.User{Username: "tester", Groups: []string{"radar:" + role}})
+		var calls []execCall
+		_, _, err := execPod(ctx, client, nil, fakeExec(&calls, "", "", nil), execPodInput{Namespace: pod.Namespace, Name: pod.Name, Command: []string{"true"}})
+		if role == "member" {
+			if err == nil || !strings.Contains(err.Error(), "Radar Cloud owners") || len(calls) != 0 {
+				t.Fatalf("member: calls=%d err=%v", len(calls), err)
+			}
+		} else if err != nil || len(calls) != 1 {
+			t.Fatalf("owner: calls=%d err=%v", len(calls), err)
+		}
+	}
+}
+
 func TestExecPodReturnsOutputAndExitCode(t *testing.T) {
 	pod := runningPod("web-1", true, "istio-proxy", "app")
 	pod.Annotations = map[string]string{"kubectl.kubernetes.io/default-container": "app"}
@@ -132,13 +152,13 @@ func TestExecPodReturnsOutputAndExitCode(t *testing.T) {
 func TestExecPodCapsOutput(t *testing.T) {
 	client := fake.NewClientset(runningPod("web-1", true, "app"))
 	var calls []execCall
-	big := strings.Repeat("x", execOutputCap+100)
+	big := strings.Repeat("xxxxxxx\n", execOutputCap/8+100)
 	res, _, err := execPod(t.Context(), client, nil, fakeExec(&calls, big, "", nil), execPodInput{Namespace: "shop", Name: "web-1", Command: []string{"cat", "/big"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := decodeToolResult(t, res)
-	if len(got["stdout"].(string)) != execOutputCap || got["stdoutTruncated"] == nil {
+	if n := len(got["stdout"].(string)); n > execOutputCap || n < execOutputCap-16 || got["stdoutTruncated"] == nil {
 		t.Fatalf("stdout not capped: len=%d truncated=%v", len(got["stdout"].(string)), got["stdoutTruncated"])
 	}
 	if _, present := got["stderrTruncated"]; present {

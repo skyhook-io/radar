@@ -19,6 +19,7 @@ import {
   ChevronDown,
   Clock3,
   Coins,
+  Cpu,
   ExternalLink,
   GitCommit,
   History,
@@ -96,6 +97,8 @@ import {
   compareVersions,
   appSourceLabel,
   overlayProvenance,
+  summarizeAppAccelerators,
+  formatAppAcceleratorLabel,
 } from "../../utils/applications";
 import { PaneLoader } from "../ui/PaneLoader";
 import { formatRelativeAgeTime, midTruncate } from "../../utils/format";
@@ -183,6 +186,9 @@ export type ApplicationView = "overview" | "deploys" | "topology" | "history";
 
 /** A built-in view, or the id of one of the host's `extraViews`. */
 export type ApplicationDetailView = ApplicationView | (string & {});
+// Hosts with extraViews pass this callback. Consumers that compile this source
+// without strictNullChecks can't narrow the props union to it, hence the casts.
+type SelectDetailView = (view: ApplicationDetailView, options?: { replace?: boolean }) => void;
 
 /** A host-supplied app tab. Extra tabs follow the built-ins and Cost by default, before `viewOrder` is applied. */
 export interface ApplicationExtraView {
@@ -606,7 +612,7 @@ export function ApplicationDetail({
   const setView = useCallback(
     (view: ApplicationDetailView) => {
       setInternalCostSelected(false);
-      if (extraViews && onSelectView) onSelectView(view);
+      if (extraViews && onSelectView) (onSelectView as SelectDetailView)(view);
       else if (onSelectView && isBuiltInApplicationView(view)) onSelectView(view);
       else if (!onSelectView) {
         if (waitingForWorkload) onSelectWorkload?.(null);
@@ -639,6 +645,11 @@ export function ApplicationDetail({
     ? workloads.find((w) => workloadKey(w) === rawSelected)
     : undefined;
   const singleWorkloadScope = workloads.length === 1 && !!selectedWorkload;
+  const appAccelerators = useMemo(
+    () => (singleWorkloadScope ? [] : summarizeAppAccelerators(workloads)),
+    [singleWorkloadScope, workloads],
+  );
+  const allAppAcceleratorsGpu = appAccelerators.length > 0 && appAccelerators.every((a) => a.isGpu);
   const envTokens = useMemo(
     () => new Set((identityInstances ?? []).filter((i) => !i.aggregate).map((i) => i.env)),
     [identityInstances],
@@ -685,7 +696,7 @@ export function ApplicationDetail({
       return;
     }
     if (selectedWorkload || costSelected || !resolvedView || resolvedView === requestedView) return;
-    if (extraViews && onSelectView) onSelectView(resolvedView, { replace: true });
+    if (extraViews && onSelectView) (onSelectView as SelectDetailView)(resolvedView, { replace: true });
     else if (onSelectView && isBuiltInApplicationView(resolvedView)) onSelectView(resolvedView, { replace: true });
     else if (!onSelectView) setInternalView(resolvedView);
   }, [costSelected, extraViews, hostKeyIsStale, onSelectView, onSelectWorkload, requestedView, resolvedView, selectedWorkload, selectedWorkloadKey, unavailable, selectionLoading]);
@@ -987,6 +998,33 @@ export function ApplicationDetail({
         {viewedCode && viewedCode.status !== "loading" && viewedCode.commits.length > 0 && (
           <ContextFact label="Code">
             <AppCodeFact env={viewedCode} />
+          </ContextFact>
+        )}
+        {unavailable == null && appAccelerators.length > 0 && (
+          <ContextFact label={allAppAcceleratorsGpu ? "GPUs" : "Accelerators"}>
+            <Tooltip
+              content={
+                <div className="space-y-1 text-left">
+                  <div className="font-medium">Kubernetes accelerator requests (not live utilization)</div>
+                  {appAccelerators.map((a) => (
+                    <div key={a.resourceKey} className="font-mono text-[11px]">
+                      {a.resourceKey}: {formatAppAcceleratorLabel(a)}
+                    </div>
+                  ))}
+                  {appAccelerators.some((a) => a.lowerBound) && (
+                    <div className="text-[11px] opacity-80">
+                      ≥ indicates lower bound: some workloads&apos; Pods could not be read.
+                    </div>
+                  )}
+                </div>
+              }
+              delay={150}
+            >
+              <span className="inline-flex items-center gap-1.5 text-theme-text-primary">
+                <Cpu className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary" aria-hidden />
+                <span>{appAccelerators.map((a) => formatAppAcceleratorLabel(a)).join(" · ")}</span>
+              </span>
+            </Tooltip>
           </ContextFact>
         )}
       </div>
@@ -1407,7 +1445,10 @@ function ApplicationOverview({
   ready: number;
   desired: number;
   versions: string[];
-  onSelectWorkload: (workload: AppWorkload) => void;
+  onSelectWorkload: (
+    workload: AppWorkload,
+    options?: AppWorkloadSelectionOptions,
+  ) => void;
   onNavigateToResource?: (resource: {
     kind: string;
     namespace: string;
@@ -2326,6 +2367,16 @@ function ApplicationLatestChangeFact({
   );
 }
 
+const WORKLOAD_METRICS_KINDS = new Set([
+  "Deployment",
+  "StatefulSet",
+  "DaemonSet",
+  "ReplicaSet",
+  "Job",
+  "CronJob",
+  "Pod",
+]);
+
 function WorkloadsMatrix({
   workloads,
   code,
@@ -2333,7 +2384,10 @@ function WorkloadsMatrix({
 }: {
   workloads: AppWorkload[];
   code?: AppCodeEnv;
-  onSelectWorkload: (workload: AppWorkload) => void;
+  onSelectWorkload: (
+    workload: AppWorkload,
+    options?: AppWorkloadSelectionOptions,
+  ) => void;
 }) {
   const showCode = !!code && code.commits.length > 0;
   const rowCode = (w: AppWorkload) =>
@@ -2383,6 +2437,49 @@ function WorkloadsMatrix({
                   >
                     {w.name}
                   </button>
+                  {w.accelerators && w.accelerators.length > 0 && (
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                      {w.accelerators.map((acc) => {
+                        const label = formatAppAcceleratorLabel(acc);
+                        const hasMetricsTab = WORKLOAD_METRICS_KINDS.has(w.kind);
+                        return (
+                          <Tooltip
+                            key={acc.resourceKey}
+                            content={
+                              <div className="space-y-0.5 text-left">
+                                <div className="font-mono text-[11px]">{acc.resourceKey}</div>
+                                <div className="text-[11px] opacity-80">
+                                  {acc.requested !== undefined
+                                    ? "Sum across current non-terminal Pods (Kubernetes requests, not live utilization)"
+                                    : "Declared in current workload template (live Pod requests not observed)"}
+                                </div>
+                                {acc.requested !== undefined && acc.templatePerPod !== undefined && (
+                                  <div className="text-[11px] opacity-80">
+                                    Current template: {acc.templatePerPod.toLocaleString()}/pod
+                                  </div>
+                                )}
+                                <div className="text-[11px] opacity-70">
+                                  {hasMetricsTab ? "Click to open workload metrics" : "Click to open workload"}
+                                </div>
+                              </div>
+                            }
+                            delay={150}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectWorkload(w, hasMetricsTab ? { tab: "metrics" } : undefined)
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary transition-colors hover:border-theme-border-light hover:text-theme-text-primary"
+                            >
+                              <Cpu className="h-3 w-3 shrink-0 text-theme-text-tertiary" aria-hidden />
+                              <span>{label}</span>
+                            </button>
+                          </Tooltip>
+                        );
+                      })}
+                    </div>
+                  )}
                   {revisions && <div>{revisions(w)}</div>}
                   {reason && (
                     <div className="truncate text-xs text-theme-text-tertiary">
@@ -2446,9 +2543,12 @@ function workloadRuntimeStatus(workload: AppWorkload): {
     return { label: "Running", health: "neutral" };
   if (batch.latestRunPhase === "Failed" || batch.latestRunPhase === "Error")
     return { label: "Failed", health: "unhealthy" };
+  if (batch.latestRunPhase === "Scheduling blocked")
+    return { label: "Scheduling blocked", health: "degraded" };
+  if (batch.suspended)
+    return { label: workload.kind === "ScaledJob" ? "Paused" : "Suspended", health: "neutral" };
   if (batch.latestRunPhase === "Succeeded")
     return { label: "Succeeded", health: "healthy" };
-  if (batch.suspended) return { label: "Suspended", health: "neutral" };
   return { label: "Idle", health: "neutral" };
 }
 
@@ -2672,7 +2772,7 @@ function ApplicationHistoryView({
                         event.target.value as ApplicationHistoryRange,
                       )
                     }
-                    className="h-8 rounded-md border border-theme-border bg-theme-base px-2 text-xs text-theme-text-primary"
+                    className="h-8 rounded-md border border-theme-border bg-theme-well px-2 text-xs text-theme-text-primary"
                   >
                     {rangeOptions.map((option) => (
                       <option key={option.value} value={option.value}>
@@ -2811,7 +2911,7 @@ function ApplicationHistoryView({
               <div>
                 {mode === "retained"
                   ? "Event history may be incomplete: the retained window exceeded its size limit, so the oldest activity is not loaded."
-                  : "Event history may be incomplete: the event store's ring is full, so the oldest activity is not loaded."}
+                  : "Event history may be incomplete: the recent-event buffer reached its limit, so the oldest activity is not shown."}
               </div>
             )}
           </div>
@@ -3298,7 +3398,7 @@ function ApplicationScopeSelector({
     return selectedWorkload ? (
       <StaticWorkloadScope workload={selectedWorkload} />
     ) : (
-      <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-base px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
+      <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-well px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
         <Boxes
           className="h-4 w-4 shrink-0 text-theme-text-secondary"
           aria-hidden
@@ -3348,7 +3448,7 @@ function ApplicationScopeSelector({
           role="listbox"
           inert={!open}
           className={clsx(
-            "absolute left-0 top-full z-50 mt-1 w-[min(32rem,calc(100vw-2rem))] origin-top-left overflow-hidden rounded-md border border-theme-border bg-theme-surface shadow-theme-md",
+            "absolute left-0 top-full z-50 mt-1 w-[min(32rem,calc(100vw-2rem))] origin-top-left overflow-hidden rounded-md border border-theme-border bg-theme-raised shadow-theme-md",
             TRANSITION_MENU,
             isOpen
               ? "opacity-100 translate-y-0 scale-100"
@@ -3386,7 +3486,7 @@ function ApplicationScopeSelector({
               </span>
             </div>
             {workloads.length > 8 && (
-              <label className="mt-2 flex items-center gap-2 rounded-md bg-theme-base px-2 py-1 ring-1 ring-inset ring-theme-border">
+              <label className="mt-2 flex items-center gap-2 rounded-md bg-theme-well px-2 py-1 ring-1 ring-inset ring-theme-border">
                 <Search
                   className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary"
                   aria-hidden
@@ -3461,7 +3561,7 @@ function TopologyWorkloadLegend({
     : "";
 
   return (
-    <div className="absolute left-4 top-4 z-10 w-[min(18.5rem,calc(100%-2rem))] 2xl:w-[min(22rem,calc(100%-2rem))] overflow-hidden rounded-lg border border-theme-border bg-theme-surface/95 shadow-theme-md backdrop-blur">
+    <div className="absolute left-4 top-4 z-10 w-[min(18.5rem,calc(100%-2rem))] 2xl:w-[min(22rem,calc(100%-2rem))] overflow-hidden rounded-lg border border-theme-border bg-theme-raised/95 shadow-theme-md backdrop-blur">
       <div className="flex items-center justify-between gap-3 border-b border-theme-border bg-theme-base px-3 py-2">
         <span className="text-xs font-semibold text-theme-text-primary">
           Workloads
@@ -3573,7 +3673,7 @@ function DeploymentSourceLogo({ source }: { source: AppSourceRef }) {
 
 function StaticWorkloadScope({ workload }: { workload: AppWorkload }) {
   return (
-    <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-base px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
+    <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-well px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
       <WorkloadKindIcon workload={workload} />
       <span className="min-w-0 truncate font-medium text-theme-text-primary">
         {workload.name}
@@ -3922,7 +4022,7 @@ function EnvSwitcher({
           aria-label="Environments"
           inert={!open}
           className={clsx(
-            "absolute left-0 top-full z-50 mt-1 max-h-80 w-80 origin-top-left overflow-y-auto rounded-md border border-theme-border bg-theme-surface p-1 shadow-theme-md",
+            "absolute left-0 top-full z-50 mt-1 max-h-80 w-80 origin-top-left overflow-y-auto rounded-md border border-theme-border bg-theme-raised p-1 shadow-theme-md",
             TRANSITION_MENU,
             isOpen
               ? "opacity-100 translate-y-0 scale-100"

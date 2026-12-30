@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/redact"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -90,7 +91,7 @@ func nodeOSCounts(nodes []*corev1.Node) (nonNil, linux int) {
 }
 
 func scanContainerRuntimeSupport(input *Input, target *utilversion.Version) Check {
-	check := Check{ID: "container-runtime-support", Category: "Node compatibility", Title: "Container runtime support", Status: CheckPassed, Summary: "All inspected node runtimes are supported by the target version.", Scope: "Kubelet CRI support metric and Node status", AppliesFrom: "1.36", References: append([]Reference(nil), runtimeReferences...)}
+	check := Check{ID: "container-runtime-support", Category: "Node compatibility", Title: "Container runtime support", Status: CheckPassed, Summary: "All inspected node runtimes are supported by the target version.", Scope: "Kubelet CRI support metric and Node status", References: append([]Reference(nil), runtimeReferences...)}
 	if len(input.Nodes) == 0 {
 		check.Status, check.Summary = CheckUnknown, "Nodes were unavailable; Radar could not inspect container runtime versions."
 		return check
@@ -141,9 +142,21 @@ func scanContainerRuntimeSupport(input *Input, target *utilversion.Version) Chec
 			unknown++
 			continue
 		}
-		blocked := target.AtLeast(losing)
-		if blocked {
-			check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: "Container runtime configuration loses support", Level: LevelBlocker, Resource: &ResourceRef{Kind: "Node", Name: node.Name}, Evidence: Evidence{Source: "kubelet metrics", Path: "kubelet_cri_losing_support", Detail: evidence.CRILosingSupportVersion}, AppliesFrom: minorString(losing), Impact: "The kubelet reports that this node's current CRI implementation loses support by the target Kubernetes version.", Remediation: "Upgrade or reconfigure the container runtime to a target-supported CRI implementation, replace the node, and re-run this check.", References: append([]Reference(nil), check.References...)})
+		removal := utilversion.MustParseGeneric("1.39")
+		if losing.GreaterThan(removal) {
+			removal = losing
+		}
+		if target.AtLeast(losing) {
+			// Upstream deferred removal of the CRI RuntimeConfig cgroup-driver
+			// fallback across Kubernetes 1.36, 1.37, and 1.38 (rolling the
+			// kubelet_cri_losing_support forecast forward to 1.39.0). Warn on
+			// verified-deferred targets before 1.39 and block once target reaches
+			// the effective removal threshold.
+			if target.LessThan(removal) {
+				check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: "Container runtime lacks CRI RuntimeConfig support", Level: LevelWarning, Resource: &ResourceRef{Kind: "Node", Name: node.Name}, Evidence: Evidence{Source: "kubelet metrics", Path: "kubelet_cri_losing_support", Detail: evidence.CRILosingSupportVersion}, AppliesFrom: minorString(removal), Impact: fmt.Sprintf("The kubelet reports that this node's CRI implementation lacks RuntimeConfig support (raw forecast %s). Upstream deferred removal of the legacy cgroup-driver fallback through Kubernetes 1.38 (currently targeted for %s), so this upgrade is not blocked yet.", evidence.CRILosingSupportVersion, minorString(removal)), Remediation: fmt.Sprintf("Upgrade or reconfigure the container runtime to a CRI implementation supporting RuntimeConfig before upgrading to Kubernetes %s+, replace the node, and re-run this check.", minorString(removal)), References: append([]Reference(nil), check.References...)})
+				continue
+			}
+			check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: "Container runtime configuration loses support", Level: LevelBlocker, Resource: &ResourceRef{Kind: "Node", Name: node.Name}, Evidence: Evidence{Source: "kubelet metrics", Path: "kubelet_cri_losing_support", Detail: evidence.CRILosingSupportVersion}, AppliesFrom: minorString(removal), Impact: fmt.Sprintf("The kubelet forecasts that this node's CRI implementation loses support by Kubernetes %s (upstream deferred earlier forecasts through 1.38; verify release notes for the target version).", minorString(removal)), Remediation: "Upgrade or reconfigure the container runtime to a target-supported CRI implementation, replace the node, and re-run this check.", References: append([]Reference(nil), check.References...)})
 			continue
 		}
 	}
@@ -154,7 +167,18 @@ func scanContainerRuntimeSupport(input *Input, target *utilversion.Version) Chec
 		}
 	}
 	if len(check.Findings) > 0 {
-		check.Summary = fmt.Sprintf("%d %s reports an unsupported container runtime configuration.", len(check.Findings), plural(len(check.Findings), "node", "nodes"))
+		hasBlocker := false
+		for _, finding := range check.Findings {
+			if finding.Level == LevelBlocker {
+				hasBlocker = true
+				break
+			}
+		}
+		if hasBlocker {
+			check.Summary = fmt.Sprintf("%d %s reports an unsupported container runtime configuration.", len(check.Findings), plural(len(check.Findings), "node", "nodes"))
+		} else {
+			check.Summary = fmt.Sprintf("%d %s relies on the legacy CRI cgroup-driver fallback, which remains available through Kubernetes 1.38.", len(check.Findings), plural(len(check.Findings), "node", "nodes"))
+		}
 	}
 	return check
 }
@@ -350,6 +374,9 @@ func apiServiceConditionDetail(state conditions.State) string {
 	message := strings.Join(strings.Fields(state.Message), " ")
 	if message != "" {
 		const maxRunes = 180
+		if len(message) > maxRunes {
+			message = redact.Text(message) // the cut could leave half a secret
+		}
 		runes := []rune(message)
 		if len(runes) > maxRunes {
 			message = string(runes[:maxRunes-1]) + "…"
@@ -806,6 +833,10 @@ func strictNetworkCandidates(object *unstructured.Unstructured) []networkCandida
 			}
 		}
 	case "EndpointSlice":
+		addressType, _, _ := unstructured.NestedString(object.Object, "addressType")
+		if strings.EqualFold(addressType, "FQDN") {
+			break
+		}
 		endpoints, _, _ := unstructured.NestedSlice(object.Object, "endpoints")
 		for i, raw := range endpoints {
 			endpoint, _ := raw.(map[string]any)

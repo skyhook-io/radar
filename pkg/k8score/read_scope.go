@@ -213,7 +213,7 @@ func (rc *ResourceCache) ReadableObjects(resource string, namespaces []string) (
 	var out []apiruntime.Object
 	for _, read := range reads {
 		for _, item := range read() {
-			if obj, isObj := item.(apiruntime.Object); isObj {
+			if obj, isObj := unwrapCachedObject(item); isObj {
 				out = append(out, obj)
 			}
 		}
@@ -257,6 +257,9 @@ func (rc *ResourceCache) CachedObject(resource, namespace, name string) (apirunt
 	if err != nil || !found {
 		return nil, false
 	}
+	if ce, isCompact := item.(*compactEvent); isCompact {
+		return ce.toCoreEvent(), true
+	}
 	obj, ok := item.(apiruntime.Object)
 	if !ok {
 		return nil, false
@@ -286,6 +289,6 @@ func (rc *ResourceCache) ReadableObject(resource, namespace, name string) (obj a
 	if err != nil || !found {
 		return nil, false, err == nil
 	}
-	obj, isObj := item.(apiruntime.Object)
+	obj, isObj := unwrapCachedObject(item)
 	return obj, isObj, isObj
 }

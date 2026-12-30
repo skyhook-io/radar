@@ -8,14 +8,17 @@ on:
       - "!v*.*.*-*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   whats-new:
     name: Require What's New notes
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash .github/scripts/check-image-tag.sh release "${GITHUB_REF_NAME#v}"
       - run: bash scripts/check-whats-new.sh "$GITHUB_REF_NAME"
 
   build-macos:
@@ -23,15 +26,17 @@ jobs:
     needs: whats-new
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27'
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -67,7 +72,7 @@ jobs:
               token: dummy' > ~/.kube/config
 
       - name: Import Apple certificate
-        uses: Apple-Actions/import-codesign-certs@v7
+        uses: Apple-Actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
         with:
           p12-file-base64: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -89,11 +94,13 @@ jobs:
           plutil -replace LSMinimumSystemVersion -string "13.0" build/bin/radar-desktop.app/Contents/Info.plist
 
       - name: Codesign with Developer ID
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           APP="build/bin/radar-desktop.app"
           codesign --timestamp --options=runtime \
             --entitlements build/darwin/entitlements.plist \
-            --sign "Developer ID Application: KoalaOps, Inc. (${{ secrets.APPLE_TEAM_ID }})" \
+            --sign "Developer ID Application: KoalaOps, Inc. (${APPLE_TEAM_ID})" \
             --force --deep "$APP"
           codesign --verify --verbose "$APP"
 
@@ -106,12 +113,16 @@ jobs:
           cd ../..
 
       - name: Notarize
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           VERSION="${GITHUB_REF_NAME}"
           xcrun notarytool submit "radar-desktop_${VERSION}_darwin_universal.zip" \
-            --apple-id "${{ secrets.APPLE_ID }}" \
-            --team-id "${{ secrets.APPLE_TEAM_ID }}" \
-            --password "${{ secrets.APPLE_APP_PASSWORD }}" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
             --wait
 
       - name: Staple notarization ticket
@@ -133,13 +144,13 @@ jobs:
           shasum -a 256 "radar-desktop_${VERSION}_darwin_universal.zip" >> checksums-darwin.txt
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-macos
           path: |
             radar-desktop_*.zip
             checksums-darwin.txt
-          retention-days: 1
+          retention-days: 3
 
       - name: Build summary
         if: always()
@@ -160,15 +171,17 @@ jobs:
     needs: whats-new
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27'
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -231,13 +244,13 @@ jobs:
           sha256sum "radar-desktop_${VERSION}_windows_amd64.zip" | sed 's/ \*/  /' >> checksums-windows.txt
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-windows
           path: |
             radar-desktop_*.zip
             checksums-windows.txt
-          retention-days: 1
+          retention-days: 3
 
       - name: Build summary
         if: always()
@@ -264,17 +277,17 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27'
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -358,7 +371,7 @@ jobs:
           sha256sum "radar-desktop_${VERSION}_linux_amd64.AppImage" >> checksums-linux.txt
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-linux
           path: |
@@ -367,7 +380,7 @@ jobs:
             radar-desktop_*.rpm
             radar-desktop_*.AppImage
             checksums-linux.txt
-          retention-days: 1
+          retention-days: 3
 
       - name: Build summary
         if: always()
@@ -387,21 +400,23 @@ jobs:
     name: Publish Desktop Assets
     runs-on: ubuntu-latest
     needs: [build-macos, build-windows, build-linux]
+    permissions:
+      contents: write
     steps:
       - name: Download macOS artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-macos
           path: dist
 
       - name: Download Windows artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-windows
           path: dist
 
       - name: Download Linux artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-linux
           path: dist
@@ -432,8 +447,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.ref_name }}"
-          REPO="${{ github.repository }}"
+          TAG="$GITHUB_REF_NAME"
+          REPO="$GITHUB_REPOSITORY"
           echo "Waiting for release ${TAG} to exist..."
           for i in $(seq 1 30); do
             if gh release view "${TAG}" --repo "${REPO}" &>/dev/null; then
@@ -453,7 +468,7 @@ jobs:
           cd dist
           for f in radar-desktop_* checksums-desktop.txt; do
             echo "Uploading $f..."
-            gh release upload "${{ github.ref_name }}" "$f" --repo "${{ github.repository }}" --clobber
+            gh release upload "$GITHUB_REF_NAME" "$f" --repo "$GITHUB_REPOSITORY" --clobber
           done
 
       - name: Publish summary

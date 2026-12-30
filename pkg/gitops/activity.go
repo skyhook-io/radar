@@ -149,7 +149,7 @@ func ActivityOf(obj *unstructured.Unstructured) (Activity, bool) {
 // reported: Argo CD records no time for the request, so a controller that
 // never picks it up would leave it pending forever.
 func ArgoActivity(obj *unstructured.Unstructured) (Activity, bool) {
-	if obj == nil || obj.GetKind() != "Application" || ToolOf(obj) != ToolArgoCD {
+	if obj == nil || obj.GetDeletionTimestamp() != nil || obj.GetKind() != "Application" || ToolOf(obj) != ToolArgoCD {
 		return Activity{}, false
 	}
 	phase, _, _ := unstructured.NestedString(obj.Object, "status", "operationState", "phase")

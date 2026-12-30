@@ -32,7 +32,7 @@ export function NetworkPolicyGroupList({ group }: { group: PolicyGroup }) {
           onChange={(e) => setQuery(e.target.value)}
           placeholder={`Filter ${group.raw.length}…`}
           aria-label={`Filter ${group.title}`}
-          className="w-full max-w-56 rounded border border-theme-border bg-theme-base px-2 py-0.5 text-[11px] text-theme-text-primary placeholder:text-theme-text-tertiary"
+          className="w-full max-w-56 rounded border border-theme-border bg-theme-field px-2 py-0.5 text-[11px] text-theme-text-primary placeholder:text-theme-text-tertiary"
         />
       )}
       {needle && shown.length === 0 ? (

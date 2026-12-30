@@ -4,6 +4,7 @@ templates:
   - clusterrole.yaml
   - selfupgrade-role.yaml
   - selfupgrade-rolebinding.yaml
+  - validate.yaml
 tests:
   - it: leaves self-upgrade on by default
     template: deployment.yaml
@@ -22,13 +23,14 @@ tests:
           content: --disable-self-upgrade
 
   - it: refuses an image that predates --disable-self-upgrade
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       image.tag: "1.22.2"
       disableSelfUpgrade: true
     asserts:
       - failedTemplate:
-          errorPattern: "^disableSelfUpgrade=true requires Radar 1.23.0 or later, but image.tag pins 1.22.2"
+          errorPattern: "^disableSelfUpgrade=true requires Radar 1.23.0 or later, but image.tag pins Radar 1.22.2"
 
   - it: accepts an image that knows --disable-self-upgrade
     template: deployment.yaml
@@ -40,12 +42,24 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --disable-self-upgrade
 
-  - it: rejects a string value at install time
+  - it: preserves the digest when checking the image version
     template: deployment.yaml
+    set:
+      image.tag: "1.23.1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      disableSelfUpgrade: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: "ghcr.io/skyhook-io/radar:1.23.1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+  - it: rejects a string value through the schema
+    templates:
+      - validate.yaml
     set:
       disableSelfUpgrade: "true"
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorPattern: "got string, want (null or )?boolean"
 
   - it: survives a values file carried over from an older chart
     template: deployment.yaml
@@ -57,7 +71,8 @@ tests:
           content: --disable-self-upgrade
 
   - it: refuses rbac.selfUpgrade with self-upgrade off
-    template: clusterrole.yaml
+    templates:
+      - validate.yaml
     set:
       disableSelfUpgrade: true
       rbac.selfUpgrade: true
@@ -66,6 +81,11 @@ tests:
           errorMessage: "rbac.selfUpgrade=true conflicts with disableSelfUpgrade=true: rbac.selfUpgrade grants what upgrading Radar from Radar Cloud needs. Set rbac.selfUpgrade=false and upgrade Radar with Helm."
 
   - it: still renders the self-upgrade Role and binding with rbac.selfUpgrade when self-upgrade is on
+    templates:
+      - deployment.yaml
+      - clusterrole.yaml
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
     set:
       rbac.selfUpgrade: true
     asserts:
@@ -77,22 +97,35 @@ tests:
         template: selfupgrade-rolebinding.yaml
 
   - it: refuses --disable-self-upgrade=false in extraArgs with self-upgrade off
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       disableSelfUpgrade: true
       extraArgs: ["--disable-self-upgrade=false"]
     asserts:
       - failedTemplate:
-          errorMessage: "extraArgs --disable-self-upgrade=false conflicts with disableSelfUpgrade=true, which sets --disable-self-upgrade. Remove it from extraArgs."
+          errorMessage: "extraArgs --disable-self-upgrade conflicts with disableSelfUpgrade=true, which sets --disable-self-upgrade. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
 
-  - it: refuses the single-dash form in extraArgs with self-upgrade off
-    template: deployment.yaml
+  - it: refuses the single-dash false form in extraArgs with disableSelfUpgrade=true
+    templates:
+      - validate.yaml
     set:
       disableSelfUpgrade: true
-      extraArgs: ["-disable-self-upgrade"]
+      extraArgs: ["-disable-self-upgrade=0"]
     asserts:
       - failedTemplate:
           errorPattern: "^extraArgs -disable-self-upgrade conflicts with disableSelfUpgrade=true"
+  - it: "refuses -disable-self-upgrade and --disable-self-upgrade=true, though they repeat disableSelfUpgrade=true"
+    templates:
+      - validate.yaml
+    set:
+      disableSelfUpgrade: true
+      extraArgs: ["-disable-self-upgrade", "--disable-self-upgrade=true"]
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs -disable-self-upgrade conflicts with disableSelfUpgrade=true, which sets --disable-self-upgrade. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade.
+            2. extraArgs --disable-self-upgrade conflicts with disableSelfUpgrade=true, which sets --disable-self-upgrade. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade.
 
   - it: leaves --disable-self-upgrade in extraArgs alone when the value is off
     template: deployment.yaml

@@ -1,14 +1,19 @@
 suite: extraArgs pass-through
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   - it: renders no extra args by default
+    templates:
+      - deployment.yaml
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].args
           content: --kubeconfig-dir=/kubeconfigs
 
   - it: appends each entry to the container args
+    templates:
+      - deployment.yaml
     set:
       extraArgs:
         - --kubeconfig-dir=/kubeconfigs
@@ -22,6 +27,8 @@ tests:
           content: --list-page-size=200
 
   - it: puts a repeated scalar flag last so it wins
+    templates:
+      - deployment.yaml
     set:
       listPageSize: 100
       extraArgs:
@@ -39,6 +46,8 @@ tests:
   # told in values.yaml to use traffic.prometheusClusterLabels instead. This
   # pins the behaviour rather than endorsing it.
   - it: appends a repeatable flag alongside the chart-derived one
+    templates:
+      - deployment.yaml
     set:
       traffic:
         prometheusClusterLabels:
@@ -54,6 +63,8 @@ tests:
           value: --prometheus-cluster-label=cluster=from-extra-args
 
   - it: renders each entry through tpl
+    templates:
+      - deployment.yaml
     set:
       extraArgs:
         - "--cluster-name={{ .Release.Name }}"

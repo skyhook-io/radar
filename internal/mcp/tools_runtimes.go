@@ -59,8 +59,9 @@ func handleGetRuntimeVersions(ctx context.Context, _ *mcp.CallToolRequest, input
 	}
 	pods, denied := runtimePods(ctx, cache, input.Namespace)
 	user, _ := resolveUserPerms(ctx)
+	canListNodes := canReadInNamespace(ctx, "", "nodes", "", "list")
 
-	inv := images.DefaultRuntimeInventory(k8s.IsInCluster()).Inventory(ctx, images.PodSource{
+	inv := images.DefaultRuntimeInventory(k8s.RunsAsServer()).Inventory(ctx, images.PodSource{
 		Pods: pods,
 		Workload: func(pod *corev1.Pod) (string, string) {
 			if w, ok := k8s.PodWorkload(cache, pod); ok {
@@ -69,7 +70,7 @@ func handleGetRuntimeVersions(ctx context.Context, _ *mcp.CallToolRequest, input
 			return "Pod", pod.Name
 		},
 		Platform: func(node string) (v1.Platform, bool) {
-			if cache.Nodes() == nil {
+			if !canListNodes || cache.Nodes() == nil {
 				return v1.Platform{}, false
 			}
 			n, err := cache.Nodes().Get(node)
@@ -94,7 +95,7 @@ func handleGetRuntimeVersions(ctx context.Context, _ *mcp.CallToolRequest, input
 		// Radar's own registry credentials are the user's own only when
 		// Radar runs on their machine with auth off; in-cluster they belong
 		// to Radar's ServiceAccount, even without auth.
-		RadarCredentials: user == nil && !k8s.IsInCluster(),
+		RadarCredentials: user == nil && !k8s.RunsAsServer(),
 	})
 
 	return toJSONResult(runtimeVersionsResponse{Inventory: inv, Basis: runtimeVersionsBasis, NamespacesWithoutPodAccess: denied})

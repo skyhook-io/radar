@@ -151,5 +151,16 @@ describe('RightsizingStrip visibility', () => {
       reason: 'Radar could not read this workload’s pods.',
     })
     expect(renderStrip()).toContain('could not read this workload')
+
+    data = baseData({
+      sampleAvailable: false,
+      rows: [],
+      warnings: [{ code: 'pod_resize_infeasible', message: 'At least one live Pod has an infeasible or failed in-place resource resize.' }],
+      reason: 'No usage samples were returned for this workload.',
+    })
+    const resizeHtml = renderStrip()
+    expect(resizeHtml).toContain('In-place resize infeasible')
+    expect(resizeHtml).toContain('infeasible or failed in-place resource resize')
+    expect(resizeHtml).toContain('No usage samples were returned for this workload.')
   })
 })

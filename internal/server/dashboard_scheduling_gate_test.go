@@ -29,7 +29,7 @@ func TestGetDashboardHealth_SchedulingGatedCountsHealthy(t *testing.T) {
 	}
 	useTestResourceCache(t, kubernetesfake.NewClientset(gated, ungated))
 
-	dh, _ := (&Server{}).getDashboardHealth(k8s.Current(), k8s.GetResourceCache(), "prod")
+	dh, _ := (&Server{}).getDashboardHealth(k8s.Current(), k8s.GetResourceCache(), "prod", true)
 	if dh.Healthy != 1 {
 		t.Errorf("Healthy = %d, want 1 (the gated pod counts as healthy)", dh.Healthy)
 	}

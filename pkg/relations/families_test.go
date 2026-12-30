@@ -72,6 +72,13 @@ func TestAutoscalersNameTheWorkloadTheyScale(t *testing.T) {
 	checkFamily(t, Autoscalers, []runtime.Object{argo, toRollout}, toRollout, ref("argoproj.io", "Rollout", "checkout"), "spec.scaleTargetRef")
 }
 
+func TestAVPANamesTheCloudNativePGClusterItScales(t *testing.T) {
+	pg := object("postgresql.cnpg.io/v1", "Cluster", "orders-db", nil)
+	vpa := object("autoscaling.k8s.io/v1", "VerticalPodAutoscaler", "orders-db", map[string]any{"targetRef": map[string]any{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "orders-db"}})
+	checkFamily(t, Autoscalers, []runtime.Object{pg, vpa}, vpa, ref("postgresql.cnpg.io", "Cluster", "orders-db"), "spec.targetRef")
+
+}
+
 func TestKEDAAuthenticationNamesTheTriggerAuthentication(t *testing.T) {
 	auth := object("keda.sh/v1alpha1", "TriggerAuthentication", "queue-creds", nil)
 	so := object("keda.sh/v1alpha1", "ScaledObject", "worker", map[string]any{
@@ -230,6 +237,21 @@ func TestGatewayRoutesNameGatewaysAndBackendsAcrossNamespaces(t *testing.T) {
 
 	class := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "GatewayClass", "metadata": map[string]any{"name": "envoy"}}}
 	checkFamily(t, GatewayClasses, []runtime.Object{class, gw}, gw, resourceid.Ref{Group: "gateway.networking.k8s.io", Kind: "GatewayClass", Name: "envoy"}, "spec.gatewayClassName")
+}
+
+func TestARouteNamesItsListenerSetWhichNamesTheGateway(t *testing.T) {
+	const gwAPI = "gateway.networking.k8s.io/v1"
+	gw := inNamespace(object(gwAPI, "Gateway", "shared", nil), "infra")
+	set := inNamespace(object(gwAPI, "ListenerSet", "extra", map[string]any{"parentRef": map[string]any{"name": "shared", "namespace": "infra"}}), "team")
+	route := object(gwAPI, "HTTPRoute", "web", map[string]any{"parentRefs": []any{map[string]any{"kind": "ListenerSet", "name": "extra", "namespace": "team", "sectionName": "https"}}})
+	objects := []runtime.Object{gw, set, route}
+	checkFamily(t, GatewayParents, objects, route, refOf(set), "spec.parentRefs[]")
+	checkFamily(t, GatewayParents, objects, set, refOf(gw), "spec.parentRef")
+
+	v := NewView(allNamespaces{cluster: cluster{objects: objects}}, ownership.Unrestricted())
+	if got := v.References(GatewayParents, refOf(route), route).Declared; len(got) != 1 {
+		t.Errorf("the route declares %+v; the Gateway is the ListenerSet's declaration", got)
+	}
 }
 
 func TestARestrictedCallerSeesOnlyTheRoutesItMayRead(t *testing.T) {

@@ -70,7 +70,7 @@ func TestDeleteResourceDeadlineWithoutParentDeadline(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			t.Cleanup(func() { close(release) })
-			dyn, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+			dyn, err := dynamic.NewForConfig(&rest.Config{QPS: -1, Host: server.URL})
 			if err != nil {
 				t.Fatal(err)
 			}

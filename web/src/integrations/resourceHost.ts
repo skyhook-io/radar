@@ -15,7 +15,16 @@ export interface KindListProps {
   inspected: SelectedResource | null
   onInspect: (resource: SelectedResource) => void
   onClearNamespaces: () => void
-  onCreate: (kind: HostKind, initialYaml?: string) => void
+  /** `namespace` overrides the viewed namespace, for kinds that live where their operator reads them. */
+  onCreate: (kind: HostKind, namespace?: string) => void
+}
+export interface KindListContribution {
+  kind: HostKind
+  title: string
+  mode: (support: RadarFeatureSupport, pending: boolean) => KindListMode
+  Component: ComponentType<KindListProps>
+  /** Set when the list ignores the namespace filter: the header's picker is disabled with this tooltip while the list shows. */
+  namespaceFilterTooltip?: string
 }
 type ExclusiveDetailSlot = 'summary' | 'destination' | 'logs'
 export interface ResourceHost {
@@ -23,14 +32,6 @@ export interface ResourceHost {
   feature?: RadarFeature
   waitForFeature?: boolean
   diagnoseAction?: (render: RenderDiagnoseAction | undefined) => RenderDiagnoseAction | undefined
-  kindLists?: readonly {
-    kind: HostKind
-    title: string
-    mode: (support: RadarFeatureSupport, pending: boolean) => KindListMode
-    Component: ComponentType<KindListProps>
-    /** Set when the list ignores the namespace filter: the header's picker is disabled with this tooltip while the list shows. */
-    namespaceFilterTooltip?: string
-  }[]
   renderers?: RendererOverrides
   resources?: readonly { name: string; group: string }[]
   expandedPath?: (resource: HostResource, context?: string, tab?: 'yaml') => string | null
@@ -84,7 +85,6 @@ export function composeResourceHosts(hosts: readonly ResourceHost[]): RendererOv
     for (const kind of host.resources ?? []) {
       for (const slot of host.detailOwnership ?? []) claim(`${slot}:${resourceKey(kind.name, kind.group)}`, host.id)
     }
-    for (const list of host.kindLists ?? []) claim(`kind-list:${resourceKey(list.kind.name, list.kind.group)}`, host.id)
   }
   return renderers
 }

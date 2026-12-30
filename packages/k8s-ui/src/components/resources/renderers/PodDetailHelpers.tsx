@@ -36,25 +36,39 @@ export interface ProbeSummary {
   timing: string
 }
 
+function formatHandlerAddress({ host = '', port = '' }: { host?: string; port?: string | number }): string {
+  return `${host.includes(':') ? `[${host}]` : host}:${port}`
+}
+
+// Probes and lifecycle hooks declare the same actions; grpc is probe-only and sleep is hook-only.
+function formatHandlerAction(handler: any): string {
+  if (handler.httpGet) {
+    const { path, protocol: declaredProtocol } = handler.httpGet
+    const scheme = (handler.httpGet.scheme || 'HTTP').toUpperCase()
+    const rawProtocol = declaredProtocol?.toUpperCase()
+    const protocol = !rawProtocol || rawProtocol === 'HTTP1'
+      ? ''
+      : rawProtocol === 'HTTP2'
+        ? scheme === 'HTTPS' ? ' (HTTP/2)' : ' (HTTP/2 h2c)'
+        : ` (${declaredProtocol})`
+    return `${scheme}${protocol} ${formatHandlerAddress(handler.httpGet)}${path || '/'}`
+  }
+  if (handler.grpc) {
+    const mode = handler.grpc.mode && handler.grpc.mode.toUpperCase() === 'TLS' ? ' (TLS)' : ''
+    const svc = handler.grpc.service ? `/${handler.grpc.service}` : ''
+    return `gRPC${mode} :${handler.grpc.port}${svc}`
+  }
+  if (handler.tcpSocket) return `TCP ${formatHandlerAddress(handler.tcpSocket)}`
+  if (handler.exec?.command?.length) return `Exec ${handler.exec.command.join(' ')}`
+  if (handler.sleep) return `Sleep ${handler.sleep.seconds}s`
+  return 'Configured'
+}
+
 export function formatProbeSummary(
   kind: ProbeSummary['kind'],
   probe: any,
 ): ProbeSummary | null {
   if (!probe) return null
-  let action = 'Configured'
-  if (probe.httpGet) {
-    const scheme = (probe.httpGet.scheme || 'HTTP').toUpperCase()
-    const port = probe.httpGet.port ?? ''
-    const path = probe.httpGet.path || '/'
-    action = `${scheme} :${port}${path}`
-  } else if (probe.grpc) {
-    const svc = probe.grpc.service ? `/${probe.grpc.service}` : ''
-    action = `gRPC :${probe.grpc.port}${svc}`
-  } else if (probe.tcpSocket) {
-    action = `TCP :${probe.tcpSocket.port}`
-  } else if (probe.exec?.command?.length) {
-    action = `Exec ${probe.exec.command.join(' ')}`
-  }
 
   const timingParts: string[] = []
   if (probe.initialDelaySeconds) timingParts.push(`delay ${probe.initialDelaySeconds}s`)
@@ -63,7 +77,7 @@ export function formatProbeSummary(
   if (probe.failureThreshold) timingParts.push(`fail ×${probe.failureThreshold}`)
   return {
     kind,
-    action,
+    action: formatHandlerAction(probe),
     timing: timingParts.join(' · ') || 'default intervals',
   }
 }
@@ -114,7 +128,11 @@ export function describeVolumeSource(vol: any): VolumeSourceInfo {
     }
   }
   if (vol.emptyDir !== undefined) {
-    const parts = [vol.emptyDir?.medium, vol.emptyDir?.sizeLimit].filter(Boolean)
+    const mode =
+      vol.emptyDir?.mode !== undefined && vol.emptyDir?.mode !== null
+        ? `mode 0${Number(vol.emptyDir.mode).toString(8).padStart(3, '0')}`
+        : undefined
+    const parts = [vol.emptyDir?.medium, vol.emptyDir?.sizeLimit, mode].filter(Boolean)
     return { type: 'EmptyDir', detail: parts.join(' · ') || undefined }
   }
   if (vol.projected) {
@@ -346,24 +364,28 @@ export function PodConditionsCompact({
       cond?.status === 'False' &&
       ['Ready', 'ContainersReady', 'PodReadyToStartContainers'].includes(cond?.type)
     const tone = isExpectedSucceededTeardown ? 'unknown' : defaultConditionTone(cond)
-    return { cond, tone, isFailing: tone === 'fail' }
+    return { cond, tone, isFailing: tone === 'fail', isWarning: tone === 'warning' }
   })
   const failing = classified.filter((c) => c.isFailing)
+  const warnings = classified.filter((c) => c.isWarning)
   const hasFailing = failing.length > 0
-  const allHealthy = !hasFailing && classified.every((c) => c.tone === 'ok')
-  const [open, setOpen] = useState(hasFailing)
-  const prevHasFailing = useRef(hasFailing)
+  const hasWarning = warnings.length > 0
+  const attentionLevel = hasFailing ? 2 : hasWarning ? 1 : 0
+  const allHealthy = attentionLevel === 0 && classified.every((c) => c.tone === 'ok')
+  const [open, setOpen] = useState(attentionLevel > 0)
+  const prevAttentionLevel = useRef(attentionLevel)
   useEffect(() => {
-    if (hasFailing && !prevHasFailing.current) {
+    if (attentionLevel > prevAttentionLevel.current) {
       setOpen(true)
     }
-    prevHasFailing.current = hasFailing
-  }, [hasFailing])
+    prevAttentionLevel.current = attentionLevel
+  }, [attentionLevel])
   const disclosure = useDisclosure(open)
 
   if (list.length === 0) return null
 
-  const sorted = [...classified].sort((a, b) => Number(b.isFailing) - Number(a.isFailing))
+  const tonePriority = (c: { isFailing: boolean; isWarning: boolean }) => (c.isFailing ? 2 : c.isWarning ? 1 : 0)
+  const sorted = [...classified].sort((a, b) => tonePriority(b) - tonePriority(a))
 
   const inner = (
     <>
@@ -377,6 +399,8 @@ export function PodConditionsCompact({
           <CollapseChevron open={open} className="w-3.5 h-3.5 shrink-0 text-theme-text-tertiary" />
           {hasFailing ? (
             <XCircle className="w-4 h-4 shrink-0 text-red-500" />
+          ) : hasWarning ? (
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
           ) : allHealthy ? (
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
           ) : (
@@ -390,6 +414,8 @@ export function PodConditionsCompact({
         </div>
         {hasFailing ? (
           <Badge severity="error" size="sm">{failing.length} failing</Badge>
+        ) : hasWarning ? (
+          <Badge severity="warning" size="sm">{warnings.length} {warnings.length === 1 ? 'warning' : 'warnings'}</Badge>
         ) : allHealthy ? (
           <Badge severity="success" size="sm">Healthy</Badge>
         ) : (
@@ -406,11 +432,15 @@ export function PodConditionsCompact({
                 'flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-xs',
                 tone === 'fail'
                   ? 'border border-red-500/30 bg-red-500/5'
-                  : 'bg-theme-elevated/40',
+                  : tone === 'warning'
+                    ? 'border border-amber-500/30 bg-amber-500/5'
+                    : 'bg-theme-elevated/40',
               )}
             >
               {tone === 'fail' ? (
                 <XCircle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-red-500" />
+              ) : tone === 'warning' ? (
+                <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-500" />
               ) : tone === 'ok' ? (
                 <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 shrink-0 text-emerald-500" />
               ) : (
@@ -421,7 +451,11 @@ export function PodConditionsCompact({
                   <span
                     className={clsx(
                       'font-medium',
-                      tone === 'fail' ? 'text-red-600 dark:text-red-400' : 'text-theme-text-primary',
+                      tone === 'fail'
+                        ? 'text-red-600 dark:text-red-400'
+                        : tone === 'warning'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-theme-text-primary',
                     )}
                   >
                     {cond.type}
@@ -602,6 +636,15 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
         if (sc.allowPrivilegeEscalation === false) secItems.push('noPrivEscalation')
         if (sc.capabilities?.drop?.length) secItems.push(`drop: ${sc.capabilities.drop.join(',')}`)
         if (sc.capabilities?.add?.length) secItems.push(`add: ${sc.capabilities.add.join(',')}`)
+        if (sc.seccompProfile?.type) secItems.push(`seccomp=${sc.seccompProfile.type}`)
+
+        const hasCustomSettings =
+          c.command?.length > 0 ||
+          c.args?.length > 0 ||
+          !!c.workingDir ||
+          probes.length > 0 ||
+          Object.keys(c.lifecycle ?? {}).length > 0 ||
+          Object.keys(sc).length > 0
 
         return (
           <div key={`${c._role}-${c.name}`} className="rounded-lg border border-theme-border-subtle bg-theme-elevated/30 p-3 text-xs space-y-2">
@@ -619,7 +662,7 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
             {c.command?.length > 0 && (
               <div>
                 <div className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">Command</div>
-                <code className="mt-0.5 block rounded bg-theme-base px-2 py-1 font-mono text-[11px] text-theme-text-primary break-all">
+                <code className="mt-0.5 block rounded bg-theme-well px-2 py-1 font-mono text-[11px] text-theme-text-primary break-all">
                   {c.command.join(' ')}
                 </code>
               </div>
@@ -627,7 +670,7 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
             {c.args?.length > 0 && (
               <div>
                 <div className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">Args</div>
-                <code className="mt-0.5 block rounded bg-theme-base px-2 py-1 font-mono text-[11px] text-theme-text-secondary break-all">
+                <code className="mt-0.5 block rounded bg-theme-well px-2 py-1 font-mono text-[11px] text-theme-text-secondary break-all">
                   {c.args.join(' ')}
                 </code>
               </div>
@@ -636,6 +679,18 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
               <div className="text-[11px] text-theme-text-secondary">
                 <span className="text-theme-text-tertiary">Workdir: </span>
                 <code className="font-mono">{c.workingDir}</code>
+              </div>
+            )}
+            {(['postStart', 'preStop'] as const).map((hook) => c.lifecycle?.[hook] && (
+              <div key={hook} className="text-[11px] text-theme-text-secondary whitespace-pre-wrap break-words">
+                <span className="text-theme-text-tertiary">{hook} hook: </span>
+                <code className="font-mono">{formatHandlerAction(c.lifecycle[hook])}</code>
+              </div>
+            ))}
+            {c.lifecycle?.stopSignal && (
+              <div className="text-[11px] text-theme-text-secondary">
+                <span className="text-theme-text-tertiary">Stop signal: </span>
+                <code className="font-mono">{c.lifecycle.stopSignal}</code>
               </div>
             )}
 
@@ -671,9 +726,9 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
               </div>
             )}
 
-            {!c.command?.length && !c.args?.length && probes.length === 0 && secItems.length === 0 && (
+            {!hasCustomSettings && (
               <div className="text-[11px] text-theme-text-tertiary">
-                Uses image defaults (no custom command, probes, or security context).
+                Runs the image&apos;s own command, with no probes, hooks, or security context set on this container.
               </div>
             )}
           </div>
@@ -682,6 +737,10 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
     </div>
   )
 }
+
+// The API server doesn't default a toleration's operator: an omitted one
+// arrives unset and still means Equal.
+const TOLERATION_VALUE_OPERATORS = new Map([['', '='], ['Equal', '='], ['Lt', '<'], ['Gt', '>']])
 
 export function PodSchedulingSection({
   data,
@@ -775,8 +834,9 @@ export function PodSchedulingSection({
           </div>
           <div className="flex flex-wrap gap-1">
             {tolerations.map((t, i) => {
+              const valueOp = TOLERATION_VALUE_OPERATORS.get(t.operator ?? '')
               const expr = t.key
-                ? `${t.key}${t.operator === 'Equal' && t.value ? `=${t.value}` : ''}${t.effect ? `:${t.effect}` : ''}`
+                ? `${t.key}${valueOp && t.value ? `${valueOp}${t.value}` : ''}${t.effect ? `:${t.effect}` : ''}`
                 : t.effect
                   ? `*:${t.effect}`
                   : '*'

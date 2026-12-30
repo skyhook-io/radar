@@ -1,7 +1,7 @@
 import { memo } from 'react'
 import { NodeProps, Handle, Position } from '@xyflow/react'
-import { Box, LayoutGrid, Maximize2, Minus, Tag, Workflow } from 'lucide-react'
-import { healthToSeverity, SEVERITY_DOT } from '../../utils/badge-colors'
+import { Box, Hand, LayoutGrid, Loader2, Maximize2, Minus, Tag, Workflow, XCircle } from 'lucide-react'
+import { healthToSeverity, SEVERITY_DOT, SEVERITY_TEXT } from '../../utils/badge-colors'
 import type { HealthStatus } from '../../types'
 import { Tooltip } from '../ui/Tooltip'
 import type { WorkloadCard, GroupDisplayLevel } from './layout'
@@ -21,6 +21,9 @@ interface GroupNodeData {
   hideHeader?: boolean
   worstStatus?: HealthStatus
   unhealthyCount?: number
+  changingCount?: number
+  awaitingCount?: number
+  blockedCount?: number
   kindCounts?: Record<string, number>
   workloadCards?: WorkloadCard[]
   gridColumns?: number
@@ -35,7 +38,7 @@ export const GroupNode = memo(function GroupNode({
   const {
     type, name, label, nodeCount, displayLevel,
     onSetLevel, onCardClick, onMaximizeNamespace, hideHeader,
-    worstStatus, unhealthyCount, kindCounts,
+    worstStatus, unhealthyCount, changingCount, awaitingCount, blockedCount, kindCounts,
     workloadCards, gridColumns,
   } = data
   const hasProblems = (unhealthyCount ?? 0) > 0
@@ -193,6 +196,7 @@ export const GroupNode = memo(function GroupNode({
             {statusDotColor && (
               <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotColor}`} />
             )}
+            <GroupActivityCounts changing={changingCount ?? 0} awaiting={awaitingCount ?? 0} blocked={blockedCount ?? 0} />
             <div className="ml-auto shrink-0">{levelControls}</div>
           </div>
           {/* Kind pills row: colored icons with counts */}
@@ -238,6 +242,7 @@ export const GroupNode = memo(function GroupNode({
               <span className="shrink-0 text-xs text-theme-text-secondary bg-theme-surface/50 rounded px-1.5 py-0.5">
                 {workloadCards.length}
               </span>
+              <GroupActivityCounts changing={changingCount ?? 0} awaiting={awaitingCount ?? 0} blocked={blockedCount ?? 0} />
             </div>
             <div className="shrink-0 ml-2">{levelControls}</div>
           </div>
@@ -318,3 +323,44 @@ export const GroupNode = memo(function GroupNode({
     </>
   )
 })
+
+// GroupActivityCounts says what a collapsed group holds that is in progress,
+// waits for approval or can't proceed, which its kind counts and status dot
+// can't.
+// Compact (icon and number, words on hover) and in the header, whose width
+// the layout reserves for it (GROUP_ACTIVITY_WIDTH): activity changes without
+// a re-layout, so it must never need a row the chip wasn't sized for.
+export function GroupActivityCounts({ changing, awaiting, blocked = 0 }: { changing: number; awaiting: number; blocked?: number }) {
+  if (changing === 0 && awaiting === 0 && blocked === 0) return null
+  return (
+    <span className="flex shrink-0 items-center gap-1 text-[10px]">
+      {changing > 0 && (
+        <Tooltip content={`${changing} in progress`} delay={100} position="bottom">
+          <span className="flex items-center gap-0.5 rounded bg-theme-surface/50 px-1 py-0.5 text-theme-text-secondary">
+            <Loader2 className={`h-2.5 w-2.5 animate-spin ${SEVERITY_TEXT.info}`} aria-hidden />
+            {changing}
+            <span className="sr-only"> in progress</span>
+          </span>
+        </Tooltip>
+      )}
+      {awaiting > 0 && (
+        <Tooltip content={`${awaiting} waiting for approval`} delay={100} position="bottom">
+          <span className={`flex items-center gap-0.5 rounded bg-theme-surface/50 px-1 py-0.5 font-medium ${SEVERITY_TEXT.warning}`}>
+            <Hand className="h-2.5 w-2.5" aria-hidden />
+            {awaiting}
+            <span className="sr-only"> waiting for approval</span>
+          </span>
+        </Tooltip>
+      )}
+      {blocked > 0 && (
+        <Tooltip content={`${blocked} can't proceed`} delay={100} position="bottom">
+          <span className={`flex items-center gap-0.5 rounded bg-theme-surface/50 px-1 py-0.5 font-medium ${SEVERITY_TEXT.error}`}>
+            <XCircle className="h-2.5 w-2.5" aria-hidden />
+            {blocked}
+            <span className="sr-only"> can't proceed</span>
+          </span>
+        </Tooltip>
+      )}
+    </span>
+  )
+}

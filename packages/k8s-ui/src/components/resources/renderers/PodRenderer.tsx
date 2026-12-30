@@ -3,7 +3,10 @@ import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, Circle
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
 import type { PolicyResourceResponse } from '../../../types/policy'
+import type { ResourceRef } from '../../../types'
+import type { ContainerRequests } from '../../../utils/vpa'
 import { Section, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown, PodAggregateResources } from '../../ui/drawer-components'
+import { getPodResizeConditions, hasResourceRequirementsDiff } from '../../../utils/pod-resize'
 import { SUBSTRATE_GROUP, SUBSTRATE_WORKER_POOL_LABEL } from '../resource-utils-agent-runtimes'
 import { formatResources, formatDuration, getPodProblems, getPodPhaseDisplay, healthColors, SEVERITY_DOT_COLOR, getDefaultContainerName, getExecContainerNames, getRunningEphemeralContainers, formatAge, getInitContainerNames, getLogContainerNames } from '../resource-utils'
 import { getResourceStatusColor } from '../../../utils/badge-colors'
@@ -46,6 +49,7 @@ import {
   getPodRestartSummary,
 } from './PodDetailHelpers'
 import { PodFullscreenConfig, PodFullscreenOverview } from './PodFullscreenView'
+import type { Issue } from '../../issues/types'
 
 function parseValidDate(dateStr: string): Date | null {
   const d = new Date(dateStr)
@@ -85,6 +89,9 @@ interface PodRendererProps {
   onCopy: CopyHandler
   copied: string | null
   substrateWorkerContext?: ReactNode
+  /** Node fault Issues of the node this Pod runs on, read as the caller. The
+   *  host passes them only when the caller can read that Node. */
+  nodeFaults?: Issue[]
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
   /** When provided, container-level Logs buttons call this instead of onOpenLogsPanel */
   onOpenLogs?: (podName: string, containerName: string) => void
@@ -99,6 +106,8 @@ interface PodRendererProps {
   // Dock actions
   onOpenTerminal?: (params: { namespace: string; podName: string; podUID?: string; containerName: string; containers: string[] }) => void
   onOpenEphemeralTerminal?: (name: string, image: string) => void
+  /** Further actions on a running debug container, beside Open terminal. */
+  renderEphemeralActions?: (name: string) => ReactNode
   onOpenLogsPanel?: (params: { namespace: string; podName: string; containers: string[]; containerName?: string; initContainers?: string[] }) => void
   // Port forward render prop
   renderPortAction?: (props: { namespace: string; podName: string; port: number; protocol: string; disabled?: boolean }) => ReactNode
@@ -121,6 +130,9 @@ interface PodRendererProps {
   environmentLoading?: boolean
   environmentError?: Error | null
   onRevealEnvironment?: (container: string, variable: string) => Promise<PodEnvironmentRevealResponse>
+  /** The recommendation of the VPA that targets this Pod's owner, per
+   *  container. Undefined when the host didn't look or found none. */
+  vpaRecommendation?: { vpa: ResourceRef; targets: ContainerRequests }
   /**
    * RBAC reverse-lookup for the Pod's ServiceAccount. Undefined means the host
    * didn't wire the fetch (Permissions section is omitted). Null means the
@@ -323,6 +335,7 @@ export function PodRenderer({
   copied,
   onNavigate,
   substrateWorkerContext,
+  nodeFaults,
   onOpenLogs: onOpenLogsOverride,
   onEvaluateCapacity,
   canExec,
@@ -330,6 +343,7 @@ export function PodRenderer({
   canPortForward,
   onOpenTerminal,
   onOpenEphemeralTerminal,
+  renderEphemeralActions,
   onOpenLogsPanel,
   renderPortAction,
   metrics,
@@ -345,6 +359,7 @@ export function PodRenderer({
   environmentLoading,
   environmentError,
   onRevealEnvironment,
+  vpaRecommendation,
   rbacData,
   rbacLoading,
   rbacError,
@@ -393,6 +408,11 @@ export function PodRenderer({
   const podName = data.metadata?.name
   const isRunning = data.status?.phase === 'Running'
   const isTerminal = data.status?.phase === 'Succeeded' || data.status?.phase === 'Failed'
+  const podResizeConditions = getPodResizeConditions(data.status?.conditions, data.status?.phase, {
+    deletionTimestamp: data.metadata?.deletionTimestamp,
+    generation: data.metadata?.generation,
+  })
+  const hasActiveResize = podResizeConditions.length > 0
 
   // Check for problems. Suppressed when the detail already shows the dedicated
   // Operational Issues section (the Issues pipeline covers the same pod failures,
@@ -633,6 +653,16 @@ export function PodRenderer({
     />
   ) : null)
 
+  const nodeFaultBanner = nodeFaults?.length && data.spec?.nodeName ? (
+    <AlertBanner
+      variant={nodeFaults.some((f) => f.severity === 'critical') ? 'error' : 'warning'}
+      title={<>This Pod's node <ResourceLink name={data.spec.nodeName} kind="nodes" onNavigate={onNavigate} /> reports {nodeFaults.length === 1 ? 'a fault' : 'faults'}</>}
+      items={nodeFaults.map((f) => (
+        <>{f.message || f.reason}{f.first_seen && <span className="text-theme-text-tertiary">, since {formatRelativeAgeTime(f.first_seen)}</span>}</>
+      ))}
+    />
+  ) : null
+
   const policyBlock = policyData !== undefined ? (
     <PolicySection data={policyData} loading={policyLoading} error={policyError} />
   ) : null
@@ -656,6 +686,7 @@ export function PodRenderer({
         </AlertBanner>
       )}
 
+      {nodeFaultBanner}
       {substrateWorkerBanner}
 
       {onEvaluateCapacity && (
@@ -839,16 +870,35 @@ export function PodRenderer({
                         )}
                       </div>
                     )}
-                    {(container.resources?.requests || container.resources?.limits) && (
-                      <div className="flex gap-4 mt-1">
-                        {container.resources?.requests && (
-                          <span>Requests: {formatResources(container.resources.requests)}</span>
-                        )}
-                        {container.resources?.limits && (
-                          <span>Limits: {formatResources(container.resources.limits)}</span>
-                        )}
-                      </div>
-                    )}
+                    {(container.resources?.requests || container.resources?.limits || vpaRecommendation?.targets[container.name]) && (() => {
+                      const initAppliedDiffers = hasActiveResize && hasResourceRequirementsDiff(container.resources, status?.resources)
+                      const vpaTarget = vpaRecommendation?.targets[container.name]
+                      return (
+                        <div className="space-y-0.5 mt-1">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                            {container.resources?.requests && (
+                              <span>{initAppliedDiffers ? 'Desired requests' : 'Requests'}: {formatResources(container.resources.requests)}</span>
+                            )}
+                            {container.resources?.limits && (
+                              <span>{initAppliedDiffers ? 'Desired limits' : 'Limits'}: {formatResources(container.resources.limits)}</span>
+                            )}
+                            {vpaTarget && vpaRecommendation && (
+                              <VPATargetChip vpa={vpaRecommendation.vpa} target={vpaTarget} onNavigate={onNavigate} />
+                            )}
+                          </div>
+                          {initAppliedDiffers && (
+                            <div className="flex gap-4 text-theme-text-tertiary">
+                              {status?.resources?.requests && (
+                                <span>Applied requests: {formatResources(status.resources.requests)}</span>
+                              )}
+                              {status?.resources?.limits && (
+                                <span>Applied limits: {formatResources(status.resources.limits)}</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })()}
                   </div>
                 </div>
               )
@@ -869,6 +919,7 @@ export function PodRenderer({
                 aria-label={`Open terminal in ${container.name}`} onClick={() => onOpenEphemeralTerminal(container.name, container.image)}>
                 <TerminalIcon className="h-3.5 w-3.5" />Open terminal
               </button>
+              {renderEphemeralActions?.(container.name)}
             </div>
           ))}</div>
         </Section>
@@ -876,7 +927,37 @@ export function PodRenderer({
 
       <Section title={`Containers${containers.length > 1 ? ` (${containers.length})` : ''}`} icon={HardDrive} defaultExpanded contentClassName="">
         <div className="space-y-3">
-          <PodAggregateResources resources={podResources} />
+          {podResizeConditions.length > 0 && (
+            <div className="rounded-lg border border-theme-border bg-theme-elevated/40 p-2.5 space-y-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-theme-text-primary">In-place resize</span>
+                {podResizeConditions.map((cond) => (
+                  <Badge key={cond.state} severity={cond.severity} size="sm">{cond.label}</Badge>
+                ))}
+              </div>
+              {podResizeConditions.map((cond) => (
+                cond.message ? (
+                  <div
+                    key={`${cond.state}-msg`}
+                    className={clsx(
+                      'break-words',
+                      cond.severity === 'error'
+                        ? 'text-red-600 dark:text-red-400'
+                        : cond.severity === 'warning'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-theme-text-secondary',
+                    )}
+                  >
+                    {podResizeConditions.length > 1 ? `${cond.label}: ` : ''}{cond.message}
+                  </div>
+                ) : null
+              ))}
+            </div>
+          )}
+          <PodAggregateResources
+            resources={podResources}
+            statusResources={hasActiveResize ? data.status?.resources : undefined}
+          />
           <div className={clsx(
             expanded && containers.length > 1
               ? 'grid grid-cols-1 @[1250px]/pod-fs:grid-cols-2 gap-3'
@@ -1035,34 +1116,59 @@ export function PodRenderer({
                       ))}
                     </div>
                   )}
-                  {(container.resources?.requests || container.resources?.limits || containerMetric?.usage) && (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {containerMetric?.usage?.cpu && (
-                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary">
-                          <span className="text-theme-text-tertiary">CPU</span>
-                          {formatCPUString(containerMetric.usage.cpu)}
-                        </span>
-                      )}
-                      {containerMetric?.usage?.memory && (
-                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary">
-                          <span className="text-theme-text-tertiary">Mem</span>
-                          {formatMemoryString(containerMetric.usage.memory)}
-                        </span>
-                      )}
-                      {container.resources?.requests && (
-                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary">
-                          <span className="text-theme-text-tertiary">Req</span>
-                          {formatResources(container.resources.requests)}
-                        </span>
-                      )}
-                      {container.resources?.limits && (
-                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary">
-                          <span className="text-theme-text-tertiary">Lim</span>
-                          {formatResources(container.resources.limits)}
-                        </span>
-                      )}
-                    </div>
-                  )}
+                  {(container.resources?.requests || container.resources?.limits || containerMetric?.usage || vpaRecommendation?.targets[container.name]) && (() => {
+                    const vpaTarget = vpaRecommendation?.targets[container.name]
+                    const containerAppliedDiffers = hasActiveResize && hasResourceRequirementsDiff(container.resources, status?.resources)
+                    return (
+                      <div className="mt-2 space-y-1.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          {containerMetric?.usage?.cpu && (
+                            <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary">
+                              <span className="text-theme-text-tertiary">CPU</span>
+                              {formatCPUString(containerMetric.usage.cpu)}
+                            </span>
+                          )}
+                          {containerMetric?.usage?.memory && (
+                            <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary">
+                              <span className="text-theme-text-tertiary">Mem</span>
+                              {formatMemoryString(containerMetric.usage.memory)}
+                            </span>
+                          )}
+                          {container.resources?.requests && (
+                            <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary">
+                              <span className="text-theme-text-tertiary">{containerAppliedDiffers ? 'Desired Req' : 'Req'}</span>
+                              {formatResources(container.resources.requests)}
+                            </span>
+                          )}
+                          {container.resources?.limits && (
+                            <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary">
+                              <span className="text-theme-text-tertiary">{containerAppliedDiffers ? 'Desired Lim' : 'Lim'}</span>
+                              {formatResources(container.resources.limits)}
+                            </span>
+                          )}
+                          {vpaTarget && vpaRecommendation && (
+                            <VPATargetChip vpa={vpaRecommendation.vpa} target={vpaTarget} onNavigate={onNavigate} />
+                          )}
+                        </div>
+                        {containerAppliedDiffers && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {status?.resources?.requests && (
+                              <span className="inline-flex items-center gap-1 rounded bg-theme-elevated/60 px-1.5 py-0.5 font-mono text-[11px] text-theme-text-tertiary">
+                                <span>Applied Req</span>
+                                {formatResources(status.resources.requests)}
+                              </span>
+                            )}
+                            {status?.resources?.limits && (
+                              <span className="inline-flex items-center gap-1 rounded bg-theme-elevated/60 px-1.5 py-0.5 font-mono text-[11px] text-theme-text-tertiary">
+                                <span>Applied Lim</span>
+                                {formatResources(status.resources.limits)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })()}
                   {(() => {
                     const probes = getContainerProbes(container)
                     const mountCount = container.volumeMounts?.length ?? 0
@@ -1200,13 +1306,13 @@ export function PodRenderer({
                 const dataPoints = 'dataPoints' in historyContainer ? historyContainer.dataPoints : []
 
                 return (
-                  <div key={historyContainer.name} className="card-inner-lg">
+                  <div key={historyContainer.name} className="@container/pod-metrics card-inner-lg">
                     <div className="flex items-center justify-between mb-3">
                       <span className="text-sm font-medium text-theme-text-primary">{historyContainer.name}</span>
                     </div>
 
                     {dataPoints && dataPoints.length > 0 ? (
-                      <div className="grid grid-cols-2 gap-6">
+                      <div className="grid grid-cols-1 @[460px]/pod-metrics:grid-cols-2 gap-6">
                         <div>
                           <div className="text-xs text-theme-text-tertiary mb-2">CPU</div>
                           <MetricsChart
@@ -1338,6 +1444,7 @@ export function PodRenderer({
         </AlertBanner>
       ) : null),
       introContent,
+      nodeFaultBanner,
       substrateWorkerBanner,
       onSwitchToConfig,
       onSwitchToMetrics,
@@ -1575,5 +1682,19 @@ function PodRulePreviewLine({ rule }: { rule: RBACPolicyRule }) {
         </>
       )}
     </div>
+  )
+}
+
+function VPATargetChip({ vpa, target, onNavigate }: { vpa: ResourceRef; target: ContainerRequests[string]; onNavigate?: PodRendererProps['onNavigate'] }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onNavigate?.(vpa)}
+      title={`Target recommended by VerticalPodAutoscaler ${vpa.name}`}
+      className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary hover:bg-theme-hover"
+    >
+      <span className="text-theme-text-tertiary">VPA</span>
+      {formatResources(target)}
+    </button>
   )
 }

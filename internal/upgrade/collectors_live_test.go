@@ -24,6 +24,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
@@ -411,7 +412,7 @@ func TestCollectUpgradeNodeRuntimeEvidenceClassifiesObservedForbidden(t *testing
 		t.Fatal(err)
 	}
 	nodes := []*corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux"}}}}
-	evidence, forbidden := collectUpgradeNodeRuntimeEvidenceWithClient(t.Context(), client.CoreV1().RESTClient(), nodes, false)
+	evidence, forbidden, _ := collectUpgradeNodeRuntimeEvidenceWithClient(t.Context(), client.CoreV1().RESTClient(), nodes, false)
 	if !forbidden || len(evidence) != 1 || evidence[0].NodeName != "node-a" || evidence[0].MetricsAvailable {
 		t.Fatalf("node runtime result = evidence=%+v forbidden=%v, want observed forbidden with unavailable metrics", evidence, forbidden)
 	}
@@ -542,5 +543,54 @@ func TestAPIMetricsFailuresReachUpgradeCheck(t *testing.T) {
 			}
 			t.Fatal("deprecated API check missing")
 		})
+	}
+}
+
+func TestUpgradeEvidenceNamesRadarsCeiling(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"Not enabled for Radar on this cluster","reason":"radar_ceiling","code":403}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := []*corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux"}}}}
+	collect := func() (upgradereadiness.APIMetricsFailure, bool, bool) {
+		_, _, failure := collectDeprecatedAPIRequestsWithClient(t.Context(), client.Discovery().RESTClient())
+		_, forbidden, ceiling := collectUpgradeNodeRuntimeEvidenceWithClient(t.Context(), client.CoreV1().RESTClient(), nodes, false)
+		return failure, forbidden, ceiling
+	}
+
+	if failure, forbidden, ceiling := collect(); failure != upgradereadiness.APIMetricsForbidden || !forbidden || ceiling {
+		t.Fatalf("legacy = %q %v %v, want today's forbidden", failure, forbidden, ceiling)
+	}
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	if failure, forbidden, ceiling := collect(); failure != upgradereadiness.APIMetricsRadarCeiling || !forbidden || !ceiling {
+		t.Fatalf("constrained = %q %v %v, want the ceiling", failure, forbidden, ceiling)
+	}
+}
+
+// Only a refusal by Radar's ceiling, recognized by its Status reason, is
+// reported as the ceiling; the person's own denial and other failures aren't.
+func TestUpgradeHelmManifestsReportTheCeiling(t *testing.T) {
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	ceilingErr := &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: 403, Reason: metav1.StatusReason(k8s.ErrorCodeRadarCeiling), Message: k8s.RadarCeilingMessage + ": needs secrets."}}
+	userErr := apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", nil)
+
+	manifests, _, _, ceiling := upgradeHelmManifests(t.Context(), nil, nil, nil, 0, ceilingErr)
+	if manifests != nil || !ceiling.refused || ceiling.namespaces != nil {
+		t.Fatalf("cluster-wide ceiling refusal = %v, %+v", manifests, ceiling)
+	}
+	if _, _, _, ceiling := upgradeHelmManifests(t.Context(), nil, nil, nil, 0, userErr); ceiling.refused {
+		t.Fatalf("the person's own denial read as the ceiling: %+v", ceiling)
+	}
+	manifests, unavailable, _, ceiling := upgradeHelmManifests(t.Context(), nil, []string{"payments", "web"}, []string{"payments"}, 0, nil)
+	if manifests == nil || len(unavailable) != 2 || !ceiling.refused || len(ceiling.namespaces) != 1 || ceiling.namespaces[0] != "payments" {
+		t.Fatalf("per-namespace refusal = %v, %v, %+v", manifests, unavailable, ceiling)
 	}
 }

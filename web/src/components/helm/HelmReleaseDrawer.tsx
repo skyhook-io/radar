@@ -1,12 +1,12 @@
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
-import { FetchResult, compareVersions, usePhoneLayout } from '@skyhook-io/k8s-ui'
+import { FetchResult, compareVersions, objectActionClass, usePhoneLayout } from '@skyhook-io/k8s-ui'
 import { startViewTransitionSafe } from '@skyhook-io/k8s-ui/utils/view-transition'
 import { useRefreshAnimation } from '../../hooks/useRefreshAnimation'
 import { X, Copy, Check, RefreshCw, Package, Code, History, Settings, Link2, Anchor, GitFork, BookOpen, ArrowUpCircle, Trash2, GitBranch, AlertTriangle, RotateCcw, Clock, GitCompare, ExternalLink, SlidersHorizontal, Eye, Loader2, Server } from 'lucide-react'
 import yaml from 'yaml'
-import { useNavigate } from 'react-router-dom'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { clsx } from 'clsx'
 import { useHelmRelease, useHelmManifest, useHelmValues, useHelmUpgradeInfo, useHelmReleaseVersions, useHelmUninstall, upgradeWithProgress, rollbackWithProgress, useHelmPreviewValues, useHelmSourceVersions, useRadarFeature, HelmSourceSelectionError, isHelmReleaseReadDenied, isHelmReleaseNotCollected } from '../../api/client'
 import { ValuesDiffPreview } from './ValuesDiffPreview'
@@ -27,6 +27,7 @@ import { OwnedResources } from './OwnedResources'
 import { TrackChartSourceDialog } from './TrackChartSourceDialog'
 import { HelmDrawerFrame } from './HelmDrawerFrame'
 import { ObservedHelmReleaseDrawer } from './ObservedHelmReleaseDrawer'
+import { canHaveRemoteManager, RemoteManagerLinks, remoteUpgradeHint, reconciles, releaseManagers, useRemoteManagers } from '../gitops/RemoteManagers'
 import { HIDDEN_K3S_TEXT, ReleaseControllerNote, controllerManagedText, otherController as otherControllerOf } from './releaseController'
 import type { HelmReleaseController } from '@skyhook-io/k8s-ui'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
@@ -167,7 +168,7 @@ export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOp
 }
 
 function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmReleaseDrawerProps, 'release' | 'onClose' | 'onNavigateToResource'>) {
-  const navigate = useNavigate()
+  const navigate = useWorkspaceNavigate()
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const [copied, setCopied] = useState<string | null>(null)
   const [selectedRevision, setSelectedRevision] = useState<number | undefined>(undefined)
@@ -204,11 +205,13 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
     helmNamespace,
     release.name
   )
-  const [refetch, isRefreshAnimating] = useRefreshAnimation(refetchRelease)
-  // A controller other than Flux (Flux keeps its own GitOps routing below).
+  const { index: managerIndex, refresh } = useRemoteManagers(!!releaseDetail && canHaveRemoteManager(releaseDetail))
+  const [refetch, isRefreshAnimating] = useRefreshAnimation(() => Promise.all([refetchRelease(), refresh()]))
+  const managers = releaseDetail && releaseManagers(managerIndex, releaseDetail)
+  const managedByProfile = managers?.some(reconciles)
   const otherController = releaseDetail ? otherControllerOf(releaseDetail) : undefined
   const hiddenK3s = !otherController && !!releaseDetail?.managedByK3s
-  const otherManaged = !!otherController || hiddenK3s
+  const managedOutsideHelm = !!otherController || hiddenK3s || !!managedByProfile
 
   // Fetch manifest for selected revision (or latest)
   const { data: manifest, isLoading: manifestLoading } = useHelmManifest(
@@ -271,6 +274,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
   const queryClient = useQueryClient()
   const [upgradeProgress, setUpgradeProgress] = useState<{ phase: string; message: string }[]>([])
   const [isUpgrading, setIsUpgrading] = useState(false)
+  const allowUpgradeDialog = !managedByProfile || isUpgrading
   const [rollbackProgress, setRollbackProgress] = useState<{ phase: string; message: string }[]>([])
   const [isRollingBack, setIsRollingBack] = useState(false)
 
@@ -327,9 +331,8 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
     switchTab('manifest')
   }
 
-  const handleRollbackRequest = (revision: number) => {
-    setRollbackRevision(revision)
-  }
+  const handleRollbackRequest = canHelmWrite ? setRollbackRevision : undefined
+  const suggestedRevision = releaseDetail?.suggestedRollbackRevision
 
   const handleRollbackConfirm = async () => {
     if (rollbackRevision === null) return
@@ -599,18 +602,18 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
                 upgrade check failed
               </span>
               </Tooltip>
-            ) : upgradeInfo?.updateAvailable && otherManaged ? (
-              // Another controller reinstalls the release; there is no Radar view to route an upgrade to.
+            ) : upgradeInfo?.updateAvailable && (otherController || hiddenK3s) ? (
+              // The controller owns upgrades. Its source is linked below when readable.
               null
-            ) : upgradeInfo?.updateAvailable && (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
+            ) : upgradeInfo?.updateAvailable && (managedByProfile || releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
               // Route-only for GitOps-managed releases: a direct `helm upgrade`
               // may be reconciled back, so surface the available version as info.
-              <Tooltip content={releaseDetail?.managedByFluxHelmRelease
+              <Tooltip content={managers ? remoteUpgradeHint(managers, upgradeInfo.latestVersion) : releaseDetail?.managedByFluxHelmRelease
                 ? `${upgradeInfo.latestVersion} available - managed by Flux. Upgrade its HelmRelease from the GitOps view; direct Helm changes may be reconciled back.`
                 : `${upgradeInfo.latestVersion} available - managed by Flux. Ask the HelmRelease owner to upgrade it; Radar cannot show you the owning HelmRelease.`}>
               <span className={clsx('badge', SEVERITY_BADGE.warning, 'opacity-90')}>
                 <ArrowUpCircle className="w-3 h-3" />
-                {upgradeInfo.latestVersion}
+                {upgradeInfo.latestVersion ?? 'Update available'}
               </span>
               </Tooltip>
             ) : upgradeInfo?.updateAvailable ? (
@@ -634,7 +637,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
               </span>
               </Tooltip>
             ) : upgradeInfo?.error ? (
-              otherManaged ? null : (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
+              managedOutsideHelm ? null : (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
                 // Keep source changes with Flux even when its controller link is hidden.
                 <Tooltip content={releaseDetail?.managedByFluxHelmRelease
                   ? "Chart source is managed by Flux. Track upgrades from its HelmRelease in the GitOps view."
@@ -674,7 +677,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
             ) : null}
           </div>
           <div className="flex items-center gap-1">
-            {sourceFeature.support === 'supported' && !releaseDetail?.managedByFlux && !releaseDetail?.managedByFluxHelmRelease && !otherManaged && <Tooltip content="Choose chart source">
+            {sourceFeature.support === 'supported' && !releaseDetail?.managedByFlux && !releaseDetail?.managedByFluxHelmRelease && !managedOutsideHelm && <Tooltip content="Choose chart source">
               <button type="button" aria-label="Choose chart source" disabled={!canHelmWrite} onClick={() => setShowTrackSource(true)} className="p-1.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded disabled:opacity-50"><Link2 className="w-4 h-4" /></button>
             </Tooltip>}
             <Tooltip content="Refresh">
@@ -745,6 +748,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
             </button>
             </Tooltip>
           )}
+          {managers && <RemoteManagerLinks managers={managers} variant="note" />}
           {otherController && <ReleaseControllerNote controller={otherController} onNavigateToResource={onNavigateToResource} />}
           {hiddenK3s && (
             <Tooltip content={HIDDEN_K3S_TEXT} wrapperClassName="mt-1">
@@ -784,6 +788,9 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
             <HelmOperationBanner
               operation={releaseDetail.lastOperation}
               operationInsight={releaseDetail.operationInsight}
+              rollback={suggestedRevision && handleRollbackRequest && !releaseError
+                ? { revision: suggestedRevision, onRequest: handleRollbackRequest }
+                : undefined}
               releaseNamespace={releaseDetail.namespace}
               managedByFlux={releaseDetail.managedByFlux}
               managedByFluxHelmRelease={releaseDetail.managedByFluxHelmRelease}
@@ -802,7 +809,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
                 operations={mergeHelmOperations(releaseDetail.operations, releaseDetail.lastOperation)}
                 onViewRevision={handleViewRevision}
                 onCompare={handleCompareRevisions}
-                onRollback={canHelmWrite ? handleRollbackRequest : undefined}
+                onRollback={handleRollbackRequest}
               />
             )}
             {activeTab === 'manifest' && (
@@ -885,7 +892,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
 
       {/* Upgrade confirmation dialog */}
       <ConfirmDialog
-        open={showUpgradeConfirm}
+        open={showUpgradeConfirm && allowUpgradeDialog}
         onClose={() => {
           setShowUpgradeConfirm(false)
           resetUpgradeDialog()
@@ -1058,7 +1065,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
         {upgradeProgress.length > 0 && <ProgressLog entries={upgradeProgress} />}
       </ConfirmDialog>
 
-      {showUpgradePreview && upgradePreview && upgradePreviewRequest && (
+      {allowUpgradeDialog && showUpgradePreview && upgradePreview && upgradePreviewRequest && (
         <ValuesDiffPreview
           previewData={upgradePreview}
           onClose={() => setShowUpgradePreview(false)}
@@ -1088,7 +1095,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
           setShowTrackSource(false)
           setShowUpgradeConfirm(true)
         }}
-        open={showTrackSource}
+        open={showTrackSource && !managedByProfile}
         onClose={() => { setShowTrackSource(false); setSourceRetryMessage(null); setSourceRetryYaml(null) }}
         chartName={releaseDetail?.chart}
         namespace={helmNamespace}
@@ -1155,9 +1162,15 @@ function helmOperationKey(operation: HelmOperation): string {
   ].join(':')
 }
 
+interface RollbackSuggestion {
+  revision: number
+  onRequest: (revision: number) => void
+}
+
 function HelmOperationBanner({
   operation,
   operationInsight,
+  rollback,
   releaseNamespace,
   managedByFlux,
   managedByFluxHelmRelease,
@@ -1168,6 +1181,7 @@ function HelmOperationBanner({
 }: {
   operation?: HelmOperation
   operationInsight?: HelmOperationInsight
+  rollback?: RollbackSuggestion
   releaseNamespace: string
   managedByFlux?: boolean
   managedByFluxHelmRelease?: string
@@ -1223,7 +1237,7 @@ function HelmOperationBanner({
           <p className="mt-1 text-sm text-theme-text-secondary">{operation.message}</p>
           {hasRawMessage && (
             <Disclosure className="mt-2" summaryClassName="select-none text-xs font-medium text-theme-text-tertiary hover:text-theme-text-secondary" summary="Show raw Helm error">
-              <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-theme-base/60 p-2 font-mono text-[11px] leading-relaxed text-theme-text-tertiary">
+              <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-theme-well/60 p-2 font-mono text-[11px] leading-relaxed text-theme-text-tertiary">
                 {rawMessage}
               </pre>
             </Disclosure>
@@ -1240,8 +1254,12 @@ function HelmOperationBanner({
               Helm history does not record whether <code className="inline-code text-[11px]">--atomic</code> was set; the rollback is inferred from adjacent release revisions.
             </p>
           )}
+          {isPending && rollback && (
+            <p className="mt-1 text-sm text-warning-text">Check that the upgrade has stopped before rolling back.</p>
+          )}
           <OperationInsightSignals
             insight={operationInsight}
+            rollback={rollback}
             releaseNamespace={releaseNamespace}
             onCompare={onCompare}
             onNavigateToResource={onNavigateToResource}
@@ -1261,11 +1279,13 @@ function HelmOperationBanner({
 
 function OperationInsightSignals({
   insight,
+  rollback,
   releaseNamespace,
   onCompare,
   onNavigateToResource,
 }: {
   insight?: HelmOperationInsight
+  rollback?: RollbackSuggestion
   releaseNamespace: string
   onCompare?: (rev1: number, rev2: number) => void
   onNavigateToResource?: NavigateToResource
@@ -1275,8 +1295,8 @@ function OperationInsightSignals({
   const relatedCount = primaryResource
     ? Math.max(0, (insight?.signalCount ?? 0) - 1)
     : insight?.relatedResources?.length ?? 0
-  const showCompare = Boolean(compare && onCompare)
-  if (!primaryResource && !showCompare) {
+  const showCompare = compare && onCompare
+  if (!primaryResource && !showCompare && !rollback) {
     return null
   }
 
@@ -1290,17 +1310,27 @@ function OperationInsightSignals({
           onNavigateToResource={onNavigateToResource}
         />
       )}
-      {showCompare && compare && (
-        <Tooltip content={compare.reason || 'Compare the two Helm revisions'}>
-          <button
-            type="button"
-            onClick={() => onCompare?.(compare.revision1, compare.revision2)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-theme-border-light bg-theme-elevated px-2.5 py-1.5 text-xs font-medium text-theme-text-primary shadow-theme-sm transition-colors hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            <GitCompare className="h-3.5 w-3.5" />
-            Compare rev {compare.revision1} to {compare.revision2}
-          </button>
-        </Tooltip>
+      {(showCompare || rollback) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {showCompare && (
+            <Tooltip content={compare.reason || 'Compare the two Helm revisions'}>
+              <button
+                type="button"
+                onClick={() => onCompare(compare.revision1, compare.revision2)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-theme-border-light bg-theme-elevated px-2.5 py-1.5 text-xs font-medium text-theme-text-primary shadow-theme-sm transition-colors hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <GitCompare className="h-3.5 w-3.5" />
+                Compare rev {compare.revision1} to {compare.revision2}
+              </button>
+            </Tooltip>
+          )}
+          {rollback && (
+            <button type="button" onClick={() => rollback.onRequest(rollback.revision)} className={objectActionClass('write')}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              Roll back to revision {rollback.revision}
+            </button>
+          )}
+        </div>
       )}
     </div>
   )
@@ -1334,7 +1364,7 @@ function PrimaryOperationResourceSignal({
   }
 
   return (
-    <div className="rounded-md bg-theme-base/50 p-2 text-xs">
+    <div className="rounded-md bg-theme-well/50 p-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium text-theme-text-secondary">Likely resource to inspect</span>
         {canNavigate ? (
@@ -1383,7 +1413,7 @@ function hookDiagnosticTone(diagnostic: HookDiagnostic): 'error' | 'warning' {
 
 function HookSignal({ diagnostic }: { diagnostic: HookDiagnostic }) {
   return (
-    <div className="mt-2 rounded-md bg-theme-base/50 p-2 text-xs">
+    <div className="mt-2 rounded-md bg-theme-well/50 p-2 text-xs">
       <div className="font-medium text-theme-text-secondary">
         Hook signal: {formatHookRef(diagnostic)} is {diagnostic.phase}
       </div>
@@ -1517,7 +1547,7 @@ function OverviewTab({ release, onCopy, copied }: OverviewTabProps) {
           </div>
           <div className="space-y-2">
             {release.dependencies.map((dep) => (
-              <div key={dep.name} className="flex items-center justify-between bg-theme-base/50 rounded p-2 text-sm">
+              <div key={dep.name} className="flex items-center justify-between bg-theme-well/50 rounded p-2 text-sm">
                 <div className="flex items-center gap-2">
                   <span className="text-theme-text-primary font-medium">{dep.name}</span>
                   <span className="text-theme-text-tertiary">{dep.version}</span>
@@ -1557,7 +1587,7 @@ function OverviewTab({ release, onCopy, copied }: OverviewTabProps) {
               Copy
             </button>
           </div>
-          <div className="text-xs bg-theme-base/50 rounded p-3 max-h-96 overflow-auto">
+          <div className="text-xs bg-theme-well/50 rounded p-3 max-h-96 overflow-auto">
             <Markdown allowImages>{release.readme}</Markdown>
           </div>
         </div>
@@ -1722,7 +1752,7 @@ function HookDiagnosticEvidence({ diagnostic }: { diagnostic: HookDiagnostic }) 
           {evidence.jobs && evidence.jobs.length > 0 && (
             <div className="space-y-1">
               {evidence.jobs.map((job) => (
-                <div key={`${job.namespace || ''}/${job.name}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-base/40 px-2 py-1">
+                <div key={`${job.namespace || ''}/${job.name}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-well/40 px-2 py-1">
                   <span className="text-theme-text-tertiary">Job</span>
                   <span className="min-w-0 text-theme-text-primary">
                     <span className="break-all font-medium">{job.namespace ? `${job.namespace}/` : ''}{job.name}</span>
@@ -1742,7 +1772,7 @@ function HookDiagnosticEvidence({ diagnostic }: { diagnostic: HookDiagnostic }) 
           {evidence.pods && evidence.pods.length > 0 && (
             <div className="space-y-1">
               {evidence.pods.map((pod) => (
-                <div key={`${pod.namespace || ''}/${pod.name}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-base/40 px-2 py-1">
+                <div key={`${pod.namespace || ''}/${pod.name}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-well/40 px-2 py-1">
                   <span className="text-theme-text-tertiary">Pod</span>
                   <span className="min-w-0 text-theme-text-primary">
                     <span className="break-all font-medium">{pod.namespace ? `${pod.namespace}/` : ''}{pod.name}</span>
@@ -1764,7 +1794,7 @@ function HookDiagnosticEvidence({ diagnostic }: { diagnostic: HookDiagnostic }) 
           {evidence.events && evidence.events.length > 0 && (
             <div className="space-y-1">
               {evidence.events.map((event, index) => (
-                <div key={`${event.involvedKind}/${event.involvedName}/${event.reason || index}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-base/40 px-2 py-1">
+                <div key={`${event.involvedKind}/${event.involvedName}/${event.reason || index}`} className="grid grid-cols-[80px_1fr] gap-2 rounded bg-theme-well/40 px-2 py-1">
                   <span className="text-theme-text-tertiary">Event</span>
                   <span className="min-w-0 text-theme-text-primary">
                     <span className={clsx('badge-sm mr-2', event.type === 'Warning' ? SEVERITY_BADGE.warning : SEVERITY_BADGE.neutral)}>
@@ -1804,7 +1834,7 @@ function HookLogEvidenceBlock({ log }: { log: HookLogEvidence }) {
   const visibleLines = (log.lines || []).slice(0, 8)
 
   return (
-    <div className="rounded bg-theme-base/40 px-2 py-2">
+    <div className="rounded bg-theme-well/40 px-2 py-2">
       <div className="mb-1 flex flex-wrap items-center gap-2 text-theme-text-secondary">
         <span className="font-medium">Logs</span>
         <span className="break-all">{log.pod}/{log.container}</span>
@@ -1815,7 +1845,7 @@ function HookLogEvidenceBlock({ log }: { log: HookLogEvidence }) {
         <div className="text-theme-text-tertiary">{log.error}</div>
       ) : (
         <>
-          <pre className="max-h-44 overflow-auto whitespace-pre-wrap rounded bg-theme-base px-2 py-1 font-mono text-[11px] leading-5 text-theme-text-secondary">
+          <pre className="max-h-44 overflow-auto whitespace-pre-wrap rounded bg-theme-well px-2 py-1 font-mono text-[11px] leading-5 text-theme-text-secondary">
             {visibleLines.join('\n')}
           </pre>
           {log.lines && log.lines.length > visibleLines.length && (

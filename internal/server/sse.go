@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -14,7 +15,9 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/perfstats"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -62,7 +65,7 @@ type SSEBroadcaster struct {
 // ClientInfo stores information about a connected client
 type ClientInfo struct {
 	Namespaces       []string // Filter to specific namespaces (empty = all)
-	ViewMode         string   // "full" or "traffic"
+	ViewMode         string   // Deprecated; kept for Subscribe signature compatibility (legacy ?view=traffic uses resources)
 	ShowPolicyEffect bool     // Evaluate NetworkPolicies on edges
 	// Topology is set for a tab that draws the graph (?topology=1). Only those
 	// clients get topology frames and cost a build; every other client gets a
@@ -97,8 +100,9 @@ type clientRegistration struct {
 
 // SSEEvent represents an event to send to clients
 type SSEEvent struct {
-	Event string `json:"event"` // "topology", "k8s_event", "heartbeat"
-	Data  any    `json:"data"`
+	Event        string `json:"event"` // "topology", "k8s_event", "heartbeat"
+	Data         any    `json:"data"`
+	topologyHash [sha256.Size]byte
 }
 
 // topologyDebounceFor returns the topology-broadcast debounce duration based
@@ -299,13 +303,14 @@ func (b *SSEBroadcaster) registerConnectionStateCallback() {
 		b.Broadcast(SSEEvent{
 			Event: "connection_state",
 			Data: connectionIdentityFields(status, map[string]any{
-				"state":           status.State,
-				"context":         status.Context,
-				"clusterName":     status.ClusterName,
-				"error":           status.Error,
-				"errorType":       status.ErrorType,
-				"progressMessage": status.ProgressMsg,
-				"disconnectedAt":  status.DisconnectedAt,
+				"state":            status.State,
+				"context":          status.Context,
+				"clusterName":      status.ClusterName,
+				"error":            status.Error,
+				"errorType":        status.ErrorType,
+				"progressMessage":  status.ProgressMsg,
+				"disconnectedAt":   status.DisconnectedAt,
+				"autoRetryStopped": status.AutoRetryStopped,
 			}),
 		})
 
@@ -493,7 +498,12 @@ func streamsChangeFrame(change k8s.ResourceChange) bool {
 	case change.Kind == "Event", change.Operation == "delete", change.Diff != nil:
 		return true
 	case change.Operation == "add":
-		return change.Kind == "Pod" || gitopsChangeGroups[change.Group]
+		return change.Kind == "Pod" || gitopsChangeGroups[change.Group] || sveltos.IsWatchedResource(change.Group, change.Resource)
+	case change.Operation == "update":
+		// Their open pages show resize steps and error messages that no diff
+		// covers. Adding those to the claim diff would put a timeline row on
+		// every retry.
+		return change.Kind == "PersistentVolumeClaim" || change.Kind == "PersistentVolume"
 	}
 	return false
 }
@@ -570,13 +580,12 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 	}
 	clients = graphClients
 
-	// Group clients by namespace filter + viewMode
+	// Group clients by namespace filter + RBAC + policyEffect
 	// Use comma-separated namespaces string as map key since slices aren't comparable
 	// Note: namespaces are pre-sorted at subscription time for consistent grouping
 	type clientKey struct {
 		namespacesKey    string // comma-separated sorted namespaces
 		deniedKindsKey   string // comma-separated sorted denied cluster-scoped kinds
-		viewMode         string
 		showPolicyEffect bool
 	}
 	type clientGroup struct {
@@ -591,7 +600,7 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 		// Users with identical namespace + cluster-scoped RBAC share one frame;
 		// a user denied cluster-scoped kinds gets a distinct, stripped frame
 		// rather than the unfiltered bytes of a more-privileged peer.
-		key := clientKey{namespacesKey: nsKey, deniedKindsKey: deniedKindsKey(info.DeniedKinds), viewMode: info.ViewMode, showPolicyEffect: info.ShowPolicyEffect}
+		key := clientKey{namespacesKey: nsKey, deniedKindsKey: deniedKindsKey(info.DeniedKinds), showPolicyEffect: info.ShowPolicyEffect}
 		if clientGroups[key] == nil {
 			clientGroups[key] = &clientGroup{namespaces: info.Namespaces, showPolicyEffect: info.ShowPolicyEffect, deniedKinds: info.DeniedKinds, clients: make(map[chan SSEEvent]ClientInfo)}
 		}
@@ -608,7 +617,7 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 	// so a cycle keeps its pace whichever tabs draw the graph.
 	maxEstimated := statusEstimated
 	published := false
-	for key, group := range clientGroups {
+	for _, group := range clientGroups {
 		// Re-checked per group, not just once: a cycle with many groups is
 		// many builds long, and every one after the switch is both wrong and
 		// time the new cluster's build spends waiting for this one to finish.
@@ -618,9 +627,6 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 
 		opts := topology.DefaultBuildOptions()
 		opts.Namespaces = group.namespaces
-		if key.viewMode == "traffic" {
-			opts.ViewMode = topology.ViewModeTraffic
-		}
 		opts.ShowPolicyEffect = group.showPolicyEffect
 
 		topo, err := build(builder, opts)
@@ -642,22 +648,26 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 		// APIs. Regroup against the exact tuples present in this build, then
 		// marshal once per effective provider permission set.
 		type nodeClassGroup struct {
-			allowed        map[topology.SARTuple]bool
-			allowedDynamic map[topology.SARTuple]bool
-			allowedCalico  map[topology.SARTuple]bool
-			allowedSecrets map[topology.SARTuple]bool
-			channels       []chan SSEEvent
+			allowed               map[topology.SARTuple]bool
+			allowedDynamic        map[topology.SARTuple]bool
+			allowedCalico         map[topology.SARTuple]bool
+			allowedSecrets        map[topology.SARTuple]bool
+			allowedKueueWorkloads map[topology.SARTuple]bool
+			channels              []chan SSEEvent
 		}
 		nodeClassGroups := make(map[string]*nodeClassGroup)
+		secretTuples := topo.SecretRBACTuples()
+		kueueTuples := topo.KueueWorkloadRBACTuples()
 		for ch, info := range group.clients {
 			authorize := nodeClassAuthorizer(info.Authorize)
 			allowed := authorizedNodeClassTuples(topo, authorize)
 			allowedDynamic := authorizedClusterScopedDynamicTuples(topo, authorize)
 			allowedCalico := authorizedCalicoPolicyTuples(topo, info.Authorize)
-			allowedSecrets := authorizedSecretTuples(topo, info.Authorize)
-			authKey := nodeClassTuplesKey(allowed) + "\x02" + nodeClassTuplesKey(allowedDynamic) + "\x03" + sarTuplesKey(allowedCalico) + "\x04" + sarTuplesKey(allowedSecrets)
+			allowedSecrets := authorizedNamespacedSSETuples(secretTuples, "", "secrets", info.Authorize)
+			allowedKueueWorkloads := authorizedNamespacedSSETuples(kueueTuples, kueueGroup, "workloads", info.Authorize)
+			authKey := nodeClassTuplesKey(allowed) + "\x02" + nodeClassTuplesKey(allowedDynamic) + "\x03" + sarTuplesKey(allowedCalico) + "\x04" + sarTuplesKey(allowedSecrets) + "\x05" + sarTuplesKey(allowedKueueWorkloads)
 			if nodeClassGroups[authKey] == nil {
-				nodeClassGroups[authKey] = &nodeClassGroup{allowed: allowed, allowedDynamic: allowedDynamic, allowedCalico: allowedCalico, allowedSecrets: allowedSecrets}
+				nodeClassGroups[authKey] = &nodeClassGroup{allowed: allowed, allowedDynamic: allowedDynamic, allowedCalico: allowedCalico, allowedSecrets: allowedSecrets, allowedKueueWorkloads: allowedKueueWorkloads}
 			}
 			nodeClassGroups[authKey].channels = append(nodeClassGroups[authKey].channels, ch)
 		}
@@ -667,13 +677,14 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 			filtered.StripClusterScopedDynamicExcept(authGroup.allowedDynamic)
 			filtered.StripCalicoPoliciesExcept(authGroup.allowedCalico)
 			filtered.StripSecretsExcept(authGroup.allowedSecrets)
-			data, marshalErr := json.Marshal(filtered)
+			filtered.StripKueueWorkloadsExcept(authGroup.allowedKueueWorkloads)
+			data, fingerprint, marshalErr := topologyFrame(filtered)
 			if marshalErr != nil {
 				log.Printf("Error marshaling topology for broadcast: %v", marshalErr)
 				continue
 			}
 			perfstats.RecordTopologyPayload(len(data))
-			event := SSEEvent{Event: "topology", Data: json.RawMessage(data)}
+			event := SSEEvent{Event: "topology", Data: data, topologyHash: fingerprint}
 			for _, ch := range authGroup.channels {
 				safeSend(ch, event)
 			}
@@ -1054,18 +1065,21 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 	// Send current connection state immediately so client knows current status
 	status := k8s.GetConnectionStatus()
 	connData, err := json.Marshal(connectionIdentityFields(status, map[string]any{
-		"state":           status.State,
-		"context":         status.Context,
-		"clusterName":     status.ClusterName,
-		"error":           status.Error,
-		"errorType":       status.ErrorType,
-		"progressMessage": status.ProgressMsg,
-		"disconnectedAt":  status.DisconnectedAt,
+		"state":            status.State,
+		"context":          status.Context,
+		"clusterName":      status.ClusterName,
+		"error":            status.Error,
+		"errorType":        status.ErrorType,
+		"progressMessage":  status.ProgressMsg,
+		"disconnectedAt":   status.DisconnectedAt,
+		"autoRetryStopped": status.AutoRetryStopped,
 	}))
 	if err == nil {
 		fmt.Fprintf(w, "event: connection_state\ndata: %s\n\n", connData)
 		flusher.Flush()
 	}
+
+	var lastTopology [sha256.Size]byte
 
 	// Send the initial topology, or for a tab that doesn't draw the graph its
 	// status, immediately (only if connected)
@@ -1082,9 +1096,6 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 		} else {
 			opts := topology.DefaultBuildOptions()
 			opts.Namespaces = namespaces
-			if viewMode == "traffic" {
-				opts.ViewMode = topology.ViewModeTraffic
-			}
 			opts.ShowPolicyEffect = policyEffect
 			if topo, err := builder.Build(opts); err == nil && !admissionRetired(adm) {
 				topo.StripNodeKinds(deniedKinds)
@@ -1092,10 +1103,12 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 				topo.StripClusterScopedDynamicExcept(authorizedClusterScopedDynamicTuples(topo, nodeClassAuthorizer(authorize)))
 				topo.StripCalicoPoliciesExcept(authorizedCalicoPolicyTuples(topo, authorize))
 				topo.StripSecretsExcept(authorizedSecretTuples(topo, authorize))
-				data, marshalErr := json.Marshal(topo)
+				topo.StripKueueWorkloadsExcept(authorizedKueueWorkloadTuples(topo, authorize))
+				data, fingerprint, marshalErr := topologyFrame(topo)
 				if marshalErr != nil {
 					log.Printf("SSE: failed to marshal initial topology: %v", marshalErr)
 				} else {
+					lastTopology = fingerprint
 					fmt.Fprintf(w, "event: topology\ndata: %s\n\n", data)
 					flusher.Flush()
 				}
@@ -1111,6 +1124,17 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 		case event, ok := <-eventCh:
 			if !ok {
 				return
+			}
+			// A slow subscriber may miss a queued frame. Compare only with
+			// the last graph this stream wrote, never the last one built.
+			switch event.Event {
+			case "context_changed":
+				lastTopology = [sha256.Size]byte{}
+			case "topology":
+				if event.topologyHash != ([sha256.Size]byte{}) && event.topologyHash == lastTopology {
+					continue
+				}
+				lastTopology = event.topologyHash
 			}
 			// Frames are pre-marshaled to json.RawMessage once before fan-out
 			// (premarshalEventData), so for the common case write the shared
@@ -1142,16 +1166,41 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 }
 
 func authorizedSecretTuples(topo *topology.Topology, authorize func(group, resource, namespace, verb string) bool) map[topology.SARTuple]bool {
+	return authorizedNamespacedSSETuples(topo.SecretRBACTuples(), "", "secrets", authorize)
+}
+
+func authorizedKueueWorkloadTuples(topo *topology.Topology, authorize func(group, resource, namespace, verb string) bool) map[topology.SARTuple]bool {
+	return authorizedNamespacedSSETuples(topo.KueueWorkloadRBACTuples(), kueueGroup, "workloads", authorize)
+}
+
+func authorizedNamespacedSSETuples(tuples []topology.SARTuple, group, resource string, authorize func(group, resource, namespace, verb string) bool) map[topology.SARTuple]bool {
 	allowed := map[topology.SARTuple]bool{}
-	if authorize == nil {
+	if authorize == nil || len(tuples) == 0 {
 		return allowed
 	}
-	tuples := topo.SecretRBACTuples()
-	clusterWide := len(tuples) > 0 && authorize("", "secrets", "", "list")
-	for _, tuple := range tuples {
-		if clusterWide || authorize("", "secrets", tuple.Namespace, "list") {
-			allowed[tuple] = true
+	if authorize(group, resource, "", "list") {
+		// A cluster-wide grant doesn't reach protected namespaces; the
+		// per-namespace check there refuses people who are blocked.
+		var protected string
+		if group == "" && resource == "secrets" {
+			protected = k8s.ProtectedNamespace()
 		}
+		for _, tuple := range tuples {
+			if protected == "" || protected != tuple.Namespace || authorize(group, resource, tuple.Namespace, "list") {
+				allowed[tuple] = true
+			}
+		}
+		return allowed
+	}
+	namespaces := make([]string, 0, len(tuples))
+	for _, tuple := range tuples {
+		namespaces = append(namespaces, tuple.Namespace)
+	}
+	permitted, _, _ := readscope.PartitionAccess(namespaces, func(ns string) (bool, bool) {
+		return authorize(group, resource, ns, "list"), true
+	})
+	for _, ns := range permitted {
+		allowed[topology.SARTuple{Group: group, Resource: resource, Namespace: ns}] = true
 	}
 	return allowed
 }

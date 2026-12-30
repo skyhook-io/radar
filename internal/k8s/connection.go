@@ -48,6 +48,10 @@ type Connection struct {
 	integrations      atomic.Pointer[integrationSlot]
 	serverVersionMemo serverVersionMemo
 	nkpAPIMemo        nkpAPIMemo
+	// clusterUID is the kube-system namespace UID, read once per connection.
+	// A failed read is retried after clusterUIDNegativeTTL.
+	clusterUID        atomic.Pointer[string]
+	clusterUIDRetryAt atomic.Int64
 	// id is the ID of the connection's latest admission, written under
 	// connectionStatusMu. Each admission gets a new one, so an ID from before
 	// a retirement is refused even if the same build is admitted again.
@@ -100,6 +104,26 @@ func (c *Connection) captureTimeline() *timeline.StoreBinding {
 
 func (c *Connection) InitTimeline(cfg timeline.StoreConfig) error {
 	return c.captureTimeline().InitStore(cfg)
+}
+
+// TimelineStore returns the timeline store owned by this connection's binding.
+// A closed connection returns nil rather than reading a newer connection's
+// process-global store.
+func (c *Connection) TimelineStore() timeline.EventStore {
+	if c == nil || c.closed.Load() {
+		return nil
+	}
+	binding := c.captureTimeline()
+	if binding == nil {
+		return nil
+	}
+	if binding.Retired() {
+		if c.closed.Load() {
+			return nil
+		}
+		return timeline.GetStore()
+	}
+	return binding.Store()
 }
 
 func (c *Connection) Integrations() io.Closer {

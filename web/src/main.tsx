@@ -1,11 +1,12 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { RadarApp } from './RadarApp'
+import { RadarPageArt } from './components/drawings/RadarPageArt'
 import { setAutomaticRequestMarking } from './api/config'
 import { openExternal } from './utils/navigation'
 import { installWailsClipboardShim } from './utils/wails-clipboard'
 import { installWindowsTitleBar } from './desktop/WindowsTitleBar'
-import { installDesktopZoomShortcuts } from './utils/desktop-zoom'
+import { installDesktopZoom, installDesktopZoomShortcuts } from './utils/desktop-zoom'
 import { installStaleAssetPrompt } from './utils/staleAssetPrompt'
 import './index.css'
 
@@ -30,6 +31,7 @@ window.addEventListener('click', (e: MouseEvent) => {
 // full WKWebView background and what each interception exists for.
 installWailsClipboardShim()
 installWindowsTitleBar()
+installDesktopZoom()
 installDesktopZoomShortcuts()
 // Embedding hosts serve their own assets and own their notices, so the prompt
 // lives here rather than in RadarApp.
@@ -55,15 +57,19 @@ window.addEventListener('mouseup', (e: MouseEvent) => {
 // Standalone Radar binary: same-origin API, router at root. It owns the whole
 // tab, so it opts into per-view document.title. Library consumers (e.g.
 // radar-hub-web) render <RadarApp apiBase="..." basename="..." /> WITHOUT this
-// flag, keeping their own tab title.
+// flag, keeping their own tab title. Its own backend serves the original-issue
+// read; an embedding host opts in only when its backend does.
 const runtimeConfig = window.__RADAR_RUNTIME_CONFIG__
 
 ReactDOM.createRoot(document.getElementById('radar')!).render(
   <React.StrictMode>
-    <RadarApp
-      apiBase={runtimeConfig?.apiBase}
-      basename={runtimeConfig?.basePath}
-      manageDocumentTitle
-    />
+    <RadarPageArt>
+      <RadarApp
+        apiBase={runtimeConfig?.apiBase}
+        basename={runtimeConfig?.basePath}
+        manageDocumentTitle
+        originalIssueRecovery
+      />
+    </RadarPageArt>
   </React.StrictMode>
 )

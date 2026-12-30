@@ -167,7 +167,7 @@ func TestUpgradeReadinessEndpointLargeMetrics(t *testing.T) {
 				}
 			}))
 			defer api.Close()
-			config := &rest.Config{Host: api.URL}
+			config := &rest.Config{QPS: -1, Host: api.URL}
 			client, err := kubernetes.NewForConfig(config)
 			if err != nil {
 				t.Fatal(err)

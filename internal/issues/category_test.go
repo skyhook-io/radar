@@ -112,6 +112,10 @@ func TestClassify(t *testing.T) {
 
 		// problem / batch (Job/CronJob)
 		{"job failed condition", classifyInput{Source: SourceProblem, Kind: "Job", Reason: "BackoffLimitExceeded"}, issuesapi.CategoryJobFailed},
+		{"job scheduling blocked", classifyInput{Source: SourceProblem, Kind: "Job", Reason: "SchedulingBlocked"}, issuesapi.CategoryUnschedulable},
+		{"device reason beats embedded forbidden message", classifyInput{Source: SourceProblem, Kind: "Pod", Reason: k8s.PodDeviceUnhealthyReason, Message: `Container trainer: claim:gpu/single device gpu.example.com/pool/gpu-0 is Unhealthy (resourceslices.resource.k8s.io is forbidden: User "system:serviceaccount:driver:default" cannot list resource "resourceslices").`}, issuesapi.CategoryDeviceUnhealthy},
+		{"pod resize infeasible", classifyInput{Source: SourceProblem, Kind: "Pod", Reason: k8s.PodResizeInfeasibleReason}, issuesapi.CategoryPodResizeFailed},
+		{"pod resize error", classifyInput{Source: SourceProblem, Kind: "Pod", Reason: k8s.PodResizeErrorReason}, issuesapi.CategoryPodResizeFailed},
 		{"job failure reason beats embedded forbidden message", classifyInput{Source: SourceProblem, Kind: "Job", Reason: "BackoffLimitExceeded", Message: `workflowtaskresults.argoproj.io is forbidden: User "system:serviceaccount:ci:default" cannot create resource "workflowtaskresults"`}, issuesapi.CategoryJobFailed},
 		{"job failed fallback", classifyInput{Source: SourceProblem, Kind: "Job", Reason: "Failed"}, issuesapi.CategoryJobFailed},
 		{"cronjob stale", classifyInput{Source: SourceProblem, Kind: "CronJob", Reason: "stale"}, issuesapi.CategoryCronJobFailed},
@@ -149,6 +153,7 @@ func TestClassify(t *testing.T) {
 		{"gateway route unresolved refs", classifyInput{Source: SourceCondition, Kind: "HTTPRoute", APIGroup: "gateway.networking.k8s.io", Reason: "ResolvedRefs: BackendNotFound"}, issuesapi.CategoryGatewayRouteInvalid},
 		{"aggregated api unavailable", classifyInput{Source: SourceCondition, Kind: "APIService", APIGroup: "apiregistration.k8s.io", Reason: "Available: MissingEndpoints"}, issuesapi.CategoryAPIServiceUnavailable},
 		{"external secret sync failed", classifyInput{Source: SourceCondition, Kind: "ExternalSecret", APIGroup: "external-secrets.io", Reason: "Ready: SecretSyncedError"}, issuesapi.CategorySecretSyncFailed},
+		{"push secret sync failed", classifyInput{Source: SourceCondition, Kind: "PushSecret", APIGroup: "external-secrets.io", Reason: "Ready: Errored"}, issuesapi.CategorySecretSyncFailed},
 		{"sealed secret synced false is sync failed", classifyInput{Source: SourceCondition, Kind: "SealedSecret", APIGroup: "bitnami.com", Reason: "Synced: UnsealError"}, issuesapi.CategorySecretSyncFailed},
 		{"sealed secret non-synced condition is NOT sync failed", classifyInput{Source: SourceCondition, Kind: "SealedSecret", APIGroup: "bitnami.com", Reason: "Ready=False"}, issuesapi.CategoryOperatorConditionFail},
 		{"other bitnami kind is generic", classifyInput{Source: SourceCondition, Kind: "SealedSecretOther", APIGroup: "bitnami.com", Reason: "Synced=False"}, issuesapi.CategoryOperatorConditionFail},

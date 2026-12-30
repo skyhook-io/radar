@@ -2,6 +2,7 @@ suite: Opt-in MCP exec tool
 templates:
   - deployment.yaml
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: omits the exec opt-in by default
     template: deployment.yaml

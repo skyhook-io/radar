@@ -2,9 +2,11 @@ suite: hardening values can't be bypassed
 templates:
   - deployment.yaml
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: refuses a templated --secret-access override in extraArgs
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       rbac:
         secretAccess: none
@@ -12,25 +14,28 @@ tests:
       extraArgs: ['{{ printf "--secret-access=auto" }}']
     asserts:
       - failedTemplate:
-          errorMessage: "extraArgs --secret-access=auto conflicts with rbac.secretAccess=none, which sets --secret-access=none. Remove it from extraArgs."
+          errorMessage: "extraArgs --secret-access conflicts with rbac.secretAccess=none, which sets --secret-access=none. Remove it. If Radar reads it now, also set rbac.secretAccess in the same upgrade: none if the flag gives none, otherwise manual, which keeps Radar reading Secrets only where its RBAC already allows. auto would also have the chart grant Radar Secret read."
   - it: refuses a templated --disable-exec override in extraArgs
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       disableExec: true
       extraArgs: ['{{ printf "--disable-exec=false" }}']
     asserts:
       - failedTemplate:
-          errorPattern: "^extraArgs --disable-exec=false conflicts with disableExec=true"
+          errorPattern: "^extraArgs --disable-exec conflicts with disableExec=true"
   - it: refuses a templated --disable-helm-write override in extraArgs
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       disableHelmWrite: true
       extraArgs: ['{{ printf "--disable-helm-write=false" }}']
     asserts:
       - failedTemplate:
-          errorPattern: "^extraArgs --disable-helm-write=false conflicts with disableHelmWrite=true"
+          errorPattern: "^extraArgs --disable-helm-write conflicts with disableHelmWrite=true"
   - it: refuses secretAccess none with an image that predates the flag
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       image:
         tag: "1.22.2"
@@ -53,7 +58,8 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --secret-access=none
   - it: refuses an additional rule on VictoriaMetrics objects
-    template: clusterrole.yaml
+    templates:
+      - validate.yaml
     set:
       rbac:
         secretAccess: none
@@ -64,9 +70,10 @@ tests:
             verbs: ["get", "list", "watch"]
     asserts:
       - failedTemplate:
-          errorPattern: "^rbac.additionalRules has a rule that covers Secrets or objects that can hold credentials inline"
+          errorPattern: "^rbac.additionalRules entry [0-9]+ covers Secrets or objects that can hold credentials inline"
   - it: refuses an additional rule on MetalLB BGPPeers
-    template: clusterrole.yaml
+    templates:
+      - validate.yaml
     set:
       rbac:
         secretAccess: none
@@ -77,7 +84,7 @@ tests:
             verbs: ["get"]
     asserts:
       - failedTemplate:
-          errorPattern: "^rbac.additionalRules has a rule that covers Secrets or objects that can hold credentials inline"
+          errorPattern: "^rbac.additionalRules entry [0-9]+ covers Secrets or objects that can hold credentials inline"
   - it: allows an additional rule on an unrelated group
     template: clusterrole.yaml
     set:

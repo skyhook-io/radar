@@ -45,7 +45,9 @@ export function hpaStateLabel(state: HPADiagnosisState): string {
     case 'stale':
       return 'Stale'
     case 'stabilized':
-      return 'Stabilized'
+      return 'Waiting to scale down'
+    case 'scale_up_stabilized':
+      return 'Waiting to scale up'
     case 'scaling_up':
       return 'Scaling Up'
     case 'scaling_down':
@@ -73,6 +75,7 @@ export function hpaStateLevel(state: HPADiagnosisState): HealthLevel {
     case 'disabled':
     case 'pinned':
     case 'stabilized':
+    case 'scale_up_stabilized':
       return 'neutral'
     case 'stale':
       return 'unknown'
@@ -106,5 +109,5 @@ function isMaxLimited(item: any): boolean {
   if (item?.status !== 'True') return false
   const reason = String(item?.reason ?? '').toLowerCase()
   const message = String(item?.message ?? '').toLowerCase()
-  return reason.includes('toomany') || message.includes('maximum')
+  return reason.includes('toomany') || message.includes('maximum replica')
 }

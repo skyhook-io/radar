@@ -10,7 +10,7 @@ const (
 )
 
 func (r *DrainResult) CompletionOutcome() DrainCompletionOutcome {
-	if len(r.Errors) > 0 || len(r.PendingPods) > 0 {
+	if len(r.Errors) > 0 || len(r.PendingPods) > 0 || len(r.UnapprovedPods) > 0 {
 		return DrainIncomplete
 	}
 	for _, pod := range r.SkippedPods {
@@ -21,7 +21,7 @@ func (r *DrainResult) CompletionOutcome() DrainCompletionOutcome {
 	if len(r.UnconfirmedPods) > 0 || r.VerificationError != "" {
 		return DrainUnconfirmed
 	}
-	if len(r.EvictedPods) > 0 && !r.WaitedForDeletion {
+	if (len(r.EvictedPods) > 0 || len(r.TerminatingPods) > 0) && !r.WaitedForDeletion {
 		return DrainStarted
 	}
 	return DrainComplete

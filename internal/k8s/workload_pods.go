@@ -208,7 +208,7 @@ func readDynamicRoot(ctx context.Context, cache *DynamicResourceCache, gvr schem
 // by API group, kind, name and UID. It reads only already-watched cache listers.
 // A missing root UID cannot establish current membership and returns no Pods.
 func WorkloadPodsForUID(cache *ResourceCache, kind, namespace, name, group string, uid types.UID) ([]*corev1.Pod, error) {
-	pods, _, err := workloadPods(cache, kind, namespace, name, workloadOwnerIdentity{group: group, uid: uid}, nil, 0)
+	pods, _, err := WorkloadPodsWithOptions(cache, kind, namespace, name, WorkloadPodOptions{OwnerGroup: group, OwnerUID: uid})
 	return pods, err
 }
 
@@ -217,21 +217,14 @@ type WorkloadPodOptions struct {
 	OwnerUID      types.UID
 	Selector      labels.Selector
 	MaxCandidates int
+	// ExcludeTerminal omits Failed and Succeeded pod history before applying MaxCandidates.
+	ExcludeTerminal bool
 }
 
 // WorkloadPodsWithOptions is WorkloadPodsForUID narrowed to Pods matching
 // Selector. When more than MaxCandidates Pods match, it returns no Pods and
 // reports truncation instead of a partial membership.
 func WorkloadPodsWithOptions(cache *ResourceCache, kind, namespace, name string, options WorkloadPodOptions) ([]*corev1.Pod, bool, error) {
-	return workloadPods(cache, kind, namespace, name, workloadOwnerIdentity{group: options.OwnerGroup, uid: options.OwnerUID}, options.Selector, options.MaxCandidates)
-}
-
-type workloadOwnerIdentity struct {
-	group string
-	uid   types.UID
-}
-
-func workloadPods(cache *ResourceCache, kind, namespace, name string, identity workloadOwnerIdentity, selector labels.Selector, maxCandidates int) ([]*corev1.Pod, bool, error) {
 	canonical := CanonicalWorkloadKind(kind)
 	if canonical == "" {
 		return nil, false, fmt.Errorf("unsupported workload kind: %s", kind)
@@ -245,10 +238,11 @@ func workloadPods(cache *ResourceCache, kind, namespace, name string, identity w
 	if err := requireCovers(cache, "pods", namespace); err != nil {
 		return nil, false, err
 	}
-	ownedBy, err := workloadOwnershipTest(cache, kind, namespace, name, identity)
+	ownedBy, err := workloadOwnershipTest(cache, kind, namespace, name, workloadOwnerIdentity{group: options.OwnerGroup, uid: options.OwnerUID})
 	if err != nil {
 		return nil, false, err
 	}
+	selector := options.Selector
 	if selector == nil {
 		selector = labels.Everything()
 	}
@@ -256,12 +250,17 @@ func workloadPods(cache *ResourceCache, kind, namespace, name string, identity w
 	if err != nil {
 		return nil, false, fmt.Errorf("list pods in %s: %w", namespace, err)
 	}
-	if maxCandidates > 0 && len(pods) > maxCandidates {
-		return nil, true, nil
-	}
 	var owned []*corev1.Pod
+	candidates := 0
 	for _, pod := range pods {
-		if pod != nil && ownedBy(pod) {
+		if pod == nil || options.ExcludeTerminal && isTerminalPod(pod) {
+			continue
+		}
+		candidates++
+		if options.MaxCandidates > 0 && candidates > options.MaxCandidates {
+			return nil, true, nil
+		}
+		if ownedBy(pod) {
 			owned = append(owned, pod)
 		}
 	}
@@ -306,6 +305,11 @@ func CanonicalWorkloadKind(kind string) string {
 	default:
 		return ""
 	}
+}
+
+type workloadOwnerIdentity struct {
+	group string
+	uid   types.UID
 }
 
 // workloadOwnershipTest returns the predicate "this pod's controller chain
@@ -443,7 +447,11 @@ func ControllerMatchesIdentity(owner *metav1.OwnerReference, kind, name, group s
 	return err == nil && gv.Group == group
 }
 
-func workloadTemplateSpec(cache *ResourceCache, kind, namespace, name string) *corev1.PodSpec {
+// WorkloadTemplateSpec is a workload's own Pod template spec, read from the
+// cache and shared with it, so callers must not modify it. Nil when the
+// workload or its template can't be read there. The cache trims resources and
+// more from the template of a Deployment's scaled-to-zero ReplicaSet.
+func WorkloadTemplateSpec(cache *ResourceCache, kind, namespace, name string) *corev1.PodSpec {
 	canonical := CanonicalWorkloadKind(kind)
 	if canonical == "" || cache == nil || cache.ResourceCache == nil {
 		return nil
@@ -501,7 +509,7 @@ func workloadTemplateSpec(cache *ResourceCache, kind, namespace, name string) *c
 // template can't be read from the cache: a Workflow, a Rollout that references
 // another workload's template, or an absent object.
 func WorkloadTemplateContainers(cache *ResourceCache, kind, namespace, name string) ([]string, bool) {
-	spec := workloadTemplateSpec(cache, kind, namespace, name)
+	spec := WorkloadTemplateSpec(cache, kind, namespace, name)
 	if spec == nil {
 		return nil, false
 	}
@@ -518,7 +526,7 @@ func WorkloadTemplateContainers(cache *ResourceCache, kind, namespace, name stri
 // WorkloadTemplateImages returns the declared image string per container and
 // init container in a workload's own Pod template, read from the cache.
 func WorkloadTemplateImages(cache *ResourceCache, kind, namespace, name string) (map[string]string, bool) {
-	spec := workloadTemplateSpec(cache, kind, namespace, name)
+	spec := WorkloadTemplateSpec(cache, kind, namespace, name)
 	if spec == nil {
 		return nil, false
 	}

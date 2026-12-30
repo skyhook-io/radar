@@ -254,6 +254,77 @@ func TestGetAllNodeMetricsLatestPreservesSampleTimestamp(t *testing.T) {
 	}
 }
 
+func TestLatestPodMetricsUseOneObservation(t *testing.T) {
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		PodMetricsGVR: "PodMetricsList",
+	})
+	store := NewMetricsHistoryStore(dyn)
+	defer store.Stop()
+	item := unstructured.Unstructured{Object: map[string]any{}}
+	item.SetNamespace("store")
+	item.SetName("db-0")
+	dyn.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &unstructured.UnstructuredList{Items: []unstructured.Unstructured{item}}, nil
+	})
+	sample := func(name, cpu, memory string) any {
+		return map[string]any{"name": name, "usage": map[string]any{"cpu": cpu, "memory": memory}}
+	}
+	collect := func(now time.Time, containers ...any) {
+		item.Object["containers"] = containers
+		store.collectPodMetrics(t.Context(), now)
+	}
+	check := func(cpu, memory int64, names ...string) {
+		t.Helper()
+		pods := store.GetAllPodMetricsLatest()
+		usage := store.GetAllPodContainerMetricsLatest()
+		if len(names) == 0 {
+			if len(pods) != 0 || len(usage) != 0 {
+				t.Fatalf("no sample, got pods=%+v usage=%+v", pods, usage)
+			}
+			return
+		}
+		if len(pods) != 1 || pods[0].CPU != cpu || pods[0].Memory != memory {
+			t.Fatalf("want %d nanocores and %d bytes, got %+v", cpu, memory, pods)
+		}
+		byName := usage["store/db-0"]
+		if len(byName) != len(names) {
+			t.Fatalf("want containers %v, got %+v", names, usage)
+		}
+		for _, name := range names {
+			if _, ok := byName[name]; !ok {
+				t.Fatalf("missing %s in %+v", name, usage)
+			}
+		}
+	}
+
+	now := time.Now()
+	app := sample("app", "100m", "10Mi")
+	check(0, 0)
+	collect(now, app, sample("setup", "2", "1Mi"))
+	check(2_100_000_000, 11<<20, "app", "setup")
+	// A separate observation can have the same timestamp.
+	collect(now, app)
+	check(100_000_000, 10<<20, "app")
+	history := store.GetPodMetricsHistory("store", "db-0")
+	if history == nil || len(history.Containers) != 2 {
+		t.Fatalf("lost historical series: %+v", history)
+	}
+	for _, c := range history.Containers {
+		if c.Name == "setup" && (len(c.DataPoints) != 1 || c.DataPoints[0].CPU != 2_000_000_000) {
+			t.Fatalf("setup history changed: %+v", c)
+		}
+	}
+
+	collect(now.Add(-time.Second), sample("setup", "0", "0"))
+	check(0, 0, "setup")
+	collect(now, map[string]any{"name": "setup"})
+	check(0, 0)
+	collect(now, app)
+	check(100_000_000, 10<<20, "app")
+	collect(now)
+	check(0, 0)
+}
+
 func TestMetricsHistoryListsPodMetricsPerNamespace(t *testing.T) {
 	gvr := schema.GroupVersionResource{Group: MetricsAPIGroup, Version: "v1beta1", Resource: "pods"}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
@@ -306,6 +377,11 @@ func TestMetricsHistoryListsPodMetricsPerNamespace(t *testing.T) {
 		t.Errorf("app/web was not recorded when another namespace failed")
 	}
 
+	// Billing was absent from this poll, so its own last sample still applies.
+	if got := store.GetAllPodContainerMetricsLatest()["billing/web"]["app"].CPU; got != 5_000_000 {
+		t.Errorf("previously collected billing usage = %d nanocores", got)
+	}
+
 	// Every namespace failing: the error shown with any pod's history and
 	// the diagnostic must not name a namespace.
 	var reported string
@@ -350,5 +426,46 @@ func TestMetricsHistoryAllNamespacesUnavailableStaysClassified(t *testing.T) {
 	}
 	if !MetricsAPIUnavailable(fmt.Errorf("failed to get pod metrics: %s", store.lastPodError)) {
 		t.Errorf("stored error %q is not recognised as metrics unavailable", store.lastPodError)
+	}
+}
+
+func TestRingBufferLazyGrowthWrapAndLatest(t *testing.T) {
+	rb := newRingBuffer(MetricsHistorySize)
+	if _, ok := rb.Latest(); ok {
+		t.Fatal("empty ring buffer should have no latest sample")
+	}
+	if got := rb.GetAll(); got != nil {
+		t.Fatalf("empty ring buffer GetAll = %v, want nil", got)
+	}
+
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	rb.Add(MetricsDataPoint{Timestamp: base, CPU: 100, Memory: 200})
+	if cap(rb.data) > 8 {
+		t.Fatalf("ring buffer preallocated cap=%d after 1 sample, want lazy small cap", cap(rb.data))
+	}
+	if last, ok := rb.Latest(); !ok || last.CPU != 100 || last.Memory != 200 || !last.Timestamp.Equal(base) {
+		t.Fatalf("unexpected latest after 1 add: %+v ok=%v", last, ok)
+	}
+
+	// Fill past capacity (150 > 120) to verify wraparound ordering and Latest.
+	for i := 1; i < 150; i++ {
+		rb.Add(MetricsDataPoint{
+			Timestamp: base.Add(time.Duration(i) * 30 * time.Second),
+			CPU:       int64(i * 10),
+			Memory:    int64(i * 100),
+		})
+	}
+	all := rb.GetAll()
+	if len(all) != MetricsHistorySize {
+		t.Fatalf("len(GetAll) = %d, want %d", len(all), MetricsHistorySize)
+	}
+	if all[0].CPU != 300 || all[len(all)-1].CPU != 1490 {
+		t.Fatalf("wrapped range = [%d..%d], want [300..1490]", all[0].CPU, all[len(all)-1].CPU)
+	}
+	if !all[0].Timestamp.Equal(base.Add(30*30*time.Second)) || !all[len(all)-1].Timestamp.Equal(base.Add(149*30*time.Second)) {
+		t.Fatalf("wrapped timestamps = [%v..%v], want [%v..%v]", all[0].Timestamp, all[len(all)-1].Timestamp, base.Add(30*30*time.Second), base.Add(149*30*time.Second))
+	}
+	if last, ok := rb.Latest(); !ok || last.CPU != 1490 || last.Memory != 14900 || !last.Timestamp.Equal(base.Add(149*30*time.Second)) {
+		t.Fatalf("Latest after wrap = %+v ok=%v, want CPU=1490", last, ok)
 	}
 }

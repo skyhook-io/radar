@@ -345,3 +345,23 @@ func TestWorkloadRollbackErrorStatus(t *testing.T) {
 		})
 	}
 }
+
+// A promote confirmed from a graph card names its pause; the UI reads the code
+// to say the Rollout moved on and nothing changed.
+func TestWriteRolloutErrorPauseChanged(t *testing.T) {
+	rolloutGR := schema.GroupResource{Group: "argoproj.io", Resource: "rollouts"}
+	for name, err := range map[string]error{
+		"pause changed":             fmt.Errorf("wrapped: %w", rollouts.ErrPauseChanged),
+		"moved while being written": apierrors.NewConflict(rolloutGR, "web", errors.New("object was modified")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			(&Server{}).writeRolloutError(w, err, "promote", "prod", "web")
+			var body map[string]any
+			_ = json.Unmarshal(w.Body.Bytes(), &body)
+			if w.Code != http.StatusConflict || body["error_code"] != "pause_changed" {
+				t.Fatalf("status %d, body %s; want 409 pause_changed", w.Code, w.Body.String())
+			}
+		})
+	}
+}

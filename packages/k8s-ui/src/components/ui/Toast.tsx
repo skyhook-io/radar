@@ -316,7 +316,7 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string,
           </div>
         )}
         {toast.command && (
-          <code className="block mt-1.5 text-xs text-theme-text-secondary font-mono bg-theme-base rounded px-2 py-1.5 whitespace-pre-wrap break-all">
+          <code className="block mt-1.5 text-xs text-theme-text-secondary font-mono bg-theme-well rounded px-2 py-1.5 whitespace-pre-wrap break-all">
             {toast.command}
           </code>
         )}

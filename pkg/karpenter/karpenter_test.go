@@ -481,9 +481,18 @@ func TestNodeClaimFailureReasonVocabulary(t *testing.T) {
 		"SpotSLRCreationFailed", "Unauthorized", "AMIAuthorizationFailure",
 		"SecurityGroupSubnetVPCMismatch", "InstanceProfileNameInvalid",
 		"LaunchTemplateNotFound", "InvalidAMIID", "AMINotFound", "RequestLimitExceeded",
-		"InternalError", "FreeTierIneligible", "FleetQuotaExceeded",
-		"AccountPendingVerification", "SpotQuotaExceeded", "VCPULimitExceeded",
-		"InsufficientFreeAddressesInSubnet",
+		"InternalError", "FreeTierIneligible", "FleetQuotaExceeded", "MaxFleetCountExceeded",
+		"AccountPendingVerification", "SpotQuotaExceeded", "MaxSpotInstanceCountExceeded",
+		"SpotMaxPriceTooLow", "ReservationCapacityExceeded", "VCPULimitExceeded",
+		"InsufficientFreeAddressesInSubnet", "UserDataSizeLimitExceeded",
+		// azure provider (pkg/providers/instance/offerings CreateError reasons)
+		"SubscriptionQuotaReached", "RegionalQuotaReached",
+		"SKUNotAvailable", "InvalidAvailabilityZone",
+		"AllocationFailure", "ZonalAllocationFailure",
+		"OverconstrainedAllocationFailure", "OverconstrainedZonalAllocationFailure",
+		// gcp provider (CloudPilot karpenter-provider-gcp CreateError + GCE codes)
+		"BootDiskTooSmall", "ZONE_RESOURCE_POOL_EXHAUSTED",
+		"IP_SPACE_EXHAUSTED", "MACHINE_TYPE_UNSUPPORTED", "QUOTA_EXCEEDED",
 	}
 	reasons := append([]string{}, documented...)
 	for reason := range nodeClaimFailureReasons {
@@ -505,11 +514,39 @@ func TestNodeClaimFailureReasonVocabulary(t *testing.T) {
 		})
 	}
 
+	// ResourceNotReady occurs during normal in-flight provisioning / readiness
+	// waits (e.g. GCP VM creation or Normal readiness Events) and must never be
+	// classified as a launch failure on any lifecycle condition.
+	if IsFailureReason("ResourceNotReady") {
+		t.Fatalf("IsFailureReason(\"ResourceNotReady\") = true, want false")
+	}
+	for _, condType := range []string{"Launched", "Ready", "Initialized", "Registered"} {
+		if IsFailedLifecycleCondition(metav1.Condition{Type: condType, Status: metav1.ConditionUnknown, Reason: "ResourceNotReady"}) {
+			t.Fatalf("IsFailedLifecycleCondition(%s/Unknown/ResourceNotReady) = true, want false", condType)
+		}
+		if IsFailedLifecycleConditionForVersion(APIVersionV1Beta1, metav1.Condition{Type: condType, Status: metav1.ConditionFalse, Reason: "ResourceNotReady"}) {
+			t.Fatalf("IsFailedLifecycleConditionForVersion(v1beta1, %s/False/ResourceNotReady) = true, want false", condType)
+		}
+	}
+
 	// The complement: ordinary in-progress reasons must NOT be classified as
 	// failures, or every provisioning claim would render as broken.
 	for _, reason := range []string{"NodeNotFound", "StartupTaintsExist", "Launched", "Registered", ""} {
 		if IsFailureReason(reason) {
 			t.Fatalf("IsFailureReason(%q) = true — normal in-progress states must not read as failures", reason)
 		}
+	}
+}
+
+func TestMatchLaunchFailureReasonPrecedence(t *testing.T) {
+	multiErr := "NodeClaim gpu-batch-ready-csmcf event: creating instance, insufficient capacity, with fleet error(s), MaxSpotInstanceCountExceeded: Max spot instance count exceeded; UnfulfillableCapacity: Unable to fulfill capacity due to your request configuration. Please adjust your request and try again. (aws-error-code=UnfulfillableCapacity)"
+	got, ok := MatchLaunchFailureReason("InsufficientCapacityError", multiErr)
+	if !ok || got.Canonical != "MaxSpotInstanceCountExceeded" || got.ActivityCode != "quota_exceeded" {
+		t.Fatalf("multi-error CreateFleet match = (%+v, %v), want MaxSpotInstanceCountExceeded/quota_exceeded", got, ok)
+	}
+
+	standalone, ok := MatchLaunchFailureReason("InsufficientCapacityError", "creating instance, UnfulfillableCapacity: Unable to fulfill capacity due to your request configuration")
+	if !ok || standalone.Canonical != "UnfulfillableCapacity" || standalone.ActivityCode != "unfulfillable_capacity" {
+		t.Fatalf("standalone UnfulfillableCapacity match = (%+v, %v), want UnfulfillableCapacity/unfulfillable_capacity", standalone, ok)
 	}
 }

@@ -2,6 +2,8 @@ import { KAGENT_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-u
 import type { KagentRef } from '../../api/kagent'
 export { KAGENT_GROUP }
 export const KAGENT_AGENT_KIND = { name: 'agents', kind: 'Agent', group: KAGENT_GROUP }
+export const LEGACY_KAGENT_GROUP = 'kagent.dev'
+export const LEGACY_KAGENT_AGENTS_PATH = `/resources/agents?apiGroup=${LEGACY_KAGENT_GROUP}`
 export const KAGENT_GENERIC_AGENTS_PATH = `/resources/agents?apiGroup=${encodeURIComponent(KAGENT_GROUP)}`
 export const KAGENT_AGENTS_PATH = '/kagent/agents'
 export const KAGENT_KINDS = {

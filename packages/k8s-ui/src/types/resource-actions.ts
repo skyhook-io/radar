@@ -1,3 +1,4 @@
+import type { AccessReason } from './core'
 // Generic resource-action wire contract types and shared UI adapter types.
 // Matches Radar's /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute}
 // endpoints. Kept pure so both @skyhook-io/k8s-ui and @skyhook-io/radar-app share one vocabulary.
@@ -10,6 +11,8 @@ export type KnownResourceActionID =
   | 'apps/Deployment/resume'
   | 'batch/CronJob/suspend'
   | 'batch/CronJob/resume'
+  | 'batch/Job/suspend'
+  | 'batch/Job/resume'
   | 'apps/Deployment/restart'
   | 'apps/StatefulSet/restart'
   | 'apps/DaemonSet/restart'
@@ -18,7 +21,23 @@ export type KnownResourceActionID =
   | 'apps/StatefulSet/rollback'
   | 'apps/DaemonSet/rollback'
   | 'batch/CronJob/trigger'
+  | 'cert-manager.io/Certificate/renew'
   | 'core/Pod/evict'
+  | 'keda.sh/ScaledObject/pause'
+  | 'keda.sh/ScaledObject/resume'
+  | 'config.projectsveltos.io/ClusterProfile/pause'
+  | 'config.projectsveltos.io/ClusterProfile/resume'
+  | 'config.projectsveltos.io/Profile/pause'
+  | 'config.projectsveltos.io/Profile/resume'
+  | 'keda.sh/ScaledJob/pause'
+  | 'keda.sh/ScaledJob/resume'
+  | 'kueue.x-k8s.io/Workload/stop'
+  | 'kueue.x-k8s.io/Workload/resume'
+  | 'external-secrets.io/ExternalSecret/sync'
+  | 'external-secrets.io/PushSecret/sync'
+  | 'core/Node/cordon'
+  | 'core/Node/uncordon'
+  | 'core/Node/drain'
 
 export type ResourceActionID = KnownResourceActionID | (string & {})
 
@@ -30,7 +49,12 @@ export type ResourceActionVerb =
   | 'restart'
   | 'rollback'
   | 'trigger'
+  | 'renew'
   | 'evict'
+  | 'sync'
+  | 'cordon'
+  | 'uncordon'
+  | 'drain'
 
 export type ResourceActionStage = 'access' | 'preview' | 'execute'
 
@@ -160,6 +184,8 @@ export interface ResourceActionAccessRequest {
 
 export interface ResourceActionAccessResponse {
   access: ResourceActionAccessVerdict
+  /** Why access is denied, when the server says (constrained impersonation). */
+  reasonCode?: AccessReason
 }
 
 export type ResourceActionErrorCode =
@@ -228,6 +254,7 @@ export interface ResourceActionClientAdapter {
     connectionId?: string
     lockKey: string
     suppressToast?: boolean
+    successMessage?: string
   }) => Promise<ResourceActionExecuteResult>
   invalidateBulk?: () => void
   reportBulkResult?: (params: {

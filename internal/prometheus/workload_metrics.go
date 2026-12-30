@@ -15,6 +15,9 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+// workloadMetricsMaxPods caps the current Pods the workload charts name.
+const workloadMetricsMaxPods = 100
+
 type workloadMetricPanel struct {
 	Source string        `json:"source,omitempty"`
 	State  string        `json:"state"`
@@ -86,18 +89,9 @@ func (h Routes) handleWorkloadMetrics(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "cluster cache not ready")
 		return
 	}
-	scope, err := ResolvePodScope(r.Context(), cache, kind, namespace, name, 100)
+	scope, err := ResolvePodScope(r.Context(), cache, kind, namespace, name, workloadMetricsMaxPods)
 	if err != nil {
-		status := http.StatusBadGateway
-		message := "Could not resolve current workload Pods. Retry after checking the Kubernetes connection."
-		if errors.Is(err, k8s.ErrWorkloadAccessDenied) {
-			status = http.StatusForbidden
-			message = "Radar does not have workload and Pod data for this namespace. Ask the operator to check Radar's Kubernetes permissions and configured namespace scope."
-		} else if errors.Is(err, k8s.ErrWorkloadCacheWarming) {
-			status = http.StatusServiceUnavailable
-			message = "Workload data is still loading from Kubernetes. Retry shortly."
-		}
-		writeError(w, status, message)
+		writeWorkloadPodScopeError(w, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
@@ -137,11 +131,7 @@ func (h Routes) handleWorkloadMetrics(w http.ResponseWriter, r *http.Request) {
 		writeMetrics(g.workload(ctx, scope, start, end, step))
 		return
 	}
-	historyConfig, historyErr := client.historicalClusterScope(ctx, scope, cache)
-	history := workloadHistoryPlan{err: historyErr, reason: "Historical cluster identity lookup failed. Retrying automatically."}
-	if historyErr == nil {
-		history = chooseWorkloadHistory(ctx, workloadRangeClient{client}, scope, historyConfig, start, end, step)
-	}
+	history := client.planWorkloadHistory(ctx, scope, start, end, step)
 	var automatic []workloadAttributions
 	attributionState := "available"
 	if !configured && len(scope.CurrentPods) > 0 {
@@ -185,6 +175,21 @@ func (h Routes) handleWorkloadMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.ScopeNotice = client.workloadScopeNotice()
 	writeMetrics(resp)
+}
+
+// writeWorkloadPodScopeError answers a workload whose current Pods the cluster
+// cache could not establish.
+func writeWorkloadPodScopeError(w http.ResponseWriter, err error) {
+	status := http.StatusBadGateway
+	message := "Could not resolve current workload Pods. Retry after checking the Kubernetes connection."
+	if errors.Is(err, k8s.ErrWorkloadAccessDenied) {
+		status = http.StatusForbidden
+		message = "Radar does not have workload and Pod data for this namespace. Ask the operator to check Radar's Kubernetes permissions and configured namespace scope."
+	} else if errors.Is(err, k8s.ErrWorkloadCacheWarming) {
+		status = http.StatusServiceUnavailable
+		message = "Workload data is still loading from Kubernetes. Retry shortly."
+	}
+	writeError(w, status, message)
 }
 
 type workloadRangeClient struct{ *Client }
@@ -402,7 +407,7 @@ func collectWorkloadMetricsWithHistory(ctx context.Context, client RangeQuerier,
 			current := resp.Comparison[key]
 			if pressure[i].State == "unavailable" && (current.State == "available" || current.State == "stale" || current.State == "partial") {
 				pressure[i] = current
-				resp.History[key] = workloadMetricScope{Mode: "current-pods", Reason: "This source has current-Pod observations but no usable history under the verified cluster and ownership scope."}
+				resp.History[key] = workloadMetricScope{Mode: "current-pods", Reason: historyNoSamplesReason}
 			}
 		}
 	}
@@ -428,7 +433,7 @@ func collectWorkloadMetricsWithHistory(ctx context.Context, client RangeQuerier,
 	}
 	c := candidates[chosen]
 	if !c.historical && history.history != nil {
-		resp.History["requests"] = workloadMetricScope{Mode: "current-pods", Reason: "This source has current-Pod observations but no usable history under the verified cluster and ownership scope."}
+		resp.History["requests"] = workloadMetricScope{Mode: "current-pods", Reason: historyNoSamplesReason}
 	}
 	resp.Source = c.source.ID
 	resp.Panels["requests"] = c.rate

@@ -132,7 +132,7 @@ function KubectlCommandDialog({
                 aria-invalid={portError ? true : undefined}
                 aria-describedby="local-port-help"
                 className={clsx(
-                  'w-24 bg-theme-base border rounded px-2 py-1 text-sm text-theme-text-primary font-mono text-center',
+                  'w-24 bg-theme-well border rounded px-2 py-1 text-sm text-theme-text-primary font-mono text-center',
                   portError
                     ? 'border-red-500/60 focus:outline-none focus:ring-2 focus:ring-red-500'
                     : 'border-theme-border',
@@ -151,7 +151,7 @@ function KubectlCommandDialog({
             )}
           </div>
           <div className="flex items-center gap-2">
-            <code ref={commandRef} className="flex-1 text-sm bg-theme-base rounded px-3 py-2 text-blue-400 font-mono select-all">
+            <code ref={commandRef} className="flex-1 text-sm bg-theme-well rounded px-3 py-2 text-blue-400 font-mono select-all">
               {command}
             </code>
             <button
@@ -315,7 +315,7 @@ export function PortForwardButton({
         </button>
 
         {isOpen && (
-          <div className="absolute top-full left-0 mt-1 w-64 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50 py-1">
+          <div className="absolute top-full left-0 mt-1 w-64 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1">
             {/* Listen address toggle - only for local mode */}
             {!inCluster && (
               <div className="px-3 py-2 border-b border-theme-border">

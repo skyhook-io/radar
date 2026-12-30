@@ -1,3 +1,4 @@
+{{- if not .Values.rbacOnly }}
 {{- if and .Values.rbac.create .Values.rbac.selfUpgrade (not .Values.disableSelfUpgrade) -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -14,4 +15,5 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "radar.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}

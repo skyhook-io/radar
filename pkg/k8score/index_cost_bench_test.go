@@ -46,11 +46,8 @@ func indexCostIndexers() map[string]cache.Indexers {
 	return map[string]cache.Indexers{
 		"namespace-only": {cache.NamespaceIndex: cache.MetaNamespaceIndexFunc},
 		"with-owner-uid": {cache.NamespaceIndex: cache.MetaNamespaceIndexFunc, OwnerUIDIndex: ownerUIDs},
-		// An index of Pods by Node, weighed against reading every Pod for
-		// the rare question it answers (BenchmarkNodePods in pkg/relations).
-		"with-owner-uid-and-node": {cache.NamespaceIndex: cache.MetaNamespaceIndexFunc, OwnerUIDIndex: ownerUIDs, "podNode": func(obj any) ([]string, error) {
-			return []string{obj.(*corev1.Pod).Spec.NodeName}, nil
-		}},
+		// Production Pod informer indexers: namespace + owner-UID + PodNodeNameIndex.
+		"with-owner-uid-and-node": {cache.NamespaceIndex: cache.MetaNamespaceIndexFunc, OwnerUIDIndex: ownerUIDs, PodNodeNameIndex: podNodeNames},
 	}
 }
 

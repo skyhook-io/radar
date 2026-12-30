@@ -180,7 +180,7 @@ function getHealthDotColor(health: GitOpsHealthStatus): string {
     case 'Degraded':
       return 'bg-red-400'
     case 'Suspended':
-      return 'bg-yellow-400'
+      return 'bg-sky-400'
     case 'Missing':
       return 'bg-orange-400'
     default:

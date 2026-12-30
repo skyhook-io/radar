@@ -28,6 +28,7 @@ const RESOURCE_KINDS: {
   // Networking
   { kind: 'Ingress', label: 'Ingress', icon: getTopologyIcon('Ingress'), category: 'networking' },
   { kind: 'Gateway', label: 'Gateway', icon: getTopologyIcon('Gateway'), category: 'networking' },
+  { kind: 'ListenerSet', label: 'ListenerSet', icon: getTopologyIcon('ListenerSet'), category: 'networking' },
   { kind: 'HTTPRoute', label: 'HTTPRoute', icon: getTopologyIcon('HTTPRoute'), category: 'networking' },
   { kind: 'GRPCRoute', label: 'GRPCRoute', icon: getTopologyIcon('GRPCRoute'), category: 'networking' },
   { kind: 'TCPRoute', label: 'TCPRoute', icon: getTopologyIcon('TCPRoute'), category: 'networking' },
@@ -362,7 +363,7 @@ export const TopologyFilterSidebar = memo(function TopologyFilterSidebar({
 
                     {/* Confirmation popup */}
                     {isPending && (
-                      <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-theme-surface border border-amber-500/30 rounded-lg shadow-lg p-3">
+                      <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-theme-raised border border-amber-500/30 rounded-lg shadow-lg p-3">
                         <div className="flex items-start gap-2 mb-2">
                           <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                           <div className="text-xs text-theme-text-secondary">

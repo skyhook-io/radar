@@ -1,0 +1,1 @@
+{"apiVersion":"apps/v1","condition":"rollout","kind":"Deployment","name":"checkout","namespace":"shop","objects":[{"name":"checkout","uid":"uid","met":true,"generation":7,"observedGeneration":7,"observed":"rolled out: 5/5 available","replicas":{"available":5,"desired":5,"ready":5,"updated":5}}],"state":"met","waitedSeconds":0}

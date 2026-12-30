@@ -168,6 +168,19 @@ describe('non-Kustomization Flux kinds', () => {
   })
 })
 
+// Mid-upgrade a HelmRelease's Released still describes the previous revision
+// while Ready is Unknown: the GitOps page reads the upgrade in flight.
+describe('HelmRelease mid-upgrade', () => {
+  it('reads Progressing, not Healthy', () => {
+    const got = fluxConditionsToGitOpsStatus(
+      [c('Ready', 'Unknown'), { ...c('Released', 'True'), observedGeneration: 1 }, c('Reconciling', 'True')] as FluxCondition[],
+      false,
+      { generation: 2, observedGeneration: 1 },
+    )
+    expect(got.health).toBe('Progressing')
+  })
+})
+
 // The wedged-controller case end to end: a fully-applied object whose reconcile
 // pass never finished must read Synced (it IS applied) AND still carry the
 // in-flight fact, or a stuck controller becomes invisible. Before the sync fix

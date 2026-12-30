@@ -10,23 +10,42 @@ import (
 )
 
 type podResourceDefaulting struct {
-	afterAdmission           bool
-	hugepages                bool
-	deriveRequestedHugepages bool
-	repeatAfterAdmission     bool
+	afterAdmission            bool
+	hugepages                 bool
+	deriveRequestedHugepages  bool
+	repeatAfterAdmission      bool
+	ignoreZeroContainerLimits bool
 }
 
-func resourceDefaultingModes(version string) []podResourceDefaulting {
+func resourceDefaultingModes(version, binaryVersion string) []podResourceDefaulting {
 	v, err := utilversion.ParseGeneric(strings.TrimPrefix(strings.TrimSpace(version), "v"))
+	if strings.TrimSpace(binaryVersion) == "" {
+		binaryVersion = version
+	}
+	bv, berr := utilversion.ParseGeneric(strings.TrimPrefix(strings.TrimSpace(binaryVersion), "v"))
 	var modes []podResourceDefaulting
 	if err != nil || v.Major() != 1 || v.Minor() < 32 {
-		modes = []podResourceDefaulting{{}, {hugepages: true, deriveRequestedHugepages: true}, {hugepages: true}, {afterAdmission: true, hugepages: true}}
+		modes = []podResourceDefaulting{{}, {hugepages: true, deriveRequestedHugepages: true}, {hugepages: true}, {afterAdmission: true, hugepages: true}, {afterAdmission: true, hugepages: true, ignoreZeroContainerLimits: true}}
 	} else if v.Minor() < 37 {
 		modes = []podResourceDefaulting{{hugepages: v.Minor() >= 33, deriveRequestedHugepages: v.Minor() == 33}}
-	} else {
+	} else if v.Minor() == 37 {
 		// The default-on feature gate can still be disabled. Version alone cannot
-		// establish which admission order this cluster uses.
-		modes = []podResourceDefaulting{{hugepages: true}, {afterAdmission: true, hugepages: true}}
+		// establish which admission order this cluster uses. Treating explicit 0
+		// container limits as unset is unconditional in 1.38+ binaries even when
+		// emulating 1.37.
+		switch {
+		case berr == nil && bv.Major() == 1 && bv.Minor() >= 38:
+			modes = []podResourceDefaulting{{hugepages: true}, {afterAdmission: true, hugepages: true, ignoreZeroContainerLimits: true}}
+		case berr == nil && bv.Major() == 1 && bv.Minor() < 38:
+			modes = []podResourceDefaulting{{hugepages: true}, {afterAdmission: true, hugepages: true}}
+		default:
+			modes = []podResourceDefaulting{{hugepages: true}, {afterAdmission: true, hugepages: true}, {afterAdmission: true, hugepages: true, ignoreZeroContainerLimits: true}}
+		}
+	} else {
+		// PodLevelResourcesFixDefaulting is GA and locked true from Kubernetes 1.38
+		// (when emulating 1.38+), and Kubernetes 1.38+ treats explicit 0 container
+		// limits as unset during pod-level limit defaulting.
+		modes = []podResourceDefaulting{{afterAdmission: true, hugepages: true, ignoreZeroContainerLimits: true}}
 	}
 	var candidates []podResourceDefaulting
 	for _, mode := range modes {
@@ -41,14 +60,14 @@ func resourceDefaultingModes(version string) []podResourceDefaulting {
 	return candidates
 }
 
-func podResourceCandidates(spec corev1.PodSpec, stored bool, version string, lrs []*corev1.LimitRange) []corev1.PodSpec {
+func podResourceCandidates(spec corev1.PodSpec, stored bool, version, binaryVersion string, lrs []*corev1.LimitRange) []corev1.PodSpec {
 	if stored {
 		return []corev1.PodSpec{spec}
 	}
 	var candidates []corev1.PodSpec
 	modes := []podResourceDefaulting{{}}
 	if spec.Resources != nil {
-		modes = resourceDefaultingModes(version)
+		modes = resourceDefaultingModes(version, binaryVersion)
 	}
 	for _, defaults := range resourceDefaultCandidates(lrs) {
 		for _, mode := range modes {
@@ -102,10 +121,10 @@ func fillResourceDefaults(dst *corev1.ResourceList, defaults corev1.ResourceList
 }
 
 func defaultSharedResources(pod *corev1.Pod, mode podResourceDefaulting) {
-	shared := pod.Spec.Resources
-	if shared == nil || len(shared.Requests)+len(shared.Limits) == 0 {
+	if !resourcehelper.IsPodLevelResourcesSet(pod) {
 		return
 	}
+	shared := pod.Spec.Resources
 	if mode.hugepages {
 		for name, value := range resourcehelper.AggregateContainerLimits(pod, resourcehelper.PodResourcesOptions{}) {
 			if !strings.HasPrefix(string(name), corev1.ResourceHugePagesPrefix) {
@@ -137,7 +156,8 @@ func defaultSharedResources(pod *corev1.Pod, mode podResourceDefaulting) {
 		}
 		allLimited := true
 		forEachResourceContainer(&pod.Spec, func(c *corev1.Container) {
-			if _, present := c.Resources.Limits[name]; !present {
+			val, present := c.Resources.Limits[name]
+			if !present || (mode.ignoreZeroContainerLimits && val.IsZero()) {
 				allLimited = false
 			}
 		})

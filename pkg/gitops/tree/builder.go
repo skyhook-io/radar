@@ -351,6 +351,7 @@ func (b *Builder) Build(ctx context.Context, kind, namespace, name, group string
 		}
 		obj := objects[refKey(res.Ref)]
 		sync, health, source := res.Sync, res.Health, res.HealthSource
+		ownStatus := false
 		// A Flux inventory entry carries no health. When it is itself a Flux
 		// Kustomization or HelmRelease, its own conditions and spec.suspend
 		// are the verdict, as on its own page; Radar's topology estimate
@@ -358,11 +359,24 @@ func (b *Builder) Build(ctx context.Context, kind, namespace, name, group string
 		if childTool, _ := classifyGitOpsKind(obj); tool == ToolFluxCD && childTool == string(ToolFluxCD) {
 			s := rootStatus(obj, ToolFluxCD)
 			sync, health, source = s.Sync, s.Health, HealthSourceController
+		} else if health == "" {
+			// Argo CD records no health for a child Application (nor, from
+			// 3.0, for anything). A nested GitOps object's own verdict beats
+			// Radar's estimate, which can't tell Suspended apart. Sync stays
+			// the parent's: it compares this object with the parent's manifests.
+			if own := ownHealth(obj); own != "" {
+				health, source, ownStatus = own, HealthSourceController, true
+			}
 		}
 		if live, ok := findTopoNode(topoByRef, res.Ref); ok {
 			nodes[id] = mergeData(enrichNodeFromObject(nodeFromTopology(live, res.Ref, RoleDeclared, tool, sync, health, source), obj), res.Data)
 		} else {
 			nodes[id] = mergeData(enrichNodeFromObject(syntheticNode(res.Ref, RoleDeclared, tool, sync, health, source), obj), res.Data)
+		}
+		if ownStatus {
+			node := nodes[id]
+			node.OwnStatus = true
+			nodes[id] = node
 		}
 		if tool == ToolArgoCD && missing[refKey(res.Ref)] {
 			node := nodes[id]

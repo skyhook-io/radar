@@ -1,8 +1,11 @@
 suite: deployment hide Radar Cloud hints env
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   - it: leaves the UI unchanged by default
+    templates:
+      - deployment.yaml
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].env
@@ -10,6 +13,8 @@ tests:
             name: RADAR_CLOUD_HINTS
             value: "off"
   - it: hides the Radar Cloud hints
+    templates:
+      - deployment.yaml
     set:
       hideCloudHints: true
     asserts:

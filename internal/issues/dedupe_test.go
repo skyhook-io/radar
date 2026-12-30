@@ -34,6 +34,14 @@ func TestDedupePodSchedulingOverProblem(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps an unhealthy device row on the same pod", func(t *testing.T) {
+		device := Issue{Source: SourceProblem, Kind: "Pod", Namespace: "ns", Name: "web-abc", Category: issuesapi.CategoryDeviceUnhealthy}
+		out := dedupePodSchedulingOverProblem([]Issue{sched, problemSamePod, device})
+		if len(out) != 2 || out[1].Category != issuesapi.CategoryDeviceUnhealthy {
+			t.Fatalf("expected the scheduling and device rows to survive, got %+v", out)
+		}
+	})
+
 	t.Run("no scheduling rows is a no-op", func(t *testing.T) {
 		in := []Issue{problemSamePod, problemOtherPod}
 		out := dedupePodSchedulingOverProblem(in)
@@ -364,5 +372,25 @@ func TestDedupeConditionOverMissingRef(t *testing.T) {
 	}
 	if !keptAccepted {
 		t.Fatalf("non-ResolvedRefs route condition was incorrectly dropped: %+v", out)
+	}
+}
+
+func TestDedupePodSchedulingKeepsPodResizeFailed(t *testing.T) {
+	sched := Issue{Source: SourceScheduling, Kind: "Pod", Namespace: "shop", Name: "web-0", Category: issuesapi.CategoryUnschedulable}
+	resize := Issue{Source: SourceProblem, Kind: "Pod", Namespace: "shop", Name: "web-0", Category: issuesapi.CategoryPodResizeFailed}
+	waiting := Issue{Source: SourceProblem, Kind: "Pod", Namespace: "shop", Name: "web-0", Category: issuesapi.CategoryContainerWaiting}
+
+	out := dedupePodSchedulingOverProblem([]Issue{sched, resize, waiting})
+	if len(out) != 2 {
+		t.Fatalf("expected scheduling + resize_failed to survive and pod_pending to drop, got %+v", out)
+	}
+	var keptResize bool
+	for _, i := range out {
+		if i.Category == issuesapi.CategoryPodResizeFailed {
+			keptResize = true
+		}
+	}
+	if !keptResize {
+		t.Fatalf("pod_resize_failed was dropped by dedupePodSchedulingOverProblem: %+v", out)
 	}
 }

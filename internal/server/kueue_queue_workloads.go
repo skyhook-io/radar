@@ -689,6 +689,20 @@ func (f *kueueReadFailure) code(namespace string) readreason.Code {
 // objects are read, from the cache itself: the cost follows the queue's
 // size, not the cluster's. The kind is read at the version discovery prefers.
 func (s *Server) readKueueIndexed(r *http.Request, h kueueQueueHandles, budget *atomic.Int32, target listTarget, selectionCode readreason.Code, kind, resource string, keys []string) (kueueKindRead, *kueueReadFailure) {
+	return s.readKueueKind(r, h, budget, target, selectionCode, kind, resource, func(gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, readreason.Code) {
+		return readKueueIndexChecked(h.dynamic, gvr, namespace, keys)
+	})
+}
+
+func (s *Server) readKueueKind(
+	r *http.Request,
+	h kueueQueueHandles,
+	budget *atomic.Int32,
+	target listTarget,
+	selectionCode readreason.Code,
+	kind, resource string,
+	readScope func(gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, readreason.Code),
+) (kueueKindRead, *kueueReadFailure) {
 	fail := func(t listTarget, err *resourceReadFailure) (kueueKindRead, *kueueReadFailure) {
 		return kueueKindRead{}, &kueueReadFailure{err: err, target: t}
 	}
@@ -738,7 +752,7 @@ func (s *Server) readKueueIndexed(r *http.Request, h kueueQueueHandles, budget *
 
 	out := kueueKindRead{gvr: gvr, all: inventory.All}
 	if inventory.All {
-		objs, code := readKueueIndexChecked(h.dynamic, gvr, "", keys)
+		objs, code := readScope(gvr, "")
 		if code != "" {
 			return fail(target, kueueReadGapsFailure(resource, append(gaps, resourceapi.Gap{Code: code})))
 		}
@@ -755,7 +769,7 @@ func (s *Server) readKueueIndexed(r *http.Request, h kueueQueueHandles, budget *
 		readClusterWide := false
 		if _, clusterWide := h.dynamic.ReadSource(gvr, ""); clusterWide {
 			var code readreason.Code
-			clusterObjs, code = readKueueIndexChecked(h.dynamic, gvr, "", keys)
+			clusterObjs, code = readScope(gvr, "")
 			readClusterWide = code == ""
 		}
 		if readClusterWide {
@@ -768,7 +782,7 @@ func (s *Server) readKueueIndexed(r *http.Request, h kueueQueueHandles, budget *
 		} else {
 			unread := map[readreason.Code][]string{}
 			for _, ns := range inventory.Namespaces {
-				objs, code := readKueueIndexChecked(h.dynamic, gvr, ns, keys)
+				objs, code := readScope(gvr, ns)
 				if code != "" {
 					unread[code] = append(unread[code], ns)
 					continue

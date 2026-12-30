@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/investigation/scaleverify"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
 // ConnectionLease identifies the cluster connection admission a run belongs to.
@@ -48,6 +50,9 @@ type RunManager struct {
 	// means never mention metrics. The probe runs under metricsProbeTimeout so
 	// a slow discovery cannot hold a turn back.
 	MetricsAvailability func(context.Context) MetricsAvailability
+
+	// OriginalIssue rechecks the detector on the connection used for Apply.
+	OriginalIssue func(context.Context, *Run, string) issuesapi.OriginalIssueObservation
 
 	baseCtx    context.Context // parent of every run ctx; cancelled on Shutdown
 	baseCancel context.CancelFunc
@@ -100,6 +105,9 @@ type Run struct {
 	Effort    string           // immutable — optional reasoning effort (Codex; "" = default)
 	ManagedBy string           // immutable — GitOps/Helm owner of the target ("" = none), for the Apply warning
 	Health    *ResourceHealthSignal
+
+	IssueID       string
+	IssueSnapshot *issuesapi.IssueSnapshot
 	// Question, Namespaces and LookBack are immutable: the engineer's opening
 	// description of the problem and where and since when to start looking.
 	// A run with a Question and no Name has no target.
@@ -161,6 +169,9 @@ type RunSummary struct {
 	Effort    string                `json:"effort,omitempty"`
 	ManagedBy string                `json:"managedBy,omitempty"`
 	Health    *ResourceHealthSignal `json:"health,omitempty"`
+
+	IssueID       string                   `json:"issueId,omitempty"`
+	IssueSnapshot *issuesapi.IssueSnapshot `json:"issueSnapshot,omitempty"`
 	// Question is the run's opening question, not a later turn's.
 	Question   string     `json:"question,omitempty"`
 	Namespaces []string   `json:"namespaces,omitempty"`
@@ -222,7 +233,7 @@ const (
 	// apply gets the same immediate read-only check even if the initiating browser
 	// disconnects. It deliberately asks for current evidence, not an optimistic
 	// confirmation that the write worked.
-	automaticVerificationPrompt = "Did the fix resolve the issue? Re-check the resource's current status and health now, and say whether it's healthy."
+	automaticVerificationPrompt = "Did the fix resolve the original issue? Re-check the original symptom and explain what the current evidence confirms."
 
 	// An interrupted or structurally ambiguous apply must be checked without
 	// presuming either success or failure. This still runs through the canonical
@@ -319,7 +330,8 @@ func (m *RunManager) loadPersisted() {
 			ID: s.ID, Kind: s.Kind, Group: s.Group, Namespace: s.Namespace, Name: s.Name,
 			Context: s.Context, Agent: s.Agent, Profile: s.Profile,
 			Model: s.Model, Effort: s.Effort, ManagedBy: s.ManagedBy,
-			Health: s.Health, Question: s.Question, Namespaces: s.Namespaces, LookBack: s.LookBack,
+			Health: s.Health, IssueID: s.IssueID, IssueSnapshot: s.IssueSnapshot,
+			Question: s.Question, Namespaces: s.Namespaces, LookBack: s.LookBack,
 			AskedAt:   derefTime(s.AskedAt),
 			CreatedAt: s.CreatedAt, OwnerPID: s.OwnerPID,
 			store:  m.store,
@@ -560,6 +572,8 @@ type StartSpec struct {
 	Model, Effort                string
 	ManagedBy                    string
 	Health                       *ResourceHealthSignal
+	IssueID                      string
+	IssueSnapshot                *issuesapi.IssueSnapshot
 	Lease                        ConnectionLease
 }
 
@@ -594,7 +608,7 @@ func (m *RunManager) Start(spec StartSpec) (RunSummary, error) {
 	r := &Run{
 		ID: id, Kind: spec.Kind, Group: spec.Group, Namespace: spec.Namespace,
 		Name: spec.Name, Context: cur, Agent: spec.Agent, WorkDir: m.runWorkDir(id), Profile: spec.Profile,
-		Model: spec.Model, Effort: spec.Effort, ManagedBy: spec.ManagedBy, Health: spec.Health,
+		Model: spec.Model, Effort: spec.Effort, ManagedBy: spec.ManagedBy, Health: spec.Health, IssueID: spec.IssueID, IssueSnapshot: spec.IssueSnapshot,
 		Question: spec.Question, Namespaces: spec.Namespaces, LookBack: spec.LookBack,
 		AskedAt: spec.AskedAt, CreatedAt: nowUTC(),
 		OwnerPID: os.Getpid(),
@@ -759,13 +773,14 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 		turn.cancel()
 		return
 	}
+	var scale *scaleverify.Check
 	for {
 		var mutation applyMutationTracker
 		diag, err := diagnose(turn.ctx, Request{
 			Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name,
 			MCPAddress: m.mcpAddress(), MCPBasePath: m.mcpBasePath, ConnectionID: turn.connectionID,
 			EvidenceScope: turn.evidenceScope, SessionID: turn.canonicalSession,
-			Question: turn.question, Apply: turn.apply, Fix: turn.fix, Verify: turn.verify,
+			Question: turn.question, Apply: turn.apply, Fix: turn.fix, Verify: turn.verify, scale: scale,
 			Explanation: turn.explanation,
 			Agent:       r.Agent, Profile: r.Profile, Model: r.Model, Effort: r.Effort,
 			Health: r.Health, WorkDir: r.WorkDir,
@@ -793,6 +808,9 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 			sameContext := m.ctx() == r.Context
 			if needsVerification && sameContext {
 				verifyQuestion := automaticVerificationPrompt
+				if outcome == ApplyMutationConfirmed {
+					scale = mutation.confirmedScale()
+				}
 				if outcome == ApplyMutationUnknown {
 					verifyQuestion = automaticUncertainVerificationPrompt
 				}
@@ -836,6 +854,16 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 			return
 		}
 
+		// Recheck outside the run lock. Missing or interrupted reads of a
+		// linked issue must never turn it into an unlinked investigation.
+		if scale != nil && diag.Healthy && err == nil && r.IssueID != "" {
+			obs := issuesapi.OriginalIssueObservation{Status: "unknown"}
+			if m.OriginalIssue != nil && turn.ctx.Err() == nil {
+				obs = m.OriginalIssue(turn.ctx, r, turn.connectionID)
+			}
+			scale.OriginalIssue = &obs
+		}
+		diag.scale = scale
 		r.finishTurn(diag, err, turn.apply, turn.timeout)
 		turn.cancel()
 		return
@@ -1038,6 +1066,8 @@ func (r *Run) bindRootCauseEvidenceLocked(diag *Diagnosis) {
 		diag.citations = investigation.Citations{}
 		diag.evidenceScope = ""
 		diag.issuedEvidence = nil
+		diag.issuedCalls = nil
+		diag.scale = nil
 	}()
 	matches := r.runEvidenceMatchesLocked(diag)
 	refLinked := func(ref string) bool {
@@ -1045,6 +1075,11 @@ func (r *Run) bindRootCauseEvidenceLocked(diag *Diagnosis) {
 		return candidate.count == 1 && candidate.valid
 	}
 	investigation.Bind(&diag.Verdict, diag.citations, refLinked)
+	if diag.Healthy && diag.scale != nil {
+		if assessment := diag.scale.Assess(diag.Evidence); !assessment.Supported {
+			diag.Verdict = assessment.Inconclusive
+		}
+	}
 }
 
 type evidenceMatch struct {
@@ -1069,6 +1104,7 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 	// from needlessly invalidating otherwise complete evidence. Call IDs repeat
 	// across turns, so the key carries the turn.
 	type toolIdentity struct {
+		summary   string
 		name      string
 		known     bool
 		conflicts bool
@@ -1098,19 +1134,30 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 		} else if identity.name != tool {
 			identity.conflicts = true
 		}
+		if diag.scale != nil && step.Summary != "" {
+			identity.summary = step.Summary
+		}
 		toolsByStep[key] = identity
 	}
 
 	matches := make(map[string]evidenceMatch)
 	for i, retained := range r.events {
 		step := retained.Event.Step
-		if retained.Event.Type != "step" || step == nil || step.EvidenceRef == "" {
+		if retained.Event.Type != "step" || step == nil {
+			continue
+		}
+		tool := toolsByStep[stepKey{turnOf[i], step.ID}]
+		current := i >= turnStart
+		if step.EvidenceRef == "" {
+			// Even without a result, a failed retry of this target invalidates
+			// an earlier success. This path can only withdraw evidence.
+			if current && diag.scale != nil && diag.Healthy && !tool.conflicts && step.Status == "done" && (step.Truncated || step.IsError != nil && *step.IsError) {
+				diag.scale.Observe(tool.name, tool.summary, "", "", false)
+			}
 			continue
 		}
 		candidate := matches[step.EvidenceRef]
 		candidate.count++
-		tool := toolsByStep[stepKey{turnOf[i], step.ID}]
-		current := i >= turnStart
 		// The current turn is proven against the private transport snapshot
 		// taken as this turn closed. An earlier turn's snapshot is gone; its
 		// proof is the RadarEvidence flag its own validator persisted, and its
@@ -1131,6 +1178,15 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 			step.Status == "done" &&
 			step.IsError != nil && !*step.IsError &&
 			!step.Truncated && strings.TrimSpace(step.Result) != ""
+		// A normal assessment may cite the whole run. Proving a scale needs
+		// fresh observations from this verification turn alone.
+		if current && diag.scale != nil && diag.Healthy && step.Status == "done" {
+			// Even a truncated or mismatched result can withdraw earlier
+			// proof for the exact request. Only a fully bound result can add it.
+			if call, issued := diag.issuedCalls[step.EvidenceRef]; issued {
+				diag.scale.Observe(call.Name, call.Arguments, step.Result, step.EvidenceRef, candidate.valid && !call.IsError && call.Name == tool.name)
+			}
+		}
 		matches[step.EvidenceRef] = candidate
 	}
 	return matches
@@ -1451,7 +1507,8 @@ func (r *Run) summaryLocked() RunSummary {
 		ID: r.ID, Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name,
 		Context: r.Context, Agent: r.Agent, Profile: r.Profile,
 		Model: r.Model, Effort: r.Effort, ManagedBy: r.ManagedBy,
-		Health: r.Health, Question: r.Question, Namespaces: r.Namespaces, LookBack: r.LookBack,
+		Health: r.Health, IssueID: r.IssueID, IssueSnapshot: r.IssueSnapshot,
+		Question: r.Question, Namespaces: r.Namespaces, LookBack: r.LookBack,
 		AskedAt: optionalTime(r.AskedAt),
 		Status:  r.status, SessionID: r.sessionID, OwnerPID: r.OwnerPID,
 		Preview: r.preview, AssessedAt: optionalTime(r.assessedAt),
@@ -1698,12 +1755,13 @@ func (r *Run) appendEventsLocked(events []StreamEvent, persistSummary bool) {
 		return
 	}
 	batch := make([]RunEvent, 0, len(events))
+	r.updatedAt = nowUTC()
 	for _, event := range events {
+		event.RecordedAt = r.updatedAt.Format(time.RFC3339Nano)
 		re := RunEvent{Seq: len(r.events) + 1, Event: event}
 		r.events = append(r.events, re)
 		batch = append(batch, re)
 	}
-	r.updatedAt = nowUTC()
 	if r.store != nil {
 		var sum *RunSummary
 		if persistSummary {

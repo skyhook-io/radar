@@ -191,10 +191,14 @@ func TestSummarizePodRowDropsHeavyFields(t *testing.T) {
 		}
 	}
 	c := firstElem(t, dig(t, m, "spec", "containers"))
-	for _, k := range []string{"env", "envFrom", "volumeMounts", "livenessProbe", "readinessProbe", "image"} {
+	for _, k := range []string{"env", "envFrom", "volumeMounts", "livenessProbe", "image"} {
 		if c[k] != nil {
 			t.Errorf("spec.containers[0].%s survived the strip", k)
 		}
+	}
+	// The pod was OOM-killed, so only the probe's presence survives.
+	if p, ok := c["readinessProbe"].(map[string]any); c["readinessProbe"] != nil && (!ok || len(p) > 0) {
+		t.Errorf("spec.containers[0].readinessProbe kept its body: %v", c["readinessProbe"])
 	}
 	status := dig(t, m, "status").(map[string]any)
 	for _, k := range []string{"hostIP", "qosClass"} {
@@ -329,13 +333,68 @@ func TestPodSummaryKeepsReadinessGateEvidence(t *testing.T) {
 	if got.Spec.Containers[0].ReadinessProbe == nil || bytes.Contains(raw, []byte("httpGet")) {
 		t.Fatalf("need probe presence without its handler: %s", raw)
 	}
+	// Without gates, an unready pod still keeps what the Degraded count reads:
+	// how long it has been unready, and whether its container has a probe.
 	p.Spec.ReadinessGates = nil
 	raw, err = json.Marshal(summarizePodRow(p))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(raw, []byte("lastTransitionTime")) || bytes.Contains(raw, []byte("readinessProbe")) {
-		t.Fatalf("ungated rows pay unused timestamp cost: %s", raw)
+	if !bytes.Contains(raw, []byte(`"readinessProbe":{}`)) || bytes.Count(raw, []byte("lastTransitionTime")) != 1 {
+		t.Fatalf("unready row lost its probe or Ready transition: %s", raw)
 	}
+	// A ready pod without gates pays for neither.
+	p.Status.Conditions[0].Status = corev1.ConditionTrue
+	raw, err = json.Marshal(summarizePodRow(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("lastTransitionTime")) || bytes.Contains(raw, []byte("readinessProbe")) {
+		t.Fatalf("ready ungated rows pay unused timestamp cost: %s", raw)
+	}
+	// A ready pod back from an OOM kill keeps the probe: it decides whether the
+	// recovery counts as settled.
+	p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", Ready: true, LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled"}}}}
+	raw, err = json.Marshal(summarizePodRow(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"readinessProbe":{}`)) {
+		t.Fatalf("OOM-recovered row lost its probe: %s", raw)
+	}
+}
 
+// The readiness probe runs only after the startup probe passes, so an unready
+// row keeps both the startup probe's presence and whether it has passed.
+func TestPodSummaryKeepsStartupProbeEvidence(t *testing.T) {
+	notStarted := false
+	p := &corev1.Pod{
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name:           "app",
+			StartupProbe:   &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"cat", "/tmp/ready"}}}},
+			ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"cat", "/tmp/ready"}}}},
+		}}},
+		Status: corev1.PodStatus{
+			Conditions:        []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.Unix(1700000000, 0)}},
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Started: &notStarted, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}},
+		},
+	}
+	raw, err := json.Marshal(summarizePodRow(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"startupProbe":{}`)) || !bytes.Contains(raw, []byte(`"started":false`)) || bytes.Contains(raw, []byte("/tmp/ready")) {
+		t.Fatalf("unready row needs startup probe presence and started, without the probe body: %s", raw)
+	}
+	// A ready pod pays for neither.
+	started := true
+	p.Status.Conditions[0].Status = corev1.ConditionTrue
+	p.Status.ContainerStatuses[0].Ready, p.Status.ContainerStatuses[0].Started = true, &started
+	raw, err = json.Marshal(summarizePodRow(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("startupProbe")) || bytes.Contains(raw, []byte(`"started":`)) {
+		t.Fatalf("ready row pays for unused startup evidence: %s", raw)
+	}
 }

@@ -81,7 +81,8 @@ func (s *Server) handleArgoResourceDiff(w http.ResponseWriter, r *http.Request) 
 	}
 	r = r.WithContext(k8s.CaptureConnection(r.Context()))
 	conn := k8s.ConnectionFrom(r.Context())
-	manager := connectionruntime.SetFor(conn).ArgoCD
+	set := connectionruntime.SetFor(conn)
+	manager := set.ArgoCD
 	appNamespace := normalizeNamespaceParam(chi.URLParam(r, "namespace"))
 	appName := chi.URLParam(r, "name")
 
@@ -154,7 +155,11 @@ func (s *Server) handleArgoResourceDiff(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if manager == nil || (!manager.IsConfigured() && !manager.AnonymousReadAllowed()) {
+	if err := set.ArgoSettingsError(); err != nil {
+		s.writeError(w, http.StatusBadRequest, argoSettingsGuidance(err))
+		return
+	}
+	if manager == nil || (!manager.IsConfigured() && !manager.AnonymousReadAllowed() && !manager.EnvConfigInvalid()) {
 		s.writeError(w, http.StatusServiceUnavailable, "Argo CD integration is not connected")
 		return
 	}
@@ -417,6 +422,8 @@ func manifestToYAML(obj map[string]any) string {
 	return string(b)
 }
 
+const argoStartupErrorMessage = "Argo CD startup configuration is invalid. Ask the operator to check Radar's logs."
+
 const argoConnectionClosedMessage = "Argo CD connection closed. Retry the request"
 
 const argoConnectingMessage = "Radar is still connecting to Argo CD. Try again in a few seconds."
@@ -426,8 +433,10 @@ func (s *Server) writeArgoDiffError(w http.ResponseWriter, ctx context.Context, 
 	switch {
 	case portforward.IsMemberClosed(ctx, err):
 		s.writeError(w, http.StatusServiceUnavailable, argoConnectionClosedMessage)
-	case errors.Is(err, argocd.ErrTokenBindingUpgrade):
-		s.writeError(w, http.StatusForbidden, "Re-enter the Argo CD token in Settings to bind it to this kubeconfig source.")
+	case errors.Is(err, argocd.ErrEnvConfigInvalid):
+		s.writeError(w, http.StatusBadRequest, argoStartupErrorMessage)
+	case errors.Is(err, argocd.ErrTokenRequiresURL):
+		s.writeError(w, http.StatusBadRequest, "Argo CD token requires an explicit server URL — set the server URL in Settings → Argo CD (or RADAR_ARGOCD_URL / Helm argocd.url).")
 	case errors.Is(err, argocd.ErrTokenInvalid) || errors.Is(err, argoapi.ErrUnauthorized):
 		s.writeError(w, http.StatusForbidden, "Argo CD rejected the configured token; re-authenticate the integration in Settings.")
 	case errors.Is(err, argocd.ErrConnecting):
@@ -628,7 +637,8 @@ func (s *Server) handleArgoRevisionMetadata(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	r = r.WithContext(k8s.CaptureConnection(r.Context()))
-	manager := connectionruntime.Capture(r.Context()).ArgoCD
+	set := connectionruntime.Capture(r.Context())
+	manager := set.ArgoCD
 	appNamespace := normalizeNamespaceParam(chi.URLParam(r, "namespace"))
 	appName := chi.URLParam(r, "name")
 	revision := r.URL.Query().Get("revision")
@@ -648,7 +658,11 @@ func (s *Server) handleArgoRevisionMetadata(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if manager == nil || (!manager.IsConfigured() && !manager.AnonymousReadAllowed()) {
+	if err := set.ArgoSettingsError(); err != nil {
+		s.writeError(w, http.StatusBadRequest, argoSettingsGuidance(err))
+		return
+	}
+	if manager == nil || (!manager.IsConfigured() && !manager.AnonymousReadAllowed() && !manager.EnvConfigInvalid()) {
 		s.writeError(w, http.StatusServiceUnavailable, "Argo CD integration is not connected")
 		return
 	}
@@ -664,8 +678,10 @@ func (s *Server) handleArgoRevisionMetadata(w http.ResponseWriter, r *http.Reque
 		switch {
 		case portforward.IsMemberClosed(r.Context(), err):
 			s.writeError(w, http.StatusServiceUnavailable, argoConnectionClosedMessage)
-		case errors.Is(err, argocd.ErrTokenBindingUpgrade):
-			s.writeError(w, http.StatusForbidden, "Re-enter the Argo CD token in Settings to bind it to this kubeconfig source.")
+		case errors.Is(err, argocd.ErrEnvConfigInvalid):
+			s.writeError(w, http.StatusBadRequest, argoStartupErrorMessage)
+		case errors.Is(err, argocd.ErrTokenRequiresURL):
+			s.writeError(w, http.StatusBadRequest, "Argo CD token requires an explicit server URL — set the server URL in Settings → Argo CD (or RADAR_ARGOCD_URL / Helm argocd.url).")
 		case errors.Is(err, argocd.ErrTokenInvalid) || errors.Is(err, argoapi.ErrUnauthorized):
 			s.writeError(w, http.StatusForbidden, "Argo CD rejected the configured token; re-authenticate the integration in Settings.")
 		case errors.Is(err, argocd.ErrConnecting):

@@ -56,7 +56,6 @@ const WEB_COMPONENTS = {
   'helm/ManifestViewer.tsx': ['ManifestViewer'],
   'helm/RevisionHistory.tsx': ['RevisionHistory'],
   'helm/ValuesDiffPreview.tsx': ['ValuesDiffPreview'],
-  'home/TopologyPreview.tsx': ['TopologyPreview'],
   'timeline/LocalTimelineScrubber.tsx': ['LocalTimelineScrubber'],
   'traffic/TrafficGraph.tsx': ['TrafficGraph'],
   'traffic/TrafficFilterSidebar.tsx': ['TrafficFilterSidebar'],

@@ -1,14 +1,19 @@
 suite: RBAC checksum rolls Radar when its grants change
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   - it: annotates the pod template with a checksum of the rbac values
+    templates:
+      - deployment.yaml
     asserts:
       - matchRegex:
           path: spec.template.metadata.annotations["checksum/rbac"]
           pattern: ^[0-9a-f]{64}$
 
   - it: keeps the checksum in cloud mode, which renders no operator settings
+    templates:
+      - deployment.yaml
     set:
       cloud.enabled: true
       cloud.token: test-token
@@ -22,6 +27,8 @@ tests:
           path: spec.template.metadata.annotations["checksum/operator-settings"]
 
   - it: keeps user pod annotations alongside the checksum
+    templates:
+      - deployment.yaml
     set:
       podAnnotations:
         example.com/team: platform

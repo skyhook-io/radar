@@ -57,10 +57,17 @@ type EnrollError struct {
 	// Code is the Hub's machine-readable error, e.g. "cluster_removed".
 	Code string
 	// Message is the Hub's one-sentence explanation for the log, sanitized.
-	Message       string
+	Message string
+	// HubMessage is Message as the Hub sent it, before Radar rewrites
+	// Message with advice for the log.
+	HubMessage    string
 	RetryAfter    time.Duration
 	HasRetryAfter bool
 }
+
+// errHubRedirect: the Hub answered the enroll call with a redirect, which
+// Radar refuses to follow.
+var errHubRedirect = errors.New("Hub API redirects are not allowed")
 
 func (e *EnrollError) Error() string {
 	msg := fmt.Sprintf("enroll: Hub returned %d", e.StatusCode)
@@ -73,11 +80,13 @@ func (e *EnrollError) Error() string {
 	return msg
 }
 
-// EnrollClient calls a Hub's enroll endpoint with the key in KeyFile.
+// EnrollClient calls a Hub's enroll endpoint with one credential: the key in
+// KeyFile, or the ServiceAccount token in ServiceAccountTokenFile.
 type EnrollClient struct {
-	HubOrigin string
-	KeyFile   string
-	HTTP      *http.Client
+	HubOrigin               string
+	KeyFile                 string
+	ServiceAccountTokenFile string
+	HTTP                    *http.Client
 }
 
 // NewEnrollClient builds a client for hubOrigin. A nil ca means the system
@@ -119,10 +128,6 @@ func ReadEnrollmentKey(path string) (string, error) {
 // with its existing entry and a new token, so a retry after a lost response
 // lands on the same entry.
 func (c *EnrollClient) Enroll(ctx context.Context, req EnrollRequest) (*EnrollResult, error) {
-	key, err := ReadEnrollmentKey(c.KeyFile)
-	if err != nil {
-		return nil, err
-	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
@@ -131,16 +136,23 @@ func (c *EnrollClient) Enroll(ctx context.Context, req EnrollRequest) (*EnrollRe
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+key)
+	var authorization string
+	if c.ServiceAccountTokenFile != "" {
+		authorization, err = c.serviceAccountTokenAuthorization()
+		if err != nil {
+			return nil, &serviceAccountTokenFileError{err: err}
+		}
+	} else {
+		key, err := ReadEnrollmentKey(c.KeyFile)
+		if err != nil {
+			return nil, &keyFileError{err: err}
+		}
+		authorization = "Bearer " + key
+	}
+	httpReq.Header.Set("Authorization", authorization)
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	// Never follow a redirect: it could carry the key somewhere else,
-	// including to plain HTTP.
-	client := *c.HTTP
-	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return errors.New("Hub API redirects are not allowed")
-	}
-	resp, err := client.Do(httpReq)
+	resp, err := c.noRedirectClient().Do(httpReq)
 	if err != nil {
 		return nil, &HubUnreachableError{HubBase: c.HubOrigin, Err: err}
 	}
@@ -162,6 +174,10 @@ func (c *EnrollClient) Enroll(ctx context.Context, req EnrollRequest) (*EnrollRe
 		if jsonErr == nil {
 			e.Code = truncateRunes(sanitizeConnectErrorText(parsed.Error), 64)
 			e.Message = truncateRunes(sanitizeConnectErrorText(parsed.Message), maxEnrollMessageRunes)
+			e.HubMessage = e.Message
+		}
+		if c.ServiceAccountTokenFile != "" {
+			c.explainServiceAccountTokenRefusal(e)
 		}
 		return nil, e
 	}
@@ -175,6 +191,16 @@ func (c *EnrollClient) Enroll(ctx context.Context, req EnrollRequest) (*EnrollRe
 		return nil, fmt.Errorf("enroll: Hub returned an unusable agent_url: %w", err)
 	}
 	return &EnrollResult{ClusterID: parsed.ClusterID, Token: parsed.Token, AgentURL: parsed.AgentURL}, nil
+}
+
+// noRedirectClient never follows a redirect: it could carry the credential
+// somewhere else, including to plain HTTP.
+func (c *EnrollClient) noRedirectClient() *http.Client {
+	client := *c.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errHubRedirect
+	}
+	return &client
 }
 
 // maxEnrollMessageRunes bounds a Hub message kept for logs.

@@ -163,6 +163,15 @@ func containerHasReadinessProbe(containers []corev1.Container, name string) bool
 	return false
 }
 
+func containerHasStartupProbe(containers []corev1.Container, name string) bool {
+	for i := range containers {
+		if containers[i].Name == name {
+			return containers[i].StartupProbe != nil
+		}
+	}
+	return false
+}
+
 func restartableInitContainer(pod *corev1.Pod, name string) bool {
 	for i := range pod.Spec.InitContainers {
 		c := &pod.Spec.InitContainers[i]
@@ -297,6 +306,10 @@ func podHasReadinessProbeFailure(pod *corev1.Pod, now time.Time) bool {
 		if cs.Ready || cs.State.Running == nil {
 			continue
 		}
+		// The kubelet runs no readiness probe until the startup probe passes.
+		if (cs.Started == nil || !*cs.Started) && containerHasStartupProbe(pod.Spec.Containers, cs.Name) {
+			continue
+		}
 		if containerHasReadinessProbe(pod.Spec.Containers, cs.Name) {
 			return true
 		}
@@ -387,6 +400,17 @@ func isPhaseOnlyReason(reason string) bool {
 // before its termination is treated as stuck (wedged on a finalizer / ungraceful
 // node drain) rather than a normal graceful shutdown.
 const StuckTerminatingThreshold = 10 * time.Minute
+
+// PodStartupGrace is how long a pod may stay Pending before that reads as a
+// problem rather than a normal start.
+const PodStartupGrace = 5 * time.Minute
+
+// PodCannotSchedule reports a Pending pod the scheduler has failed to place
+// for longer than the startup grace. Inside it, a cluster autoscaler may still
+// be adding the node the pod waits for.
+func PodCannotSchedule(pod *corev1.Pod, now time.Time) bool {
+	return pod.Status.Phase == corev1.PodPending && IsPodUnschedulable(pod) && now.Sub(pod.CreationTimestamp.Time) > PodStartupGrace
+}
 
 // IsStuckTerminating reports whether a pod has been terminating longer than
 // StuckTerminatingThreshold. The canonical Pod classifier deliberately ignores
@@ -499,4 +523,34 @@ func PodReadinessGateFailure(pod *corev1.Pod, now time.Time) (since time.Time, f
 		}
 	}
 	return since, true
+}
+
+// PodContainersStable reports whether every application container and restartable
+// init container has continuously run for the crash-loop detector's settle window.
+// Ordinary init containers must have completed successfully.
+func PodContainersStable(p *corev1.Pod, now time.Time) bool {
+	if p == nil || len(p.Spec.Containers) == 0 {
+		return false
+	}
+	settled := func(specs []corev1.Container, statuses []corev1.ContainerStatus, init bool) bool {
+		for _, spec := range specs {
+			ok := false
+			for _, status := range statuses {
+				if status.Name != spec.Name {
+					continue
+				}
+				if init && (spec.RestartPolicy == nil || *spec.RestartPolicy != corev1.ContainerRestartPolicyAlways) {
+					ok = status.State.Terminated != nil && status.State.Terminated.ExitCode == 0
+				} else if running := status.State.Running; running != nil {
+					ok = !running.StartedAt.IsZero() && now.Sub(running.StartedAt.Time) >= crashSettleWindow
+				}
+				break
+			}
+			if !ok {
+				return false
+			}
+		}
+		return true
+	}
+	return settled(p.Spec.Containers, p.Status.ContainerStatuses, false) && settled(p.Spec.InitContainers, p.Status.InitContainerStatuses, true)
 }

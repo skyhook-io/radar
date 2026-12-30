@@ -1,5 +1,6 @@
-.PHONY: build install clean dev frontend backend test test-changed test-e2e test-prom-engine test-chart lint help restart restart-fe kill watch-backend watch-frontend loadtest bench-relationships
+.PHONY: build install clean dev frontend backend test test-changed check-starters test-e2e test-prom-engine test-chart lint help restart restart-fe kill watch-backend watch-frontend loadtest bench-relationships
 .PHONY: calico-demo calico-demo-down calico-demo-status
+.PHONY: sveltos-demo sveltos-demo-down sveltos-demo-status
 .PHONY: kueue-demo kueue-demo-down kueue-demo-status kueue-demo-verify
 .PHONY: cilium-demo cilium-demo-down cilium-demo-status
 .PHONY: gpu-ecosystem-demo gpu-ecosystem-demo-down gpu-ecosystem-demo-status
@@ -8,7 +9,7 @@
 .PHONY: kuberay-demo kuberay-demo-down kuberay-demo-reset kuberay-demo-status kuberay-demo-verify
 .PHONY: kagent-demo kagent-demo-down kagent-demo-status
 .PHONY: substrate-demo substrate-demo-down substrate-demo-status substrate-demo-restart
-.PHONY: release release-binaries-dry docker docker-test docker-multiarch docker-push
+.PHONY: release release-binaries-dry docker docker-test
 .PHONY: desktop desktop-binary desktop-dev desktop-package-darwin desktop-package-windows desktop-package-linux
 
 VERSION ?= $(shell git describe --tags --match 'v*' --always --dirty 2>/dev/null || echo "dev")
@@ -165,6 +166,11 @@ test:
 test-changed:
 	./scripts/test-changed.sh $(BASE)
 
+# Server dry-run of every Create starter the cluster serves (on-demand, not in CI)
+check-starters:
+	@test -n "$(CONTEXT)" || { echo "usage: make check-starters CONTEXT=<kubectl context>"; exit 1; }
+	cd packages/k8s-ui && STARTER_CONTEXT=$(CONTEXT) npx vitest run --reporter=verbose src/utils/skeleton-yaml.dry-run.test.ts
+
 # Run e2e tests against the current kubeconfig cluster (on-demand, not in CI)
 test-e2e:
 	go test -tags e2e -v -timeout 5m ./internal/k8s/
@@ -192,6 +198,17 @@ gitops-demo-status:
 
 gitops-demo-drift:
 	./scripts/gitops-demo.sh drift
+
+# Bootstrap a Sveltos management cluster and two managed clusters (kind), with
+# Flux applying the ClusterProfiles. See scripts/sveltos-demo/README.md.
+sveltos-demo:
+	./scripts/sveltos-demo.sh up
+
+sveltos-demo-down:
+	./scripts/sveltos-demo.sh down
+
+sveltos-demo-status:
+	./scripts/sveltos-demo.sh status
 
 # Bootstrap a kind cluster pre-loaded with Kyverno 1.18.2 and curated policy
 # fixtures (both API families, the four enforcement-posture cases, dual-API
@@ -357,6 +374,19 @@ gpu-ecosystem-demo-down:
 gpu-ecosystem-demo-status:
 	./scripts/gpu-ecosystem-demo.sh status
 
+# Fake GPU nodes and Pods on kind plus a static DCGM exposition (both exporter
+# schemas) scraped by Prometheus: each sharing, attribution and freshness case. Read
+# scripts/gpu-metrics-demo/README.md first.
+.PHONY: gpu-metrics-demo gpu-metrics-demo-check gpu-metrics-demo-down
+gpu-metrics-demo:
+	bash scripts/gpu-metrics-demo.sh up
+
+gpu-metrics-demo-check:
+	bash scripts/gpu-metrics-demo.sh check
+
+gpu-metrics-demo-down:
+	bash scripts/gpu-metrics-demo.sh down
+
 # Kubecost 3 on kind with ephemeral storage, deterministic prices, accelerated
 # FinOps Agent exports, and Deployment/StatefulSet/DaemonSet fixtures. Exercises
 # the real allocation/asset API plus Radar's local port-forward and in-cluster
@@ -497,22 +527,6 @@ docker-test: docker
 		-p 9280:9280 \
 		$(DOCKER_REPO):$(VERSION) --no-browser
 
-# Docker build multi-arch (amd64 + arm64, for production)
-docker-multiarch:
-	@docker buildx inspect radar-builder &>/dev/null || docker buildx create --name radar-builder --use
-	docker buildx use radar-builder
-	docker buildx build \
-		--platform linux/amd64,linux/arm64 \
-		--build-arg VERSION=$(VERSION) \
-		-t $(DOCKER_REPO):$(VERSION) \
-		-t $(DOCKER_REPO):latest \
-		--push \
-		.
-
-docker-push:
-	docker push $(DOCKER_REPO):$(VERSION)
-	docker push $(DOCKER_REPO):latest
-
 # ============================================================================
 # Desktop (Wails) Targets
 # ============================================================================
@@ -557,7 +571,7 @@ release-binaries-dry:
 	@command -v goreleaser >/dev/null 2>&1 || { echo "Error: goreleaser not found"; exit 1; }
 	goreleaser release --snapshot --clean
 
-# Interactive release (remote via CI or local)
+# Interactive release (push a new version tag)
 release:
 	./scripts/release.sh
 
@@ -574,11 +588,13 @@ help:
 	@echo "  make watch-backend   - Go with air hot reload (port 9280)"
 	@echo "  make run             - Run built binary"
 	@echo "  make test            - Run tests"
+	@echo "  make check-starters  - Server dry-run of the Create starters (CONTEXT=<kubectl context>)"
 	@echo "  make test-changed    - Fast loop: only what the change touches (BASE=origin/main)"
 	@echo "  make bench-relationships - Relationship graph and cache-index cost baselines"
 	@echo ""
 	@echo "Demo clusters:"
 	@echo "  make gitops-demo      - GitOps fixtures (Argo CD + Flux)"
+	@echo "  make sveltos-demo     - Sveltos management cluster + 2 managed clusters, Flux-applied profiles"
 	@echo "  make crossplane-demo  - Crossplane fixtures"
 	@echo "  make kyverno-demo     - Live Kyverno policy + report fixtures"
 	@echo "  make rollouts-demo    - Argo Rollouts progression fixtures"
@@ -590,6 +606,7 @@ help:
 	@echo "  make beyla-demo       - Grafana Beyla eBPF traffic fixtures"
 	@echo "  make cilium-demo      - Cilium + Hubble Relay, all Radar connection lanes"
 	@echo "  make gpu-ecosystem-demo - 37 GPU, batch, and AI/ML resource fixtures"
+	@echo "  make gpu-metrics-demo - Fake GPU nodes + DCGM metrics for GPU telemetry"
 	@echo "  make kubecost-demo    - Kubecost 3 current-cost API and Radar connection lanes"
 	@echo "  make kueue-demo      - Live Kueue admission and pre-Pod blocker fixtures"
 	@echo "  make jobset-demo      - Live JobSet role, dependency, and failure fixtures"
@@ -607,11 +624,9 @@ help:
 	@echo "Docker & In-Cluster:"
 	@echo "  make docker           - Build Docker image (local arch)"
 	@echo "  make docker-test      - Build and run with read-only filesystem (simulates in-cluster)"
-	@echo "  make docker-multiarch - Build multi-arch image (amd64+arm64) and push"
-	@echo "  make docker-push      - Push to GHCR"
 	@echo ""
 	@echo "Release:"
-	@echo "  make release              - Interactive release (remote via CI or local)"
+	@echo "  make release              - Interactive release (push a new version tag)"
 	@echo "  make release-binaries-dry - Dry run goreleaser (no publish)"
 	@echo ""
 	@echo "Utility:"

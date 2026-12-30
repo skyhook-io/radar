@@ -82,7 +82,7 @@ func uploadServer(t *testing.T, enabled bool, respond func(ctx context.Context, 
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(apiserver.Close)
-	config := &rest.Config{Host: apiserver.URL}
+	config := &rest.Config{QPS: -1, Host: apiserver.URL}
 	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		t.Fatalf("build clientset: %v", err)
@@ -110,6 +110,7 @@ func uploadServer(t *testing.T, enabled bool, respond func(ctx context.Context, 
 
 	router := chi.NewRouter()
 	router.Post("/api/pods/{namespace}/{name}/files/upload", h.srv.handlePodFileUpload)
+	router.Put("/api/pods/{namespace}/{name}/files/content", h.srv.handlePodFileEdit)
 	h.ts = httptest.NewServer(router)
 	t.Cleanup(h.ts.Close)
 	return h

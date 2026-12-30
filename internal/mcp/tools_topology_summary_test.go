@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -64,6 +65,36 @@ func TestBuildTopologySummaryPreservesCoverageMetadata(t *testing.T) {
 	} {
 		if _, ok := wire[field]; !ok {
 			t.Errorf("summary wire payload dropped %q: %s", field, payload)
+		}
+	}
+}
+
+// A suspended GitOps object reads neutral in topology; the summary still
+// names the suspension instead of listing it like a healthy one.
+func TestDescribeNodeNamesSuspension(t *testing.T) {
+	for _, tc := range []struct {
+		node topology.Node
+		want string
+	}{
+		{topology.Node{Kind: topology.KindHelmRelease, Name: "podinfo", Status: topology.StatusNeutral, Data: map[string]any{"suspended": true}}, "HelmRelease/podinfo (suspended)"},
+		{topology.Node{Kind: topology.KindApplication, Name: "child", Status: topology.StatusNeutral, Data: map[string]any{"healthStatus": "Suspended"}}, "Application/child (suspended)"},
+		{topology.Node{Kind: topology.KindHelmRelease, Name: "live", Status: topology.StatusHealthy, Data: map[string]any{}}, "HelmRelease/live"},
+	} {
+		if got := describeNode(&tc.node); got != tc.want {
+			t.Errorf("describeNode = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestGetTopologyRejectsLegacyTrafficView(t *testing.T) {
+	seedTwoTeamCache(t)
+	_, _, err := handleGetTopology(context.Background(), nil, topologyInput{View: "traffic"})
+	if err == nil {
+		t.Fatal("expected error for removed view=traffic, got nil")
+	}
+	for _, want := range []string{"resources", "architecture", "get_neighborhood"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing guidance %q", err.Error(), want)
 		}
 	}
 }

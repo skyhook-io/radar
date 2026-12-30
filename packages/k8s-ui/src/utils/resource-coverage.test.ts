@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ResourceReadCoverage } from '../types/resource-coverage'
-import { boundedCountLabel, isEmptyCount, isLowerBound, resourceCountHint, resourceCountLabel, resourceCoverageNotice, resourceEmptyMessage, resourceNarrowedNotice } from './resource-coverage'
+import { boundedCountLabel, isEmptyCount, isLowerBound, primaryCoverageGapCode, resourceCountHint, resourceCountLabel, resourceCoverageNotice, resourceEmptyMessage, resourceNarrowedNotice } from './resource-coverage'
 
 const partial: ResourceReadCoverage = {
   status: 'partial', scope: { type: 'all_namespaces' },
@@ -112,6 +112,8 @@ describe('empty lists and counts', () => {
  it('names a small excluded namespace set with its kind', () => {
   const coverage: ResourceReadCoverage = { status: 'partial', scope: { type: 'all_namespaces' }, read: { type: 'namespaces', namespaces: { count: 1, names: ['read-a'] } }, gaps: [{ code: 'user_forbidden', namespaces: { count: 1, names: ['read-b'] } }] }
   expect(resourceCoverageNotice(coverage, 'Secrets')).toBe('Partial results. Radar read read-a; your permissions exclude Secrets in read-b.')
+  expect(resourceCoverageNotice({ ...coverage, gaps: [{ ...coverage.gaps[0], code: 'radar_namespace_protected' }] }, 'Secrets'))
+    .toContain('Radar protects its own namespace and hides Secrets in read-b')
   coverage.gaps[0].namespaces = { count: 3, names: ['b', 'c', 'd'] }
   expect(resourceCoverageNotice(coverage, 'Secrets')).toContain('Secrets in b, c, d.')
   coverage.gaps[0].namespaces = { count: 4, names: ['b', 'c', 'd', 'e'] }
@@ -119,3 +121,20 @@ describe('empty lists and counts', () => {
   coverage.gaps[0].namespaces = { count: 2 }
   expect(resourceCoverageNotice(coverage, 'Secrets')).toContain('your permissions exclude some namespaces.')
  })
+
+describe('primaryCoverageGapCode', () => {
+  it('picks the most actionable gap code using the canonical priority order', () => {
+    expect(primaryCoverageGapCode({
+      status: 'partial',
+      scope: { type: 'all_namespaces' },
+      gaps: [{ code: 'radar_namespace_not_collected' }, { code: 'user_forbidden' }, { code: 'kind_sync_pending' }],
+    })).toBe('kind_sync_pending')
+    expect(primaryCoverageGapCode({
+      status: 'partial',
+      scope: { type: 'all_namespaces' },
+      gaps: [{ code: 'radar_kind_not_collected' }, { code: 'outside_namespace_pin' }],
+    })).toBe('outside_namespace_pin')
+    expect(primaryCoverageGapCode(complete)).toBeUndefined()
+    expect(primaryCoverageGapCode({ status: 'unknown' })).toBeUndefined()
+  })
+})

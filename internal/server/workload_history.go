@@ -390,7 +390,7 @@ func liveWorkloadIdentity(ctx context.Context, resource, group, namespace, name 
 		}
 	}
 	if obj == nil {
-		if u, err := cache.GetDynamicWithGroup(ctx, resource, namespace, name, group); err == nil && u != nil {
+		if u, err := cache.GetDynamicWithGroupCached(ctx, resource, namespace, name, group); err == nil && u != nil {
 			obj = u
 		}
 	}
@@ -428,9 +428,7 @@ func (s *Server) workloadAttachments(r *http.Request, key resourceid.Ref, obj me
 	if !ok {
 		return nil
 	}
-	o = o.DeepCopyObject()
-	k8s.SetTypeMeta(o)
-	return attachedRefs(s.relationshipsFor(r, o), key.Namespace)
+	return attachedRefs(s.relationshipsFor(r, k8s.WithTypeMeta(o)), key.Namespace)
 }
 
 // attachedRefs lists the resources whose own history belongs with a

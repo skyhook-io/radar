@@ -1,8 +1,11 @@
 suite: kagent collection reads credential-bearing kinds only with the Secrets grant
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: grants read access to the kagent kinds without inline credentials by default
+    templates:
+      - clusterrole.yaml
     asserts:
       - contains:
           path: rules
@@ -11,6 +14,8 @@ tests:
             resources: ["agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"]
             verbs: ["get", "list", "watch"]
   - it: keeps collecting Agent Sandbox templates without the Secrets grant
+    templates:
+      - clusterrole.yaml
     asserts:
       - contains:
           path: rules
@@ -19,6 +24,8 @@ tests:
             resources: ["*"]
             verbs: ["get", "list", "watch"]
   - it: withholds credential-bearing kagent kinds without the Secrets grant
+    templates:
+      - clusterrole.yaml
     asserts:
       - notExists:
           path: rules[?(@.apiGroups[0] == "api.kagent.dev")].resources[?(@ == "remotemcpservers")]
@@ -29,6 +36,8 @@ tests:
       - notExists:
           path: rules[?(@.apiGroups[0] == "api.kagent.dev")].resources[?(@ == "sandboxtemplates")]
   - it: reads credential-bearing kagent kinds when the chart grants Secrets
+    templates:
+      - clusterrole.yaml
     set:
       rbac.secrets: true
     asserts:
@@ -39,6 +48,8 @@ tests:
             resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
             verbs: ["get", "list", "watch"]
   - it: reads credential-bearing kagent kinds with authentication enabled
+    templates:
+      - clusterrole.yaml
     set:
       auth.mode: proxy
     asserts:
@@ -49,6 +60,8 @@ tests:
             resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
             verbs: ["get", "list", "watch"]
   - it: removes every kagent grant when disabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.kagent: false
       rbac.secrets: true

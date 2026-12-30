@@ -1,8 +1,11 @@
 suite: Flagger collection is explicitly opt-in
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: does not expand default collection permissions
+    templates:
+      - clusterrole.yaml
     asserts:
       - notContains:
           path: rules
@@ -11,6 +14,8 @@ tests:
             resources: ["canaries", "metrictemplates"]
             verbs: ["get", "list", "watch"]
   - it: grants only native read collection when explicitly enabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.flagger: true
     asserts:

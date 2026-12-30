@@ -28,7 +28,12 @@ func CheckWritePermission(ctx context.Context, namespace string) (int, error) {
 		return http.StatusForbidden, fmt.Errorf("Radar can't manage Helm releases on this cluster, because Helm stores each release as a Secret. %s. With sign-in turned on, people manage releases with their own access.", k8s.SecretCollectionDisabledMessage)
 	}
 	if user != nil {
-		caps, err := k8s.CheckNamespaceCapabilitiesForUser(ctx, user.Username, user.Groups, namespace)
+		// A blocked namespace is refused whatever the person's RBAC allows,
+		// and the message says so instead of blaming their access.
+		if msg, refused := k8s.BlockedRefusal(user, namespace, "create", "", "secrets", "", ""); refused {
+			return http.StatusForbidden, fmt.Errorf("%s", msg)
+		}
+		caps, err := k8s.CheckNamespaceCapabilitiesForUser(ctx, user, namespace)
 		if err != nil {
 			return http.StatusInternalServerError, fmt.Errorf("failed to check permissions: %w", err)
 		}
@@ -36,6 +41,13 @@ func CheckWritePermission(ctx context.Context, namespace string) (int, error) {
 			return http.StatusServiceUnavailable, fmt.Errorf("couldn't verify your Kubernetes permissions for Helm; try again")
 		}
 		if !caps.HelmWrite {
+			var need *k8s.CeilingNeed
+			if n, ok := caps.Needs["helmWrite"]; ok {
+				need = &n
+			}
+			if refusal := k8s.RefusalForReason(caps.Reasons["helmWrite"], need, user); refusal != nil {
+				return refusal.Status, refusal
+			}
 			return http.StatusForbidden, fmt.Errorf("You don't have permission to manage Helm releases in namespace %q. Helm stores each release as a Secret there, and your Kubernetes RBAC doesn't allow creating Secrets in it.", namespace)
 		}
 		return 0, nil

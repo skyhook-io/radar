@@ -441,7 +441,7 @@ func TestWaitDeadlineIncludesNamespaceDiscovery(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer server.Close()
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+	client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}

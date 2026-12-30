@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -12,13 +13,34 @@ import (
 
 // RequiresExactNamespaceAccess reports whether namespace visibility alone is
 // insufficient to read the resolved resource. Trivy findings can quote secrets,
-// MetalLB BGPPeers can hold session passwords, and some kagent kinds can
-// hold literal request headers or runtime environment credentials.
+// MetalLB BGPPeers can hold session passwords, some kagent kinds can hold
+// literal request headers or runtime environment credentials, some External
+// Secrets generator, Logging operator output and ClickHouse kinds can hold
+// literal secret values. Sveltos reports and bundles can include Secret data,
+// and ClusterConfigurations list other teams' deployments. Kueue Workloads
+// match the queue views' exact per-namespace RBAC gate.
 func RequiresExactNamespaceAccess(gvr schema.GroupVersionResource) bool {
 	return topology.ExactAccessCRD(gvr) ||
 		gvr.Group == "" && (gvr.Resource == "secrets" || gvr.Resource == "limitranges") ||
-		gvr.Group == "rbac.authorization.k8s.io" && (gvr.Resource == "roles" || gvr.Resource == "rolebindings")
+		gvr.Group == "rbac.authorization.k8s.io" && (gvr.Resource == "roles" || gvr.Resource == "rolebindings") ||
+		gvr.Group == kueueGroup && gvr.Resource == "workloads"
 }
+
+// IsCredentialBearingDynamicGVR reports whether dynamic objects of gvr may
+// carry inline credentials or secret material and must therefore bypass
+// string-value interning in the dynamic cache. Built on topology.ExactAccessCRD
+// so new credential-bearing CRD groups are covered automatically, while
+// excluding non-secret Trivy report kinds (VulnerabilityReport, etc.) whose
+// repeated CVE/package strings are safe to deduplicate.
+func IsCredentialBearingDynamicGVR(gvr schema.GroupVersionResource) bool {
+	if gvr.Group == aicontext.TrivyGroup {
+		return slices.Contains(trivyCredentialResources, gvr.Resource)
+	}
+	return topology.ExactAccessCRD(gvr)
+}
+
+// trivyCredentialResources are the Trivy reports that can quote a secret.
+var trivyCredentialResources = []string{"exposedsecretreports", "clusterexposedsecretreports"}
 
 // ExactNamespaceAccessResource resolves the resource needing the caller's own
 // permission beyond namespace visibility. Only resource == "" means no exact gate; an empty group names the core API.
@@ -45,7 +67,7 @@ func ExactNamespaceAccessNode(n *topology.Node) (group, resource string, resolve
 	if resource == "" {
 		kind, _ := n.Data["resourceKind"].(string)
 		b, builtin := resourceid.BuiltinForKind(kind)
-		exact := group == aicontext.TrivyGroup || group == metalLBGroup && strings.EqualFold(kind, "BGPPeer") || isKagentCredentialKind(group, kind) || builtin && b.Group == group && RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: b.Group, Resource: b.Resource})
+		exact := group == aicontext.TrivyGroup || group == metalLBGroup && strings.EqualFold(kind, "BGPPeer") || isKueueWorkloadKind(group, kind) || isKagentCredentialKind(group, kind) || isAgentgatewayCredentialKind(group, kind) || isExternalSecretsGeneratorKind(group, kind) || isLoggingOutputKind(group, kind) || isClickHouseCredentialKind(group, kind) || isSveltosExactKind(group, kind) || builtin && b.Group == group && RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: b.Group, Resource: b.Resource})
 		return "", "", !exact
 	}
 	if RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: group, Resource: resource}) {

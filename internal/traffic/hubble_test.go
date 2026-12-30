@@ -780,6 +780,25 @@ func TestConnectHungEndpointIsNotARelay(t *testing.T) {
 	}
 }
 
+func TestConnectFailureKeepsEachAttemptsReason(t *testing.T) {
+	shortStatusTimeout(t)
+	hang := grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		<-stream.Context().Done()
+		return stream.Context().Err()
+	})
+	port := startRelayServer(t, nil, func(*grpc.Server) {}, hang)
+
+	_, info := connectTo(t, port, &tls.Config{ServerName: "hubble-relay.kube-system.svc.cluster.local", MinVersion: tls.VersionTLS12})
+	if info.Connected {
+		t.Fatal("an endpoint that never answers must not count as a Relay")
+	}
+	for _, want := range []string{"plaintext gRPC: rpc error: code = DeadlineExceeded", "TLS gRPC: rpc error: code = Unavailable"} {
+		if !strings.Contains(info.Error, want) {
+			t.Errorf("error %q missing %q", info.Error, want)
+		}
+	}
+}
+
 func TestConnectSlowTLSRelayNotMistakenForPlaintext(t *testing.T) {
 	shortStatusTimeout(t)
 	cert, pool := selfSignedCert(t, "hubble-relay.kube-system.svc.cluster.local")

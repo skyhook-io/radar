@@ -1,26 +1,39 @@
 import { memo } from "react";
 import { Handle, Position } from "@xyflow/react";
+import { RolloutPromoteButton } from "../shared/RolloutPromote";
 import {
   ChevronDown,
   ChevronUp,
+  Clock3,
+  Hand,
   Layers,
+  Loader2,
+  Pause,
+  XCircle,
   Radio,
   TriangleAlert,
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import type { NodeKind, HealthStatus, PodSummary } from '../../types'
 import { displayKind } from '../../types'
-import { healthToSeverity, SEVERITY_DOT } from '../../utils/badge-colors'
+import { healthToSeverity, SEVERITY_DOT, SEVERITY_TEXT } from '../../utils/badge-colors'
 import { workloadHue } from '../../utils/workload-colors'
 import { ownershipOf } from '../../utils/topology-neighborhood'
-import { midTruncate } from '../../utils/format'
+import { RUN_GROUP_KIND, runGroupActionLabel, runGroupSummary, runGroupTitle } from '../../utils/topology-run-folding'
+import { formatCompactAge, midTruncate } from '../../utils/format'
+import { activityTicks, nodeActivity, type NodeActivity } from '../../utils/node-activity'
+import { useNow } from '../../hooks/useNow'
 import { getTopologyIcon } from '../../utils/resource-icons'
 import { Tooltip } from '../ui/Tooltip'
 import { Badge } from '../ui/Badge'
 import { AuditBadgeTooltip, type AuditBadgeMessage } from '../audit/AuditBadgeTooltip'
 import { SEVERITY_TEXT_CLASS } from '../checks/severity'
-import argoCdLogo from '../../assets/gitops/argocd.png'
-import fluxLogo from '../../assets/gitops/flux.svg'
+import argoCdLogoAsset from '../../assets/gitops/argocd.png'
+import fluxLogoAsset from '../../assets/gitops/flux.svg'
+import { assetUrl } from '../../utils/asset-url'
+
+const argoCdLogo = assetUrl(argoCdLogoAsset)
+const fluxLogo = assetUrl(fluxLogoAsset)
 
 // Get actionable tooltip content for health issues
 function getIssueTooltip(issue: string | undefined): React.ReactNode {
@@ -241,6 +254,7 @@ export const NODE_DIMENSIONS: Record<
   Internet: { width: 120, height: 52 },
   Ingress: { width: 300, height: 84 },
   Gateway: { width: 300, height: 84 },
+  ListenerSet: { width: 300, height: 84 },
   HTTPRoute: { width: 300, height: 84 },
   GRPCRoute: { width: 300, height: 84 },
   TCPRoute: { width: 300, height: 84 },
@@ -258,6 +272,7 @@ export const NODE_DIMENSIONS: Record<
   ReplicaSet: { width: 280, height: 84 },
   Pod: { width: 300, height: 84 },
   PodGroup: { width: 200, height: 64 },
+  RunGroup: { width: 200, height: 64 },
   ConfigMap: { width: 180, height: 84 },
   Secret: { width: 180, height: 84 },
   ServiceAccount: { width: 220, height: 84 },
@@ -422,19 +437,19 @@ export function baseSubtitle(kind: NodeKind, nodeData: Record<string, unknown>):
     }
     case "Kustomization": {
       // FluxCD Kustomization - show ready status and resource count
-      const ready = (nodeData.ready as string) || "Unknown";
+      const ready = nodeData.suspended ? "Suspended" : (nodeData.ready as string) || "Unknown";
       const resources = nodeData.resourceCount as number;
       return resources ? `${ready} • ${resources} resources` : ready;
     }
     case "HelmRelease": {
       // FluxCD HelmRelease - show ready status and revision
-      const ready = (nodeData.ready as string) || "Unknown";
+      const ready = nodeData.suspended ? "Suspended" : (nodeData.ready as string) || "Unknown";
       const revision = nodeData.revision as number;
       return revision ? `${ready} • rev ${revision}` : ready;
     }
     case "GitRepository": {
       // FluxCD GitRepository - show ready status and branch/revision
-      const ready = (nodeData.ready as string) || "Unknown";
+      const ready = nodeData.suspended ? "Suspended" : (nodeData.ready as string) || "Unknown";
       const branch = nodeData.branch as string;
       return branch ? `${ready} • ${branch}` : ready;
     }
@@ -468,7 +483,8 @@ export function baseSubtitle(kind: NodeKind, nodeData: Record<string, unknown>):
     }
     case "Ingress":
       return (nodeData.hostname as string) || "No host";
-    case "Gateway": {
+    case "Gateway":
+    case "ListenerSet": {
       const listeners = (nodeData.listenerCount as number) || 0;
       const addresses = nodeData.addresses as string[];
       const addr = addresses?.length ? addresses[0] : "";
@@ -535,6 +551,8 @@ export function baseSubtitle(kind: NodeKind, nodeData: Record<string, unknown>):
       }
       return `${count} pods (${healthy} healthy)`;
     }
+    case RUN_GROUP_KIND:
+      return runGroupSummary(nodeData);
     case "KnativeService": {
       const mapped = (nodeData.mappedDomains as string[] | undefined) || [];
       if (mapped.length > 0) {
@@ -586,6 +604,8 @@ interface K8sResourceNodeProps {
     status: HealthStatus;
     nodeData: Record<string, unknown>;
     selected?: boolean;
+    /** Subtle seed-anchor ring when drilling into a component from Architecture. */
+    anchored?: boolean;
     /** Hover-focus: when a sibling workload is focused, non-members dim. */
     dimmed?: boolean
     onExpand?: (nodeId: string) => void
@@ -600,7 +620,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
   data,
   id,
 }: K8sResourceNodeProps) {
-  const { kind, name, status, nodeData, selected, dimmed, onExpand, onCollapse, isExpanded, onToggleReplicaSets } = data
+  const { kind, name, status, nodeData, selected, anchored, dimmed, onExpand, onCollapse, isExpanded, onToggleReplicaSets } = data
   // Cluster Audit findings joined onto this node by the host (web/ enriches each
   // node's data by auditKey). The host only counts "badge-worthy" findings —
   // reference-integrity / lifecycle, "this resource is actually broken" — not the
@@ -628,6 +648,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
   const clusterLocal = kind === 'KnativeService' && nodeData.visibility === 'cluster-local'
   const isInternet = kind === 'Internet'
   const isPodGroup = kind === 'PodGroup'
+  const isRunGroup = kind === RUN_GROUP_KIND
   const isSmallNode = kind === 'ConfigMap' || kind === 'Secret' || kind === 'ServiceAccount' || kind === 'SealedSecret' || kind === 'ServiceMonitor' || kind === 'PodMonitor' || kind === 'HorizontalPodAutoscaler'
   const canExpand = isPodGroup && onExpand && !isExpanded
   const canCollapse = isPodGroup && onCollapse && isExpanded
@@ -641,6 +662,12 @@ export const K8sResourceNode = memo(function K8sResourceNode({
   // Rollout. canary/preview are the "being tested" side, stable/active the
   // "serving" side — tone only tells the two apart, it carries no other meaning.
   const trafficRole = nodeData.trafficRole as 'canary' | 'stable' | 'active' | 'preview' | undefined
+  // What the node's controller is doing now (utils/node-activity), the same
+  // reading the GitOps tree shows. The clock ticks only while the card shows
+  // something that changes with time, every 5 seconds on one clock shared by
+  // every card: a topology can hold hundreds of cards in flight.
+  const now = useNow(activityTicks(nodeActivity(nodeData)), 5000)
+  const activity = nodeActivity(nodeData, now)
 
   const Icon = getTopologyIcon(kind);
 
@@ -686,6 +713,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
           "relative rounded-lg overflow-hidden transition-opacity duration-150",
           "bg-theme-surface topology-node-card",
           selected && "topology-node-selected",
+          !selected && anchored && "topology-node-anchor",
           !selected && dimmed && "opacity-30",
           isSmallNode && !dimmed && "opacity-90",
           // Status bar via CSS pseudo-element (defined in index.css)
@@ -693,6 +721,9 @@ export const K8sResourceNode = memo(function K8sResourceNode({
             "topology-node-status-bar",
           status === "healthy" && "topology-node-status-healthy",
           status === "unknown" && "topology-node-status-unknown",
+          // Waiting for approval is the one card nothing will change until
+          // it's approved, so it gets its own ring.
+          activity?.kind === "awaiting" && !selected && "topology-node-awaiting",
         )}
         style={{
           width: NODE_DIMENSIONS[kind]?.width ?? DEFAULT_NODE_DIMENSIONS.width,
@@ -709,7 +740,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
               aria-hidden
             />
             <span className="text-[10px] uppercase tracking-wide text-theme-text-tertiary font-medium">
-              {isPodGroup ? "Pod Group" : displayKind(kind)}
+              {isPodGroup ? "Pod Group" : isRunGroup ? "Runs" : displayKind(kind)}
             </span>
             <div className="ml-auto flex items-center gap-1.5">
               {deploymentMembership && (
@@ -859,11 +890,13 @@ export const K8sResourceNode = memo(function K8sResourceNode({
           {/* Name — middle-ellipsis so the differentiating suffix survives
               (a column of pods sharing a long prefix must stay tellable apart). */}
           <div className="text-sm font-medium text-theme-text-primary truncate pr-1">
-            {midTruncate(name, NODE_NAME_LENGTH_LIMITS[kind] ?? 34)}
+            {isRunGroup ? runGroupTitle(nodeData) : midTruncate(name, NODE_NAME_LENGTH_LIMITS[kind] ?? 34)}
           </div>
 
           {/* Subtitle */}
-          {subtitle && (
+          {activity ? (
+            <TopologyActivityLine activity={activity} subtitle={subtitle} now={now} namespace={typeof nodeData.namespace === "string" ? nodeData.namespace : ""} name={name} />
+          ) : subtitle && (
             portsTooltip ? (
               <Tooltip content={portsTooltip} position="bottom" wrapperClassName="max-w-full mt-0.5">
                 <div className="text-xs text-theme-text-secondary truncate cursor-help">
@@ -877,6 +910,17 @@ export const K8sResourceNode = memo(function K8sResourceNode({
             )
           )}
         </div>
+        {/* The whole box is one button. It has no onClick: the click reaches
+            the graph's node click, which opens the run history. */}
+        {isRunGroup && (
+          <Tooltip content={runGroupActionLabel(name)} wrapperClassName="absolute inset-0">
+            <button
+              type="button"
+              aria-label={`${[runGroupTitle(nodeData), runGroupSummary(nodeData)].filter(Boolean).join(', ')}. ${runGroupActionLabel(name)}`}
+              className="h-full w-full cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            />
+          </Tooltip>
+        )}
       </div>
 
       <Handle
@@ -887,3 +931,70 @@ export const K8sResourceNode = memo(function K8sResourceNode({
     </>
   );
 });
+
+// TopologyActivityLine replaces the subtitle while a controller is at work or
+// a rollout waits: a spinner with how long the pass has run, an amber hand for
+// a wait only an approval ends, a pause or clock for a rollout holding between
+// steps, a red cross for one that can't proceed, an amber warning with its
+// age for a reconcile request Flux hasn't picked up. The card's own subtitle
+// (readiness, failing Pods) follows the label, so a wait never hides a
+// problem. The hover says what it is doing or waiting for.
+function TopologyActivityLine({ activity, subtitle, now, namespace, name }: { activity: NodeActivity; subtitle: string; now: number; namespace: string; name: string }) {
+  let line: React.ReactNode
+  if (activity.kind === 'awaiting') {
+    line = (
+      <>
+        <Hand className={clsx('h-3 w-3 shrink-0', SEVERITY_TEXT.warning)} aria-hidden />
+        <span className="truncate"><span className={clsx('font-medium', SEVERITY_TEXT.warning)}>{activity.label}</span>{subtitle ? ` · ${subtitle}` : ''}</span>
+        {activity.gate && namespace && (
+          <span className="ml-auto pl-1">
+            <RolloutPromoteButton target={{ namespace, name, gate: activity.gate, label: activity.label, detail: activity.note }} />
+          </span>
+        )}
+      </>
+    )
+  } else if (activity.kind === 'blocked') {
+    line = (
+      <>
+        <XCircle className={clsx('h-3 w-3 shrink-0', SEVERITY_TEXT.error)} aria-hidden />
+        <span className="truncate"><span className={clsx('font-medium', SEVERITY_TEXT.error)}>{activity.label}</span>{subtitle ? ` · ${subtitle}` : ''}</span>
+      </>
+    )
+  } else if (activity.kind === 'unanswered') {
+    line = (
+      <>
+        <TriangleAlert className={clsx('h-3 w-3 shrink-0', SEVERITY_TEXT.warning)} aria-hidden />
+        <span className="truncate"><span className={clsx('font-medium', SEVERITY_TEXT.warning)}>{activity.label}</span>{subtitle ? ` · ${subtitle}` : ''}</span>
+        {activity.requestedAt && (
+          <span className="shrink-0 tabular-nums text-theme-text-tertiary">· {formatCompactAge(activity.requestedAt, now)} ago</span>
+        )}
+      </>
+    )
+  } else if (activity.kind === 'holding') {
+    const Icon = activity.phase === 'paused' ? Pause : Clock3
+    line = (
+      <>
+        <Icon className="h-3 w-3 shrink-0 text-theme-text-tertiary" aria-hidden />
+        <span className="truncate">{[activity.label, subtitle].filter(Boolean).join(' · ')}</span>
+      </>
+    )
+  } else {
+    const text = [activity.label, subtitle].filter(Boolean).join(' · ')
+    line = (
+      <>
+        <Loader2 className={clsx('h-3 w-3 shrink-0 animate-spin', SEVERITY_TEXT.info)} aria-label="In progress" />
+        <span className="truncate">{text}</span>
+        {activity.since && (
+          <span className="shrink-0 tabular-nums text-theme-text-tertiary">· {formatCompactAge(activity.since, now)}</span>
+        )}
+      </>
+    )
+  }
+  const row = <div className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-theme-text-secondary">{line}</div>
+  // The hover carries the subtitle whole too, since the label can push it past
+  // the card's edge.
+  const hover = [activity.note, subtitle].filter(Boolean)
+  return hover.length > 0
+    ? <Tooltip content={<div className="space-y-0.5">{hover.map((text) => <div key={text}>{text}</div>)}</div>} position="bottom" wrapperClassName="max-w-full">{row}</Tooltip>
+    : row
+}

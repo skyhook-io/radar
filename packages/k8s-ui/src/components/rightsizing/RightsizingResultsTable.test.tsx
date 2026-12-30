@@ -213,6 +213,8 @@ describe('operator rightsizing results across clusters', () => {
     expect(local).not.toContain('0.0 days')
     expect(local).not.toContain('Wait for more runtime history')
     for (const [reason, label, action] of [
+      ['pod_resize_infeasible', 'In-place resize infeasible', 'Adjust the requested resize, check node capacity or policy, or recreate the Pod'],
+      ['pod_resize_pending', 'In-place resize pending', 'Wait for the resize to settle'],
       ['current_replicas_unverified', 'Current replicas unverified', 'Check that the Pods are Ready'],
       ['current_pod_samples_missing', 'Current Pod samples missing', 'Check that cAdvisor retains Pod UIDs'],
     ]) {

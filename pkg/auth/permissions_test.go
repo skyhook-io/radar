@@ -507,3 +507,23 @@ func TestCacheKey_SeparatorInNamesDoesNotCollide(t *testing.T) {
 		t.Error("one identity read another's cached permissions")
 	}
 }
+
+// Two people on one Kubernetes identity who differ only in Hub groups get
+// different keys; without Hub groups the key is IdentityCacheKey's.
+func TestUserIdentityCacheKeySeparatesHubGroups(t *testing.T) {
+	kube := []string{"system:authenticated"}
+	member := UserIdentityCacheKey(&User{Username: "alice", Groups: kube, HubGroups: []string{"radar:member"}})
+	owner := UserIdentityCacheKey(&User{Username: "alice", Groups: kube, HubGroups: []string{"radar:owner"}})
+	if member == owner {
+		t.Fatal("member and owner share a key")
+	}
+	if got := UserIdentityCacheKey(&User{Username: "alice", Groups: kube}); got != IdentityCacheKey("alice", kube) {
+		t.Fatalf("without Hub groups = %q, want IdentityCacheKey", got)
+	}
+	if UserIdentityCacheKey(&User{Username: "alice", Groups: kube, HubGroups: []string{}}) == IdentityCacheKey("alice", kube) {
+		t.Fatal("an empty Hub group set must not look like impersonation mode's no Hub groups")
+	}
+	if UserIdentityCacheKey(&User{Username: "alice", HubGroups: []string{"b", "a"}}) != UserIdentityCacheKey(&User{Username: "alice", HubGroups: []string{"a", "b"}}) {
+		t.Fatal("Hub group order changed the key")
+	}
+}

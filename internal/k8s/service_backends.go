@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,9 +66,74 @@ type ServiceBackendWorkload struct {
 	Kind  string
 	Name  string
 	// Label is Name, or Kind/Name when two selected workloads share a name.
-	Label string
-	Pods  int
-	Ready int
+	Label     string
+	Pods      int
+	Ready     int
+	receiving []*corev1.Pod
+}
+
+// CurrentTemplateMatchesSelector compares the live selection with the current
+// template only when the whole row belongs to that controller incarnation.
+func (w ServiceBackendWorkload) CurrentTemplateMatchesSelector(cache *ResourceCache, svc *corev1.Service) (bool, bool) {
+	if cache == nil || len(svc.Spec.Selector) == 0 || len(w.receiving) == 0 || len(w.receiving) != w.Pods || w.Group != "apps" {
+		return false, false
+	}
+	switch w.Kind {
+	case "Deployment", "StatefulSet", "DaemonSet":
+	default:
+		return false, false
+	}
+	obj, err := FetchResource(cache, w.Kind, svc.Namespace, w.Name)
+	if err != nil {
+		return false, false
+	}
+	meta, template, ok := extractWorkloadTemplate(obj)
+	if !ok {
+		return false, false
+	}
+	owns, err := workloadOwnershipTest(cache, w.Kind, svc.Namespace, w.Name, workloadOwnerIdentity{group: w.Group, uid: meta.GetUID()})
+	if err != nil {
+		return false, false
+	}
+	for _, pod := range w.receiving {
+		if !owns(pod) {
+			return false, false
+		}
+	}
+	return labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(template.Labels)), true
+}
+
+// DeclaredPortsForGap only describes the missing side of one numeric gap.
+// A union across rolling revisions can suggest a port some replicas lack.
+func (b ServiceBackends) DeclaredPortsForGap(w ServiceBackendWorkload) []string {
+	if len(b.PortGaps) != 1 || !slices.Contains(b.PortGaps[0].Missing, w.Label) {
+		return nil
+	}
+	for _, other := range b.Workloads {
+		if other.Label == w.Label && other.Group != w.Group {
+			return nil
+		}
+	}
+	const maxPorts = 4
+	var agreed []string
+	for _, pod := range w.receiving {
+		if len(pod.Spec.Containers) != 1 || MeshProxyContainers[pod.Spec.Containers[0].Name] != "" {
+			return nil
+		}
+		var ports []string
+		for _, p := range pod.Spec.Containers[0].Ports {
+			if proto := portProtocol(p.Protocol); proto == b.PortGaps[0].Protocol {
+				ports = append(ports, fmt.Sprintf("%d/%s", p.ContainerPort, proto))
+			}
+		}
+		slices.Sort(ports)
+		ports = slices.Compact(ports)
+		if len(ports) == 0 || len(ports) > maxPorts || (agreed != nil && !slices.Equal(agreed, ports)) {
+			return nil
+		}
+		agreed = ports
+	}
+	return agreed
 }
 
 // ServicePortGap is a numeric targetPort that some backend workloads declare
@@ -316,7 +382,6 @@ func (c backendContainer) signature() string {
 
 type backendWorkload struct {
 	ServiceBackendWorkload
-	receiving  []*corev1.Pod
 	containers map[string]backendContainer
 }
 
@@ -425,7 +490,7 @@ func AnalyzeServiceBackends(cache *ResourceCache, svc *corev1.Service, pods []*c
 			m.receiving = append(m.receiving, w.receiving...)
 			continue
 		}
-		m := &backendWorkload{ServiceBackendWorkload: ServiceBackendWorkload{Group: w.Group, Kind: w.Kind, Name: prefix, Label: prefix}, receiving: append([]*corev1.Pod(nil), w.receiving...)}
+		m := &backendWorkload{ServiceBackendWorkload: ServiceBackendWorkload{Group: w.Group, Kind: w.Kind, Name: prefix, Label: prefix, receiving: slices.Clone(w.receiving)}}
 		merged[prefix] = m
 		receiving = append(receiving, m)
 	}
@@ -454,7 +519,7 @@ func distinctApplicationsPerPort(svc *corev1.Service, workloads []*backendWorklo
 			if sp != nil && sp.TargetPort.Type == intstr.String && sp.TargetPort.StrVal != "" {
 				pods = nil
 				for _, pod := range w.receiving {
-					if declaresNamedPort(pod, sp.TargetPort.StrVal, portProtocol(sp.Protocol)) {
+					if PodDeclaresServicePort(pod, sp) {
 						pods = append(pods, pod)
 					}
 				}
@@ -526,6 +591,17 @@ func podPortContainers(pod *corev1.Pod) []*corev1.Container {
 		}
 	}
 	return out
+}
+
+// PodDeclaresServicePort checks the protocol and named or numeric target on
+// application containers and native sidecars. A declaration does not prove reachability.
+func PodDeclaresServicePort(pod *corev1.Pod, sp *corev1.ServicePort) bool {
+	for _, c := range podPortContainers(pod) {
+		if containerServesPort(c, sp) {
+			return true
+		}
+	}
+	return false
 }
 
 func containerServesPort(c *corev1.Container, sp *corev1.ServicePort) bool {
@@ -689,31 +765,9 @@ func resolvesAnyServicePort(svc *corev1.Service, pods []*corev1.Pod) bool {
 			return true
 		}
 		for _, pod := range pods {
-			if declaresNamedPort(pod, sp.TargetPort.StrVal, portProtocol(sp.Protocol)) {
+			if PodDeclaresServicePort(pod, &sp) {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-func declaresNamedPort(pod *corev1.Pod, name string, proto corev1.Protocol) bool {
-	matches := func(c *corev1.Container) bool {
-		for _, cp := range c.Ports {
-			if cp.Name == name && portProtocol(cp.Protocol) == proto {
-				return true
-			}
-		}
-		return false
-	}
-	for i := range pod.Spec.Containers {
-		if matches(&pod.Spec.Containers[i]) {
-			return true
-		}
-	}
-	for i := range pod.Spec.InitContainers {
-		if isNativeSidecar(&pod.Spec.InitContainers[i]) && matches(&pod.Spec.InitContainers[i]) {
-			return true
 		}
 	}
 	return false

@@ -150,8 +150,7 @@ export function ArgoCDConnectionForm({
           </label>
         </div>
         <p className="text-xs text-theme-text-tertiary">
-          Reachable from Radar. Leave empty to discover the server in this
-          cluster.
+          Required with a token. Leave empty for discovery without a token.
         </p>
         <Input
           className="block w-full min-w-0 px-3 py-2 text-sm bg-theme-elevated border border-theme-border rounded-md text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
@@ -329,8 +328,8 @@ export function CostConnectionForm({
                 Kubecost Aggregator URL
               </label>
               <p className="text-xs text-theme-text-tertiary">
-                Leave empty for discovery in this cluster. Use the central
-                Aggregator URL for a federated setup.
+                Required with an API key or for a federated setup. Leave empty for
+                local discovery without a key.
               </p>
               <Input
                 className="block w-full min-w-0 px-3 py-2 text-sm bg-theme-elevated border border-theme-border rounded-md text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"

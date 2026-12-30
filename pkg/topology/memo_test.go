@@ -138,28 +138,25 @@ func TestMemoizer_ConcurrentColdReadsBuildOnce(t *testing.T) {
 	}
 }
 
-// TestMemoizer_EvictsStaleEntries pins the bounded-map invariant. store()
-// walks the map on every write and drops entries older than 2× the TTL.
-// Without this, a Radar process whose namespace filter rotates (or whose
-// users hit many distinct paths over its lifetime) would accumulate
-// Topology pointers indefinitely — invisible in short-lived dev binaries,
-// a memory leak in long-running in-cluster deployments.
+// TestMemoizer_EvictsStaleEntries pins the 1×TTL sweep invariant. store()
+// walks the map on every write and drops entries at or past TTL (rather than
+// retaining unservable entries until 2×TTL).
 func TestMemoizer_EvictsStaleEntries(t *testing.T) {
-	ttl := 20 * time.Millisecond
+	ttl := 10 * time.Second
 	m := NewMemoizer(ttl)
 	build := func() (*Topology, error) { return &Topology{}, nil }
 
-	// Seed 5 distinct keys.
+	// Seed 5 entries strictly between 1×TTL and 2×TTL old so the test proves
+	// the 1×TTL cutoff deterministically without sleeping.
+	staleAt := time.Now().Add(-3 * ttl / 2)
+	m.mu.Lock()
 	for i := range 5 {
 		opts := DefaultBuildOptions()
 		opts.Namespaces = []string{"ns-" + string(rune('a'+i))}
-		if _, err := m.Get(opts, build); err != nil {
-			t.Fatalf("Get %d: %v", i, err)
-		}
+		m.entries[scopedKey(0, opts)] = &memoEntry{topo: &Topology{}, builtAt: staleAt}
 	}
-	// Wait past 2× TTL so existing entries are eligible for eviction.
-	time.Sleep(3 * ttl)
-	// One more write triggers the eviction walk.
+	m.mu.Unlock()
+
 	final := DefaultBuildOptions()
 	final.Namespaces = []string{"keep"}
 	if _, err := m.Get(final, build); err != nil {
@@ -169,10 +166,41 @@ func TestMemoizer_EvictsStaleEntries(t *testing.T) {
 	m.mu.Lock()
 	got := len(m.entries)
 	m.mu.Unlock()
-	// We expect only the one fresh entry — the 5 seed entries were past
-	// 2× TTL when the final write ran.
-	if got > 1 {
-		t.Errorf("expected ≤1 entry after eviction, got %d", got)
+	if got != 1 {
+		t.Errorf("expected 1 entry after 1×TTL eviction, got %d", got)
+	}
+}
+
+func TestMemoizer_EnforcesMaxEntries(t *testing.T) {
+	m := NewMemoizer(time.Minute)
+	m.maxEntries = 4
+	base := time.Now()
+	m.mu.Lock()
+	for i := range 4 {
+		opts := DefaultBuildOptions()
+		opts.Namespaces = []string{"ns-" + string(rune('a'+i))}
+		m.entries[scopedKey(0, opts)] = &memoEntry{topo: &Topology{}, builtAt: base.Add(time.Duration(i) * time.Millisecond)}
+	}
+	m.mu.Unlock()
+
+	build := func() (*Topology, error) { return &Topology{}, nil }
+	newest := DefaultBuildOptions()
+	newest.Namespaces = []string{"ns-z"}
+	if _, err := m.Get(newest, build); err != nil {
+		t.Fatalf("Get newest: %v", err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.entries) != 4 {
+		t.Fatalf("len(entries) = %d, want 4", len(m.entries))
+	}
+	oldest := DefaultBuildOptions()
+	oldest.Namespaces = []string{"ns-a"}
+	if _, ok := m.entries[scopedKey(0, oldest)]; ok {
+		t.Fatal("oldest entry ns-a was not evicted")
+	}
+	if _, ok := m.entries[scopedKey(0, newest)]; !ok {
+		t.Fatal("newest entry ns-z was not retained")
 	}
 }
 

@@ -56,7 +56,7 @@ function InstancePills({ row }: { row: CNPGFleetRow }) {
           <Tooltip key={p.name} content={cnpgInstancePillLabel(p)}>
             <span
               aria-label={cnpgInstancePillLabel(p)}
-              className="inline-flex items-center gap-0.5 rounded border border-theme-border bg-theme-base px-0.5 font-mono text-[10.5px] text-theme-text-secondary"
+              className="inline-flex items-center gap-0.5 rounded border border-theme-border bg-theme-well px-0.5 font-mono text-[10.5px] text-theme-text-secondary"
             >
               <StatusDot tone={tone} size="xs" />
               {p.role === 'primary' ? 'P' : p.role === 'replica' ? 'R' : '?'}

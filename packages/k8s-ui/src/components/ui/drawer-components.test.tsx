@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
-import { AlertBanner, EventsSection, PodTemplateSection, ProblemAlerts, OperationalIssuesShownContext, RelatedResourcesSection, defaultConditionTone } from './drawer-components'
+import { AlertBanner, EventsSection, ExternalLinksSection, PodAggregateResources, PodTemplateSection, ProblemAlerts, OperationalIssuesShownContext, RelatedResourcesSection, defaultConditionTone } from './drawer-components'
 import type { Relationships } from '../../types'
 
 const problems = [
@@ -13,6 +13,59 @@ describe('GKE node condition polarity', () => {
     expect(defaultConditionTone({ type, status: 'False' })).toBe('ok')
     expect(defaultConditionTone({ type, status: 'True' })).toBe('fail')
     expect(defaultConditionTone({ type, status: 'Unknown' })).toBe('unknown')
+  })
+})
+
+describe('node health monitor conditions', () => {
+  it('reads each listed condition by its fault status', () => {
+    expect(defaultConditionTone({ type: 'GpuMemWatch', status: 'False' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'GpuMemWatch', status: 'True' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'NVLinkStatusInactive', status: 'True' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'AcceleratedHardwareReady', status: 'False' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'GpuMemWatch', status: 'Unknown' })).toBe('unknown')
+  })
+
+  it('leaves unlisted conditions unchanged', () => {
+    expect(defaultConditionTone({ type: 'Ready', status: 'True' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'MemoryPressure', status: 'True' })).toBe('fail')
+  })
+
+  it('maps DrainInProgress, Drained, and Job SchedulingBlocked conditions cleanly', () => {
+    expect(defaultConditionTone({ type: 'DrainInProgress', status: 'True', reason: 'KubectlDrainStarted' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'DrainInProgress', status: 'False', reason: 'KubectlDrainCompleted' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'DrainInProgress', status: 'False', reason: 'KubectlDrainFailed' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'Drained', status: 'True', reason: 'KubectlDrainCompleted' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'Drained', status: 'False', reason: 'KubectlUncordoned' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'Drained', status: 'False', reason: 'KubectlDrainFailed' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'SchedulingBlocked', status: 'True', reason: 'SchedulingDependencyNotFound' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'SchedulingBlocked', status: 'False', reason: 'SchedulingObjectsValid' })).toBe('ok')
+  })
+})
+
+describe('Pod resize condition tones', () => {
+  it('treats PodResizePending Infeasible as fail and Deferred as warning', () => {
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True', reason: 'Infeasible' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True', reason: 'Deferred' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'False' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'Unknown' })).toBe('unknown')
+  })
+
+  it('treats PodResizeInProgress Error as fail and active resize as neutral unknown', () => {
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'True', reason: 'Error' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'True' })).toBe('unknown')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'False' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'Unknown' })).toBe('unknown')
+  })
+
+  it('treats SchedulerEvaluationCompleted True as ok', () => {
+    expect(defaultConditionTone({ type: 'SchedulerEvaluationCompleted', status: 'True', reason: 'DeferredPodResize' })).toBe('ok')
+  })
+
+  it('treats StatefulSet Progressing=False RecreateCompleted as ok while preserving Progressing failures', () => {
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False', reason: 'RecreateCompleted' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False', reason: 'ProgressDeadlineExceeded' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False' })).toBe('fail')
   })
 })
 
@@ -639,6 +692,29 @@ describe('PodTemplateSection pod-level resources', () => {
     expect(renderToString(<PodTemplateSection template={{ spec: { resources: {}, containers: [container] } }} />)).not.toContain('Pod (aggregate)')
     expect(renderToString(<PodTemplateSection template={{ spec: { resources: { requests: {}, limits: {} }, containers: [container] } }} />)).not.toContain('Pod (aggregate)')
   })
+
+  it('shows desired vs applied pod-level resources only when status.resources differs semantically', () => {
+    const html = renderToString(
+      <PodAggregateResources
+        resources={{ requests: { cpu: '4', memory: '8Gi' }, limits: { memory: '16Gi' } }}
+        statusResources={{ requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '8Gi' } }}
+      />,
+    )
+    expect(html).toContain('Desired requests')
+    expect(html).toContain('Desired limits')
+    expect(html).toContain('Applied requests')
+    expect(html).toContain('Applied limits')
+
+    const settledHtml = renderToString(
+      <PodAggregateResources
+        resources={{ requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '8Gi' } }}
+        statusResources={{ requests: { cpu: '2000m', memory: '4096Mi' }, limits: { memory: '8192Mi' } }}
+      />,
+    )
+    expect(settledHtml).not.toContain('Desired requests')
+    expect(settledHtml).not.toContain('Applied requests')
+    expect(settledHtml).toContain('Requests')
+  })
 })
 
 describe('references the viewer may not read', () => {
@@ -651,5 +727,54 @@ describe('references the viewer may not read', () => {
     expect(html).toContain('not viewable')
     expect(buttons.some((b) => b.includes('web-config'))).toBe(true)
     expect(buttons.some((b) => b.includes('web-tls'))).toBe(false)
+  })
+})
+
+describe('ExternalLinksSection', () => {
+  const render = (annotations: Record<string, string>) => {
+    const html = renderToString(<ExternalLinksSection data={{ metadata: { annotations } }} />)
+    return { html, hrefs: [...html.matchAll(/href="([^"]*)"/g)].map(m => m[1]) }
+  }
+
+  it('links titled Argo CD annotations and a8r.io addresses', () => {
+    const { html, hrefs } = render({
+      'link.argocd.argoproj.io/dashboard': 'Grafana|https://grafana.example.com/d/1',
+      'a8r.io/runbook': 'https://runbooks.example.com/app',
+    })
+    expect(hrefs).toEqual(['https://grafana.example.com/d/1', 'https://runbooks.example.com/app'])
+    expect(html).toContain('>Grafana<')
+    expect(html).not.toContain('Grafana|')
+    expect(html).toContain('>grafana.example.com<')
+    expect(html).toContain('>runbooks.example.com<')
+  })
+
+  it('drops user info from both the shown and the opened address', () => {
+    const { html, hrefs } = render({ 'link.argocd.argoproj.io/x': 'https://grafana.example.com@other.example/login' })
+    expect(html).toContain('>https://other.example/login<')
+    expect(hrefs).toEqual(['https://other.example/login'])
+  })
+
+  it('shows a8r.io values that are not http(s) addresses as text', () => {
+    const { html, hrefs } = render({ 'a8r.io/chat': '#team-payments', 'a8r.io/logs': 'javascript:alert(1)' })
+    expect(hrefs).toEqual([])
+    expect(html).toContain('#team-payments')
+    expect(html).toContain('javascript:alert(1)')
+  })
+
+  it('links a Slack address only as the a8r.io chat value', () => {
+    const slack = 'slack://channel?team=T1&id=C1'
+    const { html, hrefs } = render({ 'a8r.io/chat': slack, 'a8r.io/logs': slack, 'link.argocd.argoproj.io/x': slack })
+    expect(hrefs).toEqual(['slack://channel?team=T1&amp;id=C1'])
+    expect(html).toContain('>Slack app<')
+  })
+
+  it.each(['javascript:alert(1)', 'javascript://slack/%0aalert(1)', 'slack:', 'slackx://channel', 'sl\nack://channel', 'java\nscript:alert(1)'])('keeps the chat value %j as text', value => {
+    expect(render({ 'a8r.io/chat': value }).hrefs).toEqual([])
+  })
+
+  it('shows an unsafe Argo CD value as text, without a link', () => {
+    const { html, hrefs } = render({ 'link.argocd.argoproj.io/x': 'click me|javascript:alert(1)' })
+    expect(hrefs).toEqual([])
+    expect(html).toContain('click me|javascript:alert(1)')
   })
 })

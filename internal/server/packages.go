@@ -255,6 +255,11 @@ func ListPackages(ctx context.Context, p ListPackagesParams) (PackagesResponse, 
 			log.Printf("[packages] computed with %d source errors: %+v", len(sourceErrs), sourceErrs)
 		}
 		packagesCacheMu.Lock()
+		for k, e := range packagesCache {
+			if generatedAt.Sub(e.at) >= packagesCacheTTL {
+				delete(packagesCache, k)
+			}
+		}
 		if len(packagesCache) >= packagesCacheMaxEntries {
 			evictOldestPackagesCacheEntry()
 		}
@@ -379,7 +384,8 @@ func (s *Server) handleListPackages(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.writeJSON(w, resp)
+	// Agents read this through the Hub.
+	s.writeRedactedJSON(w, resp)
 }
 
 // computePackagesInternal reads from all sources, merges via

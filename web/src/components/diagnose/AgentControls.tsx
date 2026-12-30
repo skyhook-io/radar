@@ -13,7 +13,10 @@ const OPENCODE_FULL_LOCAL_WARNING =
   "Radar runs OpenCode with --auto, which automatically approves actions that your configuration would normally ask about, including built-in tools and configured MCP servers. Explicit denials still apply. Radar does not enforce a CLI sandbox.";
 
 const CURSOR_FULL_LOCAL_WARNING =
-  "Radar passes Cursor --force, which auto-approves its built-in tools and every MCP server it loads, including your global servers. Cursor’s sandbox does not reliably confine those tools to Radar’s temporary working directory.";
+  "Radar passes Cursor --force (--always-approve on newer CLIs), which auto-approves its built-in tools and every MCP server it loads, including your global servers. Cursor’s sandbox does not reliably confine those tools to Radar’s temporary working directory.";
+
+const CURSOR_SAFEGUARDED_NOTE =
+  "Cursor’s built-in tools are disabled, and MCP access is limited to Radar’s investigation tools. Your other MCP servers still start, but Cursor refuses calls to them. Your Cursor settings, rules, and hooks still apply and are outside Radar’s control.";
 
 // Segmented two-or-more-way selector — shared shape for the agent and execution
 // profile pickers.
@@ -35,7 +38,7 @@ export function Segmented<T extends string | boolean>({
           {label}
         </div>
       )}
-      <div className="flex gap-1 rounded-lg border border-theme-border bg-theme-base p-1">
+      <div className="flex gap-1 rounded-lg border border-theme-border bg-theme-well p-1">
         {options.map((o) => (
           <button
             key={String(o.value)}
@@ -115,7 +118,7 @@ function TextField({
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-md border border-theme-border bg-theme-base px-2 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
+        className="w-full rounded-md border border-theme-border bg-theme-field px-2 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
       />
       {hint && (
         <p className="mt-1 text-[11px] leading-snug text-theme-text-tertiary">
@@ -172,7 +175,7 @@ function SelectMenu({
           <ul
             role="listbox"
             inert={!open || undefined}
-            className={`absolute left-0 right-0 z-20 mt-1 max-h-72 origin-top overflow-y-auto rounded-md border border-theme-border bg-theme-surface py-1 shadow-theme-lg ${TRANSITION_MENU} ${
+            className={`absolute left-0 right-0 z-20 mt-1 max-h-72 origin-top overflow-y-auto rounded-md border border-theme-border bg-theme-raised py-1 shadow-theme-lg ${TRANSITION_MENU} ${
               isOpen
                 ? "opacity-100 translate-y-0 scale-100"
                 : "opacity-0 -translate-y-1 scale-[0.97]"
@@ -292,7 +295,9 @@ export function AgentControls({
                     ? "Claude’s built-in tools are disabled, and MCP access is limited to Radar’s read-only investigation tools. Your Claude settings, hooks, and CLAUDE.md instructions still apply and are outside Radar’s control."
                     : isCodex
                       ? "Radar excludes your Codex configuration and other MCP servers. Codex’s sandboxed shell can still read files on this machine; it cannot write or reach the network."
-                      : "Radar uses this agent’s safeguarded execution profile. Review the agent’s documented restrictions before continuing."}
+                      : isCursor
+                        ? CURSOR_SAFEGUARDED_NOTE
+                        : "Radar uses this agent’s safeguarded execution profile. Review the agent’s documented restrictions before continuing."}
                 </p>
               ) : (
                 <div className="mt-1.5 flex items-start gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] leading-snug text-theme-text-secondary">
@@ -315,7 +320,7 @@ export function AgentControls({
               )}
             </>
           ) : shownProfile === "safeguarded" ? (
-            <div className="flex items-start gap-1.5 rounded border border-theme-border bg-theme-base p-2 text-[11px] leading-snug text-theme-text-secondary">
+            <div className="flex items-start gap-1.5 rounded border border-theme-border bg-theme-well p-2 text-[11px] leading-snug text-theme-text-secondary">
               <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-accent" />
               <span>
                 Radar always runs this agent with safeguards.
@@ -323,7 +328,9 @@ export function AgentControls({
                   ? " Claude’s built-in tools are disabled, and MCP access is limited to Radar’s read-only investigation tools. Your Claude settings, hooks, and CLAUDE.md instructions still apply and are outside Radar’s control."
                   : isCodex
                     ? " Your Codex configuration and other MCP servers are excluded. Codex’s sandboxed shell can still read files on this machine; it cannot write or reach the network."
-                    : " Review the agent’s documented restrictions before continuing."}
+                    : isCursor
+                      ? ` ${CURSOR_SAFEGUARDED_NOTE}`
+                      : " Review the agent’s documented restrictions before continuing."}
               </span>
             </div>
           ) : (
@@ -637,6 +644,8 @@ export function ConsentCard({
                   MCP servers. Codex&apos;s sandboxed shell can still read files
                   on this machine; it cannot write or reach the network.
                 </>
+              ) : agent === "cursor-agent" ? (
+                <>Radar safeguards: {CURSOR_SAFEGUARDED_NOTE}</>
               ) : (
                 <>
                   Radar uses this agent&apos;s safeguarded execution profile.

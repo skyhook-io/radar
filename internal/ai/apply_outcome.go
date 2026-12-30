@@ -3,8 +3,10 @@ package ai
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/investigation/scaleverify"
 )
 
 // applyMutationTracker derives mutation truth from Radar write-tool results.
@@ -96,6 +98,10 @@ func (s applyMutationStep) evidence() mutationStepEvidence {
 	status, _ := result["status"].(string)
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "partial", "partial_failure":
+		// Only an explicit batch-wide dry run rules out partial persistence.
+		if s.tool == "apply_resource" && boolResultField(result, "dry_run") {
+			return mutationEvidenceNone
+		}
 		return mutationEvidenceUnknown
 	case "ok":
 		// Continue below: the producer accepted the operation, but explicit
@@ -128,9 +134,8 @@ func (s applyMutationStep) evidence() mutationStepEvidence {
 			return mutationEvidenceNone
 		}
 	case "apply_resource":
-		// A multi-document dry run carries dry_run on each resource rather than
-		// on the top-level envelope. The running args are the simplest complete
-		// signal, while the result field above covers a single document.
+		// The running arguments also identify a preview when the host
+		// provides only a summary of the successful result.
 		if inputDryRun(s.summary) {
 			return mutationEvidenceNone
 		}
@@ -198,4 +203,35 @@ func (t *applyMutationTracker) outcome(profile ExecutionProfile) ApplyMutationOu
 	// only mutation surface. Tool failures stay unknown above because several
 	// producers can fail after partially mutating.
 	return ApplyMutationFailed
+}
+
+// confirmedScale runs only after outcome has confirmed the write. Never infer
+// an action from fix prose or pick an arbitrary write from a multi-step apply.
+func (t *applyMutationTracker) confirmedScale() *scaleverify.Check {
+	if len(t.steps) != 1 {
+		return nil
+	}
+	for _, step := range t.steps {
+		if step.tool != "manage_workload" {
+			return nil
+		}
+		var wrote struct {
+			Action, Group, Kind, Namespace, Name, UID string
+			Replicas                                  *int32
+			ScaledAt                                  time.Time
+		}
+		if json.Unmarshal([]byte(step.result), &wrote) != nil || wrote.Action != "scale" {
+			return nil
+		}
+		if wrote.Replicas == nil ||
+			wrote.Group == "" || wrote.Kind == "" || wrote.Namespace == "" || wrote.Name == "" ||
+			wrote.UID == "" || wrote.ScaledAt.IsZero() {
+			// The write completed, but its target cannot be proved. A nameless
+			// check cannot accept any evidence and will withhold an all-clear.
+			return &scaleverify.Check{}
+		}
+		return &scaleverify.Check{Group: wrote.Group, Kind: wrote.Kind, Namespace: wrote.Namespace, Name: wrote.Name,
+			UID: wrote.UID, Replicas: *wrote.Replicas, Since: wrote.ScaledAt}
+	}
+	return nil
 }

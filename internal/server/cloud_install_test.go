@@ -32,6 +32,7 @@ type fakePrepared struct {
 	mode      cloudinstall.ProvisionMode
 	namespace string
 	release   string
+	values    helm.CloudUpgradeValuesSummary
 }
 
 func (f *fakePrepared) Mode() cloudinstall.ProvisionMode { return f.mode }
@@ -42,7 +43,7 @@ func (f *fakePrepared) AppVersion() string               { return "1.9.0" }
 func (f *fakePrepared) CurrentChartVersion() string      { return "1.8.0" }
 func (f *fakePrepared) CurrentRevision() int             { return 3 }
 func (f *fakePrepared) CurrentValues() helm.CloudUpgradeValuesSummary {
-	return helm.CloudUpgradeValuesSummary{}
+	return f.values
 }
 func (f *fakePrepared) CurrentManifest() string { return "" }
 func (f *fakePrepared) TargetManifest() string  { return "kind: Deployment" }
@@ -314,6 +315,22 @@ func TestCloudInstallMultipleInstallsBlockedWithCLIHint(t *testing.T) {
 	}
 }
 
+func TestCloudInstallAdoptionPlanNamesARetainedExecGrant(t *testing.T) {
+	fx := newManagerFixture(cloudinstall.ProvisionAdopt, cloudinstall.InstallModeAdopt, nil)
+	prepare := fx.m.backend.prepare
+	fx.m.backend.prepare = func(ctx context.Context, c cloudInstallClients, cfg cloudinstall.PrepareConfig) (preparedInstall, error) {
+		p, err := prepare(ctx, c, cfg)
+		p.(*fakePrepared).values = helm.CloudUpgradeValuesSummary{RBAC: map[string]bool{"podExec": true, "create": true}}
+		return p, err
+	}
+	if _, _, err := fx.m.prepare(context.Background()); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if st := waitForState(t, fx.m, cloudFlowReady); !st.Plan.RetainedPodExec {
+		t.Fatalf("adoption summary = %+v, want the retained rbac.podExec named", st.Plan)
+	}
+}
+
 func TestCloudInstallAdoptionRequiresConsent(t *testing.T) {
 	fx := newManagerFixture(cloudinstall.ProvisionAdopt, cloudinstall.InstallModeAdopt, nil)
 	_, _, err := fx.m.prepare(context.Background())
@@ -321,7 +338,7 @@ func TestCloudInstallAdoptionRequiresConsent(t *testing.T) {
 		t.Fatalf("prepare: %v", err)
 	}
 	st := waitForState(t, fx.m, cloudFlowReady)
-	if st.Plan.CurrentRevision != 3 || st.Plan.CurrentChartVersion != "1.8.0" {
+	if st.Plan.CurrentRevision != 3 || st.Plan.CurrentChartVersion != "1.8.0" || st.Plan.RetainedPodExec {
 		t.Fatalf("adoption summary = %+v", st.Plan)
 	}
 	if _, err := fx.m.start(cloudInstallStartRequest{FlowID: st.FlowID}); err == nil || !strings.Contains(err.Error(), "consent") {
@@ -531,6 +548,7 @@ func TestCloudInstallSingleFlightAndStaleFlowIDs(t *testing.T) {
 }
 
 func TestCloudInstallEndpointGating(t *testing.T) {
+	t.Cleanup(k8s.SetTestLocalMode())
 	oldMode := cloudConnectDeploymentMode
 	cloudConnectDeploymentMode = func() k8s.DeploymentMode { return k8s.DeploymentModeLocal }
 	t.Cleanup(func() { cloudConnectDeploymentMode = oldMode })
@@ -1148,5 +1166,21 @@ func TestCloudInstallCanceledPrepareDoesNotRelabelTheNextFlow(t *testing.T) {
 	}
 	if st := fx.m.status(); st.FlowID != next.FlowID || st.State != cloudFlowReady {
 		t.Fatalf("new flow after both finished = %+v", st)
+	}
+}
+
+func TestSameHubOriginComparesThePath(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"https://api.example", "https://api.example:443/", true},
+		{"https://example.com/hub", "https://example.com:443/hub/", true},
+		{"https://example.com/hub", "https://example.com", false},
+		{"https://example.com/hub", "https://example.com/other", false},
+	} {
+		if got := sameHubOrigin(tc.a, tc.b); got != tc.want {
+			t.Errorf("sameHubOrigin(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
 	}
 }

@@ -3,10 +3,13 @@ package issues
 import (
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/kagent"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // classifyInput is the minimal signal the classifier reads. It mirrors the
@@ -108,6 +111,10 @@ func Classify(in classifyInput) issuesapi.Category {
 		// well-known controller families by API group.
 		g := strings.ToLower(in.APIGroup)
 		switch {
+		case g == sveltos.ConfigGroup && (in.Kind == "ClusterSummary" || in.Kind == "Profile" || in.Kind == "ClusterProfile"):
+			return issuesapi.CategoryGitOpsSyncFailed
+		case g == sveltos.ClusterGroup && in.Kind == "SveltosCluster":
+			return issuesapi.CategoryOperatorConditionFail
 		case g == kagent.Group:
 			return issuesapi.CategoryAgentConfiguration
 		case strings.Contains(g, "cert-manager.io"):
@@ -190,6 +197,9 @@ func Classify(in classifyInput) issuesapi.Category {
 			// the database says no.
 			return issuesapi.CategoryOperatorConditionFail
 		case g == "external-secrets.io":
+			if in.Kind == "ExternalSecret" && in.Reason == reasonExternalSecretRefreshOverdue {
+				return issuesapi.CategorySecretRefreshOverdue
+			}
 			return issuesapi.CategorySecretSyncFailed
 		case g == "bitnami.com":
 			// Only a SealedSecret whose Synced condition is False failed to
@@ -263,7 +273,7 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 	case "Service port mismatch":
 		return issuesapi.CategoryMissingConfigRef
 	}
-	if isForbiddenMessage(in.Message) && !isBatchFailureProblem(in.Kind, in.Reason) {
+	if isForbiddenMessage(in.Message) && forbiddenMessageOverridesReason(in.Kind, in.Reason) {
 		return issuesapi.CategoryRBACForbidden
 	}
 	switch in.Kind {
@@ -273,6 +283,12 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		}
 		if in.Reason == health.PodEvictedReason {
 			return issuesapi.CategoryPodEvicted
+		}
+		if in.Reason == k8s.PodDeviceUnhealthyReason {
+			return issuesapi.CategoryDeviceUnhealthy
+		}
+		if in.Reason == k8s.PodResizeInfeasibleReason || in.Reason == k8s.PodResizeErrorReason {
+			return issuesapi.CategoryPodResizeFailed
 		}
 		switch in.Reason {
 		case "ImagePullBackOff", "ErrImagePull", "InvalidImageName", "ImageInspectError":
@@ -347,6 +363,9 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		if in.Reason == "Removal delayed" {
 			return issuesapi.CategoryTerminationStuck
 		}
+		if _, ok := health.KnownNodeFaultCondition(corev1.NodeConditionType(in.Reason)); ok {
+			return issuesapi.CategoryNodeFault
+		}
 		return issuesapi.CategoryUnknown
 
 	case "PersistentVolumeClaim":
@@ -374,11 +393,13 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		return issuesapi.CategoryUnknown
 
 	case "Job":
-		// DetectProblems only emits Job problems for a genuine terminal
-		// failure: a JobFailed condition (reason e.g. BackoffLimitExceeded /
-		// DeadlineExceeded, or the "Failed" fallback). It maps to the batch
-		// workload-failure category. (A deleting Job is classified as
-		// terminating earlier, before this switch.)
+		if in.Reason == "SchedulingBlocked" {
+			return issuesapi.CategoryUnschedulable
+		}
+		// DetectProblems emits terminal Job failures (JobFailed condition, e.g.
+		// BackoffLimitExceeded / DeadlineExceeded / PodFailurePolicy, or the
+		// "Failed" fallback) into the batch workload-failure category. (A deleting
+		// Job is classified as terminating earlier, before this switch.)
 		return issuesapi.CategoryJobFailed
 
 	case "CronJob":
@@ -439,6 +460,14 @@ func isForbiddenMessage(message string) bool {
 	return strings.Contains(m, " is forbidden: user ") && strings.Contains(m, " cannot ")
 }
 
+// forbiddenMessageOverridesReason reports whether a forbidden error quoted in a
+// message names the problem better than the detector's reason. A batch failure
+// or an unhealthy device (whose message carries the DRA driver's text) keeps
+// its own reason.
+func forbiddenMessageOverridesReason(kind, reason string) bool {
+	return !isBatchFailureProblem(kind, reason) && reason != k8s.PodDeviceUnhealthyReason
+}
+
 func isBatchFailureProblem(kind, reason string) bool {
 	if kind == "Job" {
 		return true
@@ -463,7 +492,7 @@ func classifyGitOpsReason(reason string, fallback issuesapi.Category) issuesapi.
 		return issuesapi.CategoryGitOpsSpecInvalid
 	case "OperationFailed", "SyncError", "StuckDriftLoop", "RollbackRevisionMismatch":
 		return issuesapi.CategoryGitOpsOperationFailed
-	case "AutoSyncBlockedEmpty":
+	case "AutoSyncBlockedEmpty", "SyncWindowBlocked":
 		return issuesapi.CategoryGitOpsSyncFailed
 	case "SharedResourceWarning", "RepeatedResourceWarning", "OrphanedResourceWarning":
 		return issuesapi.CategoryGitOpsResourceWarning

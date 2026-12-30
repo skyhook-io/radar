@@ -13,10 +13,14 @@ import (
 	"google.golang.org/grpc/status"
 	authv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 // A caller's request mints; what reads after it, a background refresh
@@ -291,5 +295,64 @@ func TestCallerMintRefusalDoesNotDelaySharedTokenRecovery(t *testing.T) {
 	}
 	if got, err := source.token(t.Context()); err != nil || got != "token-2" {
 		t.Fatalf("shared token = %q, %v", got, err)
+	}
+}
+
+// A mint the ceiling refuses keeps Radar's message, which names the grant
+// (operate in ate-system), instead of blaming the person's own access.
+func TestMintErrorKeepsTheCeilingRefusal(t *testing.T) {
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	message := k8s.RadarCeilingMessage + ": needs operate in ate-system."
+	err := mintError(&apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: 403, Reason: metav1.StatusReason(k8s.ErrorCodeRadarCeiling), Message: message}})
+	if err.Code != CodeMintDenied || err.Message != message {
+		t.Fatalf("mintError = %+v", err)
+	}
+}
+
+// In user-token mode a member and an owner can share one Kubernetes identity,
+// differing only in Hub groups. Keyed by the full identity, a mint refused to
+// one is not served to the other, in either order.
+func TestCallerProofSeparatesHubGroupsOnOneKubernetesIdentity(t *testing.T) {
+	kube := []string{"system:authenticated"}
+	member := pkgauth.UserIdentityCacheKey(&pkgauth.User{Username: "alice", Groups: kube, HubGroups: []string{"radar:member"}})
+	owner := pkgauth.UserIdentityCacheKey(&pkgauth.User{Username: "alice", Groups: kube, HubGroups: []string{"radar:owner"}})
+	for _, memberFirst := range []bool{true, false} {
+		name := "owner first"
+		if memberFirst {
+			name = "member first"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := NewManager(nil, fixedKube(), DefaultInstallationSettings())
+			t.Cleanup(func() { _ = m.Close() })
+			now := time.Now()
+			m.Now = func() time.Time { return now }
+			allowed, blocked := fake.NewClientset(), fake.NewClientset()
+			var minted, refused []*authv1.TokenRequest
+			tokenReactor(allowed, m.Now, &minted, nil)
+			tokenReactor(blocked, m.Now, &refused, apierrors.NewForbidden(schema.GroupResource{Resource: "serviceaccounts/token"}, ClientServiceAccount, nil))
+			asMember := func() {
+				t.Helper()
+				if err := m.ensureCallerToken(t.Context(), Caller{Identity: member, Client: blocked}); err == nil || err.Code != CodeMintDenied {
+					t.Fatalf("member = %v, want mintDenied", err)
+				}
+			}
+			asOwner := func() {
+				t.Helper()
+				if err := m.ensureCallerToken(t.Context(), Caller{Identity: owner, Client: allowed}); err != nil {
+					t.Fatalf("owner = %v, want a token", err)
+				}
+			}
+			if memberFirst {
+				asMember()
+				asOwner()
+			} else {
+				asOwner()
+				asMember()
+			}
+			if len(minted) != 1 || len(blocked.Actions()) != 1 {
+				t.Fatalf("owner mints %d, member attempts %d, want one each", len(minted), len(blocked.Actions()))
+			}
+		})
 	}
 }

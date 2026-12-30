@@ -16,8 +16,8 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/search"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
@@ -123,15 +123,8 @@ func mcpHelmObjectScope(ctx context.Context, namespace string) *helm.ObjectScope
 	return &helm.ObjectScope{Pin: pin, Provider: provider, Access: access, Requested: helm.RequestedNamespaces(named, pin)}
 }
 
-func resolveHelmListNamespaces(ctx context.Context, namespace string) []string {
-	namespaces, _, _ := resolveHelmStorageScope(ctx, namespace)
-	return namespaces
-}
-
-// resolveHelmStorageScope is resolveHelmListNamespaces that also says whether
-// every Secrets check behind the answer was answered (when one wasn't, a
-// namespace can be missing without being denied), and returns the namespaces it
-// left out because the reading identity can't list Secrets there.
+// resolveHelmStorageScope returns the storage read, whether its access
+// checks completed, and any namespaces skipped before the read.
 func resolveHelmStorageScope(ctx context.Context, namespace string) (namespaces []string, checked bool, unread []string) {
 	if namespace != "" {
 		return []string{namespace}, true, nil
@@ -142,7 +135,7 @@ func resolveHelmStorageScope(ctx context.Context, namespace string) (namespaces 
 			return allowed, true, nil
 		}
 		if clusterWide, _ := canReadInNamespaceDecision(ctx, "", "secrets", "", "list"); clusterWide {
-			return nil, true, nil
+			return nil, true, k8s.BlockedSecretNamespaces(pkgauth.UserFromContext(ctx), "", "secrets")
 		}
 		all := mcpAllNamespaceNames(ctx)
 		scoped, complete := filterNamespacesByCanReadDecision(ctx, "", "secrets", "list", all)
@@ -290,7 +283,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 
 	includes := parseIncludes(input.Include)
 	if includes["chart"] {
-		stored, err := helmClient.StoredChartAsUser(input.Namespace, input.Name, detail.Revision, user)
+		stored, err := helmClient.StoredChartAsUser(ctx, input.Namespace, input.Name, detail.Revision, user)
 		if err != nil {
 			result["chartError"] = err.Error()
 		} else {
@@ -298,7 +291,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 		}
 	}
 	if includes["versions"] {
-		versions, err := helmClient.FreshReleaseVersionsAsUser(input.Namespace, input.Name, user)
+		versions, err := helmClient.FreshReleaseVersionsAsUser(ctx, input.Namespace, input.Name, user)
 		if err != nil {
 			log.Printf("[mcp] Failed to list chart versions for %s/%s: %v", input.Namespace, input.Name, err)
 			result["versionsError"] = err.Error() + "; versions come only from the release's confirmed source; a same-version values change can still use a complete stored chart"
@@ -308,7 +301,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 	}
 	if includes["notes"] {
 		// Notes can interpolate plain credentials from values without a key name.
-		values, err := helmClient.GetValuesRevisionAsUser(input.Namespace, input.Name, true, detail.Revision, user)
+		values, err := helmClient.GetValuesRevisionAsUser(ctx, input.Namespace, input.Name, true, detail.Revision, user)
 		if err != nil {
 			result["notesError"] = "could not read release values to redact notes"
 		} else {
@@ -320,7 +313,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 	}
 
 	if includes["values"] {
-		values, err := helmClient.GetValuesAsUser(input.Namespace, input.Name, false, user)
+		values, err := helmClient.GetValuesAsUser(ctx, input.Namespace, input.Name, false, user)
 		if err != nil {
 			log.Printf("[mcp] Failed to get values for %s/%s: %v", input.Namespace, input.Name, err)
 			result["valuesError"] = err.Error()
@@ -343,7 +336,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["diffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetManifestDiffAsUserRedacted(input.Namespace, input.Name, rev1, rev2, user)
+			diff, err := helmClient.GetManifestDiffAsUserRedacted(ctx, input.Namespace, input.Name, rev1, rev2, user)
 			if err != nil {
 				log.Printf("[mcp] Failed to get manifest diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["diffError"] = err.Error()
@@ -357,12 +350,12 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["valuesDiffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetValuesDiffAsUserRedacted(input.Namespace, input.Name, rev1, rev2, false, user)
+			diff, err := helmClient.GetValuesDiffAsUserRedacted(ctx, input.Namespace, input.Name, rev1, rev2, false, user)
 			if err != nil {
 				log.Printf("[mcp] Failed to get values diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["valuesDiffError"] = err.Error()
 			} else {
-				diff.Diff = aicontext.RedactSecrets(diff.Diff)
+				diff.Diff = redaction.RedactSecrets(diff.Diff)
 				result["valuesDiff"] = diff
 			}
 		}
@@ -372,7 +365,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["notesDiffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetRedactedNotesDiffAsUser(input.Namespace, input.Name, rev1, rev2, user, redactHelmNotes)
+			diff, err := helmClient.GetRedactedNotesDiffAsUser(ctx, input.Namespace, input.Name, rev1, rev2, user, redactHelmNotes)
 			if err != nil {
 				log.Printf("[mcp] Failed to get notes diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["notesDiffError"] = err.Error()
@@ -386,7 +379,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["resourceDiffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetResourceDiffAsUser(input.Namespace, input.Name, rev1, rev2, user)
+			diff, err := helmClient.GetResourceDiffAsUser(ctx, input.Namespace, input.Name, rev1, rev2, user)
 			if err != nil {
 				log.Printf("[mcp] Failed to get resource diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["resourceDiffError"] = err.Error()
@@ -460,7 +453,7 @@ func redactedHelmValues(values map[string]any) map[string]any {
 	if !ok {
 		return map[string]any{}
 	}
-	aicontext.RedactHelmValues(cloned)
+	redaction.RedactHelmValues(cloned)
 	return cloned
 }
 

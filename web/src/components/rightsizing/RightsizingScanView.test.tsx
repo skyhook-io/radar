@@ -76,7 +76,7 @@ describe('RightsizingScanView cost-disabled copy', () => {
     expect(container.querySelector('h1')?.textContent).toBe('Cost Insights')
     expect(container.textContent).toContain('Understand current allocation and find CPU and memory requests worth tuning.')
     expect(container.textContent).toContain('Cost Overview remains available without it.')
-    expect(container.querySelector('[role="tablist"]')).not.toBeNull()
+    expect(container.querySelector('nav[aria-label="Cost views"]')).not.toBeNull()
   })
 
   it('uses neutral Rightsizing header and omits Cost Overview copy when cost is disabled', async () => {
@@ -88,7 +88,7 @@ describe('RightsizingScanView cost-disabled copy', () => {
     expect(container.textContent).not.toContain('Cost Insights')
     expect(container.textContent).not.toContain('Understand current allocation')
     expect(container.textContent).not.toContain('Cost Overview')
-    expect(container.querySelector('[role="tablist"]')).toBeNull()
+    expect(container.querySelector('nav[aria-label="Cost views"]')).toBeNull()
     expect(container.textContent).toContain('Methodology')
   })
 })

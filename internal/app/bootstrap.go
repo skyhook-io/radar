@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -26,6 +25,7 @@ import (
 	mcppkg "github.com/skyhook-io/radar/internal/mcp"
 	internalopencost "github.com/skyhook-io/radar/internal/opencost"
 	"github.com/skyhook-io/radar/internal/openobserve"
+	"github.com/skyhook-io/radar/internal/podlogs"
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/settings"
@@ -37,6 +37,9 @@ import (
 )
 
 var clusterConnectionProbe = k8s.TestClusterConnection
+
+// Replaced in tests to observe when boot starts subsystem init.
+var initSubsystems = (*k8s.Connection).InitSubsystems
 
 // AppConfig holds all parsed configuration for the Radar application.
 type AppConfig struct {
@@ -62,8 +65,10 @@ type AppConfig struct {
 	HistoryLimit                int
 	DebugEvents                 bool
 	FakeInCluster               bool
+	RemoteCluster               bool // --remote-cluster: Kubeconfig names a cluster this pod is not part of
 	DisableHelmWrite            bool
 	DisableExec                 bool
+	ShowSecretsInLogs           bool
 	DisableSelfUpgrade          bool
 	SecretAccess                k8s.SecretAccess
 	DisableAutoPortForward      bool
@@ -113,6 +118,7 @@ type AppConfig struct {
 	HubAppURL                   string // Hub frontend origin override ("" = derived)
 	CloudTunnelConfigured       bool   // --cloud-url was set on this process
 	JoinedHubOrigin             string // origin of the Hub this process joins in Cloud mode ("" = none)
+	HubAppURLExplicit           bool   // RADAR_HUB_APP_URL was set, so HubAppURL is the browser address to use
 }
 
 // SetGlobals applies debug/test flags to global state.
@@ -126,7 +132,10 @@ func SetGlobals(cfg AppConfig) {
 	mcppkg.SetHTTPToolsEnabled(cfg.MCPEnabled && cfg.MCPHTTPTools && !cfg.MCPReadOnly && k8s.IsInCluster())
 	k8s.ForceDisableHelmWrite = cfg.DisableHelmWrite
 	k8s.ForceDisableExec = cfg.DisableExec
-	k8s.ForceDisableSelfUpgrade = cfg.DisableSelfUpgrade
+	podlogs.ShowSecrets = cfg.ShowSecretsInLogs
+	// In remote cluster mode Radar's own Deployment is not in the cluster it
+	// reads, so an upgrade would patch the wrong cluster.
+	k8s.ForceDisableSelfUpgrade = cfg.DisableSelfUpgrade || cfg.RemoteCluster
 	k8s.ForceDisableSecretCollection = cfg.SecretAccess == k8s.SecretAccessNone
 	if k8s.ForceDisableSecretCollection {
 		log.Printf("[secrets] --secret-access=none: Radar does not read Secrets with its own identities")
@@ -139,7 +148,7 @@ func SetGlobals(cfg AppConfig) {
 	mcppkg.SetAuthEnabled(cfg.AuthConfig.Enabled())
 	portforward.SetAutoDisabled(cfg.DisableAutoPortForward)
 	if cfg.DisableAutoPortForward {
-		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD and Agent Substrate will not open port-forwards")
+		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads will not open port-forwards")
 	}
 	k8s.ForceDisableLocalTerminal = cfg.DisableLocalTerminal
 	k8s.ListPageSize = cfg.ListPageSize
@@ -204,6 +213,9 @@ func validateNamespaceFanout(namespaces []string, ctxNs string, maxCandidates in
 
 // InitializeK8s creates and configures the Kubernetes client.
 func InitializeK8s(cfg AppConfig) error {
+	if cfg.RemoteCluster && (!cfg.CloudTunnelConfigured || cfg.AuthConfig.Mode != "proxy") {
+		return fmt.Errorf("remote cluster access requires a configured Radar Cloud tunnel with Hub authentication")
+	}
 	preferredContext, err := startupContextPreference(cfg)
 	if err != nil {
 		log.Printf("[context] failed to read the remembered Desktop context: %v", err)
@@ -214,9 +226,13 @@ func InitializeK8s(cfg AppConfig) error {
 		KubeconfigPath:   cfg.Kubeconfig,
 		KubeconfigDirs:   cfg.KubeconfigDirs,
 		PreferredContext: preferredContext,
+		RemoteCluster:    cfg.RemoteCluster,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to initialize K8s client: %w", err)
+	}
+	if cfg.RemoteCluster {
+		log.Printf("[k8s] Remote cluster mode: reading %q only through its API server. Service addresses, the local terminal, port-forward listeners and context switching are off", k8s.GetContextName())
 	}
 
 	if len(cfg.RBACNamespaces) > 0 {
@@ -360,7 +376,7 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 		log.Fatalf("Invalid startup configuration: %v", err)
 	}
 	helm.Initialize(connectionruntime.HelmMemoFor)
-	if k8s.IsInCluster() && config.Load().OpenObserve != nil {
+	if k8s.RunsAsServer() && config.Load().OpenObserve != nil {
 		log.Print(openobserve.IgnoredInClusterMessage)
 	}
 
@@ -392,9 +408,12 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 			APIKey: cfg.KubecostAPIKey, APIKeyContext: cfg.KubecostAPIKeyContext,
 			ClusterID: cfg.KubecostClusterID, ClusterIDContext: cfg.KubecostClusterIDContext,
 		})
+		if startup.CostError != nil {
+			log.Printf("[opencost] ERROR: cost integration unavailable with invalid environment configuration: %v", startup.CostError)
+		}
 		startup.ArgoCD, startup.ArgoEnv, startup.ArgoError = argocd.EnvironmentConfiguration()
 		if startup.ArgoError != nil {
-			log.Printf("[argocd] ERROR: ignoring the environment Argo CD config: %v", startup.ArgoError)
+			log.Printf("[argocd] ERROR: Argo CD unavailable with invalid environment configuration: %v", startup.ArgoError)
 		}
 		if !startup.ArgoEnv {
 			file := config.Load()
@@ -413,17 +432,12 @@ func persistKubecostContextBindings(cfg AppConfig) AppConfig {
 		return cfg
 	}
 	stored := config.Load()
-	bindAPIKey := strings.TrimSpace(cfg.KubecostURL) == "" && cfg.KubecostAPIKey != "" && strings.TrimSpace(cfg.KubecostAPIKeyContext) == "" &&
-		strings.TrimSpace(stored.KubecostURL) == "" && stored.KubecostAPIKey == cfg.KubecostAPIKey && strings.TrimSpace(stored.KubecostAPIKeyContext) == ""
 	bindClusterID := strings.TrimSpace(cfg.KubecostClusterID) != "" && strings.TrimSpace(cfg.KubecostClusterIDContext) == "" &&
 		stored.KubecostClusterID == cfg.KubecostClusterID && strings.TrimSpace(stored.KubecostClusterIDContext) == ""
-	if !bindAPIKey && !bindClusterID {
+	if !bindClusterID {
 		return cfg
 	}
 	updated, err := config.Update(func(c *config.Config) {
-		if bindAPIKey && strings.TrimSpace(c.KubecostURL) == "" && c.KubecostAPIKey == cfg.KubecostAPIKey && strings.TrimSpace(c.KubecostAPIKeyContext) == "" {
-			c.KubecostAPIKeyContext = contextName
-		}
 		if bindClusterID && c.KubecostClusterID == cfg.KubecostClusterID && strings.TrimSpace(c.KubecostClusterIDContext) == "" {
 			c.KubecostClusterIDContext = contextName
 		}
@@ -431,9 +445,6 @@ func persistKubecostContextBindings(cfg AppConfig) AppConfig {
 	if err != nil {
 		log.Printf("[opencost] Failed to persist Kubecost context binding: %v", err)
 		return cfg
-	}
-	if updated.KubecostAPIKey == cfg.KubecostAPIKey && strings.TrimSpace(updated.KubecostURL) == strings.TrimSpace(cfg.KubecostURL) {
-		cfg.KubecostAPIKeyContext = updated.KubecostAPIKeyContext
 	}
 	if updated.KubecostClusterID == cfg.KubecostClusterID {
 		cfg.KubecostClusterIDContext = updated.KubecostClusterIDContext
@@ -488,6 +499,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 		PrometheusHeadersFromEnv:  cfg.PrometheusHeadersFromEnv,
 		DebugImage:                cfg.DebugImage,
 		ReachabilityImage:         cfg.ReachabilityImage,
+		ShowSecretsInLogs:         cfg.ShowSecretsInLogs,
 		MCP:                       &cfg.MCPEnabled,
 		MCPReadOnly:               &cfg.MCPReadOnly,
 		MCPExecTools:              &cfg.MCPExecTools,
@@ -537,6 +549,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 			Kubeconfig:            cfg.Kubeconfig,
 			CloudTunnelConfigured: cfg.CloudTunnelConfigured,
 			JoinedHubOrigin:       cfg.JoinedHubOrigin,
+			HubAppURLExplicit:     cfg.HubAppURLExplicit,
 		},
 	}
 
@@ -573,9 +586,10 @@ func CreateServer(cfg AppConfig) *server.Server {
 		evidenceRefs := investigationrefs.NewRegistry()
 		serverCfg.InvestigationRefs = evidenceRefs
 		if !cfg.MCPReadOnly {
-			serverCfg.MCPHandler = mcppkg.NewHandlerWithoutApplicationEvidence()
 			if !cfg.AuthConfig.Enabled() && !cfg.CloudTunnelConfigured {
 				serverCfg.MCPHandler = mcppkg.NewHandler()
+			} else {
+				serverCfg.MCPHandler = mcppkg.NewHandlerWithoutApplicationEvidence()
 			}
 			serverCfg.MCPApplyHandler = mcppkg.NewApplyHandler()
 		}
@@ -591,9 +605,11 @@ func CreateServer(cfg AppConfig) *server.Server {
 // Progress is broadcast via SSE so the browser can show updates.
 // Callbacks must be registered via RegisterCallbacks before calling this.
 //
-// The /version connectivity check runs in parallel with subsystem init
-// (RBAC checks + informer sync) so neither blocks the other. If the
-// connectivity check fails, subsystem init is canceled immediately.
+// The /version connectivity check runs first, as a context switch does.
+// Subsystem init (discovery, RBAC checks, informers) starts only after it
+// passes: each of those calls runs the exec credential plugin, so starting
+// them alongside a failing check ran a broken or browser-based plugin dozens
+// of times at once.
 func InitializeCluster() {
 	log.Printf("── Kubernetes initialization · %s ─────────────────────────", k8s.SanitizeForLog(k8s.GetContextName()))
 
@@ -610,19 +626,10 @@ func InitializeCluster() {
 		ProgressMsg: "Testing cluster connectivity...",
 	})
 
-	// Run connectivity check and subsystem init in parallel.
-	// Subsystem init (RBAC + informers) makes API calls that implicitly
-	// verify connectivity, so starting them together saves ~1-2s.
-	// If /version fails, we cancel subsystem init via context.
 	// Derived from the operation context so a context switch or retry
-	// cancels our goroutines immediately.
+	// cancels this attempt immediately.
 	ctx, cancel := context.WithCancel(operation)
 	defer cancel()
-
-	// Gate: subsystem progress messages only update the UI after /version
-	// confirms connectivity. Before that the user sees "Testing cluster
-	// connectivity..." / "Retrying cluster connectivity..." from CheckClusterAccess.
-	var connected atomic.Bool
 
 	// Exec credential plugins (EKS, GKE) may need 7-10s on first invocation
 	// to refresh SSO/OAuth tokens. Give them a longer deadline so the retry
@@ -633,34 +640,17 @@ func InitializeCluster() {
 		versionDeadline = 25 * time.Second
 	}
 	versionCtx, versionCancel := context.WithTimeout(ctx, versionDeadline)
-
-	versionErr := make(chan error, 1)
-	go func() {
-		defer versionCancel()
-		versionErr <- CheckClusterAccess(versionCtx)
-	}()
-
-	subsystemErr := make(chan error, 1)
-	go func() {
-		subsystemErr <- build.InitSubsystems(ctx, func(msg string) {
-			if connected.Load() {
-				k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
-					State:       k8s.StateConnecting,
-					Context:     k8s.GetContextName(),
-					ProgressMsg: msg,
-				})
-			}
-		})
-	}()
-
-	// Wait for connectivity check first
-	if err := <-versionErr; err != nil {
-		cancel() // Cancel subsystem init — RBAC goroutines will see ctx.Err()
-
-		// Update status IMMEDIATELY so the UI shows the error page.
-		// Don't wait for subsystem drain — exec credential plugins serialize
-		// API calls, so draining 20+ RBAC checks can take 30+ seconds.
+	err := CheckClusterAccess(versionCtx)
+	versionCancel()
+	if err != nil {
 		errorType := k8s.ClassifyError(err)
+		// A plugin waiting on a sign-in nobody finished times out like a slow
+		// network. With the endpoint answering, it is the plugin: report it as
+		// a sign-in failure so the server's reconnect loop owns the retries
+		// instead of the page re-running the plugin on its own schedule.
+		if k8s.CurrentCredentialPluginStuck(ctx, err) {
+			errorType = "auth-plugin-stuck"
+		}
 		k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
 			State:     k8s.StateDisconnected,
 			Context:   k8s.GetContextName(),
@@ -669,12 +659,9 @@ func InitializeCluster() {
 		})
 		log.Printf("[ops] InitializeCluster FAILED: %v (errorType=%s, %v elapsed)", err, errorType, time.Since(clusterStart))
 
-		// The timeline may still be opening. Let startup finish while this
-		// candidate closes. A Retry waits for the same Close before reopening.
-		go build.Close()
+		build.Close()
 		return
 	}
-	connected.Store(true)
 	k8s.LogTiming(" Cluster access check: %v", time.Since(clusterStart))
 
 	// Connectivity confirmed — kick off progress updates for remaining init
@@ -684,8 +671,13 @@ func InitializeCluster() {
 		ProgressMsg: "Loading workloads...",
 	})
 
-	// Connectivity confirmed — wait for subsystem init to finish
-	if err := <-subsystemErr; err != nil {
+	if err := initSubsystems(build, ctx, func(msg string) {
+		k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
+			State:       k8s.StateConnecting,
+			Context:     k8s.GetContextName(),
+			ProgressMsg: msg,
+		})
+	}); err != nil {
 		build.Close()
 		k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
 			State:     k8s.StateDisconnected,

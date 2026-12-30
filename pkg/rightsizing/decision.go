@@ -1,6 +1,10 @@
 package rightsizing
 
-import corev1 "k8s.io/api/core/v1"
+import (
+	"slices"
+
+	corev1 "k8s.io/api/core/v1"
+)
 
 const (
 	reasonQoSUnavailable         = "qos_unavailable"
@@ -46,6 +50,30 @@ func Finalize(rows []Row, spec *corev1.PodSpec, qos PodQoS, scaledToZero bool) {
 	for i := range rows {
 		row := &rows[i]
 		row.Decision = decide(*row, qos, scaledToZero)
+	}
+}
+
+// MarkResizeReview converts any proposed request row (actionable or already
+// under review) to manual review with the given resize reason (such as
+// "pod_resize_infeasible" or "pod_resize_error"). This keeps a workload with a
+// blocked or failing in-place resize from producing an actionable proposal or
+// contributing to fleet/MCP totals.
+func MarkResizeReview(rows []Row, reason string) {
+	if reason == "" {
+		return
+	}
+	for i := range rows {
+		row := &rows[i]
+		if row.QueryError != "" || row.Fit == FitInsufficientHistory || row.RecommendedReq == nil {
+			continue
+		}
+		if row.Decision.Status == DecisionNone {
+			continue
+		}
+		row.Decision.Status = DecisionReview
+		if !slices.Contains(row.Decision.Reasons, reason) {
+			row.Decision.Reasons = append(row.Decision.Reasons, reason)
+		}
 	}
 }
 

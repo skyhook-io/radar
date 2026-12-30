@@ -6,6 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/skyhook-io/radar/pkg/redaction"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 )
@@ -94,7 +95,7 @@ func corefileRules(corefile string) []corefileRule {
 		for _, l := range rawLines[first-1 : last] {
 			lines = append(lines, strings.TrimSpace(l))
 		}
-		text := strings.Join(lines, "\n")
+		text := redaction.BeforeCut(strings.Join(lines, "\n"), maxCoreDNSRuleChars)
 		if len(text) <= maxCoreDNSRuleChars {
 			return text, false
 		}

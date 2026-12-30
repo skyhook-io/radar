@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/skyhook-io/redact"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,6 +29,10 @@ import (
 // ResourceCache provides fast, eventually-consistent access to K8s resources
 // using SharedInformers. It is the shared core used by both Radar and
 // skyhook-connector.
+//
+// Objects it returns are shared and read-only: copy one before modifying it.
+// Cached Pods also share identical sub-values (resource lists, tolerations,
+// node selectors, projected volumes) with each other.
 type ResourceCache struct {
 	factory        informers.SharedInformerFactory            // cluster-wide factory (always present)
 	nsFactories    map[string]informers.SharedInformerFactory // per-namespace factories (for mixed-scope mode)
@@ -131,9 +136,16 @@ type informerSetup struct {
 // single giant LIST of a high-cardinality kind can exceed the response-read
 // deadline or spike memory; paging bounds each request. When WatchList IS
 // available, client-go streams the initial state and never calls this ListFunc.
+//
+// fullListIfExpired chooses what happens when a page token expires: one
+// unpaginated list, or an error that makes the reflector start the pages again.
+// description names the kind in the reflector's logs when example doesn't.
 func newPagedInformer(
+	client any,
 	example apiruntime.Object,
+	description string,
 	pageSize int64,
+	fullListIfExpired bool,
 	listFn pager.ListPageFunc,
 	watchFn func(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error),
 ) cache.SharedIndexInformer {
@@ -141,6 +153,7 @@ func newPagedInformer(
 		ListWithContextFunc: func(ctx context.Context, _ metav1.ListOptions) (apiruntime.Object, error) {
 			p := pager.New(listFn)
 			p.PageSize = pageSize
+			p.FullListIfExpired = fullListIfExpired
 			// resourceVersion="" forces a consistent read the apiserver will
 			// paginate — RV=0 (watch-cache) reads ignore limit. We deliberately
 			// override the reflector's default RV here.
@@ -149,8 +162,10 @@ func newPagedInformer(
 		},
 		WatchFuncWithContext: watchFn,
 	}
-	inf := cache.NewSharedIndexInformer(lw, example, 0, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
-	return inf
+	return cache.NewSharedIndexInformerWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, client), example, cache.SharedIndexInformerOptions{
+		Indexers:          cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc},
+		ObjectDescription: description,
+	})
 }
 
 func cloneScopeNamespaces(in map[string][]string) map[string][]string {
@@ -416,11 +431,22 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 	// Build one factory per unique scope. The cluster-wide factory is
 	// always created so cluster-scoped kinds (nodes, namespaces, PV…)
 	// have a home; namespace-scoped factories are created on demand.
+	sharer := newContentSharer()
 	transform := func(obj any) (any, error) {
+		if ce, ok := obj.(*compactEvent); ok {
+			return ce, nil
+		}
 		if cfg.OnTransform != nil {
 			cfg.OnTransform(obj)
 		}
-		return DropManagedFields(obj)
+		if ev, ok := obj.(*corev1.Event); ok {
+			return newCompactEvent(ev), nil
+		}
+		out, err := DropManagedFields(obj)
+		if pod, ok := out.(*corev1.Pod); ok && err == nil {
+			sharer.sharePod(pod)
+		}
+		return out, err
 	}
 	clusterFactory := informers.NewSharedInformerFactoryWithOptions(
 		cfg.Client,
@@ -540,6 +566,11 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 		if !s.isEvent {
 			if err := inf.AddIndexers(ownerUIDIndexers); err != nil {
 				return fmt.Errorf("failed to index %s by owner: %w", s.kind, err)
+			}
+		}
+		if s.key == Pods {
+			if err := inf.AddIndexers(podNodeNameIndexers); err != nil {
+				return fmt.Errorf("failed to index %s by node: %w", s.kind, err)
 			}
 		}
 		if indexers := typedRelationIndexers(s.kind); indexers != nil {
@@ -1193,7 +1224,7 @@ func buildInformerSetups() []informerSetup {
 		withPaging(mk(Pods, "Pod", false, false, func(f informers.SharedInformerFactory) cache.SharedIndexInformer {
 			return f.Core().V1().Pods().Informer()
 		}), func(client kubernetes.Interface, ns string, pageSize int64) cache.SharedIndexInformer {
-			return newPagedInformer(&corev1.Pod{}, pageSize,
+			return newPagedInformer(client, &corev1.Pod{}, "", pageSize, true,
 				func(ctx context.Context, o metav1.ListOptions) (apiruntime.Object, error) {
 					return client.CoreV1().Pods(ns).List(ctx, o)
 				},
@@ -1234,7 +1265,7 @@ func buildInformerSetups() []informerSetup {
 		withPaging(mk(ReplicaSets, "ReplicaSet", false, false, func(f informers.SharedInformerFactory) cache.SharedIndexInformer {
 			return f.Apps().V1().ReplicaSets().Informer()
 		}), func(client kubernetes.Interface, ns string, pageSize int64) cache.SharedIndexInformer {
-			return newPagedInformer(&appsv1.ReplicaSet{}, pageSize,
+			return newPagedInformer(client, &appsv1.ReplicaSet{}, "", pageSize, true,
 				func(ctx context.Context, o metav1.ListOptions) (apiruntime.Object, error) {
 					return client.AppsV1().ReplicaSets(ns).List(ctx, o)
 				},
@@ -1349,15 +1380,14 @@ func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, ob
 	// Check if noisy — skip OnChange callback and don't send to changes channel.
 	// Noisy resources (Lease, Endpoints, EndpointSlice updates, etc.) fire constantly
 	// and don't affect topology or produce meaningful k8s_event broadcasts.
-	skipCallback := false
-	isNoisy := false
-	if rc.config.IsNoisyResource != nil && rc.config.IsNoisyResource(kind, name, op) {
-		skipCallback = true
-		isNoisy = true
-		if rc.config.OnDrop != nil {
-			rc.config.OnDrop(kind, ns, name, "noisy_filter", op)
-		}
+	isNoisy := rc.config.IsNoisyResource != nil && rc.config.IsNoisyResource(kind, name, op)
+	if !isNoisy && op == OpUpdate && rc.config.IsNoisyUpdate != nil {
+		isNoisy = rc.config.IsNoisyUpdate(oldObj, obj)
 	}
+	if isNoisy && rc.config.OnDrop != nil {
+		rc.config.OnDrop(kind, ns, name, "noisy_filter", op)
+	}
+	skipCallback := isNoisy
 
 	// SuppressInitialAdds: during initial sync, skip OnChange for adds
 	if op == "add" && rc.config.SuppressInitialAdds && !rc.syncComplete.Load() {
@@ -1425,7 +1455,11 @@ func (rc *ResourceCache) enqueueEvent(ch chan<- ResourceChange, obj any, op stri
 
 	// Fire OnEventChange callback
 	if rc.config.OnEventChange != nil {
-		rc.safeCallback("OnEventChange", func() { rc.config.OnEventChange(obj, op) })
+		callbackObj := obj
+		if ce, ok := obj.(*compactEvent); ok {
+			callbackObj = ce.toCoreEvent()
+		}
+		rc.safeCallback("OnEventChange", func() { rc.config.OnEventChange(callbackObj, op) })
 	}
 
 	change := ResourceChange{
@@ -1472,7 +1506,7 @@ func (rc *ResourceCache) recordWatchError(idx int, key, kind string, err error) 
 	if err == nil {
 		return
 	}
-	msg := err.Error()
+	msg := redact.Text(err.Error()) // shown in diagnostics that people share
 	const maxLen = 256
 	if len(msg) > maxLen {
 		msg = msg[:maxLen] + "…"
@@ -1560,8 +1594,8 @@ func (rc *ResourceCache) Client() kubernetes.Interface {
 
 // Changes returns a read-only channel for resource change notifications.
 // It is lossy and meant for one reader that refreshes views: changes that
-// IsNoisyResource marks are never sent, and a send to a full buffer is dropped
-// and reported through OnDrop. Code that must see every change uses
+// IsNoisyResource or IsNoisyUpdate marks are never sent. A full buffer drops
+// the change and reports it through OnDrop. Code that must see every change uses
 // OnObservedChange instead.
 func (rc *ResourceCache) Changes() <-chan ResourceChange {
 	if rc == nil {

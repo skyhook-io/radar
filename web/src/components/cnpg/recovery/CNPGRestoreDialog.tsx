@@ -304,7 +304,7 @@ export function CNPGRestoreDialog({ namespace, entry, onClose }: { namespace: st
         evidence={evidence}
         sourceClusterName={sourceName}
       /> : <>
-        <div className="mb-4 rounded-lg border border-theme-border bg-theme-base p-3 text-sm">
+        <div className="mb-4 rounded-lg border border-theme-border bg-theme-well p-3 text-sm">
           <div className="font-medium text-theme-text-primary">{describeSource(source!)}</div>
           <div className="mt-1 text-theme-text-secondary">{effectiveKind === 'time' && targetIso ? `Recover to ${formatUTC(targetIso)}` : effectiveKind === 'backupEnd' ? `Recover to the end of this ${snapshot ? 'snapshot' : 'backup'}` : 'Recover to the latest archived WAL'}</div>
         </div>

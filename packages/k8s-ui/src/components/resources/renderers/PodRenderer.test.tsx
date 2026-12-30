@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { PodRenderer } from './PodRenderer'
-import { getPodAggregateUsage, getPodRestartSummary } from './PodDetailHelpers'
+import { describeVolumeSource, formatProbeSummary, getPodAggregateUsage, getPodRestartSummary, PodContainerSpecsSection, PodSchedulingSection } from './PodDetailHelpers'
 import { ContainerEnvironmentSection } from './ContainerEnvironmentSection'
 import { resolvedEnvFromKey } from '../../../utils/env-from'
 import type { ResolvedEnvFrom } from '../../../types'
 import type { PodEnvironmentResponse } from '../../../types'
+import type { Issue } from '../../issues/types'
 
 const pod = {
   metadata: { name: 'api', namespace: 'default' },
@@ -30,7 +31,7 @@ describe('PodRenderer completed readiness conditions', () => {
     { type: 'ContainersReady', status: 'False', reason: 'PodCompleted' },
     { type: 'PodScheduled', status: 'True' },
   ]
-  const renderConditions = (phase: string | undefined, conditions = completionConditions) => renderToString(
+  const renderConditions = (phase: string | undefined, conditions: any[] = completionConditions) => renderToString(
     <PodRenderer
       data={{ ...pod, status: { phase, conditions } }}
       onCopy={() => undefined}
@@ -88,6 +89,121 @@ describe('PodRenderer completed readiness conditions', () => {
     expect(html).toContain('example.com/controller-ready')
     expect(html).toContain('ControllerFailed')
   })
+
+  it('surfaces PodResizePending Infeasible as failing and Deferred as warning', () => {
+    const infeasibleHtml = renderConditions('Running', [
+      { type: 'Ready', status: 'True' },
+      { type: 'PodResizePending', status: 'True', reason: 'Infeasible', message: 'Node lacks memory' },
+    ])
+    expect(infeasibleHtml).toContain('Conditions (2)')
+    expect(infeasibleHtml).toContain('1<!-- --> failing')
+    expect(infeasibleHtml).not.toContain('All 2 conditions healthy')
+
+    const deferredHtml = renderConditions('Running', [
+      { type: 'Ready', status: 'True' },
+      { type: 'PodResizePending', status: 'True', reason: 'Deferred', message: 'Waiting for node headroom' },
+    ])
+    expect(deferredHtml).toContain('Conditions (2)')
+    expect(deferredHtml).toContain('1<!-- --> <!-- -->warning')
+    expect(deferredHtml).not.toContain('All 2 conditions healthy')
+  })
+})
+
+const NOTHING_SET = 'with no probes, hooks, or security context set on this container.'
+
+describe('Kubernetes 1.38 Beta Pod spec helpers', () => {
+  it('formats HTTP2 (h2c) and gRPC TLS probes while keeping HTTP1 and defaults unchanged', () => {
+    expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz', protocol: 'HTTP2' } })?.action).toBe('HTTP (HTTP/2 h2c) :8080/healthz')
+    expect(formatProbeSummary('Readiness', { httpGet: { scheme: 'HTTPS', port: 8443, path: '/healthz', protocol: 'HTTP2' } })?.action).toBe('HTTPS (HTTP/2) :8443/healthz')
+    expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz', protocol: 'HTTP1' } })?.action).toBe('HTTP :8080/healthz')
+    expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz' } })?.action).toBe('HTTP :8080/healthz')
+    expect(formatProbeSummary('Liveness', { grpc: { port: 50051, service: 'health', mode: 'TLS' } })?.action).toBe('gRPC (TLS) :50051/health')
+    expect(formatProbeSummary('Liveness', { grpc: { port: 50051, mode: 'Plaintext' } })?.action).toBe('gRPC :50051')
+  })
+
+  it('names the host a probe calls when it is not the Pod itself', () => {
+    expect(formatProbeSummary('Readiness', { httpGet: { host: '127.0.0.1', port: 9879, path: '/healthz' } })?.action).toBe('HTTP 127.0.0.1:9879/healthz')
+    expect(formatProbeSummary('Liveness', { tcpSocket: { host: '::1', port: 9000 } })?.action).toBe('TCP [::1]:9000')
+  })
+
+  it('formats emptyDir.mode as octal permissions', () => {
+    expect(describeVolumeSource({ name: 'tmp', emptyDir: { medium: 'Memory', sizeLimit: '64Mi', mode: 493 } }).detail).toBe('Memory · 64Mi · mode 0755')
+    expect(describeVolumeSource({ name: 'sticky', emptyDir: { mode: 1023 } }).detail).toBe('mode 01777')
+    expect(describeVolumeSource({ name: 'plain', emptyDir: {} }).detail).toBeUndefined()
+  })
+
+  it('renders container lifecycle.stopSignal in Pod spec details', () => {
+    const html = renderToString(
+      <PodContainerSpecsSection
+        data={{
+          metadata: { name: 'graceful', namespace: 'default' },
+          spec: {
+            os: { name: 'linux' },
+            containers: [{ name: 'app', image: 'nginx:1.27', lifecycle: { stopSignal: 'SIGQUIT' } }],
+          },
+          status: { phase: 'Running' },
+        }}
+      />,
+    )
+    expect(html).toContain('Stop signal:')
+    expect(html).toContain('SIGQUIT')
+    expect(html).not.toContain(NOTHING_SET)
+  })
+})
+
+function renderContainerSpecs(container: object) {
+  return renderToString(
+    <PodContainerSpecsSection data={{ spec: { containers: [{ name: 'app', image: 'nginx', ...container }] } }} />,
+  ).replaceAll('<!-- -->', '')
+}
+
+describe('container lifecycle hooks', () => {
+  it.each([
+    [{ exec: { command: ['sh', '-c', 'nginx -s quit'] } }, 'Exec sh -c nginx -s quit'],
+    [{ httpGet: { port: 'admin', path: '/drain', scheme: 'HTTP' } }, 'HTTP :admin/drain'],
+    [{ httpGet: { host: 'lb.example.com', port: 443, path: '/drain', scheme: 'HTTPS' } }, 'HTTPS lb.example.com:443/drain'],
+    [{ httpGet: { host: '::1', port: 9879, path: '/healthz' } }, 'HTTP [::1]:9879/healthz'],
+    [{ tcpSocket: { port: 9000 } }, 'TCP :9000'],
+    [{ tcpSocket: { host: '10.0.0.1', port: 9000 } }, 'TCP 10.0.0.1:9000'],
+    [{ sleep: { seconds: 15 } }, 'Sleep 15s'],
+    [{ sleep: { seconds: 0 } }, 'Sleep 0s'],
+  ])('describes the action of %j', (handler, action) => {
+    for (const hook of ['postStart', 'preStop']) {
+      const html = renderContainerSpecs({ lifecycle: { [hook]: handler } })
+      expect(html).toContain(`${hook} hook: </span><code class="font-mono">${action}</code>`)
+      expect(html).not.toContain(NOTHING_SET)
+    }
+  })
+
+  it('keeps the line breaks of a multi-line script', () => {
+    const html = renderContainerSpecs({ lifecycle: { preStop: { exec: { command: ['sh', '-c', '# drain\nsleep 2\n'] } } } })
+    expect(html).toMatch(/<div class="[^"]*whitespace-pre-wrap[^"]*"><span[^>]*>preStop hook: <\/span><code[^>]*>Exec sh -c # drain\nsleep 2\n<\/code>/)
+  })
+})
+
+describe('container with nothing set', () => {
+  it.each([
+    ['a bare container', {}],
+    ['empty objects', { lifecycle: {}, securityContext: {}, command: [], args: [] }],
+  ])('says so for %s', (_, container) => {
+    expect(renderContainerSpecs(container)).toContain(NOTHING_SET)
+  })
+
+  it.each([
+    ['a command', { command: ['sh'] }],
+    ['args', { args: ['--debug'] }],
+    ['a working directory', { workingDir: '/srv' }],
+    ['a probe', { startupProbe: { tcpSocket: { port: 80 } } }],
+    ['a displayed security field', { securityContext: { runAsUser: 0 } }],
+    ['a security field the card does not show', { securityContext: { appArmorProfile: { type: 'RuntimeDefault' } } }],
+    ['a security field explicitly turned off', { securityContext: { privileged: false } }],
+  ])('does not say so with %s', (_, container) => {
+    expect(renderContainerSpecs(container)).not.toContain(NOTHING_SET)
+  })
+})
+
+it('shows a container seccomp profile with the Pod-level wording', () => {
+  expect(renderContainerSpecs({ securityContext: { seccompProfile: { type: 'RuntimeDefault' } } })).toContain('seccomp=RuntimeDefault')
 })
 
 describe('PodRenderer envFrom expansion', () => {
@@ -401,6 +517,39 @@ describe('PodRenderer issues banner', () => {
 
     expect(html).toContain('ImagePullBackOff')
     expect(html).toContain('min-w-0 break-words')
+  })
+})
+
+describe('PodRenderer node fault banner', () => {
+  const scheduled = { ...pod, spec: { ...pod.spec, nodeName: 'gpu-node-1' } }
+  const fault = (severity: 'critical' | 'warning', reason: string, message: string): Issue => ({
+    id: reason, severity, source: 'problem', category: 'node_fault', category_group: 'node', grouping_scope: 'node',
+    kind: 'Node', name: 'gpu-node-1', reason, message, first_seen: new Date(Date.now() - 2 * 3600_000).toISOString(),
+  })
+  const render = (nodeFaults?: Issue[], expanded = false) => renderToString(
+    <PodRenderer data={scheduled} nodeFaults={nodeFaults} expanded={expanded} onCopy={() => undefined} copied={null} />,
+  )
+
+  it('names the node, the monitor report and how long it has held', () => {
+    const faults = [fault('critical', 'GpuMemWatch', 'NVSentinel reports GpuMemWatch=True (GpuMemWatchIsNotHealthy): GPU:0')]
+    for (const html of [render(faults), render(faults, true)]) {
+      expect(html).toContain('reports <!-- -->a fault')
+      expect(html).toContain('gpu-node-1')
+      expect(html).toContain('NVSentinel reports GpuMemWatch=True')
+      expect(html).toContain('since <!-- -->2h ago')
+      expect(html).toContain('text-red-')
+    }
+  })
+
+  it('uses the warning tone when no fault is critical', () => {
+    const html = render([fault('warning', 'NVLinkDown', 'AKS GPU health monitoring reports NVLinkDown=True')])
+    expect(html).toContain('NVLinkDown=True')
+    expect(html).not.toContain('text-red-')
+  })
+
+  it('shows nothing when the node has no fault or the host passed none', () => {
+    expect(render([])).not.toContain("This Pod&#x27;s node")
+    expect(render(undefined)).not.toContain("This Pod&#x27;s node")
   })
 })
 
@@ -740,5 +889,109 @@ describe('PodDetailHelpers usage and sidecar readiness', () => {
     expect(summary.readyCount).toBe(1)
     expect(summary.totalCount).toBe(2)
     expect(summary.totalRestarts).toBe(1)
+  })
+})
+
+describe('PodRenderer in-place resize display', () => {
+  it('shows Pod-scope resize conditions and container desired vs applied resources without spec.resources', () => {
+    const resizingPod = {
+      metadata: { name: 'api-0', namespace: 'default' },
+      spec: {
+        containers: [{
+          name: 'api',
+          image: 'example/api:latest',
+          resources: { requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '4Gi' } },
+        }],
+      },
+      status: {
+        phase: 'Running',
+        conditions: [
+          { type: 'Ready', status: 'True' },
+          { type: 'PodResizePending', status: 'True', reason: 'Infeasible', message: 'Node lacks memory headroom' },
+          { type: 'PodResizeInProgress', status: 'True', reason: 'Error', message: 'memory limit below current usage' },
+        ],
+        containerStatuses: [{
+          name: 'api',
+          ready: true,
+          restartCount: 0,
+          state: { running: {} },
+          resources: { requests: { cpu: '1', memory: '2Gi' }, limits: { memory: '2Gi' } },
+        }],
+      },
+    }
+    const html = renderToString(<PodRenderer data={resizingPod} onCopy={() => undefined} copied={null} />)
+    expect(html).toContain('In-place resize')
+    expect(html).toContain('Resize infeasible')
+    expect(html).toContain('Resize error')
+    expect(html).toContain('Node lacks memory headroom')
+    expect(html).toContain('memory limit below current usage')
+    expect(html).toContain('Desired Req')
+    expect(html).toContain('Applied Req')
+    expect(html).not.toContain('Pod (aggregate)')
+  })
+
+  it('does not show Desired vs Applied mismatch on a healthy Pod whose status.resources includes runtime overhead', () => {
+    const healthyPodWithOverhead = {
+      metadata: { name: 'sandbox-0', namespace: 'default', generation: 1 },
+      spec: {
+        resources: { requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '4Gi' } },
+        containers: [{
+          name: 'api',
+          image: 'example/api:latest',
+          resources: { requests: { cpu: '1', memory: '2Gi' }, limits: { memory: '2Gi' } },
+        }],
+      },
+      status: {
+        phase: 'Running',
+        conditions: [{ type: 'Ready', status: 'True' }],
+        // Runtime overhead added to Pod.status.resources on a healthy Pod with no active resize.
+        resources: { requests: { cpu: '2250m', memory: '4256Mi' }, limits: { memory: '4256Mi' } },
+        containerStatuses: [{
+          name: 'api',
+          ready: true,
+          restartCount: 0,
+          state: { running: {} },
+          resources: { requests: { cpu: '1', memory: '2Gi' }, limits: { memory: '2Gi' } },
+        }],
+      },
+    }
+    const html = renderToString(<PodRenderer data={healthyPodWithOverhead} onCopy={() => undefined} copied={null} />)
+    expect(html).toContain('Pod (aggregate)')
+    expect(html).toContain('Requests')
+    expect(html).not.toContain('Desired requests')
+    expect(html).not.toContain('Applied requests')
+    expect(html).not.toContain('In-place resize')
+  })
+})
+
+describe('PodSchedulingSection tolerations', () => {
+  const renderTolerations = (tolerations: any[]) =>
+    renderToString(<PodSchedulingSection data={{ metadata: { namespace: 'default' }, spec: { tolerations } }} />)
+
+  it('shows the value of a toleration whose operator is left out, which means Equal', () => {
+    const html = renderTolerations([{ key: 'dedicated', value: 'gpu', effect: 'NoSchedule' }])
+    expect(html).toContain('dedicated=gpu:NoSchedule')
+  })
+
+  it('shows the comparison of an Lt or Gt toleration', () => {
+    const html = renderTolerations([
+      { key: 'gpu-count', operator: 'Gt', value: '3', effect: 'NoSchedule' },
+      { key: 'disk-gb', operator: 'Lt', value: '500' },
+    ])
+    expect(html).toContain('gpu-count&gt;3:NoSchedule')
+    expect(html).toContain('disk-gb&lt;500')
+  })
+
+  it('keeps Equal, Exists and keyless tolerations as before', () => {
+    const html = renderTolerations([
+      { key: 'team', operator: 'Equal', value: 'ml', effect: 'NoSchedule' },
+      { key: 'node.kubernetes.io/not-ready', operator: 'Exists', effect: 'NoExecute', tolerationSeconds: 300 },
+      { operator: 'Exists', effect: 'NoSchedule' },
+      { operator: 'Exists' },
+    ])
+    expect(html).toContain('team=ml:NoSchedule')
+    expect(html).toContain('node.kubernetes.io/not-ready:NoExecute')
+    expect(html).toContain('*:NoSchedule')
+    expect(html).toContain('>*<')
   })
 })

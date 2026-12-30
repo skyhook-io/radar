@@ -1,43 +1,35 @@
-import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
+import { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { isRightsizingScanPath, useClearLinkedIssue } from './utils/page-links'
+import { lazyNamed } from './utils/lazyNamed'
 import { startViewTransitionSafe } from '@skyhook-io/k8s-ui/utils/view-transition'
 import { englishPlural } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useLocation, useSearchParams, useNavigationType, NavigationType } from 'react-router-dom'
 import { issueSubjectParams } from './components/share/shareLink'
 import { HomeView } from './components/home/HomeView'
-import { DebugOverlay } from './components/DebugOverlay'
 import { GlobalDiagnoseButton } from './components/diagnose/LocalDiagnoseAction'
 import { switchInProgress } from './api/contextSwitch'
 import { connectionHeaderValue } from './api/connectionBinding'
 import { ContextSwitchActions } from './components/ContextSwitchActions'
 import { investigationWorkspaceSearch, isInvestigationWorkspacePath, useDiagnoseLayout } from './components/diagnose/DiagnoseContext'
-import { DiagnoseSurface } from './components/diagnose/DiagnoseSurface'
-import { type IssueTimelineEventTarget, TopologyGraph, TopologySearch, TopologyBreadcrumb, TopologyFilterSidebar, TopologyControls, FreshnessControl, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
+import { type IssueTimelineEventTarget, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
 import { resetNavigationMap } from '@skyhook-io/k8s-ui/utils/navigation'
-import { topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
+import { seedNodeIds, topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
+import { foldBatchRuns, RUN_GROUP_KIND } from '@skyhook-io/k8s-ui/utils/topology-run-folding'
 import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
-import { TimelineView } from './components/timeline/TimelineView'
-import { ResourcesView } from './components/resources/ResourcesView'
-import { serializeColumnFilters } from './components/resources/resource-utils'
-import { ResourceDetailDrawer } from './components/resources/ResourceDetailDrawer'
+import { serializeColumnFilters } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import { DrawerHostProvider } from './context/DrawerHost'
-import { WorkloadViewRoute } from './components/workload/WorkloadView'
-import { CompareViewRoute } from './components/compare/CompareViewRoute'
-import { HelmView } from './components/helm/HelmView'
-import { HelmCompareRoute } from './components/helm/HelmCompareRoute'
-import { TrafficView } from './components/traffic/TrafficView'
-import { CostView } from './components/cost/CostView'
-import { AuditView } from './components/audit/AuditView'
-import { IssuesPane } from './components/issues/IssuesPane'
 import { TimelineNavigationProvider, canOpenTimelineEvent, openTimelineEventIn } from './context/TimelineNavigation'
-import { GitOpsView } from './components/gitops/GitOpsView'
-import { gitopsTableChange } from './components/gitops/gitopsRowEvents'
-import { ApplicationsView } from './components/applications/ApplicationsView'
-import { HelmReleaseDrawer } from './components/helm/HelmReleaseDrawer'
+import {
+  createGitOpsInsightsInvalidator,
+  type GitOpsInsightsInvalidator,
+  gitopsDetailNamespaceFromPath,
+  gitopsTableChange,
+  matchesGitOpsInsightEventNamespace,
+} from './components/gitops/gitopsRowEvents'
 import { PortForwardProvider, PortForwardIndicator, PortForwardPanel } from './components/portforward/PortForwardManager'
-import { DockProvider, BottomDock, useDock, useDockReservedHeight, useOpenLocalTerminal } from './components/dock'
+import { DockProvider, useDock, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
 import { TerminalPreferences } from './components/dock/TerminalPreferences'
 import { DURATION_DOCK, overlayExitMs } from '@skyhook-io/k8s-ui/utils/animation'
 import { ContextSwitcher } from './components/ContextSwitcher'
@@ -47,10 +39,10 @@ import { CloudFunnelButton } from './components/CloudFunnelButton'
 import { resolveFleetTakeovers } from './utils/fleetTakeovers'
 import { useNavCustomization } from './context/NavCustomization'
 import { PrimaryNavRail } from './components/nav/PrimaryNavRail'
-import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHosts'
+import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHostMeta'
 import { workspaceContextSwitchSearch, workspaceForPath, workspaceForView, workspaceLabels } from './integrations/workspaceRoutes'
 import { WorkspaceScreen } from './integrations/workspaceScreens'
-import { currentPageLabel } from './utils/page-links'
+import { currentPageLabel, fromDrawerState } from './utils/page-links'
 import { navigateFromPrimaryRail } from './components/nav/navigation'
 import { useNavRailPinned } from './hooks/useNavRailPinned'
 import { useMediaQuery } from './hooks/useMediaQuery'
@@ -60,6 +52,8 @@ import { ConnectionProvider, useConnection, refreshQueriesAfterReconnect } from 
 import { DisconnectedView, FailedSwitchView } from './components/SwitchAwareConnectionError'
 import { SyncProgressPanel } from './components/SyncProgressPanel'
 import { NoClusterAccessBanner } from './components/NoClusterAccessBanner'
+import { ImpersonationNoticeBanner } from './components/ImpersonationNoticeBanner'
+import { IdentityRefusalView, identityRefusalMessage } from './components/IdentityRefusalView'
 import { APIUnreachableBanner } from './components/APIUnreachableBanner'
 import { CapabilitiesProvider, useCapabilitiesContext } from './contexts/CapabilitiesContext'
 import { RegistryAccessModeProvider } from './contexts/RegistryAccessMode'
@@ -69,18 +63,18 @@ import { COMMUNITY_SLACK_URL } from './components/community'
 import { ErrorBoundary } from './components/ui/ErrorBoundary'
 import { UpdateNotification } from './components/ui/UpdateNotification'
 import { openWhatsNew, useWhatsNewStatus, WhatsNew } from './components/whats-new/WhatsNew'
-import { AboutDialog, type AboutInfo } from './desktop/AboutDialog'
+import type { AboutInfo } from './desktop/AboutDialog'
 import { useUsageData, useUsageRecording } from './api/usage-data'
 import { UsageDataPrompt } from './components/usage-data/UsageDataPrompt'
 import { ProductHuntNotice } from './components/product-hunt/ProductHuntNotice'
 import { useProductHuntRailEntry } from './components/product-hunt/useProductHuntRailEntry'
 import { OssPoll } from './components/poll/OssPoll'
 import { useNudgeVisible } from './components/nudges/activeNudges'
-import { ShortcutHelpOverlay } from './components/ui/ShortcutHelpOverlay'
-import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
+import type { DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
-import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities } from './api/client'
+import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
+import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
 import { buildAuditSeverityMap } from './utils/auditBadges'
 import { isInNamespaceScope, scopeNodesToNamespaces } from './utils/topology-namespace'
@@ -94,21 +88,63 @@ import { Network, Sun, Moon, Star, Bug, SquareTerminal, HelpCircle, Loader2, Ref
 import { useTheme } from './context/ThemeContext'
 import { Tooltip } from './components/ui/Tooltip'
 import { LargeClusterNamespacePicker } from './components/shared/LargeClusterNamespacePicker'
-import { SettingsDialog, type SettingsSectionId } from './components/settings/SettingsDialog'
+import type { SettingsSectionId } from './components/settings/settings-state'
+
+// Lazy-loaded non-Home views, drawers, overlays, and dock so the initial bundle
+// stays small and avoids parsing @xyflow, @xterm, all 237 resource renderers,
+// and integration workspaces on the Home screen.
+const TopologyCanvas = lazyNamed(() => import('./components/topology/TopologyCanvas'), 'TopologyCanvas')
+const ResourcesView = lazyNamed(() => import('./components/resources/ResourcesView'), 'ResourcesView')
+const TimelineView = lazyNamed(() => import('./components/timeline/TimelineView'), 'TimelineView')
+const HelmView = lazyNamed(() => import('./components/helm/HelmView'), 'HelmView')
+const HelmCompareRoute = lazyNamed(() => import('./components/helm/HelmCompareRoute'), 'HelmCompareRoute')
+const GitOpsView = lazyNamed(() => import('./components/gitops/GitOpsView'), 'GitOpsView')
+const ApplicationsView = lazyNamed(() => import('./components/applications/ApplicationsView'), 'ApplicationsView')
+const TrafficView = lazyNamed(() => import('./components/traffic/TrafficView'), 'TrafficView')
+const CostView = lazyNamed(() => import('./components/cost/CostView'), 'CostView')
+const AuditView = lazyNamed(() => import('./components/audit/AuditView'), 'AuditView')
+const IssuesPane = lazyNamed(() => import('./components/issues/IssuesPane'), 'IssuesPane')
+const WorkloadViewRoute = lazyNamed(() => import('./components/workload/WorkloadView'), 'WorkloadViewRoute')
+const CompareViewRoute = lazyNamed(() => import('./components/compare/CompareViewRoute'), 'CompareViewRoute')
+let resourceDetailDrawerPromise: Promise<typeof import('./components/resources/ResourceDetailDrawer')> | null = null
+function loadResourceDetailDrawer() {
+  return (resourceDetailDrawerPromise ??= import('./components/resources/ResourceDetailDrawer').catch((err) => {
+    resourceDetailDrawerPromise = null
+    throw err
+  }))
+}
+const ResourceDetailDrawer = lazyNamed(loadResourceDetailDrawer, 'ResourceDetailDrawer')
+const HelmReleaseDrawer = lazyNamed(() => import('./components/helm/HelmReleaseDrawer'), 'HelmReleaseDrawer')
+const DiagnoseSurface = lazyNamed(() => import('./components/diagnose/DiagnoseSurface'), 'DiagnoseSurface')
+const BottomDock = lazyNamed(() => import('./components/dock/BottomDock'), 'BottomDock')
+const ShortcutHelpOverlay = lazyNamed(() => import('./components/ui/ShortcutHelpOverlay'), 'ShortcutHelpOverlay')
+const DiagnosticsOverlay = lazyNamed(() => import('./components/ui/DiagnosticsOverlay'), 'DiagnosticsOverlay')
+const AboutDialog = lazyNamed(() => import('./desktop/AboutDialog'), 'AboutDialog')
+const SettingsDialog = lazyNamed(() => import('./components/settings/SettingsDialog'), 'SettingsDialog')
+const DebugOverlay = lazyNamed(() => import('./components/DebugOverlay'), 'DebugOverlay')
 
 import type { APIResource, TopologyNode, GroupingMode, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
 import { VIEW_SHORTCUT_KEYS, viewShortcutViews, type AppMainView } from './utils/viewShortcuts'
 import { createViewMemory } from './utils/viewMemory'
 import { createKindFilterStore } from './utils/kindFilterStore'
-import { kindToPluralWithGroup, pluralToKind, openExternal, apiVersionToGroup, relatedResourcePath, searchHitToSelectedResource, withCrossViewParams, writeViewParams, CROSS_VIEW_PARAMS, namespacesFromSearch } from './utils/navigation'
-import { findSelectedTopologyNode } from './utils/topology-selection'
+import { kindToPluralWithGroup, pluralToKind, openExternal, apiVersionToGroup, relatedResourcePath, runGroupHistoryPath, searchHitToSelectedResource, withCrossViewParams, writeViewParams, CROSS_VIEW_PARAMS, namespacesFromSearch } from './utils/navigation'
+import { findSelectedTopologyNode, isVirtualPodGroup, pickedPodGroupAfter } from './utils/topology-selection'
+import {
+  buildArchitectureReturnSearch,
+  buildScopedResourcesSearch,
+  readArchK8sHistoryState,
+  scopeTopologyToArchK8sScope,
+  stripArchK8sHistoryState,
+  type ArchK8sScope,
+} from './components/topology/architecture/archK8sScope'
+import { runArchZoomTransition } from './components/topology/architecture/archZoomTransition'
 import { type OmnibarHandle } from './components/ui/Omnibar'
 import { RadarOmnibar } from './components/ui/RadarOmnibar'
 import type { ContextSwitcherHandle } from './components/ContextSwitcher'
 
 // All possible node kinds (core + GitOps)
 const ALL_NODE_KINDS: NodeKind[] = [
-  'Internet', 'Ingress', 'Gateway', 'HTTPRoute', 'GRPCRoute', 'TCPRoute', 'TLSRoute', 'UDPRoute',
+  'Internet', 'Ingress', 'Gateway', 'ListenerSet', 'HTTPRoute', 'GRPCRoute', 'TCPRoute', 'TLSRoute', 'UDPRoute',
   'Service', 'Deployment', 'Rollout', 'DaemonSet', 'StatefulSet',
   'ReplicaSet', 'Pod', 'PodGroup', 'ConfigMap', 'Secret', 'ServiceAccount', 'SealedSecret', 'ServiceMonitor', 'PodMonitor', 'HorizontalPodAutoscaler', 'Job', 'CronJob', 'JobSet', 'PersistentVolumeClaim', 'Namespace',
   'Application', 'Kustomization', 'HelmRelease', 'GitRepository',
@@ -158,7 +194,7 @@ type ExtendedMainView = AppMainView
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
 // the PR that gives it a phone layout.
-const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'investigations'])
+const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'gpus', 'investigations', 'workload'])
 
 // Extract view from URL path
 function getViewFromPath(pathname: string): ExtendedMainView {
@@ -380,6 +416,17 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const navigate = useNavigate()
   const clearLinkedIssue = useClearLinkedIssue()
   const location = useLocation()
+  const clearLocalGPUWorkloadsScope = useCallback((nextNamespaces?: string[]) => {
+    const params = new URLSearchParams(location.search)
+    if (!params.has('ns') && !params.has('scope')) return
+    params.delete('ns')
+    params.delete('scope')
+    if (nextNamespaces !== undefined) {
+      if (nextNamespaces.length > 0) params.set('namespaces', nextNamespaces.join(','))
+      else params.delete('namespaces')
+    }
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { replace: true, state: location.state })
+  }, [location.pathname, location.search, location.hash, location.state, navigate])
   const navigationType = useNavigationType()
   const [searchParams, setSearchParams] = useSearchParams()
   const capabilities = useCapabilitiesContext()
@@ -392,6 +439,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // static. contentGutter is the docked panel width (0 when closed/overlay/maximized).
   const {
     open: diagnoseOpen,
+    close: closeDiagnose,
     dismissForNavigation: dismissDiagnoseForNavigation,
     contentGutter,
     maximized: diagnoseMaximized,
@@ -438,7 +486,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const navRailEffectivePinned = navRailPinned && !railForcedSlim
 
   // Auth check — detect if auth is enabled but user is not authenticated
-  const { data: authMe, isPending: authMePending } = useAuthMe()
+  const { data: authMe, isPending: authMePending, error: authMeError } = useAuthMe()
+  const identityRefusal = identityRefusalMessage(authMeError)
 
   // Restore navigation path after session-expiry re-auth redirect.
   // The stored value is basename-relative, but strip defensively anyway:
@@ -456,12 +505,17 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     }
   }, [navigate])
 
-  // Initialize state from URL
+  // Initialize state from URL (unknown or legacy ?mode=traffic falls back to 'resources').
   const getInitialState = () => {
     const namespaces = namespacesFromSearch(searchParams)
+    const rawMode = searchParams.get('mode')
+    const topologyMode: TopologyMode =
+      rawMode === 'architecture' || rawMode === 'resources' || rawMode === 'fleet'
+        ? rawMode
+        : 'resources'
     return {
       namespaces,
-      topologyMode: (searchParams.get('mode') as TopologyMode) || 'resources',
+      topologyMode,
       // Default to namespace grouping when viewing all namespaces
       grouping: (searchParams.get('group') as GroupingMode) || (namespaces.length === 0 ? 'namespace' : 'none'),
     }
@@ -596,6 +650,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   const whatsNewStatus = useWhatsNewStatus()
   const productHuntRailEntry = useProductHuntRailEntry()
+  const gpusDisabled = navCustomization.disabledFeatures?.includes('gpus') ?? false
+  const gpuWorkspaceFeature = useRadarFeature('gpuWorkspace')
+  const archFeature = useRadarFeature('architecture')
+  const { data: gpuDiscovery } = useGPUSidebarDiscovery({
+    enabled: showNavRail && !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported',
+  })
+  const showGPUsInNav = !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported' && Boolean(gpuDiscovery?.discovered)
 
   const navigateToPath = useCallback((path: string) => {
     navigate(withCrossViewParams(path, location.search))
@@ -642,6 +703,40 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const [drawerInitialTab, setDrawerInitialTab] = useState<'detail' | 'yaml'>('detail')
   const [selectedHelmRelease, setSelectedHelmRelease] = useState<SelectedHelmRelease | null>(null)
   const [topologyMode, setTopologyMode] = useState<TopologyMode>(getInitialState().topologyMode)
+  // Sync topologyMode ONLY when the URL's ?mode= changes or when entering the topology
+  // route (deep link, remembered viewMemory URL, or browser Back/Forward). Never overwrite
+  // a manual button click before the URL writer effect commits the new query string.
+  const urlTopologyMode = searchParams.get('mode')
+  const prevUrlTopologyRef = useRef<{ mainView: typeof mainView; mode: string | null }>({
+    mainView,
+    mode: urlTopologyMode,
+  })
+  const pendingTopologyModeFromUrlRef = useRef<TopologyMode | null>(null)
+  useEffect(() => {
+    const prev = prevUrlTopologyRef.current
+    prevUrlTopologyRef.current = { mainView, mode: urlTopologyMode }
+
+    if (mainView !== 'topology') {
+      pendingTopologyModeFromUrlRef.current = null
+      return
+    }
+    if (pendingTopologyModeFromUrlRef.current === topologyMode) {
+      pendingTopologyModeFromUrlRef.current = null
+    }
+
+    const enteredTopology = prev.mainView !== 'topology'
+    const urlModeChanged = prev.mode !== urlTopologyMode
+    if (enteredTopology || urlModeChanged) {
+      const resolved: TopologyMode =
+        urlTopologyMode === 'resources' || urlTopologyMode === 'architecture' || urlTopologyMode === 'fleet'
+          ? urlTopologyMode
+          : 'resources'
+      if (resolved !== topologyMode) {
+        pendingTopologyModeFromUrlRef.current = resolved
+        setTopologyMode(resolved)
+      }
+    }
+  }, [mainView, urlTopologyMode, topologyMode])
   const [groupingMode, setGroupingMode] = useState<GroupingMode>(getInitialState().grouping)
   const [showPolicyEffect, setShowPolicyEffect] = useState(false)
   // Topology filter state
@@ -657,15 +752,36 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   )
   // Topology node-search → canvas focus request (nonce lets the same node re-focus)
   const [topologyFocus, setTopologyFocus] = useState<{ id: string; nonce: number } | null>(null)
-  // The topology pane element — the search overlay portals into it so its
-  // backdrop dims only the pane (not the app) and stays clickable. Callback-ref
-  // state so it updates once the pane mounts.
-  const [topologyPane, setTopologyPane] = useState<HTMLDivElement | null>(null)
+  const [pickedPodGroupId, setPickedPodGroupId] = useState<string>()
+  // Architecture → Resources neighborhood scope lives in React Router `location.state`
+  // so Browser Back/Forward navigates seamlessly between Architecture and scoped K8s objects.
+  // Scoped to the active cluster so Browser Back/Forward can never resurrect Cluster A's
+  // neighborhood on Cluster B.
+  const activeClusterKey = clusterContext ? `${getApiBase()}|${clusterContext}` : undefined
+  const archK8sHistoryState = useMemo(
+    () => readArchK8sHistoryState(location.state),
+    [location.state],
+  )
+  const rawArchK8sScope: ArchK8sScope | null =
+    mainView === 'topology' && topologyMode === 'resources'
+      ? (archK8sHistoryState.archK8sScope ?? null)
+      : null
+  const archK8sScope: ArchK8sScope | null =
+    rawArchK8sScope &&
+    (!rawArchK8sScope.clusterKey ||
+      (activeClusterKey !== undefined && rawArchK8sScope.clusterKey === activeClusterKey))
+      ? rawArchK8sScope
+      : null
+  const archRestoreNonceRef = useRef(0)
+  const archReturnSelectionByKeyRef = useRef<Map<string, string | null>>(new Map())
+  const [restoreArchSelection, setRestoreArchSelection] = useState<{ nodeId: string | null; nonce: number } | null>(null)
   // Track CRD kinds that have been auto-added to visibleKinds so we don't override user toggles
   const seededCRDKindsRef = useRef<Set<string>>(new Set())
 
   // Topology live-update pause state
   const [topologyPaused, setTopologyPaused] = useState(false)
+  const topologyPausedRef = useRef(false)
+  topologyPausedRef.current = topologyPaused
   const desktopBlobDownload = useDesktopBlobDownload()
   const [displayedTopology, setDisplayedTopology] = useState<typeof topology>(null)
   const pendingTopologyRef = useRef<typeof topology>(null)
@@ -673,11 +789,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Help overlay state
   const [showHelp, setShowHelp] = useState(false)
 
-  // Settings dialog state
+  // Settings dialog state (deferred mount until first open so the chunk stays off startup)
   const [showSettings, setShowSettings] = useState(false)
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('overview')
   const openSettings = useCallback((section: SettingsSectionId = 'overview') => {
     setSettingsSection(section)
+    setSettingsLoaded(true)
     setShowSettings(true)
   }, [])
 
@@ -695,8 +813,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   // Help → About Radar in the Windows desktop app (cmd/desktop/menu.go).
   const [aboutInfo, setAboutInfo] = useState<AboutInfo | null>(null)
+  const [aboutLoaded, setAboutLoaded] = useState(false)
   useEffect(() => {
-    const handler = (e: Event) => setAboutInfo((e as CustomEvent<AboutInfo>).detail)
+    const handler = (e: Event) => {
+      setAboutLoaded(true)
+      setAboutInfo((e as CustomEvent<AboutInfo>).detail)
+    }
     window.addEventListener('radar:open-about', handler)
     return () => window.removeEventListener('radar:open-about', handler)
   }, [])
@@ -934,6 +1056,19 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     navigateToResourceList(resource, investigationRunID)
   }, [navigate, navigateToHelmRelease, navigateToResourceList, searchParams])
 
+  // Preserve active Architecture → K8s scope state when updating query params
+  // (e.g. expanding/collapsing/closing the resource detail drawer over scoped Resources).
+  const preservedTopologyState = useCallback(
+    (opts?: { clearFromArchitecture?: boolean }) => {
+      if (mainView !== 'topology' || topologyMode !== 'resources') return undefined
+      const cur = locationRef.current.state
+      if (!opts?.clearFromArchitecture || !cur || typeof cur !== 'object') return cur
+      const obj = cur as Record<string, unknown>
+      return obj.fromArchitecture ? { ...obj, fromArchitecture: false } : cur
+    },
+    [mainView, topologyMode],
+  )
+
   // Collapse the over-list fullscreen back to the drawer = drop ?full=1 (and the
   // resource-scoped ?tab) in place. The button means "collapse THIS to a drawer"
   // regardless of how we got here (expand, deep link, or a drill trail), so it
@@ -944,8 +1079,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     const p = new URLSearchParams(searchParams)
     p.delete('full')
     p.delete('tab')
-    setSearchParams(p, { replace: true })
-  }, [searchParams, setSearchParams])
+    setSearchParams(p, { replace: true, state: preservedTopologyState() })
+  }, [searchParams, setSearchParams, preservedTopologyState])
 
   // Close the peek and drop any expand flags. Outside /resources the drawer isn't
   // URL-backed, so a lingering ?full=1/tab would make the next peek reopen
@@ -958,9 +1093,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       const p = new URLSearchParams(searchParams)
       p.delete('full')
       p.delete('tab')
-      setSearchParams(p, { replace: true })
+      setSearchParams(p, { replace: true, state: preservedTopologyState() })
     }
-  }, [searchParams, setSearchParams])
+  }, [searchParams, setSearchParams, preservedTopologyState])
 
   // Theme toggle for keyboard shortcut
   const { toggleTheme } = useTheme()
@@ -1086,7 +1221,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Hide group header when viewing a single namespace with namespace grouping —
   // the namespace name is already shown in the breadcrumb/picker. Preserve headers
   // for app/label grouping so those group boundaries remain visible.
-  const hideGroupHeader = namespaces.length === 1 && effectiveGroupingMode === 'namespace'
+  const hideGroupHeader =
+    (namespaces.length === 1 ||
+      (topologyMode === 'resources' && archK8sScope !== null && archK8sScope.namespaces.length <= 1)) &&
+    effectiveGroupingMode === 'namespace'
 
   // Fetch available namespaces
   const { data: availableNamespaces, error: availableNamespacesError } = useNamespaces()
@@ -1109,7 +1247,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // switching splash, pushing the centered loading logo off-center and showing an
   // empty drawer over a not-yet-loaded view. Gating both on the SAME readiness so
   // a drawer only ever sits over a real content surface.
-  const contentReady = !isSwitching && !authMePending &&
+  const contentReady = !isSwitching && !authMePending && !identityRefusal &&
     !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connected' && !failedSwitch
 
   // The last context that was connected, so a screen about a cluster that
@@ -1134,7 +1272,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // publishes per-kind sync progress, render the app instead of the splash.
   // Resource views serve kinds as they become ready; everything else shows
   // the sync progress panel until 'connected'.
-  const shellDuringSync = !isSwitching && !authMePending &&
+  const shellDuringSync = !isSwitching && !authMePending && !identityRefusal &&
     !(authMe?.authEnabled && !authMe?.username) &&
     connection.state === 'connecting' && !!connection.syncStatus?.kinds?.length
   const viewsSyncGated = shellDuringSync && mainView !== 'resources'
@@ -1181,6 +1319,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const cnpgInvalidationPendingRef = useRef(false)
   const veleroInvalidationPendingRef = useRef(false)
   const kagentInvalidationPendingRef = useRef(false)
+  const gpusInvalidationPendingRef = useRef(false)
+  const gpusDiscoveryInvalidationPendingRef = useRef(false)
+  const mainViewRef = useRef(mainView)
+  mainViewRef.current = mainView
   // Traefik route facts scan every visible IngressRoute per request, so an open
   // drawer refreshes at most once per batch of this length.
   const traefikInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
@@ -1191,6 +1333,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     timer: number | null
   }>({ updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null })
   const timelineInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
+  const gitopsEventsInvalidationRef = useRef<{ namespaces: Set<string>; timer: number | null }>({
+    namespaces: new Set(),
+    timer: null,
+  })
+  const gitopsInsightsInvalidatorRef = useRef<GitOpsInsightsInvalidator | null>(null)
+  if (!gitopsInsightsInvalidatorRef.current) {
+    gitopsInsightsInvalidatorRef.current = createGitOpsInsightsInvalidator()
+  }
   const workloadSourceInvalidatorRef = useRef<WorkloadSourceInvalidator | null>(null)
   if (!workloadSourceInvalidatorRef.current) {
     workloadSourceInvalidatorRef.current = createWorkloadSourceInvalidator()
@@ -1214,8 +1364,40 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }, 5000)
     }
 
-    // Skip K8s Event kind — informational, not resource mutations
-    if (event.kind === 'Event') return
+    // Skip K8s Event kind for generic resource tiers — informational, not
+    // resource mutations. Mark any inactive cached gitops-insights queries in
+    // this namespace stale immediately (zero network cost until remount), and
+    // when a GitOps detail view is mounted schedule a 5s trailing non-cancelling
+    // refresh for matching active queries so Argo/Flux Activity events stay live.
+    if (event.kind === 'Event') {
+      if (event.namespace) {
+        gitopsInsightsInvalidatorRef.current?.markInactiveStale(
+          queryClient,
+          (q) => matchesGitOpsInsightEventNamespace(q.queryKey, event.namespace!),
+        )
+        if (mainViewRef.current === 'gitops') {
+          const hasMatchingActiveInsight = queryClient
+            .getQueryCache()
+            .findAll({ queryKey: ['gitops-insights'], type: 'active' })
+            .some((q) => matchesGitOpsInsightEventNamespace(q.queryKey, event.namespace!))
+          if (hasMatchingActiveInsight) {
+            const pending = gitopsEventsInvalidationRef.current
+            pending.namespaces.add(event.namespace)
+            if (pending.timer === null) {
+              pending.timer = window.setTimeout(() => {
+                const nsSet = new Set(gitopsEventsInvalidationRef.current.namespaces)
+                gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
+                gitopsInsightsInvalidatorRef.current?.invalidate(
+                  queryClient,
+                  (q) => matchesGitOpsInsightEventNamespace(q.queryKey, nsSet),
+                )
+              }, 5000)
+            }
+          }
+        }
+      }
+      return
+    }
 
     workloadSourceInvalidatorRef.current?.handleEvent(queryClient, event)
 
@@ -1226,6 +1408,18 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (event.group?.endsWith('.cnpg.io')) cnpgInvalidationPendingRef.current = true
     if (event.group === 'velero.io') veleroInvalidationPendingRef.current = true
     if (event.group === 'api.kagent.dev' || event.kind === 'Namespace') kagentInvalidationPendingRef.current = true
+    if (
+      mainViewRef.current === 'gpus' &&
+      (event.kind === 'Node' ||
+        (structural && (event.kind === 'Pod' || applicationWorkload || event.kind === 'Job' || event.kind === 'JobSet' || event.kind === 'RayCluster')) ||
+        event.group === 'kueue.x-k8s.io' ||
+        event.group === 'resource.k8s.io')
+    ) {
+      gpusInvalidationPendingRef.current = true
+    }
+    if (structural && (event.kind === 'Node' || event.group === 'resource.k8s.io')) {
+      gpusDiscoveryInvalidationPendingRef.current = true
+    }
 
     const fast = fastInvalidationRef.current
     fast.changedKinds.add(kind)
@@ -1278,7 +1472,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         // GitOps behavior unchanged from before — refreshes every batch when a
         // GitOps view is mounted (Phase 2 will make this relevance-aware).
         queryClient.invalidateQueries({ queryKey: ['gitops-tree'] })
-        queryClient.invalidateQueries({ queryKey: ['gitops-insights'] })
+        gitopsInsightsInvalidatorRef.current?.invalidate(queryClient)
         if (cnpgInvalidationPendingRef.current) {
           cnpgInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['cnpg', 'workspace'] })
@@ -1292,6 +1486,19 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           kagentInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['kagent', 'workspace'] })
           queryClient.invalidateQueries({ queryKey: ['substrate', getApiBase()], predicate: q => q.queryKey[3] === 'kagent-summary' })
+        }
+        if (gpusInvalidationPendingRef.current) {
+          gpusInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'workspace'] })
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'devices'] })
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'workloads'] })
+        }
+        if (gpusDiscoveryInvalidationPendingRef.current) {
+          gpusDiscoveryInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'sidebar'] })
+        }
+        if (fastInvalidationRef.current.structuralKinds.size > 0 && !topologyPausedRef.current) {
+          queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
         }
         fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)
@@ -1333,21 +1540,22 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (fastInvalidationRef.current.timer !== null) clearTimeout(fastInvalidationRef.current.timer)
     if (slowInvalidationRef.current.timer !== null) clearTimeout(slowInvalidationRef.current.timer)
     if (timelineInvalidationRef.current.timer !== null) clearTimeout(timelineInvalidationRef.current.timer)
+    if (gitopsEventsInvalidationRef.current.timer !== null) clearTimeout(gitopsEventsInvalidationRef.current.timer)
     if (traefikInvalidationRef.current.timer !== null) clearTimeout(traefikInvalidationRef.current.timer)
     traefikInvalidationRef.current = { timer: null }
     fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
     slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
     timelineInvalidationRef.current = { timer: null }
+    gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
+    gitopsInsightsInvalidatorRef.current?.reset()
     workloadSourceInvalidatorRef.current?.reset()
   }, [])
 
   // SSE connection for real-time updates — no namespace filter for small/medium clusters (frontend filters).
   // forceNamespaceFilter is only set for large clusters that require server-side filtering.
-  // Fleet mode uses 'resources' topology on the backend — filtering is client-side
-  const sseMode = topologyMode === 'fleet' ? 'resources' : topologyMode
   // The context this tab's views were last reset for.
   const shownContextRef = useRef<string | null>(null)
-  const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(namespaces, sseMode as 'resources' | 'traffic', {
+  const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource('resources', {
     onContextSwitchComplete: endSwitch,
     onContextSwitchProgress: updateProgress,
     onContextChanged: (context) => {
@@ -1361,9 +1569,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       if (fastInvalidationRef.current.timer !== null) clearTimeout(fastInvalidationRef.current.timer)
       if (slowInvalidationRef.current.timer !== null) clearTimeout(slowInvalidationRef.current.timer)
       if (timelineInvalidationRef.current.timer !== null) clearTimeout(timelineInvalidationRef.current.timer)
+      if (gitopsEventsInvalidationRef.current.timer !== null) clearTimeout(gitopsEventsInvalidationRef.current.timer)
       fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
       timelineInvalidationRef.current = { timer: null }
+      gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
+      gitopsInsightsInvalidatorRef.current?.reset()
       workloadSourceInvalidatorRef.current?.reset()
 
       // Close any open drawers/overlays — old cluster's resources don't exist on the new one
@@ -1389,7 +1600,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             pathname: location.pathname,
             search: investigationWorkspaceSearch(location.search),
           },
-          { replace: true, state: location.state },
+          { replace: true, state: stripArchK8sHistoryState(location.state) },
         )
       } else {
         const nextParams = new URLSearchParams()
@@ -1398,7 +1609,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         for (const [key, value] of workspaceContextSwitchSearch(location.pathname, new URLSearchParams(location.search))) nextParams.set(key, value)
         navigate(
           { pathname: location.pathname, search: nextParams.toString() },
-          { replace: true, state: location.state },
+          { replace: true, state: stripArchK8sHistoryState(location.state) },
         )
       }
 
@@ -1406,6 +1617,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       setDisplayedTopology(null)
       setTopologyPaused(false)
       pendingTopologyRef.current = null
+      archReturnSelectionByKeyRef.current.clear()
+      setRestoreArchSelection(null)
     },
     onConnectionStateChange: updateConnectionFromSSE,
     onDeferredReady: () => {
@@ -1414,12 +1627,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       // fetched graphs, which only the Topology screen gets streamed.
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       queryClient.invalidateQueries({ queryKey: ['topology'] })
+      queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
+      queryClient.invalidateQueries({ queryKey: ['gitops-insights'] })
     },
     onK8sEvent: handleK8sEvent,
-  }, forceNamespaceFilter, showPolicyEffect, mainView === 'topology')
+  }, forceNamespaceFilter, showPolicyEffect, mainView === 'topology' && topologyMode !== 'architecture')
 
   useContextSwitchOutcome(applyContextChange)
   useResetViewsOnContextChange(connection.state, connection.context, shownContextRef, applyContextChange)
+
+  const gitopsDetailNamespace = mainView === 'gitops' ? gitopsDetailNamespaceFromPath(location.pathname) : null
 
   // On large clusters (where the server requires namespace filtering), keep
   // SSE's server-side filter in lockstep with the user's namespace pick.
@@ -1429,17 +1646,29 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   useEffect(() => {
     const isLarge = forceNamespaceFilter !== undefined || topologyStatus?.requiresNamespaceFilter === true
     if (!isLarge) return
-    if (namespaces.length === 0) {
+    const scopedNamespaces =
+      topologyMode === 'resources' && archK8sScope ? archK8sScope.namespaces : []
+    const baseTargetNamespaces =
+      scopedNamespaces.length > 0
+        ? Array.from(new Set([...namespaces, ...scopedNamespaces]))
+        : namespaces
+    // GitOps detail views deliberately ignore the UI namespace filter; include
+    // the viewed root's namespace while SSE is narrowed so root events stay live.
+    const targetNamespaces =
+      baseTargetNamespaces.length > 0 && gitopsDetailNamespace
+        ? Array.from(new Set([...baseTargetNamespaces, gitopsDetailNamespace]))
+        : baseTargetNamespaces
+    if (targetNamespaces.length === 0) {
       setForceNamespaceFilter(prev => (prev === undefined ? prev : undefined))
       return
     }
     setForceNamespaceFilter(prev => {
       const cur = prev ? [...prev].sort() : []
-      const next = [...namespaces].sort()
+      const next = [...targetNamespaces].sort()
       if (cur.length === next.length && cur.every((ns, i) => ns === next[i])) return prev
-      return [...namespaces]
+      return [...targetNamespaces]
     })
-  }, [namespaces, forceNamespaceFilter, topologyStatus?.requiresNamespaceFilter])
+  }, [namespaces, forceNamespaceFilter, topologyStatus?.requiresNamespaceFilter, topologyMode, archK8sScope, gitopsDetailNamespace])
 
   // Apply live topology updates only when not paused. While paused, buffer the
   // latest snapshot so we can apply it instantly when the user resumes. Leaving
@@ -1448,7 +1677,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (!topologyPaused) {
       setDisplayedTopology(topology)
     } else if (topology) {
-      pendingTopologyRef.current = topology
+      setDisplayedTopology((prev) => {
+        if (prev === null) return topology
+        pendingTopologyRef.current = topology
+        return prev
+      })
     }
   }, [topology, topologyPaused])
 
@@ -1474,6 +1707,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // Starting discovery isn't broadcast, so a tab may see idle go straight to ready.
     if ((previousDiscoveryRef.current === 'idle' || previousDiscoveryRef.current === 'discovering') && crdDiscoveryStatus === 'ready') {
       queryClient.invalidateQueries({ queryKey: ['topology'] })
+      queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
     }
     previousDiscoveryRef.current = crdDiscoveryStatus
   }, [crdDiscoveryStatus, queryClient])
@@ -1546,11 +1780,19 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // Skip Internet node - it's not a real resource
     if (node.kind === 'Internet') return
 
+    // A run group box stands for folded runs, not for a resource: it opens the
+    // page of their definition, which lists every run.
+    if (node.kind === RUN_GROUP_KIND) {
+      const historyPath = runGroupHistoryPath(node.data)
+      if (historyPath) navigateToPath(historyPath)
+      return
+    }
+
+    setPickedPodGroupId(current => pickedPodGroupAfter(current, node, displayedTopology))
+    if (isVirtualPodGroup(node)) return
+
     const nodeGroup = apiVersionToGroup(node.data.apiVersion as string | undefined)
     const resourceKind = topologyNodeResourceKind(node)
-    // Radar's topology PodGroup is a virtual pod aggregate. A Kubernetes
-    // scheduling.k8s.io PodGroup carries apiVersion and is a real resource.
-    if (node.kind === 'PodGroup' && !nodeGroup) return
 
     const namespace = (node.data.namespace as string) || ''
     // GitOps CRs (Application/Kustomization/HelmRelease/etc.) have a dedicated
@@ -1559,7 +1801,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // everything else falls back to the drawer.
     const gitOpsPath = gitOpsRouteForKind(resourceKind, namespace, node.name, nodeGroup, true)
     if (gitOpsPath) {
-      navigate(gitOpsPath)
+      navigateToPath(gitOpsPath)
       return
     }
 
@@ -1569,7 +1811,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       name: node.name,
       group: nodeGroup,
     })
-  }, [navigate, navigateToResource])
+  }, [navigateToPath, navigateToResource, displayedTopology])
 
   // Serialize namespaces for stable dependency tracking
   const namespacesKey = namespaces.join(',')
@@ -1712,20 +1954,45 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     return () => clearTimeout(id)
   }, [location.key, navigationType])
 
-  // Update URL query params when state changes (path is handled by setMainView)
-  // Read from window.location.search (not React Router's searchParams) to preserve
-  // params set by child components via window.history.replaceState (e.g., kind from ResourcesView).
+  const prevUrlSyncSearchRef = useRef(location.search)
+
+  // Update URL query params when state changes (path is handled by setMainView).
+  // Under BrowserRouter, read window.location.search to preserve params set via
+  // window.history.replaceState (e.g., kind from ResourcesView). Under embedded
+  // hosts, MemoryRouter, or /gpus (which uses router search exclusively), read
+  // React Router's location.search so host URLs never wipe local params.
   useEffect(() => {
     // Don't write (and revert) the URL while state is still catching up to a
     // Pop — the read effect below owns syncing state from the popped URL. The
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
     if (skipUrlWriteAfterPopRef.current) return
-    const currentSearch = window.location.search
+    if (
+      mainView === 'topology' &&
+      pendingTopologyModeFromUrlRef.current !== null &&
+      pendingTopologyModeFromUrlRef.current !== topologyMode
+    ) {
+      return
+    }
+    // When a navigation (e.g. "Open all Issues" or a cross-namespace issue link)
+    // changed both pathname and ?namespaces= in the same commit, let the URL→state
+    // effect below adopt the destination's namespaces instead of overwriting the
+    // new URL with the previous view's stale namespaces state.
+    if (location.search !== prevUrlSyncSearchRef.current) {
+      const incomingNs = namespacesFromSearch(new URLSearchParams(location.search)).join(',')
+      if (incomingNs !== namespacesKey) return
+    }
+    const useRouterSearch =
+      navCustomization.embedded ||
+      mainView === 'gpus' ||
+      stripBasename(window.location.pathname) !== location.pathname
+    const currentSearch = useRouterSearch ? location.search : window.location.search
     const params = new URLSearchParams(currentSearch)
     writeViewParams(params, namespaces, mainView === 'topology' ? { mode: topologyMode, grouping: groupingMode } : null)
 
-    // Only update if params actually changed vs current URL
+    // Only update if params actually changed vs current URL.
+    // Preserve location.state while staying in Resources mode so URL param sync
+    // never clobbers an active Architecture → K8s drill-down history state.
     if (params.toString() !== new URLSearchParams(currentSearch).toString()) {
       debugNamespaceLog('app:url-write', {
         namespaces,
@@ -1733,7 +2000,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         nextSearch: params.toString(),
         mainView,
       })
-      setSearchParams(params, { replace: true })
+      const preserveState =
+        mainView === 'topology' && topologyMode === 'resources'
+          ? locationRef.current.state
+          : undefined
+      setSearchParams(params, { replace: true, state: preserveState })
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- reads window.location.search, not searchParams
   }, [namespacesKey, topologyMode, groupingMode, mainView, setSearchParams])
@@ -1744,6 +2015,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // server while the per-user pick was still narrowed — the picker would
   // show the server scope but lists/dashboard would stay on "all namespaces".
   useEffect(() => {
+    prevUrlSyncSearchRef.current = location.search
     const urlNamespaces = namespacesFromSearch(searchParams)
     debugNamespaceLog('app:url-sync', {
       search: searchParams.toString(),
@@ -1863,23 +2135,267 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (!params.has('release')) setSelectedHelmRelease(null)
   }, [namespacesKey])
 
+  // Clear Architecture K8s neighborhood scope in history state if the user
+  // explicitly changes the global namespace filter while viewing scoped K8s objects.
+  const prevNamespacesKeyForArchScopeRef = useRef(namespacesKey)
+  useEffect(() => {
+    if (prevNamespacesKeyForArchScopeRef.current !== namespacesKey) {
+      prevNamespacesKeyForArchScopeRef.current = namespacesKey
+      if (archK8sHistoryState.archK8sScope) {
+        navigate(
+          { pathname: location.pathname, search: location.search, hash: location.hash },
+          { replace: true, state: null },
+        )
+      }
+    }
+  }, [namespacesKey, archK8sHistoryState.archK8sScope, navigate, location.pathname, location.search, location.hash])
+
+  // Restore the previously selected Architecture component when Browser Back (or
+  // ← Back to Architecture) pops back to an Architecture history entry we came from.
+  const lastPoppedArchKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (mainView !== 'topology' || topologyMode !== 'architecture') {
+      lastPoppedArchKeyRef.current = null
+      return
+    }
+    if (lastPoppedArchKeyRef.current === location.key) return
+    const savedNodeId = archReturnSelectionByKeyRef.current.get(location.key)
+    if (savedNodeId) {
+      lastPoppedArchKeyRef.current = location.key
+      archRestoreNonceRef.current += 1
+      setRestoreArchSelection({ nodeId: savedNodeId, nonce: archRestoreNonceRef.current })
+    }
+  }, [mainView, topologyMode, location.key])
+
+  // Waiter for the destination graph's first laid-out frame inside View Transitions
+  // (bounded strictly to 220ms so empty/slow scopes never stall the animation).
+  const topologyModeRef = useRef(topologyMode)
+  topologyModeRef.current = topologyMode
+  const graphVisualReadyWaiterRef = useRef<{
+    expectedMode: 'resources' | 'architecture'
+    resolve: () => void
+  } | null>(null)
+
+  const handleGraphVisualReady = useCallback(() => {
+    const waiter = graphVisualReadyWaiterRef.current
+    if (!waiter || topologyModeRef.current !== waiter.expectedMode) return
+    waiter.resolve()
+  }, [])
+
+  const waitForGraphVisualReady = useCallback(
+    (expectedMode: 'resources' | 'architecture', maxWaitMs = 220): Promise<void> => {
+      // Supersede any previous in-flight waiter cleanly so rapid clicks never leak.
+      graphVisualReadyWaiterRef.current?.resolve()
+      return new Promise<void>((resolve) => {
+        let settled = false
+        const done = () => {
+          if (settled) return
+          settled = true
+          if (graphVisualReadyWaiterRef.current?.resolve === done) {
+            graphVisualReadyWaiterRef.current = null
+          }
+          clearTimeout(timer)
+          resolve()
+        }
+        const timer = setTimeout(done, maxWaitMs)
+        graphVisualReadyWaiterRef.current = { expectedMode, resolve: done }
+      })
+    },
+    [],
+  )
+
+  useEffect(() => () => {
+    graphVisualReadyWaiterRef.current?.resolve()
+  }, [])
+
+  const handleInspectArchK8sScope = useCallback(
+    (scope: ArchK8sScope) => {
+      const selMap = archReturnSelectionByKeyRef.current
+      if (!selMap.has(location.key) && selMap.size >= 20) {
+        const oldestKey = selMap.keys().next().value
+        if (oldestKey !== undefined) selMap.delete(oldestKey)
+      }
+      selMap.set(location.key, scope.returnContext.selectedNodeId)
+
+      const scopedWithCluster: ArchK8sScope =
+        scope.clusterKey || !activeClusterKey
+          ? scope
+          : { ...scope, clusterKey: activeClusterKey }
+
+      const params = new URLSearchParams(buildScopedResourcesSearch(location.search))
+      writeViewParams(params, namespaces, { mode: 'resources', grouping: groupingMode })
+      const nextSearch = params.toString()
+      const nextUrl = {
+        pathname: location.pathname,
+        search: nextSearch ? `?${nextSearch}` : '',
+        hash: location.hash,
+      }
+      runArchZoomTransition('zoom-in', scopedWithCluster.returnContext.zoomOrigin, async () => {
+        const readyPromise = waitForGraphVisualReady('resources', 180)
+        flushSync(() => {
+          setSelectedResource(null)
+          setTopologyFocus(null)
+          setTopologyMode('resources')
+          navigate(nextUrl, {
+            replace: false,
+            state: { archK8sScope: scopedWithCluster, fromArchitecture: true },
+          })
+        })
+        await readyPromise
+      })
+    },
+    [location.key, location.pathname, location.search, location.hash, activeClusterKey, namespaces, groupingMode, navigate, waitForGraphVisualReady],
+  )
+
+  const handleBackToArchitecture = useCallback(() => {
+    const zoomOrigin = archK8sScope?.returnContext.zoomOrigin
+    if (archK8sHistoryState.fromArchitecture) {
+      runArchZoomTransition('zoom-out', zoomOrigin, async () => {
+        const readyPromise = waitForGraphVisualReady('architecture', 90)
+        navigate(-1)
+        await readyPromise
+      })
+      return
+    }
+    const rc = archK8sScope?.returnContext
+    const nextSearch = buildArchitectureReturnSearch(location.search, rc)
+    runArchZoomTransition('zoom-out', zoomOrigin, async () => {
+      const readyPromise = waitForGraphVisualReady('architecture', 90)
+      flushSync(() => {
+        if (rc?.selectedNodeId) {
+          archRestoreNonceRef.current += 1
+          setRestoreArchSelection({ nodeId: rc.selectedNodeId, nonce: archRestoreNonceRef.current })
+        }
+        setTopologyMode('architecture')
+        navigate(
+          {
+            pathname: location.pathname,
+            search: nextSearch ? `?${nextSearch}` : '',
+            hash: location.hash,
+          },
+          { replace: false, state: null },
+        )
+      })
+      await readyPromise
+    })
+  }, [archK8sHistoryState.fromArchitecture, archK8sScope, location.pathname, location.search, location.hash, navigate, waitForGraphVisualReady])
+
+  const handleClearArchK8sScope = useCallback(() => {
+    startViewTransitionSafe(() => {
+      flushSync(() => {
+        navigate(
+          { pathname: location.pathname, search: location.search, hash: location.hash },
+          { replace: false, state: null },
+        )
+      })
+    })
+  }, [location.pathname, location.search, location.hash, navigate])
+
+  const handleRestoreArchSelectionConsumed = useCallback((nonce: number) => {
+    setRestoreArchSelection((prev) => (prev && prev.nonce === nonce ? null : prev))
+  }, [])
+
+  // Scope topology to an Architecture component/domain K8s neighborhood when active.
+  // During initial SSE handover, prefer React Query's cached `/api/topology` (populated
+  // by ArchK8sAnatomy) only while waiting for the first live snapshot matching this
+  // scope entry. As soon as either a live snapshot contains a matching seed OR a fresh
+  // live snapshot arrives after entering the scope, switch permanently to the live
+  // stream so a workload deleted before or during drill-down is never resurrected.
+  const scopeHandoverRef = useRef<{
+    key: string
+    initialDisplayed: Topology | null
+    complete: boolean
+  } | null>(null)
+  const scopedTopology = useMemo((): Topology | null => {
+    if (!archK8sScope) {
+      scopeHandoverRef.current = null
+      return displayedTopology
+    }
+    const scopeInstanceKey = `${location.key}|${archK8sScope.kind}:${archK8sScope.label}`
+    const liveHasSeed =
+      displayedTopology !== null &&
+      seedNodeIds(displayedTopology, archK8sScope.seeds).length > 0
+    if (!scopeHandoverRef.current || scopeHandoverRef.current.key !== scopeInstanceKey) {
+      scopeHandoverRef.current = {
+        key: scopeInstanceKey,
+        initialDisplayed: displayedTopology,
+        complete: liveHasSeed,
+      }
+    } else if (
+      !scopeHandoverRef.current.complete &&
+      (liveHasSeed ||
+        (displayedTopology !== null && displayedTopology !== scopeHandoverRef.current.initialDisplayed))
+    ) {
+      scopeHandoverRef.current.complete = true
+    }
+    const handoverComplete = scopeHandoverRef.current.complete
+    const cachedTopology = handoverComplete
+      ? null
+      : (queryClient.getQueryData<Topology>([
+          'topology',
+          getApiBase(),
+          archK8sScope.namespaces,
+          'resources',
+          false,
+        ]) ?? null)
+    const sourceTopology =
+      liveHasSeed || handoverComplete
+        ? displayedTopology
+        : (cachedTopology ?? displayedTopology)
+    if (!sourceTopology) return null
+    return scopeTopologyToArchK8sScope(sourceTopology, archK8sScope)
+  }, [displayedTopology, archK8sScope, location.key, queryClient])
+
+  // The graph node id of the currently open resource, used to highlight it on
+  // the canvas. Looked up from the topology (not reconstructed) because node
+  // ids are `<lowercaseKind>/<ns>/<name>` with special prefixes for CRD
+  // collisions - rebuilding the string can't match those reliably.
+  const selectedNodeId = useMemo(() => {
+    if (!selectedResource) return undefined
+    const match = findSelectedTopologyNode(displayedTopology, selectedResource)
+    return match?.id
+  }, [selectedResource, displayedTopology])
+
+  // What the user opened, or jumped to from search, is never folded into a
+  // run group box.
+  const focusedNodeId = topologyFocus?.id
+  const unfoldedNodeIds = useMemo(() => {
+    const keep = new Set<string>()
+    if (selectedNodeId) keep.add(selectedNodeId)
+    if (focusedNodeId) keep.add(focusedNodeId)
+    if (pickedPodGroupId) keep.add(pickedPodGroupId)
+    return keep
+  }, [selectedNodeId, focusedNodeId, pickedPodGroupId])
+
+  // Fleet mode overrides visible kinds to show only CAPI resources + Node
+  const effectiveKinds = topologyMode === 'fleet' ? FLEET_MODE_KINDS : visibleKinds
+
+  // Long run series fold before the kind filter and the layout, which never
+  // finishes on thousands of runs. An Architecture neighborhood already shows
+  // representative runs only.
+  const foldedTopology = useMemo((): Topology | null => {
+    if (!scopedTopology || archK8sScope) return scopedTopology
+    return foldBatchRuns(scopedTopology, { keep: unfoldedNodeIds, shownKinds: effectiveKinds })
+  }, [scopedTopology, archK8sScope, unfoldedNodeIds, effectiveKinds])
+
+  // Filter by namespace (client-side, skipped when already tightly scoped by an Architecture
+  // K8s neighborhood) and by visible kinds
+  const isNodeInTopologyView = useMemo(() => {
+    const nsSet = !archK8sScope && namespaces.length > 0 ? new Set(namespaces) : null
+    return (node: TopologyNode): boolean =>
+      (topologyMode === 'fleet' ? effectiveKinds.has(node.kind) : passesKindFilter(node, effectiveKinds, !replicaSetsChosen)) && isInNamespaceScope(node, nsSet)
+  }, [archK8sScope, namespaces, topologyMode, effectiveKinds, replicaSetsChosen])
+
   // Filter topology based on visible kinds (uses displayedTopology which respects pause)
   const filteredTopology = useMemo((): Topology | null => {
-    if (!displayedTopology) return null
+    if (!foldedTopology) return null
 
-    // Fleet mode overrides visible kinds to show only CAPI resources + Node
-    const effectiveKinds = topologyMode === 'fleet' ? FLEET_MODE_KINDS : visibleKinds
-
-    // Filter by namespace (client-side) and by visible kinds
-    const nsSet = namespaces.length > 0 ? new Set(namespaces) : null
-    const filteredNodes = displayedTopology.nodes.filter(node =>
-      (topologyMode === 'fleet' ? effectiveKinds.has(node.kind) : passesKindFilter(node, effectiveKinds, !replicaSetsChosen)) && isInNamespaceScope(node, nsSet)
-    )
+    const filteredNodes = foldedTopology.nodes.filter(isNodeInTopologyView)
     const filteredNodeIds = new Set(filteredNodes.map(n => n.id))
 
     // Keep edges where both source and target are visible
     // Also respect skipIfKindVisible - hide shortcut edges when intermediate kind is shown
-    const filteredEdges = displayedTopology.edges.filter(edge => {
+    const filteredEdges = foldedTopology.edges.filter(edge => {
       // Both endpoints must be visible
       if (!filteredNodeIds.has(edge.source) || !filteredNodeIds.has(edge.target)) {
         return false
@@ -1892,21 +2408,29 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     })
 
     return {
-      ...displayedTopology,
+      ...foldedTopology,
       nodes: filteredNodes,
       edges: filteredEdges,
     }
-  }, [displayedTopology, visibleKinds, namespaces, topologyMode, replicaSetsChosen])
+  }, [foldedTopology, isNodeInTopologyView, effectiveKinds])
 
-  // Namespace-scoped but NOT kind-filtered: the sidebar derives its kind list
-  // and visible/hidden footer counts from this prop, so handing it the
-  // kind-filtered graph nodes would drop every hidden kind from the list and
-  // "hidden" would always read zero. Reads displayedTopology so the counts
+  // Search also lists the runs folded into a box. Picking one opens it, which
+  // draws it.
+  const topologySearchNodes = useMemo(() => {
+    if (!scopedTopology || foldedTopology === scopedTopology) return filteredTopology?.nodes ?? []
+    return scopedTopology.nodes.filter(isNodeInTopologyView)
+  }, [scopedTopology, foldedTopology, filteredTopology, isNodeInTopologyView])
+
+  // Namespace-scoped (or Architecture-neighborhood-scoped) but NOT kind-filtered:
+  // the sidebar derives its kind list and visible/hidden footer counts from this prop,
+  // so handing it the kind-filtered graph nodes would drop every hidden kind from the
+  // list and "hidden" would always read zero. Reads displayedTopology so the counts
   // freeze with the graph while paused.
   const filterSidebarNodes = useMemo(() => {
-    if (!displayedTopology) return []
-    return scopeNodesToNamespaces(displayedTopology.nodes, namespaces)
-  }, [displayedTopology, namespaces])
+    if (!scopedTopology) return []
+    if (archK8sScope) return scopedTopology.nodes
+    return scopeNodesToNamespaces(scopedTopology.nodes, namespaces)
+  }, [scopedTopology, archK8sScope, namespaces])
 
   // ReplicaSets are on screen when the kind is on, or by default when some
   // are standalone. The sidebar's toggle shows that: it reads "on" when every
@@ -1947,16 +2471,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }),
     }
   }, [filteredTopology, auditSeverityMap])
-
-  // The graph node id of the currently open resource, used to highlight it on
-  // the canvas. Looked up from the topology (not reconstructed) because node
-  // ids are `<lowercaseKind>/<ns>/<name>` with special prefixes for CRD
-  // collisions — rebuilding the string can't match those reliably.
-  const selectedNodeId = useMemo(() => {
-    if (!selectedResource) return undefined
-    const match = findSelectedTopologyNode(displayedTopology, selectedResource)
-    return match?.id
-  }, [selectedResource, displayedTopology])
 
   // Filter handlers
   const handleToggleKind = useCallback((kind: NodeKind) => {
@@ -2006,18 +2520,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     <TimelineNavigationProvider value={timelineEventLinks}>
     <PortForwardProvider>
     <DrawerHostProvider value={drawerHost}>
-    {/* Preserve the ~800px content floor: the rail is a fixed-width sibling, so
-        the outer minimum must include it (176px pinned / 56px collapsed) or the
-        content column (min-w-0, shrinkable) would fall below the old desktop
-        floor at small windows. Embedded mode has no rail → plain 800.
-        Phones get a 360px floor instead (the narrowest current phones): the
-        content column clips horizontally, so the 800px floor hid the right half
-        of every view with no way to scroll to it. Views without a phone layout
-        scroll sideways at desktop width instead (see PHONE_READY_VIEWS). */}
+    {/* Keep the desktop content floor for views that depend on it. Full-screen
+        resource details and embedded investigations use the available width.
+        On phones, views without a phone layout can scroll inside the shell. */}
     <div
-      className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
-      style={{ minWidth: investigationFillsHost || (isMobile && mainView === 'issues')
-        ? 0 // Embedded investigations fill the host; mobile issue rows adapt beside the rail.
+      className={`app-canvas relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
+      style={{ minWidth: investigationFillsHost || mainView === 'workload' || expandedView || (navCustomization.embedded && mainView === 'gpus') || (isMobile && (mainView === 'issues' || mainView === 'gpus'))
+        ? 0 // Full-screen details, embedded investigations/GPUs, and mobile issue/GPU views fill available width.
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}
     >
       {showNavRail && (
@@ -2026,6 +2535,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           onNavigate={handlePrimaryNavigate}
           pinned={navRailEffectivePinned}
           onTogglePinned={toggleNavRailPinned}
+          showGPUs={showGPUsInNav}
           showPinToggle={!railForcedSlim}
           onOpenSettings={() => openSettings()}
           accountSlot={<UserMenu variant="rail" pinned={navRailEffectivePinned} />}
@@ -2046,7 +2556,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           The AI panel docks BELOW the navbar and pushes only the content region, so the
           navbar is never squeezed by it — these thresholds react to real window width. */}
       {!embedded && (
-      <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base/90 backdrop-blur-sm border-b border-theme-border/50">
+      <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base border-b border-theme-border/50">
         {/* The reserved width keeps search steady as cluster and namespace names change. */}
         <div className="flex w-[492px] min-w-0 items-center gap-4">
           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -2059,7 +2569,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 variant="segment"
                 disabled={namespaceFilter.disabled}
                 disabledTooltip={namespaceFilter.tooltip}
-                onApply={mainView === 'issues' ? clearLinkedIssue : undefined}
+                onApply={
+                  mainView === 'issues'
+                    ? clearLinkedIssue
+                    : mainView === 'gpus'
+                      ? () => clearLocalGPUWorkloadsScope()
+                      : undefined
+                }
               />
             </ScopePill>
             {/* Connection status: a fixed-size dot (state in the tooltip), an
@@ -2129,12 +2645,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onSwitchContext={commandSwitch.requestSwitch}
             onSetNamespaces={(ns) => {
               if (mainView === 'issues') clearLinkedIssue()
+              if (mainView === 'gpus') clearLocalGPUWorkloadsScope(ns)
               setNamespaces(ns)
               setActiveNamespace.mutate({ namespaces: ns })
             }}
             onToggleTheme={toggleTheme}
             onShowDiagnostics={() => setShowDiagnostics(true)}
             onShowWhatsNew={whatsNewStatus.available ? openWhatsNew : undefined}
+            showGPUs={showGPUsInNav}
             onOpenCommunity={() => openExternal(COMMUNITY_SLACK_URL)}
             onOpenResource={(hit) => navigateToResourceList(searchHitToSelectedResource(hit))}
           />
@@ -2204,8 +2722,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         <AuthBarrier authMode="oidc" />
       )}
 
+      {identityRefusal && <IdentityRefusalView message={identityRefusal} />}
+
       {/* Connection error view - show when disconnected */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'disconnected' && !failedSwitch && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'disconnected' && !failedSwitch && (
         <DisconnectedView
           connection={connection}
           onRetry={retryConnection}
@@ -2215,14 +2735,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       )}
 
       {/* A refused switch preserves whatever connection state the source was in. */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state !== 'connecting' && failedSwitch && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state !== 'connecting' && failedSwitch && (
         <FailedSwitchView currentContext={connection.context} />
       )}
 
       {/* Connecting view — shown during initial connection or retry.
           Icon is pane-anchored so its screen position matches the
           host hub splash across cross-document transitions. */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connecting' && !shellDuringSync && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connecting' && !shellDuringSync && (
         <PaneLoader
           label="Connecting to cluster"
           className="flex-1 min-h-0 bg-theme-base"
@@ -2285,12 +2805,23 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {dismissed && <p className="m-auto text-sm text-theme-text-secondary">{contextSwitch?.phase === 'stopping' ? 'Stopping the switch…' : 'The switch is still running. Resources will appear when the cluster is ready.'}</p>}
       {contentReady && <NoClusterAccessBanner />}
+      {contentReady && <ImpersonationNoticeBanner />}
       {contentReady && connection.apiUnreachableSince && <APIUnreachableBanner since={connection.apiUnreachableSince} />}
       {/* Main content - only show when connected and authenticated */}
       {/* inert while a fullscreen detail overlay covers the views — keeps the
           retained background list out of the focus order + a11y tree (the visual
           cover already blocks pointer events). */}
-      {(contentReady || shellDuringSync) && <div className={phoneScroll ? 'flex-1 flex overflow-x-auto overflow-y-hidden' : 'flex-1 flex overflow-hidden'} inert={expandedView}>
+      {(contentReady || shellDuringSync) && <div
+        className={phoneScroll ? 'flex-1 flex overflow-x-auto overflow-y-hidden' : 'flex-1 flex overflow-hidden'}
+        inert={expandedView}
+        onPointerDownCapture={(e) => {
+          if (resourceDetailDrawerPromise || mainView !== 'resources') return
+          if (e.pointerType === 'touch' || e.button !== 0) return
+          if (!(e.target instanceof Element)) return
+          if (!e.target.closest('tbody tr') || e.target.closest('button, a, input, [role="checkbox"]')) return
+          void loadResourceDetailDrawer().catch(() => {})
+        }}
+      >
         {/* A view without a phone layout keeps its desktop width on a phone and
             scrolls sideways; `contents` leaves every other layout untouched. */}
         <div className={phoneScroll ? 'flex flex-1 min-h-0 min-w-[800px]' : 'contents'}>
@@ -2301,6 +2832,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           resetKey={location.pathname + location.search}
           usageLabel={upgradeReadinessRoute ? 'Upgrade' : CRASH_LABELS[mainView]}
         >
+        <Suspense fallback={<PaneLoader className="flex-1 min-h-0 bg-theme-base" />}>
         {/* Initial sync in progress: views that need the full cluster dataset
             show per-kind progress instead; resource views work as kinds sync. */}
         {viewsSyncGated && connection.syncStatus && (
@@ -2371,8 +2903,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {/* Topology view */}
         {!viewsSyncGated && mainView === 'topology' && (
           <>
-            {topologyStatus?.requiresNamespaceFilter && namespaces.length === 0 ? (
-              /* Large cluster: prompt user to select a namespace */
+            {topologyStatus?.requiresNamespaceFilter &&
+            namespaces.length === 0 &&
+            topologyMode !== 'architecture' &&
+            !(topologyMode === 'resources' && archK8sScope && archK8sScope.namespaces.length > 0) ? (
+              /* Large cluster: prompt user to select a namespace or open Architecture */
               <div className="flex-1 flex items-center justify-center">
                 <div className="max-w-md w-full mx-4 text-center">
                   <div className="bg-theme-surface border border-theme-border rounded-xl shadow-lg p-6">
@@ -2383,9 +2918,19 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                       Large Cluster Detected
                     </h2>
                     <p className="text-sm text-theme-text-secondary mb-5">
-                      This cluster has too many resources to render the full topology.
-                      Select a namespace to explore.
+                      {archFeature.support !== 'unsupported'
+                        ? 'This cluster has too many resources to render the full raw topology. Open Architecture for an auto-grouped overview, or pick a namespace.'
+                        : 'This cluster has too many resources to render the full topology. Select a namespace to explore.'}
                     </p>
+                    {archFeature.support !== 'unsupported' && (
+                      <button
+                        type="button"
+                        onClick={() => setTopologyMode('architecture')}
+                        className="btn-brand w-full py-2 px-4 text-sm font-medium mb-4"
+                      >
+                        Open Architecture →
+                      </button>
+                    )}
                     <div className="relative">
                       <LargeClusterNamespacePicker
                         namespaces={availableNamespaces}
@@ -2402,92 +2947,68 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 </div>
               </div>
             ) : (
-              // On a phone, its own positioned box so the filter overlay below
-              // anchors to the topology area, not the whole content column.
-              <div className={isMobile ? 'relative flex flex-1 min-w-0 min-h-0' : 'contents'}>
-                {/* Filter sidebar. On phones, expanded it overlays the graph
-                    instead of squeezing it. */}
-                <div className={isMobile && !filterSidebarCollapsed ? 'absolute inset-y-0 left-0 z-20 flex shadow-theme-lg' : 'contents'}>
-                <TopologyFilterSidebar
-                  nodes={filterSidebarNodes}
-                  visibleKinds={sidebarKinds}
-                  onToggleKind={handleToggleKind}
-                  onShowAll={handleShowAllKinds}
-                  onHideAll={handleHideAllKinds}
-                  collapsed={filterSidebarCollapsed}
-                  onToggleCollapse={() => setFilterSidebarCollapsed(prev => !prev)}
-                  hiddenKinds={displayedTopology?.hiddenKinds}
-                  onEnableHiddenKind={(kind) => {
-                    setVisibleKinds(prev => new Set(prev).add(kind as NodeKind))
-                    console.log(`[topology] User requested to show hidden kind: ${kind}`)
-                  }}
-                />
-                </div>
-
-                <div ref={setTopologyPane} className="flex-1 relative">
-                  <TopologyGraph
-                    topology={topologyWithAudit}
-                    viewMode={topologyMode}
-                    groupingMode={effectiveGroupingMode}
-                    hideGroupHeader={hideGroupHeader}
-                    onNodeClick={handleNodeClick}
-                    selectedNodeId={selectedNodeId}
-                    onDownloadBlob={desktopBlobDownload}
-                    paused={topologyPaused}
-                    onTogglePause={handleTogglePause}
-                    onMaximizeNamespace={(ns) => setActiveNamespace.mutate({ namespaces: [ns] })}
-                    namespacesKey={namespaces.join(',')}
-                    focusNodeId={topologyFocus?.id}
-                    focusNonce={topologyFocus?.nonce}
-                  >
-                    {/* Overlay row: left column (namespace breadcrumb over search)
-                        + controls. items-start pins the controls to the top even
-                        when the breadcrumb grows the left column; w-full so
-                        justify-between spans the canvas. Phones: the controls
-                        wrap below the search instead of running off the canvas. */}
-                    <div className="flex w-full items-start justify-between gap-2 phone:flex-wrap">
-                      <div className="flex flex-col items-start gap-2">
-                        {namespaces.length === 1 && (
-                          <TopologyBreadcrumb
-                            namespace={namespaces[0]}
-                            onClear={() => setActiveNamespace.mutate({ namespaces: [] })}
-                          />
-                        )}
-                        <TopologySearch
-                          nodes={filteredTopology?.nodes ?? []}
-                          allNodes={displayedTopology?.nodes}
-                          viewModeLabel={topologyMode === 'fleet' ? 'Fleet' : topologyMode === 'traffic' ? 'Network Flow' : 'Resources'}
-                          onNodeSelect={handleNodeClick}
-                          onZoomToNode={(id) => setTopologyFocus((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }))}
-                          overlayContainer={topologyPane}
-                        />
-                      </div>
-                      <TopologyControls
-                        viewMode={topologyMode}
-                        onViewModeChange={(mode) => {
-                          setTopologyMode(mode)
-                          // Fleet mode: namespace grouping for structure, but expanded (not collapsed chips)
-                          if (mode === 'fleet') setGroupingMode('namespace')
-                        }}
-                        groupingMode={groupingMode}
-                        onGroupingModeChange={setGroupingMode}
-                        showNoGrouping={hasNamespaceFilter}
-                        showPolicyEffect={showPolicyEffect}
-                        onShowPolicyEffectChange={setShowPolicyEffect}
-                        showFleetMode={displayedTopology?.nodes?.some(n => FLEET_MODE_KINDS.has(n.kind as NodeKind)) ?? false}
-                        onNavigateToTraffic={trafficDisabled ? undefined : () => setMainView('traffic')}
-                        leadingSlot={
-                          <FreshnessControl
-                            mode="auto"
-                            paused={topologyPaused}
-                            connectionState={connection.state}
-                          />
-                        }
-                      />
-                    </div>
-                  </TopologyGraph>
-                </div>
-              </div>
+              <TopologyCanvas
+                isMobile={isMobile}
+                filterSidebarCollapsed={filterSidebarCollapsed}
+                onToggleFilterSidebar={() => setFilterSidebarCollapsed(prev => !prev)}
+                filterSidebarNodes={filterSidebarNodes}
+                sidebarKinds={sidebarKinds}
+                onToggleKind={handleToggleKind}
+                onShowAllKinds={handleShowAllKinds}
+                onHideAllKinds={handleHideAllKinds}
+                hiddenKinds={displayedTopology?.hiddenKinds}
+                onEnableHiddenKind={(kind) => {
+                  setVisibleKinds(prev => new Set(prev).add(kind as NodeKind))
+                  console.log(`[topology] User requested to show hidden kind: ${kind}`)
+                }}
+                topologyWithAudit={topologyWithAudit}
+                filteredTopology={filteredTopology}
+                searchNodes={topologySearchNodes}
+                displayedTopology={displayedTopology}
+                scopedTopology={scopedTopology}
+                archK8sScope={archK8sScope}
+                onInspectK8sScope={handleInspectArchK8sScope}
+                onBackToArchitecture={handleBackToArchitecture}
+                onClearArchK8sScope={handleClearArchK8sScope}
+                onGraphVisualReady={handleGraphVisualReady}
+                restoreArchSelection={restoreArchSelection}
+                onRestoreArchSelectionConsumed={handleRestoreArchSelectionConsumed}
+                topologyMode={topologyMode}
+                onTopologyModeChange={(mode) => {
+                  const update = () => {
+                    setTopologyMode(mode)
+                    // Fleet mode: namespace grouping for structure, but expanded (not collapsed chips)
+                    if (mode === 'fleet') setGroupingMode('namespace')
+                  }
+                  if (mode === 'architecture' || topologyMode === 'architecture') {
+                    startViewTransitionSafe(() => flushSync(update))
+                  } else {
+                    update()
+                  }
+                }}
+                groupingMode={groupingMode}
+                effectiveGroupingMode={effectiveGroupingMode}
+                onGroupingModeChange={setGroupingMode}
+                hideGroupHeader={hideGroupHeader}
+                hasNamespaceFilter={hasNamespaceFilter}
+                showPolicyEffect={showPolicyEffect}
+                onShowPolicyEffectChange={setShowPolicyEffect}
+                showFleetMode={displayedTopology?.nodes?.some(n => FLEET_MODE_KINDS.has(n.kind as NodeKind)) ?? false}
+                onNavigateToTraffic={trafficDisabled ? undefined : () => setMainView('traffic')}
+                onNodeClick={handleNodeClick}
+                selectedNodeId={selectedNodeId}
+                onDownloadBlob={desktopBlobDownload}
+                topologyPaused={topologyPaused}
+                onTogglePause={handleTogglePause}
+                namespaces={namespaces}
+                onSelectNamespace={(ns) => setActiveNamespace.mutate({ namespaces: [ns] })}
+                onClearNamespace={() => setActiveNamespace.mutate({ namespaces: [] })}
+                topologyFocus={topologyFocus}
+                setTopologyFocus={setTopologyFocus}
+                connectionState={connection.state}
+                clusterKey={activeClusterKey}
+                showArchitectureMode={archFeature.support !== 'unsupported'}
+              />
             )}
           </>
         )}
@@ -2515,7 +3036,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           <TimelineView
             namespaces={namespaces}
             onResourceClick={(resource) => {
-              navigate(relatedResourcePath(resource))
+              navigateToPath(relatedResourcePath(resource))
             }}
             initialViewMode={(searchParams.get('view') as 'list' | 'swimlane') || undefined}
             initialFilter={(searchParams.get('filter') as 'all' | 'changes' | 'k8s_events' | 'warnings' | 'unhealthy') || undefined}
@@ -2643,7 +3164,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {!viewsSyncGated && mainView === 'workload' && (
           <WorkloadViewRoute
             onNavigateToResource={(resource) => {
-              navigate(relatedResourcePath(resource))
+              navigateToPath(relatedResourcePath(resource))
             }}
           />
         )}
@@ -2651,6 +3172,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {/* Compare two resources of the same kind side-by-side */}
         {!viewsSyncGated && mainView === 'compare' && <CompareViewRoute />}
 
+        </Suspense>
         </ErrorBoundary>
         </div>
       </div>}
@@ -2660,6 +3182,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           Gated on contentReady so it never renders over the connecting/switching
           splash (which would push the centered logo off-center). */}
       {(contentReady || shellDuringSync) && resourceDrawer.shouldRender && drawerResource && (
+        <LazyOverlay
+          resetKey={`${drawerResource.kind}/${drawerResource.namespace}/${drawerResource.name}`}
+          usageLabel="ResourceDrawer"
+          active={!!routeSelectedResource}
+          onDismiss={closeDrawer}
+          fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="absolute inset-0 z-40 bg-theme-base" /> : null}
+        >
         <ResourceDetailDrawer
           resource={drawerResource}
           initialTab={drawerInitialTab}
@@ -2677,7 +3206,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             if (detailPath) {
               navigate(
                 detailPath,
-                { state: { returnLabel: currentPageLabel(), returnCtx: connection.context } },
+                // Collapse returns only to a drawer the URL can reopen: a list's
+                // ?resource or a workspace's ?drawer, not a Topology or GitOps peek.
+                { state: mainView === 'resources' || searchParams.has('drawer')
+                  ? fromDrawerState(location.pathname + location.search, connection.context || undefined, location.state)
+                  : { returnLabel: currentPageLabel(), returnCtx: connection.context } },
               )
               return
             }
@@ -2689,7 +3222,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             const p = new URLSearchParams(searchParams)
             p.set('full', '1')
             if (opts?.yaml) p.set('tab', 'yaml')
-            setSearchParams(p)
+            setSearchParams(p, { state: preservedTopologyState({ clearFromArchitecture: true }) })
           }}
           // On mobile there's no drawer to collapse back to, so the collapse/back
           // control closes the resource (returns to the list) instead.
@@ -2709,21 +3242,25 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             navigate({ pathname: `/resources/${pluralKind}`, search: p.toString() })
           }}
         />
+        </LazyOverlay>
       )}
 
       {/* Helm release drawer — same contentReady gate as the resource drawer. */}
-      {contentReady && helmDrawer.shouldRender && drawerHelmRelease && (
+      {contentReady && helmDrawer.shouldRender && drawerHelmRelease && (() => {
+        const closeHelmDrawer = () => {
+          setSelectedHelmRelease(null)
+          const params = new URLSearchParams(searchParams)
+          params.delete('release')
+          params.delete('releaseStorage')
+          setSearchParams(params, { replace: true })
+        }
+        return (
+        <LazyOverlay resetKey={`${drawerHelmRelease.namespace}/${drawerHelmRelease.name}`} usageLabel="HelmDrawer" active={!!(mainView === 'helm' && selectedHelmRelease)} onDismiss={closeHelmDrawer}>
         <HelmReleaseDrawer
           release={drawerHelmRelease}
           isOpen={helmDrawer.isOpen}
           rightInset={contentGutter}
-          onClose={() => {
-            setSelectedHelmRelease(null)
-            const params = new URLSearchParams(window.location.search)
-            params.delete('release')
-            params.delete('releaseStorage')
-            setSearchParams(params, { replace: true })
-          }}
+          onClose={closeHelmDrawer}
           onNavigateToResource={(resource) => {
             setSelectedHelmRelease(null)
             const newParams = new URLSearchParams()
@@ -2734,13 +3271,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             setSelectedResource(resource)
           }}
         />
-      )}
+        </LazyOverlay>
+        )
+      })()}
 
       {/* AI investigation panel — an absolute slot in this column (the body frame),
           below the header and right of the nav rail, sharing the frame with the
           drawers above. Docked = right slot (pushes content via contentGutter);
           maximized = fills the frame. */}
       {diagnoseOpen && (
+        <LazyOverlay resetKey="diagnose" usageLabel="Diagnose" onDismiss={closeDiagnose}>
         <DiagnoseSurface
           topInset={embedded ? 0 : APP_HEADER_HEIGHT}
           onBrowseIssues={() => setMainView('issues')}
@@ -2784,6 +3324,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             navigate({ pathname: '/timeline', search: params.toString() })
           }}
         />
+        </LazyOverlay>
       )}
 
       {/* Port Forward floating panel (indicator lives in header) */}
@@ -2798,41 +3339,116 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {/* The OSS poll is a nudge to standalone users only; never inside a host app. */}
       {!navCustomization.embedded && <OssPoll />}
 
-      {/* Bottom Dock for Terminal/Logs */}
-      <BottomDock viewNamespaces={namespaces} />
+      {/* Bottom Dock for Terminal/Logs — chunk only loads once a dock tab is opened */}
+      <DockHost viewNamespaces={namespaces} />
 
       {/* Spacer for dock */}
       <DockSpacer />
 
       {/* Keyboard shortcut help overlay */}
-      {helpOverlay.shouldRender && <ShortcutHelpOverlay isOpen={helpOverlay.isOpen} onClose={() => setShowHelp(false)} currentView={mainView} />}
+      {helpOverlay.shouldRender && (
+        <LazyOverlay resetKey={`help:${location.pathname}`} usageLabel="ShortcutHelp" active={showHelp} onDismiss={() => setShowHelp(false)}>
+          <ShortcutHelpOverlay isOpen={helpOverlay.isOpen} onClose={() => setShowHelp(false)} currentView={mainView} />
+        </LazyOverlay>
+      )}
 
       {/* Diagnostics overlay */}
-      {diagnosticsOverlay.shouldRender && <DiagnosticsOverlay isOpen={diagnosticsOverlay.isOpen} focus={diagnosticsFocus} communityUrl={embedded ? undefined : COMMUNITY_SLACK_URL} onClose={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }} />}
+      {diagnosticsOverlay.shouldRender && (
+        <LazyOverlay resetKey={`diagnostics:${location.pathname}`} usageLabel="Diagnostics" active={showDiagnostics} onDismiss={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }}>
+          <DiagnosticsOverlay isOpen={diagnosticsOverlay.isOpen} focus={diagnosticsFocus} communityUrl={embedded ? undefined : COMMUNITY_SLACK_URL} onClose={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }} />
+        </LazyOverlay>
+      )}
 
-      <AboutDialog
-        info={aboutInfo}
-        onClose={() => setAboutInfo(null)}
-        onShowWhatsNew={whatsNewStatus.available ? openWhatsNew : undefined}
-        onReportIssue={() => { setDiagnosticsFocus(undefined); setShowDiagnostics(true) }}
-      />
+      {aboutLoaded && (
+        <LazyOverlay
+          resetKey={`about:${aboutInfo?.version ?? 'closed'}`}
+          usageLabel="About"
+          onDismiss={() => { setAboutInfo(null); setAboutLoaded(false) }}
+        >
+          <AboutDialog
+            info={aboutInfo}
+            onClose={() => setAboutInfo(null)}
+            onShowWhatsNew={whatsNewStatus.available ? openWhatsNew : undefined}
+            onReportIssue={() => { setDiagnosticsFocus(undefined); setShowDiagnostics(true) }}
+          />
+        </LazyOverlay>
+      )}
 
       {/* Settings dialog — My permissions is rendered inline in its own section */}
-      <SettingsDialog
-        open={showSettings}
-        initialSection={settingsSection}
-        onClose={() => setShowSettings(false)}
-        onNavigateToResource={navigateToResourceList}
-      />
+      {settingsLoaded && (
+        <LazyOverlay
+          resetKey={showSettings ? `settings:${settingsSection}` : `settings:closed:${location.pathname}`}
+          usageLabel="Settings"
+          onDismiss={() => { setShowSettings(false); setSettingsLoaded(false) }}
+        >
+          <SettingsDialog
+            open={showSettings}
+            initialSection={settingsSection}
+            onClose={() => setShowSettings(false)}
+            onNavigateToResource={navigateToResourceList}
+          />
+        </LazyOverlay>
+      )}
 
       {/* Debug overlay — dev mode, standalone only. Embedded hosts (Radar Hub)
           own their own dev tooling; ours would collide with theirs bottom-right. */}
-      {import.meta.env.DEV && showNavRail && <DebugOverlay />}
+      {import.meta.env.DEV && showNavRail && (
+        <LazyOverlay resetKey="debug">
+          <DebugOverlay />
+        </LazyOverlay>
+      )}
       </div>
     </div>
     </DrawerHostProvider>
     </PortForwardProvider>
     </TimelineNavigationProvider>
+  )
+}
+
+// Isolates each lazy overlay/drawer/dialog so loading one surface never
+// suspends unrelated open UI (e.g. an active terminal) and a failed chunk
+// import stays contained in a floating dismissible card instead of displacing
+// or unmounting the app shell.
+function LazyOverlay({
+  resetKey,
+  usageLabel,
+  active,
+  onDismiss,
+  fallback = null,
+  children,
+}: {
+  resetKey: string
+  usageLabel?: string
+  active?: boolean
+  onDismiss?: () => void
+  fallback?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <ErrorBoundary resetKey={resetKey} usageLabel={usageLabel} overlay active={active} onDismiss={onDismiss}>
+      <Suspense fallback={fallback}>{children}</Suspense>
+    </ErrorBoundary>
+  )
+}
+
+// Mounts BottomDock (and fetches @xterm/xterm) on first tab open and keeps it
+// mounted thereafter so closing the last tab never interrupts resize cleanup
+// or removes dock keyboard shortcuts.
+function DockHost({ viewNamespaces }: { viewNamespaces: string[] }) {
+  const { tabs, closeAll } = useDock()
+  const [loaded, setLoaded] = useState(false)
+  useEffect(() => {
+    if (tabs.length > 0 && !loaded) setLoaded(true)
+  }, [tabs.length, loaded])
+  if (!loaded && tabs.length === 0) return null
+  return (
+    <LazyOverlay
+      resetKey="dock"
+      usageLabel="BottomDock"
+      onDismiss={() => { closeAll(); setLoaded(false) }}
+    >
+      <BottomDock viewNamespaces={viewNamespaces} />
+    </LazyOverlay>
   )
 }
 
@@ -3001,10 +3617,10 @@ function GitHubStarButton() {
       {showCallout && (
         <div
           ref={calloutRef}
-          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-surface border border-theme-border rounded-lg shadow-lg z-50"
+          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50"
         >
           {/* Arrow */}
-          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-surface border-l border-t border-theme-border rotate-45" />
+          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-raised border-l border-t border-theme-border rotate-45" />
           <p className="text-sm text-theme-text-primary mb-2">
             Enjoying Radar? Show your support with a star!
           </p>

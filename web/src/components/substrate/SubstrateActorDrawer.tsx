@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
-import { X } from 'lucide-react'
-import { PaneLoader, ResourceDetailDrawer, Tooltip } from '@skyhook-io/k8s-ui'
+import { Camera, Maximize2, ScrollText, X } from 'lucide-react'
+import { PaneLoader, ResourceDetailDrawer, Tooltip, objectActionClass } from '@skyhook-io/k8s-ui'
 import { substrateErrorCode, useSubstrateActor, type SubstrateRef } from '../../api/substrateWorkspace'
 import { RefreshFailedNotice } from '../workspace/layout'
 import { definitiveFailure } from './readings'
@@ -81,9 +81,9 @@ function ActorDrawerBody({ actor, onClose, onOpenFull, onOpenSubject }: { actor:
           <SubstrateActorOverview detail={detail} framed={false} onOpenSubject={onOpenSubject}
             onShowLogs={() => onOpenFull(actor, 'logs')} onShowSnapshots={() => onOpenFull(actor, 'snapshots')} onShowEgress={() => onOpenFull(actor, 'egress')}
             actions={<div className="flex flex-wrap gap-2">
-              <button type="button" className="btn-brand px-3 py-1 text-sm" onClick={() => onOpenFull(actor)}>Open actor</button>
-              <button type="button" className="btn-secondary px-3 py-1 text-sm" onClick={() => onOpenFull(actor, 'snapshots')}>Snapshots</button>
-              <button type="button" className="btn-secondary px-3 py-1 text-sm" onClick={() => onOpenFull(actor, 'logs')}>Logs</button>
+              <button type="button" className={objectActionClass('open')} onClick={() => onOpenFull(actor)}><Maximize2 className="h-3.5 w-3.5" />Open actor</button>
+              <button type="button" className={objectActionClass('open')} onClick={() => onOpenFull(actor, 'snapshots')}><Camera className="h-3.5 w-3.5" />Snapshots</button>
+              <button type="button" className={objectActionClass('open')} onClick={() => onOpenFull(actor, 'logs')}><ScrollText className="h-3.5 w-3.5" />Logs</button>
             </div>}
           />
         )}

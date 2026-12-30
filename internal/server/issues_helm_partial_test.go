@@ -19,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
 // useHelmStoragePerNamespace points Radar's Helm client at an API server that
@@ -36,6 +37,10 @@ func useHelmStoragePerNamespace(t *testing.T, readable ...string) {
 		case r.URL.Path == "/apis":
 			_, _ = io.WriteString(w, `{"kind":"APIGroupList","apiVersion":"v1","groups":[]}`)
 		case strings.HasSuffix(r.URL.Path, "/secrets") && strings.Contains(r.URL.RawQuery, "owner"):
+			if r.URL.Path == "/api/v1/secrets" && r.URL.Query().Get("fieldSelector") == "metadata.namespace!=radar" {
+				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"SecretList","items":[]}`)
+				return
+			}
 			for _, ns := range readable {
 				if strings.Contains(r.URL.Path, "/namespaces/"+ns+"/") {
 					_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"SecretList","items":[]}`)
@@ -121,9 +126,9 @@ func TestIssuesSayWhichNamespacesHelmWasNotCheckedIn(t *testing.T) {
 	}
 }
 
-// Home's Helm card for the same caller: Helm's records from team-a, and team-b
-// named as unread rather than left out of the count without a word.
-func TestDashboardHelmNamesNamespacesItCouldNotRead(t *testing.T) {
+// The Helm list for a caller who can read Helm's records in team-a only:
+// team-b is named as unread rather than left out without a word.
+func TestHelmInventoryNamesNamespacesItCouldNotRead(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(testNamespaces("team-a", "team-b")...))
 	useHelmStoragePerNamespace(t, "team-a")
 	env := newAuthTestServer(t)
@@ -135,22 +140,23 @@ func TestDashboardHelmNamesNamespacesItCouldNotRead(t *testing.T) {
 	env.srv.seedUserPerms("mixed", nil, perms)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("mixed", nil, perms)
 
-	for _, path := range []string{"/api/dashboard/helm", "/api/dashboard/helm?namespaces=team-a,team-b"} {
+	for _, path := range []string{"/api/helm/inventory", "/api/helm/inventory?namespaces=team-a,team-b"} {
 		t.Run(path, func(t *testing.T) {
 			resp := env.authGet(t, path, "mixed", "")
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("status %d", resp.StatusCode)
+				body, _ := io.ReadAll(resp.Body)
+				t.Fatalf("status %d: %s", resp.StatusCode, body)
 			}
-			var summary DashboardHelmSummary
-			if err := json.NewDecoder(resp.Body).Decode(&summary); err != nil {
+			var inventory helm.ReleaseInventory
+			if err := json.NewDecoder(resp.Body).Decode(&inventory); err != nil {
 				t.Fatal(err)
 			}
-			if summary.Restricted || summary.Error != "" {
-				t.Fatalf("summary = %+v, want a partial answer", summary)
+			if inventory.StorageReadNowhere {
+				t.Fatalf("team-a was read, but storageReadNowhere is set: %+v", inventory)
 			}
-			if summary.UnreadNamespaces == nil || summary.UnreadNamespaces.Count != 1 || !reflect.DeepEqual(summary.UnreadNamespaces.Names, []string{"team-b"}) {
-				t.Fatalf("unread = %+v, want team-b", summary.UnreadNamespaces)
+			if inventory.StorageDenied == nil || inventory.StorageDenied.Count != 1 || !reflect.DeepEqual(inventory.StorageDenied.Names, []string{"team-b"}) {
+				t.Fatalf("storageDenied = %+v, want team-b", inventory.StorageDenied)
 			}
 		})
 	}
@@ -158,7 +164,7 @@ func TestDashboardHelmNamesNamespacesItCouldNotRead(t *testing.T) {
 
 // When no namespace's Secrets check is answered, the read falls back to one
 // cluster-wide list, which the caller may be refused even though a namespace
-// would allow it. Neither Home nor Issues may report that refusal as the
+// would allow it. Neither the Helm list nor Issues may report that refusal as the
 // caller's access.
 func TestHelmUnansweredChecksAreNotReportedAsDenials(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(testNamespaces("team-a", "team-b")...))
@@ -172,14 +178,16 @@ func TestHelmUnansweredChecksAreNotReportedAsDenials(t *testing.T) {
 	env.srv.seedUserPerms("unanswered", nil, perms)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("unanswered", nil, perms)
 
-	resp := env.authGet(t, "/api/dashboard/helm", "unanswered", "")
-	var summary DashboardHelmSummary
-	if err := json.NewDecoder(resp.Body).Decode(&summary); err != nil {
+	resp := env.authGet(t, "/api/helm/inventory", "unanswered", "")
+	var failure struct {
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if summary.Restricted || summary.ErrorCode != ErrCodeUnreachable {
-		t.Fatalf("summary = %+v, want a retryable error, not restricted", summary)
+	if resp.StatusCode != http.StatusServiceUnavailable || failure.ErrorCode != string(readreason.UserPermissionCheckFailed) {
+		t.Fatalf("inventory = %d %q, want 503 %s: a retryable error, not a denial", resp.StatusCode, failure.ErrorCode, readreason.UserPermissionCheckFailed)
 	}
 
 	resp = env.authGet(t, "/api/issues", "unanswered", "")
@@ -199,4 +207,60 @@ func TestHelmUnansweredChecksAreNotReportedAsDenials(t *testing.T) {
 	if len(helmEntries) != 1 || helmEntries[0]["reason"] != "read_failed" {
 		t.Fatalf("helm unchecked = %v, want one read_failed entry", helmEntries)
 	}
+}
+
+func TestHelmProtectedNamespaceCoverage(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(testNamespaces("team-a", "radar")...))
+	useHelmStoragePerNamespace(t, "team-a")
+	t.Cleanup(k8s.SetTestProtectedNamespace(k8s.GetConfig().Host, "radar"))
+	env := newAuthTestServer(t)
+	perms := &auth.UserPermissions{}
+	perms.SetCanI("list", "", "secrets", "", true)
+	env.srv.seedUserPerms("reader", nil, perms)
+
+	get := func(path string, out any) {
+		t.Helper()
+		resp := env.authGet(t, path, "reader", "")
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("%s: %d %s", path, resp.StatusCode, body)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp := env.authGet(t, "/api/helm/releases?namespace=radar", "reader", "")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !k8s.IsBlockedRefusal(string(body)) {
+		t.Fatalf("protected release list: %d %s", resp.StatusCode, body)
+	}
+	var inventory helm.ReleaseInventory
+	get("/api/helm/inventory", &inventory)
+	if inventory.StorageReadNowhere || inventory.StorageDenied == nil || !reflect.DeepEqual(inventory.StorageDenied.Names, []string{"radar"}) || inventory.ObjectCoverage == nil {
+		t.Fatalf("inventory = %+v", inventory)
+	}
+	if inventory.StorageProtectedNamespace != "radar" || !strings.Contains(inventory.Summary(), "Radar protects its own namespace") || strings.Contains(inventory.Summary(), "need get and list") {
+		t.Fatalf("misleading access guidance: %s", inventory.Summary())
+	}
+	ctx := k8s.CaptureConnection(auth.ContextWithUser(t.Context(), &auth.User{Username: "reader"}))
+	_, unavailable, _, _, err := helm.GetClient(ctx).ListManifestResourcesAcrossNamespaces(ctx, nil, auth.UserFromContext(ctx))
+	if err != nil || !reflect.DeepEqual(unavailable, []string{"radar"}) {
+		t.Fatalf("upgrade manifests unavailable=%v, err=%v", unavailable, err)
+	}
+	var issues struct {
+		Unchecked []struct {
+			Reason     string   `json:"reason"`
+			Source     string   `json:"source"`
+			Namespaces []string `json:"namespaces"`
+		} `json:"unchecked_sources"`
+	}
+	get("/api/issues", &issues)
+	for _, entry := range issues.Unchecked {
+		if entry.Source == "helm" && entry.Reason == "radar_namespace_protected" && reflect.DeepEqual(entry.Namespaces, []string{"radar"}) {
+			return
+		}
+	}
+	t.Fatalf("missing Helm coverage gap: %+v", issues.Unchecked)
 }

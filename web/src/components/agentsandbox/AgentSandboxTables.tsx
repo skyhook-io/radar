@@ -749,7 +749,7 @@ export function SandboxesScreen({ data, namespaces, onClearNamespaces, onInspect
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <AgentSandboxHeader title="Sandboxes" subtitle={subtitle} namespaces={namespaces} onClearNamespaces={onClearNamespaces} chips={chips} actions={<CreateButton onCreate={onCreate} label={SANDBOX_KIND.kind} />} />
+      <AgentSandboxHeader title="Sandboxes" subtitle={subtitle} namespaces={namespaces} onClearNamespaces={onClearNamespaces} chips={chips} actions={<CreateButton onCreate={onCreate} label="sandbox" />} />
       <ScreenBody>
         <div className="flex flex-wrap items-center gap-2">
           <Segments
@@ -867,7 +867,7 @@ export function ClaimsScreen({ data, namespaces, onClearNamespaces, onInspect, i
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <AgentSandboxHeader title="Claims" subtitle={subtitle} namespaces={namespaces} onClearNamespaces={onClearNamespaces} chips={chips} actions={<CreateButton onCreate={onCreate} label={SANDBOX_CLAIM_KIND.kind} />} />
+      <AgentSandboxHeader title="Claims" subtitle={subtitle} namespaces={namespaces} onClearNamespaces={onClearNamespaces} chips={chips} actions={<CreateButton onCreate={onCreate} label="claim" />} />
       <ScreenBody>
         <div className="flex flex-wrap items-center gap-2">
           <Segments
@@ -939,7 +939,7 @@ export function WarmPoolsScreen({ data, namespaces, onClearNamespaces, onInspect
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <AgentSandboxHeader title="Warm pools" subtitle={subtitle} namespaces={namespaces} onClearNamespaces={onClearNamespaces} chips={chips} actions={<CreateButton onCreate={onCreate} label={SANDBOX_WARM_POOL_KIND.kind} />} />
+      <AgentSandboxHeader title="Warm pools" subtitle={subtitle} namespaces={namespaces} onClearNamespaces={onClearNamespaces} chips={chips} actions={<CreateButton onCreate={onCreate} label="warm pool" />} />
       <ScreenBody>
         <div className="flex flex-wrap items-center gap-2">
           <Segments

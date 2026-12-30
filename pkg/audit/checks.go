@@ -305,7 +305,7 @@ func checkWorkloadPodSpecs(tr *evalTracker, input *CheckInput) []Finding {
 	for _, w := range specs {
 		findings = append(findings, checkPodSpecSecurity(tr, w.kind, w.namespace, w.name, w.spec, saByKey, saCovers(w.namespace))...)
 		findings = append(findings, checkPodSpecReliability(tr, w.kind, w.namespace, w.name, w.spec)...)
-		findings = append(findings, checkPodSpecEfficiency(tr, w.kind, w.namespace, w.name, w.spec, limitsByNs[w.namespace], lrAuthoritative, input.ClusterVersion)...)
+		findings = append(findings, checkPodSpecEfficiency(tr, w.kind, w.namespace, w.name, w.spec, limitsByNs[w.namespace], lrAuthoritative, input.ClusterVersion, input.BinaryVersion)...)
 		findings = append(findings, checkPodSpecVolumes(tr, w.kind, w.namespace, w.name, w.spec)...)
 	}
 	return findings
@@ -792,11 +792,11 @@ func checkMissingPDB(tr *evalTracker, deployments []*appsv1.Deployment, stateful
 // Efficiency checks
 // ============================================================================
 
-func checkPodSpecEfficiency(tr *evalTracker, kind, namespace, name string, spec corev1.PodSpec, lrs []*corev1.LimitRange, lrAuthoritative bool, version string) []Finding {
+func checkPodSpecEfficiency(tr *evalTracker, kind, namespace, name string, spec corev1.PodSpec, lrs []*corev1.LimitRange, lrAuthoritative bool, version, binaryVersion string) []Finding {
 	if kind != "Pod" && !lrAuthoritative {
 		return nil
 	}
-	candidates := podResourceCandidates(spec, kind == "Pod", version, lrs)
+	candidates := podResourceCandidates(spec, kind == "Pod", version, binaryVersion, lrs)
 	containerSets := make([][]corev1.Container, len(candidates))
 	for i, candidate := range candidates {
 		containerSets[i] = efficiencyContainers(candidate)

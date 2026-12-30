@@ -34,6 +34,7 @@ func TestParseMessageClasses(t *testing.T) {
 		{name: "extended resource", clause: "3 Insufficient nvidia.com/gpu", class: InsufficientResource, resource: "nvidia.com/gpu"},
 		{name: "pod slots", clause: "3 Too many pods", class: InsufficientResource, resource: "pods"},
 		{name: "node affinity", clause: "3 node(s) didn't match Pod's node affinity/selector", class: NodeAffinitySelector},
+		{name: "scheduler-enforced node affinity", clause: "3 node(s) didn't match scheduler-enforced node affinity", class: Other},
 		{name: "pod affinity", clause: "3 node(s) didn't match pod affinity rules", class: PodAffinity},
 		{name: "pod anti-affinity", clause: "3 node(s) didn't match pod anti-affinity rules", class: PodAntiAffinity},
 		{name: "topology spread", clause: "3 node(s) didn't match pod topology spread constraints", class: TopologySpread},

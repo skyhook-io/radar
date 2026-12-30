@@ -1,5 +1,6 @@
 export * from './format'
 export * from './pluralize'
+export * from './job-policy'
 export * from './asset-url'
 export * from './badge-colors'
 export * from './resource-icons'
@@ -36,6 +37,7 @@ export {
   type RegistryAccessMode,
 } from './registry-access'
 export * from './topology-neighborhood'
+export * from './topology-run-folding'
 export * from './application-topology'
 export * from './application-history'
 export * from './bulk-workload-actions'
@@ -51,6 +53,7 @@ export * from './read-actions'
 
 export * from './grant'
 export * from './label-selector'
+export * from './natural-sort'
 export * from './flux-report'
 export {
   RESOURCE_ACTION_IDS,
@@ -64,3 +67,5 @@ export {
   resourceActionLockKey,
   supportsReviewedAction,
 } from './resource-actions'
+export * from './access-reason'
+export { manualScaleBlockedReason, replicaScalers } from './replica-scalers'

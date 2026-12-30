@@ -19,8 +19,8 @@ import (
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
 )
@@ -89,8 +89,8 @@ func (in manageHelmInput) validate() error {
 		if err != nil {
 			return fmt.Errorf("invalid values: %w", err)
 		}
-		if strings.Contains(string(encoded), "[REDACTED]") {
-			return fmt.Errorf("values contain redaction placeholders; do not apply redacted output from get_helm_release")
+		if mark := hiddenMark(string(encoded)); mark != "" {
+			return fmt.Errorf("values contain %s, which stands for a value that Radar hid from you or shortened; writing it would destroy that value. An upgrade with replace_values=false keeps what you leave out of a map, but replaces a list as a whole, so send every entry of a list that you change. An install, or an upgrade with replace_values=true, would go without what you leave out. If the value has to be sent, the user has to make the change", mark)
 		}
 	}
 	return nil
@@ -109,7 +109,7 @@ func (e redactedError) Error() string {
 	if e.mask != nil {
 		return e.mask(e.err.Error())
 	}
-	return aicontext.RedactSecrets(e.err.Error())
+	return redaction.RedactSecrets(e.err.Error())
 }
 func (e redactedError) Unwrap() error { return e.err }
 
@@ -140,7 +140,7 @@ func errorMask(in manageHelmInput, err error) func(string) string {
 			secrets[secret] = true
 		}
 	}
-	return func(text string) string { return aicontext.RedactSecrets(maskKnownValues(text, secrets)) }
+	return func(text string) string { return redaction.RedactSecrets(maskKnownValues(text, secrets)) }
 }
 
 // knownValuesError carries the sensitive values stored in the release's
@@ -173,7 +173,7 @@ func storedSensitiveValues(ctx context.Context, client *helm.Client, in manageHe
 	secrets := map[string]bool{}
 	if detail, readErr := client.GetReleaseAsUser(ctx, in.Namespace, in.Name, user, nil); readErr == nil {
 		for _, revision := range detail.History {
-			if v, readErr := client.GetValuesRevisionAsUser(in.Namespace, in.Name, true, revision.Revision, user); readErr == nil {
+			if v, readErr := client.GetValuesRevisionAsUser(ctx, in.Namespace, in.Name, true, revision.Revision, user); readErr == nil {
 				collectSensitiveValues(v.UserSupplied, secrets)
 				collectSensitiveValues(v.Computed, secrets)
 			}
@@ -293,7 +293,7 @@ func manageHelm(ctx context.Context, _ *mcp.CallToolRequest, in manageHelmInput)
 					return nil, nil, fmt.Errorf("release changed since the preview; omit confirm and review a new preview")
 				}
 			} else {
-				preview, err := client.UninstallPreviewAsUser(in.Namespace, in.Name, user)
+				preview, err := client.UninstallPreviewAsUser(ctx, in.Namespace, in.Name, user)
 				if err != nil {
 					return nil, nil, fmt.Errorf("read release for the uninstall preview: %w", err)
 				}
@@ -338,13 +338,13 @@ func manageHelm(ctx context.Context, _ *mcp.CallToolRequest, in manageHelmInput)
 	var rollback *helm.MCPRollbackResult
 	switch helmActionIDs[in.Action] {
 	case resourceactions.ActionHelmInstall:
-		_, err = client.InstallFreshAsUser(&helm.InstallRequest{ReleaseName: in.Name, Namespace: in.Namespace, ChartName: in.Chart, Repository: in.Repository, Version: in.Version, Values: in.Values}, user)
+		_, err = client.InstallFreshAsUser(ctx, &helm.InstallRequest{ReleaseName: in.Name, Namespace: in.Namespace, ChartName: in.Chart, Repository: in.Repository, Version: in.Version, Values: in.Values}, user)
 	case resourceactions.ActionHelmUpgrade:
-		upgrade, err = client.UpgradeForMCPAsUser(helm.MCPUpgradeRequest{Namespace: in.Namespace, Name: in.Name, Version: in.Version, Repository: in.Repository, Values: in.Values, ReplaceValues: in.ReplaceValues, DryRun: in.DryRun, ExpectedRevision: in.ExpectedRevision}, user)
+		upgrade, err = client.UpgradeForMCPAsUser(ctx, helm.MCPUpgradeRequest{Namespace: in.Namespace, Name: in.Name, Version: in.Version, Repository: in.Repository, Values: in.Values, ReplaceValues: in.ReplaceValues, DryRun: in.DryRun, ExpectedRevision: in.ExpectedRevision}, user)
 	case resourceactions.ActionHelmRollback:
-		rollback, err = client.RollbackForMCPAsUser(helm.MCPRollbackRequest{Namespace: in.Namespace, Name: in.Name, Revision: in.Revision, ExpectedRevision: in.ExpectedRevision, DryRun: in.DryRun}, user)
+		rollback, err = client.RollbackForMCPAsUser(ctx, helm.MCPRollbackRequest{Namespace: in.Namespace, Name: in.Name, Revision: in.Revision, ExpectedRevision: in.ExpectedRevision, DryRun: in.DryRun}, user)
 	case resourceactions.ActionHelmUninstall:
-		err = client.UninstallAsUser(in.Namespace, in.Name, user)
+		err = client.UninstallAsUser(ctx, in.Namespace, in.Name, user)
 	}
 	if err != nil {
 		var preflight *helm.OperationPreflightError

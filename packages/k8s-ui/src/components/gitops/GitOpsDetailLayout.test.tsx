@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
+import { GitOpsDetailTabBar } from './GitOpsDetailHeader'
 import { GitOpsDetailLayout, type GitOpsDetailLayoutProps } from './GitOpsDetailLayout'
 
 const noop = () => {}
@@ -57,6 +58,37 @@ describe('GitOpsDetailLayout', () => {
     expect(html).not.toContain('Limited resource view')
   })
 
+  it.each([false, true])('keeps the Argo CD parent crumb, status and fleet destination in order when terminating=%s', (terminating) => {
+    const html = renderToString(
+      <GitOpsDetailLayout
+        {...shell}
+        identity={{ kind: 'applications', group: 'argoproj.io', namespace: 'shop', name: 'wordpress', toolLabel: 'ArgoCD', kindLabel: 'Application' }}
+        parent={{ kind: 'applications', group: 'argoproj.io', namespace: 'argocd', name: 'bootstrap' }}
+        onNavigateParent={noop}
+        status={{ sync: 'Synced', health: 'Healthy', suspended: false }}
+        isArgoApp
+        isFleetContext
+        destinationCluster={{ id: 'production', name: 'Production' }}
+        terminating={terminating}
+        terminatingChipTooltip="Deletion requested"
+      />,
+    ).replace(/<!-- -->/g, '')
+
+    expect(html).toMatch(/<button[^>]*title="Open parent: argocd\/bootstrap"[^>]*>argocd\/bootstrap<\/button>/)
+    const status = terminating ? ['Terminating'] : ['Synced', 'Healthy']
+    const texts = ['argocd/bootstrap</button>', 'shop/wordpress</h1>', ...status, 'ArgoCD · Application', 'Deployed to: Production']
+    let previous = -1
+    for (const text of texts) {
+      const position = html.indexOf(text, previous + 1)
+      expect(position).toBeGreaterThan(previous)
+      previous = position
+    }
+    if (terminating) {
+      expect(html).not.toContain('Synced')
+      expect(html).not.toContain('Healthy')
+    }
+  })
+
   it('calls out resources needing attention without treating unknown health as healthy', () => {
     const html = renderToString(
       <GitOpsDetailLayout
@@ -95,5 +127,44 @@ describe('GitOpsDetailLayout', () => {
     expect(html).not.toContain('Project')
     expect(html).not.toContain('Sync…')
     expect(html).not.toContain('Reconcile')
+  })
+
+  it('renders GitOpsDetailTabBar as an underlined tablist matching DetailShell tabs', () => {
+    const html = renderToString(
+      <GitOpsDetailTabBar
+        ariaLabel="Detail view"
+        tabs={[
+          { id: 'clusters', label: 'Clusters', count: 3 },
+          { id: 'yaml', label: 'YAML' },
+        ]}
+        activeTab="clusters"
+        onTabChange={noop}
+        center={<span>Summary</span>}
+        right={<button type="button">Explain</button>}
+      />,
+    )
+    expect(html).toContain('aria-selected="false"')
+    expect(html).not.toContain('aria-pressed')
+    expect(html).not.toContain('<nav')
+    expect(html).toContain('focus-visible:ring-accent')
+  })
+
+  it('renders the Topology, Resources and Activity tabs as an underlined tablist', () => {
+    const html = renderToString(
+      <GitOpsDetailLayout
+        {...shell}
+        identity={{ kind: 'applications', group: 'argoproj.io', namespace: 'shop', name: 'wordpress', kindLabel: 'Application' }}
+        isArgoApp
+        activeTab="changes"
+      />,
+    )
+    expect(html).toContain('role="tablist"')
+    expect(html.match(/role="tab"/g)).toHaveLength(3)
+    expect(html.match(/aria-selected="true"/g)).toHaveLength(1)
+    expect(html).toContain('border-b-2')
+    expect(html).not.toContain('bg-skyhook-500 text-white')
+    expect(html).not.toContain('Fullscreen')
+    // Nothing to put after the tabs, so no empty trailing group to wrap.
+    expect(html).not.toContain('justify-end gap-2 pl-2')
   })
 })

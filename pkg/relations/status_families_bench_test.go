@@ -13,9 +13,9 @@ import (
 )
 
 // BenchmarkNodePods answers a Node's Pods over a Pod store the size of the L
-// and XL fixtures (about 30 Pods a Node), by reading every Pod, as
-// PodPlacement does, and by an index of Pods by Node, which Radar doesn't
-// keep: BenchmarkIndexRelist in pkg/k8score prices it.
+// and XL fixtures (about 30 Pods a Node), by reading every Pod (as PodPlacement
+// currently does) and by an index of Pods by Node (mirroring
+// k8score.PodNodeNameIndex); BenchmarkIndexRelist in pkg/k8score prices it.
 func BenchmarkNodePods(b *testing.B) {
 	for _, pop := range []struct {
 		name             string

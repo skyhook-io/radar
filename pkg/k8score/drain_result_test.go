@@ -53,7 +53,9 @@ func TestDrainCompletionPreservesUncertainty(t *testing.T) {
 	}{
 		{"empty", DrainResult{}, DrainComplete},
 		{"started", DrainResult{EvictedPods: []string{"shop/web"}}, DrainStarted},
+		{"started with terminating only", DrainResult{TerminatingPods: []string{"shop/web"}}, DrainStarted},
 		{"departed", DrainResult{EvictedPods: []string{"shop/web"}, WaitedForDeletion: true}, DrainComplete},
+		{"terminating departed", DrainResult{TerminatingPods: []string{"shop/web"}, WaitedForDeletion: true}, DrainComplete},
 		{"observed remaining", DrainResult{PendingPods: []string{"shop/web"}}, DrainIncomplete},
 		{"unconfirmed", DrainResult{UnconfirmedPods: []string{"shop/web"}, VerificationError: "list forbidden"}, DrainUnconfirmed},
 		{"known failure and unconfirmed sibling", DrainResult{Errors: []string{"shop/db: eviction refused"}, UnconfirmedPods: []string{"shop/web"}, VerificationError: "list forbidden"}, DrainIncomplete},
@@ -63,5 +65,26 @@ func TestDrainCompletionPreservesUncertainty(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// The legacy drain route and MCP serialize DrainResult directly; the structured
+// records kept for the reviewed drain must not reach that JSON.
+func TestDrainResultJSONKeepsStructuredRecordsInternal(t *testing.T) {
+	result := DrainResult{
+		EvictedPods:      []string{"shop/web-1"},
+		Errors:           []string{"shop/db-1: timed out"},
+		Outcome:          DrainIncomplete,
+		PendingPods:      []string{"shop/web-1"},
+		PendingPodRefs:   []DrainPendingPod{{DrainPodRef: DrainPodRef{Namespace: "shop", Name: "web-1", UID: "uid-web-1"}, Deleting: true}},
+		EvictionFailures: []DrainEvictionFailure{{DrainPodRef: DrainPodRef{Namespace: "shop", Name: "db-1", UID: "uid-db-1"}, Reason: DrainEvictionPDBBlocked}},
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"evictedPods":["shop/web-1"],"errors":["shop/db-1: timed out"],"outcome":"incomplete","waitedForDeletion":false,"pendingPods":["shop/web-1"]}`
+	if string(encoded) != want {
+		t.Fatalf("got %s\nwant %s", encoded, want)
 	}
 }

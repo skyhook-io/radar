@@ -746,7 +746,7 @@ export function AreaChart({ series, color, fillColor, unit, referenceLines, anno
           className="absolute top-0 pointer-events-none z-10 max-w-[calc(100%-8px)]"
           style={tooltipStyle}
         >
-          <div className="bg-theme-surface border border-theme-border rounded-lg shadow-lg px-3 py-2 text-xs whitespace-nowrap overflow-hidden">
+          <div className="bg-theme-raised border border-theme-border rounded-lg shadow-lg px-3 py-2 text-xs whitespace-nowrap overflow-hidden">
             <div className="text-theme-text-tertiary mb-1.5 font-mono truncate">
               {formatFullTimestamp(hoverData.ts, datesNeedYear(chartData.maxTs - chartData.minTs))}
             </div>

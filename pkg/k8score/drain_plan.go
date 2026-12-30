@@ -11,6 +11,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -32,6 +33,7 @@ const (
 type PodDrainDecision struct {
 	Namespace string       `json:"namespace"`
 	Name      string       `json:"name"`
+	UID       types.UID    `json:"uid,omitempty"`
 	Outcome   DrainOutcome `json:"outcome"`
 	Reason    string       `json:"reason"`
 	EmptyDir  bool         `json:"emptyDir"`      // the pod uses emptyDir volumes; evicting it discards that data
@@ -58,7 +60,7 @@ func (d PodDrainDecision) BlocksDrain() bool {
 // Pending or already terminating bypass PodDisruptionBudgets entirely; otherwise see
 // pdbBlocking for the cases reported as may-block.
 func ClassifyPodForDrain(pod corev1.Pod, opts DrainOptions, pdbs []policyv1.PodDisruptionBudget) PodDrainDecision {
-	d := PodDrainDecision{Namespace: pod.Namespace, Name: pod.Name, EmptyDir: hasLocalStorage(pod), Terminating: pod.DeletionTimestamp != nil}
+	d := PodDrainDecision{Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID, EmptyDir: hasLocalStorage(pod), Terminating: pod.DeletionTimestamp != nil}
 	skip := func(reason string) PodDrainDecision {
 		d.Outcome, d.Reason = DrainOutcomeSkip, reason
 		return d
@@ -90,7 +92,11 @@ func ClassifyPodForDrain(pod corev1.Pod, opts DrainOptions, pdbs []policyv1.PodD
 	if bypassesPDB(pod) {
 		d.Outcome = DrainOutcomeEvict
 		if pod.DeletionTimestamp != nil {
-			d.Reason = "already terminating; the eviction is admitted regardless of PodDisruptionBudgets"
+			if TerminatingPodNeedsEviction(pod, opts) {
+				d.Reason = "already terminating; eviction shortens its termination grace period"
+			} else {
+				d.Reason = "already terminating; the drain waits for it to leave without sending a new eviction"
+			}
 		} else {
 			d.Reason = "still pending; the eviction is admitted regardless of PodDisruptionBudgets"
 		}

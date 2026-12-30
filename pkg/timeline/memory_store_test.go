@@ -655,3 +655,70 @@ func TestMemoryStore_EvictedThroughIsNewestEvictedTimestamp(t *testing.T) {
 		t.Fatalf("no held event is newer than the boundary here, got %+v", events)
 	}
 }
+
+func TestMemoryStore_LazyGrowthUpsertAndWrapSeqOrder(t *testing.T) {
+	store := NewMemoryStore(1600)
+	ctx := context.Background()
+	base := time.Now().Add(-time.Hour)
+
+	// Starts with small cap (64), not 1600.
+	if cap(store.records) > 64 {
+		t.Fatalf("initial cap = %d, want <= 64", cap(store.records))
+	}
+
+	// Upsert a K8s event while the ring is still growing (before first growth boundary).
+	_ = store.Append(ctx, TimelineEvent{
+		ID: "ev-bump", Timestamp: base, Source: SourceK8sEvent,
+		Kind: "Pod", Namespace: "default", Name: "p0", EventType: EventTypeWarning,
+		Count: 1, Labels: map[string]string{"app": "web"},
+	})
+	_ = store.Append(ctx, TimelineEvent{
+		ID: "ev-other", Timestamp: base.Add(time.Second), Source: SourceInformer,
+		Kind: "Deployment", Namespace: "default", Name: "d0", EventType: EventTypeAdd,
+	})
+	_ = store.Append(ctx, TimelineEvent{
+		ID: "ev-bump", Timestamp: base.Add(2 * time.Second), Source: SourceK8sEvent,
+		Kind: "Pod", Namespace: "default", Name: "p0", EventType: EventTypeWarning,
+		Count: 3, // nil Labels -> must preserve old labels
+	})
+	got, err := store.GetEvent(ctx, "ev-bump")
+	if err != nil || got == nil || got.Count != 3 || got.Labels["app"] != "web" {
+		t.Fatalf("upserted event during growth = %+v, err=%v", got, err)
+	}
+
+	// Grow past 64 -> 128 -> 1024 -> 1536 -> 1600 and wrap by 50 events.
+	for i := 0; i < 1650; i++ {
+		_ = store.Append(ctx, TimelineEvent{
+			ID:        "grow-" + time.Duration(i).String(),
+			Timestamp: base.Add(time.Duration(i+10) * time.Second),
+			Source:    SourceInformer,
+			Kind:      "Deployment",
+			Namespace: "default",
+			Name:      "deploy",
+			EventType: EventTypeAdd,
+			Labels:    map[string]string{"app": "web"},
+		})
+	}
+	if len(store.records) != 1600 {
+		t.Fatalf("len(records) = %d, want 1600", len(store.records))
+	}
+	asc, err := store.Query(ctx, QueryOptions{Limit: 10, SequenceOrder: SequenceOrderAscending, IncludeManaged: true})
+	if err != nil || len(asc) != 10 {
+		t.Fatalf("ascending query = %d, err=%v", len(asc), err)
+	}
+	desc, err := store.Query(ctx, QueryOptions{Limit: 10, IncludeManaged: true})
+	if err != nil || len(desc) != 10 {
+		t.Fatalf("descending query = %d, err=%v", len(desc), err)
+	}
+	for i := 1; i < len(asc); i++ {
+		if asc[i].Seq <= asc[i-1].Seq {
+			t.Fatalf("ascending seq broken at %d: %d <= %d", i, asc[i].Seq, asc[i-1].Seq)
+		}
+		if desc[i].Seq >= desc[i-1].Seq {
+			t.Fatalf("descending seq broken at %d: %d >= %d", i, desc[i].Seq, desc[i-1].Seq)
+		}
+	}
+	if got, _ := store.GetEvent(ctx, ""); got != nil {
+		t.Fatalf("GetEvent(\"\") = %+v, want nil", got)
+	}
+}

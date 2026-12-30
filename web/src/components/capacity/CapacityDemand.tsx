@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AlertTriangle } from "lucide-react";
 import {
   Collapse,
   CollapseChevron,
+  TruncatedText,
   WithTooltip,
   type CapacityDemandGroup,
   type CapacityDemandResponse,
   type CapacityDemandState,
   type CapacityEvaluationEvidence,
+  type CapacityKueueAdmissionDemandSummary,
   type CapacityPoolEvaluation,
   type CapacitySchedulingSignature,
 } from "@skyhook-io/k8s-ui";
@@ -17,11 +19,14 @@ import { FilterPill } from "@skyhook-io/k8s-ui";
 import {
   isCapacityCursorInvalidError,
   isNotFoundError,
+  useCapabilities,
   useCapacityDemand,
 } from "../../api/client";
+import { radarFeatureSupport } from "../../api/radarFeatures";
 import type { SelectedResource } from "../../types";
 import { refToSelectedResource } from "../../utils/navigation";
-import { CapacityFreshness, CapacityIssueEvidence, DemandStateBadge, InlineEmpty, LinkButton, PageControls, PoolEvaluationBadge, PoolSelector, QuantityInline, ResourceLink, ScopeBadges, ScrollableContent, coverageHasObservations, coverageIsLowerBound, coverageMessage, demandStateLabel, errorMessage, formatTimestamp, humanizeCode, identityKey, integrationBlock, namespaceCoverageDescription, quantityText, useCapacityCursorRecovery, useCapacityPagination } from "./shared";
+import { kueueCoverageCertainty } from "./KueueAdmissionSection";
+import { CapacityFilterChip, CapacityFreshness, CapacityIssueEvidence, DemandStateBadge, InlineEmpty, LinkButton, PageControls, PoolEvaluationBadge, PoolSelector, QuantityInline, ResourceLink, ScopeBadges, ScrollableContent, coverageHasObservations, coverageIsLowerBound, coverageMessage, demandStateLabel, errorMessage, formatTimestamp, humanizeCapacityPredicate, humanizeCode, identityKey, integrationBlock, namespaceCoverageDescription, quantityText, useCapacityCursorRecovery, useCapacityPagination } from "./shared";
 import { Notice, ScreenEmptyState } from "../workspace/layout";
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
 
@@ -95,6 +100,10 @@ export function CapacityDemand({
 }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const { data: capabilities } = useCapabilities();
+  const kueueCapabilityEnabled =
+    radarFeatureSupport("capacityKueueAdmission", capabilities, undefined) !==
+    "unsupported";
   const search = new URLSearchParams(location.search);
   const stateValue = search.get("state");
   const stateFilter =
@@ -151,6 +160,19 @@ export function CapacityDemand({
   const clearPoolFilter = () => updateSearchParam("pool", undefined);
   const clearOwnerFilter = () => updateSearchParam("owner", undefined);
   const clearPodFilter = () => updateSearchParam("pod", undefined);
+  const clearPodAndStateFilters = () => {
+    const params = new URLSearchParams(location.search);
+    params.delete("pod");
+    params.delete("state");
+    const next = params.toString();
+    navigate(
+      {
+        pathname: location.pathname,
+        search: next ? `?${next}` : "",
+      },
+      { replace: true },
+    );
+  };
   if (poolFilter && !responseData && isNotFoundError(query.error)) {
     return (
       <ScreenEmptyState
@@ -175,7 +197,25 @@ export function CapacityDemand({
     query.isLoading,
     "Loading pending capacity demand…",
   );
-  if (blocked) return blocked;
+  const kueueDemandAdmission = kueueCapabilityEnabled
+    ? responseData?.kueueAdmission
+    : undefined;
+  const kueueNotice = renderKueueDemandNotice(
+    kueueDemandAdmission,
+    subjectScoped,
+    onNavigate,
+  );
+  if (blocked) {
+    if (responseData?.state === "not_detected" && kueueNotice) {
+      return (
+        <ScrollableContent>
+          {kueueNotice}
+          {blocked}
+        </ScrollableContent>
+      );
+    }
+    return blocked;
+  }
   const response = responseData as CapacityDemandResponse;
 
   const changeFilter = (next: CapacityDemandState | undefined) =>
@@ -264,6 +304,8 @@ export function CapacityDemand({
         </div>
       </div>
 
+      {kueueNotice}
+
       {recoveredCursor && (
         <Notice>Capacity data changed; showing the latest results.</Notice>
       )}
@@ -279,45 +321,6 @@ export function CapacityDemand({
           Groups outside {namespaceCoverageDescription(response.coverage.pods)}{" "}
           are invisible — every count on this page is a lower bound, not a
           total.
-        </Notice>
-      )}
-      {ownerFilter && (
-        <Notice>
-          Showing pending demand for{" "}
-          <span className="font-medium text-theme-text-primary">
-            {ownerFilterName}
-          </span>{" "}
-          only — the state counts below describe all observed demand, not just
-          this workload.{" "}
-          <LinkButton className="inline" onClick={clearOwnerFilter}>
-            Show all demand
-          </LinkButton>
-        </Notice>
-      )}
-      {podFilter && (
-        <Notice>
-          Showing pending demand for{" "}
-          <span className="font-medium text-theme-text-primary">
-            {podFilterLabel}
-          </span>{" "}
-          only — the state counts below describe all observed demand, not just
-          this workload.{" "}
-          <LinkButton className="inline" onClick={clearPodFilter}>
-            Show all demand
-          </LinkButton>
-        </Notice>
-      )}
-      {poolFilter && (
-        <Notice>
-          Evaluated against NodePool{" "}
-          <span className="font-medium text-theme-text-primary">
-            {poolFilter}
-          </span>{" "}
-          — each group's evaluation shows this pool's perspective; states and
-          counts stay fleet-wide.{" "}
-          <LinkButton className="inline" onClick={clearPoolFilter}>
-            Evaluate against all NodePools
-          </LinkButton>
         </Notice>
       )}
 
@@ -359,12 +362,64 @@ export function CapacityDemand({
         />
       </div>
 
-      {response.items.length > 0 ? (
+      {(ownerFilter || podFilter || poolFilter) && (
+        <div
+          className="flex flex-wrap items-center gap-2"
+          aria-label="Active scope filters"
+        >
+          <span className="text-xs text-theme-text-tertiary">Scoped to</span>
+          {ownerFilter && (
+            <WithTooltip tip="Showing pending demand for this workload only — state pill counts describe all observed demand.">
+              <CapacityFilterChip
+                label={`Workload: ${ownerFilterName}`}
+                onRemove={clearOwnerFilter}
+              />
+            </WithTooltip>
+          )}
+          {podFilter && (
+            <WithTooltip tip="Showing pending demand for this workload only — state pill counts describe all observed demand.">
+              <CapacityFilterChip
+                label={podFilterLabel ?? podFilter}
+                onRemove={clearPodFilter}
+              />
+            </WithTooltip>
+          )}
+          {poolFilter && (
+            <WithTooltip tip="Showing this NodePool's evaluation perspective — states and counts stay fleet-wide.">
+              <CapacityFilterChip
+                label={`NodePool: ${poolFilter}`}
+                onRemove={clearPoolFilter}
+              />
+            </WithTooltip>
+          )}
+          {poolFilter && subjectScoped ? (
+            <span className="text-xs text-theme-text-tertiary">
+              State counts reflect all observed demand and NodePools.
+            </span>
+          ) : poolFilter ? (
+            <span className="text-xs text-theme-text-tertiary">
+              State counts reflect all NodePools.
+            </span>
+          ) : subjectScoped ? (
+            <span className="text-xs text-theme-text-tertiary">
+              State counts above describe all observed demand.
+            </span>
+          ) : null}
+        </div>
+      )}
+
+      {query.isPlaceholderData && response.items.length === 0 ? (
+        <div className="py-8 text-center text-sm text-theme-text-tertiary">
+          Updating demand…
+        </div>
+      ) : response.items.length > 0 ? (
         <div className="space-y-3">
           {response.items.map((group, index) => (
             <DemandGroupCard
               key={group.id}
               group={group}
+              poolFilter={poolFilter}
+              isPlaceholderData={query.isPlaceholderData}
               defaultExpanded={index === 0}
               onOpenPool={onOpenPool}
               onOpenResource={onOpenResource}
@@ -372,28 +427,83 @@ export function CapacityDemand({
           ))}
         </div>
       ) : coverageHasObservations(response.coverage.pods) ? (
-        subjectScoped ? (
+        podFilter ? (
           <InlineEmpty
-            title={`No pending demand for ${subjectFilterLabel}`}
-            detail="Its pods may have scheduled since this link was created — this is a true zero across all pending demand, not a paging artifact."
+            title={
+              stateFilter
+                ? `No ${demandStateLabel(stateFilter).toLowerCase()} demand found for this pod link`
+                : "No matching demand found for this pod link"
+            }
+            detail={
+              stateFilter
+                ? "It may be pending in another state, or the pod may have been scheduled, replaced, or removed. Its workload may still have other pending pods."
+                : "The pod may have been scheduled, replaced, or removed. Its workload may still have other pending pods."
+            }
+            action={
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {stateFilter && (
+                  <LinkButton onClick={() => changeFilter(undefined)}>
+                    Clear state filter
+                  </LinkButton>
+                )}
+                <LinkButton onClick={clearPodAndStateFilters}>
+                  Show all demand
+                </LinkButton>
+              </div>
+            }
           />
-        ) : (
-          stateFilter ? (
+        ) : ownerFilter ? (
+          stateFilter && countsAreLowerBound ? (
             <InlineEmpty
-              title={`No groups in “${demandStateLabel(stateFilter)}”`}
-              detail="Pending demand, if any, is in other states — the pills above carry the counts. A true zero, not a paging artifact."
+              title={`No ${demandStateLabel(stateFilter).toLowerCase()} demand observed for ${subjectFilterLabel}`}
+              detail={`No ${demandStateLabel(stateFilter).toLowerCase()} demand observed for ${subjectFilterLabel} in the namespaces you can read.`}
+              action={
+                <LinkButton onClick={() => changeFilter(undefined)}>
+                  Clear state filter
+                </LinkButton>
+              }
+            />
+          ) : stateFilter ? (
+            <InlineEmpty
+              title={`No ${demandStateLabel(stateFilter).toLowerCase()} demand for ${subjectFilterLabel}`}
+              detail={`No ${demandStateLabel(stateFilter).toLowerCase()} demand for ${subjectFilterLabel}. It may be pending in another state.`}
+              action={
+                <LinkButton onClick={() => changeFilter(undefined)}>
+                  Clear state filter
+                </LinkButton>
+              }
             />
           ) : countsAreLowerBound ? (
             <InlineEmpty
-              title="No pending demand observed"
-              detail="Nothing is pending in the namespaces you can read — pods outside them are not visible here."
+              title={`No pending demand observed for ${subjectFilterLabel}`}
+              detail={`No pending demand observed for ${subjectFilterLabel} in the namespaces you can read.`}
             />
           ) : (
             <InlineEmpty
-              title="Nothing is pending"
-              detail="Every pod the scheduler knows about is placed — a true zero, not a paging artifact."
+              title={`No pending demand for ${subjectFilterLabel}`}
+              detail="Its pods may have scheduled or been removed since this link was created."
             />
           )
+        ) : stateFilter && countsAreLowerBound ? (
+          <InlineEmpty
+            title={`No groups observed in “${demandStateLabel(stateFilter)}”`}
+            detail="No groups in this state were observed in the namespaces you can read — pending demand may exist in other states or unread namespaces."
+          />
+        ) : stateFilter ? (
+          <InlineEmpty
+            title={`No groups in “${demandStateLabel(stateFilter)}”`}
+            detail="Pending demand, if any, is in other states — the pills above carry the counts."
+          />
+        ) : countsAreLowerBound ? (
+          <InlineEmpty
+            title="No pending demand observed"
+            detail="Nothing is pending in the namespaces you can read — pods outside them are not visible here."
+          />
+        ) : (
+          <InlineEmpty
+            title="No pending capacity demand"
+            detail="No unscheduled pods matching this view were found."
+          />
         )
       ) : (
         <InlineEmpty
@@ -440,11 +550,15 @@ function signatureSummary(signature: CapacitySchedulingSignature): string {
 
 function DemandGroupCard({
   group,
+  poolFilter,
+  isPlaceholderData,
   defaultExpanded,
   onOpenPool,
   onOpenResource,
 }: {
   group: CapacityDemandGroup;
+  poolFilter?: string;
+  isPlaceholderData?: boolean;
   defaultExpanded: boolean;
   onOpenPool: (name: string) => void;
   onOpenResource: (resource: SelectedResource) => void;
@@ -453,6 +567,13 @@ function DemandGroupCard({
   const counts = group.poolEvaluationCounts;
   const compatSummary = `${counts.declaredCompatible} compatible · ${counts.incompatible} incompatible · ${counts.unknown} unknown`;
   const verdict = demandGroupVerdict(group);
+  const matchesSelectedPool =
+    Boolean(poolFilter) &&
+    !isPlaceholderData &&
+    group.poolEvaluations.length === 1 &&
+    group.poolEvaluations[0].pool.name === poolFilter;
+  const showVerdict =
+    !isPlaceholderData && verdict != null && (!poolFilter || matchesSelectedPool);
 
   return (
     <article className="overflow-hidden rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
@@ -532,7 +653,7 @@ function DemandGroupCard({
         </div>
       </button>
 
-      <Collapse open={expanded}>
+      <Collapse open={expanded} mountLazily>
         <div className="border-t border-theme-border">
           <div className="px-4 pt-3 text-xs text-theme-text-tertiary">
             Pools:{" "}
@@ -544,14 +665,16 @@ function DemandGroupCard({
             </WithTooltip>
           </div>
 
-          {verdict && (
+          {showVerdict && verdict && (
             <div className="px-4 pt-2 text-sm">
               <span className="font-medium text-warning-text">
-                No pool can take this group
+                {poolFilter
+                  ? `${poolFilter} cannot take this group`
+                  : "No pool can take this group"}
               </span>{" "}
               <span className="text-theme-text-secondary">
                 — {verdict.explanation}
-                {verdict.poolCount > 1
+                {!poolFilter && verdict.poolCount > 1
                   ? ` (${verdict.predicateCount} of ${verdict.poolCount} incompatible pools)`
                   : ""}
               </span>
@@ -560,7 +683,7 @@ function DemandGroupCard({
 
           {group.issues.length > 0 && (
             <div className="px-4 pt-3">
-              <div className="rounded-lg border border-theme-border bg-theme-base/50 px-3 py-3">
+              <div className="rounded-lg border border-theme-border bg-theme-well/50 px-3 py-3">
                 <h3 className="text-xs font-medium uppercase tracking-wide text-theme-text-tertiary">
                   Capacity diagnosis
                 </h3>
@@ -701,7 +824,7 @@ function DemandGroupCard({
                     {group.schedulerReasons.map((reason) => (
                       <div
                         key={`${reason.source}-${reason.code}`}
-                        className="rounded-lg border border-theme-border bg-theme-base/50 px-3 py-2"
+                        className="rounded-lg border border-theme-border bg-theme-well/50 px-3 py-2"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-mono text-xs font-medium text-theme-text-primary">
@@ -810,7 +933,7 @@ function PoolEvaluationCard({
   const predicateCount =
     evaluation.evidence.length + evaluation.unknownPredicates.length;
   return (
-    <div className="overflow-hidden rounded-lg border border-theme-border bg-theme-base/40">
+    <div className="overflow-hidden rounded-lg border border-theme-border bg-theme-well/40">
       <button
         type="button"
         aria-expanded={expanded}
@@ -843,7 +966,7 @@ function PoolEvaluationCard({
           {evaluation.evidenceMeta.truncated ? " · truncated" : ""}
         </span>
       </button>
-      <Collapse open={expanded}>
+      <Collapse open={expanded} mountLazily>
         <div className="border-t border-theme-border">
           {evaluation.evidence.length > 0 ||
           evaluation.unknownPredicates.length > 0 ? (
@@ -868,7 +991,16 @@ function PoolEvaluationCard({
                   ))}
                   {evaluation.unknownPredicates.map((predicate) => (
                     <tr key={`unknown-${predicate}`} className={ROW_HOVER}>
-                      <td className={`${TD} font-mono`}>{predicate}</td>
+                      <td className={TD}>
+                        <WithTooltip tip={predicate}>
+                          <span
+                            tabIndex={0}
+                            className="cursor-help rounded text-theme-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
+                          >
+                            {humanizeCapacityPredicate(predicate)}
+                          </span>
+                        </WithTooltip>
+                      </td>
                       <td
                         className={`${TD} font-mono text-theme-text-tertiary`}
                         colSpan={4}
@@ -904,10 +1036,87 @@ function PoolEvaluationCard({
   );
 }
 
+function renderKueueDemandNotice(
+  kueueDemandAdmission: CapacityKueueAdmissionDemandSummary | undefined,
+  subjectScoped: boolean,
+  onNavigate: (path: string) => void,
+): ReactNode {
+  if (!kueueDemandAdmission) return null;
+  if (kueueDemandAdmission.workloadsError) {
+    return (
+      <Notice>
+        Kueue Workloads awaiting admission could not be read (
+        {kueueDemandAdmission.workloadsError.error}). Suspended Kueue Workloads
+        (Jobs, JobSets, etc.) create no Pods until admitted and do not appear in
+        Pending pods; Pod-based Kueue Workloads appear under &ldquo;Held by
+        scheduling gate&rdquo;.
+      </Notice>
+    );
+  }
+  const certainty =
+    kueueDemandAdmission.certainty ??
+    kueueCoverageCertainty(kueueDemandAdmission.workloadsCoverage);
+  if (
+    kueueDemandAdmission.awaitingCount !== undefined &&
+    kueueDemandAdmission.awaitingCount > 0
+  ) {
+    return (
+      <Notice>
+        <span>
+          {subjectScoped ? "Cluster-wide: " : ""}
+          {certainty === "lower_bound"
+            ? subjectScoped
+              ? "at least "
+              : "At least "
+            : ""}
+          {kueueDemandAdmission.awaitingCount}{" "}
+          {kueueDemandAdmission.awaitingCount === 1
+            ? "Workload is"
+            : "Workloads are"}{" "}
+          awaiting Kueue admission (suspended Workloads create no Pods until
+          admitted; Pod-based Kueue Workloads appear here under &ldquo;Held by
+          scheduling gate&rdquo;).{" "}
+        </span>
+        <LinkButton onClick={() => onNavigate("/capacity")}>
+          Inspect Kueue admission on Capacity overview →
+        </LinkButton>
+      </Notice>
+    );
+  }
+  if (
+    kueueDemandAdmission.awaitingCount === 0 &&
+    certainty === "lower_bound"
+  ) {
+    return (
+      <Notice>
+        <span>
+          {subjectScoped ? "Cluster-wide: " : ""}
+          No Kueue Workloads awaiting admission observed in readable namespaces
+          — Workloads in unread namespaces are not visible here and do not
+          appear in Pending pods.{" "}
+        </span>
+        <LinkButton onClick={() => onNavigate("/capacity")}>
+          Inspect Kueue admission on Capacity overview →
+        </LinkButton>
+      </Notice>
+    );
+  }
+  return null;
+}
+
 function EvidenceRow({ evidence }: { evidence: CapacityEvaluationEvidence }) {
   return (
     <tr className={ROW_HOVER}>
-      <td className={`${TD} font-mono`}>{evidence.predicate}</td>
+      <td className={TD}>
+        <WithTooltip tip={evidence.predicate}>
+          <span
+            tabIndex={0}
+            className="cursor-help rounded text-theme-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
+          >
+            {humanizeCapacityPredicate(evidence.predicate)}
+          </span>
+        </WithTooltip>
+      </td>
       <td className={`${TD} font-mono text-theme-text-secondary`}>
         {evidence.observedValues.length > 0
           ? evidence.observedValues.join(", ")
@@ -920,14 +1129,18 @@ function EvidenceRow({ evidence }: { evidence: CapacityEvaluationEvidence }) {
       </td>
       <td className={TD}>
         <Badge tone="structural" size="sm">
-          {evidence.confidence}
+          {humanizeCode(evidence.confidence)}
         </Badge>
       </td>
       <td className={`${TD} text-theme-text-secondary`}>
         {evidence.explanation}
       </td>
-      <td className={`${TD} font-mono text-theme-text-tertiary`}>
-        {evidence.sourcePath || "—"}
+      <td className={`${TD} max-w-[200px] font-mono text-theme-text-tertiary`}>
+        {evidence.sourcePath ? (
+          <TruncatedText text={evidence.sourcePath} />
+        ) : (
+          "—"
+        )}
       </td>
     </tr>
   );

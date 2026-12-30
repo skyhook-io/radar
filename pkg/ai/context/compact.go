@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/skyhook-io/radar/pkg/prune"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // minifyCompact aggressively prunes both spec and status for token-constrained RCA prompts.
@@ -32,23 +33,31 @@ func minifyCompact(obj runtime.Object) (map[string]any, error) {
 		return nil, err
 	}
 
-	pruneMapCompact(m)
+	_, pod := obj.(*corev1.Pod)
+	pruneMapCompact(m, pod)
 	return m, nil
 }
 
 // minifyCompactUnstructured applies Compact-level pruning to an unstructured resource.
 func minifyCompactUnstructured(obj map[string]any) map[string]any {
-	pruneMapCompact(obj)
-	redactUnstructuredSecrets(obj)
+	if secret, ok := coreSecretFromUnstructured(&unstructured.Unstructured{Object: obj}); ok {
+		return minifySecretCompact(secret)
+	}
+	pruneMapCompact(obj, isCorePod(obj))
+	redaction.RedactUnstructuredSecrets(obj)
 	return obj
 }
 
-func pruneMapCompact(m map[string]any) {
+func pruneMapCompact(m map[string]any, pod bool) {
 	// Prune metadata — strip noise keys AND filter annotations
 	// Metadata/spec/container key drops via the shared profiles; annotation
 	// filtering + per-container conditional pruning stay local (below).
 	prune.ApplyInPlace(m, detailBaseProfile)
 	prune.ApplyInPlace(m, compactExtraProfile)
+	if pod {
+		prune.ApplyInPlace(m, detailPodProfile)
+		prune.ApplyInPlace(m, compactPodProfile)
+	}
 	if meta, ok := m["metadata"].(map[string]any); ok {
 		pruneAnnotationsCompact(meta)
 	}

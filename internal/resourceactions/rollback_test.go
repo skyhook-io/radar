@@ -211,6 +211,13 @@ func TestRollbackDigestBindsStrategyReplicasAndGoldenVectorParity(t *testing.T) 
 	if stratChanged := preview(makeDep("11", int64(2), recreate)); stratChanged.FromPreview.Digest == base.FromPreview.Digest {
 		t.Fatal("changing spec.strategy alone did not change rollback digest")
 	}
+	recreateWarnings := buildRollbackWarnings("StatefulSet", k8score.WorkloadUpdateBehavior{Type: "recreate"})
+	if len(recreateWarnings) != 1 || recreateWarnings[0].Code != "recreate_strategy" {
+		t.Fatalf("StatefulSet Recreate rollback warnings = %+v, want recreate_strategy", recreateWarnings)
+	}
+	if label := rollbackBehaviorLabel(k8score.WorkloadUpdateBehavior{Type: "recreate"}); !strings.Contains(label, "Recreate") {
+		t.Fatalf("rollbackBehaviorLabel(recreate) = %q, want Recreate description", label)
+	}
 	if repChanged := preview(makeDep("11", int64(4), rolling)); repChanged.FromPreview.Digest == base.FromPreview.Digest {
 		t.Fatal("changing spec.replicas alone did not change rollback digest")
 	}
@@ -313,6 +320,14 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 		}
 		if len(base.Warnings) != 1 || base.Warnings[0].Code != "partitioned_rollout" {
 			t.Fatalf("warnings = %+v, want [partitioned_rollout]", base.Warnings)
+		}
+		ordinals := makeSTS("10", 3, part1, "postgres:17")
+		_ = unstructured.SetNestedField(ordinals.Object, int64(5), "spec", "ordinals", "start")
+		const reach = "only pods numbered 6 and up are updated, counting from ordinals.start 5"
+		if p := previewSTS(ordinals, cr1); len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0].Message, reach) || !strings.Contains(p.Summary, reach) {
+			t.Fatalf("summary = %q, warnings = %+v, want %q in both", p.Summary, p.Warnings, reach)
+		} else if p.FromPreview.Digest == base.FromPreview.Digest {
+			t.Fatal("ordinals.start decides which pods a partition updates, but did not change the digest")
 		}
 		if !strings.Contains(base.Summary, "Store pod template") {
 			t.Fatalf("summary = %q, want stored-template wording", base.Summary)

@@ -28,10 +28,10 @@ func TestCrossedReleaseCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Checks) != 19 {
-		t.Fatalf("checks = %d, want 19", len(result.Checks))
+	if len(result.Checks) != 20 {
+		t.Fatalf("checks = %d, want 20", len(result.Checks))
 	}
-	for _, id := range []string{"removed-feature-gates", "removed-component-flags", "removed-kubelet-cadvisor-options", "kubelet-event-qps-change", "removed-scheduling-apis", "kubeadm-config-v1beta3", "removed-control-plane-metrics", "selinux-mount-transition", "kube-proxy-mode-transition"} {
+	for _, id := range []string{"container-runtime-support", "removed-feature-gates", "removed-component-flags", "removed-kubelet-cadvisor-options", "kubelet-event-qps-change", "removed-scheduling-apis", "kubeadm-config-v1beta3", "removed-control-plane-metrics", "selinux-mount-transition", "kube-proxy-mode-transition"} {
 		_ = checkByID(t, result, id)
 	}
 	for _, check := range result.Checks {
@@ -76,8 +76,57 @@ func TestNodeCompatibilityEvidence(t *testing.T) {
 	input.NodeRuntimeEvidence[0].CRILosingSupportAvailable = true
 	input.NodeRuntimeEvidence[0].CRILosingSupportVersion = "1.36"
 	result, _ = Scan(input, "1.35", "1.36")
+	cri136 := checkByID(t, result, "container-runtime-support")
+	if cri136.Status != CheckWarning || result.Verdict != VerdictWarning || !strings.Contains(cri136.Summary, "remains available through Kubernetes 1.38") || len(cri136.Findings) != 1 || cri136.Findings[0].AppliesFrom != "1.39" {
+		t.Fatalf("1.35->1.36 CRI warning = %+v (verdict=%s), want warning with AppliesFrom=1.39 and deferred summary", cri136, result.Verdict)
+	}
+
+	input = completeInput()
+	input.Nodes[0].Status.NodeInfo.KubeletVersion = "v1.36.2"
+	input.NodeRuntimeEvidence[0].CRILosingSupportAvailable = true
+	input.NodeRuntimeEvidence[0].CRILosingSupportVersion = "1.37.0"
+	result, _ = Scan(input, "1.36", "1.37")
+	cri137 := checkByID(t, result, "container-runtime-support")
+	if cri137.Status != CheckWarning || len(cri137.Findings) != 1 || cri137.Findings[0].AppliesFrom != "1.39" {
+		t.Fatalf("1.36->1.37 CRI warning = %+v, want warning with AppliesFrom=1.39", cri137)
+	}
+
+	input = completeInput()
+	input.Nodes[0].Status.NodeInfo.KubeletVersion = "v1.37.2"
+	input.NodeRuntimeEvidence[0].CRILosingSupportAvailable = true
+	input.NodeRuntimeEvidence[0].CRILosingSupportVersion = "1.38.0"
+	result, _ = Scan(input, "1.37", "1.38")
+	cri138 := checkByID(t, result, "container-runtime-support")
+	if cri138.Status != CheckWarning || !strings.Contains(cri138.Summary, "remains available through Kubernetes 1.38") || len(cri138.Findings) != 1 || cri138.Findings[0].AppliesFrom != "1.39" {
+		t.Fatalf("1.37->1.38 CRI warning = %+v, want warning with AppliesFrom=1.39", cri138)
+	}
+
+	input = completeInput()
+	input.Nodes[0].Status.NodeInfo.KubeletVersion = "v1.37.2"
+	input.NodeRuntimeEvidence = nil
+	result, _ = Scan(input, "1.37", "1.38")
+	if checkByID(t, result, "container-runtime-support").Status != CheckUnknown {
+		t.Fatal("1.37->1.38 without node runtime metrics must report unknown")
+	}
+
+	// Stale forecast from a 1.36 kubelet (1.37.0) targeting 1.39 must block with AppliesFrom=1.39.
+	input = completeInput()
+	input.Nodes[0].Status.NodeInfo.KubeletVersion = "v1.36.2"
+	input.NodeRuntimeEvidence[0].CRILosingSupportAvailable = true
+	input.NodeRuntimeEvidence[0].CRILosingSupportVersion = "1.37.0"
+	result, _ = Scan(input, "1.36", "1.39")
+	criStale := checkByID(t, result, "container-runtime-support")
+	if criStale.Status != CheckBlocked || !strings.Contains(criStale.Summary, "unsupported container runtime") || len(criStale.Findings) != 1 || criStale.Findings[0].AppliesFrom != "1.39" || criStale.Findings[0].Evidence.Detail != "1.37.0" {
+		t.Fatalf("stale 1.37.0 forecast targeting 1.39 = %+v, want blocker with AppliesFrom=1.39 and raw detail 1.37.0", criStale)
+	}
+
+	input = completeInput()
+	input.Nodes[0].Status.NodeInfo.KubeletVersion = "v1.38.0"
+	input.NodeRuntimeEvidence[0].CRILosingSupportAvailable = true
+	input.NodeRuntimeEvidence[0].CRILosingSupportVersion = "1.39.0"
+	result, _ = Scan(input, "1.38", "1.39")
 	if checkByID(t, result, "container-runtime-support").Status != CheckBlocked {
-		t.Fatal("authoritative kubelet CRI support-loss metric must block at the target version")
+		t.Fatal("CRI support-loss forecast at 1.39+ must remain a blocker")
 	}
 
 	input = completeInput()
@@ -390,6 +439,24 @@ func TestAdmissionWebhookUnavailableWithoutPermissionEvidenceStaysGeneric(t *tes
 	}
 }
 
+func TestNodeRuntimeCoverageNamesRadarsCeiling(t *testing.T) {
+	input := completeInput()
+	input.NodeProxyForbidden = true
+	input.NodeProxyRadarCeiling = true
+	input.NodeRuntimeEvidence = nil
+
+	result, err := Scan(input, "1.34", "1.37")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"node-cgroup-v1", "container-runtime-support", "removed-feature-gates", "kubelet-event-qps-change", "selinux-mount-transition"} {
+		check := checkByID(t, result, id)
+		if !strings.Contains(check.Caveat, "Radar doesn't collect kubelet metrics and configuration in constrained impersonation mode") || strings.Contains(check.Caveat, "grant the current identity") {
+			t.Fatalf("%s caveat = %q, want constrained mode named", id, check.Caveat)
+		}
+	}
+}
+
 func TestNodeRuntimeCoverageExplainsMissingNodeProxyPermission(t *testing.T) {
 	input := completeInput()
 	input.NodeProxyForbidden = true
@@ -525,6 +592,36 @@ func TestStrictSourceValidationAndGKEProbeEvidence(t *testing.T) {
 	strict := checkByID(t, result, "strict-ip-cidr-validation")
 	if strict.Status != CheckReview || !strings.Contains(strict.Summary, "1 non-canonical") {
 		t.Fatal("non-canonical source IP must require review")
+	}
+	fqdnSlice := completeInput()
+	fqdnSlice.ManifestResources[0] = ManifestResource{
+		APIVersion: "discovery.k8s.io/v1", Kind: "EndpointSlice", Namespace: "default", Name: "external-fqdn", Source: "Helm",
+		Object: &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion":  "discovery.k8s.io/v1",
+			"kind":        "EndpointSlice",
+			"addressType": "FQDN",
+			"metadata":    map[string]any{"name": "external-fqdn"},
+			"endpoints":   []any{map[string]any{"addresses": []any{"api.example.com"}}},
+		}},
+	}
+	fqdnResult, _ := Scan(fqdnSlice, "1.35", "1.36")
+	if got := checkByID(t, fqdnResult, "strict-ip-cidr-validation"); got.Status != CheckPassed || len(got.Findings) != 0 {
+		t.Fatalf("FQDN EndpointSlice must not trigger IP validation findings: %+v", got)
+	}
+	ipv4Slice := completeInput()
+	ipv4Slice.ManifestResources[0] = ManifestResource{
+		APIVersion: "discovery.k8s.io/v1", Kind: "EndpointSlice", Namespace: "default", Name: "bad-ipv4", Source: "Helm",
+		Object: &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion":  "discovery.k8s.io/v1",
+			"kind":        "EndpointSlice",
+			"addressType": "IPv4",
+			"metadata":    map[string]any{"name": "bad-ipv4"},
+			"endpoints":   []any{map[string]any{"addresses": []any{"010.0.0.1"}}},
+		}},
+	}
+	ipv4Result, _ := Scan(ipv4Slice, "1.35", "1.36")
+	if got := checkByID(t, ipv4Result, "strict-ip-cidr-validation"); got.Status != CheckReview || len(got.Findings) != 1 {
+		t.Fatalf("IPv4 EndpointSlice with non-canonical IP must still require review: %+v", got)
 	}
 	input.Namespaces = []string{"default"}
 	result, _ = Scan(input, "1.35", "1.36")

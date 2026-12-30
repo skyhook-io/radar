@@ -21,14 +21,19 @@ type ClusterFacts struct {
 	NodeCount  *int
 }
 
-// EnrollmentConfig runs a Radar that joins a Hub with a shared enrollment key.
-// The token the Hub hands back lives in memory only: every start joins again
-// and gets a new one.
+// EnrollmentConfig runs a Radar that joins a Hub with exactly one credential:
+// a shared enrollment key (KeyFile) or the pod's own ServiceAccount token
+// (ServiceAccountTokenFile). The token the Hub hands back lives in memory only:
+// every start joins again and gets a new one.
 type EnrollmentConfig struct {
-	HubOrigin string
-	KeyFile   string
-	CA        *x509.CertPool
-	Client    kubernetes.Interface
+	HubOrigin               string
+	KeyFile                 string
+	ServiceAccountTokenFile string
+	CA                      *x509.CertPool
+	// Client returns the current connection's client. It is asked again on
+	// each attempt, so a connection rebuilt after a rewritten kubeconfig
+	// is the one the next attempt reads.
+	Client    func() kubernetes.Interface
 	Namespace string // where Radar runs
 	Release   string
 	Names     NameOptions
@@ -46,8 +51,15 @@ func (c EnrollmentConfig) validate() error {
 		return fmt.Errorf("cloud: Hub URL: %w", err)
 	}
 	switch {
+	case c.ServiceAccountTokenFile != "" && c.KeyFile != "":
+		return errors.New("cloud: ServiceAccount token enrollment cannot also use an enrollment key")
+	case c.ServiceAccountTokenFile != "" && c.Tunnel.InsecureSkipVerify:
+		return errors.New("cloud: ServiceAccount token enrollment requires verified Hub TLS")
+	case c.ServiceAccountTokenFile != "":
 	case c.KeyFile == "":
 		return errors.New("cloud: enrollment key file is required")
+	}
+	switch {
 	case c.Client == nil:
 		return errors.New("cloud: Kubernetes client is required")
 	case c.Namespace == "":
@@ -113,6 +125,9 @@ func newEnroller(cfg EnrollmentConfig) (*enroller, error) {
 	origin = enrollmentHubOrigin(origin)
 	cfg.HubOrigin = origin
 	client, err := NewEnrollClient(origin, cfg.KeyFile, cfg.CA)
+	if cfg.ServiceAccountTokenFile != "" {
+		client, err = NewServiceAccountTokenEnrollClient(origin, cfg.ServiceAccountTokenFile, cfg.CA)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +140,7 @@ func newEnroller(cfg EnrollmentConfig) (*enroller, error) {
 
 func (e *enroller) run(ctx context.Context) error {
 	log.Printf("[cloud] joining %s", e.cfg.HubOrigin)
+	setJoinHub(e.cfg.HubOrigin, hubTLSConfig(e.cfg.CA, false))
 	for ctx.Err() == nil {
 		res, delay := e.attempt(ctx)
 		if res == nil {
@@ -162,21 +178,25 @@ func (e *enroller) run(ctx context.Context) error {
 // before the next one.
 func (e *enroller) attempt(ctx context.Context) (*EnrollResult, time.Duration) {
 	if e.uid == "" {
-		uidCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		uid, err := DiscoverClusterUID(uidCtx, e.cfg.Client)
-		cancel()
-		var apiURL string
-		if err == nil {
-			// The default name comes from this URL: retry a failed read
-			// rather than join under a fallback name.
-			apiCtx, cancelAPI := context.WithTimeout(ctx, 10*time.Second)
-			apiURL, err = LookupAPIServerURL(apiCtx, e.cfg.Client)
-			cancelAPI()
+		var uid, apiURL string
+		err := errors.New("no Kubernetes client")
+		if client := e.cfg.Client(); client != nil {
+			uidCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			uid, err = DiscoverClusterUID(uidCtx, client)
+			cancel()
+			if err == nil {
+				// The default name comes from this URL: retry a failed read
+				// rather than join under a fallback name.
+				apiCtx, cancelAPI := context.WithTimeout(ctx, 10*time.Second)
+				apiURL, err = LookupAPIServerURL(apiCtx, client)
+				cancelAPI()
+			}
 		}
 		if err != nil {
 			delay := e.nextBackoff()
 			reason := fmt.Sprintf("Cannot join yet: %v.", err)
 			e.logRefusal(reason, retryPhrase(delay, false))
+			setJoinStatus(refused(RefusalClusterIdentity))
 			return nil, delay
 		}
 		e.uid = uid
@@ -208,10 +228,12 @@ func (e *enroller) attempt(ctx context.Context) (*EnrollResult, time.Duration) {
 	}
 	if err == nil {
 		e.lastReason = ""
+		setJoinStatus(JoinStatus{Phase: JoinConnecting})
 		log.Printf("[cloud] joined %s as cluster %s (%q)", e.cfg.HubOrigin, res.ClusterID, e.name)
 		return res, 0
 	}
 
+	setJoinStatus(enrollJoinStatus(err, e.cfg.HubOrigin, e.cfg.ServiceAccountTokenFile != ""))
 	out := classifyEnrollError(err)
 	delay := out.delay
 	if delay == 0 {
@@ -256,6 +278,10 @@ func classifyEnrollError(err error) enrollOutcome {
 		return long("The Hub refused to add this cluster: its license or plan limit is reached.")
 	case he.StatusCode == http.StatusForbidden && he.Code == "cluster_removed":
 		return long("This cluster was removed in Radar Hub. An owner can let it back in under Settings > Enrollment keys.")
+	case he.StatusCode == http.StatusForbidden && he.Code == "identity_mismatch":
+		return long("Radar Hub already has a cluster with this identity that joined another way. An owner can remove it in Radar Hub, then let it back in under Settings > Enrollment keys. This Radar then joins as a new cluster.")
+	case he.StatusCode == http.StatusConflict && he.Code == "cluster_api_join_unavailable":
+		return long("Cluster API join is not fully set up on the Hub. A Hub admin must finish its configuration.")
 	case he.StatusCode == http.StatusForbidden && he.Code == "pending_approval":
 		return enrollOutcome{reason: reason("This cluster is waiting for an owner to approve it in Radar Hub."), delay: jitter(enrollNotReadyDelay)}
 	case he.StatusCode == http.StatusConflict && he.Code == "key_full":

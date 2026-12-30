@@ -86,3 +86,22 @@ var TraefikSecrets = &Family{
 	Targets:  []resourceid.GroupKind{kindSecret, {Kind: "ConfigMap"}},
 	Declared: traefikDeclared(configrefs.TraefikSecretReferences),
 }
+
+// GatewayTraefikMiddlewares is the family of the Traefik Middlewares a Gateway
+// API HTTPRoute or GRPCRoute runs through ExtensionRef filters, in the route's
+// namespace. Traefik's Gateway provider reads only traefik.io.
+var GatewayTraefikMiddlewares = &Family{
+	Name:       "gatewayTraefikMiddlewares",
+	Projection: project("configures", true, "ConfigRefs", "Consumers"),
+	Sources: []Source{
+		{Kind: resourceid.GroupKind{Group: configrefs.GatewayAPIGroup, Kind: "HTTPRoute"}},
+		{Kind: resourceid.GroupKind{Group: configrefs.GatewayAPIGroup, Kind: "GRPCRoute"}},
+	},
+	Targets: []resourceid.GroupKind{{Group: configrefs.TraefikGroup, Kind: "Middleware"}},
+	Declared: func(obj runtime.Object, visit func(Declaration)) error {
+		if u, ok := obj.(*unstructured.Unstructured); ok {
+			configrefs.VisitGatewayRouteTraefikMiddlewares(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
+		}
+		return nil
+	},
+}

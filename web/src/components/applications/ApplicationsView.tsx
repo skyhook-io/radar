@@ -198,6 +198,7 @@ export function ApplicationsView({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="shrink-0 border-b border-theme-border px-4 py-4">
           <PageHeader
+            page="applications"
             icon={Boxes}
             title="Applications"
             description="Deployable software in this cluster — your services, workers, and jobs, grouped by app/release evidence."
@@ -566,7 +567,7 @@ function AppDetailRoute({
           source.name,
           source.group,
         );
-        if (path) navigate(path);
+        if (path) navigate(withCrossViewParams(path, searchParams.toString()));
         return;
       }
       if (source.type === "helm") {

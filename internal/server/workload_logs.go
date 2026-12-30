@@ -569,9 +569,10 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 		case entry := <-logCh:
 			key := entry.Pod + "/" + entry.Container
 			cursor := cursors[key]
-			if cursor != nil && !cursor.Admit(entry) {
+			if !cursor.Admit(entry) {
 				continue
 			}
+			cursor.Redact(&entry)
 			sendSSEEvent(w, flusher, "log", entry)
 
 		case result := <-resultCh:
@@ -707,6 +708,7 @@ func shouldWaitForPodsInLogStream(kind string, metadata workloadLogMetadata) boo
 // A clean EOF returns true. Node notices return their error instead of being
 // emitted as application output. Failed opens, reads and cancellations return
 // false so they cannot certify a successful read of a completed container.
+// What it sends is not redacted yet: see StreamCursor.Redact.
 func streamPodLogs(ctx context.Context, client kubernetes.Interface, namespace, podName string, opts corev1.PodLogOptions, follow int, logCh chan<- podlogs.Entry, onOpen func()) (bool, error) {
 	containerName := opts.Container
 	stream, err := client.CoreV1().Pods(namespace).GetLogs(podName, &opts).Stream(ctx)
@@ -977,7 +979,7 @@ func (s *Server) getWorkloadRuns(ctx context.Context, kind, namespace, name stri
 		}
 		runs = append(runs, run)
 	case "workflow", "workflows":
-		workflow, err := cache.GetDynamicWithGroup(ctx, "Workflow", namespace, name, "argoproj.io")
+		workflow, err := cache.GetDynamicWithGroupCached(ctx, "Workflow", namespace, name, "argoproj.io")
 		if err != nil {
 			return nil, workloadParentGetError("workflow", namespace, name, err)
 		}
@@ -1219,14 +1221,16 @@ func jobSetMemberPhaseRank(phase string) int {
 	switch phase {
 	case "Failed", "Error":
 		return 0
-	case "Running", "Pending":
+	case "Scheduling blocked":
 		return 1
-	case "Suspended":
+	case "Running", "Pending":
 		return 2
-	case "Succeeded", "Complete":
+	case "Suspended":
 		return 3
-	default:
+	case "Succeeded", "Complete":
 		return 4
+	default:
+		return 5
 	}
 }
 
@@ -1246,13 +1250,14 @@ func listJobRuns(cache *k8s.ResourceCache, namespaces []string) ([]*batchv1.Job,
 	return out, nil
 }
 
+// listWorkflowRuns returns cached objects; callers must not modify them.
 func listWorkflowRuns(ctx context.Context, cache *k8s.ResourceCache, namespaces []string) ([]*unstructured.Unstructured, error) {
 	if len(namespaces) == 0 {
-		return cache.ListDynamicWithGroup(ctx, "Workflow", "", "argoproj.io")
+		return cache.ListDynamicReadOnlyWithGroup(ctx, "Workflow", "", "argoproj.io")
 	}
 	var out []*unstructured.Unstructured
 	for _, ns := range namespaces {
-		items, err := cache.ListDynamicWithGroup(ctx, "Workflow", ns, "argoproj.io")
+		items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Workflow", ns, "argoproj.io")
 		if err != nil {
 			return nil, err
 		}
@@ -1293,17 +1298,20 @@ func workflowReferencesClusterTemplate(workflow *unstructured.Unstructured, name
 func jobRunInfo(job *batchv1.Job) WorkloadRun {
 	completeCondition, complete := jobCondition(job, batchv1.JobComplete)
 	failedCondition, failed := jobCondition(job, batchv1.JobFailed)
+	blockedCondition, blocked := jobCondition(job, health.JobConditionSchedulingBlocked)
 
 	phase := "Pending"
 	switch {
-	case jobIsSuspended(job):
-		phase = "Suspended"
-	case job.Status.Active > 0:
-		phase = "Running"
 	case complete:
 		phase = "Succeeded"
 	case failed:
 		phase = "Failed"
+	case jobIsSuspended(job):
+		phase = "Suspended"
+	case blocked && !health.JobHasTerminalState(job):
+		phase = "Scheduling blocked"
+	case job.Status.Active > 0:
+		phase = "Running"
 	}
 
 	annotations := job.Annotations
@@ -1327,7 +1335,7 @@ func jobRunInfo(job *batchv1.Job) WorkloadRun {
 		Name:         job.Name,
 		Phase:        phase,
 		Deleting:     job.DeletionTimestamp != nil,
-		Active:       phase == "Running" || phase == "Pending",
+		Active:       phase == "Running" || phase == "Pending" || job.Status.Active > 0,
 		StartedAt:    formatMetaTime(job.Status.StartTime),
 		ScheduledAt:  scheduledAt,
 		Trigger:      trigger,
@@ -1349,13 +1357,17 @@ func jobRunInfo(job *batchv1.Job) WorkloadRun {
 		applyJobCondition(&run, completeCondition)
 	} else if failed {
 		applyJobCondition(&run, failedCondition)
+	} else if blocked && phase == "Scheduling blocked" {
+		if blockedCondition.Message != "" {
+			run.Message = blockedCondition.Message
+		}
 	}
 	return run
 }
 
 func jobIsSuspended(job *batchv1.Job) bool {
-	if job.Spec.Suspend != nil && *job.Spec.Suspend {
-		return true
+	if job.Spec.Suspend != nil {
+		return *job.Spec.Suspend
 	}
 	for _, condition := range job.Status.Conditions {
 		if string(condition.Type) == "Suspended" && condition.Status == corev1.ConditionTrue {
@@ -1453,10 +1465,8 @@ func workflowLauncher(workflow *unstructured.Unstructured) *WorkloadRunResourceR
 }
 
 func applyWorkflowPodCounts(run *WorkloadRun, workflow *unstructured.Unstructured) {
-	nodes, found, _ := unstructured.NestedMap(workflow.Object, "status", "nodes")
-	if !found {
-		return
-	}
+	raw, _, _ := unstructured.NestedFieldNoCopy(workflow.Object, "status", "nodes")
+	nodes, _ := raw.(map[string]any)
 	for _, raw := range nodes {
 		node, ok := raw.(map[string]any)
 		if !ok {
@@ -1597,7 +1607,7 @@ func (s *Server) describeWorkflowLogEmpty(ctx context.Context, namespace, name s
 	if cache == nil {
 		return metadata
 	}
-	workflow, err := cache.GetDynamicWithGroup(ctx, "Workflow", namespace, name, "argoproj.io")
+	workflow, err := cache.GetDynamicWithGroupCached(ctx, "Workflow", namespace, name, "argoproj.io")
 	if err != nil {
 		return metadata
 	}

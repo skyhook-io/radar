@@ -174,7 +174,7 @@ func TestVitalsMetricsMemo_SingleFlightCollapsesConcurrentMisses(t *testing.T) {
 	fetch := func() vitalsMetricsEntry {
 		atomic.AddInt32(&calls, 1)
 		time.Sleep(20 * time.Millisecond) // widen the race window
-		return vitalsMetricsEntry{cpuMillis: 100, ok: true}
+		return vitalsMetricsEntry{samples: map[string]nodeUsage{"n": {cpuMillis: 100}}}
 	}
 	const n = 20
 	var wg sync.WaitGroup

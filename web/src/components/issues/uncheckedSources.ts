@@ -30,6 +30,9 @@ function helmLine({ reason, namespaces }: UncheckedSource): string {
       ? `in ${namespaces[0]} `
       : `in ${namespaces.length} namespaces (${nameList(namespaces)}) `
     : "";
+  if (reason === "radar_namespace_protected") {
+    return "Radar skips Helm checks in its protected namespace" + (namespaces?.length ? " (" + nameList(namespaces) + ")." : ".");
+  }
   const missing = where ? "failed or stuck releases there may be missing" : "failed or stuck releases may be missing";
   if (reason === "collector_access_denied") {
     return `Helm releases ${where}couldn't be checked because Radar's service account isn't allowed to impersonate users, so ${missing}.`;
@@ -85,12 +88,56 @@ export function uncheckedSourceLines(sources: IssuesResponse["unchecked_sources"
   return unknown ? [...known, UNKNOWN_SOURCE_LINE] : [...known];
 }
 
+// What a source with no named kinds is called while it loads.
+const LOADING_NAMES: Record<string, string> = {
+  custom_resources: "custom resources",
+  karpenter: "Karpenter resources",
+  kueue: "Kueue resources",
+};
+
+export const LOADING_LINE = "Still loading some resources, so their issues may not show yet.";
+
+export interface UncheckedNotice {
+  /** One line for everything still loading, then one per other gap. */
+  lines: string[];
+  /** What is still loading, for the notice's explanation. */
+  loadingKinds: string[];
+  /** Every gap is a first load, which clears on its own. */
+  onlyLoading: boolean;
+  protection?: { note: string; scope: string };
+}
+
+/** The unchecked-sources notice: loading gaps fold into one short line. */
+export function uncheckedSourceNotice(sources: IssuesResponse["unchecked_sources"]): UncheckedNotice {
+  const loading = (sources ?? []).filter(
+    (source) => source.reason === "kind_sync_pending" && source.source !== "helm" && Object.hasOwn(SOURCE_LINES, source.source),
+  );
+  const protection = sources?.find((s) => s.source === "helm" && s.reason === "radar_namespace_protected");
+  const rest = (sources ?? []).filter((source) => source !== protection && !loading.includes(source));
+  const loadingKinds = [
+    ...new Set(
+      loading.flatMap((source) => {
+        const kinds = (source.kinds ?? []).map((k) => englishPlural(k.kind));
+        return kinds.length > 0 ? kinds : LOADING_NAMES[source.source] ? [LOADING_NAMES[source.source]] : [];
+      }),
+    ),
+  ];
+  const restLines = uncheckedSourceLines(rest);
+  return {
+    lines: loading.length > 0 ? [LOADING_LINE, ...restLines] : restLines,
+    ...(protection && { protection: { note: helmLine(protection), scope: protection.namespaces?.[0] ?? "*" } }),
+    loadingKinds,
+    onlyLoading: loading.length > 0 && restLines.length === 0,
+  };
+}
+
 /** Why an empty per-resource answer can't be read as "none", for the gaps that name the resource. */
 export function uncheckedSubjectWhy(sources: UncheckedSource[] | undefined): string | undefined {
   const first = sources?.[0];
   if (!first) return undefined;
   const plural = [...new Set((first.kinds ?? []).map((k) => englishPlural(k.kind)))];
   const kinds = plural.length > 0 ? nameList(plural) : undefined;
+  if (first.reason === "radar_namespace_protected") return "Radar skips Helm checks in its protected namespace";
   if (first.reason === "caller_access_denied") {
     return kinds ? `you can't read ${kinds}, which this check needs` : "you can't read what this check needs";
   }

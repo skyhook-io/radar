@@ -35,6 +35,8 @@ import {
 import { setApiBase, setBasename } from "./api/config";
 import { shouldRetryRadarQuery } from "./api/radarFeatures";
 import { GitOpsActionError, isShownInline } from "./api/httpErrors";
+import { RegisteredClusterContext, RemoteManagerViewContext } from "@skyhook-io/k8s-ui";
+import { RemoteManagerSlot } from "./components/gitops/RemoteManagers";
 import { NavCustomizationProvider } from "./context/NavCustomization";
 import { FilterLocationBridge } from "./filter/FilterLocationBridge";
 import type { NavCustomization } from "./context/NavCustomization";
@@ -138,6 +140,8 @@ export interface RadarAppProps {
   renderInvestigationRunActions?: RenderInvestigationRunActions;
   /** Host content at the end of the current investigation's Findings pane. */
   renderInvestigationFindingsFooter?: RenderInvestigationFindingsFooter;
+  /** Whether the host serves the original-issue investigation read. Off unless set; standalone Radar sets it. */
+  originalIssueRecovery?: boolean;
   /** Host action beside a refused investigation start or follow-up, e.g. Radar
    *  Cloud's "Upgrade" when the organization has used its investigations.
    *  Absent in standalone Radar, whose backend sends no refusal details. */
@@ -247,6 +251,7 @@ export function RadarApp({
   renderDiagnoseAction,
   renderInvestigationRunActions,
   renderInvestigationFindingsFooter,
+  originalIssueRecovery,
   renderInvestigationRefusalAction,
   diagnoseConsent,
   initialPath,
@@ -290,6 +295,7 @@ export function RadarApp({
                       consentCopy={diagnoseConsent}
                       renderRunActions={renderInvestigationRunActions}
                       renderFindingsFooter={renderInvestigationFindingsFooter}
+                      originalIssueRecovery={originalIssueRecovery}
                       renderRefusalAction={renderInvestigationRefusalAction}
                     >
                       <DiagnoseProvider
@@ -297,11 +303,15 @@ export function RadarApp({
                         forceRouterURLState={router === "memory"}
                         onFocusedRun={onInvestigationFocus}
                       >
-                        <App
-                          manageDocumentTitle={manageDocumentTitle}
-                          documentTitleSuffix={documentTitleSuffix}
-                          onClusterLoadStateChange={onClusterLoadStateChange}
-                        />
+                        <RemoteManagerViewContext.Provider value={navSlots?.remoteManagers ? RemoteManagerSlot : null}>
+                          <RegisteredClusterContext.Provider value={navSlots?.registeredCluster ?? null}>
+                            <App
+                              manageDocumentTitle={manageDocumentTitle}
+                              documentTitleSuffix={documentTitleSuffix}
+                              onClusterLoadStateChange={onClusterLoadStateChange}
+                            />
+                          </RegisteredClusterContext.Provider>
+                        </RemoteManagerViewContext.Provider>
                       </DiagnoseProvider>
                     </DiagnoseCustomizationProvider>
                   </TimelineRetentionNoteProvider>

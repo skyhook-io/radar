@@ -18,25 +18,69 @@ import (
 // admission, Kueue schedules a parent's variants rather than the parent, so a
 // pending parent reports no decision of its own and its variants carry the
 // answer: Variant and Parent mark the two. Deleting marks a Workload with a
-// deletion timestamp.
+// deletion timestamp. StatusRequestsFresh reports whether Kueue's scheduler
+// (not just the workload controller on a stopped/missing queue) wrote the
+// current QuotaReserved condition at the Workload's current generation, so
+// status.resourceRequests reflects the current spec.
 type KueueClassification struct {
-	Phase     rc.KueuePhase
-	Outcome   rc.KueueOutcome
-	Admission rc.KueueAdmissionState
-	QueueName string
-	Variant   bool
-	Parent    bool
-	Deleting  bool
+	Phase               rc.KueuePhase
+	Outcome             rc.KueueOutcome
+	Admission           rc.KueueAdmissionState
+	QueueName           string
+	Variant             bool
+	Parent              bool
+	Deleting            bool
+	StatusRequestsFresh bool
 }
 
-// AwaitingAdmission reports whether the Workload counts as waiting for
-// admission: it names a queue, is not a concurrent-admission variant or being
-// deleted, is not admitted or finished, and is not withdrawn. A parent counts
-// once for its job. Consumers that count waiting Workloads use this rather
-// than restating the rule.
+// AwaitingAdmission reports whether the Workload is eligible for admission
+// evaluation: it names a queue, is not a concurrent-admission variant or being
+// deleted, is not admitted or finished, and is not withdrawn. This broader
+// eligibility predicate still includes AdmissionCheck-rejected Workloads (used
+// when partitioning rejected vs active populations or surfacing issues);
+// consumers counting actively waiting demand should use
+// ActivelyAwaitingAdmission instead. A parent counts once for its job.
 func (c KueueClassification) AwaitingAdmission() bool {
 	return c.QueueName != "" && !c.Variant && !c.Deleting && c.Admission.Inactive == nil &&
 		c.Phase != rc.KueuePhaseAdmitted && c.Phase != rc.KueuePhaseFinished
+}
+
+// AdmissionCheckRejected reports whether the Workload's current state or
+// underlying blocker is a rejected AdmissionCheck.
+func (c KueueClassification) AdmissionCheckRejected() bool {
+	return c.Admission.State == rc.KueueAdmissionCheckRejected ||
+		(c.Admission.Blocker != nil && c.Admission.Blocker.Code == rc.KueueAdmissionCheckRejected)
+}
+
+// ActivelyAwaitingAdmission reports whether the Workload is actively waiting
+// for Kueue admission, excluding AdmissionCheck-rejected Workloads that carry
+// rejection evidence rather than active waiting demand. Shared by Capacity and
+// /gpus Overview.
+func (c KueueClassification) ActivelyAwaitingAdmission() bool {
+	return c.AwaitingAdmission() && !c.AdmissionCheckRejected()
+}
+
+// kueueStateFromSchedulerEvaluation reports whether state comes from a Kueue
+// scheduler cycle (which runs PropagateResourceRequests before writing
+// QuotaReserved=False), as opposed to controller-reconciled states like stopped
+// or missing queues that update QuotaReserved without refreshing
+// status.resourceRequests.
+func kueueStateFromSchedulerEvaluation(state rc.KueueAdmissionCode) bool {
+	switch state {
+	case rc.KueueAdmissionInsufficientQuota,
+		rc.KueueAdmissionExceedsQuota,
+		rc.KueueAdmissionNoMatchingFlavor,
+		rc.KueueAdmissionResourceUnavailable,
+		rc.KueueAdmissionTopologyPlacementFailed,
+		rc.KueueAdmissionWaitingForPreemption,
+		rc.KueueAdmissionPreemptionGated,
+		rc.KueueAdmissionWaitingForPodsReady,
+		rc.KueueAdmissionAssignmentError,
+		rc.KueueAdmissionSchedulingSimulationFailed:
+		return true
+	default:
+		return false
+	}
 }
 
 // ClassifyKueueWorkload classifies one Workload from its own object, as an
@@ -57,25 +101,29 @@ func ClassifyKueueWorkload(obj runtime.Object) (classification KueueClassificati
 func classifyWorkload(u *unstructured.Unstructured, conditions map[string]workloadCondition) KueueClassification {
 	phase := workloadPhase(conditions)
 	queueName, _, _ := unstructured.NestedString(u.Object, "spec", "queueName")
-	admission := admissionState(u, conditions, phase)
+	c := classifier{u: u, conditions: conditions, generation: u.GetGeneration()}
+	admission := c.admissionState(phase)
 	parent := u.GetLabels()[concurrentAdmissionParentLabel] == "true"
 	if parent && admission.State == rc.KueueAdmissionNoDecision {
 		// Kueue never schedules the parent itself; its variants say why.
 		admission.Attention = rc.KueueAttentionUnknown
 	}
+	_, hasQuota := conditions["QuotaReserved"]
+	statusRequestsFresh := hasQuota && !admission.Stale && !c.staleCondition("QuotaReserved") &&
+		kueueStateFromSchedulerEvaluation(admission.State)
 	return KueueClassification{
-		Phase:     phase,
-		Outcome:   workloadOutcome(conditions),
-		Admission: admission,
-		QueueName: queueName,
-		Variant:   concurrentAdmission(u) != nil,
-		Parent:    parent,
-		Deleting:  u.GetDeletionTimestamp() != nil,
+		Phase:               phase,
+		Outcome:             workloadOutcome(conditions),
+		Admission:           admission,
+		QueueName:           queueName,
+		Variant:             concurrentAdmission(u) != nil,
+		Parent:              parent,
+		Deleting:            u.GetDeletionTimestamp() != nil,
+		StatusRequestsFresh: statusRequestsFresh,
 	}
 }
 
-func admissionState(u *unstructured.Unstructured, conditions map[string]workloadCondition, phase rc.KueuePhase) rc.KueueAdmissionState {
-	c := classifier{u: u, conditions: conditions, generation: u.GetGeneration()}
+func (c classifier) admissionState(phase rc.KueuePhase) rc.KueueAdmissionState {
 	state := rc.KueueAdmissionState{Disruption: c.disruption()}
 	if phase != rc.KueuePhaseFinished {
 		state.Inactive = c.inactive()
@@ -349,7 +397,31 @@ func (c classifier) reservedBlocker(checks []checkState) *rc.KueueAdmissionFact 
 	if hasAdmitted && admitted.Status == "False" && !strings.HasPrefix(admitted.Reason, "NoReservation") {
 		return c.conditionFact(rc.KueueAdmissionUnrecognized, admitted)
 	}
+	// On pre-v0.20 clusters or when UnadmittedWorkloadsObservability is disabled,
+	// Kueue omits Admitted=False/PendingDelayedTopologyRequests while TAS waits
+	// for delayed topology assignment; inspect podSetAssignments directly without
+	// fabricating a controller condition reason or transition timestamp.
+	if c.hasPendingDelayedTopologyRequest() {
+		return &rc.KueueAdmissionFact{
+			Code:  rc.KueueAdmissionTopologyAssignmentPending,
+			Stale: c.staleCondition("QuotaReserved"),
+		}
+	}
 	return nil
+}
+
+func (c classifier) hasPendingDelayedTopologyRequest() bool {
+	assignments, _, _ := unstructured.NestedSlice(c.u.Object, "status", "admission", "podSetAssignments")
+	for _, item := range assignments {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if state, _ := entry["delayedTopologyRequest"].(string); state == "Pending" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c classifier) quotaBlockerCode(quota workloadCondition) rc.KueueAdmissionCode {
@@ -388,6 +460,10 @@ func (c classifier) quotaBlockerCode(quota workloadCondition) rc.KueueAdmissionC
 		return rc.KueueAdmissionDRAResourcesUnresolved
 	case "UnrecordableResourceUsage":
 		return rc.KueueAdmissionInvalidWorkload
+	case "AssignmentError": // Kueue v0.21 WorkloadQuotaReservedReasonAssignmentError
+		return rc.KueueAdmissionAssignmentError
+	case "SchedulingSimulationFailed": // Kueue v0.21 WorkloadQuotaReservedReasonSimulationFailed
+		return rc.KueueAdmissionSchedulingSimulationFailed
 	case "AdmissionGated":
 		if c.u.GetAnnotations()[admissionGatedByAnnotation] != "" {
 			return rc.KueueAdmissionAdmissionGated

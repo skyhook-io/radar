@@ -273,12 +273,12 @@ export interface VulnerabilityOwnerSource {
 }
 
 /**
- * The Helm release, Argo CD Application or Flux Kustomization / HelmRelease
+ * The Sveltos profile, Helm release, Argo CD Application or Flux Kustomization / HelmRelease
  * that deploys a workload. It names the app and the repository, never the
  * file to change: an image tag can come from CI, an override or a values file.
  */
 export interface VulnerabilityOwnerManager {
-  tool: 'helm' | 'argocd' | 'fluxcd'
+  tool: 'helm' | 'argocd' | 'fluxcd' | 'sveltos'
   kind: string
   group?: string
   namespace: string

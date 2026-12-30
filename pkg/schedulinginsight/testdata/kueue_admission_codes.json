@@ -29,6 +29,8 @@
     "requeue_backoff",
     "dra_resources_unresolved",
     "invalid_workload",
+    "assignment_error",
+    "scheduling_simulation_failed",
     "unrecognized",
     "preempted",
     "pods_ready_timeout",

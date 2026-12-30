@@ -76,10 +76,25 @@ func issueToFinding(iss issues.Issue, ref ResourceRef) Finding {
 		// ImagePullBackOff registry/auth/not-found, PVC provisioning). The
 		// UI surfaces them as the primary readout when present so the
 		// operator doesn't have to navigate to Issues to see "why".
-		Cause:   iss.Cause,
-		Action:  iss.Action,
-		Command: reproducerForRef(ref),
+		Cause:      iss.Cause,
+		Action:     iss.Action,
+		Command:    reproducerForRef(ref),
+		aboutOther: affectsOnly(iss, ref),
 	}
+}
+
+// affectsOnly reports whether iss reached ref through its affected resources
+// rather than as its subject.
+func affectsOnly(iss issues.Issue, ref ResourceRef) bool {
+	if iss.Kind == ref.Kind && iss.Namespace == ref.Namespace && iss.Name == ref.Name {
+		return false
+	}
+	for _, r := range iss.AffectedRefs {
+		if r.Kind == ref.Kind && r.Namespace == ref.Namespace && r.Name == ref.Name {
+			return true
+		}
+	}
+	return false
 }
 
 // issueCode derives a stable, agent-friendly code from an issue. Fingerprint
@@ -265,6 +280,8 @@ func reproducerForRef(ref ResourceRef) string {
 		return fmt.Sprintf("kubectl get httproute %s%s -o jsonpath='{.status.parents}'", ref.Name, ns)
 	case "GRPCRoute":
 		return fmt.Sprintf("kubectl get grpcroute %s%s -o jsonpath='{.status.parents}'", ref.Name, ns)
+	case "ListenerSet":
+		return fmt.Sprintf("kubectl get listenerset.gateway.networking.k8s.io %s%s -o yaml", ref.Name, ns)
 	case "Gateway":
 		return fmt.Sprintf("kubectl get gateway.gateway.networking.k8s.io %s%s -o yaml", ref.Name, ns)
 	}

@@ -94,4 +94,18 @@ describe.each([
     expect(text).not.toContain('Recent changes')
     expect(host.querySelector('[data-recent-changes]')).toBeNull()
   })
+
+  it('shows an unhealthy device row in full with its next step when it has no cause', async () => {
+    const message = 'Container trainer: nvidia.com/gpu device GPU-3f2a9c1e-77b0-4d1a-9e2f-0c5b8a6d2e11 is Unhealthy (XID 79: GPU has fallen off the bus).'
+    const device: Issue = {
+      id: 'device-train', severity: 'critical', source: 'problem', category: 'device_unhealthy', category_group: 'runtime',
+      grouping_scope: 'workload', kind: 'Pod', namespace: 'ml', name: 'llama-train-0', reason: 'DeviceUnhealthy',
+      message, message_source: 'radar', action: 'Recreate the Pod so it gets healthy devices.',
+    }
+    const { host, expand } = await mount(<List issues={[device]} />)
+    await expand()
+    const text = host.textContent ?? ''
+    expect(text).toContain(`DeviceUnhealthy — ${message}`)
+    expect(text).toContain('Recreate the Pod so it gets healthy devices.')
+  })
 })

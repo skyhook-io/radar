@@ -1,12 +1,13 @@
 package helm
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
@@ -50,8 +51,8 @@ type MCPUpgradeResult struct {
 // UpgradeForMCPAsUser previews or executes an upgrade without round-tripping
 // stored credentials. DryRun renders with caller-authorized cluster lookups but
 // does not execute hooks, mutate workloads, or prove admission/readiness.
-func (c *Client) UpgradeForMCPAsUser(req MCPUpgradeRequest, user *pkgauth.User) (*MCPUpgradeResult, error) {
-	cfg, err := c.getActionConfigForUser(req.Namespace, user)
+func (c *Client) UpgradeForMCPAsUser(ctx context.Context, req MCPUpgradeRequest, user *pkgauth.User) (*MCPUpgradeResult, error) {
+	cfg, err := c.actionConfigForRequest(ctx, req.Namespace, user)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +75,7 @@ func mcpUpgradeResult(conn *k8s.Connection, before, after *release.Release, dryR
 	if err != nil {
 		return nil, fmt.Errorf("summarize preview values: %w", err)
 	}
-	out.ValuesDiff = aicontext.RedactSecrets(out.ValuesDiff)
+	out.ValuesDiff = redaction.RedactSecrets(out.ValuesDiff)
 	left, leftErrors := parseManifestResourceObjects(conn, before.Manifest, before.Namespace)
 	right, rightErrors := parseManifestResourceObjects(conn, after.Manifest, after.Namespace)
 	// Helm matches live resources without API version: changing the served
@@ -112,8 +113,8 @@ func mcpUpgradeResult(conn *k8s.Connection, before, after *release.Release, dryR
 
 // StoredChartAsUser reads a release revision (<=0 means latest); it never fetches a chart
 // from a repository. Helm storage may omit dependency chart bodies.
-func (c *Client) StoredChartAsUser(namespace, name string, revision int, user *pkgauth.User) (*chart.Chart, error) {
-	rel, err := c.getReleaseRevisionAsUser(namespace, name, revision, user)
+func (c *Client) StoredChartAsUser(ctx context.Context, namespace, name string, revision int, user *pkgauth.User) (*chart.Chart, error) {
+	rel, err := c.getReleaseRevisionAsUser(ctx, namespace, name, revision, user)
 	if err != nil {
 		return nil, err
 	}

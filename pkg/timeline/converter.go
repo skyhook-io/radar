@@ -7,6 +7,7 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/redact"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -62,7 +63,8 @@ func K8sEventSubject(event *corev1.Event) resourceid.Reference {
 	return resourceid.EventSubject(inv.APIVersion, inv.Kind, inv.Namespace, inv.Name, string(inv.UID), event.Namespace)
 }
 
-// NewK8sEventTimelineEvent creates a TimelineEvent from a corev1.Event.
+// NewK8sEventTimelineEvent creates a TimelineEvent from a corev1.Event. Secrets
+// in its message are hidden: the timeline outlives the Event.
 // The id is the Event uid — one logical row per Event, deliberately NOT one
 // row per count/message revision. The count/lastTimestamp/message mutate in
 // place on the same uid; both local stores upsert a same-uid bump — MemoryStore
@@ -95,7 +97,7 @@ func NewK8sEventTimelineEvent(event *corev1.Event, owner *OwnerInfo) TimelineEve
 		UID:        subject.UID,
 		EventType:  evtType,
 		Reason:     event.Reason,
-		Message:    event.Message,
+		Message:    redact.Text(event.Message),
 		Owner:      owner,
 		Count:      k8score.EventOccurrences(event),
 	}
@@ -127,7 +129,7 @@ func NewHistoricalEvent(clusterContext, kind, apiVersion, namespace, name string
 		Name:        name,
 		EventType:   EventTypeUpdate, // Historical events are shown as updates
 		Reason:      reason,
-		Message:     message,
+		Message:     redact.Text(message),
 		HealthState: healthState,
 		Owner:       owner,
 		Labels:      labels,
@@ -176,6 +178,21 @@ func ownerFromReference(ref metav1.OwnerReference) *OwnerInfo {
 	return &OwnerInfo{Kind: ref.Kind, Name: ref.Name, APIVersion: ref.APIVersion, UID: string(ref.UID)}
 }
 
+var interestingLabels = [...]string{
+	"app.kubernetes.io/name",
+	"app.kubernetes.io/instance",
+	"app.kubernetes.io/part-of",
+	"app.kubernetes.io/component",
+	"app",
+	"name",
+	"component",
+	"argocd.argoproj.io/instance",
+	"helm.toolkit.fluxcd.io/name",
+	"karpenter.sh/nodepool",
+	"karpenter.sh/nodeclaim",
+	"karpenter.sh/capacity-type",
+}
+
 // ExtractLabels extracts labels useful for grouping from an object
 func ExtractLabels(obj any) map[string]string {
 	meta, ok := obj.(metav1.Object)
@@ -191,34 +208,22 @@ func ExtractLabels(obj any) map[string]string {
 	// nothing to match against on a deleted member's events. Native Helm
 	// identity is an annotation (meta.helm.sh/release-name), which events
 	// deliberately never carry.
-	relevant := make(map[string]string)
-	interestingLabels := []string{
-		"app.kubernetes.io/name",
-		"app.kubernetes.io/instance",
-		"app.kubernetes.io/part-of",
-		"app.kubernetes.io/component",
-		"app",
-		"name",
-		"component",
-		"argocd.argoproj.io/instance",
-		"helm.toolkit.fluxcd.io/name",
-		"karpenter.sh/nodepool",
-		"karpenter.sh/nodeclaim",
-		"karpenter.sh/capacity-type",
-	}
-
+	var relevant map[string]string
 	for _, key := range interestingLabels {
 		if v, ok := allLabels[key]; ok && v != "" {
+			if relevant == nil {
+				relevant = make(map[string]string, 4)
+			}
 			relevant[key] = v
 		}
 	}
 	if cluster := cnpgOwningCluster(obj, allLabels); cluster != "" {
+		if relevant == nil {
+			relevant = make(map[string]string, 1)
+		}
 		relevant[CNPGClusterLabel] = cluster
 	}
 
-	if len(relevant) == 0 {
-		return nil
-	}
 	return relevant
 }
 

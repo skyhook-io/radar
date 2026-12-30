@@ -624,7 +624,7 @@ func TestResourceDynamicPendingEmptyDoesNotBecomeAbsence(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "example.com/v1", "kind": "WidgetList", "metadata": map[string]any{"resourceVersion": "1"}, "items": items})
 	}))
 	t.Cleanup(api.Close)
-	dyn, err := dynamic.NewForConfig(&rest.Config{Host: api.URL})
+	dyn, err := dynamic.NewForConfig(&rest.Config{QPS: -1, Host: api.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -738,7 +738,7 @@ func TestDirectResourceListFollowsSmallPagesWithinBudget(t *testing.T) {
 				})
 			}))
 			t.Cleanup(api.Close)
-			dyn, err := dynamic.NewForConfig(&rest.Config{Host: api.URL})
+			dyn, err := dynamic.NewForConfig(&rest.Config{QPS: -1, Host: api.URL})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -803,6 +803,26 @@ func TestCancelledDirectNamespaceReadIsNotInformerLoading(t *testing.T) {
 	}
 	if len(dyn.Actions()) != 0 {
 		t.Fatal("cancelled read reached Kubernetes")
+	}
+}
+
+func TestProtectedSecretInventoryStillLoading(t *testing.T) {
+	core, err := k8score.NewResourceCache(k8score.CacheConfig{
+		Client:              fake.NewClientset(),
+		ResourceScopes:      map[string]k8score.ResourceScope{"services": {Enabled: true}, "secrets": {Enabled: true}},
+		DeferredTypes:       map[string]bool{"secrets": true},
+		DebugSyncDelays:     map[string]time.Duration{"secrets": time.Hour},
+		DeferredSyncTimeout: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(core.Stop)
+	cache := &k8s.ResourceCache{ResourceCache: core}
+	_, err = typedReadCoverage(cache, "secrets", []string{}, false, false)
+	var failure *resourceReadFailure
+	if !errors.As(err, &failure) || failure.code != readreason.KindSyncPending {
+		t.Fatalf("empty Secret scope during initial sync = %v", err)
 	}
 }
 

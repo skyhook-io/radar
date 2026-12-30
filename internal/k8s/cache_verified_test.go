@@ -47,6 +47,7 @@ func TestVerifiedTypedMissUsesAuthoritativeAPI(t *testing.T) {
 
 func TestVerifiedDynamicMissConfirmsAgainstAPI(t *testing.T) {
 	t.Cleanup(ResetTestDynamicState)
+	t.Cleanup(SetTestDynamicObjectReadSyncWait(500 * time.Millisecond))
 	gvr := schema.GroupVersionResource{Group: "review.example", Version: "v1", Resource: "widgets"}
 	widget := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "review.example/v1", "kind": "Widget", "metadata": map[string]any{"namespace": "team", "name": "exists"}}}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "WidgetList"}, widget)

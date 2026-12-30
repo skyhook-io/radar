@@ -2,7 +2,6 @@ package timeline
 
 import (
 	"container/list"
-	"maps"
 	"sync"
 	"time"
 
@@ -21,9 +20,45 @@ type TombstoneEntry struct {
 	CreatedAt *time.Time
 }
 
+type storedTombstoneEntry struct {
+	owner     *OwnerInfo
+	labels    []labelKV
+	createdAt *time.Time
+}
+
+func packTombstoneEntry(e TombstoneEntry) storedTombstoneEntry {
+	var out storedTombstoneEntry
+	if e.Owner != nil {
+		o := *e.Owner
+		o.Kind = internTimelineStr(o.Kind)
+		o.APIVersion = internTimelineStr(o.APIVersion)
+		out.owner = &o
+	}
+	out.labels = packLabels(e.Labels)
+	if e.CreatedAt != nil {
+		t := *e.CreatedAt
+		out.createdAt = &t
+	}
+	return out
+}
+
+func (s storedTombstoneEntry) unpack() TombstoneEntry {
+	var out TombstoneEntry
+	if s.owner != nil {
+		o := *s.owner
+		out.Owner = &o
+	}
+	out.Labels = unpackLabels(s.labels)
+	if s.createdAt != nil {
+		t := *s.createdAt
+		out.CreatedAt = &t
+	}
+	return out
+}
+
 type tombstoneNode struct {
 	key     string
-	entry   TombstoneEntry
+	entry   storedTombstoneEntry
 	expires time.Time
 }
 
@@ -82,15 +117,16 @@ func (c *TombstoneCache) Put(uid, apiVersion, kind, namespace, name string, entr
 	defer c.mu.Unlock()
 
 	expires := c.now().Add(c.ttl)
+	packed := packTombstoneEntry(entry)
 	if el, ok := c.items[key]; ok {
 		node := el.Value.(*tombstoneNode)
-		node.entry = entry
+		node.entry = packed
 		node.expires = expires
 		c.ll.MoveToFront(el)
 		return
 	}
 
-	node := &tombstoneNode{key: key, entry: entry, expires: expires}
+	node := &tombstoneNode{key: key, entry: packed, expires: expires}
 	c.items[key] = c.ll.PushFront(node)
 
 	for c.ll.Len() > c.capacity {
@@ -121,25 +157,7 @@ func (c *TombstoneCache) Get(uid, apiVersion, kind, namespace, name string) (Tom
 		return TombstoneEntry{}, false
 	}
 	c.ll.MoveToFront(el)
-	return node.entry.clone(), true
-}
-
-// clone deep-copies the mutable fields so callers can't corrupt the cached
-// entry (or sibling events sharing it) through the returned maps/pointers.
-func (e TombstoneEntry) clone() TombstoneEntry {
-	out := e
-	if e.Labels != nil {
-		out.Labels = maps.Clone(e.Labels)
-	}
-	if e.Owner != nil {
-		owner := *e.Owner
-		out.Owner = &owner
-	}
-	if e.CreatedAt != nil {
-		t := *e.CreatedAt
-		out.CreatedAt = &t
-	}
-	return out
+	return node.entry.unpack(), true
 }
 
 // Len reports the number of retained entries, including any not yet lazily

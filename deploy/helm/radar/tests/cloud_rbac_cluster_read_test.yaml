@@ -1,8 +1,11 @@
 suite: Cloud cluster-scoped read RBAC
 templates:
   - cloud-rbac-cluster-read.yaml
+  - validate.yaml
 tests:
   - it: grants Upgrade impact extension metadata without broad metrics access
+    templates:
+      - cloud-rbac-cluster-read.yaml
     set:
       cloud:
         enabled: true
@@ -102,6 +105,8 @@ tests:
           content: certificatesigningrequests
 
   - it: follows the API registration collection gate
+    templates:
+      - cloud-rbac-cluster-read.yaml
     set:
       cloud:
         enabled: true
@@ -124,6 +129,8 @@ tests:
           any: true
 
   - it: grants Cilium policy reads the Traffic policy panel gates on
+    templates:
+      - cloud-rbac-cluster-read.yaml
     set:
       cloud:
         enabled: true
@@ -143,6 +150,8 @@ tests:
           any: true
 
   - it: follows the Cilium collection gate
+    templates:
+      - cloud-rbac-cluster-read.yaml
     set:
       cloud:
         enabled: true
@@ -165,6 +174,8 @@ tests:
           any: true
 
   - it: follows the Prometheus collection gate
+    templates:
+      - cloud-rbac-cluster-read.yaml
     set:
       cloud:
         enabled: true

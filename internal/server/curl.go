@@ -20,7 +20,9 @@ func (s *Server) handleCurlService(w http.ResponseWriter, r *http.Request) {
 	result, err := servicehttp.Do(r.Context(), input)
 	if err != nil {
 		var failure *servicehttp.Error
-		if errors.As(err, &failure) {
+		if errors.As(err, &failure) && failure.Code != "" {
+			s.writeErrorFields(w, failure.Status, failure.Message, map[string]string{"error_code": failure.Code})
+		} else if failure != nil {
 			s.writeError(w, failure.Status, failure.Message)
 		} else {
 			s.writeError(w, http.StatusBadGateway, err.Error())

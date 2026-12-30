@@ -193,7 +193,7 @@ export function MetricsChart({
                     : 'translateX(-50%)',
               }}
             >
-              <div className="bg-theme-surface border border-theme-border rounded-lg shadow-theme-lg px-2.5 py-1.5 text-xs whitespace-nowrap">
+              <div className="bg-theme-raised border border-theme-border rounded-lg shadow-theme-lg px-2.5 py-1.5 text-xs whitespace-nowrap">
                 <div className="text-[11px] text-theme-text-tertiary font-mono">
                   {new Date(dataPoints[hoveredIndex].timestamp).toLocaleTimeString()}
                 </div>

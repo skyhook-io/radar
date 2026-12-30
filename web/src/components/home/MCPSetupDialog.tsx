@@ -55,7 +55,7 @@ function CopyButton({ text }: { text: string }) {
 function CodeBlock({ children }: { children: string }) {
   return (
     <div className="relative group">
-      <pre className="bg-theme-base rounded-md px-3 py-2.5 text-xs font-mono text-theme-text-secondary overflow-x-auto whitespace-pre-wrap break-all">
+      <pre className="bg-theme-well rounded-md px-3 py-2.5 text-xs font-mono text-theme-text-secondary overflow-x-auto whitespace-pre-wrap break-all">
         {children}
       </pre>
       <CopyButton text={children} />
@@ -254,7 +254,7 @@ export function MCPSetupDialog({ open, onClose, mcpUrl, readOnly = false, execTo
           <div className="space-y-2">
             <h4 className="text-sm font-semibold text-theme-text-primary">Endpoint</h4>
             <div className="relative">
-              <div className="flex items-center gap-3 bg-theme-base rounded-md px-3 py-2.5">
+              <div className="flex items-center gap-3 bg-theme-well rounded-md px-3 py-2.5">
                 <span className="badge text-purple-400 bg-purple-500/10">HTTP</span>
                 <code className="inline-code text-sm">{mcpUrl}</code>
               </div>
@@ -326,7 +326,7 @@ export function MCPSetupDialog({ open, onClose, mcpUrl, readOnly = false, execTo
             ].map((agent) => (
               <Disclosure
                 key={agent.name}
-                className="rounded-md border border-theme-border/50 bg-theme-base/30"
+                className="rounded-md border border-theme-border/50 bg-theme-well/30"
                 summaryClassName="gap-2 px-3 py-2 select-none hover:bg-theme-hover/50 rounded-md transition-colors"
                 summary={
                   <>

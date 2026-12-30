@@ -218,10 +218,11 @@ func TestProxyAuth_TrivyReportCountsBoundChecks(t *testing.T) {
 	env := newAuthTestServer(t)
 	env.srv.seedUserPerms("reader", nil, &auth.UserPermissions{AllowedNamespaces: namespaces})
 	const key = "aquasecurity.github.io/ExposedSecretReport"
+	// Includes the cluster-wide check, which spends the same budget.
 	reportChecks := func() int {
 		n := 0
 		for _, a := range *reviews {
-			if a.Resource == exposedSecretReportGVR.Resource && a.Namespace != "" {
+			if a.Resource == exposedSecretReportGVR.Resource {
 				n++
 			}
 		}
@@ -237,7 +238,7 @@ func TestProxyAuth_TrivyReportCountsBoundChecks(t *testing.T) {
 		t.Fatalf("first load: %s not unavailable (count %d)", key, counts.Counts[key])
 	}
 	if n := reportChecks(); n > readscope.MaxAccessChecks {
-		t.Fatalf("first load sent %d namespace checks, cap is %d", n, readscope.MaxAccessChecks)
+		t.Fatalf("first load sent %d checks, cap is %d", n, readscope.MaxAccessChecks)
 	}
 
 	resp = env.authGet(t, "/api/resource-counts", "reader", "")
@@ -248,8 +249,8 @@ func TestProxyAuth_TrivyReportCountsBoundChecks(t *testing.T) {
 	if n := counts.Counts[key]; n != 2 {
 		t.Fatalf("second load: count = %d, want 2 (unavailable=%v)", n, counts.Unavailable)
 	}
-	if n := reportChecks(); n != len(namespaces) {
-		t.Fatalf("namespace checks across both loads = %d, want %d (each once)", n, len(namespaces))
+	if n := reportChecks(); n != len(namespaces)+1 {
+		t.Fatalf("checks across both loads = %d, want %d (cluster-wide and each namespace once)", n, len(namespaces)+1)
 	}
 }
 

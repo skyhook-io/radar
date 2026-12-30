@@ -1,0 +1,96 @@
+suite: Templates keep their own gates when the chart's checks are skipped
+# Each template here keeps its own gate, so it renders nothing unsafe even for
+# values the chart refuses. These tests use such values, so this suite doesn't
+# render validate.yaml, which would refuse them first.
+templates:
+  - cloud-rbac.yaml
+  - cloud-rbac-ai.yaml
+  - cloud-rbac-system.yaml
+  - cloud-rbac-helm.yaml
+  - cloud-rbac-integration-read.yaml
+  - cloud-rbac-integration-write.yaml
+  - selfupgrade-role.yaml
+  - selfupgrade-rolebinding.yaml
+release:
+  name: radar
+  namespace: radar
+set:
+  cloud.enabled: true
+  cloud.token: dummy
+  cloud.url: wss://cloud.example
+  cloud.clusterName: test-cluster
+tests:
+  - it: rbac.create=false renders no Radar Cloud bindings or self-upgrade objects
+    templates:
+      - cloud-rbac.yaml
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
+    set:
+      rbac.create: false
+      rbac.selfUpgrade: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: disableSelfUpgrade renders no self-upgrade Role or binding, even with rbac.selfUpgrade on
+    templates:
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
+    set:
+      disableSelfUpgrade: true
+      rbac.selfUpgrade: true
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-role.yaml
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-rolebinding.yaml
+
+  - it: rbac.create=false renders no Owner integration write grants
+    templates:
+      - cloud-rbac-integration-write.yaml
+    set:
+      rbac.create: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: rbac.create=false renders no integration read baseline
+    templates:
+      - cloud-rbac-integration-read.yaml
+    set:
+      rbac.create: false
+      cloud.systemRbac: false
+      cloud.aiRbac: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: disableHelmWrite binds no Helm add-on roles, even with rbac.helm on
+    templates:
+      - cloud-rbac-helm.yaml
+    set:
+      rbac.helm: true
+      disableHelmWrite: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: rbac.create=false renders no radar:system bindings
+    templates:
+      - cloud-rbac-system.yaml
+    set:
+      rbac.create: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: rbac.create=false renders no radar:ai:reader bindings
+    templates:
+      - cloud-rbac-ai.yaml
+    set:
+      rbac.create: false
+    asserts:
+      - hasDocuments:
+          count: 0

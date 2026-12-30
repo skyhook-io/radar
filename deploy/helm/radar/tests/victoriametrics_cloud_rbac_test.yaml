@@ -1,6 +1,7 @@
 suite: VictoriaMetrics collection does not add Cloud caller grants
 templates:
   - cloud-rbac-integration-read.yaml
+  - validate.yaml
 set:
   cloud.enabled: true
   cloud.token: dummy
@@ -8,6 +9,8 @@ set:
   cloud.clusterName: test
 tests:
   - it: adds no namespaced caller grant when collection is enabled
+    templates:
+      - cloud-rbac-integration-read.yaml
     documentSelector:
       path: metadata.name
       value: RELEASE-NAME-radar-integration-read-namespaced
@@ -16,6 +19,8 @@ tests:
           path: rules[*].apiGroups
           content: operator.victoriametrics.com
   - it: adds no cluster caller grant when collection is enabled
+    templates:
+      - cloud-rbac-integration-read.yaml
     documentSelector:
       path: metadata.name
       value: RELEASE-NAME-radar-integration-read-cluster
@@ -24,6 +29,8 @@ tests:
           path: rules[*].apiGroups
           content: operator.victoriametrics.com
   - it: keeps namespaced caller grants finite under wildcard collection
+    templates:
+      - cloud-rbac-integration-read.yaml
     set:
       rbac.crdGroups.all: true
     documentSelector:
@@ -37,6 +44,8 @@ tests:
           path: rules[*].apiGroups
           content: "*"
   - it: keeps cluster caller grants finite under wildcard collection
+    templates:
+      - cloud-rbac-integration-read.yaml
     set:
       rbac.crdGroups.all: true
     documentSelector:

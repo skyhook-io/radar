@@ -1,15 +1,18 @@
+import { Suspense } from 'react'
 import { Link, useLocation } from 'react-router-dom'
+import { PaneLoader } from '@skyhook-io/k8s-ui'
 import type { DetailSlots, HostResource, ResourceHost } from '../../integrations/resourceHost'
+import { lazyNamed } from '../../utils/lazyNamed'
 import type { SelectedResource } from '../../types'
 import { kindToPluralWithGroup, withCrossViewParams } from '../../utils/navigation'
 import { DrawerTrailBack } from '../workspace/DrawerTrailBack'
-import { AgentSandboxStatusBadge, AgentSandboxSummary, type AgentSandboxSummaryKind } from './AgentSandboxSummary'
-import { SandboxClaimsKindList, SandboxWarmPoolsKindList, SandboxesKindList } from './AgentSandboxKindLists'
+import type { AgentSandboxSummaryKind } from './AgentSandboxSummary'
 import { AGENT_SANDBOX_OVERVIEW, SANDBOX_CLAIM_KIND, SANDBOX_KIND, SANDBOX_TEMPLATE_KIND, SANDBOX_WARM_POOL_KIND, SANDBOXES_PATH, SANDBOX_CLAIMS_PATH, SANDBOX_WARM_POOLS_PATH, ownsAgentSandboxPath } from './routes'
 
-// Read client-side from the generic list endpoint every Radar serves, so no
-// capability gates them.
-const always = () => 'view' as const
+const loadAgentSandboxSummary = () => import('./AgentSandboxSummary')
+const LazyAgentSandboxSummary = lazyNamed(loadAgentSandboxSummary, 'AgentSandboxSummary')
+const LazyAgentSandboxStatusBadge = lazyNamed(loadAgentSandboxSummary, 'AgentSandboxStatusBadge')
+const LazyAgentSandboxDrawerActions = lazyNamed(loadAgentSandboxSummary, 'AgentSandboxDrawerActions')
 
 const KIND_BY_PLURAL: Record<string, string> = Object.fromEntries(
   [SANDBOX_KIND, SANDBOX_CLAIM_KIND, SANDBOX_WARM_POOL_KIND, SANDBOX_TEMPLATE_KIND].map((k) => [k.name, k.kind]),
@@ -62,24 +65,39 @@ export const agentSandboxResourceHost: ResourceHost = {
       breadcrumb: <AgentSandboxBreadcrumb kind={kind} />,
       renderSummary: ({ apiKind, group, namespace, name, resource: data, context, onNavigate, leadContent }) =>
         data?.kind === kind ? (
-          <AgentSandboxSummary
-            kind={kind}
-            apiKind={apiKind}
-            group={group}
-            namespace={namespace}
-            name={name}
-            resource={data}
-            framed={context === 'expanded'}
-            onNavigate={onNavigate}
-            leadContent={leadContent}
-          />
+          <Suspense fallback={<PaneLoader label="Loading summary…" className="h-40" />}>
+            <LazyAgentSandboxSummary
+              kind={kind}
+              apiKind={apiKind}
+              group={group}
+              namespace={namespace}
+              name={name}
+              resource={data}
+              framed={context === 'expanded'}
+              onNavigate={onNavigate}
+              leadContent={leadContent}
+            />
+          </Suspense>
         ) : null,
-      renderStatusBadge: (data: any) => <AgentSandboxStatusBadge data={data} />,
+      renderStatusBadge: (data: any) => (
+        <Suspense fallback={null}>
+          <LazyAgentSandboxStatusBadge data={data} />
+        </Suspense>
+      ),
+      renderHeaderActions: ({ resource: data, context, onNavigate }) =>
+        context === 'drawer' && data?.kind === kind ? (
+          <Suspense fallback={null}>
+            <LazyAgentSandboxDrawerActions
+              kind={kind}
+              apiKind={kindToPluralWithGroup(resource.kind, resource.group ?? '')}
+              group={resource.group}
+              namespace={resource.namespace}
+              name={resource.name}
+              resource={data}
+              onNavigate={onNavigate}
+            />
+          </Suspense>
+        ) : null,
     }
   },
-  kindLists: [
-    { kind: SANDBOX_KIND, title: 'Sandboxes', mode: always, Component: SandboxesKindList },
-    { kind: SANDBOX_CLAIM_KIND, title: 'Sandbox claims', mode: always, Component: SandboxClaimsKindList },
-    { kind: SANDBOX_WARM_POOL_KIND, title: 'Sandbox warm pools', mode: always, Component: SandboxWarmPoolsKindList },
-  ],
 }

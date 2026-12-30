@@ -685,7 +685,8 @@ function createRingEventsHook(opts: {
     const enabled = query.enabled ?? true
     const queryClient = useQueryClient()
 
-    // The key carries the depth, the apiBase (a host that swaps clusters must
+    // The key carries the depth and row ceiling (two hooks of one depth, like
+    // Home's card and a one-day retained Timeline, must not share a ring), the apiBase (a host that swaps clusters must
     // not serve the previous cluster's ring), and the namespace scope (the
     // ring is row-capped, so the SERVER query must be scoped for a
     // namespace-scoped consumer — an all-namespace ring could spend its whole
@@ -696,7 +697,7 @@ function createRingEventsHook(opts: {
     const apiBase = getApiBase()
     const ringNamespacesKey = query.namespaces?.length ? [...query.namespaces].sort().join(',') : ''
     const queryKey = useMemo(
-      () => ['timeline-ring', apiBase, capMs ?? 'unbounded', ringNamespacesKey],
+      () => ['timeline-ring', apiBase, capMs ?? 'unbounded', ringLimit, ringNamespacesKey],
       [apiBase, ringNamespacesKey],
     )
 
@@ -827,35 +828,60 @@ function createRingEventsHook(opts: {
     if (windowNeeded) {
       // Every signal follows the query that serves the data: the ring keeps
       // polling in the background, but its flags describe data the consumer
-      // is not looking at.
+      // is not looking at. Lazy getters keep TanStack Query's tracked-props
+      // tracking per caller so consumers that ignore isFetching skip poll re-renders.
       return {
         data,
-        isLoading: windowQuery.isLoading,
-        isFetching: windowQuery.isFetching,
-        isError: windowQuery.isError,
-        error: windowQuery.error,
+        get isLoading() {
+          return windowQuery.isLoading
+        },
+        get isFetching() {
+          return windowQuery.isFetching
+        },
+        get isError() {
+          return windowQuery.isError
+        },
+        get error() {
+          return windowQuery.error
+        },
         refetch: () => {
           windowQuery.refetch()
         },
-        coverage: windowQuery.data?.coverage,
-        truncated: windowQuery.data?.truncated,
+        get coverage() {
+          return windowQuery.data?.coverage
+        },
+        get truncated() {
+          return windowQuery.data?.truncated
+        },
       }
     }
 
     return {
       data,
-      isLoading: ring.isLoading,
-      isFetching: ring.isFetching,
-      isError: ring.isError,
-      error: ring.error,
+      get isLoading() {
+        return ring.isLoading
+      },
+      get isFetching() {
+        return ring.isFetching
+      },
+      get isError() {
+        return ring.isError
+      },
+      get error() {
+        return ring.error
+      },
       refetch: () => {
         // Manual refresh is the resync backstop: flag the ring so the next
         // fetch reloads it whole instead of trusting accumulated state.
         retainedForceResync.add(JSON.stringify(queryKey))
         ring.refetch()
       },
-      coverage: ring.data?.coverage,
-      truncated: ring.data?.truncated,
+      get coverage() {
+        return ring.data?.coverage
+      },
+      get truncated() {
+        return ring.data?.truncated
+      },
     }
   }
 }
@@ -892,6 +918,16 @@ async function fetchRetainedOverview(range: TimelineRange): Promise<TimelineOver
   }))
   return { buckets, availableFromMs: env.availableFromMs }
 }
+
+// Home's recent-changes card: the last day, newest 2,000 rows, on the same
+// ring-and-delta mechanism. It never loads the Timeline page's whole ring,
+// which on a retained source holds up to 50k rows across days. Both sources
+// answer {apiBase}/timeline/events, so one hook serves either.
+export const useRecentChangesRing = createRingEventsHook({
+  capMs: DAY_MS,
+  ringLimit: 2000,
+  resyncMs: LOCAL_FULL_RESYNC_MS,
+})
 
 export const localSource: TimelineSource = {
   capabilities: { mode: 'local', ringLimit: LOCAL_RING_LIMIT },

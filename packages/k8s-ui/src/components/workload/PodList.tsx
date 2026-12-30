@@ -43,7 +43,7 @@ export function PodRow({
   )
 
   const row = !onNavigate ? (
-    <div className="flex w-full min-w-0 items-center gap-3 rounded-md border border-theme-border bg-theme-base px-3 py-2 text-left">
+    <div className="flex w-full min-w-0 items-center gap-3 rounded-md border border-theme-border bg-theme-well px-3 py-2 text-left">
       {content}
     </div>
   ) : (

@@ -12,24 +12,27 @@ import (
 )
 
 const (
-	maxDiagnosticRefs            = 5
-	maxDiagnosticIssueRefs       = 5
-	maxDiagnosticFacts           = 4
-	factExplicitReference        = "explicit_reference"
-	factOwnerRollup              = "owner_rollup"
-	factNodeStartupCorroboration = "node_startup_corroboration"
-	factSelectedBackend          = "selected_backend_issue"
-	factServiceConfig            = "service_config_mismatch"
-	factServiceEnvReference      = "service_env_reference"
-	factProbeTarget              = "probe_target_mismatch"
-	factBlockedInit              = "blocked_init_container"
-	factRestartCause             = "restart_cause"
-	factNodeBlastRadius          = "node_blast_radius"
-	factPVCBlastRadius           = "pvc_blast_radius"
-	factAPIServiceHPA            = "apiservice_hpa"
-	factSecretNotReady           = "secret_not_ready"
-	factAdmissionWebhook         = "admission_webhook_backend"
-	factEvictedFromNode          = "evicted_from_node"
+	maxDiagnosticRefs             = 5
+	maxDiagnosticIssueRefs        = 5
+	maxDiagnosticFacts            = 4
+	factExplicitReference         = "explicit_reference"
+	factOwnerRollup               = "owner_rollup"
+	factNodeStartupCorroboration  = "node_startup_corroboration"
+	factSelectedBackend           = "selected_backend_issue"
+	factServiceConfig             = "service_config_mismatch"
+	factServiceEnvReference       = "service_env_reference"
+	factProbeTarget               = "probe_target_mismatch"
+	factBlockedInit               = "blocked_init_container"
+	factRestartCause              = "restart_cause"
+	factNodeBlastRadius           = "node_blast_radius"
+	factPVCBlastRadius            = "pvc_blast_radius"
+	factAPIServiceHPA             = "apiservice_hpa"
+	factSecretNotReady            = "secret_not_ready"
+	factAdmissionWebhook          = "admission_webhook_backend"
+	factEvictedFromNode           = "evicted_from_node"
+	factDeviceNode                = "device_node"
+	factKarpenterPoolProvisioning = "karpenter_pool_provisioning"
+	factKarpenterPinnedPool       = "karpenter_pinned_pool"
 )
 
 type serviceBackendIssueProvider interface {
@@ -202,16 +205,16 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 
 	flatByResource := make(map[string][]Issue, len(flat))
 	flatRowsByID := make(map[string]int, len(flat))
-	var evictedByID map[string][]Issue
+	var podNodeRowsByID map[string][]Issue
 	for _, f := range flat {
 		key := resourceKey(f.Group, f.Kind, f.Namespace, f.Name)
 		flatByResource[key] = append(flatByResource[key], f)
 		flatRowsByID[f.ID]++
-		if f.Category == issuesapi.CategoryPodEvicted {
-			if evictedByID == nil {
-				evictedByID = map[string][]Issue{}
+		if f.Category == issuesapi.CategoryPodEvicted || f.Category == issuesapi.CategoryDeviceUnhealthy {
+			if podNodeRowsByID == nil {
+				podNodeRowsByID = map[string][]Issue{}
 			}
-			evictedByID[f.ID] = append(evictedByID[f.ID], f)
+			podNodeRowsByID[f.ID] = append(podNodeRowsByID[f.ID], f)
 		}
 	}
 
@@ -255,9 +258,9 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
 				case factKueueQueue:
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
-				case factKueueAffectedRuns:
+				case factKueueAffectedRuns, factNodeFaultAcceleratorPods:
 					b.add(issuesapi.DiagnosticRoleAffected, fact)
-				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest:
+				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning, factKarpenterPinnedPool, factCertificateIssuance:
 					b.add(issuesapi.DiagnosticRoleContext, fact)
 				}
 			}
@@ -266,8 +269,11 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 			i.ChangeContext = changeProvider.ChangeContextForIssue(*i)
 		}
 
-		if i.Category == issuesapi.CategoryPodEvicted {
-			addEvictedFromNodeContext(&b, *i, evictedByID, len(grouped) > 0)
+		switch i.Category {
+		case issuesapi.CategoryPodEvicted:
+			addPodNodeContext(&b, *i, podNodeRowsByID, len(grouped) > 0, factEvictedFromNode, evictedFromNodeFact)
+		case issuesapi.CategoryDeviceUnhealthy:
+			addPodNodeContext(&b, *i, podNodeRowsByID, len(grouped) > 0, factDeviceNode, deviceNodeFact)
 		}
 
 		if i.Source == SourceMissingRef {
@@ -486,9 +492,9 @@ func rewriteSealedSecretProducerActions(out []Issue) {
 		parent := byID[p.ID]
 		decrypt := parent != nil && strings.Contains(strings.ToLower(parent.Message), "no key could decrypt")
 		if decrypt {
-			sym.Action = fmt.Sprintf("This Secret is produced by SealedSecret %q, which can't be decrypted (Synced=False), so the Secret isn't created. Fix it at the SealedSecret: confirm its name and namespace still match how it was sealed and that the controller still holds the key that sealed it — otherwise re-seal it from the plaintext with the current controller key. As a temporary workaround, restore Secret %q manually to unblock the workload — this does not fix reconciliation, and the controller may not adopt a Secret it doesn't own once decryption is fixed.", name, name)
+			sym.Action = fmt.Sprintf("SealedSecret %q can't be decrypted, so this Secret isn't created. Confirm its name and namespace still match how it was sealed and that the controller still holds the sealing key — otherwise re-seal from plaintext with the current controller key. As a temporary workaround, restore Secret %q manually to unblock the workload; this won't fix reconciliation, and the controller may not adopt an unowned Secret once decryption is fixed.", name, name)
 		} else {
-			sym.Action = fmt.Sprintf("This Secret is produced by SealedSecret %q, which is failing to reconcile (Synced=False) — see its row. As a temporary workaround, restore Secret %q manually to unblock the workload (temporary; may need cleanup once reconciliation is fixed).", name, name)
+			sym.Action = fmt.Sprintf("SealedSecret %q produces this Secret and is failing to reconcile (Synced=False) — inspect its issue. As a temporary workaround, restore Secret %q manually to unblock the workload (it may need cleanup once reconciliation recovers).", name, name)
 		}
 	}
 }
@@ -940,12 +946,12 @@ func evictionMatchesNodePressure(symptom Issue, node Issue) bool {
 	return !symptom.FirstSeen.IsZero() && !symptom.FirstSeen.Before(node.FirstSeen.Add(-evictionPressureLag))
 }
 
-// addEvictedFromNodeContext names the node(s) whose kubelet evicted the pods
-// behind a pod_evicted row. In grouped mode a row gathers the nodes of every
-// member, since the representative's node alone would hide evictions
-// elsewhere. A flat row keeps its own pod's node: flat siblings share the
+// addPodNodeContext names the node(s) behind a pod row whose kubelet recorded
+// the fact (an eviction, an unhealthy device). In grouped mode a row gathers
+// the nodes of every member, since the representative's node alone would hide
+// the others. A flat row keeps its own pod's node: flat siblings share the
 // grouped ID, and regrouping later reads these per-pod facts.
-func addEvictedFromNodeContext(b *diagnosticContextBuilder, i Issue, flatByID map[string][]Issue, grouped bool) {
+func addPodNodeContext(b *diagnosticContextBuilder, i Issue, flatByID map[string][]Issue, grouped bool, factType string, build func([]string, bool) issuesapi.DiagnosticFact) {
 	seen := map[string]bool{}
 	var nodes []string
 	collect := func(row Issue) {
@@ -953,7 +959,7 @@ func addEvictedFromNodeContext(b *diagnosticContextBuilder, i Issue, flatByID ma
 			return
 		}
 		for _, fact := range row.DiagnosticContext.Facts {
-			if fact.Type != factEvictedFromNode {
+			if fact.Type != factType {
 				continue
 			}
 			for _, ref := range fact.Refs {
@@ -976,7 +982,7 @@ func addEvictedFromNodeContext(b *diagnosticContextBuilder, i Issue, flatByID ma
 		return
 	}
 	sort.Strings(nodes)
-	b.add(issuesapi.DiagnosticRoleContext, evictedFromNodeFact(nodes, grouped && len(flatByID[i.ID]) > 1))
+	b.add(issuesapi.DiagnosticRoleContext, build(nodes, grouped && len(flatByID[i.ID]) > 1))
 }
 
 // evictedFromNodeFact names the node that performed an eviction. The node
@@ -994,14 +1000,37 @@ func evictedFromNodeFact(nodes []string, plural bool) issuesapi.DiagnosticFact {
 	} else {
 		msg = fmt.Sprintf("The kubelet evicted %s on %d nodes.", subject, len(nodes))
 	}
+	return issuesapi.DiagnosticFact{Type: factEvictedFromNode, Message: msg + nodeRefsNote(nodes), Refs: nodeRefs(nodes)}
+}
+
+func nodeRefs(nodes []string) []Ref {
 	refs := make([]Ref, 0, min(len(nodes), maxDiagnosticRefs))
 	for _, n := range nodes[:min(len(nodes), maxDiagnosticRefs)] {
 		refs = append(refs, Ref{Kind: "Node", Name: n})
 	}
-	if len(refs) < len(nodes) {
-		msg += fmt.Sprintf(" Showing %d of %d nodes.", len(refs), len(nodes))
+	return refs
+}
+
+func nodeRefsNote(nodes []string) string {
+	if len(nodes) > maxDiagnosticRefs {
+		return fmt.Sprintf(" Showing %d of %d nodes.", maxDiagnosticRefs, len(nodes))
 	}
-	return issuesapi.DiagnosticFact{Type: factEvictedFromNode, Message: msg, Refs: refs}
+	return ""
+}
+
+// deviceNodeFact names the node whose kubelet reports the unhealthy device,
+// from the pod's own spec.nodeName.
+func deviceNodeFact(nodes []string, plural bool) issuesapi.DiagnosticFact {
+	var msg string
+	switch {
+	case len(nodes) > 1:
+		msg = fmt.Sprintf("The kubelets on %d nodes report these pods' devices Unhealthy.", len(nodes))
+	case plural:
+		msg = fmt.Sprintf("The kubelet on node %s reports these pods' devices Unhealthy.", nodes[0])
+	default:
+		msg = fmt.Sprintf("The kubelet on node %s reports this pod's device Unhealthy.", nodes[0])
+	}
+	return issuesapi.DiagnosticFact{Type: factDeviceNode, Message: msg + nodeRefsNote(nodes), Refs: nodeRefs(nodes)}
 }
 
 // addPVCBlastRadiusContext links a broken PVC (pending / lost / resize-failed) to
@@ -1065,10 +1094,21 @@ func symptomNamesSecret(symptom Issue, name string) bool {
 		return true
 	}
 	// Namespaced path form — kubelet's missing-key text `... in Secret <ns>/foo`.
-	if ns := strings.ToLower(symptom.Namespace); ns != "" && strings.Contains(text, "secret "+ns+"/"+n) {
-		return true
+	if ns := strings.ToLower(symptom.Namespace); ns != "" {
+		for _, after := range strings.Split(text, "secret "+ns+"/"+n)[1:] {
+			if !continuesName(after) {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+// continuesName reports whether lowercase text that follows a name makes it
+// part of a longer one: "-backup" does, a full stop at the end doesn't.
+func continuesName(after string) bool {
+	rest := strings.TrimLeft(after, "-.")
+	return rest != "" && (rest[0] >= 'a' && rest[0] <= 'z' || rest[0] >= '0' && rest[0] <= '9')
 }
 
 // symptomMentionsVolume reports whether a scheduling / waiting symptom's text

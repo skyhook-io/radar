@@ -1,6 +1,6 @@
 package upgradereadiness
 
-const ReviewedThrough = "1.37"
+const ReviewedThrough = "1.38"
 
 var (
 	versionSkewReferences = []Reference{{
@@ -33,7 +33,11 @@ var (
 		{Title: "KEP-4569: cgroup v1 maintenance mode", URL: "https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/4569-cgroup-v1-maintenance-mode"},
 		{Title: "KEP-5573: Remove cgroup v1 support", URL: "https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/5573-remove-cgroup-v1"},
 	}
-	runtimeReferences              = []Reference{{Title: "Kubernetes kubelet metrics reference", URL: "https://kubernetes.io/docs/reference/instrumentation/metrics/"}, {Title: "Kubernetes CRI cgroup driver support policy", URL: "https://kubernetes.io/blog/2025/09/12/kubernetes-v1-34-cri-cgroup-driver-lookup-now-ga/"}}
+	runtimeReferences = []Reference{
+		{Title: "Kubernetes kubelet metrics reference", URL: "https://kubernetes.io/docs/reference/instrumentation/metrics/"},
+		{Title: "Kubernetes systemd cgroup driver guidance", URL: "https://kubernetes.io/docs/setup/production-environment/container-runtimes/#systemd-cgroup-driver"},
+		{Title: "Kubernetes 1.38 kubelet CRI fallback forecast", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.38/cmd/kubelet/app/server.go#L1511-L1515"},
+	}
 	drainReferences                = []Reference{{Title: "Safely drain a node", URL: "https://kubernetes.io/docs/tasks/administer-cluster/safely-drain-node/"}, {Title: "Configure PodDisruptionBudgets", URL: "https://kubernetes.io/docs/tasks/run-application/configure-pdb/"}, {Title: "PodDisruptionBudget API", URL: "https://kubernetes.io/docs/reference/kubernetes-api/policy-resources/pod-disruption-budget-v1/"}}
 	admissionReferences            = []Reference{{Title: "Admission webhook good practices", URL: "https://kubernetes.io/docs/concepts/cluster-administration/admission-webhooks-good-practices/"}, {Title: "Dynamic admission control", URL: "https://kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/"}}
 	admissionMatchPolicyReferences = []Reference{{Title: "Match all API versions", URL: "https://kubernetes.io/docs/concepts/cluster-administration/admission-webhooks-good-practices/#match-all-versions"}}
@@ -47,9 +51,21 @@ var (
 	strictIPReferences                = []Reference{{Title: "KEP-4858: stricter validation of IP and CIDR fields", URL: "https://github.com/kubernetes/enhancements/tree/master/keps/sig-network/4858-ip-cidr-validation"}}
 	gkeExecProbeReferences            = []Reference{{Title: "GKE exec probe timeout behavior", URL: "https://cloud.google.com/kubernetes-engine/docs/deprecations/exec-probe-timeouts"}}
 	changelog137References            = []Reference{{Title: "Kubernetes 1.37 release notes", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.37/CHANGELOG/CHANGELOG-1.37.md"}}
+	changelog138References            = []Reference{{Title: "Kubernetes 1.38 release notes", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.38/CHANGELOG/CHANGELOG-1.38.md"}}
 	featureGateLifecycleReferences137 = []Reference{
 		{Title: "Kubernetes 1.36 versioned feature lifecycle", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.36/test/compatibility_lifecycle/reference/versioned_feature_list.yaml"},
 		{Title: "Kubernetes 1.37 versioned feature lifecycle", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.37/test/compatibility_lifecycle/reference/versioned_feature_list.yaml"},
+	}
+	featureGateLifecycleReferences138 = []Reference{
+		{Title: "Kubernetes 1.37 versioned feature lifecycle", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.37/test/compatibility_lifecycle/reference/versioned_feature_list.yaml"},
+		{Title: "Kubernetes 1.38 versioned feature lifecycle", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.38/test/compatibility_lifecycle/reference/versioned_feature_list.yaml"},
+	}
+	watchListClientGateReferences138 = []Reference{
+		{Title: "Kubernetes 1.38 client-go feature gates", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.38/staging/src/k8s.io/client-go/features/known_features.go"},
+	}
+	podLevelInitLimitsReferences138 = []Reference{
+		{Title: "Validate init container limits against pod-level limits", URL: "https://github.com/kubernetes/kubernetes/pull/143998"},
+		{Title: "Kubernetes 1.38 release notes", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.38/CHANGELOG/CHANGELOG-1.38.md"},
 	}
 	removedFeatureGateReferences137 = map[string][]Reference{
 		"AnonymousAuthConfigurableEndpoints":    append([]Reference(nil), featureGateLifecycleReferences137...),
@@ -129,5 +145,6 @@ var (
 	selinuxMountReferences  = []Reference{
 		{Title: "SELinux volume label changes", URL: "https://kubernetes.io/blog/2026/04/22/breaking-changes-in-selinux-volume-labeling/"},
 		{Title: "Graduate SELinuxMount to GA", URL: "https://github.com/kubernetes/kubernetes/pull/139956"},
+		{Title: "Kubernetes 1.38 versioned feature lifecycle", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.38/test/compatibility_lifecycle/reference/versioned_feature_list.yaml"},
 	}
 )

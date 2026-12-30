@@ -789,6 +789,7 @@ func TestNeighborhoodMCP_UnwatchedCustomRootStartsItsWatch(t *testing.T) {
 		k8s.ResetTestState()
 		getPermCache().Invalidate()
 	})
+	t.Cleanup(k8s.SetTestDynamicObjectReadSyncWait(500 * time.Millisecond))
 	gvr := schema.GroupVersionResource{Group: "example.io", Version: "v1", Resource: "widgets"}
 	for _, hold := range []bool{false, true} {
 		t.Run(fmt.Sprintf("held=%v", hold), func(t *testing.T) {

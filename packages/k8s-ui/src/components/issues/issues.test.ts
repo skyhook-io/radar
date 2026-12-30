@@ -81,6 +81,8 @@ describe('compareIssues', () => {
 
 describe('category/group label fallbacks', () => {
   it('covers both missing Secret and missing key failures in the credential Issue title', () => {
+    expect(issueTitle({ category: 'operator_condition_fail', reason: 'SveltosClusterNotReady' })).toBe('SveltosCluster is not ready')
+    expect(issueTitle({ category: 'gitops_sync_failed', reason: 'SveltosProfileFailed' })).toBe('The latest profile didn’t reach a cluster')
     expect(issueTitle({ category: 'agent_configuration', reason: 'KagentAPIKeySecretMissing' })).toBe('API key Secret or key missing')
   })
 
@@ -89,6 +91,8 @@ describe('category/group label fallbacks', () => {
     expect(categoryLabel('some_new_future_category')).toBe('Some new future category')
     expect(issueTitle({ category: 'backup_failed', reason: 'CNPGWALArchivingFailing' })).toBe('WAL archiving failing')
     expect(issueTitle({ category: 'backup_failed', reason: 'BackupFailed' })).toBe('Backup failed')
+    expect(issueTitle({ category: 'pvc_resize_failed', reason: 'ModifyVolumeError' })).toBe('PVC attributes class change failed')
+    expect(issueTitle({ category: 'pvc_resize_failed', reason: 'NodeResizeError' })).toBe('PVC resize failed')
   })
   it('humanizes an unmapped group', () => {
     expect(groupLabel('runtime')).toBe('Runtime')
@@ -460,6 +464,23 @@ describe('issueTiming', () => {
     })
     expect(`${display?.chip} ${display?.meta} ${display?.tooltip}`).not.toContain('2h')
     expect(`${display?.chip} ${display?.meta} ${display?.tooltip}`).not.toMatch(/baseline|safe|ignore/i)
+  })
+
+  it('names when the monitor reported a node fault instead of a bare after-healthy chip', () => {
+    const display = issueTiming(mk({
+      category: 'node_fault',
+      kind: 'Node',
+      reason: 'GpuXidError',
+      issue_timing: 'started_after_resource_was_healthy',
+      issue_timing_basis: 'condition',
+    }))
+
+    expect(display).toMatchObject({
+      kind: 'regression',
+      chip: 'fault reported',
+      meta: 'fault reported well after the node was registered',
+      tooltip: 'The health monitor has reported this condition as a fault since this time.',
+    })
   })
 
   it('presents owner-condition timing as workload-level rather than cause-specific', () => {

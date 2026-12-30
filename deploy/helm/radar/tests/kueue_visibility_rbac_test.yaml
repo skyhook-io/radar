@@ -1,8 +1,11 @@
 suite: Kueue visibility API RBAC
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: grants only get on LocalQueue pending Workloads in the visibility group
+    templates:
+      - clusterrole.yaml
     asserts:
       - equal:
           path: rules[?(@.apiGroups[0] == "visibility.kueue.x-k8s.io")]
@@ -11,6 +14,8 @@ tests:
             resources: ["localqueues/pendingworkloads"]
             verbs: ["get"]
   - it: omits it when Kueue collection is disabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.kueue: false
     asserts:

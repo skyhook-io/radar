@@ -57,10 +57,10 @@ var catalogOrder = []Category{
 	CategoryImagePullFailed, CategoryContainerWaiting, CategoryInitContainerFailed,
 	// Runtime
 	CategoryCrashLoop, CategoryOOMKilled, CategoryLivenessProbeFail, CategoryReadinessFailed,
-	CategoryWorkloadDegraded, CategoryHighRestart, CategoryPodEvicted, CategoryJobFailed, CategoryCronJobFailed,
+	CategoryWorkloadDegraded, CategoryHighRestart, CategoryPodEvicted, CategoryDeviceUnhealthy, CategoryJobFailed, CategoryCronJobFailed,
 	CategoryBatchRunStopped,
 	// Configuration
-	CategoryMissingConfigRef, CategoryInvalidConfiguration, CategoryPDBBlocksEvictions, CategorySecretSyncFailed,
+	CategoryMissingConfigRef, CategoryInvalidConfiguration, CategoryPDBBlocksEvictions, CategorySecretSyncFailed, CategorySecretRefreshOverdue,
 	CategoryAgentConfiguration,
 	// Networking
 	CategoryServiceNoEndpoints, CategoryServiceMixedBackends, CategoryIngressBackendMissing, CategoryIngressClassMissing, CategoryLoadBalancerPending,
@@ -70,11 +70,11 @@ var catalogOrder = []Category{
 	CategoryVolumeMountFailed, CategoryVolumeAccessModeConflict, CategoryVolumeFaulted, CategoryVolumeDegraded,
 	CategoryBackupFailed, CategoryBackupTargetUnavailable, CategoryBackupStalled,
 	// Scaling
-	CategoryRolloutStalled, CategoryHPALimitedOrFailed,
+	CategoryRolloutStalled, CategoryHPALimitedOrFailed, CategoryPodResizeFailed,
 	// Security
 	CategoryRBACForbidden, CategoryCertificateNotReady, CategoryCertificateRenewalFailed, CategoryPodSecurityViolation,
 	// Control plane
-	CategoryTerminationStuck, CategoryNodeNotReady, CategoryAPIServiceUnavailable,
+	CategoryTerminationStuck, CategoryNodeNotReady, CategoryNodeFault, CategoryAPIServiceUnavailable,
 	CategoryNodeProvisioningFail, CategoryCrossplaneReconcile, CategoryOperatorConditionFail,
 	CategoryGitOpsResourceWarning, CategoryGitOpsSyncFailed, CategoryGitOpsRenderFailed, CategoryGitOpsSpecInvalid,
 	CategoryGitOpsOperationFailed, CategoryGitOpsOutOfSync, CategoryGitOpsHealthDegraded,
@@ -94,7 +94,7 @@ var categoriesWithoutDetector = map[Category]bool{
 
 var categoryDescription = map[Category]string{
 	// Scheduling
-	CategoryUnschedulable:            "Pods can't be placed on any node — none satisfies their CPU/memory requests, node selector, affinity, taints, or topology constraints.",
+	CategoryUnschedulable:            "Pods can't be placed on any node — none satisfies their CPU/memory requests, node selector, affinity, taints, or topology constraints — or a Job controller can't create Pods because its Workload or PodGroup is missing or invalid.",
 	CategoryQuotaExceeded:            "A ResourceQuota or LimitRange rejected the workload — the namespace is out of its CPU, memory, or object budget.",
 	CategoryAdmissionWebhookBlocking: "An admission webhook denied the request or its call failed, or the API server timed out creating the resource (for example while waiting on slow webhooks), blocking resource creation.",
 	CategoryQueueAdmissionBlocked:    "Kueue will not admit a batch run as configured (the queue offers no quota for a requested resource, its namespace or queue is wrong, or an admission check rejected it), or a queue admits nothing because its configuration is broken.",
@@ -110,6 +110,7 @@ var categoryDescription = map[Category]string{
 	CategoryWorkloadDegraded:  "A workload has fewer ready replicas than desired — some pods are unavailable.",
 	CategoryHighRestart:       "A container has restarted many times — unstable even if it's currently running.",
 	CategoryPodEvicted:        "The kubelet evicted a pod because its node ran low on memory, disk, or PIDs, or because the pod exceeded its own ephemeral-storage limit.",
+	CategoryDeviceUnhealthy:   "The kubelet reports a device allocated to a pod (a GPU or other device-plugin or DRA device) as Unhealthy.",
 	CategoryJobFailed:         "A Job failed — it exhausted its retries (backoffLimit) or hit its deadline (activeDeadlineSeconds).",
 	CategoryCronJobFailed:     "A CronJob's recent runs are failing, or its schedule isn't producing successful jobs.",
 	CategoryBatchRunStopped:   "Kueue stopped trying a batch run: it was requeued too many times, or it exceeded its maximum execution time.",
@@ -117,6 +118,7 @@ var categoryDescription = map[Category]string{
 	CategoryMissingConfigRef:     "A pod references a ConfigMap, Secret, or volume that doesn't exist, so it can't start.",
 	CategoryInvalidConfiguration: "A workload contains contradictory or redundant configuration that can make the application behave differently from its manifest's apparent intent.",
 	CategoryPDBBlocksEvictions:   "A PodDisruptionBudget is blocking evictions — node drains and upgrades can't make progress.",
+	CategorySecretRefreshOverdue: "A periodic ExternalSecret still reports Ready but has missed its refresh schedule.",
 	CategorySecretSyncFailed:     "A secret-producing controller (e.g. External Secrets Operator, or a SealedSecret) failed to materialize a Secret.",
 	CategoryAgentConfiguration:   "An AI agent's configuration, or a model, MCP server or egress policy it uses, has a problem its controller reports: a missing reference, a revision it can't prepare, or tools it can't discover.",
 	// Networking
@@ -125,14 +127,14 @@ var categoryDescription = map[Category]string{
 	CategoryIngressBackendMissing: "An Ingress points at a Service that doesn't exist — incoming requests get 503s — or a Traefik router needs a Service or Middleware that doesn't exist, so Traefik doesn't load it.",
 	CategoryIngressClassMissing:   "An Ingress names an IngressClass that doesn't exist, so no matching controller can serve it.",
 	CategoryLoadBalancerPending:   "A LoadBalancer Service is stuck Pending — the cloud controller hasn't provisioned an external IP.",
-	CategoryGatewayNotReady:       "A Gateway (Gateway API) isn't accepted or programmed — its listeners aren't serving.",
+	CategoryGatewayNotReady:       "A Gateway (Gateway API) or one of its listeners isn't accepted or programmed.",
 	CategoryGatewayRouteInvalid:   "An HTTPRoute (or other route) was rejected or not accepted by its parent Gateway.",
 	CategoryNetworkPolicyDenied:   "A NetworkPolicy leaves a Service's pods with no allowed inbound traffic, so new connections to it would be dropped where the network plugin enforces the policy. Existing connections can keep working, so this often shows no symptom at first.",
 	// Storage
 	CategoryPVCPending:               "A PersistentVolumeClaim is stuck Pending — no matching volume and provisioning hasn't completed.",
 	CategoryPVCLost:                  "A PersistentVolumeClaim's bound volume was lost — the underlying PersistentVolume is gone.",
 	CategoryPVFailed:                 "A PersistentVolume is in Failed state — its reclaim or backing storage failed.",
-	CategoryPVCResizeFailed:          "A volume expansion didn't complete — the requested resize failed or is stuck.",
+	CategoryPVCResizeFailed:          "A volume expansion, or a change of the claim's VolumeAttributesClass, failed.",
 	CategoryVolumeMountFailed:        "A pod can't mount a volume — attach/mount failed (wrong node, missing CSI driver, or permissions).",
 	CategoryVolumeFaulted:            "A replicated storage volume has no usable replica (Longhorn robustness faulted): its data can't be served until a replica is salvaged or the volume is restored from a backup.",
 	CategoryVolumeDegraded:           "A replicated storage volume has fewer healthy replicas than requested (Longhorn robustness degraded). Routine while replicas rebuild after a node drain or restart; worth a look if it lasts, since a replica may not be placeable.",
@@ -143,6 +145,7 @@ var categoryDescription = map[Category]string{
 	// Scaling
 	CategoryRolloutStalled:     "A workload rollout is stuck — the new revision isn't progressing (progressDeadlineExceeded).",
 	CategoryHPALimitedOrFailed: "A HorizontalPodAutoscaler can't scale — missing metrics, pinned at max replicas, or scaling errors.",
+	CategoryPodResizeFailed:    "An in-place resource resize was rejected as infeasible on the node or hit a runtime error while applying.",
 	// Security
 	CategoryRBACForbidden:            "A workload can't create its pods — its controller's ServiceAccount is denied pod creation by RBAC.",
 	CategoryCertificateNotReady:      "A certificate needs attention: cert-manager issuance is failing or pending, a CloudNativePG certificate is expiring or expired, a live Ingress or Gateway uses an invalid or nearly expired TLS Secret, or an RKE2/K3s node monitor reported a certificate warning. Retained node warnings with stale or incomplete evidence have unverified current status.",
@@ -151,12 +154,13 @@ var categoryDescription = map[Category]string{
 	// Control plane
 	CategoryTerminationStuck:      "A resource is stuck Terminating past the cleanup window — a finalizer hasn't been released, often because its controller is down, missing, or failing its cleanup.",
 	CategoryNodeNotReady:          "A node is NotReady — its kubelet isn't reporting healthy, putting the pods on it at risk.",
+	CategoryNodeFault:             "A node health monitor (NVSentinel, the EKS node monitoring agent, AKS GPU health monitoring or node-problem-detector) reports a GPU, kernel or filesystem fault on the node.",
 	CategoryAPIServiceUnavailable: "An aggregated APIService is unavailable — its backing extension API server isn't responding.",
 	CategoryNodeProvisioningFail:  "Node provisioning failed — the autoscaler or Karpenter couldn't bring up a node.",
 	CategoryCrossplaneReconcile:   "A Crossplane managed or composite resource can't reconcile — its Ready or Synced condition is False.",
 	CategoryOperatorConditionFail: "An operator-managed resource is reporting a failed status condition.",
 	CategoryGitOpsResourceWarning: "Argo CD reports shared tracking, repeated rendering, or orphaned resources. Repeated rendering is info-level and excluded from the live critical/warning Issues stream.",
-	CategoryGitOpsSyncFailed:      "A GitOps app failed to sync (catch-all) — Argo CD or Flux couldn't reconcile it to the desired state.",
+	CategoryGitOpsSyncFailed:      "Argo CD, Flux or Sveltos could not apply the desired state.",
 	CategoryGitOpsRenderFailed:    "GitOps couldn't render manifests from Git — a kustomize/helm build or source fetch failed.",
 	CategoryGitOpsSpecInvalid:     "A GitOps app's spec is invalid — a bad destination, source, or project reference.",
 	CategoryGitOpsOperationFailed: "A GitOps sync ran but failed — a resource apply, install, or upgrade errored.",

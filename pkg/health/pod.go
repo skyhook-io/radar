@@ -136,7 +136,7 @@ func classifyPodLevel(pod *corev1.Pod, now time.Time) Level {
 
 	// Pods pending past the startup grace window.
 	if pod.Status.Phase == corev1.PodPending {
-		if now.Sub(pod.CreationTimestamp.Time) > 5*time.Minute {
+		if now.Sub(pod.CreationTimestamp.Time) > PodStartupGrace {
 			return LevelDegraded
 		}
 		return LevelHealthy

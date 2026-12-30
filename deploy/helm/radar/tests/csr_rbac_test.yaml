@@ -1,8 +1,11 @@
 suite: CertificateSigningRequest read RBAC
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: withholds CertificateSigningRequest reads on a no-auth install by default
+    templates:
+      - clusterrole.yaml
     set:
       auth:
         mode: none
@@ -20,6 +23,8 @@ tests:
             verbs: ["get", "list", "watch"]
 
   - it: grants CertificateSigningRequest reads with rbac.viewRBAC
+    templates:
+      - clusterrole.yaml
     set:
       rbac:
         viewRBAC: true
@@ -34,6 +39,8 @@ tests:
             verbs: ["get", "list", "watch"]
 
   - it: grants CertificateSigningRequest reads when authentication is on
+    templates:
+      - clusterrole.yaml
     set:
       auth:
         mode: proxy
@@ -46,6 +53,8 @@ tests:
             verbs: ["get", "list", "watch"]
 
   - it: grants CertificateSigningRequest reads in cloud mode
+    templates:
+      - clusterrole.yaml
     set:
       auth:
         mode: none

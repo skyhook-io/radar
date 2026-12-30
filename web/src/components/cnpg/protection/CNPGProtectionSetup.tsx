@@ -9,6 +9,7 @@ import {
   FactRow,
   FactValue,
   getCNPGClusterBarmanPlugin,
+  cnpgArchivesWAL,
   cnpgBackupDeclaration,
   cnpgScheduleDestinationBlocker,
   coverageReadable,
@@ -150,6 +151,7 @@ function ProtectionGuide({
   const plugin = cluster ? getCNPGClusterBarmanPlugin(cluster) : null
   const attached = !!plugin?.barmanObjectName && plugin.isWALArchiver
   const declaration = cluster ? cnpgBackupDeclaration(cluster) : null
+  const snapshotOnly = !!declaration?.snapshotsConfigured && !cnpgArchivesWAL(declaration)
   const unsupported =
     !!declaration &&
     (declaration.inTreeConfigured ||
@@ -240,8 +242,8 @@ function ProtectionGuide({
       </div>
       <div className="max-h-[70vh] space-y-4 overflow-y-auto p-4 text-sm text-theme-text-primary">
         <p>
-          Connect existing storage, establish a matching schedule, then verify the results. Each change has its own
-          review; saving configuration alone does not prove protection.
+          Connect existing storage, check or configure a matching schedule, then verify backups on the target. Each
+          step has its own review.
         </p>
         {changed && (
           <AlertBanner
@@ -413,8 +415,9 @@ function ProtectionGuide({
                 </FactRow>
               </FactGrid>
               <p className="text-xs text-theme-text-secondary">
-                Confirm uploads resumed, then complete a new base backup for this configuration. Older successful
-                backups do not prove a new attachment works. Restore validation is a separate task.
+                {snapshotOnly
+                  ? 'Verify a completed snapshot backup; earlier backups may have used a different target. Point-in-time recovery requires WAL archiving.'
+                  : 'Confirm WAL uploads are succeeding, then run a fresh base backup; earlier backups may have used a different target. Test a restore separately when ready.'}
               </p>
               <button
                 type="button"

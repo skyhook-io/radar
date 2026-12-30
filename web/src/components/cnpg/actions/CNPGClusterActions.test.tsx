@@ -18,47 +18,61 @@ function render() {
   act(() => root.render(<CNPGClusterActions namespace="db" name="pg" />))
 }
 function menu() { act(() => host.querySelector<HTMLButtonElement>('[aria-label="More cluster actions"]')!.click()) }
-it('shows a failed capability read with Retry instead of checking forever', () => {
+const button = (text: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === text)!
+const menuItem = (text: string) => [...host.querySelectorAll<HTMLButtonElement>('[role=menu] button')].find((b) => b.textContent?.startsWith(text))!
+
+it('offers Check again in the menu when the capability read failed, never text in the action row', () => {
   state.workspace = { query: {} }
   state.caps = { error: new Error('Gateway timeout'), refetch: state.refetch, isFetching: false }
   render()
-  expect(host.textContent).toContain('Actions could not be checked: Gateway timeout')
-  expect(host.textContent).not.toContain('Checking permissions')
-  const retry = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Retry')!
-  act(() => retry.click())
+  expect(host.querySelector('[role="status"]')).toBeNull()
+  expect(button('Back up now').getAttribute('aria-disabled')).toBe('true')
+  menu()
+  const recheck = menuItem('Check again')
+  expect(recheck.textContent).toContain('what you may do could not be checked (Gateway timeout)')
+  act(() => recheck.click())
   expect(state.refetch).toHaveBeenCalledTimes(1)
 })
 
-it('keeps blocked header buttons focusable, explains on focus and click, and prints menu reasons', () => {
+it('keeps blocked buttons focusable with the reason on focus, adds no text to the row, and shows menu reasons in place of descriptions', () => {
   vi.useFakeTimers()
   const cap = { allowed: false, reason: 'Configure a backup destination on orders first' }
   state.caps = { data: { actions: { backup: cap, switchover: { allowed: false, reason: 'No ready standby' }, unfence: { allowed: false, reason: 'No instances are fenced' }, psql: { allowed: false, reason: 'Needs create pods/exec' }, restore: { allowed: false, reason: 'Needs create clusters' } }, facts: { maintenance: {} } } }
   state.workspace = { query: {} }
   render()
-  const backup = host.querySelector<HTMLButtonElement>('[aria-label="Back up now"]')!
+  const backup = button('Back up now')
   expect(backup.disabled).toBe(false)
   expect(backup.getAttribute('aria-disabled')).toBe('true')
   act(() => { backup.focus(); vi.advanceTimersByTime(350) })
   expect(document.activeElement).toBe(backup)
   expect(document.body.textContent).toContain(cap.reason)
+  const before = host.textContent
   act(() => backup.click())
-  expect(host.querySelector('[role="status"]')?.textContent).toBe(cap.reason)
-  const switchover = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Switchover')!
-  expect(switchover.disabled).toBe(false)
-  expect(switchover.getAttribute('aria-disabled')).toBe('true')
-  act(() => switchover.click())
-  expect(host.querySelector('[role="status"]')?.textContent).toBe('No ready standby')
-  state.caps.data.actions.switchover.allowed = true
-  act(() => root.render(<CNPGClusterActions namespace="db" name="pg" />))
+  act(() => button('Switchover').click())
+  expect(host.textContent).toBe(before)
   expect(host.querySelector('[role="status"]')).toBeNull()
   menu()
-  const dialog = document.querySelector('[role=dialog][aria-label="Cluster actions"]')!
-  expect(dialog.textContent).toContain('No instances are fenced')
-  expect(dialog.textContent).toContain('Needs create pods/exec')
-  expect(dialog.textContent).toContain('Needs create clusters')
-  expect(host.contains(dialog)).toBe(false)
-  act(() => dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
-  expect(host.querySelector('[aria-label="More cluster actions"]')?.getAttribute('aria-expanded')).toBe('false')
+  const trigger = host.querySelector('[aria-label="More cluster actions"]')!
+  expect(trigger.getAttribute('aria-haspopup')).toBe('menu')
+  expect(document.querySelector('[role=dialog]')).toBeNull()
+  expect(menuItem('Lift fencing').textContent).toContain('No instances are fenced')
+  expect(menuItem('Lift fencing').getAttribute('aria-disabled')).toBe('true')
+  expect(menuItem('Open SQL shell').textContent).toContain('Needs create pods/exec')
+  expect(menuItem('Restore to a new cluster').textContent).toContain('Needs create clusters')
+  expect(menuItem('Restart instances').textContent).toContain('Restart every instance, one at a time')
+  act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+})
+
+it('moves Back up now and Switchover into the menu in a drawer and keeps every action labelled', () => {
+  state.caps = { data: { actions: { backup: { allowed: true }, switchover: { allowed: true }, restore: { allowed: true }, psql: { allowed: true } }, facts: { maintenance: {} } } }
+  state.workspace = { query: {} }
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host)
+  act(() => root.render(<CNPGClusterActions namespace="db" name="pg" compact />))
+  expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Back up now' || b.textContent === 'Switchover')).toBe(false)
+  menu()
+  expect(menuItem('Back up now')).toBeDefined()
+  expect(menuItem('Switch primary (switchover)')).toBeDefined()
 })
 
 it('reviews each restart step with current readiness, scheduling blockers and primary downtime', () => {
@@ -87,12 +101,12 @@ it('disables header restore for known no sources and keeps unread sources enable
   state.workspace = { query: { data: { coverage: { backups: { state: 'full' } }, objects: { backups: [] } } }, fleet: { rows: [{ name: 'pg', namespace: 'db', cluster }] } }
   render(); menu()
   let restore = [...document.querySelectorAll<HTMLButtonElement>('[role=menu] button')].find((b) => b.textContent?.includes('Restore to a new cluster'))!
-  expect(restore.disabled).toBe(true)
+  expect(restore.getAttribute('aria-disabled')).toBe('true')
   expect(document.querySelector('[role=menu]')?.textContent).toContain('Nothing to restore from yet')
   state.workspace.query.data.coverage.backups.state = 'denied'
   act(() => root.render(<CNPGClusterActions namespace="db" name="pg" />))
   restore = [...document.querySelectorAll<HTMLButtonElement>('[role=menu] button')].find((b) => b.textContent?.includes('Restore to a new cluster'))!
-  expect(restore.disabled).toBe(false)
+  expect(restore.getAttribute('aria-disabled')).not.toBe('true')
   expect(document.querySelector('[role=menu]')?.textContent).not.toContain('Nothing to restore from yet')
   state.caps.isRefetchError = true
   state.caps.error = new Error('Refresh timeout')
@@ -100,8 +114,7 @@ it('disables header restore for known no sources and keeps unread sources enable
   act(() => root.render(<CNPGClusterActions namespace="db" name="pg" />))
   expect(host.textContent).toContain('Last refresh failed: Refresh timeout')
   expect(host.textContent).toContain('3m ago')
-  expect(host.textContent).not.toContain('Actions could not be checked')
-  expect(restore.disabled).toBe(false)
+  expect(restore.getAttribute('aria-disabled')).not.toBe('true')
 })
 
 it('carries a verified join-Job blocker into the matching restart step and opens Overview', () => {

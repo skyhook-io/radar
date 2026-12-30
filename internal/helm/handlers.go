@@ -36,6 +36,10 @@ func IsForbiddenError(err error) bool {
 // caller. Helm stores releases as Secrets, so a denial is the caller's
 // Kubernetes RBAC, not a server fault.
 func writeReleaseReadError(w http.ResponseWriter, err error) {
+	if msg, ok := k8s.BlockedRefusalIn(err.Error()); ok {
+		writeError(w, http.StatusForbidden, msg)
+		return
+	}
 	if sourceErrorCode(err) != "" {
 		writeChartSourceOperationError(w, err, "read-release", "", "")
 		return
@@ -253,7 +257,7 @@ func (h *Handlers) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 	var status *ChartSourceStatus
 	var err error
 	if user := auth.UserFromContext(r.Context()); user != nil {
-		status, err = client.SourceStatusAsUser(namespace, name, user)
+		status, err = client.SourceStatusAsUser(r.Context(), namespace, name, user)
 	} else {
 		status, err = client.SourceStatus(namespace, name)
 	}
@@ -313,6 +317,10 @@ func (h *Handlers) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(r.Context().Err(), context.Canceled) {
 			return // the caller left; this is not a Helm failure
+		}
+		if msg, protected := k8s.BlockedRefusalIn(err.Error()); protected {
+			writeError(w, http.StatusForbidden, msg)
+			return
 		}
 		if ReleaseReadDeniedForCaller(err) {
 			writeError(w, http.StatusForbidden, "insufficient permissions to list Helm releases")
@@ -421,11 +429,22 @@ func (h *Handlers) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 // writeGetReleaseError tags only the caller's own denial, which is what tells
 // the UI to show the release from its objects instead. Any other 403 is Radar's
 // access failing, and the same fallback would hide that behind a permissions
-// note.
+// note. A release in a namespace blocked in Radar is untagged
+// too and says why Radar won't read it: the caller's permissions are not the
+// reason, and the same fallback would say they are.
 func writeGetReleaseError(w http.ResponseWriter, err error) {
+	refusal, blocked := k8s.BlockedRefusalIn(err.Error())
 	switch {
+	case blocked:
+		writeError(w, http.StatusForbidden, refusal)
 	case ReleaseReadDeniedForCaller(err):
-		writeErrorCode(w, http.StatusForbidden, ReleaseReadDeniedCode, "insufficient permissions to get Helm release")
+		message := "insufficient permissions to get Helm release"
+		if _, _, refused := k8s.RadarRefusal(err); refused {
+			// Keeps the release_read_denied code the list fallback keys on,
+			// and lets the payload name the ceiling's reason.
+			message += ": " + err.Error()
+		}
+		writeErrorCode(w, http.StatusForbidden, ReleaseReadDeniedCode, message)
 	case IsForbiddenError(err):
 		writeError(w, http.StatusForbidden, "insufficient permissions to get Helm release")
 	default:
@@ -455,7 +474,7 @@ func (h *Handlers) handleGetManifest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := userCreds(r)
-	manifest, err := client.GetManifestAsUser(namespace, name, revision, user)
+	manifest, err := client.GetManifestAsUser(r.Context(), namespace, name, revision, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -488,7 +507,7 @@ func (h *Handlers) handleGetValues(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := userCreds(r)
-	values, err := client.GetValuesRevisionAsUser(namespace, name, allValues, revision, user)
+	values, err := client.GetValuesRevisionAsUser(r.Context(), namespace, name, allValues, revision, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -514,7 +533,7 @@ func (h *Handlers) handleGetValuesDiff(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	allValues := r.URL.Query().Get("all") == "true"
 	user := userCreds(r)
-	diff, err := client.GetValuesDiffAsUser(namespace, name, rev1, rev2, allValues, user)
+	diff, err := client.GetValuesDiffAsUser(r.Context(), namespace, name, rev1, rev2, allValues, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -539,7 +558,7 @@ func (h *Handlers) handleGetDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := userCreds(r)
-	diff, err := client.GetManifestDiffAsUser(namespace, name, rev1, rev2, user)
+	diff, err := client.GetManifestDiffAsUser(r.Context(), namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -562,7 +581,7 @@ func (h *Handlers) handleGetNotesDiff(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 	user := userCreds(r)
-	diff, err := client.GetNotesDiffAsUser(namespace, name, rev1, rev2, user)
+	diff, err := client.GetNotesDiffAsUser(r.Context(), namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -584,7 +603,7 @@ func (h *Handlers) handleGetHooksDiff(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 	user := userCreds(r)
-	diff, err := client.GetHooksDiffAsUser(namespace, name, rev1, rev2, user)
+	diff, err := client.GetHooksDiffAsUser(r.Context(), namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -606,7 +625,7 @@ func (h *Handlers) handleGetResourceDiff(w http.ResponseWriter, r *http.Request)
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 	user := userCreds(r)
-	diff, err := client.GetResourceDiffAsUser(namespace, name, rev1, rev2, user)
+	diff, err := client.GetResourceDiffAsUser(r.Context(), namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -650,7 +669,7 @@ func (h *Handlers) handleCheckUpgrade(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 
 	user := userCreds(r)
-	info, err := client.CheckForUpgradeAsUser(namespace, name, user)
+	info, err := client.CheckForUpgradeAsUser(r.Context(), namespace, name, user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -673,7 +692,7 @@ func (h *Handlers) handleAvailableVersions(w http.ResponseWriter, r *http.Reques
 	name := chi.URLParam(r, "name")
 
 	user := userCreds(r)
-	versions, err := client.AvailableVersionsAsUser(namespace, name, user)
+	versions, err := client.AvailableVersionsAsUser(r.Context(), namespace, name, user)
 	if err != nil {
 		if IsForbiddenError(err) {
 			writeError(w, http.StatusForbidden, "insufficient permissions to read Helm release")
@@ -1062,14 +1081,14 @@ func (h *Handlers) handlePreviewValues(w http.ResponseWriter, r *http.Request) {
 	var preview *ValuesPreviewResponse
 	var err error
 	if req.SourceUpgrade != nil {
-		cfg, cfgErr := client.getActionConfigForUser(namespace, user)
+		cfg, cfgErr := client.actionConfigForRequest(r.Context(), namespace, user)
 		if cfgErr != nil {
 			writeReleaseReadError(w, cfgErr)
 			return
 		}
 		preview, err = client.sourceUpgradeWith(cfg, name, req.Version, req.Values, *req.SourceUpgrade, true, func(string, string, string) {})
 	} else {
-		preview, err = client.PreviewValuesChangeAsUser(namespace, name, req.Values, req.Version, req.Repository, user)
+		preview, err = client.PreviewValuesChangeAsUser(r.Context(), namespace, name, req.Values, req.Version, req.Repository, user)
 	}
 
 	if err != nil {
@@ -1541,6 +1560,11 @@ func requireHelmWrite(w http.ResponseWriter, r *http.Request, namespace string) 
 	status, err := CheckWritePermission(r.Context(), namespace)
 	if err != nil {
 		log.Printf("[helm] Failed to authorize write %q/%q: %v", namespace, r.PathValue("name"), err)
+		var refusal *k8s.CapabilityRefusal
+		if errors.As(err, &refusal) {
+			writeCapabilityRefusal(w, refusal)
+			return false
+		}
 		writeError(w, status, err.Error())
 		return false
 	}
@@ -1577,6 +1601,19 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 		json.NewEncoder(w).Encode(payload)
 		return
 	}
+	body := map[string]any{}
+	for k, v := range payload {
+		body[k] = v
+	}
+	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok {
+		status = refusal.Status
+		if payload["error_code"] == "" && refusal.Code != "" {
+			body["error_code"] = refusal.Code
+		}
+		if refusal.Need != nil {
+			body["ceiling"] = refusal.Need
+		}
+	}
 	if status >= 500 && k8s.FlagIfClusterUnreachable(message) {
 		status = http.StatusServiceUnavailable
 	}
@@ -1585,13 +1622,23 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(payload)
+	json.NewEncoder(w).Encode(body)
 }
 
 func writeUserTokenRequired(w http.ResponseWriter, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusForbidden)
 	json.NewEncoder(w).Encode(map[string]string{"error": message, "reason": pkgauth.UserTokenRequiredReason})
+}
+
+func writeCapabilityRefusal(w http.ResponseWriter, refusal *k8s.CapabilityRefusal) {
+	body := map[string]any{"error": refusal.Message, "error_code": refusal.Code}
+	if refusal.Need != nil {
+		body["ceiling"] = refusal.Need
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(refusal.Status)
+	json.NewEncoder(w).Encode(body)
 }
 
 func writeErrorCode(w http.ResponseWriter, status int, code, message string) {

@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo, type ReactNode } from 'react'
 import { Search } from 'lucide-react'
-import { Input } from '@skyhook-io/k8s-ui'
+import { Input, naturalSort } from '@skyhook-io/k8s-ui'
 
 export function LargeClusterNamespacePicker({ namespaces, error, onSelect, ranked = false, renderMeta }: {
   namespaces: { name: string }[] | undefined
@@ -22,7 +22,7 @@ export function LargeClusterNamespacePicker({ namespaces, error, onSelect, ranke
   const sorted = useMemo(() => {
     if (!namespaces) return []
     if (ranked) return namespaces
-    return [...namespaces].sort((a, b) => a.name.localeCompare(b.name))
+    return naturalSort(namespaces, (ns) => ns.name)
   }, [namespaces, ranked])
 
   const filtered = useMemo(() => {
@@ -40,10 +40,10 @@ export function LargeClusterNamespacePicker({ namespaces, error, onSelect, ranke
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search namespaces..."
-          className="w-full bg-theme-base text-theme-text-primary text-sm rounded-lg px-3 py-2 pl-9 border border-theme-border-light focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 placeholder:text-theme-text-tertiary"
+          className="w-full bg-theme-field text-theme-text-primary text-sm rounded-lg px-3 py-2 pl-9 border border-theme-border-light focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 placeholder:text-theme-text-tertiary"
         />
       </div>
-      <div className="max-h-[240px] overflow-y-auto rounded-lg border border-theme-border bg-theme-base">
+      <div className="max-h-[240px] overflow-y-auto rounded-lg border border-theme-border bg-theme-well">
         {!namespaces && error ? (
           <div role="alert" className="px-3 py-6 text-center text-sm text-theme-text-secondary">
             {error}

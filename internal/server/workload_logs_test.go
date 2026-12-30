@@ -305,6 +305,47 @@ func TestJobRunInfoTreatsPendingAsActive(t *testing.T) {
 	}
 }
 
+func TestJobRunInfoSchedulingBlocked(t *testing.T) {
+	notSuspended := false
+	transition := metav1.NewTime(time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC))
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "train", Namespace: "ml"},
+		Spec:       batchv1.JobSpec{Suspend: &notSuspended},
+		Status: batchv1.JobStatus{
+			Conditions: []batchv1.JobCondition{
+				{Type: batchv1.JobSuspended, Status: corev1.ConditionTrue},
+				{Type: batchv1.JobConditionType("SchedulingBlocked"), Status: corev1.ConditionTrue, Reason: "SchedulingDependencyNotFound", Message: `Workload "train" not found`, LastTransitionTime: transition},
+			},
+		},
+	}
+	run := jobRunInfo(job)
+	if run.Phase != "Scheduling blocked" || run.Active || run.FinishedAt != "" || run.Message != `Workload "train" not found` {
+		t.Fatalf("unexpected SchedulingBlocked run: %#v", run)
+	}
+	// Finalizing and deleting Jobs stop updating SchedulingBlocked, so they must not report blocked.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*batchv1.Job)
+	}{
+		{"FailureTarget", func(j *batchv1.Job) {
+			j.Status.Conditions = append(j.Status.Conditions, batchv1.JobCondition{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue})
+		}},
+		{"SuccessCriteriaMet", func(j *batchv1.Job) {
+			j.Status.Conditions = append(j.Status.Conditions, batchv1.JobCondition{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue})
+		}},
+		{"Deleting", func(j *batchv1.Job) {
+			now := metav1.Now()
+			j.DeletionTimestamp = &now
+		}},
+	} {
+		j := job.DeepCopy()
+		tc.mutate(j)
+		if got := jobRunInfo(j); got.Phase == "Scheduling blocked" {
+			t.Fatalf("%s Job should not report Scheduling blocked: %#v", tc.name, got)
+		}
+	}
+}
+
 func TestJobRunInfoMarksDeletingJobs(t *testing.T) {
 	now := metav1.Now()
 	deleting := jobRunInfo(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "old-run", Namespace: "ci", DeletionTimestamp: &now}})
@@ -513,6 +554,10 @@ func TestJobSetMemberRunsAreBoundedAndProblemFirst(t *testing.T) {
 		}}
 		if i == maxJobSetMemberRuns {
 			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+		} else if i == maxJobSetMemberRuns-1 {
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobConditionType("SchedulingBlocked"), Status: corev1.ConditionTrue}}
+		} else {
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 		}
 		jobs = append(jobs, job)
 	}
@@ -524,6 +569,9 @@ func TestJobSetMemberRunsAreBoundedAndProblemFirst(t *testing.T) {
 	}
 	if result.Runs[0].Name != "wide-worker-200" || result.Runs[0].Phase != "Failed" {
 		t.Fatalf("first member = %#v, want failed member", result.Runs[0])
+	}
+	if result.Runs[1].Name != "wide-worker-199" || result.Runs[1].Phase != "Scheduling blocked" {
+		t.Fatalf("second member = %#v, want scheduling blocked member ahead of succeeded members", result.Runs[1])
 	}
 }
 
@@ -935,5 +983,43 @@ func TestJobSetMemberRunsAgreeWithMembershipVectors(t *testing.T) {
 	sort.Strings(want)
 	if !slices.Equal(got, want) || result.Total != len(want) {
 		t.Fatalf("member runs = %v (total %d), want %v", got, result.Total, want)
+	}
+}
+
+// The informer cache trims Workflows, and these rows are read from it.
+func TestWorkflowRowsReadTheSameFromATrimmedWorkflow(t *testing.T) {
+	whole := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Workflow",
+		"metadata": map[string]any{"name": "build-1", "namespace": "ci"},
+		"spec":     map[string]any{"workflowTemplateRef": map[string]any{"name": "build"}},
+		"status": map[string]any{
+			"phase": "Running", "progress": "1/4", "startedAt": "2026-01-01T00:00:00Z",
+			"nodes": map[string]any{
+				"dag": map[string]any{"type": "DAG", "phase": "Running"},
+				"a":   map[string]any{"type": "Pod", "phase": "Succeeded", "templateName": "step"},
+				"b":   map[string]any{"type": "Pod", "phase": "Error", "templateName": "step"},
+				"c":   map[string]any{"type": "Pod", "phase": "Running", "templateName": "step"},
+				"d":   map[string]any{"type": "Pod", "phase": "Pending", "templateName": "step"},
+			},
+			"storedWorkflowTemplateSpec": map[string]any{"templates": []any{
+				map[string]any{"name": "main", "dag": map[string]any{}},
+				map[string]any{"name": "step", "container": map[string]any{"image": "example.com/build:v1", "args": []any{"make"}}},
+			}},
+		},
+	}}
+	cached, err := k8score.DropUnstructuredManagedFields(whole.DeepCopy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	trimmed := cached.(*unstructured.Unstructured)
+	want := workflowRunInfo(whole)
+	if want.PodTotal != 4 || workflowPrimaryImage(whole) == "" {
+		t.Fatalf("fixture has nothing to lose: %+v", want)
+	}
+	if got := workflowRunInfo(trimmed); !reflect.DeepEqual(got, want) {
+		t.Errorf("run = %+v, want %+v", got, want)
+	}
+	if got, want := workflowPrimaryImage(trimmed), workflowPrimaryImage(whole); got != want {
+		t.Errorf("image = %q, want %q", got, want)
 	}
 }

@@ -1,4 +1,4 @@
-import { getGitOpsTool } from '@skyhook-io/k8s-ui'
+import { accessReasonCopy, getGitOpsTool, isRadarAccessReason, type AccessReason, type ImpersonationCapability } from '@skyhook-io/k8s-ui'
 import { gitOpsDenialMessage, type GitOpsPermission } from '@skyhook-io/k8s-ui/utils/gitops-permissions'
 import type { RadarFeatureSupport } from './radarFeatures'
 
@@ -14,6 +14,8 @@ export interface GitOpsActionCapability {
   /** The action can't run on this object whatever the caller's role. */
   unsupported?: boolean
   reason?: string
+  /** Why it's denied when the reason is Radar's, not the caller's role (constrained impersonation). */
+  reasonCode?: AccessReason
 }
 
 export interface GitOpsActionCapabilities {
@@ -41,11 +43,14 @@ export function gitOpsDisabledReasons(
   support: RadarFeatureSupport,
   data: GitOpsActionCapabilities | undefined,
   unsupported: boolean,
+  impersonation?: ImpersonationCapability,
 ): Record<string, string | undefined> {
   const permissions = gitOpsActionPermissions(support, data, unsupported)
   return Object.fromEntries(Object.entries(permissions ?? {}).map(([action, capability]) => [action,
     capability.allowed === false
-      ? gitOpsDenialMessage(capability.denied ?? [])
+      ? isRadarAccessReason(capability.reasonCode)
+        ? accessReasonCopy(capability.reasonCode, impersonation)
+        : gitOpsDenialMessage(capability.denied ?? [])
       : capability.unsupported ? capability.reason : undefined,
   ]))
 }

@@ -1,16 +1,21 @@
 suite: Service
 templates:
   - service.yaml
+  - validate.yaml
 values:
   - ci/values.yaml
 tests:
   - it: base service annotations (ci/values.yaml)
+    templates:
+      - service.yaml
     asserts:
       - equal:
           path: metadata.annotations
           value:
             svc-annotation-key: svc-annotation-value
   - it: add new service annotation
+    templates:
+      - service.yaml
     set:
       service:
         annotations:
@@ -25,6 +30,8 @@ tests:
             external-dns.kubernetes.io/hostname: radar.example.com
             svc-annotation-key: svc-annotation-value
   - it: override service annotation
+    templates:
+      - service.yaml
     set:
       service:
         annotations:

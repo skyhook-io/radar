@@ -122,7 +122,7 @@ func (rc *ResourceCache) ReadableIndexedObjects(resource string, namespaces []st
 	}
 	out := make([]apiruntime.Object, 0, len(hits))
 	for _, item := range hits {
-		if obj, ok := item.(apiruntime.Object); ok {
+		if obj, ok := unwrapCachedObject(item); ok {
 			out = append(out, obj)
 		}
 	}
@@ -185,7 +185,7 @@ func readIndex(indexer cache.Indexer, index string, keys []string) ([]any, error
 
 // multiKeyIndexes are k8score's own indexes, whose index functions answer an
 // indexQuery.
-var multiKeyIndexes = map[string]bool{OwnerUIDIndex: true, GitOpsMembersIndex: true, KueueQueueIndex: true}
+var multiKeyIndexes = map[string]bool{OwnerUIDIndex: true, PodNodeNameIndex: true, GitOpsMembersIndex: true, KueueQueueIndex: true}
 
 // indexQuery is a read of keys from one of k8score's indexes: their index
 // functions answer it with the keys themselves, so Indexer.Index returns the

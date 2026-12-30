@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Copy, Check, ChevronUp, ChevronDown, X, Search } from 'lucide-react'
-import { codeToHtml } from 'shiki'
+import { highlightCode } from './shikiHighlighter'
 import { Input } from './Input'
 
 interface CodeViewerProps {
@@ -46,24 +46,28 @@ export function CodeViewer({
   useEffect(() => {
     if (!code) {
       setHtml('')
+      htmlRef.current = ''
       setHighlighting(false)
       return
     }
 
+    let cancelled = false
     setHighlighting(true)
 
     const shikiLang = language === 'text' ? 'text' : language
 
-    codeToHtml(code, {
+    highlightCode(code, {
       lang: shikiLang,
       theme: theme === 'light' ? 'github-light' : 'github-dark',
     })
       .then((highlighted) => {
+        if (cancelled) return
         setHtml(highlighted)
         htmlRef.current = highlighted
         setHighlighting(false)
       })
       .catch((error) => {
+        if (cancelled) return
         console.error('Shiki highlighting failed:', error)
         const escaped = code.replace(/</g, '&lt;').replace(/>/g, '&gt;')
         const fallback = `<pre><code>${escaped}</code></pre>`
@@ -71,11 +75,15 @@ export function CodeViewer({
         htmlRef.current = fallback
         setHighlighting(false)
       })
+
+    return () => {
+      cancelled = true
+    }
   }, [code, language, theme])
 
   // Set innerHTML via ref so React doesn't manage it (preserves our <mark> elements across re-renders)
   useEffect(() => {
-    if (contentRef.current && !highlighting && html) {
+    if (contentRef.current && !highlighting) {
       contentRef.current.innerHTML = html
     }
   }, [html, highlighting])
@@ -346,7 +354,7 @@ export function CodeViewer({
 
       {/* Search bar */}
       {searchOpen && (
-        <div className="absolute top-2 right-2 z-20 flex items-center gap-1 px-2 py-1.5 bg-theme-surface border border-theme-border rounded-lg shadow-lg backdrop-blur-sm">
+        <div className="absolute top-2 right-2 z-20 flex items-center gap-1 px-2 py-1.5 bg-theme-raised border border-theme-border rounded-lg shadow-lg backdrop-blur-sm">
           <Search className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
           <Input
             ref={searchInputRef}

@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { clsx } from 'clsx'
 import { Terminal } from 'lucide-react'
-import { Tooltip, getDefaultLogContainerName, getInitContainerNames, getLogContainerNames } from '@skyhook-io/k8s-ui'
+import { Tooltip, getDefaultLogContainerName, getInitContainerNames, getLogContainerNames, getRestartedContainerNames } from '@skyhook-io/k8s-ui'
 import { usePodLogs, useResource } from '../../api/client'
 import type { ResourceRef } from '../../types'
 import { LogsViewer } from './LogsViewer'
@@ -115,6 +115,7 @@ export function MultiPodLogsTab({
             containers={containers}
             initialContainer={initialContainer || getDefaultLogContainerName(selectedPodResource)}
             initContainers={getInitContainerNames(selectedPodResource)}
+            restartedContainers={getRestartedContainerNames(selectedPodResource)}
             autoStream={autoStream}
           />
         </div>

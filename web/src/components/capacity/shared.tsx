@@ -5,6 +5,12 @@ import {
   type ReactNode,
 } from "react";
 import {
+  coverageIsLowerBound,
+  nodeMetricsAreStale,
+  resourceLabel,
+} from "./format";
+export { activityCursorGapMessage, activityReasonLabel, coverageHasObservations, coverageIsLowerBound, humanizeCapacityPredicate, humanizeCode, resourceLabel } from "./format";
+import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
@@ -26,6 +32,7 @@ import {
   WithTooltip,
   certaintyValueLabel,
   CertaintyGlyph,
+  type CapacityActionReasonCount,
   type CapacityActivityEpisode,
   type CapacityCertainty,
   type CapacityClaimStage,
@@ -51,7 +58,7 @@ import {
   type StatusTone,
 } from "@skyhook-io/k8s-ui";
 import { Badge } from "@skyhook-io/k8s-ui/components/ui/Badge";
-import { isGpuCountKey } from "@skyhook-io/k8s-ui/utils/extended-resources";
+import { isWholeOrMigGpuKey } from "@skyhook-io/k8s-ui/utils/extended-resources";
 import {
   formatCPUString,
   formatMemoryString,
@@ -110,7 +117,7 @@ export function CapacityIssueEvidence({
   );
 
   return (
-    <div className="mt-2 rounded-lg border border-theme-border-subtle bg-theme-base/50 px-3 py-2">
+    <div className="mt-2 rounded-lg border border-theme-border-subtle bg-theme-well/50 px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-theme-text-secondary">
           {total} affected {total === 1 ? "resource" : "resources"}
@@ -153,28 +160,8 @@ export function CapacityIssueEvidence({
 // Coverage semantics ("unavailable ≠ zero", lower-bound, staleness)
 // ============================================================================
 
-export function coverageHasObservations(
-  coverage?: CapacitySourceCoverage,
-): boolean {
-  return coverage?.status === "available" || coverage?.status === "partial";
-}
-
-export function coverageIsLowerBound(
-  coverage?: CapacitySourceCoverage,
-): boolean {
-  return Boolean(
-    coverageHasObservations(coverage) &&
-    ((coverage?.status === "partial" && !nodeMetricsAreStale(coverage)) ||
-      coverage?.scope !== "cluster"),
-  );
-}
-
 export function coverageIsDenied(coverage?: CapacitySourceCoverage): boolean {
   return coverage?.status === "denied";
-}
-
-function nodeMetricsAreStale(coverage?: CapacitySourceCoverage): boolean {
-  return coverage?.reasonCode === "node_metrics_stale";
 }
 
 export function namespaceCoverageDescription(
@@ -257,16 +244,6 @@ export function formatQuantity(resource: string, quantity: string): string {
   return quantity;
 }
 
-export function resourceLabel(resource: string): string {
-  if (resource === "cpu") return "CPU";
-  if (resource === "memory") return "Memory";
-  if (resource === "ephemeral-storage") return "Ephemeral storage";
-  if (resource === "nvidia.com/gpu") return "GPU";
-  if (resource === "pods") return "Pods";
-  if (resource === "nodes") return "Nodes";
-  return resource;
-}
-
 export function quantityResourceRank(resource: string): number {
   if (resource === "cpu") return 0;
   if (resource === "memory") return 1;
@@ -309,7 +286,7 @@ function labeledQuantity(resource: string, value: string): string {
   const quantity = formatQuantity(resource, value);
   if (resource === "cpu" || resource === "memory") return quantity;
   if (resource === "pods") return `${quantity} ${quantity === "1" ? "pod" : "pods"}`;
-  if (isGpuCountKey(resource)) return `gpu ${quantity}`;
+  if (isWholeOrMigGpuKey(resource)) return `gpu ${quantity}`;
   return `${resource} ${quantity}`;
 }
 
@@ -466,15 +443,17 @@ export function actionSeverity(
   return "neutral";
 }
 
-export function humanizeCode(code: string): string {
-  const words = code
-    .replaceAll("_", " ")
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2");
-  if (!words) return "Capacity signal";
-  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`
-    .replaceAll("Nodeclass", "NodeClass")
-    .replaceAll("Node Class", "NodeClass")
-    .replaceAll("Node Pool", "NodePool");
+export function formatActionReasons(
+  reasons?: CapacityActionReasonCount[],
+  maxReasons = 2,
+): string {
+  if (!reasons || reasons.length === 0) return "";
+  const shown = maxReasons > 0 ? reasons.slice(0, maxReasons) : reasons;
+  const parts = shown.map((r) => (r.count > 1 ? `${r.reason} ×${r.count}` : r.reason));
+  if (reasons.length > shown.length) {
+    parts.push(`+${reasons.length - shown.length} more`);
+  }
+  return parts.join(" · ");
 }
 
 export function conditionSummary(
@@ -1109,7 +1088,7 @@ export function KpiTile({
           </Badge>
         )}
       </div>
-      <div className="mt-1 font-mono text-2xl font-medium tabular-nums text-theme-text-primary">
+      <div className="num mt-1 font-mono text-2xl font-medium tabular-nums text-theme-text-primary">
         {value}
       </div>
       {sub && (
@@ -1126,8 +1105,8 @@ export function KpiTile({
 
 export function MiniCount({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded-lg border border-theme-border bg-theme-base/50 px-2.5 py-2">
-      <div className="font-mono text-base font-semibold tabular-nums text-theme-text-primary">
+    <div className="rounded-lg border border-theme-border bg-theme-well/50 px-2.5 py-2">
+      <div className="num font-mono text-base font-semibold tabular-nums text-theme-text-primary">
         {value}
       </div>
       <div className="text-[11px] text-theme-text-tertiary">{label}</div>
@@ -1249,14 +1228,17 @@ export function LinkButton({
 export function InlineEmpty({
   title,
   detail,
+  action,
 }: {
   title: string;
-  detail: string;
+  detail: ReactNode;
+  action?: ReactNode;
 }) {
   return (
     <div className="px-4 py-8 text-center">
       <div className="text-sm font-medium text-theme-text-primary">{title}</div>
       <p className="mt-1 text-sm text-theme-text-secondary">{detail}</p>
+      {action && <div className="mt-3">{action}</div>}
     </div>
   );
 }
@@ -1745,5 +1727,24 @@ export function PoolSelector({
         </span>
       )}
     </div>
+  );
+}
+
+export function CapacityFilterChip({
+  label,
+  onRemove,
+}: {
+  label: string;
+  onRemove: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="rounded-md border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-secondary hover:bg-theme-hover"
+      onClick={onRemove}
+      aria-label={`Remove ${label} filter`}
+    >
+      {label} <span aria-hidden="true">×</span>
+    </button>
   );
 }

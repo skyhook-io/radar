@@ -415,7 +415,8 @@ function BufferCharts({
     { group: 'throughput', title: 'Temporary file writes (primary)', unit: 'bytes', series: [rateSeries(recent, 'tempBytes', 1, 'bytes/s')], labels: ['bytes/s'], source: 'pg_stat_database temp_bytes per second, all databases', rate: true },
   ]
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className="@container/cnpg-trends">
+      <div className="grid grid-cols-1 gap-4 @[820px]/cnpg-trends:grid-cols-2">
       {charts.filter((c) => inGroup(group, c.group)).map((c) => {
         const gaps = sampleGaps(c.series)
         const hasValue = c.series.some((s) => s.dataPoints.some((p) => p.value != null))
@@ -466,6 +467,7 @@ function BufferCharts({
           </ChartCard>
         )
       })}
+      </div>
     </div>
   )
 }
@@ -583,10 +585,12 @@ export function CNPGTrends({
       {interval && <IntervalChip interval={interval} onOpen={open} onClear={() => setSelected(null)} />}
 
       {fromPrometheus ? (
-        <div className="grid gap-4 lg:grid-cols-2">
-          {data.charts.filter((c) => inGroup(group, HISTORY_CHART_GROUP[c.id])).map((c) => (
-            <HistoryChartCard key={c.id} chart={c} data={data} selection={interval} onSelect={setSelected} expected={expectedLines(c, standbys, instancePods)} />
-          ))}
+        <div className="@container/cnpg-trends">
+          <div className="grid grid-cols-1 gap-4 @[820px]/cnpg-trends:grid-cols-2">
+            {data.charts.filter((c) => inGroup(group, HISTORY_CHART_GROUP[c.id])).map((c) => (
+              <HistoryChartCard key={c.id} chart={c} data={data} selection={interval} onSelect={setSelected} expected={expectedLines(c, standbys, instancePods)} />
+            ))}
+          </div>
         </div>
       ) : (
         !q.isLoading &&

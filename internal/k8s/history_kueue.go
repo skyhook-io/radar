@@ -10,7 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // maxConditionMessageRunes bounds each recorded condition or check message.
@@ -624,7 +624,7 @@ func maskQuantities(message string) string {
 // rejects NUL and invalid UTF-8, and one bad field would drop the whole row.
 func boundMessage(message string) string {
 	message = strings.ToValidUTF8(strings.ReplaceAll(message, "\x00", ""), "\uFFFD")
-	message = aicontext.RedactSecrets(message)
+	message = redaction.RedactSecrets(message)
 	runes := []rune(message)
 	if len(runes) <= maxConditionMessageRunes {
 		return message

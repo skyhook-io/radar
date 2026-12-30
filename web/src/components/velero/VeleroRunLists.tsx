@@ -1,10 +1,10 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { Plus, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
 import { Tooltip, VELERO_MANUAL_RUN, VELERO_MANUAL_RUN_TITLE, toneTextClass } from '@skyhook-io/k8s-ui'
 import { useVeleroRuns, type VeleroRestoreRow, type VeleroRunRow } from '../../api/velero'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { ScreenBody, SectionTable, Segments, Sub, type TableColumn } from '../workspace/layout'
-import { VELERO_WIDE, VeleroName, VeleroWorkspaceHeader, WholeNames, inInstallation, restoredIntoText, veleroResource, type VeleroScreenProps } from './shared'
+import { CreateButton, VELERO_WIDE, VeleroName, VeleroWorkspaceHeader, WholeNames, inInstallation, restoredIntoText, veleroResource, type VeleroScreenProps } from './shared'
 import { Expires, RunCounts, RunOutcome, RunReason, RunsReadNotice, When, durationText, expired, runViewOptions, runsEmpty, useRunView } from './runs'
 
 // Rows rendered at once; the rest are a click away, and search narrows first.
@@ -51,16 +51,6 @@ function RunTable<R extends VeleroRunRow>({ columns, rows, kind, onInspect, insp
         </>
       }
     />
-  )
-}
-
-function CreateButton({ onCreate, kind }: { onCreate?: () => void; kind: string }) {
-  if (!onCreate) return null
-  return (
-    <button type="button" onClick={onCreate} className="btn-secondary ml-auto inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium">
-      <Plus className="h-3.5 w-3.5" aria-hidden />
-      Create {kind}
-    </button>
   )
 }
 
@@ -206,7 +196,7 @@ export function VeleroBackups({ data, installation, onInstallation, onInspect, i
         <div className="flex flex-wrap items-center gap-3">
           <Segments label="Backups" value={view} onChange={setView} options={runViewOptions(failed.length, rows.length, query)} />
           <SearchBox value={search} onChange={setSearch} placeholder="Search backups" />
-          <CreateButton onCreate={onCreate} kind="Backup" />
+          <CreateButton onCreate={onCreate} label="backup" />
         </div>
         <RunsReadNotice query={query} noun="backups" />
         <RunTable
@@ -291,7 +281,7 @@ export function VeleroRestores({ data, installation, onInstallation, onInspect, 
         <div className="flex flex-wrap items-center gap-3">
           <Segments label="Restores" value={view} onChange={setView} options={runViewOptions(failed.length, rows.length, query)} />
           <SearchBox value={search} onChange={setSearch} placeholder="Search restores" />
-          <CreateButton onCreate={onCreate} kind="Restore" />
+          <CreateButton onCreate={onCreate} label="restore" />
         </div>
         <RunsReadNotice query={query} noun="restores" />
         <RunTable

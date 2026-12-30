@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
 
@@ -48,6 +49,21 @@ type EvidenceAuthorizer interface {
 type EvidenceAuthorizationDecision struct {
 	Allowed       bool
 	Authoritative bool
+}
+
+// nodeRuntimeAccess decides whether to request kubelet metrics and
+// configuration through nodes/proxy. That also opens exec to every pod on the
+// node, so constrained impersonation never grants it: Radar requests nothing
+// there and reports the evidence as not collected for that reason.
+func nodeRuntimeAccess(authz EvidenceAuthorizer, noAccess, canReadNodes, constrained bool) (collect, forbidden, constrainedMode bool) {
+	if noAccess {
+		return false, false, false
+	}
+	if constrained {
+		return false, canReadNodes, canReadNodes
+	}
+	decision := authz.CanGetSubresource("", "nodes", "proxy")
+	return decision.Allowed, canReadNodes && decision.Authoritative && !decision.Allowed, false
 }
 
 func canListEvidence(authz EvidenceAuthorizer, group, resource, namespace string) bool {
@@ -86,7 +102,11 @@ func ResolveHelmNamespacesChecked(ctx context.Context, authz EvidenceAuthorizer,
 			if fallback, skipped := helm.ResolveNoAuthStorageScope(ctx); len(fallback) > 0 {
 				return fallback, true, true, skipped
 			}
-		} else if !canListEvidence(authz, "", "secrets", "") {
+		} else if canListEvidence(authz, "", "secrets", "") {
+			// Helm lists live. The transport filters the install namespace even
+			// when Radar collects no Secrets or has no namespace cache.
+			return nil, true, true, k8s.BlockedSecretNamespaces(auth.UserFromContext(ctx), "", "secrets")
+		} else {
 			// Authenticated user with cluster-wide pod access but NOT
 			// cluster-wide `list secrets`. Helm storage is Secrets, so a single
 			// cluster-wide list would 403 wholesale and blank the view. Resolve
@@ -147,6 +167,10 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 	if err != nil {
 		return nil, err
 	}
+	collect138Evidence, err := upgradereadiness.UpgradePathIncludesRelease(currentVersion, targetVersion, "1.38")
+	if err != nil {
+		return nil, err
+	}
 	collect135Evidence, err := upgradereadiness.UpgradePathIncludesRelease(currentVersion, targetVersion, "1.35")
 	if err != nil {
 		return nil, err
@@ -163,6 +187,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 
 	var manifestResources []upgradereadiness.ManifestResource
 	var helmUnavailableNamespaces []string
+	var helmCeiling helmManifestCeiling
 	var helmScopedNamespaces []string
 	var manifestParseErrors int
 	var deprecatedRequests []upgradereadiness.DeprecatedAPIRequest
@@ -180,7 +205,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 	var endpointSlices []*discoveryv1.EndpointSlice
 	var additionalServices []*corev1.Service
 	var nodeRuntimeEvidence []upgradereadiness.NodeRuntimeEvidence
-	var nodeProxyForbidden bool
+	var nodeProxyForbidden, nodeProxyRadarCeiling bool
 	var csiDrivers []*storagev1.CSIDriver
 	var schedulingV1Alpha2Objects []*unstructured.Unstructured
 	var schedulingV1Alpha2UnavailableKinds []string
@@ -189,15 +214,11 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 	persistentVolumeClaimNamespaces := cloneStrings(namespaces)
 	eventNamespaces := cloneStrings(namespaces)
 	canReadNodes := !noAccess && canListEvidence(authz, "", "nodes", "")
-	nodeProxyDecision := EvidenceAuthorizationDecision{}
-	if !noAccess {
-		nodeProxyDecision = authz.CanGetSubresource("", "nodes", "proxy")
-	}
-	canGetNodeProxy := nodeProxyDecision.Allowed
-	nodeProxyForbidden = canReadNodes && nodeProxyDecision.Authoritative && !nodeProxyDecision.Allowed
+	var canGetNodeProxy bool
+	canGetNodeProxy, nodeProxyForbidden, nodeProxyRadarCeiling = nodeRuntimeAccess(authz, noAccess, canReadNodes, pkgauth.ConstrainedImpersonation())
 	if !noAccess {
 		if helmNamespaces, ok := ResolveHelmNamespaces(ctx, authz, namespaces); ok {
-			manifestResources, helmUnavailableNamespaces, manifestParseErrors = collectUpgradeHelmManifests(ctx, helmNamespaces)
+			manifestResources, helmUnavailableNamespaces, manifestParseErrors, helmCeiling = collectUpgradeHelmManifests(ctx, helmNamespaces)
 			if !sameNamespaceScope(namespaces, helmNamespaces) {
 				helmScopedNamespaces = make([]string, len(helmNamespaces))
 				copy(helmScopedNamespaces, helmNamespaces)
@@ -215,7 +236,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 			schedulingV1Alpha2Objects, schedulingV1Alpha2Installed, schedulingV1Alpha2DiscoveryAvailable, schedulingV1Alpha2UnavailableKinds = collectSchedulingV1Alpha2Evidence(ctx, authz, namespaces)
 			persistentVolumeClaimNamespaces = resolveCachedEvidenceNamespaces(conn, authz, "", "persistentvolumeclaims", namespaces)
 		}
-		if collect137Evidence || collectKubeProxyModeEvidence {
+		if collect137Evidence || collect138Evidence || collectKubeProxyModeEvidence {
 			configMapNamespaces = resolveCachedEvidenceNamespaces(conn, authz, "", "configmaps", namespaces)
 		}
 		if collect135Evidence || collect137Evidence {
@@ -225,7 +246,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 			nodes, _ := cache.Nodes().List(labels.Everything())
 			nodeRuntimeCtx, cancelNodeRuntimeCollection := context.WithTimeout(ctx, upgradeNodeRuntimeCollectionTimeout)
 			var observedForbidden bool
-			nodeRuntimeEvidence, observedForbidden = collectUpgradeNodeRuntimeEvidence(nodeRuntimeCtx, nodes, collect137Evidence)
+			nodeRuntimeEvidence, observedForbidden, nodeProxyRadarCeiling = collectUpgradeNodeRuntimeEvidence(nodeRuntimeCtx, nodes, collect137Evidence || collect138Evidence)
 			nodeProxyForbidden = nodeProxyForbidden || observedForbidden
 			cancelNodeRuntimeCollection()
 		}
@@ -240,7 +261,10 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 		Platform:                             platform,
 		ManifestResources:                    manifestResources,
 		HelmUnavailableNamespaces:            helmUnavailableNamespaces,
+		HelmProtectedNamespace:               k8s.ProtectedNamespace(),
 		HelmScopedNamespaces:                 helmScopedNamespaces,
+		HelmRadarCeiling:                     helmCeiling.refused,
+		HelmRadarCeilingNamespaces:           helmCeiling.namespaces,
 		ManifestParseErrors:                  manifestParseErrors,
 		DeprecatedAPIRequests:                deprecatedRequests,
 		DeprecatedAPIMetricsWindow:           deprecatedMetricsWindow,
@@ -254,6 +278,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 		EventNamespaces:                      eventNamespaces,
 		CanReadNodes:                         canReadNodes,
 		NodeProxyForbidden:                   nodeProxyForbidden,
+		NodeProxyRadarCeiling:                nodeProxyRadarCeiling,
 		CanReadPersistentVolumes:             !noAccess && canListEvidence(authz, "", "persistentvolumes", ""),
 		SourceObjects:                        sourceObjects,
 		SourceObjectUnavailableKinds:         sourceObjectUnavailableKinds,

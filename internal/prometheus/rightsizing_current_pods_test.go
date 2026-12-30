@@ -282,6 +282,101 @@ func TestTunnelScanWithNoReadyCohortReportsWhyWithoutReadingUnattributedHistory(
 	if detail.SampleAvailable || !strings.Contains(detail.Reason, "ready Pods") || len(client.queries)+len(client.rangeQueries) != 0 {
 		t.Fatalf("unexpected detail or store reads: %+v, %+v", detail, client)
 	}
+
+	infeasible := currentSizingWorkload()
+	infeasible.workload.podIdentityEligibleCount = infeasible.replicas
+	infeasible.workload.podIdentityIncomplete = true
+	infeasible.workload.podResizeInfeasible = true
+	infeasibleResp := computeRightsizingScanProgress(ctx, client, func(context.Context, []scanWorkload) (ViewScope, error) {
+		return ViewScope{State: ViewScopeUnlabeled}, nil
+	}, []scanWorkload{infeasible}, newRightsizingScanResponse(time.Now(), RightsizingScanScope{}), func(RightsizingScanResponse) {})
+	if len(infeasibleResp.Warnings) == 0 || infeasibleResp.Warnings[0].Code != ReasonPodResizeInfeasible {
+		t.Fatalf("want infeasible resize warning, got %+v", infeasibleResp.Warnings)
+	}
+	if infeasibleResp.Reason != ReasonPodResizeInfeasible {
+		t.Fatalf("want scan reason %q, got %q", ReasonPodResizeInfeasible, infeasibleResp.Reason)
+	}
+	if infeasibleResp.Workloads[0].Rows[0].RecommendationReason != ReasonPodResizeInfeasible {
+		t.Fatalf("want row reason %q, got %+v", ReasonPodResizeInfeasible, infeasibleResp.Workloads[0].Rows[0])
+	}
+	infeasibleDetail := currentPodRightsizingDetail(ctx, client, infeasible)
+	if infeasibleDetail.SampleAvailable || !strings.Contains(infeasibleDetail.Reason, "infeasible") || len(infeasibleDetail.Warnings) == 0 || infeasibleDetail.Warnings[0].Code != ReasonPodResizeInfeasible {
+		t.Fatalf("want infeasible resize detail reason and warning, got %+v", infeasibleDetail)
+	}
+
+	// Runtime error resize is reported separately from Infeasible.
+	errWorkload := currentSizingWorkload()
+	errWorkload.workload.podIdentityEligibleCount = errWorkload.replicas
+	errWorkload.workload.podIdentityIncomplete = true
+	errWorkload.workload.podResizeError = true
+	errResp := computeRightsizingScanProgress(ctx, client, func(context.Context, []scanWorkload) (ViewScope, error) {
+		return ViewScope{State: ViewScopeUnlabeled}, nil
+	}, []scanWorkload{errWorkload}, newRightsizingScanResponse(time.Now(), RightsizingScanScope{}), func(RightsizingScanResponse) {})
+	if len(errResp.Warnings) == 0 || errResp.Warnings[0].Code != ReasonPodResizeError || errResp.Reason != ReasonPodResizeError {
+		t.Fatalf("want runtime error resize warning and reason, got reason=%q warnings=%+v", errResp.Reason, errResp.Warnings)
+	}
+	if errResp.Workloads[0].Rows[0].RecommendationReason != ReasonPodResizeError {
+		t.Fatalf("want row reason %q, got %+v", ReasonPodResizeError, errResp.Workloads[0].Rows[0])
+	}
+
+	// Non-resize cohort issues (rollout/unready/terminating) take precedence over resize state.
+	mixed := infeasible
+	mixed.workload.podIdentityNonResizeIncomplete = true
+	if got := unverifiedCohortReason(mixed); got != reasonCurrentReplicasUnverified {
+		t.Fatalf("unverifiedCohortReason with non-resize incomplete = %q, want %q", got, reasonCurrentReplicasUnverified)
+	}
+}
+
+func TestBlockedResizeMarksProposalsForManualReviewAndExcludesFromTotals(t *testing.T) {
+	key := scanKey{"apps", "Deployment", "api", "app"}
+	evidence := scanBatchEvidence{
+		ownerCoverage: OwnerCoverageKSMHistory,
+		cpu:           map[scanKey][]float64{key: slices.Repeat([]float64{.05}, 600)},
+		memory:        map[scanKey][]float64{key: slices.Repeat([]float64{80 * 1024 * 1024}, 600)},
+		throttle:      map[scanKey][]float64{key: slices.Repeat([]float64{0}, 600)},
+		restarts:      map[scanKey]float64{key: 0},
+		terminations:  map[scanKey]terminationEvidence{},
+		errors:        map[string]error{},
+	}
+
+	// Baseline without resize failure yields actionable reductions with nonzero impact.
+	base := currentSizingWorkload()
+	baseOut := buildScanWorkload(base, evidence)
+	baseClass, baseImpact := ClassifyWorkload(baseOut.Rows, baseOut.Replicas, false)
+	if baseClass != ClassReduction || baseImpact.CPUChange == 0 {
+		t.Fatalf("baseline should be actionable reduction, got class=%s impact=%+v", baseClass, baseImpact)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		infeasible bool
+		errState   bool
+		wantReason string
+	}{
+		{"infeasible", true, false, ReasonPodResizeInfeasible},
+		{"runtime error", false, true, ReasonPodResizeError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := currentSizingWorkload()
+			w.workload.podResizeInfeasible = tc.infeasible
+			w.workload.podResizeError = tc.errState
+			out := buildScanWorkload(w, evidence)
+			class, impact := ClassifyWorkload(out.Rows, out.Replicas, false)
+			if class != ClassReview {
+				t.Fatalf("class = %s, want %s", class, ClassReview)
+			}
+			if impact.CPUChange != 0 || impact.MemoryChange != 0 {
+				t.Fatalf("blocked resize proposals must be excluded from totals, got impact=%+v", impact)
+			}
+			for _, row := range out.Rows {
+				if row.RecommendedReq != nil {
+					if row.Decision.Status != rightsizing.DecisionReview || !slices.Contains(row.Decision.Reasons, tc.wantReason) {
+						t.Fatalf("row %s decision = %+v, want review with %q", row.Resource, row.Decision, tc.wantReason)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestCurrentPodRangeSplitsOversizedReplyWithoutLosingReplicas(t *testing.T) {

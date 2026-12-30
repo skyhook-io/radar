@@ -140,6 +140,16 @@ describe('NamespacePicker incomplete-list notice', () => {
   })
 })
 
+it('lists numbered namespaces in number order and still applies the pick in its saved order', async () => {
+  const onApply = vi.fn()
+  await renderOpen({ actives: ['team-1'], accessibleNamespaces: ['team-10', 'team-1', 'team-2'] }, { onApply })
+  const rows = [...document.querySelectorAll('label')]
+  expect(rows.map((row) => row.textContent?.match(/team-\d+/)?.[0])).toEqual(['team-1', 'team-2', 'team-10'])
+  for (const row of rows.slice(1)) await act(async () => { row.querySelector('input')!.click() })
+  await act(async () => { [...document.querySelectorAll('button')].find((b) => b.textContent === 'Done')!.click() })
+  expect(onApply).toHaveBeenCalledWith(['team-1', 'team-10', 'team-2'])
+})
+
 describe('NamespacePicker collection', () => {
   const collection: NamespaceCollection = {
     groups: [{ kinds: [{ kind: 'Pod' }], namespaces: { count: 1, names: ['team-a'] } }],

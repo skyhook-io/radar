@@ -1,6 +1,14 @@
 import { useContext } from "react";
 import { AlertTriangle } from "lucide-react";
-import { Badge, StatusDot, ResourceLink } from "@skyhook-io/k8s-ui";
+import {
+  Badge,
+  StatusDot,
+  ResourceLink,
+  chaosStateLabel,
+  formatChaosDetails,
+  formatChaosTarget,
+} from "@skyhook-io/k8s-ui";
+import { type DiagnosisChaosExperiment } from "../../diagnoseEvidenceTypes";
 import { EvidenceNavigationContext } from "../navigation";
 import { type EvidenceDataOf } from "../cardParts";
 
@@ -46,7 +54,7 @@ export function DNSBody({ data }: { data: EvidenceDataOf<"dns"> }) {
       {rules.map((rule) => (
         <div
           key={`${rule.namespace}-${rule.name}-${rule.key}-${rule.line}`}
-          className="rounded-md border border-theme-border bg-theme-base/40 p-2"
+          className="rounded-md border border-theme-border bg-theme-well/40 p-2"
         >
           <div className="flex flex-wrap gap-1.5">
             {source(rule)}
@@ -76,7 +84,7 @@ export function DNSBody({ data }: { data: EvidenceDataOf<"dns"> }) {
       {(data.dns.coreDNSFindings ?? []).map((finding, index) => (
         <div
           key={`legacy-${finding.namespace}-${finding.name}-${index}`}
-          className="rounded-md border border-theme-border bg-theme-base/40 p-2"
+          className="rounded-md border border-theme-border bg-theme-well/40 p-2"
         >
           <div className="flex flex-wrap gap-1.5">{source(finding)}</div>
           {(finding.reason || finding.message) && (
@@ -86,6 +94,106 @@ export function DNSBody({ data }: { data: EvidenceDataOf<"dns"> }) {
           )}
         </div>
       ))}
+    </div>
+  );
+}
+
+export function ChaosExperimentRow({
+  experiment: exp,
+}: {
+  experiment: DiagnosisChaosExperiment;
+}) {
+  const { onOpenResource } = useContext(EvidenceNavigationContext);
+  const group = exp.ref.group ?? "chaos-mesh.org";
+  const label = exp.ref.namespace
+    ? `${exp.ref.namespace}/${exp.ref.name}`
+    : exp.ref.name;
+  const details = formatChaosDetails(exp);
+  const targetScope = formatChaosTarget(exp);
+  return (
+    <div className="rounded-md border border-theme-border bg-theme-well/40 p-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge tone="structural" size="sm">
+          {exp.ref.kind}
+        </Badge>
+        <span className="font-mono text-xs">
+          <ResourceLink
+            name={exp.ref.name}
+            kind={exp.ref.kind}
+            namespace={exp.ref.namespace}
+            group={group}
+            label={label}
+            onNavigate={
+              onOpenResource ? (target) => onOpenResource(target) : undefined
+            }
+          />
+        </span>
+        {exp.ref.kind === "Schedule" && exp.chaos_kind ? (
+          <Badge tone="structural" size="sm">
+            {exp.chaos_kind}
+          </Badge>
+        ) : null}
+        {exp.state === "injecting" ? (
+          <Badge severity="warning" size="sm">
+            {chaosStateLabel(exp.state)}
+          </Badge>
+        ) : (
+          <Badge tone="structural" size="sm">
+            {chaosStateLabel(exp.state)}
+          </Badge>
+        )}
+      </div>
+      {details ? (
+        <p className="mt-1 text-xs leading-relaxed text-theme-text-secondary">
+          {details}
+        </p>
+      ) : null}
+      {targetScope ? (
+        <p className="mt-0.5 font-mono text-xs text-theme-text-tertiary">
+          Target: {targetScope}
+        </p>
+      ) : null}
+      {exp.scheduled_by ? (
+        <p className="mt-1 flex flex-wrap items-center gap-1 text-xs text-theme-text-tertiary">
+          <span>Scheduled by</span>
+          <span className="font-mono">
+            <ResourceLink
+              name={exp.scheduled_by.name}
+              kind={exp.scheduled_by.kind}
+              namespace={exp.scheduled_by.namespace}
+              group={exp.scheduled_by.group ?? "chaos-mesh.org"}
+              label={
+                exp.scheduled_by.namespace
+                  ? `${exp.scheduled_by.namespace}/${exp.scheduled_by.name}`
+                  : exp.scheduled_by.name
+              }
+              onNavigate={
+                onOpenResource ? (target) => onOpenResource(target) : undefined
+              }
+            />
+          </span>
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export function ChaosBody({ data }: { data: EvidenceDataOf<"chaos"> }) {
+  const { experiments, omitted } = data.chaos;
+  return (
+    <div className="space-y-2">
+      {experiments.map((exp) => (
+        <ChaosExperimentRow
+          key={`${exp.ref.kind}-${exp.ref.namespace ?? ""}-${exp.ref.name}`}
+          experiment={exp}
+        />
+      ))}
+      {(omitted ?? 0) > 0 ? (
+        <p className="text-xs text-theme-text-tertiary">
+          {omitted} more {omitted === 1 ? "experiment is" : "experiments are"}{" "}
+          not shown.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -105,7 +213,7 @@ export function NetworkBody({ data }: { data: EvidenceDataOf<"network"> }) {
         {stats.map(([label, value]) => (
           <div
             key={label}
-            className="rounded-md border border-theme-border bg-theme-base/40 px-2 py-1.5 text-center"
+            className="rounded-md border border-theme-border bg-theme-well/40 px-2 py-1.5 text-center"
           >
             <div className="font-mono text-sm font-semibold text-theme-text-primary">
               {value}
@@ -117,7 +225,7 @@ export function NetworkBody({ data }: { data: EvidenceDataOf<"network"> }) {
         ))}
       </div>
       {network.diagnosis ? (
-        <div className="rounded-md border border-theme-border bg-theme-base/40 px-2.5 py-2">
+        <div className="rounded-md border border-theme-border bg-theme-well/40 px-2.5 py-2">
           <p className="text-xs font-medium leading-relaxed text-theme-text-primary">
             {network.diagnosis.summary}
           </p>
@@ -137,7 +245,7 @@ export function NetworkBody({ data }: { data: EvidenceDataOf<"network"> }) {
           {network.routes.map((route, index) => (
             <li
               key={`${route.route}-${route.target ?? ""}-${index}`}
-              className="flex min-w-0 items-start gap-2 rounded-md border border-theme-border/70 bg-theme-base/30 px-2.5 py-2"
+              className="flex min-w-0 items-start gap-2 rounded-md border border-theme-border/70 bg-theme-well/30 px-2.5 py-2"
             >
               <StatusDot
                 tone={networkOutcomeTone(route.outcome, route.benign)}
@@ -223,7 +331,7 @@ export function RelationshipsBody({
           {data.nodes.map((node) => (
             <span
               key={node.id}
-              className="inline-flex items-center gap-1 rounded-md border border-theme-border bg-theme-base px-2 py-1 text-xs"
+              className="inline-flex items-center gap-1 rounded-md border border-theme-border bg-theme-well px-2 py-1 text-xs"
             >
               <Badge tone="structural" size="sm">
                 {node.kind}
@@ -242,7 +350,7 @@ export function RelationshipsBody({
               key={
                 edge.id ?? `${edge.source}-${edge.target}-${edge.type}-${index}`
               }
-              className="flex min-w-0 items-center gap-1.5 rounded bg-theme-base/50 px-2 py-1.5 font-mono text-xs text-theme-text-secondary"
+              className="flex min-w-0 items-center gap-1.5 rounded bg-theme-well/50 px-2 py-1.5 font-mono text-xs text-theme-text-secondary"
             >
               <span className="truncate">{edge.source}</span>
               <span className="shrink-0 text-theme-text-tertiary">→</span>
@@ -299,7 +407,7 @@ export function TopologyBody({ data }: { data: EvidenceDataOf<"topology"> }) {
 
 function TopologyStat({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded-md border border-theme-border bg-theme-base/40 px-3 py-2">
+    <div className="rounded-md border border-theme-border bg-theme-well/40 px-3 py-2">
       <div className="font-mono text-lg font-semibold text-theme-text-primary">
         {value}
       </div>

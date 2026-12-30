@@ -1,0 +1,71 @@
+[
+  {
+    "node": "radar-gpu-metrics-demo-worker",
+    "case": "exclusive",
+    "labels": {
+      "nvidia.com/gpu.present": "true",
+      "nvidia.com/gpu.count": "4",
+      "nvidia.com/gpu.product": "NVIDIA-H100-80GB-HBM3",
+      "nvidia.com/gpu.memory": "81559",
+      "nvidia.com/gpu.replicas": "1",
+      "nvidia.com/gpu.sharing-strategy": "none"
+    },
+    "annotations": {},
+    "capacity": {"nvidia.com/gpu": "4"}
+  },
+  {
+    "node": "radar-gpu-metrics-demo-worker2",
+    "case": "time-sliced",
+    "labels": {
+      "nvidia.com/gpu.present": "true",
+      "nvidia.com/gpu.count": "1",
+      "nvidia.com/gpu.product": "NVIDIA-A10G-SHARED",
+      "nvidia.com/gpu.memory": "23028",
+      "nvidia.com/gpu.replicas": "4",
+      "nvidia.com/gpu.sharing-strategy": "time-slicing"
+    },
+    "annotations": {},
+    "capacity": {"nvidia.com/gpu": "4"}
+  },
+  {
+    "node": "radar-gpu-metrics-demo-worker3",
+    "case": "mig",
+    "labels": {
+      "nvidia.com/gpu.present": "true",
+      "nvidia.com/gpu.count": "1",
+      "nvidia.com/gpu.product": "NVIDIA-A100-SXM4-40GB",
+      "nvidia.com/mig.capable": "true",
+      "nvidia.com/mig.strategy": "mixed",
+      "nvidia.com/mig-1g.5gb.count": "7"
+    },
+    "annotations": {},
+    "capacity": {"nvidia.com/mig-1g.5gb": "7"}
+  },
+  {
+    "node": "radar-gpu-metrics-demo-worker4",
+    "case": "hami",
+    "labels": {
+      "nvidia.com/gpu.present": "true",
+      "nvidia.com/gpu.count": "1",
+      "nvidia.com/gpu.product": "NVIDIA-A10G"
+    },
+    "annotations": {
+      "hami.io/node-handshake": "Reported synthetic",
+      "hami.io/node-nvidia-register": "GPU-00000000-0000-4000-8000-0000000004a0,10,23028,100,NVIDIA-NVIDIA A10G,0,true:"
+    },
+    "capacity": {"nvidia.com/gpu": "10"}
+  },
+  {
+    "node": "radar-gpu-metrics-demo-worker5",
+    "case": "no-exporter",
+    "labels": {
+      "nvidia.com/gpu.present": "true",
+      "nvidia.com/gpu.count": "1",
+      "nvidia.com/gpu.product": "NVIDIA-L4",
+      "nvidia.com/gpu.replicas": "1",
+      "nvidia.com/gpu.sharing-strategy": "none"
+    },
+    "annotations": {},
+    "capacity": {"nvidia.com/gpu": "1"}
+  }
+]

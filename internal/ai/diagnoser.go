@@ -35,6 +35,8 @@ import (
 
 	"github.com/skyhook-io/radar/internal/investigationrefs"
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/investigation/scaleverify"
+	"github.com/skyhook-io/radar/pkg/redaction"
 )
 
 // ErrNoCLI means no usable agent CLI was found on PATH — the feature stays
@@ -43,6 +45,7 @@ var ErrNoCLI = errors.New("no agent CLI available")
 
 // Request is one investigation target (or a follow-up turn).
 type Request struct {
+	scale     *scaleverify.Check
 	Kind      string
 	Group     string
 	Namespace string
@@ -130,7 +133,11 @@ func turnPrompt(req Request) string {
 	case strings.TrimSpace(req.Question) == "":
 		return investigation.TaskPrompt(target, req.Health, opts)
 	case req.Verify:
-		return investigation.VerificationPrompt(req.Question, opts)
+		prompt := investigation.VerificationPrompt(req.Question, opts)
+		if req.scale != nil {
+			prompt += req.scale.Instruction()
+		}
+		return prompt
 	default:
 		return investigation.FollowUpPrompt(req.Question, opts)
 	}
@@ -172,6 +179,8 @@ type Diagnosis struct {
 	// issuedEvidence is a private snapshot from Radar's transport for this exact
 	// turn. It is intentionally unexported and never serialized or model-authored.
 	issuedEvidence investigationrefs.Records
+	issuedCalls    map[string]investigationrefs.Call
+	scale          *scaleverify.Check
 }
 
 // diagnosisFromText reads the CLI's final text through the contract parser.
@@ -184,8 +193,9 @@ func diagnosisFromText(text string) Diagnosis {
 // "turn" marks the start of a new turn (carries Question/Apply) so a connecting
 // or reconnecting client can reconstruct turn boundaries from the event log.
 type StreamEvent struct {
-	Type  string `json:"type"`            // "turn"|"phase"|"step"|"thinking"|"done"|"error"|"closed"
-	Phase string `json:"phase,omitempty"` // "investigating"|"connected"|"ready"
+	RecordedAt string `json:"recordedAt,omitempty"` // set by the run when appended, retained on replay
+	Type       string `json:"type"`                 // "turn"|"phase"|"step"|"thinking"|"done"|"error"|"closed"
+	Phase      string `json:"phase,omitempty"`      // "investigating"|"connected"|"ready"
 	// Startup facts reported by the agent CLI on the "ready" phase: the model it
 	// resolved, how many Radar tools it registered, and each MCP server's status.
 	Model             string               `json:"model,omitempty"`
@@ -499,6 +509,7 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 	path := "/mcp-apply"
 	evidenceScope := ""
 	var evidenceLease *investigationrefs.Scope
+	var issuedCalls map[string]investigationrefs.Call
 	if !req.Apply {
 		if d.evidenceRefs == nil {
 			return Diagnosis{}, errors.New("ai: investigation evidence registry not configured")
@@ -511,7 +522,10 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 			evidenceScope = strings.ToLower(rand.Text())
 		}
 		var err error
-		evidenceLease, err = d.evidenceRefs.Begin(evidenceScope)
+		if req.scale != nil {
+			issuedCalls = make(map[string]investigationrefs.Call)
+		}
+		evidenceLease, err = d.evidenceRefs.BeginWithCalls(evidenceScope, issuedCalls)
 		if err != nil {
 			return Diagnosis{}, fmt.Errorf("ai: begin investigation evidence scope: %w", err)
 		}
@@ -541,12 +555,13 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 		sys = systemPrompt(req)
 	}
 
-	cmd, cleanup, err := agent.command(ctx, turnSpec{
+	spec := turnSpec{
 		mcpURL: mcpURL, prompt: prompt, systemPrompt: sys,
 		sessionID: sessionID, apply: req.Apply, profile: profile,
 		model: req.Model, effort: req.Effort, maxTurns: maxTurns(),
 		workdir: req.WorkDir,
-	})
+	}
+	cmd, cleanup, err := agent.command(ctx, spec)
 	if err != nil {
 		return Diagnosis{}, err
 	}
@@ -608,7 +623,12 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 			emit(StreamEvent{Type: "phase", Phase: "connected"})
 		}()
 	}
-	diag := agent.parseStream(stdout, streamEvent)
+	var diag Diagnosis
+	if p, ok := agent.(turnStreamParser); ok {
+		diag = p.parseTurnStream(spec, stdout, streamEvent)
+	} else {
+		diag = agent.parseStream(stdout, streamEvent)
+	}
 	diag.evidenceScope = evidenceScope
 
 	waitErr := cmd.Wait()
@@ -621,6 +641,7 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 		// MCP call from minting evidence for a completed turn. The deferred close
 		// remains as the all-earlier-exits cleanup path.
 		diag.issuedEvidence = evidenceLease.Close()
+		diag.issuedCalls = issuedCalls
 	}
 	if waitErr != nil {
 		if ctx.Err() != nil {
@@ -629,7 +650,9 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 	}
 	// A structured verdict wins over trailing process noise. Without one, either a
 	// nonzero exit or an explicit stream error must remain a failed investigation.
-	if !diag.Structured() && (waitErr != nil || diag.cliErrored) {
+	// Cursor exits zero with no answer when it refuses a call nobody could approve.
+	refused := agent.Name() == "cursor-agent" && cursorApprovalRefused(stderr.String()+"\n"+diag.cliErrText)
+	if !diag.Structured() && (waitErr != nil || diag.cliErrored || refused) {
 		return Diagnosis{}, agentExitError(
 			agent.Name(), agent.SigninCmd(), diag.cliErrText, stderr.String(),
 		)
@@ -824,11 +847,18 @@ func agentExitError(name, signinCmd, cliErrText, stderr string) error {
 	}
 	switch {
 	case name == "cursor-agent" && cursorRunEverythingBlocked(details):
-		msg := "Cursor refused to start because a Cursor policy on this account turns off Run Everything, which Radar needs to run investigations through Cursor."
+		msg := "A Cursor policy on this account turns off Run Everything, which Radar needs to run Cursor with your own setup."
+		if SupportsProfile(name, ExecutionProfileSafeguarded) {
+			msg += " Switch Cursor to Radar safeguards in the AI settings: that mode runs without it."
+		} else {
+			msg += " A newer Cursor CLI lets Radar run investigations without it."
+		}
 		if d := formatExitDetails(details); d != "" {
 			msg += "\n" + strings.TrimPrefix(d, ": ")
 		}
 		return errors.New(msg)
+	case name == "cursor-agent" && cursorApprovalRefused(details):
+		return fmt.Errorf("Cursor refused a tool call that nothing in this run could approve, so the investigation stopped%s", formatExitDetails(details))
 	case contains("not logged in", "logged out", "not authenticated", "authentication required",
 		"sign in required", "login required", "please log in", "/login"):
 		return fmt.Errorf("%s isn't signed in. Run `%s` in a terminal to sign in, then try again%s", name, signinCmd, formatExitDetails(details))
@@ -843,12 +873,15 @@ func agentExitError(name, signinCmd, cliErrText, stderr string) error {
 	}
 }
 
-// cursorRunEverythingMessages are Cursor's own words when a team policy turns
-// off Run Everything (--force). Matched exactly, so no other failure is
-// reported as a policy block.
+// cursorRunEverythingMessages are Cursor's own words when a policy turns off Run
+// Everything (its approve-everything grant): a team setting, which stops the run
+// before it starts, or a requirements file, which leaves the run to refuse each
+// call. Matched exactly, so no other failure is reported as a policy block.
 var cursorRunEverythingMessages = []string{
 	"Your team administrator has disabled the 'Run Everything' option.",
 	"Please run without '--force' to approve commands individually.",
+	"Your team administrator has disabled always-approve.",
+	"always-approve disabled by managed policy",
 }
 
 func cursorRunEverythingBlocked(details string) bool {
@@ -858,6 +891,13 @@ func cursorRunEverythingBlocked(details string) bool {
 		}
 	}
 	return false
+}
+
+// cursorApprovalRefused reports Cursor's words, on stderr or in a call's result,
+// for a call it did not run because a headless run has nobody to approve it.
+func cursorApprovalRefused(details string) bool {
+	return strings.Contains(details, "as a headless run cannot ask for approval") ||
+		strings.Contains(details, "No one can approve this action in a non-interactive session")
 }
 
 // stream-json parsing -------------------------------------------------------
@@ -966,9 +1006,8 @@ func parseStream(r io.Reader, onEvent func(StreamEvent)) Diagnosis {
 					flushNarration() // interim narration precedes its tool call
 					tool := strings.TrimPrefix(b.Name, "mcp__radar__")
 					starts[b.ID] = time.Now()
-					args, _ := capPayload(strings.TrimSpace(string(b.Input)))
 					onEvent(StreamEvent{Type: "step", Step: &StepInfo{
-						ID: b.ID, Tool: tool, Status: "running", Summary: args,
+						ID: b.ID, Tool: tool, Status: "running", Summary: toolArgsText(b.Input),
 					}})
 				}
 			}
@@ -1073,7 +1112,7 @@ func toolArgsText(raw json.RawMessage) string {
 	if s == "" || s == "null" || s == "{}" {
 		return ""
 	}
-	args, _ := capPayload(s)
+	args, _ := capPayload(string(redaction.RedactToolArgs([]byte(s))))
 	return args
 }
 

@@ -109,7 +109,7 @@ export function HelmBody({ data }: { data: EvidenceDataOf<"helm"> }) {
         </p>
       ) : null}
       {operation ? (
-        <div className="rounded-md border border-theme-border bg-theme-base/40 px-2.5 py-2">
+        <div className="rounded-md border border-theme-border bg-theme-well/40 px-2.5 py-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-semibold uppercase tracking-wide text-theme-text-tertiary">
               Last operation

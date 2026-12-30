@@ -9,6 +9,7 @@ import {
   readResourceActionError,
   requiresReapproval,
   supportsReviewedAction,
+  type AccessReason,
   type ResourceActionAccessRequest,
   type ResourceActionAccessResponse,
   type ResourceActionAccessVerdict,
@@ -146,8 +147,14 @@ function parseAccessResponse(status: number, raw: unknown): ResourceActionAccess
       dispatch: 'not_dispatched',
     })
   }
-  return { access: access as ResourceActionAccessVerdict }
+  const reasonCode = (raw as Record<string, unknown>).reasonCode
+  return {
+    access: access as ResourceActionAccessVerdict,
+    ...(typeof reasonCode === 'string' && VALID_ACCESS_REASONS.has(reasonCode) ? { reasonCode: reasonCode as AccessReason } : {}),
+  }
 }
+
+const VALID_ACCESS_REASONS = new Set<string>(['user_denied', 'radar_namespace_protected', 'radar_ceiling', 'identity_unsupported', 'check_failed', 'impersonation_unavailable'])
 
 function parsePreviewResponse(status: number, raw: unknown): ResourceActionPreviewResponse {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -273,6 +280,17 @@ async function sendResourceActionRequest<TResponse>(
   return parsePreviewResponse(response.status, raw) as TResponse
 }
 
+export function resourceActionAccessKey(
+  actionId: string,
+  namespace: string,
+  name: string,
+  uid: string,
+  base = getApiBase(),
+  connection = connectionHeaderValue(base),
+) {
+  return ['resource-action-access', actionId, base, connection ?? '', namespace, name, uid] as const
+}
+
 /** Exact resource-action access check (`POST /api/resource-actions/{group}/{kind}/{verb}/access`). */
 export function checkResourceActionAccess(
   actionId: ResourceActionID,
@@ -394,7 +412,7 @@ export async function executeReviewedActionWithRecovery<P extends Record<string,
   }
 }
 
-function invalidateQueriesForAction(queryClient: QueryClient, actionId: ResourceActionID, kind: string, target: ResourceActionTarget) {
+export function actionQueryKeys(actionId: ResourceActionID, kind: string, target: ResourceActionTarget): unknown[][] {
   const parsed = parseResourceActionId(actionId)
   const namespace = target.namespace ?? ''
   const name = target.name
@@ -414,9 +432,20 @@ function invalidateQueriesForAction(queryClient: QueryClient, actionId: Resource
           ['resources', kind],
           ['resource', kind, namespace, name],
           ...(parsed?.verb === 'rollback' ? [['workload-revisions', kind, namespace, name]] : []),
+          ...(parsed?.group === 'batch' && parsed.kind === 'Job' ? [
+            ['workload-runs', kind, namespace, name],
+            ['workload-pods', kind, namespace, name],
+            ['resources', 'pods'],
+          ] : []),
+          ...(parsed?.group === 'config.projectsveltos.io' ? [['gitops-rows-main']] : []),
+          ...(parsed?.group === 'core' && parsed.kind === 'Node' ? [['gpus']] : []),
           ['topology'],
         ]
-  for (const queryKey of keys) queryClient.invalidateQueries({ queryKey })
+  return keys
+}
+
+function invalidateQueriesForAction(queryClient: QueryClient, actionId: ResourceActionID, kind: string, target: ResourceActionTarget) {
+  for (const queryKey of actionQueryKeys(actionId, kind, target)) queryClient.invalidateQueries({ queryKey })
 }
 
 const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; accepted?: { title: string; detail?: string } }> = {
@@ -426,8 +455,21 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
   'Deployment/resume': { applied: 'Rollout resumed', noop: 'Rollout already running' },
   rollback: { applied: 'Rollback initiated', noop: 'Already at selected revision' },
   'CronJob/trigger': { applied: 'CronJob triggered' },
+  'Certificate/renew': { applied: 'Renewal requested' },
   'CronJob/suspend': { applied: 'CronJob suspended', noop: 'CronJob already suspended' },
   'CronJob/resume': { applied: 'CronJob resumed', noop: 'CronJob already active' },
+  'Job/suspend': { applied: 'Job suspension requested', noop: 'Job already suspended' },
+  'Job/resume': { applied: 'Job resume requested', noop: 'Job already active' },
+  'ScaledObject/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'ScaledObject/resume': { applied: 'Resume requested', noop: 'Not paused' },
+  'ClusterProfile/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'ClusterProfile/resume': { applied: 'Resume requested', noop: 'Not paused' },
+  'Profile/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'Profile/resume': { applied: 'Resume requested', noop: 'Not paused' },
+  'ScaledJob/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'ScaledJob/resume': { applied: 'Resume requested', noop: 'Not paused' },
+  'Workload/stop': { applied: 'Workload stopping', noop: 'Workload already inactive' },
+  'Workload/resume': { applied: 'Workload reactivated', noop: 'Workload already active' },
   'Pod/evict': {
     applied: 'Eviction accepted',
     accepted: {
@@ -435,16 +477,29 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
       detail: 'Kubernetes accepted the eviction request. Termination and controller follow-up happen separately.',
     },
   },
+  sync: { applied: 'Sync requested' },
+  'Node/cordon': { applied: 'Node cordoned', noop: 'Node already cordoned' },
+  'Node/uncordon': { applied: 'Node uncordoned', noop: 'Node already schedulable' },
+  'Node/drain': {
+    applied: 'Node drained',
+    noop: 'Node already drained',
+    accepted: { title: 'Drain accepted', detail: "Pod deletion not yet confirmed. Check the node's pods." },
+  },
 }
 
-function reportActionSuccess(actionId: ResourceActionID, response: ResourceActionExecuteResponse) {
+export function actionSuccessCopy(actionId: ResourceActionID) {
   const parsed = parseResourceActionId(actionId)
-  const copy =
+  return (
     (parsed ? ACTION_SUCCESS_COPY[`${parsed.kind}/${parsed.verb}`] ?? ACTION_SUCCESS_COPY[parsed.verb] : undefined) ??
     { applied: 'Action completed', noop: 'No change required' }
+  )
+}
+
+function reportActionSuccess(actionId: ResourceActionID, response: ResourceActionExecuteResponse, successMessage?: string) {
+  const copy = actionSuccessCopy(actionId)
   if (response.outcome === 'noop') showApiNotice(copy.noop ?? 'No change required', undefined, 'info')
   else if (response.outcome === 'accepted') showApiSuccess(copy.accepted?.title ?? 'Action accepted', copy.accepted?.detail)
-  else showApiSuccess(copy.applied)
+  else showApiSuccess(successMessage ?? copy.applied)
 }
 
 export function useResourceActionAdapter(): ResourceActionClientAdapter {
@@ -485,7 +540,7 @@ export function useResourceActionAdapter(): ResourceActionClientAdapter {
 
   const execute = useCallback<ResourceActionClientAdapter['execute']>(
     async (params) => {
-      const { actionId, kind, target, uid, parameters, preview: approvedPreview, lockKey, suppressToast } = params
+      const { actionId, kind, target, uid, parameters, preview: approvedPreview, lockKey, suppressToast, successMessage } = params
       const connectionId = 'connectionId' in params ? params.connectionId : connectionHeaderValue(apiBase)
       const previous = outcomes.get(lockKey)
       if (previous.error) throw previous.error
@@ -512,7 +567,7 @@ export function useResourceActionAdapter(): ResourceActionClientAdapter {
         })
         if (result.status === 'completed' && result.response) {
           invalidateQueriesForAction(queryClient, actionId, kind, target)
-          if (!suppressToast) reportActionSuccess(actionId, result.response)
+          if (!suppressToast) reportActionSuccess(actionId, result.response, successMessage)
         }
         return result
       } catch (err) {

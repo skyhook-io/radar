@@ -1,5 +1,5 @@
 import { ServerOff, RefreshCw, Loader2, Copy, Check, TerminalSquare, ArrowLeft } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ConnectionState } from '../context/ConnectionContext'
 import { ContextSwitcher } from './ContextSwitcher'
 import { parseContextName } from '../utils/context-name'
@@ -8,10 +8,11 @@ import { useOpenLocalTerminal } from './dock/DockContext'
 import { useAuthMe, useContexts } from '../api/client'
 import { Tooltip } from './ui/Tooltip'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
-import { allShellSafe, awsProfileFlag } from '../utils/shell-safe'
+import { allShellSafe, awsProfileFlag, isShellSafeContextName } from '../utils/shell-safe'
 import { apiUrl } from '../api/config'
 import { useCapabilitiesContext } from '../contexts/CapabilitiesContext'
 import { outageSinceLabel } from './outageSince'
+import { ClusterProxyForm } from './settings/ClusterProxyForm'
 import { useNavCustomization } from '../context/NavCustomization'
 
 interface ConnectionErrorViewProps {
@@ -43,7 +44,19 @@ interface AuthHints {
   hideAuthButton?: boolean
 }
 
-function getAuthHints(context: string, awsProfile?: string): AuthHints {
+// kubectl runs the same credential command and prints its real error, and a
+// browser or MFA sign-in can finish there. Never offer the credential command
+// itself: it prints a live access token.
+function kubectlCheckCommand(context: string, runInTerminal: boolean): CommandHint | undefined {
+  if (!isShellSafeContextName(context)) return undefined
+  return {
+    label: 'Run this to see the sign-in error and finish signing in:',
+    command: `kubectl --context ${context} version`,
+    runnable: runInTerminal,
+  }
+}
+
+function getAuthHints(context: string, awsProfile?: string, runInTerminal = true): AuthHints {
   const parsed = parseContextName(context)
 
   switch (parsed.provider) {
@@ -93,8 +106,9 @@ function getAuthHints(context: string, awsProfile?: string): AuthHints {
         title: 'Authentication Failed',
         hints: [
           'Radar could not get Kubernetes credentials for this context',
-          'Re-authenticate with your cloud provider and try again',
+          'Sign in again the way you usually do for this cluster, then use Retry Connection',
         ],
+        authCommand: kubectlCheckCommand(context, runInTerminal),
       }
   }
 }
@@ -175,7 +189,7 @@ export function getAuthRejectedHints(context: string, awsProfile?: string): Auth
   }
 }
 
-function getAuthPluginStuckHints(backgroundRecovery = true): AuthHints {
+function getAuthPluginStuckHints(context: string, backgroundRecovery = true, runInTerminal = true): AuthHints {
   return {
     title: 'Credential Plugin Stopped Responding',
     hints: [
@@ -185,6 +199,7 @@ function getAuthPluginStuckHints(backgroundRecovery = true): AuthHints {
         ? 'Radar will keep checking in the background and reconnect when the credential command recovers.'
         : 'Once the credential command responds, use Retry Connection.',
     ],
+    authCommand: kubectlCheckCommand(context, runInTerminal),
   }
 }
 
@@ -344,15 +359,15 @@ export function CopyableCommand({ command, onRunInTerminal }: { command: string;
   )
 }
 
-export function selectConnectionHints(errorType: string | undefined, context: string, originalContext?: string, awsProfile?: string, backgroundRecovery = true): AuthHints | null {
+export function selectConnectionHints(errorType: string | undefined, context: string, originalContext?: string, awsProfile?: string, backgroundRecovery = true, runInTerminal = true): AuthHints | null {
   const parsedContext = originalContext || context
   switch (errorType) {
     case 'auth':
-      return getAuthHints(parsedContext, awsProfile)
+      return getAuthHints(parsedContext, awsProfile, runInTerminal)
     case 'auth-rejected':
       return getAuthRejectedHints(parsedContext, awsProfile)
     case 'auth-plugin-stuck':
-      return getAuthPluginStuckHints(backgroundRecovery)
+      return getAuthPluginStuckHints(parsedContext, backgroundRecovery, runInTerminal)
     case 'timeout':
       return getTimeoutHints(parsedContext, awsProfile)
     default:
@@ -371,14 +386,32 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
   const originalContext = matchedContext?.originalName
   const awsProfile = contextsLoading ? undefined : matchedContext?.awsProfile
   const since = outageSinceLabel(connection.disconnectedAt)
-  const commandInfo = selectConnectionHints(connection.errorType, connection.context || '', originalContext, awsProfile, variant === 'connection')
+  const { localTerminal, clusterProxy } = useCapabilitiesContext()
+  // After a refused switch the terminal opens on the current cluster's
+  // kubeconfig, which may not hold the target context, so that screen is copy-only.
+  const commandInfo = selectConnectionHints(connection.errorType, connection.context || '', originalContext, awsProfile, variant === 'connection' && !connection.autoRetryStopped, variant === 'connection')
   const errorInfo = commandInfo || errorHints[connection.errorType || 'unknown'] || errorHints.unknown
   const openLocalTerminal = useOpenLocalTerminal()
   const { data: authMe } = useAuthMe()
-  const { localTerminal } = useCapabilitiesContext()
   const headerHidden = useNavCustomization().embedded === true
   const rawErrorDefaultOpen = !connection.errorType || connection.errorType === 'unknown'
   const [showRawError, setShowRawError] = useState(rawErrorDefaultOpen)
+  const savedProxyUrl = matchedContext?.proxyUrl
+  const proxyStoreError = matchedContext?.proxyError
+  // Opens on its own when a proxy is already saved, or the saved proxies
+  // can't be read, since either may be the cause.
+  const [showProxy, setShowProxy] = useState<boolean | null>(null)
+  const proxyOpen = showProxy ?? !!(savedProxyUrl || proxyStoreError)
+  // A proxy save outlives this screen. Its retry must not: the user may have
+  // gone back, or be looking at another cluster's failure by then.
+  const shownContext = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    shownContext.current = connection.context
+    return () => { shownContext.current = undefined }
+  }, [connection.context])
+  const retryAfterProxySave = () => {
+    if (shownContext.current === connection.context) onRetry()
+  }
 
   useEffect(() => {
     setShowRawError(rawErrorDefaultOpen)
@@ -527,7 +560,7 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
 
           {isAuthError && variant === 'connection' && (
             <p className="mt-3 text-xs text-theme-text-tertiary">
-              {isAuthRejected
+              {connection.autoRetryStopped ? 'Radar stopped checking automatically. Sign in, then use Retry Connection.' : isAuthRejected
                 ? 'Radar re-checks in the background — access changes are picked up automatically. Use Retry Connection to check immediately.'
                 : isAuthPluginStuck
                   ? 'Radar re-checks in the background and reconnects when the credential plugin responds. Use Retry Connection to check immediately.'
@@ -581,6 +614,26 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
               </div>
             )}
           </div>
+
+          {clusterProxy && connection.context && connection.errorType !== 'config' && (
+            <div className="w-full bg-theme-surface border border-theme-border rounded-lg p-4 mt-4 text-left">
+              <button
+                type="button"
+                aria-expanded={proxyOpen}
+                aria-controls="connection-proxy"
+                onClick={() => setShowProxy(!proxyOpen)}
+                className="flex items-center gap-1 text-sm font-medium text-theme-text-primary"
+              >
+                <CollapseChevron open={proxyOpen} className="h-3.5 w-3.5" />
+                Connect through a proxy
+              </button>
+              <Collapse open={proxyOpen} id="connection-proxy">
+                <div className="mt-3">
+                  <ClusterProxyForm key={connection.context} context={connection.context} savedProxyUrl={savedProxyUrl} issue={matchedContext?.proxyIssue} storeError={proxyStoreError} onSaved={retryAfterProxySave} />
+                </div>
+              </Collapse>
+            </div>
+          )}
         </div>
       </div>
       <div className="flex-[3_1_0] min-h-6" />

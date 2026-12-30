@@ -1,7 +1,11 @@
 package k8score
 
 import (
+	"encoding/json"
+	"maps"
+	"slices"
 	"testing"
+	"unsafe"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -572,12 +576,46 @@ func TestTransformOmitsFieldsCoversEveryTrimmedKind(t *testing.T) {
 			"apiVersion": "longhorn.io/v1beta2", "kind": "Engine",
 			"metadata": map[string]any{"name": "e"}, "status": map[string]any{"snapshots": map[string]any{"s1": map[string]any{}}},
 		}}},
+		{schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterconfigurations"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterConfiguration",
+			"metadata": map[string]any{"name": "sveltos--a"},
+			"status": map[string]any{"profileResources": []any{map[string]any{"Features": []any{map[string]any{
+				"charts": []any{map[string]any{"releaseName": "r", "repoURL": "https://token@charts.example.com"}},
+			}}}}},
+		}}},
 		{schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
 			"metadata": map[string]any{"name": "widgets.example.com"},
 			"spec":     map[string]any{"conversion": map[string]any{"strategy": "None"}},
 		}}},
+		{schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "vulnerabilityreports"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "aquasecurity.github.io/v1alpha1", "kind": "VulnerabilityReport",
+			"metadata": map[string]any{"name": "vr-1", "namespace": "default"},
+			"report": map[string]any{
+				"vulnerabilities": []any{
+					map[string]any{"vulnerabilityID": "CVE-2026-1", "severity": "HIGH", "links": []any{"https://example.com"}},
+				},
+			},
+		}}},
+		{schema.GroupVersionResource{Group: "wgpolicyk8s.io", Version: "v1alpha2", Resource: "policyreports"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "PolicyReport",
+			"metadata": map[string]any{"name": "polr-1", "namespace": "default"},
+			"results": []any{
+				map[string]any{"policy": "p1", "rule": "r1", "result": "pass", "scored": true, "properties": map[string]any{"process": "bg"}},
+			},
+		}}},
+		{schema.GroupVersionResource{Group: "openreports.io", Version: "v1alpha1", Resource: "reports"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "openreports.io/v1alpha1", "kind": "Report",
+			"metadata": map[string]any{"name": "rep-1", "namespace": "default"},
+			"results": []any{
+				map[string]any{"policy": "p1", "rule": "r1", "result": "fail", "timestamp": map[string]any{"seconds": int64(1)}},
+			},
+		}}},
 	}
+	cases = append(cases, struct {
+		gvr schema.GroupVersionResource
+		obj *unstructured.Unstructured
+	}{schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "workflows"}, finishedWorkflow()})
 	for _, tc := range cases {
 		before := tc.obj.DeepCopy()
 		if _, err := DropUnstructuredManagedFields(tc.obj); err != nil {
@@ -590,7 +628,294 @@ func TestTransformOmitsFieldsCoversEveryTrimmedKind(t *testing.T) {
 			t.Errorf("%s is trimmed by the transform but TransformOmitsFields says it is whole", tc.gvr.Resource)
 		}
 	}
-	if TransformOmitsFields(schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "vulnerabilityreports"}) {
-		t.Error("vulnerabilityreports are cached whole")
+	if TransformOmitsFields(schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "configauditreports"}) {
+		t.Error("configauditreports are cached whole")
+	}
+	if TransformOmitsFields(schema.GroupVersionResource{Group: "reports.kyverno.io", Version: "v1", Resource: "ephemeralreports"}) {
+		t.Error("ephemeralreports are cached whole")
+	}
+}
+
+func TestDropUnstructuredManagedFields_TrivyVulnerabilityReportKeptKeys(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aquasecurity.github.io/v1alpha1",
+		"kind":       "VulnerabilityReport",
+		"metadata":   map[string]any{"name": "vr-1", "namespace": "default"},
+		"report": map[string]any{
+			"vulnerabilities": []any{
+				map[string]any{
+					"vulnerabilityID":  "CVE-2026-1",
+					"severity":         "HIGH",
+					"resource":         "openssl",
+					"installedVersion": "1.1",
+					"fixedVersion":     "1.2",
+					"title":            "OpenSSL issue",
+					"primaryLink":      "https://avd.aquasec.com/nvd/cve-2026-1",
+					"packageType":      "debian",
+					"packagePURL":      "pkg:deb/debian/openssl@1.1",
+					"publishedDate":    "2026-01-01T00:00:00Z",
+					"lastModifiedDate": "2026-01-02T00:00:00Z",
+					"score":            float64(7.5),
+					"cvsssource":       "nvd",
+					"description":      "long prose description",
+					"links":            []any{"https://example.com"},
+					"target":           "usr/lib/openssl",
+					"cvss":             map[string]any{"nvd": map[string]any{"V3Score": float64(7.5), "V3Vector": "CVSS:3.1/AV:N"}},
+				},
+			},
+		},
+	}}
+
+	if _, err := DropUnstructuredManagedFields(u); err != nil {
+		t.Fatal(err)
+	}
+	vulns := u.Object["report"].(map[string]any)["vulnerabilities"].([]any)
+	got := vulns[0].(map[string]any)
+	for _, kept := range trivyVulnerabilityKeptKeys {
+		if _, ok := got[kept]; !ok {
+			t.Errorf("kept key %q was dropped", kept)
+		}
+	}
+	for _, dropped := range []string{"description", "links", "target", "cvss"} {
+		if _, ok := got[dropped]; ok {
+			t.Errorf("dropped key %q was retained", dropped)
+		}
+	}
+}
+
+func TestDropManagedFields_NodeImagesTLSKeyAndHistoricalReplicaSet(t *testing.T) {
+	// Node strips Status.Images while preserving VolumesAttached and VolumesInUse.
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
+		Status: corev1.NodeStatus{
+			Images:          []corev1.ContainerImage{{Names: []string{"nginx:latest"}}},
+			VolumesInUse:    []corev1.UniqueVolumeName{"vol-1"},
+			VolumesAttached: []corev1.AttachedVolume{{Name: "vol-1"}},
+		},
+	}
+	out, err := DropManagedFields(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNode := out.(*corev1.Node)
+	if len(gotNode.Status.Images) != 0 {
+		t.Fatalf("expected node images stripped, got %+v", gotNode.Status.Images)
+	}
+	if len(gotNode.Status.VolumesInUse) != 1 || len(gotNode.Status.VolumesAttached) != 1 {
+		t.Fatalf("expected node volume status preserved, got %+v", gotNode.Status)
+	}
+
+	// TLS Secret digests large tls.key (>256B) while keeping tls.crt intact.
+	bigKey := make([]byte, 512)
+	for i := range bigKey {
+		bigKey[i] = 'k'
+	}
+	tlsSec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-tls", Namespace: "default"},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{"tls.crt": []byte("CERT-DATA"), "tls.key": bigKey},
+	}
+	out, _ = DropManagedFields(tlsSec)
+	gotTLS := out.(*corev1.Secret)
+	if string(gotTLS.Data["tls.crt"]) != "CERT-DATA" {
+		t.Fatalf("tls.crt modified: %q", gotTLS.Data["tls.crt"])
+	}
+	if !HasDigestedSecretValues(gotTLS) || string(gotTLS.Data["tls.key"]) == string(bigKey) {
+		t.Fatalf("large tls.key should be digested")
+	}
+	servedTLS := WithoutHelmReleaseValues(gotTLS)
+	if servedTLS.Data["tls.key"] != nil || string(servedTLS.Data["tls.crt"]) != "CERT-DATA" {
+		t.Fatalf("WithoutHelmReleaseValues should blank tls.key and preserve tls.crt")
+	}
+
+	// Small TLS key (<=256B) stays inline.
+	smallTLS := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "small-tls", Namespace: "default"},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{"tls.crt": []byte("CERT"), "tls.key": []byte("short")},
+	}
+	out, _ = DropManagedFields(smallTLS)
+	if HasDigestedSecretValues(out.(*corev1.Secret)) {
+		t.Fatal("small tls.key should not be digested")
+	}
+
+	// Scaled-to-zero Deployment-owned ReplicaSet trims heavy runtime fields.
+	zero := int32(0)
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "app-old", Namespace: "default",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: "app"}},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Replicas: &zero,
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					ServiceAccountName: "app-sa",
+					Containers: []corev1.Container{{
+						Name:  "app",
+						Image: "app:v1",
+						Args:  []string{"--verbose"},
+						Env: []corev1.EnvVar{
+							{Name: "PLAIN", Value: "plain-val"},
+							{Name: "FROM_CM", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "cfg"}, Key: "k"}}},
+						},
+						LivenessProbe: &corev1.Probe{InitialDelaySeconds: 10},
+					}},
+					Volumes: []corev1.Volume{
+						{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+						{Name: "cfg", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "cfg"}}}},
+					},
+				},
+			},
+		},
+	}
+	out, _ = DropManagedFields(rs)
+	gotRS := out.(*appsv1.ReplicaSet)
+	c := gotRS.Spec.Template.Spec.Containers[0]
+	if c.Name != "app" || c.Image != "app:v1" || c.LivenessProbe != nil || len(c.Args) != 0 || len(c.Env) != 1 || c.Env[0].Name != "FROM_CM" {
+		t.Fatalf("unexpected trimmed RS container: %+v", c)
+	}
+	if len(gotRS.Spec.Template.Spec.Volumes) != 1 || gotRS.Spec.Template.Spec.Volumes[0].Name != "cfg" {
+		t.Fatalf("expected only ConfigMap volume kept, got %+v", gotRS.Spec.Template.Spec.Volumes)
+	}
+
+	// Argo Rollout-owned scaled-to-zero ReplicaSet must stay intact.
+	rolloutRS := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "ro-old", Namespace: "default",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Rollout", Name: "ro"}},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Replicas: &zero,
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "app", Image: "app:v1", Args: []string{"--keep"}}},
+				},
+			},
+		},
+	}
+	out, _ = DropManagedFields(rolloutRS)
+	if len(out.(*appsv1.ReplicaSet).Spec.Template.Spec.Containers[0].Args) != 1 {
+		t.Fatal("Rollout-owned ReplicaSet should not be trimmed")
+	}
+}
+
+func finishedWorkflow() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Workflow",
+		"metadata": map[string]any{"name": "build-1", "namespace": "ci"},
+		"spec":     map[string]any{"workflowTemplateRef": map[string]any{"name": "build"}},
+		"status": map[string]any{
+			"phase": "Failed", "progress": "1/2", "startedAt": "2026-01-01T00:00:00Z", "message": "child failed",
+			"nodes": map[string]any{
+				"build-1":   map[string]any{"type": "DAG", "phase": "Failed", "children": []any{"build-1-a", "build-1-b"}},
+				"build-1-a": map[string]any{"type": "Pod", "phase": "Succeeded", "displayName": "checkout", "templateName": "step", "outputs": map[string]any{"exitCode": "0"}},
+				"build-1-b": map[string]any{"type": "Pod", "phase": "Failed", "message": "exit code 1", "hostNodeName": "n1"},
+			},
+			"conditions":                  []any{map[string]any{"type": "Completed", "status": "True"}},
+			"storedTemplates":             map[string]any{"namespaced/build/step": map[string]any{"name": "step"}},
+			"taskResultsCompletionStatus": map[string]any{"build-1-a": true, "build-1-b": true},
+			"resourcesDuration":           map[string]any{"cpu": int64(3)},
+			"storedWorkflowTemplateSpec": map[string]any{
+				"entrypoint": "main",
+				"templates": []any{
+					map[string]any{"name": "main", "dag": map[string]any{"tasks": []any{}}},
+					map[string]any{"name": "step", "container": map[string]any{"image": "busybox:1.36", "args": []any{"echo hi"}}},
+				},
+			},
+		},
+	}}
+}
+
+func TestDropUnstructuredManagedFields_WorkflowKeepsWhatCacheReadersUse(t *testing.T) {
+	u := finishedWorkflow()
+	spec := u.DeepCopy().Object["spec"]
+	want := map[string]any{
+		"phase": "Failed", "progress": "1/2", "startedAt": "2026-01-01T00:00:00Z", "message": "child failed",
+		"conditions": []any{map[string]any{"type": "Completed", "status": "True"}},
+		"nodes": map[string]any{
+			"build-1-a": map[string]any{"type": "Pod", "phase": "Succeeded"},
+			"build-1-b": map[string]any{"type": "Pod", "phase": "Failed", "message": "exit code 1", "hostNodeName": "n1"},
+		},
+		"storedWorkflowTemplateSpec": map[string]any{"templates": []any{
+			map[string]any{"container": map[string]any{"image": "busybox:1.36"}},
+		}},
+	}
+	// Informers can transform an object twice.
+	for range 2 {
+		if _, err := DropUnstructuredManagedFields(u); err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Object["status"]; !equality.Semantic.DeepEqual(got, want) {
+			t.Fatalf("status = %v, want %v", got, want)
+		}
+		if !equality.Semantic.DeepEqual(u.Object["spec"], spec) {
+			t.Fatalf("spec changed: %v", u.Object["spec"])
+		}
+	}
+
+	pending := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Workflow", "metadata": map[string]any{"name": "new"},
+	}}
+	if _, err := DropUnstructuredManagedFields(pending); err != nil {
+		t.Fatal(err)
+	}
+
+	// The UI takes a stored spec, when there is one, for the spec that ran.
+	noImage := finishedWorkflow()
+	noImage.Object["status"].(map[string]any)["storedWorkflowTemplateSpec"] = map[string]any{"entrypoint": "main"}
+	if _, err := DropUnstructuredManagedFields(noImage); err != nil {
+		t.Fatal(err)
+	}
+	if stored, found := noImage.Object["status"].(map[string]any)["storedWorkflowTemplateSpec"]; found {
+		t.Fatalf("kept a stored spec with no image in it: %v", stored)
+	}
+
+	other := finishedWorkflow()
+	other.SetAPIVersion("chaos-mesh.org/v1alpha1")
+	before := other.DeepCopy()
+	if _, err := DropUnstructuredManagedFields(other); err != nil {
+		t.Fatal(err)
+	}
+	if !equality.Semantic.DeepEqual(before.Object, other.Object) {
+		t.Fatal("another group's Workflow was trimmed")
+	}
+}
+
+// Cached Workflows point at the same step records, so nothing may write to
+// them. Interning replaces a string with its table's copy, the same text at
+// another address, so only the addresses show that it wrote.
+func TestWorkflowStepRecordsAreNeverWrittenTo(t *testing.T) {
+	addresses := func() []*byte {
+		var out []*byte
+		for _, phase := range slices.Sorted(maps.Keys(workflowSteps)) {
+			for _, key := range []string{"type", "phase"} {
+				out = append(out, unsafe.StringData(workflowSteps[phase][key].(string)))
+			}
+		}
+		return out
+	}
+	before := addresses()
+	// Decoded, as from the API server: a string built in code can sit at the
+	// same address as the record's.
+	raw, err := json.Marshal(finishedWorkflow().Object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		// A table writes to a map only when it first replaces a string.
+		interners := newUnstructuredInterners()
+		for range 3 {
+			u := &unstructured.Unstructured{}
+			if err := u.UnmarshalJSON(raw); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dropUnstructuredManagedFields(u, interners, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !slices.Equal(before, addresses()) {
+		t.Error("interning wrote to the shared step records")
 	}
 }

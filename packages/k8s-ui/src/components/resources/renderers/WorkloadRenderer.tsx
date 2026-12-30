@@ -1,5 +1,5 @@
 import { useState, useEffect, useId, useRef, type ReactNode } from 'react'
-import { Server, ExternalLink, Scale, Minus, Plus, Shield } from 'lucide-react'
+import { Server, ExternalLink, Scale, Shield } from 'lucide-react'
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
 import type { PolicyResourceResponse } from '../../../types/policy'
@@ -7,6 +7,7 @@ import { Section, PropertyList, Property, ConditionsSection, PodTemplateSection,
 import { DialogPortal } from '../../ui/DialogPortal'
 import { Tooltip } from '../../ui/Tooltip'
 import { Badge } from '../../ui/Badge'
+import { manualScaleBlockedReason } from '../../../utils/replica-scalers'
 import type { RBACSubjectResponse, RBACPolicyRule, ResourceRef, HPADiagnosis, WorkloadPodInfo } from '../../../types'
 import type { ResourceActionClientAdapter } from '../../../types/resource-actions'
 import { detectBlastRadius, rulePermissivenessScore } from '../../../utils/rbac-blast-radius'
@@ -19,10 +20,11 @@ import {
   rbacResourceBadgeClass,
   rbacApiGroupBadgeClass,
 } from '../../../utils/rbac-badges'
-import { getWorkloadRolloutActivity } from '../../../utils/workload-rollout'
+import { getWorkloadRolloutActivity, partitionReach } from '../../../utils/workload-rollout'
 import { useProgressiveRefresh } from '../../../hooks/useProgressiveRefresh'
 import { WorkloadRolloutNotice } from '../../workload/WorkloadRolloutNotice'
 import { ReviewedActionDialog, useReviewedActionSession } from '../../shared/ReviewedActionDialog'
+import { ReplicaStepper } from '../../shared/ReplicaStepper'
 import { apiVersionToGroup } from '../../../utils/navigation'
 import { deriveResourceActionId, resolveReviewedActionMode } from '../../../utils/resource-actions'
 import { SEVERITY_TEXT } from '../../../utils/badge-colors'
@@ -42,6 +44,8 @@ interface WorkloadRendererProps {
   onViewPods?: () => void
   onScale?: (replicas: number) => Promise<void>
   isScalePending?: boolean
+  /** Why Scale is disabled when Radar itself may not scale this workload (constrained impersonation). */
+  scaleDeniedReason?: string
   resourceActionAdapter?: ResourceActionClientAdapter
   scaleBlockedBy?: ResourceRef[]
   scalerDiagnostics?: ScalerDiagnosis[]
@@ -107,9 +111,11 @@ function getWorkloadProblems(status: any, spec: any, kind: string, rolloutExplai
     if (cond.status === 'True' && cond.type === 'ReplicaFailure' && cond.message) {
       problems.push(cond.message)
     }
-    // Show condition failures, but skip Available=False during active rollout (that's expected)
+    // Show condition failures, skipping Available=False during active rollout
+    // and StatefulSet Progressing=False with RecreateCompleted (normal completion).
     if (cond.status === 'False' && cond.message) {
       if (rolloutExplainsShortfall && cond.type === 'Available') continue
+      if (cond.type === 'Progressing' && cond.reason === 'RecreateCompleted') continue
       problems.push(`${cond.type}: ${cond.message}`)
     }
   }
@@ -117,13 +123,8 @@ function getWorkloadProblems(status: any, spec: any, kind: string, rolloutExplai
   return problems
 }
 
-function formatScalerLabel(ref: ResourceRef): string {
-  const prefix = ref.namespace ? `${ref.namespace}/` : ''
-  return `${ref.kind} ${prefix}${ref.name}`
-}
-
 function compactHPASummary(diagnosis: HPADiagnosis): string {
-  if (diagnosis.state === 'limited_max') {
+  if (diagnosis.state === 'limited_max' && !diagnosis.reasons?.some((r) => r.id === 'scale_down_stabilized')) {
     return `Wants more; capped at maxReplicas=${diagnosis.bounds.max}`
   }
   if (diagnosis.state === 'pinned') {
@@ -142,7 +143,7 @@ function compactHPASummary(diagnosis: HPADiagnosis): string {
   return diagnosis.summary
 }
 
-export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, resourceActionAdapter, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, sourceSection, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
+export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, scaleDeniedReason, resourceActionAdapter, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, sourceSection, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
   const titleId = useId()
   const status = data.status || {}
   const spec = data.spec || {}
@@ -150,19 +151,21 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
 
   const isDaemonSet = kind === 'daemonsets'
   const isStatefulSet = kind === 'statefulsets'
+  const updatePartition = (spec.updateStrategy?.type ?? 'RollingUpdate') === 'RollingUpdate' ? (spec.updateStrategy?.rollingUpdate?.partition ?? 0) : 0
   const isScalableKind = kind === 'deployments' || kind === 'statefulsets'
   const isScaleBlocked = !!scaleBlockedBy?.length
   const scaleActionId = deriveResourceActionId({ kind, apiVersion: data?.apiVersion, verb: 'scale' })
   const scaleMode = resolveReviewedActionMode(resourceActionAdapter, scaleActionId)
   const scaleUnknown = scaleMode === 'unknown'
-  const hasScaleAction = scaleMode !== 'legacy' || !!onScale
-  const scaleBlockedLabel = scaleBlockedBy?.map(formatScalerLabel).join(', ')
-  const scaleBlockedReason = `Manual scaling is disabled because replicas are controlled by ${scaleBlockedLabel}. Manage scaling there instead.`
+  // onScale's presence is the permission signal in every mode, as for the
+  // actions bar's callbacks; a reviewed scale never calls it.
+  const hasScaleAction = !!onScale
+  const scaleBlockedReason = manualScaleBlockedReason(scaleBlockedBy ?? [])
   const scaleDisabledReason = isScaleBlocked
     ? scaleBlockedReason
-    : scaleUnknown
+    : scaleDeniedReason ?? (scaleUnknown
       ? (resourceActionAdapter?.blockedReason ?? "Checking this cluster's Radar…")
-      : undefined
+      : undefined)
   const isScalable = isScalableKind && hasScaleAction && !scaleDisabledReason
 
   // Scale dialog state
@@ -194,7 +197,13 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   // (richer, with cause/action), so the workload-status problems would duplicate.
   const operationalIssuesShown = useOperationalIssuesShown()
   const rolloutActivity = getWorkloadRolloutActivity(data, kind, workloadPods)
-  const rolloutExplainsShortfall = rolloutActivity.phase === 'applying' || rolloutActivity.phase === 'progressing'
+  const isRecreate =
+    spec.updateStrategy?.type === 'Recreate' ||
+    spec.strategy?.type === 'Recreate'
+  const rolloutExplainsShortfall =
+    rolloutActivity.phase === 'applying' ||
+    rolloutActivity.phase === 'progressing' ||
+    (rolloutActivity.phase === 'waiting' && !rolloutActivity.manual && isRecreate)
   const problems = operationalIssuesShown ? [] : getWorkloadProblems(status, spec, kind, rolloutExplainsShortfall)
   const hasProblems = problems.length > 0
   const displayedActivity = scaledTo !== null && rolloutActivity.phase === 'idle'
@@ -255,47 +264,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   }
 
   const renderReplicaStepper = (disabled: boolean) => (
-    <>
-      <div className="flex items-center justify-center gap-4">
-        <button
-          type="button"
-          aria-label="Decrease replicas"
-          onClick={() => updateTargetReplicas(targetReplicas - 1)}
-          className="p-2 rounded-lg bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors disabled:opacity-50"
-          disabled={disabled || targetReplicas <= 0}
-        >
-          <Minus className="w-5 h-5" />
-        </button>
-        <input
-          type="number"
-          min="0"
-          max="10000"
-          value={targetReplicas}
-          aria-label="Replicas"
-          disabled={disabled}
-          onChange={(e) => updateTargetReplicas(parseInt(e.target.value, 10) || 0)}
-          className="w-20 text-center text-2xl font-semibold bg-theme-elevated border border-theme-border rounded-lg py-2 text-theme-text-primary focus:outline-none focus:border-blue-500"
-          autoFocus
-        />
-        <button
-          type="button"
-          aria-label="Increase replicas"
-          onClick={() => updateTargetReplicas(targetReplicas + 1)}
-          disabled={disabled || targetReplicas >= 10000}
-          className="p-2 rounded-lg bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          <Plus className="w-5 h-5" />
-        </button>
-      </div>
-      <div className="text-xs text-theme-text-tertiary text-center">
-        Current: {currentReplicas} replicas
-        {targetReplicas !== currentReplicas && (
-          <span className="text-theme-text-secondary">
-            {' '}→ {targetReplicas}
-          </span>
-        )}
-      </div>
-    </>
+    <ReplicaStepper value={targetReplicas} current={currentReplicas} disabled={disabled} onChange={updateTargetReplicas} />
   )
 
   const suppressStalledNotice = operationalIssuesShown && displayedActivity.phase === 'stalled'
@@ -424,7 +393,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
                 <button
                   type="button"
                   disabled
-                  aria-label={scaleDisabledReason}
+                  aria-label={!isScaleBlocked && scaleDeniedReason ? `Can't scale: ${scaleDeniedReason}` : scaleDisabledReason}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-theme-text-tertiary bg-theme-elevated border border-theme-border rounded-md cursor-not-allowed"
                 >
                   <Scale className="w-3 h-3" />
@@ -496,6 +465,18 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
                 spec.serviceName ? <ResourceLink name={spec.serviceName} kind="services" namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} /> : undefined
               } />
               <Property label="Pod Management" value={spec.podManagementPolicy || 'OrderedReady'} />
+              {updatePartition > 0 && (
+                <Property label="Update Partition" value={updatePartition >= (spec.replicas ?? 1)
+                  ? `${updatePartition}: no pods are updated`
+                  : `${updatePartition}: ${partitionReach(updatePartition, spec.ordinals?.start)}`} />
+              )}
+              {spec.ordinals?.start > 0 && <Property label="First Pod Number" value={spec.ordinals.start} />}
+              {spec.volumeClaimTemplates?.length > 0 && (
+                <>
+                  <Property label="PVC Policy on Scale-down" value={spec.persistentVolumeClaimRetentionPolicy?.whenScaled === 'Delete' ? 'Delete template claims of removed pods' : 'Retain'} />
+                  <Property label="PVC Policy on Delete" value={spec.persistentVolumeClaimRetentionPolicy?.whenDeleted === 'Delete' ? 'Delete template claims' : 'Retain'} />
+                </>
+              )}
             </>
           )}
         </PropertyList>

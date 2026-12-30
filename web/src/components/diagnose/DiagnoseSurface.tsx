@@ -147,7 +147,7 @@ export const MAXIMIZED_RUN_META_VISIBILITY_CLASS =
 // sized, producing a large blank page tail below Radar. This applies equally to
 // docked and maximized modes; their intended scroll roots are inside the frame.
 export const DIAGNOSE_SURFACE_FRAME_CLASS =
-  "@container/diagnose-surface absolute z-40 flex min-h-0 flex-col overflow-hidden border-l border-theme-border bg-theme-surface shadow-drawer";
+  "@container/diagnose-surface absolute z-40 flex min-h-0 flex-col overflow-hidden border-l border-theme-border bg-theme-sheet shadow-drawer";
 
 // The consent card names what it is about to investigate, so approving it is
 // approving that run.
@@ -443,9 +443,10 @@ export function DiagnoseSurface({
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
+    const zoom = document.body.currentCSSZoom ?? 1;
     const onMove = (m: MouseEvent) =>
       setWidth(() =>
-        Math.min(maxW, Math.max(minW, window.innerWidth - m.clientX)),
+        Math.min(maxW, Math.max(minW, (window.innerWidth - m.clientX) / zoom)),
       );
     const onUp = () => {
       document.removeEventListener("mousemove", onMove);

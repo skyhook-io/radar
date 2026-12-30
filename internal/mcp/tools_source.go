@@ -458,8 +458,8 @@ func readWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, kind, gro
 	if cloud.IsAuthenticatedTunnelRequest(readCtx) {
 		sharedListener = true
 	}
-	inCluster := k8s.IsInCluster()
-	strictPolicy := inCluster || authEnabled || sharedListener || userPresent
+	inPod := k8s.RunsAsServer()
+	strictPolicy := inPod || authEnabled || sharedListener || userPresent
 
 	resp, err := server.AssembleWorkloadSource(facetCtx, server.WorkloadSourceOptions{
 		Conn:                conn,

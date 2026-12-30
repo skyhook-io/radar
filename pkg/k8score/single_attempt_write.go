@@ -61,8 +61,13 @@ func (rt *singleAttemptWriteRoundTripper) RoundTrip(req *http.Request) (*http.Re
 	return resp, nil
 }
 
+func isSingleAttemptWriteContext(ctx context.Context) bool {
+	_, ok := ctx.Value(singleAttemptWriteContextKey{}).(struct{})
+	return ok
+}
+
 func isMarkedSingleAttemptWrite(req *http.Request) bool {
-	if _, ok := req.Context().Value(singleAttemptWriteContextKey{}).(struct{}); !ok {
+	if !isSingleAttemptWriteContext(req.Context()) {
 		return false
 	}
 	switch req.Method {

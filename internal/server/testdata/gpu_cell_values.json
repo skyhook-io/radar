@@ -1,0 +1,73 @@
+{
+  "telemetry": {
+  "status": "available",
+  "evaluatedAt": 1,
+  "selectedNamespaces": [],
+  "nodes": [
+    {"node": "whole", "unit": "physical_gpu", "sharing": "exclusive", "devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 41.67, "fbUsedBytes": 21474836480, "fbTotalBytes": 257698037760},
+    {"node": "zero", "unit": "physical_gpu", "sharing": "exclusive", "devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 0, "fbUsedBytes": 0, "fbTotalBytes": 85899345920},
+    {"node": "no-compute", "unit": "physical_gpu", "sharing": "exclusive", "devices": 1, "computeDevices": 0, "memoryDevices": 1, "fbUsedBytes": 5368709120, "fbTotalBytes": 85899345920},
+    {"node": "no-total", "unit": "physical_gpu", "sharing": "exclusive", "devices": 1, "computeDevices": 1, "memoryDevices": 0, "computeMeanPercent": 12, "fbUsedBytes": 5368709120},
+    {"node": "mig", "unit": "mig_compute_instance", "sharing": "mig", "migProfile": "1g.5gb", "devices": 1, "computeDevices": 1, "memoryDevices": 0, "computeMeanPercent": 35},
+    {"node": "mig", "unit": "mig_compute_instance", "sharing": "mig", "migProfile": "3g.20gb", "devices": 1, "computeDevices": 1, "memoryDevices": 0, "computeMeanPercent": 90},
+    {"node": "mig-split", "unit": "mig_slice", "sharing": "mig", "migProfile": "1g.10gb", "devices": 1, "computeDevices": 0, "memoryDevices": 1, "fbUsedBytes": 3221225472, "fbTotalBytes": 10737418240},
+    {"node": "mig-split", "unit": "mig_compute_instance", "sharing": "mig", "migProfile": "1g.10gb", "devices": 1, "computeDevices": 1, "memoryDevices": 0, "computeMeanPercent": 60},
+    {"node": "mig-one", "unit": "mig_slice", "sharing": "mig", "migProfile": "1g.5gb", "devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 15, "fbUsedBytes": 2147483648, "fbTotalBytes": 5368709120},
+    {"node": "mig-one", "unit": "physical_gpu", "sharing": "exclusive", "devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 99, "fbUsedBytes": 75161927680, "fbTotalBytes": 85899345920},
+    {"node": "mig-names", "unit": "mig_slice", "sharing": "mig", "migProfile": "7g.79gb", "devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 25, "fbUsedBytes": 7516192768, "fbTotalBytes": 84825604096},
+    {"node": "mig-ambiguous", "unit": "mig_slice", "sharing": "mig", "migProfile": "1g.9gb", "devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 1, "fbUsedBytes": 1073741824, "fbTotalBytes": 9663676416},
+    {"node": "mig-ambiguous", "unit": "mig_slice", "sharing": "mig", "migProfile": "1g.11gb", "devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 2, "fbUsedBytes": 2147483648, "fbTotalBytes": 11811160064}
+  ],
+  "workloads": [
+    {"id": "busy", "scheduledPods": 1, "readingPods": 1, "reading": {"unit": "physical_gpu", "provenance": "uid_verified", "devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 90, "fbUsedBytes": 5368709120, "fbTotalBytes": 85899345920}, "uid": "u1"},
+    {"id": "zero", "scheduledPods": 1, "readingPods": 1, "reading": {"unit": "physical_gpu", "provenance": "uid_verified", "devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 0, "fbUsedBytes": 75161927680, "fbTotalBytes": 85899345920}},
+    {"id": "mixed", "scheduledPods": 1, "readingPods": 1, "reading": {"unit": "physical_gpu", "provenance": "uid_verified", "devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 30, "fbUsedBytes": 1073741824, "fbTotalBytes": 85899345920}, "sharedPods": 1, "sharedDevices": {"devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 99, "fbUsedBytes": 84825604096, "fbTotalBytes": 85899345920}},
+    {"id": "shared", "scheduledPods": 1, "readingPods": 0, "sharedPods": 1, "sharedDevices": {"devices": 1, "computeDevices": 1, "memoryDevices": 1, "computeMeanPercent": 99, "fbUsedBytes": 84825604096, "fbTotalBytes": 85899345920}},
+    {"id": "silent", "scheduledPods": 1, "readingPods": 0},
+    {"id": "no-memory", "scheduledPods": 1, "readingPods": 1, "reading": {"unit": "physical_gpu", "provenance": "uid_verified", "devices": 1, "computeDevices": 1, "memoryDevices": 0, "computeMeanPercent": 7}}
+  ]
+  },
+  "devices": [
+    {"name": "whole GPUs", "row": {"nodeName": "whole", "family": "gpu", "vendor": "NVIDIA", "unit": "gpu"}, "compute": 41.67, "memory": 21474836480},
+    {"name": "a measured zero is a number", "row": {"nodeName": "zero", "family": "gpu", "vendor": "NVIDIA", "unit": "gpu"}, "compute": 0, "memory": 0},
+    {"name": "no compute reading", "row": {"nodeName": "no-compute", "family": "gpu", "vendor": "NVIDIA", "unit": "gpu"}, "compute": null, "memory": 5368709120},
+    {"name": "memory used without a total is not shown", "row": {"nodeName": "no-total", "family": "gpu", "vendor": "NVIDIA", "unit": "gpu"}, "compute": 12, "memory": null},
+    {"name": "node without readings", "row": {"nodeName": "elsewhere", "family": "gpu", "vendor": "NVIDIA", "unit": "gpu"}, "compute": null, "memory": null},
+    {"name": "time-sliced share", "row": {"nodeName": "whole", "family": "gpu", "vendor": "NVIDIA", "unit": "share"}, "compute": 41.67, "memory": 21474836480},
+    {"name": "vGPU", "row": {"nodeName": "whole", "family": "gpu", "vendor": "NVIDIA", "unit": "vgpu"}, "compute": 41.67, "memory": 21474836480},
+    {"name": "DRA device", "row": {"nodeName": "whole", "family": "gpu", "vendor": "NVIDIA", "unit": "dra_device"}, "compute": 41.67, "memory": 21474836480},
+    {"name": "unknown unit", "row": {"nodeName": "whole", "family": "gpu", "vendor": "NVIDIA", "unit": "unknown"}, "compute": null, "memory": null},
+    {"name": "another vendor on a measured node", "row": {"nodeName": "whole", "family": "gpu", "vendor": "AMD", "unit": "gpu"}, "compute": null, "memory": null},
+    {"name": "another accelerator", "row": {"nodeName": "whole", "family": "other_accelerator", "vendor": "NVIDIA", "unit": "neuron_core"}, "compute": null, "memory": null},
+    {"name": "pool without a node", "row": {"nodeName": "", "family": "gpu", "vendor": "NVIDIA", "unit": "dra_device"}, "compute": null, "memory": null},
+    {"name": "MIG profile", "row": {"nodeName": "mig", "family": "gpu", "vendor": "NVIDIA", "unit": "mig_slice", "migProfile": "1g.5gb"}, "compute": 35, "memory": null},
+    {"name": "MIG profile scheduled as shares", "row": {"nodeName": "mig", "family": "gpu", "vendor": "NVIDIA", "unit": "share", "migProfile": "3g.20gb"}, "compute": 90, "memory": null},
+    {"name": "MIG profile named 1 GB apart", "row": {"nodeName": "mig", "family": "gpu", "vendor": "NVIDIA", "unit": "mig_slice", "migProfile": "3g.21gb"}, "compute": 90, "memory": null},
+    {"name": "MIG profile named with spaces and capitals", "row": {"nodeName": "mig-names", "family": "gpu", "vendor": "NVIDIA", "unit": "mig_slice", "migProfile": " 7G.80GB "}, "compute": 25, "memory": 7516192768},
+    {"name": "MIG profile without a reading", "row": {"nodeName": "mig", "family": "gpu", "vendor": "NVIDIA", "unit": "mig_slice", "migProfile": "2g.10gb"}, "compute": null, "memory": null},
+    {"name": "MIG row without a profile on a two-profile node", "row": {"nodeName": "mig", "family": "gpu", "vendor": "NVIDIA", "unit": "mig_slice"}, "compute": null, "memory": null},
+    {"name": "MIG row without a profile on a one-profile node", "row": {"nodeName": "mig-one", "family": "gpu", "vendor": "NVIDIA", "unit": "mig_slice"}, "compute": 15, "memory": 2147483648},
+    {"name": "two profiles 1 GB from the row", "row": {"nodeName": "mig-ambiguous", "family": "gpu", "vendor": "NVIDIA", "unit": "mig_slice", "migProfile": "1g.10gb"}, "compute": null, "memory": null},
+    {"name": "memory per slice and compute per instance", "row": {"nodeName": "mig-split", "family": "gpu", "vendor": "NVIDIA", "unit": "mig_slice", "migProfile": "1g.10gb"}, "compute": 60, "memory": 3221225472},
+    {"name": "nodes withheld", "row": {"nodeName": "whole", "family": "gpu", "vendor": "NVIDIA", "unit": "gpu"}, "telemetry": {"nodesWithheld": true}, "compute": null, "memory": null},
+    {"name": "no DCGM", "row": {"nodeName": "whole", "family": "gpu", "vendor": "NVIDIA", "unit": "gpu"}, "telemetry": {"status": "no_dcgm_series"}, "compute": null, "memory": null}
+  ],
+  "workloads": [
+    {"name": "own reading", "row": {"id": "busy", "requests": [{"id": "a", "resourceKey": "nvidia.com/gpu"}], "nodeCount": 1, "uid": "u1"}, "compute": 90, "memory": 5368709120},
+    {"name": "row without a UID", "row": {"id": "busy", "requests": [{"id": "a", "resourceKey": "nvidia.com/gpu"}], "nodeCount": 1}, "compute": 90, "memory": 5368709120},
+    {"name": "a measured zero is a number", "row": {"id": "zero", "requests": [{"id": "a", "resourceKey": "nvidia.com/gpu"}], "nodeCount": 1}, "compute": 0, "memory": 75161927680},
+    {"name": "only the Pods on their own GPUs", "row": {"id": "mixed", "requests": [{"id": "a", "resourceKey": "nvidia.com/gpu"}], "nodeCount": 1}, "compute": 30, "memory": 1073741824},
+    {"name": "shared GPU has no number of its own", "row": {"id": "shared", "requests": [{"id": "a", "resourceKey": "nvidia.com/gpu"}], "nodeCount": 1}, "compute": null, "memory": null},
+    {"name": "no reading", "row": {"id": "silent", "requests": [{"id": "a", "resourceKey": "nvidia.com/gpu"}], "nodeCount": 1}, "compute": null, "memory": null},
+    {"name": "no entry", "row": {"id": "new", "requests": [{"id": "a", "resourceKey": "nvidia.com/gpu"}], "nodeCount": 1}, "compute": null, "memory": null},
+    {"name": "no memory reading", "row": {"id": "no-memory", "requests": [{"id": "a", "resourceKey": "nvidia.com/gpu"}], "nodeCount": 1}, "compute": 7, "memory": null},
+    {"name": "same-name replacement", "row": {"id": "busy", "requests": [{"id": "a", "resourceKey": "nvidia.com/gpu"}], "nodeCount": 1, "uid": "u2"}, "compute": null, "memory": null},
+    {"name": "not scheduled", "row": {"id": "busy", "requests": [{"id": "a", "resourceKey": "nvidia.com/gpu"}], "nodeCount": 0}, "compute": null, "memory": null},
+    {"name": "another vendor", "row": {"id": "busy", "requests": [{"id": "a", "resourceKey": "amd.com/gpu"}], "nodeCount": 1}, "compute": null, "memory": null},
+    {"name": "NVIDIA among other vendors", "row": {"id": "busy", "requests": [{"id": "a", "resourceKey": "amd.com/gpu"}, {"id": "b", "resourceKey": "nvidia.com/mig-1g.5gb"}], "nodeCount": 1}, "compute": 90, "memory": 5368709120},
+    {"name": "DRA driver", "row": {"id": "busy", "requests": [{"id": "a", "resourceKey": "dra:gpu.nvidia.com"}], "nodeCount": 1}, "compute": 90, "memory": 5368709120},
+    {"name": "look-alike domain", "row": {"id": "busy", "requests": [{"id": "a", "resourceKey": "notnvidia.com/gpu"}], "nodeCount": 1}, "compute": null, "memory": null},
+    {"name": "fractional request only", "row": {"id": "busy", "requests": [], "nodeCount": 1}, "compute": 90, "memory": 5368709120},
+    {"name": "query failed", "row": {"id": "busy", "requests": [{"id": "a", "resourceKey": "nvidia.com/gpu"}], "nodeCount": 1}, "telemetry": {"status": "query_failed"}, "compute": null, "memory": null}
+  ]
+}

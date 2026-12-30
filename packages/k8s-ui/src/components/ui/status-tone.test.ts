@@ -21,6 +21,10 @@ describe('mapHealthToTone', () => {
     expect(mapHealthToTone('medium')).toBe('degraded')
   })
 
+  it('maps suspended → neutral: paused on purpose, not a warning', () => {
+    expect(mapHealthToTone('Suspended')).toBe('neutral')
+  })
+
   it('maps high/alert → alert (the orange tier)', () => {
     expect(mapHealthToTone('high')).toBe('alert')
     expect(mapHealthToTone('alert')).toBe('alert')

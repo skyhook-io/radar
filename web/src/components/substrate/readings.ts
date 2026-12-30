@@ -822,7 +822,7 @@ export function poolReadFailure(error: unknown, namespace: string): string {
     const { detail, nextStep } = tierReading({ state: 'failed', code, reason: message })
     return [detail, nextStep].filter(Boolean).join(' ')
   }
-  return `Radar couldn’t read the pool from Substrate’s API${message ? `: ${message}` : ''}.`
+  return `Radar couldn’t read the pool from Substrate’s API${message ? `: ${message.replace(/\.+$/, '')}` : ''}.`
 }
 
 /** A worker's memory-limit kill of the actor's sandbox, in words: "the worker killed its sandbox over its memory limit of 2Gi (it used 2Gi)". */

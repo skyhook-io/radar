@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { SecretRevealProvider } from '../../shared/SecretReveal'
 import { SecretRenderer } from './SecretRenderer'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -52,6 +53,86 @@ describe('SecretRenderer value copy', () => {
   afterEach(() => {
     if (previous) Object.defineProperty(navigator, 'clipboard', previous)
     else Reflect.deleteProperty(navigator, 'clipboard')
+  })
+
+  it('initiates a clipboard write during the click and resolves it after authorization', async () => {
+    let finish!: () => void
+    const reveal = vi.fn(() => new Promise<Record<string, string>>(resolve => {
+      finish = () => resolve({ password: btoa('current') })
+    }))
+    const row = { ...secret, metadata: { ...secret.metadata, uid: 'id' }, data: { password: null } }
+    class Item {
+      constructor(readonly data: Record<string, Promise<Blob>>) {}
+    }
+    const write = vi.fn(async ([item]: Item[]) => { await item.data['text/plain'] })
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } })
+    vi.stubGlobal('ClipboardItem', Item)
+    try {
+      await act(async () => root.render(
+        <SecretRevealProvider value={reveal}><SecretRenderer data={row} /></SecretRevealProvider>
+      ))
+      act(() => button('Copy value').click())
+      expect(write).toHaveBeenCalledOnce()
+      await act(async () => finish())
+      expect((await write.mock.calls[0][0][0].data['text/plain']).size).toBe('current'.length)
+      expect(element.querySelector('pre')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    }
+  })
+
+  it('retrieves one key per action, drops hidden values and ignores a late copy after rotation', async () => {
+    const reveal = vi.fn().mockResolvedValue({ password: btoa('current') })
+    const row = { ...secret, metadata: { ...secret.metadata, uid: 'id' }, data: { password: null, other: null } }
+    const show = (data: typeof row) => act(async () => root.render(
+      <SecretRevealProvider value={reveal}><SecretRenderer data={data} /></SecretRevealProvider>
+    ))
+    await show(row)
+    expect(reveal).not.toHaveBeenCalled()
+    await act(async () => button('Copy value').click())
+    expect(reveal).toHaveBeenCalledWith(row.metadata, { key: 'password' }, expect.any(AbortSignal))
+    expect(writeText).toHaveBeenCalledWith('current')
+    expect(element.querySelector('pre')).toBeNull()
+    await act(async () => button('Reveal').click())
+    expect(element.querySelector('pre')?.textContent).toBe('current')
+    await act(async () => element.querySelector<HTMLButtonElement>('[aria-label="Copied value for password"]')!.click())
+    expect(reveal).toHaveBeenCalledTimes(2)
+    await act(async () => button('Hide').click())
+    expect(element.querySelector('pre')).toBeNull()
+    expect(row.data.password).toBeNull()
+    let finish!: () => void
+    reveal.mockImplementation(() => new Promise(resolve => { finish = () => resolve({ password: btoa('late') }) }))
+    await act(async () => element.querySelector<HTMLButtonElement>('[aria-label="Copy value for other"]')!.click())
+    await show({ ...row, metadata: { ...row.metadata, resourceVersion: '8' } })
+    await act(async () => finish())
+    expect(writeText).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps values hidden on a rate limit and retains other keys when editing', async () => {
+    const reveal = vi.fn().mockRejectedValueOnce({ status: 429, message: 'failed' })
+      .mockResolvedValueOnce({ password: btoa('old') })
+      .mockResolvedValueOnce({ password: btoa('old'), other: btoa('untouched') })
+    const row = { ...secret, metadata: { ...secret.metadata, uid: 'id' }, data: { password: null, other: null } }
+    const save = vi.fn().mockResolvedValue(undefined)
+    await act(async () => root.render(<SecretRevealProvider value={reveal}>
+      <SecretRenderer data={row} resourceData={row} onSaveSecretValue={save} />
+    </SecretRevealProvider>))
+    await act(async () => button('Reveal').click())
+    expect(element.textContent).toContain('Too many requests')
+    expect(element.querySelector('pre')).toBeNull()
+    await act(async () => button('Reveal').click())
+    await act(async () => button('Load all to edit').click())
+    expect(reveal).toHaveBeenLastCalledWith(row.metadata, { all: true }, expect.any(AbortSignal))
+    const textarea = element.querySelector('textarea')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, 'changed')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => button('Save').click())
+    await act(async () => button('Update').click())
+    expect(save.mock.calls[0][0]).toContain(btoa('untouched'))
+    expect(save.mock.calls[0][0]).toContain(btoa('changed'))
   })
 
   it('keeps a pending copy confirmation with the revision that was copied', async () => {
@@ -191,5 +272,19 @@ describe('Secret certificate bundles', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('SecretRenderer withheld values', () => {
+  it('lists the keys with the reason and offers no value actions', async () => {
+    const withheld = { ...secret, data: { password: null } }
+    const reason = 'Not enabled for Radar on this cluster: needs secrets in shop.'
+    await act(async () => root.render(
+      <SecretRenderer data={withheld} resourceData={withheld} onSaveSecretValue={vi.fn()} valuesWithheld={{ error_code: 'radar_ceiling', error: reason }} />
+    ))
+    expect(element.textContent).toContain(reason)
+    expect(element.textContent).toContain('password')
+    expect([...element.querySelectorAll('button')].map(b => b.textContent?.trim() || b.title)).not.toEqual(expect.arrayContaining(['Reveal']))
+    expect(element.querySelector('[title="Copy value"], [title="Edit value"], pre')).toBeNull()
   })
 })

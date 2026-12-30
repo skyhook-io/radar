@@ -8,7 +8,7 @@ import { openCloudFunnel } from './cloudHints'
 // always follows the local options. Callers gate on useCloudHintsEnabled.
 export function AgentSetupCloudRow() {
   return (
-    <div className="mt-2.5 rounded-lg border border-theme-border bg-theme-base p-3">
+    <div className="mt-2.5 rounded-lg border border-theme-border bg-theme-well p-3">
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="text-sm font-medium text-theme-text-primary">Radar Cloud</span>
         <button

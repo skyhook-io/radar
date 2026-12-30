@@ -74,7 +74,7 @@ func newInMemoryK8sServer(t *testing.T, handler http.Handler) *rest.Config {
 		}
 	}()
 	t.Cleanup(func() { _ = srv.Close(); _ = ln.Close() })
-	return &rest.Config{Host: "http://apiserver.in-memory", Dial: ln.DialContext}
+	return &rest.Config{QPS: -1, Host: "http://apiserver.in-memory", Dial: ln.DialContext}
 }
 
 func mountedActionsDiscovery() *fakediscovery.FakeDiscovery {

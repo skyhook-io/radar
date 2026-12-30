@@ -265,6 +265,7 @@ type appWorkload struct {
 	Reason        string                          `json:"reason,omitempty"` // last-terminated reason of the worst pod (CrashLoopBackOff/OOMKilled/…)
 	Rollout       *health.WorkloadRolloutActivity `json:"rollout,omitempty"`
 	Batch         *appBatchSummary                `json:"batch,omitempty"`
+	Accelerators  []appAcceleratorRequest         `json:"accelerators,omitempty"`
 	// LatestRevisionAt is when the newest retained ReplicaSet or ControllerRevision
 	// was created. A rollback reuses an old revision, so it doesn't move this.
 	LatestRevisionAt  string `json:"latestRevisionAt,omitempty"`
@@ -680,10 +681,16 @@ func listApplicationsForRequest(ctx context.Context, namespaces []string, canLis
 		}
 		if read.cacheable() {
 			applicationsCacheMu.Lock()
+			now := time.Now()
+			for k, e := range applicationsCache {
+				if now.Sub(e.at) >= applicationsCacheTTL {
+					delete(applicationsCache, k)
+				}
+			}
 			if len(applicationsCache) >= applicationsCacheMaxEntries {
 				evictOldestApplicationsCacheEntry()
 			}
-			applicationsCache[cacheKey] = applicationsCacheEntry{at: time.Now(), rows: rows, claims: claims}
+			applicationsCache[cacheKey] = applicationsCacheEntry{at: now, rows: rows, claims: claims}
 			applicationsCacheMu.Unlock()
 		}
 		return &applicationsResponse{Applications: rows, ArgoClaims: claims}, nil
@@ -821,7 +828,9 @@ func collectAppWorkloads(ctx context.Context, cache *k8s.ResourceCache, namespac
 		jobSetByName[root.GetNamespace()+"/"+root.GetName()] = root
 	}
 
+	podsSynced := informerReadyBeforeList(cache, "pods")
 	podsByNS := indexPodsByNamespace(cache, namespaces)
+	ownedActivePods := indexAppOwnedActivePods(cache, namespaces, podsSynced, podsByNS, jobSetByName)
 	eventsByObj := indexWarningEventsByObject(cache, namespaces, g.resolveEventGroup)
 	cronJobBatches := cronJobBatchSummaries(cache, namespaces)
 	scaledJobBatches := scaledJobBatchSummaries(cache, namespaces)
@@ -877,6 +886,7 @@ func collectAppWorkloads(ctx context.Context, cache *k8s.ResourceCache, namespac
 				Reason:            reason,
 				Rollout:           rollout,
 				Batch:             batch,
+				Accelerators:      buildWorkloadAcceleratorRequests(obj, cache, group, kind, ns, name, ownedActivePods),
 				LatestRevisionAt:  latestRevisionAt,
 				CreationTimestamp: workloadCreatedAt(obj),
 				envLabel:          envLabelOf(lbls),
@@ -1203,29 +1213,14 @@ func applicationRevisionTargets(ctx context.Context, cache *k8s.ResourceCache, n
 }
 
 func attributeApplicationRolloutFailure(activity *health.WorkloadRolloutActivity, pods []*corev1.Pod, target workloadRevisionTarget) *health.WorkloadRolloutActivity {
-	if activity == nil || (!activity.Active && activity.Phase != health.RolloutStalled) || activity.Phase == health.RolloutApplying || target.label == "" || target.value == "" {
+	if activity == nil {
+		return nil
+	}
+	result := health.UpdatedRevisionFailure(*activity, pods, target.label, target.value, true, time.Now())
+	if result == *activity {
 		return activity
 	}
-	now := time.Now()
-	var failed *corev1.Pod
-	for _, pod := range pods {
-		if pod.Labels[target.label] != target.value || health.Pod(pod, now).Level != health.LevelUnhealthy {
-			continue
-		}
-		if failed == nil || pod.Name < failed.Name {
-			failed = pod
-		}
-	}
-	if failed == nil {
-		return activity
-	}
-	copy := *activity
-	copy.Phase = health.RolloutStalled
-	copy.Active = false
-	copy.Manual = false
-	copy.Label = "New revision cannot start"
-	copy.Detail = fmt.Sprintf("%s · Pod %s", health.PodProblemReason(failed, now), failed.Name)
-	return &copy
+	return &result
 }
 
 func appDesiredReplicas(replicas *int32) int {
@@ -1409,6 +1404,8 @@ func addScaledJobWorkloads(ctx context.Context, cache *k8s.ResourceCache, namesp
 		if batch == nil {
 			batch = &appBatchSummary{}
 		}
+		pause := health.KEDAPauseOf(sj)
+		batch.Suspended = pause.Full && pause.Reported
 		add(sj, "ScaledJob", sj.GetNamespace(), sj.GetName(), sj.GetLabels(), sj.GetAnnotations(),
 			scaledJobPrimaryImage(sj), batchHealth(batch, scaledJobHealth(sj)), 0, 0, nil, nil, batch)
 	}
@@ -1719,8 +1716,11 @@ func scaledJobPrimaryImage(sj *unstructured.Unstructured) string {
 }
 
 func scaledJobHealth(sj *unstructured.Unstructured) packages.Health {
+	if v, ok := health.KEDAScalerVerdict(sj); ok {
+		return levelToPackagesHealth(v.Level)
+	}
 	conditions, _, _ := unstructured.NestedSlice(sj.Object, "status", "conditions")
-	var activeCond, readyCond, pausedCond map[string]any
+	var activeCond, readyCond map[string]any
 	for _, raw := range conditions {
 		condition, ok := raw.(map[string]any)
 		if !ok {
@@ -1729,14 +1729,9 @@ func scaledJobHealth(sj *unstructured.Unstructured) packages.Health {
 		switch condition["type"] {
 		case "Active":
 			activeCond = condition
-		case "Paused":
-			pausedCond = condition
 		case "Ready":
 			readyCond = condition
 		}
-	}
-	if pausedCond != nil && pausedCond["status"] == "True" {
-		return packages.HealthNeutral
 	}
 	if readyCond != nil {
 		switch readyCond["status"] {
@@ -2620,21 +2615,14 @@ func indexPodsByNamespace(cache *k8s.ResourceCache, namespaces []string) map[str
 // instead of re-scanning the whole namespace event stream.
 func indexWarningEventsByObject(cache *k8s.ResourceCache, namespaces []string, resolve func(kind, ns, name string) (string, bool)) map[string]map[string][]*corev1.Event {
 	out := map[string]map[string][]*corev1.Event{}
-	lister := cache.Events()
-	if lister == nil {
+	if cache.Events() == nil {
 		return out
 	}
 	add := func(ns string) {
-		var evs []*corev1.Event
-		if ns == "" {
-			evs, _ = lister.List(labels.Everything())
-		} else {
-			evs, _ = lister.Events(ns).List(labels.Everything())
-		}
+		evs, _ := cache.FilterEvents(ns, func(ev k8score.EventView) bool {
+			return ev.Type() == "Warning"
+		})
 		for _, e := range evs {
-			if e.Type != "Warning" {
-				continue
-			}
 			m := out[e.Namespace]
 			if m == nil {
 				m = map[string][]*corev1.Event{}
@@ -2863,7 +2851,7 @@ func namespaceFromKey(key string) string {
 
 // filterApplicationsForUser projects the shared rows for the caller.
 func (s *Server) filterApplicationsForUser(r *http.Request, shared *applicationsResponse) *applicationsResponse {
-	return s.filterApplicationSources(r, s.filterApplicationAuthenticationRefs(r, shared))
+	return s.filterApplicationAccelerators(r, s.filterApplicationSources(r, s.filterApplicationAuthenticationRefs(r, shared)))
 }
 
 // Applications rows are shared across callers, so authentication references are authorized on a copy after the cache.

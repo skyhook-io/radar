@@ -1,8 +1,13 @@
 package mcp
 
-import "github.com/google/jsonschema-go/jsonschema"
+import (
+	"sync"
 
-func costInputSchema() *jsonschema.Schema {
+	"github.com/google/jsonschema-go/jsonschema"
+)
+
+// Shared across servers via SchemaCache; never mutate the returned schema.
+var costInputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	schema, err := jsonschema.For[getCostInput](nil)
 	if err != nil {
 		panic(err)
@@ -18,9 +23,10 @@ func costInputSchema() *jsonschema.Schema {
 	// The SDK inserts schema defaults before calling the handler. Defaults on
 	// view-specific fields would make an omitted field look explicitly supplied.
 	return schema
-}
+})
 
-func rightsizingInputSchema() *jsonschema.Schema {
+// Shared across servers via SchemaCache; never mutate the returned schema.
+var rightsizingInputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	schema, err := jsonschema.For[getRightsizingInput](nil)
 	if err != nil {
 		panic(err)
@@ -38,4 +44,4 @@ func rightsizingInputSchema() *jsonschema.Schema {
 	schema.Properties["limit"].Minimum = &minLimit
 	schema.Properties["limit"].Maximum = &maxLimit
 	return schema
-}
+})

@@ -137,6 +137,11 @@ export function cnpgPortForwardCommand(ep: CNPGConnectEndpoint, namespace: strin
   return `kubectl${kubeconfigContext ? ` --context ${shellWord(kubeconfigContext)}` : ''} -n ${shellWord(namespace)} port-forward ${shellWord(`service/${ep.name}`)} ${localPort}:${ep.port}`
 }
 
+/** Prints the application password from its Secret; run by the user, never by Radar. */
+export function cnpgPasswordCommand(secretName: string, namespace: string, kubeconfigContext?: string): string {
+  return `kubectl${kubeconfigContext ? ` --context ${shellWord(kubeconfigContext)}` : ''} -n ${shellWord(namespace)} get secret ${shellWord(secretName)} -o jsonpath='{.data.password}' | base64 -d`
+}
+
 export function cnpgEndpointAvailability(ep: CNPGConnectEndpoint, ha?: CNPGClusterHA, unreadReason?: string): { text: string; source?: string } {
   if (ep.role === 'rw' && ha?.rwEndpoints.state === 'ok') {
     return { text: ha.rwEndpoints.pods.length > 0 ? 'Ready endpoints' : 'Unavailable: no ready endpoint', source: 'Service EndpointSlices' }

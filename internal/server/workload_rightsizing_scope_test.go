@@ -128,6 +128,15 @@ func TestSizingTemplateAndCurrentReplicaGuards(t *testing.T) {
 		{"old pod", func(_ *appsv1.StatefulSet, p *corev1.Pod) { p.Labels[appsv1.ControllerRevisionHashLabelKey] = "old" }},
 		{"registry rewrite", func(_ *appsv1.StatefulSet, p *corev1.Pod) { p.Spec.Containers[0].Image = "api:v1" }},
 		{"missing container", func(_ *appsv1.StatefulSet, p *corev1.Pod) { p.Spec.Containers = nil }},
+		{"infeasible resize", func(_ *appsv1.StatefulSet, p *corev1.Pod) {
+			p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible})
+		}},
+		{"error resize", func(_ *appsv1.StatefulSet, p *corev1.Pod) {
+			p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodResizeInProgress, Status: corev1.ConditionTrue, Reason: corev1.PodReasonError})
+		}},
+		{"deferred resize", func(_ *appsv1.StatefulSet, p *corev1.Pod) {
+			p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonDeferred})
+		}},
 		{"not ready", func(_ *appsv1.StatefulSet, p *corev1.Pod) { p.Status.Conditions = nil }},
 		{"different group", func(_ *appsv1.StatefulSet, p *corev1.Pod) { p.OwnerReferences[0].APIVersion = "test.example/v1" }},
 		{"different UID", func(_ *appsv1.StatefulSet, p *corev1.Pod) { p.OwnerReferences[0].UID = "recreated" }},
@@ -176,6 +185,18 @@ func TestSizingTemplateAndCurrentReplicaGuards(t *testing.T) {
 			} else if tc.name == "missing container" {
 				if !errors.Is(err, errSizingAdmission) {
 					t.Fatalf("missing admission error: %v", err)
+				}
+			} else if tc.name == "infeasible resize" {
+				if !errors.Is(err, errSizingResizeInfeasible) || errSizingResizeInfeasible.code != "pod_resources_changed" {
+					t.Fatalf("want Hub-safe infeasible resize conflict, got %v", err)
+				}
+			} else if tc.name == "error resize" {
+				if !errors.Is(err, errSizingResizeError) || errSizingResizeError.code != "pod_resources_changed" {
+					t.Fatalf("want Hub-safe error resize conflict, got %v", err)
+				}
+			} else if tc.name == "deferred resize" {
+				if !errors.Is(err, errSizingResizePending) || errSizingResizePending.code != "pod_resources_changed" {
+					t.Fatalf("want Hub-safe pending resize conflict, got %v", err)
 				}
 			} else if !errors.Is(err, errSizingRollout) {
 				t.Fatalf("want rollout conflict, got %v", err)

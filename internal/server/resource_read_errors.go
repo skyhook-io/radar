@@ -31,6 +31,8 @@ var readStatus = map[readreason.Code]int{
 	readreason.RadarForbidden:             http.StatusServiceUnavailable,
 	readreason.RadarCredentialsRejected:   http.StatusServiceUnavailable,
 	readreason.RadarNamespaceNotCollected: http.StatusConflict,
+	readreason.RadarCeiling:               http.StatusForbidden,
+	readreason.RadarNamespaceProtected:    http.StatusForbidden,
 	readreason.KindSyncPending:            http.StatusServiceUnavailable,
 	readreason.KindSyncTimedOut:           http.StatusServiceUnavailable,
 	readreason.RadarKindNotCollected:      http.StatusServiceUnavailable,
@@ -43,6 +45,7 @@ var readStatus = map[readreason.Code]int{
 	readreason.ObjectNotFound:             http.StatusNotFound,
 	readreason.LegacyGroupOnly:            http.StatusConflict,
 	readreason.ListTooLarge:               http.StatusBadRequest,
+	readreason.ResponseTruncated:          http.StatusBadRequest,
 	readreason.FilterEvalFailed:           http.StatusBadRequest,
 	readreason.FindingsScanIncomplete:     http.StatusBadRequest,
 	readreason.ClusterConnecting:          http.StatusServiceUnavailable,
@@ -65,6 +68,8 @@ type resourceReadFailure struct {
 	message      string
 	gaps         []resourceapi.Gap
 	count, limit int
+	// ceiling is what to grant, for a read Radar's ceiling refused.
+	ceiling *k8s.CeilingNeed
 }
 
 func (e *resourceReadFailure) Error() string { return e.message }
@@ -91,6 +96,9 @@ var errReadHandlesChanged = errors.New("Radar's cluster connection changed durin
 var credentialBearingKinds = map[string]bool{
 	"vmagents": true, "vmclusters": true, "vmsingles": true, "bgppeers": true,
 	"remotemcpservers": true, "modelconfigs": true, "harnesses": true, "sandboxtemplates": true,
+	"fakes": true, "generatorstates": true, "clustergenerators": true, "webhooks": true,
+	"outputs": true, "clusteroutputs": true, "syslogngoutputs": true, "syslogngclusteroutputs": true,
+	"clickhouseinstallations": true, "clickhouseinstallationtemplates": true, "clickhouseoperatorconfigurations": true,
 }
 
 func collectionFailure(resource string, err error) *resourceReadFailure {
@@ -111,7 +119,7 @@ func collectionFailure(resource string, err error) *resourceReadFailure {
 	case code == readreason.RadarForbidden && k8s.ManualSecretAccess && credentialBearingKinds[resource]:
 		return readFailuref(code, "Radar doesn't read %s here: they can hold credentials, so with rbac.secretAccess: manual the chart doesn't grant them. A cluster admin can grant them to Radar's ServiceAccount", resource)
 	case code == readreason.RadarForbidden:
-		return readFailuref(code, "Radar's collector cannot read %s in the requested scope", resource)
+		return readFailuref(code, "Kubernetes doesn't let Radar read %s here. If Radar was installed with its Helm chart, a newer chart or the chart's rbac settings may allow it", resource)
 	case code == readreason.KindUnknown:
 		return readFailuref(code, "%s", err.Error())
 	case code == readreason.KindSyncPending:
@@ -130,9 +138,10 @@ func (s *Server) writeReadFailure(w http.ResponseWriter, resource string, err er
 	w.WriteHeader(readStatusFor(failure.code))
 	s.writeJSON(w, struct {
 		resourceapi.ReadError
-		Count int `json:"count,omitempty"`
-		Limit int `json:"limit,omitempty"`
-	}{ReadError: body, Count: failure.count, Limit: failure.limit})
+		Count   int              `json:"count,omitempty"`
+		Limit   int              `json:"limit,omitempty"`
+		Ceiling *k8s.CeilingNeed `json:"ceiling,omitempty"`
+	}{ReadError: body, Count: failure.count, Limit: failure.limit, Ceiling: failure.ceiling})
 }
 
 // readErrorBody is the {error, error_code, coverage?} body of a failed read,
@@ -234,7 +243,7 @@ func dynamicPlanFailure(resource string, code readreason.Code) *resourceReadFail
 	case readreason.RadarCredentialsRejected:
 		return readFailuref(code, "Kubernetes rejected Radar's own credentials when it checked access to %s", resource)
 	case readreason.RadarForbidden:
-		return readFailuref(code, "Radar's collector cannot read %s in the requested scope", resource)
+		return readFailuref(code, "Kubernetes doesn't let Radar read %s here. If Radar was installed with its Helm chart, a newer chart or the chart's rbac settings may allow it", resource)
 	case readreason.RadarNamespaceNotCollected:
 		return readFailuref(code, "Radar's collector does not cover the requested scope for %s", resource)
 	case readreason.KindNotWatchable:

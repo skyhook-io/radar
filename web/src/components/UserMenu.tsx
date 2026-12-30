@@ -104,7 +104,7 @@ export function UserMenu({ variant = 'topbar', pinned = true }: UserMenuProps = 
 
       {isOpen && (
         <div className={clsx(
-          'absolute w-56 bg-theme-surface border border-theme-border rounded-lg shadow-lg z-50 py-1',
+          'absolute w-56 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50 py-1',
           // Rail: open UP (it sits at the viewport bottom) and align to the rail's
           // left edge so a 56px slim column doesn't clip it (it extends right).
           isRail ? 'bottom-full left-2 mb-1.5' : 'right-0 top-full mt-1.5',

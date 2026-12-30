@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -261,5 +262,38 @@ func TestWriteReleaseReadError(t *testing.T) {
 		if rec.Code != tc.want {
 			t.Errorf("%q: status = %d, want %d", tc.err, rec.Code, tc.want)
 		}
+	}
+}
+
+// A release in a blocked namespace is refused by Radar, not by the caller's
+// permissions, so the error gives Radar's reason alone.
+func TestReleaseErrorsInRadarsNamespaceGiveRadarsReason(t *testing.T) {
+	defer k8s.SetTestProtectedNamespace("https://10.96.0.1:443", "radar")()
+	reason, refused := k8s.BlockedRefusal(&auth.User{Username: "alice"}, "radar", "list", "", "secrets", "", "")
+	if !refused {
+		t.Fatal("listing Secrets in Radar's namespace is not refused")
+	}
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New(reason))
+	forbidden.ErrStatus.Message = reason
+	for name, tc := range map[string]struct {
+		write    func(http.ResponseWriter, error)
+		err      error
+		wantCode string
+	}{
+		"detail":          {writeGetReleaseError, fmt.Errorf("query: failed to query with labels: %w", forbidden), ""},
+		"detail, wrapped": {writeGetReleaseError, errors.New("list: failed to list: " + reason), ""},
+		"values":          {writeReleaseReadError, fmt.Errorf("failed to get release: %w", forbidden), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			tc.write(rec, tc.err)
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != http.StatusForbidden || body["error"] != reason || body["error_code"] != tc.wantCode {
+				t.Fatalf("status %d, body %v; want 403 %q with code %q", rec.Code, body, reason, tc.wantCode)
+			}
+		})
 	}
 }

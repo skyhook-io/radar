@@ -31,7 +31,8 @@ tests:
           of: ClusterRoleBinding
 
   - it: refuses an empty list instead of reading it as cluster-wide
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       rbac.namespaces: []
     asserts:
@@ -182,7 +183,8 @@ tests:
           content: --max-scope-candidates=21
 
   - it: refuses Radar's own namespace with Radar Cloud
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       rbac.namespaces: [app, radar]
       cloud: {enabled: true, token: dummy, url: "wss://cloud.example", clusterName: test-cluster}
@@ -198,7 +200,8 @@ tests:
       - notFailedTemplate: {}
 
   - it: refuses node operations
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       rbac.namespaces: [app]
       cloud: {enabled: true, token: dummy, url: "wss://cloud.example", clusterName: test-cluster, defaultRbac: {nodeOps: true}}
@@ -207,16 +210,18 @@ tests:
           errorPattern: nodeOps cannot be used with rbac.namespaces
 
   - it: refuses extraArgs that would override the list
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       rbac.namespaces: [app]
       extraArgs: ["--namespace-scope"]
     asserts:
       - failedTemplate:
-          errorPattern: extraArgs --namespace-scope conflicts with rbac.namespaces
+          errorPattern: "extraArgs --namespace-scope conflicts with rbac.namespaces, which sets Radar's namespaces. Remove it: Radar refuses to start with it on beside rbac.namespaces"
 
   - it: refuses an image older than the flag
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       rbac.namespaces: [app]
       image.tag: 1.19.0

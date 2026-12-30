@@ -33,7 +33,7 @@ func logAPIServer(t *testing.T, status int, contentType, body string) *kubernete
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestPodLogsStream_NodeWatcherFailureBeforeOutput(t *testing.T) {
 		_, _ = io.WriteString(w, "failed to create fsnotify watcher: too many open files\n")
 	}))
 	t.Cleanup(api.Close)
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: api.URL})
+	client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: api.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestWorkloadLogsStream_NodeWatcherFailureRecovers(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	t.Cleanup(api.Close)
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: api.URL})
+	client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: api.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestPodLogsStream_WaitsForContainerToStart(t *testing.T) {
 		_, _ = w.Write([]byte("2026-10-14T10:00:00Z database system is ready\n"))
 	}))
 	t.Cleanup(srv.Close)
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}

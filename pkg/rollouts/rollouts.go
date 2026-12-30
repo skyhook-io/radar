@@ -59,7 +59,10 @@ var (
 	ErrWorkloadRefUnsupported = errors.New("unsupported workloadRef kind")
 	ErrNoSteps                = errors.New("rollout has no canary steps")
 	ErrAlreadyAtLastStep      = errors.New("rollout is already at its last step")
-	ErrResourceTerminating    = errors.New("rollout is pending deletion")
+	// ErrPauseChanged means a promote confirmed for one pause found the
+	// Rollout no longer waiting there; nothing was changed.
+	ErrPauseChanged        = errors.New("rollout no longer waits at the pause that was confirmed")
+	ErrResourceTerminating = errors.New("rollout is pending deletion")
 
 	// ErrControllerNotCaughtUp means the Argo Rollouts controller has not reconciled the
 	// change yet: a lagging dependency, not a bad request.

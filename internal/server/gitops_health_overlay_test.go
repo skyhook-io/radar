@@ -144,6 +144,30 @@ func TestOverlayArgoAPIHealth_AppliesVerdictsAndClearsRadarFill(t *testing.T) {
 	}
 }
 
+// A nested GitOps object's health read from its own CR stays when Argo has no
+// verdict for it; an API verdict still wins.
+func TestOverlayArgoAPIHealth_KeepsNestedObjectsOwnHealth(t *testing.T) {
+	tree := overlayTree(gitopstree.HealthModeAppTree, false)
+	for _, i := range []int{1, 2} {
+		tree.Nodes[i].Health, tree.Nodes[i].HealthSource, tree.Nodes[i].OwnStatus = "Suspended", gitopstree.HealthSourceController, true
+	}
+	app := overlayApp("Degraded")
+	app.SetUID("app-uid")
+	health := &argoapi.ApplicationHealth{UID: "app-uid", Resources: []argoapi.ResourceHealth{
+		{Group: "external-secrets.io", Kind: "ClusterSecretStore", Name: "platform", Health: "Degraded"},
+	}}
+	var calls int
+	if !overlayArgoAPIHealth(context.Background(), tree, app, apiHealthFetch(health, &calls)) {
+		t.Fatal("expected the API answer to be applied")
+	}
+	if n := tree.Nodes[1]; n.Health != "Degraded" || n.HealthSource != gitopstree.HealthSourceControllerAPI {
+		t.Errorf("API verdict must win, got %+v", n)
+	}
+	if n := tree.Nodes[2]; n.Health != "Suspended" || n.HealthSource != gitopstree.HealthSourceController {
+		t.Errorf("own health must stay without an API verdict, got %+v", n)
+	}
+}
+
 // TestOverlayArgoAPIHealth_HealthlessAnswerIsStillArgos: a tree in which
 // Argo has no check for anything is an answer — every node is cleared,
 // including a value the CR still carried from before, and no Radar read
@@ -234,6 +258,7 @@ func TestArgoAPIHealthFailure_SpeaksToTheUser(t *testing.T) {
 		tokenSet bool
 		want     string
 	}{
+		{fmt.Errorf("x: %w", argocd.ErrTokenRequiresURL), true, "an Argo CD token requires an explicit server URL — set the server URL in Settings → Argo CD, or remove the token"},
 		{fmt.Errorf("x: %w", argocd.ErrTokenInvalid), true, "the token isn't accepted for this application"},
 		{fmt.Errorf("x: %w", argoapi.ErrUnauthorized), false, "it requires a token"},
 		{fmt.Errorf("x: %w", argoapi.ErrNotFound), true, "it doesn't know this application"},
@@ -256,9 +281,12 @@ func TestArgoAPIHealth_SavedSettingsFailureNamesSettings(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"saved settings need review", &connections.SettingsError{Kind: config.IntegrationArgoCD, Err: errors.New("cluster connection changed")}, "this cluster's saved integration settings need review in Settings"},
-		{"launch configuration invalid", &connections.SettingsError{Kind: config.IntegrationArgoCD, Launch: true, Err: errors.New("Argo CD environment configuration requires a token")}, "its startup configuration for this launch is invalid; check Radar's logs"},
-		{"not configured", errors.New("cluster disconnected"), ""},
+		{"saved settings need review", &connections.SettingsError{Kind: config.IntegrationArgoCD, Err: errors.New("cluster connection changed")}, "Review this cluster's saved connection in Settings → Argo CD"},
+		{"saved token without URL", &connections.SettingsError{Kind: config.IntegrationArgoCD, Err: argocd.ErrTokenRequiresURL}, "An Argo CD token requires an explicit server URL. Set the URL in Settings → Argo CD or remove the token"},
+		{"launch configuration invalid", &connections.SettingsError{Kind: config.IntegrationArgoCD, Launch: true, Err: errors.New("Argo CD environment configuration requires a token")}, "Argo CD configuration for this launch is invalid. Check Radar's logs"},
+		{"launch token without URL", &connections.SettingsError{Kind: config.IntegrationArgoCD, Launch: true, Err: argocd.ErrTokenRequiresURL}, "An Argo CD token requires an explicit server URL. Set RADAR_ARGOCD_URL or Helm argocd.url, or remove the token"},
+		{"env token without URL", argocd.ErrTokenRequiresURL, "An Argo CD token requires an explicit server URL. Set RADAR_ARGOCD_URL or Helm argocd.url, or remove the token"},
+		{"startup configuration error", errors.New("cluster disconnected"), "Argo CD startup configuration is invalid. Ask the operator to check Radar's logs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			serverWithTestIntegrations(t, connectionruntime.Settings{ArgoError: tc.err})

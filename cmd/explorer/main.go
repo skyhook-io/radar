@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/customrelations"
 	"github.com/skyhook-io/radar/internal/diagnosecli"
+	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	mcppkg "github.com/skyhook-io/radar/internal/mcp"
 	"github.com/skyhook-io/radar/internal/memlimit"
@@ -31,12 +33,17 @@ import (
 	"github.com/skyhook-io/radar/internal/vulnerabilities"
 	"github.com/skyhook-io/radar/internal/vulnintel"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/prom"
 	"golang.org/x/net/http/httpguts"
 	authv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/metadata"
 	_ "k8s.io/client-go/plugin/pkg/client/auth" // Register all auth provider plugins (OIDC, GCP, Azure, etc.)
+	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 )
 
@@ -95,6 +102,7 @@ func main() {
 
 	// Parse flags (defaults come from config file, falling back to hardcoded values)
 	kubeconfig := flag.String("kubeconfig", fileCfg.Kubeconfig, "Path to primary kubeconfig file (default: ~/.kube/config)")
+	remoteCluster := flag.Bool("remote-cluster", false, "Radar Cloud only. Read the cluster in --kubeconfig from a pod that runs on another cluster. Radar then reaches that cluster only through its API server, never by Service address, and turns off the local terminal, port-forward listeners and context switching. Requires --kubeconfig with one file")
 	kubeconfigDir := flag.String("kubeconfig-dir", fileCfg.KubeconfigDirsFlag(), "Comma-separated directories containing additional kubeconfig files")
 	namespace := flag.String("namespace", fileCfg.Namespace, "Initial namespace filter (empty = all namespaces)")
 	namespaces := flag.String("namespaces", fileCfg.NamespacesFlag(), "Initial namespace filters as a comma-separated list (e.g. ns1,ns2,ns3). Use this when you can list resources in specific namespaces but cannot list namespaces cluster-wide.")
@@ -112,11 +120,12 @@ func main() {
 	debugEvents := flag.Bool("debug-events", false, "Enable verbose event debugging (logs all event drops)")
 	fakeInCluster := flag.Bool("fake-in-cluster", false, "Simulate in-cluster mode for testing (shows kubectl copy buttons instead of port-forward)")
 	disableHelmWrite := flag.Bool("disable-helm-write", false, "Disable Helm release writes, per-release source updates, values previews and manage_helm; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue")
+	showSecretsInLogs := flag.Bool("show-secrets-in-logs", fileCfg.ShowSecretsInLogs, "Show logs as they are in the log viewers and their downloads. By default Radar hides the passwords, keys and tokens it recognizes there. What AI agents read and reports made for sharing are redacted either way")
 	disableExec := flag.Bool("disable-exec", false, "Disable pod exec: terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP exec_pod")
 	disableSelfUpgrade := flag.Bool("disable-self-upgrade", false, "Disable upgrading Radar from Radar Cloud, even when Radar's ServiceAccount may patch its own Deployment. Upgrade with Helm instead")
 	disableLocalTerminal := flag.Bool("disable-local-terminal", false, "Disable the host local terminal")
 	secretAccess := flag.String("secret-access", string(k8s.SecretAccessAuto), "Whether Radar's own identities read Secrets: auto (whenever its RBAC allows), manual (whenever its RBAC allows; set by the chart, which then grants no Secret access, so Radar reads Secrets only in the namespaces a cluster admin granted) or none (no Secret collection: Secrets, TLS Secret certificates, image pull Secrets, background Helm checks and traffic TLS client certificates are not read; requests made as a signed-in person still use their own access)")
-	disableAutoPortForward := flag.Bool("disable-auto-port-forward", fileCfg.DisableAutoPortForward, "Never open port-forwards on Radar's own initiative (metrics, traffic, cost, Argo CD and Agent Substrate); port-forwards you start still work")
+	disableAutoPortForward := flag.Bool("disable-auto-port-forward", fileCfg.DisableAutoPortForward, "Never open port-forwards on Radar's own initiative (metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads); port-forwards you start still work")
 	podShellDefault := flag.String("pod-shell-default", "", "Override the default pod exec shell command (runs as 'sh -c <value>'; empty = built-in bash -il → ash → sh cascade)")
 	debugImage := flag.String("debug-image", fileCfg.DebugImage, "Image for ephemeral debug containers and node debug pods (empty = busybox:latest; point at a mirror for air-gapped/private-registry clusters)")
 	reachabilityImage := flag.String("reachability-image", fileCfg.ReachabilityImage, "Image for the in-cluster reachability probe Job (empty = RADAR_IMAGE env, then the version-matched published Radar image; point at a mirror for air-gapped clusters)")
@@ -165,11 +174,11 @@ func main() {
 	mcpOAuth := flag.Bool("mcp-oauth", false, "Enable OAuth for remote MCP clients (OIDC mode, single replica only)")
 	// Auth flags
 	authMode := flag.String("auth-mode", "none", "Authentication mode: none, proxy, or oidc")
-	authSecret := flag.String("auth-secret", "", "HMAC secret key for session cookies (auto-generated if empty)")
-	authCookieTTL := flag.Duration("auth-cookie-ttl", 4*time.Hour, "Session cookie TTL (sliding — extends on activity)")
+	authSecret := flag.String("auth-secret", "", "HMAC secret key for OIDC session cookies (auto-generated if empty)")
+	authCookieTTL := flag.Duration("auth-cookie-ttl", 4*time.Hour, "OIDC session cookie TTL (sliding — extends on activity)")
 	authUserHeader := flag.String("auth-user-header", "X-Forwarded-User", "Header for username (proxy mode)")
 	authGroupsHeader := flag.String("auth-groups-header", "X-Forwarded-Groups", "Header for groups (proxy mode)")
-	authProxyLogoutURL := flag.String("auth-proxy-logout-url", "", "URL the logout button redirects to in proxy mode, to tear down the upstream proxy session (e.g. oauth2-proxy's /oauth2/sign_out). The proxy must actually invalidate the session at this URL — Radar only clears its own cookie (Basic Auth has no logout). Empty = clear Radar's cookie only.")
+	authProxyLogoutURL := flag.String("auth-proxy-logout-url", "", "URL the logout button redirects to in proxy mode, to tear down the upstream proxy session (e.g. oauth2-proxy's /oauth2/sign_out). The proxy must invalidate the session at this URL. Without this flag or --auth-proxy-logout-cookies, the upstream session stays active.")
 	authProxyLogoutCookies := flag.String("auth-proxy-logout-cookies", "", "Comma-separated names of the auth proxy's session cookies, for example '_oauth2_proxy*' (* matches any characters). In proxy mode, logout deletes every matching cookie the browser sends, so the next request goes back through the proxy's sign-in. Use it when the proxy has no sign-out URL, or together with --auth-proxy-logout-url.")
 	authOIDCIssuer := flag.String("auth-oidc-issuer", "", "OIDC issuer URL")
 	authOIDCInternalIssuer := flag.String("auth-oidc-internal-issuer", "", "Internal OIDC issuer base URL used by Radar for discovery and derived server-side endpoints; tokens are still validated against --auth-oidc-issuer")
@@ -199,11 +208,15 @@ func main() {
 	cloudClusterName := flag.String("cluster-name", os.Getenv("RADAR_CLOUD_CLUSTER_NAME"), "Human-readable cluster name shown in Radar (required with --cloud-url). With an enrollment key it is the exact name, and Radar picks one when it is empty. Env: RADAR_CLOUD_CLUSTER_NAME")
 	cloudHubURL := flag.String("cloud-hub-url", os.Getenv("RADAR_CLOUD_HUB_URL"), "Radar Hub https:// address to join with an enrollment key. Replaces --cloud-url when --cloud-enrollment-key-file is set. Env: RADAR_CLOUD_HUB_URL")
 	cloudEnrollmentKeyFile := flag.String("cloud-enrollment-key-file", os.Getenv("RADAR_CLOUD_ENROLLMENT_KEY_FILE"), "File holding a Radar Hub enrollment key (rhe_...). Radar joins the Hub with it on every start. Ignored when --cloud-token is set. Env: RADAR_CLOUD_ENROLLMENT_KEY_FILE")
+	cloudEnrollmentServiceAccountTokenFile := flag.String("cloud-enrollment-service-account-token-file", os.Getenv("RADAR_CLOUD_ENROLLMENT_SERVICE_ACCOUNT_TOKEN_FILE"), "Projected ServiceAccount token file. Radar joins a Hub that has Cluster API join turned on by presenting this token; the token's audience must be the Hub address's scheme and host, without the path of a Hub served under one. Cannot be combined with an enrollment key or --cloud-token. Env: RADAR_CLOUD_ENROLLMENT_SERVICE_ACCOUNT_TOKEN_FILE")
 	cloudCAFile := flag.String("cloud-ca-file", os.Getenv("RADAR_CLOUD_CA_FILE"), "With an enrollment key: PEM file of extra CA certificates to trust for the Radar Hub, read once at startup. Env: RADAR_CLOUD_CA_FILE")
 	clusterNamePrefix := flag.String("cluster-name-prefix", os.Getenv("RADAR_CLUSTER_NAME_PREFIX"), "With an enrollment key: text put before the cluster name Radar picks. Ignored when --cluster-name is set. Env: RADAR_CLUSTER_NAME_PREFIX")
 	clusterNameSuffix := flag.String("cluster-name-suffix", os.Getenv("RADAR_CLUSTER_NAME_SUFFIX"), "With an enrollment key: text put after the cluster name Radar picks. Ignored when --cluster-name is set. Env: RADAR_CLUSTER_NAME_SUFFIX")
 	cloudInsecureSkipVerify := flag.Bool("cloud-insecure-skip-verify", os.Getenv("RADAR_CLOUD_INSECURE_SKIP_VERIFY") == "true", "Skip TLS verification on the Radar Hub tunnel — for trials against a Radar Cloud Self-Managed control plane with a self-signed cert (insecure: encrypted but not authenticated). Env: RADAR_CLOUD_INSECURE_SKIP_VERIFY")
 	k8sCredentials := flag.String("auth-k8s-credentials", os.Getenv("RADAR_AUTH_K8S_CREDENTIALS"), "How Radar authenticates the Kubernetes calls it makes for a user: impersonate (default; Radar's ServiceAccount impersonates the user) or user-token (the user's own token, received with each request through the Radar Cloud tunnel; no impersonation). user-token requires RADAR_CLOUD_MODE and a verified tunnel. Env: RADAR_AUTH_K8S_CREDENTIALS")
+	userTokenServer := flag.String("auth-k8s-user-token-server", os.Getenv("RADAR_AUTH_K8S_USER_TOKEN_SERVER"), "user-token mode only: https:// address to send calls made with a person's token to, instead of the API server Radar uses, such as an OIDC proxy in front of it. Radar's own calls still go to the API server. Env: RADAR_AUTH_K8S_USER_TOKEN_SERVER")
+	userTokenServerCAFile := flag.String("auth-k8s-user-token-ca-file", os.Getenv("RADAR_AUTH_K8S_USER_TOKEN_CA_FILE"), "PEM file of the CA certificates Radar trusts for --auth-k8s-user-token-server, instead of the system roots. Radar reads it again when it changes, so a rotated CA needs no restart. Env: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE")
+	userTokenServerName := flag.String("auth-k8s-user-token-tls-server-name", os.Getenv("RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME"), "Name Radar checks the certificate of --auth-k8s-user-token-server against, when it differs from the host in its address. Env: RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME")
 	// Tunable deadlines for slow / high-latency / SSH-tunneled clusters.
 	// Defaults preserve the original behavior. Each flag falls back to an
 	// environment variable so Kubernetes deployments can source values from
@@ -246,17 +259,20 @@ func main() {
 	// in both the preflight line (so early failures retain it) and the startup
 	// summary after the HTTP listener binds.
 	cloudStart, err := resolveCloudStartup(cloudStartupFlags{
-		CloudURL:           *cloudURL,
-		Token:              *cloudToken,
-		ClusterName:        *cloudClusterName,
-		InsecureSkipVerify: *cloudInsecureSkipVerify,
-		HubURL:             *cloudHubURL,
-		EnrollmentKeyFile:  *cloudEnrollmentKeyFile,
-		CAFile:             *cloudCAFile,
-		NamePrefix:         *clusterNamePrefix,
-		NameSuffix:         *clusterNameSuffix,
-		PodNamespace:       os.Getenv("MY_POD_NAMESPACE"),
-		HelmRelease:        os.Getenv("RADAR_HELM_RELEASE"),
+		CloudURL:                *cloudURL,
+		Token:                   *cloudToken,
+		ClusterName:             *cloudClusterName,
+		InsecureSkipVerify:      *cloudInsecureSkipVerify,
+		HubURL:                  *cloudHubURL,
+		EnrollmentKeyFile:       *cloudEnrollmentKeyFile,
+		ServiceAccountTokenFile: *cloudEnrollmentServiceAccountTokenFile,
+		CAFile:                  *cloudCAFile,
+		NamePrefix:              *clusterNamePrefix,
+		NameSuffix:              *clusterNameSuffix,
+		CloudMode:               cloud.Mode(),
+		RemoteCluster:           *remoteCluster,
+		PodNamespace:            os.Getenv("MY_POD_NAMESPACE"),
+		HelmRelease:             os.Getenv("RADAR_HELM_RELEASE"),
 	})
 	if err != nil {
 		log.Fatalf("%v", err)
@@ -304,10 +320,29 @@ func main() {
 		}
 		log.Printf("[auth] Kubernetes credentials: user-token (no impersonation)")
 	}
+	tokenServer, err := k8s.ParseUserTokenServer(*userTokenServer, *userTokenServerCAFile, *userTokenServerName)
+	if err != nil {
+		log.Fatalf("--auth-k8s-user-token-server: %v", err)
+	}
+	if tokenServer != nil {
+		if credentialMode != pkgauth.CredentialsUserToken {
+			log.Fatalf("--auth-k8s-user-token-server needs --auth-k8s-credentials=user-token: only calls made with a person's token go there")
+		}
+		log.Printf("[auth] Calls made with a person's token go to %s", tokenServer.Host)
+	}
+	k8s.SetUserTokenServer(tokenServer)
 	pkgauth.SetCredentialMode(credentialMode)
 	if *showVersion {
 		fmt.Printf("radar %s\n", version)
 		os.Exit(0)
+	}
+	impersonation, err := pkgauth.ImpersonationConfigFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	pkgauth.SetImpersonationConfig(impersonation)
+	if pkgauth.ConstrainedImpersonation() {
+		log.Printf("[auth] Impersonation: constrained")
 	}
 
 	// Suppress verbose client-go logs (reflector errors, traces, etc.)
@@ -317,11 +352,7 @@ func main() {
 	_ = flag.Set("alsologtostderr", "false")
 	klog.SetOutput(os.Stderr)
 
-	startupMode := "local"
-	if cloudMode {
-		startupMode = "Radar Cloud"
-	}
-	log.Printf("Radar %s starting (mode=%s, auth=%s)...", version, startupMode, *authMode)
+	log.Printf("Radar %s starting (mode=%s, auth=%s)...", version, startupModeName(cloudMode, joinedHubOrigin(cloudStart, *cloudURL)), *authMode)
 	memlimit.Apply()
 
 	// Validate flags
@@ -467,7 +498,9 @@ func main() {
 		HistoryLimit:                *historyLimit,
 		DebugEvents:                 *debugEvents,
 		FakeInCluster:               *fakeInCluster,
+		RemoteCluster:               *remoteCluster,
 		DisableHelmWrite:            *disableHelmWrite,
+		ShowSecretsInLogs:           *showSecretsInLogs,
 		DisableExec:                 *disableExec,
 		DisableSelfUpgrade:          *disableSelfUpgrade,
 		SecretAccess:                parsedSecretAccess,
@@ -514,10 +547,12 @@ func main() {
 		CloudTunnelConfigured:       cloudTunnelConfigured,
 		// The raw variable, not hubAppURL: that one is derived from RADAR_HUB_URL
 		// when unset, and a derived value must not override the joined Hub.
-		JoinedHubOrigin: joinedHubOrigin(cloudStart, *cloudURL, strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL"))),
+		JoinedHubOrigin:   joinedHubOrigin(cloudStart, *cloudURL),
+		HubAppURLExplicit: strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL")) != "",
 		AuthConfig: auth.Config{
 			Mode:                      *authMode,
 			TokenReviewer:             k8s.ReviewUserToken,
+			TokenReviewViaProxy:       tokenServer != nil,
 			Secret:                    *authSecret,
 			CookieTTL:                 *authCookieTTL,
 			UserHeader:                *authUserHeader,
@@ -615,6 +650,9 @@ func main() {
 
 	rootCtx, rootCancel := startServer(srv, startupStart)
 	defer rootCancel()
+	if cfg.AuthConfig.Enabled() {
+		go k8s.RunImpersonationProbeLoop(rootCtx)
+	}
 
 	// Open browser — server is confirmed ready to accept connections
 	if !cfg.NoBrowser {
@@ -637,10 +675,25 @@ func main() {
 	// With a Hub configured, dial out to it and serve the existing router
 	// over yamux-tunneled streams. No behavior change when none is.
 	if cloudStart.mode != cloudOff {
+		// The CA fingerprints must describe the cluster whose identity the
+		// tunnel carries. With a switchable kubeconfig that is the connection
+		// the identity was read from: the start connection, or the one
+		// enrollment last read the cluster UID through. In-cluster and fixed
+		// remote targets cannot switch, so they read the current connection and
+		// pick up a reloaded CA bundle.
+		var identityConn atomic.Pointer[k8s.Connection]
+		identityConn.Store(k8s.Current())
+		tunnelConn := func() *k8s.Connection {
+			if k8s.IsInCluster() || k8s.FixedTarget() {
+				return k8s.Current()
+			}
+			return identityConn.Load()
+		}
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
 					log.Printf("[cloud] panic in cloud tunnel: %v — local Radar continues to serve", r)
+					cloud.RecordJoinStopped()
 				}
 			}()
 			// Try to discover the external API server URL from
@@ -655,20 +708,30 @@ func main() {
 			namespace := os.Getenv("MY_POD_NAMESPACE")
 			deploymentName := os.Getenv("MY_DEPLOYMENT_NAME")
 			helmRelease := os.Getenv("RADAR_HELM_RELEASE")
+			chartVersion := os.Getenv("RADAR_CHART_VERSION")
+			// With --remote-cluster the client belongs to another cluster, not to
+			// the one this pod's Deployment is in.
+			if client := k8s.GetClient(); chartVersion == "" && client != nil && k8s.IsInCluster() {
+				chartVersion = helm.InstalledRadarChart(rootCtx, client, namespace, deploymentName)
+			}
 			tunnel := cloud.Config{
-				Namespace:          namespace,
-				Release:            helmRelease,
-				APIServerURL:       apiServerURL,
+				Namespace:    namespace,
+				Release:      helmRelease,
+				ChartVersion: chartVersion,
+				APIServerURL: apiServerURL,
+				ClusterCAFingerprints: func() []string {
+					if c := tunnelConn(); c != nil {
+						return cloud.DiscoverClusterCAFingerprints(c.Config())
+					}
+					return nil
+				},
 				InsecureSkipVerify: *cloudInsecureSkipVerify,
-				// Ask the apiserver whether this ServiceAccount may actually
-				// patch its own Deployment. Env presence is NOT the signal:
-				// identity ships on every install for read-only
-				// self-description, and a chart-set marker would go stale on
-				// exactly the path that matters — Hub's self-upgrade patches
-				// only the image, leaving an older pod template in place.
-				SelfUpgradeAvailable: func() bool { return canSelfUpgrade(rootCtx, k8s.GetClient(), namespace, deploymentName) },
-				Handler:              srv.Handler(),
-				OnMetricsSource:      func(d cloud.MetricsSourceDecision) { app.ApplyHubMetricsSource(cfg.IntegrationRuntime, d) },
+				SelfUpgradeAvailable: func() bool {
+					c := tunnelConn()
+					return canSelfUpgrade(rootCtx, c.ClientInterface(), c.Config(), namespace, deploymentName)
+				},
+				Handler:         srv.Handler(),
+				OnMetricsSource: func(d cloud.MetricsSourceDecision) { app.ApplyHubMetricsSource(cfg.IntegrationRuntime, d) },
 				OnCustomRelations: func(r cloud.CustomRelationsResponse) {
 					_ = customrelations.Default.SetHub(r.Revision, r.YAML)
 				},
@@ -676,16 +739,23 @@ func main() {
 			}
 			var runErr error
 			if cloudStart.mode == cloudEnrollMode {
-				kc := k8s.GetClient()
-				if kc == nil {
+				if k8s.GetClient() == nil {
 					log.Printf("[cloud] cannot join the Hub: no Kubernetes client, so this cluster's identity cannot be read")
+					cloud.RecordJoinStopped()
 					return
 				}
 				runErr = cloud.RunEnrollment(rootCtx, cloud.EnrollmentConfig{
-					HubOrigin: cloudStart.hubOrigin,
-					KeyFile:   *cloudEnrollmentKeyFile,
-					CA:        cloudStart.ca,
-					Client:    kc,
+					HubOrigin:               cloudStart.hubOrigin,
+					KeyFile:                 *cloudEnrollmentKeyFile,
+					ServiceAccountTokenFile: *cloudEnrollmentServiceAccountTokenFile,
+					CA:                      cloudStart.ca,
+					// Called until the cluster UID resolves; each call reads the
+					// current connection, so rebuilt credentials are used.
+					Client: func() kubernetes.Interface {
+						c := k8s.Current()
+						identityConn.Store(c)
+						return c.ClientInterface()
+					},
 					Namespace: namespace,
 					Release:   helmRelease,
 					Names:     cloudStart.names,
@@ -701,6 +771,7 @@ func main() {
 			}
 			if runErr != nil && !errors.Is(runErr, context.Canceled) {
 				log.Printf("[cloud] tunnel exited: %v", runErr)
+				cloud.RecordJoinStopped()
 			}
 		}()
 	}
@@ -912,50 +983,48 @@ func (h *headerFromEnvFlag) Set(raw string) error {
 	return nil
 }
 
-// canSelfUpgrade reports whether Radar's ServiceAccount may patch its own
-// Deployment, which is what rbac.selfUpgrade's Role grants. Advertising this
-// to Hub from anything other than the apiserver's own answer produces an
-// upgrade button that 403s: a chart-set env marker is invisible to an
-// image-only self-upgrade, and identity env vars ship unconditionally.
-// With --disable-self-upgrade it is off whatever RBAC allows, and with
-// --secret-access=none the upgrade can't read the Helm release manifest out of
-// its storage Secrets; either way it is unavailable without probing.
-func canSelfUpgrade(ctx context.Context, client kubernetes.Interface, namespace, deploymentName string) bool {
-	if k8s.ForceDisableSelfUpgrade || k8s.ForceDisableSecretCollection {
+// A chart flag can go stale after an image-only upgrade. Probe the actual
+// reads and check patch permission on the named Deployment (resourceNames).
+func canSelfUpgrade(ctx context.Context, client kubernetes.Interface, cfg *rest.Config, namespace, deploymentName string) bool {
+	if k8s.ForceDisableSelfUpgrade || k8s.ForceDisableSecretCollection || !versionpkg.CanSelfUpgradeFrom(versionpkg.Current) {
 		return false
 	}
-	if namespace == "" || deploymentName == "" {
-		return false
-	}
-	if client == nil {
+	if namespace == "" || deploymentName == "" || client == nil || cfg == nil {
 		return false
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	// Every operation the endpoint performs, not just the mutation: it gets the
-	// Deployment, reads the Helm release manifest out of the storage Secrets,
-	// then patches. A stock chart grants these together, but a BYO-RBAC install
-	// can pass a patch-only probe and still fail mid-upgrade.
-	//
-	// The Deployment reviews MUST name it: rbac.selfUpgrade's Role is scoped
-	// with resourceNames, so an unnamed "can I patch deployments here" review
-	// answers no even where self-upgrade is correctly enabled.
-	for _, probe := range []authv1.ResourceAttributes{
-		{Namespace: namespace, Group: "apps", Resource: "deployments", Name: deploymentName, Verb: "get"},
-		{Namespace: namespace, Group: "apps", Resource: "deployments", Name: deploymentName, Verb: "patch"},
-		{Namespace: namespace, Resource: "secrets", Verb: "list"},
-	} {
-		review := &authv1.SelfSubjectAccessReview{
-			Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &probe},
-		}
-		result, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(probeCtx, review, metav1.CreateOptions{})
-		if err != nil {
-			log.Printf("[cloud] self-upgrade capability probe failed, advertising unavailable: %v", err)
-			return false
-		}
-		if !result.Status.Allowed {
-			return false
-		}
+	review := &authv1.SelfSubjectAccessReview{
+		Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authv1.ResourceAttributes{
+			Namespace: namespace, Group: "apps", Resource: "deployments", Name: deploymentName, Verb: "patch",
+		}},
 	}
-	return true
+	result, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(probeCtx, review, metav1.CreateOptions{})
+	if err != nil {
+		log.Printf("[cloud] self-upgrade capability probe failed, advertising unavailable: %v", err)
+		return false
+	}
+	if !result.Status.Allowed {
+		return false
+	}
+	deploy, err := client.AppsV1().Deployments(namespace).Get(probeCtx, deploymentName, metav1.GetOptions{})
+	if err != nil {
+		return false
+	}
+	release, err := server.SelfUpgradeRelease(deploy)
+	if err != nil {
+		return false
+	}
+	// Avoid downloading the release manifest on every tunnel recheck.
+	meta, err := metadata.NewForConfig(cfg)
+	if err != nil {
+		return false
+	}
+	secrets := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	list, err := meta.Resource(secrets).Namespace(namespace).List(probeCtx, metav1.ListOptions{
+		LabelSelector: labels.Set{"owner": "helm", "name": release}.String(),
+		FieldSelector: "type=" + string(k8score.HelmReleaseSecretType),
+		Limit:         1,
+	})
+	return err == nil && len(list.Items) > 0
 }

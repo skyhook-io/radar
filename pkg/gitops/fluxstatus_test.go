@@ -229,3 +229,13 @@ func TestFluxStatusHandlesNonKustomizationKinds(t *testing.T) {
 		})
 	}
 }
+
+// Mid-upgrade a HelmRelease's Released condition still describes the previous
+// revision while Ready is Unknown: the upgrade in flight wins.
+func TestFluxStatusHelmReleaseMidUpgradeIsProgressing(t *testing.T) {
+	obj := fluxObj(false, int64(2), int64(1), cond("Ready", "Unknown"), condGen(cond("Released", "True"), 1), cond("Reconciling", "True"))
+	obj.Object["apiVersion"], obj.Object["kind"] = "helm.toolkit.fluxcd.io/v2", "HelmRelease"
+	if got := FluxStatus(obj); got.Health != "Progressing" {
+		t.Errorf("FluxStatus = %s/%s, want Progressing health", got.Sync, got.Health)
+	}
+}

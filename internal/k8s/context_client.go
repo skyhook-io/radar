@@ -40,7 +40,7 @@ func ClientFromContext(ctx context.Context) kubernetes.Interface {
 			log.Printf("[auth] Impersonation failed for %s: K8s config not initialized", SanitizeForLog(user.Username))
 			return nil
 		}
-		client, err := kubernetes.NewForConfig(userWriteGuardedRESTConfig(conn.Config(), user))
+		client, err := kubernetes.NewForConfig(BindImpersonationRefusals(ctx, userWriteGuardedRESTConfig(conn.Config(), user)))
 		if err != nil {
 			log.Printf("[auth] Impersonation failed for %s: %v", SanitizeForLog(user.Username), err)
 			return nil
@@ -48,6 +48,40 @@ func ClientFromContext(ctx context.Context) kubernetes.Interface {
 		return client
 	}
 	return conn.ClientInterface()
+}
+
+// WithSecretWrite marks a Secret mutation and its verification reads. Admission
+// warnings can echo the object. Keep them out of client-go's default log.
+func WithSecretWrite(ctx context.Context) context.Context {
+	return context.WithValue(ctx, secretWriteContextKey{}, true)
+}
+
+type secretWriteContextKey struct{}
+
+type dynamicWarnings struct {
+	next   rest.WarningHandlerWithContext
+	legacy rest.WarningHandler
+}
+
+func (w dynamicWarnings) HandleWarningHeaderWithContext(ctx context.Context, code int, agent, text string) {
+	if ctx.Value(secretWriteContextKey{}) == true {
+		text = "Secret write warning omitted"
+		agent = ""
+	}
+	switch {
+	case w.next != nil:
+		w.next.HandleWarningHeaderWithContext(ctx, code, agent, text)
+	case w.legacy != nil:
+		w.legacy.HandleWarningHeader(code, agent, text)
+	default:
+		rest.WarningLogger{}.HandleWarningHeaderWithContext(ctx, code, agent, text)
+	}
+}
+
+func dynamicWriteConfig(base *rest.Config) *rest.Config {
+	cfg := rest.CopyConfig(base)
+	cfg.WarningHandlerWithContext = dynamicWarnings{cfg.WarningHandlerWithContext, cfg.WarningHandler}
+	return cfg
 }
 
 // DynamicClientFromContext is the dynamic-client analog of ClientFromContext.
@@ -59,7 +93,7 @@ func DynamicClientFromContext(ctx context.Context) dynamic.Interface {
 			log.Printf("[auth] Impersonation failed for %s: K8s config not initialized", SanitizeForLog(user.Username))
 			return nil
 		}
-		client, err := dynamic.NewForConfig(userWriteGuardedRESTConfig(conn.Config(), user))
+		client, err := dynamic.NewForConfig(dynamicWriteConfig(BindImpersonationRefusals(ctx, userWriteGuardedRESTConfig(conn.Config(), user))))
 		if err != nil {
 			log.Printf("[auth] Impersonation failed for %s: %v", SanitizeForLog(user.Username), err)
 			return nil
@@ -78,7 +112,7 @@ func ConfigFromContext(ctx context.Context) *rest.Config {
 			log.Printf("[auth] Impersonation failed for %s: K8s config not initialized", SanitizeForLog(user.Username))
 			return nil
 		}
-		return UserRESTConfig(conn.Config(), user)
+		return BindImpersonationRefusals(ctx, UserRESTConfig(conn.Config(), user))
 	}
 	return conn.ConfigCopy()
 }

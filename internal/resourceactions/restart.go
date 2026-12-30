@@ -140,8 +140,16 @@ func addWorkloadSpecInputs(inputs map[string]any, kind string, obj map[string]an
 		if err != nil {
 			return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/updateStrategy", err)
 		}
+		start, _, err := readInt64Field(obj, "spec", "ordinals", "start")
+		if err != nil {
+			return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/ordinals/start", err)
+		}
 		inputs["replicas"] = replicas
 		inputs["updateStrategy"] = updateStrategy
+		if start > 0 {
+			// Set-images and rollback previews name the pods a partition updates by it.
+			inputs["ordinalsStart"] = start
+		}
 	case "DaemonSet":
 		updateStrategy, err := readOptionalMapField(obj, "spec", "updateStrategy")
 		if err != nil {
@@ -230,7 +238,7 @@ func buildNativeRestartAction(e *Engine, id ActionID, resource string) (ActionDe
 			Changes: []pkgactions.Change{{
 				Object:     objRef,
 				ChangeType: pkgactions.ChangeTypeUpdate,
-				Deltas:     []pkgactions.Delta{{Path: ptr, Before: displayBefore, After: "<generated-at-execute>"}},
+				Deltas:     []pkgactions.Delta{{Path: ptr, Before: displayBefore, After: generatedAtExecute}},
 			}},
 			Preconditions: []Precondition{{
 				Object:          objRef,
@@ -414,7 +422,7 @@ func buildRolloutRestartAction(e *Engine) (ActionDefinition, error) {
 			Deltas:     []pkgactions.Delta{{Path: ptr, Before: before, After: nil}},
 		}}
 		summary := fmt.Sprintf("Restart pods of Rollout %s/%s via spec.restartAt", call.Target.Namespace, call.Target.Name)
-		previewAfter := any("<generated-at-execute>")
+		previewAfter := any(generatedAtExecute)
 		if alreadyCovered {
 			summary = fmt.Sprintf("Rollout %s/%s already has spec.restartAt at or after now (%s) (no-op)", call.Target.Namespace, call.Target.Name, before)
 			previewAfter = before

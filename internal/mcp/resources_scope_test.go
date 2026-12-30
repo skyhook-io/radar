@@ -317,7 +317,7 @@ func useSARServer(t *testing.T, user string, answer map[string]sarAnswer) {
 		_ = json.NewEncoder(w).Encode(review)
 	}))
 	t.Cleanup(server.Close)
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
+	client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: server.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,5 +403,52 @@ func TestNamespaceInventoryFailureIsAFailedCheck(t *testing.T) {
 	// Other callers of the inventory keep the same best-effort list.
 	if got, want := mcpAllNamespaceNames(ctx), func() []string { ns, _ := k8s.GetAccessibleNamespaces(ctx); return ns }(); !slices.Equal(got, want) {
 		t.Errorf("inventory = %v, want the best-effort list %v", got, want)
+	}
+}
+
+func TestGetTopologyArchitecture_IncludeTrafficFlag(t *testing.T) {
+	seedTwoTeamCache(t)
+	ctx := context.Background()
+
+	// Default (nil IncludeTraffic) keeps backwards-compatible includeTraffic=true behavior.
+	resDefault, _, err := handleGetTopology(ctx, nil, topologyInput{
+		Namespace: "team-a",
+		View:      "architecture",
+	})
+	if err != nil {
+		t.Fatalf("architecture default: %v", err)
+	}
+	var outDefault struct {
+		Coverage struct {
+			TrafficStatus string `json:"trafficStatus"`
+		} `json:"coverage"`
+	}
+	if err := json.Unmarshal([]byte(extractText(t, resDefault)), &outDefault); err != nil {
+		t.Fatalf("unmarshal default: %v", err)
+	}
+	if outDefault.Coverage.TrafficStatus == "not_requested" {
+		t.Fatalf("expected default include_traffic=true (trafficStatus != not_requested), got %q", outDefault.Coverage.TrafficStatus)
+	}
+
+	// Explicit include_traffic=false disables traffic enrichment before graph build.
+	disable := false
+	resNoTraffic, _, err := handleGetTopology(ctx, nil, topologyInput{
+		Namespace:      "team-a",
+		View:           "architecture",
+		IncludeTraffic: &disable,
+	})
+	if err != nil {
+		t.Fatalf("architecture include_traffic=false: %v", err)
+	}
+	var outNoTraffic struct {
+		Coverage struct {
+			TrafficStatus string `json:"trafficStatus"`
+		} `json:"coverage"`
+	}
+	if err := json.Unmarshal([]byte(extractText(t, resNoTraffic)), &outNoTraffic); err != nil {
+		t.Fatalf("unmarshal no-traffic: %v", err)
+	}
+	if outNoTraffic.Coverage.TrafficStatus != "not_requested" {
+		t.Fatalf("expected trafficStatus=not_requested when include_traffic=false, got %q", outNoTraffic.Coverage.TrafficStatus)
 	}
 }

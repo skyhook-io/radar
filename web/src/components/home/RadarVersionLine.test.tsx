@@ -68,8 +68,7 @@ describe('RadarVersionLine', () => {
 
   it('opens actionable upgrade instructions when the installation manager is unknown', () => {
     const html = renderToString(<RadarVersionLine version={version} />)
-    expect(html).toContain('https://radarhq.io/docs/configuration/in-cluster')
-    expect(html).not.toContain('#upgrading')
+    expect(html).toContain('href="https://radarhq.io/docs/configuration/in-cluster#upgrading"')
     expect(html).toContain('Open the in-cluster upgrade instructions')
     expect(html).not.toContain(version.releaseUrl)
     expect(html).toContain('font-medium text-accent hover:text-accent-light')
@@ -99,7 +98,7 @@ describe('RadarVersionLine', () => {
         manager={{ ownership: 'helm', namespace: 'radar-system', release: 'radar' }}
       />,
     )
-    expect(html).toContain('https://radarhq.io/docs/configuration/in-cluster')
+    expect(html).toContain('href="https://radarhq.io/docs/configuration/in-cluster#upgrading"')
     expect(html).toContain('Managed by Helm release radar-system/radar')
     expect(html).toContain('Open the in-cluster upgrade instructions')
     expect(html).not.toContain('Open the release to upgrade')
@@ -137,7 +136,7 @@ describe('RadarVersionLine', () => {
         manager={{ ownership: 'gitops', controller: 'Kustomization flux-system/radar', controllerRef }}
       />,
     )
-    expect(html).toContain('https://radarhq.io/docs/configuration/in-cluster')
+    expect(html).toContain('href="https://radarhq.io/docs/configuration/in-cluster#upgrading"')
     expect(html).toContain('Managed by Kustomization flux-system/radar')
     expect(html).toContain('Open the in-cluster upgrade instructions and apply the change through GitOps')
     expect(html).not.toContain('Open it to upgrade through GitOps')

@@ -218,7 +218,6 @@
     "ManifestViewer": "../../../web/src/components/helm/ManifestViewer.tsx",
     "RevisionHistory": "../../../web/src/components/helm/RevisionHistory.tsx",
     "ValuesDiffPreview": "../../../web/src/components/helm/ValuesDiffPreview.tsx",
-    "TopologyPreview": "../../../web/src/components/home/TopologyPreview.tsx",
     "LocalTimelineScrubber": "../../../web/src/components/timeline/LocalTimelineScrubber.tsx",
     "TrafficGraph": "../../../web/src/components/traffic/TrafficGraph.tsx",
     "TrafficFilterSidebar": "../../../web/src/components/traffic/TrafficFilterSidebar.tsx",
@@ -424,9 +423,6 @@
       "cardMode": "column"
     },
     "RevisionHistory": {
-      "cardMode": "column"
-    },
-    "TopologyPreview": {
       "cardMode": "column"
     },
     "LocalTimelineScrubber": {

@@ -43,7 +43,7 @@ func TestWorkloadLogsStream_ReopenDoesNotRepeatLines(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	client, err := kubernetes.NewForConfig(&rest.Config{QPS: -1, Host: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}

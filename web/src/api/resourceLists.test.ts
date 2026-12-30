@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ResourceReadCoverage } from '@skyhook-io/k8s-ui/types/resource-coverage'
-import { combinedListStatus, createListRefetchInterval, listSyncPending, normalizeResourceList } from './resourceLists'
+import { combinedListStatus, createListRefetchInterval, listSyncPending, normalizeResourceList, narrowedByUserAccess } from './resourceLists'
 
 const complete: ResourceReadCoverage = { status: 'complete', gaps: [], scope: { type: 'cluster' }, read: { type: 'cluster' } }
 const partial: ResourceReadCoverage = { ...complete, status: 'partial', gaps: [{ code: 'radar_namespace_not_collected' }] }
@@ -21,6 +21,15 @@ describe('resource-list responses, read by shape', () => {
   })
   it('reads the coverage envelope without a table, retaining partial metadata with zero rows', () => {
     expect(normalizeResourceList({ items: [], coverage: partial, kind: 'pods', columns: null, cells: null })).toEqual({ items: [], coverage: partial, printerTable: null })
+  })
+  it('keeps classifier totals with the UID of the returned object, without printer columns', () => {
+    const sveltosClassifications = { a: { matched: 14, problems: 2, incomplete: true } }
+    const result = normalizeResourceList({
+      items: [{ metadata: { uid: 'a' } }], coverage: complete, kind: 'classifiers',
+      group: 'lib.projectsveltos.io', columns: null, cells: null, sveltosClassifications,
+    })
+    expect(result.sveltosClassifications?.[result.items[0].metadata.uid]).toEqual(sveltosClassifications.a)
+    expect(result.printerTable).toBeNull()
   })
   it('reads the coverage envelope with a table, keeping rows and cells from the same response', () => {
     const body = { items: [{ metadata: { uid: 'one' } }], kind: 'widgets', group: 'example.io', columns, cells: { one: ['Ready'] }, coverage: complete }
@@ -82,3 +91,20 @@ describe('combinedListStatus', () => {
    expect(interval(query)).toBe(5000)
   })
  })
+
+describe('narrowedByUserAccess', () => {
+  const narrowed: ResourceReadCoverage = {
+    ...complete,
+    scope: { type: 'all_namespaces', namespaces: { names: ['team-a'], count: 1 } },
+    narrowedBy: ['user_access'],
+  }
+
+  it('is true when access narrowed any read', () => {
+    expect(narrowedByUserAccess([complete, narrowed])).toBe(true)
+  })
+
+  it('is false when access narrowed nothing', () => {
+    expect(narrowedByUserAccess([complete, { status: 'unknown' }])).toBe(false)
+    expect(narrowedByUserAccess([{ ...complete, narrowedBy: ['namespace_collection'] }])).toBe(false)
+  })
+})

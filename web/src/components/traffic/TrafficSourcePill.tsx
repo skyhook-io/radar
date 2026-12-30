@@ -74,7 +74,7 @@ export function TrafficSourcePill({ sources, active, connection, onSwitch, onRet
                   role="listbox"
                   inert={!menuOpen || undefined}
                   className={clsx(
-                    'absolute top-full left-0 mt-1 z-50 bg-theme-surface border border-theme-border rounded-md shadow-theme-lg py-1 min-w-[120px] origin-top-left',
+                    'absolute top-full left-0 mt-1 z-50 bg-theme-raised border border-theme-border rounded-md shadow-theme-lg py-1 min-w-[120px] origin-top-left',
                     TRANSITION_MENU,
                     isOpen ? 'opacity-100 scale-100' : 'opacity-0 scale-[0.97]',
                     !menuOpen && 'pointer-events-none',

@@ -23,14 +23,16 @@ type ActivityRecord struct {
 	Episode capacityapi.ActivityEpisode
 	MaxSeq  int64
 
-	terminalAt         *time.Time
-	terminalReasonCode string
+	terminalAt               *time.Time
+	terminalReasonCode       string
+	startedFromRepeatedEvent bool
 }
 
 type activityClassification struct {
 	activityType capacityapi.ActivityType
 	state        capacityapi.ActivityState
 	reasonCode   string
+	rawReason    string
 	relationship capacityapi.EvidenceRelationship
 	confidence   capacityapi.Confidence
 }
@@ -109,24 +111,36 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 		activityType := classification.activityType
 		state := classification.state
 		uid := event.UID
+		resourceKey := activityResourceKey(event)
 		if uid == "" {
-			uid = uidByResource[activityResourceKey(event)]
+			uid = uidByResource[resourceKey]
 		}
-		correlationKey := activityCorrelationKey(event, uid, activityType, state)
+		ambiguous := uid == "" && ambiguousUID[resourceKey]
+		correlationKey := activityCorrelationKey(event, uid, classification, ambiguous)
 		record := records[correlationKey]
 		startedAt := activityEventStart(event, activityType, state)
+		repeated := isRepeatedK8sEvent(event)
 		if record == nil {
 			episode := capacityapi.NewActivityEpisode()
 			episode.ID = stableActivityID(correlationKey)
 			episode.Type = activityType
 			episode.State = state
 			episode.StartedAt = startedAt
-			record = &ActivityRecord{Episode: episode}
+			record = &ActivityRecord{
+				Episode:                  episode,
+				startedFromRepeatedEvent: repeated,
+			}
 			records[correlationKey] = record
 		}
 		attachActivitySubjects(&record.Episode, event, uid)
 		if startedAt.Before(record.Episode.StartedAt) {
 			record.Episode.StartedAt = startedAt
+			record.startedFromRepeatedEvent = repeated
+		} else if startedAt.Equal(record.Episode.StartedAt) && repeated {
+			// A repeated K8s Event carries LastTimestamp rather than FirstTimestamp,
+			// so if any repeated event ties for the earliest timestamp the true start
+			// is earlier and unknown.
+			record.startedFromRepeatedEvent = true
 		}
 		if state == capacityapi.ActivityCompleted || state == capacityapi.ActivityFailed {
 			// Failed→completed stays allowed — recovery IS the provisioning
@@ -143,6 +157,18 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 				record.terminalAt = &terminalAt
 				record.terminalReasonCode = classification.reasonCode
 			}
+		} else if activityType == capacityapi.ActivityTermination &&
+			state == capacityapi.ActivityOpen &&
+			record.Episode.State == capacityapi.ActivityFailed {
+			// A later direct open termination signal (e.g. AwaitingVolumeDetachment
+			// or TerminationGracePeriodExpiring after FailedTermination) means the
+			// subject is still actively terminating; reopen from failed while
+			// preserving the earlier failure in Evidence. Completed terminations
+			// are never reopened.
+			record.Episode.State = state
+			record.Episode.Type = activityType
+			record.terminalAt = nil
+			record.terminalReasonCode = ""
 		} else if activityStateRank(state) > activityStateRank(record.Episode.State) {
 			record.Episode.State = state
 			record.Episode.Type = activityType
@@ -155,6 +181,9 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 		evidence.Source = activityEvidenceSource(event.Source)
 		evidence.ReasonCode = classification.reasonCode
 		evidence.RawReason = event.Reason
+		if evidence.RawReason == "" && classification.rawReason != "" {
+			evidence.RawReason = classification.rawReason
+		}
 		evidence.RawMessage = event.Message
 		if evidence.RawMessage == "" && event.Diff != nil {
 			evidence.RawMessage = event.Diff.Summary
@@ -209,21 +238,25 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 
 	result := make([]ActivityRecord, 0, len(records))
 	for _, record := range records {
-		sort.Slice(record.Episode.Evidence, func(i, j int) bool {
-			left, right := record.Episode.Evidence[i], record.Episode.Evidence[j]
-			if !left.At.Equal(right.At) {
-				return left.At.Before(right.At)
-			}
-			return left.ReasonCode < right.ReasonCode
+		// Preserve input (Timestamp, Seq, ID) order on equal timestamps so
+		// PrimaryReasonCode reflects the final sequence state (e.g. an open
+		// signal that reopened a failure within the same second).
+		sort.SliceStable(record.Episode.Evidence, func(i, j int) bool {
+			return record.Episode.Evidence[i].At.Before(record.Episode.Evidence[j].At)
 		})
 		if record.terminalAt != nil {
 			endedAt := *record.terminalAt
 			record.Episode.EndedAt = &endedAt
-			duration := endedAt.Sub(record.Episode.StartedAt).Seconds()
-			if duration < 0 {
-				duration = 0
+			// Repeated Kubernetes Events carry LastTimestamp rather than FirstTimestamp,
+			// so a termination episode whose earliest evidence is a repeated Event cannot
+			// report an accurate total drain/termination duration.
+			if !(record.Episode.Type == capacityapi.ActivityTermination && record.startedFromRepeatedEvent) {
+				duration := endedAt.Sub(record.Episode.StartedAt).Seconds()
+				if duration < 0 {
+					duration = 0
+				}
+				record.Episode.DurationSeconds = &duration
 			}
-			record.Episode.DurationSeconds = &duration
 		}
 		if record.terminalReasonCode != "" {
 			record.Episode.PrimaryReasonCode = record.terminalReasonCode
@@ -387,16 +420,22 @@ func classifyNodeClaimConditionChange(event timeline.TimelineEvent) (activityCla
 		if conditionType == "Ready" && status == "True" {
 			return directActivity(capacityapi.ActivityProvision, capacityapi.ActivityCompleted, "nodeclaim_ready"), true
 		}
-		if !karpenter.IsFailedLifecycleConditionForVersion(event.APIVersion, metav1.Condition{Status: metav1.ConditionStatus(status), Reason: reason}) {
+		if !karpenter.IsFailedLifecycleConditionForVersion(event.APIVersion, metav1.Condition{Type: conditionType, Status: metav1.ConditionStatus(status), Reason: reason}) {
 			continue
 		}
 		switch conditionType {
 		case "Launched":
-			return directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"), true
+			c := directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, launchFailureReasonCode(reason, "", "launch_failed"))
+			c.rawReason = reason
+			return c, true
 		case "Registered":
-			return directActivity(capacityapi.ActivityRegistrationFailure, capacityapi.ActivityFailed, "registration_failed"), true
+			c := directActivity(capacityapi.ActivityRegistrationFailure, capacityapi.ActivityFailed, "registration_failed")
+			c.rawReason = reason
+			return c, true
 		case "Initialized":
-			return directActivity(capacityapi.ActivityInitializationFailure, capacityapi.ActivityFailed, "initialization_failed"), true
+			c := directActivity(capacityapi.ActivityInitializationFailure, capacityapi.ActivityFailed, "initialization_failed")
+			c.rawReason = reason
+			return c, true
 		}
 	}
 	// Ready is a rollup: a bare False is just "not ready yet", so only
@@ -412,7 +451,9 @@ func classifyNodeClaimConditionChange(event timeline.TimelineEvent) (activityCla
 		}
 		status, reason := splitConditionSignal(signal)
 		if (status == string(metav1.ConditionFalse) || status == string(metav1.ConditionUnknown)) && karpenter.IsFailureReason(reason) {
-			return directActivity(capacityapi.ActivityProvision, capacityapi.ActivityFailed, "nodeclaim_not_ready"), true
+			c := directActivity(capacityapi.ActivityProvision, capacityapi.ActivityFailed, "nodeclaim_not_ready")
+			c.rawReason = reason
+			return c, true
 		}
 	}
 	return activityClassification{}, false
@@ -449,57 +490,88 @@ func splitConditionSignal(signal string) (string, string) {
 // DisruptionBlocked and Unconsolidatable read as disruption *happening* — the
 // opposite of what they mean — and launch failures like
 // InsufficientCapacityError disappear into generic termination.
-var karpenterEventClassifications = map[string]activityClassification{
-	"InsufficientCapacityError": directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
-	"LaunchFailed":              directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"CreateError":               directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
-	"NodeClassNotReady":         directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "nodeclass_not_ready"),
-	// Emitted by the NodePool, never by a NodeClaim: Karpenter could not even
-	// create one. Blocked, not failed — and never folded into a claim's
-	// provisioning lifecycle, which has not started.
-	"NoCompatibleInstanceTypes": directActivity(capacityapi.ActivityProvision, capacityapi.ActivityBlocked, "no_compatible_instance_types"),
-	"UnregisteredTaintMissing":  directActivity(capacityapi.ActivityRegistrationFailure, capacityapi.ActivityFailed, "registration_failed"),
+var karpenterEventClassifications = func() map[string]activityClassification {
+	m := map[string]activityClassification{
+		"InsufficientCapacityError": directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"),
+		"LaunchFailed":              directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+		"CreateError":               directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"),
+		// Emitted by the NodePool, never by a NodeClaim: Karpenter could not even
+		// create one. Blocked, not failed — and never folded into a claim's
+		// provisioning lifecycle, which has not started.
+		"NoCompatibleInstanceTypes": directActivity(capacityapi.ActivityProvision, capacityapi.ActivityBlocked, "no_compatible_instance_types"),
+		"UnregisteredTaintMissing":  directActivity(capacityapi.ActivityRegistrationFailure, capacityapi.ActivityFailed, "registration_failed"),
 
-	"DisruptionBlocked":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "disruption_blocked"),
-	"Unconsolidatable":      directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "unconsolidatable"),
-	"ConsolidationRejected": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "consolidation_rejected"),
-	"NodeRepairBlocked":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "node_repair_blocked"),
+		"DisruptionBlocked":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "disruption_blocked"),
+		"Unconsolidatable":      directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "unconsolidatable"),
+		"ConsolidationRejected": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "consolidation_rejected"),
+		"NodeRepairBlocked":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityBlocked, "node_repair_blocked"),
 
-	"Disrupted":                  directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityObserved, "disrupted"),
-	"DisruptionLaunching":        directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_launching"),
-	"DisruptionWaitingReadiness": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_waiting_readiness"),
-	"DisruptionTerminating":      directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_terminating"),
-	"ConsolidationCandidate":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityObserved, "consolidation_candidate"),
+		"Disrupted":                  directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityObserved, "disrupted"),
+		"DisruptionLaunching":        directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_launching"),
+		"DisruptionWaitingReadiness": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_waiting_readiness"),
+		"DisruptionTerminating":      directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "disruption_terminating"),
+		"ConsolidationCandidate":     directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityObserved, "consolidation_candidate"),
 
-	"SpotInterrupted":             directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "spot_interrupted"),
-	"SpotRebalanceRecommendation": directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "rebalance_recommendation"),
-	"InstanceStopping":            directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_stopping"),
-	"InstanceTerminating":         directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_terminating"),
-	"InstanceUnhealthy":           directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_unhealthy"),
+		"SpotInterrupted":             directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "spot_interrupted"),
+		"SpotRebalanceRecommendation": directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "rebalance_recommendation"),
+		"InstanceStopping":            directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_stopping"),
+		"InstanceTerminating":         directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_terminating"),
+		"InstanceUnhealthy":           directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_unhealthy"),
 
-	"FailedDraining":                 directActivity(capacityapi.ActivityTermination, capacityapi.ActivityFailed, "draining_failed"),
-	"FailedTermination":              directActivity(capacityapi.ActivityTermination, capacityapi.ActivityFailed, "termination_failed"),
-	"TerminationGracePeriodExpiring": directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "grace_period_expiring"),
-	// An open termination wait — the node cannot finish terminating until its
-	// volumes detach. Waiting, not failed.
-	"AwaitingVolumeDetachment": directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "awaiting_volume_detachment"),
+		// Karpenter emits FailedDraining continuously on a Node while pods are
+		// still draining — it reflects active drain progress rather than a
+		// terminal failure.
+		"FailedDraining":                 directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "draining_failed"),
+		"FailedTermination":              directActivity(capacityapi.ActivityTermination, capacityapi.ActivityFailed, "termination_failed"),
+		"TerminationGracePeriodExpiring": directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "grace_period_expiring"),
+		// An open termination wait — the node cannot finish terminating until its
+		// volumes detach. Waiting, not failed.
+		"AwaitingVolumeDetachment": directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "awaiting_volume_detachment"),
 
-	// The consolidation decision itself — disruption is proceeding, distinct
-	// from the blocked/rejected family above.
-	"ConsolidationApproved": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "consolidation_approved"),
-	// A claim whose node no longer matches what was requested — claim-lifecycle
-	// evidence, folded onto the claim's provision episode without changing a
-	// terminal state.
-	"FailedConsistencyCheck": directActivity(capacityapi.ActivityProvision, capacityapi.ActivityObserved, "consistency_check_failed"),
+		// The consolidation decision itself — disruption is proceeding, distinct
+		// from the blocked/rejected family above.
+		"ConsolidationApproved": directActivity(capacityapi.ActivityDisruption, capacityapi.ActivityOpen, "consolidation_approved"),
+		// A claim whose node no longer matches what was requested — claim-lifecycle
+		// evidence, folded onto the claim's provision episode without changing a
+		// terminal state.
+		"FailedConsistencyCheck": directActivity(capacityapi.ActivityProvision, capacityapi.ActivityObserved, "consistency_check_failed"),
 
-	"TerminatingOnInterruption":              directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "terminating_on_interruption"),
-	"CapacityReservationInstanceInterrupted": directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "capacity_reservation_interrupted"),
-	"ZonalShiftActive":                       directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "zonal_shift_active"),
-	"ZonalShiftCleared":                      directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "zonal_shift_cleared"),
+		"TerminatingOnInterruption":              directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "terminating_on_interruption"),
+		"CapacityReservationInstanceInterrupted": directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "capacity_reservation_interrupted"),
+		"ZonalShiftActive":                       directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "zonal_shift_active"),
+		"ZonalShiftCleared":                      directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "zonal_shift_cleared"),
+	}
+	for _, entry := range karpenter.LaunchFailureReasons {
+		if entry.ActivityCode == "" {
+			continue
+		}
+		cls := directActivity(capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, entry.ActivityCode)
+		m[entry.Canonical] = cls
+		for _, alias := range entry.Aliases {
+			m[alias] = cls
+		}
+	}
+	return m
+}()
+
+// launchFailureReasonCode resolves the concrete Activity reason code for a
+// launch failure, promoting generic wrappers (InsufficientCapacityError,
+// LaunchFailed) when the reason/message carries a specific provider error.
+func launchFailureReasonCode(reason, message, fallback string) string {
+	if entry, ok := karpenter.MatchLaunchFailureReason(reason, message); ok && entry.ActivityCode != "" {
+		return entry.ActivityCode
+	}
+	if cls, ok := karpenterEventClassifications[reason]; ok && cls.activityType == capacityapi.ActivityLaunchFailure {
+		return cls.reasonCode
+	}
+	return fallback
 }
 
 func classifyKarpenterReason(event timeline.TimelineEvent) (activityClassification, bool) {
 	if classification, ok := karpenterEventClassifications[event.Reason]; ok {
+		if classification.activityType == capacityapi.ActivityLaunchFailure {
+			classification.reasonCode = launchFailureReasonCode(event.Reason, event.Message, classification.reasonCode)
+		}
 		return classification, true
 	}
 	reason := strings.ToLower(event.Reason + " " + event.Message)
@@ -527,22 +599,46 @@ func attachActivitySubjects(episode *capacityapi.ActivityEpisode, event timeline
 	identity := activityResourceIdentity(event, uid)
 	switch event.Kind {
 	case karpenter.NodePoolKind:
-		episode.Pool = &identity
+		mergeEpisodePool(&episode.Pool, identity)
 	case karpenter.NodeClaimKind:
 		episode.Claim = &identity
 		if event.Owner != nil && event.Owner.Kind == karpenter.NodePoolKind {
-			pool := capacityapi.ResourceIdentity{Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: event.Owner.Name}}
-			episode.Pool = &pool
+			pool := capacityapi.ResourceIdentity{
+				Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: event.Owner.Name},
+				UID: event.Owner.UID,
+			}
+			mergeEpisodePool(&episode.Pool, pool)
 		} else if poolName := event.Labels[karpenter.NodePoolLabelKey]; poolName != "" {
 			pool := capacityapi.ResourceIdentity{Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: poolName}}
-			episode.Pool = &pool
+			mergeEpisodePool(&episode.Pool, pool)
 		}
 	case "Node":
 		episode.Node = &identity
 		if poolName := event.Labels[karpenter.NodePoolLabelKey]; poolName != "" {
 			pool := capacityapi.ResourceIdentity{Ref: subject.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: poolName}}
-			episode.Pool = &pool
+			mergeEpisodePool(&episode.Pool, pool)
 		}
+	}
+}
+
+func mergeEpisodePool(dst **capacityapi.ResourceIdentity, incoming capacityapi.ResourceIdentity) {
+	if *dst == nil {
+		pool := incoming
+		*dst = &pool
+		return
+	}
+	if (*dst).Ref.Name == incoming.Ref.Name {
+		if (*dst).UID == "" && incoming.UID != "" {
+			(*dst).UID = incoming.UID
+		}
+		if (*dst).APIVersion == "" && incoming.APIVersion != "" {
+			(*dst).APIVersion = incoming.APIVersion
+		}
+		return
+	}
+	if incoming.UID != "" {
+		pool := incoming
+		*dst = &pool
 	}
 }
 
@@ -557,9 +653,25 @@ func activityResourceIdentity(event timeline.TimelineEvent, uid string) capacity
 	}
 }
 
-func activityCorrelationKey(event timeline.TimelineEvent, uid string, activityType capacityapi.ActivityType, state capacityapi.ActivityState) string {
+func isRepeatedK8sEvent(event timeline.TimelineEvent) bool {
+	return event.Source == timeline.SourceK8sEvent && event.Count > 1
+}
+
+func activityCorrelationKey(event timeline.TimelineEvent, uid string, classification activityClassification, ambiguous bool) string {
+	activityType := classification.activityType
+	state := classification.state
 	if !activityAttemptScoped(activityType, state) {
 		return provisionCorrelationKey(event, uid)
+	}
+	// Only fold direct termination lifecycle evidence with an unambiguous subject
+	// identity; inferred substring matches and UID-less events on reused names
+	// stay attempt-scoped so they cannot pollute a real deletion's start time or
+	// merge across incarnations.
+	if activityType == capacityapi.ActivityTermination &&
+		event.Kind != karpenter.NodePoolKind &&
+		classification.relationship == capacityapi.EvidenceDirect &&
+		!ambiguous {
+		return terminationCorrelationKey(event, uid)
 	}
 	identity := uid
 	if identity == "" {
@@ -588,8 +700,21 @@ func provisionCorrelationKey(event timeline.TimelineEvent, uid string) string {
 	return string(capacityapi.ActivityProvision) + "\x00" + identity
 }
 
+// terminationCorrelationKey folds a single NodeClaim's or Node's termination
+// lifecycle (e.g. TerminationGracePeriodExpiring, AwaitingVolumeDetachment,
+// FailedDraining, and the final deletion) into one episode so deletion closes
+// open termination evidence instead of leaving a phantom in-progress row.
+func terminationCorrelationKey(event timeline.TimelineEvent, uid string) string {
+	identity := uid
+	if identity == "" {
+		identity = activityResourceKey(event)
+	}
+	return string(capacityapi.ActivityTermination) + "\x00" + identity
+}
+
 func activityResourceKey(event timeline.TimelineEvent) string {
-	return event.APIVersion + "\x00" + event.Kind + "\x00" + activitySubjectNamespace(event) + "\x00" + event.Name
+	group := schema.FromAPIVersionAndKind(event.APIVersion, event.Kind).Group
+	return group + "\x00" + event.Kind + "\x00" + activitySubjectNamespace(event) + "\x00" + event.Name
 }
 
 func activitySubjectNamespace(event timeline.TimelineEvent) string {

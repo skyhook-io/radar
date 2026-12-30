@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/settings"
+	"github.com/skyhook-io/radar/pkg/argoapi"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -23,7 +25,8 @@ func ConfigurationManagement(authConfig auth.Config, cloudTunnel bool, listenAdd
 		return "cloud"
 	}
 	// A shared Pod can use kubeconfig; a loopback CLI in a dev workspace is still local.
-	if authConfig.Enabled() || k8s.GetKubeconfigSummary().Mode == "in-cluster" || (os.Getenv("KUBERNETES_SERVICE_HOST") != "" && !cloud.IsLoopbackHostname(listenAddress)) || settings.OperatorConfigured() {
+	// Remote cluster mode is always a shared Pod.
+	if authConfig.Enabled() || (k8s.RunsAsServer() && !k8s.IsInCluster()) || k8s.GetKubeconfigSummary().Mode == "in-cluster" || (os.Getenv("KUBERNETES_SERVICE_HOST") != "" && !cloud.IsLoopbackHostname(listenAddress)) || settings.OperatorConfigured() {
 		return "operator"
 	}
 	return "local"
@@ -78,7 +81,10 @@ func (s *Server) handleGetOperatorConfig(w http.ResponseWriter, r *http.Request)
 	}
 	argoError := ""
 	if configured.ArgoError != nil {
-		argoError = "Argo CD startup configuration is invalid. Ask the operator to check Radar's logs."
+		argoError = argoStartupErrorMessage
+		if errors.Is(configured.ArgoError, argoapi.ErrTokenRequiresURL) {
+			argoError = configured.ArgoError.Error()
+		}
 	}
 	s.writeJSON(w, configResponse{
 		Management:               "operator",

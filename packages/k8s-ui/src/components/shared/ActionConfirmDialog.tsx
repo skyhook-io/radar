@@ -122,11 +122,11 @@ export function ActionConfirmContent({
             id={resolvedTitleId}
             ref={titleRef}
             tabIndex={titleRef ? -1 : undefined}
-            className="text-lg font-semibold text-theme-text-primary outline-none"
+            className="text-lg font-semibold text-theme-text-primary outline-none [overflow-wrap:anywhere]"
           >
             {title}
           </h3>
-          <div className="mt-0.5 text-xs text-theme-text-tertiary">
+          <div className="mt-0.5 text-xs text-theme-text-tertiary [overflow-wrap:anywhere]">
             {subject.kind} <span className="font-mono">{where}</span>
             {context && (
               <>
@@ -148,7 +148,7 @@ export function ActionConfirmContent({
       </div>
 
       <div className="min-h-0 flex-1 max-h-[70vh] space-y-4 overflow-y-auto p-4 text-sm text-theme-text-primary">
-        <div className="text-theme-text-primary">{effect}</div>
+        <div className="text-theme-text-primary [overflow-wrap:anywhere]">{effect}</div>
 
         {disabledReason && <AlertBanner variant="info" title="This action is not available" message={disabledReason} />}
 
@@ -195,7 +195,7 @@ export function ActionConfirmContent({
                   <li key={i} className="list-decimal text-theme-text-secondary">
                     <div>{w.summary}</div>
                     {w.detail && (
-                      <pre className="mt-1 overflow-auto whitespace-pre-wrap rounded bg-theme-base/60 p-2 font-mono text-[11.5px] text-theme-text-primary">
+                      <pre className="mt-1 overflow-auto whitespace-pre-wrap rounded bg-theme-well/60 p-2 font-mono text-[11.5px] text-theme-text-primary">
                         {w.detail}
                       </pre>
                     )}
@@ -216,7 +216,7 @@ export function ActionConfirmContent({
               onChange={(e) => setTyped(e.target.value)}
               autoComplete="off"
               spellCheck={false}
-              className="mt-1 w-full rounded-lg border border-theme-border bg-theme-base px-3 py-1.5 font-mono text-sm text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-skyhook-500"
+              className="mt-1 w-full rounded-lg border border-theme-border bg-theme-field px-3 py-1.5 font-mono text-sm text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-skyhook-500"
             />
           </label>
         )}
@@ -277,7 +277,7 @@ export function ActionConfirmDialog({
       open={open}
       onClose={onClose}
       closable={!isLoading}
-      className={size === 'wide' ? 'w-full max-w-4xl' : 'w-full max-w-xl'}
+      className={size === 'wide' ? 'confirm-dialog flex w-full max-w-4xl flex-col' : 'confirm-dialog flex w-full max-w-xl flex-col'}
       ariaLabelledBy={titleId}
     >
       <ActionConfirmContent

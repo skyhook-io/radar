@@ -1,8 +1,11 @@
 suite: Substrate installation connection
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   - it: enables caller reads with the default direct endpoint and live cluster trust
+    templates:
+      - deployment.yaml
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
@@ -22,6 +25,8 @@ tests:
           content: {name: substrate-ca}
           any: true
   - it: uses chart defaults when reusing values without the Substrate key
+    templates:
+      - deployment.yaml
     set:
       substrate: null
     asserts:
@@ -42,6 +47,8 @@ tests:
           content: {name: substrate-ca}
           any: true
   - it: operator can disable API access with a blank endpoint and a leftover CA
+    templates:
+      - deployment.yaml
     set:
       substrate.api.enabled: false
       substrate.api.endpoint: ""
@@ -63,11 +70,15 @@ tests:
           content: {name: substrate-ca}
           any: true
   - it: requires a nonblank endpoint while API access is enabled
+    templates:
+      - deployment.yaml
     set:
       substrate.api.endpoint: ""
     asserts:
       - failedTemplate: {}
   - it: mounts the selected public CA key read-only and joins fallback atespaces
+    templates:
+      - deployment.yaml
     set:
       substrate.api.endpoint: api.example.com:8443
       substrate.api.serverName: api.example.com
@@ -98,21 +109,29 @@ tests:
               optional: true
               items: [{key: roots.pem, path: ca.crt}]
   - it: rejects port zero
+    templates:
+      - deployment.yaml
     set:
       substrate.api.endpoint: api.example.com:0
     asserts:
       - failedTemplate: {}
   - it: rejects a port beyond TCP range
+    templates:
+      - deployment.yaml
     set:
       substrate.api.endpoint: api.example.com:65536
     asserts:
       - failedTemplate: {}
   - it: rejects empty DNS labels in a TLS server name
+    templates:
+      - deployment.yaml
     set:
       substrate.api.serverName: a..b
     asserts:
       - failedTemplate: {}
   - it: rejects an invalid atespace name
+    templates:
+      - deployment.yaml
     set:
       substrate.api.atespaces: [bad_name]
     asserts:

@@ -73,6 +73,7 @@ func (s *Server) refreshAIEngine(ctx context.Context) {
 		}
 	}
 	runs := ai.NewRunManager(d, s.ActualAddr, s.basePath, k8s.GetContextName, store)
+	runs.OriginalIssue = s.recheckDiagnoseIssue
 	runs.MetricsAvailability = func(ctx context.Context) ai.MetricsAvailability {
 		state := connectionruntime.Capture(ctx).MetricsAvailability(ctx)
 		return ai.MetricsAvailability{

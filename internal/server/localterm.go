@@ -103,8 +103,8 @@ func (s *Server) localTerminalUnavailable(r *http.Request) (int, string) {
 	if cloud.IsAuthenticatedTunnelRequest(r.Context()) {
 		return http.StatusForbidden, "local terminal is unavailable over the Radar Hub tunnel"
 	}
-	if k8s.IsInCluster() {
-		return http.StatusBadRequest, "local terminal not available in-cluster mode"
+	if k8s.RunsAsServer() {
+		return http.StatusBadRequest, "local terminal not available when Radar runs in a pod"
 	}
 	if s.sharedListener() || !requestHostIsLoopback(r) {
 		return http.StatusForbidden, "local terminal is only available over a loopback address"

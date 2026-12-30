@@ -63,6 +63,7 @@ type CloudConnectConfig struct {
 	Kubeconfig            string // explicit kubeconfig override, for recovery command rendering
 	CloudTunnelConfigured bool   // --cloud-url was set on this process
 	JoinedHubOrigin       string // origin of the Hub this process joins in Cloud mode ("" = none)
+	HubAppURLExplicit     bool   // RADAR_HUB_APP_URL was set: HubAppURL wins over the address the Hub reports
 }
 
 const (
@@ -187,6 +188,9 @@ type cloudInstallPlanSummary struct {
 	// SharedListener is true when Radar answers beyond loopback: anyone who can
 	// open this page can approve the connection into their own Radar org.
 	SharedListener bool `json:"sharedListener,omitempty"`
+	// RetainedPodExec is true when adoption keeps the release's
+	// rbac.podExec: true, so Radar's ServiceAccount keeps pods/exec.
+	RetainedPodExec bool `json:"retainedPodExec,omitempty"`
 }
 
 // cloudInstallBlocked explains why the driver lane cannot serve this cluster.
@@ -499,8 +503,8 @@ func (m *cloudInstallManager) connectedRadar(t cloudinstall.RadarTarget) cloudIn
 	return c
 }
 
-// sameHubOrigin compares two Hub origins by scheme, host and effective port,
-// so https://api.example and https://api.example:443 are one Hub.
+// sameHubOrigin compares two Hub origins by scheme, host, effective port and
+// path, so https://api.example and https://api.example:443 are one Hub.
 func sameHubOrigin(a, b string) bool {
 	ua, errA := url.Parse(a)
 	ub, errB := url.Parse(b)
@@ -509,7 +513,8 @@ func sameHubOrigin(a, b string) bool {
 	}
 	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
 		strings.EqualFold(ua.Hostname(), ub.Hostname()) &&
-		effectivePort(ua) == effectivePort(ub)
+		effectivePort(ua) == effectivePort(ub) &&
+		strings.TrimRight(ua.Path, "/") == strings.TrimRight(ub.Path, "/")
 }
 
 func effectivePort(u *url.URL) string {
@@ -753,6 +758,7 @@ func (m *cloudInstallManager) runPrepare(ctx context.Context, flow *cloudInstall
 		summary.CurrentRevision = prepared.CurrentRevision()
 		summary.CurrentImageTag = current.ImageTag
 		summary.PreservedImageRepository = current.ImageRepository
+		summary.RetainedPodExec = cloudinstall.RetainsServiceAccountExec(current)
 	}
 	if plan.ClusterWideScanError != nil {
 		summary.Uncertainty = fmt.Sprintf(
@@ -885,7 +891,7 @@ func (m *cloudInstallManager) run(ctx context.Context, flow *cloudInstallFlow, c
 
 	pr, err := client.PollUntilApproved(ctx, cr)
 	if err != nil {
-		clustersURL := cloud.ClustersURL(cr.ConnectURL)
+		clustersURL := cloud.ClustersURL(cloud.FrontendOriginFromConnectURL(cr.ConnectURL))
 		switch {
 		case errors.Is(err, cloud.ErrConnectExpired):
 			fail(cloudFailExpired, "The approval window elapsed before anyone approved this connection. No cluster was created.", nil, true)
@@ -921,7 +927,7 @@ func (m *cloudInstallManager) run(ctx context.Context, flow *cloudInstallFlow, c
 		return
 	}
 
-	clusterURL := cloud.ClusterURL(cr.ConnectURL, pr.ClusterID)
+	clusterURL := cloud.ClusterURL(cloud.FrontendOriginFromConnectURL(cr.ConnectURL), pr.ClusterID)
 	if ctx.Err() != nil {
 		g := cloudinstall.CanceledAfterApprovalGuidance(pr.ClusterID, clusterURL, "Start a new connection to try again.")
 		fail(cloudFailCanceledApproved, g.Summary, &g, false)
@@ -1130,7 +1136,7 @@ var cloudConnectDeploymentMode = deploymentMode
 // endpoints still require a same-origin request.
 func (s *Server) cloudConnectDriverEnabled() bool {
 	return !cloudMode() &&
-		cloudConnectDeploymentMode() == k8s.DeploymentModeLocal &&
+		cloudConnectDeploymentMode() == k8s.DeploymentModeLocal && !k8s.RunsAsServer() &&
 		!s.authConfig.Enabled() &&
 		!s.cloudConnectCfg.CloudTunnelConfigured
 }

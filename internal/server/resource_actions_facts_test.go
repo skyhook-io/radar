@@ -28,6 +28,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
@@ -614,5 +615,17 @@ func TestMountedD4PreviewFactsAdmissionAndTunnelFailClosed(t *testing.T) {
 	}
 	if got := deployGets.Load(); got != 0 {
 		t.Fatalf("retired serving connection preview issued %d target GETs, want 0", got)
+	}
+}
+
+func TestRoutingPreviewReadsGitOpsOwnership(t *testing.T) {
+	engine := resourceactions.NewDefaultEngine()
+	id := pkgactions.ActionServiceRouteToDeployment
+	def, ok := engine.Lookup(id)
+	if !ok {
+		t.Fatal(id)
+	}
+	if scope := previewFactsScope(def); !scope.GitOps || scope.Autoscaler {
+		t.Errorf("%s has incorrect ownership scope %+v", id, scope)
 	}
 }

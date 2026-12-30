@@ -184,17 +184,23 @@ func viewAnchorMatchers(m ViewMetric) [][]viewMatcher {
 	if m.AnchorOptionalPort {
 		pattern = "(" + pattern + ")(:[0-9]+)?"
 	}
-	anchor := viewMatcher{label: m.AnchorLabel, op: "=~", value: pattern}
-	switch {
-	case m.AnchorNamespace == "":
-		return [][]viewMatcher{{anchor}}
-	case m.AnchorNamespaceExported:
-		return [][]viewMatcher{
-			{{label: "exported_namespace", op: "=", value: m.AnchorNamespace}, anchor},
-			{{label: "namespace", op: "=", value: m.AnchorNamespace}, {label: "exported_namespace", op: "=", value: ""}, anchor},
+	anchorLabels := append([]string{m.AnchorLabel}, m.AnchorAltLabels...)
+	var out [][]viewMatcher
+	for _, lbl := range anchorLabels {
+		anchor := viewMatcher{label: lbl, op: "=~", value: pattern}
+		switch {
+		case m.AnchorNamespace == "":
+			out = append(out, []viewMatcher{anchor})
+		case m.AnchorNamespaceExported:
+			out = append(out,
+				[]viewMatcher{{label: "exported_namespace", op: "=", value: m.AnchorNamespace}, anchor},
+				[]viewMatcher{{label: "namespace", op: "=", value: m.AnchorNamespace}, {label: "exported_namespace", op: "=", value: ""}, anchor},
+			)
+		default:
+			out = append(out, []viewMatcher{{label: "namespace", op: "=", value: m.AnchorNamespace}, anchor})
 		}
 	}
-	return [][]viewMatcher{{{label: "namespace", op: "=", value: m.AnchorNamespace}, anchor}}
+	return out
 }
 
 // viewAnchorSubject is the subject's part the anchor check still needs: a

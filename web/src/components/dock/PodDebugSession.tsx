@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { skipToken, useQuery } from '@tanstack/react-query'
 import { LoaderCircle, RefreshCw } from 'lucide-react'
 import type { DockTab } from '@skyhook-io/k8s-ui'
 import { ApiError, fetchResourceWithRelationships } from '../../api/client'
+import { debugContainerStoppedKey } from '../../api/podDebug'
 import { getApiBase } from '../../api/config'
 import { connectionHeaderValue, useCurrentConnectionId } from '../../api/connectionBinding'
 import type { PodDebugTarget } from '../resources/PodDebugAction'
@@ -40,16 +41,17 @@ function startup(pod: PodDebugTarget, uid: string, container: string): Startup {
     case 'CreateContainerConfigError':
     case 'CreateContainerError':
     case 'RunContainerError':
-      return { state: 'blocked', title: 'Kubernetes could not start the debug container', hint: 'Inspect the kubelet message. Start a new session if the image or its configuration must change.', ...waiting }
+      return { state: 'blocked', title: 'Kubernetes could not start the debug container', hint: 'Inspect the kubelet message. Start a new session with another image or permission profile if needed.', ...waiting }
     default:
       return { state: 'waiting', title: 'Waiting for the debug container', ...waiting }
   }
 }
 
 export function PodDebugSession({ namespace, podName, containerName, session, isActive = true, children, podDetailsLink }: {
-  namespace: string; podName: string; containerName: string; session: Session; isActive?: boolean; children: ReactNode; podDetailsLink?: ReactNode
+  namespace: string; podName: string; containerName: string; session: Session; isActive?: boolean; children: (stopped: boolean) => ReactNode; podDetailsLink?: ReactNode
 }) {
   const [connected, setConnected] = useState(false)
+  const { data: stopped = false } = useQuery<boolean>({ queryKey: debugContainerStoppedKey(session.podUID, containerName), queryFn: skipToken })
   const currentConnection = useCurrentConnectionId()
   const current = () => getApiBase() === session.apiBase && connectionHeaderValue() === session.connectionId
   const query = useQuery({
@@ -71,7 +73,7 @@ export function PodDebugSession({ namespace, podName, containerName, session, is
   // A running terminal bound to a connection keeps its scrollback and shows its own ended notice.
   const changed = currentConnection !== session.connectionId || getApiBase() !== session.apiBase
   if (changed && (!connected || !session.connectionId)) return <div role="status" className="p-5 text-sm text-theme-text-secondary">The cluster connection changed. Reopen the Pod to inspect this debug session.</div>
-  if (connected) return <>{children}</>
+  if (connected) return <>{children(stopped)}</>
 
   const status = query.data
   const error = query.error

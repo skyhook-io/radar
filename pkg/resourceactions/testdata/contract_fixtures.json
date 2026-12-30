@@ -470,6 +470,97 @@
         "observe": true
       },
       {
+        "id": "batch/Job/resume",
+        "actionVersion": 1,
+        "family": "job",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "batch/Job/suspend",
+        "actionVersion": 1,
+        "family": "job",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "cert-manager.io/Certificate/renew",
+        "actionVersion": 1,
+        "family": "cert-manager",
+        "verb": "renew",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "config.projectsveltos.io/ClusterProfile/pause",
+        "actionVersion": 1,
+        "family": "sveltos",
+        "verb": "pause",
+        "scope": "cluster",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "config.projectsveltos.io/ClusterProfile/resume",
+        "actionVersion": 1,
+        "family": "sveltos",
+        "verb": "resume",
+        "scope": "cluster",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "config.projectsveltos.io/Profile/pause",
+        "actionVersion": 1,
+        "family": "sveltos",
+        "verb": "pause",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "config.projectsveltos.io/Profile/resume",
+        "actionVersion": 1,
+        "family": "sveltos",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "core/Node/cordon",
         "actionVersion": 1,
         "family": "node",
@@ -478,6 +569,26 @@
         "parametersSchema": {
           "additionalProperties": false,
           "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "core/Node/drain",
+        "actionVersion": 1,
+        "family": "node",
+        "verb": "drain",
+        "scope": "cluster",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "deleteEmptyDirData": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            }
+          },
           "type": "object"
         },
         "observe": false
@@ -500,6 +611,82 @@
         "actionVersion": 1,
         "family": "pod-evict",
         "verb": "evict",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "core/Service/route-to-deployment",
+        "actionVersion": 1,
+        "family": "routing",
+        "verb": "route-to-deployment",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "deployment": {
+              "description": "Intended destination Deployment in the Service namespace.",
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+              "type": "string"
+            },
+            "key": {
+              "description": "Existing Kubernetes Service selector key. Revision selectors are unsupported.",
+              "maxLength": 317,
+              "minLength": 1,
+              "not": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "pod-template-hash",
+                      "rollouts-pod-template-hash"
+                    ]
+                  },
+                  {
+                    "pattern": "^[^/]{254,}/"
+                  }
+                ]
+              },
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[a-zA-Z0-9]([-a-zA-Z0-9_.]{0,61}[a-zA-Z0-9])?$",
+              "type": "string"
+            },
+            "value": {
+              "maxLength": 63,
+              "pattern": "^([a-zA-Z0-9]([-a-zA-Z0-9_.]*[a-zA-Z0-9])?)?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "value",
+            "deployment"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "external-secrets.io/ExternalSecret/sync",
+        "actionVersion": 1,
+        "family": "external-secrets",
+        "verb": "sync",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "external-secrets.io/PushSecret/sync",
+        "actionVersion": 1,
+        "family": "external-secrets",
+        "verb": "sync",
         "scope": "namespaced",
         "parametersSchema": {
           "additionalProperties": false,
@@ -539,6 +726,91 @@
         "actionVersion": 1,
         "family": "fluxcd",
         "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "keda.sh/ScaledJob/pause",
+        "actionVersion": 1,
+        "family": "keda",
+        "verb": "pause",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "keda.sh/ScaledJob/resume",
+        "actionVersion": 1,
+        "family": "keda",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "keda.sh/ScaledObject/pause",
+        "actionVersion": 1,
+        "family": "keda",
+        "verb": "pause",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "replicas": {
+              "description": "Replicas to hold while paused. Omit to hold no fixed count: the workload keeps the replicas it has when KEDA pauses it. 0 stops every Pod.",
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "keda.sh/ScaledObject/resume",
+        "actionVersion": 1,
+        "family": "keda",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "kueue.x-k8s.io/Workload/resume",
+        "actionVersion": 1,
+        "family": "kueue",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "kueue.x-k8s.io/Workload/stop",
+        "actionVersion": 1,
+        "family": "kueue",
+        "verb": "stop",
         "scope": "namespaced",
         "parametersSchema": {
           "additionalProperties": false,
@@ -1144,7 +1416,7 @@
       "httpStatus": 409,
       "body": {
         "code": "preview_mismatch",
-        "message": "target state or intended change no longer matches preview digest",
+        "message": "This change no longer matches what was previewed. Review the new preview before you confirm.",
         "retry": "reapprove",
         "executionId": "exec-01J0000001",
         "dispatch": "not_dispatched"
@@ -1216,6 +1488,34 @@
         "retry": "none",
         "executionId": "exec-01J0000001",
         "dispatch": "unknown"
+      }
+    },
+    {
+      "httpStatus": 503,
+      "body": {
+        "code": "partially_applied",
+        "message": "drain of Node worker-1 is incomplete: the node is cordoned and 3 evictions were accepted; still on the node: shop/web-2; evictions that failed: data/db-0; left in place: shop/bare (not managed by a controller)",
+        "retry": "reapprove",
+        "executionId": "exec-01J0000001",
+        "dispatch": "partial",
+        "partial": {
+          "remaining": [
+            {
+              "object": {"apiVersion": "v1", "kind": "Pod", "namespace": "data", "name": "db-0", "uid": "6f1c2a4e-0d1b-4c55-9a51-0f0e6f8a1b01"},
+              "state": "pdb_blocked"
+            },
+            {
+              "object": {"apiVersion": "v1", "kind": "Pod", "namespace": "shop", "name": "bare", "uid": "6f1c2a4e-0d1b-4c55-9a51-0f0e6f8a1b03"},
+              "state": "left_in_place",
+              "reason": "not managed by a controller"
+            },
+            {
+              "object": {"apiVersion": "v1", "kind": "Pod", "namespace": "shop", "name": "web-2", "uid": "6f1c2a4e-0d1b-4c55-9a51-0f0e6f8a1b02"},
+              "state": "terminating"
+            }
+          ],
+          "remainingTotal": 3
+        }
       }
     }
   ],

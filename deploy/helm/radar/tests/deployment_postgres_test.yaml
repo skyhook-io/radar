@@ -1,8 +1,11 @@
 suite: PostgreSQL timeline storage deployment
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   - it: renders postgres storage arg and DSN from existingSecret
+    templates:
+      - deployment.yaml
     set:
       timeline:
         storage: postgres
@@ -48,6 +51,8 @@ tests:
           any: true
 
   - it: fails when postgres storage is selected without existingSecret
+    templates:
+      - validate.yaml
     set:
       timeline:
         storage: postgres
@@ -56,6 +61,8 @@ tests:
           errorMessage: "timeline.postgres.existingSecret is required when timeline.storage=postgres"
 
   - it: accepts an operator-managed Secret with a custom DSN key
+    templates:
+      - deployment.yaml
     set:
       timeline:
         storage: postgres
@@ -73,6 +80,8 @@ tests:
                 key: uri
 
   - it: does not render PVC mount or Recreate strategy for postgres
+    templates:
+      - deployment.yaml
     set:
       timeline:
         storage: postgres
@@ -91,6 +100,8 @@ tests:
           path: spec.strategy
 
   - it: keeps sqlite args when storage is sqlite
+    templates:
+      - deployment.yaml
     set:
       timeline:
         storage: sqlite

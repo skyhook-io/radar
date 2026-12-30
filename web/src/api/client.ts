@@ -3,15 +3,17 @@ import type { RightsizingRow, WorkloadRightsizingEvidence } from '@skyhook-io/k8
 import { followSwitch, switchFinished, switchInProgress, type ContextSwitchOperation } from './contextSwitch'
 import { createListRefetchInterval, normalizeResourceList, type ResourceListBody, type ResourceListResult } from './resourceLists'
 import type { CascadeDetail } from '@skyhook-io/k8s-ui/components/ui/ForceDeleteConfirmDialog'
+import type { AccessReason, DeleteAccess } from '@skyhook-io/k8s-ui/types'
 import { canonicalResourceGroup } from '@skyhook-io/k8s-ui/utils/api-resources'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
-import type { ReadGap, ReadGapSet, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
+import type { ReadGap, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
-import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, type IssueRowChange } from '@skyhook-io/k8s-ui'
+import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, radarCapabilityCopy, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
+import { dashboardClusterLoadState } from '../types/clusterLoadState'
 import type { KueueAdmissionResponse, KueuePositionResponse } from '@skyhook-io/k8s-ui/types/scheduling'
 import type { KueueQueueMembership, KueueQueueWorkloadsResponse } from '@skyhook-io/k8s-ui/types/kueue-queues'
 import { kueueQueueRetryable } from '@skyhook-io/k8s-ui/utils/kueue-queue-workloads'
@@ -31,7 +33,11 @@ import type {
   CapacityOverviewResponse,
   CapacityPoolDetailResponse,
   CapacityPoolListResponse,
+  ClusterChaosContext,
   NamespaceCollection,
+  NodeAllocatedResources,
+  NodePodSumCoverage,
+  TopNodeMetrics,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
   WorkloadImageUpdate,
@@ -108,8 +114,14 @@ import type { DeploymentMode } from '../types'
 // Auto-refresh cadences (ms) — named constants for each polled hook's
 // refetchInterval below, so the poll rate reads clearly at each call site.
 const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
+// Home's Helm card reads every release record, and may search every readable object, each
+// time; once a minute is enough for a card, even while the inventory is still settling.
+const HELM_HOME_REFRESH_INTERVAL_MS = 60_000;
 const AUDIT_REFRESH_INTERVAL_MS = 60_000;
 const ISSUES_REFRESH_INTERVAL_MS = 30_000;
+// While Radar is still loading part of the cluster, the answer changes within
+// seconds, so the loading state shouldn't outlive the load by a whole cycle.
+const WARMUP_REFRESH_INTERVAL_MS = 5_000;
 const COST_REFRESH_INTERVAL_MS = 60_000;
 const CAPACITY_REFRESH_INTERVAL_MS = 30_000;
 const COST_DISCOVERY_RETRY_INTERVAL_MS = 5_000;
@@ -435,9 +447,11 @@ export function isMetricsUnavailableError(error: unknown): boolean {
 export async function fetchJSON<T>(
   path: string,
   init?: RequestInit | AbortSignal,
+  baseOverride?: string,
 ): Promise<T> {
   const requestInit = init instanceof AbortSignal ? { signal: init } : init;
-  const response = await apiFetch(`${getApiBase()}${path}`, requestInit);
+  const base = baseOverride ?? getApiBase();
+  const response = await apiFetch(`${base}${path}`, requestInit);
   if (!response.ok) {
     const { body, unknownRoute } = await readErrorResponse(response);
     throw new ApiError(
@@ -507,6 +521,18 @@ export interface DashboardMetrics {
   // Namespaces whose pods were summed into requestsMillis/requestPercent.
   // Omitted when requests cover the whole cluster or from an older Radar.
   requestsNamespaces?: ReadNameSet;
+  // The caller may list Pods nowhere in scope: the request fields are 0 because
+  // nothing was summed, so requests are unknown.
+  requestsUnavailable?: boolean;
+  // Pods are still loading: the request fields are zeros, not a measurement.
+  requestsLoading?: boolean;
+  // The Pods read failed: the request fields are zeros, not a measurement.
+  requestsFailed?: boolean;
+  // Ready nodes with no metrics-server sample; their usage is missing, so in use is a floor.
+  usageMissingNodes?: number;
+  // Nodes left out of usage because they are not Ready or only just joined;
+  // capacity still counts them, so the in-use share is a lower bound.
+  usageUnreportedNodes?: number;
 }
 
 export interface MetricSummary {
@@ -525,7 +551,7 @@ export interface DashboardResourceCounts {
     failed: number;
     succeeded: number;
   };
-  deployments: { total: number; available: number; unavailable: number };
+  deployments: { total: number; available: number; unavailable: number; scaledToZero?: number };
   statefulSets: WorkloadCount;
   daemonSets: WorkloadCount;
   services: number;
@@ -540,6 +566,12 @@ export interface DashboardResourceCounts {
   secrets: number;
   pvcs: { total: number; bound: number; pending: number; unbound: number };
   restricted?: string[]; // Resource kinds the user cannot list due to RBAC
+  // Pods were counted in only some namespaces of the scope: pod figures are floors.
+  podsPartial?: boolean;
+  // The Pods read failed: pod figures are zeros, not a count.
+  podsFailed?: boolean;
+  // Kinds whose permission check errored, so whether they can be listed is unknown.
+  accessUnchecked?: string[];
 }
 
 export interface DashboardChange {
@@ -551,45 +583,50 @@ export interface DashboardChange {
   timestamp: string;
 }
 
+export type NodeFleetBucket = 'ready' | 'notReady' | 'cordoned' | 'removing';
+
+export interface DashboardNodePools {
+  // At most 12 pools, those with an unhealthy node first, then the largest.
+  pools: DashboardNodePool[];
+  poolCount: number;
+  podsAllocatable: number;
+  // Nodes, in every pool, not ready, being removed while unhealthy, or under pressure; each once.
+  unhealthy: number;
+}
+
+export interface DashboardNodePool {
+  // The Capacity group ID when the Capacity views recognize the pool.
+  id: string;
+  name: string;
+  // What named the pool; role and machineType group nodes that carry no pool label. Absent from older Radar.
+  source?: 'label' | 'role' | 'machineType' | 'none';
+  instanceTypes: string[];
+  instanceTypeCount: number;
+  versions: string[];
+  karpenter: boolean;
+  counts: { total: number; ready: number; notReady: number; cordoned: number; removing: number; removingUnhealthy: number };
+  // Overlaps the counts: a Ready node can be under pressure.
+  pressure: number;
+  // Not ready, being removed while unhealthy, or under pressure; each node once.
+  unhealthy: number;
+  cpuUsagePercent?: number;
+  memoryUsagePercent?: number;
+  // Millicores and MiB, like MetricSummary.
+  cpuAllocatableMillis: number;
+  memoryAllocatableMiB: number;
+  cpuUsageMillis?: number;
+  memoryUsageMiB?: number;
+  // Nodes left out of the pool's usage (not Ready, or only just joined); set
+  // even when no node reported, so usage can be absent with this above zero.
+  usageUnreportedNodes?: number;
+  // Ready nodes in the pool with no metrics-server sample; in use is then a floor.
+  usageMissingNodes?: number;
+  // Only for pools small enough to draw one by one.
+  nodes?: { name: string; bucket: NodeFleetBucket; pressure?: boolean; cpuPercent?: number; memoryPercent?: number }[];
+}
+
 export interface DashboardTrafficSummary {
   source: string;
-}
-
-export interface DashboardHelmRelease {
-  name: string;
-  namespace: string;
-  chart: string;
-  chartVersion: string;
-  status: string;
-  resourceHealth?: string;
-  // Workloads and Pods whose live status wasn't read.
-  statusUnreadCount?: number;
-}
-
-export interface DashboardHelmSummary {
-  total: number;
-  releases: DashboardHelmRelease[];
-  // True when no Helm records could be read and the caller was refused. A
-  // refusal in only some namespaces leaves it false and fills unreadNamespaces.
-  restricted?: boolean;
-  // error + errorCode populated when the Helm read failed for a non-RBAC
-  // reason (client not initialized, unconfigured, network). Surfaced
-  // via the dashboard widget so empty results aren't mistaken for
-  // "this cluster has zero releases."
-  error?: string;
-  errorCode?: string;
-  // Namespaces whose Helm records weren't read: refused, or the permission
-  // check behind that went unanswered. Their releases are missing from total
-  // and releases. Absent when everything in scope was read, on a restricted or
-  // failed answer, and from an older Radar.
-  unreadNamespaces?: ReadGapSet<string>;
-}
-
-export interface DashboardCRDCount {
-  kind: string;
-  name: string;
-  group: string;
-  count: number;
 }
 
 // Re-export shared types from k8s-ui — single source of truth
@@ -690,6 +727,32 @@ export interface DashboardCertificateHealth {
   warning: number;
   critical: number;
   expired: number;
+  // Secrets were readable in only some of the namespaces asked for.
+  partial?: boolean;
+  // No Secret and no cert-manager Certificate was read, so nothing was checked.
+  unread?: boolean;
+  // Certificates counted from cert-manager where TLS Secrets weren't read;
+  // other TLS Secrets there stay unknown.
+  certManager?: number;
+  /** The certificates that expire first, expired ones included; up to five. */
+  soonest?: { namespace: string; name: string; daysLeft: number }[];
+}
+
+export interface DashboardNamespaceRequests {
+  namespaces: number;
+  pods: number;
+  cpuRequestMillis: number;
+  memoryRequestBytes: number;
+  cpuLimitMillis: number;
+  memoryLimitBytes: number;
+  /** Request neither CPU nor memory. */
+  podsWithoutRequests: number;
+  /** Leave CPU or memory unlimited somewhere, so the limit totals are a floor. */
+  podsWithoutLimits: number;
+  /** Pods in some namespaces weren't read; every figure may be short. */
+  partial?: boolean;
+  /** Absent when ResourceQuotas couldn't be read in every namespace summed. */
+  quota?: { namespaces: number; cpuHardMillis: number; cpuUsedMillis: number; memoryHardBytes: number; memoryUsedBytes: number };
 }
 
 export interface DashboardNetworkPolicyCoverage {
@@ -706,19 +769,20 @@ export interface DashboardNetworkPolicyCoverage {
 }
 
 export interface DashboardGitOpsControllers {
-  // Aggregate roll-up across all detected controllers.
-  status: "healthy" | "degraded" | "crashing";
+  // Aggregate roll-up across all detected controllers. "unknown": some
+  // controller namespaces' Pods couldn't be listed and nothing read was worse.
+  status: "healthy" | "degraded" | "crashing" | "unknown";
   controllers: DashboardGitOpsController[];
+  // Controller namespaces whose Pods the caller can't list. Older Radars omit it.
+  unreadNamespaces?: string[];
+  // Tools ("argocd", "fluxcd", "sveltos") whose controller namespace the caller can't list
+  // Pods in, including one they can't see. Older Radars omit it.
+  uncheckedTools?: string[];
 }
 
 export interface DashboardGitOpsController {
   name: string;
-  // Tool vocabulary aligns with the backend `ctrlTool*` constants in
-  // internal/server/dashboard_gitops.go and the GitOps tree-builder
-  // tags in pkg/gitops/tree/graph.go (`gitopsTool`). Keep these three
-  // surfaces in sync — diverging vocabulary across surfaces was a real
-  // source of confusion until consolidated.
-  tool: "argocd" | "fluxcd";
+  tool: "argocd" | "fluxcd" | "sveltos";
   namespace: string;
   ready: number;
   total: number;
@@ -748,13 +812,15 @@ export interface DashboardResponse {
     minVersion: string;
     maxVersion: string;
   } | null;
+  // Absent when the caller can't list nodes, or from a Radar that predates it.
+  nodePools?: DashboardNodePools;
+  /** What the caller's Pods request; sent only when the caller can't list Nodes. */
+  namespaceRequests?: DashboardNamespaceRequests;
   deferredLoading?: boolean; // True while deferred informers (secrets, events, etc.) are still syncing
   partialData?: string[]; // Resources still loading after the initial wait
+  nodesFailed?: boolean; // The Node read failed (not still loading); node figures are absent
+  nodesUncollected?: boolean; // The caller may list Nodes, but Radar holds none to count
   accessRestricted?: boolean; // True when user has no namespace access (RBAC)
-}
-
-export interface DashboardCRDsResponse {
-  topCRDs: DashboardCRDCount[];
 }
 
 export function useDashboard(
@@ -768,7 +834,8 @@ export function useDashboard(
     queryFn: () => fetchJSON(`/dashboard${params}`),
     enabled: options?.enabled ?? true,
     staleTime: 15000, // 15 seconds
-    refetchInterval: DASHBOARD_REFRESH_INTERVAL_MS,
+    refetchInterval: (query) =>
+      dashboardClusterLoadState(query.state.data).loading ? WARMUP_REFRESH_INTERVAL_MS : DASHBOARD_REFRESH_INTERVAL_MS,
   });
 }
 
@@ -903,6 +970,9 @@ export interface IssuesResponse {
   // reasons this version doesn't know. Absent when every source was checked,
   // and from older Radars.
   unchecked_sources?: UncheckedSource[];
+  cluster_context?: {
+    active_chaos?: ClusterChaosContext;
+  };
 }
 
 export interface UncheckedSource {
@@ -929,7 +999,10 @@ export function useIssues(namespaces: string[] = [], enabled = true, kind?: stri
     queryKey: view ? [...key, view] : key,
     queryFn: ({ signal }) => fetchJSON(`/issues${query ? `?${query}` : ''}`, signal),
     staleTime: 30000,
-    refetchInterval: ISSUES_REFRESH_INTERVAL_MS,
+    refetchInterval: (query) =>
+      query.state.data?.unchecked_sources?.some((source) => source.reason === 'kind_sync_pending')
+        ? WARMUP_REFRESH_INTERVAL_MS
+        : ISSUES_REFRESH_INTERVAL_MS,
     enabled,
   });
 }
@@ -988,6 +1061,9 @@ export function useResourceIssues(
   rootObservation?: string,
 ) {
   const clusterScoped = !namespace;
+  // Each of these reads scans the whole cluster, so only a kind that rarely
+  // changes gets one per change.
+  const followsChanges = !clusterScoped || (kind === "persistentvolumes" && !group);
   const pathNs = clusterScoped ? "_" : encodeURIComponent(namespace);
   const params = new URLSearchParams();
   if (group) params.set("group", group);
@@ -1026,7 +1102,7 @@ export function useResourceIssues(
       prior.rootObservation = rootObservation;
       return;
     }
-    if (clusterScoped || !enabled || !kind || !name || query.error instanceof RadarFeatureUnsupportedError ||
+    if (!followsChanges || !enabled || !kind || !name || query.error instanceof RadarFeatureUnsupportedError ||
       rootObservation === undefined || prior.rootObservation === rootObservation) return;
 
     // Keep the rootObservation out of the query key, and bound Compose requests even
@@ -1039,8 +1115,17 @@ export function useResourceIssues(
         refetchType: focusManager.isFocused() ? 'active' : 'none' });
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [identity, rootObservation, enabled, kind, name, clusterScoped, queryClient, query.error, query.dataUpdatedAt, queryKey]);
+  }, [identity, rootObservation, enabled, kind, name, followsChanges, queryClient, query.error, query.dataUpdatedAt, queryKey]);
   return query;
+}
+
+// The Node's own issues read refuses a caller who can't get the Node, so a
+// denied caller or an older Radar leaves this empty rather than erroring. React
+// Query keeps data from before a failed read, which may be a refusal, so any
+// failure drops it until a read succeeds again.
+export function useNodeFaults(nodeName: string | undefined): Issue[] {
+  const { data, error } = useResourceIssues("nodes", undefined, "", nodeName ?? "", !!nodeName);
+  return useMemo(() => (error ? undefined : data)?.filter((issue) => issue.category === "node_fault") ?? [], [data, error]);
 }
 
 // The Issues page narrowed to one subject: the same per-resource lookup with
@@ -1066,6 +1151,8 @@ export interface SubjectIssuesResponse {
   visibility?: { state?: string; impact?: string };
   /** Checks about this resource Radar couldn't make for the caller. */
   unchecked_sources?: UncheckedSource[];
+  /** Active or recent Chaos Mesh experiments targeting this resource. */
+  active_chaos?: ClusterChaosContext;
 }
 
 export interface NodeCertificateReport {
@@ -1079,6 +1166,45 @@ export interface NodeCertificateReport {
   not_before?: string;
   history_incomplete?: boolean;
   validity_unknown?: boolean;
+}
+
+export interface ResourceActiveChaosResponse {
+  active_chaos?: ClusterChaosContext;
+}
+
+/**
+ * Lightweight per-resource Chaos Mesh lookup for ordinary resource drawers so
+ * installing Chaos Mesh never alters useResourceIssues's refresh/polling path.
+ */
+export function useResourceActiveChaos(
+  target: { kind: string; group?: string; namespace: string; name: string } | null,
+  enabled: boolean,
+) {
+  const capabilities = useCapabilities();
+  const { support, gatedKey, guard } = useRadarFeature('resourceActiveChaos');
+  const pathNs = target?.namespace ? encodeURIComponent(target.namespace) : "_";
+  const params = new URLSearchParams();
+  if (target?.group) params.set("group", target.group);
+  const qs = params.toString();
+  return useQuery<ResourceActiveChaosResponse>({
+    queryKey: ["issues", "resource-chaos", target?.kind ?? "", target?.group ?? "", target?.namespace ?? "", target?.name ?? "", support, ...gatedKey],
+    queryFn: () =>
+      guard(() =>
+        fetchJSON<ResourceActiveChaosResponse>(
+          `/issues/resource/${encodeURIComponent(target!.kind)}/${pathNs}/${encodeURIComponent(target!.name)}/chaos${qs ? `?${qs}` : ""}`,
+        ),
+      ),
+    retry: shouldRetryRadarQuery,
+    staleTime: 30000,
+    refetchInterval: (q) => (q.state.error instanceof RadarFeatureUnsupportedError ? false : 60000),
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: (q) => !(q.state.error instanceof RadarFeatureUnsupportedError),
+    enabled:
+      enabled &&
+      support === "supported" &&
+      !capabilities.isPending &&
+      Boolean(target?.kind && target?.namespace && target?.name),
+  });
 }
 
 export function useSubjectIssues(
@@ -1337,30 +1463,6 @@ export function useSecretCertExpiry(namespaces: string[] = [], enabled = true, r
     enabled,
     staleTime: 30000,
     refetchInterval: readLive ? false : 60000,
-  });
-}
-
-// CRD counts - loaded lazily after main dashboard
-export function useDashboardCRDs(namespaces: string[] = []) {
-  const params =
-    namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
-  return useQuery<DashboardCRDsResponse>({
-    queryKey: ["dashboard-crds", namespaces],
-    queryFn: () => fetchJSON(`/dashboard/crds${params}`),
-    staleTime: 30000, // 30 seconds - less frequent updates
-    refetchInterval: 60000, // Refresh every minute
-  });
-}
-
-// Helm summary - loaded lazily after main dashboard (Helm SDK lists K8s secrets, ~2-3s)
-export function useDashboardHelm(namespaces: string[] = []) {
-  const params =
-    namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
-  return useQuery<DashboardHelmSummary>({
-    queryKey: ["dashboard-helm", namespaces],
-    queryFn: () => fetchJSON(`/dashboard/helm${params}`),
-    staleTime: 30000,
-    refetchInterval: 60000,
   });
 }
 
@@ -2161,10 +2263,14 @@ export interface VersionInfo {
   /**
    * Desktop install that cannot update itself, and how the user updates instead:
    * a new AppImage, a new .deb/.rpm through the package manager, or a download
-   * because Radar can't write to its folder. Absent: Update Now works.
+   * because Radar can't write to its folder. Absent: Desktop can update in place.
    */
   manualUpdate?: 'appimage' | 'package' | 'download';
+  /** A newer release with no file for this desktop install yet. */
+  pendingVersion?: string;
   error?: string;
+  /** Set here, not by the server, on a failed check: whether the last successful one offered an update. */
+  lastOffered?: boolean;
   productHuntLaunch?: { enabled: boolean; url: string; start: string; end: string };
 }
 
@@ -2211,11 +2317,24 @@ export async function triggerDailyUpdateCheck(
   })
 }
 
-function versionCheckQueryOptions(apiBase: string) {
+function keepLastOffer(previous: unknown, next: unknown): VersionInfo {
+  const [before, info] = [previous as VersionInfo | undefined, next as VersionInfo]
+  if (!before || !info.error) return info
+  return { ...info, lastOffered: before.error ? before.lastOffered : before.updateAvailable }
+}
+
+export function versionCheckQueryOptions(apiBase: string) {
   return {
     queryKey: ["version-check", apiBase],
     queryFn: () => fetchJSON<VersionInfo>('/version-check'),
+    structuralSharing: keepLastOffer,
     staleTime: 60 * 60 * 1000, // 1 hour
+    // A visible desktop window finds a pending release's files without a
+    // restart. A failed check can't say whether one is still pending.
+    refetchInterval: (query: { state: { data?: VersionInfo } }) => {
+      const info = query.state.data
+      return info?.installMethod === 'desktop' && (info.pendingVersion || info.error) ? 60 * 60 * 1000 : false as const
+    },
     retry: false, // Don't retry on failure
   };
 }
@@ -2261,7 +2380,7 @@ export function useVersionCheck() {
  * affirmative support instead get `blockedReason` while checking or unavailable.
  */
 export function useRadarFeature(feature: RadarFeature) {
-  const { data: capabilities, isError: capabilitiesFailed } = useCapabilities()
+  const { data: capabilities, isError: capabilitiesFailed, refetch: refetchCapabilities } = useCapabilities()
   const { data: versionInfo } = useQuery<VersionInfo>(versionCheckQueryOptions(getApiBase()))
   const { radarVersion } = useRadarUpgradeHost()
   const currentVersion = versionInfo?.currentVersion || radarVersion
@@ -2277,6 +2396,8 @@ export function useRadarFeature(feature: RadarFeature) {
 
   return {
     support,
+    capabilitiesFailed,
+    refetchCapabilities,
     blockedReason,
     upgrade: !blockedReason && radarControlBlocked(support, capabilitiesFailed)
       ? radarUpgradeRequirement(feature, { currentVersion, latestVersion })
@@ -2300,7 +2421,10 @@ export interface DesktopUpdateStatus {
   error?: string;
 }
 
+const desktopStatusKey = ["desktop-update-status"] as const;
+
 export function useStartDesktopUpdate() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async () => {
       const response = await apiFetch(`${getApiBase()}/desktop/update`, {
@@ -2312,6 +2436,7 @@ export function useStartDesktopUpdate() {
       }
       return response.json();
     },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: desktopStatusKey }),
     meta: {
       errorMessage: "Failed to start update",
     },
@@ -2320,15 +2445,21 @@ export function useStartDesktopUpdate() {
 
 export function useDesktopUpdateStatus(enabled: boolean) {
   return useQuery<DesktopUpdateStatus>({
-    queryKey: ["desktop-update-status"],
+    queryKey: desktopStatusKey,
     queryFn: () => fetchJSON("/desktop/update/status"),
+    networkMode: "always",
     enabled,
-    refetchInterval: 500, // Poll every 500ms during active update
-    staleTime: 0, // Always refetch
+    retry: false,
+    refetchInterval: query => {
+      const state = query.state.data?.state;
+      return state === "downloading" || state === "applying" ? 500 : false;
+    },
+    staleTime: 0,
   });
 }
 
 export function useApplyDesktopUpdate() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async () => {
       const response = await apiFetch(`${getApiBase()}/desktop/update/apply`, {
@@ -2340,6 +2471,7 @@ export function useApplyDesktopUpdate() {
       }
       return response.json();
     },
+    onError: () => queryClient.invalidateQueries({ queryKey: desktopStatusKey }),
     // No success toast: the update card shows the restart, in the corner a
     // toast would cover.
     meta: {
@@ -2522,6 +2654,7 @@ export interface CloudInstallPlanSummary {
   uncertainty?: string
   advisories?: string[]
   sharedListener?: boolean
+  retainedPodExec?: boolean
 }
 
 export interface CloudInstallConnected {
@@ -2618,9 +2751,9 @@ export interface CloudConnectInfo {
   assurances?: string[]
   notice?: string
   // Free-tier terms as a prose fragment completing "Radar Cloud is ___."
-  // (e.g. "free for 3 clusters"). Separate from assurances: chip copy and
-  // sentence copy have different grammar, and reusing one as the other breaks
-  // whenever either is reworded.
+  // (e.g. "free to start"); the dialog's free-plan line capitalizes it.
+  // Separate from assurances: chip copy and sentence copy have different
+  // grammar, and reusing one as the other breaks whenever either is reworded.
   freeTier?: string
 }
 
@@ -2788,7 +2921,7 @@ export function useNamespaceCapabilities(
 ) {
   const needsCheck = namespace && globalCaps;
   const connected = useClusterConnected();
-  return useQuery<Capabilities>({
+  return useQuery<Capabilities & { namespaceProtected?: boolean }>({
     queryKey: ["capabilities", namespace],
     queryFn: () =>
       fetchJSON(`/capabilities?namespace=${encodeURIComponent(namespace!)}`),
@@ -2890,8 +3023,16 @@ export function useCloudRole() {
  * needs the chart's rbac.helm=true.
  */
 export function useCanHelmAct(namespace?: string): { allowed: boolean; reason?: string } {
-  const { canHelmWrite, helmWriteUnknown } = useNamespacedCapabilities(namespace);
+  const { canHelmWrite, helmWriteUnknown, namespaceProtected, reasons, needs, impersonation } = useNamespacedCapabilities(namespace);
   const authEnabled = useIsAuthEnabled();
+  if (namespaceProtected) {
+    return { allowed: false, reason: "Radar protects its own namespace. Use Helm outside Radar to manage this release." };
+  }
+  // An operator switch or Radar's ceiling decides before the person's own RBAC.
+  const radarReason = radarCapabilityCopy({ reasons, needs, impersonation }, 'helmWrite');
+  if (!canHelmWrite && radarReason) {
+    return { allowed: false, reason: radarReason };
+  }
   // Without a namespace answer (still loading, or the check failed) the global
   // value only says the user can create Secrets somewhere, which would enable
   // actions the server then refuses.
@@ -2954,6 +3095,7 @@ export function useTopology(
   return useQuery<Topology>({
     queryKey: [
       "topology",
+      getApiBase(),
       namespaces,
       viewMode,
       options?.includeReplicaSets ?? false,
@@ -3035,7 +3177,7 @@ const ARGO_CONNECTING_POLL_MS = 2000;
 const ARGO_RETRYING_POLL_MS = 30_000;
 
 type PollState<T> = {
-  state: { status: string; data?: T; error?: unknown };
+  state: { status: string; data?: T; error?: unknown; dataUpdateCount?: number };
 };
 
 function afterFailedFetch(error: unknown, wanted: number | false): number | false {
@@ -3089,11 +3231,16 @@ export function useGitOpsTree(
 // operationState.phase from Running/Terminating to a terminal phase, so this
 // auto-quiesces on completion.
 const INSIGHTS_RUNNING_POLL_MS = 2000;
+const EVENTS_PENDING_POLL_MS = 5000;
+const EVENTS_PENDING_FAST_POLLS = 12;
 
 export function gitopsInsightsRefetchInterval(
   query: PollState<{
     summary?: Partial<
-      Pick<GitOpsInsight["summary"], "operationPhase" | "resourceHealthApiPending" | "resourceHealthApiRetrying">
+      Pick<
+        GitOpsInsight["summary"],
+        "operationPhase" | "resourceHealthApiPending" | "resourceHealthApiRetrying" | "rootEventsStatus"
+      >
     >;
     capabilities?: Pick<NonNullable<GitOpsInsight["capabilities"]>, "argoConnecting" | "argoRetrying">;
   }>,
@@ -3105,6 +3252,11 @@ export function gitopsInsightsRefetchInterval(
     wanted = INSIGHTS_RUNNING_POLL_MS;
   } else if (data?.summary?.resourceHealthApiPending || data?.capabilities?.argoConnecting) {
     wanted = ARGO_CONNECTING_POLL_MS;
+  } else if (data?.summary?.rootEventsStatus === "pending") {
+    wanted =
+      (query.state.dataUpdateCount ?? 0) >= EVENTS_PENDING_FAST_POLLS
+        ? ARGO_RETRYING_POLL_MS
+        : EVENTS_PENDING_POLL_MS;
   } else if (data?.summary?.resourceHealthApiRetrying || data?.capabilities?.argoRetrying) {
     wanted = ARGO_RETRYING_POLL_MS;
   }
@@ -3126,9 +3278,10 @@ export function useGitOpsInsights(
 
   return useQuery<GitOpsInsight>({
     queryKey: ["gitops-insights", kind, namespace, name, group, namespaces],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchJSON(
         `/gitops/insights/${kind}/${ns}/${name}${queryString ? `?${queryString}` : ""}`,
+        signal,
       ),
     enabled: Boolean(kind && name),
     staleTime: 5000,
@@ -3211,11 +3364,32 @@ export interface RenderedSyncDiff {
   secretsMasked?: boolean;
 }
 
-export function useArgoSyncDiff(namespace: string, name: string, syncID: string, previous: string, revision: string) {
+// Compares rendered Argo CD manifests between two retained sync revisions.
+// When `previousSyncID` is omitted (undefined or ""), uses legacy adjacent mode
+// (`syncID >= 1` compared against `syncID - 1`). When `previousSyncID` is set
+// (including `"0"`), compares arbitrary distinct retained syncs (`previousSyncID`
+// → `syncID`) with their recorded 40-hex Git SHAs (`previous` → `revision`).
+// Optional `renderKey` (UID + render-relevant spec fingerprint, excluding
+// `metadata.generation` which Argo CD bumps on routine status writes) scopes
+// the query key so an open comparison re-fetches only when render settings or
+// Application identity actually change.
+export function useArgoSyncDiff(
+  namespace: string,
+  name: string,
+  syncID: string,
+  previous: string,
+  revision: string,
+  previousSyncID?: string,
+  renderKey?: string,
+) {
   const params = new URLSearchParams({ syncID, previous, revision });
+  if (previousSyncID !== undefined && previousSyncID !== "") {
+    params.set("previousSyncID", previousSyncID);
+  }
   return useQuery<RenderedSyncDiff>({
-    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision],
+    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision, previousSyncID ?? "", renderKey ?? ""],
     queryFn: ({ signal }) => fetchJSON(`/argo/applications/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/sync-diff?${params}`, signal),
+    enabled: Boolean(namespace && name && syncID !== "" && previous && revision),
     // Results depend on today's render settings and the viewer's access.
     gcTime: 0,
     staleTime: 0,
@@ -3424,7 +3598,7 @@ export function useResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { cacheScope?: string; pollPendingOwnership?: boolean },
+  options?: { cacheScope?: string; pollPendingOwnership?: boolean; refetchInterval?: number | ((resource: T) => number | undefined) },
 ) {
   const client = useQueryClient();
   const cacheScope = options?.cacheScope;
@@ -3432,7 +3606,15 @@ export function useResourceWithRelationships<T>(
     () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope }),
     [kind, namespace, name, group, cacheScope],
   );
-  const query = useQuery<ResourceWithRelationships<T>>({ ...resourceOptions, refetchIntervalInBackground: false });
+  const query = useQuery<ResourceWithRelationships<T>>({
+    ...resourceOptions,
+    refetchInterval: (query) => {
+      const { data, error } = query.state;
+      const interval = options?.refetchInterval;
+      return goneRecheckInterval(query, isForbiddenError(error) || !data ? undefined : typeof interval === "function" ? interval(data.resource) : interval);
+    },
+    refetchIntervalInBackground: false,
+  });
   const { refetch } = query;
   const poll = options?.pollPendingOwnership;
   const apiBase = getApiBase();
@@ -3527,14 +3709,18 @@ export function isListTooLargeError(error: unknown): error is ApiError {
 // List resources - queryKey includes group for cache sharing with ResourcesView
 export function useResources<T>(
   kind: string,
-  namespace?: string,
+  // One namespace, or several (the picker's selection); none reads every namespace the caller can.
+  namespace?: string | string[],
   group?: string,
-  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; refetchOnMount?: boolean | 'always'; staleTime?: number },
+  // summary: the server's summary projection, which drops bulky status such as
+  // GitOps managed-resource lists; it is cached apart from the full list.
+  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; refetchOnMount?: boolean | 'always'; staleTime?: number; summary?: boolean },
 ) {
   const loadingInterval = useMemo(() => createListRefetchInterval(options?.refetchInterval), [options?.refetchInterval])
+  const nsKey = Array.isArray(namespace) ? [...namespace].sort().join(',') : (namespace ?? '')
   const query = useQuery<ResourceListResult<T>>({
-    queryKey: ["resources", kind, group, namespace, ...(options?.cacheScope ? [options.cacheScope] : [])],
-    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: namespace ? [namespace] : [], group, signal }),
+    queryKey: ["resources", kind, group, nsKey || undefined, ...(options?.cacheScope ? [options.cacheScope] : []), ...(options?.summary ? ['summary'] : [])],
+    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: nsKey ? nsKey.split(',') : [], group, signal, summary: options?.summary }),
     enabled: (options?.enabled ?? true) && Boolean(kind),
     staleTime: options?.staleTime ?? 30000, // 30 seconds - matches refetchInterval in ResourcesView
     ...(options?.refetchOnMount !== undefined ? { refetchOnMount: options.refetchOnMount } : {}),
@@ -3551,7 +3737,7 @@ export function useResources<T>(
     retryDelay: (failureCount, error) =>
       isStillLoadingError(error) ? 2000 : Math.min(1000 * 2 ** failureCount, 30000),
   });
-  return { ...query, data: query.data?.items, coverage: query.data?.coverage };
+  return { ...query, data: query.data?.items, coverage: query.data?.coverage, sveltos: query.data?.sveltos };
 }
 
 // Timeline changes (unified view of changes + K8s events)
@@ -4244,13 +4430,12 @@ export interface TopPodMetrics {
   containers?: ContainerResourceMetrics[]
 }
 
-export interface TopNodeMetrics {
-  name: string;
-  cpu: number; // nanocores (usage)
-  memory: number; // bytes (usage)
-  podCount: number; // pods scheduled on this node
-  cpuAllocatable: number; // nanocores
-  memoryAllocatable: number; // bytes
+/** Usage per node, and how complete its Pod counts and requests are (absent unless asked for with podSums, and from an older Radar). */
+export interface TopNodes {
+  nodes: TopNodeMetrics[];
+  sumCoverage?: NodePodSumCoverage;
+  /** Why the user may not read nodes. */
+  refused?: string;
 }
 
 // Fetch bulk metrics for pods (for CPU/Memory columns in resource table)
@@ -4273,11 +4458,35 @@ export function useTopPodMetrics(options?: {
   });
 }
 
-// Fetch bulk metrics for all nodes (for CPU/Memory columns in resource table)
-export function useTopNodeMetrics(options?: { enabled?: boolean }) {
-  return useQuery<TopNodeMetrics[]>({
-    queryKey: ["top-node-metrics"],
-    queryFn: () => fetchJSON("/metrics/top/nodes"),
+type TopNodesBody = TopNodeMetrics[] | ({ nodes: TopNodeMetrics[] } & NodePodSumCoverage);
+
+/** A Radar that predates coverage=1 ignores it and answers with a bare array. */
+function topNodesFrom(body: TopNodesBody): TopNodes {
+  if (Array.isArray(body)) return { nodes: body };
+  return {
+    nodes: body.nodes,
+    sumCoverage: { certainty: body.certainty, podCoverage: body.podCoverage },
+  };
+}
+
+// Fetch bulk metrics for all nodes (for CPU/Memory columns in resource table).
+// podSums adds what each node's Pods request, which costs the server a pass over
+// every Pod's requests: ask only where it is shown.
+export function useTopNodeMetrics(options?: { enabled?: boolean; podSums?: boolean }) {
+  const podSums = options?.podSums ?? false;
+  return useQuery<TopNodes>({
+    queryKey: ["top-node-metrics", podSums],
+    queryFn: async () => {
+      try {
+        return topNodesFrom(
+          await fetchJSON<TopNodesBody>(`/metrics/top/nodes${podSums ? "?coverage=1" : ""}`),
+        );
+      } catch (error) {
+        // An answer, not an error: an error would keep figures this user may no longer read.
+        if (isForbiddenError(error)) return { nodes: [], refused: (error as Error).message };
+        throw error;
+      }
+    },
     enabled: options?.enabled ?? true,
     staleTime: 25000,
     refetchInterval: 30000,
@@ -5043,7 +5252,7 @@ export interface AvailablePort {
   protocol: string;
   containerName?: string;
   name?: string;
-  scheme?: "http" | "https";
+  scheme?: "http" | "https" | "tcp";
 }
 
 export function useAvailablePorts(
@@ -5203,6 +5412,28 @@ export function useCascadeDeletePreview(
       ),
     enabled,
     staleTime: 0,
+  });
+}
+
+// The caller's delete (and force delete) permission for one object, so the
+// Delete control can be disabled with a reason instead of failing on click.
+// An older Radar lacks the route: nothing is fetched and Delete stays shown.
+export function useDeleteAccess(
+  kind: string,
+  namespace: string,
+  name: string,
+  group: string | undefined,
+  enabled = true,
+) {
+  const { support } = useRadarFeature("resourceDeleteAccess");
+  return useQuery<DeleteAccess>({
+    queryKey: ["delete-access", kind, group, namespace, name],
+    queryFn: () =>
+      fetchJSON<DeleteAccess>(
+        `/resources/${resourcePathSegments(kind, namespace, name)}/delete-access${group ? `?group=${encodeURIComponent(group)}` : ""}`,
+      ),
+    enabled: enabled && support === "supported" && Boolean(kind && name),
+    staleTime: 60000,
   });
 }
 
@@ -6445,6 +6676,8 @@ export interface RolloutCapabilities {
   setImage?: boolean;
   strategy: string;
   terminating: boolean;
+  /** Why a false verb is false, when the reason is Radar's (constrained impersonation). */
+  reasons?: Partial<Record<"abort" | "retry" | "promote" | "promoteFull" | "skipStep" | "rollback" | "restart" | "setImage", AccessReason>>;
 }
 
 export function useRolloutCapabilities(
@@ -6514,22 +6747,40 @@ const ROLLOUT_ACTION_MESSAGES: Record<
 
 export function useRolloutAction(options?: { reportErrors?: boolean }) {
   const queryClient = useQueryClient();
+  const { guard: guardPromoteGate } = useRadarFeature("rolloutPromoteGate");
   return useMutation({
     mutationFn: async ({
       action,
       namespace,
       name,
+      gate,
     }: {
       action: RolloutAction;
       namespace: string;
       name: string;
+      // The pause a promote was confirmed for, from a graph card's snapshot.
+      // An older Radar would ignore it and promote whatever pause is live.
+      gate?: string;
     }) => {
-      const response = await apiFetch(
-        `${getApiBase()}/rollouts/${namespace}/${name}/${action}`,
-        { method: "POST" },
-      );
+      const url = `${getApiBase()}/rollouts/${namespace}/${name}/${action}`;
+      const response = gate
+        ? await guardPromoteGate(() =>
+            apiFetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ gate }),
+            }),
+          )
+        : await apiFetch(url, { method: "POST" });
       if (!response.ok) {
         const error = await readErrorBody(response);
+        if (error.error_code === "pause_changed") {
+          throw new ApiError(
+            "The rollout has moved on since this was shown. Nothing was changed.",
+            response.status,
+            error,
+          );
+        }
         // The code, not the status, says whether retrying can help: a lost cluster
         // connection answers 503 on this route too.
         throw new ApiError(
@@ -6704,6 +6955,53 @@ export function useNodeRemovalPlan(name: string | undefined, enabled: boolean) {
   })
 }
 
+export function useNodeAllocated(
+  nodeName: string | undefined,
+  nodeUid?: string,
+) {
+  const apiBase = getApiBase()
+  const capabilities = useCapabilities()
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('nodeAllocatedResources')
+  const query = useQuery<NodeAllocatedResources>({
+    queryKey: ['node-allocated', apiBase, nodeName, nodeUid ?? '', ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() =>
+        fetchJSON<NodeAllocatedResources>(
+          `/nodes/${encodeURIComponent(nodeName!)}/allocated`,
+          signal,
+          apiBase,
+        ),
+      ),
+    enabled: Boolean(nodeName) && support === 'supported',
+    staleTime: 15_000,
+    refetchInterval: (q) =>
+      q.state.error instanceof RadarFeatureUnsupportedError ? false : 30_000,
+    retry: shouldRetryRadarQuery,
+  })
+  const unsupported = support === 'unsupported' || isRadarFeatureUnsupported(query.error, 'nodeAllocatedResources')
+  const capabilitiesUnavailable = !unsupported && support === 'unknown' && capabilities.isError
+  const checking = !unsupported && Boolean(nodeName) && (
+    (support === 'unknown' && capabilities.isPending) ||
+    (support === 'supported' && query.isPending)
+  )
+  const unavailable = !unsupported && (query.isError || capabilitiesUnavailable)
+  const errorMessage = !unsupported
+    ? (query.isError
+      ? query.error?.message
+      : capabilitiesUnavailable
+        ? (capabilities.error instanceof Error ? capabilities.error.message : 'Failed to check server capabilities')
+        : undefined)
+    : undefined
+  return {
+    ...query,
+    unsupported,
+    upgrade: unsupported ? upgrade : null,
+    checking,
+    unavailable,
+    errorMessage,
+  }
+}
+
 export type NodeDrainActivity = {
   requestId: number;
   startedAt: number;
@@ -6853,6 +7151,7 @@ export type DrainCompletionOutcome = "complete" | "incomplete" | "unconfirmed" |
 
 interface DrainResultData {
   evictedPods?: string[];
+  terminatingPods?: string[];
   skippedPods?: DrainPlanPod[];
   errors?: string[];
   pendingPods?: string[];
@@ -6870,6 +7169,8 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
   outcome: DrainCompletionOutcome;
 } {
   const evicted = data.evictedPods?.length ?? 0;
+  const terminating = data.terminatingPods?.length ?? 0;
+  const removedTotal = evicted + terminating;
   const skipped = data.skippedPods ?? [];
   const errors = data.errors ?? [];
   const pending = data.pendingPods ?? [];
@@ -6881,7 +7182,7 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
   const outcome = data.outcome ?? (
     errors.length > 0 || pending.length > 0 || blocking.length > 0 ? "incomplete" :
     unconfirmed.length > 0 || data.verificationError ? "unconfirmed" :
-    evicted > 0 && !data.waitedForDeletion ? "started" :
+    removedTotal > 0 && !data.waitedForDeletion ? "started" :
     unknownSkips.length > 0 ? "unconfirmed" : "complete"
   );
   const parts: string[] = [];
@@ -6905,9 +7206,21 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
     parts.push(`Could not verify pod deletion: ${data.verificationError}`);
   }
   if (outcome === "started") {
-    parts.push("Eviction requests were accepted; pod deletion has not been confirmed.");
-  } else if (data.waitedForDeletion && evicted > 0 && pending.length === 0 && unconfirmed.length === 0 && !data.verificationError) {
-    parts.push("All evicted pods have left the node.");
+    if (evicted === 0 && terminating > 0) {
+      parts.push("Already-terminating pods are still leaving; pod deletion has not been confirmed.");
+    } else if (evicted > 0 && terminating > 0) {
+      parts.push("Eviction requests were accepted and already-terminating pods are leaving; pod deletion has not been confirmed.");
+    } else {
+      parts.push("Eviction requests were accepted; pod deletion has not been confirmed.");
+    }
+  } else if (data.waitedForDeletion && removedTotal > 0 && pending.length === 0 && unconfirmed.length === 0 && !data.verificationError) {
+    if (evicted === 0) {
+      parts.push("All already-terminating pods have left the node.");
+    } else if (terminating === 0) {
+      parts.push("All evicted pods have left the node.");
+    } else {
+      parts.push("All evicted and already-terminating pods have left the node.");
+    }
   }
   if (expected.length > 0) {
     parts.push(`Left in place by design: ${pluralize(expected.length, "pod")}.`);
@@ -6921,11 +7234,13 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
     parts.push("Do not take the node down until required workloads are removed.");
   }
   const titles: Record<DrainCompletionOutcome, string> = {
-    complete: evicted > 0 ? `Drain complete: ${pluralize(evicted, "pod")} removed` : "Nothing to evict",
+    complete: removedTotal > 0 ? `Drain complete: ${pluralize(removedTotal, "pod")} removed` : "Nothing to evict",
     incomplete: errors.length > 0 ? `Drain incomplete: ${pluralize(errors.length, "failed eviction")}` :
       `Drain incomplete: ${pluralize(pending.length + blocking.length, "pod")} left on the node`,
     unconfirmed: "Could not confirm drain completion",
-    started: `Evictions started: ${evicted} accepted`,
+    started: evicted > 0
+      ? `Evictions started: ${evicted} accepted${terminating > 0 ? `, ${terminating} terminating` : ""}`
+      : `Drain started: ${pluralize(terminating, "terminating pod")}`,
   };
   const type = outcome === "complete" ? "success" : outcome === "started" ? "info" : errors.length > 0 ? "error" : "warning";
   return { title: titles[outcome], detail: parts.join("\n"), failed: outcome === "incomplete" || outcome === "unconfirmed", type, outcome };
@@ -6953,20 +7268,31 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
 
 // The Helm list as far as the caller's access reaches. An older Radar has no
 // inventory route: its list is the whole answer, and a denial stays a 403.
-export function useHelmInventory(namespaces: string[] = []) {
+// `poll` keeps a summary (Home) refreshing once a minute: a settled inventory
+// otherwise stops polling, and a release can fail or its workloads break or
+// recover while it's on screen.
+// HelmInventory as the k8s-ui peer floor declares it, plus what newer Radars send.
+// storageReadNowhere: no namespace's Helm storage was read, though storageDenied
+// can still name the namespaces.
+export type HelmInventoryResponse = HelmInventory & { storageReadNowhere?: boolean; storageProtectedNamespace?: string }
+
+export function useHelmInventory(namespaces: string[] = [], options?: { poll?: boolean }) {
   const params = helmNamespaceParams(namespaces);
   const { isPending: capabilitiesPending } = useCapabilities();
   const { support } = useRadarFeature("helmInventory");
   const hasInventory = support === "supported";
-  return useQuery<HelmInventory>({
+  return useQuery<HelmInventoryResponse>({
     queryKey: ["helm-releases", namespaces, hasInventory],
     queryFn: async () =>
       hasInventory
-        ? fetchJSON<HelmInventory>(`/helm/inventory${params}`)
+        ? fetchJSON<HelmInventoryResponse>(`/helm/inventory${params}`)
         : { releases: await fetchJSON<HelmRelease[]>(`/helm/releases${params}`), observed: [] },
     enabled: !capabilitiesPending,
     staleTime: 30000, // 30 seconds
-    refetchInterval: (query) => helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount),
+    refetchInterval: (query) =>
+      options?.poll
+        ? HELM_HOME_REFRESH_INTERVAL_MS
+        : helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount),
   });
 }
 
@@ -7960,7 +8286,7 @@ export function useGitOpsActionCapabilities(kind: string, group: string | undefi
     data,
     permissions,
     permissionCheckUnavailable,
-    disabledReasons: active ? gitOpsDisabledReasons(support, data, featureUnsupported) : {},
+    disabledReasons: active ? gitOpsDisabledReasons(support, data, featureUnsupported, queryClient.getQueryData<Capabilities>(["capabilities"])?.impersonation) : {},
   };
 }
 
@@ -8331,6 +8657,69 @@ export class SwitchContextError extends Error {
     super(message);
     this.name = "SwitchContextError";
   }
+}
+
+export interface ContextProxyResult {
+  context: string;
+  proxyUrl?: string;
+  /** The context is the active one; retry the connection to use the proxy. */
+  current: boolean;
+}
+
+// Saves (or, with an empty proxyUrl, removes) the proxy Radar uses for a
+// context. The server saves a proxy only after the cluster answered through it.
+export function useSetContextProxy() {
+  const queryClient = useQueryClient();
+  return useMutation<ContextProxyResult, Error, { name: string; proxyUrl: string; acknowledgeInsecureTls?: boolean }>({
+    mutationFn: async ({ name, proxyUrl, acknowledgeInsecureTls }) => {
+      const resp = await apiFetch(`${getApiBase()}/contexts/${encodeURIComponent(name)}/proxy`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ proxyUrl, acknowledgeInsecureTls }),
+      });
+      if (!resp.ok) {
+        const body = await readErrorBody(resp);
+        // The body carries error_code: the form asks before an unverified cluster.
+        throw new ApiError(body.error || `HTTP ${resp.status}`, resp.status, body as Record<string, unknown>);
+      }
+      return resp.json();
+    },
+    // No toasts: the form's save row reports the result, like the other Settings forms.
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["contexts"] });
+      queryClient.invalidateQueries({ queryKey: ["cluster-proxies-unused"] });
+    },
+  });
+}
+
+export interface UnusedClusterProxy {
+  id: string;
+  proxyUrl: string;
+}
+
+// Saved proxies that no kubeconfig context Radar sees now would use.
+export function useUnusedClusterProxies() {
+  return useQuery<UnusedClusterProxy[]>({
+    queryKey: ["cluster-proxies-unused"],
+    queryFn: () => fetchJSON("/cluster-proxies/unused"),
+    staleTime: 30000,
+  });
+}
+
+export function useRemoveUnusedClusterProxy() {
+  const queryClient = useQueryClient();
+  return useMutation<void, Error, string>({
+    mutationFn: async (id) => {
+      const resp = await apiFetch(`${getApiBase()}/cluster-proxies/unused/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!resp.ok) {
+        const body = await readErrorBody(resp);
+        throw new Error(body.error || `HTTP ${resp.status}`);
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["cluster-proxies-unused"] });
+    },
+  });
 }
 
 export function useSwitchContext() {
@@ -8936,7 +9325,11 @@ export function useWorkloadRuns(
     staleTime: 10000,
     refetchInterval: options?.refetchActive
       ? (query) =>
-          query.state.data?.selected?.active || query.state.data?.runs?.some((run) => run.active) ? 5000 : 30000
+          query.state.data?.selected?.active ||
+          query.state.data?.selected?.phase === 'Scheduling blocked' ||
+          query.state.data?.runs?.some((run) => run.active || run.phase === 'Scheduling blocked')
+            ? 5000
+            : 30000
       : false,
   });
 }

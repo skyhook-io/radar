@@ -45,7 +45,7 @@ vi.mock('./data', async (importOriginal) => ({
   }),
 }))
 
-import { AgentSandboxStatusBadge, AgentSandboxSummary, drawerProblem, objectReadings, otherConditions, podExitSummary, type AgentSandboxSummaryKind } from './AgentSandboxSummary'
+import { AgentSandboxStatusBadge, AgentSandboxDrawerActions, AgentSandboxSummary, drawerProblem, objectReadings, otherConditions, podExitSummary, type AgentSandboxSummaryKind } from './AgentSandboxSummary'
 import { sandboxPod } from './lists'
 import { NS, claim, liveClaims, liveData, liveSandboxes, warmPool } from './agentsandbox.fixtures'
 import { liveAttention, liveWorkspace } from './workspace.fixtures'
@@ -118,7 +118,8 @@ describe('Agent Sandbox drawer and expanded reading', () => {
     expect(flatHtml).toContain('At a glance')
     expect(flatHtml).toContain('About')
     expect(flatHtml).toContain('Controller conditions')
-    expect(flatHtml).toContain('Open sandbox')
+    // Next steps sit in the drawer's action row and the expand icon opens the page, so the body has no button row.
+    expect(flatHtml).not.toContain('Open sandbox')
     expect(flatHtml).not.toContain('rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm')
 
     const framedHtml = drawer('Sandbox', byName('bad-image'), true)
@@ -151,7 +152,7 @@ describe('Agent Sandbox drawer and expanded reading', () => {
     const html = drawer('Sandbox', byName('failed'))
     expect(html).toContain('Pod failed')
     expect(html).toContain('Container "agent" exited with code 3 (Error).')
-    expect(html).toContain('>Pod logs</button>')
+    expect(page(<AgentSandboxDrawerActions kind="Sandbox" apiKind="sandboxes" namespace={NS} name="failed" resource={byName('failed')} onNavigate={() => {}} />)).toMatch(/>Pod logs<\/button>.*>Open Pod<\/button>/)
     expect(html).toContain('Logs →')
     expect(html).toMatch(/<button[^>]*>failed<\/button>/)
   })

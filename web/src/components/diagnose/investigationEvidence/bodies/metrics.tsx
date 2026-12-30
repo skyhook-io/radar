@@ -137,7 +137,7 @@ export function MetricsBody({
           No series matched this query
           {data.mode === "range" ? " in the window" : ""}.
         </p>
-        <pre className="whitespace-pre-wrap break-all rounded-md border border-theme-border/70 bg-theme-base/30 p-2 font-mono text-xs text-theme-text-secondary">
+        <pre className="whitespace-pre-wrap break-all rounded-md border border-theme-border/70 bg-theme-well/30 p-2 font-mono text-xs text-theme-text-secondary">
           {data.query}
         </pre>
         {data.note ? (
@@ -155,7 +155,7 @@ export function MetricsBody({
           unit={unit}
           withTime={false}
         />
-        <pre className="whitespace-pre-wrap break-all rounded-md border border-theme-border/70 bg-theme-base/30 p-2 font-mono text-xs text-theme-text-secondary">
+        <pre className="whitespace-pre-wrap break-all rounded-md border border-theme-border/70 bg-theme-well/30 p-2 font-mono text-xs text-theme-text-secondary">
           {data.query}
         </pre>
         {data.note ? (
@@ -209,7 +209,7 @@ export function MetricsBody({
         ) : null}
       </div>
       {charted.length > 0 ? (
-        <div className="space-y-1.5 rounded-md border border-theme-border/70 bg-theme-base/30 p-2">
+        <div className="space-y-1.5 rounded-md border border-theme-border/70 bg-theme-well/30 p-2">
           <AreaChart
             series={charted.map((entry) => entry.item)}
             seriesLabels={charted.map((entry) => entry.label)}
@@ -275,7 +275,7 @@ export function MetricsBody({
         </p>
       ) : null}
       {axisTruncated ? (
-        <pre className="whitespace-pre-wrap break-all rounded-md border border-theme-border/70 bg-theme-base/30 p-2 font-mono text-xs text-theme-text-secondary">
+        <pre className="whitespace-pre-wrap break-all rounded-md border border-theme-border/70 bg-theme-well/30 p-2 font-mono text-xs text-theme-text-secondary">
           {data.query}
         </pre>
       ) : null}
@@ -341,7 +341,7 @@ export function AlertsBody({ data }: { data: EvidenceDataOf<"alerts"> }) {
             return (
               <li
                 key={`${instance.state}-${index}-${labels.map(([k, v]) => `${k}=${v}`).join(",")}`}
-                className="rounded-md border border-theme-border/70 bg-theme-base/30 px-2.5 py-2"
+                className="rounded-md border border-theme-border/70 bg-theme-well/30 px-2.5 py-2"
               >
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge
@@ -383,7 +383,7 @@ export function AlertsBody({ data }: { data: EvidenceDataOf<"alerts"> }) {
                       .map(([key, value]) => (
                         <span
                           key={key}
-                          className="rounded bg-theme-base px-1.5 py-0.5 [overflow-wrap:anywhere]"
+                          className="rounded bg-theme-well px-1.5 py-0.5 [overflow-wrap:anywhere]"
                         >
                           {key}={value}
                         </span>

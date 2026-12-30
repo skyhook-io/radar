@@ -29,10 +29,11 @@ func helmReleaseSecretFixture(payload string) *corev1.Secret {
 	return &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      helmSecretTestName,
-			Namespace: "default",
-			UID:       "uid-web-v3",
-			Labels:    map[string]string{"owner": "helm", "name": "web", "status": "deployed", "version": "3"},
+			Name:            helmSecretTestName,
+			Namespace:       "default",
+			UID:             "uid-web-v3",
+			ResourceVersion: "7",
+			Labels:          map[string]string{"owner": "helm", "name": "web", "status": "deployed", "version": "3"},
 		},
 		Type: k8score.HelmReleaseSecretType,
 		Data: map[string][]byte{"release": []byte(payload)},
@@ -96,13 +97,10 @@ type secretRow struct {
 	Data map[string]*string `json:"data"`
 }
 
-// The cache holds a digest in place of each Helm release value; the list
-// must serve the key with no value, for one namespace and for all of them
-// (the default view).
-func TestSecretsList_HelmReleaseServedWithoutValues(t *testing.T) {
+func TestSecretsList_ServesKeysWithoutValues(t *testing.T) {
 	useHelmReleaseSecretCluster(t, "H4sIpayload")
 
-	for _, path := range []string{"/api/resources/secrets?namespaces=default", "/api/resources/secrets"} {
+	for _, path := range []string{"/api/resources/secrets?namespaces=default", "/api/resources/secrets", "/api/resources/secret?include=raw", "/api/resources/secrets?include=summary&table=1"} {
 		resp := get(t, path)
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()
@@ -133,13 +131,19 @@ func TestSecretsList_HelmReleaseServedWithoutValues(t *testing.T) {
 		if value != nil {
 			t.Fatalf("%s: the list served a value for a Helm release Secret: %q", path, *value)
 		}
-		if v := seen["app-config"].Data["password"]; v == nil || *v == "" {
-			t.Fatalf("%s: an ordinary Secret lost its value: %v", path, seen["app-config"].Data)
+		if v, ok := seen["app-config"].Data["password"]; !ok || v != nil {
+			t.Fatalf("%s: ordinary Secret should retain only the password key", path)
 		}
+	}
+
+	// Listing must not mutate the informer object used by detail reads.
+	cached, err := k8s.GetResourceCache().Secrets().Secrets("default").Get("app-config")
+	if err != nil || string(cached.Data["password"]) != "hunter2" {
+		t.Fatalf("list changed the cached password, get error %v", err)
 	}
 }
 
-func TestSecretGet_HelmReleaseServesLivePayload(t *testing.T) {
+func TestSecretGet_HelmReleaseMasksLivePayload(t *testing.T) {
 	fakeAPI := useHelmReleaseSecretCluster(t, "H4sIpayload")
 
 	resp := get(t, "/api/resources/secrets/default/"+helmSecretTestName)
@@ -153,9 +157,9 @@ func TestSecretGet_HelmReleaseServesLivePayload(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	// JSON carries []byte as base64.
-	if v := body.Resource.Data["release"]; v == nil || *v != "SDRzSXBheWxvYWQ=" {
-		t.Fatalf("release value = %v, want the live payload", v)
+	// The read still validates the live object but keeps the value masked.
+	if v, ok := body.Resource.Data["release"]; !ok || v != nil {
+		t.Fatalf("release value = %v, want the key alone", v)
 	}
 	if fakeAPI.gets != 1 {
 		t.Fatalf("live GETs = %d, want 1", fakeAPI.gets)
@@ -164,6 +168,15 @@ func TestSecretGet_HelmReleaseServesLivePayload(t *testing.T) {
 	// Ordinary Secrets are still answered from the cache.
 	resp2 := get(t, "/api/resources/secrets/default/app-config")
 	defer resp2.Body.Close()
+	var detail struct {
+		Resource secretRow `json:"resource"`
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := detail.Resource.Data["password"]; !ok || v != nil {
+		t.Fatal("expected only the password key")
+	}
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp2.StatusCode)
 	}
@@ -250,9 +263,12 @@ func TestSecretGet_HelmReleaseLiveReadOfAnotherObjectIsRetryable(t *testing.T) {
 
 // A Secret still loading in another namespace is read from the namespaces
 // that have synced, and a Helm release Secret read that way is served as from
-// a fully synced cache: no values in the list, the live payload on a get.
+// a fully synced cache: no values in either the list or the detail.
 func TestSecretReads_HelmReleaseWhileAnotherNamespaceLoads(t *testing.T) {
-	client := fake.NewClientset(helmReleaseSecretFixture("H4sIpayload"))
+	client := fake.NewClientset(helmReleaseSecretFixture("H4sIpayload"), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "app-config", Namespace: "default"},
+		Data:       map[string][]byte{"password": []byte("hunter2")},
+	})
 	client.PrependReactor("list", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		if action.GetNamespace() == "gamma" {
 			return true, nil, errors.New("gamma does not answer")
@@ -292,11 +308,14 @@ func TestSecretReads_HelmReleaseWhileAnotherNamespaceLoads(t *testing.T) {
 	}
 	err := json.NewDecoder(resp.Body).Decode(&list)
 	resp.Body.Close()
-	if err != nil || resp.StatusCode != http.StatusOK || len(list.Items) != 1 || list.Coverage.Status != resourceapi.CoveragePartial {
+	if err != nil || resp.StatusCode != http.StatusOK || len(list.Items) != 2 || list.Coverage.Status != resourceapi.CoveragePartial {
 		t.Fatalf("list: status %d, %+v, %v", resp.StatusCode, list, err)
 	}
-	if value, hasKey := list.Items[0].Data["release"]; !hasKey || value != nil {
-		t.Fatalf("the list served a value for a Helm release Secret: %v", list.Items[0].Data)
+	for _, item := range list.Items {
+		key := map[string]string{helmSecretTestName: "release", "app-config": "password"}[item.Metadata.Name]
+		if value, ok := item.Data[key]; !ok || value != nil {
+			t.Fatalf("partial list should retain only key %q for %s", key, item.Metadata.Name)
+		}
 	}
 
 	resp = get(t, "/api/resources/secrets/default/"+helmSecretTestName)
@@ -307,7 +326,7 @@ func TestSecretReads_HelmReleaseWhileAnotherNamespaceLoads(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("get: status %d, %v", resp.StatusCode, err)
 	}
-	if v := body.Resource.Data["release"]; v == nil || *v != "SDRzSXBheWxvYWQ=" || fakeAPI.gets != 1 {
-		t.Fatalf("release value = %v after %d live GETs, want the live payload", v, fakeAPI.gets)
+	if v, ok := body.Resource.Data["release"]; !ok || v != nil || fakeAPI.gets != 1 {
+		t.Fatalf("release value = %v after %d live GETs, want the key alone", v, fakeAPI.gets)
 	}
 }

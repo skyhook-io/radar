@@ -1,6 +1,7 @@
 suite: Radar Cloud integration read baseline
 templates:
   - cloud-rbac-integration-read.yaml
+  - validate.yaml
 set:
   cloud.enabled: true
   cloud.token: dummy
@@ -12,6 +13,8 @@ set:
   cloud.aiRbac: false
 tests:
   - it: keeps both add-ons for radar:system when the tiers are off
+    templates:
+      - cloud-rbac-integration-read.yaml
     set:
       cloud.systemRbac: true
       cloud.defaultRbac.create: false
@@ -19,28 +22,30 @@ tests:
       - hasDocuments:
           count: 4
   - it: binds both scopes to all three default tiers
+    templates:
+      - cloud-rbac-integration-read.yaml
     asserts:
       - hasDocuments:
           count: 8
   - it: does not affect OSS
+    templates:
+      - cloud-rbac-integration-read.yaml
     set:
       cloud.enabled: false
     asserts:
       - hasDocuments:
           count: 0
   - it: respects customer-managed RBAC
+    templates:
+      - cloud-rbac-integration-read.yaml
     set:
       cloud.defaultRbac.create: false
     asserts:
       - hasDocuments:
           count: 0
-  - it: respects the RBAC creation gate
-    set:
-      rbac.create: false
-    asserts:
-      - hasDocuments:
-          count: 0
   - it: keeps a viewer namespaced binding when cluster reads are off
+    templates:
+      - cloud-rbac-integration-read.yaml
     set:
       cloud.defaultRbac.clusterScopedRead.viewer: false
     documentSelector:
@@ -57,12 +62,16 @@ tests:
             name: radar:viewer
             apiGroup: rbac.authorization.k8s.io
   - it: drops both viewer bindings when its integration addon is off
+    templates:
+      - cloud-rbac-integration-read.yaml
     set:
       cloud.defaultRbac.integrationRead.viewer: false
     asserts:
       - hasDocuments:
           count: 6
   - it: emits nothing when all integration addons are off
+    templates:
+      - cloud-rbac-integration-read.yaml
     set:
       cloud.defaultRbac.integrationRead.viewer: false
       cloud.defaultRbac.integrationRead.member: false
@@ -71,6 +80,8 @@ tests:
       - hasDocuments:
           count: 0
   - it: defaults missing reuse-values maps to enabled
+    templates:
+      - cloud-rbac-integration-read.yaml
     set:
       cloud.defaultRbac.integrationRead: null
     asserts:
@@ -78,6 +89,8 @@ tests:
           count: 8
 
   - it: withholds credential-bearing Strimzi resources from caller roles
+    templates:
+      - cloud-rbac-integration-read.yaml
     documentSelector:
       path: metadata.name
       value: RELEASE-NAME-radar-integration-read-namespaced

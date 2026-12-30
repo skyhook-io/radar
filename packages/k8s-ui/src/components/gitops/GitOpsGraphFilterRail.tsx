@@ -3,6 +3,7 @@ import { CheckCircle2, CircleDot, GitBranch, HeartPulse, LayoutGrid, List, Searc
 import { GitOpsFacetButton, GitOpsFilterSection } from './GitOpsTableView'
 import { Input } from '../ui/Input'
 import type { GitOpsResourceTree } from '../../types/gitops-tree'
+import { syncStatusLabel } from '../../types/gitops'
 import type { GitOpsTreePreset } from './tree'
 import { treeNodeFilterRole, treeNodeHealth } from './tree/tree-helpers'
 
@@ -87,7 +88,7 @@ export function GitOpsGraphFilterRail({
             value={search}
             onChange={(event) => onSearchChange(event.target.value)}
             placeholder="Filter resources..."
-            className="h-8 w-full rounded-md border border-theme-border bg-theme-base pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
+            className="h-8 w-full rounded-md border border-theme-border bg-theme-field pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
           />
         </div>
       </div>
@@ -100,7 +101,7 @@ export function GitOpsGraphFilterRail({
               onClick={() => onPresetChange(value)}
               className={`rounded-md px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
                 preset === value
-                  ? 'bg-skyhook-500 text-white'
+                  ? 'bg-skyhook-500 text-on-brand'
                   : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
               }`}
             >
@@ -124,7 +125,7 @@ export function GitOpsGraphFilterRail({
         {facets.sync.map((item) => (
           <GitOpsFacetButton
             key={item.name}
-            label={item.name}
+            label={syncStatusLabel(item.name)}
             count={item.count}
             active={sync.has(item.name)}
             tone={syncTone(item.name)}
@@ -203,8 +204,8 @@ function syncTone(value: string): 'neutral' | 'success' | 'warning' | 'error' | 
 function healthTone(value: string): 'neutral' | 'success' | 'warning' | 'error' | 'info' {
   if (value === 'Healthy') return 'success'
   if (value === 'Degraded' || value === 'Missing') return 'error'
-  if (value === 'Progressing') return 'info'
-  if (value === 'Suspended') return 'warning'
+  if (value === 'Progressing') return 'warning'
+  if (value === 'Suspended') return 'info'
   return 'neutral'
 }
 

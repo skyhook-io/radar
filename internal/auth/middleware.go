@@ -20,8 +20,8 @@ import (
 func cloudMode() bool { return cloud.Mode() }
 
 // Authenticate returns a chi middleware that extracts user identity from
-// proxy headers or session cookies. Returns 401 if unauthenticated.
-// Mode-specific exempt paths are passed through.
+// proxy headers (proxy mode) or session cookies (OIDC mode).
+// Protected requests without identity return 401.
 // Outside Cloud, soft-auth paths attempt auth but don't 401 on failure.
 func Authenticate(cfg Config) func(http.Handler) http.Handler {
 	cfg.Defaults()
@@ -48,16 +48,10 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Determine whether to set Secure flag on cookies per-request.
-			// OIDC is always behind TLS. Proxy mode detects TLS via X-Forwarded-Proto
-			// (set by the upstream reverse proxy) or a direct TLS connection.
-			secure := cfg.Mode == "oidc" || r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-
-			// Cloud proxy identity is authoritative on every tunneled request. A
-			// browser-carried Radar session must never override the Hub-injected
-			// user/groups if an upstream cookie-strip defense regresses.
+			// Only OIDC owns a Radar session. Proxy identity must come from the
+			// current request, even when the browser has a valid older cookie.
 			var session *Session
-			if !cloudProxyMode {
+			if cfg.Mode == "oidc" {
 				session = ParseSessionCookie(r, cfg.Secret)
 			}
 			if session != nil {
@@ -82,7 +76,7 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 					for _, c := range ClearSessionCookie(r) {
 						http.SetCookie(w, c)
 					}
-					rejectDisallowedIdentity(w, session.User.Username, false)
+					rejectDisallowedIdentity(w, session.User.Username, session.User.Groups, false)
 					return
 				}
 
@@ -96,7 +90,7 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 						// Pre-upgrade cookie without sid — mint one on first sliding re-issue
 						sid = NewSessionID()
 					}
-					cookies := CreateSessionCookie(session.User, sid, session.IDToken, cfg.Secret, cfg.CookieTTL, secure)
+					cookies := CreateSessionCookie(session.User, sid, session.IDToken, cfg.Secret, cfg.CookieTTL, true)
 					for _, c := range cookies {
 						http.SetCookie(w, c)
 					}
@@ -110,10 +104,8 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 				return
 			}
 
-			// In proxy mode, extract identity from headers. Standalone proxy mode
-			// caches it in a session cookie; Cloud proxy mode stays header-only.
 			if cfg.Mode == "proxy" {
-				username := r.Header.Get(cfg.UserHeader)
+				username := strings.TrimSpace(r.Header.Get(cfg.UserHeader))
 				if username != "" {
 					var groups []string
 					// Proxies send groups as one comma-separated header or as
@@ -140,19 +132,13 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 					// under Cloud, also require the radar:/cloud: group vocabulary.
 					// Reject the whole request rather than dropping values.
 					if !ForwardedIdentityAllowed(username, groups, cloudProxyMode) {
-						rejectDisallowedIdentity(w, username, cloudProxyMode)
+						rejectDisallowedIdentity(w, username, groups, cloudProxyMode)
 						return
 					}
 
 					groups = cloud.FilterOwnerAccess(groups, cloudProxyMode)
 					user := &User{Username: username, Groups: groups}
 					logAcceptedForwardedIdentity(user)
-					if !cloudProxyMode {
-						cookies := CreateSessionCookie(user, NewSessionID(), "", cfg.Secret, cfg.CookieTTL, secure)
-						for _, c := range cookies {
-							http.SetCookie(w, c)
-						}
-					}
 					ctx := ContextWithUser(r.Context(), user)
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
@@ -177,13 +163,17 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 	}
 }
 
-func rejectDisallowedIdentity(w http.ResponseWriter, username string, cloud bool) {
+func rejectDisallowedIdentity(w http.ResponseWriter, username string, groups []string, cloud bool) {
 	log.Printf("[auth] rejected identity with disallowed principal (user=%q, cloud=%v)", username, cloud)
+	body := map[string]string{"error": "identity asserts a disallowed principal"}
+	// In constrained mode, name the two identities Kubernetes can't
+	// impersonate there, so the person learns why rather than "disallowed".
+	if refusal := pkgauth.ConstrainedIdentityRefusal(username, groups); refusal != "" {
+		body = map[string]string{"error": refusal, "error_code": pkgauth.IdentityUnsupportedErrorCode}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusForbidden)
-	json.NewEncoder(w).Encode(map[string]string{
-		"error": "identity asserts a disallowed principal",
-	})
+	json.NewEncoder(w).Encode(body)
 }
 
 // isExemptPath returns true for paths that don't require authentication
@@ -258,6 +248,10 @@ type AuditActionDetails struct {
 	RequestedName string
 	SelectedUID   string
 	Node          string
+	// DebugContainer names the ephemeral container a request asked to add or
+	// stop, and Profile is the permission profile it asked for when adding.
+	DebugContainer string
+	Profile        string
 	// File is a file a write targets; Directory and Bytes describe it.
 	// Never the file's contents.
 	Directory string
@@ -291,6 +285,12 @@ func AuditLogAction(r *http.Request, details AuditActionDetails) {
 	}
 	if details.Node != "" {
 		line += fmt.Sprintf(" node=%q", details.Node)
+	}
+	if details.DebugContainer != "" {
+		line += fmt.Sprintf(" debugContainer=%q", details.DebugContainer)
+	}
+	if details.Profile != "" {
+		line += fmt.Sprintf(" profile=%q", details.Profile)
 	}
 	if details.File != "" {
 		line += fmt.Sprintf(" dir=%q file=%q bytes=%d", details.Directory, details.File, details.Bytes)

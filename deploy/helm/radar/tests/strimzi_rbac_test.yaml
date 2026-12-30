@@ -1,8 +1,11 @@
 suite: Strimzi ownership collection RBAC
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: grants only PodSet reads in the core Strimzi group
+    templates:
+      - clusterrole.yaml
     asserts:
       - equal:
           path: rules[?(@.apiGroups[0] == "core.strimzi.io")]
@@ -11,12 +14,16 @@ tests:
             resources: ["strimzipodsets"]
             verbs: ["get", "list", "watch"]
   - it: omits PodSet reads when Strimzi collection is disabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.strimzi: false
     asserts:
       - notExists:
           path: rules[?(@.apiGroups[0] == "core.strimzi.io")]
   - it: creates no collector role when RBAC is disabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac.create: false
     asserts:

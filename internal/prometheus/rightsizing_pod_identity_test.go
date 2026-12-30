@@ -2,6 +2,7 @@ package prometheus
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -223,5 +224,108 @@ func TestUIDHistoryDeadlineHasItsOwnReason(t *testing.T) {
 	result = currentPodRightsizingDetail(context.Background(), &fakeScanQuerier{rangeFn: func(string) (*prom.QueryResult, error) { return nil, context.DeadlineExceeded }}, currentSizingWorkload())
 	if !strings.Contains(result.Reason, "timed out") || len(result.Warnings) != 3 || result.Warnings[0].Code != "cpu_query_timed_out" {
 		t.Fatalf("upstream timeout: %+v", result)
+	}
+}
+
+func TestControllerNotReadyBeatsPodResizeReason(t *testing.T) {
+	one := int32(1)
+	owner := scopeOwner("StatefulSet", "db")
+	pod := sizingIdentityPod()
+	pod.Namespace = "apps"
+	pod.OwnerReferences = []metav1.OwnerReference{owner}
+	pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
+		Type:    corev1.PodResizePending,
+		Status:  corev1.ConditionTrue,
+		Reason:  corev1.PodReasonInfeasible,
+		Message: "Node didn't have enough resource: memory",
+	})
+	ss := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: owner.Name, UID: owner.UID, Generation: 2},
+		Spec:       appsv1.StatefulSetSpec{Replicas: &one, Template: corev1.PodTemplateSpec{Spec: *pod.Spec.DeepCopy()}},
+		Status: appsv1.StatefulSetStatus{
+			ObservedGeneration: 2,
+			Replicas:           1,
+			UpdatedReplicas:    0,
+			ReadyReplicas:      1,
+		},
+	}
+	cache := scopeTestCache(t, map[string]bool{k8score.StatefulSets: true, k8score.Pods: true}, ss, &pod)
+	ctx := sizingTunnelTestContext(context.Background())
+
+	workloads, _, _ := snapshotScanWorkloads(ctx, cache, map[string][]string{"StatefulSet": {"apps"}}, time.Now())
+	if len(workloads) != 1 {
+		t.Fatalf("expected 1 StatefulSet workload, got %d", len(workloads))
+	}
+	if got := unverifiedCohortReason(workloads[0]); got != reasonCurrentReplicasUnverified {
+		t.Fatalf("scan unverifiedCohortReason = %q, want %q when controller updatedReplicas=0", got, reasonCurrentReplicasUnverified)
+	}
+
+	detail, err := loadRightsizingWorkload(ctx, cache, "StatefulSet", "apps", owner.Name)
+	if err != nil {
+		t.Fatalf("loadRightsizingWorkload: %v", err)
+	}
+	if got := unverifiedCohortReason(scanWorkload{replicas: detail.replicas, workload: detail}); got != reasonCurrentReplicasUnverified {
+		t.Fatalf("detail unverifiedCohortReason = %q, want %q when controller updatedReplicas=0", got, reasonCurrentReplicasUnverified)
+	}
+}
+
+func TestIncompleteCohortSkipsDaemonSetControllerRevisionReads(t *testing.T) {
+	pod := sizingIdentityPod()
+	template := *pod.Spec.DeepCopy()
+	pod.Spec.Containers[0].Image = "mirror.internal/prod/agent@sha256:" + strings.Repeat("b", 64)
+	dsOwner := scopeOwner("DaemonSet", "collector")
+	pod.OwnerReferences = []metav1.OwnerReference{dsOwner}
+	pod.Labels[appsv1.ControllerRevisionHashLabelKey] = "rev-1"
+
+	cache := scopeTestCache(t, map[string]bool{})
+	spec, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "controllerrevisions"}
+	r := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "ControllerRevision",
+		"metadata": map[string]any{"namespace": pod.Namespace, "name": "collector-rev-1"},
+		"data":     map[string]any{"spec": map[string]any{"template": map[string]any{"spec": spec}}},
+	}}
+	r.SetOwnerReferences([]metav1.OwnerReference{dsOwner})
+	r.SetLabels(map[string]string{appsv1.ControllerRevisionHashLabelKey: "rev-1"})
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "ControllerRevisionList"}, r)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{{Group: "apps", Version: "v1", Kind: "ControllerRevision", Name: "controllerrevisions", Namespaced: true, Verbs: []string{"get", "list", "watch"}}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	// An already-incomplete workload (e.g. DaemonSet mid-rollout) must not issue
+	// any ControllerRevision reads across its Pods.
+	incomplete := rightsizingWorkload{
+		podSpec:                        template.DeepCopy(),
+		podIdentityIncomplete:          true,
+		podIdentityNonResizeIncomplete: true,
+	}
+	for i := range 5 {
+		p := pod.DeepCopy()
+		p.Name = fmt.Sprintf("collector-%d", i)
+		p.UID = types.UID(fmt.Sprintf("aaaaaaaa-1111-2222-3333-%012d", i))
+		p.Labels[appsv1.ControllerRevisionHashLabelKey] = fmt.Sprintf("rev-%d", i)
+		incomplete.observeSizingPodIdentity(context.Background(), cache, p)
+	}
+	if len(dyn.Actions()) != 0 {
+		t.Fatalf("incomplete cohort issued %d ControllerRevision reads, want 0", len(dyn.Actions()))
+	}
+
+	// A healthy DaemonSet with rewritten images caches the revision lookup per hash.
+	healthy := rightsizingWorkload{podSpec: template.DeepCopy()}
+	for i := range 5 {
+		p := pod.DeepCopy()
+		p.Name = fmt.Sprintf("collector-ok-%d", i)
+		p.UID = types.UID(fmt.Sprintf("bbbbbbbb-1111-2222-3333-%012d", i))
+		healthy.observeSizingPodIdentity(context.Background(), cache, p)
+	}
+	if len(dyn.Actions()) != 1 {
+		t.Fatalf("healthy DaemonSet issued %d ControllerRevision reads across 5 Pods on same hash, want 1", len(dyn.Actions()))
+	}
+	if len(healthy.podIdentities) != 5 {
+		t.Fatalf("expected 5 eligible Pod identities, got %d", len(healthy.podIdentities))
 	}
 }

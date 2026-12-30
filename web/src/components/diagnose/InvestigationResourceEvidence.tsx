@@ -30,7 +30,7 @@ function ConfigMapEvidence({
   const entries = model.entries;
 
   return (
-    <div className="overflow-hidden rounded-md border border-theme-border bg-theme-base/40">
+    <div className="overflow-hidden rounded-md border border-theme-border bg-theme-well/40">
       <div className="flex items-center justify-between gap-3 border-b border-theme-border px-2.5 py-1.5">
         <span className="text-xs font-medium text-theme-text-tertiary">
           ConfigMap values
@@ -147,7 +147,7 @@ function SealedSecretEvidence({
   model: Extract<InvestigationResourceEvidenceModel, { kind: "sealedsecret" }>;
 }) {
   return (
-    <div className="overflow-hidden rounded-md border border-theme-border bg-theme-base/40">
+    <div className="overflow-hidden rounded-md border border-theme-border bg-theme-well/40">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-theme-border px-2.5 py-1.5">
         <span className="text-xs font-medium text-theme-text-tertiary">
           SealedSecret state

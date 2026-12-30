@@ -14,6 +14,9 @@ func TestQuestionTaskPromptStartsWhereTheEngineerSaid(t *testing.T) {
 	for _, want := range []string{
 		"> checkout is slow\n> since lunch\n",
 		"They asked at 2026-10-28T14:05:00Z and said it started within the hour before that.",
+		"If unclear, check the entry point's logs when available.",
+		"An unknown deeper cause alone doesn't make the verdict inconclusive.",
+		"If no evidence connects a finding to the operation, return inconclusive",
 		"`get_changes` (since=1h) in namespaces shop, payments",
 		"`search` for any resource names",
 		"VERDICT BLOCK:", "PLACING A CARD:",
@@ -39,6 +42,9 @@ func TestTargetQuestionPromptLeadsWithTheQuestion(t *testing.T) {
 	p := TargetQuestionPrompt(target, health, Question{Text: "why did checkout fail yesterday?", AskedAt: askedAt}, Options{})
 	if !strings.HasPrefix(p, "The engineer describes what they are seeing") {
 		t.Fatalf("the question must lead:\n%s", p)
+	}
+	if strings.Contains(p, "check the entry point's logs") {
+		t.Fatal("a targeted question should start at the selected resource")
 	}
 	for _, want := range []string{
 		"They asked about Deployment.apps shop/checkout",
