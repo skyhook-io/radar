@@ -23,8 +23,11 @@ import (
 // even if a switch lands mid-request. A rebuild on the same clients (rescope, recovery)
 // also starts from a new one, so state built for the old admission stays there.
 type Connection struct {
-	config                                   *rest.Config
-	clients                                  *sharedKubernetesClients
+	config  *rest.Config
+	clients *sharedKubernetesClients
+	// ownServiceAccount reports whether config is Radar's in-cluster
+	// ServiceAccount rather than a kubeconfig (and not --fake-in-cluster).
+	ownServiceAccount                        bool
 	contextName, contextBinding, clusterName string
 	contextNamespace                         string
 	forwardOnce                              sync.Once
@@ -161,7 +164,16 @@ func BoundOrCurrent(ctx context.Context) *Connection {
 }
 
 func installedConnectionLocked(config *rest.Config, clients *sharedKubernetesClients) *Connection {
-	return &Connection{config: config, clients: clients, contextName: contextName, contextBinding: contextBinding, clusterName: clusterName, contextNamespace: contextNamespace, scopeOverride: namespaceScopeOverride}
+	return &Connection{
+		config:            config,
+		clients:           clients,
+		ownServiceAccount: kubeconfigMode == "in-cluster",
+		contextName:       contextName,
+		contextBinding:    contextBinding,
+		clusterName:       clusterName,
+		contextNamespace:  contextNamespace,
+		scopeOverride:     namespaceScopeOverride,
+	}
 }
 
 // newCandidateLocked installs a build on prepared clients after the previous
@@ -186,7 +198,16 @@ func (c *Connection) fresh() *Connection {
 	if c == nil {
 		return &Connection{}
 	}
-	return &Connection{config: c.config, clients: c.clients, contextName: c.contextName, contextBinding: c.contextBinding, clusterName: c.clusterName, contextNamespace: c.contextNamespace, scopeOverride: c.scopeOverride}
+	return &Connection{
+		config:            c.config,
+		clients:           c.clients,
+		ownServiceAccount: c.ownServiceAccount,
+		contextName:       c.contextName,
+		contextBinding:    c.contextBinding,
+		clusterName:       c.clusterName,
+		contextNamespace:  c.contextNamespace,
+		scopeOverride:     c.scopeOverride,
+	}
 }
 
 func (c *Connection) Client() *kubernetes.Clientset {
