@@ -82,7 +82,7 @@ func TestListOutsideObjectsBoundsAndDenied(t *testing.T) {
 
 	var cov outsideCoverage
 	objs := collectOutside(context.Background(), dyn, groups, selector, defaultOutsideLimits, &cov)
-	if len(objs) != 2 || cov.Listed != 2 || cov.Truncated || len(cov.Denied) != 1 || cov.Denied[0] != (outsideDenied{Resource: "services", Namespace: "team"}) || len(cov.Failed) != 0 {
+	if len(objs) != 2 || cov.Listed != 2 || cov.Truncated || len(cov.Denied) != 1 || cov.Denied[0] != (outsideDenied{Resource: "services", Namespace: "team", By: "radar"}) || len(cov.Failed) != 0 {
 		t.Fatalf("objects = %d, coverage = %+v", len(objs), cov)
 	}
 	for _, s := range selectors {

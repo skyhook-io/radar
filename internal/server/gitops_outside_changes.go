@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/gitops"
@@ -76,6 +77,9 @@ type outsideOtherWriter struct {
 type outsideDenied struct {
 	Resource  string `json:"resource"`
 	Namespace string `json:"namespace"`
+	// By says whose access was refused: "user", or "radar" for Radar's own
+	// identity (no sign-in) or its impersonation ceiling. Empty on a failure.
+	By string `json:"by,omitempty"`
 }
 
 type outsideCoverage struct {
@@ -176,6 +180,7 @@ func classifyOutsideObject(obj *unstructured.Unstructured, owner *topology.Resou
 		if classes[i] != fieldwriters.ClassHand {
 			continue
 		}
+		entryPaths[i] = pathsFluxDoesNotOwn(entries, classes, i)
 		kept, labels := fieldwriters.SplitHarmless(ownedValuePaths(entryPaths, i))
 		harmless = append(harmless, labels...)
 		if len(kept) == 0 {
@@ -227,17 +232,39 @@ func classifyOutsideObject(obj *unstructured.Unstructured, owner *topology.Resou
 	return out, harmless, otherManagers
 }
 
+// pathsFluxDoesNotOwn lists the paths of a hand entry the root's controller
+// doesn't own too. A write that changes a value takes it from every other
+// manager, so a field both own holds the value Flux applied: the edit has
+// since been made in the source as well. Paths are comparable only within one
+// API version.
+func pathsFluxDoesNotOwn(entries []metav1.ManagedFieldsEntry, classes []fieldwriters.Class, hand int) []string {
+	if entries[hand].FieldsV1 == nil {
+		return nil
+	}
+	raw := entries[hand].FieldsV1.Raw
+	for i, mf := range entries {
+		if classes[i] != fieldwriters.ClassOwner || mf.FieldsV1 == nil || mf.APIVersion != entries[hand].APIVersion {
+			continue
+		}
+		if rest, err := fieldwriters.Without(raw, mf.FieldsV1.Raw); err == nil {
+			raw = rest
+		}
+	}
+	paths, _ := fieldwriters.LeafPaths(raw)
+	return paths
+}
+
 // pathIgnored is ignoreRuleFor's Flux answer for one path, with the rules
 // already matched to the object. Rules name JSON pointers, which resolve
 // against the object's content; when it can't be read the path stays
-// uncovered.
+// uncovered. A live IfNotPresent annotation covers nothing: Flux reads it from
+// the desired manifest.
 func pathIgnored(policy *gitOpsWritePolicy, rules fluxIgnoreRules, content func() *unstructured.Unstructured, path string) bool {
 	segs, err := parseWriteFieldPath(path)
 	if err != nil {
 		return false
 	}
-	switch policy.ObjectReconcile {
-	case "ignore", "if-not-present":
+	if policy.ObjectReconcile == "ignore" {
 		return true
 	}
 	if !rules.helm || len(rules.paths) == 0 {
@@ -261,6 +288,9 @@ func outsideOutcome(policy *gitOpsWritePolicy, ignore string) string {
 		return "unknown"
 	case policy.Suspended != nil && *policy.Suspended:
 		return "suspended"
+	// The live annotation may have been added by hand, which protects nothing.
+	case policy.ObjectReconcile == "if-not-present":
+		return "unconfirmed"
 	// helm-controller's driftDetection: disabled annotation only drops the
 	// object from drift detection; upgrades still apply it. DriftDetection is
 	// set only for a HelmRelease.
@@ -576,7 +606,7 @@ func listOutsideObjects(ctx context.Context, list outsideLister, groups []outsid
 			})
 			switch {
 			case apierrors.IsForbidden(err):
-				cov.Denied = append(cov.Denied, outsideDenied{Resource: g.GVR.Resource, Namespace: g.Namespace})
+				cov.Denied = append(cov.Denied, outsideDenied{Resource: g.GVR.Resource, Namespace: g.Namespace, By: outsideDeniedBy(ctx, err)})
 			case ctx.Err() != nil:
 				cov.Truncated = true
 				return
@@ -589,6 +619,10 @@ func listOutsideObjects(ctx context.Context, list outsideLister, groups []outsid
 			}
 			for j := range page.Items {
 				item := &page.Items[j]
+				if ctx.Err() != nil {
+					cov.Truncated = true
+					return
+				}
 				if g.Members != nil && !g.Members[item.Name] {
 					continue
 				}
@@ -605,6 +639,12 @@ func listOutsideObjects(ctx context.Context, list outsideLister, groups []outsid
 				visited++
 				cov.Listed++
 				visit(ctx, g, obj)
+				// A full read cut off by the time limit leaves this object's value
+				// or ignore check unresolved, even when it is the last one.
+				if ctx.Err() != nil {
+					cov.Truncated = true
+					return
+				}
 			}
 			if cont = page.Continue; cont == "" {
 				complete = true
@@ -615,6 +655,15 @@ func listOutsideObjects(ctx context.Context, list outsideLister, groups []outsid
 			addUnlisted(cov, g, seen)
 		}
 	}
+}
+
+// outsideDeniedBy: reads are impersonated only for a signed-in user, and even
+// then Radar's own ceiling can refuse one the user is allowed.
+func outsideDeniedBy(ctx context.Context, err error) string {
+	if _, _, radar := k8s.RadarRefusal(err); radar || auth.UserFromContext(ctx) == nil {
+		return "radar"
+	}
+	return "user"
 }
 
 // outsideMetadataObject carries a listed member's metadata in the shape the

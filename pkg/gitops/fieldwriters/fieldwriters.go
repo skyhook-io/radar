@@ -4,11 +4,14 @@
 package fieldwriters
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
+
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 )
 
 type Class string
@@ -96,6 +99,19 @@ func SplitHarmless(paths []string) (kept []string, labels []string) {
 	}
 	sort.Strings(labels)
 	return kept, labels
+}
+
+// Without returns the fields in raw that other doesn't own, both in fieldsV1
+// form. Set members are compared one by one.
+func Without(raw, other []byte) ([]byte, error) {
+	var set, owned fieldpath.Set
+	if err := set.FromJSON(bytes.NewReader(raw)); err != nil {
+		return nil, err
+	}
+	if err := owned.FromJSON(bytes.NewReader(other)); err != nil {
+		return nil, err
+	}
+	return set.Difference(&owned).ToJSON()
 }
 
 var plainKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
