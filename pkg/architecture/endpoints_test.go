@@ -113,6 +113,11 @@ schema:
 # billing.endpoint=https://commented-prop.acme.io
 billing.endpoint=https://billing.prod.acme.io:8443/v1
 `,
+				"warehouse.ini": `
+[warehouse]
+;api_url = https://commented-ini.acme.io/v1
+api_url = https://warehouse.prod.acme.io/v1
+`,
 				"settings.json": `{
   "$schema": "https://json-schema.org/draft-07/schema",
   "shipping": {
@@ -139,6 +144,7 @@ billing.endpoint=https://billing.prod.acme.io:8443/v1
 		"api.prod.acme.io:443",
 		"pg-orders.prod.acme.io:5432",
 		"billing.prod.acme.io:8443",
+		"warehouse.prod.acme.io:443",
 		"shipping.prod.acme.io:443",
 	}
 	for _, w := range wantPresent {
@@ -152,6 +158,7 @@ billing.endpoint=https://billing.prod.acme.io:8443/v1
 		"commented-slash.acme.io",
 		"inline-comment.acme.io",
 		"commented-prop.acme.io",
+		"commented-ini.acme.io",
 		"xml-comment.acme.io",
 		"callback-blocked.acme.io",
 		"secret-key-blocked.acme.io",
