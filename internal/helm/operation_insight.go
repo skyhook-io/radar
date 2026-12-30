@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/helmhistory"
+	"helm.sh/helm/v3/pkg/release"
 )
 
 const (
@@ -58,6 +59,32 @@ func operationInsightState(operation HelmOperation) string {
 	default:
 		return HelmOperationInsightRecovered
 	}
+}
+
+func suggestedRollbackRevision(detail *HelmReleaseDetail, current *release.Release, history []*release.Release) int {
+	op := detail.LastOperation
+	if op == nil || detail.OperationInsight == nil || detail.OperationInsight.State != HelmOperationInsightActive || len(detail.History) == 0 {
+		return 0
+	}
+	// Get and History are separate reads. A newer revision may have landed between them.
+	latest := detail.History[0]
+	if latest.Revision != detail.Revision || latest.Status != detail.Status || op.Revision != detail.Revision {
+		return 0
+	}
+	failed := op.Kind == helmhistory.KindUpgradeFailed && op.Status == helmhistory.StatusFailed && detail.Status == "failed"
+	stuck := op.Kind == helmhistory.KindPending && op.Status == helmhistory.StatusStuck && op.PendingStatus == "pending-upgrade" && detail.Status == op.PendingStatus
+	if !failed && !stuck {
+		return 0
+	}
+
+	// An install with --replace can leave superseded revisions from an earlier installation.
+	target := previousCompletedRevision(detail.History, detail.Revision)
+	for _, r := range history {
+		if r != nil && r.Version == target && r.Info != nil && r.Info.FirstDeployed.Equal(current.Info.FirstDeployed) {
+			return target
+		}
+	}
+	return 0
 }
 
 func suggestedOperationCompare(history []HelmRevision, operation HelmOperation) *HelmSuggestedCompare {

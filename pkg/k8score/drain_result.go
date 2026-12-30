@@ -21,7 +21,7 @@ func (r *DrainResult) CompletionOutcome() DrainCompletionOutcome {
 	if len(r.UnconfirmedPods) > 0 || r.VerificationError != "" {
 		return DrainUnconfirmed
 	}
-	if len(r.EvictedPods) > 0 && !r.WaitedForDeletion {
+	if (len(r.EvictedPods) > 0 || len(r.TerminatingPods) > 0) && !r.WaitedForDeletion {
 		return DrainStarted
 	}
 	return DrainComplete

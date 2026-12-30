@@ -182,6 +182,15 @@ func TestHPANodeHealth(t *testing.T) {
 		}
 	})
 
+	t.Run("treats an HPA waiting out a stabilization window as idle", func(t *testing.T) {
+		for _, reason := range []string{"ScaleDownStabilized", "ScaleUpStabilized"} {
+			hpa := hpaWith(autoscalingv2.HorizontalPodAutoscalerCondition{Type: "AbleToScale", Status: "True", Reason: reason})
+			if got := hpaNodeHealth(hpa); got != StatusNeutral {
+				t.Errorf("%s: hpaNodeHealth() = %q, want %q", reason, got, StatusNeutral)
+			}
+		}
+	})
+
 	t.Run("says nothing about an autoscaler the controller has not reported on", func(t *testing.T) {
 		// hpadiag.Analyze returns "ok" for a conditionless HPA, so absence of
 		// evidence must not reach the graph as health.

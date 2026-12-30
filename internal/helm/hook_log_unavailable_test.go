@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"k8s.io/client-go/kubernetes"
@@ -42,5 +43,19 @@ func TestFetchHookLogPreservesApplicationWatcherError(t *testing.T) {
 	got, ok := fetchHookLog(context.Background(), client, "apps", "migrate-abc", "migrate", false)
 	if !ok || got.Error != "" || len(got.Lines) != 1 || got.Lines[0] != applicationLog {
 		t.Fatalf("application output changed: %+v, %v", got, ok)
+	}
+}
+
+func TestFetchHookLogSaysThatALineIsTooLong(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("error ", 25<<10) + "\n"))
+	}))
+	defer server.Close()
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := fetchHookLog(context.Background(), client, "apps", "migrate-abc", "migrate", false); !ok || !strings.Contains(got.Error, "longer than 128 KiB") {
+		t.Fatalf("got %+v, %v", got, ok)
 	}
 }

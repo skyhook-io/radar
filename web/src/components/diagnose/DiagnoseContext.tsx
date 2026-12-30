@@ -240,6 +240,9 @@ const WIDTH_KEY = "radar-ai-panel-width";
 // it determines the actual access available to the agent process.
 const AGENT_KEY = "radar-ai-agent";
 const PROFILE_KEY = "radar-ai-profile";
+// Set once Cursor's stored profile has been looked at, or the user has picked a
+// profile themselves.
+const CURSOR_SAFEGUARDS_KEY = "radar-ai-cursor-safeguards";
 const MODEL_KEY = "radar-ai-model";
 const EFFORT_KEY = "radar-ai-effort";
 // Push (reflow the app left) only while the app keeps at least this much width to
@@ -253,6 +256,9 @@ const MIN_APP_LEFT_OF_PANEL = 900;
 // area instead. Radar's own minimum width is about 856px, so this is the
 // drawer's floor: below it the investigation is the screen.
 const MIN_APP_PEEK_BESIDE_OVERLAY = 320;
+// Radar Desktop on Windows zooms by scaling the page, which innerWidth ignores.
+const pageWidth = () =>
+  window.innerWidth / (document.body.currentCSSZoom ?? 1);
 // resolveSetupState is the ONE mapping from the agents probe to what every
 // surface renders. Exported so it can be pinned by test, since each state drives
 // a different user-facing claim.
@@ -319,11 +325,35 @@ export function openDiagnoseSettings() {
   );
 }
 
+// A stored "full-local" for Cursor may be the only profile an older CLI offers,
+// not a choice. On a CLI that offers safeguards it moves there once; a pick
+// made after that stands.
+export function shouldMoveCursorToSafeguards(
+  agent: string,
+  profiles: ExecutionProfile[],
+  storedProfile: ExecutionProfile,
+  alreadyChecked: boolean,
+): boolean {
+  return (
+    agent === "cursor-agent" &&
+    profiles.includes("safeguarded") &&
+    storedProfile === "full-local" &&
+    !alreadyChecked
+  );
+}
+
 function readStored(key: string): string | null {
   try {
     return localStorage.getItem(key);
   } catch {
     return null;
+  }
+}
+function removeStored(key: string) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    /* storage disabled */
   }
 }
 function writeStored(key: string, value: string) {
@@ -612,7 +642,7 @@ function RoutedDiagnoseProvider({
   });
   const [maximized, setMaximized] = useState(false);
   const [viewportW, setViewportW] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth : 1920,
+    typeof window !== "undefined" ? pageWidth() : 1920,
   );
   // Too tight to push (given the current, resizable panel width) → overlay instead.
   const narrow = viewportW - width < MIN_APP_LEFT_OF_PANEL;
@@ -671,6 +701,24 @@ function RoutedDiagnoseProvider({
       if (!profiles.includes(storedProfile) && profiles[0]) {
         setProfileState(profiles[0]);
         writeStored(PROFILE_KEY, profiles[0]);
+        // The installed Cursor CLI stopped offering safeguards, which nobody
+        // chose: go back to them when a CLI that has them returns.
+        if (next === "cursor-agent" && storedProfile === "safeguarded") {
+          removeStored(CURSOR_SAFEGUARDS_KEY);
+        }
+      } else if (
+        shouldMoveCursorToSafeguards(
+          next,
+          profiles,
+          storedProfile,
+          !!readStored(CURSOR_SAFEGUARDS_KEY),
+        )
+      ) {
+        setProfileState("safeguarded");
+        writeStored(PROFILE_KEY, "safeguarded");
+      }
+      if (next === "cursor-agent" && profiles.includes("safeguarded")) {
+        writeStored(CURSOR_SAFEGUARDS_KEY, "1");
       }
       // Model/effort are agent-specific; if the agent changed, its values
       // don't apply to the new one (e.g. a Codex slug under Claude), so drop them.
@@ -722,6 +770,7 @@ function RoutedDiagnoseProvider({
   const setProfile = useCallback((v: ExecutionProfile) => {
     setProfileState(v);
     writeStored(PROFILE_KEY, v);
+    writeStored(CURSOR_SAFEGUARDS_KEY, "1");
   }, []);
 
   const selectedAgentInfo = agents.find((a) => a.name === selectedAgent);
@@ -755,9 +804,13 @@ function RoutedDiagnoseProvider({
   }, [setupState, recheckAgents]);
 
   useEffect(() => {
-    const onResize = () => setViewportW(window.innerWidth);
+    const onResize = () => setViewportW(pageWidth());
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    window.addEventListener("radar:desktop-zoom", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("radar:desktop-zoom", onResize);
+    };
   }, []);
 
   // Fetches overlap (polling, focus, a cluster switch). One that started

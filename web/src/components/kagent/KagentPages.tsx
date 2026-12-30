@@ -1,6 +1,9 @@
 import { useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useSubstratePool, useSubstrateWorkspace, substrateErrorCode } from '../../api/substrateWorkspace'
+import { refToSelectedResource } from '../../utils/navigation'
+import type { KindListProps } from '../../integrations/resourceHost'
+import { kagentPath } from './routes'
 import { useConnection } from '../../context/ConnectionContext'
 import { substratePoolPath } from '../substrate/routes'
 import { definitiveFailure, poolReadFailure, poolReading, poolReadyPods, tierReading } from '../substrate/readings'
@@ -43,7 +46,7 @@ import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { WorkspaceConditions } from '../workspace/WorkspaceConditions'
 import { KagentAgentRenderer } from './KagentAgentRenderer'
 import { KagentAttention } from './KagentOverview'
-import { modelStatus, mcpStatus } from './KagentLists'
+import { modelStatus, mcpStatus } from './status'
 import {
   changeText,
   consumersText,
@@ -687,6 +690,25 @@ export function KagentDependencyOverview({ resource, onOpen }: { resource: any; 
         )}
       </div>
       <WorkspaceConditions title="kagent conditions" conditions={redactKagentLiterals(resource).status?.conditions ?? []} />
+    </div>
+  )
+}
+
+export function KagentResourceSummary({ resource, onNavigate }: { resource: any; onNavigate?: KindListProps['onInspect'] }) {
+  const navigate = useWorkspaceNavigate()
+  const { connection } = useConnection()
+  const onOpen = (ref: KagentRef) => {
+    const path = kagentPath(ref, connection.context)
+    if (path) navigate(path)
+    else onNavigate?.(refToSelectedResource(ref))
+  }
+  return (
+    <div className="p-5">
+      {resource.kind === 'Agent' ? (
+        <KagentAgentOverview resource={resource} onOpen={onOpen} />
+      ) : (
+        <KagentDependencyOverview resource={resource} onOpen={onOpen} />
+      )}
     </div>
   )
 }

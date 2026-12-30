@@ -1,5 +1,6 @@
 import { apiUrl, getAuthHeaders, getCredentialsMode } from '../api/config'
 import { kindToPluralWithGroup } from '@skyhook-io/k8s-ui/utils/navigation'
+import { runGroupDefinition } from '@skyhook-io/k8s-ui/utils/topology-run-folding'
 import type { GroupingMode, SelectedResource, TopologyMode } from '@skyhook-io/k8s-ui/types/core'
 import type { SearchHit } from '../api/client'
 
@@ -37,6 +38,21 @@ export function buildWorkloadPath(resource: ResourceNavigationTarget): string {
   if (resource.run) params.set('run', resource.run)
   if (resource.tab) params.set('tab', resource.tab)
   return params.size ? `${base}?${params}` : base
+}
+
+/**
+ * The page that lists every run of the definition a topology run group box
+ * stands for. Undefined when the box names no definition.
+ */
+export function runGroupHistoryPath(boxData: Record<string, unknown>): string | undefined {
+  const definition = runGroupDefinition(boxData)
+  if (!definition) return undefined
+  return buildWorkloadPath({
+    kind: kindToPluralWithGroup(definition.kind, definition.group),
+    namespace: definition.namespace,
+    name: definition.name,
+    group: definition.group,
+  })
 }
 
 /**
@@ -83,11 +99,11 @@ export function openExternal(url: string): void {
   })
     .then((res) => {
       if (!res.ok) {
-        window.open(url, '_blank')
+        window.open(url, '_blank', 'noopener,noreferrer')
       }
     })
     .catch(() => {
-      window.open(url, '_blank')
+      window.open(url, '_blank', 'noopener,noreferrer')
     })
 }
 
@@ -119,12 +135,20 @@ export function writeViewParams(
   if (!topology) {
     params.delete('mode')
     params.delete('group')
+    params.delete('domain')
+    params.delete('archView')
+    params.delete('lens')
     return
   }
-  if (topology.mode !== 'resources') {
+  if (topology.mode !== 'resources' && topology.mode !== 'traffic') {
     params.set('mode', topology.mode)
   } else {
     params.delete('mode')
+  }
+  if (topology.mode !== 'architecture') {
+    params.delete('domain')
+    params.delete('archView')
+    params.delete('lens')
   }
   if (topology.grouping !== 'none' && (namespaces.length === 0 || topology.grouping !== 'namespace')) {
     params.set('group', topology.grouping)

@@ -3,10 +3,12 @@ package connections
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/pkg/argoapi"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -21,7 +23,16 @@ func TestInlineSettingsRestartAndRedactedCatalog(t *testing.T) {
 		}
 		apply(t, r, a, req)
 	}
-	apply(t, r, b, Update{Kind: config.IntegrationArgoCD, Action: "save", Secret: &SecretEdit{Action: "set", Value: "private-discovery-value"}})
+	if _, err := r.Prepare(b, Update{
+		Target:   b,
+		Revision: r.Resolve(b, config.IntegrationArgoCD, false).View.Revision,
+		Kind:     config.IntegrationArgoCD,
+		Action:   "save",
+		Secret:   &SecretEdit{Action: "set", Value: "private-discovery-value"},
+	}); !errors.Is(err, argoapi.ErrTokenRequiresURL) {
+		t.Fatalf("URL-less Argo CD token = %v, want ErrTokenRequiresURL", err)
+	}
+	apply(t, r, b, Update{Kind: config.IntegrationArgoCD, Action: "save", URL: stringPtr("https://argocd-b.example"), Secret: &SecretEdit{Action: "set", Value: "private-b-argocd-value"}})
 	apply(t, r, b, Update{Kind: config.IntegrationCost, Action: "auto", Mode: stringPtr("prometheus")})
 
 	restarted := NewResolver(r.Store, a, nil)
@@ -30,8 +41,13 @@ func TestInlineSettingsRestartAndRedactedCatalog(t *testing.T) {
 		if selected.Err != nil || selected.View.URL != "https://"+string(kind)+".example" || !selected.View.SecretSet {
 			t.Fatalf("restart lost %s configuration: %+v", kind, selected.View)
 		}
-		if got := restarted.Resolve(b, kind, true); got.View.URL != "" {
-			t.Fatalf("cluster B inherited %s endpoint", kind)
+		got := restarted.Resolve(b, kind, true)
+		wantBURL := ""
+		if kind == config.IntegrationArgoCD {
+			wantBURL = "https://argocd-b.example"
+		}
+		if got.View.URL != wantBURL {
+			t.Fatalf("cluster B %s endpoint = %q, want %q", kind, got.View.URL, wantBURL)
 		}
 	}
 	entries, err := restarted.Catalog()
@@ -43,7 +59,7 @@ func TestInlineSettingsRestartAndRedactedCatalog(t *testing.T) {
 			t.Fatalf("invalid catalog entry: %+v", entry)
 		}
 		if entry.Binding == b.Binding && entry.Integration == config.IntegrationArgoCD && !entry.SecretSet {
-			t.Fatal("discovery credential absent from cleanup catalog")
+			t.Fatal("cluster B Argo CD credential absent from cleanup catalog")
 		}
 	}
 	data, _ := json.Marshal(entries)

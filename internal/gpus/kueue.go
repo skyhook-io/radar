@@ -14,10 +14,11 @@ import (
 
 // kueueWorkloadGPUState classifies workload once and reports whether it is an
 // active (non-finished) Kueue Workload requesting GPU count keys, whether it is
-// actively awaiting Kueue admission, and whether an actively-awaiting non-GPU
-// workload references an unresolved native DRA deviceclass.resource.kubernetes.io/*
-// extended-resource key (which could back GPUs via DRA).
-func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU bool, activelyAwaiting bool, unresolvedDRAAwaiting bool) {
+// actively awaiting Kueue admission, and whether an active non-GPU workload
+// carries unresolved DRA demand whose Pods are not yet ready (either awaiting
+// admission, or admitted before PodsReady=True). Once PodsReady=True, Pods and
+// their ResourceClaims track DRA resolution directly.
+func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU bool, activelyAwaiting bool, unresolvedDRA bool) {
 	if workload == nil {
 		return false, false, false
 	}
@@ -30,10 +31,27 @@ func kueueWorkloadGPUState(workload *unstructured.Unstructured) (requestsGPU boo
 	if workloadSpecOrAdmissionMatches(workload, accelerators.IsGPUCountKey, statusReqFresh) {
 		return true, awaiting, false
 	}
-	if awaiting && (workloadSpecOrAdmissionMatches(workload, isUnresolvedDRADeviceClassKey, statusReqFresh) || workloadPodSetsHaveResourceClaims(workload)) {
-		return false, false, true
+	if (awaiting || !kueueWorkloadPodsReady(workload)) && (workloadSpecOrAdmissionMatches(workload, isUnresolvedDRADeviceClassKey, statusReqFresh) || workloadPodSetsHaveResourceClaims(workload)) {
+		return false, awaiting, true
 	}
 	return false, false, false
+}
+
+func kueueWorkloadPodsReady(workload *unstructured.Unstructured) bool {
+	conditions, found, _ := unstructured.NestedSlice(workload.Object, "status", "conditions")
+	if !found {
+		return false
+	}
+	for _, raw := range conditions {
+		cond, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if cond["type"] == "PodsReady" && cond["status"] == "True" {
+			return true
+		}
+	}
+	return false
 }
 
 func workloadPodSetsHaveResourceClaims(workload *unstructured.Unstructured) bool {

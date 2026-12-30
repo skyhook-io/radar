@@ -171,7 +171,7 @@ func TestFailedComparisonKeepsReportedPruneHazard(t *testing.T) {
 		if issue.Scope != ScopeOperation {
 			continue
 		}
-		if !strings.Contains(issue.Hazard, "last reported resource list marks every listed resource for pruning, and its latest comparison reported an error") || strings.HasPrefix(issue.Hazard, "The render includes none") {
+		if !strings.Contains(issue.Hazard, "marked every listed resource for pruning, but the latest comparison may be incomplete") || strings.Contains(issue.Hazard, "usually because the source rendered none of them") {
 			t.Fatalf("hazard = %q, want the last-reported-list wording", issue.Hazard)
 		}
 		if issue.Remediation != nil {

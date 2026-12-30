@@ -1,6 +1,9 @@
 package resourceid
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestSplitAPIVersion(t *testing.T) {
 	for _, tc := range []struct {
@@ -19,6 +22,34 @@ func TestSplitAPIVersion(t *testing.T) {
 		}
 		if got := GroupFromAPIVersion(tc.in); got != tc.group {
 			t.Errorf("GroupFromAPIVersion(%q) = %q, want %q", tc.in, got, tc.group)
+		}
+	}
+}
+
+func TestParseAPIVersion(t *testing.T) {
+	for _, tc := range []struct {
+		in          string
+		wantGroup   string
+		wantVersion string
+	}{
+		{in: "v1", wantGroup: "", wantVersion: "v1"},
+		{in: "apps/v1", wantGroup: "apps", wantVersion: "v1"},
+		{in: "gateway.networking.k8s.io/v1beta1", wantGroup: "gateway.networking.k8s.io", wantVersion: "v1beta1"},
+	} {
+		group, version, err := ParseAPIVersion(tc.in)
+		if err != nil {
+			t.Errorf("ParseAPIVersion(%q) unexpected error: %v", tc.in, err)
+			continue
+		}
+		if group != tc.wantGroup || version != tc.wantVersion {
+			t.Errorf("ParseAPIVersion(%q) = (%q, %q), want (%q, %q)", tc.in, group, version, tc.wantGroup, tc.wantVersion)
+		}
+	}
+
+	for _, in := range []string{"", "/", "/v1", "apps/", "a/b/c", "apps//v1", " v1", "v1 ", "apps/ v1", "apps /v1", "   ", "not found"} {
+		_, _, err := ParseAPIVersion(in)
+		if !errors.Is(err, ErrInvalidAPIVersion) {
+			t.Errorf("ParseAPIVersion(%q) err = %v, want ErrInvalidAPIVersion", in, err)
 		}
 	}
 }

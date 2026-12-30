@@ -492,6 +492,24 @@ function observationIdentities(
         name: pod,
       });
   }
+  if (observation.data.type === "chaos") {
+    const seen = new Set<string>();
+    for (const exp of observation.data.chaos.experiments) {
+      const refs = exp.scheduled_by ? [exp.ref, exp.scheduled_by] : [exp.ref];
+      for (const ref of refs) {
+        const group = ref.group ?? "chaos-mesh.org";
+        const key = `${group}/${ref.kind}/${ref.namespace ?? ""}/${ref.name}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        identities.push({
+          kind: ref.kind,
+          group,
+          namespace: ref.namespace ?? "",
+          name: ref.name,
+        });
+      }
+    }
+  }
   if (observation.data.type === "logs" && stated) {
     const args = investigationSourceArgs(observation.source);
     if (args && nonEmptyString(args.kind) && nonEmptyString(args.name)) {

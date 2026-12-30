@@ -183,7 +183,7 @@ func (s *Server) handleAINeighborhood(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	s.writeJSON(w, resp)
+	s.writeRedactedJSON(w, resp)
 }
 
 // neighborhoodRootFailure is why Radar can't answer for a root the caller may

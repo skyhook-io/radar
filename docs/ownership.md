@@ -135,12 +135,12 @@ The families so far:
 | Family | Sources → targets | File |
 |---|---|---|
 | `ConfigReferences` | Pods, pod-template workloads (Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob, Argo Rollout), Ingress TLS → ConfigMaps, Secrets, PersistentVolumeClaims, ServiceAccounts. ReplicaSets scaled explicitly to zero declare nothing: usually they are a Deployment's old revisions, which the Topology screen doesn't draw, and a Deployment scaled to zero still declares through its own template | `config_references.go` |
-| `Autoscalers` | HorizontalPodAutoscalers and KEDA ScaledObjects → Deployments, StatefulSets, ReplicaSets, Rollouts; VerticalPodAutoscalers → those and DaemonSets | `families.go` |
+| `Autoscalers` | HorizontalPodAutoscalers and KEDA ScaledObjects → Deployments, StatefulSets, ReplicaSets, Rollouts; VerticalPodAutoscalers → those, DaemonSets and CloudNativePG Clusters | `families.go` |
 | `KEDAAuthentication` | ScaledObjects, ScaledJobs → TriggerAuthentications, ClusterTriggerAuthentications | `families.go` |
 | `IngressBackends` | Ingresses → their default and rule backend Services | `families.go` |
 | `RolloutServices` | Argo Rollouts → the canary, stable, active and preview Services their strategy names | `families.go` |
 | `CertificateSecrets` | cert-manager Certificates → the Secret they write | `families.go` |
-| `GatewayParents` | Gateway API routes (HTTP, GRPC, TCP, TLS, UDP) → the Gateways their parentRefs attach to, in any namespace | `families.go` |
+| `GatewayParents` | Gateway API routes (HTTP, GRPC, TCP, TLS, UDP) → the Gateways and ListenerSets their parentRefs name, and ListenerSets → their Gateway, in any namespace. Related Resources also joins the two steps, so a route lists its ListenerSet's Gateway and a Gateway the routes attached through its ListenerSets, whether or not the controller accepted them; a ListenerSet the caller can't read isn't followed | `families.go` |
 | `GatewayBackends` | Gateway API routes → the Services their rules send traffic to, in any namespace, whether or not a ReferenceGrant permits it | `families.go` |
 | `GatewayClasses` | Gateways → the GatewayClass they name | `families.go` |
 | `CertManagerIssuers` | cert-manager Certificates, CertificateRequests, ACME Orders and Challenges → the Issuer or ClusterIssuer their `issuerRef` names (external issuers aren't followed) | `families.go` |
@@ -157,6 +157,7 @@ The families so far:
 | `TraefikBackends` | Traefik IngressRoutes and TraefikServices → the Services and TraefikServices they route, balance or mirror to; IngressRouteTCPs and IngressRouteUDPs → their Services; in any namespace | `traefik.go` |
 | `TraefikRouteConfig` | Traefik HTTP and TCP routes → their Middlewares (MiddlewareTCP), ServersTransports (ServersTransportTCP) and TLSOption, and chain Middlewares → the Middlewares they run, in any namespace | `traefik.go` |
 | `TraefikSecrets` | Traefik transports, TLSOptions, TLSStores and routes → the Secrets and ConfigMaps they read | `traefik.go` |
+| `GatewayTraefikMiddlewares` | Gateway API HTTPRoutes and GRPCRoutes → the Traefik Middlewares (`traefik.io`) their `ExtensionRef` filters run, in rules and on backendRefs, in the route's namespace | `traefik.go` |
 | `ContourBackends` | Contour HTTPProxies → the Services they send to and the HTTPProxies they include or their TCP proxy delegates to, in any namespace | `contour.go` |
 | `ContourSecrets` | Contour HTTPProxies → the Secrets they read for TLS and validation | `contour.go` |
 | `PodPlacement` | Pods → the Node they run on (a finished Pod runs nowhere); a Node's Pods are read from every Pod | `status_families.go` |
@@ -168,6 +169,7 @@ The families so far:
 | `AnalysisRuns` | Argo Rollouts → the AnalysisRuns their status points at | `status_families.go` |
 | `FluxHelmOrigins` | Origin labels on Deployment, Service, StatefulSet, DaemonSet, Job, CronJob and Rollout → Flux HelmRelease; the dark projection uses these only for local releases with no readable inventory | `management_families.go` |
 | `ArgoPodWorkflows` | Pods → Argo Workflow through the workflow label, preserving the graph’s label-only management path | `management_families.go` |
+| `StrimziNodePools` | Strimzi KafkaNodePools → the Kafka their `strimzi.io/cluster` label names | `strimzi.go` |
 | `ArgoWorkflowCronWorkflows` | Argo Workflow → CronWorkflow, preferring the controller reference to the cron-workflow label fallback | `management_families.go` |
 | `SealedSecrets` | Bitnami SealedSecrets → the Secret of their own name they produce | `status_families.go` |
 
@@ -234,8 +236,20 @@ worlds whose objects declare references (`ownershiptest.Object.Declares`), and t
 
 `View.Manager(ref)` (`pkg/ownership/manager.go`) weighs two kinds of evidence and names no winner they don't support:
 **recorders** (local managers whose status lists name the object) and **claims** (what the object's metadata names,
-each checked against its manager: recorded, omitted, unreadable, remote, missing, not-recording for native Helm,
+each checked against its manager: recorded, omitted, unreadable, remote, missing, not-recording for native Helm or a local Sveltos profile,
 unresolved without a namespace, withheld, or unchecked).
+
+Sveltos marks raw and Kustomize deliveries with `projectsveltos.io/owner-kind` (ClusterProfile or Profile)
+and `projectsveltos.io/owner-name`. Both must be present. For Profile, the middle component of
+`projectsveltos.io/cluster` gives the profile namespace because a Profile selects clusters in its own namespace.
+Radar never substitutes the workload namespace. A controller can copy these marks, so they are weak on
+controller-owned objects. A Pod and its ReplicaSet normally point through their Deployment.
+
+The `sveltos-profile` claim checks the exact name on this connection only. A readable match means
+`not-recording` (no member list), an absent object or unserved kind means `missing` (normal on a managed
+cluster), and an unknown Profile namespace means `unresolved`. Denied access gives `withheld`, and an
+indeterminate read gives `unchecked`. A local name match alone cannot prove which cluster sent the resource.
+Only a readable local match opens from the chip. Helm charts installed by Sveltos carry Helm's marks alone.
 
 The state, first match wins:
 
@@ -287,6 +301,8 @@ List/search summaries choose one inspection lead, in order:
    Owner references, display shortcuts, GitOps/Helm managers and GatewayClass are excluded from this step.
 3. An eligible `View.Manager` lead: `agree`, `listed` or `shared`; or a matching non-copied, non-weak `claimed` lead
    checked `recorded`, `omitted` or `unreadable`. Native Helm also accepts `not-recording` with release namespace/name.
+   A matching, non-weak Sveltos claim with complete coordinates names the profile to inspect on the management cluster,
+   even when the local cluster does not serve that kind. A ClusterProfile is cluster-scoped.
 
 Detail `managedBy` retains the highest controller, up to the first GitOps manager above the object (an Argo CD
 Application, not the ApplicationSet that controls it), and observed spec generators; `manager` carries GitOps/Helm

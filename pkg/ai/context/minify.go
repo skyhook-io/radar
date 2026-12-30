@@ -7,6 +7,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 // secretKeyNames returns the stable union of data and stringData keys. Besides
@@ -99,4 +101,47 @@ func MinifyResource(obj runtime.Object) (map[string]any, error) {
 // MinifyResourceUnstructured is the backward-compatible wrapper for unstructured resources.
 func MinifyResourceUnstructured(obj *unstructured.Unstructured) map[string]any {
 	return minifyCompactUnstructured(obj.DeepCopy().Object)
+}
+
+// IsCoreSecret reports whether obj is a core v1 Secret.
+func IsCoreSecret(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	gvk := obj.GroupVersionKind()
+	builtin, ok := resourceid.BuiltinForName(gvk.Kind)
+	return gvk.Group == "" && ok && builtin.Kind == "Secret"
+}
+
+// coreSecretFromUnstructured rebuilds a core v1 Secret from an unstructured
+// object so it takes the typed Secret path. Only key names are copied; the
+// values are never read.
+func coreSecretFromUnstructured(obj *unstructured.Unstructured) (*corev1.Secret, bool) {
+	if !IsCoreSecret(obj) {
+		return nil, false
+	}
+	secret := &corev1.Secret{}
+	secret.Name = obj.GetName()
+	secret.Namespace = obj.GetNamespace()
+	secret.Labels = obj.GetLabels()
+	secret.Annotations = obj.GetAnnotations()
+	if immutable, ok := obj.Object["immutable"].(bool); ok {
+		secret.Immutable = &immutable
+	}
+	if secretType, ok := obj.Object["type"].(string); ok {
+		secret.Type = corev1.SecretType(secretType)
+	}
+	if data, ok := obj.Object["data"].(map[string]any); ok {
+		secret.Data = make(map[string][]byte, len(data))
+		for key := range data {
+			secret.Data[key] = nil
+		}
+	}
+	if stringData, ok := obj.Object["stringData"].(map[string]any); ok {
+		secret.StringData = make(map[string]string, len(stringData))
+		for key := range stringData {
+			secret.StringData[key] = ""
+		}
+	}
+	return secret, true
 }

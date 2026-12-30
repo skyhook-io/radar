@@ -1,9 +1,11 @@
 import { Globe, ArrowRight, Network, Filter } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceRefBadge, useOperationalIssuesShown } from '../../ui/drawer-components'
+import { parseSpecDuration } from '../../../utils/node-activity'
+import { sessionPersistenceText } from '../resource-utils-gateway'
 import { Badge } from '../../ui/Badge'
 import type { ResourceRef } from '../../../types'
 import { gatewayBackendResourceRef, gatewayParentResourceRef } from '../../../utils/gateway-references'
-import { routeHostTarget, type GatewayLookup } from '../../../utils/host-url'
+import { routeHostTarget, routeServedHostnames, type GatewayLookup } from '../../../utils/host-url'
 import { HostLinkActions } from '../../ui/HostLinkActions'
 
 interface HTTPRouteRendererProps {
@@ -34,9 +36,11 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
   // the renderer's own banners to avoid showing the same failure twice.
   const operationalIssuesShown = useOperationalIssuesShown()
 
-  const firstParentConditions = parentStatuses.length > 0
-    ? parentStatuses[0].conditions
+  // Only worth showing when the route's own hostnames don't already say it.
+  const served = hostnames.length === 0 || hostnames.some((h: string) => h.startsWith('*.'))
+    ? routeServedHostnames(data, parentGateways)
     : undefined
+  const showServed = !!served && (served.anyHost || served.hosts.length > 0 || served.uncertain.length > 0)
 
   const toParentRef = (ref: any) => gatewayParentResourceRef(ref, routeNs)
   const toBackendRef = (ref: any) => gatewayBackendResourceRef(ref, routeNs)
@@ -84,10 +88,24 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
                   })}
                 </div>
               ) : (
-                <span className="text-xs text-theme-text-tertiary">Any</span>
+                // With a Serves row below, "Any" would read as a contradiction of it.
+                <span className="text-xs text-theme-text-tertiary">{showServed ? 'Not set' : 'Any'}</span>
               )
             }
           />
+          {served && showServed && (
+            <Property
+              label="Serves"
+              value={
+                <div className="flex flex-wrap items-center gap-1">
+                  {served.hosts.map((h: string) => <Badge key={h} tone="structural" className="min-w-0 break-all">{h}</Badge>)}
+                  {served.anyHost && <span className="text-xs text-theme-text-tertiary">any hostname (a listener without one)</span>}
+                  {served.except.length > 0 && <span className="text-xs text-theme-text-tertiary">except {served.except.join(', ')} (a more specific listener on the same port)</span>}
+                  {served.uncertain.length > 0 && <span className="text-xs text-theme-text-tertiary">maybe {served.uncertain.map((h: string) => h || 'any hostname').join(', ')} (depends on the listener's namespace selector)</span>}
+                </div>
+              }
+            />
+          )}
           <Property
             label="Parents"
             value={
@@ -109,6 +127,7 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
             const matches = rule.matches || []
             const backendRefs = rule.backendRefs || []
             const filters = rule.filters || []
+            const { timeouts, retry } = rule
             const totalWeight = backendRefs.reduce((sum: number, b: any) => sum + (b.weight ?? 1), 0)
             const hasWeights = backendRefs.length > 1 && backendRefs.some((b: any) => b.weight !== undefined)
             const multiBackend = backendRefs.length > 1
@@ -197,6 +216,29 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
                   )}
                 </div>
 
+                {[
+                  ['Request timeout', timeouts?.request],
+                  ['Backend request timeout', timeouts?.backendRequest],
+                ].map(([label, value]) => value && (
+                  <div key={label} className="mt-1 text-xs text-theme-text-secondary">
+                    {label}: {value}{parseSpecDuration(value) === 0 && ' (no timeout)'}
+                  </div>
+                ))}
+                {retry && (
+                  <div className="mt-1 text-xs text-theme-text-secondary">
+                    Retries: {retry.attempts === 0 ? 'disabled' : [
+                      retry.attempts != null && `up to ${retry.attempts}`,
+                      retry.codes?.length > 0 && `HTTP ${retry.codes.join(', ')}`,
+                      retry.backoff && `backoff ${retry.backoff}`,
+                    ].filter(Boolean).join(' · ') || 'gateway defaults'}
+                  </div>
+                )}
+                {rule.sessionPersistence && (
+                  <div className="mt-1 text-xs text-theme-text-secondary break-words">
+                    Session persistence: {sessionPersistenceText(rule.sessionPersistence)}
+                  </div>
+                )}
+
                 {/* Filters inline */}
                 {filters.length > 0 && (
                   <div className="mt-1.5">
@@ -276,17 +318,13 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
                       </Badge>
                     )}
                   </div>
-                  {accepted?.message && accepted.status === 'False' && (
-                    <div className="text-xs text-theme-text-tertiary mt-1">{accepted.message}</div>
-                  )}
+                  <ConditionsSection variant="plain" conditions={conditions} />
                 </div>
               )
             })}
           </div>
         </Section>
       )}
-
-      <ConditionsSection conditions={firstParentConditions} />
     </>
   )
 }

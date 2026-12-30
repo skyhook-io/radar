@@ -10,6 +10,7 @@ import { useConnection } from "../../context/ConnectionContext";
 import { useIsFeatureDisabled } from "../../context/NavCustomization";
 import type { SelectedResource } from "../../types";
 import {
+  ActiveChaosNotice,
   Badge,
   EmptyState,
   IssuesView,
@@ -328,22 +329,21 @@ export function IssuesPane({
   // Each refresh the person is shown counts as a look at this list; one that
   // lands in a hidden tab counts once the tab is back.
   const namespaceKey = namespaces.join(",");
+  const uncheckedNotice = uncheckedSourceNotice(subject ? [] : data?.unchecked_sources);
+  const currentVisibility = visibilityKey(data?.visibility, uncheckedNotice.protection?.scope);
+  const complete = !capped && uncheckedNotice.lines.length === 0;
   useEffect(() => {
     if (!since.key || subject || !data || document.visibilityState !== "visible") return;
-    const complete =
-      !capped &&
-      !(data.unchecked_sources?.length);
-    const listed = { namespaces: namespaceKey ? namespaceKey.split(",") : [], complete, visibility: visibilityKey(data.visibility) };
+    const listed = { namespaces: namespaceKey ? namespaceKey.split(",") : [], complete, visibility: currentVisibility };
     const ids = visitRows.map((i) => i.id);
     const now = Date.now();
     updateVisit(since.key, (r) => noteListed(advanceVisit(r, now), ids, Math.min(dataUpdatedAt || now, now), listed));
     // dataUpdatedAt too: an unchanged refresh keeps the same data object.
     // since.now moves when the tab comes back into view.
-  }, [since.key, subject, data, dataUpdatedAt, namespaceKey, since.now, capped, visitRows]);
+  }, [since.key, subject, data, dataUpdatedAt, namespaceKey, since.now, complete, currentVisibility, visitRows]);
   const anchor = subject ? undefined : since.record?.anchor;
   const previouslyListed = since.record?.prev;
   const previousCover = since.record?.prevCover;
-  const currentVisibility = visibilityKey(data?.visibility);
   const newIds = useMemo(() => {
     if (anchor === undefined) return new Set<string>();
     const last = { listed: new Set(previouslyListed ?? []), cover: previousCover, visibility: currentVisibility };
@@ -367,7 +367,6 @@ export function IssuesPane({
   const [onlyNew, setOnlyNew] = useState(false);
   // The filter lives in the row: once the row is gone, so is the filter.
   const filterNew = onlyNew && sinceRowVisible;
-  const uncheckedNotice = uncheckedSourceNotice(subject ? [] : data?.unchecked_sources);
   const uncheckedLines = uncheckedNotice.lines;
   // With a subject set, the tiles and the list both describe the subject.
   const scopeIssues = subjectState
@@ -503,6 +502,14 @@ export function IssuesPane({
         </div>
       )}
 
+      {(subject ? !subjectHidden && !related.error ? related.data?.active_chaos : undefined : data?.cluster_context?.active_chaos)?.experiments?.length ? (
+        <ActiveChaosNotice
+          chaos={subject ? related.data?.active_chaos : data?.cluster_context?.active_chaos}
+          onResourceClick={onResourceClick}
+          variant="strip"
+        />
+      ) : null}
+
       {/* Visibility honesty: when RBAC reads are incomplete, an empty queue may
           mean "can't see" rather than "nothing broken" — say so up front so the
           empty state isn't mistaken for a clean bill of health. */}
@@ -516,6 +523,9 @@ export function IssuesPane({
         </div>
       )}
 
+      {uncheckedNotice.protection && (
+        <p className="text-xs text-theme-text-secondary">{uncheckedNotice.protection.note}</p>
+      )}
       {/* Unchecked-source honesty: the rows can't include issues from a
           source Radar couldn't check. With no rows the empty state below says
           it instead. */}
@@ -621,6 +631,8 @@ export function IssuesPane({
           headline="No issues in the last successful result"
           body="Current issues could not be checked."
         />
+      ) : uncheckedNotice.protection && issueCount === 0 ? (
+        <EmptyState tone="neutral" variant="card" headline="No visible active issues" />
       ) : (
         /* anyData = the query resolved, i.e. the cluster is reachable; an empty
            list then means "nothing broken" rather than "not connected". */

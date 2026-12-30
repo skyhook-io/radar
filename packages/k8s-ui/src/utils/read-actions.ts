@@ -27,11 +27,13 @@ export const READ_ACTIONS: Record<string, ReadAction> = {
   object_not_found: 'none',
   outside_namespace_pin: 'radar_config',
   radar_ceiling: 'radar_config',
+  radar_namespace_protected: 'radar_config',
   radar_credentials_rejected: 'radar_config',
   radar_forbidden: 'radar_config',
   radar_kind_not_collected: 'radar_config',
   radar_namespace_not_collected: 'radar_config',
   read_error: 'retry',
+  response_truncated: 'none',
   user_forbidden: 'user_access',
   user_namespace_not_visible: 'change_request',
   user_no_namespace_access: 'user_access',
@@ -70,6 +72,8 @@ export function gapReasonText(reason: string): string {
     case 'radar_forbidden':
     case 'radar_credentials_rejected':
       return 'Radar may not list it'
+    case 'radar_namespace_protected':
+      return 'Radar protects its own namespace'
     case 'radar_ceiling':
       return "it isn't enabled for Radar on this cluster"
     case 'kind_not_watchable':
@@ -90,6 +94,8 @@ export function gapReasonText(reason: string): string {
       return 'Radar lost its connection'
     case 'connection_changed':
       return "Radar's connection changed meanwhile"
+    case 'response_truncated':
+      return 'the response size limit omitted results'
     default:
       return 'the read failed'
   }

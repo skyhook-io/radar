@@ -273,6 +273,33 @@ func stripViaList(t *testing.T, fixture *unstructured.Unstructured) (*unstructur
 	return target, snapshot
 }
 
+func TestSummaryStripSveltosProfiles(t *testing.T) {
+	for _, kind := range []string{"Profile", "ClusterProfile"} {
+		item := &unstructured.Unstructured{}
+		if err := item.UnmarshalJSON([]byte(`{"apiVersion":"config.projectsveltos.io/v1beta1","kind":"` + kind + `",
+			"metadata":{"uid":"u","name":"profile","namespace":"team","labels":{"a":"b"},"creationTimestamp":"now","deletionTimestamp":"later","annotations":{"profile.projectsveltos.io/paused":""}},
+			"spec":{"syncMode":"DryRun","helmCharts":[{"repositoryURL":"repo","chartName":"app","chartVersion":"1","values":"large"}],
+			"kustomizationRefs":[{"name":"base","values":"large"}],"policyRefs":[{"name":"policy"}],"templateResourceRefs":[{"resource":{"name":"input"}}],"patches":["large"]},
+			"status":{"matchingClusters":[{"name":"east"}],"updatedClusters":{"hash":"large"}}}`)); err != nil {
+			t.Fatal(err)
+		}
+		stripped, original := stripViaList(t, item)
+		assertPathsPreserved(t, original, stripped, [][]string{
+			{"metadata"}, {"spec", "syncMode"}, {"spec", "policyRefs"}, {"spec", "templateResourceRefs"}, {"status", "matchingClusters"},
+		})
+		for field, want := range map[string]any{
+			"helmCharts":        map[string]any{"repositoryURL": "repo", "chartName": "app", "chartVersion": "1"},
+			"kustomizationRefs": map[string]any{"name": "base"},
+		} {
+			if !reflect.DeepEqual(mustNested(t, stripped.Object, "spec", field), []any{want}) {
+				t.Errorf("%s: unexpected %s", kind, field)
+			}
+		}
+		assertPathAbsent(t, stripped.Object, "spec", "patches")
+		assertPathAbsent(t, stripped.Object, "status", "updatedClusters")
+	}
+}
+
 func TestSummaryStripArgoApplication(t *testing.T) {
 	fixture := argoApplicationFixture()
 

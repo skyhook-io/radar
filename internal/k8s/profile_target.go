@@ -54,6 +54,13 @@ func ProfileTargetFor(conn *Connection) (ProfileTarget, error) {
 			if cluster := activeSourceConfig.Clusters[ctx.Cluster]; cluster != nil {
 				identity.Proxy = cluster.ProxyURL
 			}
+			if activeClusterProxy != "" {
+				// Without the proxy's sign-in: changing a saved password
+				// isn't another cluster. A kubeconfig proxy-url stays as
+				// written, so the digests already saved with integration
+				// settings keep matching.
+				identity.Proxy = prom.SafeAddress(activeClusterProxy)
+			}
 		}
 		identity.Server = k8sConfig.Host
 		identity.TLSName = k8sConfig.ServerName

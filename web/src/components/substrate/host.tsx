@@ -1,18 +1,12 @@
-import type { DetailSlots, HostResource, KindListProps, ResourceHost } from '../../integrations/resourceHost'
+import type { DetailSlots, HostResource, ResourceHost } from '../../integrations/resourceHost'
 import { PoolDiagnose, PoolDrawerActions, PoolHeaderBadge, SubstratePoolSummary } from './SubstratePoolSummary'
 import type { SelectedResource } from '../../types'
-import { useSubstrateStatus, useSubstrateWorkspace } from '../../api/substrateWorkspace'
 import { kindToPluralWithGroup } from '../../utils/navigation'
 import { DrawerTrailBack } from '../workspace/DrawerTrailBack'
-import { ScreenBody } from '../workspace/layout'
-import { PoolsTable } from './SubstrateOverview'
-import { SubstrateCoverageNotice, SubstrateHeader, SubstrateScreenGate, SubstrateSourceLine } from './shared'
 import {
   SUBSTRATE_GROUP,
-  SUBSTRATE_NAMESPACE_FILTER_TOOLTIP,
   SUBSTRATE_PATH,
   SUBSTRATE_WORKERPOOL_KIND,
-  substrateKindListMode,
   substratePoolPath,
 } from './routes'
 
@@ -24,30 +18,6 @@ function SubstrateDrawerTrailBack({ resource }: { resource: SelectedResource }) 
 
 function isWorkerPool(resource: HostResource): boolean {
   return resource.group === SUBSTRATE_GROUP && kindToPluralWithGroup(resource.kind, resource.group) === SUBSTRATE_WORKERPOOL_KIND.name
-}
-
-/**
- * The WorkerPool kind's list joins Kubernetes and Substrate across namespaces.
- */
-function SubstratePoolsKindList({ inspected, onInspect }: KindListProps) {
-  const query = useSubstrateWorkspace()
-  const status = useSubstrateStatus()
-  return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-theme-base">
-      <SubstrateScreenGate query={query} discoveryPending={false} discovered>
-        {(data) => (
-          <div className="flex min-h-0 flex-1 flex-col">
-            <SubstrateHeader title="Pools" intro="Cluster-wide" />
-            <ScreenBody>
-              <SubstrateCoverageNotice coverage={data.coverage} kinds={['workers', 'actors']} />
-              <PoolsTable data={data} onInspect={onInspect} inspected={inspected} />
-              <SubstrateSourceLine tier={data.apiTier} status={status.data} />
-            </ScreenBody>
-          </div>
-        )}
-      </SubstrateScreenGate>
-    </div>
-  )
 }
 
 export const substrateResourceHost: ResourceHost = {
@@ -80,8 +50,4 @@ export const substrateResourceHost: ResourceHost = {
         renderHeaderActions: ({ resource: data, context }) => (context === 'drawer' ? <PoolDrawerActions resource={data} /> : null),
       }
     : {}),
-  // Radar's pool table is the kind's list, so the sidebar's Pools row stands for it.
-  kindLists: [
-    { kind: SUBSTRATE_WORKERPOOL_KIND, title: 'Agent Substrate pools', mode: substrateKindListMode, namespaceFilterTooltip: SUBSTRATE_NAMESPACE_FILTER_TOOLTIP, Component: SubstratePoolsKindList },
-  ],
 }

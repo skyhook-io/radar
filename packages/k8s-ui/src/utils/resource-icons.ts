@@ -11,6 +11,7 @@ import {
   Play,
   Timer,
   Boxes,
+  History,
 
   // Networking
   Plug,
@@ -110,6 +111,7 @@ const KIND_ICON_MAP: Record<string, LucideIcon> = {
   endpoints: Radio,
   endpointslice: Radio,
   gateway: DoorOpen,
+  listenerset: DoorOpen,
   httproute: Globe,
   grpcroute: Globe,
   tcproute: Globe,
@@ -126,6 +128,7 @@ const KIND_ICON_MAP: Record<string, LucideIcon> = {
   pvc: HardDrive,
   persistentvolume: Cylinder,
   storageclass: Database,
+  volumeattachment: HardDrive,
 
   // Cluster
   node: Cpu,
@@ -332,10 +335,11 @@ export function getResourceIcon(kind: string, group?: string): LucideIcon {
   return KIND_ICON_MAP[k] ?? Puzzle
 }
 
-/** Get the icon for a topology node kind, including virtual kinds (Internet, PodGroup). */
+/** Get the icon for a topology node kind, including virtual kinds (Internet, PodGroup, RunGroup). */
 export function getTopologyIcon(kind: string): LucideIcon {
   if (kind === 'Internet') return Globe
   if (kind === 'PodGroup') return Boxes
+  if (kind === 'RunGroup') return History
   if (TOPOLOGY_KIND_ICONS[kind]) return TOPOLOGY_KIND_ICONS[kind]
   return getResourceIcon(kind)
 }

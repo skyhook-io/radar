@@ -50,7 +50,9 @@ func TestIntegrationSettingsRejectContradictions(t *testing.T) {
 		{IntegrationMetrics, IntegrationSettings{Prometheus: &prom.Connection{URL: "https://metrics"}}},
 		{IntegrationArgoCD, IntegrationSettings{Prometheus: &prom.Connection{URL: "https://metrics"}, Target: "a"}},
 		{IntegrationArgoCD, IntegrationSettings{Mode: "auto", ArgoCD: &argoapi.Connection{URL: "https://argo"}}},
+		{IntegrationArgoCD, IntegrationSettings{Target: "a", ArgoCD: &argoapi.Connection{Token: "synthetic"}}},
 		{IntegrationCost, IntegrationSettings{Mode: "prometheus", ClusterID: "other", Target: "a"}},
+		{IntegrationCost, IntegrationSettings{Target: "a", Kubecost: &opencost.Connection{APIKey: "synthetic"}}},
 	}
 	for _, tc := range cases {
 		if tc.a.Validate(tc.kind) == nil {

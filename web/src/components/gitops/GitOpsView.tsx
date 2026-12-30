@@ -1,6 +1,6 @@
-import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
+import { RESOURCE_ACTION_IDS, type ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
@@ -12,6 +12,8 @@ import {
   GitOpsDetailLayout,
   GitOpsGraphFilterRail,
   GitOpsTableView as SharedGitOpsTableView,
+  SveltosClusterTable,
+  managedCluster,
   FreshnessControl,
   GitOpsTreeGraph,
   RollbackDialog,
@@ -22,6 +24,7 @@ import {
   buildFluxSourceUrlMap,
   buildTreeFacets,
   describeGitOpsTerminating,
+  deriveArgoSyncWindowState,
   formatGitOpsDestination,
   formatGitOpsSourceUrl,
   getGitOpsResourceStatus,
@@ -34,15 +37,18 @@ import {
   argoResumeSettings,
   isArgoOperationInProgress,
   isArgoSuspendedByRadar,
-  gitOpsInsightChangeKey,
+  gitOpsInsightResourceKey,
+  resolveGitOpsIssueSelection,
   kindToPluralWithGroup,
   normalizeArgoApplication,
   normalizeArgoApplicationSet,
+  normalizeSveltosProfile,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
   parseArgoRollbackID,
   radarUpgradeNoteText,
   toggleSet,
+  useSyncWindowRefresh,
   type APIResource,
   type ArgoActionHandlers,
   type FluxActionHandlers,
@@ -59,6 +65,10 @@ import {
   type SelectedResource,
 } from '@skyhook-io/k8s-ui'
 import { GitOpsActionError } from '../../api/httpErrors'
+import { buildWorkloadPath, withCrossViewParams } from '../../utils/navigation'
+import { SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
+import { SveltosPauseAction } from '../resources/SveltosPauseAction'
+import { useResourceActionAdapter } from '../../api/resourceActions'
 import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
 import { useToast } from '../ui/Toast'
 import { useContextSwitchFlow } from '../useContextSwitchFlow'
@@ -92,10 +102,12 @@ import {
 import { useAPIResources, GITOPS_KINDS } from '../../api/apiResources'
 import { getApiBase } from '../../api/config'
 import { connectionHeaderValue } from '../../api/connectionBinding'
-import { combinedListStatus, lowerBound, narrowedByUserAccess } from '../../api/resourceLists'
+import { combinedListStatus, narrowedByUserAccess } from '../../api/resourceLists'
 import { useConnection } from '../../context/ConnectionContext'
 import { useRegisterShortcut } from '../../hooks/useKeyboardShortcuts'
+import { fnv1a32 } from '@skyhook-io/k8s-ui/utils/structure-hash'
 import { CodeViewer } from '../ui/CodeViewer'
+import { ArgoHistoryDiffLoader } from './ArgoHistoryDiffLoader'
 import { ArgoResourceDiffLoader } from './ArgoResourceDiffLoader'
 import { RevisionMetaChip } from './RevisionMetaChip'
 import { RemoteDestinationCloudHint } from './RemoteDestinationCloudHint'
@@ -152,6 +164,10 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const { connection } = useConnection()
   const namespacesParam = namespaces.join(',')
   const { data: apiResources, isLoading: apiResourcesLoading } = useAPIResources()
+  const location = useLocation()
+  const adapter = useResourceActionAdapter()
+  const served = hasAPIResource(apiResources, 'sveltosclusters', SVELTOS_CLUSTER_GROUP)
+  const clusters = (served || apiResourcesLoading) && new URLSearchParams(location.search).get('view') === 'clusters'
   const fluxReportsServed = !!apiResources?.some((r) => r.name === 'fluxreports' && r.group === 'fluxcd.controlplane.io')
 
   const argoSync = useArgoSync()
@@ -188,18 +204,21 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   }
 
 
-  const hasGitOpsRowResource = useMemo(() => (
-    hasAPIResource(apiResources, 'applications', 'argoproj.io') ||
-    hasAPIResource(apiResources, 'applicationsets', 'argoproj.io') ||
-    hasAPIResource(apiResources, 'kustomizations', 'kustomize.toolkit.fluxcd.io') ||
-    hasAPIResource(apiResources, 'helmreleases', 'helm.toolkit.fluxcd.io')
-  ), [apiResources])
+  const profileKinds = useMemo(() => ['clusterprofiles', 'profiles'].filter(kind =>
+    hasAPIResource(apiResources, kind, SVELTOS_CONFIG_GROUP)), [apiResources])
+  const hasApplications = hasAPIResource(apiResources, 'applications', 'argoproj.io')
+  const hasApplicationSets = hasAPIResource(apiResources, 'applicationsets', 'argoproj.io')
+  const hasKustomizations = hasAPIResource(apiResources, 'kustomizations', 'kustomize.toolkit.fluxcd.io')
+  const hasHelmReleases = hasAPIResource(apiResources, 'helmreleases', 'helm.toolkit.fluxcd.io')
+  const hasOtherRows = hasApplications || hasApplicationSets || hasKustomizations || hasHelmReleases
+  const hasGitOpsRowResource = profileKinds.length > 0 || hasOtherRows
 
   // Counts come from radar's /api/resource-counts. The extracted
-  // GitOpsTableView reads only the GitOps keys for mode tabs + empty-state
+  // GitOpsTableView reads only the GitOps keys for the empty-state
   // checks.
   const countsQuery = useQuery({
     queryKey: ['gitops-resource-counts', namespacesParam],
+    enabled: !clusters,
     queryFn: async () => {
       const params = new URLSearchParams()
       if (namespaces.length > 0) params.set('namespaces', namespacesParam)
@@ -225,6 +244,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           // never read and which dominate the payload on large fleets.
           const result = await fetchCoveredResourceList<any>(kind, { group, namespaces: namespacesParam ? namespacesParam.split(',') : [], summary: true })
           coverage.push(result.coverage)
+          if (group === SVELTOS_CONFIG_GROUP) {
+            return result.items.map(profile => normalizeSveltosProfile(profile, result.sveltos?.[profile.metadata.uid]))
+          }
           return result.items
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
@@ -232,16 +254,12 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           return []
         }
       }
-      const hasApplications = hasAPIResource(apiResources, 'applications', 'argoproj.io')
-      const hasApplicationSets = hasAPIResource(apiResources, 'applicationsets', 'argoproj.io')
-      const hasKustomizations = hasAPIResource(apiResources, 'kustomizations', 'kustomize.toolkit.fluxcd.io')
-      const hasHelmReleases = hasAPIResource(apiResources, 'helmreleases', 'helm.toolkit.fluxcd.io')
       const hasFluxSources = hasKustomizations || hasHelmReleases
       const hasGitRepos = hasFluxSources && hasAPIResource(apiResources, 'gitrepositories', 'source.toolkit.fluxcd.io')
       const hasHelmRepos = hasFluxSources && hasAPIResource(apiResources, 'helmrepositories', 'source.toolkit.fluxcd.io')
       const hasOCIRepos = hasFluxSources && hasAPIResource(apiResources, 'ocirepositories', 'source.toolkit.fluxcd.io')
       const hasBuckets = hasFluxSources && hasAPIResource(apiResources, 'buckets', 'source.toolkit.fluxcd.io')
-      const [applications, applicationSets, kustomizations, helmReleases, gitRepos, helmRepos, ociRepos, buckets] = await Promise.all([
+      const [applications, applicationSets, kustomizations, helmReleases, gitRepos, helmRepos, ociRepos, buckets, ...profileLists] = await Promise.all([
         hasApplications ? fetchResourceList('applications', 'argoproj.io', namespacesParam) : Promise.resolve([]),
         hasApplicationSets ? fetchResourceList('applicationsets', 'argoproj.io', namespacesParam) : Promise.resolve([]),
         hasKustomizations ? fetchResourceList('kustomizations', 'kustomize.toolkit.fluxcd.io', namespacesParam) : Promise.resolve([]),
@@ -250,22 +268,23 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         hasHelmRepos ? fetchResourceList('helmrepositories', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
         hasOCIRepos ? fetchResourceList('ocirepositories', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
         hasBuckets ? fetchResourceList('buckets', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
+        ...profileKinds.map(kind => fetchResourceList(kind, SVELTOS_CONFIG_GROUP, namespacesParam)),
       ])
       if (coverage.length === 0 && failures.length > 0) throw failures[0]
       const fluxSourceUrls = buildFluxSourceUrlMap([...gitRepos, ...helmRepos, ...ociRepos, ...buckets])
       // Discovery that finds no row kind is itself a complete answer: nothing
       // was fetched because there is nothing to fetch.
-      const rowKindsDiscovered = hasApplications || hasApplicationSets || hasKustomizations || hasHelmReleases
-      const coverageStatus = combinedListStatus(coverage, failures.length > 0, apiResources != null && !rowKindsDiscovered)
+      const coverageStatus = combinedListStatus(coverage, failures.length > 0, apiResources != null && !hasGitOpsRowResource)
       return { coverageStatus, // With namespaces picked, the user's pick narrowed the rows, not their access.
       userAccess: coverageStatus === 'complete' && namespaces.length === 0 && narrowedByUserAccess(coverage), rows: [
+        ...profileLists.flat(),
         ...applications.map((r) => normalizeArgoApplication(r)),
         ...applicationSets.map((r) => normalizeArgoApplicationSet(r)),
         ...kustomizations.map((r) => normalizeFluxKustomization(r, fluxSourceUrls)),
         ...helmReleases.map((r) => normalizeFluxHelmRelease(r, fluxSourceUrls)),
       ] }
     },
-    enabled: !apiResourcesLoading,
+    enabled: !apiResourcesLoading && !clusters,
     staleTime: 30_000,
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
@@ -275,6 +294,18 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const { disabledReasons: syncDialogDisabledReasons } = useGitOpsActionCapabilities(
     syncDialogRow?.kindName ?? '', syncDialogRow?.group, syncDialogRow?.namespace ?? '', syncDialogRow?.name ?? '', !!syncDialogRow,
   )
+  const syncDialogInsightsQ = useGitOpsInsights(
+    syncDialogRow?.tool === 'argo' ? syncDialogRow.kindName : '',
+    syncDialogRow?.namespace ?? '',
+    syncDialogRow?.tool === 'argo' ? syncDialogRow.name : '',
+    syncDialogRow?.group,
+  )
+  useSyncWindowRefresh({
+    appKey: JSON.stringify([clusterKey, syncDialogRow?.kindName ?? '', syncDialogRow?.group ?? '', syncDialogRow?.namespace ?? '', syncDialogRow?.name ?? '']),
+    syncWindow: syncDialogRow?.tool === 'argo' ? syncDialogInsightsQ.data?.summary?.syncWindow : undefined,
+    recheckAt: syncDialogRow?.tool === 'argo' ? syncDialogInsightsQ.data?.summary?.syncWindowRecheckAt : undefined,
+    refetch: syncDialogInsightsQ.refetch,
+  })
   useEffect(() => {
     if (syncDialogRowId && !syncDialogRow) setSyncSelection(null)
   }, [syncDialogRowId, syncDialogRow])
@@ -309,7 +340,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const [coldRetrying, setColdRetrying] = useState(false)
   useEffect(() => { coldRetriesRef.current = 0; setColdRetrying(false) }, [apiResources, namespacesParam])
   useEffect(() => {
-    if (!hasGitOpsRowResource || rowsQuery.error) { setColdRetrying(false); return }
+    if (clusters || !hasGitOpsRowResource || rowsQuery.error) { setColdRetrying(false); return }
     if (apiResourcesLoading || rowsQuery.isFetching) return
     if ((rowsQuery.data?.rows.length ?? 0) > 0) { setColdRetrying(false); return }
     // Radar read every namespace this person can see, so empty is the answer.
@@ -319,7 +350,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     const t = window.setTimeout(() => { coldRetriesRef.current += 1; refetchTable() }, 2000)
     return () => window.clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rowsQuery.data, rowsQuery.isFetching, rowsQuery.error, apiResourcesLoading, hasGitOpsRowResource])
+  }, [clusters, rowsQuery.data, rowsQuery.isFetching, rowsQuery.error, apiResourcesLoading, hasGitOpsRowResource])
 
   const handleRowAction = (row: GitOpsRow, action: GitOpsRowAction) => {
     const { kindName: kind, namespace, name, id } = row
@@ -364,17 +395,32 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     }
   }
 
+  const rows = rowsQuery.data?.rows ?? []
+  const profilesOnly = profileKinds.length > 0 && !hasOtherRows
+  const viewSlot = served && <nav aria-label="GitOps views" className="flex shrink-0 border-b border-theme-border bg-theme-base px-4">
+    {[profilesOnly ? 'Profiles' : 'Applications', 'Clusters'].map(label => {
+      const targetClusters = label === 'Clusters'
+      const params = new URLSearchParams(location.search)
+      if (targetClusters) params.set('view', 'clusters')
+      else params.delete('view')
+      return <Link key={label} to={{ search: params.toString() }} aria-current={targetClusters === clusters ? 'page' : undefined}
+        className="border-b-2 border-transparent px-3 py-2 text-sm font-medium text-theme-text-secondary hover:text-theme-text-primary aria-[current=page]:border-skyhook-500 aria-[current=page]:text-theme-text-primary">{label}</Link>
+    })}
+  </nav>
+  if (clusters) return <ManagedClusters namespaces={namespaces} viewSlot={viewSlot} discovering={apiResourcesLoading}
+    capi={hasAPIResource(apiResources, 'clusters', 'cluster.x-k8s.io')} />
+
   return (
     <>
       <SharedGitOpsTableView
+        viewSlot={viewSlot}
         headerSlot={fluxReportsServed ? <FluxOperatorCard available refetchInterval={GITOPS_ROWS_REFRESH_INTERVAL_MS} /> : undefined}
-        rows={rowsQuery.data?.rows ?? []}
+        rows={rows}
         coverageStatus={rowsQuery.data?.coverageStatus ?? 'unknown'}
         loading={apiResourcesLoading || countsQuery.isLoading || rowsQuery.isLoading || coldRetrying}
         error={rowsQuery.error}
         counts={countsQuery.data?.counts ?? {}}
         countsUnavailable={countsQuery.data?.unavailable}
-        countsPartial={Object.entries(countsQuery.data?.coverage ?? {}).filter(([, c]) => lowerBound(c)).map(([key]) => key)}
         freshnessSlot={
           <FreshnessControl
             mode="auto"
@@ -384,11 +430,20 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           />
         }
         onRowClick={(row) => {
+          if (row.tool === 'sveltos') {
+            navigate(buildWorkloadPath({ kind: row.kindName, namespace: row.namespace, name: row.name, group: row.group }))
+            return
+          }
           const ns = row.namespace || '_'
           const params = new URLSearchParams()
           params.set('apiGroup', row.group)
           navigate(`${gitOpsDetailPath(row.kindName, ns, row.name)}?${params}`)
         }}
+        renderSveltosActions={adapter.support === 'supported' && profileKinds.some(kind => kind === 'profiles'
+          ? adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosProfilePause) || adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosProfileResume)
+          : adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosClusterProfilePause) || adapter.supportsAction(RESOURCE_ACTION_IDS.sveltosClusterProfileResume))
+          ? row => <SveltosPauseAction profile={row.raw} adapter={adapter} enabled menu onCompleted={refetchTableAfterMutation} />
+          : undefined}
         renderRowActions={(row, items) => <GitOpsPermissionRowActions row={row} items={items} />}
         onRowAction={handleRowAction}
         pendingRowActions={pendingActions}
@@ -396,7 +451,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         argoResumeBlockedReason={argoResumeBlockedReason}
         searchHotkey
         emptyStateTitle={rowsQuery.data?.userAccess ? 'No GitOps resources in your namespaces' : undefined}
-        emptyStateBody={rowsQuery.data?.userAccess ? 'No Argo CD or Flux resources in the namespaces you can read. Radar checks only those.' : undefined}
+        emptyStateBody={rowsQuery.data?.userAccess
+          ? `No ${profileKinds.length ? 'Argo CD, Flux or Sveltos' : 'Argo CD or Flux'} resources in the namespaces you can read. Radar checks only those.`
+          : profileKinds.length ? 'No Argo CD, Flux or Sveltos resources were found.' : undefined}
         globalNamespaces={namespaces}
         onClearNamespaces={onClearNamespaces}
       />
@@ -412,6 +469,10 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         pending={argoSync.isPending}
         syncError={argoSync.error?.message}
         syncRawError={argoSync.error?.rawDetail}
+        syncWindow={syncDialogInsightsQ.isError ? undefined : syncDialogInsightsQ.data?.summary?.syncWindow}
+        syncWindowState={syncDialogRow?.tool === 'argo'
+          ? deriveArgoSyncWindowState(syncDialogInsightsQ, !!syncDialogRow)
+          : undefined}
         onCancel={() => setSyncSelection(null)}
         onConfirm={(opts) => {
           if (!syncDialogRow || syncDialogDisabledReasons.sync) return
@@ -549,7 +610,19 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const fluxResume = useFluxResume()
 
   const appKey = JSON.stringify([getApiBase(), connection.context, kind, effectiveGroup, namespace, name])
-  const [syncDialog, setSyncDialog] = useState<{ appKey: string; target: ArgoSyncDialogTarget } | null>(null)
+  useSyncWindowRefresh({
+    appKey,
+    syncWindow: insightsQ.data?.summary?.syncWindow,
+    recheckAt: insightsQ.data?.summary?.syncWindowRecheckAt,
+    refetch: insightsQ.refetch,
+  })
+  const [syncDialog, setSyncDialog] = useState<{
+    appKey: string
+    target: ArgoSyncDialogTarget
+    waveBlockedBy?: GitOpsInsightRef[]
+    waveHookBlockers?: GitOpsInsightRef[]
+    syncHazard?: string
+  } | null>(null)
   if (syncDialog && syncDialog.appKey !== appKey) setSyncDialog(null)
   const syncDialogTarget = syncDialog?.appKey === appKey ? syncDialog.target : null
   const activeSyncDialog = useActiveSyncDialog(syncDialogTarget ? syncDialog : null)
@@ -557,8 +630,11 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const [validatedTargetKey, setValidatedTargetKey] = useState<string | null>(null)
   const validationStale = validatedTargetKey !== null && validatedTargetKey !== deployTargetKey
   // Doubles as the "open" flag (truthy = dialog open) and the data carrier
-  // for which history entry to roll back to.
-  const [rollbackTarget, setRollbackTarget] = useState<GitOpsHistoryItem | null>(null)
+  // for which history entry to roll back to, bound to appKey so switching
+  // cluster or Application never leaks an open dialog across apps.
+  const [rollbackDialog, setRollbackDialog] = useState<{ appKey: string; item: GitOpsHistoryItem } | null>(null)
+  if (rollbackDialog && rollbackDialog.appKey !== appKey) setRollbackDialog(null)
+  const rollbackTarget = rollbackDialog?.appKey === appKey ? rollbackDialog.item : null
   // Disambiguates which refresh button is in flight (both share argoRefresh).
   const [refreshKind, setRefreshKind] = useState<'normal' | 'hard'>('normal')
 
@@ -566,7 +642,20 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
     if (argoSyncBusy) return
     argoSync.reset()
     argoResourceValidation.reset()
-    setSyncDialog({ appKey, target })
+    // Snapshot wave-gating evidence + active sync hazard when the dialog opens
+    // so running Dry-run (which replaces Argo's operationState and invalidates
+    // insights) never silently drops the bypass warning while the dialog is open.
+    const plan = insightsQ.data?.plan ?? []
+    const issuesList = insightsQ.data?.issues ?? []
+    const waveBlockedBy = target.scope === 'resource'
+      ? plan.find((p) => gitOpsInsightResourceKey(p.ref) === gitOpsInsightResourceKey(target.resource))?.blockedBy
+      : undefined
+    const waveIssue = issuesList.find((i) => i.reason === 'SyncWaveBlocked')
+    const waveHookBlockers = target.scope === 'application' && waveIssue?.hookRefs?.length
+      ? waveIssue.hookRefs
+      : undefined
+    const syncHazard = issuesList.find((i) => !!i.hazard)?.hazard
+    setSyncDialog({ appKey, target, waveBlockedBy, waveHookBlockers, syncHazard })
   }
 
   function closeArgoSyncDialog() {
@@ -832,14 +921,36 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
           : undefined
       }
       onSelectIssue={(issue) => {
-        const ref = issue.refs?.[0]
-        if (!ref) return
+        const target = resolveGitOpsIssueSelection(issue, insightsQ.data?.changes ?? [])
+        if (!target) return
+        if (target.kind === 'open-resource') {
+          const targetKey = gitOpsInsightResourceKey(target.ref)
+          const treeMatch = tree?.nodes?.find((n) => gitOpsInsightResourceKey(n.ref) === targetKey)
+          const confirmedAbsent = !!(treeMatch?.missing || treeMatch?.health === 'Missing')
+          const confirmedLive = !confirmedAbsent && !!treeMatch
+          if (issue.reason === 'SyncWaveBlocked') {
+            if (confirmedLive) {
+              openResourceFromTree(target.ref)
+              return
+            }
+            // Deleted or ephemeral hooks have no live object to inspect; jump to Activity
+            // where the failed sync operation record lives instead of opening a 404 drawer.
+            setAppView('activity')
+            return
+          }
+          if (!confirmedAbsent) {
+            openResourceFromTree(target.ref)
+            return
+          }
+        }
         setAppView('changes')
-        setChangesFocusKey(gitOpsInsightChangeKey(ref))
-        // Window the highlight: 4s is long enough to find the row visually
-        // but short enough that it doesn't linger if the user navigates
-        // away and back.
-        window.setTimeout(() => setChangesFocusKey(null), 4000)
+        if (target.kind === 'focus-change') {
+          setChangesFocusKey(target.focusKey)
+          // Window the highlight: 4s is long enough to find the row visually
+          // but short enough that it doesn't linger if the user navigates
+          // away and back.
+          window.setTimeout(() => setChangesFocusKey(null), 4000)
+        }
       }}
       remediationPending={argoSyncBusy}
       onRemediate={(remediation) => {
@@ -856,8 +967,14 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
                 // sync was triggered, so a successful create-namespace + sync
                 // failure doesn't yield a misleading "sync triggered" toast.
                 if (isArgoApp) {
+                  const windowBlocksManual = !!insight?.summary?.syncWindow?.manualBlocked
                   void remediationSync.mutateAsync({ namespace, name, applicationSyncOptions: appSyncOptions, expectedConnection }).then(
-                    () => showSuccess(`Created namespace ${nsName}`, 'Sync triggered to retry the apply.'),
+                    () => showSuccess(
+                      `Created namespace ${nsName}`,
+                      windowBlocksManual
+                        ? 'Sync submitted — Argo CD may hold it while the sync window is active, or run it immediately depending on controller version.'
+                        : 'Sync triggered to retry the apply.',
+                    ),
                     (error: Error) => {
                       const title = `Created namespace ${nsName}, but sync failed`
                       if (error instanceof GitOpsActionError) {
@@ -932,17 +1049,39 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       )}
       renderTabBody={({ tab }) => {
         if (tab === 'activity') {
+          const argoRenderSpec = isArgoApp && resourceQ.data ? JSON.stringify([
+            resourceQ.data.spec?.project ?? '',
+            resourceQ.data.spec?.source ?? null,
+            resourceQ.data.spec?.sources ?? null,
+            resourceQ.data.spec?.sourceHydrator ?? null,
+            resourceQ.data.spec?.destination ?? null,
+          ]) : undefined
+          const argoRenderKey = argoRenderSpec !== undefined
+            ? `${resourceQ.data.metadata?.uid ?? ''}:${argoRenderSpec.length}:${fnv1a32(argoRenderSpec).toString(36)}`
+            : undefined
           return (
             <GitOpsActivityInsightView
+              key={resourceQ.data?.metadata?.uid || `${kind}/${namespace}/${name}`}
               insight={insightsQ.data}
               error={insightsQ.error as Error | null}
+              onRetry={() => { void insightsQ.refetch() }}
               rollbackDisabledReason={actionDisabledReasons.rollback}
               onRollback={isArgoApp && !operationInProgress ? (item) => {
                 if (argoRollbackUpgrade || argoRollbackBlockedReason || parseArgoRollbackID(item.id) == null) return
-                setRollbackTarget(item)
+                setRollbackDialog({ appKey, item })
               } : undefined}
               rollbackUpgrade={argoRollbackUpgrade}
               rollbackBlockedReason={argoRollbackBlockedReason}
+              renderHistoryDiff={isArgoApp ? ({ base, target }) => (
+                <ArgoHistoryDiffLoader
+                  appNamespace={namespace}
+                  appName={name}
+                  renderKey={argoRenderKey}
+                  base={base}
+                  target={target}
+                  onOpenSettings={onOpenSettings}
+                />
+              ) : undefined}
             />
           )
         }
@@ -974,7 +1113,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
         }
         // topology
         return (
-          <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[280px_minmax(0,1fr)] max-lg:grid-cols-1">
+          <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[280px_minmax(0,1fr)] max-lg:grid-cols-1 max-lg:grid-rows-[auto_minmax(0,1fr)]">
             <GitOpsGraphFilterRail
               facets={graphFacets}
               preset={graphPreset}
@@ -1023,6 +1162,9 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             multiSource={isArgoMultiSource(resourceQ.data)}
             pinsComparedRevision={argoInheritanceSupport === 'supported' && argoComparedRevisionCurrent(resourceQ.data)}
             resource={syncDialogTarget?.scope === 'resource' ? syncDialogTarget.resource : undefined}
+            waveBlockedBy={syncDialog?.appKey === appKey ? syncDialog.waveBlockedBy : undefined}
+            waveHookBlockers={syncDialog?.appKey === appKey ? syncDialog.waveHookBlockers : undefined}
+            syncHazard={syncDialog?.appKey === appKey ? syncDialog.syncHazard : undefined}
             disabledReason={actionDisabledReasons.sync}
             comparedRevision={resourceQ.data?.status?.sync?.revision}
             applicationSyncOptions={appSyncOptions}
@@ -1035,6 +1177,8 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             validationRawError={validationStale ? undefined : argoResourceValidation.error?.rawDetail}
             syncError={argoSync.error?.message}
             syncRawError={argoSync.error?.rawDetail}
+            syncWindow={insightsQ.isError ? undefined : insightsQ.data?.summary?.syncWindow}
+            syncWindowState={deriveArgoSyncWindowState(insightsQ, !!syncDialogTarget)}
             onCancel={closeArgoSyncDialog}
             onValidationReset={() => argoResourceValidation.reset()}
             onValidate={syncDialogTarget?.scope === 'resource' ? (opts) => {
@@ -1065,22 +1209,25 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             multiSourceWarning={rollbackTarget?.rollbackMultiSourceWarning}
             pending={argoRollback.isPending}
             blockedReason={argoRollbackBlockedReason || (argoRollbackUpgrade ? radarUpgradeNoteText(argoRollbackUpgrade) : undefined)}
-            onCancel={() => setRollbackTarget(null)}
+            syncWindow={insightsQ.isError ? undefined : insightsQ.data?.summary?.syncWindow}
+            syncWindowState={deriveArgoSyncWindowState(insightsQ, !!rollbackTarget)}
+            onCancel={() => setRollbackDialog(null)}
             onConfirm={(opts) => {
+              const activeDialog = rollbackDialog
               if (argoRollbackUpgrade || argoRollbackBlockedReason) {
                 showError('Rollback unavailable', argoRollbackBlockedReason || radarUpgradeNoteText(argoRollbackUpgrade!))
-                setRollbackTarget(null)
+                setRollbackDialog(null)
                 return
               }
               if (actionDisabledReasons.rollback) return
               const id = parseArgoRollbackID(rollbackTarget?.id)
               if (id == null) {
                 showError('Rollback target became invalid', 'The history entry changed while the dialog was open. Reselect a target and try again.')
-                setRollbackTarget(null)
+                setRollbackDialog(null)
                 return
               }
               argoRollback.mutate({ namespace, name, id, ...opts }, {
-                onSettled: () => setRollbackTarget(null),
+                onSettled: () => setRollbackDialog((curr) => (curr === activeDialog ? null : curr)),
               })
             }}
           />
@@ -1177,7 +1324,6 @@ function normalizeDetailResource(kind: string, group: string, tool: 'argo' | 'fl
   const status = getGitOpsResourceStatus(kind, resource)
   return {
     id: `${group}/${kind}/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
-    mode: 'applications',
     tool,
     kindName: kind,
     kind: resource.kind ?? kind,
@@ -1233,6 +1379,50 @@ function isGitOpsDetailRef(ref: GitOpsTreeRef | GitOpsInsightRef): boolean {
 
 function isValidKubernetesName(name: string): boolean {
   return /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(name)
+}
+
+function ManagedClusters({ namespaces, viewSlot, capi, discovering }: { discovering: boolean; namespaces: string[]; viewSlot: React.ReactNode; capi: boolean }) {
+  const navigate = useWorkspaceNavigate()
+  const { connection } = useConnection()
+  const { search } = useLocation()
+  const path = ({ name, namespace, capi }: ReturnType<typeof managedCluster>) => buildWorkloadPath({
+    name, namespace, kind: capi ? 'clusters' : 'sveltosclusters', group: capi ? 'cluster.x-k8s.io' : SVELTOS_CLUSTER_GROUP,
+  })
+  const query = useQuery({
+    enabled: !discovering,
+    queryKey: ['gitops-rows-main', 'clusters', namespaces, capi],
+    refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
+    queryFn: async () => {
+      const coverage: ResourceCoverage[] = []
+      const failures: unknown[] = []
+      const list = async (kind: string, group: string) => {
+        try {
+          const result = await fetchCoveredResourceList<any>(kind, { group, namespaces, summary: true })
+          const rows = result.items.map(item => managedCluster(item, result.sveltos?.[item.metadata.uid]))
+          coverage.push(result.coverage)
+          return rows
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 401) throw error
+          failures.push(error)
+          return []
+        }
+      }
+      const [registered, api] = await Promise.all([list('sveltosclusters', SVELTOS_CLUSTER_GROUP), capi ? list('clusters', 'cluster.x-k8s.io') : []])
+      if (!coverage.length) throw failures[0]
+      const status = combinedListStatus(coverage, failures.length > 0, false)
+      return {
+        rows: [...registered, ...api.filter(row => row.hasProfiles)],
+        partial: status === 'partial' || api.some(row => !row.hasProfiles && row.incomplete),
+        userAccess: status === 'complete' && !namespaces.length && narrowedByUserAccess(coverage),
+      }
+    },
+  })
+  return <SveltosClusterTable viewSlot={viewSlot} rows={query.data?.rows ?? []} partial={query.data?.partial} scoped={!!namespaces.length}
+    loading={discovering || query.isLoading} error={query.error} userAccess={query.data?.userAccess}
+    freshnessSlot={<FreshnessControl mode="auto" dataUpdatedAt={query.dataUpdatedAt} onRefresh={query.refetch} connectionState={connection.state} />}
+    open={row => navigate(path(row))}
+    link={row => <Link className="block truncate font-medium text-theme-text-primary hover:underline" title={row.name}
+      to={withCrossViewParams(path(row), search)} onClick={e => e.stopPropagation()}>{row.name}</Link>} />
 }
 
 function hasAPIResource(resources: APIResource[] | undefined, name: string, group: string): boolean {

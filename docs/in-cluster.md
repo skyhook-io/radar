@@ -74,7 +74,7 @@ scaling workloads still follow their existing permissions.
 |---|---|
 | Prometheus-compatible backend | `traffic.prometheusUrl`, `traffic.prometheusHeadersFromEnv` plus Secret-backed `env` entries |
 | Agent Substrate API | `substrate.api.enabled`, `substrate.api.endpoint`, `substrate.api.serverName`, `substrate.api.caConfigMap`, `substrate.api.atespaces` (sign-in and caller token-mint access required) |
-| Argo CD API | `argocd.url`, `argocd.existingSecret`, `argocd.insecureTls` |
+| Argo CD API | `argocd.url` (required with a token), `argocd.existingSecret`, `argocd.insecureTls` |
 | Cost data | `cost.source`, `cost.kubecost.url`, `cost.kubecost.clusterId`, `cost.kubecost.existingSecret`, `cost.currency` |
 | Audit policy | `audit.ignoredNamespaces`, `audit.disabledChecks` |
 | Helm OCI chart sources | `helm.ociSources` |
@@ -162,6 +162,19 @@ Before upgrading, review the [release notes](https://github.com/skyhook-io/radar
 between your current and target versions, especially for a major-version update.
 The Radar version shown on the Home page matches the published Helm chart
 version.
+
+**Check integration credentials before updating the image.** Set `argocd.url`
+with `argocd.token` or `argocd.existingSecret`. Set `cost.kubecost.url`
+with `cost.kubecost.existingSecret`, or remove an unused Secret reference.
+For a mounted Argo CD token file, set `RADAR_ARGOCD_TOKEN_FILE` and
+`RADAR_ARGOCD_URL` together in `env`. Use endpoints reachable from Radar.
+A Service name resolves in the cluster running Radar, which can differ from
+the cluster it monitors. Automatic port-forwarding only supports discovery
+without credentials for these integrations.
+
+Radar Cloud image-only upgrades reuse the existing pod configuration.
+Use Helm or the deployment's GitOps source to add the URLs before upgrading.
+Missing URLs can disable Argo CD or cost data even when the pod is healthy.
 
 ### Helm
 
@@ -473,7 +486,7 @@ Radar uses its ServiceAccount to access the Kubernetes API. The Helm chart creat
 
 ### Opt-in Permissions
 
-Some features require additional permissions. Most are disabled by default for security:
+Some features require additional permissions. Most are disabled by default for security. To limit Secret access, impersonation and writes, and to check what Radar can do, see [Hardening Radar's permissions](security-hardening.md).
 
 | Feature | Value | Default | Description |
 |---------|-------|---------|-------------|
@@ -510,6 +523,8 @@ For a selected Pod, Radar checks named exec and ephemeral-container update permi
 
 To open a fresh shell in an existing container, open the Pod and choose **Open terminal** under **Running debug containers**. This requires Pod read and exec access. Closing the tab and opening it again uses the same container.
 
+The container keeps running until you choose **Stop** there, its main program exits, or the Pod is deleted. Kubernetes has no call to stop one, so Radar runs a short command inside it, with the same access as a terminal, and signals only processes it can prove belong to that container. It sends no signal to the app. A debugger that ends without detaching can crash the app, so quit it before you stop its container. Radar refuses to stop a container when it sees a debugger or tracer in it attached to the app, but it can miss one, for example in a privileged container that manages its own cgroups. When Radar can't stop a container, it says why. Usually the image has no shell, or the container was added without a target and its main program ignores the signals, as busybox `sh` does. Radar also refuses when a `privileged` or `SYS_ADMIN` container could have joined the app's namespaces and cgroup, and Radar can't tell the two apart.
+
 The **Debug** action launches a throwaway container (ephemeral container on a pod, or a privileged pod on a node) using `busybox:latest` by default. If the built-in restricted Pod Security Standard rejects the default pod debug container, Radar retries with a restricted-compatible Linux security context using the target/pod non-root UID, or UID `65532` by default, so custom images used in restricted namespaces must work as a non-root user. In air-gapped or private-registry clusters where the default image can't be pulled, point it at a reachable mirror:
 
 ```yaml
@@ -519,6 +534,16 @@ debug:
 ```
 
 Radar doesn't attach image-pull secrets to debug containers or pods — ephemeral containers inherit the target pod's, and node debug pods rely on the `default` namespace's ServiceAccount / node registry config — so the image must be pullable without Radar supplying credentials.
+
+When you debug a Pod, **Permission profile** sets what the debug container may do:
+
+| Profile | What it sets | Use it to |
+|---|---|---|
+| Automatic (default) | Nothing extra. If the restricted Pod Security Standard rejects that, the Restricted settings | Open a shell next to the container and check its network |
+| General | The root user and the `SYS_PTRACE` capability | Trace processes and read files of a container that doesn't run as root. Its files are under `/proc/<pid>/root`, where `<pid>` is one of its processes: `1`, unless the Pod sets `shareProcessNamespace` or `hostPID` |
+| Restricted | The target's non-root user if the Pod sets one, otherwise user `65532`. No capabilities and no privilege escalation. The Pod's seccomp profile, or the runtime's default if the Pod sets none or `Unconfined` | Debug where a policy refuses the others, or in a Pod that sets `runAsNonRoot`. When its user and group match the target's, as they usually do if the Pod sets both, it can read the target's files, and trace it if the node allows `ptrace` |
+
+Namespaces that enforce the baseline or restricted Pod Security Standard refuse General. Radar then shows the refusal and adds nothing to the Pod: it never falls back from a profile you chose. Unlike `kubectl debug --profile=general`, General always runs as root, because an added capability has no effect for a non-root user. In a Pod with `hostPID` it reaches every process on the node and, through them, the node's files. A debug container keeps running after you close its terminal, until you stop it, and anyone who may exec into the Pod can use it. To see the target's processes, the container runtime must support targeting a container. A Radar that others can reach without sign-in refuses General, and node debug too. A profile doesn't add tools such as `strace`: choose an image that has them. Radar's log has a line for each request it acts on, with the debug container's name, profile and outcome.
 
 ### CRD Permissions
 
@@ -698,9 +723,9 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `timeline.postgres.existingSecret` | Name of a Secret holding the PostgreSQL DSN (required when `storage=postgres`) | `""` |
 | `timeline.postgres.secretKey` | Key within the Secret holding the DSN | `dsn` |
 | `cost.source` | Cost source: `auto`, `prometheus`, or `kubecost`; controls stay editable only when this and the Kubecost URL, cluster ID, and Secret are empty | `""` (Auto) |
-| `cost.kubecost.url` | Kubecost 3 Aggregator URL; blank discovers local port 9004 and may fall back to the named SAML/OIDC bypass port 9008 without a key; required for clusters running the FinOps Agent without a local Aggregator | `""` (discover local) |
+| `cost.kubecost.url` | Kubecost 3 Aggregator URL (required with an API key). Blank discovers local port 9004 and may fall back to the named SAML/OIDC bypass port 9008 without a key; required for clusters running the FinOps Agent without a local Aggregator | `""` (discover local) |
 | `cost.kubecost.clusterId` | Cluster ID filter for a central Aggregator | `""` (detect literal `CLUSTER_ID`) |
-| `cost.kubecost.existingSecret` | Secret containing an optional Kubecost API key; setting it disables automatic port-9008 auth bypass | `""` |
+| `cost.kubecost.existingSecret` | Secret containing a Kubecost API key. Requires `cost.kubecost.url` and disables fallback to port 9008 | `""` |
 | `traffic.prometheusUrl` | Manual PromQL-compatible query URL (Prometheus, VictoriaMetrics, Thanos, Mimir). Required whenever headers are set | `""` (auto-discover) |
 | `traffic.prometheusHeadersFromEnv` | Prometheus headers sourced from environment variables, for secret-backed auth headers. Requires `traffic.prometheusUrl` — credentials are never sent to auto-discovered endpoints | `{}` |
 | `persistence.enabled` | Enable PVC for SQLite storage | `false` |

@@ -1,4 +1,4 @@
-import { Fragment, ReactNode, useState, useRef, useEffect, useCallback } from 'react'
+import { Fragment, type FocusEvent, ReactNode, useState, useRef, useEffect, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { clsx } from 'clsx'
 import { computeTooltipPosition } from './tooltip-position'
@@ -33,6 +33,7 @@ interface TooltipProps {
   className?: string
   /** Whether tooltip is disabled */
   disabled?: boolean
+  showWhen?: () => boolean
   /** Keep the wrapper mounted while disabled when child layout measurement requires stable DOM ancestry. */
   preserveWrapperWhenDisabled?: boolean
   /** Additional class for the wrapper span (useful for positioning) */
@@ -49,6 +50,7 @@ export function Tooltip({
   position = 'top',
   className,
   disabled = false,
+  showWhen,
   preserveWrapperWhenDisabled = false,
   wrapperClassName,
   wrapperStyle,
@@ -122,7 +124,7 @@ export function Tooltip({
   }
 
   const showTooltip = () => {
-    if (disabled || !content) return
+    if (disabled || !content || (showWhen && !showWhen())) return
     cancelHide()
     timeoutRef.current = window.setTimeout(() => {
       // Singleton: hide whoever was visible before us, register self
@@ -290,6 +292,11 @@ export function Tooltip({
         )}
     </>
   )
+}
+
+/** onFocus for a trigger inside a clickable row: the click's own focus must not reopen the tooltip it just closed. */
+export function openTooltipOnKeyboardFocusOnly(event: FocusEvent<HTMLElement>) {
+  if (!event.currentTarget.matches(':focus-visible')) event.stopPropagation()
 }
 
 /** Simple wrapper that adds tooltip to any element - use for quick migrations from title="" */

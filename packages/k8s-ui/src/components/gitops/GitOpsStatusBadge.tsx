@@ -85,7 +85,7 @@ function getStatusLabel(status: GitOpsStatus): string {
   if (status.sync === 'Reconciling') return 'Syncing'
   if (status.sync === 'Synced' && status.health === 'Healthy') return 'Synced'
   if (status.health === 'Degraded') return 'Degraded'
-  if (status.sync === 'OutOfSync') return 'OutOfSync'
+  if (status.sync === 'OutOfSync') return 'Out of sync'
   if (status.health === 'Progressing') return 'Progressing'
   return 'Unknown'
 }
@@ -157,7 +157,7 @@ function getSyncConfig(sync: SyncStatus) {
     case 'Synced':
       return { icon: CheckCircle2, color: SEVERITY_BADGE_BORDERED.success, label: 'Synced' }
     case 'OutOfSync':
-      return { icon: AlertCircle, color: SEVERITY_BADGE_BORDERED.warning, label: 'OutOfSync' }
+      return { icon: AlertCircle, color: SEVERITY_BADGE_BORDERED.warning, label: 'Out of sync' }
     case 'Reconciling':
       return { icon: Loader2, color: SEVERITY_BADGE_BORDERED.info, label: 'Syncing' }
     default:

@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
-import type { ReactNode } from 'react';
+import type { ResourceRef } from '@skyhook-io/k8s-ui';
+import type { ComponentType, ReactNode } from 'react';
 
 /**
  * Per-cluster destinations an embedded host can take over with its own
@@ -12,7 +13,30 @@ export type FleetTakeoverTarget = 'issues' | 'gitops' | 'checks' | 'certs' | 'ri
 /** Feature IDs an embedding host can turn off for the current user. */
 export type DisabledFeature = 'cost' | 'capacity' | 'checks' | 'traffic' | 'gpus';
 
+export interface RemoteManager {
+  /** Profile identity on the management cluster. Use an empty namespace for ClusterProfile. */
+  ref: ResourceRef;
+  /** Display name of the cluster where the profile lives. */
+  clusterName: string;
+  /** Host URL for the profile, unique across clusters. */
+  href: string;
+  /** How delivery to this cluster stands. This and the fields below are copied from the row in sveltos.results.rows. */
+  state?: string;
+  /** Why delivery is in that state. */
+  reason?: string;
+  /** The profile's sync mode, such as Continuous, OneTime or DryRun. */
+  syncMode?: string;
+  /** The profile no longer matches this cluster. Radar ignores the entry. */
+  outsideMatch?: boolean;
+  /** Helm releases on this cluster that the profile manages. */
+  releases?: { namespace: string; name: string }[];
+}
+
 export interface NavCustomization {
+  /** Names and links the cluster behind a Sveltos registration. Return null when the host can't tell. */
+  registeredCluster?: ComponentType<{ registration: ResourceRef }>;
+  /** Profiles on other clusters that deliver to this one, as the current viewer may see them. */
+  remoteManagers?: (signal: AbortSignal) => Promise<RemoteManager[]>;
   /** Radar Hub owns all chrome; Radar renders only the active view. */
   embedded?: boolean;
   /**

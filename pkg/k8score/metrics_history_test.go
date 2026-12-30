@@ -254,6 +254,77 @@ func TestGetAllNodeMetricsLatestPreservesSampleTimestamp(t *testing.T) {
 	}
 }
 
+func TestLatestPodMetricsUseOneObservation(t *testing.T) {
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		PodMetricsGVR: "PodMetricsList",
+	})
+	store := NewMetricsHistoryStore(dyn)
+	defer store.Stop()
+	item := unstructured.Unstructured{Object: map[string]any{}}
+	item.SetNamespace("store")
+	item.SetName("db-0")
+	dyn.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &unstructured.UnstructuredList{Items: []unstructured.Unstructured{item}}, nil
+	})
+	sample := func(name, cpu, memory string) any {
+		return map[string]any{"name": name, "usage": map[string]any{"cpu": cpu, "memory": memory}}
+	}
+	collect := func(now time.Time, containers ...any) {
+		item.Object["containers"] = containers
+		store.collectPodMetrics(t.Context(), now)
+	}
+	check := func(cpu, memory int64, names ...string) {
+		t.Helper()
+		pods := store.GetAllPodMetricsLatest()
+		usage := store.GetAllPodContainerMetricsLatest()
+		if len(names) == 0 {
+			if len(pods) != 0 || len(usage) != 0 {
+				t.Fatalf("no sample, got pods=%+v usage=%+v", pods, usage)
+			}
+			return
+		}
+		if len(pods) != 1 || pods[0].CPU != cpu || pods[0].Memory != memory {
+			t.Fatalf("want %d nanocores and %d bytes, got %+v", cpu, memory, pods)
+		}
+		byName := usage["store/db-0"]
+		if len(byName) != len(names) {
+			t.Fatalf("want containers %v, got %+v", names, usage)
+		}
+		for _, name := range names {
+			if _, ok := byName[name]; !ok {
+				t.Fatalf("missing %s in %+v", name, usage)
+			}
+		}
+	}
+
+	now := time.Now()
+	app := sample("app", "100m", "10Mi")
+	check(0, 0)
+	collect(now, app, sample("setup", "2", "1Mi"))
+	check(2_100_000_000, 11<<20, "app", "setup")
+	// A separate observation can have the same timestamp.
+	collect(now, app)
+	check(100_000_000, 10<<20, "app")
+	history := store.GetPodMetricsHistory("store", "db-0")
+	if history == nil || len(history.Containers) != 2 {
+		t.Fatalf("lost historical series: %+v", history)
+	}
+	for _, c := range history.Containers {
+		if c.Name == "setup" && (len(c.DataPoints) != 1 || c.DataPoints[0].CPU != 2_000_000_000) {
+			t.Fatalf("setup history changed: %+v", c)
+		}
+	}
+
+	collect(now.Add(-time.Second), sample("setup", "0", "0"))
+	check(0, 0, "setup")
+	collect(now, map[string]any{"name": "setup"})
+	check(0, 0)
+	collect(now, app)
+	check(100_000_000, 10<<20, "app")
+	collect(now)
+	check(0, 0)
+}
+
 func TestMetricsHistoryListsPodMetricsPerNamespace(t *testing.T) {
 	gvr := schema.GroupVersionResource{Group: MetricsAPIGroup, Version: "v1beta1", Resource: "pods"}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
@@ -304,6 +375,11 @@ func TestMetricsHistoryListsPodMetricsPerNamespace(t *testing.T) {
 	}
 	if !store.podMetrics["app/web"].lastSeen.Equal(later) {
 		t.Errorf("app/web was not recorded when another namespace failed")
+	}
+
+	// Billing was absent from this poll, so its own last sample still applies.
+	if got := store.GetAllPodContainerMetricsLatest()["billing/web"]["app"].CPU; got != 5_000_000 {
+		t.Errorf("previously collected billing usage = %d nanocores", got)
 	}
 
 	// Every namespace failing: the error shown with any pod's history and

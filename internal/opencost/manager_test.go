@@ -14,8 +14,10 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
+	"github.com/skyhook-io/radar/internal/portforward/forwardtest"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -49,20 +51,68 @@ func TestResolveEnvironmentConfig(t *testing.T) {
 	}
 }
 
-func TestResolveEnvironmentConfigBindsLocalAPIKeyToContext(t *testing.T) {
+func TestResolveEnvironmentConfigRejectsAPIKeyWithoutURL(t *testing.T) {
 	previousContext := k8s.SetTestContextName("cluster-a")
 	t.Cleanup(func() { k8s.SetTestContextName(previousContext) })
 	config, managed, err := resolveEnvironmentConfig(ManagerConfig{Source: SourceAuto}, func(key string) string {
 		if key == "RADAR_KUBECOST_API_KEY" {
-			return "secret"
+			return "secret-api-key"
 		}
 		return ""
 	})
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+		t.Fatalf("error = %v, want ErrKubecostAPIKeyRequiresURL", err)
 	}
-	if !managed || config.APIKeyContext != "cluster-a" {
-		t.Fatalf("managed=%v API key context=%q, want cluster-a", managed, config.APIKeyContext)
+	if strings.Contains(err.Error(), "secret-api-key") {
+		t.Fatalf("error %q echoed API key", err)
+	}
+	if !managed || config.APIKey != "" || config.APIKeyContext != "" {
+		t.Fatalf("managed=%v API key=%q context=%q, want managed failure with cleared credentials", managed, config.APIKey, config.APIKeyContext)
+	}
+
+	// An explicit Prometheus source clears stored URL-less Kubecost keys cleanly.
+	promCfg, promManaged, promErr := resolveEnvironmentConfig(ManagerConfig{
+		Source: SourceKubecost,
+		APIKey: "stored-secret",
+	}, func(key string) string {
+		if key == "RADAR_COST_SOURCE" {
+			return "prometheus"
+		}
+		return ""
+	})
+	if promErr != nil || !promManaged || promCfg.Source != SourcePrometheus || promCfg.APIKey != "" || promCfg.URL != "" {
+		t.Fatalf("prometheus env override = managed=%v cfg=%#v err=%v", promManaged, promCfg, promErr)
+	}
+}
+
+func TestResolveEnvironmentConfigUnusedKeyRequiresExplicitMetricsPin(t *testing.T) {
+	t.Setenv("RADAR_KUBECOST_API_KEY", "fixture")
+	t.Setenv("RADAR_KUBECOST_URL", "")
+	t.Setenv("RADAR_KUBECOST_CLUSTER_ID", "unused")
+	base := ManagerConfig{Source: SourcePrometheus, URL: "https://old.example", APIKey: "old", ClusterIDContext: "old"}
+	for _, source := range []string{"", "auto", "kubecost", "prometheus"} {
+		t.Setenv("RADAR_COST_SOURCE", source)
+		cfg, managed, err := ResolveEnvironmentConfig(base)
+		if !managed || cfg.APIKey != "" {
+			t.Fatal("expected a managed configuration with the unused key discarded")
+		}
+		if source != "prometheus" {
+			if !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+				t.Fatalf("source %q should require an environment URL, got %v", source, err)
+			}
+			continue
+		}
+		if err != nil || cfg != (ManagerConfig{Source: SourcePrometheus}) {
+			t.Fatalf("expected only the pinned metrics source, err=%v", err)
+		}
+		m := NewManager(nil, false, nil, nil)
+		t.Cleanup(func() { _ = m.Close() })
+		if err := m.ConfigureResolved(cfg, managed, nil); err != nil {
+			t.Fatal(err)
+		}
+		if selected, err := m.Selected(t.Context()); err != nil || selected.Source != SourcePrometheus {
+			t.Fatalf("selected %q, err=%v", selected.Source, err)
+		}
 	}
 }
 
@@ -104,30 +154,25 @@ func TestConfigureStartupFailsClosedOnInvalidEnvironment(t *testing.T) {
 func TestConfigureStartupRequiresDurableContextBindings(t *testing.T) {
 	previousContext := k8s.SetTestContextName("cluster-a")
 	t.Cleanup(func() { k8s.SetTestContextName(previousContext) })
-	tests := []struct {
-		name   string
-		config ManagerConfig
-	}{
-		{
-			name:   "cluster ID",
-			config: ManagerConfig{Source: SourceKubecost, URL: "https://cost.example.com/model", ClusterID: "prod-a"},
-		},
-		{
-			name:   "local API key",
-			config: ManagerConfig{Source: SourceKubecost, APIKey: "secret"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := &Manager{}
-			if err := m.configureStartup(tt.config, func(string) string { return "" }); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := m.Selected(context.Background()); !errors.Is(err, ErrKubecostContextMismatch) {
-				t.Fatalf("selection error = %v, want ErrKubecostContextMismatch", err)
-			}
-		})
-	}
+	t.Run("cluster ID", func(t *testing.T) {
+		m := &Manager{}
+		if err := m.configureStartup(ManagerConfig{Source: SourceKubecost, URL: "https://cost.example.com/model", ClusterID: "prod-a"}, func(string) string { return "" }); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Selected(context.Background()); !errors.Is(err, ErrKubecostContextMismatch) {
+			t.Fatalf("selection error = %v, want ErrKubecostContextMismatch", err)
+		}
+	})
+	t.Run("local API key requires explicit URL", func(t *testing.T) {
+		m := &Manager{}
+		err := m.configureStartup(ManagerConfig{Source: SourceKubecost, APIKey: "secret"}, func(string) string { return "" })
+		if !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+			t.Fatalf("configureStartup error = %v, want ErrKubecostAPIKeyRequiresURL", err)
+		}
+		if _, selectedErr := m.Selected(context.Background()); !errors.Is(selectedErr, ErrKubecostAPIKeyRequiresURL) {
+			t.Fatalf("selection error = %v, want ErrKubecostAPIKeyRequiresURL", selectedErr)
+		}
+	})
 }
 
 func TestProbeKubecostUsesModelPathAndAPIKey(t *testing.T) {
@@ -348,19 +393,24 @@ func TestKubecostClusterIDContextMismatchFailsClosed(t *testing.T) {
 	}
 }
 
-func TestKubecostLocalAPIKeyContextMismatchFailsClosed(t *testing.T) {
+func TestKubecostLocalAPIKeyWithoutURLFailsClosed(t *testing.T) {
 	previousContext := k8s.SetTestContextName("cluster-a")
 	t.Cleanup(func() { k8s.SetTestContextName(previousContext) })
-	m := &Manager{}
-	if err := m.Configure(ManagerConfig{Source: SourceKubecost, APIKey: "secret", APIKeyContext: "cluster-a"}); err != nil {
-		t.Fatal(err)
+	for _, source := range []Source{SourceKubecost, SourceAuto} {
+		m := &Manager{}
+		err := m.Configure(ManagerConfig{Source: source, APIKey: "secret-key", APIKeyContext: "cluster-a"})
+		if !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+			t.Fatalf("source %s Configure error = %v, want ErrKubecostAPIKeyRequiresURL", source, err)
+		}
+		if strings.Contains(err.Error(), "secret-key") {
+			t.Fatalf("error %q echoed API key", err)
+		}
+		if got := m.ConfigSnapshot().APIKey; got != "" {
+			t.Fatalf("rejected API key was stored: %q", got)
+		}
 	}
-	if got := m.ConfigSnapshot().APIKeyContext; got != "cluster-a" {
-		t.Fatalf("API key context = %q, want cluster-a", got)
-	}
-	k8s.SetTestContextName("cluster-b")
-	if _, err := m.Selected(context.Background()); !errors.Is(err, ErrKubecostContextMismatch) {
-		t.Fatalf("selection error = %v, want ErrKubecostContextMismatch", err)
+	if err := validateKubecostConfigContext(ManagerConfig{Source: SourceKubecost, APIKey: "secret-key", APIKeyContext: "cluster-a"}, "cluster-a"); !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+		t.Fatalf("validateKubecostConfigContext = %v, want ErrKubecostAPIKeyRequiresURL", err)
 	}
 }
 
@@ -1018,5 +1068,118 @@ func TestAutoUnreachablePrometheusUsesProvisionalKubecost(t *testing.T) {
 				t.Fatalf("recovered metrics did not win: %s %v retry=%v", connection.Source, err, m.retryAt)
 			}
 		})
+	}
+}
+
+func TestKubecostManagerDiscoveryWithAndWithoutCredentials(t *testing.T) {
+	const allocation = `{"code":200,"data":[{"test":{"properties":{"cluster":"test"},"totalCost":1}}]}`
+	var tunnels atomic.Int32
+	tunnel := kubecostTestTunnel(func() string { return allocation })
+	cfg := forwardtest.Server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			tunnels.Add(1)
+			tunnel(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	installLocalKubecostTestConnection(t, cfg)
+
+	t.Run("credential-free discovery connects via fake Aggregator Service", func(t *testing.T) {
+		tunnels.Store(0)
+		m := &Manager{}
+		t.Cleanup(m.Reset)
+		if err := m.Configure(ManagerConfig{Source: SourceKubecost, ClusterID: "test", ClusterIDContext: "ctx"}); err != nil {
+			t.Fatalf("Configure: %v", err)
+		}
+		conn, err := m.Selected(t.Context())
+		if err != nil {
+			t.Fatalf("Selected: %v", err)
+		}
+		if conn.Source != SourceKubecost || conn.Service != (ServiceReference{Name: "svc", Namespace: "ns", Port: 9004}) {
+			t.Fatalf("unexpected discovered connection: %#v", conn)
+		}
+		if tunnels.Load() != 1 {
+			t.Fatalf("tunnels opened = %d, want 1", tunnels.Load())
+		}
+	})
+
+	t.Run("credentialed discovery fails closed without opening a tunnel", func(t *testing.T) {
+		tunnels.Store(0)
+		keyed := ManagerConfig{
+			Source:           SourceKubecost,
+			APIKey:           "kubecost-secret-key",
+			ClusterID:        "test",
+			ClusterIDContext: "ctx",
+		}
+		m := &Manager{}
+		t.Cleanup(m.Reset)
+
+		if err := m.Configure(keyed); !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+			t.Fatalf("Configure = %v, want ErrKubecostAPIKeyRequiresURL", err)
+		}
+		if _, err := m.connectKubecost(t.Context(), keyed); !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+			t.Fatalf("connectKubecost = %v, want ErrKubecostAPIKeyRequiresURL", err)
+		}
+		target := captureKubecostTarget()
+		aggregator, err := discoverKubecostAggregatorFrom(target.cache)
+		if err != nil {
+			t.Fatalf("discoverKubecostAggregatorFrom: %v", err)
+		}
+		if _, err := connectDiscoveredKubecost(t.Context(), keyed, "test", aggregator, portforward.OwnerCost, target); !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+			t.Fatalf("connectDiscoveredKubecost = %v, want ErrKubecostAPIKeyRequiresURL", err)
+		}
+		if _, err := connectDiscoveredKubecostEndpoint(t.Context(), keyed.APIKey, "test", aggregator.service, aggregator.endpoints[0], portforward.OwnerCost, target); !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+			t.Fatalf("connectDiscoveredKubecostEndpoint = %v, want ErrKubecostAPIKeyRequiresURL", err)
+		}
+		if _, err := PrepareCandidateFor(k8s.Current(), false, keyed); !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+			t.Fatalf("PrepareCandidateFor = %v, want ErrKubecostAPIKeyRequiresURL", err)
+		}
+		if got := ConnectionFailureReason(ErrKubecostAPIKeyRequiresURL); got != pkgopencost.ReasonCostSettings {
+			t.Fatalf("ConnectionFailureReason = %q, want %q", got, pkgopencost.ReasonCostSettings)
+		}
+		if err := m.configureStartup(ManagerConfig{Source: SourceAuto}, func(key string) string {
+			if key == "RADAR_KUBECOST_API_KEY" {
+				return "kubecost-secret-key"
+			}
+			return ""
+		}); !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+			t.Fatalf("configureStartup = %v, want ErrKubecostAPIKeyRequiresURL", err)
+		}
+		if _, err := m.Selected(t.Context()); !errors.Is(err, ErrCostSourceEnvConfig) || !errors.Is(err, ErrKubecostAPIKeyRequiresURL) {
+			t.Fatalf("Selected after env error = %v, want ErrCostSourceEnvConfig wrapping ErrKubecostAPIKeyRequiresURL", err)
+		}
+		if tunnels.Load() != 0 {
+			t.Fatalf("credentialed discovery opened %d tunnel(s), want 0", tunnels.Load())
+		}
+	})
+}
+
+func TestKubecostTransportRedirects(t *testing.T) {
+	var unexpected atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { unexpected.Add(1) }))
+	defer other.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/same":
+			http.Redirect(w, r, "/data", http.StatusFound)
+		case "/different":
+			http.Redirect(w, r, other.URL, http.StatusFound)
+		case "/data":
+			if r.Header.Get("X-API-KEY") != "test-key" {
+				t.Error("lost key on same-origin redirect")
+			}
+			_, _ = w.Write([]byte("ok"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer origin.Close()
+	transport := newKubecostHTTPTransport(origin.URL, "", "test-key", kubecostProbeHTTPTimeout)
+	if body, err := transport.Do(t.Context(), http.MethodGet, "/same", nil); err != nil || string(body) != "ok" {
+		t.Fatalf("same origin: %q, %v", body, err)
+	}
+	if _, err := transport.Do(t.Context(), http.MethodGet, "/different", nil); err == nil || !strings.Contains(err.Error(), "cross-origin redirect refused") || unexpected.Load() != 0 {
+		t.Fatalf("cross-origin: %v, destination requests %d", err, unexpected.Load())
 	}
 }

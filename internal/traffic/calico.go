@@ -470,8 +470,8 @@ func (c *CalicoSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsRe
 	c.mu.Unlock()
 	// A reconnect that failed, say while a restarted Goldmane was still
 	// starting, leaves no client; retry on a later read instead of waiting
-	// for someone to connect again.
-	if client == nil && contextName != "" {
+	// for someone to connect again (unless the caller asked for no reconnect).
+	if client == nil && contextName != "" && !opts.NoReconnect {
 		client = c.reconnect(ctx, contextName)
 	}
 	response := &FlowsResponse{Source: "calico", Timestamp: time.Now(), Flows: []Flow{}}
@@ -489,7 +489,7 @@ func (c *CalicoSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsRe
 	start := end.Add(-since)
 
 	records, incomplete, err := listGoldmaneFlows(ctx, client, start, end)
-	if err != nil && ctx.Err() == nil {
+	if err != nil && ctx.Err() == nil && !opts.NoReconnect {
 		// A rotated certificate or a restarted Goldmane fails every call on
 		// the old connection; reconnecting reloads both.
 		log.Printf("[calico] Listing flows failed, reconnecting: %v", err)

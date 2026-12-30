@@ -174,7 +174,9 @@ func (s *Server) handleUpdateLocalConnection(w http.ResponseWriter, r *http.Requ
 			if request.Kind == config.IntegrationCost {
 				message = kubecostConnectionGuidance(err, pending.Candidate.Settings.Kubecost.APIKey != "")
 			}
-			if errors.Is(err, argocd.ErrTokenInvalid) {
+			if errors.Is(err, argocd.ErrTokenRequiresURL) {
+				message = "Argo CD token requires an explicit server URL; enter the trusted server URL or remove the token. The previous connection is unchanged"
+			} else if errors.Is(err, argocd.ErrTokenInvalid) {
 				message = "Argo CD rejected the token; the previous connection is unchanged"
 			}
 			edit.Discard()
@@ -278,7 +280,7 @@ func (s *Server) connectionError(w http.ResponseWriter, err error) {
 		status = http.StatusInternalServerError
 		log.Printf("[connections] Failed to access local settings: %v", prom.RedactURLs(err.Error()))
 	}
-	s.writeError(w, status, prom.RedactURLs(err.Error()))
+	s.writeError(w, status, prom.RedactURLs(connections.LocalSettingsMessage(err)))
 }
 
 func (s *Server) integrationCommitError(w http.ResponseWriter, integration string, err error) {

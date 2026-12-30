@@ -43,7 +43,7 @@ type PodFilesystem struct {
 // handlePodFileList lists files at a given path inside a pod container.
 // GET /api/pods/{ns}/{name}/files?container=X&path=/
 func (s *Server) handlePodFileList(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) {
+	if !s.requireExecEnabled(w, r) {
 		return
 	}
 	if !s.requireConnected(w) {
@@ -166,7 +166,7 @@ func (s *Server) listFilesWithLS(r *http.Request, namespace, podName, container,
 // handlePodFileDownload downloads a single file from a pod container.
 // GET /api/pods/{ns}/{name}/files/download?container=X&path=/some/file
 func (s *Server) handlePodFileDownload(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) {
+	if !s.requireExecEnabled(w, r) {
 		return
 	}
 	src := s.openPodFileForRequest(w, r)
@@ -204,7 +204,7 @@ func (s *Server) handlePodFileDownload(w http.ResponseWriter, r *http.Request) {
 // fails, so the desktop app asks the backend to do the whole thing.
 // POST /api/pods/{ns}/{name}/files/save?container=X&path=/some/file
 func (s *Server) handlePodFileSave(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) {
+	if !s.requireExecEnabled(w, r) {
 		return
 	}
 	if s.saveFileStreamFunc == nil {
@@ -1064,6 +1064,9 @@ type podFilePreviewResponse struct {
 	MimeType  string `json:"mimeType"`
 	Encoding  string `json:"encoding"`
 	Code      string `json:"code,omitempty"`
+	// SHA256 is the hex digest of the bytes served. An edit sends it back so
+	// the save can refuse when the file changed since.
+	SHA256 string `json:"sha256"`
 }
 
 // podFilePreviewErrorResponse is the curated-error shape. `size` and
@@ -1237,7 +1240,7 @@ func classifyOpenErrorForPreview(openErr *podFileOpenError) (int, string) {
 // and returns it in a JSON envelope for the inline viewer.
 // GET /api/pods/{ns}/{name}/file?container=X&path=/some/file
 func (s *Server) handlePodFilePreview(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) {
+	if !s.requireExecEnabled(w, r) {
 		return
 	}
 	if !s.requireConnected(w) {
@@ -1313,6 +1316,7 @@ func (s *Server) handlePodFilePreview(w http.ResponseWriter, r *http.Request) {
 		MimeType:  classification.mimeType,
 		Encoding:  "utf-8",
 		Code:      classification.code, // empty on normal text, "empty_file" on 0-byte
+		SHA256:    sha256Hex(body),
 	}
 	s.writeJSON(w, resp)
 }

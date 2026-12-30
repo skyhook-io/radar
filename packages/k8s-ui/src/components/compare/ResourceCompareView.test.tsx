@@ -52,3 +52,35 @@ describe('ResourceCompareView sides', () => {
     expect(header({}).split('shop/checkout')).toHaveLength(3)
   })
 })
+
+describe('Secret comparisons', () => {
+  const masked = { apiVersion: 'v1', kind: 'Secret', data: { example: null } }
+  const full = { ...masked, data: { example: 'dmFsdWU=' } }
+
+  it.each([[masked, masked], [masked, full], [full, masked]])('limits a match to visible fields when either side is masked', (aData, bData) => {
+    const text = header({ aData, bData })
+    expect(text).toContain('Visible fields match. Secret values were not compared.')
+    expect(text).not.toContain('identical')
+  })
+
+  it('still compares the keys and other visible fields', () => {
+    for (const bData of [{ ...masked, data: { other: null } }, { ...masked, immutable: true }]) {
+      const text = header({ aData: masked, bData })
+      expect(text).toContain('Secret values were not compared.')
+      expect(text).not.toContain('Visible fields match')
+    }
+  })
+
+  it('does not report a comparison while loading or on error', () => {
+    expect(header({ aData: masked, bData: undefined })).not.toContain('Secret values were not compared')
+    expect(header({ aData: masked, bData: masked, errors: [{ side: 'b', message: 'offline' }] })).not.toContain('match')
+  })
+
+  it('retains the normal comparison when both sides have values or use a custom kind', () => {
+    const custom = { ...masked, apiVersion: 'example.com/v1' }
+    for (const data of [full, custom]) {
+      expect(header({ aData: data, bData: data })).toContain('These resources are identical')
+    }
+    expect(header({ aData: full, bData: { ...full, data: { example: '' } } })).not.toContain('identical')
+  })
+})

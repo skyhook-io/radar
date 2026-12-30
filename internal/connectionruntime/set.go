@@ -9,6 +9,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/argocd"
 	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/loki"
@@ -164,7 +165,14 @@ func (r *Runtime) build(conn *k8s.Connection, settings Settings, previous *Set, 
 		errorText(settings.CostError) != errorText(old.CostError) || settings.CostEnv != old.CostEnv {
 		s.Cost = opencost.NewManager(conn, inCluster, s.Metrics, settings.metricsError())
 		if err := s.Cost.ConfigureResolved(settings.Cost, settings.CostEnv, settings.CostError); err != nil {
-			if settings.CostEnv || settings.CostError != nil {
+			// An invalid credential must never leave a fresh manager in Auto.
+			// Keep the existing fallback for uncredentialed legacy settings.
+			if settings.CostEnv || settings.CostError != nil || settings.Cost.APIKey != "" {
+				if settings.CostError != nil {
+					err = settings.CostError
+				} else if !settings.CostEnv {
+					err = &connections.SettingsError{Kind: config.IntegrationCost, Err: err}
+				}
 				_ = s.Cost.ConfigureResolved(opencost.ManagerConfig{}, settings.CostEnv, err)
 			} else {
 				log.Printf("[opencost] Invalid cost source configuration: %v", err)

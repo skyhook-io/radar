@@ -49,6 +49,7 @@ func ownerCluster(t *testing.T) *k8s.ResourceCache {
 		ownerDeployment("shop", "api", nil, map[string]string{"argocd.argoproj.io/tracking-id": "shop-api:apps/Deployment:shop/api"}),
 		ownerDeployment("shop", "worker", map[string]string{"kustomize.toolkit.fluxcd.io/name": "infra", "kustomize.toolkit.fluxcd.io/namespace": "flux-system"}, nil),
 		ownerDeployment("other", "plain", nil, nil),
+		ownerDeployment("shop", "tracked", nil, map[string]string{"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "base"}),
 		ownerDeployment("shop", "both", nil, map[string]string{"argocd.argoproj.io/tracking-id": "shop-api:apps/Deployment:shop/both"}),
 		ownerDeployment("shop", "loose", nil, nil),
 	)
@@ -215,6 +216,18 @@ func TestResolveOwnersReadsOnlyWhatTheCallerMay(t *testing.T) {
 	owners, _, err = resolveOwners(context.Background(), cache, ownerRefs[:1], func(*ownership.Catalog) ownership.Access { return hidden }, TeamLabel)
 	if err != nil || len(owners) != 1 || !owners[0].ManagerUnknown || !owners[0].ManagerUnchecked || owners[0].Manager != nil || owners[0].Team != "" {
 		t.Errorf("unreadable workload = %+v, %v; want not checked, without its team label", owners, err)
+	}
+}
+
+func TestSveltosOwner(t *testing.T) {
+	ref := WorkloadRef{Kind: "Deployment", Group: "apps", Namespace: "shop", Name: "tracked"}
+	owners, _, err := resolveOwners(context.Background(), ownerCluster(t), []WorkloadRef{ref}, nil, TeamLabel)
+	if err != nil || len(owners) != 1 || owners[0].Manager == nil || owners[0].Manager.Tool != "sveltos" {
+		t.Fatalf("owners = %+v, err = %v", owners, err)
+	}
+	cells := ownerCells(&owners[0], func(v []string) string { return strings.Join(v, "; ") })
+	if cells[0] != "sveltos_clusterprofile" || cells[1] != "base" {
+		t.Fatalf("cells = %v", cells)
 	}
 }
 
