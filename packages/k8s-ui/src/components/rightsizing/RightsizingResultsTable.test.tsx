@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { DatadogSizingWorkload, RightsizingRow } from '../../types/rightsizing'
-import { RightsizingResultsTable } from './RightsizingResultsTable'
+import { RightsizingResultsTable, type RightsizingRowVPA } from './RightsizingResultsTable'
 import vectors from '../../../../../pkg/rightsizing/testdata/decisions.json'
 import { RightsizingEvidence } from './RightsizingEvidence'
 import { rightsizingPolicyCoverage, workloadResultRows } from './results-model'
@@ -318,5 +318,38 @@ describe('shared policy decisions', () => {
     expect(rightsizingPolicyCoverage([current])).toBe('current')
     expect(rightsizingPolicyCoverage([current, older])).toBe('incomplete')
     expect(rightsizingPolicyCoverage([{ ...current, recommendedRequestValue: undefined }])).toBe('incomplete')
+  })
+})
+
+describe('VPA target column', () => {
+  const text = (vpaFor?: (row: { container: string }) => RightsizingRowVPA, open = false) => {
+    const rows = workloadResultRows({ ...workload, rows: [cpu, { ...cpu, container: 'proxy' }] })
+    return renderToStaticMarkup(<RightsizingResultsTable rows={rows} openRowId={open ? rows[0].id : null}
+      onOpenRowChange={() => {}} renderWorkloadLink={() => null} vpaFor={vpaFor} />).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  }
+  const vpa = { label: 'checkout-vpa', targets: { app: { cpu: '11m', memory: '323522422' } }, updateMode: 'Off' }
+
+  it('is absent without a lookup', () => {
+    expect(text()).not.toContain('VPA')
+  })
+
+  it("shows a container's target in the scan's units, and says when it has none", () => {
+    const shown = text(() => vpa)
+    expect(shown).toMatch(/CPU 11m\s+Memory 309Mi/)
+    expect(shown).toContain('No recommendation')
+    expect(shown).not.toContain('Can set Pod requests')
+  })
+
+  it.each(['Recreate', undefined])('says Pods can run with other requests in update mode %s', (updateMode) => {
+    expect(text(() => ({ ...vpa, updateMode }))).toContain('Can set Pod requests')
+  })
+
+  it.each([['several', 'Several VPAs'], ['unknown', 'Unknown'], [undefined, '—']] as const)('tells %s apart', (state, shown) => {
+    expect(text(() => state)).toContain(`VPA target: ${shown}`)
+  })
+
+  it('names the VPA in the open row only', () => {
+    expect(text(() => vpa, true)).toMatch(/VerticalPodAutoscaler checkout-vpa · update mode Off/)
+    expect(text(() => vpa)).not.toContain('checkout-vpa')
   })
 })

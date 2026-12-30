@@ -157,7 +157,7 @@ export function RightsizingEvidence({
   )
 }
 
-function VPASummary({ vpa }: { vpa: RightsizingVPA }) {
+export function VPASummary({ vpa }: { vpa: RightsizingVPA }) {
   return (
     <p className="text-xs text-theme-text-secondary">
       VerticalPodAutoscaler {vpa.label}

@@ -104,6 +104,18 @@ export function isLowerBound(coverage: ResourceCoverage | undefined): boolean {
 }
 
 /**
+ * Whether Radar read the kind in full in one namespace, so an object missing
+ * from it there is absent rather than unread. A Radar that predates coverage
+ * says nothing about it.
+ */
+export function namespaceWasRead(coverage: ResourceCoverage | undefined, namespace: string): boolean {
+  if (!coverage || coverage.status === 'unknown') return false
+  if (coverage.status === 'partial') return !!coverage.read?.namespaces?.names?.includes(namespace)
+  if (coverage.scope.type === 'namespaces' || isLowerBound(coverage)) return !!coverage.scope.namespaces?.names?.includes(namespace)
+  return true
+}
+
+/**
  * A zero that hides its kind as empty. A lower-bound zero proves nothing
  * about the namespaces Radar couldn't read or doesn't collect.
  */
