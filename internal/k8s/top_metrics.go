@@ -347,7 +347,7 @@ func buildTopWorkloadItems(metricsMap map[string]TopPodMetrics, cache *ResourceC
 			continue
 		}
 		wl.Pods++
-		if isReadyString(podReadyString(pod)) {
+		if isPodReadyForProblem(pod) {
 			wl.ReadyPods++
 		}
 		wl.CPU += m.CPU
@@ -367,7 +367,7 @@ func buildTopWorkloadItems(metricsMap map[string]TopPodMetrics, cache *ResourceC
 		if wl.VisiblePods == wl.Pods {
 			wl.VisiblePods = 0
 		} else {
-			resp.WorkloadCoverage = "Some workloads have partial samples. Only sampled Pods contribute to readiness, totals and ranking."
+			resp.WorkloadCoverage = "Some workloads have partial samples. Only sampled Pods count toward readiness, restarts, totals and ranking."
 		}
 		wl.CPUMilli = nanoToMilli(wl.CPU)
 		wl.MemoryMi = bytesToMi(wl.Memory)
@@ -844,11 +844,6 @@ func podReadyString(pod *corev1.Pod) string {
 		}
 	}
 	return strings.Join([]string{strconv.Itoa(ready), strconv.Itoa(total)}, "/")
-}
-
-func isReadyString(v string) bool {
-	parts := strings.Split(v, "/")
-	return len(parts) == 2 && parts[1] != "0" && parts[0] == parts[1]
 }
 
 func nanoToMilli(v int64) int64 {

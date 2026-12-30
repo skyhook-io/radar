@@ -33,19 +33,25 @@ describe("ranking card (top_resources)", () => {
       memoryMi: 100,
     };
     const projection = project([
-      tool("top", "top_resources", {
-        kind: "workloads",
-        sort: "cpu",
-        metricsAvailable: true,
-        skippedNoMetrics: 1,
-        workloadCoverage: "Some workloads have partial samples.",
-        workloads: [
-          { ...api, visiblePods: 3 },
-          { ...api, group: "custom.example.io" },
-        ],
-      }),
+      tool(
+        "top",
+        "top_resources",
+        {
+          kind: "workloads",
+          sort: "cpu",
+          metricsAvailable: true,
+          skippedNoMetrics: 1,
+          workloadCoverage: "Some workloads have partial samples.",
+          workloads: [
+            { ...api, visiblePods: 3 },
+            { ...api, group: "custom.example.io" },
+          ],
+        },
+        { summary: JSON.stringify({ kind: "workloads" }) },
+      ),
     ]);
     const [group] = groupsOf(projection.groups, "ranking");
+    expect(group.latest.summary).toContain("in visible namespaces");
     expect(group.latest.summary).toContain("1 workload omitted");
     expect(group.latest.summary).toContain("partial samples");
     const data = group.latest.data;

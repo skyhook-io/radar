@@ -39,12 +39,20 @@ func TestTopWorkloadsSampleCoverage(t *testing.T) {
 	hidden.Namespace = "other"
 	standalone := topTestPod("debug", api, corev1.PodRunning)
 	standalone.OwnerReferences[0].Controller = nil
+	ready := topTestPod("api-0", api, corev1.PodRunning)
+	ready.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	gated := topTestPod("agent", daemon, corev1.PodRunning)
+	gated.Spec.ReadinessGates = []corev1.PodReadinessGate{{ConditionType: "example.com/registered"}}
+	gated.Status.Conditions = []corev1.PodCondition{
+		{Type: corev1.ContainersReady, Status: corev1.ConditionTrue},
+		{Type: corev1.PodReady, Status: corev1.ConditionFalse},
+	}
 	terminating := topTestPod("api-2", api, corev1.PodRunning)
 	now := metav1.Now()
 	terminating.DeletionTimestamp = &now
 	if err := InitTestResourceCache(fake.NewClientset(
-		topTestPod("api-0", api, corev1.PodRunning), topTestPod("api-1", api, corev1.PodPending), terminating,
-		topTestPod("api-old", api, corev1.PodFailed), topTestPod("agent", daemon, corev1.PodRunning),
+		ready, topTestPod("api-1", api, corev1.PodPending), terminating,
+		topTestPod("api-old", api, corev1.PodFailed), gated,
 		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "run", UID: batch.UID}},
 		topTestPod("run-0", batch, corev1.PodPending), topTestPod("run-1", batch, corev1.PodPending),
 		topTestPod("past", topTestOwner("batch/v1", "Job", "past"), corev1.PodSucceeded),
@@ -64,7 +72,7 @@ func TestTopWorkloadsSampleCoverage(t *testing.T) {
 	if len(resp.Workloads) != 2 || resp.SkippedNoMetrics != 1 || resp.WorkloadCoverage == "" {
 		t.Fatalf("ranking = %+v", resp)
 	}
-	if w := resp.Workloads[0]; w.Name != "agent" || w.VisiblePods != 0 || w.Pods != 1 {
+	if w := resp.Workloads[0]; w.Name != "agent" || w.VisiblePods != 0 || w.Pods != 1 || w.ReadyPods != 0 {
 		t.Fatalf("complete row = %+v", w)
 	}
 	if w := resp.Workloads[1]; w.Name != "api" || w.Pods != 1 || w.VisiblePods != 3 || w.ReadyPods != 1 || w.CPUMilli != 50 || w.MemoryMi != 1 || w.CPURequestMilli != 100 || w.MemoryLimitMi != 128 || w.Restarts != 2 {

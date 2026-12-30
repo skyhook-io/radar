@@ -197,7 +197,11 @@ export function adaptTopResources(
       targetRows > 0
         ? `${targetRows === 1 ? "this workload's row" : `${targetRows} of its pods`} marked`
         : undefined,
-      rankedNamespace ? `in ${rankedNamespace}` : "cluster-wide",
+      rankedNamespace
+        ? `in ${rankedNamespace}`
+        : value.kind === "nodes"
+          ? "cluster-wide"
+          : "in visible namespaces",
       targetPodsAbsent
         ? "this workload's pods aren't in these results"
         : undefined,
