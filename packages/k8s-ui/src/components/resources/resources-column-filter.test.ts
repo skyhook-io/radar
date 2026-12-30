@@ -3,58 +3,13 @@ import { getCellFilterValue } from './resource-utils'
 import { getCellFilterKind, hasCuratedColumns, isColumnFilterableByDistinctCount, normalizeKindToPlural, SKIP_FILTER_COLUMNS } from './ResourcesView'
 
 describe('isColumnFilterableByDistinctCount', () => {
-  // Caps were tuned after a customer-visible regression where the namespace
-  // filter silently vanished on clusters with >20 namespaces. Pin them so a
-  // future "tidy up" of the ternary doesn't re-introduce the bug.
-
-  describe('namespace (uncapped — scales with cluster, not kind enum)', () => {
-    it('is filterable at 2 distinct values', () => {
-      expect(isColumnFilterableByDistinctCount('namespace', 2)).toBe(true)
-    })
-
-    it('is filterable above the old 20-value cap', () => {
-      expect(isColumnFilterableByDistinctCount('namespace', 25)).toBe(true)
-    })
-
-    it('is filterable at very large clusters (5000 namespaces)', () => {
-      expect(isColumnFilterableByDistinctCount('namespace', 5000)).toBe(true)
-    })
-
-    it('is not filterable with a single distinct value (nothing to filter)', () => {
-      expect(isColumnFilterableByDistinctCount('namespace', 1)).toBe(false)
-    })
-  })
-
-  describe('node (cap = 200 — large but bounded)', () => {
-    it('is filterable below the cap', () => {
-      expect(isColumnFilterableByDistinctCount('node', 150)).toBe(true)
-    })
-
-    it('is filterable exactly at the cap', () => {
-      expect(isColumnFilterableByDistinctCount('node', 200)).toBe(true)
-    })
-
-    it('is not filterable just above the cap', () => {
-      expect(isColumnFilterableByDistinctCount('node', 201)).toBe(false)
-    })
-
-    it('is not filterable far above the cap', () => {
-      expect(isColumnFilterableByDistinctCount('node', 500)).toBe(false)
-    })
-  })
-
-  describe('generic column (cap = 30 — enum-style)', () => {
-    it('is filterable at 2 distinct values', () => {
-      expect(isColumnFilterableByDistinctCount('status', 2)).toBe(true)
-    })
-
-    it('is filterable exactly at the cap', () => {
-      expect(isColumnFilterableByDistinctCount('status', 30)).toBe(true)
-    })
-
-    it('is not filterable just above the cap', () => {
-      expect(isColumnFilterableByDistinctCount('status', 31)).toBe(false)
-    })
+  // A filter that vanishes once a list grows past some count is missing when
+  // it is needed most.
+  it.each(['namespace', 'node', 'status', 'reason'])('offers %s a filter from two distinct values up, however many there are', key => {
+    expect(isColumnFilterableByDistinctCount(key, 1)).toBe(false)
+    expect(isColumnFilterableByDistinctCount(key, 2)).toBe(true)
+    expect(isColumnFilterableByDistinctCount(key, 31)).toBe(true)
+    expect(isColumnFilterableByDistinctCount(key, 5000)).toBe(true)
   })
 
   describe('SKIP_FILTER_COLUMNS denylist', () => {

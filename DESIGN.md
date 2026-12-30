@@ -24,6 +24,7 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 | `bg-theme-base` | `--bg-base` | `#F0F3F9` | `#050B14` | Page background, header, toolbar chrome |
 | `bg-theme-surface` | `--bg-surface` | `#F8FBFE` | `#0E1A2C` | Panels: cards, tables, side panes, graph nodes |
 | `bg-theme-raised` | `--bg-raised` | `#FFFFFF` | `#17253D` | Small things that float over the page: menus, popovers, dialogs, chart tooltips, canvas controls |
+| `bg-theme-floating` | `--bg-floating` | `#FFFFFF` | `#2E4366` | A bar that floats over dense rows and must stand out from them, such as the table selection bar |
 | `bg-theme-sheet` | `--bg-sheet` | = surface | = surface | Drawers and side sheets. `bg-theme-sheet-expanded` (= sheet) is a drawer opened to full page |
 | `bg-theme-well` | `--bg-well` | `#F1F4F9` | `#0A1626` | A recessed area inside a panel or sheet: inner cards (`.card-inner`, `.card-inner-lg`), code and log blocks, inline code chips |
 | `bg-theme-field` | `--bg-field` | = well | = well | Text inputs, selects and checkboxes drawn as wells |
@@ -67,7 +68,7 @@ One place each, so a change of look is a change there, not at every use:
 | Page drawings | The renderer given to `PageArtProvider` (`packages/k8s-ui/src/components/ui/PageArt.tsx`); none by default | `PageHeader` (`page` prop), `WorkspaceHeader`, `PageArtFrame` on headers with their own layout |
 | Primary nav item states | `.nav-rail-item*` in `web/src/index.css` | `PrimaryNavRail` |
 | Typeface of figures | `.num` in `components.css` | Counts and totals shown as figures (Home's counts and amounts) |
-| Surfaces | `--bg-sidebar`, `--bg-base`, `--bg-surface`, `--bg-raised`, `--bg-sheet`, `--bg-well`, `--bg-field`, `--bg-elevated` in `variables.css` | Each surface by its role (Backgrounds above) |
+| Surfaces | `--bg-sidebar`, `--bg-base`, `--bg-surface`, `--bg-raised`, `--bg-floating`, `--bg-sheet`, `--bg-well`, `--bg-field`, `--bg-elevated` in `variables.css` | Each surface by its role (Backgrounds above) |
 | Page floor decoration | `--canvas-decoration` in `variables.css` (`none` by default) | `.app-canvas` on the app shell |
 
 New page headers use `PageHeader` with a `page`, or `WorkspaceHeader` for a workspace screen, so they get the page's drawing when there is one.
@@ -99,6 +100,7 @@ Crossplane’s declared reconciliation pause is neutral context alongside record
 | `shadow-theme-md` | `--shadow-md` | Medium elevation (cards, dropdowns) |
 | `shadow-theme-lg` | `--shadow-lg` | High elevation (modals, popovers) |
 | `shadow-drawer` | `--shadow-drawer` | Slide-out drawers |
+| `shadow-floating` | `--shadow-floating` | A bar floating over dense rows; includes its own 1px edge, so no border |
 | `shadow-glow-brand-sm` | `--glow-brand-sm` | Subtle brand glow |
 | `shadow-glow-brand-md` | `--glow-brand-md` | Medium brand glow |
 
@@ -316,6 +318,7 @@ Wider than Tailwind defaults — Radar is a desktop-first tool.
 | Fill | `bg-theme-elevated` | Inputs, chips, badges inside a panel |
 | Raised | `bg-theme-raised`, `shadow-theme-md` | Dropdowns, popovers |
 | Floating | `bg-theme-raised`, `shadow-theme-lg` | Modals, command palette |
+| Floating bar | `bg-theme-floating`, `shadow-floating`, `rounded-full` | Selection bar over a table |
 | Drawer | `bg-theme-sheet`, `shadow-drawer` | Slide-out resource drawers |
 | Inner card | `.card-inner` / `.card-inner-lg` (`bg-theme-well`) | A card inside a panel or drawer |
 
