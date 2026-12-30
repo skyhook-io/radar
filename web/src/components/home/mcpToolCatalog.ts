@@ -37,6 +37,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
     params: [
       { arg: 'kind', desc: 'pods (default), workloads, or nodes' },
       { arg: 'namespace', desc: 'filter pods/workloads to a namespace' },
+      { arg: 'workload', desc: 'compare replicas of one controller, e.g. Deployment/checkout (pods only, requires namespace)' },
       { arg: 'sort', desc: 'cpu (default) or memory; for nodes also cpu_requested, memory_requested, cpu_limits, memory_limits' },
       { arg: 'limit', desc: 'max rows (default 20, max 100)' },
     ],

@@ -1339,6 +1339,25 @@ Radar older than this contract and is never read as complete.
 
 ### Read Tools
 
+To compare replicas, call `top_resources(kind="pods", namespace="shop", workload="Deployment/checkout")`.
+The optional `workload` filter requires an explicit namespace and Pod mode (the default).
+Signed-in users need permission to get the controller and list Pods in that namespace.
+Use `Kind/name` for a Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob,
+Argo Rollout or Argo Workflow. Radar verifies controller references by API group,
+kind, name and UID before ranking. It excludes unconfirmed members and completed
+Pods (Succeeded or Failed). A missing workload or unreadable inventory returns an error.
+A denied namespace returns a reason without workload or membership details.
+
+Filtered results identify the requested controller in `workload` and each row's
+`owner`, even if that controller has a parent. Top-level `visiblePods` always counts
+confirmed nonterminal members, including Pending and terminating Pods, even when
+the count is zero. Only sampled members rank. `skippedNoMetrics` counts unsampled
+members when samples were checked and any were missing. `narrowHint` counts
+lower-ranked measured Pods excluded by the limit (default 20, maximum 100).
+`metricsAvailable: false` means no rows were ranked. Read `reason` to distinguish
+zero confirmed members, no samples and unavailable metrics history. Usage samples
+match by namespace and Pod name and can predate a same-name replacement.
+
 For interpreting workload bundles, see [`diagnose` evidence limits](#diagnose-evidence-limits), including collection failures, sampling, source timestamps, and the public MCP versus local investigation boundary.
 
 For `get_cost` and `get_rightsizing`, see [Cost and rightsizing evidence limits](#cost-and-rightsizing-evidence-limits) — what each `recommendationReason` means (two of them are deliberate withholdings) and why `efficiencyPercent` is not request headroom.

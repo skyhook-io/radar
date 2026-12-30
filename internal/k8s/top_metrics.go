@@ -1,6 +1,8 @@
 package k8s
 
 import (
+	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +36,21 @@ type TopMetricsOptions struct {
 	// Radar's own Pod store is loading or covers only some namespaces, node rows
 	// omit podCount rather than report other people's Pods or an undercount.
 	AllPodsVisible bool
+	PodScope       *TopPodScope
+}
+
+// A non-nil scope with no Pods must never fall back to the namespace ranking.
+type TopPodScope struct {
+	Owner TopOwnerInfo
+	Pods  []*corev1.Pod
+}
+
+func TopPodsForWorkload(ctx context.Context, cache *ResourceCache, namespace string, owner TopOwnerInfo) (*TopPodScope, error) {
+	pods, err := WorkloadPods(ctx, cache, owner.Kind, namespace, owner.Name)
+	if err != nil {
+		return nil, err
+	}
+	return &TopPodScope{Owner: owner, Pods: slices.DeleteFunc(pods, isTerminalPod)}, nil
 }
 
 type TopMetricsResponse struct {
@@ -145,6 +162,10 @@ func BuildTopMetrics(conn *Connection, opts TopMetricsOptions) TopMetricsRespons
 		Sort:      opts.Sort,
 		Namespace: opts.Namespace,
 	}
+	if opts.PodScope != nil && len(opts.PodScope.Pods) == 0 {
+		resp.Reason = "no nonterminal Pods with confirmed workload ownership"
+		return resp
+	}
 	store := conn.MetricsHistory()
 	if store == nil {
 		resp.Reason = "metrics history is not initialized"
@@ -159,6 +180,8 @@ func BuildTopMetrics(conn *Connection, opts TopMetricsOptions) TopMetricsRespons
 		metricsMap := podMetricsMap(store, opts.Namespace)
 		if opts.Kind == TopMetricsKindWorkloads {
 			buildTopWorkloadItems(metricsMap, cache, &resp)
+		} else if opts.PodScope != nil {
+			resp.Items, resp.SkippedNoMetrics = sampledPodItems(metricsMap, cache, opts.PodScope.Pods, &opts.PodScope.Owner)
 		} else {
 			resp.Items, resp.SkippedNoMetrics = buildTopPodItems(metricsMap, cache, opts.Namespace)
 		}
@@ -225,6 +248,10 @@ func buildTopPodItems(metricsMap map[string]TopPodMetrics, cache *ResourceCache,
 		return out, 0
 	}
 
+	return sampledPodItems(metricsMap, cache, pods, nil)
+}
+
+func sampledPodItems(metricsMap map[string]TopPodMetrics, cache *ResourceCache, pods []*corev1.Pod, workload *TopOwnerInfo) (items []TopMetricsItem, skippedNoMetrics int) {
 	// Only emit pods that have a metricsMap entry — "no entry" means
 	// metrics-server hasn't scraped this pod (new pod, Pending/Failed,
 	// scrape gap) and is distinct from "has entry, usage is 0" (rare
@@ -237,7 +264,11 @@ func buildTopPodItems(metricsMap map[string]TopPodMetrics, cache *ResourceCache,
 			skippedNoMetrics++
 			continue
 		}
-		entry := topPodFromObject(cache, pod)
+		owner := workload
+		if owner == nil {
+			owner = topOwnerForPodResolved(cache, pod)
+		}
+		entry := topPodFromObject(pod, owner)
 		applyPodUsage(&entry, m)
 		items = append(items, entry)
 	}
@@ -474,7 +505,7 @@ func topNodeMetricsOnly(m TopNodeMetrics) TopMetricsItem {
 	}
 }
 
-func topPodFromObject(cache *ResourceCache, pod *corev1.Pod) TopMetricsItem {
+func topPodFromObject(pod *corev1.Pod, owner *TopOwnerInfo) TopMetricsItem {
 	item := TopMetricsItem{
 		Kind:      "Pod",
 		Namespace: pod.Namespace,
@@ -483,7 +514,7 @@ func topPodFromObject(cache *ResourceCache, pod *corev1.Pod) TopMetricsItem {
 		Status:    string(pod.Status.Phase),
 		Restarts:  podRestartCount(pod),
 		Node:      pod.Spec.NodeName,
-		Owner:     topOwnerForPodResolved(cache, pod),
+		Owner:     owner,
 	}
 	totals := SumRunningContainerResources(pod)
 	item.CPURequest = totals.CPURequest
