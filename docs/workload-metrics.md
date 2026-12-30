@@ -404,7 +404,11 @@ different cluster labels:
   Objects named alike in both clusters, and history older than
   kube-state-metrics' retention, can't be told apart this way.
 - With no cluster labels anywhere, a metric showing one identity is used as
-  before; several identities withhold the view.
+  before; several identities withhold the view. Until the next check, rightsizing
+  reads only the cluster, project and location labels each metric showed, absent
+  ones included, so a cluster whose store comes back under other labels is
+  ignored. Two clusters that both lack those labels, for example with only a
+  `prometheus` label each, can't be told apart: set the operator label.
 - One cluster can still show several identities: two agents scrape it and only
   one adds a cluster label, or the label was removed within the last seven days.
   Its metrics can also carry only a `location` or `project_id`. Before
@@ -423,8 +427,10 @@ different cluster labels:
     appears in the window.
 
   Until the next check, it reads only the cluster, project and location labels it
-  just checked. The panel checks again after about a minute. A fleet scan checks
-  once, at its start, and its results can stay visible for up to 15 minutes. A
+  just checked. The server reuses a check for one minute. An open panel asks again
+  every 10 minutes, and not while its tab is hidden. A fleet scan checks once, can
+  run for 3 minutes, and its result is kept for 15 minutes after it ends; an open
+  scan page shows it until it is reloaded or another scan runs. A
   cluster that was down during the check and comes back under other values is
   ignored. One that differs only by another label, such as `prometheus`, by none,
   or by a new combination of the checked values, can be mixed in until then.
@@ -437,7 +443,8 @@ different cluster labels:
   series per metric (3,000 Pods scraped twice). When they never sent
   `kube_namespace_created`, some clusters can't be told apart: one that stopped
   reporting, one whose scrape targets carry exactly the same labels, and one that
-  reuses a Node name where this cluster runs none of the Pods being checked.
+  reuses a Node name where this cluster runs none of the Pods being checked or
+  its container metrics there carry no `id`.
   Views that sum usage don't do this, because a container scraped twice would
   count twice.
 - A metric absent for the subject (no terminations this week, for example)

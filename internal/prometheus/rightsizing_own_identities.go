@@ -150,7 +150,7 @@ func ownIdentityFilters(ctx context.Context, q instantQuerier, req ViewScopeRequ
 		// workloads by Pod name, so one foreign namesake is enough to mislead.
 		named = append(named, part(m.Name, fmt.Sprintf("topk(%d,count by (namespace,pod,uid,node,%s) (label_replace(", ownIdentitySubjectLimit+1, strings.Join(podInventorySourceLabels, ",")),
 			`,"uid","$1","id",".*pod([a-f0-9]{8}[-_][a-f0-9]{4}[-_][a-f0-9]{4}[-_][a-f0-9]{4}[-_][a-f0-9]{12}).*")))`,
-			append(parseViewMatchers(m.Subject), viewMatcher{label: "container", op: "!=", value: ""}, viewMatcher{label: "id", op: "!=", value: ""})...))
+			append(parseViewMatchers(m.Subject), viewMatcher{label: "container", op: "!=", value: ""})...))
 	}
 	others := []viewProbePart{
 		part(metricNamespaceCreated, "count by (namespace) (max_over_time(", otherCreation, kubeSystem),

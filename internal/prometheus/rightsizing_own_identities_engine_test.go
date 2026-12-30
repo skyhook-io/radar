@@ -356,6 +356,14 @@ func TestEngineRightsizingOwnIdentitiesChecksEveryPod(t *testing.T) {
 		}
 		return out
 	}
+	without := func(label string, series []engineSeries) []engineSeries {
+		out := slices.Clone(series)
+		for i := range out {
+			out[i].labels = maps.Clone(out[i].labels)
+			delete(out[i].labels, label)
+		}
+		return out
+	}
 	const static = "0123456789abcdef0123456789abcdef"
 	pods = append(pods, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "proxy-node-a", UID: types.UID(uid("aaaaaaaa", 99)),
 		Annotations: map[string]string{"kubernetes.io/config.hash": static}, CreationTimestamp: metav1.NewTime(end.Add(time.Hour))}})
@@ -379,6 +387,7 @@ func TestEngineRightsizingOwnIdentitiesChecksEveryPod(t *testing.T) {
 		"a Pod that just went away, on a Node both agents scrape": {append(append(onNode(local, "10.0.0.1:10250"), onNode(local, "node-a")...),
 			onNode(with(uid("aaaaaaaa", 60), "api-60", prod)[len(local):], "node-a")...), true},
 		"another cluster's Pod on a Node of the same name": {append(onNode(local, "10.0.0.1:10250"), onNode(with(uid("bbbbbbbb", 60), "api-60", prod)[len(local):], "10.9.0.1:10250")...), false},
+		"that Pod without a cgroup id":                     {append(onNode(local, "10.0.0.1:10250"), without("id", onNode(with(uid("bbbbbbbb", 60), "api-60", prod)[len(local):], "10.9.0.1:10250"))...), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := engineClient(startEnginePrometheus(t, []engineFamily{{name: metricMemoryWorkingSet, series: tc.series}}), nil)
