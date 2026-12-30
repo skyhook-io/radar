@@ -30,6 +30,8 @@ import {
   DiagnoseError,
   investigationRefusal,
   investigationCapacity,
+  MIN_TURN_TIMEOUT_SECONDS,
+  MAX_TURN_TIMEOUT_SECONDS,
 } from "../../api/diagnose";
 import { getApiBase } from "../../api/config";
 import { useContexts } from "../../api/client";
@@ -144,6 +146,11 @@ interface DiagnoseCtx {
   setModel: (v: string) => void;
   effort: string; // optional Codex reasoning effort ("" = default)
   setEffort: (v: string) => void;
+  // Per-run timeout override kept in this tab's session storage. Null uses
+  // the server default; existing runs keep the override they started with.
+  turnTimeoutSeconds: number | null;
+  defaultTurnTimeoutSeconds: number | null;
+  setTurnTimeoutSeconds: (seconds: number | null) => void;
   view: DiagnoseView;
   activeRunId: string | null;
   runs: RunSummary[];
@@ -245,6 +252,9 @@ const PROFILE_KEY = "radar-ai-profile";
 const CURSOR_SAFEGUARDS_KEY = "radar-ai-cursor-safeguards";
 const MODEL_KEY = "radar-ai-model";
 const EFFORT_KEY = "radar-ai-effort";
+// Session storage, not localStorage: a turn-limit override is for this
+// browser tab and must not silently become another user's default.
+const TURN_TIMEOUT_KEY = "radar-ai-turn-timeout-seconds";
 // Push (reflow the app left) only while the app keeps at least this much width to
 // the LEFT of the panel (nav rail ~176 + a usable content floor); otherwise overlay.
 // Panel-width-aware on purpose: a static viewport cutoff ignored the (resizable)
@@ -362,6 +372,41 @@ function writeStored(key: string, value: string) {
   } catch {
     /* storage disabled — holds for this session */
   }
+}
+function readSessionStored(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function writeSessionStored(key: string, value: string) {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    /* storage disabled — the in-memory state still covers this page */
+  }
+}
+function removeSessionStored(key: string) {
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    /* storage disabled */
+  }
+}
+function readTurnTimeoutOverride(): number | null {
+  const raw = readSessionStored(TURN_TIMEOUT_KEY);
+  if (!raw || !/^\d+$/.test(raw)) return null;
+  const seconds = Number(raw);
+  if (
+    !Number.isSafeInteger(seconds) ||
+    seconds < MIN_TURN_TIMEOUT_SECONDS ||
+    seconds > MAX_TURN_TIMEOUT_SECONDS ||
+    seconds % 60 !== 0
+  ) {
+    return null;
+  }
+  return seconds;
 }
 
 const WORKSPACE_RETURN_STATE = "investigationWorkspaceReturn";
@@ -522,6 +567,10 @@ function RoutedDiagnoseProvider({
   const [effort, setEffortState] = useState<string>(
     () => readStored(EFFORT_KEY) || "",
   );
+  const [turnTimeoutSeconds, setTurnTimeoutSecondsState] = useState<number | null>(
+    readTurnTimeoutOverride,
+  );
+  const [defaultTurnTimeoutSeconds, setDefaultTurnTimeoutSeconds] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<DiagnoseView>("home");
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
@@ -674,6 +723,11 @@ function RoutedDiagnoseProvider({
       if (!latest()) return;
       setAgentsCheckFailed(false);
       setCliOverride(!!r.cliOverride);
+      setDefaultTurnTimeoutSeconds(
+        typeof r.turnTimeoutSeconds === "number" && r.turnTimeoutSeconds > 0
+          ? r.turnTimeoutSeconds
+          : null,
+      );
       setConsented(r.consented ?? {});
       setEligible(!!r.eligible);
       setUnavailableReason(r.unavailableReason ?? "");
@@ -748,6 +802,18 @@ function RoutedDiagnoseProvider({
   const setEffort = useCallback((v: string) => {
     setEffortState(v);
     writeStored(EFFORT_KEY, v);
+  }, []);
+  const setTurnTimeoutSeconds = useCallback((seconds: number | null) => {
+    const valid =
+      seconds !== null &&
+      Number.isSafeInteger(seconds) &&
+      seconds >= MIN_TURN_TIMEOUT_SECONDS &&
+      seconds <= MAX_TURN_TIMEOUT_SECONDS &&
+      seconds % 60 === 0;
+    const next = valid ? seconds : null;
+    setTurnTimeoutSecondsState(next);
+    if (next === null) removeSessionStored(TURN_TIMEOUT_KEY);
+    else writeSessionStored(TURN_TIMEOUT_KEY, String(next));
   }, []);
   const setSelectedAgent = useCallback(
     (name: string) => {
@@ -1036,6 +1102,7 @@ function RoutedDiagnoseProvider({
         profile: hosted ? undefined : effectiveProfile,
         model: model || undefined,
         effort: effort || undefined,
+        turnTimeoutSeconds: hosted ? undefined : turnTimeoutSeconds ?? undefined,
       },
     )
       .then((run) => {
@@ -1452,6 +1519,9 @@ function RoutedDiagnoseProvider({
     setModel,
     effort,
     setEffort,
+    turnTimeoutSeconds,
+    defaultTurnTimeoutSeconds,
+    setTurnTimeoutSeconds,
     view,
     activeRunId,
     runs,

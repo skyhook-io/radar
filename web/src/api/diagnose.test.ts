@@ -4,8 +4,10 @@ import {
   createRun,
   DiagnoseError,
   fetchAgents,
+  formatTurnTimeout,
   investigationCapacity,
   investigationRefusal,
+  parseTurnTimeoutMinutes,
   subscribeRun,
   type DiagnoseStreamEvent,
 } from "./diagnose";
@@ -470,5 +472,42 @@ describe("Diagnose names connection refusals in its own words", () => {
     expect(err).toBeInstanceOf(DiagnoseError);
     expect((err as DiagnoseError).message).toContain(text);
     expect((err as DiagnoseError).message).not.toContain("Nothing was changed");
+  });
+});
+
+
+describe("turn timeout contract", () => {
+  it("parses whole minutes and formats the server default", () => {
+    expect(parseTurnTimeoutMinutes("")).toEqual({ seconds: null });
+    expect(parseTurnTimeoutMinutes("60")).toEqual({ seconds: 3600 });
+    expect(parseTurnTimeoutMinutes("1440")).toEqual({ seconds: 86400 });
+    expect(parseTurnTimeoutMinutes("0").error).toContain("1 to 1440");
+    expect(parseTurnTimeoutMinutes("1441").error).toContain("1 to 1440");
+    expect(parseTurnTimeoutMinutes("1.5").error).toContain("whole number");
+    expect(formatTurnTimeout(900)).toBe("15m");
+    expect(formatTurnTimeout(90)).toBe("90s");
+    expect(formatTurnTimeout(null)).toBe("");
+  });
+
+  it("sends the session override with a new investigation", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: "run-1" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await createRun(
+      {
+        kind: "Pod",
+        group: "",
+        namespace: "prod",
+        name: "api-0",
+      },
+      { agent: "claude", turnTimeoutSeconds: 3600 },
+    );
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      agent: "claude",
+      turnTimeoutSeconds: 3600,
+    });
   });
 });
