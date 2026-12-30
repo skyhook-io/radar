@@ -392,6 +392,10 @@ func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusForbidden, msg)
 		return
 	}
+	if cloudMode() && k8score.IsNodeDebugPodName(namespace, podName) && !s.requireCloudRole(w, r, auth.RoleOwner, "open a debug shell on a node") {
+		auth.AuditLogAction(r, auth.AuditActionDetails{Action: "debug_node", Namespace: namespace, Name: podName, Outcome: "denied"})
+		return
+	}
 
 	admission, ok := k8s.AdmissionFrom(r.Context())
 	if !ok {

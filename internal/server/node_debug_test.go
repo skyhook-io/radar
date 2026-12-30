@@ -35,6 +35,7 @@ func nodeDebugTestRouter(t *testing.T, s *Server, handler http.HandlerFunc) http
 	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
 	router := chi.NewRouter()
 	router.Post("/nodes/{name}/debug", s.handleNodeDebug)
+	router.Get("/pods/{namespace}/{name}/exec", s.execWrite(s.handlePodExec))
 	router.Delete("/nodes/{name}/debug", s.handleNodeDebugCleanup)
 	return router
 }
@@ -196,12 +197,39 @@ func TestNodeDebugCloudOwner(t *testing.T) {
 			} else if !strings.Contains(logs.String(), `action="debug_node"`) || !strings.Contains(logs.String(), `outcome="denied"`) {
 				t.Fatalf("missing denial audit: %s", logs.String())
 			}
+			// Allowed requests reach the WebSocket handshake, which rejects a plain GET.
+			for _, pod := range []string{"default/radar-node-debug-node-a-1800000000", "default/web", "default/radar-node-debug-app-0", "shop/radar-node-debug-node-a-1800000000"} {
+				terminal := httptest.NewRecorder()
+				router.ServeHTTP(terminal, httptest.NewRequestWithContext(ctx, http.MethodGet, "/pods/"+pod+"/exec", nil))
+				if pod == "default/radar-node-debug-node-a-1800000000" && !tc.allowed {
+					if terminal.Code != http.StatusForbidden || !strings.Contains(terminal.Body.String(), auth.ErrCodeCloudRoleInsufficient) {
+						t.Fatalf("terminal %s = %d %s", pod, terminal.Code, terminal.Body)
+					}
+				} else if terminal.Code != http.StatusBadRequest {
+					t.Fatalf("expected WebSocket handshake for %s, got %d %s", pod, terminal.Code, terminal.Body)
+				}
+			}
 			cleanup := httptest.NewRecorder()
 			router.ServeHTTP(cleanup, httptest.NewRequestWithContext(ctx, http.MethodDelete, "/nodes/node-a/debug?namespace=default&podName=pod-a&uid=fdde0bca-d4df-4263-bf04-88ce73cc90c1", nil))
 			if cleanup.Code != http.StatusOK || deletes != 1 {
 				t.Fatalf("cleanup = %d %s, deletes = %d", cleanup.Code, cleanup.Body, deletes)
 			}
 		})
+	}
+}
+
+func TestNodeDebugCloudOwnerStillNeedsKubernetesAccess(t *testing.T) {
+	t.Setenv("RADAR_CLOUD_MODE", "true")
+	router := nodeDebugTestRouter(t, &Server{authConfig: auth.Config{Mode: "proxy"}}, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","message":"Pod denied by admission","code":403}`))
+	})
+	ctx := auth.ContextWithUser(t.Context(), &auth.User{Username: "tester", Groups: []string{"radar:owner"}})
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, "/nodes/node-a/debug", nil))
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "Pod denied by admission") {
+		t.Fatalf("create = %d %s", response.Code, response.Body)
 	}
 }
 

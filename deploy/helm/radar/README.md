@@ -1148,7 +1148,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Agent Substrate actors, templates, worker status and actor logs (from Substrate's API) | `operate` in `ate-system` | Same. WorkerPools come from Kubernetes and need nothing |
 | Terminals, pod debug | `shell` | Same |
 | Cordon, drain | `nodes` | Same |
-| Node debug | `node-debug` | Same |
+| Node debug | `node-debug` and, in Radar Cloud, the owner role | **Debug Shell** is hidden |
 | YAML edit, apply, delete of a [kind that can hold credentials](#kinds-that-can-hold-credentials) | `edit` + `secrets` | Refused, naming what is missing |
 | Secret detail page and YAML | `secrets` | Values hidden, with the reason |
 | Pod environment values from Secrets | `secrets` | Secret and key shown, not the value |

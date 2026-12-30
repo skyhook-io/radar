@@ -166,6 +166,9 @@ transport), without the path, query or body.
 
 ## exec_pod
 
+In Radar Cloud, only owners can run commands in Radar's node debug Pods.
+The caller still needs Kubernetes permission to run the command.
+
 Run one non-interactive argv command in a container, like `kubectl exec`.
 Enable with `--mcp-exec-tools` (CLI/Desktop), `"mcpExecTools": true` in
 `~/.radar/config.json`, or Helm `mcp.execTools: true`. It defaults off.

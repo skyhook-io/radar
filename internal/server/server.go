@@ -5841,7 +5841,7 @@ func (s *Server) requireCloudRole(w http.ResponseWriter, r *http.Request, min au
 	// Cloud every person carries a tier, so a caller without one is a
 	// synthetic identity (radar:system) and must not reach Radar's own config.
 	if role == auth.RoleNone && cloudMode() {
-		log.Printf("[settings] Denied %s for %q: no Radar Cloud role on a Cloud request: %q", opName, username, r.URL.Path)
+		log.Printf("[auth] Denied %s for %q: no Radar Cloud role on a Cloud request: %q", opName, username, r.URL.Path)
 		s.writeErrorCode(w, http.StatusForbidden, auth.ErrCodeCloudRoleInsufficient,
 			"This request has no Radar Cloud role, so it cannot "+opName+".")
 		return false
@@ -5849,7 +5849,7 @@ func (s *Server) requireCloudRole(w http.ResponseWriter, r *http.Request, min au
 	if role.AtLeast(min) {
 		return true
 	}
-	log.Printf("[settings] Cloud role %q denied %s for user %q (need at least %q): %q", role, opName, username, min, r.URL.Path)
+	log.Printf("[auth] Cloud role %q denied %s for user %q (need at least %q): %q", role, opName, username, min, r.URL.Path)
 	s.writeErrorCode(w, http.StatusForbidden, auth.ErrCodeCloudRoleInsufficient,
 		"Your Radar Cloud role ("+role.String()+") cannot "+opName+". Requires "+string(min)+" or higher.")
 	return false
