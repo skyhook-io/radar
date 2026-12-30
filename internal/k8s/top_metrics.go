@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -314,25 +313,26 @@ func buildTopWorkloadItems(metricsMap map[string]TopPodMetrics, cache *ResourceC
 	if resp.Namespace != "" {
 		namespaces = []string{resp.Namespace}
 	}
-	if cache == nil || cache.ResourceCache == nil {
-		resp.Reason = "Pod inventory unavailable for workload ranking"
-		return
+	var pods []*corev1.Pod
+	var ok bool
+	if cache != nil && cache.ResourceCache != nil {
+		pods, ok = ReadablePods(cache, namespaces)
 	}
-	pods, ok := ReadablePods(cache, namespaces)
 	if !ok {
 		resp.Reason = "Pod inventory unavailable for workload ranking"
 		return
 	}
+	var split bool
 	workloads := map[resourceid.Ref]*TopWorkloadMetrics{}
 	for _, pod := range pods {
 		if isTerminalPod(pod) {
 			continue
 		}
-		owner, ok := metricsWorkloadOwner(cache, pod)
-		if !ok {
+		key, resolved := metricsWorkloadOwner(cache, pod)
+		if key.Kind == "" {
 			continue
 		}
-		key := resourceid.NewRef(owner.Group, owner.Kind, pod.Namespace, owner.Name)
+		split = split || !resolved
 		wl := workloads[key]
 		if wl == nil {
 			wl = &TopWorkloadMetrics{Kind: key.Kind, Namespace: key.Namespace, Name: key.Name}
@@ -367,7 +367,7 @@ func buildTopWorkloadItems(metricsMap map[string]TopPodMetrics, cache *ResourceC
 		if wl.VisiblePods == wl.Pods {
 			wl.VisiblePods = 0
 		} else {
-			resp.WorkloadCoverage = "Some workloads have partial samples. Ranking, pods, readyPods and totals cover sampled Pods only."
+			resp.WorkloadCoverage = "Some workloads have partial samples. Only sampled Pods contribute to readiness, totals and ranking."
 		}
 		wl.CPUMilli = nanoToMilli(wl.CPU)
 		wl.MemoryMi = bytesToMi(wl.Memory)
@@ -377,33 +377,40 @@ func buildTopWorkloadItems(metricsMap map[string]TopPodMetrics, cache *ResourceC
 		wl.MemoryLimitMi = bytesToMi(wl.MemoryLimit)
 		resp.Workloads = append(resp.Workloads, *wl)
 	}
+	if split {
+		resp.WorkloadCoverage = strings.TrimSpace(resp.WorkloadCoverage + " Some Jobs or ReplicaSets could not be resolved. A workload may span several rows.")
+	}
 	if len(workloads) == 0 {
 		resp.Reason = "no visible nonterminal Pods with a controller"
 	}
 }
 
-// Use the observed controller when an intermediary can't be joined.
+// Keep the observed controller if its parent can't be established.
 // Guessing a Deployment from a ReplicaSet name can invent missing members.
-func metricsWorkloadOwner(cache *ResourceCache, pod *corev1.Pod) (TopOwnerInfo, bool) {
-	ref, ok, _ := PodWorkloadFromOwners(pod, func(namespace string, owner *metav1.OwnerReference) *appsv1.ReplicaSet {
-		if cache.ReplicaSets() == nil {
-			return nil
-		}
-		rs, err := cache.ReplicaSets().ReplicaSets(namespace).Get(owner.Name)
-		if err != nil || !ControllerMatchesIdentity(owner, "ReplicaSet", rs.Name, "apps", rs.UID) {
-			return nil
-		}
-		return rs
-	})
-	if ref.Kind == "Job" && ref.Group == "batch" && cache.Jobs() != nil {
-		job, err := cache.Jobs().Jobs(pod.Namespace).Get(ref.Name)
-		if err == nil && ControllerMatchesIdentity(controllerOwnerRef(pod.OwnerReferences), "Job", job.Name, "batch", job.UID) {
-			if group, kind, name := controllerTopOwner(job.OwnerReferences); kind != "" {
-				return TopOwnerInfo{Group: group, Kind: kind, Name: name}, true
-			}
-		}
+func metricsWorkloadOwner(cache *ResourceCache, pod *corev1.Pod) (ref resourceid.Ref, resolved bool) {
+	owner := controllerOwnerRef(pod.OwnerReferences)
+	if owner == nil {
+		return resourceid.Ref{}, true
 	}
-	return ref, ok
+	ref = resourceid.NewRef(resourceid.GroupFromAPIVersion(owner.APIVersion), owner.Kind, pod.Namespace, owner.Name)
+	var resource string
+	switch {
+	case ref.Group == "apps" && ref.Kind == "ReplicaSet":
+		resource = k8score.ReplicaSets
+	case ref.Group == "batch" && ref.Kind == "Job":
+		resource = k8score.Jobs
+	default:
+		return ref, true
+	}
+	obj, found, readable := cache.ReadableObject(resource, ref.Namespace, ref.Name)
+	parent, ok := obj.(metav1.Object)
+	if !readable || !found || !ok || !ControllerMatchesIdentity(owner, ref.Kind, parent.GetName(), ref.Group, parent.GetUID()) {
+		return ref, false
+	}
+	if group, kind, name := controllerTopOwner(parent.GetOwnerReferences()); kind != "" {
+		return resourceid.NewRef(group, kind, ref.Namespace, name), true
+	}
+	return ref, true
 }
 
 func sortAndLimitTopMetrics(resp *TopMetricsResponse, sortBy string, limit int) {

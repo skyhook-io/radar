@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { deployment, groupsOf, project, tool } from "../evidenceFixtures";
 import { projectInvestigationEvidence } from "../index";
+import { storyExcerpt } from "../excerpt";
 import { RankingBody } from "../bodies/ranking";
 import { PostureBody } from "../bodies/posture";
 import { InventoryBody, namedInventoryRows } from "../bodies/inventory";
@@ -37,7 +38,7 @@ describe("ranking card (top_resources)", () => {
         sort: "cpu",
         metricsAvailable: true,
         skippedNoMetrics: 1,
-        workloadCoverage: "Partial samples.",
+        workloadCoverage: "Some workloads have partial samples.",
         workloads: [
           { ...api, visiblePods: 3 },
           { ...api, group: "custom.example.io" },
@@ -54,6 +55,31 @@ describe("ranking card (top_resources)", () => {
     expect(html).toContain("1 of 3 Pods sampled");
     expect(html).toContain("custom.example.io");
     expect(html.match(/Pods sampled/g)).toHaveLength(1);
+    const excerpt = storyExcerpt(
+      group.latest,
+      [{ subject: { ...api, group: "apps" } }],
+      { compact: false },
+    );
+    expect(excerpt).toEqual({ kind: "ranking", rows: [data.rows[0]] });
+  });
+
+  it("marks a Rollout on a ranking from before groups were reported", () => {
+    const projection = projectInvestigationEvidence(
+      [
+        {
+          timeline: [
+            tool("top", "top_resources", {
+              kind: "workloads",
+              workloads: [{ kind: "Rollout", name: "api", namespace: "shop" }],
+            }),
+          ],
+        },
+      ],
+      { kind: "Rollout", group: "argoproj.io", name: "api", namespace: "shop" },
+    );
+    const data = groupsOf(projection.groups, "ranking")[0].latest.data;
+    if (data.type !== "ranking") throw new Error("expected ranking");
+    expect(data.rows[0].target).toBe(true);
   });
 
   it("marks the target's own pod and renders the rows", () => {

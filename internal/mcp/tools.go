@@ -902,7 +902,7 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		))
 	}
 	if resp.SkippedNoMetrics > 0 && opts.Kind == k8s.TopMetricsKindWorkloads {
-		hints = append(hints, fmt.Sprintf("%d workloads omitted because none of their Pods had metrics", resp.SkippedNoMetrics))
+		hints = append(hints, fmt.Sprintf("workloads omitted without any Pod metrics: %d", resp.SkippedNoMetrics))
 	} else if resp.SkippedNoMetrics > 0 {
 		hints = append(hints, fmt.Sprintf(
 			"%d %s skipped (no metrics samples yet — typically new/Pending pods or a metrics-server scrape gap)",

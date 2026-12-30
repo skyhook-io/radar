@@ -80,8 +80,8 @@ export function storyExcerpt(
         item.subject?.name === row.name &&
         sameKind(item.subject.kind, row.kind) &&
         (data.type !== "ranking" ||
-          !item.subject.group ||
-          !row.group ||
+          item.subject.group === undefined ||
+          row.group === undefined ||
           item.subject.group === row.group) &&
         (!item.subject.namespace ||
           row.namespace === undefined ||

@@ -3,7 +3,7 @@ import { nonEmptyString, parseJSON, record } from "../parse";
 import {
   invalidPayload,
   evidenceTierForRelevance,
-  resourceMatchesTarget,
+  sameKind,
   scopeFromArgs,
   type ProjectionBuilder,
 } from "../observations";
@@ -77,12 +77,10 @@ export function adaptTopResources(
       : builtinGroupForKind(item.kind);
     const target =
       (item.kind === "Pod" && builder.establishedTargetPods.has(item.name)) ||
-      resourceMatchesTarget(builder.target, {
-        kind: item.kind,
-        namespace,
-        name: item.name,
-        group,
-      });
+      (sameKind(item.kind, builder.target.kind) &&
+        (group === undefined || group === builder.target.group) &&
+        (namespace ?? "") === (builder.target.namespace ?? "") &&
+        item.name === builder.target.name);
     const ownerRaw = record(item.owner);
     const owner =
       ownerRaw && nonEmptyString(ownerRaw.kind) && nonEmptyString(ownerRaw.name)
@@ -206,9 +204,7 @@ export function adaptTopResources(
       noMetrics > 0
         ? `${noMetrics} ${noMetrics === 1 ? "node" : "nodes"} without usage metrics`
         : undefined,
-      value.workloadCoverage
-        ? "some workloads have partial samples"
-        : undefined,
+      nonEmptyString(value.workloadCoverage) ? value.workloadCoverage : undefined,
       atLeast ? "figures are lower bounds" : undefined,
     ]
       .filter(Boolean)

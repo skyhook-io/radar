@@ -67,3 +67,36 @@ func TestCompactTopResourcesKeepsWorkloadCoverage(t *testing.T) {
 		t.Fatalf("row = %+v", w)
 	}
 }
+
+func TestTopResourcesCountsOmittedWorkloadsInScope(t *testing.T) {
+	t.Cleanup(k8s.ResetTestState)
+	controller := true
+	member := func(namespace, name, owner string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, OwnerReferences: []metav1.OwnerReference{{Kind: "StatefulSet", APIVersion: "apps/v1", Name: owner, Controller: &controller}}}}
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(member("mine", "api-0", "api"), member("mine", "api-1", "api"), member("other", "db-0", "db"))); err != nil {
+		t.Fatal(err)
+	}
+	stop, err := k8s.InitTestNodeMetrics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	ctx := withTestUserPerms(t, "limited", nil, []string{"mine"})
+	for _, ns := range []string{"mine", "other"} {
+		result, _, err := handleTopResources(ctx, nil, topResourcesInput{Namespace: ns, Kind: "workloads"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp topResourcesAnswer
+		if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.MetricsAvailable || len(resp.Workloads) != 0 || resp.Reason == "" {
+			t.Fatalf("%s: %+v", ns, resp)
+		}
+		if ns == "mine" && (resp.SkippedNoMetrics != 1 || resp.NarrowHint == "") || ns == "other" && (resp.SkippedNoMetrics != 0 || resp.NarrowHint != "") {
+			t.Fatalf("%s: %+v", ns, resp)
+		}
+	}
+}

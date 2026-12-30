@@ -45,6 +45,7 @@ func TestTopWorkloadsSampleCoverage(t *testing.T) {
 	if err := InitTestResourceCache(fake.NewClientset(
 		topTestPod("api-0", api, corev1.PodRunning), topTestPod("api-1", api, corev1.PodPending), terminating,
 		topTestPod("api-old", api, corev1.PodFailed), topTestPod("agent", daemon, corev1.PodRunning),
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "run", UID: batch.UID}},
 		topTestPod("run-0", batch, corev1.PodPending), topTestPod("run-1", batch, corev1.PodPending),
 		topTestPod("past", topTestOwner("batch/v1", "Job", "past"), corev1.PodSucceeded),
 		hidden, standalone,
@@ -82,6 +83,7 @@ func TestTopWorkloadsControllerIdentity(t *testing.T) {
 	if err := InitTestResourceCache(fake.NewClientset(
 		&appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: rs.Name, UID: rs.UID, OwnerReferences: []metav1.OwnerReference{topTestOwner("argoproj.io/v1alpha1", "Rollout", "web")}}},
 		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: job.Name, UID: job.UID, OwnerReferences: []metav1.OwnerReference{topTestOwner("batch/v1", "CronJob", "nightly")}}},
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "manual", UID: "manual"}},
 		topTestPod("web", rs, corev1.PodRunning),
 		topTestPod("run", job, corev1.PodRunning),
 		topTestPod("other", topTestOwner("batch.volcano.sh/v1alpha1", "Job", "run"), corev1.PodRunning),
@@ -104,7 +106,7 @@ func TestTopWorkloadsControllerIdentity(t *testing.T) {
 		}
 	}
 	rs.UID = "previous"
-	if owner, ok := metricsWorkloadOwner(cache, topTestPod("old", rs, corev1.PodRunning)); !ok || owner.Kind != "ReplicaSet" || owner.Name != "web-abc" {
+	if owner, resolved := metricsWorkloadOwner(cache, topTestPod("old", rs, corev1.PodRunning)); resolved || owner.Kind != "ReplicaSet" || owner.Name != "web-abc" {
 		t.Fatalf("recreated intermediary = %+v", owner)
 	}
 }
@@ -115,6 +117,11 @@ func TestTopWorkloadsInventoryAndMetricsGaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache := GetResourceCache()
+	split := TopMetricsResponse{Namespace: "shop"}
+	buildTopWorkloadItems(map[string]TopPodMetrics{"shop/new": {}}, cache, &split)
+	if len(split.Workloads) != 1 || split.Workloads[0].Kind != "ReplicaSet" || split.WorkloadCoverage == "" {
+		t.Fatalf("missing intermediary = %+v", split)
+	}
 	for _, ns := range []string{"shop", "other"} {
 		resp := TopMetricsResponse{Namespace: ns}
 		buildTopWorkloadItems(nil, cache, &resp)
