@@ -45,6 +45,18 @@
     0 0 28px 5px color-mix(in srgb, var(--brand-400) 70%, transparent);
 }
 
+/* Component seed anchor when drilling into K8s objects from Architecture:
+   calm accent ring + faint tint so the eye locks onto the expanded workload(s)
+   immediately without dimming neighbors or competing with active selection. */
+.topology-node-anchor {
+  outline: 2px solid color-mix(in srgb, var(--brand-500) 72%, transparent);
+  outline-offset: 2px;
+  background-color: color-mix(in srgb, var(--brand-500) 6%, var(--bg-raised));
+  box-shadow:
+    var(--topology-node-shadow),
+    0 0 0 4px color-mix(in srgb, var(--brand-500) 14%, transparent);
+}
+
 /* Status bar via pseudo-element (saves one DOM element per node) */
 .topology-node-status-bar::before {
   content: '';

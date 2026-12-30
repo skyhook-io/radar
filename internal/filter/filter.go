@@ -38,19 +38,28 @@ import (
 	"time"
 
 	"github.com/google/cel-go/cel"
+	celast "github.com/google/cel-go/common/ast"
+	"github.com/google/cel-go/common/operators"
 	"github.com/google/cel-go/common/types"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
 // Filter is a compiled boolean predicate.
 type Filter struct {
-	expr    string
-	program cel.Program
+	expr           string
+	program        cel.Program
+	referencesType bool
 }
 
 // Source returns the original expression string. Useful for error
 // messages and cache keys.
 func (f *Filter) Source() string { return f.expr }
+
+// ReferencesType reports whether the compiled CEL expression reads the
+// top-level apiVersion or kind bindings (or object.apiVersion / object.kind).
+// Used by search coverage hints to clarify that CEL filters do not widen
+// which kinds Radar collects.
+func (f *Filter) ReferencesType() bool { return f != nil && f.referencesType }
 
 // Match evaluates the filter against the activation map. The map is
 // a flat top-level binding (e.g. {"kind": "Pod", "metadata": {...}}).
@@ -167,7 +176,132 @@ func compileWith(env *cel.Env, expr string) (*Filter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("program: %w", err)
 	}
-	return &Filter{expr: expr, program: prg}, nil
+	return &Filter{expr: expr, program: prg, referencesType: astReferencesType(ast)}, nil
+}
+
+// astReferencesType inspects the checked CEL AST for reads of the top-level
+// apiVersion or kind bindings, or direct field/index access to those fields on
+// the top-level object binding (object.apiVersion, object["kind"]). Macro
+// comprehension variables shadowing those names are ignored, while explicitly
+// root-qualified globals (.kind, .apiVersion, .object.kind) are recognized.
+func astReferencesType(a *cel.Ast) bool {
+	if a == nil {
+		return false
+	}
+	native := a.NativeRep()
+	if native == nil {
+		return false
+	}
+	refs := native.ReferenceMap()
+	shadowed := make(map[string]int)
+
+	isRootGlobal := func(e celast.Expr, target string) bool {
+		if e == nil || e.Kind() != celast.IdentKind {
+			return false
+		}
+		ident := e.AsIdent()
+		if ident == "."+target {
+			return true
+		}
+		if ident != target || shadowed[target] > 0 {
+			return false
+		}
+		ref := refs[e.ID()]
+		return ref != nil && len(ref.OverloadIDs) == 0 && ref.Name == target
+	}
+
+	var walk func(e celast.Expr) bool
+	walk = func(e celast.Expr) bool {
+		if e == nil {
+			return false
+		}
+		switch e.Kind() {
+		case celast.IdentKind:
+			return isRootGlobal(e, "apiVersion") || isRootGlobal(e, "kind")
+		case celast.SelectKind:
+			sel := e.AsSelect()
+			if (sel.FieldName() == "apiVersion" || sel.FieldName() == "kind") && isRootGlobal(sel.Operand(), "object") {
+				return true
+			}
+			return walk(sel.Operand())
+		case celast.CallKind:
+			call := e.AsCall()
+			if call.FunctionName() == operators.Index && len(call.Args()) == 2 && isRootGlobal(call.Args()[0], "object") {
+				key := call.Args()[1]
+				if key.Kind() == celast.LiteralKind {
+					if s, ok := key.AsLiteral().Value().(string); ok && (s == "apiVersion" || s == "kind") {
+						return true
+					}
+				}
+			}
+			if call.IsMemberFunction() && walk(call.Target()) {
+				return true
+			}
+			for _, arg := range call.Args() {
+				if walk(arg) {
+					return true
+				}
+			}
+			return false
+		case celast.ComprehensionKind:
+			comp := e.AsComprehension()
+			if walk(comp.IterRange()) || walk(comp.AccuInit()) {
+				return true
+			}
+			accu := comp.AccuVar()
+			if accu != "" {
+				shadowed[accu]++
+				defer func() { shadowed[accu]-- }()
+			}
+			if walk(comp.LoopCondition()) || walk(comp.Result()) {
+				return true
+			}
+			iterVar := comp.IterVar()
+			if iterVar != "" {
+				shadowed[iterVar]++
+			}
+			var iterVar2 string
+			if comp.HasIterVar2() {
+				iterVar2 = comp.IterVar2()
+				if iterVar2 != "" {
+					shadowed[iterVar2]++
+				}
+			}
+			hit := walk(comp.LoopStep())
+			if iterVar2 != "" {
+				shadowed[iterVar2]--
+			}
+			if iterVar != "" {
+				shadowed[iterVar]--
+			}
+			return hit
+		case celast.ListKind:
+			for _, elem := range e.AsList().Elements() {
+				if walk(elem) {
+					return true
+				}
+			}
+			return false
+		case celast.MapKind:
+			for _, entry := range e.AsMap().Entries() {
+				me := entry.AsMapEntry()
+				if walk(me.Key()) || walk(me.Value()) {
+					return true
+				}
+			}
+			return false
+		case celast.StructKind:
+			for _, field := range e.AsStruct().Fields() {
+				if walk(field.AsStructField().Value()) {
+					return true
+				}
+			}
+			return false
+		}
+		return false
+	}
+
+	return walk(native.Expr())
 }
 
 // ---------------------------------------------------------------------------

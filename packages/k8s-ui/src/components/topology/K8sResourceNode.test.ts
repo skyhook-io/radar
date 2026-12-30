@@ -16,6 +16,11 @@ describe('baseSubtitle', () => {
     expect(baseSubtitle('PodGroup', { podCount: 6, healthy: 5, unhealthy: 1, pods: pods(2) })).toBe('6 pods • 1 unhealthy • 2 terminating')
   })
 
+  it('lists the running and failed runs a run group box stands for', () => {
+    expect(baseSubtitle('RunGroup', { hiddenRuns: 796, activeRuns: 3, failedRuns: 80, succeededRuns: 713 })).toBe('3 running • 80 failed')
+    expect(baseSubtitle('RunGroup', { hiddenRuns: 20, succeededRuns: 20 })).toBe('')
+  })
+
   it('names a Pod being deleted Terminating, not its Running phase', () => {
     expect(baseSubtitle('Pod', { phase: 'Running', terminating: 1 })).toBe('Terminating')
     expect(baseSubtitle('Pod', { phase: 'Running', terminating: 0 })).toBe('Running')

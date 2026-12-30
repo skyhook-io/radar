@@ -38,6 +38,7 @@ export function MetricsBackendSwitch({
   const [data, setData] = useState<OpenObserveState | null>(null)
   const [loadError, setLoadError] = useState('')
   const [retry, setRetry] = useState(0)
+  const [reading, setReading] = useState(false)
   const [picked, setChoice] = useState<Backend | null>(null)
   const [promDirty, setPromDirty] = useState(false)
   const [promBusy, setPromBusy] = useState(false)
@@ -50,6 +51,7 @@ export function MetricsBackendSwitch({
 
   useEffect(() => {
     const controller = new AbortController()
+    setReading(true)
     getOpenObserveState(controller.signal)
       .then((next) => {
         if (controller.signal.aborted) return
@@ -61,6 +63,7 @@ export function MetricsBackendSwitch({
         if (controller.signal.aborted) return
         setLoadError(error instanceof Error ? error.message : String(error))
       })
+      .finally(() => { if (!controller.signal.aborted) setReading(false) })
     return () => controller.abort()
   }, [retry])
 
@@ -145,6 +148,9 @@ export function MetricsBackendSwitch({
             state={data}
             locked={locked}
             status={active === 'openobserve' ? status : undefined}
+            checking={reading}
+            checkError={loadError}
+            onCheckAgain={() => setRetry((n) => n + 1)}
             onStateChange={(next) => {
               setData(next)
               if (!next.connection) setChoice('prometheus')

@@ -1,7 +1,7 @@
 // ArgoCD CRD utility functions — extracted from resource-utils.ts
 
-import type { StatusBadge } from './resource-utils'
-import { healthColors } from './resource-utils'
+import type { StatusBadge } from './resource-primitives'
+import { healthColors } from './resource-primitives'
 import { argoApplicationSetConditionsToGitOpsStatus } from '../../types/gitops'
 
 // ============================================================================

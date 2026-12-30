@@ -22,6 +22,15 @@ describe('resource-list responses, read by shape', () => {
   it('reads the coverage envelope without a table, retaining partial metadata with zero rows', () => {
     expect(normalizeResourceList({ items: [], coverage: partial, kind: 'pods', columns: null, cells: null })).toEqual({ items: [], coverage: partial, printerTable: null })
   })
+  it('keeps classifier totals with the UID of the returned object, without printer columns', () => {
+    const sveltosClassifications = { a: { matched: 14, problems: 2, incomplete: true } }
+    const result = normalizeResourceList({
+      items: [{ metadata: { uid: 'a' } }], coverage: complete, kind: 'classifiers',
+      group: 'lib.projectsveltos.io', columns: null, cells: null, sveltosClassifications,
+    })
+    expect(result.sveltosClassifications?.[result.items[0].metadata.uid]).toEqual(sveltosClassifications.a)
+    expect(result.printerTable).toBeNull()
+  })
   it('reads the coverage envelope with a table, keeping rows and cells from the same response', () => {
     const body = { items: [{ metadata: { uid: 'one' } }], kind: 'widgets', group: 'example.io', columns, cells: { one: ['Ready'] }, coverage: complete }
     const result = normalizeResourceList(body)

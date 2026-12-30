@@ -18,6 +18,7 @@ func TestPodGoldenVectors(t *testing.T) {
 	now := time.Date(2026, 6, 25, 12, 0, 0, 0, time.UTC)
 	old := metav1.NewTime(now.Add(-10 * time.Minute))
 	recent := metav1.NewTime(now.Add(-1 * time.Minute))
+	started, notStarted := true, false
 
 	cases := []struct {
 		name       string
@@ -207,6 +208,47 @@ func TestPodGoldenVectors(t *testing.T) {
 				},
 			},
 			wantLevel: LevelHealthy,
+		},
+		{
+			name: "readiness probe not run yet while the startup probe has not passed is healthy",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{CreationTimestamp: old},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{
+					Name: "app", StartupProbe: &corev1.Probe{}, ReadinessProbe: &corev1.Probe{},
+				}}},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodRunning,
+					Conditions: []corev1.PodCondition{{
+						Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: old,
+					}},
+					ContainerStatuses: []corev1.ContainerStatus{{
+						Name: "app", Ready: false, Started: &notStarted,
+						State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: old}},
+					}},
+				},
+			},
+			wantLevel: LevelHealthy,
+		},
+		{
+			name: "readiness probe failing after the startup probe passed is degraded",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{CreationTimestamp: old},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{
+					Name: "app", StartupProbe: &corev1.Probe{}, ReadinessProbe: &corev1.Probe{},
+				}}},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodRunning,
+					Conditions: []corev1.PodCondition{{
+						Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: old,
+					}},
+					ContainerStatuses: []corev1.ContainerStatus{{
+						Name: "app", Ready: false, Started: &started,
+						State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: old}},
+					}},
+				},
+			},
+			wantLevel:  LevelDegraded,
+			wantReason: "ReadinessProbeFailed",
 		},
 		{
 			name: "recovered: high restart count but now ready and stable is healthy",

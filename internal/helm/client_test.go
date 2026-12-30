@@ -1966,3 +1966,96 @@ func toHelmRelease(rel *release.Release, storageNamespace string, access StatusA
 	addReleasesHealth(k8s.Current(), rows, []*release.Release{rel}, access)
 	return rows[0]
 }
+
+func TestReleaseDetailSuggestedRollback(t *testing.T) {
+	now := time.Now()
+	revision := func(n int, status release.Status, description string) *release.Release {
+		r := helmTestRelease("api", "default", n, status, description)
+		r.Info.FirstDeployed = helmtime.Unix(1, 0)
+		return r
+	}
+	deployed := revision(7, release.StatusDeployed, "Upgrade complete")
+	older := revision(6, release.StatusSuperseded, "Install complete")
+	failed := revision(8, release.StatusFailed, "Upgrade failed: timeout")
+	retry := revision(9, release.StatusFailed, "Upgrade failed: timeout")
+	fresh := revision(8, release.StatusPendingUpgrade, "Preparing upgrade")
+	fresh.Info.LastDeployed = helmtime.Time{Time: now.Add(-time.Minute)}
+	stuck := revision(8, release.StatusPendingUpgrade, "Preparing upgrade")
+	stuck.Info.LastDeployed = helmtime.Time{Time: now.Add(-10 * time.Minute)}
+	priorInstall := revision(6, release.StatusSuperseded, "superseded by new release")
+	priorInstall.Info.FirstDeployed = helmtime.Unix(0, 0)
+	for _, tc := range []struct {
+		name    string
+		history []*release.Release
+		want    int
+	}{
+		{"still deployed", []*release.Release{deployed, failed}, 7},
+		{"consecutive failures", []*release.Release{older, deployed, failed, retry}, 7},
+		{"stuck upgrade", []*release.Release{older, stuck}, 6},
+		{"recent upgrade", []*release.Release{deployed, fresh}, 0},
+		{"trimmed", []*release.Release{failed, retry}, 0},
+		{"previous installation", []*release.Release{priorInstall, revision(7, release.StatusFailed, "Install failed"), failed}, 0},
+		{"first install", []*release.Release{revision(1, release.StatusFailed, "Install failed")}, 0},
+		{"failed rollback", []*release.Release{deployed, revision(8, release.StatusFailed, "Rollback failed: timeout")}, 0},
+		{"stuck rollback", []*release.Release{deployed, revision(8, release.StatusPendingRollback, "Rollback to 7")}, 0},
+		{"later success", []*release.Release{older, failed, revision(9, release.StatusDeployed, "Upgrade complete")}, 0},
+		{"already restored", []*release.Release{older, failed, revision(9, release.StatusDeployed, "Rollback to 6")}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := memoryActionConfig(t)
+			for _, r := range tc.history {
+				if err := cfg.Releases.Create(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			detail, err := NewUninstallMemo().getReleaseWith(t.Context(), k8s.Current(), cfg, "default", "api", scannedObjects{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var response struct {
+				Target *int `json:"suggestedRollbackRevision"`
+			}
+			if err := json.Unmarshal([]byte(mustJSON(t, detail)), &response); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == 0 {
+				if response.Target != nil {
+					t.Fatalf("unexpected rollback target %d", *response.Target)
+				}
+			} else if response.Target == nil || *response.Target != tc.want {
+				t.Fatalf("want rollback to %d, got %s", tc.want, mustJSON(t, detail))
+			}
+		})
+	}
+}
+
+func TestSuggestedRollbackRequiresCurrentNativeFailure(t *testing.T) {
+	good := helmTestRelease("api", "default", 1, release.StatusDeployed, "Install complete")
+	failed := helmTestRelease("api", "default", 2, release.StatusFailed, "Upgrade failed: timeout")
+	history := []*release.Release{good, failed}
+	detail := &HelmReleaseDetail{
+		Revision: 2, Status: "failed",
+		LastOperation: &HelmOperation{Kind: helmhistory.KindUpgradeFailed, Status: helmhistory.StatusFailed, Revision: 2},
+		History:       []HelmRevision{{Revision: 2, Status: "failed"}, {Revision: 1, Status: "deployed"}},
+	}
+	detail.OperationInsight = buildOperationInsight(detail)
+	if got := suggestedRollbackRevision(detail, failed, history); got != 1 {
+		t.Fatalf("current failure target = %d, want 1", got)
+	}
+	managed := *detail
+	managed.ManagedByFlux = true
+	managed.OperationInsight = buildOperationInsight(&managed)
+	if got := suggestedRollbackRevision(&managed, failed, history); got != 0 {
+		t.Fatalf("Flux ownership should suppress rollback, got %d", got)
+	}
+	managed.ManagedByFlux = false
+	managed.Controller = &ReleaseController{Tool: "k3s"}
+	managed.OperationInsight = buildOperationInsight(&managed)
+	if got := suggestedRollbackRevision(&managed, failed, history); got != 0 {
+		t.Fatalf("k3s ownership should suppress rollback, got %d", got)
+	}
+	detail.History = append([]HelmRevision{{Revision: 3, Status: "deployed"}}, detail.History...)
+	if got := suggestedRollbackRevision(detail, failed, history); got != 0 {
+		t.Fatalf("newer history revision should suppress rollback, got %d", got)
+	}
+}

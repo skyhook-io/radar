@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,10 +30,12 @@ import (
 	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/trace"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/karpenter"
+	radarlogs "github.com/skyhook-io/radar/pkg/logs"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/probe"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
@@ -44,10 +47,10 @@ import (
 // endpoints. Workloads resolve to a pod set for log fan-out; GitOps reconcilers
 // take a no-pods status path.
 type diagnoseCommonInput struct {
-	Kind      string `json:"kind" jsonschema:"pod/deployment/statefulset/daemonset/Argo Rollout: logs, events and startup blockers; Job/JobSet/RayJob/Kueue Workload: cached context, related Issues and resource events only; OpenTelemetryCollector/Canary: reconciliation and owned workloads (Canary also shows target); application/kustomization/Flux HelmRelease: sync/health and failure cause; KafkaConnector/KafkaConnect: cached operator evidence; service/ingress/httproute/grpcroute/gateway: network path"`
+	Kind      string `json:"kind" jsonschema:"pod/deployment/statefulset/daemonset/Argo Rollout: logs, events and startup blockers; Job/JobSet/RayJob/Kueue Workload: cached context, related Issues and resource events only; OpenTelemetryCollector/Canary: reconciliation and owned workloads (Canary also shows target); application/kustomization/Flux HelmRelease: sync/health and failure cause; KafkaConnector/KafkaConnect: cached operator evidence; service/ingress/httproute/grpcroute/gateway: network path; Sveltos delivery: Profile/ClusterProfile/ClusterSummary/SveltosCluster or CAPI Cluster"`
 	Group     string `json:"group,omitempty" jsonschema:"target API group; set for CRDs or kind collisions (argoproj.io for Rollout); built-ins are inferred"`
 	Probe     bool   `json:"probe,omitempty" jsonschema:"active reachability test for network entry kinds: when true, augment the static trace with DNS/TCP/TLS/HTTP probes as applicable. Explicitly non-HTTP Service ports stop at TCP; Radar does not send them an unrelated HTTP request. Uses direct TCP when Radar is in-cluster, K8s API server proxy from a laptop - the same call works either way. Probes can escalate the static verdict when failures are unanimous on a hop, but never soften broken or unknown. Probe failures attributable to the vantage (e.g. NetworkPolicy blocking Radar's path) can produce false-positive escalations; the per-hop chip carries the granular signal. Costs 0-3s wall time. No effect for non-network kinds."`
-	Namespace string `json:"namespace" jsonschema:"resource namespace"`
+	Namespace string `json:"namespace" jsonschema:"resource namespace (empty for cluster-scoped kinds)"`
 	Name      string `json:"name" jsonschema:"resource name"`
 	Container string `json:"container,omitempty" jsonschema:"for targets that collect logs only: container name; defaults to all containers; diagnose a child to choose its own container"`
 	TailLines int    `json:"tail_lines,omitempty" jsonschema:"for targets that collect logs only: lines per Pod/container per stream; default 100, max 1000"`
@@ -126,7 +129,13 @@ type diagnoseResponse struct {
 	// symptoms or has non-default DNS settings. It includes cluster DNS facts
 	// without adding one kube-system issue to every namespaced issue list.
 	DNSContext *diagnoseDNSContext `json:"dnsContext,omitempty"`
-	Pods       int                 `json:"pods"`
+	// ActiveChaos is attached when active, caller-readable Chaos Mesh
+	// experiments target this workload or its pods.
+	ActiveChaos *issuesapi.ClusterChaosContext `json:"activeChaos,omitempty"`
+	// Limitations records non-identifying scope limits that apply to this bundle
+	// (e.g., cross-namespace chaos checks skipped for namespace-scoped callers).
+	Limitations []string `json:"limitations,omitempty"`
+	Pods        int      `json:"pods"`
 	// PodNames lists the pods the diagnosed workload controls now, by
 	// ownership, sorted and cut to the first diagnoseMetricsMaxPods with
 	// PodNamesTruncated set when more exist. They are the exact set an agent
@@ -316,6 +325,11 @@ func podTotalRestarts(p *corev1.Pod) int32 {
 }
 
 func handleDiagnose(ctx context.Context, _ *mcp.CallToolRequest, input diagnoseInput) (*mcp.CallToolResult, any, error) {
+	if call, ok, err := sveltosDiagnosis(ctx, input); err != nil {
+		return nil, nil, err
+	} else if ok {
+		return readMCPResource(ctx, call, resourcecontext.TierDiagnostic)
+	}
 	if input.Namespace == "" {
 		return nil, nil, fmt.Errorf("namespace is required")
 	}
@@ -375,7 +389,7 @@ func handleDiagnose(ctx context.Context, _ *mcp.CallToolRequest, input diagnoseI
 func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *ownership.Observation) (*diagnoseResponse, error) {
 	kindNorm := normalizeDiagnoseKind(input.Kind)
 	if kindNorm == "" {
-		return nil, fmt.Errorf("invalid kind %q: must be pod, deployment, statefulset, daemonset, Argo Rollout, Job, JobSet, RayJob, Kueue Workload, OpenTelemetryCollector, Canary, application, kustomization, Flux HelmRelease, Strimzi KafkaConnector or KafkaConnect, or a network entry kind (service, ingress, httproute, grpcroute, gateway)", input.Kind)
+		return nil, fmt.Errorf("invalid kind %q: must be pod, deployment, statefulset, daemonset, Argo Rollout, Job, JobSet, RayJob, Kueue Workload, OpenTelemetryCollector, Canary, application, kustomization, Flux HelmRelease, Strimzi KafkaConnector or KafkaConnect, Sveltos Profile, ClusterProfile, ClusterSummary or managed cluster, or a network entry kind (service, ingress, httproute, grpcroute, gateway)", input.Kind)
 	}
 	expectedGroup := workloadDiagnoseGroup(kindNorm)
 	if input.Group != "" && !strings.EqualFold(input.Group, expectedGroup) {
@@ -612,6 +626,10 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		}
 	}
 	resp.DNSContext = dnsContextForDiagnose(ctx, cache, obj, pods, resp.LogsCurrent, resp.LogsPrevious, resp.Events)
+	resp.ActiveChaos = chaosContextForDiagnose(ctx, conn, obj, input.Namespace, pods)
+	if lim := chaosScopeLimitation(ctx, conn); lim != "" {
+		resp.Limitations = append(resp.Limitations, lim)
+	}
 	resp.Warnings = resourceContextWarnings(obj, resCtx, "")
 	if podsNotListable {
 		// Say it plainly: everything pod-derived is empty because the pods
@@ -790,6 +808,127 @@ func dnsContextForDiagnose(ctx context.Context, cache *k8s.ResourceCache, obj an
 	return out
 }
 
+func chaosContextForDiagnose(ctx context.Context, conn *k8s.Connection, obj any, namespace string, pods []*corev1.Pod) *issuesapi.ClusterChaosContext {
+	if conn == nil || !issues.HasChaosMeshCRDs(conn.Discovery()) {
+		return nil
+	}
+	p := issues.NewCacheProviderFor(conn)
+	if p == nil {
+		return nil
+	}
+	tmplLabels, tmplAnnotations, hasTemplate := workloadTemplateMetaForChaos(obj)
+	return p.ActiveChaosForWorkload(namespace, pods, tmplLabels, tmplAnnotations, hasTemplate, func(group, resource, ns string) bool {
+		return checkNamespaceAccess(ctx, ns) && canReadInNamespace(ctx, group, resource, ns, "list")
+	}, issueClusterScopedAccess(ctx))
+}
+
+func chaosContextForNetworkTrace(ctx context.Context, conn *k8s.Connection, tr *trace.Trace) *issuesapi.ClusterChaosContext {
+	if conn == nil || tr == nil || !issues.HasChaosMeshCRDs(conn.Discovery()) {
+		return nil
+	}
+	p := issues.NewCacheProviderFor(conn)
+	if p == nil {
+		return nil
+	}
+	baseRelated := issueRelatedResourceAccess(ctx)
+	canReadRelated := func(ref issues.Ref) bool {
+		if !baseRelated(ref) {
+			return false
+		}
+		if ref.Group == "" && ref.Kind == "Service" && ref.Namespace != "" {
+			return canReadInNamespace(ctx, "", "services", ref.Namespace, "get")
+		}
+		return true
+	}
+	canReadChaos := func(group, resource, ns string) bool {
+		return checkNamespaceAccess(ctx, ns) && canReadInNamespace(ctx, group, resource, ns, "list")
+	}
+	canReadCluster := issueClusterScopedAccess(ctx)
+
+	seenSvc := map[string]bool{}
+	var targets []issues.Ref
+	addService := func(ns, name string) {
+		if ns == "" || name == "" {
+			return
+		}
+		key := ns + "/" + name
+		if seenSvc[key] || !checkNamespaceAccess(ctx, ns) {
+			return
+		}
+		seenSvc[key] = true
+		targets = append(targets, issues.Ref{Kind: "Service", Namespace: ns, Name: name})
+	}
+
+	if strings.EqualFold(tr.Subject.Kind, "Service") {
+		addService(tr.Subject.Namespace, tr.Subject.Name)
+	}
+	for _, hop := range tr.Downstream {
+		if trace.IsDrainedBackendHop(hop) {
+			continue
+		}
+		if strings.EqualFold(hop.Resource.Kind, "Service") {
+			addService(hop.Resource.Namespace, hop.Resource.Name)
+		}
+	}
+	return p.ChaosContextForResources(
+		targets,
+		"Active Chaos Mesh experiments target backing pods behind this network path. Verify whether fault injection explains latency, drops, or HTTP errors before remediating the service or route.",
+		canReadRelated,
+		canReadChaos,
+		canReadCluster,
+	)
+}
+
+// chaosScopeLimitation reports a single non-identifying scope note when Chaos
+// Mesh CRDs are installed and an authenticated caller cannot check chaos
+// experiments across all namespaces (zero existence disclosure).
+func chaosScopeLimitation(ctx context.Context, conn *k8s.Connection) string {
+	if conn == nil || pkgauth.UserFromContext(ctx) == nil {
+		return ""
+	}
+	installed := issues.InstalledChaosMeshResources(conn.Discovery())
+	if len(installed) == 0 {
+		return ""
+	}
+	if filterNamespacesForUser(ctx, nil) != nil {
+		return "Chaos Mesh experiments outside your readable scope could not be checked without cluster-wide chaos-mesh.org read access"
+	}
+	for _, res := range installed {
+		if !canReadInNamespace(ctx, "chaos-mesh.org", res, "", "list") {
+			return "Chaos Mesh experiments outside your readable scope could not be checked without cluster-wide chaos-mesh.org read access"
+		}
+	}
+	return ""
+}
+
+func workloadTemplateMetaForChaos(obj any) (map[string]string, map[string]string, bool) {
+	switch o := obj.(type) {
+	case *corev1.Pod:
+		return o.Labels, o.Annotations, true
+	case *appsv1.Deployment:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *appsv1.StatefulSet:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *appsv1.DaemonSet:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *appsv1.ReplicaSet:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *batchv1.Job:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *batchv1.CronJob:
+		return o.Spec.JobTemplate.Spec.Template.Labels, o.Spec.JobTemplate.Spec.Template.Annotations, true
+	case *unstructured.Unstructured:
+		if _, found, _ := unstructured.NestedMap(o.Object, "spec", "template"); !found {
+			return nil, nil, false
+		}
+		lbls, _, _ := unstructured.NestedStringMap(o.Object, "spec", "template", "metadata", "labels")
+		anns, _, _ := unstructured.NestedStringMap(o.Object, "spec", "template", "metadata", "annotations")
+		return lbls, anns, true
+	default:
+		return nil, nil, false
+	}
+}
+
 // The failure signals say "failures", the word Radar's UI reads as a failed
 // lookup when it colours the DNS evidence.
 func diagnoseDNSSignals(obj any, pods []*corev1.Pod, current, previous []podLogEntry, events []aicontext.DeduplicatedEvent) []string {
@@ -863,8 +1002,14 @@ func dnsConfigSignalsForPodSpec(name string, spec corev1.PodSpec) []string {
 
 func logEntriesContainDNSSymptoms(entries []podLogEntry) bool {
 	for _, e := range entries {
+		if e.analyzed {
+			if e.hasDNSSymptom || textContainsDNSSymptom(e.Error) {
+				return true
+			}
+			continue
+		}
 		for _, line := range e.Logs.Lines {
-			if textContainsDNSSymptom(line) {
+			if radarlogs.LineHasDNSSymptom(line, !e.Logs.Fallback) {
 				return true
 			}
 		}
@@ -876,13 +1021,7 @@ func logEntriesContainDNSSymptoms(entries []podLogEntry) bool {
 }
 
 func textContainsDNSSymptom(text string) bool {
-	low := strings.ToLower(text)
-	return strings.Contains(low, "no such host") ||
-		strings.Contains(low, "nxdomain") ||
-		strings.Contains(low, "temporary failure in name resolution") ||
-		strings.Contains(low, "name or service not known") ||
-		strings.Contains(low, "server misbehaving") ||
-		strings.Contains(low, "lookup ") && strings.Contains(low, ".svc")
+	return radarlogs.TextHasDNSSymptom(text)
 }
 
 // startupBlockersAndProvisioning runs the pre-Running detectors over the
@@ -929,9 +1068,10 @@ func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCach
 			continue
 		}
 		if len(p.RequiredReads) > 0 {
-			switch issues.ViewEvidence(p.RequiredReads, p.Degraded, p.ExpectedWhenVerified, canReadEvidence, false) {
+			view, degraded := issues.ResolveEvidence(p.RequiredReads, p.Degraded, p.ExpectedWhenVerified, canReadEvidence, false)
+			switch view {
 			case issues.EvidenceDegraded:
-				p.Message, p.Cause, p.Action = p.Degraded.Message, p.Degraded.Cause, p.Degraded.Action
+				p.Message, p.Cause, p.Action = degraded.Message, degraded.Cause, degraded.Action
 				p.KarpenterPoolProvisioning = nil
 			case issues.EvidenceWithheld, issues.EvidenceExpected:
 				continue
@@ -1282,6 +1422,8 @@ type networkDiagnoseResponse struct {
 	// the per-probe detail and, when the probe couldn't run, the honest status +
 	// a copyable kubectl command to run by hand.
 	InClusterTests []reachability.InClusterTestResult `json:"inClusterTests,omitempty"`
+	ActiveChaos    *issuesapi.ClusterChaosContext     `json:"activeChaos,omitempty"`
+	Limitations    []string                           `json:"limitations,omitempty"`
 }
 
 type coverageSummary struct {
@@ -1442,6 +1584,10 @@ func handleNetworkTraceDiagnose(ctx context.Context, input diagnoseInput, kind s
 	}
 	resp := buildNetworkDiagnoseResponse(tr)
 	resp.InClusterTests = inClusterTests
+	resp.ActiveChaos = chaosContextForNetworkTrace(ctx, conn, tr)
+	if lim := chaosScopeLimitation(ctx, conn); lim != "" {
+		resp.Limitations = append(resp.Limitations, lim)
+	}
 	if applicationActionsAllowed(ctx) {
 		resp.ApplicationEvidenceActions = applicationActions(ctx, deps, collector.CandidatesFromTrace(deps, tr))
 	}

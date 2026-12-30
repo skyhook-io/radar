@@ -30,7 +30,8 @@ function currentJobSet(): any {
               parallelism: 2,
               completions: 2,
               completionMode: 'Indexed',
-              backoffLimit: 1,
+              backoffLimit: 2147483647,
+              backoffLimitPerIndex: 1,
             },
           },
         },
@@ -110,6 +111,7 @@ describe('JobSetRenderer', () => {
     expect(html).toContain('Any')
     expect(html).toContain('across workers')
     expect(html).toContain('Restart limit')
+    expect(html).toContain('>1 per index<')
     expect(html).toContain('RestartJobSet')
     expect(html).toContain('1. restart-workers')
     expect(html).toContain('RestartJob')

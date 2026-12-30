@@ -2464,4 +2464,55 @@ describe("the agent's contribution is one attributed row", () => {
     // Nothing at all to say and no role: render nothing.
     expect(renderToStaticMarkup(<AgentClaimNote claim="" />)).toBe("");
   });
+
+  it("places a citation of a Chaos Mesh experiment onto the chaos evidence card", () => {
+    const ref = evidenceRef("a", "b");
+    const projection = project(
+      tool(
+        "diagnose-chaos-cite",
+        "diagnose",
+        {
+          resource: deployment,
+          resourceContext: { tier: "basic" },
+          pods: 1,
+          events: [],
+          activeChaos: {
+            experiments: [
+              {
+                ref: {
+                  group: "chaos-mesh.org",
+                  kind: "NetworkChaos",
+                  namespace: "chaos-ops",
+                  name: "net-loss",
+                },
+                action: "loss (50%)",
+                state: "injecting",
+              },
+            ],
+          },
+        },
+        { evidenceRef: ref },
+      ),
+    );
+    const chaosGroup = projection.groups.find((g) => g.kind === "chaos");
+    expect(chaosGroup).toBeDefined();
+    const resolved = resolveInvestigationCase(
+      projection,
+      {
+        evidence: [
+          linked(ref, "cause", "NetworkChaos net-loss is injecting packet loss.", {
+            kind: "NetworkChaos",
+            group: "chaos-mesh.org",
+            namespace: "chaos-ops",
+            name: "net-loss",
+            observation: "chaos",
+          }),
+        ],
+      },
+      0,
+    );
+    expect(resolved.items).toHaveLength(1);
+    expect(resolved.items[0].placement).toBe("card");
+    expect(resolved.items[0].groupId).toBe(chaosGroup?.id);
+  });
 });

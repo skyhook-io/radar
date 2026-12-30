@@ -89,11 +89,11 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
       setFlipSide(align === 'start' ? trigger.left + menuWidth > window.innerWidth - 8 && trigger.right - menuWidth >= 8 : trigger.right - menuWidth < 8 && trigger.left + menuWidth <= window.innerWidth - 8)
     }
     measure()
-    if (!renderOpenItems || !menuRef.current || typeof ResizeObserver === 'undefined') return
+    if (!menuRef.current || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
     observer.observe(menuRef.current)
     return () => observer.disconnect()
-  }, [open, shouldRender, note, renderOpenItems, align, variant])
+  }, [open, shouldRender, note, align, variant])
 
   // Focus the first item once the menu is mounted, as a menu does, so the
   // keyboard is already in it. Unavailable items with a reason are focusable

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -330,7 +329,7 @@ func (c *Client) discover(ctx context.Context, gen uint64) (discoveredEndpoint, 
 			}
 			lastErr = unreachableBecause(pfErr, "No working Prometheus endpoint found.\nCandidate %s/%s: port-forward failed: %v", cand.Namespace, cand.Name, pfErr)
 			if strings.Contains(strings.ToLower(pfErr.Error()), "forbidden") {
-				denied = append(denied, deniedGrant(pfErr))
+				denied = append(denied, portforward.DeniedGrant(pfErr))
 			}
 			if !discoveryDiagnosticsSuppressed(ctx) {
 				errorlog.Record("prometheus", "error", "port-forward to %s/%s failed: %v", cand.Namespace, cand.Name, pfErr)
@@ -382,20 +381,6 @@ func (c *Client) discover(ctx context.Context, gen uint64) (discoveredEndpoint, 
 		return discoveredEndpoint{}, unreachableBecause(lastErr, "No working Prometheus endpoint found.\n%d candidates did not answer through a port-forward", len(candidates))
 	}
 	return discoveredEndpoint{}, lastErr
-}
-
-// A port-forward can be refused at any of its steps: reading the Service,
-// listing its Pods, or creating pods/portforward. The API server's Forbidden
-// message names the verb and resource that was refused.
-var forbiddenOperationRe = regexp.MustCompile(`cannot (\w+) resource "([^"]+)"`)
-
-// deniedGrant is the grant a Forbidden port-forward error names, or "" when
-// the message does not say.
-func deniedGrant(err error) string {
-	if m := forbiddenOperationRe.FindStringSubmatch(err.Error()); m != nil {
-		return m[1] + " " + m[2]
-	}
-	return ""
 }
 
 func deniedGrantsPhrase(grants []string) string {

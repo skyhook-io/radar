@@ -206,7 +206,7 @@ func handleGetSubjectPermissions(ctx context.Context, _ *mcp.CallToolRequest, in
 	roleBindingLister := cache.RoleBindings()
 	clusterRoleBindingLister := cache.ClusterRoleBindings()
 	if roleLister == nil || clusterRoleLister == nil || roleBindingLister == nil || clusterRoleBindingLister == nil {
-		return nil, nil, fmt.Errorf("RBAC cache not available (informers not synced or RBAC reads disabled for the Radar SA)")
+		return nil, nil, fmt.Errorf("RBAC cache not available (still loading or Radar lacks RBAC read permissions)")
 	}
 	roles, _ := roleLister.List(labels.Everything())
 	clusterRoles, _ := clusterRoleLister.List(labels.Everything())

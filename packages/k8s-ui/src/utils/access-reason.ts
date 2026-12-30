@@ -18,6 +18,8 @@ export function accessReasonCopy(reason: AccessReason | undefined, impersonation
       return "Couldn't check permissions"
     case 'impersonation_unavailable':
       return impersonation?.message || IMPERSONATION_UNAVAILABLE_COPY
+    case 'radar_namespace_protected':
+      return 'This action would change resources in Radar’s protected namespace.'
     case 'radar_disabled':
       return RADAR_DISABLED_COPY
     default:
@@ -27,7 +29,7 @@ export function accessReasonCopy(reason: AccessReason | undefined, impersonation
 
 /** True for reasons that come from how Radar runs, not from the user's own permissions. */
 export function isRadarAccessReason(reason: AccessReason | undefined): boolean {
-  return reason === 'radar_ceiling' || reason === 'identity_unsupported' || reason === 'impersonation_unavailable' || reason === 'radar_disabled'
+  return reason === 'radar_ceiling' || reason === 'identity_unsupported' || reason === 'impersonation_unavailable' || reason === 'radar_disabled' || reason === 'radar_namespace_protected'
 }
 
 /** The reason a capability ("exec", "workloadWrites.deployments") is off, if the server gave one. */

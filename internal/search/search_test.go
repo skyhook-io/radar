@@ -6,8 +6,10 @@ import (
 	"slices"
 	"sort"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -540,5 +542,172 @@ func TestSearch_IncludeNoneIdentityOnly(t *testing.T) {
 	}
 	if res.Hits[0].Name != "redis" {
 		t.Fatalf("identity missing: %+v", res.Hits[0])
+	}
+}
+
+func createdMeta(namespace, name string, day int) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Namespace: namespace, Name: name, CreationTimestamp: metav1.Date(2026, 1, day, 0, 0, 0, 0, time.UTC)}
+}
+
+func argoObject(group, kind, namespace, name string, day int) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": group + "/v1alpha1", "kind": kind}}
+	u.SetNamespace(namespace)
+	u.SetName(name)
+	u.SetCreationTimestamp(createdMeta(namespace, name, day).CreationTimestamp)
+	return u
+}
+
+func rankedHits(t *testing.T, p Provider, query string) []string {
+	t.Helper()
+	res, err := Search(context.Background(), p, Parse(query), Options{Include: IncludeNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]string, len(res.Hits))
+	for i, h := range res.Hits {
+		out[i] = h.Kind + " " + h.Namespace + "/" + h.Name
+	}
+	return out
+}
+
+func TestSearch_WorkflowRunsRankAfterTemplateNewestFirst(t *testing.T) {
+	workflows := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "workflows"}
+	templates := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "workflowtemplates"}
+	p := &fakeProvider{
+		kinds: map[schema.GroupVersionResource]string{workflows: "Workflow", templates: "WorkflowTemplate"},
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			workflows: {
+				argoObject("argoproj.io", "Workflow", "etl", "nightly-etl-00000", 1),
+				argoObject("argoproj.io", "Workflow", "etl", "nightly-etl-00002", 3),
+				argoObject("argoproj.io", "Workflow", "etl", "nightly-etl-00001", 2),
+			},
+			templates: {argoObject("argoproj.io", "WorkflowTemplate", "etl", "nightly-etl", 1)},
+		},
+	}
+	got := rankedHits(t, p, "nightly")
+	want := []string{
+		"WorkflowTemplate etl/nightly-etl",
+		"Workflow etl/nightly-etl-00002",
+		"Workflow etl/nightly-etl-00001",
+		"Workflow etl/nightly-etl-00000",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestSearch_JobsRankAfterCronJobNewestFirst(t *testing.T) {
+	p := &fakeProvider{
+		typed: map[string][]runtime.Object{
+			"jobs": {
+				&batchv1.Job{ObjectMeta: createdMeta("ops", "backup-100", 1)},
+				&batchv1.Job{ObjectMeta: createdMeta("ops", "backup-300", 3)},
+				&batchv1.Job{ObjectMeta: createdMeta("ops", "backup-200", 2)},
+			},
+			"cronjobs": {&batchv1.CronJob{ObjectMeta: createdMeta("ops", "backup", 1)}},
+		},
+	}
+	// "back" is a prefix of every name, so all four score the same.
+	got := rankedHits(t, p, "back")
+	want := []string{"CronJob ops/backup", "Job ops/backup-300", "Job ops/backup-200", "Job ops/backup-100"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestSearch_OnlyPodsOfRunsRankAfterRuns(t *testing.T) {
+	controller := true
+	ownedBy := func(apiVersion, kind, name string) []metav1.OwnerReference {
+		return []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: name, Controller: &controller}}
+	}
+	runPod := &corev1.Pod{ObjectMeta: createdMeta("ops", "backup-300-x7k2p", 3)}
+	runPod.OwnerReferences = ownedBy("batch/v1", "Job", "backup-300")
+	servicePod := &corev1.Pod{ObjectMeta: createdMeta("ops", "backup-api-5d9f-abcde", 1)}
+	servicePod.OwnerReferences = ownedBy("apps/v1", "ReplicaSet", "backup-api-5d9f")
+	p := &fakeProvider{
+		typed: map[string][]runtime.Object{
+			"pods":     {runPod, servicePod},
+			"jobs":     {&batchv1.Job{ObjectMeta: createdMeta("ops", "backup-300", 3)}},
+			"cronjobs": {&batchv1.CronJob{ObjectMeta: createdMeta("ops", "backup", 1)}},
+			"services": {&corev1.Service{ObjectMeta: createdMeta("ops", "backup-api", 1)}},
+		},
+	}
+	got := rankedHits(t, p, "back")
+	want := []string{
+		"CronJob ops/backup",
+		"Pod ops/backup-api-5d9f-abcde",
+		"Service ops/backup-api",
+		"Job ops/backup-300",
+		"Pod ops/backup-300-x7k2p",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestSearch_TemplateSurvivesTheLimitAheadOfItsRuns(t *testing.T) {
+	workflows := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "workflows"}
+	templates := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "workflowtemplates"}
+	p := &fakeProvider{
+		kinds: map[schema.GroupVersionResource]string{workflows: "Workflow", templates: "WorkflowTemplate"},
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			workflows: {argoObject("argoproj.io", "Workflow", "etl", "nightly-etl-00000", 2)},
+			templates: {argoObject("argoproj.io", "WorkflowTemplate", "etl", "nightly-etl", 1)},
+		},
+	}
+	res, err := Search(context.Background(), p, Parse("nightly"), Options{Include: IncludeNone, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TotalMatched != 2 || len(res.Hits) != 1 || res.Hits[0].Kind != "WorkflowTemplate" {
+		t.Fatalf("got %d matched, hits %+v; want 2 matched and the WorkflowTemplate", res.TotalMatched, res.Hits)
+	}
+}
+
+func TestSearch_HigherScoringRunOutranksDefinition(t *testing.T) {
+	p := &fakeProvider{
+		typed: map[string][]runtime.Object{
+			"jobs":     {&batchv1.Job{ObjectMeta: createdMeta("ops", "backup", 1)}},
+			"cronjobs": {&batchv1.CronJob{ObjectMeta: createdMeta("ops", "backup-nightly", 1)}},
+		},
+	}
+	got := rankedHits(t, p, "backup")
+	want := []string{"Job ops/backup", "CronJob ops/backup-nightly"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestSearch_NonRunsKeepKindNamespaceNameOrder(t *testing.T) {
+	// A Workflow kind from another API group is not a run.
+	other := schema.GroupVersionResource{Group: "example.io", Version: "v1alpha1", Resource: "workflows"}
+	p := &fakeProvider{
+		typed: map[string][]runtime.Object{
+			"deployments": {
+				&appsv1.Deployment{ObjectMeta: createdMeta("b", "shop-a", 3)},
+				&appsv1.Deployment{ObjectMeta: createdMeta("a", "shop-b", 1)},
+				&appsv1.Deployment{ObjectMeta: createdMeta("a", "shop-a", 2)},
+			},
+			"services": {&corev1.Service{ObjectMeta: createdMeta("a", "shop-a", 4)}},
+		},
+		kinds: map[schema.GroupVersionResource]string{other: "Workflow"},
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			other: {
+				argoObject("example.io", "Workflow", "a", "shop-a", 1),
+				argoObject("example.io", "Workflow", "a", "shop-b", 5),
+			},
+		},
+	}
+	got := rankedHits(t, p, "shop")
+	want := []string{
+		"Deployment a/shop-a",
+		"Deployment a/shop-b",
+		"Deployment b/shop-a",
+		"Service a/shop-a",
+		"Workflow a/shop-a",
+		"Workflow a/shop-b",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

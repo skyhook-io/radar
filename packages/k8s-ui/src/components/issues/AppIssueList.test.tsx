@@ -28,8 +28,8 @@ async function mount() {
   cleanup.push(() => { act(() => root.unmount()); host.remove(); });
   const seen = vi.fn();
   const detail = vi.fn();
-  const render = async (linkedIssueId?: string, inventory = true, rows = issues) =>
-    act(async () => root.render(<IssuesView anyData issues={rows} linkedIssueId={linkedIssueId}
+  const render = async (linkedIssueId?: string, inventory = true, rows = issues, clusterLabel?: (issue: Issue) => string | undefined) =>
+    act(async () => root.render(<IssuesView anyData issues={rows} linkedIssueId={linkedIssueId} clusterLabel={clusterLabel}
       appForIssue={inventory ? owner : undefined} onVisibleIssuesChange={seen} onOpenIssueChange={detail} />));
   const displayed = () => [...host.querySelectorAll<HTMLElement>('[data-app-issue-row]')].map(el => el.dataset.appIssueRow);
   return { render, displayed, toggle: () => [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(' for checkout')), seen, detail, host };
@@ -149,4 +149,33 @@ it('opens a preview row independently and focuses the newly revealed issue on ex
   await act(async () => toggle()!.click());
   expect(document.activeElement).toBe(toggle());
   expect(summary.getAttribute('aria-expanded')).toBe('true');
+});
+
+it('folds overdue ExternalSecrets per cluster without app inventory and reveals a linked member', async () => {
+  const { render, displayed, host, detail } = await mount();
+  const late = Array.from({ length: 32 }, (_, n) => ({
+    ...issue('key-' + n, 'warning', '2026-09-01'), cluster_id: n < 30 ? 'east' : 'west',
+    namespace: n % 2 ? 'store' : 'ops', kind: 'ExternalSecret', group: 'external-secrets.io',
+    category: 'secret_refresh_overdue', source: 'condition', reason: 'ExternalSecretRefreshOverdue',
+  }));
+  const unrelated = issue('unrelated', 'warning', '2026-01-01');
+  const rows = [...late, unrelated];
+  const toggle = () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('30 ExternalSecret refreshes overdue · east'))!;
+  await render(undefined, false, late.slice(0, 2));
+  expect(host.textContent).not.toContain('east');
+  await render(undefined, false, rows, i => i.cluster_id);
+  expect(displayed()).toEqual([':unrelated']);
+  expect(host.textContent).toContain('2 ExternalSecret refreshes overdue · west');
+  expect(toggle().getAttribute('aria-expanded')).toBe('false');
+  await act(async () => toggle().click());
+  expect(displayed()).toHaveLength(31);
+  expect(displayed()[0]).toBe(':unrelated');
+  await act(async () => toggle().click());
+  expect(displayed()).toEqual([':unrelated']);
+  await render('key-25', true, rows);
+  expect(displayed()).toContain('east:key-25');
+  expect(detail.mock.lastCall?.[0]?.id).toBe('key-25');
+  await render(undefined, true, [late[0]]);
+  expect(displayed()).toEqual(['east:key-0']);
+  expect(host.textContent).toContain('ExternalSecret refresh overdue');
 });

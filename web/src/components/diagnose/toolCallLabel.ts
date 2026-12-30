@@ -21,7 +21,7 @@ export function describeToolCall(tool: string, args?: string): string {
         ? `Reading ${kind ?? "resource"} ${target}`
         : "Reading a resource";
     case "list_resources":
-      return scoped(`Listing ${a.kind ? pluralLabel(a.kind) : "resources"}`);
+      return `${scoped(`Listing ${a.kind ? pluralLabel(a.kind) : "resources"}`)}${a.labelSelector ? ` matching ${a.labelSelector}` : ""}`;
     case "get_events":
       return target ? `Reading events for ${target}` : scoped("Reading events");
     case "get_pod_logs":
@@ -85,6 +85,7 @@ export function describeToolCall(tool: string, args?: string): string {
     case "manage_rollout":
     case "manage_node":
     case "manage_gitops":
+    case "manage_sveltos":
     case "manage_cronjob":
       return target
         ? `Changing ${kind ?? "resource"} ${target}`
@@ -98,6 +99,7 @@ interface ToolArgs {
   kind?: string;
   namespace?: string;
   name?: string;
+  labelSelector?: string;
   container?: string;
   previous?: boolean;
   query?: string;
@@ -116,6 +118,7 @@ function parseArgs(args: string | undefined): ToolArgs {
       kind: str("kind"),
       namespace: str("namespace"),
       name: str("name"),
+      labelSelector: str("label_selector"),
       container: str("container"),
       previous: raw.previous === true,
       query: str("query"),

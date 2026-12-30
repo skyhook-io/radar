@@ -16,6 +16,7 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 		name            string
 		cordoned        bool
 		nvsentinel      bool
+		nvsentinelState string
 		staleLabel      bool
 		emptyQuarantine bool
 		dryRun          bool
@@ -27,6 +28,8 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 		{name: "cordoned by someone else", cordoned: true, drainAllowed: true},
 		{name: "cordoned by NVSentinel", cordoned: true, nvsentinel: true},
 		{name: "tainted, not cordoned, by an NVSentinel quarantine", nvsentinel: true, quarantineTaint: true, wantCordon: true},
+		{name: "cordoned by NVSentinel with drain-failed", cordoned: true, nvsentinel: true, nvsentinelState: "drain-failed", drainAllowed: true},
+		{name: "cordoned by NVSentinel with drain-stopped", cordoned: true, nvsentinel: true, nvsentinelState: "drain-stopped", drainAllowed: true},
 		{name: "cordoned by hand during an NVSentinel dry-run quarantine", cordoned: true, nvsentinel: true, dryRun: true, drainAllowed: true},
 		{name: "cordoned with only a leftover NVSentinel cordon label", cordoned: true, staleLabel: true, drainAllowed: true},
 		{name: "cordoned with an empty NVSentinel quarantine", cordoned: true, emptyQuarantine: true, drainAllowed: true},
@@ -36,6 +39,9 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 			var labels, annotations map[string]string
 			if state.nvsentinel {
 				annotations = map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}
+			}
+			if state.nvsentinelState != "" {
+				labels = map[string]string{"dgxc.nvidia.com/nvsentinel-state": state.nvsentinelState}
 			}
 			if state.dryRun {
 				annotations["quarantineHealthEventDryRun"] = "True"
@@ -120,5 +126,24 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 		if p.ReviewedActions != nil {
 			t.Errorf("%s carries actions %+v", p.Problem, p.ReviewedActions)
 		}
+	}
+}
+
+func TestHyperPodPendingReplacementProblems(t *testing.T) {
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-1", Labels: map[string]string{"sagemaker.amazonaws.com/node-health-status": "UnschedulablePendingReplacement"}},
+		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+	}
+	if problems := DetectNodeProblems([]*corev1.Node{node}); len(problems) != 0 {
+		t.Fatalf("a label dates no removal and is not a problem by itself: %+v", problems)
+	}
+	node.Status.Conditions[0].Status = corev1.ConditionUnknown
+	node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{Type: "AcceleratedHardwareReady", Status: corev1.ConditionFalse})
+	problems := DetectNodeProblems([]*corev1.Node{node})
+	if len(problems) != 2 || problems[0].Problem != "NotReady" || problems[0].Severity != "critical" {
+		t.Fatalf("problems %+v, want a critical NotReady and the fault", problems)
+	}
+	if actions := problems[1].ReviewedActions; len(actions) != 2 || actions[1].ActionID != resourceactions.ActionNodeDrain {
+		t.Fatalf("actions %+v, want cordon and drain", actions)
 	}
 }

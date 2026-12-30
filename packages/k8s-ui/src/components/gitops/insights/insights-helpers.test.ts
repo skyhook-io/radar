@@ -7,6 +7,7 @@ import {
   changeMatchesSearch,
   compactSource,
   entryTone,
+  formatActivityEventHeading,
   gitopsToSeverity,
   healthStatusRank,
   historyRollbackBlockedReason,
@@ -78,6 +79,19 @@ describe('confirmed missing resources', () => {
     expect(missingResourceMessage('Synced')).toContain('Refresh')
     expect(missingResourceMessage('Synced')).not.toContain('Review the desired changes and sync policy before deciding whether to sync.')
     expect(missingResourceMessage('OutOfSync')).toContain('Review the desired changes and sync policy before deciding whether to sync.')
+  })
+
+  it('explains wave-gated missing resources while preserving Synced and hazard precedence', () => {
+    const blockedBy = [{ group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'db' }]
+    expect(missingResourceMessage('OutOfSync', { blockedBy })).toBe(
+      'Not present in the cluster — did not run after Deployment/db failed.',
+    )
+    expect(missingResourceMessage('OutOfSync', { blockedBy, waveHeaderNamesBlocker: true })).toBe(
+      'Not present — blocked by failed step above.',
+    )
+    expect(missingResourceMessage('OutOfSync', { blockedBy, rolledBack: true })).toContain('after Deployment/db failed')
+    expect(missingResourceMessage('OutOfSync', { hazard: 'Resolve shared ownership.', blockedBy })).toContain('See the sync warning above')
+    expect(missingResourceMessage('Synced', { blockedBy })).toContain('Refresh')
   })
 })
 
@@ -152,6 +166,56 @@ describe('entryTone', () => {
     const tone = entryTone({})
     expect(tone.dot).toBe(SEVERITY_DOT.neutral)
     expect(tone.inferredFrom).toBe('no phase information')
+  })
+  it('gives warning dot to Argo Normal ResourceUpdated degradation transitions without miscoloring generic Normal prose', () => {
+    expect(entryTone({ kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: Healthy -> Degraded' }).dot).toBe(SEVERITY_DOT.warning)
+    expect(entryTone({ kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: -> Missing' }).dot).toBe(SEVERITY_DOT.warning)
+    expect(entryTone({ kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: Degraded -> Healthy' }).dot).toBe(SEVERITY_DOT.neutral)
+    expect(entryTone({ kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: error cleared' }).dot).toBe(SEVERITY_DOT.neutral)
+  })
+})
+
+describe('formatActivityEventHeading', () => {
+  it('promotes Argo ResourceUpdated status transitions into scannable headings', () => {
+    expect(formatActivityEventHeading({
+      kind: 'event',
+      reason: 'ResourceUpdated',
+      message: 'Updated health status: Healthy -> Degraded',
+    })).toEqual({
+      heading: 'Health: Healthy → Degraded',
+      humanReadable: true,
+      rawReason: 'ResourceUpdated',
+      detailMessage: undefined,
+    })
+    expect(formatActivityEventHeading({
+      kind: 'event',
+      reason: 'ResourceUpdated',
+      message: 'Updated sync status: -> OutOfSync',
+    })).toEqual({
+      heading: 'Sync: OutOfSync',
+      humanReadable: true,
+      rawReason: 'ResourceUpdated',
+      detailMessage: undefined,
+    })
+    expect(formatActivityEventHeading({
+      kind: 'event',
+      reason: 'ResourceUpdated',
+      message: 'Updated health status: Healthy -> Degraded, pod crashed',
+    })).toEqual({
+      heading: 'Health: Healthy → Degraded',
+      humanReadable: true,
+      rawReason: 'ResourceUpdated',
+      detailMessage: 'pod crashed',
+    })
+    expect(formatActivityEventHeading({
+      kind: 'event',
+      reason: 'SyncError',
+      message: 'repo unreachable',
+    })).toEqual({
+      heading: 'SyncError',
+      humanReadable: false,
+      detailMessage: 'repo unreachable',
+    })
   })
 })
 

@@ -115,4 +115,84 @@ describe("storyExcerpt", () => {
       ),
     ).toMatchObject({ kind: "rows", entries: [{ matches: 1 }] });
   });
+
+  it("extracts clickable Chaos Mesh experiments for chaos observations", () => {
+    const chaos = observation({
+      type: "chaos",
+      chaos: {
+        experiments: [
+          {
+            ref: {
+              group: "chaos-mesh.org",
+              kind: "NetworkChaos",
+              namespace: "chaos-ops",
+              name: "net-loss",
+            },
+            state: "injecting",
+            action: "loss (50%)",
+            mode: "all",
+            namespaces: ["shop"],
+            selector: "labels=app=api",
+            injected_pods: 2,
+          },
+          {
+            ref: {
+              group: "chaos-mesh.org",
+              kind: "Schedule",
+              namespace: "chaos-ops",
+              name: "nightly-kill",
+            },
+            state: "scheduled",
+            chaos_kind: "PodChaos",
+            action: "pod-kill",
+            schedule: "@every 10m",
+          },
+        ],
+        omitted: 1,
+      },
+    } as never);
+    expect(storyExcerpt(chaos, [], { compact: false })).toMatchObject({
+      kind: "chaos",
+      experiments: [{ ref: { name: "net-loss" } }, { ref: { name: "nightly-kill" } }],
+      omitted: 1,
+    });
+    expect(
+      storyExcerpt(
+        chaos,
+        [{ subject: { kind: "NetworkChaos", namespace: "chaos-ops", name: "net-loss" } }],
+        { compact: false },
+      ),
+    ).toMatchObject({
+      kind: "chaos",
+      experiments: [{ ref: { name: "net-loss" } }],
+    });
+    expect(storyExcerpt(chaos, [], { compact: true })).toBeUndefined();
+
+    // Slicing more than 3 experiments includes locally dropped items in omitted.
+    const many = observation({
+      type: "chaos",
+      chaos: {
+        experiments: [1, 2, 3, 4].map((n) => ({
+          ref: {
+            group: "chaos-mesh.org",
+            kind: "NetworkChaos",
+            namespace: "chaos-ops",
+            name: `exp-${n}`,
+          },
+          state: "injecting",
+          action: "delay (50ms)",
+        })),
+        omitted: 2,
+      },
+    } as never);
+    expect(storyExcerpt(many, [], { compact: false })).toMatchObject({
+      kind: "chaos",
+      experiments: [
+        { ref: { name: "exp-1" } },
+        { ref: { name: "exp-2" } },
+        { ref: { name: "exp-3" } },
+      ],
+      omitted: 3,
+    });
+  });
 });

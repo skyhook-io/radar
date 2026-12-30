@@ -1,4 +1,4 @@
-import type { SelectedResource, ResourceRef, APIResource } from '../types/core'
+import type { SelectedResource, ResourceRef, APIResource, OwnerInfo } from '../types/core'
 import { englishPlural, englishSingular, isEnglishPlural } from './pluralize'
 import { CORE_RESOURCES, isBuiltinCoreKind } from './api-resources'
 
@@ -60,6 +60,14 @@ const BUILTIN_GROUP_KIND_TO_PLURAL: Record<string, string> = {
   'metrics.k8s.io/nodemetrics': 'nodes',
   // Multus's plural is hyphenated, which English rules cannot recover.
   'k8s.cni.cncf.io/networkattachmentdefinition': 'network-attachment-definitions',
+  // Chaos Mesh *Chaos CRDs use uncountable plurals (podchaos, not podchaoses).
+  'chaos-mesh.org/podchaos': 'podchaos',
+  'chaos-mesh.org/networkchaos': 'networkchaos',
+  'chaos-mesh.org/stresschaos': 'stresschaos',
+  'chaos-mesh.org/dnschaos': 'dnschaos',
+  'chaos-mesh.org/httpchaos': 'httpchaos',
+  'chaos-mesh.org/iochaos': 'iochaos',
+  'chaos-mesh.org/timechaos': 'timechaos',
 }
 
 const BUILTIN_GROUP_PLURAL_TO_KIND: Record<string, string> = {
@@ -71,6 +79,13 @@ const BUILTIN_GROUP_PLURAL_TO_KIND: Record<string, string> = {
   'scheduling.k8s.io/podgroups': 'PodGroup',
   'elbv2.k8s.aws/ingressclassparams': 'IngressClassParams',
   'k8s.cni.cncf.io/network-attachment-definitions': 'NetworkAttachmentDefinition',
+  'chaos-mesh.org/podchaos': 'PodChaos',
+  'chaos-mesh.org/networkchaos': 'NetworkChaos',
+  'chaos-mesh.org/stresschaos': 'StressChaos',
+  'chaos-mesh.org/dnschaos': 'DNSChaos',
+  'chaos-mesh.org/httpchaos': 'HTTPChaos',
+  'chaos-mesh.org/iochaos': 'IOChaos',
+  'chaos-mesh.org/timechaos': 'TimeChaos',
 }
 
 // Dynamic map built from API discovery — populated by initNavigationMap().
@@ -313,6 +328,14 @@ export function objectReferenceToResourceRef(ref: {
     ?? CORE_RESOURCES.find(r => r.group === group && r.kind.toLowerCase() === kindLower)?.namespaced
   if (namespaced !== false && !ref.namespace) return null
   return { kind: ref.kind, group, namespace: namespaced === false ? '' : ref.namespace!, name: ref.name }
+}
+
+/** The owner of a timeline event in `namespace`. Older stored rows and Radar
+ *  versions omit its apiVersion; those keep the kind and name with no group. */
+export function timelineOwnerRef(owner: OwnerInfo, namespace: string): ResourceRef {
+  if (!owner.apiVersion) return { kind: owner.kind, namespace, name: owner.name }
+  return objectReferenceToResourceRef({ ...owner, namespace })
+    ?? { kind: owner.kind, group: apiVersionToGroup(owner.apiVersion), namespace, name: owner.name }
 }
 
 // -----------------------------------------------------------------------------

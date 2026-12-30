@@ -70,6 +70,20 @@ func changesKindCollection(ctx context.Context, kind, namespace string, since ti
 	custom := slices.DeleteFunc(slices.Clone(ids), func(id k8score.APIResource) bool { return k8score.IsBuiltInAPIGroup(id.Group) })
 	switch {
 	case len(ids) == 0 && !helm && !builtin:
+		if strings.EqualFold(strings.TrimSpace(kind), "all") {
+			if d := conn.Discovery(); d != nil && d.ResourceDiscovery != nil {
+				if d.LastRefreshFailed() {
+					out.hints = append(out.hints, "Radar's last discovery refresh failed, so it can't verify whether a resource kind named \"all\" is served here. Retry in a few seconds; if you meant all tracked kinds, omit kind on get_changes.")
+					return out, nil
+				}
+				if d.HasPartialDiscovery() {
+					out.hints = append(out.hints, "Discovery of some API groups failed, so a custom kind named \"all\" could exist behind an API that isn't answering; if you meant all tracked kinds, omit kind on get_changes.")
+					return out, nil
+				}
+			}
+			out.hints = append(out.hints, "No resource kind named \"all\" is currently served in this cluster; if you meant all tracked kinds, omit kind on get_changes.")
+			return out, nil
+		}
 		out.hints = append(out.hints, readErrorHint(errKindUnknown(conn, kind, "", nil)))
 		return out, nil
 	case len(custom) == 0:
@@ -120,7 +134,7 @@ func changesKindCollection(ctx context.Context, kind, namespace string, since ti
 			return out, collectionError(&out, withListCoverage(ctx, err, id.Name, target, clusterScoped), shared, label)
 		}
 	}
-	r, err := readDynamicList(ctx, started, id.Name, id.Group, target, readable, gaps, clusterScoped, false)
+	r, err := readDynamicList(ctx, started, id.Name, id.Group, target, readable, gaps, clusterScoped, false, "")
 	if err != nil {
 		return out, collectionError(&out, err, shared, label)
 	}
@@ -193,7 +207,7 @@ func readErrorHint(err error) string {
 	next := ""
 	switch {
 	case re.code == readreason.KindUnknown:
-		next = "Check the spelling; list_resources with kind=customresourcedefinitions lists the custom kinds installed here."
+		next = kindUnknownNext(false)
 	case re.coverage != nil:
 		next = retrySteps(*re.coverage)
 	}

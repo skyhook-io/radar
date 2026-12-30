@@ -33,14 +33,27 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionCronJobResume,
 		ActionCronJobSuspend,
 		ActionCronJobTrigger,
+		ActionJobResume,
+		ActionJobSuspend,
+		ActionCertificateRenew,
+		ActionSveltosClusterProfilePause,
+		ActionSveltosClusterProfileResume,
+		ActionSveltosProfilePause,
+		ActionSveltosProfileResume,
 		ActionNodeCordon,
 		ActionNodeDrain,
 		ActionNodeUncordon,
 		ActionPodEvict,
 		ActionServiceRouteToDeployment,
+		ActionExternalSecretSync,
+		ActionPushSecretSync,
 		ActionFluxHelmReleaseReconcile,
 		ActionFluxHelmReleaseResume,
 		ActionFluxHelmReleaseSuspend,
+		ActionScaledJobPause,
+		ActionScaledJobResume,
+		ActionScaledObjectPause,
+		ActionScaledObjectResume,
 		ActionKueueWorkloadResume,
 		ActionKueueWorkloadStop,
 		ActionFluxKustomizationReconcile,
@@ -64,13 +77,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionFluxOCIRepositoryResume,
 		ActionFluxOCIRepositorySuspend,
 	}
-	if len(wantIDs) != 52 {
-		t.Fatalf("wantIDs count = %d, want 52", len(wantIDs))
+	if len(wantIDs) != 65 {
+		t.Fatalf("wantIDs count = %d, want 65", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 52 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/52", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 65 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/65", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {
@@ -80,7 +93,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 			t.Errorf("catalog entry %q verb = %q, want %q", entry.ID, entry.Verb, key.Verb)
 		}
 		wantScope := ScopeNamespaced
-		if entry.ID == ActionNodeCordon || entry.ID == ActionNodeDrain || entry.ID == ActionNodeUncordon {
+		if entry.ID == ActionNodeCordon || entry.ID == ActionNodeDrain || entry.ID == ActionNodeUncordon || entry.ID == ActionSveltosClusterProfilePause || entry.ID == ActionSveltosClusterProfileResume {
 			wantScope = ScopeCluster
 		}
 		if entry.Scope != wantScope {

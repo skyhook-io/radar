@@ -110,8 +110,7 @@ func resolveAuxiliaryPermissionResource(group, resource string, disc *k8s.Resour
 // spec.workloadRef target when one is configured (inline Rollouts keep
 // target-only permissions).
 //
-// The returned reason is set when constrained impersonation, not the
-// caller's own permissions, decided a denial.
+// A Radar policy denial carries its reason separately from user RBAC.
 func checkResourceActionAccess(ctx context.Context, client dynamic.Interface, disc *k8s.ResourceDiscovery, def resourceactions.ActionDefinition, ns, name string) (pkgactions.AccessVerdict, k8s.AccessReason) {
 	if client == nil {
 		return pkgactions.AccessUnknown, ""
@@ -167,8 +166,12 @@ func impersonationReason(reason k8s.AccessReason) k8s.AccessReason {
 	return ""
 }
 
+// evaluateAccessChecks lets the caller's own denial of any check lead: a
+// larger ceiling would not help someone who lacks another permission. The
+// ceiling is named only when it alone refuses.
 func evaluateAccessChecks(ctx context.Context, client dynamic.Interface, checks []authv1.ResourceAttributes) (pkgactions.AccessVerdict, k8s.AccessReason) {
 	verdict := pkgactions.AccessAllowed
+	ceilingDenied := false
 	reviews := client.Resource(authv1.SchemeGroupVersion.WithResource("selfsubjectaccessreviews"))
 	for _, attr := range checks {
 		attributes, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&attr)
@@ -197,11 +200,17 @@ func evaluateAccessChecks(ctx context.Context, client dynamic.Interface, checks 
 		}
 		if !allowed {
 			reason, _, _ := unstructured.NestedString(result.Object, "status", "reason")
-			if reason == string(k8s.ReasonRadarCeiling) {
-				return pkgactions.AccessDenied, k8s.ReasonRadarCeiling
+			if k8s.IsBlockedRefusal(reason) {
+				return pkgactions.AccessDenied, k8s.ReasonNamespaceProtected
 			}
-			return pkgactions.AccessDenied, ""
+			if reason != string(k8s.ReasonRadarCeiling) {
+				return pkgactions.AccessDenied, ""
+			}
+			ceilingDenied = true
 		}
+	}
+	if verdict == pkgactions.AccessAllowed && ceilingDenied {
+		return pkgactions.AccessDenied, k8s.ReasonRadarCeiling
 	}
 	return verdict, ""
 }

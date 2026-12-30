@@ -25,6 +25,7 @@ import (
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/internal/traffic"
 	"github.com/skyhook-io/radar/internal/upgrade"
+	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 	"github.com/skyhook-io/radar/pkg/prom"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
@@ -287,6 +288,35 @@ func TestSharedStartupInvalidKubecostURL(t *testing.T) {
 				}
 			} else if err != nil || selected.Source != opencost.SourcePrometheus || set.Cost.ConfigSnapshot().Source != opencost.SourceAuto {
 				t.Fatalf("selection = %q, %v, want Auto to select Prometheus", selected.Source, err)
+			}
+		})
+	}
+	for _, fromEnv := range []bool{false, true} {
+		name := "persisted api key without URL"
+		if fromEnv {
+			name = "environment api key without URL"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(k8s.SnapshotTestConnection())
+			t.Cleanup(k8s.SetTestLocalMode())
+			k8s.ForceInCluster = true
+			for _, envName := range []string{"RADAR_COST_SOURCE", "RADAR_KUBECOST_URL", "RADAR_KUBECOST_API_KEY", "RADAR_KUBECOST_CLUSTER_ID"} {
+				t.Setenv(envName, "")
+			}
+			cost := opencost.ManagerConfig{Source: opencost.SourceKubecost, APIKey: "secret-key"}
+			if fromEnv {
+				t.Setenv("RADAR_KUBECOST_API_KEY", "secret-key")
+				cost = opencost.ManagerConfig{Source: opencost.SourceAuto}
+			}
+			installTestBuild(t, &rest.Config{Host: "http://127.0.0.1:1"})
+			startup := Settings{Metrics: prom.Connection{URL: metrics.URL}}
+			startup.Cost, startup.CostEnv, startup.CostError = opencost.ResolveEnvironmentConfig(cost)
+			set := admitRuntime(t, New(nil, startup))
+			t.Cleanup(k8s.RetireServingConnection)
+			if _, err := set.Cost.Selected(t.Context()); !errors.Is(err, opencost.ErrKubecostAPIKeyRequiresURL) {
+				t.Fatalf("selection error = %v, want ErrKubecostAPIKeyRequiresURL (must fail closed without Prometheus fallback)", err)
+			} else if fromEnv && !errors.Is(err, opencost.ErrCostSourceEnvConfig) {
+				t.Fatalf("env selection error = %v, want ErrCostSourceEnvConfig wrapper", err)
 			}
 		})
 	}
@@ -554,14 +584,16 @@ func TestSwitchDoesNotCarryManualMetricsConfigurationToAnotherCluster(t *testing
 	}
 }
 
-func TestArgoEnvDiscoveryTokenStaysBoundToLaunchConnection(t *testing.T) {
+func TestArgoEnvDiscoveryTokenFailsClosedWithoutDiscovery(t *testing.T) {
 	t.Cleanup(k8s.SnapshotTestConnection())
 	t.Cleanup(k8s.SetTestLocalMode())
 	t.Setenv("RADAR_ARGOCD_TOKEN", "env-token")
 	t.Setenv("RADAR_ARGOCD_TOKEN_FILE", "")
 	t.Setenv("RADAR_ARGOCD_URL", "")
 	t.Setenv("RADAR_ARGOCD_INSECURE_TLS", "")
+	var discoveryHits atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		discoveryHits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"kind":"ServiceList","apiVersion":"v1","items":[]}`)
 	}))
@@ -570,10 +602,10 @@ func TestArgoEnvDiscoveryTokenStaysBoundToLaunchConnection(t *testing.T) {
 	installTestBuild(t, &rest.Config{Host: api.URL})
 	t.Cleanup(k8s.RetireServingConnection)
 	argo, managed, err := argocd.EnvironmentConfiguration()
-	if err != nil || !managed {
-		t.Fatalf("could not resolve the environment token: %v", err)
+	if !managed || !errors.Is(err, argocd.ErrTokenRequiresURL) {
+		t.Fatalf("EnvironmentConfiguration() = managed=%v err=%v, want managed with ErrTokenRequiresURL", managed, err)
 	}
-	runtime := New(nil, Settings{ArgoCD: argo, ArgoEnv: managed})
+	runtime := New(nil, Settings{ArgoCD: argo, ArgoEnv: managed, ArgoError: err})
 	for _, cluster := range []string{"cluster-a", "cluster-b", "cluster-a"} {
 		t.Run(cluster, func(t *testing.T) {
 			t.Cleanup(k8s.SetTestProfileSource("/test/kubeconfig", cluster, "user"))
@@ -581,16 +613,15 @@ func TestArgoEnvDiscoveryTokenStaysBoundToLaunchConnection(t *testing.T) {
 			defer member.Close()
 			set := member.(*Set)
 			manager := set.ArgoCD
-			if !set.settings.ArgoEnv || !manager.IsConfigured() {
-				t.Fatal("replacement lost the environment configuration")
+			if !set.settings.ArgoEnv || manager.IsConfigured() {
+				t.Fatalf("failed env config state = env=%v configured=%v, want env=true configured=false", set.settings.ArgoEnv, manager.IsConfigured())
 			}
-			err := manager.Probe(t.Context())
-			if cluster == "cluster-b" {
-				if !errors.Is(err, argocd.ErrTokenInvalid) || !strings.Contains(err.Error(), "token not valid for the current cluster context") {
-					t.Fatalf("Probe = %v, want token context mismatch", err)
-				}
-			} else if !errors.Is(err, argocd.ErrUnreachable) || !strings.Contains(err.Error(), "no Service labeled") {
-				t.Fatalf("Probe = %v, want discovery to reach the empty fixture", err)
+			probeErr := manager.Probe(t.Context())
+			if !errors.Is(probeErr, argocd.ErrEnvConfigInvalid) || !strings.Contains(probeErr.Error(), "explicit server URL") {
+				t.Fatalf("Probe = %v, want ErrEnvConfigInvalid explaining explicit server URL", probeErr)
+			}
+			if discoveryHits.Load() != 0 {
+				t.Fatalf("cluster API saw %d discovery request(s), want 0", discoveryHits.Load())
 			}
 		})
 	}
@@ -925,5 +956,19 @@ func TestUpgradeMemoIsolatedAcrossIntegrationSets(t *testing.T) {
 	// No integration set yet (no memo): not ready, rather than an unbounded scan.
 	if _, err := upgrade.ScanMemoized(ctxB, nil, authz, "1.35", false); !errors.Is(err, upgrade.ErrScanNotReady) {
 		t.Fatalf("nil-memo scan err = %v, want %v", err, upgrade.ErrScanNotReady)
+	}
+}
+
+func TestSharedStartupRejectsInvalidKubecostCredential(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	t.Cleanup(k8s.SetTestLocalMode())
+	installTestBuild(t, &rest.Config{Host: "http://127.0.0.1:1"})
+	startup := Settings{Cost: opencost.ManagerConfig{Source: opencost.SourceKubecost, URL: "https://example.invalid", APIKey: "fixture\n"}}
+	set := admitRuntime(t, New(nil, startup))
+	t.Cleanup(k8s.RetireServingConnection)
+	if _, err := set.Cost.Selected(t.Context()); err == nil || !strings.Contains(err.Error(), "line breaks") {
+		t.Fatalf("expected invalid key error, got %v", err)
+	} else if reason := opencost.ConnectionFailureReason(err); reason != pkgopencost.ReasonCostSettings {
+		t.Fatalf("invalid saved key reported as %q", reason)
 	}
 }

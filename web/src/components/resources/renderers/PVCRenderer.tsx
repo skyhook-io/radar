@@ -1,9 +1,10 @@
 import { PVCRenderer as BasePVCRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/PVCRenderer'
+import type { ResourceRef } from '../../../types'
 import { PVCUsageBar } from '../../resource/PVCUsageBar'
 
 interface PVCRendererProps {
   data: any
-  onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
+  onNavigate?: (ref: ResourceRef) => void
 }
 
 export function PVCRenderer({ data, onNavigate }: PVCRendererProps) {

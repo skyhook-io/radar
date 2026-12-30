@@ -93,7 +93,6 @@ type TopNodeMetrics struct {
 	CPU               int64     `json:"cpu"`
 	Memory            int64     `json:"memory"`
 	ObservedAt        time.Time `json:"observedAt,omitzero"`
-	PodCount          int       `json:"podCount"`
 	CPUAllocatable    int64     `json:"cpuAllocatable"`
 	MemoryAllocatable int64     `json:"memoryAllocatable"`
 }
@@ -157,8 +156,20 @@ type MetricsHistoryStore struct {
 type podMetricsBuffer struct {
 	namespace  string
 	name       string
-	containers map[string]*ringBuffer
+	containers map[string]*containerMetricsBuffer
 	lastSeen   time.Time
+}
+
+type containerMetricsBuffer struct {
+	ringBuffer
+	sampled bool
+}
+
+func (b *containerMetricsBuffer) current() (MetricsDataPoint, bool) {
+	if !b.sampled {
+		return MetricsDataPoint{}, false
+	}
+	return b.Latest()
 }
 
 type nodeMetricsBuffer struct {
@@ -454,11 +465,16 @@ func (s *MetricsHistoryStore) collectPodMetrics(ctx context.Context, now time.Ti
 			podBuf = &podMetricsBuffer{
 				namespace:  namespace,
 				name:       name,
-				containers: make(map[string]*ringBuffer),
+				containers: make(map[string]*containerMetricsBuffer),
 			}
 			s.podMetrics[key] = podBuf
 		}
 		podBuf.lastSeen = now
+		// A container can disappear from PodMetrics while its history still
+		// belongs in the chart. Only this observation contributes to usage.
+		for _, buf := range podBuf.containers {
+			buf.sampled = false
+		}
 
 		containers, ok := item.Object["containers"].([]any)
 		if !ok {
@@ -481,11 +497,12 @@ func (s *MetricsHistoryStore) collectPodMetrics(ctx context.Context, now time.Ti
 
 			containerBuf, exists := podBuf.containers[containerName]
 			if !exists {
-				containerBuf = newRingBuffer(MetricsHistorySize)
+				containerBuf = &containerMetricsBuffer{ringBuffer: ringBuffer{size: MetricsHistorySize}}
 				podBuf.containers[containerName] = containerBuf
 			}
 			cpuStr, _ := usage["cpu"].(string)
 			memStr, _ := usage["memory"].(string)
+			containerBuf.sampled = true
 			containerBuf.Add(MetricsDataPoint{
 				Timestamp: now,
 				CPU:       parseCPU(cpuStr),
@@ -694,7 +711,8 @@ func (s *MetricsHistoryStore) GetNodeMetricsHistory(name string) *NodeMetricsHis
 	return &NodeMetricsHistory{Name: name, DataPoints: nodeBuf.buffer.GetAll()}
 }
 
-// GetAllPodMetricsLatest returns the latest metrics for all tracked pods.
+// GetAllPodMetricsLatest sums the containers in each Pod's last observation.
+// Pods with no container readings in that observation are omitted.
 func (s *MetricsHistoryStore) GetAllPodMetricsLatest() []TopPodMetrics {
 	if s == nil {
 		return nil
@@ -704,28 +722,24 @@ func (s *MetricsHistoryStore) GetAllPodMetricsLatest() []TopPodMetrics {
 
 	result := make([]TopPodMetrics, 0, len(s.podMetrics))
 	for _, podBuf := range s.podMetrics {
-		var totalCPU, totalMem int64
-		for _, containerBuf := range podBuf.containers {
-			if last, ok := containerBuf.Latest(); ok {
-				totalCPU += last.CPU
-				totalMem += last.Memory
+		pod := TopPodMetrics{Namespace: podBuf.namespace, Name: podBuf.name}
+		sampled := false
+		for _, buf := range podBuf.containers {
+			if last, ok := buf.current(); ok {
+				pod.CPU += last.CPU
+				pod.Memory += last.Memory
+				sampled = true
 			}
 		}
-		result = append(result, TopPodMetrics{
-			Namespace: podBuf.namespace,
-			Name:      podBuf.name,
-			CPU:       totalCPU,
-			Memory:    totalMem,
-		})
+		if sampled {
+			result = append(result, pod)
+		}
 	}
 	return result
 }
 
-// GetAllPodContainerMetricsLatest returns the latest per-container usage for all
-// tracked pods, keyed by "namespace/name" then container name. Unlike
-// GetAllPodMetricsLatest it does not sum across containers. Only the usage
-// fields (CPU, Memory) are populated; request/limit are filled from the pod
-// spec by callers.
+// GetAllPodContainerMetricsLatest returns the readings behind GetAllPodMetricsLatest,
+// keyed by "namespace/name" then container name. Callers fill in requests and limits.
 func (s *MetricsHistoryStore) GetAllPodContainerMetricsLatest() map[string]map[string]ContainerResourceMetrics {
 	if s == nil {
 		return nil
@@ -737,7 +751,7 @@ func (s *MetricsHistoryStore) GetAllPodContainerMetricsLatest() map[string]map[s
 	for key, podBuf := range s.podMetrics {
 		containers := make(map[string]ContainerResourceMetrics, len(podBuf.containers))
 		for name, buf := range podBuf.containers {
-			if last, ok := buf.Latest(); ok {
+			if last, ok := buf.current(); ok {
 				containers[name] = ContainerResourceMetrics{
 					Name:   name,
 					CPU:    last.CPU,
@@ -745,7 +759,9 @@ func (s *MetricsHistoryStore) GetAllPodContainerMetricsLatest() map[string]map[s
 				}
 			}
 		}
-		result[key] = containers
+		if len(containers) > 0 {
+			result[key] = containers
+		}
 	}
 	return result
 }

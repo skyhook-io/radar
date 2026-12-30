@@ -87,8 +87,8 @@ func TestFluxActivityFiltersRootEvents(t *testing.T) {
 		}
 	}
 	want := []HistoryItem{
-		{Kind: "event", ID: "HealthCheckFailed", Phase: "Warning", Message: "timeout", DeployedAt: "2026-11-10T12:00:00Z", Runs: 2},
-		{Kind: "event", ID: "Progressing", Phase: "Normal", Message: "3 objects changed", DeployedAt: "2026-11-10T10:45:00Z"},
+		{Kind: "event", ID: "HealthCheckFailed", Reason: "HealthCheckFailed", Phase: "Warning", Message: "timeout", DeployedAt: "2026-11-10T12:00:00Z", Runs: 2},
+		{Kind: "event", ID: "Progressing", Reason: "Progressing", Phase: "Normal", Message: "3 objects changed", DeployedAt: "2026-11-10T10:45:00Z"},
 	}
 	if !reflect.DeepEqual(events, want) || len(rows) != 4 || rows[0].ID != "HealthCheckFailed" || rows[2].ID != "Progressing" {
 		t.Fatalf("rows = %+v", rows)

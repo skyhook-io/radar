@@ -574,7 +574,7 @@ func TestRestartLoopDiagnosis_PodLevelMemoryLimit(t *testing.T) {
 				return pod
 			},
 			wantCause:     []string{"its own memory limit", "either limit"},
-			wantAction:    []string{"spec.resources.limits.memory"},
+			wantAction:    []string{"memory use before each kill", "pod's total", "legitimate", "spec.resources.limits.memory", "leaks or spikes", "node for memory pressure"},
 			wantNotInText: []string{"the node was under memory pressure"},
 		},
 		{

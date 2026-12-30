@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/settings"
+	"github.com/skyhook-io/radar/pkg/argoapi"
 )
 
 func TestConfigurationOwnershipModes(t *testing.T) {
@@ -246,6 +247,31 @@ func TestOperatorConfigReadPrivacy(t *testing.T) {
 	s.handleGetSettings(w, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
 	if strings.Contains(w.Body.String(), "private-machine") || strings.Contains(w.Body.String(), "dark") || !strings.Contains(w.Body.String(), `"preferenceStorage":"browser"`) {
 		t.Fatalf("shared preferences: %s", w.Body.String())
+	}
+}
+
+func TestOperatorConfigSurfacesArgoTokenRequiresURL(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	t.Setenv("RADAR_CLOUD_MODE", "false")
+
+	s := serverWithTestIntegrations(t, connectionruntime.Settings{
+		ArgoEnv:   true,
+		ArgoError: argoapi.ErrTokenRequiresURL,
+	})
+	s.authConfig = auth.Config{Mode: "proxy"}
+
+	w := httptest.NewRecorder()
+	s.handleGetConfig(w, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var response configResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Management != "operator" || !response.ArgoCDEnvManaged || response.ArgoCDTokenSet || response.ArgoCDEnvError != argoapi.ErrTokenRequiresURL.Error() {
+		t.Fatalf("unexpected operator config response: %+v", response)
 	}
 }
 

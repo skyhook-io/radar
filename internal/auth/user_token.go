@@ -50,14 +50,22 @@ func userTokenIdentity(w http.ResponseWriter, r *http.Request, cfg Config, usern
 		// API server doesn't trust (wrong issuer or audience) stays rejected
 		// however often the person signs in.
 		log.Printf("[auth] Kubernetes rejected the token for %q: %v", username, err)
-		writeUserTokenError(w, http.StatusForbidden, "token_rejected", "Your Kubernetes API server does not accept your sign-in token. Check that it trusts this identity provider and client.", cfg.Mode)
+		msg := "Your Kubernetes API server does not accept your sign-in token. Check that it trusts this identity provider and client."
+		if cfg.TokenReviewViaProxy {
+			msg = "The OIDC proxy in front of your Kubernetes API server does not accept your sign-in token. Check that the proxy trusts this identity provider and client."
+		}
+		writeUserTokenError(w, http.StatusForbidden, "token_rejected", msg, cfg.Mode)
 		return nil, false
 	}
 	if err != nil {
 		// Timeouts, 5xx, a server without SelfSubjectReview: the token may be
 		// fine, so signing in again would not help.
 		log.Printf("[auth] could not review the token for %q: %v", username, err)
-		writeUserTokenError(w, http.StatusServiceUnavailable, "token_review_unavailable", "Radar could not check your sign-in token with the Kubernetes API server", cfg.Mode)
+		msg := "Radar could not check your sign-in token with the Kubernetes API server"
+		if cfg.TokenReviewViaProxy {
+			msg = "Radar could not check your sign-in token with the OIDC proxy in front of your Kubernetes API server. Check that the proxy is running and that Radar trusts its certificate."
+		}
+		writeUserTokenError(w, http.StatusServiceUnavailable, "token_review_unavailable", msg, cfg.Mode)
 		return nil, false
 	}
 	if reviewed.Username != username {
@@ -72,7 +80,11 @@ func userTokenIdentity(w http.ResponseWriter, r *http.Request, cfg Config, usern
 		// would be cluster-admin. Only system:authenticated is expected here.
 		if pkgauth.IsRadarVocabularyGroup(g) || (pkgauth.IsReservedPrincipal(g) && g != "system:authenticated") {
 			log.Printf("[auth] token for %q carries reserved group %q", reviewed.Username, g)
-			writeUserTokenError(w, http.StatusForbidden, "token_reserved_group", "Your identity provider puts you in group "+g+"; groups starting with radar:, cloud: or system: are reserved. Rename the group or set a groups prefix on your API server.", cfg.Mode)
+			where := "your API server"
+			if cfg.TokenReviewViaProxy {
+				where = "the OIDC proxy in front of your API server"
+			}
+			writeUserTokenError(w, http.StatusForbidden, "token_reserved_group", "Your identity provider puts you in group "+g+"; groups starting with radar:, cloud: or system: are reserved. Rename the group or set a groups prefix on "+where+".", cfg.Mode)
 			return nil, false
 		}
 	}

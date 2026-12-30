@@ -13,15 +13,11 @@ import (
 )
 
 // attachGPUAdvisory answers include=gpu-advisory with the same response as the
-// REST advisory routes, behind the same toggle and the same per-kind gate
-// (`get nodes` for a Node; GPUWorkloadGate for a workload), on top of
-// get_resource's own read check. Like include=gpu, a target that cannot be
-// using a GPU answers no_gpu_requested without a Prometheus query.
+// REST advisory routes, behind the same per-kind gate (`get nodes` for a Node;
+// GPUWorkloadGate for a workload), on top of get_resource's own read check.
+// Like include=gpu, a target that cannot be using a GPU answers
+// no_gpu_requested without a Prometheus query.
 func attachGPUAdvisory(ctx context.Context, result map[string]any, kind, group, namespace, name string) {
-	if !prometheuspkg.GPUAdvisoryEnabled() {
-		result["gpuAdvisoryError"] = "the GPU efficiency advisory is not enabled on this Radar"
-		return
-	}
 	var read func(*prometheuspkg.Client) (prometheuspkg.GPUAdvisoryResponse, error)
 	var target prometheuspkg.GPUTarget
 	wantGroup, _, builtin := k8s.NamespacedBuiltinGVR(kind)

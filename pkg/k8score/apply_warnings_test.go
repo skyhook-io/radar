@@ -458,12 +458,12 @@ func TestFormatConsumerWarning(t *testing.T) {
 	if got := formatConsumerWarning("ConfigMap", "cfg", nil, false); got != "" {
 		t.Errorf("verified-empty should yield no warning, got %q", got)
 	}
-	if got := formatConsumerWarning("ConfigMap", "cfg", nil, true); !strings.Contains(got, "Could not fully enumerate") {
-		t.Errorf("partial-empty should hedge, got %q", got)
+	if got := formatConsumerWarning("ConfigMap", "cfg", nil, true); !strings.Contains(got, "Could not check all workloads") || !strings.Contains(got, "environment variables") || !strings.Contains(got, "subPath") {
+		t.Errorf("partial-empty should hedge and cover env/subPath/mounted refs, got %q", got)
 	}
 	full := formatConsumerWarning("ConfigMap", "cfg", []string{"Deployment/a", "Deployment/b"}, false)
-	if !strings.Contains(full, "2 workload(s)") || strings.Contains(full, "incomplete") {
-		t.Errorf("complete list should not be marked incomplete: %q", full)
+	if !strings.Contains(full, "2 workload(s)") || !strings.Contains(full, "environment variables") || !strings.Contains(full, "subPath") || strings.Contains(full, "incomplete") || strings.Contains(full, "manage_workload") || strings.Contains(full, "`") {
+		t.Errorf("complete list should distinguish env/subPath vs mounted files in plain English without MCP tool names or backticks: %q", full)
 	}
 	partial := formatConsumerWarning("ConfigMap", "cfg", []string{"Deployment/a"}, true)
 	if !strings.Contains(partial, "incomplete") {

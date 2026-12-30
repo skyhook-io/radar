@@ -73,6 +73,10 @@ func TestIntegrationWriteToolActionsHaveReviewedRows(t *testing.T) {
 					required = append(required, "MCP manage_gitops tool="+gitopsTool+" action="+action)
 				}
 			}
+		case "manage_sveltos":
+			for _, id := range sveltosActions {
+				required = append(required, "MCP manage_sveltos action="+string(id))
+			}
 		case "manage_rollout":
 			for _, op := range rollouts.Operations() {
 				required = append(required, "MCP manage_rollout action="+op.Verb)
