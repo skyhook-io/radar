@@ -61,12 +61,28 @@ func defaultReachabilityProbe(ctx context.Context, probeConfig *rest.Config) err
 	return nil
 }
 
+// reachabilityProbeConfig starts from the credential-free endpointProbeConfig
+// so an exec plugin can never hang client-go's credential lock, and keeps the
+// ServiceAccount bearer token when running in-cluster so periodic /version
+// checks authenticate instead of hitting the API server as system:anonymous.
+func reachabilityProbeConfig(config *rest.Config) (*rest.Config, error) {
+	probeConfig, err := endpointProbeConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	if IsInCluster() && config.ExecProvider == nil && config.AuthProvider == nil {
+		probeConfig.BearerToken = config.BearerToken
+		probeConfig.BearerTokenFile = config.BearerTokenFile
+	}
+	return probeConfig, nil
+}
+
 // watchReachability checks one admission's API server until the admission
 // retires, and publishes whether it answers. It never changes the connection
 // state: the admission keeps serving its caches whether or not the server
 // answers, and credential loss stays with the auth pipeline.
 func watchReachability(conn *Connection, id string, done <-chan struct{}, settings reachabilityConfig) {
-	config, err := endpointProbeConfig(conn.Config())
+	config, err := reachabilityProbeConfig(conn.Config())
 	if err != nil {
 		return
 	}

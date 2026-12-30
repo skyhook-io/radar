@@ -238,3 +238,101 @@ func TestEndpointProbeConfigCarriesNoCredentials(t *testing.T) {
 		t.Fatalf("probe config = %+v", got)
 	}
 }
+
+func TestReachabilityProbeConfigKeepsBearerTokenInClusterOnly(t *testing.T) {
+	ResetTestState()
+	t.Cleanup(ResetTestState)
+
+	baseConfig := func() *rest.Config {
+		return &rest.Config{
+			Host:            "https://cluster.test:6443",
+			BearerToken:     "sa-token",
+			BearerTokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token",
+			Username:        "user",
+			Password:        "pass",
+			TLSClientConfig: rest.TLSClientConfig{CAData: []byte("ca"), CertData: []byte("cert"), KeyData: []byte("key")},
+		}
+	}
+
+	clientMu.Lock()
+	kubeconfigMode = "in-cluster"
+	initializationStarted = true
+	clientMu.Unlock()
+
+	got, err := reachabilityProbeConfig(baseConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BearerToken != "sa-token" || got.BearerTokenFile == "" {
+		t.Fatalf("in-cluster probe config = %+v, want service account bearer token preserved", got)
+	}
+	if got.Username != "" || got.Password != "" || got.CertData != nil || got.KeyData != nil {
+		t.Fatalf("in-cluster probe config leaked non-SA credentials: %+v", got)
+	}
+
+	withExec := baseConfig()
+	withExec.ExecProvider = &clientcmdapi.ExecConfig{Command: "aws"}
+	gotExec, err := reachabilityProbeConfig(withExec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotExec.BearerToken != "" || gotExec.BearerTokenFile != "" || gotExec.ExecProvider != nil {
+		t.Fatalf("exec-enabled config = %+v, want all credentials stripped", gotExec)
+	}
+
+	clientMu.Lock()
+	kubeconfigMode = "single"
+	initializationStarted = true
+	clientMu.Unlock()
+
+	gotOut, err := reachabilityProbeConfig(baseConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotOut.BearerToken != "" || gotOut.BearerTokenFile != "" {
+		t.Fatalf("kubeconfig-mode probe config = %+v, want bearer token stripped", gotOut)
+	}
+}
+
+func TestReachabilityInClusterSendsBearerTokenOnVersionProbe(t *testing.T) {
+	var gotAuth atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			gotAuth.Store(r.Header.Get("Authorization"))
+			if r.Header.Get("Authorization") != "Bearer sa-secret" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	ResetTestState()
+	t.Cleanup(ResetTestState)
+
+	clientMu.Lock()
+	kubeconfigMode = "in-cluster"
+	initializationStarted = true
+	clientMu.Unlock()
+
+	t.Cleanup(SetTestReachabilityChecks(5*time.Millisecond, 5*time.Millisecond, defaultReachabilityProbe))
+	if _, err := InstallTestServingConnection("in-cluster", &rest.Config{
+		Host:        server.URL,
+		BearerToken: "sa-secret",
+	}, nil, fake.NewClientset().Discovery()); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if auth, _ := gotAuth.Load().(string); auth != "" {
+			if auth != "Bearer sa-secret" {
+				t.Fatalf("Authorization header = %q, want %q", auth, "Bearer sa-secret")
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for in-cluster /version probe")
+}

@@ -387,13 +387,13 @@ func FlagIfClusterUnreachable(message string) bool {
 }
 
 // defaultClusterLivenessProbe checks the serving connection's endpoint without
-// credentials, so a hung exec plugin can't hold it past its deadline.
+// running an exec plugin, so a hung plugin can't hold it past its deadline.
 func defaultClusterLivenessProbe(ctx context.Context) error {
 	admission, ok := ServingAdmission()
 	if !ok {
 		return errors.New("no serving connection")
 	}
-	probeConfig, err := endpointProbeConfig(admission.Connection().Config())
+	probeConfig, err := reachabilityProbeConfig(admission.Connection().Config())
 	if err != nil {
 		return err
 	}
