@@ -153,7 +153,7 @@ func (i *sizingInventory) recordListError(ns string, kinds []prometheus.Rightsiz
 
 func readSizingInventory(ctx context.Context, client dynamic.Interface, caller kubernetes.Interface, namespaces []string) sizingInventory {
 	out := sizingInventory{Items: []sizingCandidate{}}
-	out.collect(ctx, client, caller, namespaces, prometheus.RightsizingScanKinds)
+	out.collect(ctx, client, caller, namespaces, prometheus.RightsizingWorkloadKinds)
 	return out
 }
 

@@ -307,7 +307,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   },
   {
     name: 'get_rightsizing',
-    desc: 'CPU/memory request recommendations, with current limits as context, from 7 days of observed usage, with a fit verdict and confidence tier per container. Scans can take 45 seconds; inspect confidence and missing evidence. Request reductions do not directly imply bill savings.',
+    desc: 'CPU/memory request recommendations, with current limits as context, from 7 days of observed usage, with a fit verdict and confidence tier per container. Scans also cover CloudNativePG Clusters and can run for up to three minutes in the background; inspect confidence and missing evidence. Request reductions do not directly imply bill savings.',
     params: [
       { arg: 'scope', required: true, desc: 'workload (needs kind/name/namespace), namespace, or cluster' },
       { arg: 'kind', desc: 'scope=workload: Deployment, StatefulSet, or DaemonSet' },

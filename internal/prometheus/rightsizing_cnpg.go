@@ -11,7 +11,58 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/cnpg"
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
+
+const (
+	cnpgClusterKind   = "Cluster"
+	cnpgScopeRequired = "This metrics store doesn't say which Kubernetes cluster its samples come from, and a CloudNativePG Cluster has no Pod template to verify them by. Configure the Prometheus cluster scope to size it."
+)
+
+// readScanClusters lists the CloudNativePG Clusters of namespaces (nil = all)
+// from the dynamic cache, waiting out a warming watch once for the whole read.
+// covered is the part of namespaces the cache answers for, nil when that is
+// every namespace; read is false when it answers for none.
+func readScanClusters(ctx context.Context, namespaces []string) (clusters []*unstructured.Unstructured, covered []string, read bool) {
+	conn := k8s.BoundOrCurrent(ctx)
+	dynamicCache := conn.DynamicResourceCache()
+	gvr, served := conn.Discovery().GetGVRWithGroup(cnpgClusterKind, cnpg.Group)
+	if dynamicCache == nil || !served {
+		return nil, []string{}, false
+	}
+	warming, cancel := context.WithTimeout(ctx, warmingRetryBudget)
+	defer cancel()
+	list := func(namespace string) ([]*unstructured.Unstructured, bool) {
+		wait := warming
+		// One namespace using up the wait must not hide those already synced.
+		if dynamicCache.IsNamespaceSynced(gvr, namespace) {
+			wait = ctx
+		}
+		items, err := dynamicCache.ListBlockingReadOnlyContext(wait, gvr, namespace, warmingRetryBudget)
+		return items, err == nil && dynamicCache.IsNamespaceSynced(gvr, namespace)
+	}
+	if namespaces == nil {
+		if items, ok := list(""); ok {
+			return items, nil, true
+		}
+		observed := dynamicCache.Observation(gvr)
+		if observed.Scope != k8score.DynamicObservationScopeExplicitNamespaces {
+			return nil, []string{}, false
+		}
+		namespaces = observed.Namespaces
+	}
+	covered = []string{}
+	for _, namespace := range namespaces {
+		if items, ok := list(namespace); ok {
+			clusters = append(clusters, items...)
+			covered = append(covered, namespace)
+		}
+	}
+	return clusters, covered, len(covered) > 0
+}
 
 // RightsizingForCNPGCluster sizes the postgres container of a CloudNativePG
 // Cluster, whose requests are the Cluster's own spec.resources. Callers own the
@@ -25,10 +76,10 @@ func (client *Client) RightsizingForCNPGCluster(ctx context.Context, cluster *un
 	if client.cache == nil {
 		return RightsizingResponse{}, errCacheNotReady
 	}
-	workload.hpaManaged, workload.hpaAvailable = loadHPAManagedResources(ctx, client.cache, "Cluster", namespace, name)
+	workload.hpaManaged, workload.hpaAvailable = loadHPAManagedResources(ctx, client.cache, cnpgClusterKind, namespace, name)
 	workload.liveInventoryUnavailable = podsErr != nil
 	workload.observePods(pods)
-	return client.rightsizeLoaded(ctx, "Cluster", namespace, name, workload)
+	return client.rightsizeLoaded(ctx, cnpgClusterKind, namespace, name, workload)
 }
 
 func cnpgRightsizingWorkload(cluster *unstructured.Unstructured) (rightsizingWorkload, error) {

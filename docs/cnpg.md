@@ -192,13 +192,15 @@ Certificate expiry is also an Issues-engine finding. A certificate you renew war
 
 `GET /api/cnpg/clusters/{ns}/{name}/rightsizing` backs **Performance › Rightsizing**. It answers in the shape of `/api/prometheus/rightsizing/{kind}/{ns}/{name}` and follows the same policy (`pkg/rightsizing`). It has its own route because the kind `Cluster` alone doesn't say CloudNativePG: Cluster API has one too.
 
-**What is sized.** The `postgres` container, whose requests are the Cluster's `spec.resources`. Sidecars that plugins inject are not sized, and Clusters are not in the fleet scan or MCP `get_rightsizing`.
+**What is sized.** The `postgres` container, whose requests are the Cluster's `spec.resources`. Sidecars that plugins inject are not sized.
 
 **shared_buffers.** CloudNativePG refuses a memory request below `spec.postgresql.parameters.shared_buffers`, unless huge pages cover it. A lower suggestion is withheld with the reason `below_shared_buffers`; it is not raised to the floor, because usage doesn't support that number either. A value without a unit is megabytes, as CloudNativePG reads it.
 
 **Incarnations.** A Cluster younger than seven days is sized only from samples taken after its creation plus the first rate window, so one recreated under the same name doesn't inherit its predecessor's usage.
 
 **Through Radar Hub.** On a metrics store without cluster labels, Hub's views accept only current Pods verified against their workload's template. A Cluster has no Pod template, so there Radar gives no figures and says why.
+
+**In the fleet scan.** Cost Insights › Rightsizing, and the namespace and cluster scopes of MCP `get_rightsizing`, size Clusters next to the built-in workloads, with the rules of this section; a row carries `group: postgresql.cnpg.io`. Like the rest of the scan, it matches samples only through kube-state-metrics ownership history, without this section's fallback to current Pod names. The scan covers them only where the cluster serves the CloudNativePG API, so elsewhere a scan isn't reported as partial for their sake. It needs `list clusters` and `get pods` in each namespace, or the kind is listed under `restrictedKinds`. Namespaces whose Clusters Radar doesn't watch put it under `partiallyCachedKinds`, and `unavailableKinds` when none could be read. MCP's workload scope doesn't take a Cluster.
 
 **Hibernated Clusters** are for review, like a workload scaled to zero.
 

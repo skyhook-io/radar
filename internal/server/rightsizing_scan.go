@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -89,27 +90,28 @@ type serverScanAuthorizer struct {
 	request *http.Request
 }
 
-func (a serverScanAuthorizer) CanListAllNamespaces(resource string) bool {
-	return a.server.canRead(a.request, "apps", resource, "", "list")
+func (a serverScanAuthorizer) CanInAllNamespaces(group, resource, verb string) bool {
+	return a.server.canRead(a.request, group, resource, "", verb)
 }
 
-func (a serverScanAuthorizer) FilterNamespaces(resource string, namespaces []string) []string {
-	return a.server.filterNamespacesByCanRead(a.request, "apps", resource, "list", namespaces)
+func (a serverScanAuthorizer) FilterNamespaces(group, resource, verb string, namespaces []string) []string {
+	return a.server.filterNamespacesByCanRead(a.request, group, resource, verb, namespaces)
 }
 
 func (s *Server) resolveRightsizingScanScope(r *http.Request, namespaces []string) prometheuspkg.RightsizingScanScope {
+	kinds := prometheuspkg.RightsizingScanKinds(k8s.BoundOrCurrent(r.Context()).Discovery())
 	// No readable namespace at all is reported as every kind restricted rather
 	// than an empty scan, so the response carries why it found nothing.
 	if readscope.NoNamespaceAccess(namespaces) {
 		scope := prometheuspkg.RightsizingScanScope{
-			NamespacesByKind: make(map[string][]string, len(prometheuspkg.RightsizingScanKinds)),
+			NamespacesByKind: make(map[string][]string, len(kinds)),
 		}
-		for _, workloadKind := range prometheuspkg.RightsizingScanKinds {
+		for _, workloadKind := range kinds {
 			scope.RestrictedKinds = append(scope.RestrictedKinds, workloadKind.Kind)
 		}
 		return scope
 	}
-	return prometheuspkg.ResolveScanScope(namespaces, serverScanAuthorizer{server: s, request: r})
+	return prometheuspkg.ResolveScanScope(kinds, namespaces, serverScanAuthorizer{server: s, request: r})
 }
 
 func hasExplicitNamespaceFilter(r *http.Request) bool {

@@ -77,7 +77,7 @@ describe('rightsizing scan notices', () => {
       },
     })
     expect(html).toContain('Kubernetes access')
-    expect(html).toContain('available ownership data')
+    expect(html).toContain('could not be read or matched to their Pods')
     expect(html).toContain('caching only some namespaces')
     expect(html).not.toContain('time limit')
   })

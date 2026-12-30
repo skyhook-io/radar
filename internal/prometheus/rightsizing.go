@@ -261,11 +261,9 @@ func currentPodRightsizingDetail(ctx context.Context, store rightsizingScanQueri
 			case ReasonPodResizePending:
 				resp.Reason = "At least one live Pod has a pending or in-progress in-place resource resize."
 				resp.Warnings = append(resp.Warnings, RightsizingScanWarning{Code: ReasonPodResizePending, Message: resp.Reason})
+			case reasonClusterScopeRequired:
+				resp.Reason = cnpgScopeRequired
 			default:
-				if input.kind == "Cluster" {
-					resp.Reason = "This metrics store doesn't say which Kubernetes cluster its samples come from, and a CloudNativePG Cluster has no Pod template to verify them by. Configure the Prometheus cluster scope to size it."
-					break
-				}
 				resp.Reason = "Radar could not verify a complete set of ready Pods matching the current workload template."
 			}
 		case errors.Is(evidence.errors["cpu"], context.DeadlineExceeded) || errors.Is(evidence.errors["memory"], context.DeadlineExceeded):
@@ -566,7 +564,7 @@ func AddHPATargetResources(managed rightsizing.HPATargets, hpa *autoscalingv2.Ho
 		return
 	}
 	// The one sized kind whose name another API group (Cluster API) shares.
-	if kind == "Cluster" && resourceid.GroupFromAPIVersion(ref.APIVersion) != cnpg.Group {
+	if kind == cnpgClusterKind && resourceid.GroupFromAPIVersion(ref.APIVersion) != cnpg.Group {
 		return
 	}
 	for _, metric := range hpa.Spec.Metrics {
@@ -788,7 +786,7 @@ type metricSelection struct {
 func workloadSelection(ctx context.Context, client rightsizingQuerier, kind, namespace, name string, podNames []string, scope ViewScope, since time.Time) (metricSelection, OwnerCoverage, error) {
 	cutoff := ""
 	if !since.IsZero() {
-		cutoff = fmt.Sprintf(` and on () (vector(time()) >= %d)`, since.Unix())
+		cutoff = measuredSinceCutoff(since)
 	}
 	owner := ownerSelection(kind, namespace, name, scope)
 	var probeErr error
@@ -808,6 +806,10 @@ func workloadSelection(ctx context.Context, client rightsizingQuerier, kind, nam
 		escaped = append(escaped, prom.EscapeRegexMeta(prom.SanitizeLabelValue(podName)))
 	}
 	return metricSelection{join: cutoff, podPattern: fmt.Sprintf("^(%s)$", strings.Join(escaped, "|")), scope: scope}, OwnerCoverageCurrentPods, probeErr
+}
+
+func measuredSinceCutoff(since time.Time) string {
+	return fmt.Sprintf(` and on () (vector(time()) >= %d)`, since.Unix())
 }
 
 func ownerSelection(kind, namespace, name string, scope ViewScope) string {

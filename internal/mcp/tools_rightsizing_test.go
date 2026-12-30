@@ -13,8 +13,13 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/rightsizing"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 func TestGetRightsizingRequiresScope(t *testing.T) {
@@ -447,12 +452,44 @@ func TestRightsizingScanKindsComeFromTheSharedCatalogue(t *testing.T) {
 	// makes drift between REST and MCP impossible. This pins the catalogue's
 	// contents; a test comparing against its own literal would not.
 	want := map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"}
-	if len(prometheuspkg.RightsizingScanKinds) != len(want) {
-		t.Fatalf("scan catalogue changed: %+v", prometheuspkg.RightsizingScanKinds)
+	kinds := prometheuspkg.RightsizingScanKinds(nil)
+	if len(kinds) != len(want) {
+		t.Fatalf("scan catalogue changed: %+v", kinds)
 	}
-	for _, kind := range prometheuspkg.RightsizingScanKinds {
-		if want[kind.Kind] != kind.Resource {
+	for _, kind := range kinds {
+		if kind.Group != "apps" || want[kind.Kind] != kind.Resource {
 			t.Errorf("kind %q maps to resource %q, expected %q", kind.Kind, kind.Resource, want[kind.Kind])
+		}
+	}
+}
+
+func TestRightsizingScanScopeNeedsClustersAndPods(t *testing.T) {
+	resources := []k8s.APIResource{{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster", Name: "clusters", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}: "ClusterList"})
+	if err := k8s.InitTestDynamicResourceCache(dyn, resources); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	for _, tc := range []struct {
+		user           string
+		clusters, pods bool
+		want           []string
+	}{{"both", true, true, []string{"bank", "shop"}}, {"no-clusters", false, true, []string{"shop"}}, {"no-pods", true, false, []string{"shop"}}} {
+		ctx := withTestUserPerms(t, tc.user, nil, []string{"bank", "shop"})
+		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"bank", "shop"}}
+		for _, resource := range []string{"deployments", "statefulsets", "daemonsets"} {
+			perms.SetCanI("list", "apps", resource, "shop", true)
+			perms.SetCanI("list", "apps", resource, "bank", true)
+		}
+		perms.SetCanI("list", "postgresql.cnpg.io", "clusters", "shop", true)
+		perms.SetCanI("get", "", "pods", "shop", true)
+		perms.SetCanI("list", "postgresql.cnpg.io", "clusters", "bank", tc.clusters)
+		perms.SetCanI("get", "", "pods", "bank", tc.pods)
+		seedTestPermCache(tc.user, nil, perms)
+
+		scope := resolveRightsizingScanScope(ctx, []string{"bank", "shop"})
+		if got := scope.NamespacesByKind["Cluster"]; !slices.Equal(got, tc.want) || slices.Contains(scope.RestrictedKinds, "Cluster") != (len(tc.want) < 2) {
+			t.Errorf("%s: Clusters in %v, restricted %v", tc.user, got, scope.RestrictedKinds)
 		}
 	}
 }

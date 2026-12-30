@@ -131,7 +131,7 @@ func TestScanSkipsDaemonSetsThatMatchNoNode(t *testing.T) {
 	var skipped []string
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		workloads, _, skipped = snapshotScanWorkloads(context.Background(), cache, scopes, time.Now())
+		workloads, _, skipped = snapshotScanWorkloads(context.Background(), cache, scopes, nil, time.Now())
 		if len(workloads)+len(skipped) == 4 {
 			break
 		}
