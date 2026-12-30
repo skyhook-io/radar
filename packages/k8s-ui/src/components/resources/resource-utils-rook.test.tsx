@@ -191,3 +191,16 @@ describe('Rook renderers', () => {
     for (const text of ['Mirroring', 'image', '24h', 'WARNING']) expect(html).toContain(text)
   })
 })
+
+describe('CephClusterRenderer deletion', () => {
+  const message = 'CephCluster "rook-ceph/storage-a" will not be deleted until all dependents are removed: CephBlockPool: [app-data]'
+  const withBlock = (d: any) => ({ ...d, status: { ...d.status, conditions: [{ type: 'DeletionIsBlocked', status: 'True', reason: 'ObjectHasDependents', message }] } })
+  it('names what blocks the deletion', () => {
+    const html = renderToStaticMarkup(<CephClusterRenderer data={withBlock(cluster('terminating'))} />)
+    expect(html).toContain('Deletion is blocked')
+    expect(html).toContain('CephBlockPool: [app-data]')
+  })
+  it('says nothing when the cluster is not being deleted', () => {
+    expect(renderToStaticMarkup(<CephClusterRenderer data={withBlock(freshCluster('healthy'))} />)).not.toContain('Deletion is blocked')
+  })
+})

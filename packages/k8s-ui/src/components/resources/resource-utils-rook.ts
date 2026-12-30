@@ -223,7 +223,7 @@ export function getCephDeviceClasses(data: any): string[] {
 }
 
 /** Messages of True DeletionIsBlocked / PoolDeletionIsBlocked conditions. Mirrors BlockPoolDeletionBlocked in pkg/rook. */
-export function getCephBlockPoolDeletionBlocked(data: any): string[] {
+export function getCephDeletionBlocked(data: any): string[] {
   const conditions = Array.isArray(data?.status?.conditions) ? data.status.conditions : []
   return conditions
     .filter((c: any) => c?.status === 'True' && typeof c.type === 'string' && c.type.endsWith('DeletionIsBlocked'))
@@ -238,7 +238,7 @@ const POOL_LEVEL: Record<string, StatusBadge['level']> = { Ready: 'healthy', Fai
  */
 export function getCephBlockPoolStatus(data: any): StatusBadge {
   if (data?.metadata?.deletionTimestamp) {
-    return getCephBlockPoolDeletionBlocked(data).length > 0 ? badge('Deletion blocked', 'degraded') : badge('Terminating', 'neutral')
+    return getCephDeletionBlocked(data).length > 0 ? badge('Deletion blocked', 'degraded') : badge('Terminating', 'neutral')
   }
   const phase = nonEmptyString(data?.status?.phase)
   if (!phase) return badge('Not reported', 'unknown')
@@ -247,7 +247,7 @@ export function getCephBlockPoolStatus(data: any): StatusBadge {
 
 export function getCephBlockPoolStatusReason(data: any): string | undefined {
   const status = getCephBlockPoolStatus(data).text
-  if (status === 'Deletion blocked') return getCephBlockPoolDeletionBlocked(data).filter(Boolean).join('\n') || undefined
+  if (status === 'Deletion blocked') return getCephDeletionBlocked(data).filter(Boolean).join('\n') || undefined
   if (status === 'Failure') return nonEmptyString(data.status?.message)
   return undefined
 }

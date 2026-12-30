@@ -15,7 +15,7 @@ import {
   isCephCheckAhead,
   formatCephBytes,
   getCephBlockPoolStatus,
-  getCephBlockPoolDeletionBlocked,
+  getCephDeletionBlocked,
   getCephBlockPoolProtection,
   getCephBlockPoolFailureDomain,
 } from '../resource-utils-rook'
@@ -43,6 +43,7 @@ export function CephClusterRenderer({ data }: { data: any }) {
   const state = getCephClusterStatus(data)
   const health = getCephHealth(data)
   const failure = getCephReconcileFailure(data)
+  const blocked = data.metadata?.deletionTimestamp ? getCephDeletionBlocked(data) : []
   const capacity = getCephCapacity(data)
   const osds = getCephOSDStores(data)
   const deviceClasses = getCephDeviceClasses(data)
@@ -50,6 +51,12 @@ export function CephClusterRenderer({ data }: { data: any }) {
   const status = data.status ?? {}
   const staleAfterMinutes = Math.round(getCephStaleAfterMs(data) / 60_000)
   return <>
+    {blocked.length > 0 && <AlertBanner
+      variant="warning"
+      title="Deletion is blocked"
+      items={blocked.filter(Boolean)}
+      message={blocked.some(Boolean) ? undefined : 'Rook will not delete a cluster that still has dependents.'}
+    />}
     {!operationalIssuesShown && failure && <AlertBanner
       variant="warning"
       title="Rook's last reconcile failed"
@@ -130,7 +137,7 @@ export function CephBlockPoolRenderer({ data }: { data: any }) {
   const spec = data.spec ?? {}
   const status = data.status ?? {}
   const protection = getCephBlockPoolProtection(data)
-  const blocked = getCephBlockPoolDeletionBlocked(data)
+  const blocked = getCephDeletionBlocked(data)
   const parameters = spec.parameters && typeof spec.parameters === 'object' ? Object.entries(spec.parameters) : []
   const mirroring = spec.mirroring?.enabled === true ? spec.mirroring : undefined
   const mirroringSummary = status.mirroringStatus?.summary
