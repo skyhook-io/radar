@@ -515,6 +515,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'namespace', desc: 'namespace for namespaced kinds' },
       { arg: 'group', desc: 'API group when the kind is ambiguous' },
       { arg: 'condition', desc: 'rollout, complete, ready, deleted, Type[=Status], or jsonpath={.status.path}=value; defaults by kind' },
+      { arg: 'image', desc: 'rollout by name only: the image (repo:tag or repo@digest) the pod template must name before the rollout can be met' },
       { arg: 'timeout_seconds', desc: '1-45 seconds (default 45); larger values wait 45' },
     ],
   },

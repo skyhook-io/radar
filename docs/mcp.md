@@ -498,6 +498,15 @@ What a client does with the text depends on the client and its version. Some add
 
 Use `wait_for` after a change to wait for a controller's rollout, Pod readiness, Job completion, deletion, or a status condition. Each call waits at most 45 seconds so it can return within common MCP client timeouts. The caller owns the total deadline: repeat `waiting` calls within that limit, passing back the named object's `uid` to pin it. The states are `met`, `waiting`, `blocked` (an observed stall), and `failed` (terminal). Selector waits check the current set; use the controller's rollout to wait for replacements. `jsonpath={.status.field}=value` reads only `.status`; its freshness guard uses `status.observedGeneration` when present. `inStateSeconds` is condition age, not time since the fix.
 
+After a push, pass `image` with `name` to wait for one version. Without it, a rollout that finished before the new version arrived is already `met`. With it:
+
+- The call stays `waiting` until a regular container in the pod template names the image, and shows the images there now. Problems of the previous version don't make it `blocked`.
+- `repo:tag` matches that tag, with or without a digest pinned beside it. `repo@sha256:…` needs the same digest in the same repository; a template that names only a tag can't confirm a digest, and one that names only a digest can't confirm a tag.
+- A Deployment paused before all its pods were updated, a StatefulSet whose `partition` keeps pods on the earlier revision, or an Argo Rollout whose controller reports that the change failed, is `blocked`. At zero replicas the call is `met` and says that zero pods are desired; pods may still be shutting down.
+- An Argo Rollout that takes its template from `workloadRef` is refused, because its status can't be tied to one version of that template.
+
+`met` means the template names the image and its rollout finished. It doesn't show that traffic reaches it, and it can't tell a tag that was pushed again (such as `latest`) from the earlier image.
+
 ## Remote authentication with OIDC
 
 For a shared Radar deployment that uses built-in OIDC login, enable `--mcp-oauth` (Helm: `mcp.oauth.enabled: true`). A compatible remote MCP client can then discover authorization, open a browser for login and consent, and obtain its own access and refresh tokens. Copying the browser's session cookie into the client is unnecessary.
