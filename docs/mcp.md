@@ -1900,6 +1900,10 @@ tokens are not Secret references.
 | `manage_sveltos` | [Pause or resume a Sveltos profile](#sveltos-delivery). Listed when discovery finds Profile or ClusterProfile, or while discovery is incomplete. Resume can remove deployed resources. | `action` (pause or resume), `kind` (Profile or ClusterProfile), `name`, `namespace` (Profile only). Preview with `dry_run=true`, then pass `previewDigest` as `preview_digest` to resume. |
 | `manage_node` | Cordon, uncordon, or drain a Kubernetes node. A drain waits by default until the evicted and any already-terminating pods (`terminatingPods`, waited on without redundant eviction calls) are deleted, and reports `outcome` as `complete`, `incomplete`, `unconfirmed` or `started`. Incomplete/unconfirmed results return `partial`: check `errors`, observed `pendingPods`, `unconfirmedPods` and `verificationError`. Expected DaemonSet, static and terminal exclusions are listed in `skippedPods` with `expectedSkip: true`; they do not prevent completion. Completion confirms required workload removal, not overall shutdown safety | `action` (required: `cordon`, `uncordon`, `drain`), `name` (required), `delete_empty_dir_data` (optional, default true), `force` (optional), `wait_for_deletion` (optional, default true), `timeout` (optional, seconds; default 2 minutes when waiting, 60 otherwise) |
 
+When `patch_resource` or `apply_resource` verifies a Deployment after a write, `verification.rollout.replicas` is the controller's `status.replicas` count, including old replicas (zero when omitted). A dry run omits the rollout snapshot.
+
+`complete` requires the controller to have observed the current generation. Total, updated and available replicas must each match the target, with none unavailable. Terminating Pods may still exist. A successful `wait_for` can precede scale-down to the target.
+
 Optional write tools (off by default):
 
 | Tool | Description | Parameters |
