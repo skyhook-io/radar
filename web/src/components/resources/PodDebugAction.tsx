@@ -69,18 +69,21 @@ export function usePodDetailAccess(pod: PodDebugTarget | undefined, namespace: {
   canExec: boolean; canOpenEphemeralTerminal: boolean; podDebugImage?: string
 }) {
   const { embedded } = useNavCustomization()
-  const { deployment, impersonation } = useCapabilitiesContext()
+  const { deployment, impersonation, nodeDebug } = useCapabilitiesContext()
   const eligible = pod?.apiVersion === 'v1' && pod.kind === 'Pod' && pod.status.phase === 'Running' && !pod.metadata.deletionTimestamp
   const execOnly = !!embedded || deployment?.mode === 'cloud' || !pod || !runningPodDebugTargets(pod)?.length
+  // The server distinguishes node shells from ordinary Pods sharing the prefix.
+  const checkNodeShell = deployment?.mode === 'cloud' && nodeDebug === false &&
+    pod?.metadata.namespace === 'default' && pod.metadata.name.startsWith('radar-node-debug-')
   const { query, unverifiedImage, unverifiedReview, recheckAccess } = usePodDebugAccess(pod?.metadata.namespace ?? '', pod?.metadata.name ?? '', pod?.metadata.uid ?? '',
-    !!eligible && (!namespace.canExec || (!execOnly && !namespace.podDebugImage)), execOnly, eligible && !execOnly ? namespace.podDebugImage : undefined)
+    !!eligible && (checkNodeShell || !namespace.canExec || (!execOnly && !namespace.podDebugImage)), execOnly, eligible && !execOnly ? namespace.podDebugImage : undefined)
   const named = eligible && !query.error ? query.data : undefined
   const debugImage = execOnly || query.error || named?.state === 'denied' || named?.state === 'unavailable' || named?.state === 'check_failed' ? undefined :
     named?.state === 'allowed' ? named.image : namespace.podDebugImage || unverifiedImage
   const readOnly = !!embedded || deployment?.mode === 'cloud'
   return {
-    canExec: namespace.canExec || named?.exec === true,
-    canOpenEphemeralTerminal: namespace.canOpenEphemeralTerminal || named?.exec === true,
+    canExec: (!checkNodeShell && namespace.canExec) || named?.exec === true,
+    canOpenEphemeralTerminal: (!checkNodeShell && namespace.canOpenEphemeralTerminal) || named?.exec === true,
     debugImage,
     reviewStatus: { message: debugAccessMessage(readOnly, query.error, named?.state, pod), refusal: readOnly ? undefined : query.data?.refusedAttempt?.message,
       recheck: readOnly ? undefined : recheckAccess, checking: query.isFetching },
