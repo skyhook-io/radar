@@ -49,6 +49,7 @@ type TopMetricsResponse struct {
 	// metrics data" so callers can surface a useful hint instead of
 	// listing inventory pods with zero usage.
 	SkippedNoMetrics int `json:"skippedNoMetrics,omitempty"`
+	OmittedByLimit   int `json:"-"`
 }
 
 type TopMetricsItem struct {
@@ -366,6 +367,7 @@ func sortAndLimitTopMetrics(resp *TopMetricsResponse, sortBy string, limit int) 
 		b := resp.Workloads[j].Namespace + "/" + resp.Workloads[j].Kind + "/" + resp.Workloads[j].Name
 		return a < b
 	})
+	ranked := len(resp.Items) + len(resp.Workloads)
 	if limit > 0 {
 		if len(resp.Items) > limit {
 			resp.Items = resp.Items[:limit]
@@ -374,6 +376,7 @@ func sortAndLimitTopMetrics(resp *TopMetricsResponse, sortBy string, limit int) 
 			resp.Workloads = resp.Workloads[:limit]
 		}
 	}
+	resp.OmittedByLimit = ranked - len(resp.Items) - len(resp.Workloads)
 }
 
 func topPodMetricsOnly(m TopPodMetrics) TopMetricsItem {
@@ -455,8 +458,7 @@ func addContainerResources(t *PodResourceTotals, c *corev1.Container) {
 // SumRunningContainerResources sums resource requests and limits over the union
 // of a pod's regular containers and native sidecars. Regular init containers
 // are excluded — they don't hold a reservation for the pod's whole lifetime.
-// Usage is reported across the same set, so summing here keeps request/limit
-// percentages honest.
+// Pod usage can also include temporary containers while they are measured.
 //
 // A pod-level budget (spec.resources, PodLevelResources) replaces the container
 // sum for each CPU/memory value it sets. It is overlaid per value rather than
@@ -491,9 +493,9 @@ func SumRunningContainerResources(pod *corev1.Pod) PodResourceTotals {
 
 // BuildPodContainerMetrics builds per-container resource metrics for a pod's
 // running containers (regular + native sidecars), merging spec requests/limits
-// with observed usage. usage is keyed by container name. Names present only in
-// usage (e.g. ephemeral debug containers reporting metrics) are appended with
-// zero request/limit. Returns nil when the pod has a single running container
+// with observed usage keyed by name. Temporary containers can contribute
+// to the Pod total but have no row in this breakdown of long-running containers.
+// Returns nil when the pod has a single running container
 // and no pod-level budget — callers fall back to the pod-level sums. With a
 // budget those sums are the pod's, not the container's, so the row is kept.
 func BuildPodContainerMetrics(pod *corev1.Pod, usage map[string]ContainerResourceMetrics) []ContainerResourceMetrics {
@@ -518,11 +520,6 @@ func BuildPodContainerMetrics(pod *corev1.Pod, usage map[string]ContainerResourc
 	if runningCount <= 1 && pod.Spec.Resources == nil {
 		return nil
 	}
-	// Only the pod's declared long-running containers (regular + native
-	// sidecars) are reported. A name that appears in the usage map but not
-	// here is a completed init container or a removed ephemeral container whose
-	// per-container buffer was never pruned — including it would add a phantom
-	// zero-limit row and inflate the unbounded count.
 
 	result := make([]ContainerResourceMetrics, 0, len(order))
 	for _, name := range order {

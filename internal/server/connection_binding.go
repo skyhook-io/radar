@@ -129,7 +129,7 @@ func (s *Server) admitWrite(w http.ResponseWriter, r *http.Request) (k8s.Admissi
 func (s *Server) execWrite(next http.HandlerFunc) http.HandlerFunc {
 	bound := s.bindWrite(next)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.requireExecEnabled(w) {
+		if !s.requireExecEnabled(w, r) {
 			return
 		}
 		bound(w, r)

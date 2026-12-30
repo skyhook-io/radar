@@ -3316,7 +3316,7 @@ func TestSealedSecretProducerLink(t *testing.T) {
 		if got.IncidentParent == nil || got.IncidentParent.ID != "ss-1" || got.IncidentParent.Confidence != issuesapi.ConfidenceHigh {
 			t.Fatalf("expected a high-confidence link to the SealedSecret, got %+v", got.IncidentParent)
 		}
-		if !strings.Contains(got.Action, `SealedSecret "app-secret"`) || !strings.Contains(got.Action, "re-seal") || !strings.Contains(got.Action, "workaround") {
+		if !strings.Contains(got.Action, `SealedSecret "app-secret"`) || !strings.Contains(got.Action, "can't be decrypted") || !strings.Contains(got.Action, "re-seal") || !strings.Contains(got.Action, "current controller key") || !strings.Contains(got.Action, `restore Secret "app-secret" manually`) || !strings.Contains(got.Action, "workaround") || !strings.Contains(got.Action, "won't fix reconciliation") || !strings.Contains(got.Action, "unowned Secret") {
 			t.Fatalf("action not rewritten with re-seal + workaround guidance: %q", got.Action)
 		}
 		if got.Action == genericAction {
@@ -3363,6 +3363,9 @@ func TestSealedSecretProducerLink(t *testing.T) {
 		}
 		if !strings.Contains(got.Action, "failing to reconcile") || strings.Contains(got.Action, "re-seal") {
 			t.Fatalf("non-decrypt action should be neutral (no re-seal claim): %q", got.Action)
+		}
+		if strings.Count(strings.ToLower(got.Action), "temporary") != 1 {
+			t.Fatalf("non-decrypt action should mention temporary once: %q", got.Action)
 		}
 	})
 

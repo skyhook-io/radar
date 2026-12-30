@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react'
-import { Activity, GitBranch } from 'lucide-react'
+import { Activity, GitBranch, Info } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { Badge, type BadgeSeverity } from '../../ui/Badge'
+import { Tooltip } from '../../ui/Tooltip'
 import { AlertBanner, ConditionsSection, type ConditionTone, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 import { isRayObservationStale, isRayServiceConditionStale } from '../resource-utils-ray'
 
@@ -49,7 +50,6 @@ function NativeState({ name, data }: { name: string; data: any }) {
 function ServeApplications({ slot }: { slot: any }) {
   const apps = orderedStatuses(slot.applicationStatuses)
   return <div className="mt-3 space-y-3">
-    <p className="text-xs text-theme-text-tertiary">Application states are snapshots reported by KubeRay, not a live Serve dashboard query.</p>
     {apps.length === 0 ? <p className="text-sm text-theme-text-secondary">Application status is not reported for this revision. During a NewCluster upgrade, the active application map can be cleared while its endpoint still serves requests.</p>
       : apps.slice(0, visibleEntries).map(([name, app]) => {
         const deployments = orderedStatuses(app.serveDeploymentStatuses)
@@ -71,27 +71,74 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
   const status = data.status ?? {}
   const conditions = status.conditions ?? []
   const generation = data.metadata?.generation
+  const hasObservedGeneration = status.observedGeneration != null
   const suspended = data.spec?.suspend === true && conditions.some((condition: any) => condition.type === 'Suspended' && condition.status === 'True')
   const behind = isRayObservationStale(generation, status.observedGeneration)
   const ready = conditions.find((condition: any) => condition.type === 'Ready')
   const readyStale = isRayServiceConditionStale(data, ready)
   const readyLabel = ready?.status === 'True' ? 'Ready' : ready?.status === 'False' ? 'Not ready' : ready ? 'Unknown' : 'Not reported'
   const slots = (['active', 'pending'] as const).filter(slot => status[`${slot}ServiceStatus`]?.rayClusterName)
+  const hasReportedStatus = conditions.length > 0 || status.numServeEndpoints != null || slots.length > 0 || Boolean(status.serviceStatus)
   return <>
     {behind && !suspended && <AlertBanner variant="info" title="Observed generation differs" message={`Specification generation ${generation}; controller reports observed generation ${status.observedGeneration}. KubeRay can retain this value during suspension or terminal failure; conditions below preserve its reported state.`} />}
     {behind && suspended && <p className="mb-3 text-sm text-theme-text-secondary">Reconciliation is paused while suspended; the controller may retain an earlier observed generation.</p>}
     <Section title="Serving and Rollout" icon={Activity} defaultExpanded>
       <PropertyList>
-        <Property label="Proxy Readiness" value={<Badge severity={readyStale ? 'neutral' : ready?.status === 'True' ? 'success' : ready?.status === 'False' ? 'warning' : 'neutral'}>{readyLabel}{readyStale ? ' (stale)' : ''}</Badge>} />
+        <Property
+          label={
+            <span className="inline-flex items-center gap-1">
+              <span>Proxy Readiness</span>
+              <Tooltip content="Ready means Serve proxy endpoints are reported. Individual applications may still be deploying or failing." delay={150}>
+                <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="Ready means Serve proxy endpoints are reported. Individual applications may still be deploying or failing.">
+                  <Info className="h-3 w-3" aria-hidden="true" />
+                </span>
+              </Tooltip>
+            </span>
+          }
+          value={<Badge severity={readyStale ? 'neutral' : ready?.status === 'True' ? 'success' : ready?.status === 'False' ? 'warning' : 'neutral'}>{readyLabel}{readyStale ? ' (stale)' : ''}</Badge>}
+        />
         {ready?.reason && <Property label="Readiness Reason" value={ready.reason} />}
-        {status.numServeEndpoints != null && <Property label="Reported Serve Endpoints" value={status.numServeEndpoints} />}
-        <Property label="Suspension Requested" value={data.spec?.suspend === true ? 'Yes' : 'No'} />
+        {status.numServeEndpoints != null && (
+          <Property
+            label={
+              <span className="inline-flex items-center gap-1">
+                <span>Reported Serve Endpoints</span>
+                <Tooltip content="Counts span active and pending revisions." delay={150}>
+                  <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="Counts span active and pending revisions.">
+                    <Info className="h-3 w-3" aria-hidden="true" />
+                  </span>
+                </Tooltip>
+              </span>
+            }
+            value={status.numServeEndpoints}
+          />
+        )}
+        <Property
+          label={
+            <span className="inline-flex items-center gap-1">
+              <span>Suspension Requested</span>
+              <Tooltip content="Suspension is complete only when the controller reports Suspended." delay={150}>
+                <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="Suspension is complete only when the controller reports Suspended.">
+                  <Info className="h-3 w-3" aria-hidden="true" />
+                </span>
+              </Tooltip>
+            </span>
+          }
+          value={data.spec?.suspend === true ? 'Yes' : 'No'}
+        />
         <Property label="Declared Upgrade Strategy" value={data.spec?.upgradeStrategy?.type || 'Not specified'} />
         {conditions.filter((condition: any) => ['UpgradeInProgress', 'RollbackInProgress', 'Suspending', 'Suspended'].includes(condition.type) && condition.status === 'True').map((condition: any) => <Property key={condition.type} label={condition.type} value={<Badge severity={isRayServiceConditionStale(data, condition) ? 'neutral' : condition.type === 'Suspended' ? 'info' : 'warning'}>{condition.reason || 'True'}{isRayServiceConditionStale(data, condition) ? ' (stale)' : ''}</Badge>} />)}
       </PropertyList>
+      {!behind && !hasObservedGeneration && hasReportedStatus && (
+        <div className="mt-2">
+          <Tooltip content="Controller did not report observedGeneration, so status cannot be verified against the current spec." delay={150}>
+            <span tabIndex={0} className="inline-flex cursor-help rounded focus:outline-none focus:ring-1 focus:ring-accent">
+              <Badge severity="neutral" size="sm">Status freshness unknown</Badge>
+            </span>
+          </Tooltip>
+        </div>
+      )}
       {ready?.message && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-theme-text-secondary">{ready.message}</p>}
-      <p className="mt-2 text-xs text-theme-text-tertiary">Ready means Serve proxy endpoints are reported, not that every application or revision is healthy. Endpoint counts span revisions. Suspension is complete only when the controller reports Suspended.</p>
-      {status.observedGeneration == null && <p className="mt-2 text-xs text-theme-text-tertiary">The controller has not reported an observed generation.</p>}
     </Section>
     {slots.length === 0 && <Section title="Runtime Revisions" icon={GitBranch} defaultExpanded><p className="text-sm text-theme-text-secondary">No named runtime revision is reported.</p></Section>}
     {slots.map(role => {
@@ -101,10 +148,37 @@ export function RayServiceRenderer({ data, onNavigate, runtimeEvidence }: RaySer
         {runtimeEvidence?.[role] ?? <p className="mt-2 text-sm text-theme-text-secondary">Open the RayCluster for its directly observed runtime status.</p>}
         {(slot.targetCapacity != null || slot.trafficRoutedPercent != null) && <div className="mt-3">
           <PropertyList>
-            {slot.targetCapacity != null && <Property label="Serve Target Capacity" value={`${slot.targetCapacity}%`} />}
-            {slot.trafficRoutedPercent != null && <Property label="Configured Traffic Share" value={`${slot.trafficRoutedPercent}%`} />}
+            {slot.targetCapacity != null && (
+              <Property
+                label={
+                  <span className="inline-flex items-center gap-1">
+                    <span>Serve Target Capacity</span>
+                    <Tooltip content="Scales Serve replica targets." delay={150}>
+                      <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="Scales Serve replica targets.">
+                        <Info className="h-3 w-3" aria-hidden="true" />
+                      </span>
+                    </Tooltip>
+                  </span>
+                }
+                value={`${slot.targetCapacity}%`}
+              />
+            )}
+            {slot.trafficRoutedPercent != null && (
+              <Property
+                label={
+                  <span className="inline-flex items-center gap-1">
+                    <span>Configured Traffic Share</span>
+                    <Tooltip content="Configured route weight across revisions, not measured requests." delay={150}>
+                      <span tabIndex={0} role="img" className="inline-flex cursor-help rounded text-theme-text-tertiary hover:text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" aria-label="Configured route weight across revisions, not measured requests.">
+                        <Info className="h-3 w-3" aria-hidden="true" />
+                      </span>
+                    </Tooltip>
+                  </span>
+                }
+                value={`${slot.trafficRoutedPercent}%`}
+              />
+            )}
           </PropertyList>
-          <p className="mt-1 text-xs text-theme-text-tertiary">Target capacity scales Serve replica targets. Traffic share is configured route weight, not measured requests.</p>
         </div>}
         <ServeApplications slot={slot} />
       </Section>

@@ -40,6 +40,7 @@ type waitForInput struct {
 	LabelSelector  string `json:"label_selector,omitempty" jsonschema:"every matching object must meet the condition; with deleted, none may remain; to wait for replacements, wait on their controller's rollout"`
 	All            bool   `json:"all,omitempty" jsonschema:"every object of the kind in the namespace"`
 	Condition      string `json:"condition,omitempty" jsonschema:"rollout, complete, ready, deleted, a condition type (Type or Type=Status), or jsonpath={.status.path}=value; defaults by kind"`
+	Image          string `json:"image,omitempty" jsonschema:"rollout with name only: full reference (repo:tag or repo@digest) the pod template must name before met"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"seconds this call waits, 1-45 (default 45); larger values wait 45"`
 }
 
@@ -55,6 +56,7 @@ type waitObjectState struct {
 	state              string
 	next               string
 	controllerObserved bool
+	skipBlockers       bool
 }
 
 type waitCheck func(obj *unstructured.Unstructured) (met bool, message, failure string)
@@ -169,6 +171,17 @@ func waitForUntil(ctx context.Context, dyn dynamic.Interface, input waitForInput
 	if gvr.Group == "" && gvr.Resource == "secrets" && !deleted {
 		return nil, nil, fmt.Errorf("Secrets support only condition=deleted")
 	}
+	image := strings.TrimSpace(input.Image)
+	if input.Image != "" {
+		switch {
+		case image == "":
+			return nil, nil, fmt.Errorf("image must not be blank")
+		case name == "":
+			return nil, nil, fmt.Errorf("image needs name; it can't be used with label_selector or all")
+		case !strings.EqualFold(condition, "rollout"):
+			return nil, nil, fmt.Errorf("image works only with condition=rollout on a Deployment, StatefulSet, DaemonSet or Argo Rollout")
+		}
+	}
 	var check waitCheck
 	var jp *waitJSONPath
 	if strings.HasPrefix(strings.ToLower(condition), "jsonpath=") {
@@ -193,6 +206,9 @@ func waitForUntil(ctx context.Context, dyn dynamic.Interface, input waitForInput
 		result["all"] = true
 	} else {
 		result["labelSelector"] = selector
+	}
+	if image != "" {
+		result["image"] = image
 	}
 	if input.TimeoutSeconds > 45 {
 		result["note"] = "one call waits at most 45s; call again to keep waiting"
@@ -308,6 +324,9 @@ func waitForUntil(ctx context.Context, dyn dynamic.Interface, input waitForInput
 					replaced = true
 				} else {
 					evaluated, e := waitStep(ctx, func() (waitObjectState, error) {
+						if image != "" {
+							return evaluateWaitImage(ctx, dyn, gvr, obj, image, s)
+						}
 						return evaluateWaitObject(ctx, dyn, gvr, obj, condition, check, jp, s)
 					})
 					if e != nil {
@@ -330,7 +349,7 @@ func waitForUntil(ctx context.Context, dyn dynamic.Interface, input waitForInput
 					next = s.next
 				}
 				apply, coverage := false, ""
-				if !s.Met && !deleted && checked < 3 {
+				if !s.Met && !deleted && !s.skipBlockers && checked < 3 {
 					apply, coverage = waitBlockersApply(ctx, dyn, gvr, obj, s)
 				}
 				if coverage != "" {

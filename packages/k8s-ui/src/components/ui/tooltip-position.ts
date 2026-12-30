@@ -48,6 +48,11 @@ export function computeTooltipPosition({
 
   const { width: tw, height: th } = tooltipSize
 
+  const leftOfTrigger = triggerRect.left - tw - 6
+  const rightOfTrigger = triggerRect.left + triggerRect.width + 6
+  const fitsLeft = leftOfTrigger >= padding
+  const fitsRight = rightOfTrigger + tw <= viewport.width - padding
+
   let top = 0
   let left = 0
 
@@ -62,14 +67,16 @@ export function computeTooltipPosition({
       break
     case 'left':
       top = triggerRect.top + triggerRect.height / 2 - th / 2
-      left = triggerRect.left - tw - 6
+      left = !fitsLeft && fitsRight ? rightOfTrigger : leftOfTrigger
       break
     case 'right':
       top = triggerRect.top + triggerRect.height / 2 - th / 2
-      left = triggerRect.left + triggerRect.width + 6
+      left = !fitsRight && fitsLeft ? leftOfTrigger : rightOfTrigger
       break
   }
 
+  // The tooltip takes pointer events, so clamping a side placement onto its
+  // trigger would swallow the click; the flips above avoid that where they can.
   if (left < padding) left = padding
   if (left + tw > viewport.width - padding) {
     left = viewport.width - tw - padding

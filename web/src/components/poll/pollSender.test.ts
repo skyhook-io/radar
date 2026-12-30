@@ -126,6 +126,58 @@ describe('createPollSender', () => {
     expect(sent[1]).toMatchObject({ seq: 2, answers: {} })
   })
 
+  it('says how far the person got, even when a screen was left blank', async () => {
+    const { sent, submit, settle } = controlledSubmit()
+    const sender = createPollSender(submit, ID)
+    sender.progress({ q1: { choices: ['debug'] } }, 'about_you')
+    await settle()
+    sender.progress({ q1: { choices: ['debug'] } }, 'work')
+    await settle()
+    expect(sent.map((b) => [b.seq, b.reached])).toEqual([[1, 'about_you'], [2, 'work']])
+  })
+
+  it('sends nothing for someone who moves on without answering', () => {
+    const { sent, submit } = controlledSubmit()
+    const sender = createPollSender(submit, ID)
+    sender.progress({}, 'about_you')
+    sender.progress({}, 'work')
+    expect(sent).toHaveLength(0)
+  })
+
+  it('sends nothing for someone who finishes without answering', async () => {
+    const { sent, submit } = controlledSubmit()
+    const sender = createPollSender(submit, ID)
+    sender.progress({}, 'about_you')
+    await expect(sender.finish({ answers: {}, reached: 'call' })).resolves.toBeNull()
+    expect(sent).toHaveLength(0)
+  })
+
+  it('still sends a request for a call when every question was left blank', () => {
+    const { sent, submit } = controlledSubmit()
+    const sender = createPollSender(submit, ID)
+    void sender.finish({ answers: {}, email: 'sam@example.com', wantsCall: true })
+    expect(sent[0]).toMatchObject({ seq: 1, complete: true, email: 'sam@example.com' })
+  })
+
+  it('finishes with an empty send when that withdraws answers sent earlier', async () => {
+    const { sent, submit, settle } = controlledSubmit()
+    const sender = createPollSender(submit, ID)
+    sender.progress({ better: { text: 'internal-name' } })
+    await settle()
+    void sender.finish({ answers: {} })
+    expect(sent[1]).toMatchObject({ seq: 2, complete: true, answers: {} })
+  })
+
+  it('withdraws answers from a finish whose reply was lost', async () => {
+    const { sent, submit, settle } = controlledSubmit()
+    const sender = createPollSender(submit, ID)
+    const first = sender.finish({ answers: { better: { text: 'internal-name' } } })
+    await settle(false)
+    await expect(first).rejects.toThrow('offline')
+    void sender.finish({ answers: {} })
+    expect(sent[1]).toMatchObject({ seq: 2, complete: true, answers: {} })
+  })
+
   it('never puts an email on a progress step', async () => {
     const { sent, submit, settle } = controlledSubmit()
     const sender = createPollSender(submit, ID)

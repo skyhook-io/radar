@@ -50,7 +50,8 @@ func RedactLines(lines []string) []string {
 // RedactJSONLine hides what else is a secret in a redacted line of a log that is
 // a JSON object. As an object, it tells that the "-a" in a list of arguments
 // belongs to redis-cli, or that a value is that of the name after it. Objects
-// without a list, a value or an object in them tell no more than their text, and are not worth the time.
+// without a list, a value or a nested object tell no more than their text, and
+// are not worth the time.
 func RedactJSONLine(line string) string {
 	if !strings.ContainsRune(line, '[') && !strings.Contains(line, "alue") && strings.Count(line, "{") < 2 {
 		return line
@@ -84,7 +85,13 @@ func nextSame(lines, clean []string) (inClean, inLines int) {
 // timestamp that Kubernetes adds. What the lines say belongs together without it.
 func RedactLog(raw string) string {
 	if first, _, _ := strings.Cut(raw, "\n"); !rfc3339LogPrefix.MatchString(first) {
-		return strings.Join(redactJSONLines(strings.Split(RedactSecrets(raw), "\n")), "\n")
+		lines := strings.Split(RedactSecrets(raw), "\n")
+		for i, line := range lines {
+			if updated := RedactJSONLine(line); updated != line {
+				lines[i] = redactBase64Secrets(updated, nil)
+			}
+		}
+		return strings.Join(lines, "\n")
 	}
 	var timestamps, texts []string
 	for line := range strings.SplitSeq(raw, "\n") {
