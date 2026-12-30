@@ -88,6 +88,9 @@ func TestPreviewDeletionControllerPolicy(t *testing.T) {
 			if tc.kind == "ResourceSet" && tc.teardown && (p.ControllerTeardown.Controller != "Flux Operator" || p.ControllerTeardown.Action != "prune" || len(p.NotEnumerated) != 0) {
 				t.Fatalf("teardown = %+v, not enumerated %v", p.ControllerTeardown, p.NotEnumerated)
 			}
+			if tc.kind == "ResourceSet" && !tc.teardown && len(p.NotEnumerated) != 0 {
+				t.Fatalf("not enumerated = %v, want nothing for a finalizer the operator only releases", p.NotEnumerated)
+			}
 			if len(p.Dependents) != 0 {
 				t.Fatalf("inventory became garbage collection: %+v", p)
 			}

@@ -2,6 +2,7 @@ package topology
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,7 +53,10 @@ func PreviewDeletion(ctx context.Context, v *ownership.View, obj *unstructured.U
 	for _, o := range a.Possible {
 		p.PossibleDependents = append(p.PossibleDependents, refOf(o.Ref))
 	}
-	if len(obj.GetFinalizers()) > 0 {
+	// Flux Operator only releases its own finalizer when it prunes nothing.
+	if slices.ContainsFunc(obj.GetFinalizers(), func(f string) bool {
+		return f != fluxOperatorFinalizer || ref.GroupKind() != ownership.FluxResourceSet
+	}) {
 		p.NotEnumerated = []string{"cleanup performed by unrecognized finalizers or other controllers"}
 	}
 	if ref.Group == "" && ref.Kind == "Namespace" {
