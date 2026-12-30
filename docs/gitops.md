@@ -520,7 +520,7 @@ Scoping and lifecycle:
 
 ## Cross-linking from the rest of Radar
 
-The GitOps tab isn't the only place Argo/Flux ownership matters. Surfaces across Radar know about GitOps and route into the right detail page when they should:
+The GitOps tab isn't the only place GitOps ownership matters. Surfaces across Radar know about GitOps and route into the right detail page when they should:
 
 - **K8s resource drawer** — the header chip reads `relationships.ownership.manager` ([states](ownership.md#what-manages-an-object)): **Managed by** for `agree`, **Listed by** for `listed` and `shared`, **Tracked by** for `claimed` and `disagree` (with a warning for `disagree`), and **via <Kind>** when a controller ancestor answers. `unknown`/`none` show no chip; native Helm keeps its Helm chip. The tooltip says what names each manager; the manager's sync status shows only for `agree`. Several candidates open a menu naming each; only managers Radar found are linked, and an Application's namespace is never guessed. Older Radars without the answer keep the metadata-based chip. For a Flux manager, the tooltip of a **Tracked by** chip says what its inventory shows. A Kustomization whose `status.inventory` doesn't list the object usually means the object was removed from the source while `prune: false`, or the latest apply hasn't finished. For a HelmRelease, the usual causes are a Helm hook, an object kept by `helm.sh/resource-policy: keep`, or an unfinished release. When Radar can't read an inventory at all, the tooltip says so: a Kustomization records one once an apply succeeds, and a HelmRelease from Flux 2.8, whose helm-controller records it at each install or upgrade, so one on older Flux, or not upgraded since then, has none. An inventory with an entry Radar can't parse reads the same way.
 - **Flux `dependsOn`** — a Kustomization or HelmRelease listed in another one's `spec.dependsOn` shows that one under **Required By**, and the dependent shows it under **Depends On**. Only the same kind counts, as in Flux; an entry without a namespace means the dependent's namespace. The Revision section of both drawers is open by default and marks an attempted revision that differs from the applied one (for a HelmRelease, the deployed chart version, or `status.lastAppliedRevision` when there is no release history) as **not the last successful apply**. Flux records the applied revision only after the apply and its health checks succeed, so the attempted revision's objects may already be in the cluster.
@@ -601,7 +601,7 @@ Fixtures cover healthy + drifted + broken-sync + broken-path + manual-sync + sus
 Reading status only needs the default ClusterRole's read access on `argoproj.io` / `*.toolkit.fluxcd.io` / `*.projectsveltos.io` (enabled by default in the Helm chart's `rbac.crdGroups.argo` / `.flux` / `.sveltos`).
 
 Kubernetes RBAC controls [GitOps actions](#action-permissions). Standard
-Radar Cloud Owners receive the [managed Argo CD Application grant](../deploy/helm/radar/README.md#cloud-owner-permissions).
+Radar Cloud Owners receive the [managed Argo CD and Sveltos grants](../deploy/helm/radar/README.md#cloud-owner-permissions).
 Flux uses the caller's Kubernetes roles. For a shared Radar install with
 authentication disabled, actions use Radar's ServiceAccount. Configure that
 account's grants with `rbac.additionalRules`.

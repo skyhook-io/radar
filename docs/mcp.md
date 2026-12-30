@@ -948,7 +948,7 @@ treating it as current.
 
 ### `managedBy` — source hints for request changes
 
-Rightsizing's `managedBy: {tool, kind, group, namespace, name, signal}` is a separate metadata-based source hint, not the [list/search inspection lead](#managedby--the-top-controller). It reports a controller ownerReference, Flux/Argo CD/Helm metadata, or `addon-manager` in `Reconcile` mode (`EnsureExists` only recreates deleted objects). Inspect that source before changing requests: reconciliation or a later upgrade may overwrite a live patch. `signal` names the evidence; copied labels and retained annotations do not prove current reconciliation.
+Rightsizing's `managedBy: {tool, kind, group, namespace, name, signal}` is a separate metadata-based source hint, not the [list/search inspection lead](#managedby--the-top-controller). It reports a controller ownerReference, Sveltos/Flux/Argo CD/Helm metadata, or `addon-manager` in `Reconcile` mode (`EnsureExists` only recreates deleted objects). Inspect that source before changing requests: reconciliation or a later upgrade may overwrite a live patch. `signal` names the evidence; copied labels and retained annotations do not prove current reconciliation.
 
 A missing `managedBy` does **not** mean the workload is unmanaged. Argo CD's default tracking label is also every Helm chart's `app.kubernetes.io/instance`, and Terraform or `kubectl apply` leave nothing distinguishable.
 
