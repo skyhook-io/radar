@@ -186,10 +186,9 @@ type CacheConfig struct {
 	IsNoisyResource func(kind, name, op string) bool
 
 	// IsNoisyUpdate optionally filters non-Event updates that pass IsNoisyResource.
-	// It runs after any ComputeDiff and before OnObservedChange. Treat change.Diff
-	// as read-only. It is nil if no differ was configured or no diff was found.
-	// Returning true skips OnChange and the channel send, but not OnObservedChange.
-	IsNoisyUpdate func(change ResourceChange) bool
+	// Both objects are read-only informer values. Returning true skips OnChange
+	// and the channel send, but not ComputeDiff or OnObservedChange.
+	IsNoisyUpdate func(oldObj, newObj any) bool
 
 	// ChannelSize is the buffer size for the changes channel. Defaults to 10000.
 	ChannelSize int

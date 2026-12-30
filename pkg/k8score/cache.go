@@ -1380,19 +1380,14 @@ func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, ob
 	// Check if noisy — skip OnChange callback and don't send to changes channel.
 	// Noisy resources (Lease, Endpoints, EndpointSlice updates, etc.) fire constantly
 	// and don't affect topology or produce meaningful k8s_event broadcasts.
-	skipCallback := false
-	isNoisy := false
-	dropNoisy := func() {
-		skipCallback = true
-		isNoisy = true
-		if rc.config.OnDrop != nil {
-			rc.config.OnDrop(kind, ns, name, "noisy_filter", op)
-		}
+	isNoisy := rc.config.IsNoisyResource != nil && rc.config.IsNoisyResource(kind, name, op)
+	if !isNoisy && op == OpUpdate && rc.config.IsNoisyUpdate != nil {
+		isNoisy = rc.config.IsNoisyUpdate(oldObj, obj)
 	}
-
-	if rc.config.IsNoisyResource != nil && rc.config.IsNoisyResource(kind, name, op) {
-		dropNoisy()
+	if isNoisy && rc.config.OnDrop != nil {
+		rc.config.OnDrop(kind, ns, name, "noisy_filter", op)
 	}
+	skipCallback := isNoisy
 
 	// SuppressInitialAdds: during initial sync, skip OnChange for adds
 	if op == "add" && rc.config.SuppressInitialAdds && !rc.syncComplete.Load() {
@@ -1412,10 +1407,6 @@ func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, ob
 		UID:       uid,
 		Operation: op,
 		Diff:      diff,
-	}
-
-	if !isNoisy && op == OpUpdate && rc.config.IsNoisyUpdate != nil && rc.config.IsNoisyUpdate(change) {
-		dropNoisy()
 	}
 
 	if rc.config.OnObservedChange != nil {

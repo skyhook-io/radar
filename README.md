@@ -388,7 +388,7 @@ See which resource changes happened just before a warning or failure. Open any c
 - Resource change diffs showing what changed (replicas, images, ConfigMap keys, etc.)
 - Real-time updates as new events occur
 
-Radar filters frequent controller updates. For ConfigMaps, names ending in `-lock` or `-lease` still count as coordination records. A name like `db-lock-timeout` no longer hides a configuration edit.
+Radar skips routine leader renewals but keeps configuration edits even when a ConfigMap is named `distributed-lock` or `session-lease`. The default timeline also shows previously recorded events for resources with these suffixes. Some frequent status publishers, including `cluster-autoscaler-status`, remain filtered.
 
 ### Helm
 

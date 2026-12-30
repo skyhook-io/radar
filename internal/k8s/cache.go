@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -29,6 +30,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/leaderelection/resourcelock"
+	kjson "sigs.k8s.io/json"
 
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -617,12 +620,7 @@ func (conn *Connection) configureTypedCallbacks(cfg *k8score.CacheConfig, observ
 		return
 	}
 	cfg.ComputeDiff = state.computeDiff
-	cfg.IsNoisyUpdate = func(change ResourceChange) bool {
-		// Legacy lock renewals change only an annotation. Keep them off the
-		// topology queue even when the lock name has a generated suffix.
-		return change.Kind == "ConfigMap" && change.Diff == nil &&
-			(strings.Contains(change.Name, "-lock") || strings.Contains(change.Name, "-lease"))
-	}
+	cfg.IsNoisyUpdate = isConfigMapLeaderRenewal
 	cfg.SyncProgress = func(synced, total int, minimalReady bool) {
 		state.whileOpen(func() { emitSyncProgress(synced, total, minimalReady) })
 	}
@@ -981,6 +979,41 @@ func emitSyncProgress(synced, total int, minimalReady bool) {
 	UpdateConnectionProgress(msg)
 }
 
+// A nil ConfigMap diff also covers changes to labels and ownership. Skip the
+// topology refresh only if the same leader advanced its renewal timestamp.
+func isConfigMapLeaderRenewal(oldObj, newObj any) bool {
+	oldCM, oldOK := oldObj.(*corev1.ConfigMap)
+	newCM, newOK := newObj.(*corev1.ConfigMap)
+	if !oldOK || !newOK || oldCM == nil || newCM == nil {
+		return false
+	}
+	const key = resourcelock.LeaderElectionRecordAnnotationKey
+	oldRaw, newRaw := oldCM.Annotations[key], newCM.Annotations[key]
+	if oldRaw == "" || newRaw == "" || oldRaw == newRaw {
+		return false
+	}
+	var before, after resourcelock.LeaderElectionRecord
+	if problems, err := kjson.UnmarshalStrict([]byte(oldRaw), &before); err != nil || len(problems) != 0 {
+		return false
+	}
+	if problems, err := kjson.UnmarshalStrict([]byte(newRaw), &after); err != nil || len(problems) != 0 {
+		return false
+	}
+	if before.HolderIdentity == "" || before.LeaseDurationSeconds <= 0 || before.RenewTime.IsZero() || !after.RenewTime.After(before.RenewTime.Time) {
+		return false
+	}
+	before.RenewTime = after.RenewTime
+	if before != after {
+		return false
+	}
+
+	expected := *oldCM
+	expected.ResourceVersion = newCM.ResourceVersion
+	expected.Annotations = maps.Clone(oldCM.Annotations)
+	expected.Annotations[key] = newRaw
+	return reflect.DeepEqual(&expected, newCM)
+}
+
 // isNoisyResource returns true if this resource generates constant updates that aren't interesting
 func isNoisyResource(kind, name, op string) bool {
 	if op != "update" {
@@ -998,13 +1031,7 @@ func isNoisyResource(kind, name, op string) bool {
 	}
 
 	if kind == "ConfigMap" {
-		// Match the timeline preset's suffixes. A name like db-lock-timeout
-		// alone is no reason to discard a data change.
-		if strings.HasSuffix(name, "-lock") || strings.HasSuffix(name, "-lease") {
-			return true
-		}
 		noisyPatterns := []string{
-			"-leader-election", "-heartbeat",
 			"cluster-kubestore", "cluster-autoscaler-status",
 			"datadog-token", "datadog-operator-lock", "datadog-leader-election",
 			"kube-root-ca.certs",
