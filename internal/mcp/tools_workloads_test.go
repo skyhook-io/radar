@@ -11,7 +11,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -285,6 +289,59 @@ func TestRollbackResult(t *testing.T) {
 	resp, err = rollbackResult("deployments", "ns", "web", 2, nil)
 	if err != nil || resp["status"] != "ok" || resp["next"] == nil {
 		t.Fatalf("success result = %v, %v", resp, err)
+	}
+}
+
+func TestManageWorkloadRestartConfirmation(t *testing.T) {
+	native := []string{"spec", "template", "metadata", "annotations", k8score.RestartedAtAnnotation}
+	for _, tc := range []struct {
+		kind     string
+		gvr      schema.GroupVersionResource
+		path     []string
+		guidance string
+	}{
+		{"Deployment", deploymentsGVR, native, "wait_for Deployment"},
+		{"StatefulSet", schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}, native, "partition"},
+		{"DaemonSet", schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}, native, "OnDelete"},
+		{"Rollout", rollouts.GVR, []string{"spec", rollouts.RestartAtField}, "spec.restartAt"},
+	} {
+		for _, admission := range []string{"stored", "removed", "rewritten"} {
+			t.Run(tc.kind+"/"+admission, func(t *testing.T) {
+				obj := &unstructured.Unstructured{}
+				obj.SetGroupVersionKind(tc.gvr.GroupVersion().WithKind(tc.kind))
+				obj.SetName("web")
+				obj.SetNamespace("shop")
+				resource := k8s.APIResource{Group: tc.gvr.Group, Version: tc.gvr.Version, Kind: tc.kind, Name: tc.gvr.Resource, Namespaced: true, Verbs: []string{"get", "patch"}}
+				dyn := setupMCPDynamicResource(t, tc.gvr, tc.kind+"List", resource, obj).(*dynamicfake.FakeDynamicClient)
+				const replacement = "2000-01-01T00:00:00Z"
+				if admission != "stored" {
+					dyn.PrependReactor("patch", tc.gvr.Resource, func(clienttesting.Action) (bool, runtime.Object, error) {
+						post := obj.DeepCopy()
+						if admission == "rewritten" {
+							if err := unstructured.SetNestedField(post.Object, replacement, tc.path...); err != nil {
+								t.Fatal(err)
+							}
+						}
+						return true, post, nil
+					})
+				}
+				res, _, err := handleManageWorkload(t.Context(), nil, manageWorkloadInput{Action: "restart", Kind: tc.kind, Namespace: "shop", Name: "web"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				body := decodeToolResult(t, res)
+				if admission == "stored" {
+					if body["status"] != "ok" || !strings.Contains(toolResultText(t, res), tc.guidance) {
+						t.Fatalf("stored restart = %v", body)
+					}
+					return
+				}
+				text := toolResultText(t, res)
+				if body["status"] != "unconfirmed" || !strings.Contains(text, "before retrying") || strings.Contains(text, replacement) || strings.Contains(text, "wait_for") {
+					t.Fatalf("unconfirmed restart = %v", body)
+				}
+			})
+		}
 	}
 }
 
