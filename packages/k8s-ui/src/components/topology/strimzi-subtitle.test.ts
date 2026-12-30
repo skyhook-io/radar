@@ -11,6 +11,7 @@ describe('Strimzi card subtitles', () => {
 
   it('leaves another group\'s Kafka alone', () => {
     expect(getSubtitle('Kafka', { apiVersion: 'kubedb.com/v1', phase: 'Ready' })).toBe('')
+    expect(getSubtitle('Kafka', { apiVersion: 'kafka.notstrimzi.io/v1', phase: 'Ready' })).toBe('')
   })
 
   it('shows current Pod health when Pods are collapsed', () => {
