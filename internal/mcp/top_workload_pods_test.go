@@ -240,9 +240,14 @@ func TestTopResourcesWorkloadChecksRootAndPodAccess(t *testing.T) {
 			if err != nil || !strings.Contains(extractText(t, res), "visiblePods") {
 				t.Errorf("%s: %v", tc.user, err)
 			}
-		} else if err == nil || !strings.Contains(err.Error(), "requires get "+tc.resource+" and list pods") || res != nil {
+		} else if err == nil || !strings.Contains(err.Error(), "user_forbidden:") || res != nil {
 			t.Errorf("%s: %+v %v", tc.user, res, err)
 		}
+	}
+	ctx := withTestUserPerms(t, "unchecked", nil, []string{"shop"})
+	name := "Deployment/checkout"
+	if _, _, err := handleTopResources(ctx, nil, topResourcesInput{Namespace: "shop", Workload: &name}); err == nil || !strings.Contains(err.Error(), "user_permission_check_failed:") {
+		t.Errorf("unchecked access: %v", err)
 	}
 }
 

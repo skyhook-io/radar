@@ -904,9 +904,11 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		if cache == nil {
 			return nil, nil, errNotConnected()
 		}
-		if !canReadInNamespace(ctx, group, resource, opts.Namespace, "get") ||
-			!canReadInNamespace(ctx, "", "pods", opts.Namespace, "list") {
-			return nil, nil, fmt.Errorf("cannot compare replicas in %q: requires get %s and list pods", opts.Namespace, resource)
+		if allowed, checked := canReadInNamespaceDecision(ctx, group, resource, opts.Namespace, "get"); !allowed {
+			return nil, nil, resourcePermissionError(ctx, checked, "get", group, resource, opts.Namespace)
+		}
+		if allowed, checked := canReadInNamespaceDecision(ctx, "", "pods", opts.Namespace, "list"); !allowed {
+			return nil, nil, resourcePermissionError(ctx, checked, "list", "", "pods", opts.Namespace)
 		}
 		scope, err := k8s.TopPodsForWorkload(ctx, cache, opts.Namespace, k8s.TopOwnerInfo{Kind: kind, Group: group, Name: name})
 		if err != nil {
