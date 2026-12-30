@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -224,6 +225,44 @@ func TestRightsizingFindsVPAsInstalledSinceDiscovery(t *testing.T) {
 	attachRightsizingVPAs(context.Background(), &out)
 	if web := out.Workloads[0]; len(web.VPAs) != 1 || web.VPAGap != nil {
 		t.Errorf("vpas=%+v gap=%+v", web.VPAs, web.VPAGap)
+	}
+}
+
+func TestRightsizingDoesNotWaitForSlowDiscovery(t *testing.T) {
+	setupVPAs(t, nil)
+	fd := fake.NewClientset().Discovery().(*fakediscovery.FakeDiscovery)
+	restore, err := k8s.SetTestResourceDiscovery(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	fd.PrependReactor("get", "*", func(ktesting.Action) (bool, runtime.Object, error) {
+		once.Do(func() { close(started) })
+		<-release
+		return false, nil, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := rightsizingResponse{Workloads: []rightsizingWorkloadDTO{sizedWorkload("Deployment", "shop", "web", "app")}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		attachRightsizingVPAs(ctx, &out)
+	}()
+	<-started
+	cancel()
+	select {
+	case <-done:
+		close(release)
+	case <-time.After(2 * time.Second):
+		close(release)
+		<-done
+		t.Fatal("the answer waited for discovery past its deadline")
+	}
+	if gap := out.Workloads[0].VPAGap; gap == nil || gap.Code != readreason.ReadError {
+		t.Errorf("gap=%+v", gap)
 	}
 }
 

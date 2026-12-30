@@ -113,7 +113,17 @@ func listRightsizingVPAs(ctx context.Context, namespaces []string) (dynamicList,
 	if conn.Discovery() == nil {
 		return dynamicList{}, errDynamicUnavailable(vpaKind, k8s.ErrDynamicNotReady)
 	}
-	refreshDiscoveryForKind(conn, vpaKind, vpaGroup)
+	// Discovery takes no context, so a slow refresh finishes on its own.
+	refreshed := make(chan struct{})
+	go func() {
+		defer close(refreshed)
+		refreshDiscoveryForKind(conn, vpaKind, vpaGroup)
+	}()
+	select {
+	case <-refreshed:
+	case <-ctx.Done():
+		return dynamicList{}, ctx.Err()
+	}
 	gvr, served := discoveredGVR(conn, vpaKind, vpaGroup)
 	if !served {
 		return dynamicList{}, errKindUnknown(conn, vpaKind, vpaGroup, nil)
