@@ -17,7 +17,7 @@ type Answer struct {
 }
 
 // Normalize validates answers against the round and returns only what this
-// person could actually have been asked. Answers to questions hidden by an
+// person could actually have been asked. Questions and options hidden by an
 // earlier answer are dropped rather than rejected, because going Back and
 // changing that answer legitimately strands them. Anything the UI could never
 // produce is an error.
@@ -37,7 +37,7 @@ func (r Round) Normalize(answers map[string]Answer) (map[string]Answer, error) {
 		if !ok {
 			continue
 		}
-		clean, err := q.normalize(a)
+		clean, err := q.normalize(a, out)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", q.ID, err)
 		}
@@ -63,7 +63,7 @@ func conditionMet(c *Condition, answered map[string]Answer) bool {
 	return false
 }
 
-func (q Question) normalize(a Answer) (Answer, error) {
+func (q Question) normalize(a Answer, answered map[string]Answer) (Answer, error) {
 	text := strings.TrimSpace(a.Text)
 	if utf8.RuneCountInString(text) > MaxTextRunes {
 		return Answer{}, fmt.Errorf("text is longer than %d characters", MaxTextRunes)
@@ -76,13 +76,18 @@ func (q Question) normalize(a Answer) (Answer, error) {
 		return Answer{Text: text}, nil
 	}
 
+	hidden := map[string]bool{}
+	for _, o := range q.Options {
+		hidden[o.ID] = o.HideIf != nil && conditionMet(o.HideIf, answered)
+	}
+
 	seen := map[string]bool{}
 	var choices []string
 	for _, c := range a.Choices {
 		if !q.hasOption(c) {
 			return Answer{}, fmt.Errorf("unknown option %q", c)
 		}
-		if !seen[c] {
+		if !seen[c] && !hidden[c] {
 			seen[c] = true
 			choices = append(choices, c)
 		}
