@@ -25,6 +25,8 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 
 	"github.com/skyhook-io/radar/pkg/gitops"
@@ -4196,7 +4198,15 @@ func getTotalRestarts(statuses []corev1.ContainerStatus) int32 {
 func getServicePorts(ports []corev1.ServicePort) []string {
 	result := make([]string, len(ports))
 	for i, p := range ports {
-		result[i] = fmt.Sprintf("%s/%d→%d", p.Protocol, p.Port, p.TargetPort.IntVal)
+		target := p.TargetPort.String()
+		switch {
+		case p.TargetPort.Type == intstr.Int && p.TargetPort.IntVal == 0, target == "":
+			target = fmt.Sprint(p.Port)
+		case p.TargetPort.Type == intstr.String && len(validation.IsValidPortName(target)) != 0:
+			// Rendered Helm manifests may not have passed API validation.
+			target = "(invalid port name)"
+		}
+		result[i] = fmt.Sprintf("%s/%d→%s", portProtocol(p.Protocol), p.Port, target)
 	}
 	return result
 }
