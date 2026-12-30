@@ -48,6 +48,7 @@ func ownerCluster(t *testing.T) *k8s.ResourceCache {
 			map[string]string{"meta.helm.sh/release-name": "web", "meta.helm.sh/release-namespace": "shop"}),
 		ownerDeployment("shop", "api", nil, map[string]string{"argocd.argoproj.io/tracking-id": "shop-api:apps/Deployment:shop/api"}),
 		ownerDeployment("shop", "worker", map[string]string{"kustomize.toolkit.fluxcd.io/name": "infra", "kustomize.toolkit.fluxcd.io/namespace": "flux-system"}, nil),
+		ownerDeployment("shop", "tenant", map[string]string{"resourceset.fluxcd.controlplane.io/name": "tenants", "resourceset.fluxcd.controlplane.io/namespace": "flux-system"}, nil),
 		ownerDeployment("other", "plain", nil, nil),
 		ownerDeployment("shop", "tracked", nil, map[string]string{"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "base"}),
 		ownerDeployment("shop", "both", nil, map[string]string{"argocd.argoproj.io/tracking-id": "shop-api:apps/Deployment:shop/both"}),
@@ -77,6 +78,8 @@ func ownerCluster(t *testing.T) *k8s.ResourceCache {
 	kustomization := ownerObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "infra",
 		map[string]any{"path": "./clusters/prod", "sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"}},
 		map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "shop_worker_apps_Deployment", "v": "v1"}}}})
+	resourceSet := ownerObject("fluxcd.controlplane.io/v1", "ResourceSet", "flux-system", "tenants", map[string]any{},
+		map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "shop_tenant_apps_Deployment", "v": "v1"}}}})
 	repo := ownerObject("source.toolkit.fluxcd.io/v1", "GitRepository", "flux-system", "fleet", map[string]any{"url": "ssh://git@github.com/acme/fleet"}, nil)
 
 	gvrs := map[schema.GroupVersionResource]string{
@@ -84,13 +87,15 @@ func ownerCluster(t *testing.T) *k8s.ResourceCache {
 		{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Resource: "kustomizations"}: "KustomizationList",
 		{Group: "source.toolkit.fluxcd.io", Version: "v1", Resource: "gitrepositories"}:   "GitRepositoryList",
 		{Group: "helm.toolkit.fluxcd.io", Version: "v2", Resource: "helmreleases"}:        "HelmReleaseList",
+		{Group: "fluxcd.controlplane.io", Version: "v1", Resource: "resourcesets"}:        "ResourceSetList",
 	}
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), gvrs, app, extra, kustomization, repo)
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), gvrs, app, extra, kustomization, resourceSet, repo)
 	resources := []k8s.APIResource{
 		{Group: "argoproj.io", Version: "v1alpha1", Name: "applications", Kind: "Application", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "delete"}},
 		{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Name: "kustomizations", Kind: "Kustomization", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "delete"}},
 		{Group: "source.toolkit.fluxcd.io", Version: "v1", Name: "gitrepositories", Kind: "GitRepository", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "delete"}},
 		{Group: "helm.toolkit.fluxcd.io", Version: "v2", Name: "helmreleases", Kind: "HelmRelease", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "delete"}},
+		{Group: "fluxcd.controlplane.io", Version: "v1", Name: "resourcesets", Kind: "ResourceSet", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "delete"}},
 	}
 	if err := k8s.InitTestDynamicResourceCache(dyn, resources); err != nil {
 		t.Fatal(err)
@@ -114,6 +119,7 @@ var ownerRefs = []WorkloadRef{
 	{Kind: "Deployment", Group: "apps", Namespace: "shop", Name: "web"},
 	{Kind: "Deployment", Group: "apps", Namespace: "shop", Name: "api"},
 	{Kind: "Deployment", Group: "apps", Namespace: "shop", Name: "worker"},
+	{Kind: "Deployment", Group: "apps", Namespace: "shop", Name: "tenant"},
 	{Kind: "Deployment", Group: "apps", Namespace: "other", Name: "plain"},
 }
 
@@ -158,6 +164,10 @@ func TestResolveOwnersNamesManagersReposAndTeams(t *testing.T) {
 	}
 	if want := []OwnerSource{{Repo: "ssh://git@github.com/acme/fleet", Path: "./clusters/prod"}}; !slices.Equal(worker.Manager.Sources, want) {
 		t.Errorf("worker sources = %+v, want %+v", worker.Manager.Sources, want)
+	}
+
+	if m := got["tenant"].Manager; m == nil || m.Tool != "fluxcd" || m.Kind != "ResourceSet" || m.Name != "tenants" || len(m.Sources) != 0 {
+		t.Errorf("tenant manager = %+v, want the ResourceSet that applied it", m)
 	}
 
 	if _, listed := got["plain"]; listed {
@@ -429,7 +439,7 @@ func TestResolveOwnersSaysAccessStoppedTheLookup(t *testing.T) {
 		{Kind: "Application", Group: "argoproj.io", Partial: true},
 		{Kind: "HelmRelease", Group: "helm.toolkit.fluxcd.io", Partial: true},
 		{Kind: "Kustomization", Group: "kustomize.toolkit.fluxcd.io", Partial: true},
-		{Kind: "Namespace"},
+		{Kind: "Namespace"}, {Kind: "ResourceSet", Group: "fluxcd.controlplane.io", Partial: true},
 	}
 	slices.SortFunc(info.Unchecked, func(a, b OwnerRead) int { return strings.Compare(a.Kind, b.Kind) })
 	if !slices.Equal(info.Unchecked, wantUnchecked) {

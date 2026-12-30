@@ -344,8 +344,8 @@ func ControllerSyncPolicy(group, kind string, obj *unstructured.Unstructured) (S
 			Suspended: boolPtr(suspended),
 		}, true
 	case group == "fluxcd.controlplane.io" && strings.EqualFold(kind, "ResourceSet"):
-		// Flux Operator has no spec.suspend, corrects drift at every reconcile
-		// and always deletes what a ResourceSet no longer renders.
+		// Flux Operator has no spec.suspend and no switch for drift correction or
+		// pruning on the ResourceSet; objects opt out by their own annotations.
 		suspended := strings.EqualFold(obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"], "disabled")
 		return SyncPolicy{
 			Auto:      boolPtr(!suspended),

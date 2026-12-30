@@ -417,7 +417,7 @@ func ownHealth(obj *unstructured.Unstructured) string {
 		return gitops.FluxStatus(obj).Health
 	case "fluxcd.controlplane.io/ResourceSet", "fluxcd.controlplane.io/ResourceSetInputProvider",
 		"fluxcd.controlplane.io/FluxInstance":
-		if obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"] == "disabled" {
+		if strings.EqualFold(obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"], "disabled") {
 			return "Suspended"
 		}
 		return gitops.FluxStatus(obj).Health

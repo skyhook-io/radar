@@ -95,7 +95,7 @@ The endpoint responds with `Cache-Control: private, no-store` (on both success a
 | `manager_unknown` | Radar couldn't follow the workload's controller chain or read the workload itself, so it can't say what manages it. |
 | `manager_ambiguous` | Multiple managers record the workload (`shared`), a recorder and a claim disagree (`disagree`), or a claim was `omitted`, `remote`, `unresolved`, or too weak (non-copied Argo `tracking-id`, Flux `HelmRelease`, `Kustomization` and `ResourceSet` claims with `unreadable` or `unchecked` checks are accepted without a recorder match). |
 | `manager_unreadable` | A single manager lead was identified, but the caller lacks exact `get` access to the manager (or its namespace) or it is absent from the informer cache. |
-| `manager_unsupported` | A Flux Operator ResourceSet records no synced revision. Sveltos delivery annotations give no synced revision (`tool: "sveltos"`). A `missing` profile is normal when the management cluster is elsewhere. Native Helm releases give `tool: "helm"` because Radar's cache strips Helm release Secret payloads. |
+| `manager_unsupported` | A Flux Operator ResourceSet records a digest of what it rendered, not a source revision. Sveltos delivery annotations give no synced revision (`tool: "sveltos"`). A `missing` profile is normal when the management cluster is elsewhere. Native Helm releases give `tool: "helm"` because Radar's cache strips Helm release Secret payloads. |
 | `manager_unavailable` | Radar's ownership read session is unavailable or the permission check on the manager was transiently undecided. |
 
 ## MCP: `runningCode` in `get_resource`

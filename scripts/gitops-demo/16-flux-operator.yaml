@@ -1,0 +1,45 @@
+# Flux Operator ResourceSet: one Namespace, Deployment and ConfigMap per tenant,
+# recorded in its status.inventory and labelled with its name, without owner
+# references. gitops-demo.sh applies this file only with FLUX_OPERATOR=1.
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  name: demo-tenants
+  namespace: flux-system
+spec:
+  inputs:
+    - tenant: demo-tenant-a
+    - tenant: demo-tenant-b
+  resources:
+    - apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: << inputs.tenant >>
+    - apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: cache
+        namespace: << inputs.tenant >>
+      spec:
+        selector:
+          matchLabels:
+            app: cache
+        template:
+          metadata:
+            labels:
+              app: cache
+          spec:
+            containers:
+              - name: cache
+                image: registry.k8s.io/pause:3.10
+    # Stays when the ResourceSet is deleted or stops rendering it.
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: << inputs.tenant >>-settings
+        namespace: flux-system
+        annotations:
+          fluxcd.controlplane.io/prune: disabled
+      data:
+        tier: gold

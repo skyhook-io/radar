@@ -567,16 +567,25 @@ func TestManagerSharesClaimMembershipWithinAView(t *testing.T) {
 }
 
 // A Pod whose template carries the Flux origin labels of an outer
-// Kustomization is managed by the HelmRelease that records its Deployment, the
+// Kustomization or ResourceSet is managed by the HelmRelease that records its Deployment, the
 // nearer manager; without that record its own labels still answer.
 func TestManagerWalksPastFluxLabelsAControllerCopied(t *testing.T) {
-	outer := map[string]string{"kustomize.toolkit.fluxcd.io/name": "flux-system", "kustomize.toolkit.fluxcd.io/namespace": "flux-system"}
+	for _, outerKind := range []struct {
+		gk     resourceid.GroupKind
+		prefix string
+	}{{ownership.FluxKustomization, "kustomize.toolkit.fluxcd.io/"}, {ownership.FluxResourceSet, "resourceset.fluxcd.controlplane.io/"}} {
+		t.Run(outerKind.gk.Kind, func(t *testing.T) { testCopiedFluxLabels(t, outerKind.gk, outerKind.prefix) })
+	}
+}
+
+func testCopiedFluxLabels(t *testing.T, outerKind resourceid.GroupKind, prefix string) {
+	outer := map[string]string{prefix + "name": "flux-system", prefix + "namespace": "flux-system"}
 	for _, recordedByRelease := range []bool{true, false} {
 		b := ownershiptest.NewBuilder()
 		d := b.Add("apps", "Deployment", "apps", "web")
 		rs := b.Meta(b.Add("apps", "ReplicaSet", "apps", "web-1", d.OwnerRef(true)), outer, nil)
 		pod := b.Meta(b.Add("", "Pod", "apps", "web-1-a", rs.OwnerRef(true)), outer, nil)
-		b.Manager(ownership.FluxKustomization, "flux-system", "flux-system", ownership.MembersRecorded, "")
+		b.Manager(outerKind, "flux-system", "flux-system", ownership.MembersRecorded, "")
 		var members []resourceid.Ref
 		if recordedByRelease {
 			members = append(members, d.Ref)
@@ -584,11 +593,11 @@ func TestManagerWalksPastFluxLabelsAControllerCopied(t *testing.T) {
 		b.Manager(ownership.FluxHelmRelease, "apps", "web", ownership.MembersRecorded, "", members...)
 		got := view(t, b.World(), ownership.Unrestricted()).Manager(pod.Ref)
 		release := resourceid.Ref{Group: "helm.toolkit.fluxcd.io", Kind: "HelmRelease", Namespace: "apps", Name: "web"}
-		kustomization := resourceid.Ref{Group: "kustomize.toolkit.fluxcd.io", Kind: "Kustomization", Namespace: "flux-system", Name: "flux-system"}
+		outermost := resourceid.Ref{Group: outerKind.Group, Kind: outerKind.Kind, Namespace: "flux-system", Name: "flux-system"}
 		switch {
 		case recordedByRelease && (got.State != ownership.ManagerListed || got.Lead == nil || *got.Lead != release || got.Via == nil || got.Via.Object != d.Ref):
 			t.Fatalf("recorded: answer %+v; want listed via the Deployment, led by its HelmRelease", got)
-		case !recordedByRelease && (got.State != ownership.ManagerClaimed || got.Lead == nil || *got.Lead != kustomization):
+		case !recordedByRelease && (got.State != ownership.ManagerClaimed || got.Lead == nil || *got.Lead != outermost):
 			t.Fatalf("unrecorded: answer %+v; want the Pod's own claim", got)
 		}
 	}
