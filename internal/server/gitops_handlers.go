@@ -698,9 +698,10 @@ func managedScanKindsFromDiscovery(disc *k8s.ResourceDiscovery) []managedScanKin
 // destination cluster who want to see "what's managed here by app X".
 //
 // Query params:
-//   - app       (required): Argo Application name. Resources are matched
-//     when annotation argocd.argoproj.io/tracking-id starts with
-//     "<app>:" OR label app.kubernetes.io/instance=<app>.
+//   - app       (required): the Application's instance name, "<name>" or
+//     "<namespace>_<name>" when it is outside Argo CD's own namespace.
+//     Resources are matched by annotation argocd.argoproj.io/tracking-id
+//     or, without one, by label app.kubernetes.io/instance.
 //   - namespace (optional): restrict the synthetic root's display ns +
 //     filter matched resources to this namespace.
 func (s *Server) handleGitOpsManagedResources(w http.ResponseWriter, r *http.Request) {

@@ -22,6 +22,47 @@ const targetBundle = {
 };
 
 describe("ranking card (top_resources)", () => {
+  it("separates replica rankings by workload and labels empty results", () => {
+    const ranking = (name: string, visiblePods: number) =>
+      tool(
+        name,
+        "top_resources",
+        {
+          kind: "pods",
+          namespace: "shop",
+          workload: `Deployment/${name}`,
+          visiblePods,
+          metricsAvailable: visiblePods > 0,
+          items: visiblePods
+            ? [{
+                kind: "Pod",
+                namespace: "shop",
+                name: `${name}-1`,
+                owner: { group: "apps", kind: "Deployment", name },
+                cpuMilli: 80,
+              }]
+            : [],
+          skippedNoMetrics: visiblePods > 0 ? 1 : 0,
+          reason: visiblePods ? undefined : "no nonterminal Pods with confirmed workload ownership",
+        },
+        { summary: JSON.stringify({ namespace: "shop", workload: `Deployment/${name}` }) },
+      );
+    const projection = project([ranking("api", 3), ranking("web", 2), ranking("batch", 0)]);
+    const ranks = groupsOf(projection.groups, "ranking");
+    expect(ranks).toHaveLength(2);
+    const [own, other] = ranks;
+    expect(own.latest.summary).toContain("1 of 3 visible Pods shown");
+    expect(own.latest.summary).toContain("Deployment/api in shop");
+    expect(own.latest.summary).toContain("1 pod omitted");
+    expect(own.latest.summary).toContain("1 omitted by limit");
+    expect(own.latest.relevance).toBe("producer-related");
+    expect(other.latest.summary).toContain("Deployment/web in shop");
+    expect(other.latest.relevance).toBe("broader");
+    expect(projection.limitations).toContainEqual(
+      expect.objectContaining({ source: "Pods for Deployment/batch in shop · 0 visible" }),
+    );
+  });
+
   it("qualifies partial workloads and distinguishes same-named controllers", () => {
     const api = {
       kind: "Deployment",

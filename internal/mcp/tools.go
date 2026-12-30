@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	archsvc "github.com/skyhook-io/radar/internal/architecture"
 	"github.com/skyhook-io/radar/internal/filter"
@@ -36,6 +37,7 @@ import (
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/resourcecontextrefs"
 	"github.com/skyhook-io/radar/internal/search"
+	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/summarycontext"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/architecture"
@@ -103,14 +105,14 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "top_resources",
 		Description: "Use when investigating high CPU, memory pressure, OOMKills, " +
-			"slow services, noisy pods, or uneven node load. Returns live metrics " +
+			"slow services, noisy pods, or uneven node load. Returns cached metrics " +
 			"ranked like `kubectl top pods | sort`, joined with Kubernetes " +
 			"context: pod status, readiness, restarts, owner workload, requests, and " +
-			"limits. kind=pods ranks individual Pods, kind=workloads aggregates Pods " +
-			"to Deployments/StatefulSets/DaemonSets/Jobs, and kind=nodes ranks by share of allocatable, with Pod requests and " +
+			"limits. kind=pods can filter by workload. kind=workloads " +
+			"groups by controller. kind=nodes ranks by share of allocatable, with Pod requests and " +
 			"summed limits (not a cap); certainty lower_bound: at least, these rank by amount. " +
-			"This is live usage, not recommendations — for whether requests/limits should " +
-			"change, use get_rightsizing. " +
+			"Check usageFreshness. Polls may return old samples. For request or limit " +
+			"advice use get_rightsizing. " +
 			"Use before reading logs when the symptom mentions CPU, memory, GC, OOM, " +
 			"latency, or load.",
 		Annotations: readOnly,
@@ -548,7 +550,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"PromQL against the cluster's Prometheus (auto-discovered or configured in Radar; also " +
 			"works with PromQL-compatible backends: Thanos, VictoriaMetrics, Mimir, OpenObserve). " +
 			"type=instant returns current values; type=range returns time series for a window " +
-			"(since=1h default). For live top-N snapshots prefer top_resources; for metric/label " +
+			"(since=1h default). For top-N snapshots prefer top_resources; for metric/label " +
 			"name discovery use discover_metrics first — do not guess metric names. " +
 			"For cluster or namespace spend use get_cost rather than hand-writing cost queries — " +
 			"it handles currency, idle attribution, and the Kubecost vs OpenCost source split. " +
@@ -584,7 +586,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name:        "get_cost",
 		InputSchema: costInputSchema(),
-		Description: "Read estimated Kubernetes costs from OpenCost or Kubecost. Choose summary, workloads (needs namespace; add kind+name for one workload), nodes, or trend. Use get_rightsizing for request recommendations and top_resources for live usage. Check availability, scope, and cost basis before reporting totals.",
+		Description: "Read estimated Kubernetes costs from OpenCost or Kubecost. Choose summary, workloads (needs namespace; add kind+name for one workload), nodes, or trend. Use get_rightsizing for request recommendations and top_resources for usage. Check availability, scope, and cost basis before reporting totals.",
 		Annotations: readOnly,
 	}, logToolCall("get_cost", handleGetCost))
 
@@ -757,10 +759,11 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 // Tool input types
 
 type topResourcesInput struct {
-	Kind      string `json:"kind,omitempty" jsonschema:"what to rank: pods (default), workloads, or nodes"`
-	Namespace string `json:"namespace,omitempty" jsonschema:"filter pods/workloads to a namespace. Required for namespace-restricted users unless they have cluster-wide namespace access."`
-	Sort      string `json:"sort,omitempty" jsonschema:"cpu (default) or memory; nodes also cpu_requested, memory_requested, cpu_limits, memory_limits"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"max rows returned, default 20, max 100"`
+	Kind      string  `json:"kind,omitempty" jsonschema:"pods (default), workloads, nodes"`
+	Namespace string  `json:"namespace,omitempty" jsonschema:"Required for workload or restricted users. Ignored for nodes."`
+	Workload  *string `json:"workload,omitempty" jsonschema:"Pod mode only. Compare replicas by Kind/name, e.g. Deployment/checkout."`
+	Sort      string  `json:"sort,omitempty" jsonschema:"cpu (default) or memory; nodes also cpu_requested, memory_requested, cpu_limits, memory_limits"`
+	Limit     int     `json:"limit,omitempty" jsonschema:"rows (default 20, max 100)"`
 }
 
 type listResourcesInput struct {
@@ -846,6 +849,9 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		Sort:      input.Sort,
 		Limit:     input.Limit,
 	})
+	if input.Workload != nil && (opts.Kind != k8s.TopMetricsKindPods || strings.TrimSpace(opts.Namespace) == "") {
+		return nil, nil, fmt.Errorf("workload requires kind=pods and an explicit namespace")
+	}
 	switch opts.Kind {
 	case k8s.TopMetricsKindPods, k8s.TopMetricsKindWorkloads:
 		if sortBy := strings.ToLower(strings.TrimSpace(input.Sort)); sortBy != "" && sortBy != k8s.TopMetricsSortCPU && sortBy != k8s.TopMetricsSortMemory {
@@ -883,7 +889,35 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		}
 	}
 
-	resp := k8s.BuildTopMetrics(k8s.BoundOrCurrent(ctx), opts)
+	conn := k8s.BoundOrCurrent(ctx)
+	if input.Workload != nil {
+		kind, name, ok := strings.Cut(*input.Workload, "/")
+		kind = k8s.CanonicalWorkloadKind(kind)
+		group, resource, supported := server.WorkloadSourceTarget(kind, "")
+		if !ok || !supported || len(validation.IsDNS1123Subdomain(name)) != 0 {
+			return nil, nil, fmt.Errorf("workload must be Kind/name, e.g. Deployment/checkout, with namespace passed separately. Supported kinds are Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob, Rollout and Workflow")
+		}
+		if !namespaceWithinPin(ctx, opts.Namespace) {
+			return nil, nil, fmt.Errorf("namespace %q is outside Radar's namespace scope", opts.Namespace)
+		}
+		cache := conn.ResourceCache()
+		if cache == nil {
+			return nil, nil, errNotConnected()
+		}
+		if allowed, checked := canReadInNamespaceDecision(ctx, group, resource, opts.Namespace, "get"); !allowed {
+			return nil, nil, resourcePermissionError(ctx, checked, "get", group, resource, opts.Namespace)
+		}
+		if allowed, checked := canReadInNamespaceDecision(ctx, "", "pods", opts.Namespace, "list"); !allowed {
+			return nil, nil, resourcePermissionError(ctx, checked, "list", "", "pods", opts.Namespace)
+		}
+		scope, err := k8s.TopPodsForWorkload(ctx, cache, opts.Namespace, k8s.TopOwnerInfo{Kind: kind, Group: group, Name: name})
+		if err != nil {
+			return nil, nil, workloadSelectorMCPError(ctx, err, kind, opts.Namespace, name)
+		}
+		opts.PodScope = scope
+		return toJSONResult(compactWorkloadPods(k8s.BuildTopMetrics(conn, opts), scope, opts.Limit))
+	}
+	resp := k8s.BuildTopMetrics(conn, opts)
 	// Two narrowHint conditions can fire together:
 	//   1. rows ranked below the limit
 	//   2. resources skipped before ranking because they lack metrics
@@ -895,7 +929,7 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		hints = append(hints, fmt.Sprintf("workloads omitted without any Pod metrics: %d", resp.SkippedNoMetrics))
 	} else if resp.SkippedNoMetrics > 0 {
 		hints = append(hints, fmt.Sprintf(
-			"%d %s skipped (no metrics samples yet — typically new/Pending pods or a metrics-server scrape gap)",
+			"%d %s skipped (no metrics samples)",
 			resp.SkippedNoMetrics, opts.Kind,
 		))
 	}

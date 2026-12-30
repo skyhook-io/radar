@@ -305,7 +305,7 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string,
               tabIndex={toast.rawDetail ? 0 : undefined}
               className={clsx(
                 'mt-1 whitespace-pre-line text-xs [overflow-wrap:anywhere]',
-                toast.rawDetail && 'max-h-[min(8rem,25dvh)] overflow-y-auto',
+                'overflow-y-auto', toast.rawDetail ? 'max-h-[min(8rem,25dvh)]' : 'max-h-[40dvh]',
                 isError ? 'text-red-300/80' : isSuccess ? 'text-emerald-300/80' : 'text-theme-text-secondary',
               )}
             >

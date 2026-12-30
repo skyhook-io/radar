@@ -277,6 +277,8 @@ import { ResourcesSidebar } from './ResourcesSidebar'
 import type { SelectedKindInfo, SidebarCategoryWorkspace, SidebarDisplayState } from './ResourcesSidebar'
 import { CompareTray, togglePick, pickIndex, refToParam, SIDE_TONES, type CompareTrayPick, type NamespacedRef } from '../compare'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
+import { BulkRestartDialog } from './BulkRestartDialog'
+import { planJobRerun, planPodRestart, type BulkRestartPlan } from '../../utils/bulk-restart-plan'
 import { BulkReviewedActionDialog, type BulkReviewedTargetItem } from '../shared/BulkReviewedActionDialog'
 import type { ResourceActionClientAdapter } from '../../types/resource-actions'
 import { deriveResourceActionId, resolveReviewedActionMode } from '../../utils/resource-actions'
@@ -286,6 +288,7 @@ const POD_PROBLEMS = ['Failing', 'Degraded', 'CrashLoopBackOff', 'ImagePullBackO
 const WORKLOAD_PROBLEMS = ['Unavailable', 'Rollout Stuck', 'Rollout In Progress'] as const
 const WORKLOAD_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets'])
 const BULK_RESTART_WORKLOAD_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets', 'rollouts'])
+const EMPTY_RESTART_PLAN: BulkRestartPlan = { eligible: [], skipped: [], fullyRestarted: [], fromCronJob: 0 }
 const BULK_SCALE_WORKLOAD_KINDS = new Set(['deployments', 'statefulsets'])
 
 // Columns to skip for auto-detected filters (high cardinality, text-like, or non-filterable)
@@ -348,7 +351,8 @@ export interface Column {
   sortable?: boolean
 }
 
-type BulkResourceItem = { kind: string; group?: string; namespace: string; name: string }
+// uid is set only for a restart of Pods or Jobs, which acts on the exact object chosen.
+type BulkResourceItem = { kind: string; group?: string; namespace: string; name: string; uid?: string }
 
 /**
  * Extra column injected by the parent — for example, a leading "Cluster"
@@ -4169,7 +4173,8 @@ interface ResourcesViewProps {
   // Bulk operations
   onBulkDelete?: (items: BulkResourceItem[], options?: { force?: boolean; onSuccess?: () => void }) => void
   isBulkDeleting?: boolean
-  onBulkRestart?: (items: BulkResourceItem[], options?: { onSuccess?: () => void }) => void
+  /** onSuccess gets the items the cluster refused, so they can stay selected. */
+  onBulkRestart?: (items: BulkResourceItem[], options?: { onSuccess?: (refused?: Array<Pick<BulkResourceItem, 'namespace' | 'name' | 'uid'>>) => void }) => void
   isBulkRestarting?: boolean
   onBulkScale?: (items: BulkResourceItem[], replicas: number, options?: { onSuccess?: () => void }) => void
   isBulkScaling?: boolean
@@ -4532,6 +4537,8 @@ export function ResourcesView({
   const [checkedResources, setCheckedResources] = useState<Set<string>>(new Set())
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false)
   const [showBulkRestartConfirm, setShowBulkRestartConfirm] = useState(false)
+  // Fixed when the dialog opens, so a Job that finishes meanwhile never joins what was reviewed.
+  const [bulkRestartPlan, setBulkRestartPlan] = useState(EMPTY_RESTART_PLAN)
   const [showBulkScaleDialog, setShowBulkScaleDialog] = useState(false)
   const [bulkReviewedDraft, setBulkReviewedDraft] = useState<{
     mode: 'restart' | 'scale'
@@ -5129,7 +5136,8 @@ export function ResourcesView({
   const compareEnabled = !!onNavigate || !!onCompareSubmit
   const [compareMode, setCompareMode] = useState(false)
   const selectedKindName = selectedKind.name.toLowerCase()
-  const canBulkRestartSelectedKind = onBulkRestart != null && BULK_RESTART_WORKLOAD_KINDS.has(selectedKindName)
+  const plannedRestartKind = isCorePods(selectedKind) ? 'pods' : selectedKindName === 'jobs' && selectedKind.group === 'batch' ? 'jobs' : null
+  const canBulkRestartSelectedKind = onBulkRestart != null && (plannedRestartKind != null || BULK_RESTART_WORKLOAD_KINDS.has(selectedKindName))
   const canBulkScaleSelectedKind = onBulkScale != null && BULK_SCALE_WORKLOAD_KINDS.has(selectedKindName)
   // Phones skip bulk selection and create (see the toolbar): phone triage
   // is one resource at a time.
@@ -6750,9 +6758,12 @@ export function ResourcesView({
       })
       return
     }
+    if (plannedRestartKind) {
+      setBulkRestartPlan(plannedRestartKind === 'jobs' ? planJobRerun(checkedItems) : planPodRestart(checkedItems, resources ?? []))
+    }
     dropHiddenSelection()
     setShowBulkRestartConfirm(true)
-  }, [bulkRestartUnknown, useReviewedBulkRestart, bulkRestartActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems, dropHiddenSelection])
+  }, [bulkRestartUnknown, useReviewedBulkRestart, bulkRestartActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems, plannedRestartKind, checkedItems, resources, dropHiddenSelection])
 
   const openBulkScaleDialog = useCallback(() => {
     if (bulkScaleUnknown) return
@@ -7900,7 +7911,9 @@ export function ResourcesView({
                       className={BULK_BAR_BUTTON}
                     >
                       <RefreshCw className={clsx('w-3.5 h-3.5', isBulkRestarting && 'animate-spin')} />
-                      {isBulkRestarting ? 'Restarting...' : 'Restart'}
+                      {plannedRestartKind === 'jobs'
+                        ? isBulkRestarting ? 'Re-running...' : 'Re-run'
+                        : isBulkRestarting ? 'Restarting...' : 'Restart'}
                     </button>
                   </Tooltip>
                 )}
@@ -8492,7 +8505,7 @@ export function ResourcesView({
       </label>
     </ConfirmDialog>
     <ConfirmDialog
-      open={tableActive && showBulkRestartConfirm}
+      open={tableActive && showBulkRestartConfirm && plannedRestartKind == null}
       onClose={() => setShowBulkRestartConfirm(false)}
       onConfirm={() => {
         onBulkRestart?.(checkedBulkItems, {
@@ -8510,6 +8523,31 @@ export function ResourcesView({
       isLoading={isBulkRestarting}
       isClosable
     />
+    {plannedRestartKind && (
+      <BulkRestartDialog
+        open={tableActive && showBulkRestartConfirm}
+        kind={plannedRestartKind}
+        plan={bulkRestartPlan}
+        onClose={() => setShowBulkRestartConfirm(false)}
+        onConfirm={() => {
+          setShowBulkRestartConfirm(false)
+          onBulkRestart?.(bulkRestartPlan.eligible.map(r => ({
+            kind: selectedKind.name,
+            group: selectedKind.group,
+            namespace: r.metadata?.namespace || '',
+            name: r.metadata?.name || '',
+            uid: r.metadata?.uid,
+          })), {
+            // An unconfirmed one may have run, so it is not left one click from running twice.
+            onSuccess: refused => {
+              const answered = new Set([...bulkRestartPlan.eligible, ...bulkRestartPlan.skipped.map(({ resource }) => resource)].map(getResourceKey))
+              for (const { uid, namespace, name } of refused ?? []) answered.delete(uid || `${namespace}/${name}`)
+              setCheckedResources(current => new Set([...current].filter(key => !answered.has(key))))
+            },
+          })
+        }}
+      />
+    )}
     <ConfirmDialog
       open={tableActive && showBulkScaleDialog}
       onClose={() => setShowBulkScaleDialog(false)}
