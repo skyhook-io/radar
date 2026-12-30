@@ -94,6 +94,9 @@ const KIND_ICON_MAP: Record<string, LucideIcon> = {
   job: Play,
   cronjob: Timer,
   jobset: ListVideo,
+  kafka: Waypoints,
+  kafkanodepool: Server,
+  strimzipodset: Boxes,
   rollout: Rocket,
 
   // Networking

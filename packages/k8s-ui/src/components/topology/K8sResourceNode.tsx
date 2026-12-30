@@ -393,6 +393,7 @@ const SUMMARY_POD_KINDS = new Set<NodeKind>([
   "CronJob",
   "Workflow",
   "CronWorkflow",
+  "StrimziPodSet",
   "Service",
 ]);
 
@@ -585,6 +586,11 @@ export function baseSubtitle(kind: NodeKind, nodeData: Record<string, unknown>):
       const declared = nodeData.declaredJobs as number | undefined;
       return typeof declared === "number" ? `${phase} • ${declared} ${declared === 1 ? "Job" : "Jobs"} declared` : phase;
     }
+    case "Kafka":
+    case "KafkaNodePool":
+    case "StrimziPodSet":
+      // Another API group's kind of the same name has no phase.
+      return String(nodeData.apiVersion ?? "").includes("strimzi.io/") ? (nodeData.phase as string) || "" : "";
     case "AnalysisRun": {
       const phase = (nodeData.phase as string) || "Unknown";
       const trigger = nodeData.trigger as string;
