@@ -13,6 +13,7 @@ type topResourcesAnswer struct {
 	Reason           string            `json:"reason,omitempty"`
 	Items            []topResourceItem `json:"items,omitempty"`
 	Workloads        []topWorkloadItem `json:"workloads,omitempty"`
+	WorkloadCoverage string            `json:"workloadCoverage,omitempty"`
 	SkippedNoMetrics int               `json:"skippedNoMetrics,omitempty"`
 	NarrowHint       string            `json:"narrowHint,omitempty"`
 }
@@ -35,10 +36,12 @@ type topResourceItem struct {
 }
 
 type topWorkloadItem struct {
+	Group           string `json:"group,omitempty"`
 	Kind            string `json:"kind"`
 	Namespace       string `json:"namespace"`
 	Name            string `json:"name"`
 	Pods            int    `json:"pods"`
+	VisiblePods     int    `json:"visiblePods,omitempty"`
 	ReadyPods       int    `json:"readyPods"`
 	CPUMilli        int64  `json:"cpuMilli"`
 	MemoryMi        int64  `json:"memoryMi"`
@@ -52,7 +55,7 @@ type topWorkloadItem struct {
 func compactTopResources(resp k8s.TopMetricsResponse, narrowHint string) topResourcesAnswer {
 	answer := topResourcesAnswer{
 		Kind: resp.Kind, Sort: resp.Sort, Namespace: resp.Namespace, MetricsAvailable: resp.MetricsAvailable,
-		Reason: resp.Reason, SkippedNoMetrics: resp.SkippedNoMetrics, NarrowHint: narrowHint,
+		WorkloadCoverage: resp.WorkloadCoverage, Reason: resp.Reason, SkippedNoMetrics: resp.SkippedNoMetrics, NarrowHint: narrowHint,
 	}
 	for _, item := range resp.Items {
 		answer.Items = append(answer.Items, topResourceItem{
@@ -63,7 +66,7 @@ func compactTopResources(resp k8s.TopMetricsResponse, narrowHint string) topReso
 	}
 	for _, w := range resp.Workloads {
 		answer.Workloads = append(answer.Workloads, topWorkloadItem{
-			Kind: w.Kind, Namespace: w.Namespace, Name: w.Name, Pods: w.Pods, ReadyPods: w.ReadyPods, CPUMilli: w.CPUMilli, MemoryMi: w.MemoryMi,
+			Group: w.Group, VisiblePods: w.VisiblePods, Kind: w.Kind, Namespace: w.Namespace, Name: w.Name, Pods: w.Pods, ReadyPods: w.ReadyPods, CPUMilli: w.CPUMilli, MemoryMi: w.MemoryMi,
 			CPURequestMilli: w.CPURequestMilli, CPULimitMilli: w.CPULimitMilli, MemoryRequestMi: w.MemoryRequestMi, MemoryLimitMi: w.MemoryLimitMi, Restarts: w.Restarts,
 		})
 	}
