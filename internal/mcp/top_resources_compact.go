@@ -1,6 +1,11 @@
 package mcp
 
-import "github.com/skyhook-io/radar/internal/k8s"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+)
 
 // topResourcesAnswer is top_resources for pods and workloads: the REST
 // /api/metrics/top/resources body with each figure once, in millicores and
@@ -16,6 +21,23 @@ type topResourcesAnswer struct {
 	WorkloadCoverage string            `json:"workloadCoverage,omitempty"`
 	SkippedNoMetrics int               `json:"skippedNoMetrics,omitempty"`
 	NarrowHint       string            `json:"narrowHint,omitempty"`
+	Workload         string            `json:"workload,omitempty"`
+	VisiblePods      *int              `json:"visiblePods,omitempty"`
+}
+
+func compactWorkloadPods(resp k8s.TopMetricsResponse, scope *k8s.TopPodScope, limit int) topResourcesAnswer {
+	visible := len(scope.Pods)
+	var hints []string
+	if omitted := visible - resp.SkippedNoMetrics - len(resp.Items); resp.MetricsAvailable && omitted > 0 {
+		hints = append(hints, fmt.Sprintf("lowest-ranked measured Pods omitted by limit: %d", omitted))
+		if limit < k8s.MaxTopMetricsLimit {
+			hints = append(hints, fmt.Sprintf("raise limit up to %d", k8s.MaxTopMetricsLimit))
+		}
+	}
+	answer := compactTopResources(resp, strings.Join(hints, ". "))
+	answer.Workload = scope.Owner.Kind + "/" + scope.Owner.Name
+	answer.VisiblePods = &visible
+	return answer
 }
 
 type topResourceItem struct {

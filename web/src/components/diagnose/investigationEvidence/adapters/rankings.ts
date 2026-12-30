@@ -34,6 +34,14 @@ export function adaptTopResources(
   // by. "≥" marks a lower bound, and "–" a node without a usage sample.
   const nodeFigure =
     value.kind === "nodes" ? nodeSortFields(value.sort) : undefined;
+  const workload =
+    value.kind === "pods" && nonEmptyString(value.workload)
+      ? `${value.workload} in ${value.namespace}`
+      : undefined;
+  const visiblePods =
+    workload && typeof value.visiblePods === "number"
+      ? value.visiblePods
+      : undefined;
   if (nodeFigure?.sum && value.certainty === "unknown") {
     builder.limit(
       source,
@@ -46,7 +54,9 @@ export function adaptTopResources(
   if (value.metricsAvailable === false && !nodeFigure?.sum) {
     builder.limit(
       source,
-      "Live metrics",
+      workload
+        ? `Pods for ${workload} · ${visiblePods} visible`
+        : "Live metrics",
       nonEmptyString(value.reason)
         ? value.reason
         : "Live metrics were not available for this ranking.",
@@ -78,12 +88,6 @@ export function adaptTopResources(
         : nonEmptyString(item.group)
           ? item.group
           : builtinGroupForKind(item.kind);
-    const target =
-      (item.kind === "Pod" && builder.establishedTargetPods.has(item.name)) ||
-      (sameKind(item.kind, builder.target.kind) &&
-        (group === undefined || group === builder.target.group) &&
-        (namespace ?? "") === (builder.target.namespace ?? "") &&
-        item.name === builder.target.name);
     const ownerRaw = record(item.owner);
     const owner =
       ownerRaw && nonEmptyString(ownerRaw.kind) && nonEmptyString(ownerRaw.name)
@@ -96,6 +100,20 @@ export function adaptTopResources(
             name: ownerRaw.name,
           }
         : undefined;
+    const target =
+      (item.kind === "Pod" &&
+        builder.establishedTargetPods.has(item.name) &&
+        (!workload || namespace === builder.target.namespace)) ||
+      (!!workload &&
+        !!owner &&
+        sameKind(owner.kind, builder.target.kind) &&
+        owner.group === builder.target.group &&
+        namespace === builder.target.namespace &&
+        owner.name === builder.target.name) ||
+      (sameKind(item.kind, builder.target.kind) &&
+        (group === undefined || group === builder.target.group) &&
+        (namespace ?? "") === (builder.target.namespace ?? "") &&
+        item.name === builder.target.name);
     return [
       {
         kind: item.kind,
@@ -141,7 +159,7 @@ export function adaptTopResources(
     ];
   });
   const args = record(parseJSON(source.args ?? ""));
-  const scope = scopeFromArgs(source);
+  const scope = workload ?? scopeFromArgs(source);
   const sort = nonEmptyString(value.sort)
     ? value.sort
     : nonEmptyString(args?.sort)
@@ -163,6 +181,7 @@ export function adaptTopResources(
       : undefined;
   const targetPodsAbsent =
     value.kind === "pods" &&
+    !workload &&
     targetRows === 0 &&
     builder.establishedTargetPods.size > 0 &&
     (rankedNamespace === undefined ||
@@ -171,6 +190,8 @@ export function adaptTopResources(
     typeof value.skippedNoMetrics === "number" && value.skippedNoMetrics > 0
       ? value.skippedNoMetrics
       : 0;
+  const belowLimit =
+    visiblePods === undefined ? 0 : visiblePods - skipped - rows.length;
   const skippedKind =
     value.kind === "nodes"
       ? "node"
@@ -191,27 +212,33 @@ export function adaptTopResources(
     tone: "neutral",
     title: `Top ${value.kind} by ${sort.replace(/_/g, " ")}`,
     summary: [
-      typeof value.totalNodes === "number" && value.totalNodes > rows.length
-        ? `${rows.length} of ${value.totalNodes} ranked`
-        : `${rows.length} ranked`,
+      visiblePods !== undefined
+        ? `${rows.length} of ${visiblePods} visible Pods shown`
+        : typeof value.totalNodes === "number" && value.totalNodes > rows.length
+          ? `${rows.length} of ${value.totalNodes} ranked`
+          : `${rows.length} ranked`,
       targetRows > 0
         ? `${targetRows === 1 ? "this workload's row" : `${targetRows} of its pods`} marked`
         : undefined,
-      rankedNamespace
-        ? `in ${rankedNamespace}`
-        : value.kind === "nodes"
-          ? "cluster-wide"
-          : "in visible namespaces",
+      workload ??
+        (rankedNamespace
+          ? `in ${rankedNamespace}`
+          : value.kind === "nodes"
+            ? "cluster-wide"
+            : "in visible namespaces"),
       targetPodsAbsent
         ? "this workload's pods aren't in these results"
         : undefined,
       skipped > 0
         ? `${skipped} ${skippedKind}${skipped === 1 ? "" : "s"} omitted: no metrics`
         : undefined,
+      belowLimit > 0 ? `${belowLimit} omitted by limit` : undefined,
       noMetrics > 0
         ? `${noMetrics} ${noMetrics === 1 ? "node" : "nodes"} without usage metrics`
         : undefined,
-      nonEmptyString(value.workloadCoverage) ? value.workloadCoverage : undefined,
+      nonEmptyString(value.workloadCoverage)
+        ? value.workloadCoverage
+        : undefined,
       atLeast ? "figures are lower bounds" : undefined,
     ]
       .filter(Boolean)

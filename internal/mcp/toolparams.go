@@ -133,9 +133,8 @@ func (r *toolParamRegistry) isRegistered(tool string) bool {
 // is the same false-negative class this file exists to remove.
 //
 // Only aliases whose value means the same thing under the target parameter
-// qualify, as decided by aliasValueKeepsMeaning below. `workload` stays
-// rejected: `workload: "deployment/api"` names a kind *and* an object, and no
-// single canonical parameter carries both.
+// qualify, as decided by aliasValueKeepsMeaning below. Never alias `workload`
+// to `name`. It carries both kind and name on tools that accept it.
 //
 // `pod` was rejected here originally on the same reasoning — a caller may send
 // `pod: "prod/api-0"`. That risk is real but already covered: the alias target
