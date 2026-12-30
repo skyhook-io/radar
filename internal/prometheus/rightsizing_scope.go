@@ -166,7 +166,8 @@ func currentPodUIDScope() ViewScope {
 // When a container may be collected twice, its copies are merged first: a second
 // agent that sees only the quiet replicas would otherwise dilute the throttled
 // ones. Each copy's ratio is taken before merging, because the higher total of
-// one copy must not hide the throttling the other one saw.
+// one copy must not hide the throttling the other one saw. A container whose two
+// counters carry different labels has no such ratio, and would read as quiet.
 func throttlingRates(scope ViewScope, matchers string) (throttled, periods string) {
 	rate := func(metric string) string {
 		return "rate(" + metric + "{" + matchers + scopeMatchers(scope, metric) + "}[5m])"
@@ -175,7 +176,8 @@ func throttlingRates(scope ViewScope, matchers string) (throttled, periods strin
 	if scope.CollectedTwice {
 		const perContainer = "max by (namespace,pod,container) "
 		merged := perContainer + "(" + periods + ")"
-		return "(" + perContainer + "(" + throttled + " / (" + periods + " > 0)) * " + merged + ")", merged
+		ratio := perContainer + "(" + throttled + " / (" + periods + " > 0)) or " + perContainer + "(" + throttled + ") / (" + merged + " > 0)"
+		return "((" + ratio + ") * " + merged + ")", merged
 	}
 	return throttled, periods
 }

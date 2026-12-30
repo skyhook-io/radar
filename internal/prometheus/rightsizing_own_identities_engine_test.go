@@ -185,9 +185,16 @@ func TestEngineRightsizingUnevenDuplicateThrottling(t *testing.T) {
 	owners = append(owners, engineSeries{labels: map[string]string{"namespace": "shop", "pod": "db-0", "owner_kind": "StatefulSet", "owner_name": "db", "owner_is_controller": "true"}, value: 1, start: start, end: end})
 	add("db-0", "", .6, 5)
 	add("db-0", "prod", .5, 10)
+	// web-0's two counters carry different labels, web-1 is quiet.
+	for _, pod := range []string{"web-0", "web-1"} {
+		owners = append(owners, engineSeries{labels: map[string]string{"namespace": "shop", "pod": pod, "owner_kind": "StatefulSet", "owner_name": "web", "owner_is_controller": "true"}, value: 1, start: start, end: end})
+	}
+	add("web-0", "", 3, 10)
+	throttled[len(throttled)-1].labels = map[string]string{"namespace": "shop", "pod": "web-0", "container": "app", "cluster": "prod"}
+	add("web-1", "", 0, 10)
 	c := engineClient(startEnginePrometheus(t, []engineFamily{{name: metricPodOwner, series: owners}, {name: metricCFSPeriods, counter: true, series: periods}, {name: metricThrottledPeriods, counter: true, series: throttled}}), nil)
 	scope := ViewScope{State: ViewScopeUnlabeled, CollectedTwice: true}
-	for workload, want := range map[string]float64{"api": .125, "db": .12} {
+	for workload, want := range map[string]float64{"api": .125, "db": .12, "web": .15} {
 		selection := metricSelection{podPattern: "^" + workload + "-.*$", scope: scope}
 		for name, query := range map[string]string{
 			"detail": buildRightsizingQueries("shop", selection)["throttle"],
