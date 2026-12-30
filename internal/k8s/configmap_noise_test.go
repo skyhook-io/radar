@@ -36,6 +36,33 @@ func TestConfigMapNoiseNames(t *testing.T) {
 	}
 }
 
+func TestConfigMapWebhookHeartbeatScope(t *testing.T) {
+	const name = "gke-common-webhook-heartbeat"
+	for _, tt := range []struct {
+		namespace, name string
+		noisy           bool
+	}{
+		{"kube-system", name, true},
+		{"shop", name, false},
+		{"kube-system", name + "-settings", false},
+		{"kube-system", "my-webhook-heartbeat", false},
+	} {
+		old := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: tt.namespace, Name: tt.name},
+			Data:       map[string]string{"timestamp": "2026-10-01T00:00:00Z"},
+		}
+		updated := old.DeepCopy()
+		updated.Data["timestamp"] = "2026-10-01T00:00:15Z"
+		if isNoisyResource("ConfigMap", tt.name, "update") || isNoisyConfigMapUpdate(old, updated) != tt.noisy {
+			t.Errorf("expected noisy=%v for %s/%s", tt.noisy, tt.namespace, tt.name)
+		}
+	}
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: name}}
+	if isNoisyConfigMapUpdate(svc, svc) {
+		t.Error("filtered Service with the publisher name")
+	}
+}
+
 const (
 	leaderKey   = resourcelock.LeaderElectionRecordAnnotationKey
 	firstRecord = `{"holderIdentity":"worker","leaseDurationSeconds":15,"acquireTime":"2026-10-01T00:00:00Z","renewTime":"2026-10-01T00:00:02Z","leaderTransitions":1}`

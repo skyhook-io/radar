@@ -620,7 +620,7 @@ func (conn *Connection) configureTypedCallbacks(cfg *k8score.CacheConfig, observ
 		return
 	}
 	cfg.ComputeDiff = state.computeDiff
-	cfg.IsNoisyUpdate = isConfigMapLeaderRenewal
+	cfg.IsNoisyUpdate = isNoisyConfigMapUpdate
 	cfg.SyncProgress = func(synced, total int, minimalReady bool) {
 		state.whileOpen(func() { emitSyncProgress(synced, total, minimalReady) })
 	}
@@ -979,14 +979,22 @@ func emitSyncProgress(synced, total int, minimalReady bool) {
 	UpdateConnectionProgress(msg)
 }
 
-// A nil ConfigMap diff also covers changes to labels and ownership. Skip the
-// topology refresh only if the same leader advanced its renewal timestamp.
-func isConfigMapLeaderRenewal(oldObj, newObj any) bool {
+func isNoisyConfigMapUpdate(oldObj, newObj any) bool {
 	oldCM, oldOK := oldObj.(*corev1.ConfigMap)
 	newCM, newOK := newObj.(*corev1.ConfigMap)
 	if !oldOK || !newOK || oldCM == nil || newCM == nil {
 		return false
 	}
+	// GKE periodically writes timestamps into this ConfigMap's data.
+	if newCM.Namespace == metav1.NamespaceSystem && newCM.Name == "gke-common-webhook-heartbeat" {
+		return true
+	}
+	return isConfigMapLeaderRenewal(oldCM, newCM)
+}
+
+// A nil ConfigMap diff also covers changes to labels and ownership. Skip the
+// topology refresh only if the same leader advanced its renewal timestamp.
+func isConfigMapLeaderRenewal(oldCM, newCM *corev1.ConfigMap) bool {
 	const key = resourcelock.LeaderElectionRecordAnnotationKey
 	oldRaw, newRaw := oldCM.Annotations[key], newCM.Annotations[key]
 	if oldRaw == "" || newRaw == "" || oldRaw == newRaw {
