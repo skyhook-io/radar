@@ -31,7 +31,7 @@ func (s *Server) handlePodDebugAccess(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
 		return
 	}
-	if k8s.ForceDisableExec {
+	if k8s.ForceDisableExec || k8s.CheckNodeDebugPodAccess(r.Context(), ns, name) != nil {
 		s.writeJSON(w, podDebugAccess{State: "unavailable"})
 		return
 	}

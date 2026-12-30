@@ -26,6 +26,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 	k8sexec "k8s.io/client-go/util/exec"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 )
 
@@ -95,6 +96,25 @@ func fakeExec(calls *[]execCall, stdout, stderr string, err error) execStreams {
 		_, _ = io.WriteString(out, stdout)
 		_, _ = io.WriteString(errOut, stderr)
 		return err
+	}
+}
+
+func TestExecPodNodeDebugCloudOwner(t *testing.T) {
+	t.Setenv("RADAR_CLOUD_MODE", "true")
+	pod := runningPod("radar-node-debug-worker-1800000000", true, "debug")
+	pod.Namespace = "default"
+	client := fake.NewClientset(pod)
+	for _, role := range []string{"member", "owner"} {
+		ctx := auth.ContextWithUser(t.Context(), &auth.User{Username: "tester", Groups: []string{"radar:" + role}})
+		var calls []execCall
+		_, _, err := execPod(ctx, client, nil, fakeExec(&calls, "", "", nil), execPodInput{Namespace: pod.Namespace, Name: pod.Name, Command: []string{"true"}})
+		if role == "member" {
+			if err == nil || !strings.Contains(err.Error(), "Radar Cloud owners") || len(calls) != 0 {
+				t.Fatalf("member: calls=%d err=%v", len(calls), err)
+			}
+		} else if err != nil || len(calls) != 1 {
+			t.Fatalf("owner: calls=%d err=%v", len(calls), err)
+		}
 	}
 }
 

@@ -274,11 +274,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"`application_configuration_change: true` identifies a workload-runtime or " +
 			"referenced-ConfigMap edit or likely stale Secret env readers. It is a ranking hint, not proof of cause; " +
 			"unflagged changes may still matter. Helm operation entries rank by category and recency " +
-			"and are not raised by this flag. This is " +
-			"often faster than reading " +
-			"ReplicaSet histories or audit/log streams, especially when issues " +
-			"are empty or dominated by baseline failures. Bound the window with since; narrow by " +
-			"namespace, kind or name; custom-resource kinds outside Argo CD, Flux, Rollouts and " +
+			"and are not raised by this flag. Often faster than ReplicaSet histories or logs " +
+			"when issues are empty or routine. Bound with since. For owned Deployments, Services " +
+			"and ConfigMaps, pass namespace, kind and name. Custom kinds outside Argo CD, Flux, Rollouts and " +
 			"Gateway API appear only with kind or name. Runs of 5+ plain creates are listed " +
 			"in `created` as `+<seconds after first>s Kind/name` lines, counted in limit. " +
 			"A namespace query (no kind/name) adds clusterScopedChanges: webhook config " +
@@ -1799,6 +1797,8 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 	if input.Kind != "" {
 		query.Kinds = []string{input.Kind}
 	}
+	query.IncludeOwnedChanges = strings.TrimSpace(input.Namespace) != "" &&
+		strings.TrimSpace(input.Kind) != "" && strings.TrimSpace(input.Name) != ""
 
 	var recentResult meaningfulchanges.RecentResult
 	if allowed == nil || len(allowed) > 0 {
@@ -1861,12 +1861,23 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 		hints = append(hints, "No change is recorded under this name in the kinds Radar collects; pass kind= to check whether Radar collects the kind.")
 	}
 	if recentResult.FetchSaturated {
-		hints = append(hints, meaningfulchanges.FetchSaturatedGuidance+
-			" Narrow with namespace=, kind= or name=. limit changes how many rows are returned, not the fetch bound."+
+		guidance := meaningfulchanges.FetchSaturatedGuidance
+		if !query.IncludeOwnedChanges {
+			guidance += " Narrow with namespace=, kind= or name=."
+		}
+		hints = append(hints, guidance+" limit changes how many rows are returned, not the fetch bound."+
 			" Shorten since= only if the shorter window still covers the incident.")
 	} else if recentResult.OutputCapped || totalMatched > len(changes) {
-		hints = append(hints, "Radar fetched every recorded change in this window but returned only the highest-ranked; lower-ranked changes were omitted."+
-			" Narrow with namespace=, kind=, name=, shorten since= (e.g. 15m), or raise limit (cap 50).")
+		if query.IncludeOwnedChanges {
+			guidance := "Only the highest-ranked changes are shown."
+			if limit < 50 {
+				guidance += " Raise limit up to 50."
+			}
+			hints = append(hints, guidance+" Shorten since= only if the shorter window still covers the incident.")
+		} else {
+			hints = append(hints, "Radar fetched every recorded change in this window but returned only the highest-ranked; lower-ranked changes were omitted."+
+				" Narrow with namespace=, kind=, name=, shorten since= (e.g. 15m), or raise limit (cap 50).")
+		}
 	}
 	if resp.HistoryCoverage != nil {
 		hints = append(hints, meaningfulchanges.HistoryCoverageGuidance(*resp.HistoryCoverage))

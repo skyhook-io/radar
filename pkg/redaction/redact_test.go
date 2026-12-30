@@ -321,3 +321,48 @@ func TestRedactLog_UnicodeEscapedDelimiters(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactLog_PasswordOnTheNextLine(t *testing.T) {
+	const timestamp = "2026-01-01T00:00:00.123456789Z "
+	for name, tc := range map[string]struct{ in, want string }{
+		"plain":              {"password:\nhunter2\nready", "password:\n[REDACTED]\nready"},
+		"prefixed name":      {"DB_PASSWORD:\nhunter2", "DB_PASSWORD:\n[REDACTED]"},
+		"text before":        {"INFO generated Passphrase: \nhunter2", "INFO generated Passphrase: \n[REDACTED]"},
+		"space before colon": {"password :\nhunter2", "password :\n[REDACTED]"},
+		"quoted name":        {"'password':\nhunter2", "'password':\n[REDACTED]"},
+		"pwd":                {"pwd:\nhunter2", "pwd:\n[REDACTED]"},
+		"prefixed pwd":       {"DB_PWD:\nhunter2", "DB_PWD:\n[REDACTED]"},
+		"carriage returns":   {"password:\r\nhunter2\r\nready", "password:\r\n[REDACTED]\r\nready"},
+		"colors":             {"\x1b[1mpassword\x1b[0m:\n\x1b[0m\n\x1b[32mhunter2\x1b[0m", "\x1b[1mpassword\x1b[0m:\n\x1b[0m\n\x1b[32m[REDACTED]\x1b[0m"},
+		"blank line between": {"password:\n\nhunter2", "password:\n\n[REDACTED]"},
+		"quoted":             {"password:\n\"hunter2\"", "password:\n\"[REDACTED]\""},
+		"symbols":            {"password:\n!@#$%^&*", "password:\n[REDACTED]"},
+		"starts with brace":  {"password:\n{hunter2", "password:\n[REDACTED]"},
+		"not ASCII":          {"password:\n密碼", "password:\n[REDACTED]"},
+		"generated password": {"Generated password:\ncorrecthorse", "Generated password:\n[REDACTED]"},
+		"leading slash":      {"Generated password:\n/q8F3kLz+W1xT5v=", "Generated password:\n[REDACTED]"},
+		"leading dollar":     {"Generated password:\n$9xK2vLmQ7pR", "Generated password:\n[REDACTED]"},
+		"plain word":         {"Password:\ncorrecthorse", "Password:\ncorrecthorse"},
+		"command output":     {"Password:\nready", "Password:\nready"},
+		"error status":       {"invalid password:\nretrying", "invalid password:\nretrying"},
+		"secret reference":   {"DB_PASSWORD:\nvault:secret/data/app", "DB_PASSWORD:\nvault:secret/data/app"},
+
+		"next field":       {"password:\nusername:\nbob", "password:\nusername:\nbob"},
+		"sentence":         {"password:\nLogin failed for bob", "password:\nLogin failed for bob"},
+		"directory":        {"pwd:\n/home/app", "pwd:\n/home/app"},
+		"prompt":           {"Enter password:\n$", "Enter password:\n$"},
+		"JSON record":      {"invalid password:\n{\"level\":\"error\",\"exitCode\":137}", "invalid password:\n{\"level\":\"error\",\"exitCode\":137}"},
+		"empty assignment": {"DB_PASSWORD=\nREDIS_HOST=foo", "DB_PASSWORD=\nREDIS_HOST=foo"},
+		"end of log":       {"ready\npassword:\n", "ready\npassword:\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := RedactLog(tc.in); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+			in, want := timestamp+strings.ReplaceAll(tc.in, "\n", "\n"+timestamp), timestamp+strings.ReplaceAll(tc.want, "\n", "\n"+timestamp)
+			if got := RedactLog(in); got != want {
+				t.Errorf("with timestamps: got %q, want %q", got, want)
+			}
+		})
+	}
+}

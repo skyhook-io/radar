@@ -336,7 +336,7 @@ func AnswerFields(gk resourceid.GroupKind) map[string]bool {
 	set(declared(relations.ConfigReferences) || declared(relations.PodPlacement), "ReferencedBy")
 	set(declares(relations.PodPlacement.Sources), "Node")
 	set(declares(relations.Storage.Sources), "Dependencies")
-	set(declared(relations.Storage), "Dependents")
+	set(declared(relations.Storage) || gk == longhornVolumeKind, "Dependents")
 	set(gk == resourceid.GroupKind{Kind: "Service"}, "Dependencies") // its MetalLB pool
 	set(out["Scalers"], "ScalerManagers")
 	set(gk == resourceid.GroupKind{Group: "cluster.x-k8s.io", Kind: "Cluster"}, "HealthChecks")
