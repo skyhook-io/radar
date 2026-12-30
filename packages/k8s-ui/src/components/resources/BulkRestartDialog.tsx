@@ -22,7 +22,7 @@ export function BulkRestartDialog({ open, kind, plan, onClose, onConfirm }: Bulk
   const message = n === 0
     ? `None of the selected ${noun}s can be ${kind === 'pods' ? 'restarted' : 're-run'}.`
     : kind === 'pods'
-      ? `Each Pod is deleted and its controller starts a new one. Data kept only inside a Pod is lost.${n > 1 ? ' PodDisruptionBudgets are not checked.' : ''}`
+      ? `Each Pod is deleted and its controller starts a new one. Data kept only inside a Pod is lost. PodDisruptionBudgets are not checked.`
       : `Each Job does its work again as a new Job with the same settings.${fromCronJob > 0 ? '' : ' The original stays.'}`
   const hasNotes = n === 0 || skipped.length > 0 || fullyRestarted.length > 0 || fromCronJob > 0
 
