@@ -43,6 +43,11 @@ describe('PrivacySection', () => {
     expect(html).toContain('&quot;topology&quot;: 3')
   })
 
+  it('says turning it off deletes the pending report, without opening the report', () => {
+    const html = render(make({ state: 'on', source: 'user' }))
+    expect(html.slice(html.lastIndexOf('</pre>'))).toMatch(/<\/pre><\/div>.*<\/div><p [^>]*>Waiting in/)
+  })
+
   it('names the control that fixed the choice', () => {
     expect(render(make({ state: 'off', source: 'deployment', canChange: false }))).toContain('Radar Cloud manages')
     const helm = make({ state: 'on', source: 'env', canChange: false, shared: true })

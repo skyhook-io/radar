@@ -47,10 +47,13 @@ export function PrivacySection({ active }: { active: boolean }) {
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-theme-border px-4 pt-3 text-xs">
           <dt className="text-theme-text-tertiary">Sent</dt>
           <dd className="text-theme-text-secondary">
-            Features you use, and each cluster's version, platform, size range and known integrations.
+            Views, actions and MCP tools you use, and each cluster's version, platform, size range and known
+            integrations.
           </dd>
           <dt className="text-theme-text-tertiary">Never sent</dt>
-          <dd className="text-theme-text-secondary">Names, logs, or the contents of your resources.</dd>
+          <dd className="text-theme-text-secondary">
+            Names, identifiers, timestamps, logs, or the contents of your resources.
+          </dd>
         </dl>
         <ReportPreview status={status} />
       </section>
@@ -123,17 +126,17 @@ function ReportPreview({ status }: { status: UsageDataStatus }) {
         </a>
       </div>
       <Collapse open={open} id={disclosure.panelId}>
-        <div className="space-y-1.5 pt-2.5 pb-1">
+        <div className="pt-2.5 pb-1">
           <pre className="max-h-80 overflow-auto rounded-md border border-theme-border bg-theme-well px-3 py-2 text-[11px] leading-relaxed font-mono text-theme-text-primary">
             {JSON.stringify(status.preview, null, 2)}
           </pre>
-          {recording && status.canChange && (
-            <p className="text-xs text-theme-text-tertiary">
-              Waiting in <code className="inline-code">~/.radar/usage-report.json</code>. Turning this off deletes it.
-            </p>
-          )}
         </div>
       </Collapse>
+      {recording && status.canChange && (
+        <p className="pt-1.5 text-xs text-theme-text-tertiary">
+          Waiting in <code className="inline-code">~/.radar/usage-report.json</code>. Turning this off deletes it.
+        </p>
+      )}
     </div>
   )
 }
