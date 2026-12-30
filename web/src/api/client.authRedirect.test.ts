@@ -197,7 +197,7 @@ describe('apiFetch OIDC 401 -> login redirect (single-flight)', () => {
     expect(rec.urls).not.toContain('/auth/login')
   })
 
-  it('remembers the page only when it sends the user to sign in', async () => {
+  it('remembers the page for an expired session, not for an identity refusal', async () => {
     const rec = installDom('/resources/secrets')
     const fetchMock = vi.fn(async () => respond401({ code: 'identity_required' }))
     vi.stubGlobal('fetch', fetchMock)
