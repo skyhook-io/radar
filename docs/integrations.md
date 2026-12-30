@@ -1094,6 +1094,25 @@ are redacted in its column and drawer; the YAML view shows the object as stored,
 
 ## Sveltos
 
+[Sveltos](https://projectsveltos.github.io/sveltos/) deploys add-ons and applications from one
+management cluster to many others. Connect Radar to the management cluster to see which clusters each
+profile targets, what Sveltos delivered to them and why a delivery failed.
+
+Start in **GitOps**. [Sveltos profiles](gitops.md#sveltos-profiles) appear beside Argo CD and Flux, and
+[**Clusters**](gitops.md#managed-clusters) lists the clusters Sveltos manages. Failed deliveries also
+appear in Issues. When you connect Radar to a managed cluster, it names the profile behind resources
+delivered from manifests or Kustomize.
+
+<p align="center">
+  <img src="screenshots/integrations/sveltos-profiles-list.png" alt="Sveltos profiles in the GitOps view" width="800">
+  <br><em>Sveltos profiles in GitOps — how many clusters failed, and why</em>
+</p>
+
+<p align="center">
+  <img src="screenshots/integrations/sveltos-profile-detail.png" alt="Sveltos ClusterProfile detail page" width="800">
+  <br><em>A profile's page — what it deploys and the result on each matching cluster</em>
+</p>
+
 The Helm chart enables read-only access to ClusterProfiles, Profiles, ClusterSummaries,
 SveltosClusters, Sets, ClusterSets, both kinds of Classifier and their reports by default (`rbac.crdGroups.sveltos`). Browse them
 in Resources. Profiles and summaries can include inline Helm values. Classifiers can contain
