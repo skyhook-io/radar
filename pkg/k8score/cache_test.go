@@ -2059,3 +2059,38 @@ func TestDynamicResourceCache_HasCoveringInformerIsPerNamespace(t *testing.T) {
 		t.Fatal("a nil cache covers nothing")
 	}
 }
+
+func TestNoisyUpdatePreservesObservation(t *testing.T) {
+	var observed, delivered, dropped, checked []string
+	rc := &ResourceCache{config: CacheConfig{
+		ComputeDiff:     func(string, any, any) *DiffInfo { return &DiffInfo{Summary: "updated"} },
+		IsNoisyResource: func(_, name, _ string) bool { return name == "excluded" },
+		IsNoisyUpdate: func(oldObj, newObj any) bool {
+			cm := newObj.(*corev1.ConfigMap)
+			checked = append(checked, cm.Name)
+			return oldObj.(*corev1.ConfigMap).ResourceVersion == "1" && cm.ResourceVersion == "2" && cm.Name == "noise"
+		},
+		OnObservedChange: func(c ResourceChange, _, _ any) {
+			if c.Operation == OpUpdate && (c.Diff == nil || c.Diff.Summary != "updated") {
+				t.Errorf("missing diff for %s", c.Name)
+			}
+			observed = append(observed, c.Name)
+		},
+		OnChange: func(c ResourceChange, _, _ any) { delivered = append(delivered, c.Name) },
+		OnDrop:   func(_, _, name, reason, _ string) { dropped = append(dropped, name+"/"+reason) },
+	}}
+	queue := make(chan ResourceChange, 4)
+	for _, name := range []string{"excluded", "noise", "edit"} {
+		old := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: "1"}}
+		cm := old.DeepCopy()
+		cm.ResourceVersion = "2"
+		rc.enqueueChange(queue, "ConfigMap", cm, old, OpUpdate)
+	}
+	rc.enqueueChange(queue, "ConfigMap", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "add"}}, nil, OpAdd)
+	if !slices.Equal(checked, []string{"noise", "edit"}) || !slices.Equal(observed, []string{"excluded", "noise", "edit", "add"}) {
+		t.Fatalf("checked %v, observed %v", checked, observed)
+	}
+	if !slices.Equal(dropped, []string{"excluded/noisy_filter", "noise/noisy_filter"}) || !slices.Equal(delivered, []string{"edit", "add"}) || len(queue) != 2 {
+		t.Fatalf("dropped %v, delivered %v, queued %d", dropped, delivered, len(queue))
+	}
+}

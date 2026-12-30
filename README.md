@@ -385,8 +385,10 @@ See which resource changes happened just before a warning or failure. Open any c
 </p>
 
 - Filter by event type (all or warnings only)
-- Resource change diffs showing what changed (replicas, images, etc.)
+- Resource change diffs showing what changed (replicas, images, ConfigMap keys, etc.)
 - Real-time updates as new events occur
+
+Radar skips routine leader renewals but keeps configuration edits even when a ConfigMap is named `distributed-lock` or `session-lease`. The default timeline also shows previously recorded events for resources with these suffixes. Radar still filters updates from frequent status publishers, including `cluster-autoscaler-status` and GKE’s `kube-system/gke-common-webhook-heartbeat` ConfigMap.
 
 ### Helm
 
