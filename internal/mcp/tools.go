@@ -103,14 +103,14 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "top_resources",
 		Description: "Use when investigating high CPU, memory pressure, OOMKills, " +
-			"slow services, noisy pods, or uneven node load. Returns live metrics " +
+			"slow services, noisy pods, or uneven node load. Returns cached metrics " +
 			"ranked like `kubectl top pods | sort`, joined with Kubernetes " +
 			"context: pod status, readiness, restarts, owner workload, requests, and " +
 			"limits. kind=pods ranks individual Pods, kind=workloads aggregates Pods " +
 			"to Deployments/StatefulSets/DaemonSets/Jobs, and kind=nodes ranks by share of allocatable, with Pod requests and " +
 			"summed limits (not a cap); certainty lower_bound: at least, these rank by amount. " +
-			"This is live usage, not recommendations — for whether requests/limits should " +
-			"change, use get_rightsizing. " +
+			"Check usageFreshness. Polls may return old samples. For request or limit " +
+			"advice use get_rightsizing. " +
 			"Use before reading logs when the symptom mentions CPU, memory, GC, OOM, " +
 			"latency, or load.",
 		Annotations: readOnly,
@@ -548,7 +548,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"PromQL against the cluster's Prometheus (auto-discovered or configured in Radar; also " +
 			"works with PromQL-compatible backends: Thanos, VictoriaMetrics, Mimir, OpenObserve). " +
 			"type=instant returns current values; type=range returns time series for a window " +
-			"(since=1h default). For live top-N snapshots prefer top_resources; for metric/label " +
+			"(since=1h default). For top-N snapshots prefer top_resources; for metric/label " +
 			"name discovery use discover_metrics first — do not guess metric names. " +
 			"For cluster or namespace spend use get_cost rather than hand-writing cost queries — " +
 			"it handles currency, idle attribution, and the Kubecost vs OpenCost source split. " +
@@ -584,7 +584,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name:        "get_cost",
 		InputSchema: costInputSchema(),
-		Description: "Read estimated Kubernetes costs from OpenCost or Kubecost. Choose summary, workloads (needs namespace; add kind+name for one workload), nodes, or trend. Use get_rightsizing for request recommendations and top_resources for live usage. Check availability, scope, and cost basis before reporting totals.",
+		Description: "Read estimated Kubernetes costs from OpenCost or Kubecost. Choose summary, workloads (needs namespace; add kind+name for one workload), nodes, or trend. Use get_rightsizing for request recommendations and top_resources for usage. Check availability, scope, and cost basis before reporting totals.",
 		Annotations: readOnly,
 	}, logToolCall("get_cost", handleGetCost))
 
@@ -895,7 +895,7 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		hints = append(hints, fmt.Sprintf("workloads omitted without any Pod metrics: %d", resp.SkippedNoMetrics))
 	} else if resp.SkippedNoMetrics > 0 {
 		hints = append(hints, fmt.Sprintf(
-			"%d %s skipped (no metrics samples yet — typically new/Pending pods or a metrics-server scrape gap)",
+			"%d %s skipped (no metrics samples)",
 			resp.SkippedNoMetrics, opts.Kind,
 		))
 	}

@@ -85,6 +85,8 @@ type TopPodMetrics struct {
 	// more than one running container (regular + native sidecars). Omitted for
 	// single-container pods, where the pod-level fields above already suffice.
 	Containers []ContainerResourceMetrics `json:"containers,omitempty"`
+
+	Timing MetricsTiming `json:"-"`
 }
 
 // TopNodeMetrics holds the latest metrics snapshot for a single node.
@@ -95,6 +97,8 @@ type TopNodeMetrics struct {
 	ObservedAt        time.Time `json:"observedAt,omitzero"`
 	CPUAllocatable    int64     `json:"cpuAllocatable"`
 	MemoryAllocatable int64     `json:"memoryAllocatable"`
+
+	Timing MetricsTiming `json:"-"`
 }
 
 // MetricsCollectionHealth reports the health of the metrics collection loop.
@@ -131,6 +135,7 @@ type MetricsHistoryStore struct {
 	podMetrics  map[string]*podMetricsBuffer
 	nodeMetrics map[string]*nodeMetricsBuffer
 
+	podLists                     map[string]bool // namespace LIST outcomes for the last completed poll, nil for cluster-wide
 	lastSuccessfulPodCollection  time.Time
 	lastSuccessfulNodeCollection time.Time
 	lastCollectionAttempt        time.Time
@@ -154,6 +159,7 @@ type MetricsHistoryStore struct {
 }
 
 type podMetricsBuffer struct {
+	sampleTime time.Time
 	namespace  string
 	name       string
 	containers map[string]*containerMetricsBuffer
@@ -173,9 +179,10 @@ func (b *containerMetricsBuffer) current() (MetricsDataPoint, bool) {
 }
 
 type nodeMetricsBuffer struct {
-	name     string
-	buffer   *ringBuffer
-	lastSeen time.Time
+	sampleTime time.Time
+	name       string
+	buffer     *ringBuffer
+	lastSeen   time.Time
 }
 
 // metricsPoint is the pointer-free internal representation stored in ringBuffer
@@ -379,9 +386,10 @@ func (s *MetricsHistoryStore) metricsGVR(resource string) (schema.GroupVersionRe
 	return gvr, true
 }
 
-func (s *MetricsHistoryStore) recordPodCollectionError(err error) {
+func (s *MetricsHistoryStore) recordPodCollectionError(err error, lists map[string]bool) {
 	errMsg := err.Error()
 	s.mu.Lock()
+	s.podLists = lists
 	s.consecutivePodErrors++
 	s.lastPodError = errMsg
 	shouldReport := s.consecutivePodErrors == 1 || s.consecutivePodErrors%20 == 0
@@ -427,14 +435,14 @@ func (s *MetricsHistoryStore) recordNodeCollectionError(err error) {
 }
 
 func (s *MetricsHistoryStore) collectPodMetrics(ctx context.Context, now time.Time) {
-	items, listed, err := s.listPodMetrics(ctx)
+	items, listed, lists, err := s.listPodMetrics(ctx)
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
 	if s.stopCtx.Err() != nil {
 		return
 	}
 	if !listed {
-		s.recordPodCollectionError(err)
+		s.recordPodCollectionError(err, lists)
 		return
 	}
 	if err != nil {
@@ -454,6 +462,8 @@ func (s *MetricsHistoryStore) collectPodMetrics(ctx context.Context, now time.Ti
 	s.consecutivePodErrors = 0
 	s.lastPodError = ""
 	s.lastSuccessfulPodCollection = now
+	s.podLists = lists
+	received := time.Now()
 
 	for _, item := range items {
 		namespace := item.GetNamespace()
@@ -470,6 +480,7 @@ func (s *MetricsHistoryStore) collectPodMetrics(ctx context.Context, now time.Ti
 			s.podMetrics[key] = podBuf
 		}
 		podBuf.lastSeen = now
+		podBuf.sampleTime = metricsSampleTime(item.Object, received)
 		// A container can disappear from PodMetrics while its history still
 		// belongs in the chart. Only this observation contributes to usage.
 		for _, buf := range podBuf.containers {
@@ -522,28 +533,36 @@ func (s *MetricsHistoryStore) collectPodMetrics(ctx context.Context, now time.Ti
 // listPodMetrics lists pod metrics cluster-wide, or per namespace when
 // Namespaces is set. listed reports whether any LIST succeeded; err joins the
 // failures.
-func (s *MetricsHistoryStore) listPodMetrics(ctx context.Context) (items []unstructured.Unstructured, listed bool, err error) {
-	gvr, err := s.resolvePollGVR("pods")
-	if err != nil {
-		return nil, false, err
-	}
+func (s *MetricsHistoryStore) listPodMetrics(ctx context.Context) (items []unstructured.Unstructured, listed bool, lists map[string]bool, err error) {
 	var namespaces []string
 	if s.Namespaces != nil {
 		namespaces = s.Namespaces()
 	}
+	gvr, err := s.resolvePollGVR("pods")
+	if err != nil {
+		// Discovery can fail before any LIST. Keep that failure scoped to the
+		// namespaces Radar would have polled.
+		if len(namespaces) > 0 {
+			lists = make(map[string]bool, len(namespaces))
+			for _, ns := range namespaces {
+				lists[ns] = false
+			}
+		}
+		return nil, false, lists, err
+	}
 	if len(namespaces) == 0 {
 		result, err := s.dynClient.Resource(gvr).List(ctx, metav1.ListOptions{})
 		if err != nil {
-			return nil, false, err
+			return nil, false, nil, err
 		}
-		return result.Items, true, nil
+		return result.Items, true, nil, nil
 	}
 	results := make([]*unstructured.UnstructuredList, len(namespaces))
 	errs := make([]error, len(namespaces))
-	var lists errgroup.Group
-	lists.SetLimit(8)
+	var group errgroup.Group
+	group.SetLimit(8)
 	for i, namespace := range namespaces {
-		lists.Go(func() error {
+		group.Go(func() error {
 			results[i], errs[i] = s.dynClient.Resource(gvr).Namespace(namespace).List(ctx, metav1.ListOptions{})
 			if errs[i] != nil {
 				errs[i] = fmt.Errorf("namespace %s: %w", namespace, errs[i])
@@ -551,8 +570,10 @@ func (s *MetricsHistoryStore) listPodMetrics(ctx context.Context) (items []unstr
 			return nil
 		})
 	}
-	_ = lists.Wait()
-	for _, result := range results {
+	_ = group.Wait()
+	lists = make(map[string]bool, len(namespaces))
+	for i, result := range results {
+		lists[namespaces[i]] = errs[i] == nil && result != nil
 		if result != nil {
 			listed = true
 			items = append(items, result.Items...)
@@ -564,9 +585,9 @@ func (s *MetricsHistoryStore) listPodMetrics(ctx context.Context) (items []unstr
 		// not name namespaces the reader may not see. The detail goes to the
 		// Radar log; the cause is kept for classification.
 		log.Printf("[metrics] Pod metrics could not be listed in any namespace: %v", err)
-		return nil, false, namespacesFailedError{cause: firstError(errs)}
+		return nil, false, lists, namespacesFailedError{cause: firstError(errs)}
 	}
-	return items, listed, err
+	return items, listed, lists, err
 }
 
 // namespacesFailedError reports that pod metrics failed in every listed
@@ -638,6 +659,7 @@ func (s *MetricsHistoryStore) collectNodeMetrics(ctx context.Context, now time.T
 	s.consecutiveNodeErrors = 0
 	s.lastNodeError = ""
 	s.lastSuccessfulNodeCollection = now
+	received := time.Now()
 
 	for _, item := range result.Items {
 		name := item.GetName()
@@ -654,6 +676,7 @@ func (s *MetricsHistoryStore) collectNodeMetrics(ctx context.Context, now time.T
 		}
 		cpuStr, _ := usage["cpu"].(string)
 		memStr, _ := usage["memory"].(string)
+		nodeBuf.sampleTime = metricsSampleTime(item.Object, received)
 		nodeBuf.buffer.Add(MetricsDataPoint{
 			Timestamp: now,
 			CPU:       parseCPU(cpuStr),
@@ -714,14 +737,27 @@ func (s *MetricsHistoryStore) GetNodeMetricsHistory(name string) *NodeMetricsHis
 // GetAllPodMetricsLatest sums the containers in each Pod's last observation.
 // Pods with no container readings in that observation are omitted.
 func (s *MetricsHistoryStore) GetAllPodMetricsLatest() []TopPodMetrics {
+	rows, _ := s.PodMetricsSnapshot("")
+	return rows
+}
+
+// PodMetricsSnapshot returns usage and poll status from the same read.
+// An empty namespace selects all collected namespaces.
+func (s *MetricsHistoryStore) PodMetricsSnapshot(namespace string) ([]TopPodMetrics, MetricsPollStatus) {
 	if s == nil {
-		return nil
+		return nil, MetricsPollUnknown
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	result := make([]TopPodMetrics, 0, len(s.podMetrics))
+	var result []TopPodMetrics
+	if namespace == "" {
+		result = make([]TopPodMetrics, 0, len(s.podMetrics))
+	}
 	for _, podBuf := range s.podMetrics {
+		if namespace != "" && podBuf.namespace != namespace {
+			continue
+		}
 		pod := TopPodMetrics{Namespace: podBuf.namespace, Name: podBuf.name}
 		sampled := false
 		for _, buf := range podBuf.containers {
@@ -732,10 +768,11 @@ func (s *MetricsHistoryStore) GetAllPodMetricsLatest() []TopPodMetrics {
 			}
 		}
 		if sampled {
+			pod.Timing = metricsTiming(podBuf.lastSeen, podBuf.sampleTime)
 			result = append(result, pod)
 		}
 	}
-	return result
+	return result, s.podPollStatus(namespace)
 }
 
 // GetAllPodContainerMetricsLatest returns the readings behind GetAllPodMetricsLatest,
@@ -768,8 +805,14 @@ func (s *MetricsHistoryStore) GetAllPodContainerMetricsLatest() map[string]map[s
 
 // GetAllNodeMetricsLatest returns the latest metrics for all tracked nodes.
 func (s *MetricsHistoryStore) GetAllNodeMetricsLatest() []TopNodeMetrics {
+	rows, _ := s.NodeMetricsSnapshot()
+	return rows
+}
+
+// NodeMetricsSnapshot returns usage and poll status from the same read.
+func (s *MetricsHistoryStore) NodeMetricsSnapshot() ([]TopNodeMetrics, MetricsPollStatus) {
 	if s == nil {
-		return nil
+		return nil, MetricsPollUnknown
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -777,10 +820,13 @@ func (s *MetricsHistoryStore) GetAllNodeMetricsLatest() []TopNodeMetrics {
 	result := make([]TopNodeMetrics, 0, len(s.nodeMetrics))
 	for _, nodeBuf := range s.nodeMetrics {
 		if last, ok := nodeBuf.buffer.Latest(); ok {
-			result = append(result, TopNodeMetrics{Name: nodeBuf.name, CPU: last.CPU, Memory: last.Memory, ObservedAt: last.Timestamp})
+			result = append(result, TopNodeMetrics{
+				Name: nodeBuf.name, CPU: last.CPU, Memory: last.Memory, ObservedAt: last.Timestamp,
+				Timing: metricsTiming(last.Timestamp, nodeBuf.sampleTime),
+			})
 		}
 	}
-	return result
+	return result, pollStatus(s.consecutiveNodeErrors, s.lastSuccessfulNodeCollection)
 }
 
 // CollectionHealth returns the current health of metrics collection.

@@ -6,10 +6,13 @@ import "github.com/skyhook-io/radar/internal/k8s"
 // /api/metrics/top/resources body with each figure once, in millicores and
 // MiB. The nanocore and byte copies stay on the REST route.
 type topResourcesAnswer struct {
-	Kind             string            `json:"kind"`
-	Sort             string            `json:"sort"`
-	Namespace        string            `json:"namespace,omitempty"`
-	MetricsAvailable bool              `json:"metricsAvailable"`
+	Kind             string `json:"kind"`
+	Sort             string `json:"sort"`
+	Namespace        string `json:"namespace,omitempty"`
+	MetricsAvailable bool   `json:"metricsAvailable"`
+
+	UsageFreshness *k8s.UsageFreshness `json:"usageFreshness,omitempty"`
+
 	Reason           string            `json:"reason,omitempty"`
 	Items            []topResourceItem `json:"items,omitempty"`
 	Workloads        []topWorkloadItem `json:"workloads,omitempty"`
@@ -54,7 +57,8 @@ type topWorkloadItem struct {
 
 func compactTopResources(resp k8s.TopMetricsResponse, narrowHint string) topResourcesAnswer {
 	answer := topResourcesAnswer{
-		Kind: resp.Kind, Sort: resp.Sort, Namespace: resp.Namespace, MetricsAvailable: resp.MetricsAvailable,
+		UsageFreshness: resp.UsageFreshness,
+		Kind:           resp.Kind, Sort: resp.Sort, Namespace: resp.Namespace, MetricsAvailable: resp.MetricsAvailable,
 		WorkloadCoverage: resp.WorkloadCoverage, Reason: resp.Reason, SkippedNoMetrics: resp.SkippedNoMetrics, NarrowHint: narrowHint,
 	}
 	for _, item := range resp.Items {
