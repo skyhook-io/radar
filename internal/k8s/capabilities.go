@@ -21,6 +21,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/skyhook-io/radar/internal/cloud"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -163,10 +164,9 @@ type Capabilities struct {
 	// Impersonation reports how Radar impersonates users; omitted when it
 	// doesn't impersonate (sign-in off, or user-token mode).
 	Impersonation *ImpersonationCapability `json:"impersonation,omitempty"`
-	// NodeDebug is whether the node terminal can run: Radar creates its debug
-	// pod in default and execs into it. Set under constrained impersonation, and
-	// false on a shared Radar without sign-in; absent otherwise, where the node
-	// terminal follows exec.
+	// NodeDebug overrides Exec for the node terminal. It is false for Cloud
+	// non-owners and shared installs without sign-in. Constrained impersonation
+	// checks the debug pod permissions in default separately.
 	NodeDebug *bool `json:"nodeDebug,omitempty"`
 	// Reasons says why each false capability above is false, keyed by its
 	// JSON name ("exec", "workloadWrites.deployments"). Constrained
@@ -2456,6 +2456,15 @@ func addCeilingNeed(needs *map[string]CeilingNeed, key string, reason AccessReas
 // nodeDebugNamespace is where k8score.CreateNodeDebugPod creates node debug
 // pods, and where the chart binds node-debug.
 const nodeDebugNamespace = "default"
+
+// CheckNodeDebugPodAccess applies the Cloud owner rule to existing node
+// shells. Kubernetes still authorizes each operation as the caller.
+func CheckNodeDebugPodAccess(ctx context.Context, namespace, name string) error {
+	if k8score.IsNodeDebugPodName(namespace, name) && cloud.Mode() && pkgauth.CloudRoleFromContext(ctx) != pkgauth.RoleOwner {
+		return errors.New("Only Radar Cloud owners can run commands in a node debug Pod.")
+	}
+	return nil
+}
 
 func addNeed(needs *map[string]CeilingNeed, key string, need CeilingNeed) {
 	if *needs == nil {
