@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/pkg/health"
 )
 
 type statusCase struct {
@@ -61,6 +63,32 @@ func TestStatusFixtures(t *testing.T) {
 	for _, c := range file.Pools {
 		if got := BlockPoolStatus(caseObject("CephBlockPool", c)); got != c.Want {
 			t.Errorf("pool %s: got %q, want %q", c.Name, got, c.Want)
+		}
+	}
+}
+
+func TestStatusLevels(t *testing.T) {
+	file := loadStatusCases(t)
+	clusters := map[string]health.Level{
+		"HEALTH_OK": health.LevelHealthy, "HEALTH_WARN": health.LevelDegraded, "HEALTH_ERR": health.LevelUnhealthy,
+		"Reconcile failed": health.LevelDegraded, "Terminating": health.LevelNeutral,
+		"Health stale": health.LevelUnknown, "Health checks disabled": health.LevelUnknown,
+		"Progressing": health.LevelUnknown, "Connected": health.LevelUnknown, "Not reported": health.LevelUnknown,
+	}
+	for _, c := range file.Clusters {
+		want, ok := clusters[c.Want]
+		if got := ClusterLevel(caseObject("CephCluster", c), file.Now); !ok || got != want {
+			t.Errorf("cluster %s (%s): got %v, want %v", c.Name, c.Want, got, want)
+		}
+	}
+	pools := map[string]health.Level{
+		"Ready": health.LevelHealthy, "Failure": health.LevelDegraded, "Deletion blocked": health.LevelDegraded,
+		"Terminating": health.LevelNeutral, "Progressing": health.LevelUnknown, "Not reported": health.LevelUnknown,
+	}
+	for _, c := range file.Pools {
+		want, ok := pools[c.Want]
+		if got := BlockPoolLevel(caseObject("CephBlockPool", c)); !ok || got != want {
+			t.Errorf("pool %s (%s): got %v, want %v", c.Name, c.Want, got, want)
 		}
 	}
 }

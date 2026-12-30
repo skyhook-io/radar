@@ -2023,7 +2023,7 @@ All fall under "Controller reports a problem". The health Issue quotes up to fiv
 | CephCluster | `ceph.rook.io/v1` | — | Yes | Yes |
 | CephBlockPool | `ceph.rook.io/v1` | — | Yes | Yes |
 
-Collection is on by default in the Helm chart (`rbac.crdGroups.rook`) and reads these two kinds, plus the other `ceph.rook.io` kinds, which Radar shows generically. Radar Cloud's default integration-read role grants these two: they hold health, capacity and configuration, and credentials stay in the Secrets the spec names. Namespace-scoped callers usually can't read them, since they live in the Rook namespace. See [the default read policy](cloud-rbac-baseline.md).
+Collection is on by default in the Helm chart (`rbac.crdGroups.rook`) and reads these two kinds, plus the other `ceph.rook.io` kinds, which Radar shows generically. Radar Cloud's default integration-read role grants CephBlockPools but not CephClusters: `spec.cephConfig` accepts literal values, which can include credentials. Radar still shows a CephCluster to anyone who can see its namespace. See [the default read policy](cloud-rbac-baseline.md).
 
 The status rules are checked against Rook v1.21's status writers with fixtures shared by the backend and the UI (`pkg/rook/testdata/status.json`); those fixtures are shaped from the controller code, not captured from a running cluster.
 

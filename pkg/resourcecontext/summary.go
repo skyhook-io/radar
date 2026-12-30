@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/csr"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/rook"
 )
 
 // SummaryOptions configures the compact per-result enrichment produced by
@@ -189,6 +190,14 @@ func unstructuredHealth(u *unstructured.Unstructured) string {
 	}
 	if u.GroupVersionKind().Group == "flagger.app" && u.GetKind() == "MetricTemplate" {
 		return "neutral"
+	}
+	if u.GroupVersionKind().Group == rook.Group {
+		switch u.GetKind() {
+		case "CephCluster":
+			return levelToString(rook.ClusterLevel(u, time.Now()))
+		case "CephBlockPool":
+			return levelToString(rook.BlockPoolLevel(u))
+		}
 	}
 	if v, ok := health.KEDAScalerVerdict(u); ok {
 		return levelToString(v.Level)

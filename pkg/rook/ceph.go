@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/pkg/health"
 )
 
 const Group = "ceph.rook.io"
@@ -204,6 +206,22 @@ func ClusterStatus(cluster *unstructured.Unstructured, now time.Time) string {
 	return "Not reported"
 }
 
+// ClusterLevel is the health level of ClusterStatus. Unknown covers a stale,
+// disabled or missing report. Mirrors getCephClusterStatus in packages/k8s-ui.
+func ClusterLevel(cluster *unstructured.Unstructured, now time.Time) health.Level {
+	switch ClusterStatus(cluster, now) {
+	case "HEALTH_OK":
+		return health.LevelHealthy
+	case "HEALTH_WARN", "Reconcile failed":
+		return health.LevelDegraded
+	case "HEALTH_ERR":
+		return health.LevelUnhealthy
+	case "Terminating":
+		return health.LevelNeutral
+	}
+	return health.LevelUnknown
+}
+
 // BlockPoolDeletionBlocked returns the messages of a CephBlockPool's True
 // DeletionIsBlocked and PoolDeletionIsBlocked conditions: Rook won't delete
 // a pool that has dependents or still holds images.
@@ -238,6 +256,20 @@ func BlockPoolStatus(pool *unstructured.Unstructured) string {
 		return phase
 	}
 	return "Not reported"
+}
+
+// BlockPoolLevel is the health level of BlockPoolStatus. Mirrors
+// getCephBlockPoolStatus in packages/k8s-ui.
+func BlockPoolLevel(pool *unstructured.Unstructured) health.Level {
+	switch BlockPoolStatus(pool) {
+	case "Ready":
+		return health.LevelHealthy
+	case "Failure", "Deletion blocked":
+		return health.LevelDegraded
+	case "Terminating":
+		return health.LevelNeutral
+	}
+	return health.LevelUnknown
 }
 
 // BlockPoolProtection describes a pool's configured data protection:
