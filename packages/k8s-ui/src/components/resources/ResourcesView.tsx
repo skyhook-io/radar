@@ -8508,7 +8508,8 @@ export function ResourcesView({
         const submittedKeys = new Set(checkedItems.map(getResourceKey))
         setShowBulkDeleteConfirm(false)
         setBulkForceDelete(false)
-        onBulkDelete?.(checkedBulkItems, {
+        // The uids keep it to the objects listed here, not a same-named replacement.
+        onBulkDelete?.(snapshotBulkReviewedItems(), {
           force: bulkForceDelete,
           onSuccess: () => setCheckedResources(current => new Set([...current].filter(key => !submittedKeys.has(key)))),
         })

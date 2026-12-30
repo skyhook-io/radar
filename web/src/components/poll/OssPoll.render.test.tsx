@@ -9,6 +9,7 @@ import { CURRENT_ROUND, POLL_COPY } from './pollDefinition'
 import { readPollState, writePollState } from './pollStorage'
 
 const recordPollShown = vi.hoisted(() => vi.fn())
+const submitPoll = vi.hoisted(() => vi.fn(async (_body: { answers: Record<string, unknown> }) => ({})))
 vi.mock('../../api/client', () => ({ useCapabilities: () => ({ data: { deployment: { mode: 'local' } } }) }))
 vi.mock('../../api/usage-data', () => ({ recordUsageEvent: vi.fn() }))
 vi.mock('../cloudHints/cloudHints', () => ({ useCloudHintsEnabled: () => false }))
@@ -16,6 +17,7 @@ vi.mock('./pollCloud', () => ({ openCloudFromPoll: vi.fn() }))
 vi.mock('../../api/poll', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/poll')>()),
   recordPollShown,
+  submitPoll,
   usePollStatus: () => ({ data: { eligible: true, round: CURRENT_ROUND.id, mode: 'local', contactAllowed: true } }),
 }))
 
@@ -77,5 +79,47 @@ describe('the poll card in a background tab', () => {
     await setVisibility('hidden')
     await setVisibility('visible')
     expect(recordPollShown).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('answers sent while moving through the poll', () => {
+  const button = (label: string) =>
+    [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label && !b.closest('[inert]'))!
+  const click = (el: HTMLElement) => act(async () => { el.click() })
+  const pick = (question: string, index: number) =>
+    click(document.querySelectorAll<HTMLInputElement>(`input[name="${question}"]`)[index])
+  const lastSent = () => submitPoll.mock.lastCall![0].answers
+
+  it('leaves out a screen the person backed out of, until they press Next on it', async () => {
+    submitPoll.mockClear()
+    await wait(120_000)
+    await setVisibility('visible')
+    await wait(1_000)
+    await click(button(POLL_COPY.cardAccept))
+    await wait(500)
+
+    await pick('q1', 0)
+    await click(button(POLL_COPY.next))
+    expect(Object.keys(lastSent())).toEqual(['q1'])
+
+    await pick('role', 0)
+    await click(button(POLL_COPY.back))
+    await pick('q1', 1)
+    await click(button(POLL_COPY.next))
+    expect(submitPoll).toHaveBeenCalledTimes(2)
+    expect(Object.keys(lastSent())).toEqual(['q1'])
+
+    // The answer is still there, and goes out once they move past it.
+    await click(button(POLL_COPY.next))
+    expect(Object.keys(lastSent())).toEqual(['q1', 'role'])
+
+    // Changed, then left with Back: what they last confirmed stands.
+    const confirmed = lastSent().role
+    await click(button(POLL_COPY.back))
+    await pick('role', 1)
+    await click(button(POLL_COPY.back))
+    await pick('q1', 2)
+    await click(button(POLL_COPY.next))
+    expect(lastSent().role).toEqual(confirmed)
   })
 })

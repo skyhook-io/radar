@@ -5602,17 +5602,21 @@ export function useBulkDeleteResources() {
         group?: string;
         namespace: string;
         name: string;
+        /** Delete only this object: a Radar with resourceDeletePreconditions answers 409 for a same-named replacement. */
+        uid?: string;
       }>;
       force?: boolean;
     }) => {
       const results = await Promise.allSettled(
-        items.map(async ({ kind, group, namespace, name }) => {
+        items.map(async ({ kind, group, namespace, name, uid }) => {
           const url = new URL(
             apiUrl(`/resources/${resourcePathSegments(kind, namespace, name)}`),
             window.location.origin,
           );
           if (group) url.searchParams.set("group", group);
+          // Radar refuses force together with a uid.
           if (force) url.searchParams.set("force", "true");
+          else if (uid) url.searchParams.set("uid", uid);
           return { kind, namespace, name, result: await readDeleteResult(apiFetch(url.toString(), { method: "DELETE" })) };
         }),
       );

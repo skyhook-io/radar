@@ -109,3 +109,24 @@ it('bulk rejection retains unknown-outcome guidance for another item',async()=>{
  expect((failure as Error).message).toContain('deletion outcome unknown for 1; inspect before retrying')
  expect(success).not.toHaveBeenCalled()
 })
+
+it.each([
+ { force: false, query: ['?uid=uid-a', '?uid=uid-b'] },
+ { force: true, query: ['?force=true', '?force=true'] },
+])('bulk: deletes only the listed objects unless forced (force=$force)', async ({ force, query }) => {
+ const fetchMock = vi.fn<typeof fetch>(async () => new Response('{}'))
+ vi.stubGlobal('fetch', fetchMock)
+ const client = new QueryClient()
+ let run: () => Promise<unknown> = async () => {}
+ function Probe() {
+  const many = useBulkDeleteResources()
+  run = () => many.mutateAsync({ force, items: ['a', 'b'].map(name => ({ kind: 'configmaps', namespace: 'shop', name, uid: `uid-${name}` })) })
+  return null
+ }
+ const root = createRoot(document.createElement('div'))
+ await act(async () => { root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>) })
+ await act(async () => { await run() })
+ act(() => root.unmount())
+ client.clear()
+ expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).search)).toEqual(query)
+})

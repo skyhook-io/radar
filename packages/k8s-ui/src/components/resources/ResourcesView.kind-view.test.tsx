@@ -558,7 +558,7 @@ it('confirms bulk deletion and clears successful selection without hiding checkb
   expect(dialog.textContent).toContain('Delete 1 Pod?')
   expect(remove).not.toHaveBeenCalled()
   clickButton('Delete 1 resource', dialog)
-  expect(remove).toHaveBeenCalledWith([{ kind: 'pods', group: '', namespace: 'test', name: 'example' }], expect.objectContaining({ force: false }))
+  expect(remove).toHaveBeenCalledWith([{ kind: 'pods', group: '', namespace: 'test', name: 'example', uid: 'pod-id' }], expect.objectContaining({ force: false }))
   act(() => remove.mock.calls[0]?.[1]?.onSuccess?.())
   expect(host.textContent).not.toContain('1 selected')
   expect(host.querySelector('input[title="Select all"]')).not.toBeNull()
@@ -599,7 +599,7 @@ it('requires a new bulk confirmation after submission without clearing uncertain
   const nextDialog = required<HTMLElement>('[role="dialog"]', document)
   expect(nextDialog.textContent).toContain('Delete 1 Pod?')
   clickButton('Delete 1 resource', nextDialog)
-  expect(remove.mock.calls[1]?.[0]).toEqual([{ kind: 'pods', group: '', namespace: 'test', name: 'remaining' }])
+  expect(remove.mock.calls[1]?.[0]).toEqual([{ kind: 'pods', group: '', namespace: 'test', name: 'remaining', uid: 'remaining-id' }])
 })
 
 it.each(['false', 'garbage', 'null', '1'])('ignores invalid or disabled visibility value %s', value => {
