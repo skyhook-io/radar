@@ -417,7 +417,7 @@ View TLS certificate details and expiry dates across all namespaces — catch ex
 
 ### GitOps
 
-Monitor, diagnose, and manage FluxCD and ArgoCD resources in one place.
+Monitor, diagnose, and manage FluxCD, ArgoCD and Sveltos resources in one place.
 
 <p align="center">
   <img src="docs/screenshots/gitops-view.png" alt="GitOps fleet view" width="800">
@@ -426,6 +426,7 @@ Monitor, diagnose, and manage FluxCD and ArgoCD resources in one place.
 
 - Fleet view + per-app detail page for **ArgoCD** (`Application`, `ApplicationSet`, `AppProject`) and **FluxCD** (`GitRepository`, `OCIRepository`, `HelmRepository`, `Bucket`, `ExternalArtifact`, `ArtifactGenerator`, `Kustomization`, `HelmRelease`, `Alert`)
 - **Flux Operator** — a Flux card on the GitOps page (version, controllers, reconciler counts from `FluxReport`) and views for `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider`
+- **[Sveltos](docs/integrations.md#sveltos)** — `ClusterProfile` and `Profile` rows with the delivery result on each target cluster, why a delivery failed or is held up, dry-run previews, and pause/resume. A **Clusters** list shows the clusters Sveltos manages and which ones have problems
 - **Diagnosis** — field-level drift, recent events per resource, stuck-drift-loop detection, parsed operation failures, one-click remediation
 - Sync, suspend, resume, reconcile, and rollback from the UI or through MCP
 
@@ -550,6 +551,7 @@ The Helm chart grants read access to common built-in Kubernetes kinds; Secrets, 
 | **GitOps (FluxCD)** | GitRepository, OCIRepository, HelmRepository, ExternalArtifact, ArtifactGenerator, Kustomization, HelmRelease, Alert |
 | **GitOps (Flux Operator)** | FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider |
 | **GitOps (ArgoCD)** | Application, ApplicationSet, AppProject |
+| **[Sveltos](docs/integrations.md#sveltos)** | ClusterProfile, Profile, ClusterSummary, ClusterReport, ClusterConfiguration, SveltosCluster, Set, ClusterSet, Classifier, ManagementClusterClassifier |
 | **Argo Rollouts** | Rollout |
 | **Argo Workflows** | Workflow, WorkflowTemplate |
 | **[Reflector](docs/integrations.md#configmap-and-secret-reflection-reflector)** | ConfigMap/Secret reflection details, source and mirror relationships, recorded copy evidence |
