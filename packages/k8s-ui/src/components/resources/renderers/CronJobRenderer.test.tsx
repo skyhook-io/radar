@@ -27,6 +27,19 @@ describe('CronJob scheduling and execution evidence', () => {
     expect(html).toContain('Controller local time (zone not reported)')
   })
 
+  it.each([[3600, '3600s'], [0, '0s']])('shows how long finished Jobs are kept: %s', (ttlSecondsAfterFinished, shown) => {
+    const html = renderToStaticMarkup(<CronJobRenderer data={{
+      spec: { schedule: '* * * * *', jobTemplate: { spec: { ttlSecondsAfterFinished } } },
+    }} />)
+    expect(html).toContain('TTL After Finish')
+    expect(html).toContain(`>${shown}<`)
+  })
+
+  it('shows no cleanup TTL when none is set', () => {
+    const html = renderToStaticMarkup(<CronJobRenderer data={{ spec: { schedule: '* * * * *', jobTemplate: { spec: {} } } }} />)
+    expect(html).not.toContain('TTL After Finish')
+  })
+
   it('does not grade enabled configuration as successful scheduling', () => {
     expect(getCronJobStatus({ spec: { schedule: '* * * * *' }, status: {} })).toMatchObject({ text: 'Enabled', level: 'neutral' })
   })
