@@ -298,7 +298,7 @@ it('marks the highlighted row when it is already selected', () => {
   render(pods, [named('one'), named('two')])
   act(() => required<HTMLInputElement>('input[title="Select all"]').click())
   key('j')
-  const cell = (name: string) => required(`input[aria-label="Select ${name}"]`).closest('td')!
+  const cell = (name: string) => required(`input[aria-label="Select test/${name}"]`).closest('td')!
   expect(cell('one').className).toContain('selection-ring')
   expect(cell('two').className).not.toContain('selection-ring')
 })
