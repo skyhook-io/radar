@@ -318,8 +318,8 @@ func TestHandleHPAMetrics_QueriesBothReplicaSeries(t *testing.T) {
 	if len(queries) != 2 {
 		t.Fatalf("prometheus saw %d range queries, want 2: %v", len(queries), queries)
 	}
-	wantCurrent := `kube_horizontalpodautoscaler_status_current_replicas{namespace="alpha",horizontalpodautoscaler="web\"x"}`
-	wantDesired := `kube_horizontalpodautoscaler_status_desired_replicas{namespace="alpha",horizontalpodautoscaler="web\"x"}`
+	wantCurrent := `kube_horizontalpodautoscaler_status_current_replicas{namespace="alpha",horizontalpodautoscaler="web\"x",` + absentLabels + `}`
+	wantDesired := `kube_horizontalpodautoscaler_status_desired_replicas{namespace="alpha",horizontalpodautoscaler="web\"x",` + absentLabels + `}`
 	if queries[0] != wantCurrent {
 		t.Errorf("current query = %q, want %q", queries[0], wantCurrent)
 	}

@@ -677,10 +677,7 @@ func decideLabeledViewScope(ctx context.Context, q instantQuerier, req ViewScope
 			case len(ids) == 0:
 				filters[m.Name] = queryMatchers
 			case len(ids) == 1 && anchored[m.Name] && !hasClusterQualifier(queryLabels) && !hasClusterQualifier(ids[0]) && !conflictsWithLabels(ids[0], clusterLabels):
-				filters[m.Name] = ""
-				if req.View == rightsizingScopeView {
-					filters[m.Name] = pinIdentity(ids)
-				}
+				filters[m.Name] = pinIdentity(ids, identityKeys)
 				unfiltered = append(unfiltered, m.Name)
 				unfilteredIDs = append(unfilteredIDs, ids[0])
 			default:
@@ -782,14 +779,12 @@ func decideUnlabeledViewScope(ctx context.Context, q instantQuerier, req ViewSco
 		return unknownViewScope(), err
 	}
 	several := ViewScope{State: ViewScopeSeveralClusters, Withheld: true, Note: viewScopeSeveralNote}
-	filters := map[string]string{}
 	var single []map[string]string
 	for _, m := range req.Metrics {
 		ids := identities[m.Name]
 		if len(ids) > 1 {
 			return several, nil
 		}
-		filters[m.Name] = ""
 		if len(ids) == 1 {
 			if hasClusterQualifier(ids[0]) {
 				return unverifiedClusterQualifier(m.Name, nil), nil
@@ -800,8 +795,15 @@ func decideUnlabeledViewScope(ctx context.Context, q instantQuerier, req ViewSco
 	if req.Joined && !joinedIdentitiesAgree(single, partitionLabels) {
 		return several, nil
 	}
-	if req.View == rightsizingScopeView {
-		filters = pinIdentities(req.Metrics, identities)
+	filters := pinIdentities(req.Metrics, identities)
+	if !req.Joined {
+		// Separate metrics can come from differently labeled scrape jobs, so
+		// the others don't say which labels an absent one would carry.
+		for _, m := range req.Metrics {
+			if len(identities[m.Name]) == 0 {
+				filters[m.Name] = ""
+			}
+		}
 	}
 	return ViewScope{State: ViewScopeUnlabeled, Filters: filters, Note: viewScopeUnlabeledNote}, nil
 }

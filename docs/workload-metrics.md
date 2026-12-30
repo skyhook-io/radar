@@ -404,10 +404,13 @@ different cluster labels:
   Objects named alike in both clusters, and history older than
   kube-state-metrics' retention, can't be told apart this way.
 - With no cluster labels anywhere, a metric showing one identity is used as
-  before; several identities withhold the view. Until the next check, rightsizing
-  reads only the cluster, project and location labels each metric showed, absent
-  ones included, so a cluster whose store comes back under other labels is
-  ignored. Two clusters that both lack those labels, for example with only a
+  before; several identities withhold the view. Until the next check, a view reads
+  only the cluster, project and location labels each metric showed, absent ones
+  included, so a cluster whose store comes back under other labels is ignored. A
+  metric with no data during the check is kept to the other metrics' labels in
+  views that combine metrics (rightsizing, costs, HPA, GPU and model-serving
+  charts), so its first samples can take a minute to show if their labels differ;
+  other charts read it unfiltered. Two clusters that both lack those labels, for example with only a
   `prometheus` label each, can't be told apart: set the operator label.
 - One cluster can still show several identities: two agents scrape it and only
   one adds a cluster label, or the label was removed within the last seven days.
@@ -462,9 +465,10 @@ the cost card visible with the reason, and Radar does not switch to Kubecost on
 its own. When only the usage metrics are withheld, costs still show and
 efficiency reads unavailable.
 
-Radar rechecks an unlabeled store about once a minute, so a cluster that newly
-joins it can appear in charts for up to a minute. Two clusters that both send
-unlabeled metrics cannot be told apart; only an operator label separates them.
+Radar reuses a check of an unlabeled store for one minute. A cluster that joins
+the store under its own cluster, project or location label is ignored until the
+next check, which then withholds the view. Two clusters that both send unlabeled
+metrics cannot be told apart; only an operator label separates them.
 An older Radar behind a newer UI (Radar Hub) keeps the old, unscoped behavior.
 
 ## Optional operator override

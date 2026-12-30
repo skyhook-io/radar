@@ -279,16 +279,17 @@ func pinIdentities(metrics []ViewMetric, seen map[string][]map[string]string) ma
 		if len(rows) == 0 {
 			rows = all
 		}
-		filters[m.Name] = pinIdentity(rows)
+		filters[m.Name] = pinIdentity(rows, partitionLabels)
 	}
 	return filters
 }
 
 // Each label is matched on its own, so with several identities a new
 // combination of checked values still passes.
-func pinIdentity(identities []map[string]string) string {
-	matchers := make([]string, len(partitionLabels))
-	for i, key := range partitionLabels {
+func pinIdentity(identities []map[string]string, keys []string) string {
+	keys = slices.Sorted(slices.Values(keys))
+	matchers := make([]string, len(keys))
+	for i, key := range keys {
 		var values []string
 		for _, identity := range identities {
 			values = append(values, identity[key])

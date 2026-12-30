@@ -262,11 +262,7 @@ func TestRightsizingOwnerViewScope(t *testing.T) {
 			if err != nil || result.State != tc.want || alternate.Load() != tc.alternate || result.Withheld != (tc.want == ViewScopeLabelMissing) {
 				t.Fatalf("scope=%+v err=%v alternate=%t", result, err, alternate.Load())
 			}
-			wantCPUFilter := ""
-			if tc.view == rightsizingScopeView {
-				wantCPUFilter = pinIdentity(nil)
-			}
-			if tc.want == ViewScopeUnlabeled && (result.Withheld || result.Filter(cpuMetric.Name) != wantCPUFilter || len(result.Wire().Labels) > 0 || result.Wire().State != ViewScopeUnlabeled) {
+			if tc.want == ViewScopeUnlabeled && (result.Withheld || result.Filter(cpuMetric.Name) != absentLabels || len(result.Wire().Labels) > 0 || result.Wire().State != ViewScopeUnlabeled) {
 				t.Fatalf("baseline local result was promoted to fleet evidence: %+v", result)
 			}
 			if tc.alternate && c.workloadPartition != nil {

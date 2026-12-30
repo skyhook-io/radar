@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
+	"github.com/skyhook-io/radar/pkg/prom"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -169,7 +171,7 @@ func TestEngineRightsizingOwnIdentities(t *testing.T) {
 
 // While a decision is cached, another cluster's store can come back. A store
 // accepted without a proven cluster label keeps reading only what was checked.
-func TestEngineRightsizingIgnoresAClusterThatReturns(t *testing.T) {
+func TestEngineViewsIgnoreAClusterThatReturns(t *testing.T) {
 	const ownUID, foreignUID = "aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000001"
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web-0", UID: types.UID(ownUID)}, Spec: corev1.PodSpec{NodeName: "node-a"}}
 	system := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}}
@@ -186,7 +188,7 @@ func TestEngineRightsizingIgnoresAClusterThatReturns(t *testing.T) {
 		mib              float64
 	}
 	families := func(sources ...source) []engineFamily {
-		names := []string{metricPodInfo, metricPodOwner, metricRestarts, metricMemoryWorkingSet, metricCPUUsage, metricCFSPeriods, metricThrottledPeriods}
+		names := []string{metricPodInfo, metricPodOwner, metricRestarts, metricMemoryWorkingSet, metricCPUUsage, metricCFSPeriods, metricThrottledPeriods, pkgopencost.MetricCPUAllocation, pkgopencost.MetricNodeCPUHourlyCost}
 		series := map[string][]engineSeries{}
 		for _, s := range sources {
 			add := func(name string, value float64, all ...map[string]string) {
@@ -194,7 +196,7 @@ func TestEngineRightsizingIgnoresAClusterThatReturns(t *testing.T) {
 				for _, extra := range all {
 					maps.Copy(labels, extra)
 				}
-				series[name] = append(series[name], engineSeries{labels: labels, value: value, rate: value, start: end.Add(-time.Hour), end: end})
+				series[name] = append(series[name], engineSeries{labels: labels, value: value, rate: value, start: end.Add(-2 * time.Hour), end: end})
 			}
 			container := map[string]string{"container": "app", "id": "/kubepods/burstable/pod" + s.uid + "/c"}
 			add(metricPodInfo, 1, s.inventory, map[string]string{"uid": s.uid, "node": "node-a"})
@@ -204,6 +206,9 @@ func TestEngineRightsizingIgnoresAClusterThatReturns(t *testing.T) {
 			add(metricCPUUsage, s.mib/400, s.usage, container, map[string]string{"cpu": "total"})
 			add(metricCFSPeriods, 10, s.usage, container)
 			add(metricThrottledPeriods, s.mib/100, s.usage, container)
+			node := map[string]string{"node": "node-" + s.uid[:1]}
+			add(pkgopencost.MetricCPUAllocation, s.mib/100, s.usage, container, node)
+			add(pkgopencost.MetricNodeCPUHourlyCost, 1, s.usage, node)
 		}
 		var out []engineFamily
 		for _, name := range names {
@@ -236,10 +241,35 @@ func TestEngineRightsizingIgnoresAClusterThatReturns(t *testing.T) {
 			if ttl := viewScopeTTL(scope); ttl != viewScopeUnscopedTTL {
 				t.Errorf("decision kept for %v, want %v", ttl, viewScopeUnscopedTTL)
 			}
-			chart := req
-			chart.View = "chart"
-			if got, err := alone.ResolveViewScope(context.Background(), chart, cache); err != nil || got.Filter(metricMemoryWorkingSet) != "" {
-				t.Errorf("another view's queries changed: %+v, %v", got, err)
+			chart := func(category prom.MetricCategory) (scoped, unfiltered string) {
+				req := namespaceChartScopeRequest("shop", category, 0, cache)
+				req.At = end
+				view, err := alone.ResolveViewScope(context.Background(), req, cache)
+				if err != nil || view.State != ViewScopeUnlabeled || view.Withheld {
+					t.Fatalf("%s chart scope = %+v, error = %v", category, view, err)
+				}
+				return prom.BuildNamespaceQueryFiltered("shop", category, true, view.Filter), prom.BuildNamespaceQuery("shop", category)
+			}
+			chartMemory, chartMemoryUnfiltered := chart(prom.CategoryMemory)
+			chartCPU, chartCPUUnfiltered := chart(prom.CategoryCPU)
+			cost, err := alone.ResolveViewScope(context.Background(), ViewScopeRequest{View: "cost", Joined: true, Span: 65 * time.Minute, Namespace: "shop", Metrics: []ViewMetric{
+				podMetric(pkgopencost.MetricCPUAllocation, "", "web-0"), podMetric(pkgopencost.MetricNodeCPUHourlyCost, "", "web-0"), podMetric(pkgopencost.MetricMemoryAllocation, "", "web-0"),
+			}}, cache)
+			if err != nil || cost.State != ViewScopeUnlabeled || cost.Withheld {
+				t.Fatalf("cost scope = %+v, error = %v", cost, err)
+			}
+			costOf := func(c *Client) float64 {
+				return pkgopencost.ComputeCostSummaryFromProm(context.Background(), prom.NewClient(prom.NewHTTPTransport(strings.TrimSuffix(c.manualURL, "/"), "", nil)), pkgopencost.SummaryOptions{SkipNodeCost: true, Scope: pkgopencost.StoreScope{Filter: cost.Filter, Strict: true}}).TotalAllocatedCost
+			}
+			if got := costOf(alone); got < .999 || got > 1.001 {
+				t.Errorf("costs of this cluster alone = %g, want 1", got)
+			}
+			wantCost := 1.0
+			if tc.mixed {
+				wantCost = 10
+			}
+			if got := costOf(returned); got < wantCost*.999 || got > wantCost*1.001 {
+				t.Errorf("costs after another cluster returns = %g, want %g", got, wantCost)
 			}
 			batch := []scanWorkload{scanTestWorkload("StatefulSet", "shop", "web", "app")}
 			selection := metricSelection{podPattern: "^web-.*$", scope: scope}
@@ -255,6 +285,8 @@ func TestEngineRightsizingIgnoresAClusterThatReturns(t *testing.T) {
 				{"scan throttling", buildRightsizingScanQueries(batch, scope)["throttle"], buildRightsizingScanQueries(batch, unfiltered.scope)["throttle"], .1, .5},
 				{"panel memory", buildRightsizingQueries("shop", selection)["memory_stat"], buildRightsizingQueries("shop", unfiltered)["memory_stat"], 100 * engineMiB, 900 * engineMiB},
 				{"panel CPU", buildRightsizingQueries("shop", selection)["cpu_stat"], buildRightsizingQueries("shop", unfiltered)["cpu_stat"], .25, 2.25},
+				{"memory chart", chartMemory, chartMemoryUnfiltered, 100 * engineMiB, 900 * engineMiB},
+				{"CPU chart", chartCPU, chartCPUUnfiltered, .25, 2.5},
 			} {
 				if got, before := scalarAt(t, alone, read.query, end), scalarAt(t, alone, read.without, end); got != before || got < read.want*.999 || got > read.want*1.001 {
 					t.Errorf("%s of this cluster alone = %g, without the filter %g, want %g", read.name, got, before, read.want)

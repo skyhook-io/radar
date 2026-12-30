@@ -128,8 +128,8 @@ func TestSummedChartsWithTwoUnlabeledClusters(t *testing.T) {
 					}
 					fallthrough
 				default:
-					if !slices.Equal(store.queries, []string{chart.golden}) {
-						t.Errorf("queries = %q, want the unfiltered golden", store.queries)
+					if got := withoutPin(store.queries, absentLabels); !slices.Equal(got, []string{chart.golden}) || !allSelectorsCarry(store.queries[0], absentLabels) {
+						t.Errorf("queries = %q, want the golden kept to unlabeled series", store.queries)
 					}
 				}
 				if tc.labels != nil && references != 1 {

@@ -41,6 +41,15 @@ func chartSelectors(query string) map[string][]string {
 	return out
 }
 
+// withoutPin is queries as sent before filter was added to each selector.
+func withoutPin(queries []string, filter string) []string {
+	out := make([]string, len(queries))
+	for i, q := range queries {
+		out[i] = strings.ReplaceAll(strings.ReplaceAll(q, ","+filter, ""), "{"+filter+"}", "")
+	}
+	return out
+}
+
 func allSelectorsCarry(query, filter string) bool {
 	selectors := chartSelectors(query)
 	if len(selectors) == 0 {
@@ -243,11 +252,8 @@ func TestChartsWithheldSendNoDataQuery(t *testing.T) {
 }
 
 func TestChartsUnlabeledStoreSendsGoldenQueries(t *testing.T) {
-	for name, identity := range map[string]func(string) []map[string]string{
-		"one unlabeled identity": func(string) []map[string]string { return []map[string]string{nil} },
-		"no series":              func(string) []map[string]string { return nil },
-	} {
-		resolve, _ := scopeStoreResolver(nil, identity)
+	for name, ids := range map[string][]map[string]string{"one unlabeled identity": {nil}, "no series": nil} {
+		resolve, _ := scopeStoreResolver(nil, func(string) []map[string]string { return ids })
 		for _, tc := range chartCases() {
 			t.Run(name+"/"+tc.name, func(t *testing.T) {
 				store := &twoClusterStore{}
@@ -255,7 +261,16 @@ func TestChartsUnlabeledStoreSendsGoldenQueries(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !slices.Equal(store.queries, tc.golden) {
+				// The HPA chart joins its metrics, so an absent one is kept to the
+				// checked labels too.
+				if ids != nil || tc.name == "hpa" {
+					for _, q := range store.queries {
+						if !allSelectorsCarry(q, absentLabels) {
+							t.Errorf("selector can read another cluster: %s", q)
+						}
+					}
+				}
+				if got := withoutPin(store.queries, absentLabels); !slices.Equal(got, tc.golden) {
 					t.Fatalf("queries changed for an unlabeled store\n got: %q\nwant: %q", store.queries, tc.golden)
 				}
 				if scope == nil || scope.State != ViewScopeUnlabeled {

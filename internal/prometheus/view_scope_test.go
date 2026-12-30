@@ -62,6 +62,13 @@ var (
 	clusterA    = map[string]string{"cluster": "a"}
 )
 
+// absentLabels keeps a metric to series without any cluster label.
+var absentLabels = pinned(nil)
+
+func pinned(identity map[string]string) string {
+	return pinIdentity([]map[string]string{identity}, partitionLabels)
+}
+
 func viewRequest(joined bool, metrics ...ViewMetric) ViewScopeRequest {
 	req, err := normalizeViewScopeRequest(ViewScopeRequest{View: "test", Metrics: metrics, Joined: joined, Span: time.Hour})
 	if err != nil {
@@ -165,7 +172,7 @@ func TestViewScopeProvenLabelsUnlabeledMetric(t *testing.T) {
 			}
 			continue
 		}
-		if scope.State != ViewScopeUnlabeled || scope.Withheld || scope.Filter(cpuMetric.Name) != "" || scope.Filter(ownerMetric.Name) != checkedClusterAFilter {
+		if scope.State != ViewScopeUnlabeled || scope.Withheld || scope.Filter(cpuMetric.Name) != absentLabels || scope.Filter(ownerMetric.Name) != checkedClusterAFilter {
 			t.Fatalf("anchored unlabeled metric: %+v", scope)
 		}
 		if _, ok := scope.Filters[cpuMetric.Name]; !ok {
@@ -229,7 +236,7 @@ func TestViewScopeJoinedUnfilteredIdentitiesAgree(t *testing.T) {
 				}
 				return
 			}
-			if scope.Withheld || scope.Filter(cpuMetric.Name) != "" || scope.Filter(ownerMetric.Name) != "" || scope.Filter(termMetric.Name) != checkedClusterAFilter {
+			if scope.Withheld || scope.Filter(cpuMetric.Name) != pinned(tc.ids[0]) || scope.Filter(ownerMetric.Name) != pinned(tc.ids[1]) || scope.Filter(termMetric.Name) != checkedClusterAFilter {
 				t.Errorf("scope = %+v", scope)
 			}
 		})
@@ -258,13 +265,17 @@ func TestViewScopeWithoutLabels(t *testing.T) {
 		joined bool
 		rows   []prom.Series
 		want   ViewScopeState
+		// filters of the CPU and the owner metric
+		filters [2]string
 	}{
-		{name: "one identity", rows: []prom.Series{viewRow(cpuMetric.Name, nil), viewRow(ownerMetric.Name, nil)}, want: ViewScopeUnlabeled},
+		{name: "one identity", rows: []prom.Series{viewRow(cpuMetric.Name, nil), viewRow(ownerMetric.Name, nil)}, want: ViewScopeUnlabeled, filters: [2]string{absentLabels, absentLabels}},
+		{name: "one absent", rows: []prom.Series{viewRow(cpuMetric.Name, clusterA)}, want: ViewScopeUnlabeled, filters: [2]string{pinned(clusterA), ""}},
+		{name: "joined with one absent", joined: true, rows: []prom.Series{viewRow(cpuMetric.Name, clusterA)}, want: ViewScopeUnlabeled, filters: [2]string{pinned(clusterA), pinned(clusterA)}},
 		{name: "two identities", rows: []prom.Series{viewRow(cpuMetric.Name, clusterA), viewRow(cpuMetric.Name, map[string]string{"cluster": "b"})}, want: ViewScopeSeveralClusters},
 		{name: "all absent", want: ViewScopeUnlabeled},
 		{name: "joined differing identities", joined: true, rows: []prom.Series{viewRow(cpuMetric.Name, clusterA), viewRow(ownerMetric.Name, map[string]string{"cluster": "b"})}, want: ViewScopeSeveralClusters},
-		{name: "joined with an empty identity", joined: true, rows: []prom.Series{viewRow(cpuMetric.Name, clusterA), viewRow(ownerMetric.Name, nil)}, want: ViewScopeUnlabeled},
-		{name: "unjoined differing identities", rows: []prom.Series{viewRow(cpuMetric.Name, clusterA), viewRow(ownerMetric.Name, map[string]string{"cluster": "b"})}, want: ViewScopeUnlabeled},
+		{name: "joined with an empty identity", joined: true, rows: []prom.Series{viewRow(cpuMetric.Name, clusterA), viewRow(ownerMetric.Name, nil)}, want: ViewScopeUnlabeled, filters: [2]string{pinned(clusterA), absentLabels}},
+		{name: "unjoined differing identities", rows: []prom.Series{viewRow(cpuMetric.Name, clusterA), viewRow(ownerMetric.Name, map[string]string{"cluster": "b"})}, want: ViewScopeUnlabeled, filters: [2]string{pinned(clusterA), pinned(map[string]string{"cluster": "b"})}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := &fakeViewQuerier{answer: func(query string) (*prom.QueryResult, error) {
@@ -283,7 +294,7 @@ func TestViewScopeWithoutLabels(t *testing.T) {
 				}
 				return
 			}
-			if scope.Withheld || scope.Filter(cpuMetric.Name) != "" || len(scope.Filters) != 2 || viewScopeTTL(scope) != viewScopeUnscopedTTL {
+			if scope.Withheld || scope.Filter(cpuMetric.Name) != tc.filters[0] || scope.Filter(ownerMetric.Name) != tc.filters[1] || len(scope.Filters) != 2 || viewScopeTTL(scope) != viewScopeUnscopedTTL {
 				t.Errorf("unlabeled: %+v", scope)
 			}
 		})

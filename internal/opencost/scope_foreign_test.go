@@ -91,6 +91,8 @@ func (s *unlabeledCostStore) serve(t *testing.T) *httptest.Server {
 	return srv
 }
 
+const noClusterLabels = `cluster="",cluster_id="",cluster_name="",k8s_cluster_name="",kubernetes_cluster="",location="",project_id=""`
+
 var namespaceMatcher = regexp.MustCompile(`(?:^|,)(?:exported_namespace|namespace)="([^"]*)"`)
 
 // foreignPodsSeen reports whether one foreign-check part, checking metric
@@ -129,7 +131,7 @@ func (s *unlabeledCostStore) foreignProbes() (reference, foreign int) {
 // The cost summary from a store where two clusters' OpenCost metrics carry
 // no cluster label: once kube-state-metrics shows another cluster's Pods
 // among the allocations, the totals would add both clusters and are
-// withheld. With only this cluster's objects they show, read as before; a
+// withheld. With only this cluster's objects they show; a
 // store with no cluster labels runs no foreign check.
 func TestCostSummaryWithTwoUnlabeledClusters(t *testing.T) {
 	objects := []runtime.Object{
@@ -193,8 +195,17 @@ func TestCostSummaryWithTwoUnlabeledClusters(t *testing.T) {
 			}
 			unscoped := &twoClusterCostStore{}
 			pkgopencost.ComputeCostSummaryFromProm(context.Background(), unscoped.client(t), pkgopencost.SummaryOptions{})
-			if want := unscoped.take(); !slices.Equal(store.costs, want) {
-				t.Errorf("cost queries differ from the unscoped ones\n got: %q\nwant: %q", store.costs, want)
+			// Each query also refuses the cluster labels these metrics lacked, so
+			// a cluster whose store comes back under one isn't added.
+			pinned := make([]string, len(store.costs))
+			for i, q := range store.costs {
+				if !everySelectorCarries(q, noClusterLabels) {
+					t.Errorf("selector can read another cluster: %s", q)
+				}
+				pinned[i] = strings.ReplaceAll(strings.ReplaceAll(q, ","+noClusterLabels, ""), "{"+noClusterLabels+"}", "")
+			}
+			if want := unscoped.take(); !slices.Equal(pinned, want) {
+				t.Errorf("cost queries differ from the unscoped ones\n got: %q\nwant: %q", pinned, want)
 			}
 			// The cost and the cost-plus-usage checks each run the foreign
 			// check once a metric is accepted unlabeled.
