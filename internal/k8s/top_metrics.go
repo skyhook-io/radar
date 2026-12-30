@@ -49,6 +49,7 @@ type TopMetricsResponse struct {
 	// metrics data" so callers can surface a useful hint instead of
 	// listing inventory pods with zero usage.
 	SkippedNoMetrics int `json:"skippedNoMetrics,omitempty"`
+	OmittedByLimit   int `json:"-"`
 }
 
 type TopMetricsItem struct {
@@ -366,6 +367,7 @@ func sortAndLimitTopMetrics(resp *TopMetricsResponse, sortBy string, limit int) 
 		b := resp.Workloads[j].Namespace + "/" + resp.Workloads[j].Kind + "/" + resp.Workloads[j].Name
 		return a < b
 	})
+	ranked := len(resp.Items) + len(resp.Workloads)
 	if limit > 0 {
 		if len(resp.Items) > limit {
 			resp.Items = resp.Items[:limit]
@@ -374,6 +376,7 @@ func sortAndLimitTopMetrics(resp *TopMetricsResponse, sortBy string, limit int) 
 			resp.Workloads = resp.Workloads[:limit]
 		}
 	}
+	resp.OmittedByLimit = ranked - len(resp.Items) - len(resp.Workloads)
 }
 
 func topPodMetricsOnly(m TopPodMetrics) TopMetricsItem {
