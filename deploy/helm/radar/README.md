@@ -9,7 +9,7 @@ Deploy Radar to your Kubernetes cluster for web-based cluster visualization and 
 ## Prerequisites
 
 - Kubernetes 1.21+
-- Helm 3.0+
+- Helm 3.10+
 
 ## Installation
 
