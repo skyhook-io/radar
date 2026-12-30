@@ -616,6 +616,31 @@ func TestSmokeListPods(t *testing.T) {
 	}
 }
 
+func TestPodMetricsForTableUsesObservedContainers(t *testing.T) {
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}}}
+	usage := map[string]k8s.ContainerResourceMetrics{
+		"app":   {CPU: 100, Memory: 200},
+		"debug": {CPU: 900, Memory: 300},
+	}
+	if row := podMetricsForTable(pod, usage); row.CPU != 1000 || row.Memory != 500 || row.Containers != nil {
+		t.Fatalf("single app with temporary container: %+v", row)
+	}
+	delete(usage, "debug")
+	if row := podMetricsForTable(pod, usage); row.CPU != 100 || row.Memory != 200 || row.Containers != nil {
+		t.Fatalf("single app: %+v", row)
+	}
+
+	pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "proxy"})
+	usage["proxy"] = k8s.ContainerResourceMetrics{CPU: 25, Memory: 50}
+	row := podMetricsForTable(pod, usage)
+	if row.CPU != 125 || row.Memory != 250 || len(row.Containers) != 2 || row.Containers[1].CPU != 25 {
+		t.Fatalf("app and proxy: %+v", row)
+	}
+	if row := podMetricsForTable(pod, nil); row.CPU != 0 || row.Memory != 0 || len(row.Containers) != 2 {
+		t.Fatalf("inventory without samples: %+v", row)
+	}
+}
+
 func TestSmokeTopPodsHonorsNamespaceFilter(t *testing.T) {
 	resp, err := http.Get(testServer.URL + "/api/metrics/top/pods?namespaces=default")
 	if err != nil {

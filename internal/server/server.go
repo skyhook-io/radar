@@ -4168,27 +4168,15 @@ func (s *Server) handleTopPods(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conn := k8s.BoundOrCurrent(r.Context())
-	// Build metrics lookup (may be empty if metrics-server is unavailable)
-	metricsMap := make(map[string]*k8s.TopPodMetrics)
-	var containerUsage map[string]map[string]k8s.ContainerResourceMetrics
-	if store := conn.MetricsHistory(); store != nil {
-		raw := store.GetAllPodMetricsLatest()
-		for i := range raw {
-			metricsMap[raw[i].Namespace+"/"+raw[i].Name] = &raw[i]
-		}
-		containerUsage = store.GetAllPodContainerMetricsLatest()
-	}
-
-	// Get pod lister from cache to enrich with requests/limits
+	store := conn.MetricsHistory()
 	cache := conn.ResourceCache()
 	if cache == nil || cache.Pods() == nil {
-		// No cache — return metrics-only data
-		result := make([]k8s.TopPodMetrics, 0, len(metricsMap))
-		for _, m := range metricsMap {
-			if !namespaceAllowed(namespaces, m.Namespace) {
-				continue
+		raw := store.GetAllPodMetricsLatest()
+		result := make([]k8s.TopPodMetrics, 0, len(raw))
+		for _, m := range raw {
+			if namespaceAllowed(namespaces, m.Namespace) {
+				result = append(result, m)
 			}
-			result = append(result, *m)
 		}
 		s.writeJSON(w, result)
 		return
@@ -4215,39 +4203,31 @@ func (s *Server) handleTopPods(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Read once so a poll between the total and the breakdown can't mix samples.
+	usage := store.GetAllPodContainerMetricsLatest()
 	result := make([]k8s.TopPodMetrics, 0, len(pods))
 	for _, pod := range pods {
-		key := pod.Namespace + "/" + pod.Name
-		entry := k8s.TopPodMetrics{
-			Namespace: pod.Namespace,
-			Name:      pod.Name,
-		}
-
-		// Merge usage metrics if available
-		if m, ok := metricsMap[key]; ok {
-			entry.CPU = m.CPU
-			entry.Memory = m.Memory
-		}
-
-		// Sum requests and limits over the pod's running containers (regular
-		// containers plus native sidecars) so they align with how usage is
-		// summed — otherwise a native sidecar's usage inflates the pod's
-		// over-limit percentage.
-		totals := k8s.SumRunningContainerResources(pod)
-		entry.CPURequest = totals.CPURequest
-		entry.CPULimit = totals.CPULimit
-		entry.MemoryRequest = totals.MemoryRequest
-		entry.MemoryLimit = totals.MemoryLimit
-
-		// Per-container breakdown drives the table's per-container display.
-		// Nil for single-running-container pods without a pod-level budget,
-		// where the client falls back to the pod-level sums above.
-		entry.Containers = k8s.BuildPodContainerMetrics(pod, containerUsage[key])
-
-		result = append(result, entry)
+		result = append(result, podMetricsForTable(pod, usage[pod.Namespace+"/"+pod.Name]))
 	}
-
 	s.writeJSON(w, result)
+}
+
+func podMetricsForTable(pod *corev1.Pod, usage map[string]k8s.ContainerResourceMetrics) k8s.TopPodMetrics {
+	totals := k8s.SumRunningContainerResources(pod)
+	entry := k8s.TopPodMetrics{
+		Namespace:     pod.Namespace,
+		Name:          pod.Name,
+		CPURequest:    totals.CPURequest,
+		CPULimit:      totals.CPULimit,
+		MemoryRequest: totals.MemoryRequest,
+		MemoryLimit:   totals.MemoryLimit,
+		Containers:    k8s.BuildPodContainerMetrics(pod, usage),
+	}
+	for _, c := range usage {
+		entry.CPU += c.CPU
+		entry.Memory += c.Memory
+	}
+	return entry
 }
 
 // handleTopResources returns ranked live metrics for agents and compact

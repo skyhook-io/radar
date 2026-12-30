@@ -40,8 +40,9 @@ const (
 	ResourceLimit              = 3
 )
 
-// Each candidate query reads at most this many of the newest matching rows;
-// ranking and the output limit apply afterwards. A query that has more rows
+// Each tracked query reads at most this many of the newest matching rows.
+// Explicit filters also scan up to four times that for custom and owned rows.
+// Ranking and the output limit apply afterwards. A query that has more rows
 // in the window marks the answer saturated. The bound decides which rows
 // compete for the output, not how many are returned, so it does not depend on
 // the output limit. A name filter reads one object's history, which a smaller
@@ -272,6 +273,9 @@ type Query struct {
 	// TrackedOnly restricts internally selected sources to their tracked API
 	// groups. User kind/name filters may instead name colliding custom kinds.
 	TrackedOnly bool
+	// IncludeOwnedChanges is for explicit namespace + kind + name lookups.
+	// One namespace in Namespaces may instead be the caller's access limit.
+	IncludeOwnedChanges bool
 	// Groups, when set, limits every store read to these API groups and to
 	// rows that record their apiVersion, before the store applies its limit,
 	// so rows outside them can't take its places. A read whose own groups
@@ -706,14 +710,11 @@ var (
 	lifecycleEventTypes = []timeline.EventType{timeline.EventTypeAdd, timeline.EventTypeDelete}
 )
 
-// queryCandidates reads up to bound of the newest matching rows and reports
-// whether the window held more: it asks for one extra row, which it drops.
+// Candidate reads check for an additional row to detect saturation.
 // Tracked-source queries filter groups before the limit where possible.
 // Explicit user filters also admit custom resources, including owned ones,
-// and owned Nodes. Other owned built-ins (Pods, ReplicaSets, Endpoints) stay
-// out even then: they are derived copies whose churn would crowd the rows
-// asked for. A Node's owner (Karpenter's NodeClaim) manages the machine, and
-// the Node's taints and labels are its own configuration.
+// and owned Nodes. An exact lookup can additionally admit owned changes
+// to tracked built-ins. Derived objects such as ReplicaSets stay excluded.
 // readCandidates is queryCandidates over q's window, read in two parts when
 // q.SplitAt falls inside it. Saturation of either part is reported.
 func readCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
@@ -810,9 +811,17 @@ func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, ki
 	// overlapping rows, including store-specific ties; tracked rows outside
 	// that prefix follow it in their original order.
 	merged := make([]timeline.TimelineEvent, 0, len(events)+len(custom))
+	// Let owned changes from the bounded scan compete at ranking time.
+	// Otherwise a burst of scaling after adoption can push an older image
+	// edit out of the candidate set before it ranks.
+	includeOwned := q.IncludeOwnedChanges && len(opts.Namespaces) == 1 && opts.Namespaces[0] != "" &&
+		len(opts.Kinds) == 1 && len(opts.Names) == 1
+	var owned []timeline.TimelineEvent
 	for _, e := range custom {
 		if isCustomResourceEvent(e) || isNodeEvent(e) || trackedIDs[e.ID] {
 			merged = append(merged, e)
+		} else if includeOwned && ownedBuiltinChange(e) {
+			owned = append(owned, e)
 		}
 	}
 	events = dedupeEvents(append(merged, events...))
@@ -820,7 +829,20 @@ func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, ki
 		saturated = true
 		events = events[:bound]
 	}
-	return events, saturated, nil
+	return append(events, owned...), saturated, nil
+}
+
+func ownedBuiltinChange(e timeline.TimelineEvent) bool {
+	if e.Owner == nil || isRBACKind(e.Kind) {
+		return false
+	}
+	expected, tracked := trackedKindGroups[e.Kind]
+	group, _, err := resourceid.ParseAPIVersion(e.APIVersion)
+	if !tracked || err != nil || group != expected || !k8score.IsBuiltInAPIGroup(group) {
+		return false
+	}
+	category, _ := classify(e)
+	return category == issuesapi.ChangeCategorySpecConfig || category == issuesapi.ChangeCategoryLifecycle
 }
 
 // commonTrackedAPIGroups returns a store-level filter only when every queried
