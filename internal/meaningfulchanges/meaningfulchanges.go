@@ -994,6 +994,7 @@ const maxConsumersPerEntry = 5
 type configConsumers struct {
 	referenced bool
 	names      []string
+	truncated  bool
 	// withheld holds the names the caller may not read; only their count
 	// leaves this package.
 	withheld []string
@@ -1017,6 +1018,7 @@ func annotateConfigConsumers(ctx context.Context, changes []issuesapi.RecentChan
 		}
 		entry := index[resourceKey(changes[i].Kind, changes[i].Namespace, changes[i].Name)]
 		changes[i].ConsumedBy = entry.names
+		changes[i].ConsumedByTruncated = entry.truncated
 		changes[i].ConsumedByWithheld = withheldCount(len(entry.withheld))
 	}
 	return index, pods
@@ -1121,6 +1123,7 @@ func configConsumerIndex(ctx context.Context, cache *k8s.ResourceCache, namespac
 		entry.names = slices.Compact(entry.names)
 		entry.withheld = withheldNames(entry.withheld, entry.names)
 		if len(entry.names) > maxConsumersPerEntry {
+			entry.truncated = true
 			entry.names = entry.names[:maxConsumersPerEntry]
 		}
 		index[key] = entry

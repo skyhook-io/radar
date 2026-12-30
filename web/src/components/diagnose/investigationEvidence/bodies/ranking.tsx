@@ -1,3 +1,4 @@
+import { builtinGroupForKind } from "@skyhook-io/k8s-ui/utils/api-resources";
 import { clsx } from "clsx";
 import { Badge } from "@skyhook-io/k8s-ui";
 import type { EvidenceDataOf } from "../cardParts";
@@ -10,11 +11,15 @@ export function RankingRow({
   row: InvestigationRankingRow;
   divider?: boolean;
 }) {
+  const customGroup =
+    row.group !== builtinGroupForKind(row.kind) ? row.group : undefined;
+  const detail = [customGroup, row.sampling].filter(Boolean).join(" · ");
   return (
     <div
       data-ranking-row={row.target ? "target" : undefined}
       className={clsx(
         "flex min-w-0 items-center gap-2 px-2.5 py-1.5 font-mono text-xs",
+        detail && "flex-wrap",
         divider && "border-t border-theme-border/60",
         row.target && "bg-theme-hover/40",
       )}
@@ -58,6 +63,11 @@ export function RankingRow({
           this workload
         </Badge>
       ) : null}
+      {detail && (
+        <div className="min-w-0 basis-full break-words font-sans text-theme-text-secondary">
+          {detail}
+        </div>
+      )}
     </div>
   );
 }
@@ -87,7 +97,7 @@ export function RankingBody({ data }: { data: EvidenceDataOf<"ranking"> }) {
       <div className="max-h-72 overflow-y-auto rounded-md border border-theme-border">
         {data.rows.map((row, index) => (
           <RankingRow
-            key={`${row.kind}-${row.namespace ?? ""}-${row.name}`}
+            key={`${row.group ?? ""}/${row.kind}/${row.namespace ?? ""}/${row.name}`}
             row={row}
             divider={index > 0}
           />

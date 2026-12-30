@@ -1,3 +1,4 @@
+import { builtinGroupForKind } from "@skyhook-io/k8s-ui/utils/api-resources";
 import { nonEmptyString, parseJSON, record } from "../parse";
 import {
   invalidPayload,
@@ -71,11 +72,16 @@ export function adaptTopResources(
     const namespace = nonEmptyString(item.namespace)
       ? item.namespace
       : undefined;
-    // Rows carry kind, namespace and name and no API group; the kinds a
-    // ranking holds (pods, the built-in workloads, nodes) are not ambiguous.
+    const group =
+      value.kind !== "workloads"
+        ? undefined
+        : nonEmptyString(item.group)
+          ? item.group
+          : builtinGroupForKind(item.kind);
     const target =
       (item.kind === "Pod" && builder.establishedTargetPods.has(item.name)) ||
       (sameKind(item.kind, builder.target.kind) &&
+        (group === undefined || group === builder.target.group) &&
         (namespace ?? "") === (builder.target.namespace ?? "") &&
         item.name === builder.target.name);
     const ownerRaw = record(item.owner);
@@ -93,9 +99,14 @@ export function adaptTopResources(
     return [
       {
         kind: item.kind,
+        group,
         namespace,
         name: item.name,
         ...(owner ? { owner } : {}),
+        ...(typeof item.visiblePods === "number" &&
+        typeof item.pods === "number"
+          ? { sampling: `${item.pods} of ${item.visiblePods} Pods sampled` }
+          : {}),
         cpu: nodeFigure
           ? shown(item[nodeFigure.cpu], "m")
           : quantity(item.cpuMilli, "m"),
@@ -160,6 +171,12 @@ export function adaptTopResources(
     typeof value.skippedNoMetrics === "number" && value.skippedNoMetrics > 0
       ? value.skippedNoMetrics
       : 0;
+  const skippedKind =
+    value.kind === "nodes"
+      ? "node"
+      : value.kind === "workloads"
+        ? "workload"
+        : "pod";
   // Nodes without a metrics sample stay in a node ranking (older Radars
   // skipped them instead). Requests and limits don't need one.
   const noMetrics =
@@ -180,16 +197,21 @@ export function adaptTopResources(
       targetRows > 0
         ? `${targetRows === 1 ? "this workload's row" : `${targetRows} of its pods`} marked`
         : undefined,
-      rankedNamespace ? `in ${rankedNamespace}` : "cluster-wide",
+      rankedNamespace
+        ? `in ${rankedNamespace}`
+        : value.kind === "nodes"
+          ? "cluster-wide"
+          : "in visible namespaces",
       targetPodsAbsent
         ? "this workload's pods aren't in these results"
         : undefined,
       skipped > 0
-        ? `${skipped} ${value.kind === "nodes" ? (skipped === 1 ? "node" : "nodes") : skipped === 1 ? "pod" : "pods"} omitted: no metrics`
+        ? `${skipped} ${skippedKind}${skipped === 1 ? "" : "s"} omitted: no metrics`
         : undefined,
       noMetrics > 0
         ? `${noMetrics} ${noMetrics === 1 ? "node" : "nodes"} without usage metrics`
         : undefined,
+      nonEmptyString(value.workloadCoverage) ? value.workloadCoverage : undefined,
       atLeast ? "figures are lower bounds" : undefined,
     ]
       .filter(Boolean)

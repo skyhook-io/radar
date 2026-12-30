@@ -1104,7 +1104,7 @@ export function SettingsDialog({
 
             {/* Privacy: the usage-stats choice. Readable by everyone; only a local
                 install can change it here. */}
-            <SectionPane id="privacy" active={section} title="Privacy" caption="Applies immediately." live>
+            <SectionPane id="privacy" active={section} title="Privacy">
               <PrivacySection active={section === 'privacy'} />
             </SectionPane>
 

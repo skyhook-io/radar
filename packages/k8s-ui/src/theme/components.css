@@ -286,6 +286,19 @@
 
 } /* end @layer components */
 
+/* Native selects: browsers pin their own arrow to the border whatever the
+   padding, so draw it at the field's inset instead. Outside the components
+   layer because the padding that clears the arrow has to win over px-*
+   utilities. `appearance-none` opts out, for a select that draws its own. */
+select:not([multiple], [size], .appearance-none) {
+  appearance: none;
+  padding-right: 1.75rem;
+  background-image: var(--select-arrow);
+  background-repeat: no-repeat;
+  background-position: right 0.5rem center;
+  background-size: 0.875rem;
+}
+
 /* Brief pulse the trace panel uses to flash the broken hop after the
    verdict banner's "Show me" button scrolls it into view. Outside the
    components layer so it's not subject to specificity tweaks. */

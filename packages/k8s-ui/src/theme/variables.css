@@ -198,6 +198,10 @@
   --scrollbar-track: light-dark(#E6ECF5, #0F1322);
   --scrollbar-thumb: light-dark(#CDD6E8, #2C324A);
   --scrollbar-thumb-hover: light-dark(#AABACF, #484C55);
+
+  /* Arrow of native selects, in --text-tertiary: an image can't read the token,
+     and light-dark() takes only colours. */
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236B7080' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 
 /* Dark overrides — color-scheme drives light-dark() resolution.
@@ -213,4 +217,5 @@
   --shadow-drawer: -12px 0 36px rgba(0,0,0,0.45), -4px 0 14px rgba(0,0,0,0.3), 0 0 0 1px rgba(255,255,255,0.06);
   --shadow-floating: 0 0 0 1px rgba(255,255,255,0.24), 0 4px 10px rgba(0,0,0,0.4), 0 16px 40px rgba(0,0,0,0.6);
   --topology-node-shadow: 0 2px 6px rgba(0,0,0,0.2), 0 6px 16px rgba(0,0,0,0.15);
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23B0B5C0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }

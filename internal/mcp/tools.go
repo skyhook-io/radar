@@ -640,7 +640,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_workload",
 		Description: "Perform operations on a Kubernetes workload (Deployment, StatefulSet, DaemonSet, or Argo Rollout). " +
-			"Supported actions: 'restart' triggers a rolling restart, 'scale' changes the replica count " +
+			"Supported actions: 'restart' requests Pod replacement (OnDelete or partitions may keep Pods), 'scale' changes the replica count " +
 			"(requires 'replicas' parameter; scaling a StatefulSet down also deletes the removed pods' PVCs when its " +
 			"persistentVolumeClaimRetentionPolicy.whenScaled is Delete, so check it with get_resource first), 'rollback' reverts to a previous revision " +
 			"(requires 'revision'; enumerate valid numbers with get_resource include=revisions), " +
@@ -891,7 +891,9 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 	if hint := topResourcesLimitHint(resp.OmittedByLimit, opts.Limit, opts.Namespace == "" && !k8s.ForceNamespaceScope); hint != "" {
 		hints = append(hints, hint)
 	}
-	if resp.SkippedNoMetrics > 0 {
+	if resp.SkippedNoMetrics > 0 && opts.Kind == k8s.TopMetricsKindWorkloads {
+		hints = append(hints, fmt.Sprintf("workloads omitted without any Pod metrics: %d", resp.SkippedNoMetrics))
+	} else if resp.SkippedNoMetrics > 0 {
 		hints = append(hints, fmt.Sprintf(
 			"%d %s skipped (no metrics samples yet — typically new/Pending pods or a metrics-server scrape gap)",
 			resp.SkippedNoMetrics, opts.Kind,
