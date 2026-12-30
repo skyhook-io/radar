@@ -43,6 +43,7 @@ describe('vpaRecommendedTargets', () => {
   it('maps each container to its target', () => {
     const vpa = { status: { recommendation: { containerRecommendations: [
       { containerName: 'app', target: { cpu: '23m', memory: '351198544' }, upperBound: { cpu: '1' } },
+      { containerName: 'empty', target: {} },
       { containerName: 'idle' },
     ] } } }
     expect(vpaRecommendedTargets(vpa)).toEqual({ app: { cpu: '23m', memory: '351198544' } })

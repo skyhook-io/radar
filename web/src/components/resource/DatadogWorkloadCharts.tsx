@@ -1,16 +1,25 @@
 import { useQuery } from '@tanstack/react-query'
 import { AreaChart, MetricsSummary, type TimeSeries } from '@skyhook-io/k8s-ui/components/charts'
+import type { Relationships } from '@skyhook-io/k8s-ui'
 import { ApiError, fetchJSON, usePrometheusStatus, useRadarFeature, type PrometheusTimeRange } from '../../api/client'
 import { getApiBase } from '../../api/config'
 import { WORKLOAD_CATEGORIES } from './PrometheusCharts'
 import { useNavCustomization } from '../../context/NavCustomization'
 import { RightsizingPanel } from './RightsizingStrip'
 import { DatadogRightsizingPanel } from './DatadogRightsizingPanel'
+import type { NavigateToResource } from '../../utils/navigation'
 
 type Metric = 'cpu' | 'memory'
 type Panel = { unit: string; series: TimeSeries[] }
 type Panels = Record<Metric, Panel> & { throttling?: Panel }
-type Workload = { kind: string; namespace: string; name: string }
+type Workload = {
+  kind: string
+  group?: string
+  namespace: string
+  name: string
+  relationships?: Relationships | null
+  onNavigateToResource?: NavigateToResource
+}
 type WorkloadCharts = { configured: false } | { configured: true; charts: Panels }
 
 const datadogCategories = [
@@ -34,9 +43,9 @@ function resolveRightsizingSource(status: DatadogStatus | undefined, error: Erro
   return 'prometheus'
 }
 
-function useDatadogStatus(kind: string, namespace: string, embedded: boolean) {
+function useDatadogStatus(kind: string, namespace: string, embedded: boolean, group?: string) {
   const { rightsizingProviderStatus = false } = useNavCustomization()
-  const enabled = embedded && !!namespace && ['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind)
+  const enabled = embedded && !!namespace && ['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind) && (!group || group === 'apps')
   const apiBase = getApiBase()
   const status = useQuery({
     queryKey: ['datadog-metrics-status', apiBase],
@@ -50,8 +59,9 @@ function useDatadogStatus(kind: string, namespace: string, embedded: boolean) {
 }
 
 function rightsizingOverride(workload: Workload, source: RightsizingSource, retry: () => void, error?: Error | null) {
+  if (workload.group && workload.group !== 'apps') return null
   if (source === 'prometheus') return null
-  if (source === 'datadog') return <DatadogRightsizingPanel key={[workload.kind, workload.namespace, workload.name].join('/')} {...workload} />
+  if (source === 'datadog') return <DatadogRightsizingPanel key={[workload.kind, workload.namespace, workload.name].join('/')} kind={workload.kind} namespace={workload.namespace} name={workload.name} />
   return <section className="mt-4 rounded-lg border border-theme-border bg-theme-surface p-3">
     <h3 className="text-sm font-medium text-theme-text-primary">Rightsizing</h3>
     <p role="alert" className="mt-2 text-sm text-theme-text-secondary">
@@ -65,13 +75,14 @@ function rightsizingOverride(workload: Workload, source: RightsizingSource, retr
 
 export function WorkloadCostRightsizing(workload: Workload) {
   const { embedded = false } = useNavCustomization()
-  const { status, source } = useDatadogStatus(workload.kind, workload.namespace, embedded)
+  const { status, source } = useDatadogStatus(workload.kind, workload.namespace, embedded, workload.group)
   if (status.isLoading) return <p role="status" className="p-3 text-sm text-theme-text-secondary">Checking rightsizing source…</p>
   return rightsizingOverride(workload, source, () => void status.refetch(), status.error) ?? <RightsizingPanel {...workload} />
 }
 
-export function useDatadogWorkloadCharts({ kind, namespace, name }: Workload, range: PrometheusTimeRange, embedded: boolean) {
-  const { status, enabled, mapped, source } = useDatadogStatus(kind, namespace, embedded)
+export function useDatadogWorkloadCharts(workload: Workload, range: PrometheusTimeRange, embedded: boolean) {
+  const { kind, group, namespace, name } = workload
+  const { status, enabled, mapped, source } = useDatadogStatus(kind, namespace, embedded, group)
   const apiBase = getApiBase()
   const path = [kind, namespace, name].map(encodeURIComponent).join('/')
   const charts = useQuery<WorkloadCharts>({
@@ -81,7 +92,7 @@ export function useDatadogWorkloadCharts({ kind, namespace, name }: Workload, ra
     retry: false,
     queryFn: ({ signal }) => fetchJSON<WorkloadCharts>(`/metrics/datadog/workloads/${path}?range=${range}`, signal),
   })
-  const rightsizing = rightsizingOverride({ kind, namespace, name }, source, () => void status.refetch(), status.error)
+  const rightsizing = rightsizingOverride(workload, source, () => void status.refetch(), status.error)
   return { charts, rightsizing, setup: enabled && !status.isError ? status.data?.setup : undefined, checking: status.isLoading, configured: mapped && charts.data?.configured !== false }
 }
 

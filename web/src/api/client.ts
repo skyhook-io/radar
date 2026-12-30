@@ -3462,6 +3462,7 @@ export function fetchResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
+  options?: { signal?: AbortSignal; baseOverride?: string },
 ): Promise<ResourceWithRelationships<T>> {
   const params = new URLSearchParams();
   if (group) params.set("group", group);
@@ -3469,6 +3470,8 @@ export function fetchResourceWithRelationships<T>(
 
   return fetchJSON(
     `/resources/${resourcePathSegments(kind, namespace, name)}${queryString ? `?${queryString}` : ""}`,
+    options?.signal,
+    options?.baseOverride,
   );
 }
 
@@ -3501,14 +3504,19 @@ export function refetchOnResourceEvents(
   query: { queryKey: readonly unknown[]; state: { error: unknown } },
   kind: string,
   namedObjects: ReadonlySet<string>,
+  apiBase?: string,
 ): boolean {
+  const [, , namespace, name, , scope] = query.queryKey;
+  if (apiBase && scope !== undefined && scope !== "availability" && scope !== apiBase) return false;
   if (!isNotFoundError(query.state.error)) return true;
-  const [, , namespace, name] = query.queryKey;
   return namedObjects.has(resourceEventKey(kind, String(namespace ?? ""), String(name ?? "")));
 }
 
 // The query behind useResource, for callers that read several resources at
 // once (useQueries) and must keep its key, polling and retry rules.
+// When `cacheScope` is a cluster API base (path or URL), the request URL is
+// pinned to that base so every observer sharing the key fetches from the same
+// cluster even after `setApiBase` moves elsewhere.
 export function resourceQueryOptions<T>(
   kind: string,
   namespace: string,
@@ -3516,9 +3524,12 @@ export function resourceQueryOptions<T>(
   group?: string,
   options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string },
 ) {
+  const scope = options?.cacheScope;
+  const baseOverride = scope && (scope.startsWith("/") || /^https?:\/\//.test(scope)) ? scope : undefined;
   return {
-    queryKey: ["resource", kind, namespace, name, group, ...(options?.cacheScope ? [options.cacheScope] : [])],
-    queryFn: () => fetchResourceWithRelationships<T>(kind, namespace, name, group),
+    queryKey: ["resource", kind, namespace, name, group, ...(scope ? [scope] : [])],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      fetchResourceWithRelationships<T>(kind, namespace, name, group, { signal, baseOverride }),
     enabled: (options?.enabled ?? true) && Boolean(kind && name), // namespace can be empty for cluster-scoped resources
     refetchInterval: (query: { state: { error: unknown } }) => goneRecheckInterval(query, options?.refetchInterval),
     // Kind still completing its initial sync: stay in loading and poll until

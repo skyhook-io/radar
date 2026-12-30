@@ -6,7 +6,7 @@ import { ApiError } from '../../api/client'
 import { getApiBase } from '../../api/config'
 import { NavCustomizationProvider } from '../../context/NavCustomization'
 import { WorkloadCostRightsizing } from '../resource/DatadogWorkloadCharts'
-import { MetricsTabContent } from './WorkloadView'
+import { MetricsTabContent, isPrometheusMetricsAvailable } from './WorkloadView'
 
 vi.mock('../resource/PrometheusChartsGrid', () => ({
   PrometheusChartsGrid: ({ showRightsizing = true, workloadTotals }: { showRightsizing?: boolean; workloadTotals?: React.ReactNode }) =>
@@ -21,7 +21,7 @@ vi.mock('../resource/DatadogRightsizingPanel', () => ({
 }))
 vi.mock('../resource/RestartChart', () => ({ RestartEventLane: () => null }))
 
-function render(status: object | Error, required = true) {
+function render(status: object | Error, required = true, group?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } })
   const queryKey = ['datadog-metrics-status', getApiBase()]
   if (status instanceof Error) {
@@ -30,7 +30,7 @@ function render(status: object | Error, required = true) {
   } else {
     client.setQueryData(queryKey, status)
   }
-  const workload = { kind: 'Deployment', namespace: 'shop', name: 'api' }
+  const workload = { kind: 'Deployment', ...(group ? { group } : {}), namespace: 'shop', name: 'api' }
   function view(children: React.ReactNode) {
     return renderToStaticMarkup(
       <MemoryRouter><NavCustomizationProvider value={{ embedded: true, rightsizingProviderStatus: required }}>
@@ -80,4 +80,25 @@ it('keeps Prometheus sizing for chart-only Hubs and recognizes a missing status 
   expect(render(new ApiError('Cluster unavailable', 404), false).cost).not.toContain('Prom recommendation')
   expect(render({ configured: true }, false).cost).toContain('Prom recommendation')
   expect(render({ configured: false }, false).cost).toContain('Prom recommendation')
+})
+
+it('skips Datadog rightsizing and source errors for foreign-group Deployments across metrics and cost', () => {
+  for (const status of [
+    { configured: true, rightsizingProvider: 'datadog', rightsizing: true },
+    { configured: false, rightsizingProvider: 'datadog' },
+    { configured: false },
+  ]) {
+    const { cost, metrics, drawer } = render(status, true, 'example.io')
+    for (const panel of [metrics, drawer, cost]) {
+      expect(panel).not.toContain('DD recommendation')
+      expect(panel).not.toContain('no usable rightsizing connection')
+      expect(panel).not.toContain('could not determine the rightsizing source')
+      expect(panel).not.toContain('Open request and resource dashboard')
+    }
+  }
+  expect(render({ configured: false, rightsizingProvider: 'prometheus' }, true, 'apps').drawer).toContain('Open request and resource dashboard')
+  expect(isPrometheusMetricsAvailable('Deployment', {}, false, 'example.io')).toBe(false)
+  expect(isPrometheusMetricsAvailable('Deployment', {}, false, 'apps')).toBe(true)
+  expect(isPrometheusMetricsAvailable('Pod', {}, false, 'example.io')).toBe(false)
+  expect(isPrometheusMetricsAvailable('Pod', {}, false, '')).toBe(true)
 })
