@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import { Box, Settings, Cloud, ScrollText, Layers } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown} from '../../ui/drawer-components'
 import { CodeViewer } from '../../ui/CodeViewer'
@@ -12,7 +13,7 @@ import {
   getComposingXRRef,
 } from '../resource-utils-crossplane'
 import { CrossplanePauseNotice } from './CrossplanePauseContext'
-import { kindToPluralWithGroup, nearestServedGroup, objectReferenceToResourceRef } from '../../../utils/navigation'
+import { getCRDDefinitionsSnapshot, kindToPluralWithGroup, nearestServedGroup, objectReferenceToResourceRef, subscribeCRDDefinitions } from '../../../utils/navigation'
 
 interface ManagedResourceRendererProps {
   data: any
@@ -27,6 +28,8 @@ function extractApiGroup(apiVersion?: string): string {
 
 
 export function ManagedResourceRenderer({ data, onNavigate }: ManagedResourceRendererProps) {
+  // The links below resolve through discovery, which can load after the first render.
+  useSyncExternalStore(subscribeCRDDefinitions, getCRDDefinitionsSnapshot, getCRDDefinitionsSnapshot)
   const status = getCrossplaneStatus(data)
   const statusReason = getCrossplaneStatusReason(data)
   const providerConfigRef = getProviderConfigRef(data)

@@ -8,11 +8,12 @@ import { initNavigationMap, resetNavigationMap } from '../../../utils/navigation
 const served = (group: string, kind: string, name: string, namespaced: boolean) =>
   ({ group, version: 'v1', kind, name, namespaced, isCrd: true, verbs: ['get'] })
 
-async function clickLink(data: any, text: string) {
+async function clickLink(data: any, text: string, afterRender?: () => void) {
   const container = document.createElement('div')
   const root = createRoot(container)
   const onNavigate = vi.fn()
   await act(async () => root.render(<ManagedResourceRenderer data={data} onNavigate={onNavigate} />))
+  if (afterRender) await act(async () => afterRender())
   const link = [...container.querySelectorAll('button')].find(button => button.textContent === text)
   await act(async () => link!.click())
   await act(async () => root.unmount())
@@ -30,17 +31,19 @@ const managed = (apiVersion: string, namespace: string | undefined, providerConf
   spec: { providerConfigRef },
 })
 
+const discovered = [
+  served('demo.example.io', 'Platform', 'platforms', false),
+  served('demo.example.io', 'AppStack', 'appstacks', true),
+  served('kubernetes.crossplane.io', 'ProviderConfig', 'providerconfigs', false),
+  served('kubernetes.m.crossplane.io', 'ProviderConfig', 'providerconfigs', true),
+  served('kubernetes.m.crossplane.io', 'ClusterProviderConfig', 'clusterproviderconfigs', false),
+  served('aws.upbound.io', 'ProviderConfig', 'providerconfigs', false),
+]
+
 describe('ManagedResourceRenderer links', () => {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-    initNavigationMap([
-      served('demo.example.io', 'Platform', 'platforms', false),
-      served('demo.example.io', 'AppStack', 'appstacks', true),
-      served('kubernetes.crossplane.io', 'ProviderConfig', 'providerconfigs', false),
-      served('kubernetes.m.crossplane.io', 'ProviderConfig', 'providerconfigs', true),
-      served('kubernetes.m.crossplane.io', 'ClusterProviderConfig', 'clusterproviderconfigs', false),
-      served('aws.upbound.io', 'ProviderConfig', 'providerconfigs', false),
-    ])
+    initNavigationMap(discovered)
   })
   afterEach(() => {
     resetNavigationMap()
@@ -77,5 +80,14 @@ describe('ManagedResourceRenderer links', () => {
   it('leaves the group out when no related group serves the kind', async () => {
     expect(await clickLink(managed('things.unrelated.test/v1', undefined, { name: 'default' }), 'default'))
       .toEqual({ kind: 'providerconfigs', group: undefined, namespace: '', name: 'default' })
+  })
+
+  it('updates both links when discovery loads after the first render', async () => {
+    const data = managed(namespacedMR, 'shop', { kind: 'ProviderConfig', name: 'default' })
+    const discoveryLoads = () => initNavigationMap(discovered)
+    resetNavigationMap()
+    expect(await clickLink(data, 'parent', discoveryLoads)).toMatchObject({ kind: 'platforms', namespace: '' })
+    resetNavigationMap()
+    expect(await clickLink(data, 'default', discoveryLoads)).toMatchObject({ group: 'kubernetes.m.crossplane.io', namespace: 'shop' })
   })
 })
