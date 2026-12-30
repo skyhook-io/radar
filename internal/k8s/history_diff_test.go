@@ -728,3 +728,42 @@ func TestDiffGatewayRouteRecordsAConditionReasonChange(t *testing.T) {
 		t.Errorf("identical routes produced changes: %+v", changes)
 	}
 }
+
+func TestPodInPlaceImageDiff(t *testing.T) {
+	old := &corev1.Pod{}
+	old.UID = "original"
+	old.Spec.Containers = []corev1.Container{{Name: "main", Image: "example.org/main:v1"}, {Name: "unchanged", Image: "side:v1"}}
+	old.Spec.InitContainers = []corev1.Container{{Name: "init", Image: "init:v1"}}
+	next := old.DeepCopy()
+	next.Spec.Containers[0].Image = "example.org/other:v1"
+	next.Spec.InitContainers[0].Image = "init:v2"
+	diff := ComputeDiff("Pod", old, next)
+	want := []FieldChange{
+		{Path: "spec.containers[main].image", OldValue: "example.org/main:v1", NewValue: "example.org/other:v1"},
+		{Path: "spec.initContainers[init].image", OldValue: "init:v1", NewValue: "init:v2"},
+	}
+	if diff == nil || !reflect.DeepEqual(diff.Fields, want) {
+		t.Fatalf("in-place edit: %+v", diff)
+	}
+	next.UID = "replacement"
+	if d := ComputeDiff("Pod", old, next); d != nil {
+		t.Errorf("replacement: %+v", d)
+	}
+	old.UID = ""
+	next.UID = ""
+	if d := ComputeDiff("Pod", old, next); d != nil {
+		t.Errorf("unknown identity: %+v", d)
+	}
+}
+
+func TestPodImageDiffIgnoresRuntimeAndDebugImages(t *testing.T) {
+	old := &corev1.Pod{}
+	old.UID = "one"
+	old.Spec.Containers = []corev1.Container{{Name: "main", Image: "worker:v1"}}
+	next := old.DeepCopy()
+	next.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "main", Image: "worker:v2", ImageID: "sha256:123"}}
+	next.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "tools"}}}
+	if d := ComputeDiff("Pod", old, next); d != nil {
+		t.Fatalf("runtime/debug churn: %+v", d)
+	}
+}
