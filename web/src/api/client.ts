@@ -199,19 +199,6 @@ export function apiFetch(
       response.status === 401 &&
       !window.location.pathname.startsWith(authPrefix)
     ) {
-      // Save current location so user returns to where they were after re-auth.
-      // Stored basename-relative: the restore path replays it through React
-      // Router's navigate(), which re-applies the basename itself.
-      // Editor draft is auto-saved by EditableYamlView via sessionStorage.
-      try {
-        sessionStorage.setItem(
-          'radar_return_path',
-          stripBasename(window.location.pathname) + window.location.search,
-        )
-      } catch {
-        /* best-effort */
-      }
-
       let authMode: string | undefined;
       let errorCode: string | undefined;
       try {
@@ -224,6 +211,19 @@ export function apiFetch(
 
       if (!authMode && errorCode === "identity_required") {
         return response;
+      }
+
+      // Save current location so user returns to where they were after re-auth.
+      // Stored basename-relative: the restore path replays it through React
+      // Router's navigate(), which re-applies the basename itself.
+      // Editor draft is auto-saved by EditableYamlView via sessionStorage.
+      try {
+        sessionStorage.setItem(
+          'radar_return_path',
+          stripBasename(window.location.pathname) + window.location.search,
+        )
+      } catch {
+        /* best-effort */
       }
 
       if (authMode === "oidc") {

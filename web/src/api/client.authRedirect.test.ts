@@ -54,17 +54,11 @@ function installDom(pathname = '/traffic'): NavRecorder {
 // A 401 whose body advertises the auth mode, matching what the backend returns
 // on a protected /api/* call with no session.
 function make401(authMode: string): Response {
-  const body = JSON.stringify({ authMode })
-  return {
-    status: 401,
-    ok: false,
-    clone() {
-      return make401(authMode)
-    },
-    async json() {
-      return JSON.parse(body)
-    },
-  } as unknown as Response
+  return respond401({ authMode })
+}
+
+function respond401(body: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), { status: 401 })
 }
 
 // Each test re-imports ./client after resetModules, and the first import in the
@@ -201,5 +195,21 @@ describe('apiFetch OIDC 401 -> login redirect (single-flight)', () => {
 
     expect(rec.urls).toEqual(['[reload]'])
     expect(rec.urls).not.toContain('/auth/login')
+  })
+
+  it('remembers the page only when it sends the user to sign in', async () => {
+    const rec = installDom('/resources/secrets')
+    const fetchMock = vi.fn(async () => respond401({ code: 'identity_required' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { apiFetch } = await import('./client')
+
+    await apiFetch('/api/secrets/prod/db/reveal')
+    expect(rec.count).toBe(0)
+    expect(sessionStorage.getItem('radar_return_path')).toBeNull()
+
+    fetchMock.mockImplementation(async () => make401('oidc'))
+    await apiFetch('/api/connection')
+    expect(rec.urls).toEqual(['/auth/login'])
+    expect(sessionStorage.getItem('radar_return_path')).toBe('/resources/secrets')
   })
 })
