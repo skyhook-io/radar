@@ -3,6 +3,7 @@ package resourcecontext
 import (
 	"cmp"
 	"context"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/kagent"
+	"github.com/skyhook-io/radar/pkg/longhorn"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/relations"
@@ -33,6 +35,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/rolloutdiag"
 	"github.com/skyhook-io/radar/pkg/topology"
+	"github.com/skyhook-io/redact"
 )
 
 // Options carries everything Build needs to compute a ResourceContext.
@@ -972,7 +975,7 @@ func buildNodeSummary(obj runtime.Object) *NodeSummary {
 	}
 	lifecycle := health.NodeLifecycle(node, time.Now())
 	out.Lifecycle = &lifecycle
-	if out.Unschedulable && !lifecycle.Removing {
+	if out.Unschedulable && !lifecycle.RemoverDrains() {
 		out.Warnings = append(out.Warnings, NodeWarningUnschedulable)
 	}
 	for _, cond := range node.Status.Conditions {
@@ -1051,8 +1054,9 @@ func dependencyContext(ctx context.Context, obj runtime.Object, ident resourceId
 // storageChain maps a claim, volume or class's storage relationships into
 // dependencies and dependents: a claim depends on its volume and class, a
 // volume on its class and is used by its claim, and a class is used by its
-// volumes and claims. A class can back thousands of volumes, so the caller
-// bounds both lists.
+// volumes and claims. A volume Longhorn provides also depends on its Longhorn
+// Volume, which is used by it. A class can back thousands of volumes, so the
+// caller bounds both lists.
 func storageChain(group, kind string, rel *topology.Relationships) (dependencies, dependents []ContextRef) {
 	if rel == nil {
 		return nil, nil
@@ -1073,7 +1077,10 @@ func storageChain(group, kind string, rel *topology.Relationships) (dependencies
 		dependencies = pick(dependencies, rel.ConfigRefs, "storage.k8s.io", "StorageClass")
 	case resourceid.ResourceKey("", "PersistentVolume", "", ""):
 		dependencies = pick(dependencies, rel.ConfigRefs, "storage.k8s.io", "StorageClass")
+		dependencies = pick(dependencies, rel.StorageRefs, longhorn.Group, "Volume")
 		dependents = pick(dependents, rel.Consumers, "", "PersistentVolumeClaim")
+	case resourceid.ResourceKey(longhorn.Group, "Volume", "", ""):
+		dependents = pick(dependents, rel.Consumers, "", "PersistentVolume")
 	case resourceid.ResourceKey("storage.k8s.io", "StorageClass", "", ""):
 		dependents = pick(dependents, rel.Consumers, "", "PersistentVolume")
 		dependents = pick(dependents, rel.Consumers, "", "PersistentVolumeClaim")
@@ -1125,13 +1132,19 @@ func buildJobSummary(obj runtime.Object) *JobSummary {
 		return nil
 	}
 	out := &JobSummary{
-		Active:       job.Status.Active,
-		Succeeded:    job.Status.Succeeded,
-		Failed:       job.Status.Failed,
-		Completions:  int32OrDefault(job.Spec.Completions, 1),
-		Parallelism:  int32OrDefault(job.Spec.Parallelism, 1),
-		BackoffLimit: int32OrDefault(job.Spec.BackoffLimit, 6),
-		Suspended:    boolOrFalse(job.Spec.Suspend),
+		Active:      job.Status.Active,
+		Succeeded:   job.Status.Succeeded,
+		Failed:      job.Status.Failed,
+		Completions: int32OrDefault(job.Spec.Completions, 1),
+		Parallelism: int32OrDefault(job.Spec.Parallelism, 1),
+		Suspended:   boolOrFalse(job.Spec.Suspend),
+
+		BackoffLimitPerIndex: job.Spec.BackoffLimitPerIndex,
+	}
+	// The API server stores MaxInt32 when only the per-index limit is set.
+	limit := int32OrDefault(job.Spec.BackoffLimit, 6)
+	if job.Spec.BackoffLimitPerIndex == nil || (job.Spec.BackoffLimit != nil && limit != math.MaxInt32) {
+		out.BackoffLimit = &limit
 	}
 	return out
 }
@@ -1404,6 +1417,9 @@ func stringField(m map[string]interface{}, key string) string {
 func truncateRunes(s string, limit int) string {
 	if limit <= 0 || len(s) == 0 {
 		return ""
+	}
+	if len(s) > limit {
+		s = redact.Text(s) // half a secret is not known for one
 	}
 	runes := []rune(s)
 	if len(runes) <= limit {

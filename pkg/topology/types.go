@@ -22,7 +22,7 @@ import (
 // NodeKind represents the type of a topology node
 //
 // When adding a new NodeKind constant, also update:
-//   - builder.go: node creation + edge creation (both resources and traffic views)
+//   - builder.go: node creation + edge creation
 //   - builder.go: genericCRDExclusion check (if kind is handled via dynamic cache)
 //   - relationships.go: buildNodeID + normalizeKind maps, EdgeRoutesTo dispatch
 //   - history.go: diff dispatch switch
@@ -40,6 +40,7 @@ const (
 	KindInternet                       NodeKind = "Internet"
 	KindIngress                        NodeKind = "Ingress"
 	KindGateway                        NodeKind = "Gateway"
+	KindListenerSet                    NodeKind = "ListenerSet"
 	KindHTTPRoute                      NodeKind = "HTTPRoute"
 	KindGRPCRoute                      NodeKind = "GRPCRoute"
 	KindTCPRoute                       NodeKind = "TCPRoute"
@@ -414,7 +415,6 @@ func (t *Topology) StripNodeClassesExcept(allowed map[SARTuple]bool) {
 type ViewMode string
 
 const (
-	ViewModeTraffic   ViewMode = "traffic"   // Network-focused (Ingress/Gateway -> Service -> Pod)
 	ViewModeResources ViewMode = "resources" // Comprehensive tree
 )
 
@@ -425,10 +425,9 @@ const LargeClusterThreshold = 1000
 // Summary mode threshold - a second, higher tier above LargeClusterThreshold.
 // When a namespace-filtered build's estimated node count crosses this, the
 // builder drops the entire pod tier (no Pod / PodGroup nodes) and instead
-// rolls pod health up onto the owning workload (resources view) or routing
-// Service (traffic view) as a PodSummary. This bounds rendered nodes to
-// workloads + networking regardless of pod count — the fix for tabs hanging
-// on namespaces with thousands of pods.
+// rolls pod health up onto the owning workload as a PodSummary. This bounds
+// rendered nodes to workloads + networking regardless of pod count — the fix
+// for tabs hanging on namespaces with thousands of pods.
 const SummaryModeThreshold = 2000
 
 // PodSummary aggregates pod health for a workload or service in summary mode,
@@ -837,7 +836,7 @@ type ManagerClaim struct {
 	// doesn't say.
 	Manager ResourceRef `json:"manager"`
 	// Source is the metadata: "flux-helm-labels", "flux-kustomize-labels",
-	// "argo-tracking-id", "argo-instance-label" or "helm-release". Source,
+	// "argo-tracking-id", "argo-instance-label", "helm-release" or "sveltos-profile". Source,
 	// Check and the answer's State and ChainEnd may gain values: a reader
 	// shows an unfamiliar one generically and never treats it as confirming.
 	Source string `json:"source"`
@@ -845,7 +844,7 @@ type ManagerClaim struct {
 	// the object), "omitted" (its list, read, doesn't), "unreadable" (its list
 	// can't be read), "remote" (it applies to a cluster Radar can't confirm
 	// is this one), "missing" (no such manager here), "not-recording" (a
-	// native Helm release, which keeps no list), "unresolved" (no namespace,
+	// native Helm release or Sveltos profile), "unresolved" (no namespace,
 	// and no listing manager has its name), "withheld" (the caller may not
 	// read it) or "unchecked" (Radar couldn't establish what its list says).
 	Check string `json:"check"`

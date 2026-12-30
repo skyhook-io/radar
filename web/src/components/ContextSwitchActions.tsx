@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { formatDuration } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
+import { formatDuration } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import { apiFetch } from '../api/client'
 import { apiUrl } from '../api/config'
 import type { ContextSwitchOperation } from '../api/contextSwitch'

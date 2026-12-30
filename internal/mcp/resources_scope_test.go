@@ -405,3 +405,50 @@ func TestNamespaceInventoryFailureIsAFailedCheck(t *testing.T) {
 		t.Errorf("inventory = %v, want the best-effort list %v", got, want)
 	}
 }
+
+func TestGetTopologyArchitecture_IncludeTrafficFlag(t *testing.T) {
+	seedTwoTeamCache(t)
+	ctx := context.Background()
+
+	// Default (nil IncludeTraffic) keeps backwards-compatible includeTraffic=true behavior.
+	resDefault, _, err := handleGetTopology(ctx, nil, topologyInput{
+		Namespace: "team-a",
+		View:      "architecture",
+	})
+	if err != nil {
+		t.Fatalf("architecture default: %v", err)
+	}
+	var outDefault struct {
+		Coverage struct {
+			TrafficStatus string `json:"trafficStatus"`
+		} `json:"coverage"`
+	}
+	if err := json.Unmarshal([]byte(extractText(t, resDefault)), &outDefault); err != nil {
+		t.Fatalf("unmarshal default: %v", err)
+	}
+	if outDefault.Coverage.TrafficStatus == "not_requested" {
+		t.Fatalf("expected default include_traffic=true (trafficStatus != not_requested), got %q", outDefault.Coverage.TrafficStatus)
+	}
+
+	// Explicit include_traffic=false disables traffic enrichment before graph build.
+	disable := false
+	resNoTraffic, _, err := handleGetTopology(ctx, nil, topologyInput{
+		Namespace:      "team-a",
+		View:           "architecture",
+		IncludeTraffic: &disable,
+	})
+	if err != nil {
+		t.Fatalf("architecture include_traffic=false: %v", err)
+	}
+	var outNoTraffic struct {
+		Coverage struct {
+			TrafficStatus string `json:"trafficStatus"`
+		} `json:"coverage"`
+	}
+	if err := json.Unmarshal([]byte(extractText(t, resNoTraffic)), &outNoTraffic); err != nil {
+		t.Fatalf("unmarshal no-traffic: %v", err)
+	}
+	if outNoTraffic.Coverage.TrafficStatus != "not_requested" {
+		t.Fatalf("expected trafficStatus=not_requested when include_traffic=false, got %q", outNoTraffic.Coverage.TrafficStatus)
+	}
+}

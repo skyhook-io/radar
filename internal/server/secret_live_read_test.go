@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -70,8 +72,18 @@ func (a *secretAPI) serve(w http.ResponseWriter, r *http.Request) {
 		status(http.StatusForbidden, metav1.StatusReasonForbidden)
 		return
 	}
+	// The API server's own field selector, the namespace-excluding terms only.
+	excluded := map[string]bool{}
+	for _, term := range strings.Split(r.URL.Query().Get("fieldSelector"), ",") {
+		if ns, ok := strings.CutPrefix(term, "metadata.namespace!="); ok {
+			excluded[ns] = true
+		}
+	}
 	var all []corev1.Secret
 	for _, ns := range slices.Sorted(maps.Keys(a.secrets)) {
+		if excluded[ns] {
+			continue
+		}
 		if namespace == "" || ns == namespace {
 			all = append(all, a.secrets[ns]...)
 		}
@@ -116,8 +128,15 @@ func opaqueSecrets(namespace string, names ...string) []corev1.Secret {
 // without Secrets, as Radar does under --secret-access=none.
 func useUncollectedSecrets(t *testing.T, namespaces ...string) {
 	t.Helper()
+	useUncollectedSecretsCollecting(t, true, namespaces...)
+}
+
+// useUncollectedSecretsCollecting is useUncollectedSecrets with Namespaces
+// collected or not.
+func useUncollectedSecretsCollecting(t *testing.T, namespacesCollected bool, namespaces ...string) {
+	t.Helper()
 	disableSecretCollection(t)
-	scopes := map[string]k8score.ResourceScope{k8score.Pods: {Enabled: true}, k8score.Namespaces: {Enabled: true}}
+	scopes := map[string]k8score.ResourceScope{k8score.Pods: {Enabled: true}, k8score.Namespaces: {Enabled: namespacesCollected}}
 	t.Cleanup(k8s.SwapResourceCacheForTest(nil))
 	t.Cleanup(k8s.ResetResourceCache)
 	if err := k8s.InitScopedTestResourceCache(fake.NewClientset(testNamespaces(namespaces...)...), scopes); err != nil {
@@ -573,5 +592,61 @@ func TestLiveSecretsListStreamsLargeSecrets(t *testing.T) {
 	}
 	if rec.largest > 4<<20 {
 		t.Fatalf("largest write %d bytes of %d: the list was buffered whole", rec.largest, rec.total)
+	}
+}
+
+// A scope with no namespace left reads nothing and says so, rather than
+// sending an empty read to Kubernetes and failing with no error to word.
+func TestLiveSecretListReadEmptyScope(t *testing.T) {
+	_, err := liveSecretListRead(context.Background(), []string{}, 10)
+	var failure *resourceReadFailure
+	if !errors.As(err, &failure) || failure.code != readreason.UserForbidden {
+		t.Fatalf("empty scope = %v, want a user_forbidden failure", err)
+	}
+	if got := liveSecretFailure(nil, nil, 10); got == nil || got.message == "" {
+		t.Fatalf("failure with no error = %+v, want a worded failure", got)
+	}
+}
+
+// A member who may list Secrets cluster-wide, read live with Radar's
+// namespace blocked, gets every other namespace's Secrets and none of
+// Radar's, whether or not Radar collects Namespaces and even when Radar's is
+// the only namespace there is.
+func TestLiveSecretsListClusterWideLeavesBlockedNamespacesOut(t *testing.T) {
+	for _, c := range []struct {
+		name                string
+		namespacesCollected bool
+		secrets             map[string][]corev1.Secret
+		want                []string
+	}{
+		{"Namespaces collected", true, map[string][]corev1.Secret{"radar": opaqueSecrets("radar", "token"), "shop": opaqueSecrets("shop", "db")}, []string{"shop/db"}},
+		{"no Namespaces collected", false, map[string][]corev1.Secret{"radar": opaqueSecrets("radar", "token"), "shop": opaqueSecrets("shop", "db")}, []string{"shop/db"}},
+		{"only Radar's namespace", true, map[string][]corev1.Secret{"radar": opaqueSecrets("radar", "token")}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := newAuthTestServer(t)
+			useUncollectedSecretsCollecting(t, c.namespacesCollected, slices.Sorted(maps.Keys(c.secrets))...)
+			serveSecretAPI(t, c.secrets)
+			t.Cleanup(k8s.SetTestProtectedNamespace(k8s.GetConfig().Host, "radar"))
+			perms := &auth.UserPermissions{}
+			perms.SetCanI("list", "", "secrets", "", true)
+			env.srv.seedUserPerms("alice", []string{"radar:member"}, perms)
+
+			resp := env.authGet(t, "/api/resources/secrets", "alice", "radar:member")
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("list = %d %+v", resp.StatusCode, decodeSecretList(t, resp))
+			}
+			if got := itemNames(decodeSecretList(t, resp)); !slices.Equal(got, c.want) {
+				t.Errorf("list = %v, want %v", got, c.want)
+			}
+			// The AI list answers the whole request or nothing, and the
+			// blocked namespace leaves it incomplete.
+			resp = env.authGet(t, "/api/ai/resources/secrets", "alice", "radar:member")
+			raw, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden || strings.Contains(string(raw), "token") {
+				t.Errorf("AI list = %d %s, want 403 with no Secret", resp.StatusCode, raw)
+			}
+		})
 	}
 }

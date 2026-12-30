@@ -881,3 +881,36 @@ func TestParseLogsSince(t *testing.T) {
 		})
 	}
 }
+
+// A person blocked from Radar's namespace gets none of its Secrets from a
+// list across all namespaces, though Kubernetes lets them read Secrets
+// everywhere. This includes owners.
+func TestHandleListResources_Secrets_BlockedNamespaceLeftOut(t *testing.T) {
+	setupFakeCacheForFilterTests(t)
+	t.Cleanup(k8s.SetTestProtectedNamespace("https://api.example", "beta"))
+	for _, group := range []string{"radar:member", "radar:owner"} {
+		t.Run(group, func(t *testing.T) {
+			name := "reader-" + group
+			ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: name, Groups: []string{group}})
+			perms := &pkgauth.UserPermissions{AllowedNamespaces: nil}
+			perms.SetCanI("list", "", "secrets", "", true)
+			seedTestPermCache(name, []string{group}, perms)
+
+			if scope, checked, skipped := resolveHelmStorageScope(ctx, ""); scope != nil || !checked || !slices.Equal(skipped, []string{"beta"}) {
+				t.Fatalf("Helm scope %v checked %v skipped %v", scope, checked, skipped)
+			}
+			result, _, err := handleListResources(ctx, nil, listResourcesInput{Kind: "secrets"})
+			if err != nil {
+				t.Fatalf("list secrets: %v", err)
+			}
+			_, coverage := partialListBody(t, result)
+			if !slices.Equal(coverage.GapNamespaces["radar_namespace_protected"], []string{"beta"}) {
+				t.Fatalf("coverage = %+v", coverage)
+			}
+			body := extractText(t, result)
+			if !containsName(body, "alpha-secret") || !containsName(body, "gamma-secret") || containsName(body, "beta-secret") {
+				t.Errorf("list secrets = %s, want only alpha and gamma", body)
+			}
+		})
+	}
+}

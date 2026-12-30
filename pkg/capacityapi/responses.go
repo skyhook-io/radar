@@ -84,6 +84,10 @@ type OverviewResponse struct {
 	// from rejected, deactivated, and admitted-with-pending-pods Workloads.
 	// Omitted when Kueue is not detected on the cluster.
 	KueueAdmission *KueueAdmissionOverview `json:"kueueAdmission,omitempty"`
+	// KueueFlavorCapacity compares each Kueue ResourceFlavor's configured nominal
+	// quota (across referencing ClusterQueues) with the observed allocatable
+	// capacity of matching nodes. Omitted when Kueue is not detected on the cluster.
+	KueueFlavorCapacity *KueueFlavorCapacityOverview `json:"kueueFlavorCapacity,omitempty"`
 }
 
 func NewOverviewResponse(generatedAt time.Time) OverviewResponse {

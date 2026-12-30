@@ -2,7 +2,33 @@ package ai
 
 import "testing"
 
+// stubCursorSafeguards pins what the installed cursor-agent is taken to offer,
+// so a test does not depend on the CLI on this machine.
+func stubCursorSafeguards(t *testing.T, available bool) {
+	t.Helper()
+	prev := cursorSafeguardsAvailable
+	cursorSafeguardsAvailable = func() bool { return available }
+	t.Cleanup(func() { cursorSafeguardsAvailable = prev })
+}
+
+// Cursor offers safeguards, and defaults to them, only on a CLI that can be
+// limited to Radar's tools.
+func TestCursorProfilesFollowTheInstalledCLI(t *testing.T) {
+	stubCursorSafeguards(t, true)
+	if got := ProfilesFor("cursor-agent"); len(got) != 2 || got[0] != ExecutionProfileSafeguarded || got[1] != ExecutionProfileFullLocal {
+		t.Errorf("ProfilesFor = %v, want safeguarded then full-local", got)
+	}
+	if got := ConsentSurfaceFor("cursor-agent", DefaultProfileFor("cursor-agent")); got != "cursor-agent:safeguarded" {
+		t.Errorf("default consent surface = %q", got)
+	}
+	stubCursorSafeguards(t, false)
+	if SupportsProfile("cursor-agent", ExecutionProfileSafeguarded) {
+		t.Error("a CLI with no permission rules must not offer safeguards")
+	}
+}
+
 func TestExecutionProfiles(t *testing.T) {
+	stubCursorSafeguards(t, false)
 	cases := []struct {
 		agent string
 		want  []ExecutionProfile
@@ -59,6 +85,7 @@ func TestConsentSurfacesMatchTheExactAgentProfile(t *testing.T) {
 }
 
 func TestEffectiveAgentMatchesServerResolution(t *testing.T) {
+	stubCursorSafeguards(t, false)
 	agents := []AgentInfo{
 		{Name: "claude", Supported: false},
 		{Name: "cursor-agent", Supported: true},

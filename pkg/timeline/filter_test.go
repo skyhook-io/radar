@@ -192,6 +192,24 @@ func TestIsManaged(t *testing.T) {
 	}
 }
 
+func TestDefaultFilterPreservesCoordinationNames(t *testing.T) {
+	preset := DefaultFilterPresets()["default"]
+	cf, err := CompileFilter(&preset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"ConfigMap", "Deployment"} {
+		for _, name := range []string{"session-lease", "distributed-lock", "api-heartbeat", "api-leader-election"} {
+			if !cf.Matches(&TimelineEvent{Kind: kind, Name: name, EventType: EventTypeUpdate}) {
+				t.Errorf("default preset hid %s/%s", kind, name)
+			}
+		}
+	}
+	if cf.Matches(&TimelineEvent{Kind: "ConfigMap", Name: "cluster-autoscaler-status", EventType: EventTypeUpdate}) {
+		t.Error("expected publisher exclusion")
+	}
+}
+
 func TestDefaultFilterPreset(t *testing.T) {
 	presets := DefaultFilterPresets()
 

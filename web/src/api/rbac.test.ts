@@ -7,7 +7,7 @@ function fetchError(status: number, message: string) {
 
 describe('isRBACCacheUnavailable', () => {
   it('recognizes the settled answer from a Radar that cannot read RBAC', () => {
-    expect(isRBACCacheUnavailable(fetchError(503, 'RBAC cache not available (informers not synced or RBAC reads disabled for the Radar SA)'))).toBe(true)
+    expect(isRBACCacheUnavailable(fetchError(503, 'RBAC cache not available (still loading or Radar lacks RBAC read permissions)'))).toBe(true)
   })
 
   it('leaves other outages to the normal retry', () => {

@@ -150,3 +150,51 @@ func TestLonghornUnreadablePVsLinkNothingAndSaySo(t *testing.T) {
 		t.Errorf("coverage = %+v, want the PV read error", coverage)
 	}
 }
+
+// A context lists the Volume among the PV's dependencies and the PV among the
+// Volume's dependents, so what couldn't be read or shown must mark that field.
+func TestLonghornContextMarksIncompleteFields(t *testing.T) {
+	vol := longhornVolume("longhorn-system", "vol-1")
+	pv := csiPV("pv-a", "driver.longhorn.io", "vol-1")
+	other := csiPV("pv-b", "other.csi.example.com", "vol-1")
+	pvKind := resourceid.GroupKind{Kind: "PersistentVolume"}
+	whole := newProjectionSession(t, vol, pv, other)
+	volumesPending := inventoryGapSession{whole, longhornVolumeKind, readreason.KindSyncPending}
+	pvsPending := inventoryGapSession{whole, pvKind, readreason.KindSyncPending}
+	all := ownership.Unrestricted()
+
+	for name, tc := range map[string]struct {
+		session  relations.Session
+		access   ownership.Access
+		subject  runtime.Object
+		field    string
+		reason   readreason.Code
+		narrowed bool
+	}{
+		"PV, everything read":           {session: whole, access: all, subject: pv, field: "Dependencies"},
+		"Volume, everything read":       {session: whole, access: all, subject: vol, field: "Dependents"},
+		"PV of another driver":          {session: volumesPending, access: all, subject: other, field: "Dependencies"},
+		"PV, Volumes not loaded":        {session: volumesPending, access: all, subject: pv, field: "Dependencies", reason: readreason.KindSyncPending},
+		"Volume, Volumes not loaded":    {session: volumesPending, access: all, subject: vol, field: "Dependents", reason: readreason.KindSyncPending},
+		"Volume, PVs not loaded":        {session: pvsPending, access: all, subject: vol, field: "Dependents", reason: readreason.KindSyncPending},
+		"PV, Volume hidden":             {session: whole, access: projectionAccess{denied: []string{"Volume"}}, subject: pv, field: "Dependencies", narrowed: true},
+		"PV, Volume access unknown":     {session: whole, access: undecidedKinds{"Volume"}, subject: pv, field: "Dependencies", reason: readreason.UserPermissionCheckFailed},
+		"Volume, PVs hidden":            {session: whole, access: projectionAccess{denied: []string{"PersistentVolume"}}, subject: vol, field: "Dependents", narrowed: true},
+		"Volume, access to PVs unknown": {session: whole, access: undecidedKinds{"PersistentVolume"}, subject: vol, field: "Dependents", reason: readreason.UserPermissionCheckFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ref := projectionRef(tc.subject)
+			_, extras := RelationsContextAnswer(tc.session, tc.access, all, ownership.NewView(tc.session, tc.access), ref, tc.subject, nil, nil)
+			c := extras.Fields[tc.field]
+			if c.Narrowed != tc.narrowed {
+				t.Errorf("%s narrowed = %v, want %v", tc.field, c.Narrowed, tc.narrowed)
+			}
+			if marked := slices.ContainsFunc(c.NotChecked, func(g ownership.Gap) bool { return g.Reason == tc.reason }); tc.reason != "" && !marked || tc.reason == "" && len(c.NotChecked) > 0 {
+				t.Errorf("%s gaps = %+v, want reason %q", tc.field, c.NotChecked, tc.reason)
+			}
+			if !AnswerFields(ref.GroupKind())[tc.field] {
+				t.Errorf("AnswerFields(%v) lacks %s, so a context drops its marks", ref.GroupKind(), tc.field)
+			}
+		})
+	}
+}

@@ -300,29 +300,7 @@ describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
     expect(withAdvisory({ data: advisoryResponse([fired]), scaleKind: 'Deployment', onOpenScale })).not.toContain('Scale on Overview')
   })
 
-  it.each([
-    ['activity_above_threshold', 'was at or above 5% in the last 24h'],
-    ['time_sliced', 'shared or partitioned: Time-sliced'],
-    ['mig', 'shared or partitioned: MIG'],
-    ['hami', 'shared or partitioned: Shared vGPU (HAMi)'],
-    ['sharing_unknown', 'could not confirm this GPU is unshared'],
-    ['window_incomplete', 'does not have 24h of readings'],
-    ['sample_gap', 'stopped for more than ten minutes'],
-    ['stale', 'older than five minutes'],
-    ['pod_label_only', 'by name only'],
-    ['device_only', 'not attributed to this Pod'],
-    ['device_unknown', 'do not name the physical GPU'],
-    ['pod_recreated', 'recreated in the last 24h'],
-    ['migrated', 'moved to another GPU or node'],
-    ['serving', 'Inference servers'],
-  ])('names the %s suppression plainly in validation mode', (reason, text) => {
-    const html = withAdvisory({ data: advisoryResponse([advisoryDevice({ reason })]), showReasons: true })
-    expect(html).toContain('No advisory:')
-    expect(html).toContain(text)
-    expect(html).not.toContain('Compute-quiet')
-  })
-
-  it('shows only firing GPUs when the operator turned it on outside validation', () => {
+  it('shows only firing GPUs and suppresses non-firing ones', () => {
     const html = withAdvisory({ data: advisoryResponse([fired, advisoryDevice({ gpu: '1', reason: 'activity_above_threshold' })]) })
     expect(html).toContain('Compute-quiet: GPU compute under 5% for 24h')
     expect(html).not.toContain('No advisory:')
@@ -330,23 +308,18 @@ describe('WorkloadGPUTelemetryStrip efficiency advisory', () => {
     expect(withAdvisory({ data: advisoryResponse([advisoryDevice({ reason: 'activity_above_threshold' })]) })).not.toContain('Efficiency advisory')
   })
 
-  it('says what to configure when readings carry no pod_uid, in either mode, and names the GPU in validation', () => {
-    const on = withAdvisory({ data: advisoryResponse([advisoryDevice({ reason: 'no_pod_uid' })]) })
-    expect(on).toContain('--kubernetes-enable-pod-uid')
-    expect(on).not.toContain('No advisory:')
-    const html = withAdvisory({ data: advisoryResponse([advisoryDevice({ reason: 'no_pod_uid' })]), showReasons: true })
+  it('says what to configure when readings carry no pod_uid', () => {
+    const html = withAdvisory({ data: advisoryResponse([advisoryDevice({ reason: 'no_pod_uid' })]) })
     expect(html).toContain('GPU efficiency advisories need Pod UIDs on GPU readings')
     expect(html).toContain('--kubernetes-enable-pod-uid')
     expect(html).toContain('dcgmExporter.env')
-    expect(html).toContain('trainer-0 · GPU 0 on gpu-node-1')
-    expect(html).toContain('No advisory: no Pod UID on readings.')
+    expect(html).not.toContain('No advisory:')
   })
 
   it('asks for Pod UIDs only about a GPU that has a Pod', () => {
-    const html = withAdvisory({ data: advisoryResponse([advisoryDevice({ pod: undefined, reason: 'no_pod_uid' })]), showReasons: true })
+    const html = withAdvisory({ data: advisoryResponse([advisoryDevice({ pod: undefined, reason: 'no_pod_uid' })]) })
     expect(html).not.toContain('--kubernetes-enable-pod-uid')
-    expect(html).not.toContain('no Pod UID on readings')
-    expect(html).toContain('No advisory: Readings are not attributed to any Pod.')
+    expect(html).not.toContain('Efficiency advisory')
   })
 
   it('shows only decisions about a GPU and Pod the current readings show', () => {
@@ -425,36 +398,27 @@ describe('NodeGPUTelemetryStrip efficiency advisory', () => {
     expect(row(html, '0')).toContain('Open Pod trainer-0')
   })
 
-  it('says why each other device did not fire in validation mode', () => {
-    const denied = advisoryDevice({ gpu: '1', uuid: 'GPU-bbbb', pod: undefined, reason: 'access_denied' })
-    expect(row(withNodeAdvisory({ data: nodeAdvisory([quiet, busy]), showReasons: true }), '1')).toContain('No advisory: GPU compute (graphics engine active) was at or above 5%')
-    expect(row(withNodeAdvisory({ data: nodeAdvisory([quiet, denied]), showReasons: true }), '1')).toContain('No advisory: Its Pod is outside your access.')
-  })
-
   it('matches each MIG slice to its own decision', () => {
     const slices = [device({ migInstanceId: '1', migComputeInstanceId: '0', gpu: '0' }), device({ migInstanceId: '2', migComputeInstanceId: '0', gpu: '0' })]
-    const html = renderToStaticMarkup(<NodeGPUTelemetryStrip input={{ data: response({ devices: slices }) }} advisory={{ showReasons: true, data: advisoryResponse([
+    const html = renderToStaticMarkup(<NodeGPUTelemetryStrip input={{ data: response({ devices: slices }) }} advisory={{ data: advisoryResponse([
       advisoryDevice({ uuid: 'GPU-aaaa', migInstanceId: '1', migComputeInstanceId: '0', reason: 'mig' }),
       advisoryDevice({ uuid: 'GPU-aaaa', migInstanceId: '2', migComputeInstanceId: '0', reason: 'stale' }),
     ]) }} />)
-    expect(html).toContain('shared or partitioned: MIG')
-    expect(html).toContain('older than five minutes')
+    expect(html).toContain('data-advisory="mig"')
+    expect(html).toContain('data-advisory="stale"')
   })
 
-  it('shows the Pod UID setup hint once, in either mode, and a line per GPU in validation', () => {
+  it('shows the Pod UID setup hint once across devices', () => {
     const noUID = [advisoryDevice({ uuid: 'GPU-aaaa', reason: 'no_pod_uid' }), { ...busy, reason: 'no_pod_uid' }]
-    for (const showReasons of [false, true]) {
-      const html = withNodeAdvisory({ data: nodeAdvisory(noUID), showReasons })
-      expect(html.split('--kubernetes-enable-pod-uid').length).toBe(2)
-      expect(html.split('No advisory: no Pod UID on readings.').length).toBe(showReasons ? 3 : 1)
-    }
+    const html = withNodeAdvisory({ data: nodeAdvisory(noUID) })
+    expect(html.split('--kubernetes-enable-pod-uid').length).toBe(2)
+    expect(html).not.toContain('No advisory:')
   })
 
   it('asks for Pod UIDs only about a GPU that has a Pod', () => {
     const idle = advisoryDevice({ gpu: '1', uuid: 'GPU-bbbb', pod: undefined, reason: 'no_pod_uid' })
-    const html = renderToStaticMarkup(<NodeGPUTelemetryStrip input={{ data: response({ devices: [device(), device({ gpu: '1', uuid: 'GPU-bbbb', pod: undefined, provenance: 'device_only' })] }) }} advisory={{ data: nodeAdvisory([quiet, idle]), showReasons: true }} />)
+    const html = renderToStaticMarkup(<NodeGPUTelemetryStrip input={{ data: response({ devices: [device(), device({ gpu: '1', uuid: 'GPU-bbbb', pod: undefined, provenance: 'device_only' })] }) }} advisory={{ data: nodeAdvisory([quiet, idle]) }} />)
     expect(html).not.toContain('--kubernetes-enable-pod-uid')
-    expect(row(html, '1')).toContain('No advisory: Readings are not attributed to any Pod.')
   })
 
   it('says a refresh of the advisory failed', () => {
@@ -462,6 +426,6 @@ describe('NodeGPUTelemetryStrip efficiency advisory', () => {
   })
 
   it('adds nothing when the advisory read is not available', () => {
-    expect(withNodeAdvisory({ data: advisoryResponse([], { status: 'query_failed' }), showReasons: true })).not.toContain('advisory')
+    expect(withNodeAdvisory({ data: advisoryResponse([], { status: 'query_failed' }) })).not.toContain('advisory')
   })
 })

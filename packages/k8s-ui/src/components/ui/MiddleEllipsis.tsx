@@ -25,6 +25,53 @@ import { useEffect, useRef, useState } from 'react'
 
 const ELLIPSIS = '…'
 
+// Single shared offscreen Canvas 2D context for text measurement.
+// Creating a new canvas per MiddleEllipsis instance allocates a full
+// CanvasRenderingContext2D + Blink/WebKit HarfBuzz/PlainText font cache
+// (~25–30 KiB native heap each — 200+ instances on Home = ~5–6 MiB).
+// Cache only a live, non-null context so a transient failure (or a jsdom
+// worker before a test mocks getContext) retries on the next mount.
+let sharedMeasureCtx: CanvasRenderingContext2D | null = null
+function getMeasureCtx(): CanvasRenderingContext2D | null {
+  if (sharedMeasureCtx && !sharedMeasureCtx.isContextLost?.()) {
+    return sharedMeasureCtx
+  }
+  sharedMeasureCtx = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')
+  return sharedMeasureCtx
+}
+
+// Single shared ResizeObserver across all MiddleEllipsis instances.
+const resizeCallbacks = new WeakMap<Element, () => void>()
+let sharedResizeObserver: ResizeObserver | null = null
+let sharedResizeObserverCtor: typeof ResizeObserver | null = null
+function observeResize(el: Element, cb: () => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {}
+  // Recreate if the global constructor changed (e.g. shared jsdom test workers stubbing ResizeObserver).
+  if (!sharedResizeObserver || sharedResizeObserverCtor !== ResizeObserver) {
+    sharedResizeObserverCtor = ResizeObserver
+    sharedResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        try {
+          resizeCallbacks.get(entry.target)?.()
+        } catch (err) {
+          // Isolate per-instance callback errors so one failing listener
+          // (e.g. onTruncatedChange) cannot skip sibling resize updates.
+          if (typeof reportError === 'function') reportError(err)
+          else console.error(err)
+        }
+      }
+    })
+  }
+  const observer = sharedResizeObserver
+  resizeCallbacks.set(el, cb)
+  observer.observe(el)
+  return () => {
+    resizeCallbacks.delete(el)
+    // Optional call: several jsdom test stubs implement only observe() and disconnect().
+    observer.unobserve?.(el)
+  }
+}
+
 export interface MiddleEllipsisProps {
   text: string
   className?: string
@@ -51,49 +98,13 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
   useEffect(() => {
     const node = wrapperRef.current
     if (!node || typeof window === 'undefined') return
-    const ctx = document.createElement('canvas').getContext('2d')
+    const ctx = getMeasureCtx()
     if (!ctx) {
       setDisplay(text)
       return
     }
 
-    const recompute = () => {
-      // Use subpixel width (`getBoundingClientRect`) rather than the
-      // pixel-rounded `clientWidth`. measureText returns subpixel widths,
-      // and when the full text is JUST under the available space — say
-      // ctx.measureText says 173.4px and clientWidth rounds to 173 — the
-      // integer comparison decides we don't fit and middle-truncates a
-      // name that visually would have rendered fine.
-      const rawWidth = node.getBoundingClientRect().width
-      if (rawWidth <= 0) return
-      // getBoundingClientRect() returns the *rendered* width, which a CSS
-      // transform on this node or any ancestor scales — e.g. the `scale()` in a
-      // menu/popup/dialog entry animation. Measuring during that animation
-      // compares a visually-shrunk container against unscaled canvas text
-      // (measureText is transform-independent) and middle-truncates a name that
-      // actually fits. Worse, a transform never changes the layout box, so the
-      // ResizeObserver below doesn't fire to re-measure once the animation
-      // settles — the wrong truncation then sticks. Divide out the cumulative
-      // ancestor scaleX to recover the unscaled (still subpixel) layout width.
-      // With no transform the scale is 1 and this is a no-op, so the just-fits
-      // subpixel precision noted above is preserved.
-      const scaleX = cumulativeScaleX(node)
-      const width = scaleX > 0 ? rawWidth / scaleX : rawWidth
-      const cs = window.getComputedStyle(node)
-      // Include fontStyle in the shorthand so italic faces measure correctly.
-      // If the assignment ever silently fails (malformed family quoting,
-      // exotic computed values), the browser leaves ctx.font at its previous
-      // value — on first call that's the default `10px sans-serif`, which
-      // under-measures and would cause over-truncation. Detect by reading
-      // back: if ctx.font normalised to the default but we didn't ask for
-      // it, bail to full-text render (clipped by overflow:hidden) rather
-      // than render a wrongly-truncated string.
-      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
-      if (ctx.font === '10px sans-serif' && cs.fontSize !== '10px') {
-        setDisplay(text)
-        return
-      }
-      const next = fitMiddleTruncate(text, width, ctx)
+    const show = (next: string) => {
       setDisplay(next)
       const truncated = next !== text
       if (truncated !== lastReportedTruncated.current) {
@@ -102,10 +113,41 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
       }
     }
 
+    const recompute = () => {
+      const width = node.getBoundingClientRect().width
+      if (width <= 0) return
+      // The ghost is the full text as the browser laid it out, so it decides
+      // whether the text fits. A canvas width differs by a fraction of a pixel
+      // under browser zoom, display scaling or CSS zoom, and that is enough to
+      // shorten a name whose box is exactly as wide as the name. The tolerance is
+      // for menus measured during their scale() entry animation, where the two
+      // widths differ in the last digit.
+      const fullWidth = node.firstElementChild!.getBoundingClientRect().width
+      if (fullWidth <= width + 0.05) {
+        show(text)
+        return
+      }
+      const cs = window.getComputedStyle(node)
+      // Include fontStyle in the shorthand so italic faces measure correctly.
+      // Reset to the default before assigning on the shared context: if the
+      // assignment silently fails (malformed family quoting, exotic computed
+      // values), the browser leaves ctx.font at `10px sans-serif` instead of
+      // inheriting another element's font. Detect by reading back: if ctx.font
+      // stayed at the default when we didn't ask for it, bail to full-text
+      // render (clipped by overflow:hidden) rather than over-truncate.
+      ctx.font = '10px sans-serif'
+      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+      if (ctx.font === '10px sans-serif' && cs.fontSize !== '10px') {
+        setDisplay(text)
+        return
+      }
+      // Both rects carry any zoom and any ancestor transform; the canvas knows
+      // neither, so convert with their ratio.
+      show(fitMiddleTruncate(text, width * (ctx.measureText(text).width / fullWidth), ctx))
+    }
+
     recompute()
-    const observer = new ResizeObserver(recompute)
-    observer.observe(node)
-    return () => observer.disconnect()
+    return observeResize(node, recompute)
   }, [text, onTruncatedChange])
 
   return (
@@ -139,29 +181,6 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
       </span>
     </span>
   )
-}
-
-// Cumulative horizontal scale applied to `el` by CSS transforms on it and its
-// ancestors. Used to convert a transform-scaled getBoundingClientRect() width
-// back to the unscaled layout width, so a `scale()` entry animation on an
-// ancestor (menu/popup/dialog) can't make text middle-truncate when it would
-// otherwise fit. Reads the computed transform matrix's scaleX (`a`) at each
-// level — exact for the scale()/translate() animations this guards against
-// (no rotation, where `a` would fold in cos θ). Returns 1 when nothing in the
-// chain is transformed, making the caller a no-op in the common case.
-function cumulativeScaleX(el: HTMLElement | null): number {
-  let scale = 1
-  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
-    const t = window.getComputedStyle(cur).transform
-    if (t && t !== 'none') {
-      try {
-        scale *= new DOMMatrixReadOnly(t).a
-      } catch {
-        // Unparseable transform value — skip this level rather than throw.
-      }
-    }
-  }
-  return scale
 }
 
 // Binary-search the largest `n` such that `prefix(n) + … + suffix(n)` fits

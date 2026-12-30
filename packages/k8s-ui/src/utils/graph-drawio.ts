@@ -7,7 +7,7 @@ const NETWORK_STYLE = 'html=1;outlineConnect=0;fillColor=#CCCCCC;strokeColor=#68
 
 const K8S_ICONS: Record<string, string> = {
   Pod: 'pod', PodGroup: 'pod', Deployment: 'deploy', Rollout: 'deploy', DaemonSet: 'ds', StatefulSet: 'sts',
-  ReplicaSet: 'rs', Job: 'job', CronJob: 'cronjob', JobSet: 'job',
+  ReplicaSet: 'rs', Job: 'job', CronJob: 'cronjob', JobSet: 'job', RunGroup: 'job',
   Service: 'svc', Ingress: 'ing', Gateway: 'ing', Endpoints: 'ep', EndpointSlice: 'ep',
   ConfigMap: 'cm', Secret: 'secret', SealedSecret: 'secret', ServiceAccount: 'sa',
   HorizontalPodAutoscaler: 'hpa', VerticalPodAutoscaler: 'hpa',

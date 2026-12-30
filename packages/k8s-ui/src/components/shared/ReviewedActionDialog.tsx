@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
+import { AlertBanner } from '../ui/AlertBanner'
 import { DialogPortal } from '../ui/DialogPortal'
 import { ActionConfirmContent } from './ActionConfirmDialog'
 import type {
@@ -435,10 +436,18 @@ export function useReviewedActionSession(
 export interface ReviewedActionDialogProps {
   session: ReviewedActionSession
   adapter: ResourceActionClientAdapter | undefined
+  effect?: ReactNode
   fallbackEffect?: string
   disruptive?: boolean
   incompleteReason?: string
   notes?: ReactNode[]
+  /** The host's own warnings, before the server's. */
+  warnings?: string[]
+  /** A field-level GitOps warning. Any value, null included, hides the server's coarser GitOps line. */
+  guard?: ReactNode
+  /** False blocks confirm, also while the guard is still loading. Omitted never blocks. */
+  guardSatisfied?: boolean
+  dialogClassName?: string
   children?: ReactNode
 }
 
@@ -453,10 +462,14 @@ export interface ReviewedActionContentProps extends ReviewedActionDialogProps {
 export function ReviewedActionContent({
   session,
   adapter,
+  effect,
   fallbackEffect,
   disruptive,
   incompleteReason: callerIncompleteReason,
   notes: extraNotes,
+  warnings: extraWarnings,
+  guard,
+  guardSatisfied,
   children,
   onClose,
   onBack,
@@ -469,8 +482,9 @@ export function ReviewedActionContent({
 
   const { config } = draft
   const activeError = adapter?.getOutcomeError(draft.lockKey) ?? draft.error
-  const factItems = previewFactItems(draft.preview?.facts)
-  const warnings = [...new Set([...previewWarnings(draft.preview), ...factItems.warnings])]
+  const { gitops: _gitops, ...factsWithoutGitOps } = draft.preview?.facts ?? {}
+  const factItems = previewFactItems(guard === undefined ? draft.preview?.facts : factsWithoutGitOps)
+  const warnings = [...new Set([...(extraWarnings ?? []), ...previewWarnings(draft.preview), ...factItems.warnings])]
   const previewUser = draft.preview?.previewedAs?.user?.trim()
   const notes = [
     ...factItems.notes,
@@ -508,9 +522,11 @@ export function ReviewedActionContent({
       title={config.title}
       subject={{ kind: config.subjectKind, namespace: config.namespace, name: config.name }}
       context={adapter?.context}
-      effect={draft.preview?.summary || fallbackEffect || config.fallbackEffect}
+      effect={effect ?? (draft.preview?.summary || fallbackEffect || config.fallbackEffect)}
       warnings={warnings}
       notes={notes}
+      guard={guard}
+      guardSatisfied={guardSatisfied}
       writes={deltas.length > 0 ? [] : previewWrites(draft.preview)}
       incompleteReason={incompleteReason}
       confirmLabel={draft.isExecuting && config.pendingLabel ? config.pendingLabel : config.confirmLabel}
@@ -523,9 +539,7 @@ export function ReviewedActionContent({
           {showPreviewBlock && (
             <div className="space-y-2">
               {draft.reapproveNotice && (
-                <div className="rounded-lg border border-warning-border/60 bg-warning-bg/30 px-3 py-2 text-xs text-theme-text-primary">
-                  {draft.reapproveNotice}
-                </div>
+                <AlertBanner variant="warning" title="Changed since you reviewed it" message={draft.reapproveNotice} className="" />
               )}
               {draft.isPreviewing && <div className="text-xs text-theme-text-secondary">Preparing preview…</div>}
               {!draft.isPreviewing && deltas.length > 0 && (
@@ -573,7 +587,7 @@ export function ReviewedActionDialog(props: ReviewedActionDialogProps) {
       open={draft.open}
       onClose={props.session.close}
       closable={!draft.isExecuting}
-      className="w-full max-w-xl"
+      className={`confirm-dialog flex flex-col ${props.dialogClassName ?? 'w-full max-w-xl'}`}
       ariaLabelledBy={titleId}
     >
       <ReviewedActionContent {...props} titleId={titleId} />

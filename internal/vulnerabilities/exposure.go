@@ -22,6 +22,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/relations"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 // Route is a way in from outside the cluster that Radar sees to a workload:
@@ -53,7 +54,9 @@ type Exposure struct {
 	// reaches every namespace, since a route, its Gateway and its backend
 	// can each sit in another namespace. A user_forbidden gap names the
 	// workload namespaces for which the caller can't read a route kind; it
-	// follows their access, never what exists.
+	// follows their access, never what exists. A ListenerSet or ReferenceGrant
+	// gap names the namespaces of the Services behind the routes that need
+	// one, not where the unread object is.
 	Gaps []resourceapi.Gap `json:"gaps,omitempty"`
 	// Unchecked are route kinds the cluster serves that Radar doesn't follow
 	// (an Istio VirtualService or Gateway, a Traefik IngressRoute, a Contour
@@ -113,9 +116,16 @@ type exposureIndex struct {
 	// hidden records them per namespace a workload runs in.
 	unknownKinds func(namespace string) []resourceapi.KindRef
 	hidden       map[resourceapi.KindRef]map[string]bool
-	// grantGaps are the namespaces of backends whose ReferenceGrants Radar
-	// couldn't read, by why.
-	grantGaps map[readreason.Code]map[string]bool
+	// linkGaps are the namespaces of backends whose routes hang on an object
+	// Radar couldn't read: a ReferenceGrant, or the ListenerSet a route
+	// attaches to.
+	linkGaps map[linkGap]map[string]bool
+}
+
+// linkGap is a kind a route's path hangs on, and why it couldn't be read.
+type linkGap struct {
+	kind string
+	code readreason.Code
 }
 
 // routeSources are the objects exposure is read from.
@@ -130,6 +140,10 @@ type routeSources struct {
 	// be read ("" when they were, or the kind isn't served).
 	grants       []*unstructured.Unstructured
 	grantsUnread readreason.Code
+	// listenerSets are the ListenerSets; listenerSetsUnread says why they
+	// couldn't all be read, as grantsUnread does.
+	listenerSets       []*unstructured.Unstructured
+	listenerSetsUnread readreason.Code
 	// unchecked are the route kinds the cluster serves that Radar doesn't
 	// follow (Exposure.Unchecked).
 	unchecked []resourceapi.KindRef
@@ -163,7 +177,19 @@ func indexExposure(ctx context.Context, src routeSources, may func(group, kind, 
 		}
 		services[svc.Namespace+"/"+svc.Name] = s
 	}
-	grantGaps := map[readreason.Code]map[string]bool{}
+	linkGaps := map[linkGap]map[string]bool{}
+	unknownIn := func(kind string, code readreason.Code, namespace, service string) {
+		// services holds only what this read covers and the caller may see, so
+		// no other namespace is named.
+		if services[namespace+"/"+service] == nil {
+			return
+		}
+		g := linkGap{kind, code}
+		if linkGaps[g] == nil {
+			linkGaps[g] = map[string]bool{}
+		}
+		linkGaps[g][namespace] = true
+	}
 	reach := func(namespace, name string, r Route) {
 		if s := services[namespace+"/"+name]; s != nil && !s.has[r] {
 			s.routes, s.has[r] = append(s.routes, r), true
@@ -182,17 +208,47 @@ func indexExposure(ctx context.Context, src routeSources, may func(group, kind, 
 			reach(ing.Namespace, name, Route{Via: "Ingress", Namespace: ing.Namespace, Name: ing.Name})
 		}
 	}
-	addressed := map[string]bool{}
+	addressed := map[string]*unstructured.Unstructured{}
 	for _, gw := range src.gateways {
 		if allowed(configrefs.GatewayAPIGroup, "Gateway", gw.GetNamespace()) && gatewayHasAddress(gw) {
-			addressed[gw.GetNamespace()+"/"+gw.GetName()] = true
+			addressed[gw.GetNamespace()+"/"+gw.GetName()] = gw
 		}
+	}
+	listenerSets := map[string]*unstructured.Unstructured{}
+	for _, ls := range src.listenerSets {
+		listenerSets[ls.GetNamespace()+"/"+ls.GetName()] = ls
+	}
+	// A ListenerSet's listeners are served at its Gateway's addresses.
+	listenerSetReach := func(ref resourceid.Ref) (bool, readreason.Code) {
+		if !allowed(configrefs.GatewayAPIGroup, "ListenerSet", ref.Namespace) {
+			// Decided before looking, so the answer doesn't say whether the
+			// ListenerSet exists.
+			return false, readreason.UserForbidden
+		}
+		ls := listenerSets[ref.Namespace+"/"+ref.Name]
+		if ls == nil {
+			// Read in full, a ListenerSet that isn't there carries no traffic.
+			return false, src.listenerSetsUnread
+		}
+		gateway, ok := configrefs.ListenerSetGateway(ls)
+		if !ok {
+			return false, ""
+		}
+		gw := addressed[gateway.Ref.Namespace+"/"+gateway.Ref.Name]
+		return gw != nil && configrefs.ListenerSetAttachmentTo(ls, gw).State == configrefs.ListenerSetAttached, ""
 	}
 	for _, route := range src.routes {
 		if err := ctx.Err(); err != nil {
 			return exposureIndex{}, err
 		}
-		if !allowed(configrefs.GatewayAPIGroup, route.GetKind(), route.GetNamespace()) || !routeAttached(route, addressed) {
+		if !allowed(configrefs.GatewayAPIGroup, route.GetKind(), route.GetNamespace()) {
+			continue
+		}
+		attached, unread := routeAttached(route, addressed, listenerSetReach)
+		if !attached {
+			for _, code := range unread {
+				visitForwardingBackends(route, func(namespace, name string) { unknownIn("ListenerSet", code, namespace, name) })
+			}
 			continue
 		}
 		r := Route{Via: route.GetKind(), Namespace: route.GetNamespace(), Name: route.GetName()}
@@ -202,14 +258,6 @@ func indexExposure(ctx context.Context, src routeSources, may func(group, kind, 
 		// workloads' exposure is unknown.
 		refused := refNotPermitted(route)
 		visitForwardingBackends(route, func(namespace, name string) {
-			unknown := func(code readreason.Code) {
-				if allowed("", "Service", namespace) {
-					if grantGaps[code] == nil {
-						grantGaps[code] = map[string]bool{}
-					}
-					grantGaps[code][namespace] = true
-				}
-			}
 			switch {
 			case !refused || namespace == route.GetNamespace():
 				reach(namespace, name, r)
@@ -217,16 +265,16 @@ func indexExposure(ctx context.Context, src routeSources, may func(group, kind, 
 				// The caller may not read the grants there: what they allow
 				// mustn't show through, so the backend is unknown whatever
 				// they say.
-				unknown(readreason.UserForbidden)
+				unknownIn("ReferenceGrant", readreason.UserForbidden, namespace, name)
 			case src.grantsUnread != "":
-				unknown(src.grantsUnread)
+				unknownIn("ReferenceGrant", src.grantsUnread, namespace, name)
 			case grantAllows(src.grants, route.GetKind(), route.GetNamespace(), namespace, name):
 				reach(namespace, name, r)
 			}
 		})
 	}
 	x := exposureIndex{byNamespace: map[string][]*exposingService{}, memo: map[string][]Route{},
-		unknownKinds: unknown, hidden: map[resourceapi.KindRef]map[string]bool{}, grantGaps: grantGaps}
+		unknownKinds: unknown, hidden: map[resourceapi.KindRef]map[string]bool{}, linkGaps: linkGaps}
 	for _, s := range services {
 		if len(s.routes) > 0 {
 			s.id = len(x.byNamespace[s.namespace])
@@ -252,23 +300,21 @@ func (x exposureIndex) routesFor(ctx context.Context, pod *corev1.Pod) ([]Route,
 }
 
 // gaps are where exposure is unknown: the workload namespaces whose route
-// kinds the caller can't read, and the namespaces of refused backends whose
-// ReferenceGrants Radar couldn't read.
+// kinds the caller can't read, and the namespaces of backends whose
+// ReferenceGrants or ListenerSets Radar couldn't read.
 func (x exposureIndex) gaps() []resourceapi.Gap {
 	var out []resourceapi.Gap
 	for kind, namespaces := range x.hidden {
 		out = append(out, gap(kinds(kind), readreason.UserForbidden, slices.Sorted(maps.Keys(namespaces))))
 	}
-	for code, namespaces := range x.grantGaps {
-		out = append(out, gap(referenceGrantKind, code, slices.Sorted(maps.Keys(namespaces))))
+	for g, namespaces := range x.linkGaps {
+		out = append(out, gap(kinds(resourceapi.KindRef{Kind: g.kind, Group: configrefs.GatewayAPIGroup}), g.code, slices.Sorted(maps.Keys(namespaces))))
 	}
 	slices.SortFunc(out, func(a, b resourceapi.Gap) int {
 		return cmp.Or(cmp.Compare(a.Kinds.Names[0].Kind, b.Kinds.Names[0].Kind), cmp.Compare(a.Code, b.Code))
 	})
 	return out
 }
-
-var referenceGrantKind = kinds(resourceapi.KindRef{Kind: "ReferenceGrant", Group: configrefs.GatewayAPIGroup})
 
 // grantAllows is whether a ReferenceGrant in the backend's namespace lets a
 // route of fromKind in fromNamespace refer to the Service name there.
@@ -434,24 +480,21 @@ func gatewayHasAddress(gw *unstructured.Unstructured) bool {
 	})
 }
 
-// routeAttached is whether a route is attached to a Gateway with an address
-// that hasn't rejected it: the route's status for that Gateway doesn't say
-// Accepted=False on every listener it reports.
-func routeAttached(route *unstructured.Unstructured, addressed map[string]bool) bool {
+// routeAttached is whether a route is attached to a Gateway with an address,
+// directly or through a ListenerSet, that hasn't rejected it: the route's
+// status for that parent doesn't say Accepted=False on every listener it
+// reports. When it isn't, unread is why a ListenerSet it names, and wasn't
+// rejected by, couldn't be followed.
+func routeAttached(route *unstructured.Unstructured, addressed map[string]*unstructured.Unstructured, listenerSetReach func(resourceid.Ref) (bool, readreason.Code)) (attached bool, unread []readreason.Code) {
 	statuses, _, _ := unstructured.NestedSlice(route.Object, "status", "parents")
 	specParents, _, _ := unstructured.NestedSlice(route.Object, "spec", "parentRefs")
-	attached := false
-	configrefs.VisitGatewayRouteParents(route, func(p configrefs.PathRef) {
-		if attached || !addressed[p.Ref.Namespace+"/"+p.Ref.Name] {
-			return
-		}
+	rejects := func(parent resourceid.Ref) bool {
 		reported, rejected := 0, 0
 		for _, s := range statuses {
 			m, _ := s.(map[string]any)
 			ref, _ := m["parentRef"].(map[string]any)
-			name, _ := ref["name"].(string)
 			// A status entry for a listener the spec no longer names is stale.
-			if ref == nil || !configrefs.GatewayParentIsGateway(ref) || name != p.Ref.Name || configrefs.GatewayRefNamespace(ref, route.GetNamespace()) != p.Ref.Namespace ||
+			if ref == nil || configrefs.GatewayParentRefTarget(ref, route.GetNamespace()) != parent ||
 				!configrefs.GatewayParentRefInSpec(ref, specParents, route.GetNamespace()) {
 				continue
 			}
@@ -460,9 +503,22 @@ func routeAttached(route *unstructured.Unstructured, addressed map[string]bool) 
 				rejected++
 			}
 		}
-		attached = reported == 0 || rejected < reported
+		return reported > 0 && rejected == reported
+	}
+	configrefs.VisitGatewayRouteParents(route, func(p configrefs.PathRef) {
+		attached = attached || addressed[p.Ref.Namespace+"/"+p.Ref.Name] != nil && !rejects(p.Ref)
 	})
-	return attached
+	configrefs.VisitGatewayRouteListenerSets(route, func(p configrefs.PathRef) {
+		if attached || rejects(p.Ref) {
+			return
+		}
+		reaches, code := listenerSetReach(p.Ref)
+		if code != "" {
+			unread = append(unread, code)
+		}
+		attached = reaches
+	})
+	return attached, unread
 }
 
 // refNotPermitted is whether the route's status says a Gateway it is
@@ -621,6 +677,15 @@ func readExposure(ctx context.Context, cache *k8s.ResourceCache, dynamic *k8s.Dy
 			src.gateways = append(src.gateways, items...)
 		} else {
 			src.routes = append(src.routes, items...)
+		}
+	}
+	// ListenerSets matter only for a route that names one; where they can't be
+	// read, that is a gap then (indexExposure).
+	if gvr, ok := discovery.GetGVRWithGroup("ListenerSet", configrefs.GatewayAPIGroup); ok {
+		items, gap := readGatewayKind(ctx, dynamic, gvr, "ListenerSet", nil)
+		src.listenerSets = items
+		if gap != nil {
+			src.listenerSetsUnread = gap.Code
 		}
 	}
 	// ReferenceGrants matter only for a route whose controller refused a

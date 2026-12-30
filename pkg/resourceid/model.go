@@ -1,6 +1,15 @@
 package resourceid
 
-import "strings"
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+)
+
+// ErrInvalidAPIVersion indicates a malformed apiVersion string (empty,
+// containing whitespace, missing group or version around '/', or extra '/').
+var ErrInvalidAPIVersion = errors.New("invalid apiVersion")
 
 // GroupKind names a type of object independent of version. The core group is "".
 type GroupKind struct {
@@ -67,6 +76,24 @@ func SplitAPIVersion(apiVersion string) (group, version string) {
 		return before, after
 	}
 	return "", apiVersion
+}
+
+// ParseAPIVersion validates and splits an apiVersion into group and version
+// with the Kubernetes rule: no slash means the core group ("v1" → "", "v1").
+// Unlike SplitAPIVersion, it rejects empty strings, whitespace, empty group or
+// version segments around '/', and multiple slashes.
+func ParseAPIVersion(apiVersion string) (group, version string, err error) {
+	if apiVersion == "" || strings.IndexFunc(apiVersion, unicode.IsSpace) >= 0 {
+		return "", "", fmt.Errorf("%w: %q", ErrInvalidAPIVersion, apiVersion)
+	}
+	if !strings.Contains(apiVersion, "/") {
+		return "", apiVersion, nil
+	}
+	group, version, _ = strings.Cut(apiVersion, "/")
+	if group == "" || version == "" || strings.Contains(version, "/") {
+		return "", "", fmt.Errorf("%w: %q", ErrInvalidAPIVersion, apiVersion)
+	}
+	return group, version, nil
 }
 
 // GroupFromAPIVersion returns the API group of an apiVersion ("apps/v1" →

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ApiError } from '../../api/client'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
-import { UPGRADE_IMPACT_DOCS_URL, UpgradePlansNotice, distributionUpgradePlans, planCountIsLowerBound, UpgradeReadinessError, groupFindings, incompleteUpgradeCheckCount, issueSpecificReferences, summaryMeta, upgradeEvaluationSummary, upgradeEvidenceCoverageLabel, upgradeUnavailableKindsMessage } from './UpgradeReadinessView'
+import { UPGRADE_IMPACT_DOCS_URL, UpgradePlansNotice, CoverageNotices, buildCoverageNotices, distributionUpgradePlans, planCountIsLowerBound, UpgradeReadinessError, groupFindings, incompleteUpgradeCheckCount, issueSpecificReferences, summaryMeta, upgradeEvaluationSummary, upgradeEvidenceCoverageLabel, upgradeUnavailableKindsMessage } from './UpgradeReadinessView'
 
 describe('UpgradeReadinessError', () => {
   it('maps an unsupported-feature error to the v1.9 upgrade message', () => {
@@ -192,5 +192,64 @@ describe('upgrade Plans notice', () => {
     expect(planCountIsLowerBound({ status: 'complete', narrowedBy: ['namespace_collection'] } as any)).toBe(true)
     expect(planCountIsLowerBound({ status: 'unknown' } as any)).toBe(true)
     expect(planCountIsLowerBound(undefined)).toBe(true)
+  })
+})
+
+describe('CoverageNotices consolidation', () => {
+  it('keeps every material coverage gap visible in the collapsed strip and puts full details behind disclosure', () => {
+    const items = buildCoverageNotices(
+      {
+        targetVersion: '1.39',
+        reviewedThrough: '1.38',
+        coverage: {
+          source: 'live',
+          state: 'partial',
+          scopedNamespaces: ['app'],
+          unavailableKinds: ['apiservices'],
+          scopedKinds: { pods: ['app'] },
+        },
+      },
+      [],
+      true,
+      [['pods', ['app']]],
+    )
+    expect(items).toHaveLength(4)
+    expect(items[0].headline).toBe('Some live resources were unavailable')
+    const html = renderToStaticMarkup(CoverageNotices({ items }))
+    const summaryMatch = html.match(/data-testid="coverage-notices-summary"[^>]*>(.*?)<\/div>/)
+    expect(summaryMatch).not.toBeNull()
+    const visibleSummary = summaryMatch![1]
+    expect(visibleSummary).toContain('Partial coverage:')
+    expect(visibleSummary).toContain('Some live resources were unavailable')
+    expect(visibleSummary).toContain('Workload checks limited to 1 namespace')
+    expect(visibleSummary).toContain('Partial namespace coverage for 1 resource type')
+    expect(visibleSummary).toContain('Coverage ends at Kubernetes 1.38')
+    expect(html).toContain('Coverage details (4)')
+    expect(html).not.toContain('Informer evidence')
+  })
+
+  it('prioritizes real coverage gaps ahead of the informational cluster-wide namespace filter note', () => {
+    const items = buildCoverageNotices(
+      {
+        targetVersion: '1.36',
+        reviewedThrough: '1.38',
+        coverage: {
+          source: 'live',
+          state: 'partial',
+          unavailableKinds: ['apiservices'],
+        },
+      },
+      ['team-a'],
+      false,
+      [],
+    )
+    expect(items.map((item) => item.headline)).toEqual([
+      'Some live resources were unavailable',
+      'Cluster-wide upgrade scan',
+    ])
+    const html = renderToStaticMarkup(CoverageNotices({ items }))
+    const summaryMatch = html.match(/data-testid="coverage-notices-summary"[^>]*>(.*?)<\/div>/)
+    expect(summaryMatch?.[1]).toContain('Some live resources were unavailable')
+    expect(summaryMatch?.[1]).not.toContain('Cluster-wide upgrade scan')
   })
 })

@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -354,29 +355,55 @@ func (t *terminalSizeQueue) Next() *remotecommand.TerminalSize {
 // exec failures treat it as a permission denial.
 var errExecDisabled = errors.New("forbidden: exec is disabled on this Radar instance (--disable-exec)")
 
-// requireExecEnabled rejects routes that run commands in Pods or start debug
-// shells when the operator started Radar with --disable-exec.
-func (s *Server) requireExecEnabled(w http.ResponseWriter) bool {
+// File browsing and debug containers also run commands in the target Pod.
+func (s *Server) requireExecEnabled(w http.ResponseWriter, r *http.Request) bool {
 	if k8s.ForceDisableExec {
 		s.writeError(w, http.StatusForbidden, "exec is disabled on this Radar instance (--disable-exec)")
+		return false
+	}
+	ns, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
+	if err := k8s.CheckNodeDebugPodAccess(r.Context(), ns, name); err != nil {
+		auth.AuditLogAction(r, auth.AuditActionDetails{Action: "debug_node", Namespace: ns, Name: name, Outcome: "denied"})
+		s.writeErrorCode(w, http.StatusForbidden, auth.ErrCodeCloudRoleInsufficient, err.Error())
 		return false
 	}
 	return true
 }
 
+// nodeDebugNeedsSignIn reports whether debugging that can reach the node is off
+// because anyone on the network can use this Radar.
+func (s *Server) nodeDebugNeedsSignIn() bool {
+	return !s.authConfig.Enabled() && s.sharedListener()
+}
+
+func (s *Server) requireSignInWhenShared(w http.ResponseWriter, subject, advice string) bool {
+	if !s.nodeDebugNeedsSignIn() {
+		return true
+	}
+	s.writeErrorCode(w, http.StatusForbidden, "sign_in_required", subject+" needs sign-in: this Radar can be reached by anyone on its network."+advice)
+	return false
+}
+
 // handlePodExec handles WebSocket connections for pod exec
 func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) {
+	if !s.requireExecEnabled(w, r) {
 		return
 	}
+	namespace := chi.URLParam(r, "namespace")
+	podName := chi.URLParam(r, "name")
+	// Answered as a plain 403 so the browser gets the reason without a
+	// terminal that opens and closes.
+	if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), namespace, "create", "", "pods", "exec", podName); refused {
+		s.writeError(w, http.StatusForbidden, msg)
+		return
+	}
+
 	admission, ok := k8s.AdmissionFrom(r.Context())
 	if !ok {
 		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable,
 			"Nothing was changed: Radar has no usable cluster connection right now. Try again once it is connected.")
 		return
 	}
-	namespace := chi.URLParam(r, "namespace")
-	podName := chi.URLParam(r, "name")
 	container := r.URL.Query().Get("container")
 	overrideShell := r.URL.Query().Get("shell")
 
@@ -724,7 +751,7 @@ type NodeDebugResponse struct {
 
 // handleNodeDebug creates a privileged debug pod on a node
 func (s *Server) handleNodeDebug(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) {
+	if !s.requireExecEnabled(w, r) {
 		return
 	}
 	if !s.requireConnected(w) {
@@ -734,6 +761,11 @@ func (s *Server) handleNodeDebug(w http.ResponseWriter, r *http.Request) {
 	nodeName := chi.URLParam(r, "name")
 	if nodeName == "" {
 		s.writeError(w, http.StatusBadRequest, "node name is required")
+		return
+	}
+	if !s.requireSignInWhenShared(w, "Node debug", "") ||
+		(cloudMode() && !s.requireCloudRole(w, r, auth.RoleOwner, "open a debug shell on a node")) {
+		auth.AuditLogAction(r, auth.AuditActionDetails{Action: "debug_node", Kind: "Node", Name: nodeName, Source: "ui", Outcome: "denied"})
 		return
 	}
 
@@ -824,10 +856,11 @@ func (s *Server) handleNodeDebugCleanup(w http.ResponseWriter, r *http.Request) 
 
 // DebugContainerRequest is the request body for creating a debug container
 type DebugContainerRequest struct {
-	PodUID            types.UID `json:"uid,omitempty"`
-	TargetContainer   string    `json:"targetContainer,omitempty"`
-	Image             string    `json:"image,omitempty"`
-	ReturnImmediately bool      `json:"returnImmediately,omitempty"`
+	PodUID            types.UID            `json:"uid,omitempty"`
+	TargetContainer   string               `json:"targetContainer,omitempty"`
+	Image             string               `json:"image,omitempty"`
+	Profile           k8score.DebugProfile `json:"profile,omitempty"`
+	ReturnImmediately bool                 `json:"returnImmediately,omitempty"`
 }
 
 // DebugContainerResponse is the response after creating a debug container
@@ -837,22 +870,56 @@ type DebugContainerResponse struct {
 	Status        string `json:"status"`
 }
 
+var debugAdmissionRefusal = regexp.MustCompile(`^(?:pods "[^"]+" is forbidden: )?(?:violates PodSecurity "|admission webhook "[^"\n]+" denied the request|ValidatingAdmissionPolicy '[^'\n]+'(?: with binding '[^'\n]*')? denied request|unable to validate against any security context constraint)`)
+
+// A policy picks the HTTP status of its refusal, so the refusal is recognized by
+// how the API server's message starts. The rest can quote anyone's text.
+func debugRefusedByPolicy(err error) bool {
+	var status apierrors.APIStatus
+	return errors.As(err, &status) && debugAdmissionRefusal.MatchString(status.Status().Message)
+}
+
+func (s *Server) decodePodDebugBody(w http.ResponseWriter, r *http.Request, body any) bool {
+	err := decodeBoundedJSONBody(w, r, 4096, body)
+	if err == nil || errors.Is(err, io.EOF) {
+		return true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		s.writeError(w, http.StatusRequestEntityTooLarge, "debug request is too large")
+	} else {
+		s.writeError(w, http.StatusBadRequest, "invalid request body")
+	}
+	return false
+}
+
 // handleCreateDebugContainer creates an ephemeral debug container in a pod
 func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) {
+	if !s.requireExecEnabled(w, r) {
 		return
 	}
 	namespace := chi.URLParam(r, "namespace")
 	podName := chi.URLParam(r, "name")
 
 	var req DebugContainerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		s.writeError(w, http.StatusBadRequest, "invalid request body")
+	if !s.decodePodDebugBody(w, r, &req) {
+		return
+	}
+
+	audit := auth.AuditActionDetails{Action: "debug_container", Kind: "Pod", Namespace: namespace, Name: podName,
+		Container: req.TargetContainer, Source: "ui", Outcome: "failed", Profile: string(req.Profile)}
+	if req.Profile == k8score.DebugProfileAutomatic {
+		audit.Profile = "automatic"
+	}
+	defer func() { auth.AuditLogAction(r, audit) }()
+
+	// In a Pod with hostPID, General reaches the node.
+	if req.Profile == k8score.DebugProfileGeneral && !s.requireSignInWhenShared(w, "General", " Choose another profile.") {
+		audit.Outcome = "denied"
 		return
 	}
 
 	// Create ephemeral container (impersonated when auth is enabled)
-	auth.AuditLog(r, namespace, podName)
 	client := s.getClientForRequest(r)
 	if client == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
@@ -864,10 +931,23 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 		PodUID:          req.PodUID,
 		TargetContainer: req.TargetContainer,
 		Image:           s.resolveDebugImage(req.Image),
+		Profile:         req.Profile,
 	}, client)
+	if ec != nil {
+		audit.DebugContainer = ec.Name
+		if req.Profile == k8score.DebugProfileAutomatic && ec.SecurityContext != nil {
+			audit.Profile = "automatic (restricted)"
+		}
+	}
 	if err != nil {
 		errMsg := err.Error()
+		if debugRefusedByPolicy(err) {
+			audit.Outcome = "denied"
+			s.writeErrorFields(w, http.StatusForbidden, errMsg, map[string]string{"error_code": "admission_denied"})
+			return
+		}
 		if apierrors.IsForbidden(err) {
+			audit.Outcome = "denied"
 			s.writeError(w, http.StatusForbidden, errMsg)
 			return
 		}
@@ -887,10 +967,14 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 			s.writeError(w, http.StatusBadRequest, "ephemeral containers are not enabled on this cluster")
 			return
 		}
+		if ec != nil {
+			audit.Outcome = "unknown"
+		}
 		log.Printf("[exec] Failed to create debug container for %s/%s: %v", namespace, podName, err)
 		s.writeError(w, http.StatusInternalServerError, errMsg)
 		return
 	}
+	audit.Outcome = "success"
 
 	status := "pending"
 	if !req.ReturnImmediately {

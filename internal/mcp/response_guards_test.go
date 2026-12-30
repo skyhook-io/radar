@@ -12,14 +12,14 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	radarlogs "github.com/skyhook-io/radar/pkg/logs"
 )
 
 func TestCapMultiPodLogBundles_UnderBudgetUnchanged(t *testing.T) {
 	current := []podLogEntry{{
 		Pod:       "api-0",
 		Container: "api",
-		Logs:      aicontext.FilteredLogs{Lines: []string{"ERROR small failure"}, TotalLines: 1, MatchedLines: 1},
+		Logs:      radarlogs.FilteredLogs{Lines: []string{"ERROR small failure"}, TotalLines: 1, MatchedLines: 1},
 	}}
 	previous := []podLogEntry{{Pod: "api-0", Container: "api", Error: "previous terminated container not found"}}
 
@@ -38,7 +38,7 @@ func TestCapMultiPodLogBundles_BreadthFirstAcrossDiagnoseStreams(t *testing.T) {
 		return podLogEntry{
 			Pod:       pod,
 			Container: "app",
-			Logs:      aicontext.FilteredLogs{Lines: []string{line, line, line, line}, TotalLines: 4, MatchedLines: 4},
+			Logs:      radarlogs.FilteredLogs{Lines: []string{line, line, line, line}, TotalLines: 4, MatchedLines: 4},
 		}
 	}
 
@@ -88,8 +88,8 @@ func TestCapMultiPodLogBundles_BreadthFirstAcrossDiagnoseStreams(t *testing.T) {
 
 func TestCapMultiPodLogBundles_LongLineDoesNotStarveOtherPods(t *testing.T) {
 	logs := []podLogEntry{
-		{Pod: "oversized", Container: "app", Logs: aicontext.FilteredLogs{Lines: []string{strings.Repeat("x", maxMultiPodLogBundleBytes+1)}}},
-		{Pod: "useful", Container: "app", Logs: aicontext.FilteredLogs{Lines: []string{"ERROR connection refused", "WARN retrying"}}},
+		{Pod: "oversized", Container: "app", Logs: radarlogs.FilteredLogs{Lines: []string{strings.Repeat("x", maxMultiPodLogBundleBytes+1)}}},
+		{Pod: "useful", Container: "app", Logs: radarlogs.FilteredLogs{Lines: []string{"ERROR connection refused", "WARN retrying"}}},
 	}
 
 	got, stats := capMultiPodLogBundles(logs)

@@ -88,7 +88,7 @@ describe('the WAL banner must not claim nothing else looks wrong when something 
   const walFailing = (phase: string, ready: number) => cluster(phase, ready, {
     conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
   })
-  const CLAIM = 'otherwise serving normally'
+  const CLAIM = 'All reported instances are ready'
 
   it('makes the claim on a genuinely healthy cluster', () => {
     expect(html(walFailing('Cluster in healthy state', 3))).toContain(CLAIM)
@@ -105,6 +105,212 @@ describe('the WAL banner must not claim nothing else looks wrong when something 
 
   it.each(['Waiting for user action', 'Upgrading cluster', 'Failing over'])('drops it during %s', (phase) => {
     expect(html(walFailing(phase, 2))).not.toContain(CLAIM)
+  })
+
+  it('includes operator message and transition age in tightened WAL archiving copy', () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
+    const out = html(cluster('Cluster in healthy state', 3, {
+      conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing', message: 's3 upload denied', lastTransitionTime: twoHoursAgo }],
+    }))
+    expect(out).toContain('Last WAL archival failed')
+    expect(out).toContain('failing for 2h')
+    expect(out).toContain('All reported instances are ready.')
+    expect(out).toContain('Operator: s3 upload denied')
+  })
+
+  it('drops "All reported instances are ready" when another chronic alert or unknown readiness is present', () => {
+    const withUnusableVolume = cluster('Cluster in healthy state', 3, {
+      unusablePVC: ['pg-3'],
+      conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+    })
+    expect(html(withUnusableVolume)).not.toContain(CLAIM)
+
+    const withFailedBackup = cluster('Cluster in healthy state', 3, {
+      conditions: [
+        { type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' },
+        { type: 'LastBackupSucceeded', status: 'False', reason: 'LastBackupFailed' },
+      ],
+    })
+    expect(html(withFailedBackup)).not.toContain(CLAIM)
+
+    const unknownPhase = cluster('Unknown phase', 3, {
+      conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+    })
+    expect(html(unknownPhase)).not.toContain(CLAIM)
+
+    const unknownReady = {
+      apiVersion: 'postgresql.cnpg.io/v1',
+      kind: 'Cluster',
+      metadata: { name: 'pg', namespace: 'db' },
+      spec: { instances: 3 },
+      status: {
+        phase: 'Cluster in healthy state',
+        conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+      },
+    }
+    expect(html(unknownReady)).not.toContain(CLAIM)
+  })
+})
+
+describe('CNPGClusterRenderer — banner deduplication, cert consolidation, and overflow disclosure', () => {
+  it.each(['Switchover in progress', 'Failing over'])('suppresses Switchover Pending during %s when targetPrimary differs', (phase) => {
+    const out = html(cluster(phase, 2, { currentPrimary: 'pg-1', targetPrimary: 'pg-2' }))
+    expect(out).not.toContain('Switchover Pending')
+    expect(out).toContain('pg-1')
+    expect(out).toContain('pg-2')
+  })
+
+  it('handles targetPrimary === "pending" cleanly during failover', () => {
+    const out = html(cluster('Failing over', 2, { currentPrimary: 'pg-1', targetPrimary: 'pending' }))
+    expect(out).toContain('Failing over from pg-1; waiting for a new primary.')
+    expect(out).not.toContain('to pending')
+    expect(out).toContain('Pending election')
+    expect(out).not.toContain('Switchover Pending')
+  })
+
+  it('still shows Switchover Pending when targetPrimary differs outside active switchover or failover', () => {
+    const out = html(cluster('Cluster in healthy state', 3, { currentPrimary: 'pg-1', targetPrimary: 'pg-2' }))
+    expect(out).toContain('Switchover Pending')
+  })
+
+  it('consolidates expired, critical, and warning certificates into one banner at worst severity', () => {
+    const daysFromNow = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+    const mixed = cluster('Cluster in healthy state', 3, {
+      certificates: {
+        expirations: {
+          'pg-ca': daysFromNow(-2),
+          'pg-server': daysFromNow(3),
+          'pg-replication': daysFromNow(15),
+        },
+      },
+    })
+    const out = html(mixed)
+    const beforeSection = out.slice(0, out.indexOf('Cluster Overview'))
+    expect(beforeSection.match(/Certificates? Expir/g)).toHaveLength(1)
+    expect(beforeSection).toContain('text-red-')
+    expect(beforeSection).toContain('pg-ca')
+    expect(beforeSection).toContain('pg-server')
+    expect(beforeSection).toContain('pg-replication')
+
+    const criticalPlusWarning = cluster('Cluster in healthy state', 3, {
+      certificates: {
+        expirations: {
+          'pg-server': daysFromNow(3),
+          'pg-replication': daysFromNow(15),
+        },
+      },
+    })
+    expect(html(criticalPlusWarning)).toContain('Certificates Expiring Soon')
+
+    const warnOnly = cluster('Cluster in healthy state', 3, {
+      certificates: {
+        expirations: {
+          'pg-server': daysFromNow(15),
+          'pg-replication': daysFromNow(20),
+        },
+      },
+    })
+    const warnBeforeSection = html(warnOnly).slice(0, html(warnOnly).indexOf('Cluster Overview'))
+    expect(warnBeforeSection).toContain('Certificate Expiry Warning')
+    expect(warnBeforeSection).toContain('text-amber-')
+    expect(warnBeforeSection).not.toContain('text-red-')
+  })
+
+  it('prioritises Cluster Down and Unusable storage volume above WAL failure and names the hidden alert with error styling', () => {
+    const out = html(cluster('Cluster in healthy state', 0, {
+      currentPrimary: 'pg-1',
+      unusablePVC: ['pg-2'],
+      conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+    }))
+    const beforeSection = out.slice(0, out.indexOf('Cluster Overview'))
+    const disclosureStart = beforeSection.indexOf('aria-expanded="false"')
+    expect(disclosureStart).toBeGreaterThan(-1)
+    const visiblePart = beforeSection.slice(0, disclosureStart)
+    const overflowPart = beforeSection.slice(disclosureStart)
+    const summaryPart = overflowPart.slice(0, overflowPart.indexOf('inert=""'))
+
+    expect(visiblePart).toContain('Cluster Down')
+    expect(visiblePart).toContain('Unusable storage volume')
+    expect(summaryPart).toContain('1 more alert: WAL archiving failing — latest recovery point uncertain')
+    expect(summaryPart).toContain('text-red-')
+    expect(overflowPart).toContain('inert=""')
+  })
+
+  it('ranks active availability incidents (failover, degraded) ahead of chronic WAL and cert alerts', () => {
+    const daysFromNow = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+    for (const [phase, ready, expectedTitle] of [
+      ['Failing over', 2, 'Failover in Progress'],
+      ['Cluster in healthy state', 2, 'Degraded Cluster'],
+    ] as const) {
+      const out = html(cluster(phase, ready, {
+        conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+        certificates: { expirations: { 'pg-server': daysFromNow(3) } },
+      }))
+      const beforeSection = out.slice(0, out.indexOf('Cluster Overview'))
+      const disclosureStart = beforeSection.indexOf('aria-expanded="false"')
+      expect(disclosureStart).toBeGreaterThan(-1)
+      const visiblePart = beforeSection.slice(0, disclosureStart)
+      const summaryPart = beforeSection.slice(disclosureStart, beforeSection.indexOf('inert=""'))
+
+      expect(visiblePart).toContain(expectedTitle)
+      expect(visiblePart).toContain('WAL archiving is failing')
+      expect(summaryPart).toContain('1 more alert: Certificate Expiring Soon')
+      expect(summaryPart).toContain('text-red-')
+    }
+  })
+
+  it('caps visible banners above Cluster Overview at 2, prioritises catastrophic alerts, and names hidden alerts in Disclosure', () => {
+    const daysFromNow = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+    const catastrophic = cluster('Cluster is unrecoverable and needs manual intervention', 0, {
+      currentPrimary: 'pg-1',
+      instancesReportedState: {
+        'pg-1': { isPrimary: true },
+        'pg-2': { isPrimary: true },
+      },
+      conditions: [
+        { type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' },
+        { type: 'LastBackupSucceeded', status: 'False', reason: 'LastBackupFailed' },
+      ],
+      certificates: {
+        expirations: { 'pg-server': daysFromNow(15) },
+      },
+    })
+    const out = html(catastrophic)
+    const beforeSection = out.slice(0, out.indexOf('Cluster Overview'))
+    const disclosureStart = beforeSection.indexOf('aria-expanded="false"')
+    expect(disclosureStart).toBeGreaterThan(-1)
+    const visiblePart = beforeSection.slice(0, disclosureStart)
+    const overflowPart = beforeSection.slice(disclosureStart)
+    const summaryPart = overflowPart.slice(0, overflowPart.indexOf('inert=""'))
+
+    // Split-brain and terminal sit at the very top (top 2 directly rendered).
+    expect(visiblePart).toContain('Potential Split-Brain Detected')
+    expect(visiblePart).toContain('Cluster is unrecoverable')
+    expect(visiblePart).not.toContain('WAL archiving is failing')
+    expect(visiblePart).not.toContain('Last backup failed')
+
+    // Overflow summary visibly names all hidden alerts with error styling.
+    expect(summaryPart).toContain('4 more alerts: Cluster Down, WAL archiving failing — latest recovery point uncertain, Last backup failed, Certificate Expiry Warning')
+    expect(summaryPart).toContain('text-red-')
+    expect(overflowPart).toContain('inert=""')
+  })
+
+  it('ranks error alerts (unusable volume, WAL failure) above Switchover Pending warning', () => {
+    const out = html(cluster('Cluster in healthy state', 3, {
+      currentPrimary: 'pg-1',
+      targetPrimary: 'pg-2',
+      unusablePVC: ['pg-3'],
+      conditions: [{ type: 'ContinuousArchiving', status: 'False', reason: 'ContinuousArchivingFailing' }],
+    }))
+    const beforeSection = out.slice(0, out.indexOf('Cluster Overview'))
+    const disclosureStart = beforeSection.indexOf('aria-expanded="false"')
+    const visiblePart = beforeSection.slice(0, disclosureStart)
+    const summaryPart = beforeSection.slice(disclosureStart, beforeSection.indexOf('inert=""'))
+
+    expect(visiblePart).toContain('Unusable storage volume')
+    expect(visiblePart).toContain('WAL archiving is failing')
+    expect(summaryPart).toContain('1 more alert: Switchover Pending')
+    expect(summaryPart).toContain('text-amber-')
   })
 })
 

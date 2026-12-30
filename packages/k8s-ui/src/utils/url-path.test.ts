@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeURLForComparison, stripTrailingSlashes } from './url-path'
+import { normalizeURLForComparison, parseHttpUrl, stripTrailingSlashes } from './url-path'
 
 describe('stripTrailingSlashes', () => {
   it.each([
@@ -32,4 +32,14 @@ it('compares equivalent origins while retaining declared path semantics', () => 
   expect(normalizeURLForComparison('invalid')).toBeNull()
   expect(normalizeURLForComparison('https://host\\prefix')).toBeNull()
   expect(normalizeURLForComparison('https://user:password@store.example')).toBeNull()
+})
+
+describe('parseHttpUrl', () => {
+  it.each(['https://example.com/a', ' HTTP://example.com/a '])('accepts %j', value => {
+    expect(parseHttpUrl(value)?.pathname).toBe('/a')
+  })
+
+  it.each([undefined, '', 'https://', 'http:500', 'http:/apps', 'https:\\\\example.com', 'ht\ntps://example.com', 'javascript://example.com/%0aalert(1)', 'git@github.com:o/r'])('rejects %j', value => {
+    expect(parseHttpUrl(value)).toBeNull()
+  })
 })

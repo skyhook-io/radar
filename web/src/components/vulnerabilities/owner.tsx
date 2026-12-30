@@ -33,9 +33,14 @@ export function useOwners(): OwnerInfo | undefined {
   return useContext(OwnerContext)
 }
 
-const TOOL_LABEL: Record<VulnerabilityOwnerManager['tool'], string> = { helm: 'Helm release', argocd: 'Argo CD', fluxcd: 'Flux' }
+const TOOL_LABEL: Record<VulnerabilityOwnerManager['tool'], string> = { helm: 'Helm release', argocd: 'Argo CD', fluxcd: 'Flux', sveltos: 'Sveltos' }
+
+function managerName(m: VulnerabilityOwnerManager): string {
+  return m.namespace ? `${m.namespace}/${m.name}` : m.name
+}
 
 export function managerLabel(m: VulnerabilityOwnerManager): string {
+  if (m.tool === 'sveltos') return `${TOOL_LABEL[m.tool]} ${m.kind}`
   if (m.tool === 'fluxcd') return m.kind === 'Kustomization' ? 'Flux Kustomization' : 'Flux HelmRelease'
   if (m.tool === 'argocd') return 'Argo CD Application'
   return TOOL_LABEL[m.tool]
@@ -79,7 +84,7 @@ function OwnerDetail({ owner, teamLabel, unchecked }: { owner: VulnerabilityWork
     <span className="flex flex-col gap-1 text-left">
       {m && (
         <>
-          <span>{managerLabel(m)} <span className="font-mono">{m.namespace}/{m.name}</span></span>
+          <span>{managerLabel(m)} <span className="font-mono">{managerName(m)}</span></span>
           {m.chart && <span>Chart <span className="font-mono">{m.chart}</span></span>}
           {(m.sources ?? []).map((s) => (
             <span key={`${s.repo}/${s.path ?? ''}`} className="break-all font-mono">{s.repo}{s.path ? ` (${s.path})` : ''}{s.chart ? `, chart ${s.chart}` : ''}</span>
@@ -91,7 +96,7 @@ function OwnerDetail({ owner, teamLabel, unchecked }: { owner: VulnerabilityWork
       {!m && owner.managerUnchecked && <span>{`${UNCHECKED_LINE}.`} {uncheckedReadsText(unchecked)}</span>}
       {!m && owner.managerUnknown && !owner.managerUnchecked && <span>Radar couldn't tell what deploys it: the evidence disagrees or couldn't all be read.</span>}
       {owner.team && <span>Team <span className="font-mono">{owner.team}</span>, from the {owner.teamFrom === 'namespace' ? "namespace's" : "workload's"} <span className="font-mono">{teamLabel}</span> label</span>}
-      {m && <span className="text-theme-text-tertiary">This is the app that deploys it. The image tag may be set by CI, an override or a values file.</span>}
+      {m && <span className="text-theme-text-tertiary">This is the {m.tool === 'sveltos' ? 'profile' : 'app'} that deploys it. The image tag may be set by CI, an override or a values file.</span>}
     </span>
   )
 }
@@ -127,7 +132,7 @@ export function OwnerCell({ workload }: { workload: { kind: string; group?: stri
       <span className="flex min-w-0 flex-col text-xs">
         {m ? (
           <>
-            <span className="truncate text-theme-text-primary">{m.name}</span>
+            <span className="truncate text-theme-text-primary">{m.tool === 'sveltos' ? managerName(m) : m.name}</span>
             <span className="truncate text-theme-text-tertiary">
               {m.tool === 'helm' ? (m.chart ? `Helm · ${m.chart}` : 'Helm release') : repo ? `${TOOL_LABEL[m.tool]} · ${shortRepo(repo)}` : managerLabel(m)}
             </span>
@@ -151,7 +156,7 @@ export function ownerTip(owner: VulnerabilityWorkloadOwner | undefined): string 
   const m = owner.manager
   if (m) {
     const from = (m.sources ?? []).map((s) => `${shortRepo(s.repo)}${s.path ? ` (${s.path})` : ''}`).join(', ')
-    parts.push(`Deployed by ${managerLabel(m)} ${m.namespace}/${m.name}${m.chart ? `, chart ${m.chart}` : ''}${from ? `, from ${from}` : ''}`)
+    parts.push(`Deployed by ${managerLabel(m)} ${managerName(m)}${m.chart ? `, chart ${m.chart}` : ''}${from ? `, from ${from}` : ''}`)
     if (m.shared) parts.push('More than one Argo CD or Flux object manages it')
   } else if (owner.managerUnchecked) {
     parts.push(UNCHECKED_LINE)

@@ -477,11 +477,11 @@ func resolveCloudInstallClusterName(explicit, contextName string) string {
 }
 
 func cloudClusterURL(connectURL, clusterID string) string {
-	return cloud.ClusterURL(connectURL, clusterID)
+	return cloud.ClusterURL(cloud.FrontendOriginFromConnectURL(connectURL), clusterID)
 }
 
 func cloudClustersURL(connectURL string) string {
-	return cloud.ClustersURL(connectURL)
+	return cloud.ClustersURL(cloud.FrontendOriginFromConnectURL(connectURL))
 }
 
 func printConnectFailure(w io.Writer, err error, clustersURL string) {

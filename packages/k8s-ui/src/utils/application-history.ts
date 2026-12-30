@@ -2,6 +2,7 @@ import type { ResourceRef, TimelineEvent } from '../types/core'
 import { getKindLabel } from './api-resources'
 import type { AppHistory, AppHistoryAnchor, AppSourceRef } from './applications'
 import { codeChangesOfEvent, RUNNING_CODE_CHANGED_REASON, type AppCodeChange } from './app-code'
+import { timelineOwnerRef } from './navigation'
 import { isProblematicEvent } from './resource-hierarchy'
 
 export type ApplicationHistoryCategory = 'deployment' | 'change' | 'problem'
@@ -187,11 +188,7 @@ function historyEventItem(event: TimelineEvent): ApplicationHistoryItem | null {
   if (!problem && event.eventType === 'update' && !hasDesiredStateChange(event)) return null
   if (!problem && (event.eventType === 'add' || event.eventType === 'delete') && isEphemeralRun(event)) return null
   const resource = problem && event.owner
-    ? {
-        kind: event.owner.kind,
-        namespace: event.namespace,
-        name: event.owner.name,
-      }
+    ? timelineOwnerRef(event.owner, event.namespace)
     : {
         kind: event.kind,
         namespace: event.namespace,

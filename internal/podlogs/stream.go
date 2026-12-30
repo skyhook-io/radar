@@ -1,6 +1,7 @@
 package podlogs
 
 import (
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -30,6 +31,9 @@ type StreamCursor struct {
 	// seen counts the lines at timestamp last that follow seenIn has read.
 	seen   map[string]int
 	seenIn int
+	// redactor remembers the lines before across follows, and before is that of
+	// the previous Pod, whose last lines may still be queued.
+	redactor, before *Redactor
 }
 
 // CursorFor returns the cursor for a container, starting a new one when the
@@ -38,9 +42,20 @@ func CursorFor(cursors map[string]*StreamCursor, key string, uid types.UID, foll
 	if c := cursors[key]; c != nil && c.uid == uid {
 		return c
 	}
-	c := &StreamCursor{uid: uid, firstFollow: follow}
+	c := &StreamCursor{uid: uid, firstFollow: follow, redactor: &Redactor{}, before: &Redactor{}}
+	if previous := cursors[key]; previous != nil {
+		c.before = previous.redactor
+	}
 	cursors[key] = c
 	return c
+}
+
+// RetireCursor forgets where the follow of a container whose Pod is gone left
+// off. Its last lines may still be queued, and are passed through.
+func RetireCursor(cursors map[string]*StreamCursor, key string) {
+	if c := cursors[key]; c != nil {
+		cursors[key] = &StreamCursor{firstFollow: math.MaxInt, redactor: c.redactor, before: c.redactor}
+	}
 }
 
 // RestartOptions returns the follow request for the next (re)start: the
@@ -92,6 +107,17 @@ func (c *StreamCursor) Admit(entry Entry) bool {
 	}
 	c.delivered[entry.Content] = c.seen[entry.Content]
 	return true
+}
+
+// Redact hides the secrets in an entry that Admit let through. It comes after
+// Admit, as a line can look different when it is read again: what hides it may
+// be the line before.
+func (c *StreamCursor) Redact(entry *Entry) {
+	redactor := c.redactor
+	if !c.FromCurrentPod(*entry) {
+		redactor = c.before
+	}
+	entry.Content = redactor.Line(entry.Content)
 }
 
 type sourceFailure struct {

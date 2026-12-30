@@ -21,6 +21,7 @@ import {
   hasNodeGpuPresence,
   getExtendedCapacityRows,
   hasAcceleratorCapacity,
+  workloadRequestsAccelerator,
   workloadRequestsDcgmGpu,
   nodeHasDcgmGpuSignals,
 } from './extended-resources'
@@ -338,6 +339,21 @@ describe('workloadRequestsDcgmGpu', () => {
     expect(workloadRequestsDcgmGpu({ apiVersion: 'example.com/v1', kind: 'Deployment', spec: gpu })).toBe(false)
     expect(workloadRequestsDcgmGpu({ apiVersion: 'example.com/v1', kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '1' } }) })).toBe(false)
     expect(workloadRequestsDcgmGpu({ apiVersion: 'ray.io/v1', kind: 'RayJob', spec: gpu })).toBe(false)
+  })
+})
+
+describe('workloadRequestsAccelerator', () => {
+  const template = (resources: any) => ({ spec: { containers: [{ name: 'c', resources }] } })
+  it('matches any GPU/accelerator extended resource or DRA resourceClaims on built-in workloads', () => {
+    expect(workloadRequestsAccelerator({ apiVersion: 'apps/v1', kind: 'Deployment', spec: { template: template({ limits: { 'nvidia.com/gpu': '1' } }) } })).toBe(true)
+    expect(workloadRequestsAccelerator({ apiVersion: 'apps/v1', kind: 'Deployment', spec: { template: template({ limits: { 'amd.com/gpu': '1' } }) } })).toBe(true)
+    expect(workloadRequestsAccelerator({ apiVersion: 'apps/v1', kind: 'Deployment', spec: { template: template({ limits: { 'aws.amazon.com/neuroncore': '2' } }) } })).toBe(true)
+    expect(workloadRequestsAccelerator({ apiVersion: 'apps/v1', kind: 'Deployment', spec: { template: { spec: { resourceClaims: [{ name: 'gpu' }], containers: [{ name: 'c' }] } } } })).toBe(true)
+  })
+  it('ignores plain CPU deployments, zero requests, and CRDs', () => {
+    expect(workloadRequestsAccelerator({ apiVersion: 'apps/v1', kind: 'Deployment', spec: { template: template({ requests: { cpu: '1', memory: '1Gi' } }) } })).toBe(false)
+    expect(workloadRequestsAccelerator({ apiVersion: 'v1', kind: 'Pod', ...template({ limits: { 'nvidia.com/gpu': '0' } }) })).toBe(false)
+    expect(workloadRequestsAccelerator({ apiVersion: 'example.com/v1', kind: 'Deployment', spec: { template: template({ limits: { 'nvidia.com/gpu': '1' } }) } })).toBe(false)
   })
 })
 

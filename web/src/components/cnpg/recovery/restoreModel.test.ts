@@ -486,6 +486,7 @@ describe('restoreNextSteps', () => {
     ])
     expect(fresh[2].note).toContain('no backup destination')
     expect(restoreNextSteps({ validationRecorded: true, backup: 'walArchiving' }).map((s) => s.state)).toEqual(['unknown', 'done', 'partial'])
+    expect(restoreNextSteps({ validationRecorded: true, backup: 'walArchiving' })[2].note).not.toContain('does not prove protection')
     expect(restoreNextSteps({ validationRecorded: false, backup: undefined })[2].state).toBe('unknown')
   })
   it('never counts volume snapshots alone, or backups without WAL archiving, as done', () => {

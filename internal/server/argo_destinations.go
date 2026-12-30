@@ -3,11 +3,13 @@ package server
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
@@ -137,7 +139,11 @@ func (s *Server) handleArgoDestinations(w http.ResponseWriter, r *http.Request) 
 		s.writeError(w, http.StatusInternalServerError, "listing argo cluster secrets: "+err.Error())
 		return
 	}
+	blocked := k8s.BlockedSecretNamespaces(auth.UserFromContext(r.Context()), "", "secrets")
 	for _, sec := range secrets {
+		if slices.Contains(blocked, sec.Namespace) {
+			continue
+		}
 		name := string(sec.Data["name"])
 		server := string(sec.Data["server"])
 		// The label is mutable and the exported keys come from Secret data —

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { formatCompactAge, formatCPUString, splitCamelCase, formatMemoryString, formatRelativeAgeTime, parseCPUToNanocores, parseMemoryToBytes, parseQuantity, parseQuantityToNumber } from './format'
+import { formatCompactAge, formatCPUString, formatMemoryBytes, splitCamelCase, formatMemoryString, formatRelativeAgeTime, parseCPUToNanocores, parseMemoryToBytes, parseQuantity, parseQuantityToNumber } from './format'
 
 describe('formatCPUString', () => {
   it('renders exact zero as zero, not a fabricated near-zero', () => {
@@ -251,5 +251,17 @@ describe('splitCamelCase', () => {
     ['ipv4Address', 'ipv4 Address'],
   ])('%s → %s', (input, out) => {
     expect(splitCamelCase(input)).toBe(out)
+  })
+})
+
+describe('formatMemoryBytes', () => {
+  it('moves up a unit when rounding would reach 1024', () => {
+    expect(formatMemoryBytes(1073700000)).toBe('1.00 GiB')
+    expect(formatMemoryBytes(1048500)).toBe('1 MiB')
+  })
+  it('keeps values that round below 1024 in the smaller unit', () => {
+    expect(formatMemoryBytes(1023 * 1024 * 1024)).toBe('1023 MiB')
+    expect(formatMemoryBytes(256 * 1024 * 1024)).toBe('256 MiB')
+    expect(formatMemoryBytes(1536 * 1024 * 1024)).toBe('1.50 GiB')
   })
 })

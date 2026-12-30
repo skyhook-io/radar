@@ -582,7 +582,7 @@ function StatusBadge({ explanation, children }: { explanation?: string; children
   )
 }
 
-function ExplainedLabel({ label, explanation }: { label: string; explanation: string }) {
+export function ExplainedLabel({ label, explanation }: { label: string; explanation: string }) {
   return (
     <Tooltip content={explanation}>
       <span className="cursor-help border-b border-dotted border-theme-text-tertiary" tabIndex={0}>{label}</span>

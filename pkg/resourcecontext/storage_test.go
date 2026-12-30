@@ -183,3 +183,15 @@ func TestBuild_ClaimAndVolumeUseTheFetchedObject(t *testing.T) {
 		t.Fatalf("volume lost its declared class and claim: %+v", rc)
 	}
 }
+
+// A Longhorn PV depends on the Volume behind it, and the Volume is used by its PV.
+func TestStorageChainLinksLonghornVolumeAndPV(t *testing.T) {
+	volume := topology.ResourceRef{Kind: "Volume", Group: "longhorn.io", Namespace: "longhorn-system", Name: "vol-1"}
+	pv := topology.ResourceRef{Kind: "PersistentVolume", Name: "pv-a"}
+	if deps, _ := storageChain("", "PersistentVolume", &topology.Relationships{StorageRefs: []topology.ResourceRef{volume}}); !slices.Equal(deps, []ContextRef{{Kind: "Volume", Group: "longhorn.io", Namespace: "longhorn-system", Name: "vol-1"}}) {
+		t.Errorf("PV dependencies = %+v, want its Longhorn Volume", deps)
+	}
+	if _, dependents := storageChain("longhorn.io", "Volume", &topology.Relationships{Consumers: []topology.ResourceRef{pv}}); !slices.Equal(dependents, []ContextRef{{Kind: "PersistentVolume", Name: "pv-a"}}) {
+		t.Errorf("Volume dependents = %+v, want its PV", dependents)
+	}
+}

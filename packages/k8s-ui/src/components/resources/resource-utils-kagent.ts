@@ -618,7 +618,7 @@ function blankValues(list: unknown) {
  * A copy without what can carry a credential under any name: literal header
  * and environment values, URL user info and queries, values after a
  * credential-named flag in a Harness's command and args, and a ModelConfig's
- * status.secretHash. Mirrors pkg/ai/context redactKagentLiterals;
+ * status.secretHash. Mirrors pkg/redaction RedactKagentLiterals;
  * presentation only, the read policy decides who sees the object.
  */
 export function redactKagentLiterals<T>(resource: T): T {

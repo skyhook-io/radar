@@ -245,6 +245,8 @@ describe('buildCNPGFleet', () => {
     expect(fact.tone).toBe('neutral')
     expect(fact.at).toBe('2026-09-29T10:00:00Z')
     expect(fact.source).toContain('by alice on pg-a-restore')
+    expect(fact.source).not.toContain("A person's note")
+    expect(fact.detail).toBe('Recorded note (not verified by Radar)')
 
     const otherUID = cluster('pg-a-restore', 'db', { metadata: { annotations: { 'radar.skyhook.io/restore-validation': note('uid-previous-incarnation') } }, spec: restoredSpec })
     expect(buildCNPGFleet(resp({ clusters: [src, otherUID] })).rows.find((r) => r.name === 'pg-a')!.protection.restoreValidation.text).toBe('None recorded')
@@ -659,6 +661,10 @@ it('does not attribute predecessor plugin restores or notes to a recreated sourc
   expect(getCNPGRestoreValidation(copied)).toBeNull()
   expect(fact(copied).text).toBe('Archive restored into restored')
   expect(fact(restored).source).toContain('same archive currently configured')
+  expect(fact(restored).source).toMatch(/restored Cluster created \d+[smhd] ago/)
+  expect(fact(restored).source).toContain('No validation linked to this restore')
+  expect(fact(restored).source).not.toContain('2026-10-02T00:00:00Z')
+  expect(fact(restored).detail).toBe('Restored Cluster created 2026-10-02T00:00:00Z · Proves one past recovery, not that current backups restore.')
   expect(fact({ ...restored, status: { readyInstances: 0 } }).text).toBe('Archive recovery declared in restored')
   const currentBackup = { ...oldBackup, status: { ...oldBackup.status, pluginMetadata: { clusterUID: 'current' } } }
   expect(cnpgRecoveryMatchesCluster(pinned, source, [currentBackup])).toBe(true)

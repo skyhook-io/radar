@@ -5,6 +5,12 @@ import {
   type ReactNode,
 } from "react";
 import {
+  coverageIsLowerBound,
+  nodeMetricsAreStale,
+  resourceLabel,
+} from "./format";
+export { activityCursorGapMessage, activityReasonLabel, coverageHasObservations, coverageIsLowerBound, humanizeCapacityPredicate, humanizeCode, resourceLabel } from "./format";
+import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
@@ -154,28 +160,8 @@ export function CapacityIssueEvidence({
 // Coverage semantics ("unavailable ≠ zero", lower-bound, staleness)
 // ============================================================================
 
-export function coverageHasObservations(
-  coverage?: CapacitySourceCoverage,
-): boolean {
-  return coverage?.status === "available" || coverage?.status === "partial";
-}
-
-export function coverageIsLowerBound(
-  coverage?: CapacitySourceCoverage,
-): boolean {
-  return Boolean(
-    coverageHasObservations(coverage) &&
-    ((coverage?.status === "partial" && !nodeMetricsAreStale(coverage)) ||
-      coverage?.scope !== "cluster"),
-  );
-}
-
 export function coverageIsDenied(coverage?: CapacitySourceCoverage): boolean {
   return coverage?.status === "denied";
-}
-
-function nodeMetricsAreStale(coverage?: CapacitySourceCoverage): boolean {
-  return coverage?.reasonCode === "node_metrics_stale";
 }
 
 export function namespaceCoverageDescription(
@@ -256,16 +242,6 @@ export function formatQuantity(resource: string, quantity: string): string {
   if (resource === "memory" || resource === "ephemeral-storage")
     return formatMemoryString(quantity);
   return quantity;
-}
-
-export function resourceLabel(resource: string): string {
-  if (resource === "cpu") return "CPU";
-  if (resource === "memory") return "Memory";
-  if (resource === "ephemeral-storage") return "Ephemeral storage";
-  if (resource === "nvidia.com/gpu") return "GPU";
-  if (resource === "pods") return "Pods";
-  if (resource === "nodes") return "Nodes";
-  return resource;
 }
 
 export function quantityResourceRank(resource: string): number {
@@ -465,17 +441,6 @@ export function actionSeverity(
   if (severity === "warning" || severity === "alert") return "warning";
   if (severity === "info") return "info";
   return "neutral";
-}
-
-export function humanizeCode(code: string): string {
-  const words = code
-    .replaceAll("_", " ")
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2");
-  if (!words) return "Capacity signal";
-  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`
-    .replaceAll("Nodeclass", "NodeClass")
-    .replaceAll("Node Class", "NodeClass")
-    .replaceAll("Node Pool", "NodePool");
 }
 
 export function formatActionReasons(
@@ -1263,14 +1228,17 @@ export function LinkButton({
 export function InlineEmpty({
   title,
   detail,
+  action,
 }: {
   title: string;
-  detail: string;
+  detail: ReactNode;
+  action?: ReactNode;
 }) {
   return (
     <div className="px-4 py-8 text-center">
       <div className="text-sm font-medium text-theme-text-primary">{title}</div>
       <p className="mt-1 text-sm text-theme-text-secondary">{detail}</p>
+      {action && <div className="mt-3">{action}</div>}
     </div>
   );
 }
@@ -1759,5 +1727,24 @@ export function PoolSelector({
         </span>
       )}
     </div>
+  );
+}
+
+export function CapacityFilterChip({
+  label,
+  onRemove,
+}: {
+  label: string;
+  onRemove: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="rounded-md border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-secondary hover:bg-theme-hover"
+      onClick={onRemove}
+      aria-label={`Remove ${label} filter`}
+    >
+      {label} <span aria-hidden="true">×</span>
+    </button>
   );
 }

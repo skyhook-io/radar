@@ -168,6 +168,7 @@ func (s *Server) handleCapacityOverview(w http.ResponseWriter, r *http.Request) 
 		response.ResponseMeta = result.meta
 	}
 	if result.model == nil {
+		response.KueueFlavorCapacity = s.loadCapacityKueueFlavors(r, result)
 		s.writeCapacityResponse(w, result, response)
 		return
 	}

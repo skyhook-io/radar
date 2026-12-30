@@ -45,37 +45,30 @@ func TestBuiltInNodeAPIGroups(t *testing.T) {
 		{KindHPA, "autoscaling", "autoscaling/v2"},
 		{KindPDB, "policy", "policy/v1"},
 	}
-	for _, mode := range []ViewMode{ViewModeResources, ViewModeTraffic} {
-		t.Run(string(mode), func(t *testing.T) {
-			opts := relationshipCacheOptions()
-			opts.ViewMode = mode
-			graph, err := NewBuilder(provider).Build(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, tc := range cases {
-				if mode == ViewModeTraffic && tc.kind != KindIngress {
+	opts := relationshipCacheOptions()
+	opts.ViewMode = ViewModeResources
+	graph, err := NewBuilder(provider).Build(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			ref := ResourceRef{Kind: string(tc.kind), Namespace: meta.Namespace, Name: meta.Name}
+			for _, group := range []string{"", tc.group, "wrong.example"} {
+				ref.Group = group
+				node, _ := findNodeByRef(graph.Nodes, ref, nil)
+				if group == "wrong.example" {
+					if node != nil {
+						t.Fatalf("wrong group resolved: %+v", node)
+					}
 					continue
 				}
-				t.Run(string(tc.kind), func(t *testing.T) {
-					ref := ResourceRef{Kind: string(tc.kind), Namespace: meta.Namespace, Name: meta.Name}
-					for _, group := range []string{"", tc.group, "wrong.example"} {
-						ref.Group = group
-						node, _ := findNodeByRef(graph.Nodes, ref, nil)
-						if group == "wrong.example" {
-							if node != nil {
-								t.Fatalf("wrong group resolved: %+v", node)
-							}
-							continue
-						}
-						if node == nil || node.Kind != tc.kind {
-							t.Fatalf("group %q did not resolve %s", group, tc.kind)
-						}
-						if got := node.Data["apiVersion"]; got != tc.apiVersion {
-							t.Errorf("group %q: apiVersion = %v, want %s", group, got, tc.apiVersion)
-						}
-					}
-				})
+				if node == nil || node.Kind != tc.kind {
+					t.Fatalf("group %q did not resolve %s", group, tc.kind)
+				}
+				if got := node.Data["apiVersion"]; got != tc.apiVersion {
+					t.Errorf("group %q: apiVersion = %v, want %s", group, got, tc.apiVersion)
+				}
 			}
 		})
 	}

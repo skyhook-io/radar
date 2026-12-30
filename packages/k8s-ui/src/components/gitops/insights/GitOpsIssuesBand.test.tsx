@@ -53,6 +53,64 @@ describe('GitOpsIssuesBand headline', () => {
     expect(html).toContain('only a message')
     expect(html.match(/pl-\[22px\]/g)).toBeNull()
   })
+
+  it('humanizes GitOps issue reasons with raw reason on hover while leaving standard Kubernetes reasons intact', () => {
+    const html = renderToString(
+      <GitOpsIssuesBand
+        issues={[
+          { severity: 'critical', scope: 'condition', reason: 'AutoSyncBlockedEmpty', message: 'Auto-sync blocked: no managed resources' },
+          { severity: 'warning', scope: 'condition', reason: 'SharedResourceWarning', message: 'shared' },
+          { severity: 'critical', scope: 'condition', reason: 'HealthCheckFailed', message: 'timeout' },
+          { severity: 'critical', scope: 'resource', reason: 'CrashLoopBackOff', message: 'restarting' },
+        ]}
+      />,
+    )
+    expect(html).toContain('title="AutoSyncBlockedEmpty"')
+    expect(html).toContain('>Auto-sync blocked<')
+    expect(html).not.toContain('>AutoSyncBlockedEmpty<')
+    expect(html).toContain('>no managed resources<')
+    expect(html).not.toContain('>Auto-sync blocked: no managed resources<')
+    expect(html).toContain('title="SharedResourceWarning"')
+    expect(html).toContain('>Shared resource<')
+    expect(html).not.toContain('>SharedResourceWarning<')
+    expect(html).toContain('title="HealthCheckFailed"')
+    expect(html).toContain('>Health check failed<')
+    expect(html).not.toContain('>HealthCheckFailed<')
+    expect(html).toContain('>CrashLoopBackOff<')
+    expect(html).not.toContain('title="CrashLoopBackOff"')
+  })
+
+  it('strips a bare duplicate label prefix from both headline and expanded rows without repeating Auto-sync blocked', () => {
+    const headlineHtml = renderToString(
+      <GitOpsIssuesBand
+        issues={[{ severity: 'critical', scope: 'condition', reason: 'AutoSyncBlockedEmpty', message: 'Auto-sync blocked to prevent deleting managed resources' }]}
+      />,
+    )
+    expect(headlineHtml).toContain('>Auto-sync blocked<')
+    expect(headlineHtml).toContain('>to prevent deleting managed resources<')
+    expect(headlineHtml).not.toContain('>Auto-sync blocked to prevent deleting managed resources<')
+
+    const expandedHtml = renderToString(
+      <GitOpsIssuesBand
+        issues={[
+          { severity: 'critical', scope: 'condition', reason: 'SyncError', message: 'failed to sync' },
+          { severity: 'critical', scope: 'condition', reason: 'AutoSyncBlockedEmpty', message: 'Auto-sync blocked to prevent deleting managed resources' },
+        ]}
+      />,
+    )
+    expect(expandedHtml).toContain('>Auto-sync blocked<')
+    expect(expandedHtml).toContain('>to prevent deleting managed resources<')
+    expect(expandedHtml).not.toContain('>Auto-sync blocked to prevent deleting managed resources<')
+  })
+
+  it('humanizes the operation failure card fallback title when cause and message are empty', () => {
+    const html = renderToString(
+      <GitOpsIssuesBand issues={[{ severity: 'critical', scope: 'operation', reason: 'UpgradeFailed', message: '' }]} />,
+    )
+    expect(html).toContain('title="UpgradeFailed"')
+    expect(html).toContain('>Upgrade failed<')
+    expect(html).not.toContain('>UpgradeFailed<')
+  })
 })
 
 // Argo's namespace-not-found cause ends in its own sync advice.
@@ -66,7 +124,7 @@ const failedSync: GitOpsIssue = {
 }
 const causeAdvice = 'so Argo creates it on sync'
 const emptyRenderHazard = 'The render includes none of the resources this Application manages. A sync with Prune enabled could delete all of them. Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation. Pruning a rendered Namespace deletes its contents, regardless of their Prune options. Check the source path, targetRevision, Helm values, and Kustomize or directory include/exclude settings first.'
-const emptyRenderReference = 'See the empty-render guard below before syncing.'
+const emptyRenderReference = 'See “Auto-sync blocked” below before syncing.'
 
 describe('GitOpsIssuesBand failure card', () => {
   it('shows the failure’s next step after its cause', () => {

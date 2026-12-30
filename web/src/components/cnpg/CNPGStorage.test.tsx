@@ -3,9 +3,10 @@ import { MemoryRouter } from 'react-router-dom'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 import { CNPGStorage } from './CNPGStorage'
-const state = vi.hoisted(() => ({ permission: 'denied', error: null as Error | null, terminating: false, webhookRejects: false, noData: false, instances: [] as any[], usage: { state: 'notRead' } as any }))
+import type { CNPGStorageFinding } from '../../api/cnpg-storage'
+const state = vi.hoisted(() => ({ permission: 'denied', error: null as Error | null, terminating: false, webhookRejects: false, noData: false, instances: [] as any[], findings: [] as CNPGStorageFinding[], usage: { state: 'notRead' } as any }))
 vi.mock('../../api/cnpg', () => ({ useCNPGClusterCapabilities: () => ({ data: state.noData ? undefined : { facts: { terminating: state.terminating }, operator: { webhookRejects: state.webhookRejects, webhookReason: 'no ready webhook endpoint' }, actions: { reload: { permission: state.permission, allowed: false, reason: 'Hibernated', grant: { verb: 'patch', group: 'postgresql.cnpg.io', resource: 'clusters', namespace: 'db' } } } }, error: state.error, isRefetchError: !!state.error && !state.noData, dataUpdatedAt: Date.now() - 120_000 }) }))
-vi.mock('../../api/cnpg-storage', () => ({ useCNPGClusterStorage: () => ({ data: { volumes: { state: 'ok' }, usage: state.usage, wal: { state: 'ok' }, expansion: { targets: [{ role: 'PG_DATA', field: 'spec.storage.size', declared: '1Gi' }] }, instances: state.instances, findings: [] } }) }))
+vi.mock('../../api/cnpg-storage', () => ({ useCNPGClusterStorage: () => ({ data: { volumes: { state: 'ok' }, usage: state.usage, wal: { state: 'ok' }, expansion: { targets: [{ role: 'PG_DATA', field: 'spec.storage.size', declared: '1Gi' }] }, instances: state.instances, findings: state.findings } }) }))
 const render = () => renderToStaticMarkup(<MemoryRouter><CNPGStorage restoreState="none" namespace="db" name="pg" clusterObject={{ status: { currentPrimary: 'pg-1' } }} runtime={{ data: { instances: [{ pod: 'pg-1', role: 'primary' }], permission: { proxy: 'denied', grant: { verb: 'get', resource: 'pods', subresource: 'proxy', namespace: 'db' } } } } as any} /></MemoryRouter>)
 it('names the missing proxy grant and retains the primary identity', () => {
   const html = render()
@@ -137,4 +138,37 @@ it('keeps a configured-destination absence independent of unread instance record
   expect(html).not.toContain('Last archived time not reported')
   expect(html).not.toContain('wait for the archive')
   state.instances = []
+})
+
+it('consolidates multiple disk findings into one banner at worst severity while keeping a single finding clean', () => {
+  state.findings = [{ severity: 'warning', instance: 'pg-1', claim: 'pg-1', role: 'PG_DATA', ratio: 0.85, message: 'The data volume of pg-1 is 85% full' }]
+  const single = render()
+  expect(single).toContain('The data volume of pg-1 is 85% full')
+  expect(single).toContain('Claim pg-1;')
+  expect(single).toContain('bg-amber-')
+  expect(single).not.toContain('bg-red-')
+  expect(single).not.toContain('volumes low on space')
+
+  state.findings = [
+    { severity: 'critical', instance: 'pg-1', claim: 'pg-1', role: 'PG_DATA', ratio: 0.94, message: 'The data volume of pg-1 is 94% full' },
+    { severity: 'warning', instance: 'pg-2', claim: 'pg-2', role: 'PG_DATA', ratio: 0.84, message: 'The data volume of pg-2 is 84% full' },
+    { severity: 'warning', instance: 'pg-3', claim: 'pg-3', role: 'PG_DATA', ratio: 0.81, message: 'The data volume of pg-3 is 81% full' },
+  ]
+  const multiCrit = render()
+  expect(multiCrit).toContain('3 volumes low on space')
+  expect(multiCrit.match(/Measured from /g)).toHaveLength(1)
+  expect(multiCrit).toContain('bg-red-')
+  expect(multiCrit).toContain('Critical: ')
+  expect(multiCrit).toContain('Warning: ')
+  expect(multiCrit).toContain('The data volume of pg-1 is 94% full')
+  expect(multiCrit).toContain('The data volume of pg-2 is 84% full')
+  expect(multiCrit).toContain('The data volume of pg-3 is 81% full')
+
+  state.findings = state.findings.slice(1)
+  const multiWarn = render()
+  expect(multiWarn).toContain('2 volumes low on space')
+  expect(multiWarn).toContain('bg-amber-')
+  expect(multiWarn).not.toContain('bg-red-')
+  expect(multiWarn).not.toContain('Warning: ')
+  state.findings = []
 })

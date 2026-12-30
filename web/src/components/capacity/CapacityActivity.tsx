@@ -17,7 +17,7 @@ import {
   useCapacityActivity,
 } from "../../api/client";
 import type { SelectedResource } from "../../types";
-import { ActivityStateBadge, CapacityFreshness, InlineEmpty, LinkButton, PageControls, PoolSelector, ScopeBadges, ScrollableContent, activityTypeLabel, activityWindowPreset, coverageHasObservations, coverageIsLowerBound, coverageMessage, errorMessage, formatTimestamp, identityKey, identityToSelectedResource, integrationBlock, relativeTime, retentionLabel, useCapacityCursorRecovery, useCapacityPagination } from "./shared";
+import { ActivityStateBadge, CapacityFilterChip, CapacityFreshness, InlineEmpty, LinkButton, PageControls, PoolSelector, ScopeBadges, ScrollableContent, activityCursorGapMessage, activityReasonLabel, activityTypeLabel, activityWindowPreset, coverageHasObservations, coverageIsLowerBound, coverageMessage, errorMessage, formatTimestamp, identityKey, identityToSelectedResource, integrationBlock, relativeTime, retentionLabel, useCapacityCursorRecovery, useCapacityPagination } from "./shared";
 import { Notice } from "../workspace/layout";
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
 
@@ -308,9 +308,10 @@ export function CapacityActivity({
       )}
       {response.cursorStatus !== "valid" && (
         <Notice>
-          The retained activity boundary changed (
-          {response.cursorGap?.reason ?? response.cursorStatus}). The previous
-          cursor can no longer produce a continuous history.{" "}
+          {activityCursorGapMessage(
+            response.cursorStatus,
+            response.cursorGap?.reason,
+          )}{" "}
           <LinkButton className="inline" onClick={pagination.reset}>
             Return to newest activity
           </LinkButton>
@@ -365,13 +366,13 @@ export function CapacityActivity({
               Resource filters
             </span>
             {claimFilter && (
-              <ActivityFilterChip
+              <CapacityFilterChip
                 label={`NodeClaim: ${claimFilter}`}
                 onRemove={() => removeFilter("claim")}
               />
             )}
             {nodeFilter && (
-              <ActivityFilterChip
+              <CapacityFilterChip
                 label={`Node: ${nodeFilter}`}
                 onRemove={() => removeFilter("node")}
               />
@@ -496,6 +497,9 @@ function episodeMatchesSearch(
     activityTypeLabel(episode.type),
     episode.state,
     episode.primaryReasonCode,
+    episode.primaryReasonCode
+      ? activityReasonLabel(episode.primaryReasonCode)
+      : undefined,
     ...[episode.pool, episode.claim, episode.node]
       .filter((identity): identity is CapacityResourceIdentity =>
         Boolean(identity),
@@ -508,25 +512,6 @@ function episodeMatchesSearch(
     ]),
   ];
   return haystacks.some((value) => value?.toLowerCase().includes(term));
-}
-
-function ActivityFilterChip({
-  label,
-  onRemove,
-}: {
-  label: string;
-  onRemove: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className="rounded-md border border-theme-border bg-theme-base px-2 py-1 text-xs text-theme-text-secondary hover:bg-theme-hover"
-      onClick={onRemove}
-      aria-label={`Remove ${label} filter`}
-    >
-      {label} <span aria-hidden="true">×</span>
-    </button>
-  );
 }
 
 function ActivityEpisodeCard({
@@ -618,9 +603,11 @@ function ActivityEpisodeCard({
               </span>
             ))}
             {episode.primaryReasonCode && (
-              <span className="font-mono text-[11px] text-theme-text-tertiary">
-                reason: {episode.primaryReasonCode}
-              </span>
+              <WithTooltip tip={`Reason code: ${episode.primaryReasonCode}`}>
+                <span className="cursor-help text-[11px] text-theme-text-tertiary">
+                  Reason: {activityReasonLabel(episode.primaryReasonCode)}
+                </span>
+              </WithTooltip>
             )}
           </div>
         </div>

@@ -451,6 +451,7 @@ function hopTone(hop: Hop | undefined): SevTone {
   // state the old probe fallthrough was masking. publishNotReadyAddresses
   // deliberately serves not-ready Pods, so it is not unhealthy there.
   if (ready === 0 && (selected ?? 0) > 0 && !hop.meta?.publishNotReadyAddresses) return 'unhealthy'
+  if (hop.meta?.endpointSource === 'unknown') return 'unknown'
   // FINDINGS ONLY past this point - never probe outcomes. The dot is the
   // resource's own health and must not change when the selected vantage does;
   // what a request experienced lives on edges and rows, which are

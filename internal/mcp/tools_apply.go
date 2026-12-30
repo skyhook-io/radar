@@ -15,6 +15,9 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 type applyResourceInput struct {
@@ -29,6 +32,7 @@ type applyResourceInput struct {
 type applyMutationTarget struct {
 	Kind      string
 	Group     string
+	Version   string
 	Namespace string
 	Name      string
 }
@@ -37,6 +41,9 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 	yamlContent := strings.TrimSpace(input.YAML)
 	if yamlContent == "" {
 		return nil, nil, fmt.Errorf("yaml is required")
+	}
+	if err := refuseHiddenValues("yaml", yamlContent); err != nil {
+		return nil, nil, err
 	}
 
 	mode := input.Mode
@@ -62,14 +69,20 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 	var results []map[string]any
 	var partialFailure bool
 	for i, doc := range docs {
-		target, targetErr := applyDocMutationTarget(doc, input.Namespace)
+		desired := applyDocDesiredObject(doc)
+		target, targetErr := applyDocMutationTarget(desired, input.Namespace)
+		docCtx := ctx
+		secretDoc := aicontext.IsCoreSecret(desired)
+		if secretDoc {
+			docCtx = k8s.WithSecretWrite(ctx)
+		}
 		var before *unstructured.Unstructured
 		var beforeErr string
 		var targetGVR schema.GroupVersionResource
 		if verify && targetErr == nil {
-			targetGVR, before, beforeErr = preReadApplyMutationTarget(ctx, dynClient, target)
+			targetGVR, before, beforeErr = preReadApplyMutationTarget(docCtx, dynClient, target)
 		}
-		result, err := k8s.ApplyResourceWithClient(ctx, k8s.ApplyResourceOptions{
+		result, err := k8s.ApplyResourceWithClient(docCtx, k8s.ApplyResourceOptions{
 			YAML:              doc,
 			Mode:              mode,
 			DryRun:            input.DryRun,
@@ -77,6 +90,17 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 			Force:             input.Force,
 		}, dynClient)
 		if err != nil {
+			switch {
+			case secretDoc:
+				// Apply reads the live object even with verification off.
+				// Use that snapshot for ownership and field diagnostics.
+				if result != nil {
+					before = result.Previous
+				}
+				err = secretWriteError(docCtx, err, mode, target.Namespace, before, desired, input.DryRun)
+			case desired == nil:
+				err = safeManifestError(err)
+			}
 			if len(docs) > 1 {
 				results = append(results, applyFailureEntry(i+1, err))
 				partialFailure = true
@@ -98,16 +122,16 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		}
 		if input.DryRun {
 			entry["dry_run"] = true
+			entry["status"] = "previewed"
 		}
-		if len(result.Warnings) > 0 {
-			entry["warnings"] = result.Warnings
+		if warnings := mcpApplyWarnings(result, input.DryRun); len(warnings) > 0 {
+			entry["warnings"] = warnings
 		}
 		if verify {
 			if targetErr != nil {
 				entry["verification"] = map[string]any{"error": targetErr.Error()}
 			} else {
-				desired := applyDocDesiredObject(doc)
-				entry["verification"] = buildMutationVerification(ctx, dynClient, mutationVerificationOptions{
+				entry["verification"] = buildMutationVerification(docCtx, dynClient, mutationVerificationOptions{
 					Kind:        target.Kind,
 					Group:       target.Group,
 					Namespace:   target.Namespace,
@@ -124,14 +148,6 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		results = append(results, entry)
 	}
 
-	if partialFailure {
-		return toJSONResult(map[string]any{
-			"status":    "partial_failure",
-			"message":   "One or more documents failed; successful documents may already be applied",
-			"resources": results,
-		})
-	}
-
 	if len(results) == 1 {
 		results[0]["status"] = "ok"
 		action := "applied"
@@ -139,7 +155,7 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 			action = "created"
 		}
 		if input.DryRun {
-			action += " (dry run)"
+			action = "previewed"
 		}
 		namespace, _ := results[0]["namespace"].(string)
 		name, _ := results[0]["name"].(string)
@@ -147,11 +163,23 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		return toJSONResult(results[0])
 	}
 
-	return toJSONResult(map[string]any{
+	batch := map[string]any{
 		"status":    "ok",
 		"message":   fmt.Sprintf("Successfully processed %d resources", len(results)),
 		"resources": results,
-	})
+	}
+	if partialFailure {
+		batch["status"] = "partial_failure"
+		batch["message"] = "One or more documents failed. Successful documents may already be applied."
+	}
+	if input.DryRun {
+		batch["dry_run"] = true
+		batch["message"] = fmt.Sprintf("Previewed %d resources. No changes were saved.", len(results))
+		if partialFailure {
+			batch["message"] = "The dry run failed for one or more documents. No changes were saved."
+		}
+	}
+	return toJSONResult(batch)
 }
 
 func applyDocumentStatus(created bool) string {
@@ -172,6 +200,30 @@ func applyFailureEntry(document int, err error) map[string]any {
 		entry["conflict"] = conflict
 	}
 	return entry
+}
+
+func mcpApplyWarnings(result *k8s.ApplyResourceResult, dryRun bool) []string {
+	if result == nil || len(result.Warnings) == 0 {
+		return nil
+	}
+	warnings := append([]string(nil), result.Warnings...)
+	if !dryRun && (hasRestartableConsumer(result.ConsumerRefs) || result.ConsumersPartial) {
+		warnings = append(warnings, "For referencing Deployments, StatefulSets, or DaemonSets that need a restart, use manage_workload (action=restart).")
+	}
+	return warnings
+}
+
+func hasRestartableConsumer(refs []string) bool {
+	for _, ref := range refs {
+		kind, _, ok := strings.Cut(ref, "/")
+		if !ok {
+			continue
+		}
+		if normalized := normalizeWorkloadKind(kind); normalized != "" && k8score.SupportsWorkloadRestart(normalized) {
+			return true
+		}
+	}
+	return false
 }
 
 func formatApplyResourceError(err error) error {
@@ -249,7 +301,7 @@ func applyDocDesiredObject(doc string) *unstructured.Unstructured {
 }
 
 func preReadApplyMutationTarget(ctx context.Context, dynClient dynamic.Interface, target applyMutationTarget) (schema.GroupVersionResource, *unstructured.Unstructured, string) {
-	gvr, namespaced, err := resolveMutationGVR(ctx, target.Kind, target.Group)
+	gvr, namespaced, err := resolveMutationGVRWithVersion(ctx, target.Kind, target.Group, target.Version)
 	if err != nil {
 		return schema.GroupVersionResource{}, nil, err.Error()
 	}
@@ -275,10 +327,9 @@ func preReadApplyMutationTarget(ctx context.Context, dynClient dynamic.Interface
 	return gvr, got, ""
 }
 
-func applyDocMutationTarget(doc, namespaceOverride string) (applyMutationTarget, error) {
-	var obj unstructured.Unstructured
-	if err := yaml.Unmarshal([]byte(doc), &obj.Object); err != nil {
-		return applyMutationTarget{}, fmt.Errorf("failed to parse applied resource for verification: %w", err)
+func applyDocMutationTarget(obj *unstructured.Unstructured, namespaceOverride string) (applyMutationTarget, error) {
+	if obj == nil {
+		return applyMutationTarget{}, errors.New("invalid YAML")
 	}
 	kind := obj.GetKind()
 	if kind == "" {
@@ -292,10 +343,18 @@ func applyDocMutationTarget(doc, namespaceOverride string) (applyMutationTarget,
 	if namespaceOverride != "" {
 		namespace = namespaceOverride
 	}
-	gvk := schema.FromAPIVersionAndKind(obj.GetAPIVersion(), kind)
+	var group, version string
+	if apiVersion := obj.GetAPIVersion(); apiVersion != "" {
+		var err error
+		group, version, err = resourceid.ParseAPIVersion(apiVersion)
+		if err != nil {
+			return applyMutationTarget{}, err
+		}
+	}
 	return applyMutationTarget{
 		Kind:      kind,
-		Group:     gvk.Group,
+		Group:     group,
+		Version:   version,
 		Namespace: namespace,
 		Name:      name,
 	}, nil

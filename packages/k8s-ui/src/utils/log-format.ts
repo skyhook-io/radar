@@ -349,9 +349,10 @@ export function parseLogLine(line: string): { timestamp: string; content: string
 /**
  * Parse a log range string (e.g. "500" or "since:300") into tailLines/sinceSeconds params.
  */
-export function parseLogRange(logRange: string): { tailLines?: number; sinceSeconds?: number } {
+export function parseLogRange(logRange: string, timeRangeMaxLines?: number): { tailLines?: number; sinceSeconds?: number } {
   if (logRange.startsWith('since:')) {
-    return { sinceSeconds: Number(logRange.slice(6)) }
+    const sinceSeconds = Number(logRange.slice(6))
+    return timeRangeMaxLines !== undefined ? { sinceSeconds, tailLines: timeRangeMaxLines } : { sinceSeconds }
   }
   return { tailLines: Number(logRange) }
 }
@@ -453,9 +454,50 @@ export function unescapeJsonStrings(text: string): string {
   return result + text.slice(copied)
 }
 
-// logfmt detection and parsing
+// logfmt detection and parsing — shared with log-level.ts so severity detection
+// and structured logfmt rendering tokenize the exact same pairs.
 
-const LOGFMT_PAIR_RE = /(?:^|\s)([a-zA-Z_][\w.]*)=((?:"(?:[^"\\]|\\.)*")|(?:[^\s]*))/g
+export const LOGFMT_PAIR_RE = /(?:^|\s)([a-zA-Z_][\w.-]*)=((?:"(?:[^"\\]|\\.)*")|(?:'(?:[^'\\]|\\.)*')|(?:[^\s]*))/g
+
+export const LEVEL_FIELD_KEYS = ['level', 'level_name', 'lvl', 'severity', 'levelname', 'severityText', 'log.level'] as const
+export const LOGFMT_LEVEL_KEYS = new Set<string>(LEVEL_FIELD_KEYS)
+
+/**
+ * Replace characters inside balanced double-quoted strings and `='...'`
+ * single-quoted logfmt values with spaces of the same length in a single O(n)
+ * pass so token and header scans ignore text inside quoted values without
+ * shifting offsets or disturbing prose apostrophes.
+ */
+export function maskQuotedSpans(s: string): string {
+  if (!s.includes('"') && !s.includes('\'')) return s
+  const parts: string[] = []
+  let copied = 0
+  for (let i = 0; i < s.length; i++) {
+    const quote = s[i]
+    if (quote !== '"' && !(quote === '\'' && i > 0 && s[i - 1] === '=')) continue
+    let j = i + 1
+    while (j < s.length) {
+      if (s[j] === '\\' && j + 1 < s.length) {
+        j += 2
+        continue
+      }
+      if (s[j] === quote) break
+      j++
+    }
+    if (j >= s.length) {
+      // Unterminated quote: stop scanning immediately to stay O(n).
+      break
+    }
+    if (j > i + 1) {
+      parts.push(s.slice(copied, i + 1), ' '.repeat(j - i - 1))
+      copied = j
+    }
+    i = j
+  }
+  if (copied === 0) return s
+  parts.push(s.slice(copied))
+  return parts.join('')
+}
 
 /**
  * Detect if a log line is in logfmt format (key=value pairs).
@@ -474,20 +516,33 @@ export function isLogfmt(content: string): boolean {
 
 /**
  * Parse a logfmt line into a key-value record.
- * Handles quoted values with escape sequences.
+ * Handles quoted values with escape sequences, skips pairs inside standalone
+ * quoted spans, and keeps the first occurrence of duplicate level keys (matching
+ * Go slog text output where the logger's own level comes first).
  */
 export function parseLogfmt(content: string): Record<string, string> | null {
+  const masked = maskQuotedSpans(content)
   const result: Record<string, string> = {}
   let count = 0
   let match: RegExpExecArray | null
   const re = new RegExp(LOGFMT_PAIR_RE.source, 'g')
   while ((match = re.exec(content)) !== null) {
     const key = match[1]
+    const keyOffset = match[0].startsWith(key) ? match.index : match.index + 1
+    if (masked[keyOffset] !== content[keyOffset]) continue
     let val = match[2]
-    if (val.startsWith('"') && val.endsWith('"')) {
+    if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
       val = val.slice(1, -1).replace(/\\"/g, '"').replace(/\\n/g, '\n').replace(/\\t/g, '\t')
+    } else if (val.length >= 2 && val.startsWith('\'') && val.endsWith('\'')) {
+      val = val.slice(1, -1).replace(/\\'/g, '\'').replace(/\\n/g, '\n').replace(/\\t/g, '\t')
+    } else if (LOGFMT_LEVEL_KEYS.has(key)) {
+      let end = val.length
+      while (end > 0 && (val[end - 1] === ',' || val[end - 1] === ';')) end--
+      if (end < val.length) val = val.slice(0, end)
     }
-    result[key] = val
+    if (!LOGFMT_LEVEL_KEYS.has(key) || !Object.prototype.hasOwnProperty.call(result, key)) {
+      result[key] = val
+    }
     count++
   }
   return count >= 2 ? result : null

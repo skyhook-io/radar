@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+
 	authv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -58,7 +60,10 @@ func installReviewServer(t *testing.T, user, ceiling map[string]bool) func() [][
 				return
 			}
 			a := review.Spec.ResourceAttributes
-			if review.Spec.User == "frank" {
+			switch review.Spec.User {
+			case "frank", "deny-with-error", "allow-with-error":
+				review.Status.Denied = review.Spec.User == "deny-with-error"
+				review.Status.Allowed = review.Spec.User == "allow-with-error"
 				review.Status.EvaluationError = "webhook unavailable"
 				_ = json.NewEncoder(w).Encode(review)
 				return
@@ -96,9 +101,45 @@ var adminEverywhere = map[string]bool{
 	"update pods/ephemeralcontainers *": true, "patch nodes *": true,
 }
 
+func TestUserCapabilitiesEvaluationError(t *testing.T) {
+	for _, mode := range []string{"legacy", "constrained"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "constrained" {
+				setConstrained(t)
+			}
+			installReviewServer(t, nil, map[string]bool{"create pods/exec ": true, "create pods/exec shop": true})
+			for _, tc := range []struct {
+				user                string
+				allowed, incomplete bool
+				reason              AccessReason
+			}{
+				{"frank", false, true, ReasonCheckFailed},
+				{"deny-with-error", false, false, ReasonUserDenied},
+				{"allow-with-error", true, false, ""},
+			} {
+				user := &pkgauth.User{Username: tc.user}
+				caps, err := CheckCapabilitiesForUser(t.Context(), user)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ns, err := CheckNamespaceCapabilitiesForUser(t.Context(), user, "shop")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if caps.Exec != tc.allowed || caps.ChecksIncomplete != tc.incomplete || ns.Exec != tc.allowed || ns.Errors.Exec != tc.incomplete {
+					t.Errorf("%s: exec=%v incomplete=%v, namespace exec=%v failed=%v", tc.user, caps.Exec, caps.ChecksIncomplete, ns.Exec, ns.Errors.Exec)
+				}
+				if mode == "constrained" && (caps.Reasons["exec"] != tc.reason || ns.Reasons["exec"] != tc.reason) {
+					t.Errorf("%s: exec reasons = %q, %q, want %q", tc.user, caps.Reasons["exec"], ns.Reasons["exec"], tc.reason)
+				}
+			}
+		})
+	}
+}
+
 func TestUserCapabilitiesLegacyIgnoreCeiling(t *testing.T) {
 	groups := installReviewServer(t, adminEverywhere, map[string]bool{})
-	caps, err := CheckCapabilitiesForUser(t.Context(), "alice", []string{"devs"})
+	caps, err := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice", Groups: []string{"devs"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +157,7 @@ func TestUserCapabilitiesNodeDebugFollowsItsGrant(t *testing.T) {
 	setConstrained(t)
 	admin := map[string]bool{"create pods *": true, "create pods/exec *": true}
 	installReviewServer(t, admin, map[string]bool{"create pods default": true, "create pods/exec default": true})
-	caps, err := CheckCapabilitiesForUser(t.Context(), "alice", []string{"devs"})
+	caps, err := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice", Groups: []string{"devs"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +169,7 @@ func TestUserCapabilitiesNodeDebugFollowsItsGrant(t *testing.T) {
 	}
 
 	installReviewServer(t, admin, map[string]bool{"create pods/exec default": true})
-	caps, err = CheckCapabilitiesForUser(t.Context(), "carol", []string{"devs"})
+	caps, err = CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "carol", Groups: []string{"devs"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +190,7 @@ func TestUserCapabilitiesConstrainedAndTheCeiling(t *testing.T) {
 		"create pods/exec payments": true,
 	})
 
-	caps, err := CheckCapabilitiesForUser(t.Context(), "alice", []string{"devs"})
+	caps, err := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice", Groups: []string{"devs"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +214,7 @@ func TestUserCapabilitiesConstrainedAndTheCeiling(t *testing.T) {
 		}
 	}
 
-	shop, err := CheckNamespaceCapabilitiesForUser(t.Context(), "alice", []string{"devs"}, "shop")
+	shop, err := CheckNamespaceCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice", Groups: []string{"devs"}}, "shop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +226,7 @@ func TestUserCapabilitiesConstrainedAndTheCeiling(t *testing.T) {
 		t.Fatalf("shop reasons = %v", shop.Reasons)
 	}
 
-	other, err := CheckNamespaceCapabilitiesForUser(t.Context(), "alice", []string{"devs"}, "other")
+	other, err := CheckNamespaceCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice", Groups: []string{"devs"}}, "other")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +235,7 @@ func TestUserCapabilitiesConstrainedAndTheCeiling(t *testing.T) {
 	}
 
 	// The ceiling allows exec in payments, but bob can't.
-	bob, err := CheckNamespaceCapabilitiesForUser(t.Context(), "bob", nil, "payments")
+	bob, err := CheckNamespaceCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "bob", Groups: nil}, "payments")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +245,7 @@ func TestUserCapabilitiesConstrainedAndTheCeiling(t *testing.T) {
 
 	// Neither the ceiling nor bob allows Deployment patches in other: bob's
 	// own denial leads, and no grant is named.
-	bob, err = CheckNamespaceCapabilitiesForUser(t.Context(), "bob", nil, "other")
+	bob, err = CheckNamespaceCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "bob", Groups: nil}, "other")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +255,7 @@ func TestUserCapabilitiesConstrainedAndTheCeiling(t *testing.T) {
 
 	// erin's own check fails. Where the ceiling refuses, its refusal stands;
 	// where it allows, the answer is unknown, never allowed.
-	erin, err := CheckNamespaceCapabilitiesForUser(t.Context(), "erin", nil, "other")
+	erin, err := CheckNamespaceCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "erin", Groups: nil}, "other")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,14 +264,14 @@ func TestUserCapabilitiesConstrainedAndTheCeiling(t *testing.T) {
 	}
 	// frank's own check answers with no decision and an evaluation error.
 	// That is not a denial, so the ceiling's refusal and its grant stand.
-	frank, err := CheckNamespaceCapabilitiesForUser(t.Context(), "frank", nil, "other")
+	frank, err := CheckNamespaceCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "frank", Groups: nil}, "other")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if frank.WorkloadWrites.Deployments || frank.Reasons["workloadWrites.deployments"] != ReasonRadarCeiling || frank.Needs["workloadWrites.deployments"].String() != "operate in other" {
 		t.Fatalf("frank in other = %v reason %q needs %v", frank.WorkloadWrites.Deployments, frank.Reasons["workloadWrites.deployments"], frank.Needs)
 	}
-	erin, err = CheckNamespaceCapabilitiesForUser(t.Context(), "erin", nil, "shop")
+	erin, err = CheckNamespaceCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "erin", Groups: nil}, "shop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,14 +283,14 @@ func TestUserCapabilitiesConstrainedAndTheCeiling(t *testing.T) {
 func TestUserCapabilitiesRefuseUnsupportedIdentities(t *testing.T) {
 	setConstrained(t)
 	installReviewServer(t, adminEverywhere, map[string]bool{"patch deployments shop": true})
-	caps, err := CheckCapabilitiesForUser(t.Context(), "alice", []string{"system:masters"})
+	caps, err := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice", Groups: []string{"system:masters"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if caps.WorkloadWrites.Deployments || caps.Logs || caps.Reasons["logs"] != ReasonIdentityUnsupported {
 		t.Fatalf("masters caps = %+v reasons %v", caps.WorkloadWrites, caps.Reasons)
 	}
-	ns, err := CheckNamespaceCapabilitiesForUser(t.Context(), "system:serviceaccount:shop:default", nil, "shop")
+	ns, err := CheckNamespaceCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "system:serviceaccount:shop:default", Groups: nil}, "shop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,14 +330,14 @@ func TestDisableHelmWriteReasonWinsOverTheCeiling(t *testing.T) {
 	t.Cleanup(func() { ForceDisableHelmWrite = prev })
 	installReviewServer(t, adminEverywhere, map[string]bool{})
 
-	caps, err := CheckCapabilitiesForUser(t.Context(), "alice", []string{"devs"})
+	caps, err := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice", Groups: []string{"devs"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, named := caps.Needs["helmWrite"]; caps.HelmWrite || caps.Reasons["helmWrite"] != ReasonRadarDisabled || named {
 		t.Fatalf("cluster-wide helmWrite = %v, reason %q, needs %v", caps.HelmWrite, caps.Reasons["helmWrite"], caps.Needs)
 	}
-	shop, err := CheckNamespaceCapabilitiesForUser(t.Context(), "alice", []string{"devs"}, "shop")
+	shop, err := CheckNamespaceCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice", Groups: []string{"devs"}}, "shop")
 	if err != nil {
 		t.Fatal(err)
 	}

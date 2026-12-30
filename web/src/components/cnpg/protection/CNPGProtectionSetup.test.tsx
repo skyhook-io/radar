@@ -77,6 +77,8 @@ it('presents the whole task without treating a declaration or an unread fact as 
   expect(html).toContain('You need create backups in namespace db')
   expect(html).toContain('Not reported')
   expect(html).not.toContain('Protection complete')
+  expect(html).not.toContain('does not prove protection')
+  expect(html).not.toContain('do not prove')
 })
 
 it('makes a suspended matching schedule reachable rather than presenting active protection', () => {
@@ -118,4 +120,11 @@ it('puts failed uploads ahead of the setup milestones and links to the existing 
  expect(html.indexOf('Repair WAL archiving first')).toBeLessThan(html.indexOf('1. Archive storage'))
  expect(html).toContain('Open archiving repair')
  expect(html).toContain('Uploads failing')
+})
+
+it('shows snapshot verification copy instead of WAL upload guidance on snapshot-only clusters', () => {
+  state.cluster.spec.backup = { volumeSnapshot: { className: 'csi-snapclass' } }
+  const html = text()
+  expect(html).toContain('Verify a completed snapshot backup; earlier backups may have used a different target. Point-in-time recovery requires WAL archiving.')
+  expect(html).not.toContain('Confirm WAL uploads are succeeding')
 })
