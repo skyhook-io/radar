@@ -17,6 +17,7 @@ import (
 
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
 // Reasons Radar's MCP layer assigns on top of the engine's own, so a partial
@@ -69,7 +70,9 @@ type rightsizingRowDTO struct {
 	// No omitempty: a withheld recommendation must arrive as an explicit null
 	// beside its recommendationReason. Omitting the field turns "Radar declined
 	// to recommend, and here is why" into a key the reader never sees.
-	RecommendedRequest   *string `json:"recommendedRequest"`
+	RecommendedRequest *string `json:"recommendedRequest"`
+	// A VPA's own recommendation, when exactly one targets the workload.
+	VPATarget            string  `json:"vpaTarget,omitempty"`
 	Observed             string  `json:"observed,omitempty"`
 	ObservedStatistic    string  `json:"observedStatistic,omitempty"`
 	Peak                 string  `json:"p99Usage,omitempty"`
@@ -123,7 +126,10 @@ type rightsizingWorkloadDTO struct {
 	ManagedBy      *prometheuspkg.WorkloadManager   `json:"managedBy,omitempty"`
 	Classification prometheuspkg.RightsizingClass   `json:"classification,omitempty"`
 	Impact         *prometheuspkg.RightsizingImpact `json:"-"`
-	Rows           []rightsizingRowDTO              `json:"rows"`
+	VPAs           []rightsizingVPA                 `json:"vpas,omitempty"`
+	// VPAGap says why VPAs weren't read here: no vpas then isn't "none".
+	VPAGap *resourceapi.Gap    `json:"vpaGap,omitempty"`
+	Rows   []rightsizingRowDTO `json:"rows"`
 	// rankKey breaks impact ties on identity so repeated scans return the same
 	// order; an agent comparing two runs would otherwise read reshuffling as
 	// change. Built once, not per comparison.
@@ -314,7 +320,9 @@ func rightsizingWorkloadScope(ctx context.Context, input getRightsizingInput) (*
 		}
 	}
 
-	return toJSONResult(workloadScopeResponse(ctx, resp, input))
+	out := workloadScopeResponse(ctx, resp, input)
+	attachRightsizingVPAs(ctx, &out)
+	return toJSONResult(out)
 }
 
 func workloadScopeResponse(ctx context.Context, resp prometheuspkg.RightsizingResponse, input getRightsizingInput) rightsizingResponse {
@@ -595,6 +603,7 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 		batchQueryFailed:           scan.ScanStatus != "cancelled" && hasBatchQueryFailure(scan.Warnings),
 	})
 	setRightsizingScanGuidance(&out, input)
+	attachRightsizingVPAs(ctx, &out)
 	return toJSONResult(out)
 }
 
@@ -1197,7 +1206,7 @@ func rightsizingGuidance(in rightsizingGuidanceInput) []string {
 		parts = append(parts, "classificationCounts counts all evaluated workloads before classification filtering, row omissions and limit, including those with missing evidence; it excludes workloads not evaluated. Use classification=increase or classification=review to inspect those classes if absent from the returned list. totalWorkloads counts workloads matching the selection before limit. evaluatedAt is evaluation time, not source freshness.")
 	}
 	if !in.includeAll && in.scope != "workload" {
-		parts = append(parts, "Correctly-sized and unevidenced containers are omitted — see the omitted counts; pass include_all=true to see those rows. Rows carrying OOM history, a limit conflict, throttling of 10% or more, or an autoscaler are always returned regardless of fit, as is every row of a scaledToZero workload and any unevidenced row of a container that is returned.")
+		parts = append(parts, "Correctly-sized and unevidenced containers are omitted — see the omitted counts; pass include_all=true to see those rows. Rows carrying OOM history, a limit conflict, throttling of 10% or more, or an HPA are always returned regardless of fit, as is every row of a scaledToZero workload and any unevidenced row of a container that is returned.")
 	}
 	return parts
 }
