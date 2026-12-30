@@ -836,7 +836,8 @@ type ManagerClaim struct {
 	// doesn't say.
 	Manager ResourceRef `json:"manager"`
 	// Source is the metadata: "flux-helm-labels", "flux-kustomize-labels",
-	// "argo-tracking-id", "argo-instance-label", "helm-release" or "sveltos-profile". Source,
+	// "flux-resourceset-labels", "argo-tracking-id", "argo-instance-label",
+	// "helm-release" or "sveltos-profile". Source,
 	// Check and the answer's State and ChainEnd may gain values: a reader
 	// shows an unfamiliar one generically and never treats it as confirming.
 	Source string `json:"source"`

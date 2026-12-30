@@ -7,25 +7,25 @@ import "github.com/skyhook-io/radar/pkg/resourceid"
 // nothing. A native Helm release keeps its manifest in a release Secret, which
 // Radar holds only as a digest; only the claims on its objects name it. Other
 // kinds whose status records what they cover, such as the Flux Operator's
-// ResourceSet and FluxInstance, or an Argo CD ApplicationSet's Applications,
-// aren't read. Controllers decide membership by more than these lists (Argo
-// CD by its tracking label or annotation, Flux's pruning by its labels), so a
+// FluxInstance, or an Argo CD ApplicationSet's Applications, aren't read.
+// Controllers decide membership by more than these lists (Argo CD by its tracking label or annotation, Flux's pruning by its labels), so a
 // recorded member is evidence for manager resolution to weigh, not a verdict.
 var (
 	ArgoApplication   = resourceid.GroupKind{Group: "argoproj.io", Kind: "Application"}
 	FluxKustomization = resourceid.GroupKind{Group: "kustomize.toolkit.fluxcd.io", Kind: "Kustomization"}
 	FluxHelmRelease   = resourceid.GroupKind{Group: "helm.toolkit.fluxcd.io", Kind: "HelmRelease"}
+	FluxResourceSet   = resourceid.GroupKind{Group: "fluxcd.controlplane.io", Kind: "ResourceSet"}
 )
 
 // RecordingManagerKinds returns the manager kinds whose status lists their
 // members.
 func RecordingManagerKinds() []resourceid.GroupKind {
-	return []resourceid.GroupKind{ArgoApplication, FluxHelmRelease, FluxKustomization}
+	return []resourceid.GroupKind{ArgoApplication, FluxResourceSet, FluxHelmRelease, FluxKustomization}
 }
 
 // IsRecordingManager reports whether gk's status lists its members.
 func IsRecordingManager(gk resourceid.GroupKind) bool {
-	return gk == ArgoApplication || gk == FluxHelmRelease || gk == FluxKustomization
+	return gk == ArgoApplication || gk == FluxHelmRelease || gk == FluxKustomization || gk == FluxResourceSet
 }
 
 // MembershipState is what a manager's status says about its members.

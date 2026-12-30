@@ -37,6 +37,21 @@ it('links a local ClusterProfile and explains a management-cluster claim without
   await act(async () => root.unmount())
 })
 
+it('opens a ResourceSet as a resource, and nothing Radar did not find', async () => {
+  const lead = { group: 'fluxcd.controlplane.io', kind: 'ResourceSet', namespace: 'flux-system', name: 'tenants' }
+  const claim = { manager: lead, source: 'flux-resourceset-labels' as const }
+  const onNavigate = vi.fn()
+  const element = document.createElement('div')
+  const root = createRoot(element)
+  await act(async () => root.render(<ManagedByChip manager={{ state: 'agree', lead, direct: { object, recorders: [lead], claims: [{ ...claim, check: 'recorded' }] } }} onNavigate={onNavigate} />))
+  expect(element.textContent).toContain('Managed byflux-system/tenants')
+  await act(async () => element.querySelector('button')!.click())
+  expect(onNavigate).toHaveBeenCalledWith({ group: lead.group, kind: 'resourcesets', namespace: 'flux-system', name: 'tenants' })
+  await act(async () => root.render(<ManagedByChip manager={{ state: 'claimed', lead, direct: { object, claims: [{ ...claim, check: 'withheld' }] } }} onNavigate={onNavigate} />))
+  expect(element.querySelector('button')).toBeNull()
+  await act(async () => root.unmount())
+})
+
 it('names competing evidence without recommending a single source to edit', () => {
   const profile = { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'base' }
   const claim = { manager: profile, source: 'sveltos-profile' as const, check: 'missing' as const }

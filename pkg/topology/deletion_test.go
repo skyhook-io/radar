@@ -35,6 +35,10 @@ func TestPreviewDeletionControllerPolicy(t *testing.T) {
 		{"Flux Delete overrides prune", "kustomize.toolkit.fluxcd.io", "Kustomization", "finalizers.fluxcd.io", map[string]any{"prune": false, "deletionPolicy": "Delete"}, ownership.MembersRecorded, true, true, "local"},
 		{"Flux remote", "kustomize.toolkit.fluxcd.io", "Kustomization", "finalizers.fluxcd.io", map[string]any{"prune": true, "kubeConfig": map[string]any{}}, ownership.MembersRemote, true, false, "remote"},
 		{"Helm uninstall without inventory", "helm.toolkit.fluxcd.io", "HelmRelease", "finalizers.fluxcd.io", nil, ownership.MembersUnreadable, true, false, "local"},
+		{"ResourceSet", "fluxcd.controlplane.io", "ResourceSet", "fluxcd.controlplane.io/finalizer", nil, ownership.MembersRecorded, true, true, "local"},
+		{"ResourceSet no finalizer", "fluxcd.controlplane.io", "ResourceSet", "", nil, ownership.MembersRecorded, false, false, ""},
+		{"ResourceSet disabled", "fluxcd.controlplane.io", "ResourceSet", "fluxcd.controlplane.io/finalizer", nil, ownership.MembersRecorded, false, false, ""},
+		{"ResourceSet never applied", "fluxcd.controlplane.io", "ResourceSet", "fluxcd.controlplane.io/finalizer", nil, ownership.MembersUnreadable, false, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ref := resourceid.Ref{Group: tc.group, Kind: tc.kind, Namespace: "demo", Name: "root"}
@@ -58,6 +62,12 @@ func TestPreviewDeletionControllerPolicy(t *testing.T) {
 			if tc.finalizer != "" {
 				obj.SetFinalizers([]string{tc.finalizer})
 			}
+			if tc.kind == "ResourceSet" && tc.membership == ownership.MembersRecorded {
+				obj.Object["status"] = map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "demo_member__ConfigMap", "v": "v1"}}}}
+			}
+			if tc.name == "ResourceSet disabled" {
+				obj.SetAnnotations(map[string]string{"fluxcd.controlplane.io/reconcile": "Disabled"})
+			}
 			w := ownershiptest.World{Resources: []ownership.ServedResource{
 				{Group: tc.group, Version: "v1", Kind: tc.kind, Resource: "roots", Namespaced: true, Verbs: []string{"get", "list", "watch", "delete"}},
 			}, Objects: []ownershiptest.Object{{Ref: ref, APIVersion: tc.group + "/v1", UID: types.UID("root"), ResourceVersion: "1", Membership: tc.membership, Members: []resourceid.Ref{member}}, {Ref: member, APIVersion: memberVersion, UID: "member"}}}
@@ -74,6 +84,9 @@ func TestPreviewDeletionControllerPolicy(t *testing.T) {
 			}
 			if tc.teardown && (p.ControllerTeardown.Destination != tc.destination || (len(p.ControllerTeardown.Resources) > 0) != tc.resources) {
 				t.Fatalf("teardown = %+v", p.ControllerTeardown)
+			}
+			if tc.kind == "ResourceSet" && tc.teardown && (p.ControllerTeardown.Controller != "Flux Operator" || p.ControllerTeardown.Action != "prune" || len(p.NotEnumerated) != 0) {
+				t.Fatalf("teardown = %+v, not enumerated %v", p.ControllerTeardown, p.NotEnumerated)
 			}
 			if len(p.Dependents) != 0 {
 				t.Fatalf("inventory became garbage collection: %+v", p)

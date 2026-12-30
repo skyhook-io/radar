@@ -68,7 +68,8 @@ func Kinds() []resourceid.GroupKind {
 		add(resourceid.GroupKind{Group: "cluster.x-k8s.io", Kind: kind})
 	}
 	add(resourceid.GroupKind{Group: "controlplane.cluster.x-k8s.io", Kind: "KubeadmControlPlane"})
-	add(resourceid.GroupKind{Group: "argoproj.io", Kind: "Application"})
+	add(resourceid.GroupKind{Group: "argoproj.io", Kind: "Application"},
+		resourceid.GroupKind{Group: "fluxcd.controlplane.io", Kind: "ResourceSet"})
 	add(resourceid.GroupKind{Group: "jobset.x-k8s.io", Kind: "JobSet"},
 		resourceid.GroupKind{Group: "cilium.io", Kind: "CiliumClusterwideNetworkPolicy"},
 		resourceid.GroupKind{Group: "policy.networking.k8s.io", Kind: "ClusterNetworkPolicy"})

@@ -457,6 +457,8 @@ describe('manager answer composition', () => {
     expect(g.level).toBe('may-revert')
     expect(g.summary).toContain('Application argocd/a')
     expect(g.summary).toContain('Application argocd/b')
+    // A manager only the metadata names doesn't list the object.
+    expect(g.summary).not.toContain('in their status')
   })
 
   it('via with a weak non-copied direct claim keeps the field warning', () => {
@@ -540,6 +542,8 @@ describe('manager answer composition', () => {
     for (const write of [hibernate, { scope: 'delete' as const }]) {
       const g = run({ state: 'agree', lead: stack, direct: { object: subject, recorders: [stack], claims: [{ manager: stack, source: 'argo-tracking-id', check: 'recorded' }] } }, [write])
       expect(g.level).toBe('may-revert')
+      expect(g.perWrite[0].reason).toContain('Stack x/s lists this resource in its status')
+      expect(g.perWrite[0].reason).not.toContain("isn't confirmed")
     }
   })
 

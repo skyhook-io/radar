@@ -55,7 +55,7 @@ func recordMembers(o *ownershiptest.Object, u *unstructured.Unstructured) (gitop
 		list, ok = gitops.ArgoMembers(u)
 		name, server, _ := gitops.ArgoComparedDestination(u)
 		here, elsewhere = gitops.IsInClusterArgoDestination(name, server), gitops.ArgoAppliesElsewhere(u)
-	case ownership.FluxHelmRelease, ownership.FluxKustomization:
+	case ownership.FluxHelmRelease, ownership.FluxKustomization, ownership.FluxResourceSet:
 		list, ok = gitops.FluxMembers(u)
 		here = gitops.FluxTargetsLocalCluster(u)
 		elsewhere = !here

@@ -283,7 +283,10 @@ func TestExportOwnerColumns(t *testing.T) {
 	items, targets := exposureFixture()
 	pending := WorkloadRef{Kind: "Deployment", Group: "apps", Namespace: "shop", Name: "pending"}
 	targets = append(targets, liveTarget("shop", "ReplicaSet", "pending-1", "app", "acme/pending:1", "", pending))
+	set := WorkloadRef{Kind: "Deployment", Group: "apps", Namespace: "shop", Name: "tenant"}
+	targets = append(targets, liveTarget("shop", "ReplicaSet", "tenant-1", "app", "acme/pending:1", "", set))
 	owners := []WorkloadOwner{
+		{WorkloadRef: set, Manager: &OwnerManager{Tool: "fluxcd", Kind: "ResourceSet", Group: "fluxcd.controlplane.io", Namespace: "flux-system", Name: "tenants"}},
 		{WorkloadRef: WorkloadRef{Kind: "Deployment", Group: "apps", Namespace: "shop", Name: "checkout"}, Manager: &OwnerManager{Tool: "helm", Kind: "HelmRelease", Namespace: "shop", Name: "checkout", Chart: "checkout-1.0.0"}, Team: "payments"},
 		{WorkloadRef: pending, Manager: &OwnerManager{Tool: "fluxcd", Kind: "Kustomization", Group: "kustomize.toolkit.fluxcd.io", Namespace: "flux-system", Name: "apps", Sources: []OwnerSource{{Repo: "https://github.com/acme/fleet", Path: "./apps"}}}},
 	}
@@ -298,6 +301,8 @@ func TestExportOwnerColumns(t *testing.T) {
 				want = []string{"helm_release", "shop/checkout", "", "", "checkout-1.0.0", "payments"}
 			case "pending":
 				want = []string{"flux_kustomization", "flux-system/apps", "https://github.com/acme/fleet", "./apps", "", ""}
+			case "tenant":
+				want = []string{"flux_resourceset", "flux-system/tenants", "", "", "", ""}
 			default:
 				want = make([]string, 6)
 			}

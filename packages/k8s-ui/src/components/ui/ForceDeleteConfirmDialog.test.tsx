@@ -108,6 +108,12 @@ describe('Deletion preview states', () => {
   expect(document.body.textContent).not.toContain('Resources stay')
  })
 
+ it("names Flux Operator's own opt-out", async () => {
+  await act(async () => root.render(<ForceDeleteConfirmDialog {...base} cascadeDetail={{controllerTeardown:{controller:'Flux Operator', action:'prune', destination:'local'}}} />))
+  expect(document.body.textContent).toContain('Flux Operator deletes what its own inventory records')
+  expect(document.body.textContent).toContain('Resources marked fluxcd.controlplane.io/prune: disabled stay')
+ })
+
  it('changes the pending-orphan warning when force is selected', async () => {
   await act(async () => root.render(<ForceDeleteConfirmDialog {...base} cascadeRootResolved cascadeDependents={[{kind:'Pod', namespace:'demo', name:'child'}]} cascadeDetail={{basis:'ownerReferences', propagation:'Orphan'}} />))
   expect(document.body.textContent).toContain('dependents are orphaned')

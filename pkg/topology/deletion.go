@@ -67,9 +67,12 @@ func PreviewDeletion(ctx context.Context, v *ownership.View, obj *unstructured.U
 		p.NotEnumerated = nil
 		for _, f := range obj.GetFinalizers() {
 			known := f == metav1.FinalizerDeleteDependents || f == metav1.FinalizerOrphanDependents
-			if p.ControllerTeardown.Controller == "Argo CD" {
+			switch p.ControllerTeardown.Controller {
+			case "Argo CD":
 				known = known || f == argoResourcesFinalizer || strings.HasPrefix(f, argoResourcesFinalizer+"/") || f == "foreground-cascade.argocd.argoproj.io"
-			} else {
+			case "Flux Operator":
+				known = known || f == fluxOperatorFinalizer
+			default:
 				known = known || fluxTeardownFinalizers[f]
 			}
 			if !known {
@@ -111,6 +114,8 @@ func previewControllerTeardown(v *ownership.View, ref resourceid.Ref, obj *unstr
 		controller = "Flux"
 	case ownership.FluxHelmRelease:
 		controller, action = "Flux", "uninstall"
+	case ownership.FluxResourceSet:
+		controller = "Flux Operator"
 	default:
 		return nil, nil
 	}

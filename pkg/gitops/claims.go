@@ -13,6 +13,7 @@ type ClaimSource string
 const (
 	ClaimFluxHelmRelease   ClaimSource = "flux-helm-labels"
 	ClaimFluxKustomization ClaimSource = "flux-kustomize-labels"
+	ClaimFluxResourceSet   ClaimSource = "flux-resourceset-labels"
 	ClaimArgoTrackingID    ClaimSource = "argo-tracking-id"
 	ClaimArgoInstanceLabel ClaimSource = "argo-instance-label"
 	ClaimSveltosProfile    ClaimSource = "sveltos-profile"
@@ -23,6 +24,7 @@ var (
 	argoApplicationKind   = resourceid.GroupKind{Group: "argoproj.io", Kind: "Application"}
 	fluxKustomizationKind = resourceid.GroupKind{Group: "kustomize.toolkit.fluxcd.io", Kind: "Kustomization"}
 	fluxHelmReleaseKind   = resourceid.GroupKind{Group: "helm.toolkit.fluxcd.io", Kind: "HelmRelease"}
+	fluxResourceSetKind   = resourceid.GroupKind{Group: "fluxcd.controlplane.io", Kind: "ResourceSet"}
 )
 
 // nativeHelmReleaseKind is the kind of a native Helm release a claim names:
@@ -40,6 +42,8 @@ const (
 	fluxKustomizeNSLabel     = "kustomize.toolkit.fluxcd.io/namespace"
 	fluxHelmNameLabel        = "helm.toolkit.fluxcd.io/name"
 	fluxHelmNSLabel          = "helm.toolkit.fluxcd.io/namespace"
+	fluxResourceSetNameLabel = "resourceset.fluxcd.controlplane.io/name"
+	fluxResourceSetNSLabel   = "resourceset.fluxcd.controlplane.io/namespace"
 	helmReleaseNameAnno      = "meta.helm.sh/release-name"
 	helmReleaseNSAnno        = "meta.helm.sh/release-namespace"
 )
@@ -72,6 +76,9 @@ func Claims(object resourceid.Ref, labels, annotations map[string]string) []Clai
 	}
 	if name, ns := labels[fluxKustomizeNameLabel], labels[fluxKustomizeNSLabel]; name != "" && ns != "" {
 		out = append(out, Claim{Manager: resourceid.Ref{Group: fluxKustomizationKind.Group, Kind: fluxKustomizationKind.Kind, Namespace: ns, Name: name}, Source: ClaimFluxKustomization})
+	}
+	if name, ns := labels[fluxResourceSetNameLabel], labels[fluxResourceSetNSLabel]; name != "" && ns != "" {
+		out = append(out, Claim{Manager: resourceid.Ref{Group: fluxResourceSetKind.Group, Kind: fluxResourceSetKind.Kind, Namespace: ns, Name: name}, Source: ClaimFluxResourceSet})
 	}
 	var trackedBy string
 	if id := annotations[argoTrackingIDAnnotation]; id != "" {

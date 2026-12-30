@@ -1,6 +1,7 @@
 package topology
 
 import (
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -12,7 +13,7 @@ import (
 // teardown.
 type ControllerTeardown struct {
 	Destination string `json:"destination"`
-	Controller  string `json:"controller"` // "Argo CD" or "Flux"
+	Controller  string `json:"controller"` // "Argo CD", "Flux" or "Flux Operator"
 	// Action is "prune" (managed resources are deleted) or "uninstall" (the
 	// Helm release is uninstalled).
 	Action string `json:"action"`
@@ -38,6 +39,8 @@ var fluxTeardownFinalizers = map[string]bool{
 	"finalizers.helm.toolkit.fluxcd.io":      true,
 }
 
+const fluxOperatorFinalizer = "fluxcd.controlplane.io/finalizer"
+
 func tearsDown(obj *unstructured.Unstructured, controller, action string) bool {
 	switch controller {
 	case "Argo CD":
@@ -47,6 +50,13 @@ func tearsDown(obj *unstructured.Unstructured, controller, action string) bool {
 			}
 		}
 		return false
+	case "Flux Operator":
+		// A disabled ResourceSet, or one that has applied nothing, only
+		// releases the finalizer.
+		entries, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "inventory", "entries")
+		applied, _ := entries.([]any)
+		return slices.Contains(obj.GetFinalizers(), fluxOperatorFinalizer) && len(applied) > 0 &&
+			!strings.EqualFold(obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"], "disabled")
 	case "Flux":
 		hasFinalizer := false
 		for _, f := range obj.GetFinalizers() {

@@ -174,7 +174,7 @@ function ManagerAnswerChip({ manager, status, onOpen, onNavigate, variant }: {
   const choices = managerChoices(manager).map(c => {
     const owner = gitOpsOwnerFromRef(c.ref)
     const open = c.found && owner?.namespace && onOpen ? () => onOpen(owner)
-      : c.found && isSveltosProfile(c.ref) && onNavigate ? () => onNavigate(refToSelectedResource(c.ref)) : undefined
+      : c.found && !owner && c.ref.group && onNavigate ? () => onNavigate(refToSelectedResource(c.ref)) : undefined
     return { ...c, open }
   })
   // A label naming no namespace is unresolved only when its own check says

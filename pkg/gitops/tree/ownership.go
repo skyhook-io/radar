@@ -146,7 +146,9 @@ func (b *Builder) addGenerated(ctx context.Context, view *ownership.View, roots 
 			attach(ref, child)
 		}
 		helmClaims := false
-		if ownership.IsRecordingManager(key.GroupKind()) {
+		// A ResourceSet can render an app per tenant, so it stays a leaf: its
+		// list would pull every tenant's resources into its parent's tree.
+		if ownership.IsRecordingManager(key.GroupKind()) && key.GroupKind() != ownership.FluxResourceSet {
 			if !takeStep() {
 				break
 			}

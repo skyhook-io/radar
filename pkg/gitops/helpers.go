@@ -299,7 +299,7 @@ func ToolOf(obj *unstructured.Unstructured) string {
 }
 
 // SyncPolicy holds the reconcile policy flags of an Argo CD Application or
-// Flux Kustomization/HelmRelease. Nil pointers mean the flag does not apply.
+// Flux Kustomization/HelmRelease/ResourceSet. Nil pointers mean the flag does not apply.
 type SyncPolicy struct {
 	Auto      *bool
 	SelfHeal  *bool
@@ -308,7 +308,8 @@ type SyncPolicy struct {
 }
 
 // ControllerSyncPolicy reads the reconcile policy flags of a supported GitOps
-// controller object (Argo CD Application, Flux Kustomization or HelmRelease).
+// controller object (Argo CD Application, Flux Kustomization,
+// HelmRelease or ResourceSet).
 func ControllerSyncPolicy(group, kind string, obj *unstructured.Unstructured) (SyncPolicy, bool) {
 	if obj == nil {
 		return SyncPolicy{}, false
@@ -340,6 +341,16 @@ func ControllerSyncPolicy(group, kind string, obj *unstructured.Unstructured) (S
 		return SyncPolicy{
 			Auto:      boolPtr(!suspended),
 			SelfHeal:  boolPtr(!suspended && mode == "enabled"),
+			Suspended: boolPtr(suspended),
+		}, true
+	case group == "fluxcd.controlplane.io" && strings.EqualFold(kind, "ResourceSet"):
+		// Flux Operator has no spec.suspend, corrects drift at every reconcile
+		// and always deletes what a ResourceSet no longer renders.
+		suspended := strings.EqualFold(obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"], "disabled")
+		return SyncPolicy{
+			Auto:      boolPtr(!suspended),
+			SelfHeal:  boolPtr(!suspended),
+			Prune:     boolPtr(true),
 			Suspended: boolPtr(suspended),
 		}, true
 	}

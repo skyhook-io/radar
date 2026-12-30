@@ -1022,7 +1022,7 @@ export interface ManagerEvidence {
 export interface ManagerClaim {
   /** Its namespace is "" when the metadata doesn't say. */
   manager: ResourceRef
-  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release' | 'sveltos-profile'
+  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'flux-resourceset-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release' | 'sveltos-profile'
   check: 'recorded' | 'omitted' | 'unreadable' | 'remote' | 'missing' | 'not-recording' | 'unresolved' | 'withheld' | 'unchecked'
   /** An Argo CD tracking ID naming another object. */
   copied?: boolean

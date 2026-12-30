@@ -190,7 +190,7 @@ func (d *driver) step(r *rand.Rand, n int) string {
 		return managers[r.IntN(len(managers))], true
 	}
 	newManager := func() string {
-		kind := []resourceid.GroupKind{ownership.ArgoApplication, ownership.FluxKustomization, ownership.FluxHelmRelease}[r.IntN(3)]
+		kind := []resourceid.GroupKind{ownership.ArgoApplication, ownership.FluxKustomization, ownership.FluxHelmRelease, ownership.FluxResourceSet}[r.IntN(4)]
 		k, _ := ownershiptest.KindOf(kind)
 		member := pick().Ref
 		o := ownershiptest.Object{

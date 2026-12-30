@@ -26,7 +26,7 @@ export interface CascadeDetail {
   basis?: string
   /** Deleted unless another owner Radar can't see is still live. */
   possibleDependents?: CascadeDependent[]
-  /** What Argo CD or Flux deletes through its finalizer. */
+  /** What Argo CD, Flux or Flux Operator deletes through its finalizer. */
   controllerTeardown?: {
     controller: string
     action: 'prune' | 'uninstall' | string
@@ -197,6 +197,7 @@ function optOut(teardown: NonNullable<CascadeDetail['controllerTeardown']>): str
   if (teardown.action === 'uninstall') return 'helm.sh/resource-policy: keep'
   if (teardown.controller === 'Argo CD') return 'argocd.argoproj.io/sync-options: Delete=false'
   if (teardown.controller === 'Flux') return 'kustomize.toolkit.fluxcd.io/prune: disabled'
+  if (teardown.controller === 'Flux Operator') return 'fluxcd.controlplane.io/prune: disabled'
   return undefined
 }
 

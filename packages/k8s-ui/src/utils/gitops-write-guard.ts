@@ -468,7 +468,9 @@ function classifyWrite(input: GitOpsWriteGuardInput, owner: GitOpsOwnerRef | nul
         const helm = adoptedHelmRelease(manager)
         return { level: 'may-revert', reason: `${names} may overwrite this change on sync. ${sveltosEditHint(profile)}${helm ? ` Helm release ${helm} may also overwrite it on upgrade.` : ''}` }
       }
-      return { level: 'may-revert', reason: `This resource's metadata names ${names}, but its recorded membership isn't confirmed. A sync may overwrite this change.` }
+      return { level: 'may-revert', reason: manager.state === 'claimed'
+        ? `This resource's metadata names ${names}, but its recorded membership isn't confirmed. A sync may overwrite this change.`
+        : `${names} lists this resource in its status and may overwrite this change.` }
     }
   }
   if (write.scope === 'delete') {
@@ -485,11 +487,15 @@ function classifyWrite(input: GitOpsWriteGuardInput, owner: GitOpsOwnerRef | nul
   if (manager && write.scope === 'delete') {
     const candidates = managerCandidates(manager)
     if (chainUnread(manager)) return { level: 'may-revert', reason: input.ownershipError! }
-    if (unconfirmed(manager, owner, input, candidates) && !targetOptedOut(input)) {
-      return { level: 'may-revert', reason: `This resource's metadata names ${candidates.map(managerRefLabel).join(' and ')}, but its recorded membership isn't confirmed. A sync may recreate it.` }
+    const names = candidates.map(managerRefLabel).join(' and ')
+    const several = manager.state === 'disagree' || manager.state === 'shared' || candidates.length > 1
+    if (unconfirmed(manager, owner, input, candidates) && !targetOptedOut(input) && (manager.state === 'claimed' || !several)) {
+      return { level: 'may-revert', reason: manager.state === 'claimed'
+        ? `This resource's metadata names ${names}, but its recorded membership isn't confirmed. A sync may recreate it.`
+        : `${names} lists this resource in its status and may recreate it.` }
     }
-    if (manager.state === 'disagree' || manager.state === 'shared' || candidates.length > 1) {
-      return { level: 'may-revert', reason: `${candidates.map(managerRefLabel).join(' and ')} may recreate this resource on sync.` }
+    if (several) {
+      return { level: 'may-revert', reason: `${names} may recreate this resource on sync.` }
     }
   }
   if (owner) {

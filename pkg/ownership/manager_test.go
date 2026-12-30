@@ -609,3 +609,32 @@ func TestManagerKeepsFluxLabelsWhoseListCannotBeRead(t *testing.T) {
 		t.Fatalf("answer %+v; want the Pod's own unreadable-list claim to answer", got)
 	}
 }
+
+// Flux Operator lists what a ResourceSet applied in its status and labels each
+// object with the ResourceSet's name, without an owner reference.
+func TestManagerNamesTheResourceSetThatAppliedAnObject(t *testing.T) {
+	set := resourceid.Ref{Group: "fluxcd.controlplane.io", Kind: "ResourceSet", Namespace: "flux-system", Name: "tenants"}
+	labels := map[string]string{"resourceset.fluxcd.controlplane.io/name": "tenants", "resourceset.fluxcd.controlplane.io/namespace": "flux-system"}
+	for name, tc := range map[string]struct {
+		recorded bool
+		state    ownership.ManagerState
+		check    ownership.ClaimCheck
+	}{
+		"in its inventory":  {true, ownership.ManagerAgree, ownership.ClaimRecorded},
+		"out of the latest": {false, ownership.ManagerClaimed, ownership.ClaimOmitted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := ownershiptest.NewBuilder()
+			release := b.Meta(b.Manager(ownership.FluxHelmRelease, "team-a", "web", ownership.MembersRecorded, ""), labels, nil)
+			var members []resourceid.Ref
+			if tc.recorded {
+				members = append(members, release.Ref)
+			}
+			b.Manager(ownership.FluxResourceSet, "flux-system", "tenants", ownership.MembersRecorded, "", members...)
+			got := view(t, b.World(), ownership.Unrestricted()).Manager(release.Ref)
+			if got.State != tc.state || got.Lead == nil || *got.Lead != set || checkOf(got.Direct, set) != tc.check {
+				t.Fatalf("answer %+v; want %s led by %v", got, tc.state, set)
+			}
+		})
+	}
+}
