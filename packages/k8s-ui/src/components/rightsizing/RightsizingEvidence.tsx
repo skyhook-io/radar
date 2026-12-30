@@ -1,6 +1,8 @@
+import type { ReactNode } from 'react'
 import { ArrowRight, Loader2 } from 'lucide-react'
 import { Badge } from '../ui/Badge'
 import { managerRefLabel } from '../../utils/gitops-owner'
+import { formatVPATarget, type ContainerRequests } from '../../utils/vpa'
 import { getRightsizingExplanation, getRightsizingPresentation } from './presentation'
 import { groupRightsizingRows, needsManualReview, rightsizingPolicyCoverage } from './results-model'
 import {
@@ -13,12 +15,23 @@ import type {
   DatadogSizingWorkload,
 } from '../../types/rightsizing'
 
+/** The VerticalPodAutoscaler that targets the workload, as a second opinion. */
+export interface RightsizingVPA {
+  /** Its name, or a link to it. */
+  label: ReactNode
+  targets: ContainerRequests
+  /** spec.updatePolicy.updateMode as written; undefined when unset. */
+  updateMode?: string
+}
+
 export function RightsizingEvidence({
   data,
   compact = false,
+  vpa,
 }: {
   data: (WorkloadRightsizingEvidence & { source: 'radar' }) | DatadogSizingWorkload
   compact?: boolean
+  vpa?: RightsizingVPA
 }) {
   const manager = data.managedBy
   const managerLabel =
@@ -71,6 +84,10 @@ export function RightsizingEvidence({
     return <RightsizingEmptyState text="Incomplete sizing decisions. Refresh the workload to evaluate it again." />
   }
   const byContainer = groupRightsizingRows(data.rows)
+  const vpaTarget = (row: RightsizingRow) => {
+    const target = vpa?.targets[row.container]?.[row.resource]
+    return target ? formatVPATarget(row.resource, target) : undefined
+  }
 
   if (compact) {
     return (
@@ -81,12 +98,13 @@ export function RightsizingEvidence({
             <span>{resizeWarning.message}</span>
           </div>
         )}
+        {vpa && <VPASummary vpa={vpa} />}
         {Array.from(byContainer.entries()).map(([container, rows]) => (
           <div key={container}>
             <div className="mb-1 text-xs font-medium text-theme-text-secondary">{container}</div>
             <div className="space-y-1 pl-2">
               {rows.map((row) => (
-                <CompactFitRow key={row.resource} row={row} review={needsManualReview(row)} reasons={rowReviewReasons(row, row.decision?.reasons)} />
+                <CompactFitRow key={row.resource} row={row} review={needsManualReview(row)} reasons={rowReviewReasons(row, row.decision?.reasons)} vpaTarget={vpaTarget(row)} />
               ))}
             </div>
           </div>
@@ -98,6 +116,7 @@ export function RightsizingEvidence({
   return (
     <div className="@container/rightsizing space-y-4">
       {managerEvidence}
+      {vpa && <VPASummary vpa={vpa} />}
       {data.reason && <p className="text-sm text-theme-text-secondary">{data.reason}</p>}
       {(data.scaledToZero || data.ownerCoverage === 'current_pods' || resizeWarning) && (
         <div className="flex flex-wrap items-center gap-2">
@@ -128,6 +147,7 @@ export function RightsizingEvidence({
                 window={data.window}
                 reasons={rowReviewReasons(row, row.decision?.reasons)}
                 manualReview={!!row.recommendedRequest && needsManualReview(row)}
+                vpaTarget={vpaTarget(row)}
               />
             ))}
           </div>
@@ -137,16 +157,29 @@ export function RightsizingEvidence({
   )
 }
 
+function VPASummary({ vpa }: { vpa: RightsizingVPA }) {
+  return (
+    <p className="text-xs text-theme-text-secondary">
+      VerticalPodAutoscaler {vpa.label}
+      {vpa.updateMode && ` · update mode ${vpa.updateMode}`}
+      {Object.keys(vpa.targets).length === 0 && ' · no recommendation yet'}
+      {vpa.updateMode !== 'Off' && ' · can set different requests on Pods than the workload declares'}
+    </p>
+  )
+}
+
 function FitCard({
   row,
   window,
   manualReview,
   reasons,
+  vpaTarget,
 }: {
   row: RightsizingRow
   window: string
   manualReview?: boolean
   reasons?: string[]
+  vpaTarget?: string
 }) {
   const additionalReasons = reasons?.filter(
     (reason) =>
@@ -216,6 +249,7 @@ function FitCard({
           label="Five-minute samples"
           value={`${row.sampleCount} of ${row.expectedSamples}`}
         />
+        {vpaTarget && <Metric label="VPA target" value={vpaTarget} />}
       </div>
       <FitExplanation row={row} manualReview={manualReview} />
       {!!additionalReasons?.length && (
@@ -227,7 +261,7 @@ function FitCard({
   )
 }
 
-function CompactFitRow({ row, review, reasons }: { row: RightsizingRow; review: boolean; reasons?: string[] }) {
+function CompactFitRow({ row, review, reasons, vpaTarget }: { row: RightsizingRow; review: boolean; reasons?: string[]; vpaTarget?: string }) {
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-theme-text-tertiary">
       <span className="w-12 text-[10px] uppercase tracking-wide text-theme-text-quaternary">
@@ -247,6 +281,7 @@ function CompactFitRow({ row, review, reasons }: { row: RightsizingRow; review: 
           ({row.observed.name} {row.observed.formatted})
         </span>
       )}
+      {vpaTarget && <span className="text-[10px]">VPA target {vpaTarget}</span>}
       {review && <span className="text-warning-text">Needs review{reasons?.length ? ' · ' + explainRightsizingReasons(reasons, row.resource) : ''}</span>}
       <span className="ml-auto">
         <FitBadge row={row} />

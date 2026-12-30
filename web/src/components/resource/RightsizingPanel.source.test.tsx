@@ -5,6 +5,7 @@ import { RightsizingPanel } from './RightsizingStrip'
 
 let source: Record<string, unknown> | undefined
 
+vi.mock('../../api/podVPA', () => ({ useVPARecommendation: () => undefined }))
 vi.mock('../../api/client', () => ({
   useAutoPromConnect: () => {},
   usePrometheusStatus: () => ({ data: { connected: true, source } }),

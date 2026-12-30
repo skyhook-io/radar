@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { vpaRecommendedTargets, vpaTargetRef, vpaTargetRequests } from './vpa'
+import { formatVPATarget, vpaRecommendedTargets, vpaTargetRef, vpaTargetRequests } from './vpa'
 
 const vpa = (targetRef: any) => ({ metadata: { namespace: 'shop' }, spec: { targetRef } })
 
@@ -49,5 +49,18 @@ describe('vpaRecommendedTargets', () => {
   })
   it('is empty before the recommender reports', () => {
     expect(vpaRecommendedTargets({ status: {} })).toEqual({})
+  })
+})
+
+describe('formatVPATarget', () => {
+  it('uses the units of the rightsizing rows', () => {
+    expect(formatVPATarget('cpu', '23m')).toBe('23m')
+    expect(formatVPATarget('cpu', '0.12')).toBe('120m')
+    expect(formatVPATarget('cpu', '1388m')).toBe('1.39')
+    expect(formatVPATarget('memory', '262144k')).toBe('250Mi')
+    expect(formatVPATarget('memory', '1610612736')).toBe('1.50Gi')
+  })
+  it('keeps a value it cannot read as written', () => {
+    expect(formatVPATarget('memory', 'lots')).toBe('lots')
   })
 })

@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { ExternalLink, Gauge, HelpCircle } from 'lucide-react'
 import { RightsizingScanLink } from '../rightsizing/RightsizingScanLink'
 import {
@@ -12,6 +13,8 @@ import {
   useAutoPromConnect,
   type PrometheusRightsizing,
 } from '../../api/client'
+import { useVPARecommendation, type VPARecommendation } from '../../api/podVPA'
+import { resourcePath } from '../../utils/navigation'
 import { Tooltip } from '../ui/Tooltip'
 import { metricsSourceLine } from '../settings/openobserveStatus'
 
@@ -34,8 +37,9 @@ function useRightsizingEvidence({ kind, namespace, name }: RightsizingProps) {
   const connected = status?.connected === true
   const supported = RIGHTSIZING_KINDS.has(kind)
   const query = usePrometheusRightsizing(kind, namespace, name, connected && supported)
+  const vpa = useVPARecommendation(connected && supported ? { kind, group: 'apps', namespace, name } : undefined)
   const sourceName = metricsSourceLine(status?.source) ? 'OpenObserve' : 'Prometheus'
-  return { connected, supported, statusLoading, sourceName, ...query }
+  return { connected, supported, statusLoading, sourceName, vpa, ...query }
 }
 
 export function RightsizingPanel(props: RightsizingProps) {
@@ -135,7 +139,7 @@ export function RightsizingStrip(props: RightsizingProps) {
 type RightsizingBodyState = Pick<
   ReturnType<typeof useRightsizingEvidence>,
   'statusLoading' | 'connected' | 'isLoading' | 'error' | 'data'
->
+> & { vpa?: VPARecommendation }
 
 export function RightsizingBody({
   state,
@@ -161,7 +165,11 @@ export function RightsizingBody({
   if (isClusterScopeWithheld(state.data.clusterScope)) {
     return <ClusterScopeNote scope={state.data.clusterScope} title="Recommendations withheld" />
   }
-  return <RightsizingEvidence data={state.data} compact={compact} />
+  const vpa = state.vpa && {
+    ...state.vpa,
+    label: <Link to={resourcePath(state.vpa.vpa)} className="text-accent-text hover:underline">{state.vpa.vpa.name}</Link>,
+  }
+  return <RightsizingEvidence data={state.data} compact={compact} vpa={vpa} />
 }
 
 function RightsizingContext({

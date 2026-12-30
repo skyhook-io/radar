@@ -8,6 +8,7 @@ let isLoading = false
 let error: Error | null = null
 let data: PrometheusRightsizing | undefined
 
+vi.mock('../../api/podVPA', () => ({ useVPARecommendation: () => undefined }))
 vi.mock('../../api/client', () => ({
   useAutoPromConnect: () => {},
   usePrometheusStatus: () => ({ data: { connected }, isLoading: false }),

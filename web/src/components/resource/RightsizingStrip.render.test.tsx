@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 import type { PrometheusRightsizing } from '../../api/client'
 import { RightsizingBody } from './RightsizingStrip'
@@ -40,5 +41,32 @@ describe('RightsizingBody cluster scope', () => {
       expect(html).toContain('No workload usage samples')
       expect(html).not.toContain('role="note"')
     }
+  })
+})
+
+describe('RightsizingBody with a VPA', () => {
+  it('links to the VPA and shows its target beside the matching row', () => {
+    const data: PrometheusRightsizing = {
+      ...withheld,
+      sampleAvailable: true,
+      reason: undefined,
+      clusterScope: undefined,
+      rows: [{
+        container: 'api', resource: 'cpu', fit: 'balanced', confidence: 'high', sampleCount: 2016, expectedSamples: 2016, coverage: 1,
+        hpaManaged: false, hpaEvidenceAvailable: true, oomEvidenceAvailable: true, decision: { status: 'none' },
+      }],
+    }
+    const vpa = {
+      vpa: { kind: 'VerticalPodAutoscaler', group: 'autoscaling.k8s.io', namespace: 'payments', name: 'api-vpa' },
+      targets: { api: { cpu: '23m' } },
+      updateMode: 'Off',
+    }
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <RightsizingBody state={{ statusLoading: false, connected: true, isLoading: false, error: null, data, vpa }} compact />
+      </MemoryRouter>,
+    )
+    expect(html).toContain('href="/resources/verticalpodautoscalers?resource=payments%2Fapi-vpa&amp;apiGroup=autoscaling.k8s.io"')
+    expect(html).toContain('VPA target 23m')
   })
 })
