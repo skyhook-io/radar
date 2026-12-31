@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { FluxHealthCheckExprs } from './FluxHealthCheckExprs'
+import { FluxIgnoreRules } from './FluxIgnoreRules'
 import { Package, Settings, CheckCircle2, History, FileCode2 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, ProblemAlerts, ResourceLink } from '../../ui/drawer-components'
@@ -134,6 +135,14 @@ export function FluxHelmReleaseRenderer({ data, onNavigate, renderValuesReferenc
           )}
         </PropertyList>
       </Section>
+
+      <FluxIgnoreRules
+        title="Drift Ignore Rules"
+        note={['enabled', 'warn'].includes(spec.driftDetection?.mode)
+          ? 'Flux leaves these fields out when it checks live objects for drift.'
+          : 'Drift detection is off, so these rules have no effect.'}
+        rules={spec.driftDetection?.ignore}
+      />
 
       {/* Values */}
       {(valuesFrom.length > 0 || valueKeys.length > 0) && (

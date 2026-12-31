@@ -447,6 +447,13 @@ func TestWriteEvidenceHelmReleaseDriftDetection(t *testing.T) {
 	if ignored.Paths[0].Ignored != "effective" || ignored.Paths[0].IgnoredBy != "spec.driftDetection.ignore" || ignored.Paths[1].Ignored != "" {
 		t.Errorf("drift ignore: %+v", ignored.Paths)
 	}
+	for kind, want := range map[string]string{"Deployment": "effective", "Service": ""} {
+		whole := buildGitOpsWriteEvidence(evidenceTarget(t, nil, nil), deploymentRef, []string{"spec.replicas"}, owner,
+			hr(map[string]any{"mode": "enabled", "ignore": []any{map[string]any{"paths": []any{""}, "target": map[string]any{"kind": kind}}}}), nil)
+		if whole.Paths[0].Ignored != want {
+			t.Errorf("whole %s ignored: %+v", kind, whole.Paths)
+		}
+	}
 }
 
 func TestWriteEvidenceFluxKustomization(t *testing.T) {
@@ -479,6 +486,11 @@ func TestWriteEvidenceFluxKustomization(t *testing.T) {
 	ignored := buildGitOpsWriteEvidence(evidenceTarget(t, nil, nil), deploymentRef, []string{"spec.replicas", "spec.paused"}, owner, ignoring, nil)
 	if ignored.Paths[0].Ignored != "effective" || ignored.Paths[0].IgnoredBy != "spec.ignore" || ignored.Paths[1].Ignored != "" {
 		t.Errorf("Kustomization spec.ignore: %+v", ignored.Paths)
+	}
+
+	root := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"ignore": []any{map[string]any{"paths": []any{""}}}}}}
+	if got := buildGitOpsWriteEvidence(evidenceTarget(t, nil, nil), deploymentRef, []string{"spec.replicas"}, owner, root, nil).Paths[0]; got.Ignored != "" {
+		t.Errorf("Kustomization root pointer: %+v", got)
 	}
 
 	oneContainer := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"ignore": []any{

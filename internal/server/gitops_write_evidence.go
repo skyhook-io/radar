@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -655,7 +656,8 @@ func ignoreRuleFor(
 		// revision: it sends the live value, or leaves the field out when
 		// another manager applied it.
 		field := []string{"spec", "ignore"}
-		if owner.Group == "helm.toolkit.fluxcd.io" {
+		helm := owner.Group == "helm.toolkit.fluxcd.io"
+		if helm {
 			field = []string{"spec", "driftDetection", "ignore"}
 		}
 		by := strings.Join(field, ".")
@@ -669,7 +671,13 @@ func ignoreRuleFor(
 			if t, ok := rule["target"].(map[string]any); ok && !fluxIgnoreTargetMatches(t, ref, target) {
 				continue
 			}
-			markCovered(stringSlice(rule["paths"]), sets, covered)
+			paths := stringSlice(rule["paths"])
+			// helm-controller skips the whole object for the root pointer;
+			// kustomize-controller fails to apply it.
+			if helm && slices.Contains(paths, "") {
+				return "effective", by
+			}
+			markCovered(paths, sets, covered)
 		}
 		switch {
 		case allCovered(covered):
