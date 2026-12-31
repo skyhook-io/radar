@@ -478,7 +478,8 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
     useGitOpsSource(apiResources, namespaces, 'sveltos', 'profiles', SVELTOS_CONFIG_GROUP, 'profile', profileStatus),
   ].filter(s => s.enabled)
   if (!sources.length) {
-    if (!showWhenAbsent || !apiResources) return null
+    const checkingResourceSets = resourceSetSupport === 'unknown' && has(apiResources, FLUX_OPERATOR_GROUP, 'resourcesets')
+    if (!showWhenAbsent || !apiResources || checkingResourceSets) return null
     return (
       <HomeCard title="GitOps" art="gitops" tone="quiet" status="Not found" calm calmText="No Argo CD, Flux or Sveltos in this cluster. When you install one, its sync or delivery status appears here." onNavigate={onNavigate} />
     )

@@ -169,6 +169,16 @@ describe('GitOps coverage', () => {
     state.resourceSetSupport = 'supported'
   })
 
+  it('does not say there is no GitOps while it checks whether this Radar lists ResourceSets', () => {
+    const card = (support: string) => {
+      state.resourceSetSupport = support
+      return renderToStaticMarkup(<GitOpsCard showWhenAbsent namespaces={[]} apiResources={[{ name: 'resourcesets', group: 'fluxcd.controlplane.io' }] as never} onNavigate={() => {}} data={dashboard({})} />)
+    }
+    expect(card('unknown')).toBe('')
+    expect(card('unsupported')).toContain('Not found')
+    state.resourceSetSupport = 'supported'
+  })
+
   it('counts a delivered profile once across its targets', () => {
     const out = renderProfile({ Delivered: 3 })
     expect(out).toContain('GitOps · Sveltos')
