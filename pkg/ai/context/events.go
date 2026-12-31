@@ -37,7 +37,17 @@ func (e DeduplicatedEvent) String() string {
 
 // normalizing patterns: replace pod hashes, UUIDs, timestamps with placeholders
 var (
-	podHashPattern = regexp.MustCompile(`[a-z0-9]+-[a-z0-9]{5,10}(-[a-z0-9]{5})?`)
+	// A pod name ends in a ReplicaSet hash of 5 to 10 characters and then its
+	// own 5-character suffix. The ReplicaSet hash mixes digits and letters,
+	// which is what separates it from a word, so the pod's own suffix may be
+	// letters only (a CronJob's random tail). A bare ReplicaSet name ends in
+	// just the mixed hash. orders-config and orders-service match neither, so
+	// events about different ConfigMaps or images stay in different groups.
+	mixedHash = `(?:[a-z0-9]*[0-9][a-z0-9]*[a-z][a-z0-9]*|[a-z0-9]*[a-z][a-z0-9]*[0-9][a-z0-9]*)`
+	// The pod suffix is 5 characters. It is also stripped after the "-nnnnnn"
+	// placeholder the long-number pattern leaves, which stands in for the
+	// ReplicaSet hash of a CronJob pod.
+	podSuffixPattern = regexp.MustCompile(`(?:` + mixedHash + `|nnnnnn)-[a-z0-9]{5}\b|` + mixedHash)
 	uuidPattern    = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	tsPattern      = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}`)
 	ipPattern      = regexp.MustCompile(`\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?`)
@@ -46,7 +56,7 @@ var (
 	// name-{epoch}-{childID} both match) are generated name segments: epoch
 	// suffixes in Argo cron workflow and CronJob pod names, controller
 	// child-node IDs, cert-manager Order/Challenge FNV suffixes.
-	// podHashPattern's {5,10} bound only partially consumes them, leaving
+	// The pod-suffix pattern's 5-to-10 bound only partially consumes them, leaving
 	// distinct digit tails that split one chronic failure into a new group
 	// per incarnation. The word-boundary anchor restricts this to identifier
 	// context: freestanding quantities (eviction thresholds, byte counts —
@@ -68,12 +78,12 @@ var (
 func normalizeMessage(msg string) string {
 	// longNumPattern runs AFTER the specific patterns — a digit-heavy UUID
 	// segment or IP would otherwise be eaten before uuidPattern/ipPattern
-	// can recognize it — and BEFORE podHashPattern, whose {5,10} bound is
-	// what leaves the digit tails.
+	// can recognize it — and BEFORE the pod-suffix pattern, whose 5-to-10 bound
+	// is what leaves the digit tails.
 	//
 	// Its placeholder must stay inside [a-z0-9]: CronJob pod names are
 	// {name}-{unixMinutes}-{rand5}, and an out-of-class token (e.g. "<n>")
-	// in the middle would stop podHashPattern from consuming the whole
+	// in the middle would stop the pod-suffix pattern from consuming the whole
 	// name, splitting same-shaped events on the rand5 tail — the exact
 	// per-incarnation splitting this pattern exists to fix.
 	s := uuidPattern.ReplaceAllString(msg, "<uuid>")
@@ -82,7 +92,7 @@ func normalizeMessage(msg string) string {
 	s = ipPattern.ReplaceAllString(s, "<ip>")
 	s = pidPattern.ReplaceAllString(s, "pid: <pid>")
 	s = longNumPattern.ReplaceAllString(s, "-nnnnnn")
-	s = podHashPattern.ReplaceAllString(s, "<pod>")
+	s = podSuffixPattern.ReplaceAllString(s, "<pod>")
 	return s
 }
 
