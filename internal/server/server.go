@@ -1758,6 +1758,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		TrafficRecords:               true,
 		GitOpsWriteEvidence:          true,
 		GitOpsActionCapabilities:     true,
+		FluxOperatorActions:          true,
 		OwnerAccessGrantReview:       true,
 		CloudClusterAccess:           true,
 		ArgoRollbackSync:             true,

@@ -446,7 +446,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'tool', required: true, desc: 'argocd or fluxcd' },
       { arg: 'namespace', required: true, desc: 'resource namespace' },
       { arg: 'name', required: true, desc: 'resource name' },
-      { arg: 'kind', desc: 'Flux resource kind (e.g. kustomization, helmrelease)' },
+      { arg: 'kind', desc: 'Flux or Flux Operator resource kind (e.g. kustomization, helmrelease, resourceset)' },
     ],
   },
   {

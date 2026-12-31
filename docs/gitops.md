@@ -15,7 +15,7 @@ The hard part of GitOps tooling isn't sync — it's diagnosis. Radar surfaces dr
 |------|-------|
 | **FluxCD** | `GitRepository`, `OCIRepository`, `HelmRepository`, `Bucket`, `Kustomization`, `HelmRelease`, `Alert` |
 | **ArgoCD** | `Application`, `ApplicationSet`, `AppProject` |
-| **Flux Operator** | `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider` (resource views and the Flux card; not GitOps rows). What a `ResourceSet` applied reads **Managed by** it |
+| **Flux Operator** | `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider` (resource views with Reconcile, Suspend and Resume, and the Flux card; not GitOps rows). What a `ResourceSet` applied reads **Managed by** it |
 | **Sveltos** | `ClusterProfile`, `Profile` |
 
 ## Home
@@ -574,6 +574,7 @@ The classification is `evaluateGitOpsWriteGuard` in k8s-ui (`utils/gitops-write-
 
 - Argo: `sync`, `refresh`, `terminate`, `rollback`, `suspend`, `resume`
 - Flux: `reconcile`, `sync-with-source`, `suspend`, `resume`
+- Flux Operator (`FluxInstance`, `ResourceSet`, `ResourceSetInputProvider`): `reconcile`, `suspend`, `resume`
 
 Where Sveltos is installed, `manage_sveltos` pauses and resumes its profiles.
 

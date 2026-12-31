@@ -98,6 +98,8 @@ export const RADAR_FEATURES = {
   workloadRestartPreconditions: { label: 'Reviewed workload restarts', flag: 'workloadRestartPreconditions', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceActions: { label: 'Resource action preview and execute', flag: 'resourceActions', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceDeletePreconditions: { label: 'Delete only the object you reviewed', flag: 'resourceDeletePreconditions', flagShippedWithEndpoint: true },
+  // An older Radar has the routes but answers 400 for these kinds.
+  fluxOperatorActions: { label: 'Flux Operator reconcile, suspend and resume', flag: 'fluxOperatorActions', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gitopsWriteEvidence: { label: 'GitOps revert warnings', flag: 'gitopsWriteEvidence', flagShippedWithEndpoint: true },
   serviceEndpointSlices: { label: 'Service EndpointSlice inventories', flag: 'serviceEndpointSlices', flagShippedWithEndpoint: true },
   metalLBAnnouncements: { label: 'MetalLB announcing nodes', flag: 'metalLBAnnouncements', flagShippedWithEndpoint: true },

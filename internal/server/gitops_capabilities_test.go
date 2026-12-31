@@ -611,3 +611,25 @@ func TestGitOpsCapabilitiesUsesServedFluxVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestGitOpsCapabilitiesFluxOperator(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "fluxcd.controlplane.io/v1", "kind": "ResourceSet", "metadata": map[string]any{"name": "apps", "namespace": "flux-system"}}}
+	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), obj)
+	actions, err := gitOpsCapabilities(context.Background(), client, "resourcesets", "flux-system", "apps", func(_ context.Context, a authv1.ResourceAttributes) (bool, error) {
+		if a.Group != "fluxcd.controlplane.io" || a.Resource != "resourcesets" || a.Verb != "patch" {
+			t.Fatalf("wrong SAR: %+v", a)
+		}
+		return false, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != 3 {
+		t.Fatalf("actions = %v, want reconcile, suspend and resume", actions)
+	}
+	for _, action := range []string{"reconcile", "suspend", "resume"} {
+		if got := actions[action]; got.Allowed == nil || *got.Allowed || len(got.Denied) != 1 {
+			t.Errorf("%s = %+v, want a denied patch", action, got)
+		}
+	}
+}

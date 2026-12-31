@@ -275,7 +275,8 @@ const (
 // and kind, or "" when Radar has no GitOps view for that identity. The kind alone is
 // not identity: SIG Apps (app.k8s.io) defines an Application too. Argo CD
 // shares argoproj.io with Argo Rollouts, Workflows and Events, so it is
-// matched by kind as well. Flux uses the supported operation registry.
+// matched by kind as well. Flux uses the supported operation registry, except
+// Flux Operator's kinds: Radar can operate them but has no GitOps view for them.
 func ToolFor(group, kind string) string {
 	if group == "argoproj.io" {
 		switch kind {
@@ -284,7 +285,7 @@ func ToolFor(group, kind string) string {
 		}
 		return ""
 	}
-	if entry, err := ResolveFluxKind(kind); err == nil && entry.GVR.Group == group {
+	if entry, err := ResolveFluxKind(kind); err == nil && entry.GVR.Group == group && group != FluxOperatorGroup {
 		return ToolFluxCD
 	}
 	return ""
@@ -357,6 +358,9 @@ func ControllerSyncPolicy(group, kind string, obj *unstructured.Unstructured) (S
 	return SyncPolicy{}, false
 }
 
+// fluxOperatorReconcileAnnotation pauses a Flux Operator object when "disabled".
+const fluxOperatorReconcileAnnotation = "fluxcd.controlplane.io/reconcile"
+
 // FluxOperatorReconcileDisabled reports whether a Flux Operator object has
 // reconciliation disabled via fluxcd.controlplane.io/reconcile, matching the
 // upstream controller's strings.ToLower(value) == "disabled" check.
@@ -364,7 +368,7 @@ func FluxOperatorReconcileDisabled(obj *unstructured.Unstructured) bool {
 	if obj == nil {
 		return false
 	}
-	return strings.ToLower(obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"]) == "disabled"
+	return strings.ToLower(obj.GetAnnotations()[fluxOperatorReconcileAnnotation]) == "disabled"
 }
 
 // FluxHelmTarget names the Helm release a Flux HelmRelease's spec implies: the

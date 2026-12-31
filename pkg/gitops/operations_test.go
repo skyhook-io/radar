@@ -2811,3 +2811,66 @@ func TestSetArgoAutoSyncProbesOnceAcrossConflicts(t *testing.T) {
 		t.Fatalf("automated = %#v, want enabled: false", automated)
 	}
 }
+
+func TestFluxOperatorOperationsWriteTheOperatorsAnnotations(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []string{"FluxInstance", "ResourceSet", "ResourceSetInputProvider"} {
+		entry, err := ResolveFluxKind(strings.ToLower(kind) + "s")
+		if err != nil || entry.Kind != kind {
+			t.Fatalf("ResolveFluxKind(%ss) = %+v, %v", kind, entry, err)
+		}
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "fluxcd.controlplane.io/v1", "kind": kind,
+			"metadata": map[string]any{"name": "demo", "namespace": "flux-system", "annotations": map[string]any{"team": "platform"}},
+			"spec":     map[string]any{"wait": true},
+		}}
+		client := fake.NewSimpleDynamicClient(runtime.NewScheme(), obj)
+		read := func() *unstructured.Unstructured {
+			t.Helper()
+			got, err := client.Resource(entry.GVR).Namespace("flux-system").Get(ctx, "demo", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Object["spec"], obj.Object["spec"]) {
+				t.Errorf("%s spec changed to %v", kind, got.Object["spec"])
+			}
+			return got
+		}
+
+		for _, tc := range []struct {
+			suspend bool
+			want    string
+		}{{true, "disabled"}, {false, "enabled"}} {
+			if _, err := SetFluxSuspend(ctx, client, entry, "flux-system", "demo", tc.suspend); err != nil {
+				t.Fatalf("%s suspend=%v: %v", kind, tc.suspend, err)
+			}
+			got := read()
+			want := map[string]string{"team": "platform", "fluxcd.controlplane.io/reconcile": tc.want}
+			if !reflect.DeepEqual(got.GetAnnotations(), want) {
+				t.Errorf("%s suspend=%v annotations = %v, want %v", kind, tc.suspend, got.GetAnnotations(), want)
+			}
+			if tc.suspend {
+				_, err := ReconcileFlux(ctx, client, entry, "flux-system", "demo")
+				if !errors.Is(err, ErrResourceSuspended) || read().GetAnnotations()[FluxReconcileRequestedAtAnnotation] != "" {
+					t.Errorf("reconciling a suspended %s = %v, want a refusal without a request", kind, err)
+				}
+			}
+		}
+
+		result, err := ReconcileFlux(ctx, client, entry, "flux-system", "demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := read().GetAnnotations()[FluxReconcileRequestedAtAnnotation]; got == "" || got != result.RequestedAt {
+			t.Errorf("%s requestedAt = %q, want %q", kind, got, result.RequestedAt)
+		}
+	}
+	if _, err := ResolveFluxKind("fluxreports"); err == nil {
+		t.Error("FluxReport resolves, but the operator overwrites it")
+	}
+	for _, fk := range FluxKinds() {
+		if fk.GVR.Group == FluxOperatorGroup {
+			t.Errorf("FluxKinds lists %s, which has no spec.suspend for the action engine to set", fk.Kind)
+		}
+	}
+}

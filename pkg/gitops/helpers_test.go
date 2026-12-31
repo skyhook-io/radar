@@ -194,6 +194,8 @@ func TestToolForDecidesByAPIGroup(t *testing.T) {
 		{"source.toolkit.fluxcd.io", "Bucket", ToolFluxCD},
 		{"notification.toolkit.fluxcd.io", "Alert", ToolFluxCD},
 		{"image.toolkit.fluxcd.io", "ImageRepository", ""},
+		// Radar operates Flux Operator's kinds but has no GitOps view for them.
+		{"fluxcd.controlplane.io", "ResourceSet", ""},
 	}
 	for _, tc := range cases {
 		if got := ToolFor(tc.group, tc.kind); got != tc.want {

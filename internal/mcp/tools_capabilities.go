@@ -25,6 +25,7 @@ var toolRequiredCRDs = buildToolRequiredCRDs()
 func buildToolRequiredCRDs() map[string][]schema.GroupKind {
 	gitopsKinds := []schema.GroupKind{
 		{Group: "argoproj.io", Kind: "Application"},
+		{Group: gitops.FluxOperatorGroup, Kind: "FluxInstance"},
 	}
 	for _, entry := range gitops.FluxKinds() {
 		gitopsKinds = append(gitopsKinds, schema.GroupKind{

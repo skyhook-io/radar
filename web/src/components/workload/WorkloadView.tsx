@@ -106,6 +106,7 @@ import {
   useRolloutCapabilities,
   type RolloutCapabilities,
   useWorkloadPods,
+  useFluxActionsServed,
   useFluxReconcile,
   useFluxSyncWithSource,
   useFluxSuspend,
@@ -511,6 +512,7 @@ function useActionsBarProps(
   const fluxSuspendMutation = useFluxSuspend()
   const fluxResumeMutation = useFluxResume()
 
+  const fluxActionsServed = useFluxActionsServed(kind, group)
   const { disabledReasons: gitOpsActionDisabledReasons } = useGitOpsActionCapabilities(kind, group, namespace, name)
   const isArgoApplication = kind === 'applications' && group === 'argoproj.io'
   const argoSyncInsightsQ = useGitOpsInsights(
@@ -672,17 +674,17 @@ function useActionsBarProps(
     workflowTemplateSubmitUpgrade: isArgoWorkflowTemplate && workflowTemplateSubmitSupport === 'unsupported' ? workflowTemplateSubmitUpgrade : null,
     gitOpsActionDisabledReasons,
     ...workflowStop,
-    onFluxReconcile: (params: Parameters<typeof fluxReconcileMutation.mutate>[0]) =>
-      fluxReconcileMutation.mutate(params),
+    onFluxReconcile: fluxActionsServed ? (params: Parameters<typeof fluxReconcileMutation.mutate>[0]) =>
+      fluxReconcileMutation.mutate(params) : undefined,
     isFluxReconciling: fluxReconcileMutation.isPending,
     onFluxSyncWithSource: (params: Parameters<typeof fluxSyncWithSourceMutation.mutate>[0]) =>
       fluxSyncWithSourceMutation.mutate(params),
     isFluxSyncing: fluxSyncWithSourceMutation.isPending,
-    onFluxSuspend: (params: Parameters<typeof fluxSuspendMutation.mutate>[0]) =>
-      fluxSuspendMutation.mutate(params),
+    onFluxSuspend: fluxActionsServed ? (params: Parameters<typeof fluxSuspendMutation.mutate>[0]) =>
+      fluxSuspendMutation.mutate(params) : undefined,
     isFluxSuspending: fluxSuspendMutation.isPending,
-    onFluxResume: (params: Parameters<typeof fluxResumeMutation.mutate>[0]) =>
-      fluxResumeMutation.mutate(params),
+    onFluxResume: fluxActionsServed ? (params: Parameters<typeof fluxResumeMutation.mutate>[0]) =>
+      fluxResumeMutation.mutate(params) : undefined,
     isFluxResuming: fluxResumeMutation.isPending,
     onArgoSync: (params: Parameters<typeof argoSyncMutation.mutateAsync>[0]) =>
       argoSyncMutation.mutateAsync(params),
