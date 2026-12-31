@@ -35,7 +35,8 @@ type DashboardNodePool struct {
 	Name   string              `json:"name"`
 	Source DashboardPoolSource `json:"source"`
 	// LabelSelector is the "key=value" label carried by exactly this pool's
-	// nodes, which opens the node list on them. Empty when no single label does.
+	// nodes, which opens the node list on them. Empty when the label that
+	// grouped them isn't exact, or there is none.
 	LabelSelector string `json:"labelSelector,omitempty"`
 	// InstanceTypes lists up to dashboardMaxInstanceTypes; InstanceTypeCount counts all.
 	InstanceTypes     []string `json:"instanceTypes"`

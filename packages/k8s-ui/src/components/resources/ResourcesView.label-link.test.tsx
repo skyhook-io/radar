@@ -25,7 +25,7 @@ let root: ReturnType<typeof createRoot>
 let host: HTMLDivElement
 afterEach(() => { act(() => root?.unmount()); host?.remove(); localStorage.clear(); window.history.replaceState(null, '', '/') })
 
-function view(locationSearch: string, onResourceClick = vi.fn(), plural: 'backups' | 'schedules' = 'backups') {
+function view(locationSearch: string, onResourceClick = vi.fn(), plural: 'backups' | 'schedules' = 'backups', onNavigate: (to: unknown) => void = () => {}) {
   window.history.replaceState(null, '', `/resources/${plural}${locationSearch}`)
   return (
     <KeyboardShortcutProvider>
@@ -36,7 +36,7 @@ function view(locationSearch: string, onResourceClick = vi.fn(), plural: 'backup
         selectedKindQuery={{ isLoading: false, data: plural === 'backups' ? data : [nightly], resourceName: plural, group }}
         locationPathname={`/resources/${plural}`}
         locationSearch={locationSearch}
-        onNavigate={() => {}}
+        onNavigate={onNavigate}
         onResourceClick={onResourceClick}
       />
     </KeyboardShortcutProvider>
@@ -58,5 +58,19 @@ describe('a label filter in a link', () => {
     const filtered = vi.fn()
     act(() => root.render(view(`?apiGroup=${group}&labels=${encodeURIComponent(`velero.io/schedule-name=${value}`)}`, filtered)))
     expect(firstRow(filtered)).toBe(want)
+  })
+  it.each(['chip', 'menu'])('leaves the link when cleared from the %s', (from) => {
+    host = document.createElement('div'); document.body.append(host); root = createRoot(host)
+    const onNavigate = vi.fn()
+    const click = (match: (el: HTMLButtonElement) => boolean) => act(() => [...host.querySelectorAll('button')].find(match)!.click())
+    act(() => root.render(view(`?apiGroup=${group}&labels=${encodeURIComponent('velero.io/schedule-name=nightly')}`, vi.fn(), 'backups', onNavigate)))
+    onNavigate.mockClear()
+    if (from === 'chip') {
+      click((el) => el.textContent === 'velero.io/schedule-name=nightly')
+    } else {
+      click((el) => !!el.textContent?.startsWith('Labels'))
+      click((el) => el.textContent === 'Clear')
+    }
+    expect(onNavigate).toHaveBeenLastCalledWith('/resources/backups?apiGroup=velero.io', { replace: true })
   })
 })

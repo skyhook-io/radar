@@ -503,6 +503,8 @@ func TestSummarizeNodePoolsLabelSelector(t *testing.T) {
 		{"role with an empty value", []map[string]string{{controlPlane: ""}, {worker: ""}}, "role=control-plane", controlPlane + "="},
 		{"both control plane labels", []map[string]string{{controlPlane: "", master: ""}, {controlPlane: "", master: ""}}, "role=control-plane", controlPlane + "="},
 		{"old and new control plane labels", []map[string]string{{controlPlane: ""}, {master: ""}}, "role=control-plane", ""},
+		{"single role", []map[string]string{{worker: "true"}, {worker: "true"}, {worker: "", etcd: ""}}, "role=worker", worker + "=true"},
+		{"role label also on a node with several roles", []map[string]string{{worker: ""}, {worker: "", etcd: ""}}, "role=worker", ""},
 		{"several roles", []map[string]string{{etcd: "", worker: ""}}, "role=etcd+worker", ""},
 		{"machine type", []map[string]string{{machine: "m5.large"}, {machine: "m5.large"}}, "machineType=m5.large", machine + "=m5.large"},
 		{"machine type shared with a labeled pool", []map[string]string{{machine: "m5.large"}, {machine: "m5.large", nodegroup: "system"}}, "machineType=m5.large", ""},
