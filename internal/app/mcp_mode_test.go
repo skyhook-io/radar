@@ -154,3 +154,35 @@ func TestServerMCPModes(t *testing.T) {
 		}
 	}
 }
+
+func TestServerWaitTasks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("RADAR_CLOUD_MODE", "false")
+	t.Cleanup(k8s.SetTestLocalMode())
+	for _, tc := range []struct {
+		address      string
+		tunnel, want bool
+	}{
+		{"127.0.0.1", false, true},
+		{"0.0.0.0", false, false},
+		{"127.0.0.1", true, false},
+	} {
+		t.Run(tc.address, func(t *testing.T) {
+			srv := CreateServer(AppConfig{MCPEnabled: true, ListenAddress: tc.address, CloudTunnelConfigured: tc.tunnel})
+			host := httptest.NewServer(srv.Handler())
+			defer host.Close()
+			for _, path := range []string{"/mcp", "/mcp-readonly"} {
+				client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "mode-test", Version: "1"}, nil)
+				session, err := client.Connect(t.Context(), &mcpsdk.StreamableClientTransport{Endpoint: host.URL + path}, &mcpsdk.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer session.Close()
+				_, ok := session.InitializeResult().Capabilities.Extensions["io.modelcontextprotocol/tasks"]
+				if ok != tc.want {
+					t.Fatalf("%s tunnel=%v: advertised tasks=%v, want %v", path, tc.tunnel, ok, tc.want)
+				}
+			}
+		})
+	}
+}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/argocd"
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/connections"
@@ -588,15 +589,22 @@ func CreateServer(cfg AppConfig) *server.Server {
 		// handler records exactly what Radar returned inside those scopes.
 		evidenceRefs := investigationrefs.NewRegistry()
 		serverCfg.InvestigationRefs = evidenceRefs
+		local := !cfg.AuthConfig.Enabled() && !cfg.CloudTunnelConfigured && cloud.IsLoopbackHostname(cfg.ListenAddress)
 		if !cfg.MCPReadOnly {
-			if !cfg.AuthConfig.Enabled() && !cfg.CloudTunnelConfigured {
+			if local {
+				serverCfg.MCPHandler = mcppkg.NewLocalHandler(false)
+			} else if !cfg.AuthConfig.Enabled() && !cfg.CloudTunnelConfigured {
 				serverCfg.MCPHandler = mcppkg.NewHandler()
 			} else {
 				serverCfg.MCPHandler = mcppkg.NewHandlerWithoutApplicationEvidence()
 			}
 			serverCfg.MCPApplyHandler = mcppkg.NewApplyHandler()
 		}
-		serverCfg.MCPReadOnlyHandler = mcppkg.NewReadOnlyHandler()
+		if local {
+			serverCfg.MCPReadOnlyHandler = mcppkg.NewLocalHandler(true)
+		} else {
+			serverCfg.MCPReadOnlyHandler = mcppkg.NewReadOnlyHandler()
+		}
 		serverCfg.MCPInvestigationHandler = mcppkg.NewInvestigationHandler(evidenceRefs)
 	}
 

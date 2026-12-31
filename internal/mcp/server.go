@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -102,7 +103,21 @@ func RunStdioMode(ctx context.Context, readOnly, allowApplicationEvidence bool) 
 
 // NewHandler creates the full MCP HTTP handler (read + write tools) to mount on chi.
 func NewHandler() http.Handler {
-	localServer, remoteServer := newFullServer(), newFullServer()
+	return newFullHandler(newFullServer())
+}
+
+// NewLocalHandler is only for a loopback listener without authentication or a cloud tunnel.
+func NewLocalHandler(readOnly bool) http.Handler {
+	server := newServer(!readOnly, !readOnly, serverInstructions(!readOnly))
+	enableWaitTasks(server, 5*time.Second, 90*time.Second)
+	if readOnly {
+		return handlerForServer(server)
+	}
+	return newFullHandler(server)
+}
+
+func newFullHandler(localServer *mcpsdk.Server) http.Handler {
+	remoteServer := newFullServer()
 	remoteServer.RemoveTools("collect_application_evidence")
 	return handlerForServerSelector(func(r *http.Request) *mcpsdk.Server {
 		if runtimeEvidenceAllowed(r.Context()) {

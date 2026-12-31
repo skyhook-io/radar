@@ -486,7 +486,7 @@ http://localhost:9280/mcp
 
 The port matches your `--port` flag (default 9280). The MCP server uses the stateless Streamable HTTP transport with JSON-RPC and accepts MCP protocol versions 2024-11-05 through 2026-07-28.
 
-Over HTTP, when a client on protocol 2026-07-28 stops waiting for a `list_resources` call, for example on a tool timeout, Radar stops working on it too. This matters when the kind is not loaded yet: the call otherwise keeps waiting for Radar to start watching it, up to 3 seconds once the watch has started. Every other tool, and every call from a client on an older protocol version, runs to completion after the client leaves. Write tools always do, so a change is never left half applied because the caller stopped waiting.
+Over HTTP, when a client on protocol 2026-07-28 stops waiting for a `list_resources` call, for example on a tool timeout, Radar stops working on it too. This matters when the kind is not loaded yet: the call otherwise keeps waiting for Radar to start watching it, up to 3 seconds once the watch has started. A task-capable local `wait_for` also stops on disconnect until the task handoff described below. Other calls, including calls from older clients, run to completion after the client leaves. Write tools always do, so a change is never left half applied because the caller stopped waiting.
 
 ## Server instructions
 
@@ -497,6 +497,10 @@ What a client does with the text depends on the client and its version. Some add
 ### Waiting for a fix to land
 
 Use `wait_for` after a change to wait for a controller's rollout, Pod readiness, Job completion, deletion, or a status condition. Each call waits at most 45 seconds so it can return within common MCP client timeouts. The caller owns the total deadline: repeat `waiting` calls within that limit, passing back the named object's `uid` to pin it. The states are `met`, `waiting`, `blocked` (an observed stall), and `failed` (terminal). Selector waits check the current set; use the controller's rollout to wait for replacements. `jsonpath={.status.field}=value` reads only `.status`; its freshness guard uses `status.observedGeneration` when present. `inStateSeconds` is condition age, not time since the fix.
+
+On a local loopback listener with authentication off and no cloud tunnel, `/mcp` and `/mcp-readonly` support [MCP Tasks](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks). If a 2026-07-28 client advertises `io.modelcontextprotocol/tasks` on the call and `wait_for` is still running after five seconds, Radar can return a task ID. The client can do independent work while it polls `tasks/get` or stop the wait with `tasks/cancel`. The original 45-second maximum still applies. Task completion means the call finished. Check the returned tool error or wait state before acting on the result.
+
+Use the same endpoint and declare the extension on every task request. Handles expire after 90 seconds or when Radar changes connections or restarts. Each endpoint holds up to 32 pending or retained waits. When full, Radar answers synchronously. Shared listeners, in-cluster servers, built-in agents, stdio, and clients without the extension keep synchronous calls.
 
 After a push, pass `image` with `name` to wait for one version. Without it, a rollout that finished before the new version arrived is already `met`. With it:
 
