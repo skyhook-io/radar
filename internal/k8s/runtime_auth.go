@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -29,6 +30,9 @@ type sharedKubernetesClients struct {
 	informerClientset kubernetes.Interface
 	informerDynamic   dynamic.Interface
 	generation        uint64
+	// checkedVersion is the /version answer of the last connectivity check on
+	// these clients. Nil on clients put together by tests.
+	checkedVersion *atomic.Pointer[version.Info]
 }
 
 const (
@@ -139,6 +143,7 @@ func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, 
 		informerClientset: informerClientset,
 		informerDynamic:   informerDynamic,
 		generation:        generation,
+		checkedVersion:    &atomic.Pointer[version.Info]{},
 	}, nil
 }
 

@@ -100,10 +100,16 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			sharedDiscovery = discovery.ResourceDiscovery
 		}
 
+		// Custom resources load the way the built-in kinds did.
+		var load initialLoad
+		if builtIn := conn.ResourceCache(); builtIn != nil {
+			load = builtIn.initialLoad
+		}
+
 		cfg := k8score.DynamicCacheConfig{
 			RequiredWatchKinds:          relationshipWatchKinds(),
 			ExtraWatchKinds:             customRelationWatchKinds,
-			DynamicClient:               client,
+			DynamicClient:               load.dynamicClient(client),
 			DirectClient:                directClient,
 			Discovery:                   sharedDiscovery,
 			Changes:                     changeCh,

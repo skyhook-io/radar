@@ -9742,6 +9742,7 @@ export interface DiagnosticsSnapshot {
   cache?: {
     watchedKinds: string[];
     totalResources: number;
+    firstLoad?: string;
   };
   metrics?: {
     podMetrics: DiagMetricsSourceHealth;

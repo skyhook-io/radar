@@ -10,6 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/version"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
@@ -92,16 +93,19 @@ func (c *Connection) serverVersions() (string, string) {
 		<-read.done
 		return c.serverVersionOrRetry(read)
 	}
+	if info := c.clients.lastCheckedVersion(); info != nil {
+		m.cached, m.cachedEmulation = versionStrings(info)
+		v, emu := m.cached, m.cachedEmulation
+		m.mu.Unlock()
+		return v, emu
+	}
 	read := &serverVersionRead{done: make(chan struct{})}
 	m.inFlight = read
 	m.mu.Unlock()
 
 	if client := c.Client(); client != nil && client.DiscoveryClient != nil {
 		if v, err := client.Discovery().ServerVersion(); err == nil {
-			read.version = v.GitVersion
-			if maj, min := strings.TrimSpace(v.EmulationMajor), strings.TrimRight(strings.TrimSpace(v.EmulationMinor), "+"); maj != "" && min != "" {
-				read.emulationVersion = "v" + maj + "." + min + ".0"
-			}
+			read.version, read.emulationVersion = versionStrings(v)
 		}
 	}
 
@@ -120,6 +124,28 @@ func (c *Connection) serverVersions() (string, string) {
 	return c.serverVersionOrRetry(read)
 }
 
+func versionStrings(info *version.Info) (gitVersion, emulationVersion string) {
+	if maj, min := strings.TrimSpace(info.EmulationMajor), strings.TrimRight(strings.TrimSpace(info.EmulationMinor), "+"); maj != "" && min != "" {
+		emulationVersion = "v" + maj + "." + min + ".0"
+	}
+	return info.GitVersion, emulationVersion
+}
+
+// keepCheckedVersion saves a connectivity check's answer, so connections on
+// these clients don't ask for the version again.
+func (c *sharedKubernetesClients) keepCheckedVersion(info *version.Info) {
+	if c != nil && c.checkedVersion != nil && info != nil {
+		c.checkedVersion.Store(info)
+	}
+}
+
+func (c *sharedKubernetesClients) lastCheckedVersion() *version.Info {
+	if c == nil || c.checkedVersion == nil {
+		return nil
+	}
+	return c.checkedVersion.Load()
+}
+
 // serverVersionOrRetry asks again on the same connection when an invalidation
 // retired the read (e.g. Retry/rescope re-admitting the connection).
 func (c *Connection) serverVersionOrRetry(read *serverVersionRead) (string, string) {
@@ -135,6 +161,9 @@ func (c *Connection) serverVersionOrRetry(read *serverVersionRead) (string, stri
 func (c *Connection) invalidateServerVersion() {
 	if c == nil {
 		return
+	}
+	if c.clients != nil && c.clients.checkedVersion != nil {
+		c.clients.checkedVersion.Store(nil)
 	}
 	m := &c.serverVersionMemo
 	m.mu.Lock()
@@ -345,11 +374,20 @@ func getClusterPlatform(ctx context.Context, conn *Connection) (string, error) {
 // The connection's shared read keeps going and caches its answer for the next
 // caller.
 func serverVersionWithin(ctx context.Context, conn *Connection) string {
+	return versionWithin(ctx, conn.serverVersion)
+}
+
+// effectiveAPIVersionWithin is serverVersionWithin for EffectiveAPIVersionFor.
+func effectiveAPIVersionWithin(ctx context.Context, conn *Connection) string {
+	return versionWithin(ctx, conn.effectiveAPIVersion)
+}
+
+func versionWithin(ctx context.Context, read func() string) string {
 	if ctx.Err() != nil {
 		return ""
 	}
 	got := make(chan string, 1)
-	go func() { got <- ServerVersionFor(conn) }()
+	go func() { got <- read() }()
 	select {
 	case v := <-got:
 		return v
