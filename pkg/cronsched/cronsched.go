@@ -149,7 +149,7 @@ func maxMonthGapDays(month, dom, dow string) (time.Duration, bool) {
 		return 0, false
 	}
 	// With a day-of-week too, cron runs on either, so every month has a run.
-	if days, ok := cronFieldValues(dom, 1, 31); ok && dow == "*" {
+	if days, ok := cronFieldValues(dom, 1, 31); ok && strings.HasPrefix(dow, "*") {
 		months = slices.DeleteFunc(months, func(m int) bool { return days[0] > monthDays[m-1] })
 		if len(months) == 0 {
 			return (4*365 + 1) * day, true // February 29
