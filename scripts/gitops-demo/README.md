@@ -69,7 +69,7 @@ Flux and applies `16-flux-operator.yaml`. To see a paused ResourceSet, set
 | `flux-system/podinfo-base` | Kustomization | Healthy Kustomization, applied first |
 | `flux-system/podinfo-overlay` | Kustomization | Healthy Kustomization with `dependsOn: podinfo-base` (dependency chain) |
 | `flux-system/podinfo-suspended` | Kustomization | `spec.suspend: true` → Suspended chip + Resume button |
-| `flux-system/podinfo` | HelmRelease | Helm chart from HelmRepository → exercises helm-controller path + Sync-with-source verb |
+| `flux-system/podinfo` | HelmRelease | Helm chart from HelmRepository → exercises helm-controller path + Sync-with-source verb. `driftDetection: warn`: `./scripts/gitops-demo.sh drift` scales its Deployment, and the next reconcile reports `Drifted`. Needs Flux 2.9+ (`FLUX_VERSION=v2.10.0`); the default v2.4.0 has no such condition |
 | `flux-system/podinfo-broken` | Kustomization | Stable Flux failure: `targetNamespace: demo-flux-missing` doesn't exist → kustomize-controller leaves it `Ready=False` (`ReconciliationFailed`). Flux equivalent of `guestbook-broken-sync`. |
 | `flux-system/podinfo-broken` | HelmRelease | Stable HelmRelease failure: `version: '>=99.0.0'` matches no chart, so its generated HelmChart (`flux-system-podinfo-broken`) fails to pull and the release reports `SourceNotReady` naming it. Exercises the release → HelmChart → HelmRepository chain with the failure on the middle hop. |
 | `flux-system/zombie-kustomization` | Kustomization | Stuck `Terminating` via fake finalizer (no controller scaled down). Drives lifecycle severity ramp + finalizer attribution + `[Terminating]` chip + Audit `stuckTerminating`. Severity tier ramps with cluster age: info → warning at 5min → alert at 30min. |
@@ -108,6 +108,8 @@ It mutates three field types on `demo-drift/guestbook-ui` — replicas
 (scalar), an annotation (added entry on a nested map), and a resource
 limits block (added entry on a deeper nested map) — so the Changes tab
 exercises the full diff renderer, not just one scalar.
+
+It also scales the Deployment of the `flux-system/podinfo` HelmRelease.
 
 ## Journey coverage matrix
 

@@ -9,6 +9,16 @@ import { TimeValue } from '../../ui/ScheduleValue'
 import { getFluxDeployedRelease, getFluxHandledRequestToken, getFluxReleaseAttemptTime } from '../../../utils/flux-history'
 import { Tooltip } from '../../ui/Tooltip'
 import { Badge } from '../../ui/Badge'
+import { AlertBanner } from '../../ui/AlertBanner'
+import { getFluxDriftedObjects, getFluxHelmReleaseDrift } from '../resource-utils-flux'
+
+// The Conditions section below has the whole list.
+const MAX_DRIFTED_SHOWN = 5
+
+const DRIFT_DETECTION: Record<string, string> = {
+  enabled: 'Report and correct',
+  warn: 'Report only',
+}
 
 export interface FluxValuesReference {
   kind?: 'ConfigMap' | 'Secret'
@@ -60,6 +70,9 @@ export function FluxHelmReleaseRenderer({ data, onNavigate, renderValuesReferenc
     })
   }
 
+  const drift = getFluxHelmReleaseDrift(data)
+  const driftedObjects = drift ? getFluxDriftedObjects(drift) : []
+
   // Revision mismatch detection — only flag when Ready=False to avoid false positives during active reconciliation
   const isReadyFalse = conditions.find((c: any) => c.type === 'Ready')?.status === 'False'
   if (
@@ -89,6 +102,20 @@ export function FluxHelmReleaseRenderer({ data, onNavigate, renderValuesReferenc
   return (
     <>
       <ProblemAlerts problems={problems} />
+      {drift && (
+        <AlertBanner
+          variant={gitOpsStatus.suspended ? 'info' : 'warning'}
+          title={gitOpsStatus.suspended ? 'Drift detected before Flux was suspended' : 'Drift detected'}
+          message={gitOpsStatus.suspended
+            ? 'Flux won’t check again until you resume the HelmRelease.'
+            : spec.driftDetection.mode === 'enabled'
+              ? 'Live objects differ from the Helm release. Flux is set to correct them.'
+              : 'Live objects differ from the Helm release. Flux only reports it.'}
+          items={driftedObjects.length > MAX_DRIFTED_SHOWN
+            ? [...driftedObjects.slice(0, MAX_DRIFTED_SHOWN), `${driftedObjects.length - MAX_DRIFTED_SHOWN} more, listed under Conditions`]
+            : driftedObjects}
+        />
+      )}
 
       {/* Status section */}
       <Section title="Status">
@@ -129,6 +156,7 @@ export function FluxHelmReleaseRenderer({ data, onNavigate, renderValuesReferenc
           {spec.serviceAccountName && (
             <Property label="Service Account" value={spec.serviceAccountName} />
           )}
+          <Property label="Drift Detection" value={DRIFT_DETECTION[spec.driftDetection?.mode] ?? 'Off'} />
           {spec.maxHistory !== undefined && (
             <Property label="Max History" value={spec.maxHistory} />
           )}
@@ -340,7 +368,10 @@ export function FluxHelmReleaseRenderer({ data, onNavigate, renderValuesReferenc
       )}
 
       {/* Conditions section */}
-      <ConditionsSection conditions={conditions} />
+      <ConditionsSection
+        conditions={conditions}
+        getConditionTone={(c: FluxCondition) => c.type === 'Drifted' && c.status === 'True' ? (drift ? 'warning' : 'neutral') : undefined}
+      />
     </>
   )
 }

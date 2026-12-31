@@ -457,6 +457,12 @@ cmd_drift() {
   ]' >/dev/null 2>&1 || warn "couldn't add resources block (may already drift differently)"
 
   ok "Multi-field drift induced — Changes tab should show replicas, annotations, and resources entries"
+
+  if kubectl --context "${KUBECTL_CTX}" -n demo-flux-helm scale deployment podinfo --replicas=2 >/dev/null; then
+    ok "Scaled the podinfo HelmRelease's Deployment — with Flux 2.9+ (FLUX_VERSION) it reports Drifted at its next reconcile (5m)"
+  else
+    warn "couldn't scale podinfo in demo-flux-helm — skipped the HelmRelease drift"
+  fi
 }
 
 # cmd_rebreak resets guestbook-broken-sync to its broken state after a user

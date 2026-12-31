@@ -42,6 +42,7 @@ export const ISSUE_REASON_LABELS: Record<string, string> = {
   InstallFailed: 'Install failed',
   UpgradeFailed: 'Upgrade failed',
   TestFailed: 'Test failed',
+  DriftDetected: 'Drift detected',
 }
 
 export function issueReasonLabel(reason: string): string {
