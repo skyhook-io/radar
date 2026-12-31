@@ -63,6 +63,35 @@ describe('ArtifactGeneratorRenderer', () => {
     expect(none).not.toContain('Artifacts (0)')
   })
 
+  it('lists managed namespaces, says what pruning does, and tells same-named artifacts apart', () => {
+    const data = (managedNamespaces: any, inventory: any[]) => ({
+      apiVersion: 'source.extensions.fluxcd.io/v1beta1', kind: 'ArtifactGenerator', metadata: { name: 'tenants', namespace: 'flux-system' },
+      spec: { managedNamespaces, artifacts: [{ name: 'app', namespace: 'tenant-a', copy: [] }, { name: 'local', namespace: 'flux-system', copy: [] }] },
+      status: { inventory },
+    })
+    const render = (d: any) => text(renderToString(<ArtifactGeneratorRenderer onNavigate={navigate} data={d} />))
+    const inventory = [
+      { kind: 'ExternalArtifact', name: 'app', namespace: 'tenant-a' },
+      { kind: 'ExternalArtifact', name: 'app', namespace: 'tenant-b' },
+      { kind: 'ExternalArtifact', name: 'local', namespace: 'flux-system' },
+      { kind: 'Namespace', name: 'tenant-a' },
+      { kind: 'Namespace', name: 'tenant-b' },
+    ]
+    const pruning = render(data({ allowedNames: ['true'], prune: true }, inventory))
+    expect(pruning).toContain('Managed Namespaces (2)')
+    expect(pruning).toContain('>tenant-b<')
+    expect(pruning).toContain('deletes a namespace and everything in it')
+    expect(pruning.split('>tenant-a/app<').length - 1).toBe(2)
+    expect(pruning).toContain('>tenant-b/app<')
+    expect(pruning).not.toContain('flux-system/local')
+    expect(render(data({ allowedNames: ['true'], prune: false }, inventory))).toContain('Flux keeps these namespaces')
+    expect(render(data({ allowedNames: ['true'], prune: true }, []))).toContain('The inventory lists no namespaces.')
+    const unread = render({ ...data({ allowedNames: ['true'], prune: true }, []), status: {} })
+    expect(unread).toContain('Managed Namespaces')
+    expect(unread).not.toContain('Managed Namespaces (0)')
+    expect(render(data(undefined, []))).not.toContain('Managed Namespaces')
+  })
+
   it('shows a generator paused by annotation as suspended, not as its stale failure', () => {
     const failing = {
       apiVersion: 'source.extensions.fluxcd.io/v1beta1', kind: 'ArtifactGenerator',

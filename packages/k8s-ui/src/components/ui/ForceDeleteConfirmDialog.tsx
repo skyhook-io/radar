@@ -26,7 +26,7 @@ export interface CascadeDetail {
   basis?: string
   /** Deleted unless another owner Radar can't see is still live. */
   possibleDependents?: CascadeDependent[]
-  /** What Argo CD, Flux or Flux Operator deletes through its finalizer. */
+  /** What Argo CD, Flux, Flux Operator or source-watcher deletes through its finalizer. */
   controllerTeardown?: {
     controller: string
     action: 'prune' | 'uninstall' | string
@@ -198,6 +198,7 @@ function optOut(teardown: NonNullable<CascadeDetail['controllerTeardown']>): str
   if (teardown.controller === 'Argo CD') return 'argocd.argoproj.io/sync-options: Delete=false'
   if (teardown.controller === 'Flux') return 'kustomize.toolkit.fluxcd.io/prune: disabled'
   if (teardown.controller === 'Flux Operator') return 'fluxcd.controlplane.io/prune: disabled'
+  if (teardown.controller === 'source-watcher') return 'source.extensions.fluxcd.io/prune: Disabled'
   return undefined
 }
 
@@ -236,12 +237,19 @@ function ControllerTeardownNotice({ teardown, force }: { teardown: NonNullable<C
     ? ''
     : teardown.action === 'uninstall'
       ? ` Helm skips manifest documents marked ${optOutAnnotation}; deleting their Namespace, CRD, or owner can still remove them.`
-      : ` ${teardown.controller} skips resources marked ${optOutAnnotation}; deleting their Namespace, CRD, or owner can still remove them.`
+      : teardown.controller === 'source-watcher'
+        ? ` It keeps namespaces marked ${optOutAnnotation}.`
+        : ` ${teardown.controller} skips resources marked ${optOutAnnotation}; deleting their Namespace, CRD, or owner can still remove them.`
+  const deletes = teardown.action === 'uninstall'
+    ? 'Helm uninstalls resources in its stored release manifest'
+    : teardown.controller === 'source-watcher'
+      ? 'source-watcher deletes the artifacts it generated and the namespaces it prunes'
+      : `${teardown.controller} deletes what its own inventory records`
   return (
     <CascadeDependentsList
       dependents={resources}
       title={resources.length > 0 ? `${title} (${resources.length} shown)` : title}
-      summary={`${destinationNotice ? destinationNotice + ' ' : ''}${teardown.action === 'uninstall' ? 'Helm uninstalls resources in its stored release manifest' : `${teardown.controller} deletes what its own inventory records`}, which can include resources Radar doesn't show.${optOutNote}`}
+      summary={`${destinationNotice ? destinationNotice + ' ' : ''}${deletes}, which can include resources Radar doesn't show.${optOutNote}`}
     />
   )
 }

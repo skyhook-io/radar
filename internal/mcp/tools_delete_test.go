@@ -1065,3 +1065,49 @@ func TestDeleteCascadeFinalizerFreeResourceSetPropagation(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteConfirmationBindsWhatAGeneratorPrunes(t *testing.T) {
+	setConnectedForTest(t)
+	artifact := func(digest string) any {
+		return map[string]any{"kind": "ExternalArtifact", "namespace": "tenant-a", "name": "app", "digest": digest}
+	}
+	first, second := map[string]any{"kind": "Namespace", "name": "tenant-a"}, map[string]any{"kind": "Namespace", "name": "tenant-b"}
+	for _, tc := range []struct {
+		name      string
+		inventory []any
+		refused   bool
+	}{
+		{"a rebuilt artifact in another order", []any{first, artifact("sha256:2")}, false},
+		{"a namespace added since the preview", []any{artifact("sha256:1"), first, second}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gvr := schema.GroupVersionResource{Group: "source.extensions.fluxcd.io", Version: "v1beta1", Resource: "artifactgenerators"}
+			obj := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "source.extensions.fluxcd.io/v1beta1", "kind": "ArtifactGenerator",
+				"metadata": map[string]any{"name": "tenants", "namespace": "flux-system", "uid": "u", "resourceVersion": "1", "generation": int64(1), "finalizers": []any{"source.extensions.fluxcd.io/finalizer"}},
+				"spec":     map[string]any{"managedNamespaces": map[string]any{"prune": true}},
+				"status":   map[string]any{"inventory": []any{artifact("sha256:1"), first}},
+			}}
+			dyn := setupDeletionResource(t, gvr, "ArtifactGeneratorList", k8s.APIResource{Group: gvr.Group, Version: gvr.Version, Kind: "ArtifactGenerator", Name: gvr.Resource, Namespaced: true, IsCRD: true}, obj).(*dynamicfake.FakeDynamicClient)
+			dyn.PrependReactor("delete", gvr.Resource, func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, nil })
+			input := deleteResourceInput{Kind: "ArtifactGenerator", Group: gvr.Group, Namespace: "flux-system", Name: "tenants"}
+			res, _, err := handleDeleteResource(context.Background(), nil, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input.Confirm, _ = decodeToolResult(t, res)["confirm"].(string)
+			updated := obj.DeepCopy()
+			updated.Object["status"] = map[string]any{"inventory": tc.inventory}
+			updated.SetResourceVersion("2")
+			if _, err := dyn.Resource(gvr).Namespace("flux-system").Update(context.Background(), updated, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			dryRun := false
+			input.DryRun = &dryRun
+			_, _, err = handleDeleteResource(context.Background(), nil, input)
+			if refused := err != nil && strings.Contains(err.Error(), "namespaces deleted with it changed"); refused != tc.refused || !tc.refused && err != nil {
+				t.Fatalf("confirm error = %v, want refused: %v", err, tc.refused)
+			}
+		})
+	}
+}

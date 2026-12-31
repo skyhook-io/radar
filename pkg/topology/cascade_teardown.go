@@ -5,6 +5,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 // ControllerTeardown is what a GitOps controller deletes when its object is
@@ -13,7 +14,7 @@ import (
 // teardown.
 type ControllerTeardown struct {
 	Destination string `json:"destination"`
-	Controller  string `json:"controller"` // "Argo CD", "Flux" or "Flux Operator"
+	Controller  string `json:"controller"` // "Argo CD", "Flux", "Flux Operator" or "source-watcher"
 	// Action is "prune" (managed resources are deleted) or "uninstall" (the
 	// Helm release is uninstalled).
 	Action string `json:"action"`
@@ -34,6 +35,10 @@ type ControllerTeardown struct {
 const argoResourcesFinalizer = "resources-finalizer.argocd.argoproj.io"
 
 const fluxOperatorFinalizer = "fluxcd.controlplane.io/finalizer"
+
+const sourceWatcherFinalizer = "source.extensions.fluxcd.io/finalizer"
+
+var fluxArtifactGenerator = resourceid.GroupKind{Group: "source.extensions.fluxcd.io", Kind: "ArtifactGenerator"}
 
 func isFluxTeardownFinalizer(f, action string) bool {
 	if f == "finalizers.fluxcd.io" {
@@ -77,6 +82,9 @@ func tearsDown(obj *unstructured.Unstructured, controller, action string, propag
 		entries, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "inventory", "entries")
 		applied, _ := entries.([]any)
 		return heldOpen && len(applied) > 0 && !gitops.FluxOperatorReconcileDisabled(obj)
+	case "source-watcher":
+		// It prunes whenever DeletionTimestamp is set, a paused generator too.
+		return heldOpen && len(gitops.ArtifactGeneratorPruned(obj)) > 0
 	case "Flux":
 		// Both Flux controllers enter deletion reconciliation whenever
 		// DeletionTimestamp is set (before checking for their own finalizer),

@@ -261,6 +261,12 @@ export function getArtifactGeneratorArtifacts(ag: any): any[] | undefined {
   return inventory.filter((e) => e && (!e.kind || e.kind === 'ExternalArtifact'))
 }
 
+/** The namespaces in the inventory, or undefined when Radar can't read one. */
+export function getArtifactGeneratorNamespaces(ag: any): string[] | undefined {
+  const inventory = ag.status?.inventory
+  return Array.isArray(inventory) ? inventory.filter((e) => e?.kind === 'Namespace' && e.name).map((e) => e.name) : undefined
+}
+
 export function getArtifactGeneratorCount(ag: any): number | undefined {
   return getArtifactGeneratorArtifacts(ag)?.length
 }

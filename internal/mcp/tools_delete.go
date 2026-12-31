@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,9 @@ type deleteConfirmation struct {
 	Propagation       metav1.DeletionPropagation
 	ReconcileDisabled bool `json:",omitempty"`
 	HasInventory      bool `json:",omitempty"`
+	// GeneratorPrunes digests what an ArtifactGenerator's deletion removes: a
+	// new directory in its source adds a namespace without a spec change.
+	GeneratorPrunes string `json:",omitempty"`
 }
 
 type deleteResourceResult struct {
@@ -218,6 +222,7 @@ func handleDeleteResource(ctx context.Context, req *mcp.CallToolRequest, input d
 				Propagation:       propagation,
 				ReconcileDisabled: reconcileDisabled,
 				HasInventory:      hasInventory,
+				GeneratorPrunes:   generatorPrunesDigest(obj),
 			}
 			slices.Sort(current.Finalizers)
 			if current.Generation == 0 {
@@ -326,6 +331,19 @@ func handleDeleteResource(ctx context.Context, req *mcp.CallToolRequest, input d
 	return toJSONResult(result)
 }
 
+func generatorPrunesDigest(obj *unstructured.Unstructured) string {
+	refs := gitops.ArtifactGeneratorPruned(obj)
+	if len(refs) == 0 {
+		return ""
+	}
+	lines := make([]string, len(refs))
+	for i, r := range refs {
+		lines[i] = r.Kind + "/" + r.Namespace + "/" + r.Name
+	}
+	slices.Sort(lines)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(lines, "\n"))))
+}
+
 func resourceSetTeardownInputs(obj *unstructured.Unstructured) (reconcileDisabled, hasInventory bool) {
 	if obj.GetKind() != ownership.FluxResourceSet.Kind || resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) != ownership.FluxResourceSet.Group {
 		return false, false
@@ -355,6 +373,8 @@ func (approved deleteConfirmation) check(obj *unstructured.Unstructured, propaga
 		return fmt.Errorf("deletion object changed since preview: its fluxcd.controlplane.io/reconcile state changed; run dry_run=true again and review the new preview")
 	case approved.HasInventory != hasInventory:
 		return fmt.Errorf("deletion object changed since preview: its applied inventory state changed; run dry_run=true again and review the new preview")
+	case approved.GeneratorPrunes != generatorPrunesDigest(obj):
+		return fmt.Errorf("deletion object changed since preview: the artifacts or namespaces deleted with it changed; run dry_run=true again and review the new preview")
 	}
 	return nil
 }
