@@ -99,7 +99,7 @@ describe('Flux Operator drawers', () => {
       expect(render({ filter: { limit: 3 } }, exported(2))).not.toContain(note)
       expect(render({ filter: { limit: 3 } }, exported(3))).toContain(note)
       expect(render({ filter: { limit: 200 } }, exported(100))).not.toContain(note)
-      // Lowered since the export, which hadn't stopped at it.
+      // More sets than the limit: the export ran under a higher one, so it didn't stop here.
       expect(render({ filter: { limit: 5 } }, exported(10))).not.toContain(note)
     })
 
