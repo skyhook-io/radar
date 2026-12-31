@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { getGenericResourceStatus } from './generic-status'
 import { getStrimziClusterStatus, getStrimziClusterColumnValue, getStrimziKafkaListeners, describeStrimziStorage } from './resource-utils-strimzi'
+import sharedCases from '../../../../../pkg/topology/testdata/strimzi-cluster-status.json'
 import { StrimziKafkaRenderer, StrimziKafkaNodePoolRenderer } from './renderers/StrimziKafkaRenderer'
 
 const kafka = (): any => ({
@@ -28,6 +29,14 @@ const pool = (): any => ({
   spec: { replicas: 3, roles: ['broker'], storage: { type: 'jbod', volumes: [{ id: 0, type: 'persistent-claim', size: '100Gi', class: 'fast', deleteClaim: false }, { id: 1, type: 'persistent-claim', size: '50Gi', deleteClaim: true }] }, resources: { requests: { cpu: '1', memory: '4Gi' }, limits: { memory: '8Gi' } } },
   // Shaped like Strimzi 1.3's pool status: no Ready/NotReady, only Warning conditions.
   status: { observedGeneration: 2, replicas: 3, roles: ['broker'], nodeIds: [0, 1, 2], clusterId: 'abc123', labelSelector: 'strimzi.io/cluster=main', conditions: [] },
+})
+
+// The Go topology status is held to the same file.
+describe('getStrimziClusterStatus shared cases', () => {
+  for (const c of sharedCases) it(c.name, () => {
+    const s = getStrimziClusterStatus(c.resource)
+    expect([s.text, s.level]).toEqual([c.text, c.level])
+  })
 })
 
 describe('getStrimziClusterStatus', () => {

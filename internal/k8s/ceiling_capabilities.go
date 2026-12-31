@@ -143,7 +143,7 @@ var ceilingCredentialGroupKinds = map[string][]string{
 	"generators.external-secrets.io": {"acraccesstokens", "beyondtrustworkloadcredentialsdynamicsecrets", "cloudsmithaccesstokens", "ecrauthorizationtokens", "gcraccesstokens", "githubaccesstokens", "gitlabdeploytokens", "grafanas", "mfas", "passwords", "quayaccesstokens", "sshkeys", "stssessiontokens", "uuids", "vaultdynamicsecrets"},
 	"lib.projectsveltos.io":          {"sveltosclusters", "sets", "clustersets", "classifiers", "managementclusterclassifiers", "classifierreports", "managementclusterclassifierreports"},
 	"logging.banzaicloud.io":         {"loggings", "flows", "clusterflows", "syslogngflows", "syslogngclusterflows", "fluentbitagents", "fluentdconfigs", "syslogngconfigs", "axosyslogs", "loggingroutes"},
-	"metallb.io":                     {"ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates"},
+	"metallb.io":                     {"ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates", "servicel2statuses", "servicebgpstatuses"},
 }
 
 var ceilingWriteVerbs = []string{"create", "update", "patch", "delete"}

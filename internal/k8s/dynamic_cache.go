@@ -115,6 +115,7 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			SyncStallAfter:              dynamicSyncStallAfter,
 			ObjectReadSyncWait:          dynamicObjectReadSyncWait,
 			WatchEmptyKindsLazily:       true,
+			SkipEagerWatch:              isMetalLBAnnouncementStatus,
 			// Profiles and copies in summaries can carry inline values under the normal CRD read policy.
 			SkipValueInterning: func(gvr schema.GroupVersionResource) bool {
 				return sveltos.IsWatchedResource(gvr.Group, gvr.Resource) || sveltos.IsClassifierReport(gvr.Group, gvr.Resource) || IsCredentialBearingDynamicGVR(gvr)
@@ -298,6 +299,8 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: "snapshot.storage.k8s.io", Versions: []string{"v1"}, Resource: "volumesnapshots", Kind: "VolumeSnapshot", Namespaced: true},
 	{Group: "snapshot.storage.k8s.io", Versions: []string{"v1"}, Resource: "volumesnapshotcontents", Kind: "VolumeSnapshotContent", Namespaced: false},
 	{Group: "snapshot.storage.k8s.io", Versions: []string{"v1"}, Resource: "volumesnapshotclasses", Kind: "VolumeSnapshotClass", Namespaced: false},
+	{Group: "ceph.rook.io", Versions: []string{"v1"}, Resource: "cephclusters", Kind: "CephCluster", Namespaced: true},
+	{Group: "ceph.rook.io", Versions: []string{"v1"}, Resource: "cephblockpools", Kind: "CephBlockPool", Namespaced: true},
 	{Group: "metallb.io", Versions: []string{"v1beta1"}, Resource: "ipaddresspools", Kind: "IPAddressPool", Namespaced: true},
 	{Group: "metallb.io", Versions: []string{"v1beta1"}, Resource: "l2advertisements", Kind: "L2Advertisement", Namespaced: true},
 	{Group: "metallb.io", Versions: []string{"v1beta1"}, Resource: "bgpadvertisements", Kind: "BGPAdvertisement", Namespaced: true},

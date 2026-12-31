@@ -222,6 +222,14 @@ describe('change rows', () => {
     expect(detailOf(bare)?.[2]).toContain(path)
   })
 
+  it('keeps shortened references focused on the issue subject', () => {
+    const names = ['Deployment/api', 'Pod/a', 'Pod/b', 'Pod/c', 'Pod/d']
+    const html = openRow(loaded(correlated({ correlated_changes: [
+      change({ kind: 'ConfigMap', apiVersion: 'v1', name: 'shared', consumed_by: names, consumed_by_truncated: true }),
+    ] })))
+    expect(html).toContain('Referenced by this Deployment and others')
+  })
+
   it('uses the code font only for field paths, never for a Referenced by line', () => {
     const html = openRow(loaded(correlated({ correlated_changes: [
       change({ kind: 'ConfigMap', apiVersion: 'v1', name: 'refs-only', summary: undefined, consumed_by: ['Deployment/api'] }),

@@ -126,3 +126,54 @@ func TestRecentOwnedScaleBurstKeepsImagesBeforeAndAfterAdoption(t *testing.T) {
 		t.Fatalf("denied edits influenced results: %+v, err %v", got, err)
 	}
 }
+
+func TestRecentOwnedPodImageEditOnlyForExactSubject(t *testing.T) {
+	store := initFetchBoundStore(t, 20)
+	event := timeline.TimelineEvent{
+		Timestamp: time.Now(), Kind: "Pod", APIVersion: "v1", Name: "web",
+		EventType: timeline.EventTypeUpdate, Owner: &timeline.OwnerInfo{Kind: "ReplicaSet", Name: "parent"},
+	}
+	for _, path := range []string{
+		"spec.containers[app].image", "spec.initContainers[setup].image",
+		"status.phase", "spec.nodeName", "spec.ephemeralContainers[debug].image",
+		"status.containerStatuses[app].image", "spec.containers[app].imagePullPolicy",
+		"spec.containers[app].other[sub].image",
+	} {
+		event.ID = path
+		event.Diff = &timeline.DiffInfo{Fields: []timeline.FieldChange{{Path: path}}}
+		appendEvent(t, store, event)
+	}
+	event.ID = "replacement"
+	event.EventType = timeline.EventTypeAdd
+	event.Diff = &timeline.DiffInfo{Fields: []timeline.FieldChange{{Path: "spec.containers[app].image"}}}
+	appendEvent(t, store, event)
+	event.EventType = timeline.EventTypeUpdate
+	event.APIVersion = "example.org/v1"
+	if ownedBuiltinChange(event) {
+		t.Fatal("treated a custom kind as a core Pod")
+	}
+	q := Query{Kinds: []string{"Pod"}, Name: "web", Namespaces: []string{"shop"}, IncludeOwnedChanges: true, EventIDs: true}
+	got, err := Recent(t.Context(), q)
+	if err != nil || len(got.Changes) != 2 {
+		t.Fatalf("exact Pod: %+v err=%v", got, err)
+	}
+	for _, c := range got.Changes {
+		if c.EventID != "spec.containers[app].image" && c.EventID != "spec.initContainers[setup].image" {
+			t.Errorf("unexpected row: %+v", c)
+		}
+	}
+	denied := q
+	denied.Allow = func(issuesapi.RecentChange) bool { return false }
+	for _, other := range []Query{
+		denied, {},
+		{Kinds: q.Kinds, Name: q.Name, Namespaces: q.Namespaces},
+		{Kinds: q.Kinds, Namespaces: q.Namespaces, IncludeOwnedChanges: true},
+		{Kinds: q.Kinds, Name: q.Name, IncludeOwnedChanges: true},
+		{Kinds: q.Kinds, Name: q.Name, Namespaces: []string{"shop", "other"}, IncludeOwnedChanges: true},
+		{Kinds: []string{"Pod", "Service"}, Name: q.Name, Namespaces: q.Namespaces, IncludeOwnedChanges: true},
+	} {
+		if got, err := Recent(t.Context(), other); err != nil || len(got.Changes) != 0 {
+			t.Errorf("unexpected Pod changes: %+v err=%v", got, err)
+		}
+	}
+}

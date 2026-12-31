@@ -308,6 +308,7 @@ type FeatureCapabilities struct {
 	RolloutPromoteGate       bool `json:"rolloutPromoteGate"`
 	ResourceActions          bool `json:"resourceActions"`          // GET /api/resource-actions and POST /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe}
 	ServiceEndpointSlices    bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
+	MetalLBAnnouncements     bool `json:"metalLBAnnouncements"`     // GET /api/services/{namespace}/{name}/metallb-announcements
 	GatewayRoutes            bool `json:"gatewayRoutes"`            // GET /api/gateways/{namespace}/{name}/routes
 	TrafficRecords           bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
 	GitOpsWriteEvidence      bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
@@ -360,6 +361,8 @@ type FeatureCapabilities struct {
 	// POST /api/cronjobs/{namespace}/{name}/trigger accepts {"jobName": ...};
 	// an older Radar ignores the body and names the Job itself.
 	CronJobTriggerJobName bool `json:"cronJobTriggerJobName"`
+	// POST /api/jobs/{namespace}/{name}/rerun
+	JobRerun bool `json:"jobRerun"`
 	// GET /api/sealedsecrets/cert
 	SealedSecretsCert bool `json:"sealedSecretsCert"`
 	// POST /api/workflows/{namespace}/{name}/stop

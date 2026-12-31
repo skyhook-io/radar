@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/skyhook-io/radar/internal/portforward"
 )
 
 const memberQueryResult = `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"job":"test"},"value":[1700000000,"1"]}]}}`
@@ -91,7 +93,7 @@ func TestRetiredDiscoveryCannotPublishAfterReplacementConnects(t *testing.T) {
 	if addr, _, err := b.EnsureConnected(ctx); err != nil || addr != healthy.URL {
 		t.Fatalf("replacement discovery = %q, %v", addr, err)
 	}
-	if err := <-done; !errors.Is(err, context.Canceled) {
+	if err := <-done; !portforward.IsMemberClosed(ctx, err) {
 		t.Fatalf("retired discovery returned %v", err)
 	}
 	unblock()

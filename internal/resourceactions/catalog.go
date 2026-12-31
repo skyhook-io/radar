@@ -65,6 +65,8 @@ const (
 	ActionCronJobSuspend ActionID = pkgactions.ActionCronJobSuspend
 	ActionCronJobResume  ActionID = pkgactions.ActionCronJobResume
 
+	ActionJobRerun ActionID = "batch/Job/rerun"
+
 	// Argo Workflows.
 	ActionWorkflowStop           ActionID = pkgactions.ActionWorkflowStop
 	ActionWorkflowTemplateSubmit ActionID = "argoproj.io/WorkflowTemplate/submit"
@@ -248,6 +250,7 @@ func registerExistingCatalog(r *Registry) error {
 
 		catalogEntry(FamilyJob, jobTarget, "suspend"),
 		catalogEntry(FamilyJob, jobTarget, "resume"),
+		catalogEntry(FamilyJob, jobTarget, "rerun"),
 
 		// Argo Workflows (2).
 		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop"),

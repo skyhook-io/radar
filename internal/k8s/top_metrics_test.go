@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"encoding/json"
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -41,8 +42,8 @@ func TestSortAndLimitTopMetrics(t *testing.T) {
 		},
 	}
 	sortAndLimitTopMetrics(&resp, TopMetricsSortCPU, 2)
-	if len(resp.Items) != 2 || resp.Items[0].Name != "high" || resp.Items[1].Name != "mid" {
-		t.Fatalf("CPU sort/limit got %+v", resp.Items)
+	if resp.OmittedByLimit != 1 || len(resp.Items) != 2 || resp.Items[0].Name != "high" || resp.Items[1].Name != "mid" {
+		t.Fatalf("CPU sort/limit got %+v", resp)
 	}
 
 	resp = TopMetricsResponse{
@@ -53,8 +54,29 @@ func TestSortAndLimitTopMetrics(t *testing.T) {
 		},
 	}
 	sortAndLimitTopMetrics(&resp, TopMetricsSortMemory, 2)
-	if len(resp.Workloads) != 2 || resp.Workloads[0].Name != "mid" || resp.Workloads[1].Name != "low" {
-		t.Fatalf("memory sort/limit got %+v", resp.Workloads)
+	if resp.OmittedByLimit != 1 || len(resp.Workloads) != 2 || resp.Workloads[0].Name != "mid" || resp.Workloads[1].Name != "low" {
+		t.Fatalf("memory sort/limit got %+v", resp)
+	}
+}
+
+func TestTopMetricsLimitCountsOnlyRankedRows(t *testing.T) {
+	resp := TopMetricsResponse{Items: make([]TopMetricsItem, 23), SkippedNoMetrics: 2}
+	sortAndLimitTopMetrics(&resp, TopMetricsSortCPU, 23)
+	if resp.OmittedByLimit != 0 {
+		t.Fatalf("exact fit omitted %d rows", resp.OmittedByLimit)
+	}
+	sortAndLimitTopMetrics(&resp, TopMetricsSortCPU, 20)
+	if resp.OmittedByLimit != 3 || resp.SkippedNoMetrics != 2 {
+		t.Fatalf("omitted %d, skipped %d", resp.OmittedByLimit, resp.SkippedNoMetrics)
+	}
+	wire, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.OmittedByLimit = 0
+	without, err := json.Marshal(resp)
+	if err != nil || string(wire) != string(without) {
+		t.Fatalf("internal omitted count changed REST payload: %v", err)
 	}
 }
 

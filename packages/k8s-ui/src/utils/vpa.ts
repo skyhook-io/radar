@@ -1,6 +1,7 @@
 import type { ResourceRef } from '../types'
 import { CORE_RESOURCES } from './api-resources'
 import { objectReferenceToResourceRef } from './navigation'
+import { parseQuantity } from './format'
 import { isApiGroup } from '../components/resources/resource-utils-cnpg'
 
 export type ContainerRequests = Record<string, { cpu?: string; memory?: string }>
@@ -45,5 +46,21 @@ function pick(requests: any): { cpu?: string; memory?: string } {
 export function vpaRecommendedTargets(vpa: any): ContainerRequests {
   const recs = vpa?.status?.recommendation?.containerRecommendations
   if (!Array.isArray(recs)) return {}
-  return Object.fromEntries(recs.filter((r: any) => r?.containerName && r.target).map((r: any) => [r.containerName, pick(r.target)]))
+  const out: ContainerRequests = {}
+  for (const r of recs) {
+    if (!r?.containerName || !r.target) continue
+    const picked = pick(r.target)
+    if (picked.cpu || picked.memory) out[r.containerName] = picked
+  }
+  return out
+}
+
+/** A VPA target in the units rightsizing rows use (the server's FormatObservedValue). */
+export function formatVPATarget(resource: 'cpu' | 'memory', target: string): string {
+  const value = parseQuantity(target)
+  if (value === null) return target
+  if (resource === 'cpu' && value < 0.001) return '<1m'
+  if (resource === 'cpu') return value < 1 ? `${Math.round(value * 1000)}m` : value.toFixed(2)
+  const mib = value / 1024 ** 2
+  return mib < 1024 ? `${Math.round(mib)}Mi` : `${(mib / 1024).toFixed(2)}Gi`
 }

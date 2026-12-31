@@ -1,6 +1,6 @@
 {
-  "id": "2026-12",
-  "endsAt": "2027-03-01T00:00:00Z",
+  "id": "2027-01",
+  "endsAt": "2027-06-01T00:00:00Z",
   "questions": [
     {
       "id": "q1",
@@ -162,13 +162,6 @@
       ]
     },
     {
-      "id": "better",
-      "kind": "text",
-      "title": "What would make Radar better for you?",
-      "textPlaceholder": "A missing integration, a slow screen, something you keep going back to kubectl for…",
-      "options": []
-    },
-    {
       "id": "pains",
       "kind": "multi",
       "title": "Which of these happened to you in the past month?",
@@ -206,7 +199,13 @@
         },
         {
           "id": "one_by_one",
-          "label": "I checked clusters one by one to find where something was running"
+          "label": "I checked clusters one by one to find where something was running",
+          "hideIf": {
+            "question": "clusters",
+            "anyOf": [
+              "one"
+            ]
+          }
         },
         {
           "id": "none",
@@ -217,7 +216,7 @@
     {
       "id": "discover",
       "kind": "multi",
-      "title": "Anything here you didn't know Radar could do?",
+      "title": "Which of these are new to you?",
       "hint": "Pick any.",
       "exclusive": "knew_all",
       "shuffle": true,
@@ -264,7 +263,7 @@
         },
         {
           "id": "knew_all",
-          "label": "I knew all of these"
+          "label": "None, I knew them all"
         }
       ]
     },
@@ -272,7 +271,7 @@
       "id": "cloud",
       "kind": "single",
       "screen": "cloud",
-      "title": "Last one. Have you heard of Radar Cloud, our hosted service for teams?",
+      "title": "Have you heard of Radar Cloud, our service for teams?",
       "options": [
         {
           "id": "first_heard",
@@ -303,6 +302,7 @@
       "title": "What's held you back?",
       "hint": "Pick any.",
       "textOption": "missing",
+      "shuffle": true,
       "showIf": {
         "question": "cloud",
         "anyOf": [
@@ -345,6 +345,39 @@
           "label": "Something's missing (tell us)"
         }
       ]
+    },
+    {
+      "id": "self_hosted",
+      "kind": "single",
+      "title": "Radar Cloud can also run entirely inside your own network. Would you use it that way?",
+      "showIf": {
+        "question": "cloud_blocker",
+        "anyOf": [
+          "cant_connect",
+          "not_comfortable"
+        ]
+      },
+      "options": [
+        {
+          "id": "yes",
+          "label": "Yes"
+        },
+        {
+          "id": "maybe",
+          "label": "Maybe, I'd need to look into it"
+        },
+        {
+          "id": "no",
+          "label": "No"
+        }
+      ]
+    },
+    {
+      "id": "better",
+      "kind": "text",
+      "title": "Last one. What would make Radar better for you?",
+      "textPlaceholder": "A missing integration, a slow screen, something you keep going back to kubectl for…",
+      "options": []
     }
   ]
 }

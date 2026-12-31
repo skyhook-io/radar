@@ -6,6 +6,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -75,6 +76,7 @@ func expandCreated(t *testing.T, entry issuesapi.CreatedObjects) []issuesapi.Rec
 			RankReason:     lifecycleRankReason,
 		}
 		if m[4] != "" {
+			row.ConsumedByTruncated = slices.Contains(entry.ConsumersTruncatedFor, row.Kind+"/"+row.Name)
 			row.ConsumedBy = regexp.MustCompile(`, `).Split(m[4], -1)
 		}
 		out = append(out, row)
@@ -95,7 +97,10 @@ func changesByKey(rows []issuesapi.RecentChange) map[string]issuesapi.RecentChan
 
 func TestCompactCreatesIsLossless(t *testing.T) {
 	in := installRun("shop", 8, 0)
-	in[2].ConsumedBy = []string{"Deployment/a", "Deployment/b"}
+	in[2].ConsumedBy = []string{"Pod/a", "Pod/b", "Pod/c", "Pod/d", "Pod/e"}
+	in[2].ConsumedByTruncated = true
+	in[4].Kind = "ConfigMap"
+	in[4].ConsumedBy = in[2].ConsumedBy
 	in[2].Kind = "ConfigMap"
 	edit := issuesapi.RecentChange{
 		Kind: "Deployment", APIVersion: "apps/v1", Namespace: "shop", Name: "svc-00",
@@ -261,7 +266,8 @@ func TestCompactCreatesSharedFixture(t *testing.T) {
 		rows = append(rows, plainCreate("Service", "shop", name, time.Duration(i)*time.Second))
 	}
 	config := plainCreate("ConfigMap", "shop", "checkout-config", 3*time.Second)
-	config.ConsumedBy = []string{"Deployment/checkout"}
+	config.ConsumedBy = []string{"Deployment/api", "Deployment/cart", "Deployment/checkout", "Deployment/search", "Deployment/web"}
+	config.ConsumedByTruncated = true
 	policy := plainCreate("NetworkPolicy", "shop", "deny-all", 4*time.Second)
 	policy.APIVersion = "networking.k8s.io/v1"
 	lone := plainCreate("Deployment", "shop", "debug", 10*time.Minute)

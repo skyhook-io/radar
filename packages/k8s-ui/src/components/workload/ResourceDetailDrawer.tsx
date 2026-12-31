@@ -263,7 +263,9 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
     <div
       ref={containerRef}
       className={clsx(
-        'absolute right-0 bg-theme-sheet border-l border-theme-border flex flex-col z-40',
+        'absolute right-0 bg-theme-sheet border-l border-theme-border flex flex-col',
+        // Beside the table, the drawer sits under the table's floating selection bar (z-39).
+        expanded || transitioning ? 'z-40' : 'z-[38]',
         // Clip the wider layer only while morphing; keep overflow visible at idle
         // so drawer popovers/tooltips aren't clipped.
         transitioning && 'overflow-hidden',

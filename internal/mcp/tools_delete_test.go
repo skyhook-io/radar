@@ -834,3 +834,234 @@ func TestDeleteResourcePreviewExplainsVeleroBackups(t *testing.T) {
 		t.Fatalf("guidance = %q", guidance)
 	}
 }
+
+func TestDeleteCascadeClearsProvisionalFinalizerForDisabledResourceSet(t *testing.T) {
+	setConnectedForTest(t)
+	gvr := schema.GroupVersionResource{Group: "fluxcd.controlplane.io", Version: "v1", Resource: "resourcesets"}
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "fluxcd.controlplane.io/v1",
+		"kind":       "ResourceSet",
+		"metadata": map[string]any{
+			"name":            "tenants",
+			"namespace":       "flux-system",
+			"uid":             "rs-uid",
+			"resourceVersion": "1",
+			"annotations":     map[string]any{"fluxcd.controlplane.io/reconcile": "Disabled"},
+			"finalizers":      []any{"fluxcd.controlplane.io/finalizer"},
+		},
+		"status": map[string]any{
+			"inventory": map[string]any{"entries": []any{map[string]any{"id": "demo_cfg__ConfigMap", "v": "v1"}}},
+		},
+	}}
+	setupDeletionResource(t, gvr, "ResourceSetList", k8s.APIResource{Group: "fluxcd.controlplane.io", Version: "v1", Kind: "ResourceSet", Name: "resourcesets", Namespaced: true, IsCRD: true}, obj)
+	preview := deleteCascadePreview(context.Background(), obj, metav1.DeletePropagationBackground, k8s.OperationContext())
+	if preview["rootResolved"] != true || preview["controllerTeardown"] != nil || preview["notEnumerated"] != nil {
+		t.Fatalf("disabled ResourceSet preview retained provisional finalizer warning: %+v", preview)
+	}
+}
+
+func TestDeleteResourceRejectsResourceSetTeardownStateChange(t *testing.T) {
+	setConnectedForTest(t)
+	for _, tc := range []struct {
+		name      string
+		initial   func() *unstructured.Unstructured
+		mutate    func(*unstructured.Unstructured)
+		wantError string
+	}{
+		{
+			name: "re-enabled after disabled preview",
+			initial: func() *unstructured.Unstructured {
+				return &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": "fluxcd.controlplane.io/v1",
+					"kind":       "ResourceSet",
+					"metadata": map[string]any{
+						"name":            "tenants",
+						"namespace":       "flux-system",
+						"uid":             "rs-uid",
+						"resourceVersion": "1",
+						"generation":      int64(2),
+						"annotations":     map[string]any{"fluxcd.controlplane.io/reconcile": "disabled"},
+						"finalizers":      []any{"fluxcd.controlplane.io/finalizer"},
+					},
+					"status": map[string]any{
+						"inventory": map[string]any{"entries": []any{map[string]any{"id": "demo_cfg__ConfigMap", "v": "v1"}}},
+					},
+				}}
+			},
+			mutate: func(u *unstructured.Unstructured) {
+				u.SetAnnotations(nil)
+				u.SetResourceVersion("2")
+			},
+			wantError: "fluxcd.controlplane.io/reconcile state changed",
+		},
+		{
+			name: "unicode long-s annotation treated as enabled like upstream",
+			initial: func() *unstructured.Unstructured {
+				return &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": "fluxcd.controlplane.io/v1",
+					"kind":       "ResourceSet",
+					"metadata": map[string]any{
+						"name":            "tenants",
+						"namespace":       "flux-system",
+						"uid":             "rs-uid",
+						"resourceVersion": "1",
+						"generation":      int64(2),
+						"annotations":     map[string]any{"fluxcd.controlplane.io/reconcile": "disabled"},
+						"finalizers":      []any{"fluxcd.controlplane.io/finalizer"},
+					},
+					"status": map[string]any{
+						"inventory": map[string]any{"entries": []any{map[string]any{"id": "demo_cfg__ConfigMap", "v": "v1"}}},
+					},
+				}}
+			},
+			mutate: func(u *unstructured.Unstructured) {
+				u.SetAnnotations(map[string]string{"fluxcd.controlplane.io/reconcile": "di\u017fabled"})
+				u.SetResourceVersion("2")
+			},
+			wantError: "fluxcd.controlplane.io/reconcile state changed",
+		},
+		{
+			name: "inventory populated after never-applied preview",
+			initial: func() *unstructured.Unstructured {
+				return &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": "fluxcd.controlplane.io/v1",
+					"kind":       "ResourceSet",
+					"metadata": map[string]any{
+						"name":            "tenants",
+						"namespace":       "flux-system",
+						"uid":             "rs-uid",
+						"resourceVersion": "1",
+						"generation":      int64(2),
+						"finalizers":      []any{"fluxcd.controlplane.io/finalizer"},
+					},
+				}}
+			},
+			mutate: func(u *unstructured.Unstructured) {
+				u.Object["status"] = map[string]any{
+					"inventory": map[string]any{"entries": []any{map[string]any{"id": "demo_cfg__ConfigMap", "v": "v1"}}},
+				}
+				u.SetResourceVersion("2")
+			},
+			wantError: "applied inventory state changed",
+		},
+		{
+			name: "harmless status update keeps confirmation valid",
+			initial: func() *unstructured.Unstructured {
+				return &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": "fluxcd.controlplane.io/v1",
+					"kind":       "ResourceSet",
+					"metadata": map[string]any{
+						"name":            "tenants",
+						"namespace":       "flux-system",
+						"uid":             "rs-uid",
+						"resourceVersion": "1",
+						"generation":      int64(2),
+						"annotations":     map[string]any{"fluxcd.controlplane.io/reconcile": "disabled"},
+						"finalizers":      []any{"fluxcd.controlplane.io/finalizer"},
+					},
+				}}
+			},
+			mutate: func(u *unstructured.Unstructured) {
+				u.Object["status"] = map[string]any{"lastHandledReconcileAt": "2026-01-01T00:00:00Z"}
+				u.SetResourceVersion("2")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gvr := schema.GroupVersionResource{Group: "fluxcd.controlplane.io", Version: "v1", Resource: "resourcesets"}
+			obj := tc.initial()
+			dyn := setupDeletionResource(t, gvr, "ResourceSetList", k8s.APIResource{Group: "fluxcd.controlplane.io", Version: "v1", Kind: "ResourceSet", Name: "resourcesets", Namespaced: true, IsCRD: true}, obj).(*dynamicfake.FakeDynamicClient)
+			liveDeletes := 0
+			dyn.PrependReactor("delete", "resourcesets", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				opts := a.(clienttesting.DeleteAction).GetDeleteOptions()
+				if len(opts.DryRun) == 0 {
+					liveDeletes++
+				}
+				return true, nil, nil
+			})
+			input := deleteResourceInput{Kind: "ResourceSet", Group: "fluxcd.controlplane.io", Namespace: "flux-system", Name: "tenants"}
+			res, _, err := handleDeleteResource(context.Background(), nil, input)
+			if err != nil {
+				t.Fatalf("dry-run preview failed: %v", err)
+			}
+			confirm, _ := decodeToolResult(t, res)["confirm"].(string)
+			if confirm == "" {
+				t.Fatalf("expected confirm token from preview")
+			}
+			updated := obj.DeepCopy()
+			tc.mutate(updated)
+			if _, err := dyn.Resource(gvr).Namespace("flux-system").Update(context.Background(), updated, metav1.UpdateOptions{}); err != nil {
+				t.Fatalf("update fixture failed: %v", err)
+			}
+			dryRun := false
+			input.DryRun = &dryRun
+			input.Confirm = confirm
+			_, _, err = handleDeleteResource(context.Background(), nil, input)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("confirm error = %v, want %q", err, tc.wantError)
+				}
+				if liveDeletes != 0 {
+					t.Fatalf("live DELETE ran despite changed ResourceSet teardown state")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error on harmless status update: %v", err)
+			}
+			if liveDeletes != 1 {
+				t.Fatalf("liveDeletes = %d, want 1", liveDeletes)
+			}
+		})
+	}
+}
+
+func TestDeleteCascadeFinalizerFreeResourceSetPropagation(t *testing.T) {
+	setConnectedForTest(t)
+	gvr := schema.GroupVersionResource{Group: "fluxcd.controlplane.io", Version: "v1", Resource: "resourcesets"}
+	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "demo", UID: "pvc-uid", ResourceVersion: "1"}}
+	if err := k8s.InitTestResourceCache(kubefake.NewClientset(pvc)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "fluxcd.controlplane.io/v1",
+		"kind":       "ResourceSet",
+		"metadata": map[string]any{
+			"name":            "tenants",
+			"namespace":       "flux-system",
+			"uid":             "rs-uid",
+			"resourceVersion": "1",
+		},
+		"status": map[string]any{
+			"inventory": map[string]any{"entries": []any{map[string]any{"id": "demo_data__PersistentVolumeClaim", "v": "v1"}}},
+		},
+	}}
+	setupDeletionResource(t, gvr, "ResourceSetList", k8s.APIResource{Group: "fluxcd.controlplane.io", Version: "v1", Kind: "ResourceSet", Name: "resourcesets", Namespaced: true, IsCRD: true}, obj)
+	k8s.GetResourceDiscovery().AddAPIResource(k8s.APIResource{Version: "v1", Kind: "PersistentVolumeClaim", Name: "persistentvolumeclaims", Namespaced: true, Verbs: []string{"get", "list", "watch", "delete"}})
+	for _, tc := range []struct {
+		policy       metav1.DeletionPropagation
+		wantTeardown bool
+	}{
+		{metav1.DeletePropagationBackground, false},
+		{metav1.DeletePropagationForeground, true},
+		{metav1.DeletePropagationOrphan, true},
+	} {
+		t.Run(string(tc.policy), func(t *testing.T) {
+			preview := deleteCascadePreview(context.Background(), obj, tc.policy, k8s.OperationContext())
+			if preview["rootResolved"] != true {
+				t.Fatalf("root not resolved: %+v", preview)
+			}
+			gotTeardown := preview["controllerTeardown"] != nil
+			if gotTeardown != tc.wantTeardown {
+				t.Fatalf("propagation %s: controllerTeardown present = %v, want %v (%+v)", tc.policy, gotTeardown, tc.wantTeardown, preview)
+			}
+			if tc.wantTeardown && preview["scopeWarning"] != deleteStorageWarning {
+				t.Fatalf("propagation %s: missing storage warning: %+v", tc.policy, preview)
+			}
+			if !tc.wantTeardown && preview["scopeWarning"] != nil {
+				t.Fatalf("propagation %s: unexpected storage warning: %+v", tc.policy, preview)
+			}
+		})
+	}
+}

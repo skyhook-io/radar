@@ -103,9 +103,33 @@ describe('Deletion preview states', () => {
   await act(async () => root.render(<ForceDeleteConfirmDialog {...base} cascadeDetail={{controllerTeardown:{controller:'Argo CD', action:'prune', destination:'remote'}}} />))
   const force = document.querySelector('input[type="checkbox"]') as HTMLInputElement
   await act(async () => force.click())
+  expect(document.body.textContent).toContain('Force delete removes finalizers')
   expect(document.body.textContent).toContain('remaining cleanup may be skipped')
   expect(document.body.textContent).toContain('cannot undo it')
   expect(document.body.textContent).not.toContain('Resources stay')
+  expect(document.body.textContent).not.toContain("Argo CD's finalizer")
+ })
+
+ it('uses ownership-neutral wording when destination is unknown or foreign finalizers hold deletion', async () => {
+  await act(async () => root.render(<ForceDeleteConfirmDialog {...base} cascadeDetail={{controllerTeardown:{controller:'Flux Operator', action:'prune', destination:'unknown'}}} />))
+  expect(document.body.textContent).toContain('Flux Operator may prune managed resources')
+  expect(document.body.textContent).not.toContain('has a cleanup finalizer')
+  const force = document.querySelector('input[type="checkbox"]') as HTMLInputElement
+  await act(async () => force.click())
+  expect(document.body.textContent).toContain("Force delete removes finalizers, so Flux Operator's remaining cleanup may be skipped.")
+  expect(document.body.textContent).not.toContain("Flux Operator's finalizer")
+ })
+
+ it("names Flux Operator's own opt-out", async () => {
+  await act(async () => root.render(<ForceDeleteConfirmDialog {...base} cascadeDetail={{controllerTeardown:{controller:'Flux Operator', action:'prune', destination:'local'}}} />))
+  expect(document.body.textContent).toContain('Flux Operator deletes what its own inventory records')
+  expect(document.body.textContent).toContain('Flux Operator skips resources marked fluxcd.controlplane.io/prune: disabled; deleting their Namespace, CRD, or owner can still remove them.')
+ })
+
+ it("scopes Helm uninstall keep policy to stored manifest documents", async () => {
+  await act(async () => root.render(<ForceDeleteConfirmDialog {...base} cascadeDetail={{controllerTeardown:{controller:'Flux', action:'uninstall', destination:'local'}}} />))
+  expect(document.body.textContent).toContain('Helm uninstalls resources in its stored release manifest')
+  expect(document.body.textContent).toContain('Helm skips manifest documents marked helm.sh/resource-policy: keep; deleting their Namespace, CRD, or owner can still remove them.')
  })
 
  it('changes the pending-orphan warning when force is selected', async () => {
