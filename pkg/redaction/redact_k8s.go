@@ -132,20 +132,16 @@ func redactSecretFindings(obj map[string]any) {
 func redactCloudInit(node any) {
 	switch node := node.(type) {
 	case map[string]any:
+		dropAppliedCopies(node)
 		for key, value := range node {
-			child, _ := value.(map[string]any)
-			switch key {
-			case "cloudInitNoCloud", "cloudInitConfigDrive":
+			if source, ok := value.(map[string]any); ok && (key == "cloudInitNoCloud" || key == "cloudInitConfigDrive") {
 				for _, field := range []string{"userData", "userDataBase64", "networkData", "networkDataBase64"} {
-					if _, ok := child[field].(string); ok {
-						child[field] = HiddenValue
+					if _, ok := source[field].(string); ok {
+						source[field] = HiddenValue
 					}
 				}
-			case "metadata":
-				dropAppliedCopies(node)
-			default:
-				redactCloudInit(value)
 			}
+			redactCloudInit(value)
 		}
 	case []any:
 		for _, value := range node {

@@ -77,7 +77,7 @@ func foldKubeVirtLauncherPods(in []Issue) []Issue {
 	for _, i := range in {
 		if f := ofLauncher(i); f.name != "" {
 			launchers[f] = true
-		} else if f, ok := copied(i); ok && i.Kind == kubevirtVM {
+		} else if f, ok := copied(i); ok && (i.Kind == kubevirtVM || i.Owner.Kind == kubevirtVM) {
 			vms[f] = true
 		}
 	}

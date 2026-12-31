@@ -45,7 +45,7 @@ func TestRedactCloudInit(t *testing.T) {
 }
 
 func TestRedactHelmValuesCloudInit(t *testing.T) {
-	values := map[string]any{"volumes": []any{map[string]any{"name": "init", "cloudInitNoCloud": map[string]any{"userDataBase64": "U0VOVElORUw="}}}}
+	values := map[string]any{"metadata": []any{map[string]any{"name": "init", "cloudInitNoCloud": map[string]any{"userDataBase64": "U0VOVElORUw="}}}}
 	RedactHelmValues(values)
 	if raw, _ := json.Marshal(values); strings.Contains(string(raw), "U0VOVElORUw") {
 		t.Errorf("cloud-init survived: %s", raw)

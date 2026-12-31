@@ -763,6 +763,34 @@
           ]
         }
       }
+    },
+    {
+      "name": "paused by a user, but KubeVirt refuses a change",
+      "want": "Paused",
+      "level": "degraded",
+      "reason": "HotPlugVolumeError",
+      "synthetic": true,
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Paused",
+          "conditions": [
+            {
+              "type": "Paused",
+              "status": "True",
+              "reason": "PausedByUser"
+            },
+            {
+              "type": "Failure",
+              "status": "True",
+              "reason": "HotPlugVolumeError",
+              "message": "Error encountered while updating VMI"
+            }
+          ]
+        }
+      }
     }
   ],
   "vmis": [

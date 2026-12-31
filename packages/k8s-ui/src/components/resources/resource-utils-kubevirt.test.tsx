@@ -51,6 +51,9 @@ describe('status', () => {
     const notReady = { type: 'Ready', status: 'False', reason: 'VMINotExists' }
     expect(getKubeVirtConditionTone(getVirtualMachineStatus(vm('halted')), notReady)).toBe('neutral')
     expect(getKubeVirtConditionTone(getVirtualMachineStatus(vm('missing PVC')), notReady)).toBe('fail')
+    const recovery = getVirtualMachineStatus(vm('stopped, needs manual recovery'))
+    expect(getKubeVirtConditionTone(recovery, notReady)).toBe('neutral')
+    expect(getKubeVirtConditionTone(recovery, { type: 'ManualRecoveryRequired', status: 'True' })).toBe('warning')
     const pausedByUser = { type: 'Paused', status: 'True', reason: 'PausedByUser' }
     expect(getKubeVirtConditionTone(getVirtualMachineStatus(vm('paused by a user')), pausedByUser)).toBe('neutral')
     const ioError = { type: 'Paused', status: 'True', reason: 'PausedIOError' }
@@ -151,6 +154,8 @@ describe('disks and networks', () => {
     expect(renderToStaticMarkup(<VirtualMachineInstanceRenderer data={object('VirtualMachineInstance', { status: { conditions: {} } })} />)).toContain('Not reported')
     const odd = object('VirtualMachine', { status: { printableStatus: 'Starting', startFailure: { consecutiveFailCount: '2' } } })
     expect(getVirtualMachineStatus(odd).level).toBe('neutral')
+    const oddFields = object('VirtualMachine', { status: { printableStatus: 'Stopped', conditions: [{ type: 'Failure', status: 'True', reason: {}, message: { error: 'x' } }] } })
+    expect(getVirtualMachineStatus(oddFields)).toMatchObject({ reason: 'Failure', message: 'KubeVirt reports Failure' })
   })
 })
 

@@ -162,6 +162,11 @@ func running(obj *unstructured.Unstructured, text string) Status {
 
 func paused(obj *unstructured.Unstructured) Status {
 	pause := condition(obj, "Paused")
+	if pause.Reason != "PausedIOError" {
+		if s, ok := refused(obj, "Paused"); ok {
+			return s
+		}
+	}
 	if conditions.IsSuspended(obj) || pause.Reason == "PausedByMigrationMonitor" {
 		return Status{Text: "Paused", Level: health.LevelNeutral}
 	}

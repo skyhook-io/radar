@@ -102,6 +102,8 @@ func TestFoldKubeVirtLauncherPods(t *testing.T) {
 		return i
 	}
 	const vm, vmi = "VirtualMachine", "VirtualMachineInstance"
+	owned := row(vmi, "vms", "db", "ErrImagePull")
+	owned.Owner = Ref{Group: "kubevirt.io", Kind: vm, Namespace: "vms", Name: "db"}
 	for _, tc := range []struct {
 		name string
 		in   []Issue
@@ -112,6 +114,8 @@ func TestFoldKubeVirtLauncherPods(t *testing.T) {
 		{"unschedulable", []Issue{pod("db", issuesapi.CategoryUnschedulable), row(vm, "vms", "db", "ErrorUnschedulable"), row(vmi, "vms", "db", "Unschedulable")},
 			[]string{"VirtualMachine/db "}},
 		{"image pull", []Issue{row(vm, "vms", "db", "ImagePullBackOff"), row(vmi, "vms", "db", "ErrImagePull"), pod("db", issuesapi.CategoryImagePullFailed)},
+			[]string{"VirtualMachine/db "}},
+		{"only the VMI has the copy yet", []Issue{pod("db", issuesapi.CategoryImagePullFailed), owned},
 			[]string{"VirtualMachine/db "}},
 		{"a different failure stays", []Issue{pod("db", issuesapi.CategoryUnschedulable), row(vm, "vms", "db", "ImagePullBackOff")},
 			[]string{"VirtualMachineInstance/db ", "VirtualMachine/db ImagePullBackOff"}},

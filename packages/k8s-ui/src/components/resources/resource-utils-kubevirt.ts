@@ -28,13 +28,15 @@ const UNHEALTHY_REASONS = new Set([
 const failing = (text: string, reason: string, message?: string): KubeVirtStatus =>
   ({ ...state(text, UNHEALTHY_REASONS.has(reason) ? 'unhealthy' : 'degraded'), reason, message: message || undefined })
 
-const condition = (data: any, type: string): any => objects(data?.status?.conditions).find(c => c.type === type) ?? {}
+interface Condition { status?: string; reason?: string; message?: string }
+
+function condition(data: any, type: string): Condition {
+  const c = objects(data?.status?.conditions).find(item => item.type === type)
+  return { status: nonEmptyString(c?.status), reason: nonEmptyString(c?.reason), message: nonEmptyString(c?.message) }
+}
 
 // KubeVirt's own reason for a guest it couldn't sync is a sentence, not a token.
-const syncReason = (reason: unknown): string => {
-  const token = nonEmptyString(reason)
-  return token && !token.includes(' ') ? token : 'GuestSyncFailed'
-}
+const syncReason = (reason?: string): string => reason && !reason.includes(' ') ? reason : 'GuestSyncFailed'
 
 function refused(data: any, text: string): KubeVirtStatus | undefined {
   for (const type of ['Failure', 'ManualRecoveryRequired']) {
@@ -60,6 +62,8 @@ export const PAUSED_GATE_MESSAGE = 'the status of pod readiness gate "kubevirt.i
 
 function paused(data: any): KubeVirtStatus {
   const pause = condition(data, 'Paused')
+  const refusal = pause.reason === 'PausedIOError' ? undefined : refused(data, 'Paused')
+  if (refusal) return refusal
   if (pause.reason === 'PausedByMigrationMonitor') return state('Paused', 'neutral')
   if (pause.reason === 'PausedByUser') {
     const ready = condition(data, 'Ready')
@@ -150,6 +154,7 @@ export function getKubeVirtStatusReason(status: KubeVirtStatus): string | undefi
 /** A condition is a failure only when the status it feeds is one: Ready is False on every stopped VM. */
 export function getKubeVirtConditionTone(status: KubeVirtStatus, cond: any): ConditionTone {
   const problem: ConditionTone = status.level === 'unhealthy' ? 'fail' : status.level === 'degraded' ? 'warning' : 'neutral'
+  if (cond.type === 'Ready' && cond.status === 'False' && (status.text === 'Stopped' || status.text === 'Stopping')) return 'neutral'
   switch (cond.type) {
     case 'Failure':
     case 'ManualRecoveryRequired':

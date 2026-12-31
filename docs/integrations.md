@@ -2000,7 +2000,7 @@ Sizes an instancetype sets are not on the VM, so the VM shows them as set by the
 
 | Status | Reads as |
 |--------|----------|
-| Running, Migrating | Healthy while `Ready` is True. Amber when the guest fails its readiness probe (expected while migrating) or KubeVirt can't sync the spec to it. Unknown when readiness isn't reported. |
+| Running, Migrating | Healthy while `Ready` is True. Amber when the guest fails its readiness probe or KubeVirt can't sync the spec to it. Not being ready during a migration is neutral. Unknown when readiness isn't reported. |
 | Stopped, Stopping, Succeeded | Neutral: not ready by design |
 | Provisioning, Starting, WaitingForVolumeBinding, Pending, Scheduling, Scheduled | Neutral, until KubeVirt reports why the guest can't start |
 | Paused | Neutral when a user or a migration paused it, red on a storage error. Amber when something else also keeps the guest from being ready |
@@ -2025,7 +2025,7 @@ A VM that keeps failing to start alternates between "Starting" and "CrashLoopBac
 
 Collection is on by default in the Helm chart (`rbac.crdGroups.kubevirt`). Radar Cloud's default integration-read role grants neither kind, because inline cloud-init often sets passwords and keys. See [the default read policy](cloud-rbac-baseline.md).
 
-The rules are checked against KubeVirt v1.10 with fixtures shared by the backend and the UI (`pkg/kubevirt/testdata/status.json`). Most are captured from a real controller; those marked `synthetic` are written from its source.
+The rules are checked against KubeVirt v1.10 with fixtures shared by the backend and the UI (`pkg/kubevirt/testdata/status.json`). Those marked `synthetic` are written from its source; the rest are captured from a real controller.
 
 Not covered: links between VMs and their launcher Pods, nodes and volumes in Related Resources and the topology, DataVolume import progress, migrations, snapshots, pools, console access, and starting or stopping a VM.
 
