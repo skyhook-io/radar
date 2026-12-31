@@ -191,7 +191,10 @@ export function podMatchesProblemCategory(problems: PodProblem[], restarts: numb
       return msgs.includes('Failed') || msgs.includes('Unknown')
     case 'Other': {
       const knownPatterns = ['CrashLoopBackOff', 'ImagePull', 'ErrImagePull', 'OOMKilled', 'Unschedulable', 'Not Ready', 'Probe', 'Readiness Gate', 'Init:', 'Exit Code', 'Failed', 'Unknown']
-      return problems.some(p => !knownPatterns.some(pat => p.message.includes(pat)) && p.message !== `${restarts} restarts`)
+      // The per-container "N restarts" problem is the High Restarts signal, not an unrecognised
+      // problem. Match its format rather than the pod total: getPodRestarts also adds native sidecar
+      // restarts, so the total can differ from the container's own count in the message.
+      return problems.some(p => !knownPatterns.some(pat => p.message.includes(pat)) && !/^\d+ restarts$/.test(p.message))
     }
     default:
       return false
@@ -832,8 +835,26 @@ export function getPodReadiness(pod: any): { ready: number; total: number } {
 }
 
 export function getPodRestarts(pod: any): number {
-  const containerStatuses = pod.status?.containerStatuses || []
-  return containerStatuses.reduce((sum: number, c: any) => sum + (c.restartCount || 0), 0)
+  const containerStatuses = pod?.status?.containerStatuses || []
+  const mainRestarts = containerStatuses.reduce((sum: number, c: any) => sum + (c.restartCount || 0), 0)
+
+  // Native sidecars (init containers with restartPolicy: Always) keep running and
+  // are restarted by the kubelet like regular containers, so their restarts count.
+  // One-shot init containers are left out: their restartCount is retries before
+  // they completed, not restarts of a running container.
+  const sidecarNames = new Set<string>(
+    (pod?.spec?.initContainers || [])
+      .filter((c: any) => c?.restartPolicy === 'Always')
+      .map((c: any) => c.name)
+  )
+  if (sidecarNames.size === 0) return mainRestarts
+
+  const initStatuses = pod?.status?.initContainerStatuses || []
+  const sidecarRestarts = initStatuses.reduce(
+    (sum: number, c: any) => sum + (sidecarNames.has(c?.name) ? (c.restartCount || 0) : 0),
+    0
+  )
+  return mainRestarts + sidecarRestarts
 }
 
 export interface ContainerSquareState {
