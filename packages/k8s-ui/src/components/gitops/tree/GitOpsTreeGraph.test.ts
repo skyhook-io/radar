@@ -287,3 +287,78 @@ describe('work in flight', () => {
     expect(nodeTone(node({ missing: true, health: 'Suspended' }))).toBe('unhealthy')
   })
 })
+
+describe('narrowing the graph', () => {
+  const root = node({ id: 'root', role: 'root', ref: { kind: 'Kustomization', name: 'apps', namespace: 'flux-system' } })
+  const leaf = (id: string, kind: string, namespace = 'shop') => node({ id, ref: { kind, name: id, namespace } })
+  const tree = {
+    root,
+    nodes: [
+      root,
+      leaf('web', 'Deployment'), leaf('web-rs', 'ReplicaSet'), leaf('web-pod', 'Pod'),
+      leaf('api', 'Deployment'),
+      leaf('web-config', 'ConfigMap'), leaf('api-config', 'ConfigMap'), leaf('billing-config', 'ConfigMap', 'billing'),
+      leaf('sealed-a', 'SealedSecret'), leaf('sealed-b', 'SealedSecret'), leaf('secret-a', 'Secret'), leaf('secret-b', 'Secret'),
+    ],
+    edges: [
+      ['root', 'web'], ['web', 'web-rs'], ['web-rs', 'web-pod'], ['root', 'api'],
+      ['root', 'web-config'], ['root', 'api-config'], ['root', 'billing-config'],
+      ['root', 'sealed-a'], ['root', 'sealed-b'], ['sealed-a', 'secret-a'], ['sealed-b', 'secret-b'],
+    ].map(([source, target]) => ({ source, target, type: 'owns' as const })),
+  }
+  const ids = (graph: ReturnType<typeof buildFlowGraph>) => graph.nodes.map((n) => n.id).sort()
+  const marked = (graph: ReturnType<typeof buildFlowGraph>) => graph.nodes.filter((n) => n.data.highlighted).map((n) => n.id).sort()
+
+  it('keeps the matches of the text and the path to each, and marks only the matches', () => {
+    const graph = buildFlowGraph(tree, 'full', ' WEB-POD ')
+    expect(ids(graph)).toEqual(['root', 'web', 'web-pod', 'web-rs'])
+    expect(graph.edges.map((e) => e.id).sort()).toEqual(['root->web', 'web->web-rs', 'web-rs->web-pod'])
+    expect(marked(graph)).toEqual(['web-pod'])
+  })
+
+  it('finds a resource by name inside a folded group', () => {
+    expect(ids(buildFlowGraph(tree, 'compact', 'api-config'))).toEqual(['api-config', 'root'])
+  })
+
+  it('counts only the matches in a group and marks it', () => {
+    const graph = buildFlowGraph(tree, 'compact', '-config', { namespaces: ['shop'] })
+    expect(ids(graph)).toEqual(['root', 'root/compact/ConfigMap'])
+    expect(graph.nodes.find((n) => n.id === 'root/compact/ConfigMap')?.data.node).toMatchObject({ count: 2, groupedNodeIDs: ['web-config', 'api-config'] })
+    expect(marked(graph)).toEqual(['root/compact/ConfigMap'])
+  })
+
+  it('applies a facet to the resources inside a group', () => {
+    const graph = buildFlowGraph(tree, 'compact', '', { namespaces: ['billing'] })
+    expect(ids(graph)).toEqual(['billing-config', 'root'])
+    expect(marked(graph)).toEqual([])
+  })
+
+  it('does not fold a resource whose children the filter hides', () => {
+    expect(ids(buildFlowGraph(tree, 'compact', '', { kinds: ['SealedSecret'] }))).toEqual(['root', 'sealed-a', 'sealed-b'])
+  })
+
+  it('requires both the text and the facets, and marks only what meets both', () => {
+    const graph = buildFlowGraph(tree, 'full', 'web', { kinds: ['Pod'] })
+    expect(ids(graph)).toEqual(['root', 'web', 'web-pod', 'web-rs'])
+    expect(marked(graph)).toEqual(['web-pod'])
+  })
+
+  it('keeps every path to a shared dependency, also through a cycle', () => {
+    const chain = (edges: [string, string][]) => ({
+      root,
+      nodes: [root, ...[...new Set(edges.flat())].filter((id) => id !== 'root').map((id) => leaf(id, 'ExternalArtifact'))],
+      edges: edges.map(([source, target]) => ({ source, target, type: 'source' as const })),
+    })
+    expect(ids(buildFlowGraph(chain([['generator', 'repo'], ['generator', 'chart'], ['chart', 'repo'], ['root', 'generator']]), 'full', 'repo')))
+      .toEqual(['chart', 'generator', 'repo', 'root'])
+    expect(ids(buildFlowGraph(chain([['needle', 'shared'], ['b', 'shared'], ['root', 'b'], ['shared', 'needle']]), 'full', 'needle')))
+      .toEqual(['b', 'needle', 'root', 'shared'])
+  })
+
+  it('reports when nothing in the view matches', () => {
+    expect(buildFlowGraph(tree, 'full', 'nope')).toMatchObject({ noMatches: true, nodes: [{ id: 'root' }] })
+    expect(buildFlowGraph(tree, 'workloads', 'web-config').noMatches).toBe(true)
+    expect(buildFlowGraph(tree, 'full', 'flux-system').noMatches).toBe(false)
+    expect(buildFlowGraph(tree, 'full', '  ').noMatches).toBe(false)
+  })
+})

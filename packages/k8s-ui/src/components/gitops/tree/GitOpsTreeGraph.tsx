@@ -124,18 +124,17 @@ function GitOpsTreeGraphInner({
   // instead of collapsing them into a single "N <kind>s" node. Collapses
   // back to the default when the user toggles off or switches preset.
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
-  // Reset expansion when leaving compact preset — there are no groups to
-  // expand in 'full', and stale state would surprise the user when they
-  // toggle back.
+  // Reset expansion when the preset, text or facets change: a group opened to
+  // see its few matches must not come back as every resource of that kind.
   useEffect(() => {
-    if (preset !== 'compact') setExpandedGroups(new Set())
-  }, [preset])
+    setExpandedGroups((prev) => (prev.size === 0 ? prev : new Set()))
+  }, [preset, query, filters])
   const causeByRef = useMemo(() => buildCauseByRef(issues), [issues])
   // A requested reconcile turns into "not picked up" on a clock, not on a
   // cluster change, so the graph rebuilds itself when the next one does: its
   // edges stop marching.
   const [lapsed, setLapsed] = useState(0)
-  const { nodes, edges, calm, builtAt } = useMemo(
+  const { nodes, edges, calm, builtAt, noMatches } = useMemo(
     () => buildFlowGraph(tree, preset, query, filters, expandedGroups, causeByRef),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- lapsed re-reads the clock
     [tree, preset, query, filters, expandedGroups, causeByRef, lapsed],
@@ -239,6 +238,11 @@ function GitOpsTreeGraphInner({
       </ReactFlow>
       <EdgeLegend edges={edges} calm={calm} />
       <ActivitySummary nodes={nodes} />
+      {noMatches && (
+        <div role="status" className="absolute left-1/2 top-4 z-10 -translate-x-1/2 rounded-md border border-theme-border bg-theme-surface/90 px-2.5 py-1.5 text-xs text-theme-text-secondary backdrop-blur">
+          No resources in this view match the filters
+        </div>
+      )}
     </div>
   )
 }
@@ -416,16 +420,22 @@ const MAX_MARCHING_EDGES = 60
 const MAX_MARCHING_LOAD = 25_000
 const CALM_CARDS = 12
 
-export function buildFlowGraph(tree: GitOpsResourceTree | null, preset: GitOpsTreePreset, query: string, filters?: GitOpsTreeFilters, expandedGroups?: Set<string>, causeByRef?: Map<string, NodeCause>): { nodes: Node[]; edges: Edge[]; calm: boolean; builtAt: number } {
+export function buildFlowGraph(tree: GitOpsResourceTree | null, preset: GitOpsTreePreset, query: string, filters?: GitOpsTreeFilters, expandedGroups?: Set<string>, causeByRef?: Map<string, NodeCause>): { nodes: Node[]; edges: Edge[]; calm: boolean; builtAt: number; noMatches: boolean } {
   const now = Date.now()
-  if (!tree) return { nodes: [], edges: [], calm: false, builtAt: now }
-  const visibleTree = applyGraphFilters(applyPreset(tree, preset, expandedGroups), filters)
+  if (!tree) return { nodes: [], edges: [], calm: false, builtAt: now, noMatches: false }
+  const normalizedQuery = query.trim().toLowerCase()
+  const presetTree = applyPreset(tree, preset)
+  const narrowing = normalizedQuery !== '' || hasGitOpsTreeFilters(filters)
+  const matches = (node: GitOpsTreeNode) => matchesGitOpsTreeFilters(node, filters) && matchesQuery(node, normalizedQuery)
+  const narrowedTree = narrowing ? keepMatches(presetTree, matches) : presetTree
+  const noMatches = narrowing && !narrowedTree.nodes.some(matches)
+  // Folding comes last: a group has no name, namespace or status of its own to match.
+  const visibleTree = preset === 'compact' ? compactInfra(narrowedTree, tree, expandedGroups) : narrowedTree
   const byID = new Map(visibleTree.nodes.map(node => [node.id, node]))
   const ranks = groupRanks(rankTree(visibleTree), byID)
   const positioned = positionRanks(ranks, byID)
   const upstreamTargets = new Set(upstreamEdges(visibleTree).map(edge => edge.target))
   const shortcuts = shortcutEdges(visibleTree)
-  const normalizedQuery = query.trim().toLowerCase()
   const working = new Set(Array.from(positioned.keys()).filter((id) => {
     const node = byID.get(id)!
     return !node.missing && !isNodeTerminating(node) && nodeActivity(node.data, now)?.kind === 'working'
@@ -444,7 +454,7 @@ export function buildFlowGraph(tree: GitOpsResourceTree | null, preset: GitOpsTr
       position,
       data: {
         node,
-        highlighted: normalizedQuery !== '' && matchesQuery(node, normalizedQuery),
+        highlighted: normalizedQuery !== '' && (node.role === 'group' || matches(node)),
         cause: causeByRef?.get(refKey(node.ref)),
         calm,
       },
@@ -477,12 +487,11 @@ export function buildFlowGraph(tree: GitOpsResourceTree | null, preset: GitOpsTr
       }
     })
 
-  return { nodes, edges, calm, builtAt: now }
+  return { nodes, edges, calm, builtAt: now, noMatches }
 }
 
-function applyPreset(tree: GitOpsResourceTree, preset: GitOpsTreePreset, expandedGroups?: Set<string>): GitOpsResourceTree {
-  if (preset === 'full') return tree
-  if (preset === 'compact') return compactInfra(tree, expandedGroups)
+function applyPreset(tree: GitOpsResourceTree, preset: GitOpsTreePreset): GitOpsResourceTree {
+  if (preset === 'full' || preset === 'compact') return tree
 
   const byID = new Map(tree.nodes.map(node => [node.id, node]))
   const children = new Map<string, string[]>()
@@ -523,24 +532,21 @@ function applyPreset(tree: GitOpsResourceTree, preset: GitOpsTreePreset, expande
   }
 }
 
-function applyGraphFilters(tree: GitOpsResourceTree, filters?: GitOpsTreeFilters): GitOpsResourceTree {
-  if (!hasGitOpsTreeFilters(filters)) return tree
-
-  const parent = new Map<string, string>()
+function keepMatches(tree: GitOpsResourceTree, matches: (node: GitOpsTreeNode) => boolean): GitOpsResourceTree {
+  const parents = new Map<string, string[]>()
   for (const edge of tree.edges) {
-    if (!parent.has(edge.target)) parent.set(edge.target, edge.source)
+    parents.set(edge.target, [...(parents.get(edge.target) ?? []), edge.source])
   }
 
+  // Every parent, not just the first: a shared dependency has several paths to
+  // the root, and in a cycle the first parent may not lead there.
   const keep = new Set<string>([tree.root.id])
-  for (const node of tree.nodes) {
-    if (node.id === tree.root.id) continue
-    if (matchesGitOpsTreeFilters(node, filters)) {
-      let current: string | undefined = node.id
-      while (current && !keep.has(current)) {
-        keep.add(current)
-        current = parent.get(current)
-      }
-    }
+  const pending = tree.nodes.filter(matches).map(node => node.id)
+  while (pending.length > 0) {
+    const id = pending.pop()!
+    if (keep.has(id)) continue
+    keep.add(id)
+    pending.push(...(parents.get(id) ?? []))
   }
 
   return {
@@ -550,13 +556,13 @@ function applyGraphFilters(tree: GitOpsResourceTree, filters?: GitOpsTreeFilters
   }
 }
 
-function compactInfra(tree: GitOpsResourceTree, expandedGroups?: Set<string>): GitOpsResourceTree {
+// Which resources are leaves is read from the full tree, so a filter that hides
+// a resource's children doesn't fold the resource itself.
+function compactInfra(tree: GitOpsResourceTree, fullTree: GitOpsResourceTree, expandedGroups?: Set<string>): GitOpsResourceTree {
   const children = new Map<string, string[]>()
   const parent = new Map<string, string>()
-  for (const edge of tree.edges) {
-    children.set(edge.source, [...(children.get(edge.source) ?? []), edge.target])
-    parent.set(edge.target, edge.source)
-  }
+  for (const edge of fullTree.edges) children.set(edge.source, [...(children.get(edge.source) ?? []), edge.target])
+  for (const edge of tree.edges) parent.set(edge.target, edge.source)
 
   const groups = new Map<string, GitOpsTreeNode[]>()
   for (const node of tree.nodes) {
