@@ -38,9 +38,9 @@ func summarizeCephCluster(obj *unstructured.Unstructured) *ResourceSummary {
 	// Rook keeps the last capacity when a check reads none, so it is only as
 	// current as the health report.
 	if h.Current() {
-		used, _, _ := unstructured.NestedInt64(obj.Object, "status", "ceph", "capacity", "bytesUsed")
-		total, _, _ := unstructured.NestedInt64(obj.Object, "status", "ceph", "capacity", "bytesTotal")
-		if total > 0 && used >= 0 {
+		used, usedFound, usedErr := unstructured.NestedInt64(obj.Object, "status", "ceph", "capacity", "bytesUsed")
+		total, totalFound, totalErr := unstructured.NestedInt64(obj.Object, "status", "ceph", "capacity", "bytesTotal")
+		if usedErr == nil && usedFound && used >= 0 && totalErr == nil && totalFound && total > 0 {
 			s.Capacity = fmt.Sprintf("%s used of %s", cephBytes(used), cephBytes(total))
 		}
 	}

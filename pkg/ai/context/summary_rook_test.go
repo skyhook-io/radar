@@ -34,6 +34,10 @@ func TestCephClusterSummary(t *testing.T) {
 	}{
 		{"healthy", nil, map[string]any{"phase": "Ready", "ceph": map[string]any{"health": "HEALTH_OK", "lastChecked": checked, "capacity": capacity}},
 			"HEALTH_OK", "", "1.0 TiB used of 3.0 TiB"},
+		{"capacity without used", nil, map[string]any{"phase": "Ready", "ceph": map[string]any{"health": "HEALTH_OK", "lastChecked": checked, "capacity": map[string]any{"bytesTotal": int64(3 << 40)}}},
+			"HEALTH_OK", "", ""},
+		{"capacity with non-numeric used", nil, map[string]any{"phase": "Ready", "ceph": map[string]any{"health": "HEALTH_OK", "lastChecked": checked, "capacity": map[string]any{"bytesUsed": "1 GiB", "bytesTotal": int64(3 << 40)}}},
+			"HEALTH_OK", "", ""},
 		{"warning", nil, map[string]any{"phase": "Ready", "ceph": map[string]any{"health": "HEALTH_WARN", "lastChecked": checked}},
 			"HEALTH_WARN", "CephHealthWarning", ""},
 		{"error", nil, map[string]any{"phase": "Ready", "ceph": map[string]any{"health": "HEALTH_ERR", "lastChecked": checked}},
