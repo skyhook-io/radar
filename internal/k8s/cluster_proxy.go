@@ -232,7 +232,8 @@ func TestContextProxy(ctx context.Context, name, proxyURL string, allowInsecureT
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, connectionTestTimeoutFor(usesExec))
 	defer cancel()
-	return target, testConnection(probeCtx, config, usesExec)
+	_, err = testConnection(probeCtx, config, usesExec)
+	return target, err
 }
 
 // ContextExists reports whether a kubeconfig context of this display name exists.
