@@ -17,6 +17,8 @@ import { usePinnedKinds } from '../../hooks/useFavorites'
 import { useResourceCounts } from '../../hooks/useResourceCounts'
 import { useIntegrationSidebars } from '../../integrations/sidebarWorkspaces'
 import { isVeleroBackupKind } from '../velero/routes'
+import { useKargoFreightAliases } from '../../api/kargo'
+import { KARGO_GROUP } from '../kargo/routes'
 import { renderResourceKindList, resourceKindListMode, useResourceHostFeatures } from '../../integrations/resourceHostMeta'
 import { useOpenLogs, useOpenWorkloadLogs } from '../dock'
 import {
@@ -140,6 +142,12 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
     return result
   }, [issuesData])
   const sidebarCategoryWorkspaces = useIntegrationSidebars({ apiResources, namespaces, cnpg: { withMetrics: selectedKind?.group === 'postgresql.cnpg.io' } })
+  // The Stage and Promotion lists show each Freight's alias beside its
+  // versions. Aliases come from Freight the caller may read; without them the
+  // cells show versions only.
+  const viewingKargoFreightLists = selectedKind?.group === KARGO_GROUP && (selectedKind.name === 'stages' || selectedKind.name === 'promotions')
+  const kargoAliasesSupported = useRadarFeature('kargoWorkspace').support === 'supported'
+  const { data: kargoAliases } = useKargoFreightAliases(namespaces, { enabled: viewingKargoFreightLists && kargoAliasesSupported })
   const workloadWrites = namespaces.length === 0
     ? capabilities?.workloadWrites
     : namespaces.length === 1
@@ -488,6 +496,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       nodeLimits={nodeLimits}
       certExpiry={certExpiry}
       storeProviders={storeProviders}
+      kargoFreightAliases={viewingKargoFreightLists ? kargoAliases?.aliases : undefined}
       certExpiryError={certExpiryError}
       operationalIssues={operationalIssues}
       operationalIssuesIncomplete={Boolean(issuesData && (issuesData.total_matched ?? issuesData.total ?? issuesData.issues.length) > issuesData.issues.length)}

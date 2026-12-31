@@ -24,6 +24,9 @@ vi.mock('../diagnose/LocalDiagnoseAction', () => ({ IssueDiagnoseButton: () => n
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
+const usage = vi.hoisted(() => ({ record: vi.fn() }))
+vi.mock('../../api/usage-data', async (original) => ({ ...(await original<typeof import('../../api/usage-data')>()), recordUsageEvent: usage.record }))
+
 const subjectUrl = '/issues?kind=Pod&resource=db%2Fpg-1'
 const issue = {
   id: 'pod-failed', severity: 'critical' as const, source: 'problem', category: 'workload', category_group: 'workload', grouping_scope: 'resource',
@@ -38,6 +41,28 @@ beforeEach(() => {
   state.applications.mockClear()
   state.fleet = { data: undefined, isLoading: false, error: null, dataUpdatedAt: 0, refetch: vi.fn() }
   state.subject = { data: { issues: [issue], coverage: 'ok' }, isLoading: false, error: null, dataUpdatedAt: 0, refetch: vi.fn() }
+})
+
+describe('Issue actions', () => {
+  it('counts Open in pipeline like the other buttons on an issue, then opens the pipeline', async () => {
+    usage.record.mockClear()
+    state.fleet.data = { issues: [{ ...issue, id: 'uat-check', source: 'condition', kind: 'Stage', group: 'kargo.akuity.io', namespace: 'kargo-demo', name: 'uat', reason: 'KargoVerificationFailed' }] }
+    const router = createMemoryRouter([
+      { path: '/issues', element: <IssuesPane namespaces={[]} onNavigateToResource={() => {}} /> },
+      { path: '/kargo', element: <div>Pipeline</div> },
+    ], { initialEntries: ['/issues?namespaces=payments'] })
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    try {
+      await act(async () => { root.render(<RouterProvider router={router} />) })
+      const button = [...container.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Open in pipeline'))!
+      await act(async () => { button.click() })
+      expect(usage.record.mock.calls).toEqual([[{ type: 'ui', name: 'issue_action:pipeline' }]])
+      expect(router.state.location.pathname + router.state.location.search).toBe('/kargo?project=kargo-demo&stage=uat&namespaces=payments')
+    } finally {
+      await act(async () => { root.unmount() })
+    }
+  })
 })
 
 describe('Issues page query ownership', () => {

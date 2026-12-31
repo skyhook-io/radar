@@ -64,6 +64,7 @@ var allowedUIEvents = map[string]bool{
 	"issue_action:open":        true,
 	"issue_action:investigate": true,
 	"issue_action:capacity":    true,
+	"issue_action:pipeline":    true,
 	"share:copy-link":          true,
 	"share:cloud":              true,
 	"poll:shown":               true,
