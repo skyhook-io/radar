@@ -790,6 +790,7 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				onset = evictedAt
 			}
 			setDetectionOnset(&detection, now, onset)
+			expectPausedGuest(cache, &detection)
 			if pinLoopSeverity {
 				loopRows = append(loopRows, loopRow{index: len(problems), owner: loopOwnerKey(pod, ownerGroup, ownerKind, ownerName), fast: loop.fast()})
 			}

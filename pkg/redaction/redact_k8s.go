@@ -124,3 +124,31 @@ func redactSecretFindings(obj map[string]any) {
 		delete(finding, "code")
 	}
 }
+
+// redactCloudInit blanks the inline cloud-init of a KubeVirt VM's volumes, at
+// whatever depth the kind keeps its template. It is a script or config that
+// usually sets passwords and keys, often base64-encoded, so pattern redaction
+// is not enough. Secret references stay.
+func redactCloudInit(node any) bool {
+	found := false
+	switch node := node.(type) {
+	case map[string]any:
+		for key, value := range node {
+			if source, ok := value.(map[string]any); ok && (key == "cloudInitNoCloud" || key == "cloudInitConfigDrive") {
+				for _, field := range []string{"userData", "userDataBase64", "networkData", "networkDataBase64"} {
+					if _, ok := source[field].(string); ok {
+						source[field] = HiddenValue
+						found = true
+					}
+				}
+				continue
+			}
+			found = redactCloudInit(value) || found
+		}
+	case []any:
+		for _, value := range node {
+			found = redactCloudInit(value) || found
+		}
+	}
+	return found
+}

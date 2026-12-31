@@ -321,6 +321,26 @@ func TestBuildSummary_RookCephHealth(t *testing.T) {
 	}
 }
 
+// KubeVirt sets Ready=False on every VM that isn't running, stopped on purpose
+// included.
+func TestBuildSummary_KubeVirtHealth(t *testing.T) {
+	for _, c := range []struct {
+		kind, field, value, want string
+	}{
+		{"VirtualMachine", "printableStatus", "Stopped", "neutral"},
+		{"VirtualMachine", "printableStatus", "ErrorPvcNotFound", "unhealthy"},
+		{"VirtualMachineInstance", "phase", "Scheduling", "neutral"},
+		{"VirtualMachineInstance", "phase", "Failed", "unhealthy"},
+	} {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kubevirt.io/v1", "kind": c.kind, "status": map[string]any{
+			c.field: c.value, "conditions": []any{map[string]any{"type": "Ready", "status": "False", "reason": "VMINotExists"}},
+		}}}
+		if got := unstructuredHealth(u); got != c.want {
+			t.Errorf("%s %s: got %q, want %q", c.kind, c.value, got, c.want)
+		}
+	}
+}
+
 // A CertificateSigningRequest has no Ready condition; its health follows the
 // same approval/issuance state the UI badge shows.
 func TestBuildSummary_CertificateSigningRequestHealth(t *testing.T) {

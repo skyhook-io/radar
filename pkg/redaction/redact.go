@@ -354,6 +354,14 @@ func redactOwnCredentialFields(obj map[string]any) {
 		RedactKagentLiterals(obj, kind)
 	case "helm.cattle.io":
 		stripK3sHelmValues(obj)
+	case "kubevirt.io", "pool.kubevirt.io", "snapshot.kubevirt.io":
+		if redactCloudInit(obj) {
+			dropAppliedCopies(obj)
+		}
+	case "apps":
+		if obj["kind"] == "ControllerRevision" { // KubeVirt keeps a copy of each started VM's spec in one
+			redactCloudInit(obj["data"])
+		}
 	}
 }
 

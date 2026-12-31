@@ -242,6 +242,7 @@ export function formatGroupName(group: string): string {
     'bootstrap.cluster.x-k8s.io': 'Cluster API',
     'infrastructure.cluster.x-k8s.io': 'Cluster API',
     'ceph.rook.io': 'Rook',
+    'kubevirt.io': 'KubeVirt',
     'kyverno.io': 'Kyverno',
     'policies.kyverno.io': 'Kyverno',
     'k8s.nginx.org': 'NGINX',

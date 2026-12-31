@@ -42,6 +42,17 @@ export const ISSUE_REASON_LABELS: Record<string, string> = {
   InstallFailed: 'Install failed',
   UpgradeFailed: 'Upgrade failed',
   TestFailed: 'Test failed',
+  // KubeVirt statuses and conditions
+  ErrorPvcNotFound: 'PVC not found',
+  FailedPvcNotFound: 'PVC not found',
+  ErrorUnschedulable: 'Unschedulable',
+  DataVolumeError: 'DataVolume error',
+  ErrorVMStateInUse: 'VM state in use',
+  GuestSyncFailed: 'Guest sync failed',
+  GuestFailed: 'Guest failed',
+  GuestNotRunning: 'Guest not running',
+  GuestStateUnknown: 'Guest state unknown',
+  PausedIOError: 'Paused on a storage error',
 }
 
 export function issueReasonLabel(reason: string): string {

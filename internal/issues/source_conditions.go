@@ -222,6 +222,10 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				out = append(out, RookCephBlockPoolIssues(gvr, u)...)
 				continue
 			}
+			if isKubeVirtKind(gvr.Group, kind) {
+				out = append(out, KubeVirtIssues(gvr, u)...)
+				continue
+			}
 			if sveltos.IsWatchedResource(gvr.Group, gvr.Resource) {
 				if iss := sveltosIssue(gvr, kind, u); iss != nil {
 					out = append(out, *iss)

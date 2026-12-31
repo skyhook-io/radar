@@ -1337,6 +1337,24 @@ describe('Rook Ceph exact group', () => {
   })
 })
 
+describe('KubeVirt exact group', () => {
+  const vm = {apiVersion: 'kubevirt.io/v1', kind: 'VirtualMachine', metadata: {name: 'db', namespace: 'vms'}, spec: {runStrategy: 'Halted', template: {spec: {domain: {}}}}, status: {printableStatus: 'Stopped', conditions: [{type: 'Ready', status: 'False', reason: 'VMINotExists'}]}}
+  const vmi = {apiVersion: 'kubevirt.io/v1', kind: 'VirtualMachineInstance', metadata: {name: 'db', namespace: 'vms'}, spec: {domain: {}}, status: {phase: 'Scheduling'}}
+  it('renders curated drawers and KubeVirt status', () => {
+    expect(getResourceStatus('virtualmachines', vm)).toMatchObject({text: 'Stopped', level: 'neutral'})
+    expect(renderKind('virtualmachines', vm, 'vms')).toContain('Run strategy')
+    expect(getResourceStatus('virtualmachineinstances', vmi)).toMatchObject({text: 'Scheduling', level: 'neutral'})
+    expect(renderKind('virtualmachineinstances', vmi, 'vms')).toContain('Guest agent')
+  })
+  it('leaves other VirtualMachine kinds generic', () => {
+    for (const apiVersion of ['vmoperator.vmware.com/v1alpha3', 'fake.kubevirt.io/v1']) {
+      expect(renderKind('virtualmachines', {...vm, apiVersion})).not.toContain('Run strategy')
+      expect(renderKind('virtualmachineinstances', {...vmi, apiVersion})).not.toContain('Guest agent')
+      expect(getResourceStatus('virtualmachines', {...vm, apiVersion})?.text).not.toBe('Stopped')
+    }
+  })
+})
+
 describe('CSI VolumeSnapshot exact group', () => {
   const snapshot = {apiVersion: 'snapshot.storage.k8s.io/v1', kind: 'VolumeSnapshot', metadata: {name: 'data-snap', namespace: 'demo'}, spec: {source: {persistentVolumeClaimName: 'data'}}, status: {error: {message: 'class not found'}}}
   const content = {apiVersion: 'snapshot.storage.k8s.io/v1', kind: 'VolumeSnapshotContent', metadata: {name: 'snapcontent-1'}, spec: {driver: 'hostpath.csi.k8s.io', deletionPolicy: 'Retain', source: {volumeHandle: 'v'}, volumeSnapshotRef: {name: 'data-snap', namespace: 'demo', uid: 'u'}}, status: {readyToUse: true}}
