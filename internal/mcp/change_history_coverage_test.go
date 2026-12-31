@@ -331,3 +331,14 @@ func TestAttachIssueChangeCorrelation_SkipsUnreadableConfigMapSource(t *testing.
 		t.Fatal("an unreadable ConfigMap's saturation leaked through correlated_changes_incomplete")
 	}
 }
+
+func TestGetChangesOutputCapPreservesEvictionWarning(t *testing.T) {
+	initEvictingStore(t)
+	input := getChangesInput{Namespace: "busy", Limit: 1}
+	resp, raw := getChangesForTest(t, t.Context(), input)
+	if len(resp.Changes) != 1 || resp.HistoryCoverage == nil || !resp.HistoryCoverage.Incomplete ||
+		!strings.Contains(resp.NarrowHint, "output limit omitted") ||
+		!strings.Contains(resp.NarrowHint, "is complete only from") {
+		t.Fatalf("capped history lost coverage: %s", raw)
+	}
+}
