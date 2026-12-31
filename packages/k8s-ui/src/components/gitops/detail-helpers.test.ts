@@ -232,3 +232,25 @@ describe('GitOps status identity', () => {
     expect(getGitOpsResourceStatus('appprojects', { apiVersion: 'argoproj.io/v1alpha1', status: { conditions: [{ type: 'Ready', status: 'True' }] } })).toBeNull()
   })
 })
+
+describe('getGitOpsResourceStatus - ResourceSet', () => {
+  const set = (generation: number, annotations?: Record<string, string>, ready: Record<string, unknown> = { status: 'True' }) => ({
+    apiVersion: 'fluxcd.controlplane.io/v1',
+    metadata: { generation, annotations },
+    status: { conditions: [{ type: 'Ready', observedGeneration: 2, ...ready }] },
+  })
+  const paused = { 'fluxcd.controlplane.io/reconcile': 'Disabled' }
+
+  test('reads the generation from the condition and the pause from the annotation', () => {
+    expect(getGitOpsResourceStatus('resourcesets', set(2))).toMatchObject({ sync: 'Synced', health: 'Healthy', suspended: false })
+    expect(getGitOpsResourceStatus('resourcesets', set(3))).toMatchObject({ sync: 'Reconciling', health: 'Progressing' })
+    expect(getGitOpsResourceStatus('resourcesets', set(2, paused))).toMatchObject({ sync: 'Synced', health: 'Suspended', suspended: true })
+    expect(getGitOpsResourceStatus('resourcesets', set(3, paused))).toMatchObject({ sync: 'Unknown', health: 'Suspended' })
+    expect(getGitOpsResourceStatus('resourcesets', set(2, undefined, { status: 'False', reason: 'BuildFailed' }))).toMatchObject({ sync: 'OutOfSync', health: 'Degraded' })
+  })
+
+  test('leaves the group\'s other kinds and foreign ResourceSets alone', () => {
+    expect(getGitOpsResourceStatus('fluxinstances', set(2))).toBeNull()
+    expect(getGitOpsResourceStatus('resourcesets', { ...set(2), apiVersion: 'example.com/v1' })).toBeNull()
+  })
+})

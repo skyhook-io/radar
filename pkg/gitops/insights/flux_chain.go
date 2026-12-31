@@ -36,7 +36,7 @@ func applyFluxChain(s *Summary, root *unstructured.Unstructured, tree *gitopstre
 	// deployed release, so equal versions don't mean it was applied.
 	chartSwitched := false
 	switch root.GetKind() {
-	case "Kustomization":
+	case "Kustomization", "ResourceSet":
 		s.AppliedRevision, _, _ = unstructured.NestedString(root.Object, "status", "lastAppliedRevision")
 	case "HelmRelease":
 		if deployed := gitops.FluxDeployedRelease(root); deployed != nil {

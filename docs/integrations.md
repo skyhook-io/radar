@@ -1073,6 +1073,8 @@ would ignore the request. The operator also skips a ResourceSetInputProvider
 outside its `spec.schedule`, and Radar doesn't force it. A FluxReport has no
 actions: the operator writes it. An older Radar shows no buttons (capability
 `fluxOperatorActions`).
+A ResourceSet also has a row and a page in the GitOps view
+([what they show](gitops.md#resourcesets)).
 What a ResourceSet applied names it as its manager, from the ResourceSet's
 `status.inventory` and the `resourceset.fluxcd.controlplane.io` labels on each
 object ([how](ownership.md#what-manages-an-object)): the drawer's **Managed by**

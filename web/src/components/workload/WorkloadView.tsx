@@ -1260,6 +1260,8 @@ export function WorkloadView({
     },
     [navigateRouter, searchParams],
   )
+  // An older Radar has no GitOps page for a ResourceSet to open.
+  const { support: resourceSetSupport } = useRadarFeature('resourceSetGitOps')
   const handleNavigateGitOpsPath = useCallback(
     (path: string) => navigateRouter(withCrossViewParams(path, searchParams.toString())),
     [navigateRouter, searchParams],
@@ -1924,7 +1926,7 @@ export function WorkloadView({
         helmOwner={helmOwner}
         helmOwnerSource={helmOwnerSource}
         onOpenHelmRelease={handleOpenHelmRelease}
-        onNavigateGitOpsPath={handleNavigateGitOpsPath}
+        onNavigateGitOpsPath={apiKind === 'resourcesets' && resourceSetSupport === 'unsupported' ? undefined : handleNavigateGitOpsPath}
         onOpenLiveTraffic={offerLiveTraffic ? openLiveTraffic : undefined}
       />
       <CreateResourceDialog

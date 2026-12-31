@@ -49,13 +49,15 @@ export interface FluxLastApply {
 // Flux history may omit failures before apply, and firstReconciled can span
 // several source revisions that produced the same manifests.
 export function getFluxLastApply(resource: unknown): FluxLastApply | undefined {
-  const latest = latestEntry(history(resource, 'kustomize.toolkit.fluxcd.io', 'Kustomization'), 'lastReconciled')
+  const kustomization = history(resource, 'kustomize.toolkit.fluxcd.io', 'Kustomization')
+  const latest = latestEntry(kustomization.length ? kustomization : history(resource, 'fluxcd.controlplane.io', 'ResourceSet'), 'lastReconciled')
   return latest && { time: latest.time.value, succeeded: latest.entry.lastReconciledStatus === 'ReconciliationSucceeded' }
 }
 
 export function getFluxLastStatusChange(resource: unknown): string | undefined {
   const status = fluxStatus(resource, 'kustomize.toolkit.fluxcd.io', 'Kustomization')
     ?? fluxStatus(resource, 'helm.toolkit.fluxcd.io', 'HelmRelease')
+    ?? fluxStatus(resource, 'fluxcd.controlplane.io', 'ResourceSet')
   return latestEntry(Array.isArray(status?.conditions) ? status.conditions : [], 'lastTransitionTime')?.time.value
 }
 

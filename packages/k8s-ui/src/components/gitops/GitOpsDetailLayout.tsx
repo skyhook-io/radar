@@ -369,6 +369,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
   }, [identity.name, manageDocumentTitle, documentTitleSuffix])
 
   const effectiveSuspended = status?.suspended ?? false
+  const isResourceSet = identity.kind === 'resourcesets'
   const argoOperationInProgress = argo?.operationInProgress ?? argo?.isRunning ?? false
   const argoSyncDisabled = effectiveSuspended || terminating || argoOperationInProgress || !!props.actionDisabledReasons?.['sync']
   const resumeUpgrade = isArgoApp && argo && !argo.autoSyncEnabled ? argo.resumeUpgrade ?? null : null
@@ -557,7 +558,9 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
           <>
             <ActionButton
               label="Reconcile"
-              description="Tell Flux to reconcile this resource now: re-read its source, re-apply the manifests, update status. Skips waiting for the regular reconciliation interval."
+              description={isResourceSet
+                ? 'Tell Flux Operator to render and re-apply this ResourceSet now, without waiting for the regular interval.'
+                : 'Tell Flux to reconcile this resource now: re-read its source, re-apply the manifests, update status. Skips waiting for the regular reconciliation interval.'}
               icon={RefreshCw}
               loading={flux.reconciling}
               onClick={flux.onReconcile}
@@ -579,7 +582,9 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
             {effectiveSuspended ? (
               <ActionButton
                 label="Resume"
-                description="Resume Flux reconciliation. Flux will start applying changes from the source again on its normal interval."
+                description={isResourceSet
+                  ? 'Resume reconciliation. Flux Operator re-applies the ResourceSet and overwrites manual changes to what it applied.'
+                  : 'Resume Flux reconciliation. Flux will start applying changes from the source again on its normal interval.'}
                 icon={Play}
                 loading={flux.resuming}
                 onClick={flux.onResume}
@@ -589,7 +594,9 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
             ) : (
               <ActionButton
                 label="Suspend"
-                description="Pause Flux reconciliation. The resource stays exactly as-is — new commits in the source won't be applied until you resume."
+                description={isResourceSet
+                  ? 'Pause reconciliation. What the ResourceSet applied stays as-is; new inputs and spec changes are not applied until you resume.'
+                  : "Pause Flux reconciliation. The resource stays exactly as-is — new commits in the source won't be applied until you resume."}
                 icon={Pause}
                 loading={flux.suspending}
                 onClick={flux.onSuspend}

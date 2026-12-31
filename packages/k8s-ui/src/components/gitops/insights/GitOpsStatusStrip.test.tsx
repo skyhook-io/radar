@@ -20,12 +20,12 @@ describe('GitOps status timing', () => {
     expect(html).not.toContain('Latest revision')
   })
 
-  it('labels the apply time by its recorded outcome', () => {
-    const applied = render({ lastApplied: '2026-10-30T20:55:00Z' })
+  it.each(['Kustomization', 'ResourceSet'])('labels the apply time of a %s by its recorded outcome', kind => {
+    const applied = render({ kind, lastApplied: '2026-10-30T20:55:00Z' })
     expect(applied).toContain('Last applied:')
     expect(applied).toContain('5m ago')
     expect(applied).not.toContain('attempt')
-    const failed = render({ lastApplyAttempt: '2026-10-30T20:50:00Z' })
+    const failed = render({ kind, lastApplyAttempt: '2026-10-30T20:50:00Z' })
     expect(failed).toContain('Last apply attempt:')
     expect(failed).toContain('10m ago')
   })

@@ -256,6 +256,7 @@ export interface FeatureCapabilities {
   architectureEndpoints?: boolean
   gitopsActionCapabilities?: boolean
   fluxOperatorActions?: boolean
+  resourceSetGitOps?: boolean
   ownerAccessGrantReview?: boolean
   cloudClusterAccess?: boolean
  helmSourceIdentity?: boolean

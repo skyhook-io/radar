@@ -316,6 +316,7 @@ type FeatureCapabilities struct {
 	CloudClusterAccess       bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access
 	GitOpsActionCapabilities bool `json:"gitopsActionCapabilities"` // GET /api/gitops/capabilities/{kind}/{namespace}/{name}
 	FluxOperatorActions      bool `json:"fluxOperatorActions"`      // POST /api/flux/{kind}/... and the capabilities route accept Flux Operator's kinds
+	ResourceSetGitOps        bool `json:"resourceSetGitOps"`        // GET /api/gitops/{tree,insights}/resourcesets/{namespace}/{name}
 	AgentSigninCheck         bool `json:"agentSigninCheck"`         // GET /api/agents/signin
 	// POST /api/argo/applications/{namespace}/{name}/rollback starts a sync to
 	// the history entry (id 0 included), and .../resume also clears

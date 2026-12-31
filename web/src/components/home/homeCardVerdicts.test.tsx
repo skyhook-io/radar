@@ -9,12 +9,14 @@ const state = vi.hoisted(() => ({
   inventoryFailed: false,
   storageDenied: undefined as { count: number; names?: string[] } | undefined,
   helmPoll: undefined as boolean | undefined,
+  resourceSetSupport: 'supported',
   lists: {} as Record<string, { data?: unknown[]; sveltos?: Record<string, SveltosDeliveryRollup>; coverage?: { status: string } }>,
 }))
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
   useHelmInventory: (_ns: string[], options?: { poll?: boolean }) => { state.helmPoll = options?.poll; return { data: state.inventory ? { releases: state.inventory, observed: [], storageDenied: state.storageDenied } : undefined, isError: state.inventoryFailed } },
   useResources: (kind: string) => state.lists[kind] ?? { data: undefined },
+  useRadarFeature: () => ({ support: state.resourceSetSupport }),
 }))
 vi.mock('react-router-dom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router-dom')>()),
@@ -148,6 +150,24 @@ describe('GitOps coverage', () => {
     }
     return renderToStaticMarkup(<GitOpsCard namespaces={[]} apiResources={resources as never} onNavigate={() => {}} data={dashboard({})} />)
   }
+
+  it('counts ResourceSets the GitOps page lists, and none on an older Radar', () => {
+    const set = (name: string, generation: number, status: string) => ({
+      metadata: { name, namespace: 'grove', generation },
+      status: { conditions: [{ type: 'Ready', status, observedGeneration: 1 }] },
+    })
+    const resources = [{ name: 'resourcesets', group: 'fluxcd.controlplane.io' }]
+    state.lists.resourcesets = { data: [set('birch', 1, 'True'), set('cedar', 1, 'False'), set('maple', 2, 'True')] }
+    const card = () => renderToStaticMarkup(<GitOpsCard namespaces={[]} apiResources={resources as never} onNavigate={() => {}} data={dashboard({})} />)
+    const out = card()
+    expect(out).toContain('GitOps · Flux')
+    expect(out).toContain('cedar')
+    // One is applied, one failed, and one has an edit nobody has reconciled.
+    expect(out).toContain('1/3')
+    state.resourceSetSupport = 'unsupported'
+    expect(card()).not.toContain('cedar')
+    state.resourceSetSupport = 'supported'
+  })
 
   it('counts a delivered profile once across its targets', () => {
     const out = renderProfile({ Delivered: 3 })

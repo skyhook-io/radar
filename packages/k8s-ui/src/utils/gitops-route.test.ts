@@ -45,6 +45,14 @@ describe('gitOpsRouteForResource', () => {
       .toBe('/gitops/detail/helmreleases/flux-system/hr')
   })
 
+  it("routes a ResourceSet, not Flux Operator's other kinds", () => {
+    expect(gitOpsRouteForResource(mk('fluxcd.controlplane.io/v1', 'ResourceSet', 'flux-system', 'tenants')))
+      .toBe('/gitops/detail/resourcesets/flux-system/tenants')
+    expect(gitOpsRouteForResource(mk('example.com/v1', 'ResourceSet'))).toBeNull()
+    expect(gitOpsRouteForResource(mk('fluxcd.controlplane.io/v1', 'FluxInstance'))).toBeNull()
+    expect(gitOpsRouteForResource(mk('fluxcd.controlplane.io/v1', 'ResourceSetInputProvider'))).toBeNull()
+  })
+
   // Source CRs are *not* portals — the resource drawer renders them better.
   // If this ever flips, also update pkg/gitops/tree/graph.go classifyGitOpsKind
   // and web/src/components/gitops/GitOpsView.tsx isGitOpsDetailRef.

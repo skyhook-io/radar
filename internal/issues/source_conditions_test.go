@@ -311,6 +311,19 @@ func TestIsTransientCRDConditionArgoRolloutPause(t *testing.T) {
 	}
 }
 
+func TestIsTransientCRDConditionPausedResourceSet(t *testing.T) {
+	set := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "fluxcd.controlplane.io/v1", "kind": "ResourceSet", "metadata": map[string]any{"name": "tenants"},
+	}}
+	if isTransientCRDCondition(set, "BuildFailed") {
+		t.Fatal("a running ResourceSet's failure must become an issue")
+	}
+	set.SetAnnotations(map[string]string{"fluxcd.controlplane.io/reconcile": "Disabled"})
+	if !isTransientCRDCondition(set, "BuildFailed") {
+		t.Fatal("a paused ResourceSet's stale Ready=False must not become an issue")
+	}
+}
+
 func TestIsTransientCRDConditionPausedArtifactGenerator(t *testing.T) {
 	gen := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "source.extensions.fluxcd.io/v1beta1",

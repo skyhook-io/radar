@@ -54,6 +54,10 @@ var summaryStripProfiles = map[string]prune.Profile{
 	"helm.toolkit.fluxcd.io/HelmRelease": {
 		Drop: [][]string{{"metadata", "managedFields"}, {"status", "inventory"}},
 	},
+	"fluxcd.controlplane.io/ResourceSet": {
+		Drop: [][]string{{"metadata", "managedFields"}, {"status", "inventory"},
+			{"spec", "inputs"}, {"spec", "resources"}, {"spec", "resourcesTemplate"}, {"spec", "steps"}},
+	},
 }
 
 // Profiles must target CRD kinds (group contains a dot): the profile strip

@@ -10,7 +10,8 @@
 //
 //   gitOpsRouteForResource(resource)
 //     For "Open in GitOps" affordances on the GitOps CR itself
-//     (Application, ApplicationSet, AppProject, Kustomization, HelmRelease).
+//     (Application, ApplicationSet, AppProject, Kustomization, HelmRelease,
+//     ResourceSet).
 //     Source CRs (GitRepository/HelmRepository/OCIRepository/Bucket/HelmChart)
 //     return null — they're not portal kinds; the standard resource drawer
 //     renders them better.
@@ -65,6 +66,7 @@ function portalPluralFor(kindLower: string, group: string): string | null {
   }
   if (group === 'kustomize.toolkit.fluxcd.io' && kindLower === 'kustomization') return 'kustomizations'
   if (group === 'helm.toolkit.fluxcd.io' && kindLower === 'helmrelease') return 'helmreleases'
+  if (group === 'fluxcd.controlplane.io' && kindLower === 'resourceset') return 'resourcesets'
   return null
 }
 
@@ -106,6 +108,8 @@ export function gitOpsRouteForKind(
       return gitOpsDetailUrl('kustomizations', namespace, name)
     case 'HelmRelease':
       return gitOpsDetailUrl('helmreleases', namespace, name)
+    case 'ResourceSet':
+      return gitOpsDetailUrl('resourcesets', namespace, name)
     default:
       return null
   }

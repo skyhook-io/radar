@@ -20,6 +20,7 @@ export {
   normalizeSveltosProfile,
   normalizeFluxKustomization,
   normalizeFluxHelmRelease,
+  normalizeFluxResourceSet,
   buildFluxSourceUrlMap,
 } from './GitOpsTableView'
 export { isGitOpsCountGroup } from './gitops-count-group'

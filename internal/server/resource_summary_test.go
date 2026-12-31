@@ -360,6 +360,38 @@ func TestSummaryStripArgoApplicationSparse(t *testing.T) {
 	assertPathAbsent(t, stripped.Object, "status", "history")
 }
 
+func TestSummaryStripResourceSet(t *testing.T) {
+	fixture := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "fluxcd.controlplane.io/v1", "kind": "ResourceSet",
+		"metadata": map[string]any{"name": "tenants", "namespace": "flux-system", "generation": int64(2),
+			"annotations": map[string]any{"fluxcd.controlplane.io/reconcile": "disabled"}},
+		"spec": map[string]any{
+			"inputs": []any{map[string]any{"tenant": "a"}}, "resources": []any{map[string]any{"kind": "Namespace"}},
+			"resourcesTemplate": "kind: Namespace", "steps": []any{map[string]any{"name": "first"}},
+			"wait": true,
+		},
+		"status": map[string]any{
+			"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(2)}},
+			"history":    []any{map[string]any{"lastReconciled": "2026-10-30T12:00:00Z", "lastReconciledStatus": "ReconciliationSucceeded"}},
+			"inventory":  map[string]any{"entries": []any{map[string]any{"id": "_a__Namespace", "v": "v1"}}},
+		},
+	}}
+
+	stripped, snapshot := stripViaList(t, fixture)
+
+	assertPathsPreserved(t, snapshot, stripped, [][]string{
+		{"metadata", "generation"},
+		{"metadata", "annotations"},
+		{"spec", "wait"},
+		{"status", "conditions"},
+		{"status", "history"},
+	})
+	assertPathAbsent(t, stripped.Object, "status", "inventory")
+	for _, field := range []string{"inputs", "resources", "resourcesTemplate", "steps"} {
+		assertPathAbsent(t, stripped.Object, "spec", field)
+	}
+}
+
 func TestSummaryStripFluxKustomization(t *testing.T) {
 	fixture := fluxKustomizationFixture()
 	if err := unstructured.SetNestedSlice(fixture.Object, []any{map[string]any{"lastReconciled": "2026-10-30T12:00:00Z", "lastReconciledStatus": "ReconciliationSucceeded"}}, "status", "history"); err != nil {

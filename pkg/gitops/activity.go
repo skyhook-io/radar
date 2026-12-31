@@ -95,6 +95,7 @@ var fluxReconcileRequestKinds = map[string]bool{
 	"HelmChart":      true,
 	"Bucket":         true,
 	"Receiver":       true,
+	"ResourceSet":    true,
 }
 
 // fluxReconcileRequestPending reports a request the controller hasn't

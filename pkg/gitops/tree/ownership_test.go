@@ -242,6 +242,60 @@ func TestGeneratedTreeKeepsAResourceSetALeaf(t *testing.T) {
 	}
 }
 
+// On its own page the inventory is the tree: workloads open up, and each app it
+// renders stays a leaf with a page of its own.
+func TestResourceSetTreeStopsAtTheAppsItRenders(t *testing.T) {
+	set := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "fluxcd.controlplane.io/v1", "kind": "ResourceSet",
+		"metadata": map[string]any{"name": "tenants", "namespace": "flux-system"},
+		"spec": map[string]any{
+			"inputsFrom": []any{
+				map[string]any{"kind": "ResourceSetInputProvider", "name": "teams"},
+				map[string]any{"kind": "ResourceSetInputProvider", "selector": map[string]any{}},
+			},
+			"dependsOn": []any{map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "namespace": "flux-system", "name": "settings"}},
+		},
+		"status": map[string]any{"inventory": map[string]any{"entries": []any{
+			map[string]any{"id": "team-a_web_helm.toolkit.fluxcd.io_HelmRelease", "v": "v2"},
+			map[string]any{"id": "team-a_api_apps_Deployment", "v": "v1"},
+		}}},
+	}}
+	installed := ownedObject("apps", "StatefulSet", "team-a", "web", nil, false)
+	release := ownedObject("helm.toolkit.fluxcd.io", "HelmRelease", "team-a", "web", nil, false)
+	release.Membership, release.Members = ownership.MembersRecorded, []resourceid.Ref{installed.Ref}
+	owned := ownedObject("", "Secret", "team-a", "web-values", &release, true)
+	deployment := ownedObject("apps", "Deployment", "team-a", "api", nil, false)
+	replicaSet := ownedObject("apps", "ReplicaSet", "team-a", "api-1", &deployment, true)
+	root := ResourceRef{Group: "fluxcd.controlplane.io", Kind: "ResourceSet", Namespace: "flux-system", Name: "tenants"}
+	settings := ResourceRef{Kind: "ConfigMap", Namespace: "flux-system", Name: "settings"}
+	getter := &fakeDynamic{objects: map[string]*unstructured.Unstructured{
+		refKey(root):     set,
+		refKey(settings): {Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "settings", "namespace": "flux-system"}}},
+	}}
+	got, _, err := NewBuilder(getter, nil).WithOwnership(ownershipSession(t, release, installed, owned, deployment, replicaSet)).Build(context.Background(), root.Kind, root.Namespace, root.Name, root.Group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Node{}
+	for _, node := range got.Nodes {
+		byName[node.Ref.Kind+"/"+node.Ref.Name] = node
+	}
+	for _, want := range []string{"ResourceSet/tenants", "HelmRelease/web", "Deployment/api", "ReplicaSet/api-1", "ResourceSetInputProvider/teams", "ConfigMap/settings"} {
+		if _, ok := byName[want]; !ok {
+			t.Errorf("tree lacks %s", want)
+		}
+	}
+	if len(got.Nodes) != 6 {
+		t.Errorf("tree has %d nodes, want 6: %v", len(got.Nodes), byName)
+	}
+	if dep := byName["ConfigMap/settings"]; !dep.Dependency || dep.Health != "" || dep.HealthSource != "" {
+		t.Errorf("a dependency that isn't Flux's got a Flux verdict: %+v", dep)
+	}
+	if !byName["ResourceSetInputProvider/teams"].Dependency {
+		t.Error("the input provider reads as managed")
+	}
+}
+
 func TestGeneratedTreeRetainsNestedHelmClaimsOnlyWithoutLocalInventory(t *testing.T) {
 	for _, state := range []ownership.MembershipState{ownership.MembersRecorded, ownership.MembersRemote, ownership.MembersUnreadable} {
 		for _, currentClaim := range []bool{true, false} {
@@ -750,7 +804,7 @@ func TestGeneratedTreeKeepsValidatedRetainedEdgeAtFrontier(t *testing.T) {
 	nodes := map[string]Node{nodeID(parent): {Ref: parent}, nodeID(child): {Ref: child, Dependency: true}}
 	edges := map[string]Edge{}
 	b := NewBuilder(nil, nil)
-	warnings, _ := b.addGenerated(context.Background(), ownership.NewView(session, traversalScope{}), []ResourceRef{parent}, nodes, edges, ToolArgoCD, nil, nil, nil, false)
+	warnings, _ := b.addGenerated(context.Background(), ownership.NewView(session, traversalScope{}), []ResourceRef{parent}, false, nodes, edges, ToolArgoCD, nil, nil, nil, false)
 	if len(warnings) == 0 || nodes[nodeID(child)].Dependency || edges[edgeKey(nodeID(parent), nodeID(child))].Type != EdgeOwns {
 		t.Fatalf("lost retained edge: warnings=%v child=%+v edge=%+v", warnings, nodes[nodeID(child)], edges[edgeKey(nodeID(parent), nodeID(child))])
 	}

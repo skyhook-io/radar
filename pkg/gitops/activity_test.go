@@ -99,6 +99,8 @@ func TestFluxReconcileRequested(t *testing.T) {
 		obj := fluxRelease(nil, map[string]string{"reconcile.fluxcd.io/requestedAt": token}, status)
 		if kind == "Kustomization" {
 			obj.SetAPIVersion("kustomize.toolkit.fluxcd.io/v1")
+		} else if kind == "ResourceSet" {
+			obj.SetAPIVersion("fluxcd.controlplane.io/v1")
 		}
 		obj.SetKind(kind)
 		activity, ok := fluxActivityAt(obj, now)
@@ -113,6 +115,7 @@ func TestFluxReconcileRequested(t *testing.T) {
 		"epoch seconds":             {"Kustomization", strconv.FormatInt(now.Add(-5*time.Second).Unix(), 10), "", true, "2026-11-18T00:59:55Z"},
 		"answered":                  {"HelmRelease", fresh, fresh, false, ""},
 		"unanswered for an hour":    {"HelmRelease", now.Add(-time.Hour).Format(time.RFC3339Nano), "", true, "2026-11-18T00:00:00Z"},
+		"resource set":              {"ResourceSet", fresh, "", true, "2026-11-18T00:59:55Z"},
 		"kind that never answers":   {"Alert", fresh, "", false, ""},
 		"clock a little fast":       {"HelmRelease", now.Add(30 * time.Second).Format(time.RFC3339Nano), "", true, "2026-11-18T01:00:30Z"},
 		"dated an hour ahead":       {"HelmRelease", now.Add(time.Hour).Format(time.RFC3339Nano), "", true, ""},

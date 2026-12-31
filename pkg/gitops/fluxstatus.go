@@ -3,6 +3,7 @@ package gitops
 import (
 	"strings"
 
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -59,11 +60,15 @@ func FluxStatus(root *unstructured.Unstructured) FluxState {
 	}
 
 	drifted := fluxGenerationDrift(root)
+	// Flux Operator records the generation it acted on only on the condition.
+	if readyGenerationKnown && resourceid.GroupFromAPIVersion(root.GetAPIVersion()) == FluxOperatorGroup {
+		drifted = readyGeneration != root.GetGeneration()
+	}
 
 	// Suspending does not un-apply what was applied, so a suspended object that
 	// was Ready stays Synced. A spec change made while suspended will never be
 	// picked up, though, so drift downgrades it.
-	if suspended, _, _ := unstructured.NestedBool(root.Object, "spec", "suspend"); suspended {
+	if FluxSuspended(root) {
 		sync := "Unknown"
 		if ready == "True" && !drifted {
 			sync = "Synced"

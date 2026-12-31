@@ -87,6 +87,27 @@ func TestFluxDependsOn(t *testing.T) {
 	}
 }
 
+// Flux Operator takes each entry literally: any kind, and no default namespace.
+func TestFluxDependsOnReadsAResourceSetsFullIdentities(t *testing.T) {
+	root := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "fluxcd.controlplane.io/v1", "kind": "ResourceSet",
+		"metadata": map[string]any{"namespace": "team", "name": "app"},
+		"spec": map[string]any{"dependsOn": []any{
+			map[string]any{"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "name": "widgets.example.com"},
+			map[string]any{"apiVersion": "v1", "kind": "Secret", "name": "app", "namespace": "team"},
+			map[string]any{"apiVersion": "fluxcd.controlplane.io/v1", "kind": "ResourceSet", "name": "app", "namespace": "team"},
+			map[string]any{"apiVersion": "v1", "name": "no-kind"},
+		}},
+	}}
+	want := []resourceid.Ref{
+		resourceid.NewRef("apiextensions.k8s.io", "CustomResourceDefinition", "", "widgets.example.com"),
+		resourceid.NewRef("", "Secret", "team", "app"),
+	}
+	if got := FluxDependsOn(root); !reflect.DeepEqual(got, want) {
+		t.Fatalf("dependencies = %v, want %v", got, want)
+	}
+}
+
 func TestInlineHelmReleaseUsesRecordedChart(t *testing.T) {
 	root := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",

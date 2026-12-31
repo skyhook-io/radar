@@ -737,6 +737,13 @@ func detectTool(root *unstructured.Unstructured) string {
 	return gitops.ToolOf(root)
 }
 
+func fluxReasonAction(root *unstructured.Unstructured, reason string) string {
+	if reason == "BuildFailed" && root.GetKind() == "ResourceSet" {
+		return "Check the ResourceSet's templates and the inputs they read."
+	}
+	return diagnose.ActionForFluxReason(reason)
+}
+
 func buildSummary(root *unstructured.Unstructured, tool string) Summary {
 	s := Summary{
 		Tool:      tool,
@@ -799,7 +806,7 @@ func buildSummary(root *unstructured.Unstructured, tool string) Summary {
 		s.Source = sources[0].Kind + "/" + sources[0].Name
 	}
 
-	if suspended, _, _ := unstructured.NestedBool(root.Object, "spec", "suspend"); suspended {
+	if gitops.FluxSuspended(root) {
 		s.AutoSyncMode = "Suspended"
 	} else {
 		s.AutoSyncMode = "Auto"
@@ -1102,11 +1109,11 @@ func buildIssuesAt(
 	} else {
 		for _, c := range conditions(root) {
 			if c.status == "False" && (c.typ == "Ready" || c.typ == "Healthy" || c.typ == "Released" || c.typ == "TestSuccess") {
-				issue := Issue{Severity: SeverityCritical, Scope: ScopeCondition, Reason: fallback(c.reason, c.typ), Message: fallback(c.message, c.typ+" is false"), Action: diagnose.ActionForFluxReason(c.reason)}
+				issue := Issue{Severity: SeverityCritical, Scope: ScopeCondition, Reason: fallback(c.reason, c.typ), Message: fallback(c.message, c.typ+" is false"), Action: fluxReasonAction(root, c.reason)}
 				out = append(out, attachFluxBlocker(issue, root, resourceTree))
 			}
 			if c.status == "True" && c.typ == "Stalled" {
-				issue := Issue{Severity: SeverityCritical, Scope: ScopeCondition, Reason: fallback(c.reason, "Stalled"), Message: fallback(c.message, "Reconciliation is stalled"), Action: diagnose.ActionForFluxReason(c.reason)}
+				issue := Issue{Severity: SeverityCritical, Scope: ScopeCondition, Reason: fallback(c.reason, "Stalled"), Message: fallback(c.message, "Reconciliation is stalled"), Action: fluxReasonAction(root, c.reason)}
 				out = append(out, attachFluxBlocker(issue, root, resourceTree))
 			}
 			if c.status == "True" && c.typ == "Reconciling" {

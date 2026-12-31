@@ -8,11 +8,17 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// FluxLastApply returns the latest completion recorded in Kustomization
-// history and whether Flux recorded it as successful. Failures before apply
+// keepsReconcileHistory reports a Flux object whose status.history records
+// reconciles; a HelmRelease's records releases.
+func keepsReconcileHistory(root *unstructured.Unstructured) bool {
+	return root != nil && (root.GetKind() == "Kustomization" || root.GetKind() == "ResourceSet") && ToolOf(root) == ToolFluxCD
+}
+
+// FluxLastApply returns the latest completion recorded in a Kustomization's or
+// ResourceSet's history and whether Flux recorded it as successful. Failures before apply
 // may not produce a history entry.
 func FluxLastApply(root *unstructured.Unstructured) (at string, succeeded bool) {
-	if root == nil || root.GetKind() != "Kustomization" || ToolOf(root) != ToolFluxCD {
+	if !keepsReconcileHistory(root) {
 		return "", false
 	}
 	history, _, _ := unstructured.NestedSlice(root.Object, "status", "history")
@@ -96,17 +102,20 @@ func fluxReleaseVersion(entry map[string]any) int64 {
 	return version
 }
 
-// FluxReconcileEntry is one Kustomization status.history entry: one rendered
-// manifest set and outcome. Flux keys entries on (manifest digest, status) and
-// overwrites the recorded revision, so one entry can span several revisions.
+// FluxReconcileEntry is one Kustomization or ResourceSet status.history entry:
+// one rendered manifest set and outcome. Flux keys entries on (manifest digest,
+// status) and overwrites the recorded revision, so one entry can span several
+// revisions. A ResourceSet has no revision and records counts instead.
 type FluxReconcileEntry struct {
 	Revision, Digest, FirstReconciled, LastReconciled, Duration, Status string
+	Inputs, Resources                                                   string
 	Runs                                                                int64
 }
 
-// FluxKustomizationHistory returns status.history newest lastReconciled first.
+// FluxKustomizationHistory returns a Kustomization's or ResourceSet's
+// status.history, newest lastReconciled first.
 func FluxKustomizationHistory(root *unstructured.Unstructured) []FluxReconcileEntry {
-	if root == nil || root.GetKind() != "Kustomization" || ToolOf(root) != ToolFluxCD {
+	if !keepsReconcileHistory(root) {
 		return nil
 	}
 	history, _, _ := unstructured.NestedSlice(root.Object, "status", "history")
@@ -118,6 +127,8 @@ func FluxKustomizationHistory(root *unstructured.Unstructured) []FluxReconcileEn
 		}
 		var e FluxReconcileEntry
 		e.Revision, _, _ = unstructured.NestedString(entry, "metadata", "revision")
+		e.Inputs, _, _ = unstructured.NestedString(entry, "metadata", "inputs")
+		e.Resources, _, _ = unstructured.NestedString(entry, "metadata", "resources")
 		e.Digest, _, _ = unstructured.NestedString(entry, "digest")
 		e.FirstReconciled, _, _ = unstructured.NestedString(entry, "firstReconciled")
 		e.LastReconciled, _, _ = unstructured.NestedString(entry, "lastReconciled")

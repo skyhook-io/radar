@@ -417,9 +417,6 @@ func ownHealth(obj *unstructured.Unstructured) string {
 		return gitops.FluxStatus(obj).Health
 	case "fluxcd.controlplane.io/ResourceSet", "fluxcd.controlplane.io/ResourceSetInputProvider",
 		"fluxcd.controlplane.io/FluxInstance":
-		if gitops.FluxOperatorReconcileDisabled(obj) {
-			return "Suspended"
-		}
 		return gitops.FluxStatus(obj).Health
 	case "notification.toolkit.fluxcd.io/Alert", "notification.toolkit.fluxcd.io/Provider":
 		// No status since v1beta3, so suspension is the only state they have.
@@ -459,6 +456,10 @@ func classifyGitOpsKind(obj *unstructured.Unstructured) (tool, kind string) {
 		}
 	case strings.HasPrefix(api, "helm.toolkit.fluxcd.io/"):
 		if k == "HelmRelease" {
+			return "fluxcd", k
+		}
+	case strings.HasPrefix(api, "fluxcd.controlplane.io/"):
+		if k == "ResourceSet" {
 			return "fluxcd", k
 		}
 	}

@@ -15,6 +15,7 @@ const ROW_KINDS: Record<string, string> = {
   ApplicationSet: 'argoproj.io',
   Kustomization: 'kustomize.toolkit.fluxcd.io',
   HelmRelease: 'helm.toolkit.fluxcd.io',
+  ResourceSet: 'fluxcd.controlplane.io',
   GitRepository: FLUX_SOURCES,
   HelmRepository: FLUX_SOURCES,
   OCIRepository: FLUX_SOURCES,
