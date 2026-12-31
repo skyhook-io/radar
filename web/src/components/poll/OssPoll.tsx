@@ -308,6 +308,9 @@ function PollDialog({
 }) {
   const [answers, setAnswers] = useState<PollAnswers>({})
   const screens = useMemo(() => pollScreens(answers), [answers])
+  // The answers as they stood when the person last pressed Next on each screen.
+  // Something typed on a screen they then left with Back is not sent.
+  const passed = useRef<PollAnswers>({})
   const [step, setStep] = useState(0)
   // The furthest screen opened, which going Back doesn't lower.
   const reached = useRef<string | null>(null)
@@ -345,7 +348,8 @@ function PollDialog({
       return
     }
     reached.current = furthestScreen(reached.current, screens[step + 1]?.id ?? REACHED_CALL)
-    sender?.progress(pruneAnswers(answers), reached.current)
+    for (const q of screen.questions) passed.current = { ...passed.current, [q.id]: answers[q.id] ?? {} }
+    sender?.progress(pruneAnswers(passed.current), reached.current)
     if (step + 1 < screens.length) setStep(step + 1)
     else setPhase('contact')
   }
