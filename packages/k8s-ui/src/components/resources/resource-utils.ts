@@ -6,6 +6,7 @@ import { getVolumeAttachmentColumnValue } from './resource-utils-volumeattachmen
 import { getMetalLBColumnValue } from './resource-utils-metallb'
 import { getRookColumnValue } from './resource-utils-rook'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
+import { getKargoColumnValue } from './resource-utils-kargo'
 import { getK3sHelmChartColumnValue } from './resource-utils-k3s'
 import { getUpgradePlanColumnValue } from './resource-utils-upgrade-plan'
 import { getGatewayApiColumnValue } from './resource-utils-gateway'
@@ -2498,6 +2499,8 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
   if (otelValue !== undefined) return otelValue
   const flaggerValue = getFlaggerColumnValue(resource, column)
   if (flaggerValue !== undefined) return flaggerValue
+  const kargoValue = getKargoColumnValue(resource, column)
+  if (kargoValue !== undefined) return kargoValue
   const k3sValue = getK3sHelmChartColumnValue(resource, column)
   if (k3sValue !== undefined) return k3sValue
   const agentRuntimeValue = getAgentRuntimeColumnValue(resource, column)

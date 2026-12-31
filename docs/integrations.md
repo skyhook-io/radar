@@ -1648,6 +1648,33 @@ The template read and the create both run as the caller: `get workflowtemplates`
 
 ---
 
+## Kargo
+
+[Kargo](https://kargo.io) promotes versions (Freight) through a project's stages. Radar reads it, built against Kargo v1.12, and never promotes, approves or aborts: those stay in Kargo.
+
+### What Radar Shows
+
+**Stage drawer:** the version it holds, health and verification with Kargo's message, the last and any running promotion, where its Freight comes from (Warehouses or upstream stages, with soak time and availability), and its Argo CD Applications with health and sync.
+
+**Freight drawer:** the alias and versions first, then the Warehouse it came from, the stages it is in, verified in and approved for (Kargo v1.12 Freight status).
+
+**Promotion drawer:** phase (Failed and Errored red, Aborted neutral), the target stage, the versions it promotes, and each step with its status; the failing step's message leads.
+
+**Warehouse drawer:** subscriptions (repository and version constraint) and any discovery error.
+
+**Resource Browser:** the Stage list shows each stage's versions, health and last promotion; the Promotion list shows its phase, stage and versions.
+
+**Related Resources:** Promotion to its Stage and Freight, Freight to its Warehouse, Stage to its upstream stages and Warehouses, and Stage to the Argo CD Applications its last promotion updated (from the Stage's `kargo.akuity.io/argocd-context` annotation; an Application's `kargo.akuity.io/authorized-stage` annotation is permission, not evidence, and isn't followed).
+
+The AnalysisRun drawer names the Kargo stage whose verification created the run, and says the rollout will be aborted only when a Rollout owns the run.
+
+### Supported CRDs
+
+| Kind | API Group |
+|------|-----------|
+| Stage, Freight, Promotion, Warehouse | `kargo.akuity.io` |
+| Project, ProjectConfig, ClusterConfig, PromotionTask, ClusterPromotionTask | `kargo.akuity.io` (generic views) |
+
 ## Istio
 
 [Istio](https://istio.io/) is the most widely adopted service mesh, providing traffic management, security (mTLS), and observability for microservices.

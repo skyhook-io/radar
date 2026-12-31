@@ -39,6 +39,9 @@ func TestWideReverseFamiliesDeclareIndexOrScanReason(t *testing.T) {
 		{Group: "kafka.strimzi.io", Kind: "Kafka"}:                      true,
 		{Group: "inference.networking.k8s.io", Kind: "InferencePool"}:   true,
 		{Group: "inference.networking.x-k8s.io", Kind: "InferencePool"}: true,
+		{Group: "kargo.akuity.io", Kind: "Stage"}:                       true,
+		{Group: "kargo.akuity.io", Kind: "Freight"}:                     true,
+		{Group: "kargo.akuity.io", Kind: "Warehouse"}:                   true,
 	}
 	for _, b := range resourceid.Builtins {
 		if b.Namespaced {

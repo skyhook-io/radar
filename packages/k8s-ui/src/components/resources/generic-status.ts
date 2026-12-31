@@ -17,6 +17,7 @@ import { getKagentStatus, isKagentResource } from './resource-utils-kagent'
 import type { HealthLevel } from './resource-utils'
 import { isComposite, isCrossplanePaused, isExpectedCrossplanePauseCondition, isManagedResource } from './resource-utils-crossplane'
 import { getGatewayPolicyStatus } from './gateway-policy-status'
+import { getKargoStatus } from './resource-utils-kargo'
 
 /**
  * Derives a status for a resource with no dedicated renderer — a CRD Radar
@@ -247,6 +248,8 @@ export function getGenericResourceStatus(resource: any): GenericStatus | null {
       : resource.kind === 'BackendTLSPolicy' ? getBackendTLSPolicyStatus(resource) : null
     if (native) return { text: native.text, tone: native.level, reason: native.reason }
   }
+  const kargo = getKargoStatus(resource)
+  if (kargo) return { text: kargo.text, tone: kargo.level }
   const status = resource?.status
   if (!status || typeof status !== 'object') return null
 

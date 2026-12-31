@@ -69,3 +69,4 @@ export {
 } from './resource-actions'
 export * from './access-reason'
 export { manualScaleBlockedReason, replicaScalers } from './replica-scalers'
+export * from './kargo-authorized-stages'

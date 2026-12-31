@@ -13,6 +13,7 @@ export { CreateResourceDialog, type CreateResourceDialogProps, type ApplyResult 
 export { RegisteredClusterContext } from './RegisteredCluster'
 export { RemoteManagerViewContext, type RemoteManagerViewProps } from './RemoteManagerView'
 export { HelmManagedByChip, ManagedByChip, managerChipClass, type HelmOwnerRef } from './ManagedByChip'
+export { KargoAuthorizedStageLine, KargoStageChips } from './KargoStage'
 export { DetailShell, DetailTabStrip, DetailTabButton, type DetailShellProps, type DetailShellTab, type DetailTabStripProps, type DetailTabButtonProps } from './DetailShell'
 export { classifyDiffLine, hasDiffBodyChange, DiffLine } from './UnifiedDiff'
 
