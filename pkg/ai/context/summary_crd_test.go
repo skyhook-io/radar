@@ -227,11 +227,12 @@ func TestSummary_FluxHelmRelease(t *testing.T) {
 
 // v2 has no lastAppliedRevision, and a release with spec.chartRef names no chart.
 func TestSummary_FluxHelmReleaseChartRef(t *testing.T) {
+	spec := map[string]any{"chartRef": map[string]any{"kind": "OCIRepository", "name": "cache"}}
 	release := func(history ...any) *ResourceSummary {
 		return MinifyUnstructured(&unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
 			"metadata": map[string]any{"name": "cache", "namespace": "infra"},
-			"spec":     map[string]any{"chartRef": map[string]any{"kind": "OCIRepository", "name": "cache"}},
+			"spec":     spec,
 			"status":   map[string]any{"history": history},
 		}}, LevelSummary).(*ResourceSummary)
 	}
@@ -245,6 +246,17 @@ func TestSummary_FluxHelmReleaseChartRef(t *testing.T) {
 	}
 	if s := release(); s.Image != "" || s.Version != "" {
 		t.Errorf("no history: chart %q version %q, want neither", s.Image, s.Version)
+	}
+	nameless := map[string]any{"version": int64(3), "status": "failed"}
+	if s := release(nameless, failed); s.Image != "redis" {
+		t.Errorf("newest attempt without a chart name: got %q, want redis", s.Image)
+	}
+	spec = map[string]any{"chart": map[string]any{"spec": map[string]any{"chart": "valkey", "version": "2.x"}}}
+	if s := release(failed, deployed); s.Image != "redis" || s.Version != "18.6.1" {
+		t.Errorf("chart being replaced: %q %q, want the deployed redis 18.6.1", s.Image, s.Version)
+	}
+	if s := release(); s.Image != "valkey" || s.Version != "" {
+		t.Errorf("not installed yet: %q %q, want valkey from the spec", s.Image, s.Version)
 	}
 }
 

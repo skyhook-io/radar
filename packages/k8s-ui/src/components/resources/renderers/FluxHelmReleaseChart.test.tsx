@@ -31,5 +31,8 @@ describe('HelmRelease chart', () => {
     expect(cell([failed])).toContain('redis')
     expect(cell([deployed, { ...failed, chartName: 'valkey' }])).toContain('redis')
     expect(cell([])).toContain('>-<')
+    const replaced = { chart: { spec: { chart: 'valkey', sourceRef: {} } } }
+    expect(renderToStaticMarkup(<FluxHelmReleaseCell resource={release(replaced, [failed, deployed])} column="chart" />)).toContain('redis')
+    expect(renderToStaticMarkup(<FluxHelmReleaseCell resource={release(replaced)} column="chart" />)).toContain('valkey')
   })
 })

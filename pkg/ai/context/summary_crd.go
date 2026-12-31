@@ -499,9 +499,11 @@ func summarizeFluxHelmRelease(obj *unstructured.Unstructured) *ResourceSummary {
 
 	s.Status = extractReadyCondition(obj)
 
-	s.Image, _, _ = unstructured.NestedString(obj.Object, "spec", "chart", "spec", "chart") // Reuse Image field for chart name
+	// Reuse Image field for chart name. The recorded one goes with Version; the
+	// spec may already name another chart, or a path.
+	s.Image, _ = gitops.FluxReleasedChart(obj)
 	if s.Image == "" {
-		s.Image, _ = gitops.FluxReleasedChart(obj)
+		s.Image, _, _ = unstructured.NestedString(obj.Object, "spec", "chart", "spec", "chart")
 	}
 
 	if deployed := gitops.FluxDeployedRelease(obj); deployed != nil {

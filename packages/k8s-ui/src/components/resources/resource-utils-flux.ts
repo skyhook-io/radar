@@ -178,8 +178,9 @@ export function getKustomizationInventory(ks: any): number {
   return ks.status?.inventory?.entries?.length || 0
 }
 
+/** The installed chart, which the Version column belongs to; the spec may already name another one, or a path. */
 export function getFluxHelmReleaseChart(hr: any): string {
-  return hr.spec?.chart?.spec?.chart || getFluxReleasedChartName(hr) || '-'
+  return getFluxReleasedChartName(hr) || hr.spec?.chart?.spec?.chart || '-'
 }
 
 export function getFluxHelmReleaseVersion(hr: unknown): string {

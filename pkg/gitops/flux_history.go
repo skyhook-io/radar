@@ -90,16 +90,15 @@ func FluxDeployedRelease(root *unstructured.Unstructured) *FluxDeployedSnapshot 
 // newest attempt when none is deployed. The spec doesn't always name it: with
 // spec.chartRef only the source knows it, and spec.chart can hold a path.
 func FluxReleasedChart(root *unstructured.Unstructured) (name, version string) {
-	selected := FluxDeployedRelease(root)
-	if selected == nil {
-		for _, snapshot := range FluxReleaseSnapshots(root) {
-			if selected == nil || snapshot.Version > selected.Version {
-				selected = &snapshot
-			}
+	var selected FluxDeployedSnapshot
+	for _, snapshot := range FluxReleaseSnapshots(root) {
+		if snapshot.ChartName == "" {
+			continue
 		}
-	}
-	if selected == nil {
-		return "", ""
+		deployed, selectedDeployed := snapshot.Status == "deployed", selected.Status == "deployed"
+		if deployed == selectedDeployed && snapshot.Version > selected.Version || deployed && !selectedDeployed {
+			selected = snapshot
+		}
 	}
 	return selected.ChartName, selected.ChartVersion
 }
