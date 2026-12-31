@@ -134,9 +134,15 @@ func redactCloudInit(node any) {
 	case map[string]any:
 		dropAppliedCopies(node)
 		for key, value := range node {
-			if source, ok := value.(map[string]any); ok && (key == "cloudInitNoCloud" || key == "cloudInitConfigDrive") {
+			if key == "cloudInitNoCloud" || key == "cloudInitConfigDrive" {
+				// Helm values may hold the source or a payload in any shape the chart renders.
+				source, ok := value.(map[string]any)
+				if !ok && value != nil {
+					node[key] = HiddenValue
+					continue
+				}
 				for _, field := range []string{"userData", "userDataBase64", "networkData", "networkDataBase64"} {
-					if _, ok := source[field].(string); ok {
+					if source[field] != nil {
 						source[field] = HiddenValue
 					}
 				}

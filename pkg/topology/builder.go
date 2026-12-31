@@ -28,6 +28,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/hpadiag"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/karpenter"
+	"github.com/skyhook-io/radar/pkg/kubevirt"
 	"github.com/skyhook-io/radar/pkg/perfstats"
 	"github.com/skyhook-io/radar/pkg/relations"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -5884,6 +5885,14 @@ func extractGenericStatus(resource *unstructured.Unstructured) HealthStatus {
 	}
 	if resource.GroupVersionKind().Group == "flagger.app" && resource.GetKind() == "MetricTemplate" {
 		return StatusNeutral
+	}
+	if resource.GroupVersionKind().Group == kubevirt.Group {
+		switch resource.GetKind() {
+		case "VirtualMachine":
+			return healthLevelToStatus(kubevirt.VirtualMachine(resource).Level)
+		case "VirtualMachineInstance":
+			return healthLevelToStatus(kubevirt.VirtualMachineInstance(resource).Level)
+		}
 	}
 	if gitops.ArtifactGeneratorPaused(resource) {
 		return StatusNeutral

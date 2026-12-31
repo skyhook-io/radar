@@ -17,6 +17,8 @@ func TestRedactCloudInit(t *testing.T) {
 		"VirtualMachineInstance": `{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachineInstance",` + strings.TrimPrefix(template, "{"),
 		"VirtualMachinePool":     `{"apiVersion":"pool.kubevirt.io/v1beta1","kind":"VirtualMachinePool","spec":{"virtualMachineTemplate":{"spec":{"template":` + template + `}}}}`,
 		"snapshot content":       `{"apiVersion":"snapshot.kubevirt.io/v1beta1","kind":"VirtualMachineSnapshotContent","spec":{"source":{"virtualMachine":{"spec":{"template":` + template + `}}}}}`,
+		"Flux Helm values":       `{"apiVersion":"helm.toolkit.fluxcd.io/v2","kind":"HelmRelease","spec":{"values":{"vm":` + template + `}}}`,
+		"Argo CD Helm values":    `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","spec":{"source":{"helm":{"valuesObject":{"vm":` + template + `}}}}}`,
 		"start revision":         `{"apiVersion":"apps/v1","kind":"ControllerRevision","data":{"spec":{"template":` + template + `}}}`,
 		// The live object moved its cloud-init to a Secret; the applied copy hasn't.
 		"old applied copy": `{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine","metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"SENTINEL"}},
@@ -45,9 +47,16 @@ func TestRedactCloudInit(t *testing.T) {
 }
 
 func TestRedactHelmValuesCloudInit(t *testing.T) {
-	values := map[string]any{"metadata": []any{map[string]any{"name": "init", "cloudInitNoCloud": map[string]any{"userDataBase64": "U0VOVElORUw="}}}}
-	RedactHelmValues(values)
-	if raw, _ := json.Marshal(values); strings.Contains(string(raw), "U0VOVElORUw") {
-		t.Errorf("cloud-init survived: %s", raw)
+	for name, source := range map[string]any{
+		"text":           map[string]any{"userDataBase64": "SENTINEL"},
+		"nested map":     map[string]any{"userData": map[string]any{"write_files": []any{map[string]any{"content": "SENTINEL"}}}},
+		"list":           map[string]any{"networkData": []any{"SENTINEL"}},
+		"rendered block": "userData: SENTINEL",
+	} {
+		values := map[string]any{"metadata": []any{map[string]any{"name": "init", "cloudInitNoCloud": source}}}
+		RedactHelmValues(values)
+		if raw, _ := json.Marshal(values); strings.Contains(string(raw), "SENTINEL") {
+			t.Errorf("%s: cloud-init survived: %s", name, raw)
+		}
 	}
 }

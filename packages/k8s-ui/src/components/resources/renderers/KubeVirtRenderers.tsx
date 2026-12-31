@@ -44,7 +44,7 @@ function ComputeSection({ data }: { data: any }) {
   const cpu = getKubeVirtCPU(data)
   const memory = getKubeVirtMemory(data)
   const unset = instancetype ? 'Set by the instancetype' : 'Not set'
-  return <Section title="Compute" icon={Cpu}>
+  return <Section title="Compute" icon={Cpu} defaultExpanded>
     <PropertyList>
       <Property label="Instancetype" value={instancetype?.name} />
       <Property label="Preference" value={preference?.name} />
@@ -62,7 +62,7 @@ function DisksSection({ data, onNavigate }: Props) {
   const disks = getKubeVirtDisks(data)
   const namespace = data.metadata?.namespace ?? ''
   const templates = new Set(objects(data.spec?.dataVolumeTemplates).map(t => t.metadata?.name))
-  return <Section title={`Disks (${disks.length})`} icon={HardDrive}>
+  return <Section title={`Disks (${disks.length})`} icon={HardDrive} defaultExpanded>
     {disks.length === 0 ? <p className="text-sm text-theme-text-secondary">No disks in the spec</p> : <div className="space-y-2">
       {disks.map(disk => <div key={disk.name} className="card-inner text-sm">
         <div className="flex flex-wrap items-center gap-x-2">
@@ -83,7 +83,7 @@ function DisksSection({ data, onNavigate }: Props) {
 function NetworksSection({ data }: { data: any }) {
   const networks = getKubeVirtNetworks(data)
   const podNetworkAdded = getVMISpec(data).domain?.devices?.autoattachPodInterface !== false
-  return <Section title={`Networks (${networks.length})`} icon={Network}>
+  return <Section title={`Networks (${networks.length})`} icon={Network} defaultExpanded>
     {networks.length === 0 ? <p className="text-sm text-theme-text-secondary">
       {podNetworkAdded ? 'None in the spec. KubeVirt uses the pod network by default.' : 'No networks'}
     </p> : <div className="space-y-2">
@@ -105,7 +105,7 @@ export function VirtualMachineRenderer({ data, onNavigate }: Props) {
   return <>
     <FailureBanner status={status} />
     {restart?.status === 'True' && <AlertBanner variant="info" title="Restart needed to apply spec changes" message={restart.message} />}
-    <Section title="Virtual Machine" icon={Monitor}>
+    <Section title="Virtual Machine" icon={Monitor} defaultExpanded>
       <PropertyList>
         <Property label="Status" value={statusBadge(status)} />
         <Property label="Run strategy" value={getVMRunStrategy(data) ?? 'Not set'} />
@@ -127,7 +127,7 @@ export function VirtualMachineInstanceRenderer({ data, onNavigate }: Props) {
   const agent = findCondition(data, 'AgentConnected')?.status
   return <>
     <FailureBanner status={status} />
-    <Section title="Virtual Machine Instance" icon={Monitor}>
+    <Section title="Virtual Machine Instance" icon={Monitor} defaultExpanded>
       <PropertyList>
         <Property label="Status" value={statusBadge(status)} />
         <Property label="Node" value={nodeName ? <ResourceLink name={nodeName} kind="Node" onNavigate={onNavigate} /> : data.status ? 'Not assigned' : 'Not reported'} />

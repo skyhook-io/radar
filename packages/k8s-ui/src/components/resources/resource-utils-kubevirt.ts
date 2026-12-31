@@ -140,7 +140,11 @@ export function getVirtualMachineInstanceStatus(data: any): KubeVirtStatus {
   return blocked(data, phase) ?? state(phase, 'neutral')
 }
 
-const getStatus = (data: any): KubeVirtStatus => isVirtualMachine(data) ? getVirtualMachineStatus(data) : getVirtualMachineInstanceStatus(data)
+/** The status of a VM or VMI; undefined for any other object. */
+export function getKubeVirtStatus(data: any): KubeVirtStatus | undefined {
+  if (isVirtualMachine(data)) return getVirtualMachineStatus(data)
+  return isVirtualMachineInstance(data) ? getVirtualMachineInstanceStatus(data) : undefined
+}
 
 export const isKubeVirtFailing = (status: KubeVirtStatus): boolean => status.level === 'degraded' || status.level === 'unhealthy'
 
@@ -295,12 +299,13 @@ export interface KubeVirtNetwork {
 
 const BINDINGS: [string, string][] = [['masquerade', 'masquerade'], ['bridge', 'bridge'], ['sriov', 'SR-IOV'], ['passtBinding', 'passt'], ['passt', 'passt'], ['macvtap', 'macvtap'], ['slirp', 'slirp']]
 
+const interfaceIPs = (i: any): string[] => (Array.isArray(i?.ipAddresses) && i.ipAddresses.some(nonEmptyString) ? i.ipAddresses : [i?.ipAddress]).filter(nonEmptyString)
+
 /** Configured networks with the addresses the running guest has, then interfaces only the guest agent reports. */
 export function getKubeVirtNetworks(data: any): KubeVirtNetwork[] {
   const spec = getVMISpec(data)
   const interfaces = new Map(objects(spec.domain?.devices?.interfaces).map(i => [i.name, i]))
   const reported = objects(data?.status?.interfaces)
-  const ips = (i: any): string[] => Array.isArray(i?.ipAddresses) ? i.ipAddresses : i?.ipAddress ? [i.ipAddress] : []
   const configured = objects(spec.networks).map(network => {
     const iface = interfaces.get(network.name)
     const live = reported.find(i => i.name === network.name)
@@ -310,14 +315,14 @@ export function getKubeVirtNetworks(data: any): KubeVirtNetwork[] {
       binding: iface?.binding?.name ?? BINDINGS.find(([key]) => iface?.[key])?.[1],
       model: nonEmptyString(iface?.model),
       mac: nonEmptyString(live?.mac) ?? nonEmptyString(iface?.macAddress),
-      ips: ips(live),
+      ips: interfaceIPs(live),
     }
   })
   const known = new Set(configured.map(n => n.name))
   return [
     ...configured,
     ...reported.filter(i => !known.has(i.name)).map(i => ({
-      name: i.interfaceName || i.name || i.mac || 'Unnamed', network: i.name ? 'Not in the spec' : 'Reported by the guest agent', mac: nonEmptyString(i.mac), ips: ips(i),
+      name: i.interfaceName || i.name || i.mac || 'Unnamed', network: i.name ? 'Not in the spec' : 'Reported by the guest agent', mac: nonEmptyString(i.mac), ips: interfaceIPs(i),
     })),
   ]
 }
@@ -329,10 +334,10 @@ export function getGuestOS(data: any): string | undefined {
 }
 
 export function getKubeVirtColumnValue(data: any, column: string): string | undefined {
-  const vm = isVirtualMachine(data)
-  if (!vm && !isVirtualMachineInstance(data)) return undefined
+  const status = getKubeVirtStatus(data)
+  if (!status) return undefined
   switch (column) {
-    case 'status': return getStatus(data).text
+    case 'status': return status.text
     case 'vmRunStrategy': return getVMRunStrategy(data) ?? ''
     case 'vmInstancetype': return nonEmptyString(data.spec?.instancetype?.name) ?? ''
     case 'vmCPU': return getKubeVirtCPU(data)?.vcpus.toString() ?? ''
@@ -340,12 +345,9 @@ export function getKubeVirtColumnValue(data: any, column: string): string | unde
       const bytes = getKubeVirtMemory(data)
       return bytes ? formatMemoryBytes(bytes) : ''
     }
-    case 'vmMessage': {
-      const status = getStatus(data)
-      return isKubeVirtFailing(status) ? status.message ?? status.reason ?? '' : ''
-    }
+    case 'vmMessage': return isKubeVirtFailing(status) ? status.message ?? status.reason ?? '' : ''
     case 'vmNode': return nonEmptyString(data.status?.nodeName) ?? ''
-    case 'vmIP': return nonEmptyString(objects(data.status?.interfaces)[0]?.ipAddress) ?? ''
+    case 'vmIP': return interfaceIPs(objects(data.status?.interfaces)[0])[0] ?? ''
     case 'vmGuestOS': return getGuestOS(data) ?? ''
     default: return undefined
   }

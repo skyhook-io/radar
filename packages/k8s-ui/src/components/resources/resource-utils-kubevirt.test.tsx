@@ -135,6 +135,16 @@ describe('disks and networks', () => {
       { name: 'docker0', network: 'Reported by the guest agent', ips: ['172.17.0.1'] },
     ])
   })
+  it.each([
+    [{ ipAddress: '10.0.0.5' }, '10.0.0.5'],
+    [{ ipAddresses: ['10.0.0.6', 'fd00::6'] }, '10.0.0.6'],
+    [{ ipAddress: '10.0.0.7', ipAddresses: [''] }, '10.0.0.7'],
+    [{}, ''],
+  ])('shows the address of %j in the table', (reported, ip) => {
+    const vmi = object('VirtualMachineInstance', { spec: { networks: [{ name: 'default', pod: {} }] }, status: { interfaces: [{ name: 'default', ...reported }] } })
+    expect(getKubeVirtColumnValue(vmi, 'vmIP')).toBe(ip)
+    expect(getKubeVirtNetworks(vmi)[0].ips[0] ?? '').toBe(ip)
+  })
   it('never prints inline cloud-init', () => {
     const html = renderToStaticMarkup(<VirtualMachineRenderer data={data} />)
     expect(html).toContain('Cloud-init, partly set in the spec, and Secret')
