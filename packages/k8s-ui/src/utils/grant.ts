@@ -9,10 +9,13 @@ export interface Grant {
   resource: string
   subresource?: string
   namespace?: string
+  /** One object, as a Role's resourceNames narrows it; absent means any. */
+  name?: string
 }
 
 function grantResource(g: Grant): string {
-  return g.subresource ? `${g.resource}/${g.subresource}` : g.resource
+  const named = g.name ? `${g.resource}/${g.name}` : g.resource
+  return g.subresource ? `${named}/${g.subresource}` : named
 }
 
 /**
@@ -23,7 +26,7 @@ export function grantParts(g: Grant): { what: string; scope: string } {
   if (g.namespace) {
     return { what: `${g.verb} ${grantResource(g)}${g.group ? ` (${g.group})` : ''}`, scope: ` in namespace ${g.namespace}` }
   }
-  return { what: `${g.verb} ${g.resource}${g.group ? `.${g.group}` : ''}${g.subresource ? `/${g.subresource}` : ''}`, scope: ' cluster-wide' }
+  return { what: `${g.verb} ${g.resource}${g.group ? `.${g.group}` : ''}${g.name ? `/${g.name}` : ''}${g.subresource ? `/${g.subresource}` : ''}`, scope: ' cluster-wide' }
 }
 
 export function formatGrant(g: Grant): string

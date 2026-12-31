@@ -1650,13 +1650,15 @@ The template read and the create both run as the caller: `get workflowtemplates`
 
 ## Kargo
 
-[Kargo](https://kargo.io) promotes versions (Freight) through a project's stages. Radar reads it, built against Kargo v1.12, and never promotes, approves or aborts: those stay in Kargo. Sources, certainty, access and the "Open in Radar" link for Kargo's UI: [kargo.md](kargo.md).
+[Kargo](https://kargo.io) promotes versions (Freight) through a project's stages. Radar reads it, built against Kargo v1.12, and can promote the version waiting for a stage, as the signed-in user. Approving, aborting and refreshing stay in Kargo. Sources, certainty, access and the "Open in Radar" link for Kargo's UI: [kargo.md](kargo.md).
 
 ### What Radar Shows
 
 **Pipelines** (`/kargo`, as **Kargo pipelines** in the Resources sidebar's Integrations): one project at a time, picked at the top. **Needs attention** groups the project's Kargo findings from Issues by cause. Below it the pipeline has two views. The **Map** draws Warehouses on the left and stages in promotion order with their connections; large fan-outs of sibling stages fold into one node. The **List** has one row per stage, those that need attention first. Each stage shows the version it holds per Warehouse (alias and image tags, commits or chart versions), how long it has held it, health, verification, the last promotion's result with the failing step, and the Argo CD Applications it drives. Why the newest version isn't there yet (or "unknown" with what is missing) is one line on the stage and a section in its drawer. Warehouses and recent Freight are below the pipeline.
 
 **Stage drawer:** the version it holds and since when, the newest version its sources offer and why it isn't there yet, health and verification with Kargo's message, the last and any running promotion, where its Freight comes from (Warehouses or upstream stages, with soak time and availability), and its Argo CD Applications with health and sync.
+
+**Promote:** the Stage drawer's header offers "Promote <version>" when that version can go to the stage now. It creates a Kargo Promotion as the signed-in user, after a confirmation bound to what the stage held when it opened. Permissions and limits: [kargo.md](kargo.md#actions).
 
 **Freight drawer:** the alias and versions first, then the Warehouse it came from, the stages it is in, verified in and approved for (Kargo v1.12 Freight status), and its verification runs.
 

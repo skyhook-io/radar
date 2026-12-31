@@ -59,6 +59,10 @@ var ownerAccessReviewPermissions = map[string]ownerGrantPermissions{
 		{resource: "scheduledbackups", verbs: []string{"get", "patch"}},
 		{resource: "poolers", verbs: []string{"get", "patch"}},
 	}},
+	"kargo": {group: "kargo.akuity.io", permissions: []ownerGrantPermission{
+		{resource: "promotions", verbs: []string{"get", "create"}},
+		{resource: "stages", verbs: []string{"get", "promote"}},
+	}},
 	"keda": {group: "keda.sh", permissions: []ownerGrantPermission{
 		{resource: "scaledobjects", verbs: []string{"get", "patch"}},
 		{resource: "scaledjobs", verbs: []string{"get", "patch"}},

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	authv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -17,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	integration "github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -140,7 +142,11 @@ func (s *Server) grantPermission(r *http.Request, g Grant) string {
 	}
 }
 
-// Check namespace protection first because the cache holds only Kubernetes permission decisions.
+// grantDecision asks for g as the caller. Answers for a subresource or a
+// named object are memoized on the same per-user cache as canRead, keyed by
+// grantCacheResource, so a grant for one object never answers for another.
+// Namespace protection is checked first because the cache holds only Kubernetes
+// permission decisions.
 func (s *Server) grantDecision(r *http.Request, g Grant) (bool, bool) {
 	// --disable-exec is a definite no for every feature that runs commands in
 	// Pods through this grant (database sessions and inspection, for example).
@@ -151,13 +157,13 @@ func (s *Server) grantDecision(r *http.Request, g Grant) (bool, bool) {
 	if user == nil {
 		return localCanI(r.Context(), g)
 	}
-	if g.Subresource == "" {
+	if g.Subresource == "" && g.Name == "" {
 		return s.canReadDecision(r, g.Group, g.Resource, g.Namespace, g.Verb)
 	}
-	if _, refused := k8s.BlockedRefusal(user, g.Namespace, g.Verb, g.Group, g.Resource, g.Subresource, ""); refused {
+	if _, refused := k8s.BlockedRefusal(user, g.Namespace, g.Verb, g.Group, g.Resource, g.Subresource, g.Name); refused {
 		return false, true
 	}
-	key := g.Resource + "/" + g.Subresource
+	key := grantCacheResource(g)
 	var perms *auth.UserPermissions
 	if s.permCache != nil {
 		perms = k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
@@ -167,11 +173,58 @@ func (s *Server) grantDecision(r *http.Request, g Grant) (bool, bool) {
 			return v, true
 		}
 	}
-	allowed, authoritative := s.canReadSubresourceDecision(r, g.Group, g.Resource, g.Subresource, g.Namespace, g.Verb)
+	var allowed, authoritative bool
+	if g.Name != "" {
+		allowed, authoritative = namedGrantReview(r.Context(), user, g)
+	} else {
+		allowed, authoritative = s.canReadSubresourceDecision(r, g.Group, g.Resource, g.Subresource, g.Namespace, g.Verb)
+	}
 	if authoritative && perms != nil {
 		perms.SetCanI(g.Verb, g.Group, key, g.Namespace, allowed)
 	}
 	return allowed, authoritative
+}
+
+// grantCacheResource is the resource part of g's cache key: resource,
+// "/subresource" and "#name". Resource and subresource names never contain
+// "#", so the first one always starts the object name.
+func grantCacheResource(g Grant) string {
+	key := g.Resource
+	if g.Subresource != "" {
+		key += "/" + g.Subresource
+	}
+	if g.Name != "" {
+		key += "#" + g.Name
+	}
+	return key
+}
+
+// namedGrantReview runs one SubjectAccessReview for g as user, including the
+// object name. authoritative is false when the apiserver could not be asked.
+// Named grants are for verbs an operator's webhook checks on the user, such as
+// Kargo's promote. Radar never sends those itself, so constrained
+// impersonation doesn't apply; it gates the grant for the write Radar sends.
+func namedGrantReview(ctx context.Context, user *auth.User, g Grant) (bool, bool) {
+	client := k8s.BoundOrCurrent(ctx).Client()
+	if client == nil {
+		return false, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, accessReviewTimeout)
+	defer cancel()
+	status, err := pkgauth.ReviewSubjectAccess(ctx, client, user.Username, user.Groups, authv1.ResourceAttributes{
+		Verb: g.Verb, Group: g.Group, Resource: g.Resource, Subresource: g.Subresource, Namespace: g.Namespace, Name: g.Name,
+	})
+	if err != nil {
+		log.Printf("[actions] access review failed for %s: %v", sanitizeForLog(g.String()), err)
+		return false, false
+	}
+	// No authorizer decided: an evaluation error without an explicit denial
+	// says nothing about the grant, so it is not cached as a no.
+	if !status.Allowed && !status.Denied && status.EvaluationError != "" {
+		log.Printf("[actions] access review for %s was not decided: %s", sanitizeForLog(g.String()), sanitizeForLog(status.EvaluationError))
+		return false, false
+	}
+	return status.Allowed, true
 }
 
 // Without auth the apiserver still enforces the kubeconfig identity's RBAC on
@@ -199,7 +252,7 @@ func localCanI(ctx context.Context, g Grant) (bool, bool) {
 	if client == nil {
 		return false, false
 	}
-	key := strings.Join([]string{conn.ContextName(), g.Verb, g.Group, resource, g.Namespace}, "\x00")
+	key := strings.Join([]string{conn.ContextName(), g.Verb, g.Group, resource, g.Namespace, g.Name}, "\x00")
 	now := time.Now()
 	localCanIMu.Lock()
 	if e, ok := localCanIMemo[key]; ok && e.client == client && now.Before(e.expires) {
@@ -207,7 +260,12 @@ func localCanI(ctx context.Context, g Grant) (bool, bool) {
 		return e.allowed, true
 	}
 	localCanIMu.Unlock()
-	allowed, apiErr := k8score.CanI(ctx, client, g.Namespace, g.Group, resource, g.Verb)
+	var allowed, apiErr bool
+	if g.Name != "" {
+		allowed, apiErr = k8score.CanIName(ctx, client, g.Namespace, g.Group, resource, g.Name, g.Verb)
+	} else {
+		allowed, apiErr = k8score.CanI(ctx, client, g.Namespace, g.Group, resource, g.Verb)
+	}
 	if apiErr {
 		return false, false
 	}
