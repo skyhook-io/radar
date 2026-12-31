@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatLogTimestamp, highlightJson, parseLogfmt, tokenizeJson, unescapeJsonStrings, type TimestampFormat } from './log-format'
+import { ansiToHtml, formatLogTimestamp, highlightJson, parseLogfmt, tokenizeJson, unescapeJsonStrings, type TimestampFormat } from './log-format'
 
 it('uses the default local clock for an unknown format from a JavaScript caller', () => {
   const ts = '2026-11-01T05:30:00Z'
@@ -69,5 +69,63 @@ describe('parseLogfmt', () => {
     })
     const longCommas = ','.repeat(16_000) + 'x'
     expect(parseLogfmt(`ts=now level=${longCommas} msg=ok`)?.level).toBe(longCommas)
+  })
+})
+
+describe('ansiToHtml', () => {
+  const E = '\x1b['
+
+  it('returns plain text unchanged apart from HTML escaping', () => {
+    expect(ansiToHtml('a < b & c')).toBe('a &lt; b &amp; c')
+  })
+
+  it('ends only the foreground on 39', () => {
+    expect(ansiToHtml(`${E}32mINFO${E}39m server started`))
+      .toBe('<span style="color:var(--ansi-green)">INFO</span> server started')
+    expect(ansiToHtml(`${E}1;41;32mA${E}39mB`)).toBe(
+      '<span style="font-weight:bold;background-color:var(--ansi-red);color:var(--ansi-green)">A</span>'
+      + '<span style="font-weight:bold;background-color:var(--ansi-red)">B</span>',
+    )
+  })
+
+  it('ends only its own attribute on 49, 22, 23 and 24', () => {
+    expect(ansiToHtml(`${E}31;44mA${E}49mB`)).toBe(
+      '<span style="color:var(--ansi-red);background-color:var(--ansi-blue)">A</span>'
+      + '<span style="color:var(--ansi-red)">B</span>',
+    )
+    expect(ansiToHtml(`${E}1;2;31mA${E}22mB`)).toBe(
+      '<span style="font-weight:bold;opacity:0.6;color:var(--ansi-red)">A</span>'
+      + '<span style="color:var(--ansi-red)">B</span>',
+    )
+    expect(ansiToHtml(`${E}3;4mA${E}23mB${E}24mC`)).toBe(
+      '<span style="font-style:italic;text-decoration:underline">A</span>'
+      + '<span style="text-decoration:underline">B</span>C',
+    )
+  })
+
+  it('keeps RGB and 256-colour values that contain a zero', () => {
+    expect(ansiToHtml(`${E}38;2;255;0;0mred`)).toBe('<span style="color:rgb(255,0,0)">red</span>')
+    expect(ansiToHtml(`${E}48;2;0;0;0mx`)).toBe('<span style="background-color:rgb(0,0,0)">x</span>')
+    expect(ansiToHtml(`${E}38;5;0mx`)).toBe('<span style="color:var(--ansi-black)">x</span>')
+    expect(ansiToHtml(`${E}48;5;0mx`)).toBe('<span style="background-color:var(--ansi-black)">x</span>')
+  })
+
+  it('resets on a real 0, also in the middle of a sequence', () => {
+    expect(ansiToHtml(`${E}1mA${E}0;32mB`)).toBe(
+      '<span style="font-weight:bold">A</span><span style="color:var(--ansi-green)">B</span>',
+    )
+    expect(ansiToHtml(`${E}1;0;31mA`)).toBe('<span style="color:var(--ansi-red)">A</span>')
+    expect(ansiToHtml(`${E}31mA${E}0mB`)).toBe('<span style="color:var(--ansi-red)">A</span>B')
+  })
+
+  it('treats an empty sequence or parameter as 0', () => {
+    expect(ansiToHtml(`${E}31mA${E}mB`)).toBe('<span style="color:var(--ansi-red)">A</span>B')
+    expect(ansiToHtml(`${E}1mA${E};31mB`)).toBe(
+      '<span style="font-weight:bold">A</span><span style="color:var(--ansi-red)">B</span>',
+    )
+  })
+
+  it('closes the open span at the end of the line', () => {
+    expect(ansiToHtml(`${E}31m<x>`)).toBe('<span style="color:var(--ansi-red)">&lt;x&gt;</span>')
   })
 })

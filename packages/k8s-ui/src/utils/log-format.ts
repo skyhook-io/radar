@@ -214,6 +214,14 @@ const SGR_STYLES: Record<number, string> = {
   107: 'background-color:var(--ansi-bright-white)',
 }
 
+const SGR_ENDS: Record<number, string[]> = {
+  22: ['font-weight', 'opacity'],
+  23: ['font-style'],
+  24: ['text-decoration'],
+  39: ['color'],
+  49: ['background-color'],
+}
+
 // Maps 256-color palette indices 0-15 to CSS variable names for theme-aware rendering
 const ANSI_16_NAMES = [
   'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
@@ -221,24 +229,24 @@ const ANSI_16_NAMES = [
 ]
 
 /**
- * Resolve an array of SGR codes to a CSS style string.
+ * Apply SGR codes, left to right, to the active styles (CSS property → declaration).
  * Handles 256-color (38;5;N / 48;5;N) sequences.
  */
-function resolveSgrStyles(codes: number[]): string {
-  const parts: string[] = []
+function applySgrCodes(active: Map<string, string>, codes: number[]): void {
+  const set = (style: string) => active.set(style.slice(0, style.indexOf(':')), style)
   let i = 0
   while (i < codes.length) {
     // RGB foreground: 38;2;r;g;b
     if (codes[i] === 38 && codes[i + 1] === 2 && codes[i + 4] !== undefined) {
       const r = codes[i + 2], g = codes[i + 3], b = codes[i + 4]
-      parts.push(`color:rgb(${r},${g},${b})`)
+      set(`color:rgb(${r},${g},${b})`)
       i += 5
       continue
     }
     // RGB background: 48;2;r;g;b
     if (codes[i] === 48 && codes[i + 1] === 2 && codes[i + 4] !== undefined) {
       const r = codes[i + 2], g = codes[i + 3], b = codes[i + 4]
-      parts.push(`background-color:rgb(${r},${g},${b})`)
+      set(`background-color:rgb(${r},${g},${b})`)
       i += 5
       continue
     }
@@ -247,9 +255,9 @@ function resolveSgrStyles(codes: number[]): string {
       const colorIdx = codes[i + 2]
       if (colorIdx >= 0 && colorIdx < 16) {
         // Map 256-color indices 0-15 to theme-aware CSS variables
-        parts.push(`color:var(--ansi-${ANSI_16_NAMES[colorIdx]})`)
+        set(`color:var(--ansi-${ANSI_16_NAMES[colorIdx]})`)
       } else if (colorIdx < 256) {
-        parts.push(`color:${ANSI_256_COLORS[colorIdx]}`)
+        set(`color:${ANSI_256_COLORS[colorIdx]}`)
       }
       i += 3
       continue
@@ -258,9 +266,9 @@ function resolveSgrStyles(codes: number[]): string {
     if (codes[i] === 48 && codes[i + 1] === 5 && codes[i + 2] !== undefined) {
       const colorIdx = codes[i + 2]
       if (colorIdx >= 0 && colorIdx < 16) {
-        parts.push(`background-color:var(--ansi-${ANSI_16_NAMES[colorIdx]})`)
+        set(`background-color:var(--ansi-${ANSI_16_NAMES[colorIdx]})`)
       } else if (colorIdx < 256) {
-        parts.push(`background-color:${ANSI_256_COLORS[colorIdx]}`)
+        set(`background-color:${ANSI_256_COLORS[colorIdx]}`)
       }
       i += 3
       continue
@@ -268,17 +276,20 @@ function resolveSgrStyles(codes: number[]): string {
     // Standard SGR code
     const style = SGR_STYLES[codes[i]]
     if (style) {
-      parts.push(style)
+      set(style)
+    } else if (codes[i] === 0) {
+      active.clear()
+    } else {
+      SGR_ENDS[codes[i]]?.forEach(property => active.delete(property))
     }
     i++
   }
-  return parts.join(';')
 }
 
 /**
  * Convert ANSI SGR escape codes in a log line to HTML <span> elements.
  * HTML-escapes the text first so the output is safe for dangerouslySetInnerHTML.
- * Each call is independent — all opened spans are closed before returning.
+ * Each call is independent — the open span is closed before returning.
  * Only SGR sequences (\x1b[...m) are handled; other ANSI sequences are stripped.
  */
 export function ansiToHtml(text: string): string {
@@ -287,7 +298,8 @@ export function ansiToHtml(text: string): string {
   const escaped = escapeHtml(text)
 
   let result = ''
-  let openSpans = 0
+  const active = new Map<string, string>()
+  let openStyle = ''
   // eslint-disable-next-line no-control-regex
   const ansiRe = /\x1b\[([0-9;]*)m/g
   let lastIndex = 0
@@ -297,31 +309,18 @@ export function ansiToHtml(text: string): string {
     result += escaped.slice(lastIndex, match.index)
     lastIndex = match.index + match[0].length
 
-    const codes = match[1] === '' ? [0] : match[1].split(';').map(Number)
-
-    const resetIdx = codes.indexOf(0)
-    if (resetIdx !== -1) {
-      // Close all open spans on reset
-      result += '</span>'.repeat(openSpans)
-      openSpans = 0
-      // Apply any codes that follow the reset in the same sequence (e.g. \x1b[0;32m)
-      const afterReset = codes.slice(resetIdx + 1)
-      const styles = resolveSgrStyles(afterReset)
-      if (styles) {
-        result += `<span style="${styles}">`
-        openSpans++
-      }
-    } else {
-      const styles = resolveSgrStyles(codes)
-      if (styles) {
-        result += `<span style="${styles}">`
-        openSpans++
-      }
+    // Number('') is 0, so an empty parameter is a reset, as terminals read it.
+    applySgrCodes(active, match[1].split(';').map(Number))
+    const style = [...active.values()].join(';')
+    if (style !== openStyle) {
+      if (openStyle) result += '</span>'
+      if (style) result += `<span style="${style}">`
+      openStyle = style
     }
   }
 
   result += escaped.slice(lastIndex)
-  result += '</span>'.repeat(openSpans)
+  if (openStyle) result += '</span>'
   return result
 }
 
