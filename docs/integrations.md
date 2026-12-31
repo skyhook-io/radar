@@ -1981,18 +1981,18 @@ Not covered: display topology graph nodes, VolumeGroupSnapshots, and snapshot cr
 
 ## KubeVirt
 
-[KubeVirt](https://kubevirt.io/) runs virtual machines on Kubernetes. Radar reads `VirtualMachine` and `VirtualMachineInstance` (`kubevirt.io/v1`), read-only, from the Kubernetes API alone. A VirtualMachine (VM) is the definition and its run strategy; a VirtualMachineInstance (VMI) is the running guest, and can exist without a VM.
+[KubeVirt](https://kubevirt.io/) runs virtual machines on Kubernetes. Radar reads `VirtualMachine` and `VirtualMachineInstance` (`kubevirt.io/v1`), read-only, from the Kubernetes API alone. A VirtualMachine (VM) is the definition and its run strategy; a VirtualMachineInstance (VMI) is one run of the guest, and can exist without a VM.
 
 ### What Radar Shows
 
-**VM drawer:** status, run strategy (`spec.runStrategy`, or the older `spec.running`), a link to its instance, vCPUs and topology, memory, instancetype and preference, and a note when KubeVirt says a restart is needed to apply spec changes.
+**VM drawer:** status, run strategy (`spec.runStrategy`, or the older `spec.running`), a link to its instance when there is one, vCPUs and topology, memory, instancetype and preference, and a note when KubeVirt says a restart is needed to apply spec changes.
 
-**VMI drawer:** status, node, whether the guest agent is connected and the guest OS it reports, and the vCPUs and memory the guest runs with. A guest without the agent reads "Not reported", which is not a failure.
+**VMI drawer:** status, node, whether the guest agent is connected and the guest OS it reports, and vCPUs and memory: what the guest runs with where KubeVirt reports it, else what is configured. A guest without the agent reads "Not reported", which is not a failure.
 
 **Both drawers:**
 - **Disks:** every disk, CD-ROM, LUN and filesystem with its bus, boot order and what backs it, linking the PersistentVolumeClaim, DataVolume, ConfigMap or Secret. Inline cloud-init shows as set, never its content.
-- **Networks:** the pod network or Multus network each interface uses and how it is bound, with the addresses the running guest has.
-- **Conditions:** `Ready` is False on every VM that isn't running, so a condition is colored only when the status is a failure.
+- **Networks:** the pod network or Multus network each interface uses and how it is bound. Addresses are on the VMI.
+- **Conditions:** `Ready` is False on every VM that isn't running, so an expected `Ready=False` stays neutral.
 
 Sizes an instancetype sets are not on the VM, so the VM shows them as set by the instancetype. The VMI has the resolved values.
 
@@ -2000,17 +2000,19 @@ Sizes an instancetype sets are not on the VM, so the VM shows them as set by the
 
 | Status | Reads as |
 |--------|----------|
-| Running, Migrating | Healthy while `Ready` is True. Amber when the guest fails its readiness probe or KubeVirt can't sync the spec to it. Unknown when readiness isn't reported. |
-| Stopped, Provisioning, Starting, Stopping, WaitingForVolumeBinding, Pending, Scheduling, Succeeded | Neutral: not ready by design. Starting, Pending and Scheduling turn into a failure when KubeVirt reports why the guest can't start. |
-| Paused | Neutral when a user or a migration paused it, red on a storage error |
+| Running, Migrating | Healthy while `Ready` is True. Amber when the guest fails its readiness probe (expected while migrating) or KubeVirt can't sync the spec to it. Unknown when readiness isn't reported. |
+| Stopped, Stopping, Succeeded | Neutral: not ready by design |
+| Provisioning, Starting, WaitingForVolumeBinding, Pending, Scheduling, Scheduled | Neutral, until KubeVirt reports why the guest can't start |
+| Paused | Neutral when a user or a migration paused it, red on a storage error. Amber when something else also keeps the guest from being ready |
 | CrashLoopBackOff, ErrImagePull, ImagePullBackOff, ErrorPvcNotFound, Failed | Red |
 | ErrorUnschedulable, DataVolumeError, ErrorVMStateInUse, Unknown | Amber |
+| Any, with the VM's `Failure` or `ManualRecoveryRequired` condition True | At least amber: KubeVirt can't do what the VM asks |
 
-A VM that keeps failing to start alternates between "Starting" and "CrashLoopBackOff"; Radar reads both as a crash loop and quotes the hypervisor's error while KubeVirt reports it.
+A VM that keeps failing to start alternates between "Starting" and "CrashLoopBackOff"; Radar treats both as a crash loop and quotes the hypervisor's error while KubeVirt reports it.
 
 **Tables:** VMs show status, run strategy, vCPUs, memory and the failure message; VMIs show status, node, IP, vCPUs, memory and the failure message. Instancetype and guest OS are in the column picker. These columns replace KubeVirt's printer columns.
 
-**Issues:** a red status is critical and an amber one is a warning, under "Controller reports a problem". A VM and its VMI share one Issue. When the launcher Pod can't be scheduled or can't pull its image, the Issue is the Pod's, shown on the VM, because it has the diagnosis. A VM that is stopped or paused on purpose raises nothing. MCP list summaries carry the same status, reason and run strategy.
+**Issues:** a red status is critical and an amber one is a warning, under "Controller reports a problem". A VM and its VMI share one Issue. When the launcher Pod can't be scheduled or can't pull its image, the Pod's Issue is shown on the VM instead of KubeVirt's copy, because it has the diagnosis. Stopping or pausing a VM raises nothing by itself. MCP list summaries carry the same status, reason and run strategy.
 
 **Cloud-init:** MCP and Radar's AI answers redact `userData`, `networkData` and their base64 forms. The YAML tab shows the object as it is.
 

@@ -112,7 +112,7 @@ func VirtualMachineInstance(vmi *unstructured.Unstructured) Status {
 	case "Failed":
 		message, since := failedCondition(vmi)
 		if message == "" {
-			message = "The guest crashed, or stopped before it had started"
+			message = "The instance failed; KubeVirt reported no details"
 		}
 		return failing(phase, ReasonGuestFailed, message, since)
 	case "Unknown":
@@ -141,6 +141,9 @@ func RunStrategy(vm *unstructured.Unstructured) string {
 }
 
 func running(obj *unstructured.Unstructured, text string) Status {
+	if s, ok := refused(obj, text); ok {
+		return s
+	}
 	if sync := condition(obj, "Synchronized"); sync.Status == "False" {
 		return failing(text, syncReason(sync.Reason), sync.Message, sync.since)
 	}
@@ -171,15 +174,24 @@ func paused(obj *unstructured.Unstructured) Status {
 	return failing("Paused", orDefault(pause.Reason, "PausedUnknown"), pause.Message, pause.since)
 }
 
-// blocked finds why a guest that should be coming up isn't.
-func blocked(obj *unstructured.Unstructured, text string) (Status, bool) {
-	if text == "Stopped" || text == "Stopping" {
-		return Status{}, false
-	}
+// refused reads the conditions KubeVirt's VM controller sets, in any state, only
+// while it can't do what the VM asks.
+func refused(obj *unstructured.Unstructured, text string) (Status, bool) {
 	for _, typ := range []string{"Failure", "ManualRecoveryRequired"} {
 		if c := condition(obj, typ); c.Status == "True" {
-			return failing(text, orDefault(c.Reason, typ), c.Message, c.since), true
+			return failing(text, orDefault(c.Reason, typ), orDefault(c.Message, "KubeVirt reports "+typ), c.since), true
 		}
+	}
+	return Status{}, false
+}
+
+// blocked finds why a guest that should be coming up isn't.
+func blocked(obj *unstructured.Unstructured, text string) (Status, bool) {
+	if s, ok := refused(obj, text); ok {
+		return s, true
+	}
+	if text == "Stopped" || text == "Stopping" {
+		return Status{}, false
 	}
 	if c := condition(obj, "Synchronized"); c.Status == "False" {
 		return failing(text, syncReason(c.Reason), c.Message, c.since), true
@@ -242,7 +254,8 @@ type conditionState struct {
 }
 
 func condition(obj *unstructured.Unstructured, typ string) conditionState {
-	list, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+	field, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "conditions")
+	list, _ := field.([]any)
 	for _, raw := range list {
 		c, _ := raw.(map[string]any)
 		if t, _ := c["type"].(string); t != typ {

@@ -17,6 +17,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/kagent"
+	"github.com/skyhook-io/radar/pkg/kubevirt"
 	"github.com/skyhook-io/radar/pkg/longhorn"
 	"github.com/skyhook-io/radar/pkg/rook"
 	"github.com/skyhook-io/radar/pkg/sveltos"
@@ -84,8 +85,10 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		// "Pod"/"pod" and CRD-typed "MyResource"/"myresource" both
 		// compare equal.
 		kagentImpactInput := gvr.Group == kagent.Group && wantKind["agent"] && (kind == kagent.KindModelConfig || kind == kagent.KindRemoteMCPServer)
+		// A VMI's issue is told of its VM.
+		vmiInput := f.Grouped && gvr.Group == kubevirt.Group && wantKind["virtualmachine"] && kind == kubevirtVMI
 		profileInput := f.Grouped && gvr.Group == sveltos.ConfigGroup && kind == "ClusterSummary" && (wantKind["clusterprofile"] || wantKind["profile"])
-		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput && !profileInput && !(wantCertificateAttempt && gvr.Group == configrefs.CertManagerGroup && kind == "Certificate") {
+		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput && !vmiInput && !profileInput && !(wantCertificateAttempt && gvr.Group == configrefs.CertManagerGroup && kind == "Certificate") {
 			continue
 		}
 		clusterScoped, _, _ := classifyDynamicScope(p, gvr, kind)

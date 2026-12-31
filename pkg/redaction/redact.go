@@ -177,6 +177,7 @@ func RedactInlineSecrets(node any) {
 func RedactHelmValues(node any) {
 	redactObjectsIn(node)
 	redactHelmNode(node, false, false)
+	redactCloudInit(node)
 	RedactObject(node)
 }
 
@@ -355,9 +356,7 @@ func redactOwnCredentialFields(obj map[string]any) {
 	case "helm.cattle.io":
 		stripK3sHelmValues(obj)
 	case "kubevirt.io", "pool.kubevirt.io", "snapshot.kubevirt.io":
-		if redactCloudInit(obj) {
-			dropAppliedCopies(obj)
-		}
+		redactCloudInit(obj)
 	case "apps":
 		if obj["kind"] == "ControllerRevision" { // KubeVirt keeps a copy of each started VM's spec in one
 			redactCloudInit(obj["data"])

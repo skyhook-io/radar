@@ -791,7 +791,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   virtualmachines: [
     { key: 'name', label: 'Name', width: 'min-w-40' },
     { key: 'namespace', label: 'Namespace', width: 'w-40 shrink-0' },
-    { key: 'status', label: 'Status', width: 'w-44 shrink-0', tooltip: 'What KubeVirt reports. A virtual machine that is stopped or paused on purpose is not a problem.' },
+    { key: 'status', label: 'Status', width: 'w-44 shrink-0', tooltip: 'What KubeVirt reports. Stopping or pausing a virtual machine is not itself a problem.' },
     { key: 'vmRunStrategy', label: 'Run Strategy', width: 'w-32 shrink-0', tooltip: 'Whether KubeVirt should keep the guest running.' },
     { key: 'vmCPU', label: 'vCPUs', width: 'w-20 shrink-0', tooltip: 'Configured vCPUs. Empty when an instancetype sets them.' },
     { key: 'vmMemory', label: 'Memory', width: 'w-28 shrink-0', tooltip: 'Configured guest memory. Empty when an instancetype sets it.' },
@@ -802,7 +802,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   virtualmachineinstances: [
     { key: 'name', label: 'Name', width: 'min-w-40' },
     { key: 'namespace', label: 'Namespace', width: 'w-40 shrink-0' },
-    { key: 'status', label: 'Status', width: 'w-36 shrink-0', tooltip: 'The phase KubeVirt reports. Green only while the guest runs and is ready.' },
+    { key: 'status', label: 'Status', width: 'w-36 shrink-0', tooltip: 'The phase KubeVirt reports, or Paused. Green only while the guest runs and is ready.' },
     { key: 'vmNode', label: 'Node', width: 'min-w-36' },
     { key: 'vmIP', label: 'IP', width: 'w-36 shrink-0' },
     { key: 'vmCPU', label: 'vCPUs', width: 'w-20 shrink-0' },

@@ -3,6 +3,7 @@ package issues
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -91,34 +92,50 @@ func TestKubeVirtVMIGroupsWithItsVM(t *testing.T) {
 }
 
 func TestFoldKubeVirtLauncherPods(t *testing.T) {
-	row := func(kind, name, reason string) Issue {
-		return newConditionIssue(vmGVR, kind, "vms", name, SeverityWarning, reason, "", time.Time{}, false, "", time.Time{})
+	row := func(kind, namespace, name, reason string) Issue {
+		return newConditionIssue(vmGVR, kind, namespace, name, SeverityWarning, reason, "", time.Time{}, false, "", time.Time{})
 	}
-	pod := func(vmi string) Issue {
-		i := Issue{Source: SourceScheduling, Kind: "Pod", Namespace: "vms", Name: "virt-launcher-" + vmi, Category: issuesapi.CategoryUnschedulable,
+	pod := func(vmi string, category issuesapi.Category) Issue {
+		i := Issue{Source: SourceProblem, Kind: "Pod", Namespace: "vms", Name: "virt-launcher-" + vmi, Category: category,
 			Owner: Ref{Group: "kubevirt.io", Kind: "VirtualMachineInstance", Namespace: "vms", Name: vmi}}
 		enrichIdentity(&i)
 		return i
 	}
-	copies := func(extra ...Issue) []Issue {
-		return append(extra, row("VirtualMachine", "db", "ErrorUnschedulable"), row("VirtualMachineInstance", "db", "Unschedulable"))
-	}
-	if got := foldKubeVirtLauncherPods(copies()); len(got) != 2 {
-		t.Fatalf("without the Pod's row both stay, got %+v", got)
-	}
-
-	before := pod("db")
-	got := foldKubeVirtLauncherPods(copies(before, row("VirtualMachine", "other", "ErrorUnschedulable"), row("VirtualMachine", "db", "GuestSyncFailed")))
-	if len(got) != 3 || got[1].Name != "other" || got[2].Reason != "GuestSyncFailed" {
-		t.Fatalf("got %+v", got)
-	}
-	if got[0].Kind != "Pod" || got[0].Owner.Kind != "VirtualMachine" || got[0].Owner.Name != "db" || got[0].ID == before.ID {
-		t.Fatalf("the Pod's row must be told of the VM, got %+v", got[0])
-	}
-
-	got = foldKubeVirtLauncherPods([]Issue{pod("solo"), row("VirtualMachineInstance", "solo", "Unschedulable")})
-	if len(got) != 1 || got[0].Kind != "Pod" || got[0].Owner.Kind != "VirtualMachineInstance" {
-		t.Fatalf("a standalone VMI keeps its Pod's row, got %+v", got)
+	const vm, vmi = "VirtualMachine", "VirtualMachineInstance"
+	for _, tc := range []struct {
+		name string
+		in   []Issue
+		want []string // subject kind/name reason
+	}{
+		{"no Pod row", []Issue{row(vm, "vms", "db", "ErrorUnschedulable"), row(vmi, "vms", "db", "Unschedulable")},
+			[]string{"VirtualMachine/db ErrorUnschedulable", "VirtualMachineInstance/db Unschedulable"}},
+		{"unschedulable", []Issue{pod("db", issuesapi.CategoryUnschedulable), row(vm, "vms", "db", "ErrorUnschedulable"), row(vmi, "vms", "db", "Unschedulable")},
+			[]string{"VirtualMachine/db "}},
+		{"image pull", []Issue{row(vm, "vms", "db", "ImagePullBackOff"), row(vmi, "vms", "db", "ErrImagePull"), pod("db", issuesapi.CategoryImagePullFailed)},
+			[]string{"VirtualMachine/db "}},
+		{"a different failure stays", []Issue{pod("db", issuesapi.CategoryUnschedulable), row(vm, "vms", "db", "ImagePullBackOff")},
+			[]string{"VirtualMachineInstance/db ", "VirtualMachine/db ImagePullBackOff"}},
+		{"another VM or namespace stays", []Issue{pod("db", issuesapi.CategoryUnschedulable), row(vm, "vms", "web", "ErrorUnschedulable"), row(vm, "other", "db", "ErrorUnschedulable")},
+			[]string{"VirtualMachineInstance/db ", "VirtualMachine/web ErrorUnschedulable", "VirtualMachine/db ErrorUnschedulable"}},
+		{"standalone VMI", []Issue{pod("solo", issuesapi.CategoryUnschedulable), row(vmi, "vms", "solo", "Unschedulable")},
+			[]string{"VirtualMachineInstance/solo "}},
+	} {
+		var got []string
+		for _, i := range foldKubeVirtLauncherPods(tc.in) {
+			subject := Ref{Kind: i.Kind, Name: i.Name}
+			if i.Owner.Kind != "" {
+				subject = i.Owner
+			}
+			got = append(got, subject.Kind+"/"+subject.Name+" "+i.Reason)
+			want := i
+			enrichIdentity(&want)
+			if i.ID != want.ID {
+				t.Errorf("%s: %s keeps the ID of its old subject", tc.name, i.Name)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -137,30 +154,27 @@ func TestPausedGuestIsExpectedOnItsLauncherPod(t *testing.T) {
 			{Type: "kubevirt.io/virtual-machine-unpaused", Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(time.Now().Add(-30 * time.Minute))},
 		}},
 	}
-	allow := func(EvidenceRead) bool { return true }
+	allow := func(r EvidenceRead) bool {
+		return r == EvidenceRead{Group: "kubevirt.io", Resource: "virtualmachineinstances", Namespace: "vms", Verb: "list", Exact: true}
+	}
 	deny := func(EvidenceRead) bool { return false }
+	otherGate := launcher.DeepCopy()
+	otherGate.Spec.ReadinessGates = append(otherGate.Spec.ReadinessGates, corev1.PodReadinessGate{ConditionType: "example.com/registered"})
 	for _, tc := range []struct {
 		fixture string
+		pod     *corev1.Pod
 		canRead func(EvidenceRead) bool
 		want    bool
 	}{
-		{"paused by a user", allow, false},
-		{"paused by a user", deny, true},
-		{"running", allow, true},
+		{"paused by a user", launcher, allow, false},
+		{"paused by a user", launcher, deny, true},
+		{"paused by a user", otherGate, allow, true},
+		{"running", launcher, allow, true},
+		{"waiting for a DataVolume", launcher, allow, true},
 	} {
-		vmi := kubevirtFixture(t, "vmis", tc.fixture)
-		if err := k8s.InitTestResourceCache(fake.NewClientset(launcher)); err != nil {
-			t.Fatal(err)
-		}
-		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{vmiGVR: "VirtualMachineInstanceList"}, vmi)
-		if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{{Group: "kubevirt.io", Version: "v1", Kind: "VirtualMachineInstance", Name: "virtualmachineinstances", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}}}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := k8s.GetDynamicResourceCache().ListBlocking(vmiGVR, "vms", 2*time.Second); err != nil {
-			t.Fatal(err)
-		}
+		provider := kubevirtProvider(t, tc.pod, kubevirtFixture(t, "vmis", tc.fixture))
 		found := false
-		for _, i := range Compose(NewCacheProviderFor(k8s.Current()), Filters{Namespaces: []string{"vms"}, Limit: NoLimit, CanReadEvidence: tc.canRead}) {
+		for _, i := range Compose(provider, Filters{Namespaces: []string{"vms"}, Limit: NoLimit, CanReadEvidence: tc.canRead}) {
 			found = found || i.Reason == "ReadinessGatesNotReady"
 		}
 		if found != tc.want {
@@ -168,5 +182,66 @@ func TestPausedGuestIsExpectedOnItsLauncherPod(t *testing.T) {
 		}
 		k8s.ResetTestDynamicState()
 		k8s.ResetTestState()
+	}
+}
+
+func kubevirtProvider(t *testing.T, pod *corev1.Pod, objects ...runtime.Object) Provider {
+	t.Helper()
+	if err := k8s.InitTestResourceCache(fake.NewClientset(pod)); err != nil {
+		t.Fatal(err)
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		vmGVR: "VirtualMachineList", vmiGVR: "VirtualMachineInstanceList"}, objects...)
+	verbs := []string{"get", "list", "watch"}
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: "kubevirt.io", Version: "v1", Kind: "VirtualMachine", Name: "virtualmachines", Namespaced: true, IsCRD: true, Verbs: verbs},
+		{Group: "kubevirt.io", Version: "v1", Kind: "VirtualMachineInstance", Name: "virtualmachineinstances", Namespaced: true, IsCRD: true, Verbs: verbs},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, gvr := range []schema.GroupVersionResource{vmGVR, vmiGVR} {
+		if _, err := k8s.GetDynamicResourceCache().ListBlocking(gvr, "vms", 2*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return NewCacheProviderFor(k8s.Current())
+}
+
+// A stopped VM can keep the VMI whose guest failed: the VM reads Stopped, and
+// the failure is only on the VMI.
+func TestVMFilterKeepsItsInstancesIssues(t *testing.T) {
+	defer k8s.ResetTestState()
+	defer k8s.ResetTestDynamicState()
+	vmi := kubevirtFixture(t, "vmis", "failed")
+	controller := true
+	vmi.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "kubevirt.io/v1", Kind: "VirtualMachine", Name: "db", UID: "vm", Controller: &controller}})
+	provider := kubevirtProvider(t, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "vms"}}, kubevirtFixture(t, "vms", "halted"), vmi)
+	for kind, want := range map[string]int{"VirtualMachine": 1, "Deployment": 0} {
+		got := Compose(provider, Filters{Namespaces: []string{"vms"}, Kinds: []string{kind}, Grouped: true, Limit: NoLimit})
+		if len(got) != want || (want == 1 && (got[0].Kind != "VirtualMachine" || got[0].Reason != "GuestFailed")) {
+			t.Errorf("kind=%s: got %+v", kind, got)
+		}
+	}
+}
+
+// The flat list indexes issues by the object they are on, so the VM keeps its own.
+func TestFlatIssuesKeepTheVMRow(t *testing.T) {
+	defer k8s.ResetTestState()
+	defer k8s.ResetTestDynamicState()
+	controller := true
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "virt-launcher-db", Namespace: "vms", CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour)),
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "kubevirt.io/v1", Kind: "VirtualMachineInstance", Name: "db", UID: "vmi", Controller: &controller}}},
+		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "compute", Image: "x"}}},
+		Status: corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{Name: "compute", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "Back-off"}}}}},
+	}
+	provider := kubevirtProvider(t, pod, kubevirtFixture(t, "vms", "image pull"))
+	filters := Filters{Namespaces: []string{"vms"}, Kinds: []string{"VirtualMachine"}, Limit: NoLimit}
+	if got := Compose(provider, filters); len(got) != 1 || got[0].Kind != "VirtualMachine" || got[0].Source != SourceCondition {
+		t.Errorf("flat: got %+v", got)
+	}
+	filters.Grouped = true
+	if got := Compose(provider, filters); len(got) != 1 || got[0].Kind != "VirtualMachine" || got[0].Category != issuesapi.CategoryImagePullFailed {
+		t.Errorf("grouped: got %+v", got)
 	}
 }

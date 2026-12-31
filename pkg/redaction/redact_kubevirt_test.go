@@ -18,7 +18,10 @@ func TestRedactCloudInit(t *testing.T) {
 		"VirtualMachinePool":     `{"apiVersion":"pool.kubevirt.io/v1beta1","kind":"VirtualMachinePool","spec":{"virtualMachineTemplate":{"spec":{"template":` + template + `}}}}`,
 		"snapshot content":       `{"apiVersion":"snapshot.kubevirt.io/v1beta1","kind":"VirtualMachineSnapshotContent","spec":{"source":{"virtualMachine":{"spec":{"template":` + template + `}}}}}`,
 		"start revision":         `{"apiVersion":"apps/v1","kind":"ControllerRevision","data":{"spec":{"template":` + template + `}}}`,
-		"list":                   `{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine","spec":{"template":` + template + `}}]}`,
+		// The live object moved its cloud-init to a Secret; the applied copy hasn't.
+		"old applied copy": `{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine","metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"SENTINEL"}},
+			"spec":{"template":{"spec":{"volumes":[{"cloudInitNoCloud":{"secretRef":{"name":"keep-me"}}},{"persistentVolumeClaim":{"claimName":"keep-me-too"}}]}}}}`,
+		"list": `{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine","spec":{"template":` + template + `}}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			var obj map[string]any
@@ -38,5 +41,13 @@ func TestRedactCloudInit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRedactHelmValuesCloudInit(t *testing.T) {
+	values := map[string]any{"volumes": []any{map[string]any{"name": "init", "cloudInitNoCloud": map[string]any{"userDataBase64": "U0VOVElORUw="}}}}
+	RedactHelmValues(values)
+	if raw, _ := json.Marshal(values); strings.Contains(string(raw), "U0VOVElORUw") {
+		t.Errorf("cloud-init survived: %s", raw)
 	}
 }

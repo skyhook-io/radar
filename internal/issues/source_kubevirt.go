@@ -48,40 +48,48 @@ func KubeVirtIssues(gvr schema.GroupVersionResource, u *unstructured.Unstructure
 	return []Issue{iss}
 }
 
-// launcherReasons are the statuses KubeVirt copies from the launcher Pod.
-var launcherReasons = map[string]bool{
-	"ErrorUnschedulable": true, "Unschedulable": true,
-	"ErrImagePull": true, "ImagePullBackOff": true, "InvalidImageName": true,
+// launcherReasons are the statuses KubeVirt copies from the launcher Pod, with
+// the category of the Pod's own issue.
+var launcherReasons = map[string]issuesapi.Category{
+	"ErrorUnschedulable": issuesapi.CategoryUnschedulable, "Unschedulable": issuesapi.CategoryUnschedulable,
+	"ErrImagePull": issuesapi.CategoryImagePullFailed, "ImagePullBackOff": issuesapi.CategoryImagePullFailed, "InvalidImageName": issuesapi.CategoryImagePullFailed,
 }
 
 // foldKubeVirtLauncherPods leaves one row for a launcher Pod's failure that
 // KubeVirt copies to the VMI and the VM: the Pod's, which has the diagnosis,
 // told of the VM where it has one. A VMI has its VM's name.
 func foldKubeVirtLauncherPods(in []Issue) []Issue {
-	launcherFailure := func(i Issue) bool {
-		return i.Kind == "Pod" && i.Group == "" && i.Owner.Kind == kubevirtVMI && i.Owner.Group == kubevirt.Group &&
-			(i.Category == issuesapi.CategoryUnschedulable || i.Category == issuesapi.CategoryImagePullFailed)
+	type failure struct {
+		namespace, name string
+		category        issuesapi.Category
 	}
-	copied := func(i Issue) bool {
-		return i.Source == SourceCondition && isKubeVirtKind(i.Group, i.Kind) && launcherReasons[i.Reason]
+	ofLauncher := func(i Issue) failure {
+		if i.Kind != "Pod" || i.Group != "" || i.Owner.Kind != kubevirtVMI || i.Owner.Group != kubevirt.Group {
+			return failure{}
+		}
+		return failure{i.Namespace, i.Owner.Name, i.Category}
 	}
-	pods, vms := map[string]bool{}, map[string]bool{}
+	copied := func(i Issue) (failure, bool) {
+		category := launcherReasons[i.Reason]
+		return failure{i.Namespace, i.Name, category}, category != "" && i.Source == SourceCondition && isKubeVirtKind(i.Group, i.Kind)
+	}
+	launchers, vms := map[failure]bool{}, map[failure]bool{}
 	for _, i := range in {
-		if launcherFailure(i) {
-			pods[i.Namespace+"/"+i.Owner.Name] = true
-		} else if copied(i) && i.Kind == kubevirtVM {
-			vms[i.Namespace+"/"+i.Name] = true
+		if f := ofLauncher(i); f.name != "" {
+			launchers[f] = true
+		} else if f, ok := copied(i); ok && i.Kind == kubevirtVM {
+			vms[f] = true
 		}
 	}
-	if len(pods) == 0 {
+	if len(launchers) == 0 {
 		return in
 	}
 	out := in[:0]
 	for _, i := range in {
-		if copied(i) && pods[i.Namespace+"/"+i.Name] {
+		if f, ok := copied(i); ok && launchers[f] {
 			continue
 		}
-		if launcherFailure(i) && vms[i.Namespace+"/"+i.Owner.Name] {
+		if vms[ofLauncher(i)] {
 			i.Owner.Kind = kubevirtVM
 			enrichIdentity(&i)
 		}

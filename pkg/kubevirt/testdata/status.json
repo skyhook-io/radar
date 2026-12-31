@@ -709,6 +709,60 @@
         },
         "status": {}
       }
+    },
+    {
+      "name": "stopped, needs manual recovery",
+      "want": "Stopped",
+      "level": "degraded",
+      "reason": "ManualRecoveryRequired",
+      "synthetic": true,
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Stopped",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "VMINotExists",
+              "message": "VMI does not exist"
+            },
+            {
+              "type": "ManualRecoveryRequired",
+              "status": "True"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "running, but KubeVirt refuses a change",
+      "want": "Running",
+      "level": "degraded",
+      "reason": "HotPlugVolumeError",
+      "synthetic": true,
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Running",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            },
+            {
+              "type": "Failure",
+              "status": "True",
+              "reason": "HotPlugVolumeError",
+              "message": "Error encountered while updating VMI"
+            }
+          ]
+        }
+      }
     }
   ],
   "vmis": [

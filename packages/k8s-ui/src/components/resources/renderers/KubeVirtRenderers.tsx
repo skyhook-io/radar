@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { Cpu, HardDrive, Monitor, Network } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { formatMemoryBytes } from '../../../utils/format'
@@ -18,12 +19,13 @@ import {
   getVMISpec,
   getVMRunStrategy,
   isKubeVirtFailing,
+  objects,
   type KubeVirtStatus,
 } from '../resource-utils-kubevirt'
 
 interface Props { data: any; onNavigate?: (ref: ResourceRef) => void }
 
-const findCondition = (data: any, type: string): any => data.status?.conditions?.find((c: any) => c?.type === type)
+const findCondition = (data: any, type: string): any => objects(data.status?.conditions).find(c => c.type === type)
 
 function FailureBanner({ status }: { status: KubeVirtStatus }) {
   if (useOperationalIssuesShown() || !isKubeVirtFailing(status) || !status.reason) return null
@@ -37,7 +39,7 @@ function FailureBanner({ status }: { status: KubeVirtStatus }) {
 const statusBadge = (status: KubeVirtStatus) => <Badge severity={healthToSeverity(status.level)}>{status.text}</Badge>
 
 function ComputeSection({ data }: { data: any }) {
-  const { domain = {}, architecture } = getVMISpec(data)
+  const { domain, architecture } = getVMISpec(data)
   const { instancetype, preference } = data.spec ?? {}
   const cpu = getKubeVirtCPU(data)
   const memory = getKubeVirtMemory(data)
@@ -48,10 +50,10 @@ function ComputeSection({ data }: { data: any }) {
       <Property label="Preference" value={preference?.name} />
       <Property label="vCPUs" value={cpu ? String(cpu.vcpus) : unset} />
       <Property label="CPU topology" value={cpu?.topology} />
-      <Property label="CPU model" value={domain.cpu?.model} />
+      <Property label="CPU model" value={domain?.cpu?.model} />
       <Property label="Memory" value={memory ? formatMemoryBytes(memory) : unset} />
       <Property label="Architecture" value={architecture} />
-      <Property label="Machine type" value={data.status?.machine?.type ?? domain.machine?.type} />
+      <Property label="Machine type" value={data.status?.machine?.type ?? domain?.machine?.type} />
     </PropertyList>
   </Section>
 }
@@ -59,7 +61,7 @@ function ComputeSection({ data }: { data: any }) {
 function DisksSection({ data, onNavigate }: Props) {
   const disks = getKubeVirtDisks(data)
   const namespace = data.metadata?.namespace ?? ''
-  const templates = new Set((data.spec?.dataVolumeTemplates ?? []).map((t: any) => t?.metadata?.name))
+  const templates = new Set(objects(data.spec?.dataVolumeTemplates).map(t => t.metadata?.name))
   return <Section title={`Disks (${disks.length})`} icon={HardDrive}>
     {disks.length === 0 ? <p className="text-sm text-theme-text-secondary">No disks in the spec</p> : <div className="space-y-2">
       {disks.map(disk => <div key={disk.name} className="card-inner text-sm">
@@ -70,8 +72,8 @@ function DisksSection({ data, onNavigate }: Props) {
           </span>
         </div>
         <div className="break-words text-theme-text-secondary">
-          {disk.source}{disk.ref && <> <ResourceLink {...disk.ref} namespace={namespace} onNavigate={onNavigate} /></>}
-          {disk.ref?.kind === 'DataVolume' && templates.has(disk.ref.name) && ', created for this virtual machine'}
+          {disk.source}{disk.refs?.map((ref, i) => <Fragment key={ref.name}>{i > 0 ? ', ' : ' '}<ResourceLink {...ref} namespace={namespace} onNavigate={onNavigate} />
+            {ref.kind === 'DataVolume' && templates.has(ref.name) && ', from a template in this virtual machine'}</Fragment>)}
         </div>
       </div>)}
     </div>}
@@ -83,7 +85,7 @@ function NetworksSection({ data }: { data: any }) {
   const podNetworkAdded = getVMISpec(data).domain?.devices?.autoattachPodInterface !== false
   return <Section title={`Networks (${networks.length})`} icon={Network}>
     {networks.length === 0 ? <p className="text-sm text-theme-text-secondary">
-      {podNetworkAdded ? 'None in the spec, so KubeVirt connects the guest to the pod network' : 'No networks'}
+      {podNetworkAdded ? 'None in the spec. KubeVirt uses the pod network by default.' : 'No networks'}
     </p> : <div className="space-y-2">
       {networks.map((n, i) => <div key={`${n.name}-${i}`} className="card-inner text-sm">
         <div className="flex flex-wrap items-center gap-x-2">
@@ -109,32 +111,33 @@ export function VirtualMachineRenderer({ data, onNavigate }: Props) {
         <Property label="Run strategy" value={getVMRunStrategy(data) ?? 'Not set'} />
         <Property label="Instance" value={data.status?.created === true
           ? <ResourceLink name={name} kind="VirtualMachineInstance" group={KUBEVIRT_GROUP} namespace={namespace} onNavigate={onNavigate} />
-          : 'None, the guest is not running'} />
+          : data.status ? 'None' : 'Not reported'} />
       </PropertyList>
     </Section>
     <ComputeSection data={data} />
     <DisksSection data={data} onNavigate={onNavigate} />
     <NetworksSection data={data} />
-    <ConditionsSection conditions={data.status?.conditions} getConditionTone={c => getKubeVirtConditionTone(status, c)} />
+    <ConditionsSection conditions={objects(data.status?.conditions)} getConditionTone={c => getKubeVirtConditionTone(status, c)} />
   </>
 }
 
 export function VirtualMachineInstanceRenderer({ data, onNavigate }: Props) {
   const status = getVirtualMachineInstanceStatus(data)
   const { nodeName } = data.status ?? {}
+  const agent = findCondition(data, 'AgentConnected')?.status
   return <>
     <FailureBanner status={status} />
     <Section title="Virtual Machine Instance" icon={Monitor}>
       <PropertyList>
         <Property label="Status" value={statusBadge(status)} />
-        <Property label="Node" value={nodeName ? <ResourceLink name={nodeName} kind="Node" onNavigate={onNavigate} /> : 'Not assigned'} />
-        <Property label="Guest agent" value={findCondition(data, 'AgentConnected')?.status === 'True' ? 'Connected' : 'Not reported'} />
-        <Property label="Guest OS" value={getGuestOS(data) ?? 'Not reported, needs the guest agent'} />
+        <Property label="Node" value={nodeName ? <ResourceLink name={nodeName} kind="Node" onNavigate={onNavigate} /> : data.status ? 'Not assigned' : 'Not reported'} />
+        <Property label="Guest agent" value={agent === 'True' ? 'Connected' : agent === 'False' ? 'Not connected' : 'Not reported'} />
+        <Property label="Guest OS" value={getGuestOS(data) ?? (agent === 'True' ? 'Not reported' : 'Not reported, needs the guest agent')} />
       </PropertyList>
     </Section>
     <ComputeSection data={data} />
     <DisksSection data={data} onNavigate={onNavigate} />
     <NetworksSection data={data} />
-    <ConditionsSection conditions={data.status?.conditions} getConditionTone={c => getKubeVirtConditionTone(status, c)} />
+    <ConditionsSection conditions={objects(data.status?.conditions)} getConditionTone={c => getKubeVirtConditionTone(status, c)} />
   </>
 }

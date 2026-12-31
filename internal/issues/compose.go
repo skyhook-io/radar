@@ -206,7 +206,9 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	out = redactUnreadableRelatedRefs(out, f.CanReadRelated)
 	out = foldCertificateRequests(out)
 	out = dedupePodSchedulingOverProblem(out)
-	out = foldKubeVirtLauncherPods(out)
+	if f.Grouped {
+		out = foldKubeVirtLauncherPods(out)
+	}
 	// Same-resource structural-root → symptom: fold a pod's runtime symptom into
 	// the dangling-ref that caused it, and an autoscaler's condition into its
 	// missing target. Runs before the workload-rollup pass so the single richest

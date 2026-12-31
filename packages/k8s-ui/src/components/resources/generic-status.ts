@@ -5,7 +5,7 @@ import { getStrimziConnectorStatus, getStrimziClusterStatus, isStrimziKafka, isS
 import { getVolumeSnapshotStatus, getVolumeSnapshotErrorMessage, isVolumeSnapshot, isVolumeSnapshotContent } from './resource-utils-volumesnapshot'
 import { getVolumeAttachmentError, getVolumeAttachmentStatus, isVolumeAttachment } from './resource-utils-volumeattachment'
 import { getMetalLBPoolStatus, getMetalLBConfigurationStateStatus, getMetalLBConfigurationErrors, isMetalLBIPAddressPool, isMetalLBConfigurationState } from './resource-utils-metallb'
-import { getKubeVirtStatusReason, getVirtualMachineStatus, getVirtualMachineInstanceStatus, isVirtualMachine, isVirtualMachineInstance } from './resource-utils-kubevirt'
+import { PAUSED_GATE_MESSAGE, getKubeVirtStatusReason, getVirtualMachineStatus, getVirtualMachineInstanceStatus, isVirtualMachine, isVirtualMachineInstance } from './resource-utils-kubevirt'
 import { getCephClusterStatus, getCephClusterStatusReason, getCephBlockPoolStatus, getCephBlockPoolStatusReason, isCephCluster, isCephBlockPool } from './resource-utils-rook'
 import { getOpenTelemetryCollectorStatus, getOpenTelemetryInstrumentationStatus } from './resource-utils-opentelemetry'
 import { getFlaggerCanaryStatus } from './resource-utils-flagger'
@@ -126,9 +126,6 @@ function fromCondition(cond: any, polarityKnown: boolean): GenericStatus | null 
 function findCondition(conditions: any[], type: string): any {
   return conditions.find((c: any) => c?.type === type)
 }
-
-// Kubelet's message when the pause is the only readiness gate that fails.
-const PAUSED_GATE_MESSAGE = 'the status of pod readiness gate "kubevirt.io/virtual-machine-unpaused" is not "True", but False'
 
 function getFailingStatus(resource: any, conditions: any[], phase: string): GenericStatus | null {
   const paused = findCondition(conditions, 'Paused')

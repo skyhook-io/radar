@@ -1350,7 +1350,7 @@ describe('KubeVirt exact group', () => {
     for (const apiVersion of ['vmoperator.vmware.com/v1alpha3', 'fake.kubevirt.io/v1']) {
       expect(renderKind('virtualmachines', {...vm, apiVersion})).not.toContain('Run strategy')
       expect(renderKind('virtualmachineinstances', {...vmi, apiVersion})).not.toContain('Guest agent')
-      expect(getResourceStatus('virtualmachines', {...vm, apiVersion})?.text).not.toBe('Stopped')
+      expect(getResourceStatus('virtualmachines', {...vm, apiVersion})?.text).toBe('VMINotExists')
     }
   })
 })

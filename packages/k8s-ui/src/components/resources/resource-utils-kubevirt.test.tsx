@@ -67,6 +67,14 @@ describe('compute', () => {
     expect(getKubeVirtCPU(withSpec({ domain: {} }))).toEqual({ vcpus: 1 })
     expect(getKubeVirtCPU(withSpec({ domain: { cpu: { sockets: 1 } } }, { currentCPUTopology: { sockets: 2, cores: 1, threads: 1 } }))?.vcpus).toBe(2)
   })
+  it("reads a VMI's own spec and what it runs with", () => {
+    const instance = object('VirtualMachineInstance', { spec: { domain: { cpu: { cores: 2 }, memory: { guest: '1Gi' } } }, status: { currentCPUTopology: { cores: 4 }, memory: { guestCurrent: '3Gi' } } })
+    expect(getKubeVirtCPU(instance)?.vcpus).toBe(4)
+    expect(getKubeVirtMemory(instance)).toBe(3 * 1024 ** 3)
+    delete instance.status
+    expect(getKubeVirtCPU(instance)?.vcpus).toBe(2)
+    expect(getKubeVirtMemory(instance)).toBe(1024 ** 3)
+  })
   it('leaves sizes an instancetype sets unknown', () => {
     const typed = withSpec({ domain: {} })
     typed.spec.instancetype = { name: 'u1.medium' }
@@ -81,6 +89,8 @@ describe('compute', () => {
     expect(getKubeVirtMemory(withSpec(spec, { memory: { guestCurrent: '4Gi' } }))).toBe(4 * 1024 ** 3)
     expect(getKubeVirtMemory(withSpec({ domain: { resources: { requests: { memory: '512Mi' } } } }))).toBe(512 * 1024 ** 2)
     expect(getCellFilterValue(withSpec(spec), 'vmMemory', 'virtualmachines')).toBe('2.00 GiB')
+    const larger = withSpec({ domain: { memory: { guest: '10Gi' } } })
+    expect(getKubeVirtSortValue(larger, 'vmMemory')).toBeGreaterThan(getKubeVirtSortValue(withSpec(spec), 'vmMemory') as number)
   })
 })
 
@@ -107,11 +117,11 @@ describe('disks and networks', () => {
 
   it('joins each disk with what backs it', () => {
     expect(getKubeVirtDisks(data)).toEqual([
-      { name: 'root', device: 'Disk, virtio', bootOrder: 1, target: 'vda', source: 'DataVolume', ref: { kind: 'DataVolume', name: 'db-root', group: 'cdi.kubevirt.io' } },
-      { name: 'iso', device: 'CD-ROM, sata', source: 'PersistentVolumeClaim', ref: { kind: 'PersistentVolumeClaim', name: 'installer' } },
-      { name: 'init', device: 'Disk', source: 'Cloud-init, partly inline, from Secret', ref: { kind: 'Secret', name: 'net' } },
+      { name: 'root', device: 'Disk, virtio', bootOrder: 1, target: 'vda', source: 'DataVolume', refs: [{ kind: 'DataVolume', name: 'db-root', group: 'cdi.kubevirt.io' }] },
+      { name: 'iso', device: 'CD-ROM, sata', source: 'PersistentVolumeClaim', refs: [{ kind: 'PersistentVolumeClaim', name: 'installer' }] },
+      { name: 'init', device: 'Disk', source: 'Cloud-init, partly set in the spec, and Secret', refs: [{ kind: 'Secret', name: 'net' }] },
       { name: 'tray', device: 'CD-ROM, sata', source: 'Empty' },
-      { name: 'dump', source: 'Memory dump to PersistentVolumeClaim', ref: { kind: 'PersistentVolumeClaim', name: 'dumps' } },
+      { name: 'dump', source: 'Memory dump to PersistentVolumeClaim', refs: [{ kind: 'PersistentVolumeClaim', name: 'dumps' }] },
       { name: 'future', source: 'somethingNew' },
     ])
   })
@@ -119,17 +129,28 @@ describe('disks and networks', () => {
     expect(getKubeVirtNetworks(data)).toEqual([
       { name: 'default', network: 'Pod network', binding: 'masquerade', mac: '02:00:00:00:00:01', ips: ['10.0.0.5'] },
       { name: 'storage', network: 'infra/storage', binding: 'SR-IOV', ips: [] },
-      { name: 'docker0', network: 'Created inside the guest', ips: ['172.17.0.1'] },
+      { name: 'docker0', network: 'Reported by the guest agent', ips: ['172.17.0.1'] },
     ])
   })
   it('never prints inline cloud-init', () => {
-    expect(renderToStaticMarkup(<VirtualMachineRenderer data={data} />)).not.toContain('SENTINEL')
+    const html = renderToStaticMarkup(<VirtualMachineRenderer data={data} />)
+    expect(html).toContain('Cloud-init, partly set in the spec, and Secret')
+    expect(html).not.toContain('SENTINEL')
   })
-  it('survives a spec with no template', () => {
-    for (const bare of [object('VirtualMachine', {}), object('VirtualMachine', { spec: { template: null } })]) {
-      expect(renderToStaticMarkup(<VirtualMachineRenderer data={bare} />)).toContain('Not reported')
+  it('links both Secrets of a cloud-init volume', () => {
+    const both = withSpec({ volumes: [{ name: 'init', cloudInitNoCloud: { secretRef: { name: 'user' }, networkDataSecretRef: { name: 'net' } } }] })
+    expect(getKubeVirtDisks(both)[0].refs?.map(r => r.name)).toEqual(['user', 'net'])
+  })
+  it('survives missing and malformed fields', () => {
+    for (const parts of [
+      {}, { spec: { template: null } },
+      { spec: { dataVolumeTemplates: {}, template: { spec: { domain: null, volumes: {}, networks: 'x' } } }, status: { conditions: {}, startFailure: { consecutiveFailCount: '2' } } },
+    ]) {
+      expect(renderToStaticMarkup(<VirtualMachineRenderer data={object('VirtualMachine', parts)} />)).toContain('Not reported')
     }
-    expect(renderToStaticMarkup(<VirtualMachineInstanceRenderer data={object('VirtualMachineInstance', {})} />)).toContain('Not assigned')
+    expect(renderToStaticMarkup(<VirtualMachineInstanceRenderer data={object('VirtualMachineInstance', { status: { conditions: {} } })} />)).toContain('Not reported')
+    const odd = object('VirtualMachine', { status: { printableStatus: 'Starting', startFailure: { consecutiveFailCount: '2' } } })
+    expect(getVirtualMachineStatus(odd).level).toBe('neutral')
   })
 })
 
@@ -137,8 +158,8 @@ describe('drawers', () => {
   it('shows why a VM is failing, and no banner for one stopped on purpose', () => {
     expect(renderToStaticMarkup(<VirtualMachineRenderer data={vm('missing PVC')} />)).toContain('PVC not found')
     const halted = renderToStaticMarkup(<VirtualMachineRenderer data={vm('halted')} />)
-    expect(halted).toContain('None, the guest is not running')
-    expect(halted).not.toContain('failing')
+    expect(halted).toContain('Stopped')
+    for (const alarm of ['failing', 'triangle-alert']) expect(halted).not.toContain(alarm)
     expect(renderToStaticMarkup(<VirtualMachineRenderer data={vm('restart required')} />)).toContain('Restart needed to apply spec changes')
   })
   it('does not treat a missing guest agent as a failure', () => {

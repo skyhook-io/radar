@@ -15,7 +15,8 @@ function nonEmptyString(v: unknown): string | undefined {
   return typeof v === 'string' && v ? v : undefined
 }
 
-const objects = (v: unknown): any[] => Array.isArray(v) ? v.filter(item => item && typeof item === 'object') : []
+/** The object entries of a list; anything else is an empty list. */
+export const objects = (v: unknown): any[] => Array.isArray(v) ? v.filter(item => item && typeof item === 'object') : []
 
 const state = (text: string, level: StatusBadge['level']): KubeVirtStatus => ({ text, level, color: healthColors[level] })
 
@@ -35,17 +36,27 @@ const syncReason = (reason: unknown): string => {
   return token && !token.includes(' ') ? token : 'GuestSyncFailed'
 }
 
+function refused(data: any, text: string): KubeVirtStatus | undefined {
+  for (const type of ['Failure', 'ManualRecoveryRequired']) {
+    const c = condition(data, type)
+    if (c.status === 'True') return failing(text, c.reason || type, c.message || `KubeVirt reports ${type}`)
+  }
+  return undefined
+}
+
 function running(data: any, text: string): KubeVirtStatus {
+  const refusal = refused(data, text)
+  if (refusal) return refusal
   const sync = condition(data, 'Synchronized')
   if (sync.status === 'False') return failing(text, syncReason(sync.reason), sync.message)
   const ready = condition(data, 'Ready')
   if (ready.status === 'True') return state(text, 'healthy')
-  if (ready.status !== 'False') return state(text, 'unknown')
+  if (ready.status !== 'False') return { ...state(text, 'unknown'), message: "KubeVirt hasn't reported whether the guest is ready" }
   return text === 'Migrating' ? state(text, 'neutral') : failing(text, ready.reason || 'NotReady', ready.message)
 }
 
-// What kubelet records when the pause is the only readiness gate that fails. Mirrors pkg/conditions.
-const PAUSED_GATE_MESSAGE = 'the status of pod readiness gate "kubevirt.io/virtual-machine-unpaused" is not "True", but False'
+/** Kubelet's message when the pause is the only readiness gate that fails. Mirrors pkg/conditions. */
+export const PAUSED_GATE_MESSAGE = 'the status of pod readiness gate "kubevirt.io/virtual-machine-unpaused" is not "True", but False'
 
 function paused(data: any): KubeVirtStatus {
   const pause = condition(data, 'Paused')
@@ -60,11 +71,8 @@ function paused(data: any): KubeVirtStatus {
 }
 
 function blocked(data: any, text: string): KubeVirtStatus | undefined {
-  if (text === 'Stopped' || text === 'Stopping') return undefined
-  for (const type of ['Failure', 'ManualRecoveryRequired']) {
-    const c = condition(data, type)
-    if (c.status === 'True') return failing(text, c.reason || type, c.message)
-  }
+  const refusal = refused(data, text)
+  if (refusal || text === 'Stopped' || text === 'Stopping') return refusal
   const sync = condition(data, 'Synchronized')
   if (sync.status === 'False') return failing(text, syncReason(sync.reason), sync.message)
   const scheduled = condition(data, 'PodScheduled')
@@ -80,8 +88,13 @@ function failedMessage(data: any): string | undefined {
   return undefined
 }
 
-function startFailureMessage(data: any): string {
+function startFailures(data: any): number {
   const n = data.status?.startFailure?.consecutiveFailCount
+  return Number.isInteger(n) ? n : 0
+}
+
+function startFailureMessage(data: any): string {
+  const n = startFailures(data)
   const message = n > 1 ? `The guest failed to start ${n} times in a row; KubeVirt keeps retrying` : 'The guest failed to start; KubeVirt keeps retrying'
   const cause = failedMessage(data)
   return cause ? `${message}. Last error: ${cause}` : message
@@ -105,7 +118,7 @@ export function getVirtualMachineStatus(data: any): KubeVirtStatus {
     case 'DataVolumeError': return failing(text, text, 'A DataVolume this virtual machine uses reports an error')
   }
   if (text.startsWith('Err') || text.endsWith('BackOff')) return failing(text, text, failedMessage(data))
-  if (text === 'Starting' && data.status.startFailure?.consecutiveFailCount > 0) return failing(text, 'CrashLoopBackOff', startFailureMessage(data))
+  if (text === 'Starting' && startFailures(data) > 0) return failing(text, 'CrashLoopBackOff', startFailureMessage(data))
   return blocked(data, text) ?? state(text, 'neutral')
 }
 
@@ -117,7 +130,7 @@ export function getVirtualMachineInstanceStatus(data: any): KubeVirtStatus {
   switch (phase) {
     case 'Running': return condition(data, 'Paused').status === 'True' ? paused(data) : running(data, phase)
     case 'Succeeded': return state(phase, 'neutral')
-    case 'Failed': return failing(phase, 'GuestFailed', failedMessage(data) ?? 'The guest crashed, or stopped before it had started')
+    case 'Failed': return failing(phase, 'GuestFailed', failedMessage(data) ?? 'The instance failed; KubeVirt reported no details')
     case 'Unknown': return failing(phase, 'GuestStateUnknown', "KubeVirt can't get the state of this virtual machine instance")
   }
   return blocked(data, phase) ?? state(phase, 'neutral')
@@ -206,24 +219,26 @@ export interface KubeVirtDisk {
   bootOrder?: number
   /** What backs the disk, without any inline content. */
   source: string
-  ref?: KubeVirtRef
+  refs?: KubeVirtRef[]
   /** The name the guest sees, such as vda. */
   target?: string
 }
 
-const named = (source: string, kind: string, name: unknown, group?: string): Pick<KubeVirtDisk, 'source' | 'ref'> => {
+type Source = Pick<KubeVirtDisk, 'source' | 'refs'>
+
+const named = (source: string, kind: string, name: unknown, group?: string): Source => {
   const n = nonEmptyString(name)
-  return n ? { source, ref: { kind, name: n, group } } : { source }
+  return n ? { source, refs: [{ kind, name: n, group }] } : { source }
 }
 
-function cloudInitSource(type: string, source: any): Pick<KubeVirtDisk, 'source' | 'ref'> {
-  const secret = source.secretRef?.name ?? source.networkDataSecretRef?.name
+function cloudInitSource(type: string, source: any): Source {
+  const secrets = [...new Set([source.secretRef?.name, source.networkDataSecretRef?.name].filter(nonEmptyString))]
   const inline = ['userData', 'userDataBase64', 'networkData', 'networkDataBase64'].some(field => source[field])
-  if (secret) return named(inline ? `${type}, partly inline, from Secret` : `${type} from Secret`, 'Secret', secret)
+  if (secrets.length > 0) return { source: inline ? `${type}, partly set in the spec, and Secret` : `${type} from Secret`, refs: secrets.map(name => ({ kind: 'Secret', name })) }
   return { source: inline ? `${type}, set in the spec` : type }
 }
 
-function volumeSource(volume: any): Pick<KubeVirtDisk, 'source' | 'ref'> {
+function volumeSource(volume: any): Source {
   if (volume.persistentVolumeClaim) return named('PersistentVolumeClaim', 'PersistentVolumeClaim', volume.persistentVolumeClaim.claimName)
   if (volume.dataVolume) return named('DataVolume', 'DataVolume', volume.dataVolume.name, 'cdi.kubevirt.io')
   if (volume.ephemeral) return named('Temporary copy of PersistentVolumeClaim', 'PersistentVolumeClaim', volume.ephemeral.persistentVolumeClaim?.claimName)
@@ -297,7 +312,7 @@ export function getKubeVirtNetworks(data: any): KubeVirtNetwork[] {
   return [
     ...configured,
     ...reported.filter(i => !known.has(i.name)).map(i => ({
-      name: i.interfaceName || i.name || i.mac || 'Unnamed', network: 'Created inside the guest', mac: nonEmptyString(i.mac), ips: ips(i),
+      name: i.interfaceName || i.name || i.mac || 'Unnamed', network: i.name ? 'Not in the spec' : 'Reported by the guest agent', mac: nonEmptyString(i.mac), ips: ips(i),
     })),
   ]
 }
@@ -333,9 +348,9 @@ export function getKubeVirtColumnValue(data: any, column: string): string | unde
 
 /** Numeric sort keys; -1 sorts unreported values first. */
 export function getKubeVirtSortValue(data: any, column: string): string | number | undefined {
-  const value = getKubeVirtColumnValue(data, column)
-  if (value === undefined) return undefined
-  if (column === 'vmCPU') return getKubeVirtCPU(data)?.vcpus ?? -1
-  if (column === 'vmMemory') return getKubeVirtMemory(data) ?? -1
-  return value
+  if (isVirtualMachine(data) || isVirtualMachineInstance(data)) {
+    if (column === 'vmCPU') return getKubeVirtCPU(data)?.vcpus ?? -1
+    if (column === 'vmMemory') return getKubeVirtMemory(data) ?? -1
+  }
+  return getKubeVirtColumnValue(data, column)
 }
