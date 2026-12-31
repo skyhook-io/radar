@@ -132,6 +132,7 @@ func TestStaleThreshold_OutlastsRealGap(t *testing.T) {
 		"0 0 31 * *",
 		"0 0 31 1/1 *",
 		"0 0 31 JAN,APR,JUL,OCT *",
+		"0 0 31 JAN,APR,JUL,OCT */1",
 		"0 0 29 2 *",
 		"0 0 30 1/1 *",
 		"0 0 31 2 MON",
