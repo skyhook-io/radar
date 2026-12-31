@@ -64,6 +64,8 @@ describe('a label filter in a link', () => {
     const onNavigate = vi.fn()
     const click = (match: (el: HTMLButtonElement) => boolean) => act(() => [...host.querySelectorAll('button')].find(match)!.click())
     act(() => root.render(view(`?apiGroup=${group}&labels=${encodeURIComponent('velero.io/schedule-name=nightly')}`, vi.fn(), 'backups', onNavigate)))
+    // A host can keep its own address while it passes the list's route.
+    window.history.replaceState(null, '', '/host')
     onNavigate.mockClear()
     if (from === 'chip') {
       click((el) => el.textContent === 'velero.io/schedule-name=nightly')

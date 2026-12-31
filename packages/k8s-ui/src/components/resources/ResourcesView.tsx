@@ -7363,14 +7363,14 @@ export function ResourcesView({
   // Written to the URL at once: a selector left there comes back with the next URL sync.
   const applyLabelSelector = useCallback((selector: string) => {
     setLabelSelector(selector)
-    const params = new URLSearchParams(window.location.search)
+    const params = new URLSearchParams(locationSearch ?? window.location.search)
     if (selector) {
       params.set('labels', selector)
     } else {
       params.delete('labels')
     }
-    navigate({ pathname: window.location.pathname, search: params.toString() }, { replace: true })
-  }, [navigate])
+    navigate({ pathname: locationPathname ?? window.location.pathname, search: params.toString() }, { replace: true })
+  }, [navigate, locationPathname, locationSearch])
 
   // Toggle a label pair in the label selector (e.g., "app=nginx")
   const toggleLabelFilter = useCallback((pair: string) => {
