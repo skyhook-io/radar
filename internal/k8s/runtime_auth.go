@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -11,18 +12,22 @@ import (
 	"sync/atomic"
 	"time"
 
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/transport"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 type sharedKubernetesClients struct {
-	clientset *kubernetes.Clientset
-	discovery *discovery.DiscoveryClient
-	dynamic   dynamic.Interface
+	config      *rest.Config
+	dynamicAuth bool
+	clientset   *kubernetes.Clientset
+	discovery   *discovery.DiscoveryClient
+	dynamic     dynamic.Interface
 	// The informer cache and its list probes use their own clients: each
 	// client-go client carries its own rate limiter, and informer LIST/WATCH
 	// bursts must not queue request handlers behind them.
@@ -70,7 +75,14 @@ var (
 )
 
 func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, error) {
-	clientConfig := rest.CopyConfig(config)
+	generation := clusterBuildSequence.Add(1)
+	dynamicAuth := config.ExecProvider != nil || config.AuthProvider != nil
+	observedConfig, err := observeRuntimeAuthConfig(config, generation)
+	if err != nil {
+		return nil, fmt.Errorf("failed to configure Kubernetes auth observer: %w", err)
+	}
+
+	clientConfig := rest.CopyConfig(observedConfig)
 	if clientConfig.UserAgent == "" {
 		clientConfig.UserAgent = rest.DefaultKubernetesUserAgent()
 	}
@@ -87,24 +99,9 @@ func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, 
 		return nil, fmt.Errorf("failed to create Kubernetes HTTP client: %w", err)
 	}
 
-	generation := clusterBuildSequence.Add(1)
-	// Struct copy matters: rest.HTTPClientFor returns http.DefaultClient
-	// itself for default transports, and swapping Transport in place would
-	// mutate the process-wide client.
+	// Struct copy matters: preserve a separate client struct so discovery's
+	// 32s timeout never lands on the shared client used by watches and streams.
 	observedClient := *httpClient
-	transport := httpClient.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	observedClient.Transport = &runtimeAuthRoundTripper{
-		next:       transport,
-		generation: generation,
-	}
-	// The discovery client needs its own shallow copy: client-go applies its
-	// 32s discovery default only when it builds the http.Client itself, so a
-	// caller-supplied client must replicate it — and the Timeout must NOT land
-	// on the shared observedClient, where it would kill long-lived watch and
-	// exec streams.
 	observedDiscoveryClient := observedClient
 	if observedDiscoveryClient.Timeout == 0 {
 		observedDiscoveryClient.Timeout = discoveryRequestTimeout
@@ -133,6 +130,8 @@ func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, 
 	}
 
 	return &sharedKubernetesClients{
+		config:            observedConfig,
+		dynamicAuth:       dynamicAuth,
 		clientset:         clientset,
 		discovery:         discoveryClient,
 		dynamic:           dynamicClient,
@@ -140,6 +139,86 @@ func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, 
 		informerDynamic:   informerDynamic,
 		generation:        generation,
 	}, nil
+}
+
+// observeRuntimeAuthConfig returns a copy of config whose WrapTransport
+// installs a generation-aware runtimeAuthRoundTripper outside client-go's
+// exec / auth-provider credential round tripper. Every client derived from the
+// canonical connection config (shared clients, impersonated per-user clients,
+// and Helm's RESTClientGetter) inherits this observer, while user-token configs
+// built from rest.AnonymousClientConfig drop it.
+func observeRuntimeAuthConfig(config *rest.Config, generation uint64) (*rest.Config, error) {
+	observed := rest.CopyConfig(config)
+	if observed.ExecProvider == nil && observed.AuthProvider == nil {
+		observed.Wrap(func(rt http.RoundTripper) http.RoundTripper {
+			return &runtimeAuthRoundTripper{
+				next:       rt,
+				generation: generation,
+			}
+		})
+		return observed, nil
+	}
+
+	// client-go's Config.TransportConfig wraps ExecProvider and AuthProvider
+	// AFTER Config.WrapTransport, which would place a plain observed.Wrap(...)
+	// inside the exec round tripper — missing pre-flight plugin failures and
+	// firing confirmation probes before exec's maybeRefreshCreds rotates an
+	// expired cached token on a transient 401. Materialize the credential
+	// transport first and wrap runtimeAuthRoundTripper outside it.
+	baseCopy := rest.CopyConfig(observed)
+	baseCopy.Impersonate = rest.ImpersonationConfig{}
+	baseCopy.UserAgent = ""
+	baseTC, err := baseCopy.TransportConfig()
+	if err != nil {
+		return nil, err
+	}
+	baseHTTPTransport, err := transport.New(baseTC)
+	if err != nil {
+		return nil, err
+	}
+
+	configuredTransport := observed.Transport
+	observed.ExecProvider = nil
+	observed.AuthProvider = nil
+	observed.AuthConfigPersister = nil
+	observed.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
+		var authed http.RoundTripper
+		switch {
+		case isStandardHTTPTransport(rt), configuredTransport != nil && rt == configuredTransport:
+			authed = baseHTTPTransport
+		default:
+			if baseTC.TLS.GetCertHolder != nil && baseTC.TLS.GetCertHolder.GetCert != nil {
+				if tlsCfg, err := utilnet.TLSClientConfig(rt); err == nil && tlsCfg != nil && tlsCfg.GetClientCertificate == nil {
+					getCert := baseTC.TLS.GetCertHolder.GetCert
+					tlsCfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+						return getCert()
+					}
+				}
+			}
+			if baseTC.WrapTransport != nil {
+				authed = baseTC.WrapTransport(rt)
+			} else {
+				authed = rt
+			}
+		}
+		return &runtimeAuthRoundTripper{
+			next:       authed,
+			generation: generation,
+		}
+	}
+	return observed, nil
+}
+
+func isStandardHTTPTransport(rt http.RoundTripper) bool {
+	for {
+		wrapper, ok := rt.(utilnet.RoundTripperWrapper)
+		if !ok {
+			break
+		}
+		rt = wrapper.WrappedRoundTripper()
+	}
+	_, ok := rt.(*http.Transport)
+	return ok
 }
 
 type runtimeAuthRoundTripper struct {

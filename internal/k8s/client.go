@@ -398,7 +398,7 @@ func doInit(opts InitOptions) error {
 	if remoteCluster || UserTokenServerSet() {
 		pinnedServer = config.Host
 	}
-	newCandidateLocked(config, clients, namespaceScopeOverride)
+	newCandidateLocked(clients.config, clients, namespaceScopeOverride)
 
 	return nil
 }
@@ -2228,7 +2228,7 @@ func prepareContext(name string) (*preparedContext, error) {
 		inFileName:  inFileName,
 		rawConfig:   rawConfig,
 		kubeContext: kubeContext,
-		config:      config,
+		config:      clients.config,
 		clients:     clients,
 		usesExec:    usesExec,
 		fingerprint: contextSourceFingerprint(loadingRules.ExplicitPath, inFileName, rawConfig, kubeContext),

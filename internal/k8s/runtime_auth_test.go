@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/timeline"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -1888,4 +1890,165 @@ func TestRuntimeAuthRecoveryRetryLimitSkipsContextsWithoutExecPlugin(t *testing.
 	if GetConnectionStatus().AutoRetryStopped {
 		t.Fatal("a context without an exec plugin was told retries stopped")
 	}
+}
+
+func TestRuntimeAuthObserverCoversDerivedClientsAndSkipsUserToken(t *testing.T) {
+	t.Run("impersonated per-user client", func(t *testing.T) {
+		prepareRuntimeAuthTest(t)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(server.Close)
+
+		var probes atomic.Int32
+		setRuntimeAuthProbe(func(context.Context) error {
+			probes.Add(1)
+			return errors.New("dial tcp: connection refused")
+		})
+
+		clients, err := newSharedKubernetesClients(&rest.Config{Host: server.URL, BearerToken: "radar-sa"})
+		if err != nil {
+			t.Fatalf("newSharedKubernetesClients() error = %v", err)
+		}
+		clientMu.Lock()
+		installedConn.Store(installedConnectionLocked(clients.config, clients))
+		clientMu.Unlock()
+
+		userCfg := UserRESTConfig(clients.config, &pkgauth.User{Username: "alice", Groups: []string{"devs"}})
+		client, err := kubernetes.NewForConfig(userCfg)
+		if err != nil {
+			t.Fatalf("kubernetes.NewForConfig() error = %v", err)
+		}
+		if _, err := client.Discovery().ServerVersion(); err == nil {
+			t.Fatal("expected 401 error from impersonated client")
+		}
+		waitForRuntimeAuthCheck(t, clients.generation)
+		if probes.Load() != 1 {
+			t.Fatalf("confirmation probes = %d, want 1", probes.Load())
+		}
+	})
+
+	t.Run("config-derived client (Helm RESTClientGetter path)", func(t *testing.T) {
+		prepareRuntimeAuthTest(t)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(server.Close)
+
+		var probes atomic.Int32
+		setRuntimeAuthProbe(func(context.Context) error {
+			probes.Add(1)
+			return errors.New("dial tcp: connection refused")
+		})
+
+		clients, err := newSharedKubernetesClients(&rest.Config{Host: server.URL, BearerToken: "radar-sa"})
+		if err != nil {
+			t.Fatalf("newSharedKubernetesClients() error = %v", err)
+		}
+		clientMu.Lock()
+		installedConn.Store(installedConnectionLocked(clients.config, clients))
+		clientMu.Unlock()
+
+		derived, err := kubernetes.NewForConfig(rest.CopyConfig(clients.config))
+		if err != nil {
+			t.Fatalf("kubernetes.NewForConfig() error = %v", err)
+		}
+		if _, err := derived.Discovery().ServerVersion(); err == nil {
+			t.Fatal("expected 401 error from config-derived client")
+		}
+		waitForRuntimeAuthCheck(t, clients.generation)
+		if probes.Load() != 1 {
+			t.Fatalf("confirmation probes = %d, want 1", probes.Load())
+		}
+	})
+
+	t.Run("user-token client does not trigger cluster observer", func(t *testing.T) {
+		prepareRuntimeAuthTest(t)
+		pkgauth.SetCredentialMode(pkgauth.CredentialsUserToken)
+		t.Cleanup(func() { pkgauth.SetCredentialMode(pkgauth.CredentialsImpersonate) })
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(server.Close)
+
+		var probes atomic.Int32
+		setRuntimeAuthProbe(func(context.Context) error {
+			probes.Add(1)
+			return errors.New("unauthorized")
+		})
+
+		clients, err := newSharedKubernetesClients(&rest.Config{Host: server.URL, BearerToken: "radar-sa"})
+		if err != nil {
+			t.Fatalf("newSharedKubernetesClients() error = %v", err)
+		}
+		clientMu.Lock()
+		installedConn.Store(installedConnectionLocked(clients.config, clients))
+		clientMu.Unlock()
+
+		userCfg := UserRESTConfig(clients.config, &pkgauth.User{Username: "oidc:alice", Token: "alice-bad-token"})
+		client, err := kubernetes.NewForConfig(userCfg)
+		if err != nil {
+			t.Fatalf("kubernetes.NewForConfig() error = %v", err)
+		}
+		if _, err := client.Discovery().ServerVersion(); err == nil {
+			t.Fatal("expected 401 error from user-token client")
+		}
+		time.Sleep(50 * time.Millisecond)
+		if probes.Load() != 0 {
+			t.Fatalf("confirmation probes = %d, want 0 (user-token 401 must not trigger cluster auth-loss)", probes.Load())
+		}
+	})
+
+	t.Run("exec-provider config stays non-static and observes pre-flight failures", func(t *testing.T) {
+		prepareRuntimeAuthTest(t)
+		statePath := t.TempDir() + "/state"
+		if err := os.WriteFile(statePath, []byte("fail"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var probes atomic.Int32
+		setRuntimeAuthProbe(func(context.Context) error {
+			probes.Add(1)
+			return errors.New("dial tcp: connection refused")
+		})
+
+		config := &rest.Config{
+			Host: "https://cluster.test",
+			ExecProvider: &clientcmdapi.ExecConfig{
+				Command:         os.Args[0],
+				Args:            []string{"-test.run=^TestRuntimeAuthExecCredentialHelper$"},
+				APIVersion:      "client.authentication.k8s.io/v1",
+				InteractiveMode: clientcmdapi.NeverExecInteractiveMode,
+				Env: []clientcmdapi.ExecEnvVar{
+					{Name: "RADAR_RUNTIME_AUTH_HELPER", Value: "1"},
+					{Name: "RADAR_RUNTIME_AUTH_STATE", Value: statePath},
+				},
+			},
+		}
+		clients, err := newSharedKubernetesClients(config)
+		if err != nil {
+			t.Fatalf("newSharedKubernetesClients() error = %v", err)
+		}
+		clientMu.Lock()
+		installedConn.Store(installedConnectionLocked(clients.config, clients))
+		clientMu.Unlock()
+
+		if runtimeAuthCredentialsAreStatic() {
+			t.Fatal("exec-provider config must not be classified as static credentials")
+		}
+
+		userCfg := UserRESTConfig(clients.config, &pkgauth.User{Username: "alice", Groups: []string{"devs"}})
+		client, err := kubernetes.NewForConfig(userCfg)
+		if err != nil {
+			t.Fatalf("kubernetes.NewForConfig() error = %v", err)
+		}
+		if _, err := client.Discovery().ServerVersion(); err == nil {
+			t.Fatal("expected exec credential error from impersonated client")
+		}
+		waitForRuntimeAuthCheck(t, clients.generation)
+		if probes.Load() != 1 {
+			t.Fatalf("confirmation probes = %d, want 1", probes.Load())
+		}
+	})
 }
