@@ -121,30 +121,34 @@ describe('kagent in the sidebar', () => {
     expect(agents?.destinations.filter(d => d.active)).toEqual([])
   })
 
-  it('shows legacy resources without querying or counting the modern workspace', () => {
+  it('only offers an upgrade notice without querying or counting the modern workspace', () => {
     const { agents, html } = render(LEGACY_KINDS)
-    expect(agents?.destinations.map(d => d.label)).toEqual(['Overview', 'Agents', 'MCP servers', 'Models'])
-    expect(agents?.destinations.slice(1).every(d => d.kind?.group === 'kagent.dev')).toBe(true)
+    expect(agents?.destinations.map(d => d.label)).toEqual(['Upgrade required'])
+    expect(agents?.destinations[0].kind).toBeUndefined()
+    expect(agents?.countEnabled).toBe(false)
     expect(agents?.count).toBeUndefined()
     expect(state.workspaceEnabled).toBe(false)
     expect(html).toContain('Agents</span><span')
     expect(html).toContain('kagent')
-    expect(html).not.toContain('Other kinds (3)')
+    expect(html).toContain('Other kinds (3)')
   })
 
   it.each(['unknown', 'unsupported'])('keeps legacy navigation when workspace support is %s', (support) => {
     state.support = support
     state.checking = true
     const { agents } = render(LEGACY_KINDS)
-    expect(agents?.destinations.map(d => d.label)).toEqual(['Overview', 'Agents', 'MCP servers', 'Models'])
+    expect(agents?.destinations.map(d => d.label)).toEqual(['Upgrade required'])
     expect(state.workspaceEnabled).toBe(false)
   })
 
-  it('only links to legacy kinds the cluster serves and highlights the exact group', () => {
-    const onlyAgents = render([LEGACY_KINDS[0]], '/resources/agents?apiGroup=kagent.dev').agents
-    expect(onlyAgents?.destinations.map(d => d.label)).toEqual(['Overview', 'Agents'])
-    expect(onlyAgents?.destinations.filter(d => d.active).map(d => d.label)).toEqual(['Agents'])
-    expect(render(LEGACY_KINDS, '/resources/agents?apiGroup=api.kagent.dev').agents?.destinations.some(d => d.active)).toBe(false)
+  it.each(['/kagent', '/kagent/models', '/kagent/agents/default/helper'])('highlights the notice for legacy clusters at %s', (path) => {
+    const { agents } = render([LEGACY_KINDS[0]], path)
+    expect(agents?.destinations.filter(d => d.active).map(d => d.label)).toEqual(['Upgrade required'])
+  })
+
+  it('does not claim generic legacy resource lists as workspace destinations', () => {
+    const { agents } = render(LEGACY_KINDS, '/resources/agents?apiGroup=kagent.dev')
+    expect(agents?.destinations.some(d => d.active || d.kind)).toBe(false)
   })
 
   it('prefers the modern workspace when both Agent APIs are served', () => {
@@ -152,6 +156,16 @@ describe('kagent in the sidebar', () => {
     expect(agents?.destinations[1].kind?.group).toBe('api.kagent.dev')
     expect(agents?.count).toBe(2)
     expect(state.workspaceEnabled).toBe(true)
+  })
+
+  it.each([0, 7])('preserves Agent Sandbox\'s exact total of %s beside legacy navigation', (count) => {
+    state.sandbox = liveWorkspace()
+    state.sandbox.sidebar.total = { count, lowerBound: false }
+    const { agents } = render([...SANDBOX_KINDS, ...LEGACY_KINDS])
+    expect(agents).toMatchObject({ count, countLowerBound: false })
+    expect(agents?.countTitle).toContain(`Sandbox: ${count}`)
+    expect(agents?.countTitle).not.toContain('kagent: unknown')
+    expect(agents?.destinations.some(d => d.section === 'kagent')).toBe(true)
   })
 
   it('is absent when neither Agent API is served', () => {

@@ -15,7 +15,7 @@ import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { KagentAgentsTable, KagentMCPServers, KagentModels } from './KagentLists'
 import { KagentOverview } from './KagentOverview'
 import { CoverageNotice, KagentGate, useKagentRuntime } from './shared'
-import { KAGENT_KINDS, LEGACY_KAGENT_AGENTS_PATH, LEGACY_KAGENT_GROUP, kagentPath, parseKagentRoute } from './routes'
+import { KAGENT_KINDS, LEGACY_KAGENT_GROUP, kagentPath, parseKagentRoute } from './routes'
 import { KagentDetailPage } from './KagentDetailPage'
 import { kagentAgentsServed } from './useKagentSidebarWorkspace'
 
@@ -60,13 +60,8 @@ export function KagentView({ namespaces, onOpenResource }: WorkspaceScreenProps)
       {legacyOnly ? (
         <ScreenEmptyState
           icon={Bot}
-          title="kagent workspace requires kagent 1.x"
-          detail="Radar detected the older kagent.dev API. The workspace supports api.kagent.dev, used by kagent 1.x. You can browse the installed resources from the sidebar."
-          action={
-            <button type="button" onClick={() => navigate(LEGACY_KAGENT_AGENTS_PATH)} className="btn-secondary mt-3 px-3 py-1.5 text-sm">
-              Open Agents
-            </button>
-          }
+          title="Upgrade kagent to 1.x"
+          detail="This cluster serves the older kagent.dev API, which Radar's kagent workspace does not support."
         />
       ) : route.detail ? (
         <KagentDetailPage target={route.detail} onOpenResource={onOpenResource} />

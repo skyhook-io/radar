@@ -34,20 +34,15 @@ export function useKagentSidebarWorkspace({
         [AGENTS_SIDEBAR_CATEGORY]: {
           tools: 'kagent',
           icon: Bot,
+          countEnabled: false,
           destinations: [
-            { id: 'kagent-overview', label: 'Overview', section: KAGENT_SIDEBAR_SECTION, active: location.pathname === '/kagent', onSelect: () => navigate('/kagent') },
-            ...Object.entries(KAGENT_KINDS).flatMap(([name, { kind, label }]) => {
-              if (!apiResources?.some((r) => r.group === LEGACY_KAGENT_GROUP && r.name === name)) return []
-              const path = `/resources/${name}`
-              return [{
-                id: `kagent-legacy-${name}`,
-                label,
-                section: KAGENT_SIDEBAR_SECTION,
-                kind: { name, kind, group: LEGACY_KAGENT_GROUP },
-                active: location.pathname === path && new URLSearchParams(location.search).get('apiGroup') === LEGACY_KAGENT_GROUP,
-                onSelect: () => navigate(`${path}?apiGroup=${LEGACY_KAGENT_GROUP}`),
-              }]
-            }),
+            {
+              id: 'kagent-upgrade',
+              label: 'Upgrade required',
+              section: KAGENT_SIDEBAR_SECTION,
+              active: location.pathname === '/kagent' || location.pathname.startsWith('/kagent/'),
+              onSelect: () => navigate('/kagent'),
+            },
           ],
         },
       }
@@ -87,5 +82,5 @@ export function useKagentSidebarWorkspace({
           : [destination('agents', 'Agents', KAGENT_GENERIC_AGENTS_PATH, KAGENT_AGENT_KIND)],
       },
     }
-  }, [served, legacyServed, apiResources, ready, feature.support, checking, workspace.data, location.pathname, location.search, navigate])
+  }, [served, legacyServed, ready, feature.support, checking, workspace.data, location.pathname, navigate])
 }

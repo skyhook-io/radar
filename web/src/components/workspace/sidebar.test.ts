@@ -45,4 +45,25 @@ describe('mergeSidebarWorkspaces', () => {
     })
     expect(merge({}, {}).count).toBeUndefined()
   })
+
+  it.each([0, 7])('preserves an exact count of %s beside navigation-only sections', (count) => {
+    const merged = mergeSidebarWorkspaces([
+      { Agents: part('Agent Sandbox', 'Sandbox', { count }) },
+      { Agents: part('kagent', 'kagent', { countEnabled: false }) },
+    ])!.Agents
+    expect(merged).toMatchObject({ count, countLowerBound: false })
+    expect(merged.countTitle).toContain(`Sandbox: ${count}`)
+    expect(merged.countTitle).not.toContain('kagent')
+    expect(merged.tools).toBe('Agent Sandbox · kagent')
+    expect(merged.destinations.map(d => d.section)).toEqual(['Sandbox', 'kagent'])
+  })
+
+  it('does not give navigation-only sections a combined count', () => {
+    const merged = mergeSidebarWorkspaces([
+      { Agents: part('A', 'a', { countEnabled: false }) },
+      { Agents: part('B', 'b', { countEnabled: false }) },
+    ])!.Agents
+    expect(merged.count).toBeUndefined()
+    expect(merged.countTitle).toBeUndefined()
+  })
 })

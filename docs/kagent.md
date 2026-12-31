@@ -5,12 +5,13 @@ Substrate's runtime. The workspace connects configuration findings, their Agent 
 revision new sessions run, with Substrate runtime evidence shown separately.
 
 Clusters serving the older `kagent.dev` Agent API also get a kagent entry in
-the Resources sidebar. Its Overview explains that the workspace requires
-kagent 1.x, and its Agents, MCP servers and Models links open the generic
-resource views for the legacy kinds the cluster serves. Those views use the
-existing read permissions; this does not add legacy workspace health or
-Substrate session support. When both Agent APIs are served, the workspace
-uses `api.kagent.dev`; legacy kinds remain under Other kinds.
+the Resources sidebar. Its only destination, **Upgrade required**, explains
+that the workspace requires kagent 1.x. It does not offer legacy Agents,
+MCP servers or Models destinations. Ordinary generic CRD browsing remains
+available through Other kinds, with the existing read permissions.
+The upgrade notice does not contribute an attention count or make other
+Agent integrations' counts incomplete. When both Agent APIs are served,
+the workspace uses `api.kagent.dev`.
 
 ## Screens and navigation
 
