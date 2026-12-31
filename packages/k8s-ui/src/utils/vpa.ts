@@ -46,7 +46,13 @@ function pick(requests: any): { cpu?: string; memory?: string } {
 export function vpaRecommendedTargets(vpa: any): ContainerRequests {
   const recs = vpa?.status?.recommendation?.containerRecommendations
   if (!Array.isArray(recs)) return {}
-  return Object.fromEntries(recs.filter((r: any) => r?.containerName && r.target).map((r: any) => [r.containerName, pick(r.target)]))
+  const out: ContainerRequests = {}
+  for (const r of recs) {
+    if (!r?.containerName || !r.target) continue
+    const picked = pick(r.target)
+    if (picked.cpu || picked.memory) out[r.containerName] = picked
+  }
+  return out
 }
 
 /** A VPA target in the units rightsizing rows use (the server's FormatObservedValue). */

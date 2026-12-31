@@ -3,6 +3,7 @@ import { initNavigationMap } from "@skyhook-io/k8s-ui/utils/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { APIResource } from "../types";
 import { fetchJSON, isStillLoadingError } from "./client";
+import { getApiBase } from "./config";
 
 const definitionPollDeadlines = new WeakMap<object, number>();
 
@@ -32,27 +33,29 @@ export const GITOPS_KINDS: APIResource[] = [
 ]
 
 
-// Pending answers in the catalog's current fetch; there is one catalog query.
-let pendingRetries = 0;
+// Pending answers in the catalog's current fetch, keyed by API base.
+const pendingRetries = new Map<string, number>();
 
 // Fetch all API resources from the cluster
 export function useAPIResources() {
   // Keep retrying while Radar says discovery is still running; every other
   // error follows the host's QueryClient retry policy.
   const queryClient = useQueryClient();
+  const apiBase = getApiBase();
+  const queryKey = apiBase === "/api" ? ["api-resources"] : ["api-resources", apiBase];
   const hostRetry = queryClient.getQueryDefaults(["api-resources"]).retry ?? queryClient.getDefaultOptions().queries?.retry;
   const result = useQuery<APIResource[]>({
-    queryKey: ["api-resources"],
-    queryFn: ({ signal }) => fetchJSON("/api-resources", signal),
+    queryKey,
+    queryFn: ({ signal }) => fetchJSON("/api-resources", signal, apiBase),
     retry: (count, error) => {
       // TanStack counts every failure in a fetch; pending answers aren't
       // failures, so they must not use up the host's budget for real ones.
-      if (count === 0) pendingRetries = 0;
+      if (count === 0) pendingRetries.set(apiBase, 0);
       if (isStillLoadingError(error)) {
-        pendingRetries++;
+        pendingRetries.set(apiBase, (pendingRetries.get(apiBase) ?? 0) + 1);
         return true;
       }
-      const failures = count - pendingRetries;
+      const failures = count - (pendingRetries.get(apiBase) ?? 0);
       if (typeof hostRetry === "function") return hostRetry(failures, error);
       if (typeof hostRetry === "number") return failures < hostRetry;
       return hostRetry ?? failures < 3;

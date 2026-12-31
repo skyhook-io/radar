@@ -89,13 +89,16 @@
           "+1s Service/checkout",
           "+2s Deployment/frontend",
           "+2s Service/frontend",
-          "+3s ConfigMap/checkout-config (used by Deployment/checkout)",
+          "+3s ConfigMap/checkout-config (used by Deployment/api, Deployment/cart, Deployment/checkout, Deployment/search, Deployment/web)",
           "+3s Deployment/payment",
           "+3s Service/payment",
           "+4s Deployment/shipping",
           "+4s Service/shipping",
           "+5s Deployment/catalog",
           "+5s Service/catalog"
+        ],
+        "consumersTruncatedFor": [
+          "ConfigMap/checkout-config"
         ]
       }
     ]
@@ -198,8 +201,13 @@
         "change_category": "lifecycle",
         "rank_reason": "resource create/delete for config or desired state",
         "consumed_by": [
-          "Deployment/checkout"
-        ]
+          "Deployment/api",
+          "Deployment/cart",
+          "Deployment/checkout",
+          "Deployment/search",
+          "Deployment/web"
+        ],
+        "consumed_by_truncated": true
       },
       {
         "kind": "Deployment",

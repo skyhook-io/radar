@@ -313,6 +313,8 @@ func (r *ownerReader) manager(ref resourceid.Ref, labels map[string]string) *Own
 		if root := r.object(ref); root != nil {
 			m.Sources, m.Chart = r.fluxSources(root)
 		}
+	case lead.GroupKind() == ownership.FluxResourceSet:
+		m.Tool = "fluxcd"
 	default:
 		return nil
 	}
@@ -580,10 +582,8 @@ func ownerKindCell(m *OwnerManager) string {
 		return "helm_release"
 	case m.Tool == "argocd":
 		return "argocd_application"
-	case m.Kind == "Kustomization":
-		return "flux_kustomization"
 	default:
-		return "flux_helmrelease"
+		return "flux_" + strings.ToLower(m.Kind)
 	}
 }
 

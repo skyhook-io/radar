@@ -94,8 +94,14 @@ describe('GPUDevices list controls', () => {
     act(() => { modalBtn.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true })) })
     expect(document.activeElement).toBe(modalBtn)
 
+    // Nor from the page behind it, wherever the focus is.
+    const slash = () => act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true })) })
     modalBtn.blur()
-    act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true })) })
+    slash()
+    expect(document.activeElement).not.toBe(input())
+
+    render()
+    slash()
     expect(document.activeElement).toBe(input())
     expect(container.querySelector('svg')?.getAttribute('class')).toContain('pointer-events-none')
   })

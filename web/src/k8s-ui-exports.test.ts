@@ -51,13 +51,13 @@ function sourceFiles(dir: string): string[] {
   })
 }
 
-test('radar-app requires a k8s-ui peer that types workflowStop and workloadRestartPreconditions', () => {
+test('radar-app requires a k8s-ui peer that types RightsizingEvidence vpa', () => {
   const manifest = JSON.parse(readFileSync(resolve(here, '../package.json'), 'utf8'))
   const lock = JSON.parse(readFileSync(resolve(here, '../../package-lock.json'), 'utf8'))
   const range = manifest.peerDependencies['@skyhook-io/k8s-ui']
   expect(lock.packages.web.peerDependencies['@skyhook-io/k8s-ui']).toBe(range)
   expect(range).toMatch(/^>=/)
-  expect(compareVersions(range.slice(2), '1.21.7')).toBeGreaterThanOrEqual(0)
+  expect(compareVersions(range.slice(2), '1.25.3')).toBeGreaterThanOrEqual(0)
 })
 
 describe('@skyhook-io/k8s-ui deep imports', () => {

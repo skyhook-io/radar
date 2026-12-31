@@ -461,7 +461,7 @@ tests:
           path: rules
           content:
             apiGroups: ["metallb.io"]
-            resources: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates"]
+            resources: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates", "servicel2statuses", "servicebgpstatuses"]
             verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]
       - documentIndex: 5
         contains:

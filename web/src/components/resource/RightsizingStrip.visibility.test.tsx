@@ -8,7 +8,8 @@ let isLoading = false
 let error: Error | null = null
 let data: PrometheusRightsizing | undefined
 
-vi.mock('../../api/podVPA', () => ({ useVPARecommendation: () => undefined }))
+const vpaSpy = vi.fn<(...args: unknown[]) => undefined>(() => undefined)
+vi.mock('../../api/podVPA', () => ({ useVPARecommendation: (...args: unknown[]) => vpaSpy(...args) }))
 vi.mock('../../api/client', () => ({
   useAutoPromConnect: () => {},
   usePrometheusStatus: () => ({ data: { connected }, isLoading: false }),
@@ -64,6 +65,7 @@ beforeEach(() => {
   isLoading = false
   error = null
   data = undefined
+  vpaSpy.mockClear()
 })
 
 describe('RightsizingStrip visibility', () => {
@@ -163,5 +165,32 @@ describe('RightsizingStrip visibility', () => {
     expect(resizeHtml).toContain('In-place resize infeasible')
     expect(resizeHtml).toContain('infeasible or failed in-place resource resize')
     expect(resizeHtml).toContain('No usage samples were returned for this workload.')
+  })
+
+  it('ignores foreign-group workloads sharing a built-in kind name', () => {
+    data = baseData({ sampleAvailable: true, reason: undefined })
+    const foreignStrip = renderToStaticMarkup(
+      <MemoryRouter>
+        <RightsizingStrip kind="Deployment" group="example.io" namespace="payments" name="api" />
+      </MemoryRouter>,
+    )
+    const foreignPanel = renderToStaticMarkup(
+      <MemoryRouter>
+        <RightsizingPanel kind="Deployment" group="example.io" namespace="payments" name="api" />
+      </MemoryRouter>,
+    )
+    expect(foreignStrip).toBe('')
+    expect(foreignPanel).toBe('')
+    expect(vpaSpy).toHaveBeenNthCalledWith(1, undefined, undefined)
+    expect(vpaSpy).toHaveBeenNthCalledWith(2, undefined, undefined)
+
+    vpaSpy.mockClear()
+    const builtinStrip = renderToStaticMarkup(
+      <MemoryRouter>
+        <RightsizingStrip kind="Deployment" group="apps" namespace="payments" name="api" />
+      </MemoryRouter>,
+    )
+    expect(builtinStrip).not.toBe('')
+    expect(vpaSpy).toHaveBeenCalledWith({ kind: 'Deployment', group: 'apps', namespace: 'payments', name: 'api' }, undefined)
   })
 })

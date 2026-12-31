@@ -67,7 +67,7 @@ func pollPost(t *testing.T, s *Server, handler func(http.ResponseWriter, *http.R
 	return rec
 }
 
-const validSubmission = `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":3,"complete":true,"answers":{"clusters":{"choices":["one"]},"better":{"text":"faster topology"}}}`
+const validSubmission = `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":3,"complete":true,"reached":"call","answers":{"clusters":{"choices":["one"]},"better":{"text":"faster topology"}}}`
 
 func TestPollSubmitForwardsNormalizedAnonymousAnswers(t *testing.T) {
 	var got pollUpstreamRequest
@@ -84,6 +84,9 @@ func TestPollSubmitForwardsNormalizedAnonymousAnswers(t *testing.T) {
 	}
 	if got.Round != poll.Current.ID || got.SubmissionID != "0123456789abcdef-0001" {
 		t.Fatalf("upstream got %+v", got)
+	}
+	if got.Reached != "call" {
+		t.Fatalf("reached = %q, want call", got.Reached)
 	}
 	if got.Facts.Age != "1_6_months" || got.Facts.Mode != "local" || got.Facts.OS == "" {
 		t.Fatalf("facts = %+v", got.Facts)
@@ -118,16 +121,17 @@ func TestPollSubmitRefusals(t *testing.T) {
 		{"cross-site fetch", validSubmission, func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") }, http.StatusForbidden},
 		{"hostile origin", validSubmission, func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }, http.StatusForbidden},
 		{"text/plain body", validSubmission, func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }, http.StatusUnsupportedMediaType},
-		{"over the size cap", `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":1,"answers":{"better":{"text":"` + strings.Repeat("a", 65<<10) + `"}}}`, nil, http.StatusRequestEntityTooLarge},
-		{"bad submission id", `{"round":"2026-12","submissionId":"x","seq":1,"answers":{}}`, nil, http.StatusBadRequest},
-		{"no step number", `{"round":"2026-12","submissionId":"0123456789abcdef-0001","answers":{}}`, nil, http.StatusBadRequest},
-		{"unknown question", `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":1,"answers":{"q99":{"choices":["a"]}}}`, nil, http.StatusBadRequest},
-		{"call without email", `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":1,"complete":true,"answers":{},"wantsCall":true}`, nil, http.StatusBadRequest},
-		{"malformed email", `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":1,"complete":true,"answers":{},"email":"Sam <sam@example.com>"}`, nil, http.StatusBadRequest},
-		{"email before finishing", `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":1,"answers":{},"email":"sam@example.com"}`, nil, http.StatusBadRequest},
-		{"email without a call", `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":1,"complete":true,"answers":{},"email":"sam@example.com"}`, nil, http.StatusBadRequest},
+		{"over the size cap", `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":1,"answers":{"better":{"text":"` + strings.Repeat("a", 65<<10) + `"}}}`, nil, http.StatusRequestEntityTooLarge},
+		{"bad submission id", `{"round":"2027-01","submissionId":"x","seq":1,"answers":{}}`, nil, http.StatusBadRequest},
+		{"no step number", `{"round":"2027-01","submissionId":"0123456789abcdef-0001","answers":{}}`, nil, http.StatusBadRequest},
+		{"unknown question", `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":1,"answers":{"q99":{"choices":["a"]}}}`, nil, http.StatusBadRequest},
+		{"call without email", `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":1,"complete":true,"answers":{},"wantsCall":true}`, nil, http.StatusBadRequest},
+		{"malformed email", `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":1,"complete":true,"answers":{},"email":"Sam <sam@example.com>"}`, nil, http.StatusBadRequest},
+		{"email before finishing", `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":1,"answers":{},"email":"sam@example.com"}`, nil, http.StatusBadRequest},
+		{"email without a call", `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":1,"complete":true,"answers":{},"email":"sam@example.com"}`, nil, http.StatusBadRequest},
 		{"another round", `{"round":"2026-01","submissionId":"0123456789abcdef-0001","seq":1,"answers":{}}`, nil, http.StatusGone},
-		{"unknown field", `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":1,"answers":{},"installId":"x"}`, nil, http.StatusBadRequest},
+		{"unknown screen", `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":1,"answers":{},"reached":"prod-db"}`, nil, http.StatusBadRequest},
+		{"unknown field", `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":1,"answers":{},"installId":"x"}`, nil, http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -173,7 +177,7 @@ func TestPollSubmitContactOnlySkipsAnswers(t *testing.T) {
 		json.Unmarshal(body, &got)
 		w.Write([]byte(`{"answers":"skipped","contact":"ok"}`))
 	})
-	body := `{"round":"2026-12","submissionId":"0123456789abcdef-0001","answers":{"q99":{"choices":["ignored"]}},"email":"sam@example.com","wantsCall":true,"contactOnly":true}`
+	body := `{"round":"2027-01","submissionId":"0123456789abcdef-0001","answers":{"q99":{"choices":["ignored"]}},"email":"sam@example.com","wantsCall":true,"contactOnly":true}`
 	rec := pollPost(t, s, s.handlePollSubmit, body, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
@@ -254,7 +258,7 @@ func TestPollSharedRadarWithoutSignInSendsNoEmail(t *testing.T) {
 	if !resp.Eligible || resp.ContactAllowed {
 		t.Fatalf("status = %+v, want eligible without contact", resp)
 	}
-	withEmail := `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":3,"complete":true,"answers":{},"email":"sam@example.com","wantsCall":true}`
+	withEmail := `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":3,"complete":true,"answers":{},"email":"sam@example.com","wantsCall":true}`
 	if rec := pollPost(t, s, s.handlePollSubmit, withEmail, nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("email from a shared Radar without sign-in = %d, want 403", rec.Code)
 	}
@@ -333,7 +337,7 @@ func TestPollSubmitAcceptsLongAnswersInAnyScript(t *testing.T) {
 		w.Write([]byte(`{"answers":"ok","contact":"none"}`))
 	})
 	long := strings.Repeat("集", poll.MaxTextRunes)
-	body := `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":9,"complete":true,"answers":{` +
+	body := `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":9,"complete":true,"answers":{` +
 		`"q1":{"choices":["other"],"text":"` + long + `"},` +
 		`"better":{"text":"` + long + `"},` +
 		`"cloud":{"choices":["looked"]},` +
@@ -357,8 +361,8 @@ func TestPollProgressIsForwardedButNotRecordedAsAnswered(t *testing.T) {
 		mu.Unlock()
 		w.Write([]byte(`{"answers":"ok","contact":"none"}`))
 	})
-	first := `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":1,"answers":{"clusters":{"choices":["one"]}}}`
-	changed := `{"round":"2026-12","submissionId":"0123456789abcdef-0001","seq":2,"answers":{"clusters":{"choices":["four_ten"]}}}`
+	first := `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":1,"answers":{"clusters":{"choices":["one"]}}}`
+	changed := `{"round":"2027-01","submissionId":"0123456789abcdef-0001","seq":2,"answers":{"clusters":{"choices":["four_ten"]}}}`
 	for _, body := range []string{first, changed} {
 		if rec := pollPost(t, s, s.handlePollSubmit, body, nil); rec.Code != http.StatusOK {
 			t.Fatalf("status %d: %s", rec.Code, rec.Body)

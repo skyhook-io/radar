@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { ExternalLink, Gauge, HelpCircle } from 'lucide-react'
 import { RightsizingScanLink } from '../rightsizing/RightsizingScanLink'
 import {
@@ -8,6 +8,7 @@ import {
 } from '@skyhook-io/k8s-ui/components/rightsizing/RightsizingEvidence'
 import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
 import { isClusterScopeWithheld } from '@skyhook-io/k8s-ui/types/cluster-scope'
+import type { Relationships } from '@skyhook-io/k8s-ui'
 import {
   usePrometheusRightsizing,
   usePrometheusStatus,
@@ -15,7 +16,7 @@ import {
   type PrometheusRightsizing,
 } from '../../api/client'
 import { useVPARecommendation, type VPARecommendation } from '../../api/podVPA'
-import { resourcePath } from '../../utils/navigation'
+import { refToSelectedResource, resourcePath, withCrossViewParams, type NavigateToResource } from '../../utils/navigation'
 import { Tooltip } from '../ui/Tooltip'
 import { metricsSourceLine } from '../settings/openobserveStatus'
 
@@ -28,17 +29,23 @@ export const RIGHTSIZING_METHODOLOGY =
 
 interface RightsizingProps {
   kind: string
+  group?: string
   namespace: string
   name: string
+  relationships?: Relationships | null
+  onNavigateToResource?: NavigateToResource
 }
 
-function useRightsizingEvidence({ kind, namespace, name }: RightsizingProps) {
+function useRightsizingEvidence({ kind, group, namespace, name, relationships }: RightsizingProps) {
   useAutoPromConnect()
   const { data: status, isLoading: statusLoading } = usePrometheusStatus()
   const connected = status?.connected === true
-  const supported = RIGHTSIZING_KINDS.has(kind)
+  const supported = RIGHTSIZING_KINDS.has(kind) && (!group || group === 'apps')
   const query = usePrometheusRightsizing(kind, namespace, name, connected && supported)
-  const vpa = useVPARecommendation(connected && supported ? { kind, group: 'apps', namespace, name } : undefined)
+  const vpa = useVPARecommendation(
+    connected && supported ? { kind, group: 'apps', namespace, name } : undefined,
+    relationships,
+  )
   const sourceName = metricsSourceLine(status?.source) ? 'OpenObserve' : 'Prometheus'
   return { connected, supported, statusLoading, sourceName, vpa, ...query }
 }
@@ -85,7 +92,7 @@ export function RightsizingPanel(props: RightsizingProps) {
         </div>
       </header>
       <div className="p-4">
-        <RightsizingBody state={state} compact={false} />
+        <RightsizingBody state={state} compact={false} onNavigateToResource={props.onNavigateToResource} />
       </div>
     </section>
   )
@@ -132,7 +139,7 @@ export function RightsizingStrip(props: RightsizingProps) {
         </div>
         {!state.error && state.data && <RightsizingContext data={state.data} compact />}
       </header>
-      <RightsizingBody state={state} compact />
+      <RightsizingBody state={state} compact onNavigateToResource={props.onNavigateToResource} />
     </section>
   )
 }
@@ -145,9 +152,11 @@ type RightsizingBodyState = Pick<
 export function RightsizingBody({
   state,
   compact,
+  onNavigateToResource,
 }: {
   state: RightsizingBodyState
   compact: boolean
+  onNavigateToResource?: NavigateToResource
 }) {
   if (state.statusLoading) {
     return <EmptyState text="Checking Prometheus connection…" loading />
@@ -166,12 +175,36 @@ export function RightsizingBody({
   if (isClusterScopeWithheld(state.data.clusterScope)) {
     return <ClusterScopeNote scope={state.data.clusterScope} title="Recommendations withheld" />
   }
-  return <RightsizingEvidence data={state.data} compact={compact} vpa={state.vpa && withVPALink(state.vpa)} />
+  return <RightsizingEvidence data={state.data} compact={compact} vpa={state.vpa && withVPALink(state.vpa, onNavigateToResource)} />
 }
 
-export function withVPALink(recommendation: VPARecommendation): RightsizingVPA {
-  const { vpa } = recommendation
-  return { ...recommendation, label: <Link to={resourcePath(vpa)} className="text-accent-text hover:underline">{vpa.name}</Link> }
+export function withVPALink(recommendation: VPARecommendation, onNavigateToResource?: NavigateToResource): RightsizingVPA {
+  return { ...recommendation, label: <VPALink vpa={recommendation.vpa} onNavigateToResource={onNavigateToResource} /> }
+}
+
+function VPALink({
+  vpa,
+  onNavigateToResource,
+}: {
+  vpa: VPARecommendation['vpa']
+  onNavigateToResource?: NavigateToResource
+}) {
+  const { search } = useLocation()
+  return (
+    <Link
+      to={withCrossViewParams(resourcePath(vpa), search)}
+      onClick={(e) => {
+        if (!onNavigateToResource || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+          return
+        }
+        e.preventDefault()
+        onNavigateToResource(refToSelectedResource(vpa))
+      }}
+      className="text-accent-text hover:underline"
+    >
+      {vpa.name}
+    </Link>
+  )
 }
 
 function RightsizingContext({

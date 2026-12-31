@@ -119,7 +119,7 @@ export function StoryExcerpt({
           <div className="rounded-md border border-theme-border">
             {excerpt.rows.map((row, index) => (
               <RankingRow
-                key={`${row.namespace ?? ""}/${row.name}`}
+                key={`${row.group ?? ""}/${row.kind}/${row.namespace ?? ""}/${row.name}`}
                 row={row}
                 divider={index > 0}
               />

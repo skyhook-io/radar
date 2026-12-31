@@ -81,6 +81,76 @@ func (s *Server) handleTriggerCronJob(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleRerunJob runs a finished Job again as a new Job and does not touch the
+// original. The copy of a CronJob's Job stays owned by the CronJob, whose
+// history limit may then prune older runs. The body {"uid": "..."} names the Job
+// that was chosen, so one recreated under the same name is refused. 409 when the
+// Job has not finished or changed; 422 when a copy of it could not run.
+func (s *Server) handleRerunJob(w http.ResponseWriter, r *http.Request) {
+	namespace := chi.URLParam(r, "namespace")
+	name := chi.URLParam(r, "name")
+
+	if outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), namespace) != nil {
+		s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
+		return
+	}
+
+	var req struct {
+		UID string `json:"uid"`
+	}
+	if err := decodeBoundedJSONBody(w, r, 4096, &req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			s.writeError(w, http.StatusRequestEntityTooLarge, "re-run request is too large")
+			return
+		}
+		s.writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	if req.UID == "" {
+		s.writeError(w, http.StatusBadRequest, "uid of the Job to run again is required")
+		return
+	}
+
+	auth.AuditLog(r, namespace, name)
+	client := s.getDynamicClientForRequest(r)
+	if client == nil {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable, "Nothing was changed: Radar has no usable cluster connection right now")
+		return
+	}
+	result, err := k8s.RerunJobWithClient(r.Context(), namespace, name, req.UID, client)
+	if err != nil {
+		switch {
+		// A proxy answered instead of the API server, so the create may have gone
+		// through even when the status says it was refused.
+		case apierrors.IsUnexpectedServerError(err):
+			log.Printf("[job] Failed to confirm the re-run of %s/%s: %v", namespace, name, err)
+			s.writeError(w, http.StatusBadGateway, err.Error())
+		case errors.Is(err, k8score.ErrJobRerunConflict):
+			s.writeError(w, http.StatusConflict, err.Error())
+		case errors.Is(err, k8score.ErrJobRerunUnsupported):
+			s.writeError(w, http.StatusUnprocessableEntity, err.Error())
+		case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
+			s.writeError(w, http.StatusBadRequest, err.Error())
+		case apierrors.IsForbidden(err):
+			s.writeError(w, http.StatusForbidden, err.Error())
+		case apierrors.IsNotFound(err):
+			s.writeError(w, http.StatusNotFound, err.Error())
+		case apierrors.IsTooManyRequests(err):
+			s.writeError(w, http.StatusTooManyRequests, err.Error())
+		default:
+			log.Printf("[job] Failed to re-run %s/%s: %v", namespace, name, err)
+			s.writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+
+	s.writeJSON(w, map[string]any{
+		"message": "Job created successfully",
+		"jobName": result.GetName(),
+	})
+}
+
 // handleSuspendCronJob suspends a CronJob
 func (s *Server) handleSuspendCronJob(w http.ResponseWriter, r *http.Request) {
 	s.setCronJobSuspended(w, r, true, "CronJob suspended")

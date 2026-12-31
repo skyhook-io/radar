@@ -567,16 +567,25 @@ func TestManagerSharesClaimMembershipWithinAView(t *testing.T) {
 }
 
 // A Pod whose template carries the Flux origin labels of an outer
-// Kustomization is managed by the HelmRelease that records its Deployment, the
+// Kustomization or ResourceSet is managed by the HelmRelease that records its Deployment, the
 // nearer manager; without that record its own labels still answer.
 func TestManagerWalksPastFluxLabelsAControllerCopied(t *testing.T) {
-	outer := map[string]string{"kustomize.toolkit.fluxcd.io/name": "flux-system", "kustomize.toolkit.fluxcd.io/namespace": "flux-system"}
+	for _, outerKind := range []struct {
+		gk     resourceid.GroupKind
+		prefix string
+	}{{ownership.FluxKustomization, "kustomize.toolkit.fluxcd.io/"}, {ownership.FluxResourceSet, "resourceset.fluxcd.controlplane.io/"}} {
+		t.Run(outerKind.gk.Kind, func(t *testing.T) { testCopiedFluxLabels(t, outerKind.gk, outerKind.prefix) })
+	}
+}
+
+func testCopiedFluxLabels(t *testing.T, outerKind resourceid.GroupKind, prefix string) {
+	outer := map[string]string{prefix + "name": "flux-system", prefix + "namespace": "flux-system"}
 	for _, recordedByRelease := range []bool{true, false} {
 		b := ownershiptest.NewBuilder()
 		d := b.Add("apps", "Deployment", "apps", "web")
 		rs := b.Meta(b.Add("apps", "ReplicaSet", "apps", "web-1", d.OwnerRef(true)), outer, nil)
 		pod := b.Meta(b.Add("", "Pod", "apps", "web-1-a", rs.OwnerRef(true)), outer, nil)
-		b.Manager(ownership.FluxKustomization, "flux-system", "flux-system", ownership.MembersRecorded, "")
+		b.Manager(outerKind, "flux-system", "flux-system", ownership.MembersRecorded, "")
 		var members []resourceid.Ref
 		if recordedByRelease {
 			members = append(members, d.Ref)
@@ -584,11 +593,11 @@ func TestManagerWalksPastFluxLabelsAControllerCopied(t *testing.T) {
 		b.Manager(ownership.FluxHelmRelease, "apps", "web", ownership.MembersRecorded, "", members...)
 		got := view(t, b.World(), ownership.Unrestricted()).Manager(pod.Ref)
 		release := resourceid.Ref{Group: "helm.toolkit.fluxcd.io", Kind: "HelmRelease", Namespace: "apps", Name: "web"}
-		kustomization := resourceid.Ref{Group: "kustomize.toolkit.fluxcd.io", Kind: "Kustomization", Namespace: "flux-system", Name: "flux-system"}
+		outermost := resourceid.Ref{Group: outerKind.Group, Kind: outerKind.Kind, Namespace: "flux-system", Name: "flux-system"}
 		switch {
 		case recordedByRelease && (got.State != ownership.ManagerListed || got.Lead == nil || *got.Lead != release || got.Via == nil || got.Via.Object != d.Ref):
 			t.Fatalf("recorded: answer %+v; want listed via the Deployment, led by its HelmRelease", got)
-		case !recordedByRelease && (got.State != ownership.ManagerClaimed || got.Lead == nil || *got.Lead != kustomization):
+		case !recordedByRelease && (got.State != ownership.ManagerClaimed || got.Lead == nil || *got.Lead != outermost):
 			t.Fatalf("unrecorded: answer %+v; want the Pod's own claim", got)
 		}
 	}
@@ -607,5 +616,34 @@ func TestManagerKeepsFluxLabelsWhoseListCannotBeRead(t *testing.T) {
 	legacy := resourceid.Ref{Group: "helm.toolkit.fluxcd.io", Kind: "HelmRelease", Namespace: "apps", Name: "legacy"}
 	if got.Via != nil || len(got.Direct.Claims) != 1 || got.Direct.Claims[0].Weak || got.Lead == nil || *got.Lead != legacy {
 		t.Fatalf("answer %+v; want the Pod's own unreadable-list claim to answer", got)
+	}
+}
+
+// Flux Operator lists what a ResourceSet applied in its status and labels each
+// object with the ResourceSet's name, without an owner reference.
+func TestManagerNamesTheResourceSetThatAppliedAnObject(t *testing.T) {
+	set := resourceid.Ref{Group: "fluxcd.controlplane.io", Kind: "ResourceSet", Namespace: "flux-system", Name: "tenants"}
+	labels := map[string]string{"resourceset.fluxcd.controlplane.io/name": "tenants", "resourceset.fluxcd.controlplane.io/namespace": "flux-system"}
+	for name, tc := range map[string]struct {
+		recorded bool
+		state    ownership.ManagerState
+		check    ownership.ClaimCheck
+	}{
+		"in its inventory":  {true, ownership.ManagerAgree, ownership.ClaimRecorded},
+		"out of the latest": {false, ownership.ManagerClaimed, ownership.ClaimOmitted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := ownershiptest.NewBuilder()
+			release := b.Meta(b.Manager(ownership.FluxHelmRelease, "team-a", "web", ownership.MembersRecorded, ""), labels, nil)
+			var members []resourceid.Ref
+			if tc.recorded {
+				members = append(members, release.Ref)
+			}
+			b.Manager(ownership.FluxResourceSet, "flux-system", "tenants", ownership.MembersRecorded, "", members...)
+			got := view(t, b.World(), ownership.Unrestricted()).Manager(release.Ref)
+			if got.State != tc.state || got.Lead == nil || *got.Lead != set || checkOf(got.Direct, set) != tc.check {
+				t.Fatalf("answer %+v; want %s led by %v", got, tc.state, set)
+			}
+		})
 	}
 }

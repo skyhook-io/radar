@@ -325,6 +325,7 @@ export interface FeatureCapabilities {
   gitopsWriteEvidence?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
+  metalLBAnnouncements?: boolean // GET /api/services/{namespace}/{name}/metallb-announcements
   gatewayRoutes?: boolean // GET /api/gateways/{namespace}/{name}/routes
   trafficRecords?: boolean
   argoRollbackSync?: boolean
@@ -351,6 +352,7 @@ export interface FeatureCapabilities {
   traefikRoutes?: boolean // GET /api/traefik/routes
   cronJobTriggerJobName?: boolean
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
+  jobRerun?: boolean // POST /api/jobs/{namespace}/{name}/rerun
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
   kedaPause?: boolean // POST /api/resource-actions/keda.sh/{ScaledObject,ScaledJob}/{pause,resume}/...
@@ -1022,7 +1024,7 @@ export interface ManagerEvidence {
 export interface ManagerClaim {
   /** Its namespace is "" when the metadata doesn't say. */
   manager: ResourceRef
-  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release' | 'sveltos-profile'
+  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'flux-resourceset-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release' | 'sveltos-profile'
   check: 'recorded' | 'omitted' | 'unreadable' | 'remote' | 'missing' | 'not-recording' | 'unresolved' | 'withheld' | 'unchecked'
   /** An Argo CD tracking ID naming another object. */
   copied?: boolean

@@ -196,13 +196,15 @@ export function createdChanges(
     const objects = stringArray(entry?.objects);
     const first = typeof entry?.first === "string" ? entry.first : "";
     const versions = record(entry?.apiVersions);
+    const shortened = stringArray(entry?.consumersTruncatedFor);
     if (
       !entry ||
       !nonEmptyString(entry.namespace) ||
       !objects ||
       entry.count !== objects.length ||
       addSeconds(first, 0) !== first ||
-      (entry.apiVersions !== undefined && !versions)
+      (entry.apiVersions !== undefined && !versions) ||
+      (entry.consumersTruncatedFor !== undefined && !shortened)
     ) {
       return undefined;
     }
@@ -225,6 +227,9 @@ export function createdChanges(
         name,
         timestamp,
         ...(consumers ? { consumed_by: consumers.split(", ") } : {}),
+        ...(consumers && shortened?.includes(`${kind}/${name}`)
+          ? { consumed_by_truncated: true }
+          : {}),
       });
     }
   }
