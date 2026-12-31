@@ -36,3 +36,27 @@ describe('HelmRelease chart', () => {
     expect(renderToStaticMarkup(<FluxHelmReleaseCell resource={release(replaced)} column="chart" />)).toContain('valkey')
   })
 })
+
+describe('HelmRelease release name', () => {
+  const shown = (name: string, spec: object, history: object[] = []) => {
+    const data = { ...release(spec, history), metadata: { name, namespace: 'infra' } }
+    return renderToStaticMarkup(<FluxHelmReleaseRenderer data={data} />).replace(/<[^>]*>/g, ' ').match(/Release Name\s+(\S+)/)?.[1]
+  }
+  const long = 'customer-portal-notification-dispatcher-worker'
+  it.each([
+    ['cache', {}, 'cache'],
+    ['cache', { targetNamespace: 'apps' }, 'apps-cache'],
+    ['cache', { targetNamespace: 'infra' }, 'infra-cache'],
+    ['cache', { targetNamespace: 'apps', releaseName: 'redis' }, 'redis'],
+    [long, {}, long],
+  ])('%s with %j is %s', (name, spec, want) => {
+    expect(shown(name, spec)).toBe(want)
+  })
+  it('takes the hash Flux adds to a long name from the release history', () => {
+    const spec = { targetNamespace: 'production' }
+    const shortened = 'production-customer-portal-notification--0123456789ab'
+    expect(shown(long, spec, [{ ...deployed, name: shortened }])).toBe(shortened)
+    expect(shown(long, spec, [{ ...deployed, name: 'renamed-since' }])).toBe('production-customer-portal-notification--…')
+    expect(shown(long, spec)).toBe('production-customer-portal-notification--…')
+  })
+})

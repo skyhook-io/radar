@@ -183,6 +183,20 @@ export function getFluxHelmReleaseChart(hr: any): string {
   return getFluxReleasedChartName(hr) || hr.spec?.chart?.spec?.chart || '-'
 }
 
+/**
+ * The Helm release name the spec implies. Mirrors FluxHelmTarget in pkg/gitops, except for the
+ * hash that ends a name over 53 characters: it is read from the release history, else elided.
+ */
+export function getFluxHelmReleaseName(hr: any): string {
+  const { releaseName, targetNamespace } = hr.spec ?? {}
+  if (releaseName) return releaseName
+  const name = [targetNamespace, hr.metadata?.name].filter(Boolean).join('-')
+  if (name.length <= 53) return name
+  const prefix = `${name.slice(0, 40)}-`
+  const history = Array.isArray(hr.status?.history) ? hr.status.history : []
+  return history.find((entry: any) => entry?.name?.startsWith(prefix))?.name ?? `${prefix}…`
+}
+
 export function getFluxHelmReleaseVersion(hr: unknown): string {
   return getFluxHelmChartVersion(hr) || '-'
 }

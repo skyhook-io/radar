@@ -7,6 +7,7 @@ import { GitOpsStatusBadge, ManagedResourcesList, SyncCountdown } from '../../gi
 import { fluxConditionsToGitOpsStatus, parseFluxInventory, type FluxCondition } from '../../../types/gitops'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { getFluxDeployedRelease, getFluxHandledRequestToken, getFluxReleaseAttemptTime, getFluxReleasedChartName } from '../../../utils/flux-history'
+import { getFluxHelmReleaseName } from '../resource-utils-flux'
 import { Tooltip } from '../../ui/Tooltip'
 import { Badge } from '../../ui/Badge'
 
@@ -126,7 +127,7 @@ export function FluxHelmReleaseRenderer({ data, onNavigate, renderValuesReferenc
       {/* Release Configuration */}
       <Section title="Configuration" icon={Settings}>
         <PropertyList>
-          <Property label="Release Name" value={spec.releaseName || data.metadata?.name} />
+          <Property label="Release Name" value={getFluxHelmReleaseName(data)} />
           <Property label="Target Namespace" value={spec.targetNamespace || data.metadata?.namespace} />
           {spec.timeout && <Property label="Timeout" value={spec.timeout} />}
           {spec.serviceAccountName && (
