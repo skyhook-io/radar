@@ -2002,7 +2002,8 @@ Sizes an instancetype sets are not on the VM, so the VM shows them as set by the
 |--------|----------|
 | Running, Migrating | Healthy while `Ready` is True. Amber when the guest fails its readiness probe or KubeVirt can't sync the spec to it. Not being ready during a migration is neutral. Unknown when readiness isn't reported. |
 | Stopped, Stopping, Succeeded | Neutral: not ready by design |
-| Provisioning, Starting, WaitingForVolumeBinding, Pending, Scheduling, Scheduled | Neutral, until KubeVirt reports why the guest can't start |
+| Not reported, Terminating | Unknown without a status, neutral while it is deleted |
+| Provisioning, Starting, WaitingForVolumeBinding, WaitingForReceiver, Pending, Scheduling, Scheduled | Neutral, until KubeVirt reports why the guest can't start |
 | Paused | Neutral when a user or a migration paused it, red on a storage error. Amber when something else also keeps the guest from being ready |
 | CrashLoopBackOff, ErrImagePull, ImagePullBackOff, ErrorPvcNotFound, Failed | Red |
 | ErrorUnschedulable, DataVolumeError, ErrorVMStateInUse, Unknown | Amber |
