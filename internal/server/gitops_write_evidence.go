@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -665,7 +666,7 @@ func ignoreRuleFor(
 			if !ok {
 				continue
 			}
-			if t, ok := rule["target"].(map[string]any); ok && !fluxIgnoreTargetMatches(t, ref, target.GroupVersionKind().Version) {
+			if t, ok := rule["target"].(map[string]any); ok && !fluxIgnoreTargetMatches(t, ref, target) {
 				continue
 			}
 			markCovered(stringSlice(rule["paths"]), sets, covered)
@@ -700,15 +701,18 @@ func argoIgnoreEntryMatches(entry map[string]any, ref writeEvidenceRef) bool {
 }
 
 // fluxIgnoreTargetMatches: a Kustomize selector, whose fields are anchored
-// regular expressions and match anything when omitted. Label/annotation
-// selectors aren't evaluated, so a rule carrying one (or a pattern that
-// doesn't compile) never counts as covering the object.
-func fluxIgnoreTargetMatches(target map[string]any, ref writeEvidenceRef, version string) bool {
+// regular expressions and match anything when omitted, plus label selector
+// expressions over its labels and annotations. A pattern or selector that
+// doesn't parse never counts as covering the object.
+func fluxIgnoreTargetMatches(target map[string]any, ref writeEvidenceRef, obj *unstructured.Unstructured) bool {
 	str := func(k string) string { v, _ := target[k].(string); return v }
-	if str("labelSelector") != "" || str("annotationSelector") != "" {
-		return false
+	for key, values := range map[string]map[string]string{"labelSelector": obj.GetLabels(), "annotationSelector": obj.GetAnnotations()} {
+		selector, err := labels.Parse(str(key))
+		if err != nil || !selector.Matches(labels.Set(values)) {
+			return false
+		}
 	}
-	for key, want := range map[string]string{"kind": ref.Kind, "group": ref.Group, "version": version, "name": ref.Name, "namespace": ref.Namespace} {
+	for key, want := range map[string]string{"kind": ref.Kind, "group": ref.Group, "version": obj.GroupVersionKind().Version, "name": ref.Name, "namespace": ref.Namespace} {
 		pattern := str(key)
 		if pattern == "" {
 			continue

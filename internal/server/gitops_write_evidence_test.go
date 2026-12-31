@@ -620,13 +620,16 @@ func TestWriteEvidenceArgoWildcardIgnoreEntry(t *testing.T) {
 	}
 }
 
-func TestWriteEvidenceFluxIgnoreTargetIsARegex(t *testing.T) {
+func TestWriteEvidenceFluxIgnoreTarget(t *testing.T) {
 	owner := &topology.ResourceRef{Kind: "HelmRelease", Group: "helm.toolkit.fluxcd.io", Namespace: "flux-system", Name: "api"}
 	ignored := func(target map[string]any) string {
 		hr := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
 			"driftDetection": map[string]any{"mode": "enabled", "ignore": []any{map[string]any{"paths": []any{"/spec/replicas"}, "target": target}}},
 		}}}
-		return buildGitOpsWriteEvidence(evidenceTarget(t, nil, nil), deploymentRef, []string{"spec.replicas"}, owner, hr, nil).Paths[0].Ignored
+		obj := evidenceTarget(t, nil, nil)
+		obj.SetLabels(map[string]string{"tier": "web"})
+		obj.SetAnnotations(map[string]string{"scaled-by": "keda"})
+		return buildGitOpsWriteEvidence(obj, deploymentRef, []string{"spec.replicas"}, owner, hr, nil).Paths[0].Ignored
 	}
 	for _, tc := range []struct {
 		target map[string]any
@@ -636,6 +639,11 @@ func TestWriteEvidenceFluxIgnoreTargetIsARegex(t *testing.T) {
 		{map[string]any{"name": "ap"}, ""},
 		{map[string]any{"version": "v2"}, ""},
 		{map[string]any{"name": "["}, ""},
+		{map[string]any{"kind": "Deployment", "labelSelector": "tier in (web, api)"}, "effective"},
+		{map[string]any{"labelSelector": "tier=db"}, ""},
+		{map[string]any{"labelSelector": "tier in"}, ""},
+		{map[string]any{"annotationSelector": "scaled-by=keda"}, "effective"},
+		{map[string]any{"annotationSelector": "scaled-by!=keda"}, ""},
 	} {
 		if got := ignored(tc.target); got != tc.want {
 			t.Errorf("target %v: ignored %q, want %q", tc.target, got, tc.want)

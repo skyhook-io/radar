@@ -21,7 +21,7 @@ describe('Kustomization ignore rules', () => {
       { paths: ['/spec/replicas'], target: { kind: 'Deployment', labelSelector: 'tier=web' } },
       { paths: ['/metadata/annotations/example.com~1owner', '/data'] },
     ])
-    expect(html).toContain('Ignored Fields (2)')
+    expect(html).toContain('Ignore Rules (2)')
     expect(html).toContain('kind: Deployment · labelSelector: tier=web')
     expect(html).toContain('/spec/replicas')
     expect(html).toContain('All objects')
@@ -34,7 +34,7 @@ describe('Kustomization ignore rules', () => {
   })
 
   it('shows no section without rules', () => {
-    expect(render()).not.toContain('Ignored Fields')
-    expect(render([])).not.toContain('Ignored Fields')
+    expect(render()).not.toContain('Ignore Rules')
+    expect(render([])).not.toContain('Ignore Rules')
   })
 })
