@@ -117,7 +117,7 @@ export function KustomizationRenderer({ data }: KustomizationRendererProps) {
       </Section>
 
       {spec.ignore?.length > 0 && (
-        <Section title={`Ignore Rules (${spec.ignore.length})`}>
+        <Section title={`Ignore Rules (${spec.ignore.length})`} defaultExpanded={true}>
           <p className="mb-2 text-xs text-theme-text-tertiary">Flux doesn't revert live changes to these fields.</p>
           <div className="space-y-2">
             {spec.ignore.map((rule: any, idx: number) => (
