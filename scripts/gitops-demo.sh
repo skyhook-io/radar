@@ -461,7 +461,7 @@ cmd_drift() {
   if kubectl --context "${KUBECTL_CTX}" -n demo-flux-helm scale deployment podinfo --replicas=2 >/dev/null; then
     ok "Scaled the podinfo HelmRelease's Deployment — with Flux 2.9+ (FLUX_VERSION) it reports Drifted at its next reconcile (5m)"
   else
-    warn "couldn't scale podinfo in demo-flux-helm — skipped the HelmRelease drift"
+    warn "couldn't scale podinfo in demo-flux-helm — skipped the HelmRelease drift; run drift again once Flux has installed it"
   fi
 }
 

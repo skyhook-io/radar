@@ -38,6 +38,9 @@ describe('HelmRelease drift', () => {
     expect(out).toContain('Drift detected before Flux was suspended')
     expect(out).not.toContain('Flux only reports it.')
     expect(out).toContain('bg-sky-50')
+    const amberCondition = 'border-l-2 border-amber-400/60'
+    expect(out).not.toContain(amberCondition)
+    expect(html(release({ mode: 'warn' }))).toContain(amberCondition)
   })
 
   it.each([

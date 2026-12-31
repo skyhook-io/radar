@@ -370,7 +370,7 @@ export function FluxHelmReleaseRenderer({ data, onNavigate, renderValuesReferenc
       {/* Conditions section */}
       <ConditionsSection
         conditions={conditions}
-        getConditionTone={(c: FluxCondition) => c.type === 'Drifted' && c.status === 'True' ? (drift ? 'warning' : 'neutral') : undefined}
+        getConditionTone={(c: FluxCondition) => c.type === 'Drifted' && c.status === 'True' ? (drift && !gitOpsStatus.suspended ? 'warning' : 'neutral') : undefined}
       />
     </>
   )
