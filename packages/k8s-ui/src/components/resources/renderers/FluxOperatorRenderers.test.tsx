@@ -68,4 +68,93 @@ describe('Flux Operator drawers', () => {
     expect(html).toContain('Status')
     expect(html).toContain('Suspended')
   })
+
+  describe('ResourceSetInputProvider: export and schedule', () => {
+    const render = (spec: any, status: any, annotations?: any) => text(renderToString(<ResourceSetInputProviderRenderer data={{
+      apiVersion: 'fluxcd.controlplane.io/v1', kind: 'ResourceSetInputProvider', metadata: { name: 'prs', namespace: 'flux-system', annotations },
+      spec: { type: 'GitHubPullRequest', ...spec }, status: { ...ready, ...status },
+    }} />))
+    const sets = (n: number) => Array.from({ length: n }, (_, i) => ({ id: String(i), branch: 'secret-branch' }))
+    const exported = (n: number) => ({ lastExportedRevision: 'sha256:abc', exportedInputs: sets(n) })
+
+    it('counts the input sets and names their fields, not their values', () => {
+      const html = render({}, { lastExportedRevision: 'sha256:abc', exportedInputs: [{ id: '1', sha: 'secret-sha' }, { id: '2', author: 'x' }] })
+      expect(html).toContain('2 input sets')
+      expect(html).toContain('author, id, sha')
+      expect(html).toContain('sha256:abc')
+      expect(html).not.toContain('secret-sha')
+    })
+
+    it('tells nothing exported yet from an export that matched nothing', () => {
+      expect(render({}, {})).toContain('Not exported yet')
+      expect(render({}, {})).not.toContain('0 input sets')
+      expect(render({}, { lastExportedRevision: 'sha256:abc' })).toContain('0 input sets')
+    })
+
+    it('says when the export stopped at the limit', () => {
+      const note = 'as many input sets as the limit allows'
+      expect(render({}, exported(99))).not.toContain(note)
+      expect(render({}, exported(100))).toContain(note)
+      expect(render({ filter: { limit: 0 } }, exported(99))).not.toContain(note)
+      expect(render({ filter: { limit: 3 } }, exported(2))).not.toContain(note)
+      expect(render({ filter: { limit: 3 } }, exported(3))).toContain(note)
+      expect(render({ filter: { limit: 200 } }, exported(100))).not.toContain(note)
+      // Lowered since the export, which hadn't stopped at it.
+      expect(render({ filter: { limit: 5 } }, exported(10))).not.toContain(note)
+    })
+
+    it('has no limit for a Static provider, which always exports one set', () => {
+      const html = render({ type: 'Static', filter: { limit: 1 } }, exported(1))
+      expect(html).toContain('1 input set<')
+      expect(html).not.toContain('Limit')
+      expect(html).not.toContain('as many input sets as the limit')
+    })
+
+    const schedule = [{ cron: '0 8 * * 1-5', timeZone: 'Europe/London', window: '8h' }, { cron: '@daily', window: '0s' }]
+    const when = '2999-01-02T08:00:00Z'
+
+    it('lists every schedule and the next run', () => {
+      const html = render({ schedule }, { nextSchedule: { ...schedule[0], when } })
+      for (const want of ['0 8 * * 1-5', 'Europe/London', '8h window', '@daily', 'UTC', 'Next scheduled run', new Date(when).toLocaleString()]) expect(html).toContain(want)
+      expect(html).not.toContain('0s window')
+    })
+
+    it('says a run was due when its time has passed', () => {
+      const html = render({ schedule }, { nextSchedule: { ...schedule[0], when: '2026-01-02T08:00:00Z' } })
+      expect(html).toContain('Scheduled run was due')
+      expect(html).not.toContain('Next scheduled run')
+    })
+
+    it('hides a next run the operator will not make', () => {
+      const nextSchedule = { ...schedule[0], when }
+      expect(render({ schedule }, { nextSchedule }, { 'fluxcd.controlplane.io/reconcile': 'Disabled' })).not.toContain('Next scheduled run')
+      expect(render({ schedule }, { nextSchedule, conditions: [{ type: 'Stalled', status: 'True', reason: 'InvalidSchedule' }] })).not.toContain('Next scheduled run')
+      expect(render({}, {})).not.toContain('Schedule')
+    })
+  })
+
+  describe('ResourceSet: steps and history', () => {
+    const render = (spec: any, status: any) => text(renderToString(<ResourceSetRenderer onNavigate={() => {}} data={{
+      apiVersion: 'fluxcd.controlplane.io/v1', kind: 'ResourceSet', metadata: { name: 'apps', namespace: 'flux-system' }, spec, status: { ...ready, ...status },
+    }} />))
+
+    it('lists steps in order with their own timeout', () => {
+      const html = render({ steps: [{ name: 'crds', timeout: '2m' }, { name: 'apps' }] }, {})
+      expect(html).toContain('Steps (2)')
+      expect(html).toContain('>crds<')
+      expect(html.indexOf('>crds<')).toBeLessThan(html.indexOf('>apps<'))
+      expect(html).toContain('2m timeout')
+      expect(render({}, {})).not.toContain('Steps')
+    })
+
+    it('shows what each run applied, how long it took and why one failed', () => {
+      const html = render({}, { history: [
+        { digest: 'sha256:04aade06d35135964597', lastReconciled: '2026-11-12T09:53:02Z', lastReconciledDuration: '1m12.904523s', lastReconciledStatus: 'ReconciliationFailed', totalReconciliations: 2, metadata: { inputs: '1', resources: '715' } },
+        { digest: 'sha256:1111', lastReconciled: '2026-11-12T09:53:02Z', lastReconciledDuration: '412ms', lastReconciledStatus: 'BuildFailed', totalReconciliations: 1 },
+      ] })
+      for (const want of ['History', 'sha256:04aade06d351', 'ReconciliationFailed', 'took 1m 12s', '1 input,', '715 resources', '2 runs', 'BuildFailed', 'took &lt;1s', '1 run<']) expect(html).toContain(want)
+      expect(html).not.toContain('undefined')
+      expect(render({}, {})).not.toContain('History')
+    })
+  })
 })

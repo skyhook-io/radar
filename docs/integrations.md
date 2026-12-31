@@ -1074,6 +1074,15 @@ FluxInstance yet, and Radar doesn't read the ResourceSet's own reconcile policy
 for the edit warning. A ResourceSet that hasn't recorded an inventory yet can't be
 checked, so until it does an object nothing else names reads as manager unknown,
 as with a Kustomization.
+A ResourceSet's drawer lists its `spec.steps` in order and `status.history`, up
+to five entries that each cover repeated runs with the same result: when the last
+one ran, how long it took, and the reason when it failed. An entry also has the
+number of inputs and resources, except when the templates failed to build. A ResourceSetInputProvider's drawer shows its last successful export: how
+many input sets, which fields templates can use (names only), and the limit
+(`spec.filter.limit`, 100 when unset). Flux Operator reports nothing when an
+export stops at the limit, so the drawer says it. The next scheduled run comes from
+`status.nextSchedule` and is left out while the provider is paused or stalled; once its time has passed
+it reads as due.
 In a ResourceSetInputProvider URL, user info, every query value and the fragment
 are redacted in its column and drawer; the YAML view shows the object as stored, and MCP hides the secrets it recognizes.
 
