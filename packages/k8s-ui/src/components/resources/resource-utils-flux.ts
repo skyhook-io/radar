@@ -3,7 +3,7 @@
 import type { StatusBadge } from './resource-primitives'
 import { healthColors, isApiGroup } from './resource-primitives'
 import type { FluxCondition } from '../../types/gitops'
-import { getFluxDeployedRelease, getFluxHelmChartVersion } from '../../utils/flux-history'
+import { getFluxDeployedRelease, getFluxHelmChartVersion, getFluxReleasedChartName } from '../../utils/flux-history'
 
 // ============================================================================
 // FLUXCD STATUS UTILITIES
@@ -179,9 +179,7 @@ export function getKustomizationInventory(ks: any): number {
 }
 
 export function getFluxHelmReleaseChart(hr: any): string {
-  const chart = hr.spec?.chart?.spec
-  if (!chart) return '-'
-  return chart.chart || '-'
+  return hr.spec?.chart?.spec?.chart || getFluxReleasedChartName(hr) || '-'
 }
 
 export function getFluxHelmReleaseVersion(hr: unknown): string {

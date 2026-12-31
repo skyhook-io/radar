@@ -99,6 +99,11 @@ describe('GitOps board rows for Argo CD and Flux', () => {
     )
     expect(ociRelease.repository).toBe('oci://ghcr.io/stefanprodan/charts/podinfo')
     expect(ociRelease.chart).toBe('')
+    expect(normalizeFluxHelmRelease({
+      apiVersion: 'helm.toolkit.fluxcd.io/v2', kind: 'HelmRelease', metadata: { namespace: 'apps', name: 'web' },
+      spec: { chartRef: { kind: 'OCIRepository', name: 'podinfo-oci' } },
+      status: { history: [{ version: 1, status: 'deployed', chartName: 'podinfo', chartVersion: '6.17.0' }] },
+    })).toMatchObject({ chart: 'podinfo', targetRevision: '6.17.0' })
 
     const unresolvedChartRef = normalizeFluxHelmRelease({
       metadata: { namespace: 'apps', name: 'local-chart' },

@@ -97,6 +97,21 @@ export function getFluxDeployedRelease(resource: unknown): FluxDeployedRelease |
   return selected
 }
 
+// The chart of the deployed release, or of the newest attempt when none is
+// deployed. With spec.chartRef nothing else in the object names it.
+export function getFluxReleasedChartName(resource: unknown): string | undefined {
+  let selected: { version: number, deployed: boolean, chartName: string } | undefined
+  for (const entry of history(resource, 'helm.toolkit.fluxcd.io', 'HelmRelease')) {
+    if (!object(entry) || typeof entry.version !== 'number' || !Number.isSafeInteger(entry.version) || entry.version <= 0
+      || typeof entry.chartName !== 'string' || !entry.chartName) continue
+    const deployed = entry.status === 'deployed'
+    if (!selected || (deployed === selected.deployed ? entry.version > selected.version : deployed)) {
+      selected = { version: entry.version, deployed, chartName: entry.chartName }
+    }
+  }
+  return selected?.chartName
+}
+
 export function getFluxHelmChartVersion(resource: unknown): string | undefined {
   const deployed = getFluxDeployedRelease(resource)
   if (deployed?.chartVersion) return deployed.chartVersion

@@ -258,3 +258,53 @@ func TestFluxConditionStatus_UnknownReasonStaysUnhealthy(t *testing.T) {
 		t.Errorf("Ready=False reason=Unknown should stay unhealthy, got %q", got)
 	}
 }
+
+// The chart of a release that takes it from spec.chartRef, or from a path in a
+// Git repository, is named only in the release history.
+func TestParseFluxHelmRelease_ChartNameFromHistory(t *testing.T) {
+	snapshot := func(version float64, status, chart, chartVersion string) any {
+		return map[string]any{"version": version, "status": status, "chartName": chart, "chartVersion": chartVersion}
+	}
+	chartRef := map[string]any{"chartRef": map[string]any{"kind": "OCIRepository", "name": "monitoring"}}
+	for _, tc := range []struct {
+		name               string
+		spec               map[string]any
+		history            []any
+		wantName, wantVers string
+	}{
+		{"deployed", chartRef, []any{snapshot(3, "failed", "kube-prometheus-stack", "61.0.0"), snapshot(2, "deployed", "kube-prometheus-stack", "60.1.0")}, "kube-prometheus-stack", "60.1.0"},
+		{"first install failed", chartRef, []any{snapshot(1, "failed", "kube-prometheus-stack", "61.0.0")}, "kube-prometheus-stack", "61.0.0"},
+		{"default release name in another namespace", map[string]any{"chartRef": chartRef["chartRef"], "targetNamespace": "apps"},
+			[]any{snapshot(1, "deployed", "kube-prometheus-stack", "60.1.0")}, "kube-prometheus-stack", "60.1.0"},
+		{"not installed yet", chartRef, nil, "", ""},
+		{"path in Git", map[string]any{"chart": map[string]any{"spec": map[string]any{"chart": "./charts/monitoring", "version": "1.x"}}},
+			[]any{snapshot(1, "deployed", "monitoring-stack", "1.4.0")}, "monitoring-stack", "1.4.0"},
+		{"version constraint", map[string]any{"chart": map[string]any{"spec": map[string]any{"chart": "monitoring-stack", "version": "1.x"}}},
+			[]any{snapshot(1, "deployed", "monitoring-stack", "1.4.0")}, "monitoring-stack", "1.x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, ok := ParseFluxHelmRelease(map[string]any{
+				"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+				"metadata": map[string]any{"name": "monitoring", "namespace": "infra"},
+				"spec":     tc.spec, "status": map[string]any{"history": tc.history},
+			})
+			if !ok || d.Chart != tc.wantName || d.ChartVersion != tc.wantVers {
+				t.Fatalf("got chart=%q version=%q, want %q %q", d.Chart, d.ChartVersion, tc.wantName, tc.wantVers)
+			}
+			if tc.wantName == "" {
+				return
+			}
+			release, namespace := "monitoring", "infra"
+			if tc.spec["targetNamespace"] != nil {
+				release, namespace = "apps-monitoring", "apps"
+			}
+			rows := Aggregate(Sources{
+				Helm:               []HelmRelease{{Name: release, Namespace: namespace, ChartName: tc.wantName, ChartVersion: "1.4.0"}},
+				GitOpsDeclarations: []Declaration{d},
+			})
+			if len(rows) != 1 {
+				t.Errorf("Helm and Flux describe one release, got %d rows: %+v", len(rows), rows)
+			}
+		})
+	}
+}

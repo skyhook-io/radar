@@ -9,6 +9,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/conditions"
 	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/csr"
+	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/karpenter"
@@ -498,14 +499,16 @@ func summarizeFluxHelmRelease(obj *unstructured.Unstructured) *ResourceSummary {
 
 	s.Status = extractReadyCondition(obj)
 
-	chart, _, _ := unstructured.NestedString(obj.Object, "spec", "chart", "spec", "chart")
-	if chart != "" {
-		s.Image = chart // Reuse Image field for chart name
+	s.Image, _, _ = unstructured.NestedString(obj.Object, "spec", "chart", "spec", "chart") // Reuse Image field for chart name
+	if s.Image == "" {
+		s.Image, _ = gitops.FluxReleasedChart(obj)
 	}
 
-	version, _, _ := unstructured.NestedString(obj.Object, "status", "lastAppliedRevision")
-	if version != "" {
-		s.Version = version
+	if deployed := gitops.FluxDeployedRelease(obj); deployed != nil {
+		s.Version = deployed.ChartVersion
+	}
+	if s.Version == "" { // before v2
+		s.Version, _, _ = unstructured.NestedString(obj.Object, "status", "lastAppliedRevision")
 	}
 
 	return s

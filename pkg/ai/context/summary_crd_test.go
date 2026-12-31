@@ -225,6 +225,29 @@ func TestSummary_FluxHelmRelease(t *testing.T) {
 	}
 }
 
+// v2 has no lastAppliedRevision, and a release with spec.chartRef names no chart.
+func TestSummary_FluxHelmReleaseChartRef(t *testing.T) {
+	release := func(history ...any) *ResourceSummary {
+		return MinifyUnstructured(&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+			"metadata": map[string]any{"name": "cache", "namespace": "infra"},
+			"spec":     map[string]any{"chartRef": map[string]any{"kind": "OCIRepository", "name": "cache"}},
+			"status":   map[string]any{"history": history},
+		}}, LevelSummary).(*ResourceSummary)
+	}
+	failed := map[string]any{"version": int64(2), "status": "failed", "chartName": "redis", "chartVersion": "19.0.0"}
+	deployed := map[string]any{"version": int64(1), "status": "deployed", "chartName": "redis", "chartVersion": "18.6.1"}
+	if s := release(failed, deployed); s.Image != "redis" || s.Version != "18.6.1" {
+		t.Errorf("after a failed upgrade: chart %q version %q, want redis 18.6.1", s.Image, s.Version)
+	}
+	if s := release(failed); s.Image != "redis" || s.Version != "" {
+		t.Errorf("never deployed: chart %q version %q, want redis and no version", s.Image, s.Version)
+	}
+	if s := release(); s.Image != "" || s.Version != "" {
+		t.Errorf("no history: chart %q version %q, want neither", s.Image, s.Version)
+	}
+}
+
 // Mirrors gateway-policy-status.test.ts. The two implementations feed the UI
 // and the MCP answers respectively, so they have to agree about every case a
 // controller actually produces. Two deliberate differences: the reason-less

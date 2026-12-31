@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/skyhook-io/radar/pkg/conditions"
+	"github.com/skyhook-io/radar/pkg/gitops"
 )
 
 // Parsers for GitOps controller resources. Take generic JSON-decoded
@@ -117,8 +120,8 @@ func mapArgoHealth(s string) Health {
 }
 
 // ParseFluxHelmRelease parses a helm.toolkit.fluxcd.io/HelmRelease into
-// a Declaration. Flux HRs always declare a Helm chart, so Chart is
-// always populated.
+// a Declaration. Chart is empty only for a spec.chartRef release that Flux
+// hasn't installed yet: nothing in the object names its chart.
 func ParseFluxHelmRelease(obj map[string]any) (Declaration, bool) {
 	meta := mapAt(obj, "metadata")
 	if meta == nil {
@@ -139,8 +142,6 @@ func ParseFluxHelmRelease(obj map[string]any) (Declaration, bool) {
 	// Chart info — primary path is spec.chart.spec.{chart,version} (the
 	// HelmChartTemplate shape used by stable Flux v2 APIs). Fallback
 	// handles defensive flat-shape variants seen in the wild.
-	// NOTE: spec.chartRef (OCI HelmChart reference) is NOT yet parsed —
-	// OCI-sourced HelmReleases will report empty Chart/ChartVersion.
 	if chart := mapAt(spec, "chart"); chart != nil {
 		if cspec := mapAt(chart, "spec"); cspec != nil {
 			d.Chart = stringAt(cspec, "chart")
@@ -153,15 +154,13 @@ func ParseFluxHelmRelease(obj map[string]any) (Declaration, bool) {
 			d.ChartVersion = stringAt(chart, "version")
 		}
 	}
-	// Target.
-	d.TargetNamespace = stringAt(spec, "targetNamespace")
-	if d.TargetNamespace == "" {
-		d.TargetNamespace = d.Namespace
+	// The recorded chart wins: rows merge on the name Helm uses, which
+	// spec.chartRef omits and spec.chart may replace with a path.
+	u := &unstructured.Unstructured{Object: obj}
+	if name, version := gitops.FluxReleasedChart(u); name != "" && name != d.Chart {
+		d.Chart, d.ChartVersion = name, version
 	}
-	d.TargetName = stringAt(spec, "releaseName")
-	if d.TargetName == "" {
-		d.TargetName = d.Name
-	}
+	d.TargetName, d.TargetNamespace, _ = gitops.FluxHelmTarget(u)
 	// Status: status.conditions[type=Ready].status / .reason.
 	d.Status = fluxConditionStatus(obj)
 	return d, true
