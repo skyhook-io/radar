@@ -6521,7 +6521,7 @@ export function ResourcesView({
       const labelPairs = labelSelector.split(',').map(pair => {
         const [key, value] = pair.split('=')
         return { key: key?.trim(), value: value?.trim() }
-      }).filter(p => p.key && p.value)
+      }).filter(p => p.key && p.value !== undefined)
 
       result = result.filter((r: any) => {
         const labels = r.metadata?.labels || {}

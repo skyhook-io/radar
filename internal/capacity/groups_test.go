@@ -30,7 +30,7 @@ func TestGroupIdentityRecognizesPlatformDomains(t *testing.T) {
 	}
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
-			id, _, _, ok := groupIdentityForNode(groupsTestNode("node-1", testCase.labels))
+			id, _, _, _, ok := groupIdentityForNode(groupsTestNode("node-1", testCase.labels))
 			if !ok || id != testCase.wantID {
 				t.Fatalf("identity = %q ok=%v, want %q", id, ok, testCase.wantID)
 			}
@@ -43,7 +43,7 @@ func TestGroupIdentityConflictRules(t *testing.T) {
 		"karpenter.sh/nodepool": "fast",
 		labelGKENodePool:        "platform-pool",
 	})
-	id, _, domain, ok := groupIdentityForNode(karpenterOnGKE)
+	id, _, domain, _, ok := groupIdentityForNode(karpenterOnGKE)
 	if !ok || id != "karpenter-nodepool/fast" || domain != "karpenter" {
 		t.Fatalf("active provisioner must outrank the platform label: %q %q %v", id, domain, ok)
 	}
@@ -52,7 +52,7 @@ func TestGroupIdentityConflictRules(t *testing.T) {
 		labelKopsInstanceGroup: "nodes",
 		labelDOKSNodePool:      "pool-web",
 	})
-	if _, _, _, ok := groupIdentityForNode(twoPlatforms); ok {
+	if _, _, _, _, ok := groupIdentityForNode(twoPlatforms); ok {
 		t.Fatal("two platform identities on one node is ambiguity — must stay unattributed, never a silent pick")
 	}
 }

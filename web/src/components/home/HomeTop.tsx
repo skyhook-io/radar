@@ -173,7 +173,8 @@ function PoolNodesLine({ pool, tileLimit }: { pool: DashboardNodePool; tileLimit
   )
 }
 
-function PoolName({ pool, newestVersion, details }: { pool: DashboardNodePool; newestVersion?: string; details?: boolean }) {
+function PoolName({ pool, newestVersion, details, onPool }: { pool: DashboardNodePool; newestVersion?: string; details?: boolean; onPool: (labelSelector: string) => void }) {
+  const { labelSelector } = pool
   const behind = newestVersion && pool.versions.some((v) => v !== newestVersion)
   const facts = (
     <>
@@ -187,7 +188,9 @@ function PoolName({ pool, newestVersion, details }: { pool: DashboardNodePool; n
     <Tooltip content={<PoolDetails pool={pool} />} wrapperClassName="!block min-w-0">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
         {/* The facts wrap under a name they can't sit beside, rather than both being cut. */}
-        <span className="max-w-full truncate text-[13px] font-medium text-theme-text-primary">{pool.name}</span>
+        {labelSelector
+          ? <button type="button" onClick={() => onPool(labelSelector)} className="max-w-full truncate text-left text-[13px] font-medium text-theme-text-primary hover:underline">{pool.name}</button>
+          : <span className="max-w-full truncate text-[13px] font-medium text-theme-text-primary">{pool.name}</span>}
         {(pool.source === 'role' || pool.source === 'machineType') && (
           <span className="shrink-0 rounded bg-theme-elevated px-1 text-[10px] text-theme-text-tertiary">{pool.source === 'role' ? 'role' : 'machine type'}</span>
         )}
@@ -483,6 +486,7 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
             waiting={(waiting > 0 || capacityAction) ? (waiting > 0 ? `${waitingFloor}${waiting} ${waiting === 1 ? 'pod' : 'pods'} waiting for room on a node` : humanizeCode(capacityAction!.code)) : undefined}
             onWaiting={() => onNavigateToView('capacity')}
             onAll={() => onNavigateToKind('nodes')}
+            onPool={(labelSelector) => navigate(`/resources/nodes?labels=${encodeURIComponent(labelSelector)}`)}
             info={acceleratorNote}
             notes={[nodesRestricted ? { text: data.nodesUncollected ? 'Radar doesn’t collect Nodes here' : 'CPU and memory need permission to list Nodes' } : nodesFailed || nodesLoading ? undefined : !data.metricsServerAvailable && !m?.usageAvailable ? { text: 'No in-use data from metrics-server', detail: metricsServerHint(data.cluster.platform) } : undefined, !nodesRestricted && !nodesFailed && !nodesLoading && usageMissing > 0 ? { text: missingText(usageMissing) } : undefined, poolRequestsNote(pools.length) ? { text: poolRequestsNote(pools.length)! } : undefined].filter((n): n is DataNote => !!n)}
           />
@@ -739,7 +743,7 @@ function sameCapacity(amounts: PoolRequests, pool: DashboardNodePool, nodes: num
 type PoolAmounts = { percent?: number; requested?: number; allocatable: number; floor?: boolean }
 type PoolRequests = { cpu?: PoolAmounts; memory?: PoolAmounts }
 
-function PoolTable({ pools, others, poolCount, requestedByPool, newestVersion, empty, allNodesLine, cpu, cpuFloor, cpuUse, memory, memoryFloor, memoryUse, requestUnknown, cpuAmounts, memoryAmounts, states, waiting, onWaiting, onAll, info, notes }: {
+function PoolTable({ pools, others, poolCount, requestedByPool, newestVersion, empty, allNodesLine, cpu, cpuFloor, cpuUse, memory, memoryFloor, memoryUse, requestUnknown, cpuAmounts, memoryAmounts, states, waiting, onWaiting, onAll, onPool, info, notes }: {
   requestUnknown?: boolean
   pools: DashboardNodePool[]
   /** The pools past the table's rows, as one row. */
@@ -761,6 +765,7 @@ function PoolTable({ pools, others, poolCount, requestedByPool, newestVersion, e
   waiting?: string
   onWaiting: () => void
   onAll: () => void
+  onPool: (labelSelector: string) => void
   /** A fact about the pools, not a gap in the data. */
   info?: DataNote
   notes: DataNote[]
@@ -783,7 +788,7 @@ function PoolTable({ pools, others, poolCount, requestedByPool, newestVersion, e
         </div>
         {pools.length ? pools.map((pool) => (
           <div key={pool.id} className="col-span-4 grid grid-cols-subgrid items-center gap-x-2 py-0.5 @[440px]/pools:gap-x-4 @[700px]/pools:py-1">
-            <PoolName pool={pool} newestVersion={newestVersion} details={details} />
+            <PoolName pool={pool} newestVersion={newestVersion} details={details} onPool={onPool} />
             <PoolNodesLine pool={pool} tileLimit={TILE_ROW} />
             {(['cpu', 'memory'] as const).map((unit) => {
               const req = requestedByPool.get(pool.id)?.[unit]

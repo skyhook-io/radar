@@ -19,7 +19,7 @@ const backup = (name: string, schedule: string) => ({
   metadata: { name, namespace: 'velero', uid: name, labels: { 'velero.io/schedule-name': schedule } },
   status: { phase: 'Completed' },
 })
-const data = [backup('nightly-1', 'nightly'), backup('hourly-1', 'hourly')]
+const data = [backup('nightly-1', 'nightly'), backup('hourly-1', 'hourly'), backup('manual-1', '')]
 
 let root: ReturnType<typeof createRoot>
 let host: HTMLDivElement
@@ -32,7 +32,7 @@ function view(locationSearch: string, onResourceClick = vi.fn(), plural: 'backup
       <ResourcesView
         namespaces={[]}
         apiResources={[backups, schedules]}
-        resourceCounts={{ Backup: 2, Schedule: 1 }}
+        resourceCounts={{ Backup: 3, Schedule: 1 }}
         selectedKindQuery={{ isLoading: false, data: plural === 'backups' ? data : [nightly], resourceName: plural, group }}
         locationPathname={`/resources/${plural}`}
         locationSearch={locationSearch}
@@ -46,7 +46,7 @@ function view(locationSearch: string, onResourceClick = vi.fn(), plural: 'backup
 // A schedule's "All N runs" opens this list filtered by its label, often while
 // the list is already mounted for another view.
 describe('a label filter in a link', () => {
-  it('applies when the list is already open', () => {
+  it.each([['nightly', 'nightly-1'], ['', 'manual-1']])('applies when the list is already open, for the value "%s"', (value, want) => {
     const firstRow = (selected: ReturnType<typeof vi.fn>) => {
       act(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })))
       act(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
@@ -56,7 +56,7 @@ describe('a label filter in a link', () => {
     // Open on the schedules, as the link is followed from a schedule's drawer.
     act(() => root.render(view(`?apiGroup=${group}`, vi.fn(), 'schedules')))
     const filtered = vi.fn()
-    act(() => root.render(view(`?apiGroup=${group}&labels=${encodeURIComponent('velero.io/schedule-name=nightly')}`, filtered)))
-    expect(firstRow(filtered)).toBe('nightly-1')
+    act(() => root.render(view(`?apiGroup=${group}&labels=${encodeURIComponent(`velero.io/schedule-name=${value}`)}`, filtered)))
+    expect(firstRow(filtered)).toBe(want)
   })
 })

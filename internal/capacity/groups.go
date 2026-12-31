@@ -171,7 +171,7 @@ func BuildGroupsModel(snapshot Snapshot, status *autoscalerstatus.Status, detect
 		if node == nil || node.Name == "" || attributed[node.Name] {
 			continue
 		}
-		id, name, domain, ok := groupIdentityForNode(node)
+		id, name, domain, _, ok := groupIdentityForNode(node)
 		if !ok {
 			result.UnattributedNodeCount++
 			continue
@@ -275,17 +275,17 @@ func BuildGroupsModel(snapshot Snapshot, status *autoscalerstatus.Status, detect
 }
 
 // NodeGroup returns the Capacity group a node belongs to: its stable ID
-// (CapacityGroupSummary.ID) and display name.
-func NodeGroup(node *corev1.Node) (id, name string, ok bool) {
-	id, name, _, ok = groupIdentityForNode(node)
-	return id, name, ok
+// (CapacityGroupSummary.ID), display name and the node label that names it.
+func NodeGroup(node *corev1.Node) (id, name, labelKey string, ok bool) {
+	id, name, _, labelKey, ok = groupIdentityForNode(node)
+	return id, name, labelKey, ok
 }
 
 // NodePool returns the pool a node belongs to and the label family that named
 // it, under the same precedence and ambiguity rule the Capacity views use, so
 // the two surfaces never disagree about a node.
 func NodePool(node *corev1.Node) (name, source string, ok bool) {
-	_, name, source, ok = groupIdentityForNode(node)
+	_, name, source, _, ok = groupIdentityForNode(node)
 	return name, source, ok
 }
 
@@ -315,9 +315,9 @@ func NodeCapacityType(node *corev1.Node) string {
 	return ""
 }
 
-func groupIdentityForNode(node *corev1.Node) (id, name, domain string, ok bool) {
+func groupIdentityForNode(node *corev1.Node) (id, name, domain, labelKey string, ok bool) {
 	if v := node.Labels[karpenter.NodePoolLabelKey]; v != "" {
-		return "karpenter-nodepool/" + v, v, "karpenter", true
+		return "karpenter-nodepool/" + v, v, "karpenter", karpenter.NodePoolLabelKey, true
 	}
 	matched := -1
 	for i, label := range platformIdentityLabels {
@@ -327,16 +327,16 @@ func groupIdentityForNode(node *corev1.Node) (id, name, domain string, ok bool) 
 		if matched >= 0 {
 			// Two different platform identities on one node is ambiguity, not
 			// a tie to break silently — the node stays unattributed.
-			return "", "", "", false
+			return "", "", "", "", false
 		}
 		matched = i
 	}
 	if matched < 0 {
-		return "", "", "", false
+		return "", "", "", "", false
 	}
 	label := platformIdentityLabels[matched]
 	value := node.Labels[label.key]
-	return label.prefix + value, value, label.domain, true
+	return label.prefix + value, value, label.domain, label.key, true
 }
 
 func finalizeGroup(b *groupBuilder, snapshot Snapshot, podsByNode map[string][]*corev1.Pod, detection AutoscalerDetection, asOf time.Time) capacityapi.CapacityGroupSummary {
