@@ -151,6 +151,29 @@ func TestPhaseMirrorsKargoUI(t *testing.T) {
 	}
 }
 
+func TestPipelineOrdersByDepth(t *testing.T) {
+	stage := func(name string, upstream ...string) Stage {
+		req := FreightRequest{Origin: Origin{Kind: "Warehouse", Name: "shop"}, Stages: upstream, Direct: len(upstream) == 0}
+		return Stage{Name: name, Requests: []FreightRequest{req}}
+	}
+	got := Pipeline([]Stage{stage("prod", "uat-east", "uat-west"), stage("uat-west", "dev"), stage("dev"), stage("uat-east", "dev"), stage("hotfix", "missing")})
+	var names []string
+	var depths []int
+	for _, p := range got {
+		names, depths = append(names, p.Name), append(depths, p.Depth)
+	}
+	if !slices.Equal(names, []string{"dev", "hotfix", "uat-east", "uat-west", "prod"}) || !slices.Equal(depths, []int{0, 0, 1, 1, 2}) {
+		t.Fatalf("pipeline = %v %v", names, depths)
+	}
+	if !slices.Equal(got[1].MissingUpstream, []string{"missing"}) || !slices.Equal(got[0].Warehouses, []string{"shop"}) {
+		t.Fatalf("pipeline = %+v", got)
+	}
+	cycle := Pipeline([]Stage{stage("a", "b"), stage("b", "a")})
+	if len(cycle) != 2 || cycle[0].Depth == cycle[1].Depth {
+		t.Fatalf("a cycle is cut, not looped: %+v", cycle)
+	}
+}
+
 func TestArgoCDAppsRejectsMalformedAnnotation(t *testing.T) {
 	u := parse(t, stageDoc)
 	u.SetAnnotations(map[string]string{ArgoCDContextAnnotation: "{"})

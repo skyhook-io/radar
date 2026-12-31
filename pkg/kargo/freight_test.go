@@ -79,6 +79,27 @@ func TestVersionLabels(t *testing.T) {
 	}
 }
 
+func TestStatusInReadsV112FreightStatus(t *testing.T) {
+	u := parse(t, freightDoc)
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	uat := StatusIn(u, "uat")
+	if !uat.In || !uat.Verified || uat.LongestSoak != 30*time.Minute || uat.Approved {
+		t.Fatalf("uat = %+v", uat)
+	}
+	if got := uat.SoakedFor(now); got != time.Hour {
+		t.Fatalf("soaked = %v, want the current stay of 1h over the 30m record", got)
+	}
+	if prod := StatusIn(u, "prod"); !prod.Approved || prod.In || prod.Verified || prod.SoakedFor(now) != 0 {
+		t.Fatalf("prod = %+v", prod)
+	}
+	if since, ok := Since(u, "uat"); !ok || !since.Equal(time.Date(2026, 11, 25, 11, 0, 0, 0, time.UTC)) {
+		t.Fatalf("since = %v %v", since, ok)
+	}
+	if _, ok := Since(u, "prod"); ok {
+		t.Fatal("a stage the Freight isn't in has no since")
+	}
+}
+
 func TestFreightIndexOrdersNewestFirst(t *testing.T) {
 	old := parse(t, freightDoc)
 	newer := parse(t, freightDoc)

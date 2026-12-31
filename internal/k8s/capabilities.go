@@ -419,6 +419,10 @@ type FeatureCapabilities struct {
 	ConstrainedImpersonation bool `json:"constrainedImpersonation"`
 	// GET /api/resources/{kind}/{namespace}/{name}/delete-access
 	ResourceDeleteAccess bool `json:"resourceDeleteAccess"`
+
+	// GET /api/kargo/workspace, /api/kargo/projects/{project} and
+	// /api/kargo/freight-aliases
+	KargoWorkspace bool `json:"kargoWorkspace"`
 }
 
 // WorkloadWritePermissions records the permissions used by workload actions.
