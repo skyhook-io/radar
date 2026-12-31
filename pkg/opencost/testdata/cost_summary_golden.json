@@ -1,0 +1,75 @@
+{
+  "gpu-nodes": {
+    "available": true,
+    "currency": "USD",
+    "window": "1h",
+    "totalHourlyCost": 8,
+    "totalStorageCost": 0.05,
+    "totalIdleCost": 3.65,
+    "totalUnusedRequestCost": 3.65,
+    "totalAllocatedCost": 6.55,
+    "hourlyCostBasis": "node_capacity",
+    "clusterEfficiency": 43.8,
+    "namespaces": [
+      {
+        "name": "checkout",
+        "hourlyCost": 5.05,
+        "cpuCost": 2,
+        "memoryCost": 3,
+        "storageCost": 0.05,
+        "cpuUsageCost": 0.8,
+        "memoryUsageCost": 1.2,
+        "efficiency": 40,
+        "idleCost": 3
+      },
+      {
+        "name": "payments",
+        "hourlyCost": 1.5,
+        "cpuCost": 1,
+        "memoryCost": 0.5,
+        "storageCost": 0,
+        "cpuUsageCost": 0.6,
+        "memoryUsageCost": 0.25,
+        "efficiency": 56.7,
+        "idleCost": 0.65
+      }
+    ]
+  },
+  "no-gpus": {
+    "available": true,
+    "currency": "USD",
+    "window": "1h",
+    "totalHourlyCost": 8,
+    "totalStorageCost": 0.05,
+    "totalIdleCost": 3.65,
+    "totalUnallocatedCost": 1.5,
+    "totalUnusedRequestCost": 3.65,
+    "totalAllocatedCost": 6.55,
+    "hourlyCostBasis": "node_capacity",
+    "clusterEfficiency": 43.8,
+    "namespaces": [
+      {
+        "name": "checkout",
+        "hourlyCost": 5.05,
+        "cpuCost": 2,
+        "memoryCost": 3,
+        "storageCost": 0.05,
+        "cpuUsageCost": 0.8,
+        "memoryUsageCost": 1.2,
+        "efficiency": 40,
+        "idleCost": 3
+      },
+      {
+        "name": "payments",
+        "hourlyCost": 1.5,
+        "cpuCost": 1,
+        "memoryCost": 0.5,
+        "storageCost": 0,
+        "cpuUsageCost": 0.6,
+        "memoryUsageCost": 0.25,
+        "efficiency": 56.7,
+        "idleCost": 0.65
+      }
+    ]
+  }
+}
