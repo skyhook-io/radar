@@ -1916,10 +1916,12 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 			if input.Namespace != "" {
 				scope = "this namespace query"
 			}
-			guidance = "Radar finished scanning the recorded timeline for " + scope + ". " + guidance
+			guidance = "Radar finished scanning the visible timeline for " + scope + ". " + guidance
 		}
 		if limit < 50 {
 			guidance += " Raise limit up to 50."
+		} else if input.Name == "" {
+			guidance += " Filter by name= if known."
 		}
 		hints = append(hints, guidance+" Shorten since= only if the shorter window still covers the incident.")
 	}

@@ -133,9 +133,11 @@ func TestGetChangesDistinguishesOutputCappingFromFetchSaturation(t *testing.T) {
 			{getChangesInput{Kind: "Deployment", Limit: 100}, 50, "this query"},
 		} {
 			resp, _ := getChangesForTest(t, t.Context(), tc.input)
-			want := "Radar finished scanning the recorded timeline for " + tc.scope + ". The output limit omitted lower-ranked matches."
+			want := "Radar finished scanning the visible timeline for " + tc.scope + ". The output limit omitted lower-ranked matches."
 			if tc.rows < 50 {
 				want += " Raise limit up to 50."
+			} else {
+				want += " Filter by name= if known."
 			}
 			want += " Shorten since= only if the shorter window still covers the incident."
 			if len(resp.Changes) != tc.rows || resp.NarrowHint != want {
@@ -421,5 +423,22 @@ func TestIssuesResponseUnlinkedChangesNeverOverlapCorrelatedChanges(t *testing.T
 	}
 	if strings.Contains(completeResponse.RecentChangesGuidance, "severity-filtered") {
 		t.Fatalf("complete explicit severity set got filtered guidance: %q", completeResponse.RecentChangesGuidance)
+	}
+}
+
+func TestGetChangesHelmOnlyOutputCap(t *testing.T) {
+	initCorrelationStore(t)
+	storage, rel := setupHelmUninstallPreflight(t, nil)
+	rel.Info.LastDeployed.Time = time.Now().Add(-time.Minute)
+	for _, name := range []string{"cart", "catalog"} {
+		rel.Name = name
+		if err := storage.Create("sh.helm.release.v1."+name+".v1", rel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, raw := getChangesForTest(t, t.Context(), getChangesInput{Namespace: "team-a", Kind: "HelmRelease", Limit: 1})
+	if len(resp.Changes) != 1 || resp.Changes[0].Source != "helm" ||
+		!strings.Contains(resp.NarrowHint, "output limit omitted") || strings.Contains(resp.NarrowHint, "timeline") {
+		t.Fatalf("want a capped Helm result without a timeline claim: %s", raw)
 	}
 }
