@@ -99,6 +99,7 @@ var credentialBearingKinds = map[string]bool{
 	"fakes": true, "generatorstates": true, "clustergenerators": true, "webhooks": true,
 	"outputs": true, "clusteroutputs": true, "syslogngoutputs": true, "syslogngclusteroutputs": true,
 	"clickhouseinstallations": true, "clickhouseinstallationtemplates": true, "clickhouseoperatorconfigurations": true,
+	"projectconfigs": true, "clusterconfigs": true,
 }
 
 func collectionFailure(resource string, err error) *resourceReadFailure {

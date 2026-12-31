@@ -6241,7 +6241,8 @@ func genericCRDExcluded(gvr schema.GroupVersionResource, kind string) bool {
 // ClusterGenerator can hold literal or generated secret values, a Logging
 // operator output takes literal credential values, and a ClickHouse
 // installation, installation template or operator configuration can hold
-// plaintext passwords. Sveltos reports, configurations and bundles can
+// plaintext passwords. A Kargo ProjectConfig or ClusterConfig publishes its
+// webhook receivers' secret URLs. Sveltos reports, configurations and bundles can
 // expose managed cluster objects across namespace boundaries.
 // Topology frames are authorized per namespace, so these kinds are excluded.
 func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
@@ -6253,6 +6254,7 @@ func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
 var exactAccessCRDResources = map[string][]string{
 	"metallb.io":                     {"bgppeers"},
 	"api.kagent.dev":                 {"remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"},
+	"kargo.akuity.io":                {"projectconfigs", "clusterconfigs"},
 	"agentgateway.dev":               {"agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"},
 	"generators.external-secrets.io": {"fakes", "generatorstates", "clustergenerators", "webhooks"},
 	"logging.banzaicloud.io":         {"outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"},

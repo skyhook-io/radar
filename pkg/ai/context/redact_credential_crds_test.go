@@ -109,6 +109,20 @@ func TestCredentialCRDValuesNeverReachAIContext(t *testing.T) {
 				"mongodb": map[string]any{"uri": map[string]any{"value": credentialSentinel}},
 			})
 		}, []string{`"uri"`}},
+		{"Kargo ProjectConfig", func() *unstructured.Unstructured {
+			u := credentialObject("kargo.akuity.io/v1alpha1", "ProjectConfig", nil)
+			u.Object["status"] = map[string]any{"webhookReceivers": []any{map[string]any{
+				"name": "docker-hub", "path": "/webhooks/dockerhub/" + credentialSentinel, "url": "https://kargo.example.com/webhooks/dockerhub/" + credentialSentinel,
+			}}}
+			return u
+		}, []string{"docker-hub"}},
+		{"Kargo ClusterConfig", func() *unstructured.Unstructured {
+			u := credentialObject("kargo.akuity.io/v1alpha1", "ClusterConfig", nil)
+			u.Object["status"] = map[string]any{"webhookReceivers": []any{map[string]any{
+				"name": "docker-hub", "path": "/webhooks/dockerhub/" + credentialSentinel, "url": "https://kargo.example.com/webhooks/dockerhub/" + credentialSentinel,
+			}}}
+			return u
+		}, []string{"docker-hub"}},
 	}
 	for _, tc := range cases {
 		for _, level := range []VerbosityLevel{LevelSummary, LevelDetail, LevelCompact} {

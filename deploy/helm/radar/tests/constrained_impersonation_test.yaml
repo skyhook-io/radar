@@ -248,6 +248,22 @@ tests:
           path: rules[*].apiGroups[*]
           pattern: "^velero\\.io$|cert-manager"
 
+  - it: keeps Kargo in the edit ceiling by default
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 5
+        exists:
+          path: rules[?(@.apiGroups[?(@ == "kargo.akuity.io")])]
+
+  - it: leaves Kargo out of the edit ceiling when Radar doesn't collect it
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.crdGroups.kargo: false
+    asserts:
+      - documentIndex: 5
+        notExists:
+          path: rules[?(@.apiGroups[?(@ == "kargo.akuity.io")])]
+
   - it: renders every capability role with a stable name, even with no grants
     template: templates/clusterrole-impersonation.yaml
     asserts:
@@ -473,11 +489,11 @@ tests:
       - documentIndex: 5
         notMatchRegex:
           path: rules[-1:].apiGroups[*]
-          pattern: "^(metallb\\.io|api\\.kagent\\.dev|aquasecurity\\.github\\.io|clickhouse\\.altinity\\.com|generators\\.external-secrets\\.io|logging\\.banzaicloud\\.io|config\\.projectsveltos\\.io|lib\\.projectsveltos\\.io)$"
+          pattern: "^(metallb\\.io|api\\.kagent\\.dev|aquasecurity\\.github\\.io|clickhouse\\.altinity\\.com|generators\\.external-secrets\\.io|logging\\.banzaicloud\\.io|config\\.projectsveltos\\.io|kargo\\.akuity\\.io|lib\\.projectsveltos\\.io)$"
       - documentIndex: 5
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|projectconfigs|clusterconfigs|configurationbundles|healthcheckreports|eventreports)$"
 
   - it: no role but secrets and helm names a kind that can hold credentials
     template: templates/clusterrole-impersonation.yaml
@@ -487,31 +503,31 @@ tests:
       - documentIndex: 0
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|projectconfigs|clusterconfigs|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 2
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|projectconfigs|clusterconfigs|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 4
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|projectconfigs|clusterconfigs|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 5
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|projectconfigs|clusterconfigs|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 6
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|projectconfigs|clusterconfigs|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 9
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|projectconfigs|clusterconfigs|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 10
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|projectconfigs|clusterconfigs|configurationbundles|healthcheckreports|eventreports)$"
 
   - it: with edit alone, a namespace is bound to no role that reads BGPPeers or kagent ModelConfigs
     template: templates/clusterrole-impersonation.yaml
@@ -578,7 +594,7 @@ tests:
           pattern: "^metallb\\.io$"
       - documentIndex: 5
         matchRegex:
-          path: rules[-8].apiGroups[0]
+          path: rules[-9].apiGroups[0]
           pattern: "^api\\.kagent\\.dev$"
       - documentIndex: 7
         notMatchRegex:
@@ -617,6 +633,7 @@ tests:
             - {apiGroups: ["clickhouse.altinity.com"], resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["config.projectsveltos.io"], resources: ["clusterreports", "clusterconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["generators.external-secrets.io"], resources: ["fakes", "generatorstates", "clustergenerators", "webhooks"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["kargo.akuity.io"], resources: ["projectconfigs", "clusterconfigs"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["lib.projectsveltos.io"], resources: ["configurationbundles", "healthcheckreports", "eventreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["logging.banzaicloud.io"], resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["metallb.io"], resources: ["bgppeers"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
@@ -631,6 +648,7 @@ tests:
             - {apiGroups: ["clickhouse.altinity.com"], resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["config.projectsveltos.io"], resources: ["clusterreports", "clusterconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["generators.external-secrets.io"], resources: ["fakes", "generatorstates", "clustergenerators", "webhooks"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["kargo.akuity.io"], resources: ["projectconfigs", "clusterconfigs"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["lib.projectsveltos.io"], resources: ["configurationbundles", "healthcheckreports", "eventreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["logging.banzaicloud.io"], resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["metallb.io"], resources: ["bgppeers"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}

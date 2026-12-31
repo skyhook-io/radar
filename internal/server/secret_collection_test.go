@@ -363,6 +363,13 @@ func TestSecretMessagesUnderManual(t *testing.T) {
 		}
 	}
 
+	for _, kind := range []string{"projectconfigs", "clusterconfigs"} {
+		got := collectionFailure(kind, apierrors.NewForbidden(schema.GroupResource{Group: "kargo.akuity.io", Resource: kind}, "", errors.New("denied")))
+		if got.code != readreason.RadarForbidden || !strings.Contains(got.message, "rbac.secretAccess: manual") {
+			t.Fatalf("Kargo %s with manual: %+v, want the refusal to name rbac.secretAccess: manual", kind, got)
+		}
+	}
+
 	cache := newSecretScopedCache(t, k8score.ResourceScope{})
 	_, err := typedReadCoverageFrom(cache, &k8s.PermissionCheckResult{Scopes: map[string]k8score.ResourceScope{k8score.Secrets: {}}}, k8score.Secrets, nil, false, false)
 	var failure *resourceReadFailure

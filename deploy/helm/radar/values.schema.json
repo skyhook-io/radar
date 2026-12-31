@@ -166,6 +166,7 @@
             "grafana": { "type": "boolean" },
             "istio": { "type": "boolean" },
             "kagent": { "type": "boolean" },
+            "kargo": { "type": "boolean" },
             "karpenter": { "type": "boolean" },
             "keda": { "type": "boolean" },
             "knative": { "type": "boolean" },
