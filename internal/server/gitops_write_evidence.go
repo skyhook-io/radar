@@ -650,13 +650,11 @@ func ignoreRuleFor(
 			return "unevaluated", "spec.ignoreDifferences jsonPointers"
 		}
 	case "fluxcd":
-		// A Kustomization's spec.ignore has the same shape as a HelmRelease's
-		// drift ignore. Flux documents that it keeps a kubectl-edit-style
-		// change, but that isn't verified against a live controller, so a
-		// covered field stays unevaluated rather than waived.
-		helm := owner.Group == "helm.toolkit.fluxcd.io"
+		// kustomize-controller also keeps a covered field when it applies a new
+		// revision: it sends the live value, or leaves the field out when
+		// another manager applied it.
 		field := []string{"spec", "ignore"}
-		if helm {
+		if owner.Group == "helm.toolkit.fluxcd.io" {
 			field = []string{"spec", "driftDetection", "ignore"}
 		}
 		by := strings.Join(field, ".")
@@ -673,7 +671,7 @@ func ignoreRuleFor(
 			markCovered(stringSlice(rule["paths"]), sets, covered)
 		}
 		switch {
-		case allCovered(covered) && helm:
+		case allCovered(covered):
 			return "effective", by
 		case anyCovered(covered):
 			return "unevaluated", by

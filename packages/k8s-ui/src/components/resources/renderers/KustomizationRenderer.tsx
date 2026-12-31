@@ -116,6 +116,24 @@ export function KustomizationRenderer({ data }: KustomizationRendererProps) {
         </PropertyList>
       </Section>
 
+      {spec.ignore?.length > 0 && (
+        <Section title={`Ignored Fields (${spec.ignore.length})`}>
+          <p className="mb-2 text-xs text-theme-text-tertiary">Flux doesn't revert live changes to these fields.</p>
+          <div className="space-y-2">
+            {spec.ignore.map((rule: any, idx: number) => (
+              <div key={idx} className="card-inner text-sm">
+                <div className="break-words text-theme-text-primary">
+                  {Object.entries(rule.target ?? {}).map(([field, value]) => `${field}: ${value}`).join(' · ') || 'All objects'}
+                </div>
+                {rule.paths?.map((path: string) => (
+                  <code key={path} className="mt-0.5 block break-all font-mono text-xs text-theme-text-secondary">{path}</code>
+                ))}
+              </div>
+            ))}
+          </div>
+        </Section>
+      )}
+
       {/* Health checks */}
       {spec.healthChecks && spec.healthChecks.length > 0 && (
         <Section title={`Health Checks (${spec.healthChecks.length})`} defaultExpanded={false}>

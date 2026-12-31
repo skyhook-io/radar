@@ -477,8 +477,16 @@ func TestWriteEvidenceFluxKustomization(t *testing.T) {
 		map[string]any{"paths": []any{"/spec/replicas"}, "target": map[string]any{"kind": "Deploy.*"}},
 	}}}}
 	ignored := buildGitOpsWriteEvidence(evidenceTarget(t, nil, nil), deploymentRef, []string{"spec.replicas", "spec.paused"}, owner, ignoring, nil)
-	if ignored.Paths[0].Ignored != "unevaluated" || ignored.Paths[0].IgnoredBy != "spec.ignore" || ignored.Paths[1].Ignored != "" {
-		t.Errorf("Kustomization spec.ignore must soften, not waive: %+v", ignored.Paths)
+	if ignored.Paths[0].Ignored != "effective" || ignored.Paths[0].IgnoredBy != "spec.ignore" || ignored.Paths[1].Ignored != "" {
+		t.Errorf("Kustomization spec.ignore: %+v", ignored.Paths)
+	}
+
+	oneContainer := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"ignore": []any{
+		map[string]any{"paths": []any{"/spec/template/spec/containers/1/image"}},
+	}}}}
+	partial := buildGitOpsWriteEvidence(evidenceTarget(t, nil, nil), deploymentRef, []string{"spec.template.spec.containers[*].image"}, owner, oneContainer, nil)
+	if partial.Paths[0].Ignored != "unevaluated" || partial.Paths[0].IgnoredBy != "spec.ignore" {
+		t.Errorf("a rule on one of two containers is unconfirmed: %+v", partial.Paths)
 	}
 }
 
