@@ -212,6 +212,32 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(findPanelButton(configuredPanel, 'Check Argo CD in Settings')).toBeDefined()
   })
 
+  it('describes managedFields fallback as ownership, not a last-applied Git diff', async () => {
+    const driftChange = makeChange({
+      hasDesired: true,
+      drift: {
+        source: 'managedFields',
+        entries: [{ path: 'spec.replicas', op: 'added', live: '5' }],
+      },
+    })
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({ changes: [driftChange] })}
+        onOpenSettings={vi.fn()}
+      />,
+    )
+
+    const toggle = findRowToggle(container)!
+    await act(async () => { toggle.click() })
+
+    const panel = getPanel(toggle)!
+    expect(panel.textContent).toContain('via managedFields')
+    expect(panel.textContent).toContain(
+      "From the GitOps controller's current field ownership; it cannot show removed desired fields or overwritten values.",
+    )
+    expect(panel.textContent).not.toContain("From the last apply, so it can miss Git changes that haven't synced yet.")
+  })
+
   it('shows no prompt when argoDiffAvailable is true', async () => {
     const renderResourceDiff = vi.fn(() => <div>Argo full diff</div>)
     const container = await mount(

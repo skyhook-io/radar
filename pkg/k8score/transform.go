@@ -253,8 +253,8 @@ func isHelmReleaseValueDigest(value []byte) bool {
 // Always strips:
 //   - metadata.managedFields
 //   - kubectl.kubernetes.io/last-applied-configuration. GitOps drift
-//     detection needs this annotation, but it pulls live objects via a
-//     dedicated direct-GET path (DynamicResourceCache.GetDirectPreserveLastApplied)
+//     detection needs this annotation and managedFields, so it pulls live
+//     objects via a dedicated direct-GET path (DynamicResourceCache.GetDirectPreserveDriftInputs)
 //     so the informer cache never has to retain it — which matters
 //     because the dynamic cache can host core kinds (apps/Deployment,
 //     /v1/Service, etc.) referenced from an Argo Application's
@@ -627,8 +627,8 @@ func DropSveltosRepoURLs(u *unstructured.Unstructured) {
 // StripUnstructuredFields removes managedFields and heavy internal annotations
 // from a deep copy of an unstructured object, so outward readers never leak a
 // full desired manifest through last-applied. The informer transform already
-// drops it from cached objects; GitOps drift reads it through
-// GetDirectPreserveLastApplied instead.
+// drops it from cached objects; GitOps drift keeps both last-applied and
+// managedFields through GetDirectPreserveDriftInputs instead.
 func StripUnstructuredFields(u *unstructured.Unstructured) *unstructured.Unstructured {
 	return stripUnstructuredFields(u, false)
 }
@@ -637,16 +637,29 @@ func StripUnstructuredFields(u *unstructured.Unstructured) *unstructured.Unstruc
 // copy while preserving kubectl last-applied. Use only for internal drift
 // computation paths; API/UI/MCP payloads should call StripUnstructuredFields.
 func StripUnstructuredFieldsPreserveLastApplied(u *unstructured.Unstructured) *unstructured.Unstructured {
-	return stripUnstructuredFields(u, true)
+	return stripUnstructuredFieldsWithOptions(u, true, false)
+}
+
+// StripUnstructuredFieldsPreserveDriftInputs preserves both kubectl last-applied
+// and managedFields on a deep copy for internal GitOps drift computation. It
+// must never feed an API, UI, or MCP response.
+func StripUnstructuredFieldsPreserveDriftInputs(u *unstructured.Unstructured) *unstructured.Unstructured {
+	return stripUnstructuredFieldsWithOptions(u, true, true)
 }
 
 func stripUnstructuredFields(u *unstructured.Unstructured, preserveLastApplied bool) *unstructured.Unstructured {
+	return stripUnstructuredFieldsWithOptions(u, preserveLastApplied, false)
+}
+
+func stripUnstructuredFieldsWithOptions(u *unstructured.Unstructured, preserveLastApplied, preserveManagedFields bool) *unstructured.Unstructured {
 	if u == nil {
 		return nil
 	}
 
 	cp := u.DeepCopy()
-	unstructured.RemoveNestedField(cp.Object, "metadata", "managedFields")
+	if !preserveManagedFields {
+		unstructured.RemoveNestedField(cp.Object, "metadata", "managedFields")
+	}
 	if !preserveLastApplied {
 		DropSveltosRepoURLs(cp)
 		if annotations := cp.GetAnnotations(); annotations != nil {

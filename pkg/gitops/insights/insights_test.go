@@ -1314,10 +1314,11 @@ type fakeResolver struct {
 	calls    []string                     // finalizers passed (in order)
 	problems map[string][]ResourceProblem // resource name → workload problems
 	events   map[string][]EventSummary    // resource name → recent events
+	live     map[string]*unstructured.Unstructured
 }
 
-func (f *fakeResolver) GetLive(string, string, string, string) *unstructured.Unstructured {
-	return nil
+func (f *fakeResolver) GetLive(_, _, _, name string) *unstructured.Unstructured {
+	return f.live[name]
 }
 func (f *fakeResolver) RecentEvents(_, _, _, name string) []EventSummary {
 	return f.events[name]

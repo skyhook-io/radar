@@ -253,6 +253,29 @@ func TestStripUnstructuredFieldsPreserveLastApplied_ForDrift(t *testing.T) {
 	}
 }
 
+func TestStripUnstructuredFieldsPreserveDriftInputs(t *testing.T) {
+	u := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{
+				"managedFields": []any{map[string]any{"manager": "argocd-controller"}},
+				"annotations": map[string]any{
+					"kubectl.kubernetes.io/last-applied-configuration": "{desired manifest}",
+				},
+			},
+		},
+	}
+	got := StripUnstructuredFieldsPreserveDriftInputs(u)
+	if fields, found, _ := unstructured.NestedSlice(got.Object, "metadata", "managedFields"); !found || len(fields) != 1 {
+		t.Fatalf("managedFields should be preserved for drift inputs, got %v", fields)
+	}
+	if got.GetAnnotations()["kubectl.kubernetes.io/last-applied-configuration"] != "{desired manifest}" {
+		t.Fatalf("last-applied should be preserved for drift inputs, got %v", got.GetAnnotations())
+	}
+	if fields, found, _ := unstructured.NestedSlice(u.Object, "metadata", "managedFields"); !found || len(fields) != 1 {
+		t.Fatalf("input object was mutated: %v", fields)
+	}
+}
+
 func TestDropUnstructuredManagedFields_CRDWithoutVersions(t *testing.T) {
 	// Edge: a minimal CRD object (e.g. mid-reconcile) might have no
 	// spec.versions yet. Transform must not panic.

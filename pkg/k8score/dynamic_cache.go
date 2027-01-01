@@ -2609,13 +2609,13 @@ func (d *DynamicResourceCache) ListDirectSelected(ctx context.Context, gvr schem
 
 // GetDirect fetches a single resource directly from the API (bypasses cache).
 func (d *DynamicResourceCache) GetDirect(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
-	return d.getDirect(ctx, gvr, namespace, name, false)
+	return d.getDirect(ctx, gvr, namespace, name, false, false)
 }
 
 // GetDirectPreserveLastApplied fetches a single resource directly from the
-// API while preserving kubectl.kubernetes.io/last-applied-configuration. Used
-// exclusively by GitOps drift detection, which needs the annotation to diff
-// declared vs live state. Bypasses the dynamic informer entirely on purpose:
+// API while preserving kubectl.kubernetes.io/last-applied-configuration (and
+// still stripping managedFields). GetDirectPreserveDriftInputs is the fuller
+// internal drift path. Bypasses the dynamic informer entirely on purpose:
 // caching this code path would otherwise force-start an informer for the
 // resource's GVR (often core kinds like apps/Deployment, /v1/Service that
 // Argo's status.resources references) and retain last-applied across every
@@ -2623,10 +2623,17 @@ func (d *DynamicResourceCache) GetDirect(ctx context.Context, gvr schema.GroupVe
 // diagnostic. Direct GET pays one API round-trip per managed resource per
 // insight build (memoized 5s upstream).
 func (d *DynamicResourceCache) GetDirectPreserveLastApplied(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
-	return d.getDirect(ctx, gvr, namespace, name, true)
+	return d.getDirect(ctx, gvr, namespace, name, true, false)
 }
 
-func (d *DynamicResourceCache) getDirect(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string, preserveLastApplied bool) (*unstructured.Unstructured, error) {
+// GetDirectPreserveDriftInputs fetches a single resource directly from the API
+// while preserving both last-applied and managedFields for GitOps drift
+// computation. It must never feed an API, UI, or MCP response.
+func (d *DynamicResourceCache) GetDirectPreserveDriftInputs(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
+	return d.getDirect(ctx, gvr, namespace, name, true, true)
+}
+
+func (d *DynamicResourceCache) getDirect(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string, preserveLastApplied, preserveManagedFields bool) (*unstructured.Unstructured, error) {
 	var u *unstructured.Unstructured
 	var err error
 
@@ -2638,6 +2645,10 @@ func (d *DynamicResourceCache) getDirect(ctx context.Context, gvr schema.GroupVe
 
 	if err != nil {
 		return nil, err
+	}
+	if preserveManagedFields {
+		d.hideAttachmentMetadata(u)
+		return StripUnstructuredFieldsPreserveDriftInputs(u), nil
 	}
 	return d.stripDirect(u, preserveLastApplied), nil
 }

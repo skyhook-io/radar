@@ -305,10 +305,10 @@ type Change struct {
 	HasDesired bool   `json:"hasDesired"`
 	HasLive    bool   `json:"hasLive"`
 	Missing    bool   `json:"missing,omitempty"`
-	// Drift is the per-field diff between desired (parsed from the
-	// kubectl.kubernetes.io/last-applied-configuration annotation) and live
-	// spec. Nil when the diff isn't computable: SSA / Helm-installed
-	// resources don't carry the annotation, and missing live data also nils.
+	// Drift is the per-field diff between desired and live spec. Desired comes
+	// from the last-applied annotation, falling back to the GitOps controller's
+	// managedFields ownership when last-applied is absent. Nil when neither
+	// source is available or neither finds drift.
 	Drift *Drift `json:"drift,omitempty"`
 	// RecentEvents are the newest-first events for this resource (capped),
 	// inlined in the Changes view so ImagePullBackOff / FailedScheduling /
@@ -327,8 +327,7 @@ type Change struct {
 // drifted without having to call the Argo API or run `argocd app diff`.
 type Drift struct {
 	Entries []DriftEntry `json:"entries"`
-	// Source identifies how the desired state was derived. Currently only
-	// DriftSourceLastApplied; future SSA support may add others.
+	// Source identifies how the desired state was derived.
 	Source DriftSource `json:"source"`
 	// Truncated is set when the diff exceeded our entry cap; UI uses this
 	// to show "and N more differences — open in Argo for full diff".
@@ -1938,7 +1937,7 @@ func argoResourceChanges(root *unstructured.Unstructured, resourceTree *gitopstr
 		if resolver != nil {
 			if live := resolver.GetLive(ref.Group, ref.Kind, ref.Namespace, ref.Name); live != nil {
 				change.Missing, change.HasLive = false, true
-				if drift := computeDriftFromLastApplied(live, ignoreRules.pointersFor(ref)); drift != nil {
+				if drift := computeDrift(live, ignoreRules.pointersFor(ref), argoManagedFieldManagers); drift != nil {
 					change.Drift = drift
 				}
 			}

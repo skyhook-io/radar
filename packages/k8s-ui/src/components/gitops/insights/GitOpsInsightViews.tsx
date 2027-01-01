@@ -1873,6 +1873,7 @@ function ChangeRow({
     if (autoExpand && expandable) setExpanded(true)
   }, [autoExpand, expandable])
   const driftEntries = change.drift?.entries ?? []
+  const managedFieldsDrift = change.drift?.source === 'managedFields'
   const events = change.recentEvents ?? []
   // Missing resources have no live state to drill into — opening the drawer
   // just shows "Resource not found", which is a wasted click. Treat them
@@ -1955,7 +1956,13 @@ function ChangeRow({
                 Argo row (Argo's own list loads only on expand), so it is
                 left off there. The OutOfSync badge already marks the row. */}
             {!canFullDiff && driftEntries.length > 0 && (
-              <Tooltip content={`${driftEntries.length} field${driftEntries.length === 1 ? '' : 's'} differ from Git`} delay={200} wrapperClassName="shrink-0">
+              <Tooltip
+                content={managedFieldsDrift
+                  ? `${driftEntries.length} field${driftEntries.length === 1 ? '' : 's'} outside the GitOps controller's ownership`
+                  : `${driftEntries.length} field${driftEntries.length === 1 ? '' : 's'} differ from Git`}
+                delay={200}
+                wrapperClassName="shrink-0"
+              >
                 <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
                   {driftEntries.length} diff
                 </span>
@@ -2069,7 +2076,7 @@ function ChangeRow({
             {!canFullDiff && driftEntries.length > 0 && (
               <>
                 <DriftPanel drift={change.drift!} />
-                {argoDiffPrompt && <ArgoDiffDriftFootnote prompt={argoDiffPrompt} />}
+                {argoDiffPrompt && <ArgoDiffDriftFootnote prompt={argoDiffPrompt} source={change.drift?.source} />}
               </>
             )}
             {argoDiffPrompt && driftEntries.length === 0 && (
@@ -2127,14 +2134,16 @@ function ArgoDiffRowPrompt({ prompt }: { prompt: ArgoDiffPromptProps }) {
   )
 }
 
-function ArgoDiffDriftFootnote({ prompt }: { prompt: ArgoDiffPromptProps }) {
+function ArgoDiffDriftFootnote({ prompt, source }: { prompt: ArgoDiffPromptProps; source?: GitOpsDrift['source'] }) {
   const handleClick = (e: MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation()
     prompt.onOpenSettings()
   }
   return (
     <p className="mt-2 text-[11px] text-theme-text-tertiary">
-      From the last apply, so it can miss Git changes that haven&apos;t synced yet.{' '}
+      {source === 'managedFields'
+        ? "From the GitOps controller's current field ownership; it cannot show removed desired fields or overwritten values."
+        : "From the last apply, so it can miss Git changes that haven't synced yet."}{' '}
       {prompt.settingsNote && <>{prompt.settingsNote} </>}
       {prompt.configured ? (
         <>
@@ -2964,4 +2973,3 @@ function InsightErrorState({ error }: { error: Error }) {
     </div>
   )
 }
-
