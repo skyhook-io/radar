@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, startTransition, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { useAgentSignin, type AgentSigninCheck } from './useAgentSignin'
+import { useAgentSignin, useApproveAfterSignin, type AgentSigninCheck } from './useAgentSignin'
 import type { AgentSigninStatus, ExecutionProfile } from '../api/diagnose'
 
 const mocks = vi.hoisted(() => ({
@@ -187,4 +187,35 @@ it('checks again when the user comes back to the window while signed out', async
   expect(mocks.fetch).toHaveBeenLastCalledWith('claude', 'safeguarded', true)
   expect(seen.latest.status?.state).toBe('signed-in')
   root.unmount()
+})
+
+it('an answer landing while the request is being replaced approves neither', async () => {
+  let answer: () => void = () => {}
+  const signin = { pending: true, settle: () => new Promise<undefined>((resolve) => { answer = () => resolve(undefined) }) }
+  const approved: string[] = []
+  let press: () => void = () => {}
+  function Card({ target }: { target: string }) {
+    const { approve } = useApproveAfterSignin({ approve: () => approved.push(target), cancel: () => {}, signin, attemptKey: target })
+    useLayoutEffect(() => {
+      press = approve
+      if (target === 'payments') answer()
+    })
+    return null
+  }
+  const host = createRoot(document.createElement('div'))
+  // Outside act, which would run every effect before the answer could land.
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false })
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 30))
+  try {
+    host.render(<Card target="cart" />)
+    await settled()
+    press()
+    await settled()
+    startTransition(() => host.render(<Card target="payments" />))
+    await settled()
+    expect(approved).toEqual([])
+  } finally {
+    host.unmount()
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  }
 })

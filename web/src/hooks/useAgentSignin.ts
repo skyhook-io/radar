@@ -129,7 +129,9 @@ export function useApproveAfterSignin({
     attempt.current++
     setWaiting(false)
   }, [])
-  useEffect(() => abandon, [abandon, attemptKey])
+  // A layout effect, like latestApprove below: an answer landing between the two
+  // would otherwise approve the new request with the old one's approval.
+  useLayoutEffect(() => abandon, [abandon, attemptKey])
 
   // The latest callback: it changes while waiting when the request gains its
   // cluster. A different request changes attemptKey, which drops the approval.
