@@ -647,7 +647,7 @@ func (conn *Connection) configureTypedCallbacks(cfg *k8score.CacheConfig, observ
 				(change.Kind == "Pod" || change.Kind == "Deployment" || change.Kind == "Service") {
 				log.Printf("[DEBUG] enqueueChange: %s add %s/%s", change.Kind, change.Namespace, change.Name)
 			}
-			state.recordToTimelineStore(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true)
+			state.recordToTimelineStore(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true, change.Existing)
 		})
 	}
 	cfg.OnEventChange = func(obj any, op string) {
@@ -1130,8 +1130,8 @@ func generationBumpSignalsSpecChange(kind string, oldObj, newObj any) bool {
 	return !apiequality.Semantic.DeepEqual(oldDeployment.Spec, newDeployment.Spec)
 }
 
-// isSyncAdd reports whether an add is an object that already existed rather
-// than one just created: everything listed before the initial sync completes,
+// isSyncAdd reports whether an add the cache didn't mark as existing is still
+// not a creation to record: everything listed before the initial sync completes,
 // and adds for objects older than 30s (a relist after a watch gap).
 func (state *connectionCache) isSyncAdd(obj any) bool {
 	if !state.initialSyncComplete.Load() {
@@ -1196,8 +1196,8 @@ func timelineUpdateDiff(kind string, oldObj, newObj any, precomputedDiff *DiffIn
 // before firing OnChange), it passes it via precomputedDiff +
 // diffPrecomputed=true so we don't recompute the identical diff on the hottest
 // per-update path; callers without one (tests, non-cache paths) pass nil +
-// false and the diff is computed here.
-func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBinding, clusterContext, kind, namespace, name, uid, op string, oldObj, newObj any, precomputedDiff *DiffInfo, diffPrecomputed bool) {
+// false and the diff is computed here. existing is ResourceChange.Existing.
+func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBinding, clusterContext, kind, namespace, name, uid, op string, oldObj, newObj any, precomputedDiff *DiffInfo, diffPrecomputed, existing bool) {
 	obj := newObj
 	if obj == nil {
 		obj = oldObj
@@ -1244,7 +1244,7 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 		// watches. Objects listed at startup and updates with nothing to record
 		// (heartbeats) would not have been recorded either, so they are not
 		// counted as lost.
-		if op == "add" && state.isSyncAdd(obj) {
+		if op == "add" && (existing || state.isSyncAdd(obj)) {
 			return
 		}
 		if op == "update" && oldObj != nil && newObj != nil {
@@ -1375,7 +1375,7 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 	}
 
 	if op == "add" {
-		if state.isSyncAdd(obj) {
+		if existing || state.isSyncAdd(obj) {
 			if DebugEvents {
 				log.Printf("[DEBUG] Skipping sync add event: %s/%s/%s (extracted %d historical events)", kind, namespace, name, len(events))
 			}

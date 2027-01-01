@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -95,7 +96,7 @@ func TestK8sEvent_TombstoneEnrichesAfterDelete(t *testing.T) {
 	pod := tombstoneTestPod("web-abc", created)
 
 	// Informer delete: production passes the deleted object as newObj, oldObj=nil.
-	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", "web-abc", string(pod.UID), "delete", nil, pod, nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", "web-abc", string(pod.UID), "delete", nil, pod, nil, false, false)
 
 	// Late K8s event; live cache is empty (GetResourceCache()==nil), so
 	// enrichment must come from the tombstone.
@@ -142,7 +143,7 @@ func TestK8sEvent_TombstoneFedOnAdd(t *testing.T) {
 
 	created := time.Now() // fresh add (age <= 30s so it is recorded, not treated as sync)
 	pod := tombstoneTestPod("web-new", created)
-	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", "web-new", string(pod.UID), "add", nil, pod, nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", "web-new", string(pod.UID), "add", nil, pod, nil, false, false)
 
 	state.recordK8sEventToTimeline(timeline.CaptureStore(), ActiveClusterContext(), k8sEventPod("web-new", "Started"))
 
@@ -155,6 +156,35 @@ func TestK8sEvent_TombstoneFedOnAdd(t *testing.T) {
 	}
 }
 
+// Age alone can't tell an object created just before Radar started from one
+// created while it watches.
+func TestTimelineRecordsNoCreationForARecentObjectThatAlreadyExisted(t *testing.T) {
+	state := newConnectionCache()
+	initMemoryTimeline(t)
+	state.initialSyncComplete.Store(true)
+
+	for name, existing := range map[string]bool{"found": true, "created": false} {
+		pod := tombstoneTestPod(name, time.Now().Add(-5*time.Second))
+		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", name, name, "add", nil, pod, nil, false, existing)
+	}
+
+	events, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{
+		Kinds: []string{"Pod"}, EventTypes: []timeline.EventType{timeline.EventTypeAdd}, IncludeManaged: true,
+	})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	var live []string
+	for _, e := range events {
+		if e.Source == timeline.SourceInformer {
+			live = append(live, e.Name)
+		}
+	}
+	if !slices.Equal(live, []string{"created"}) {
+		t.Fatalf("creations recorded as seen live = %v, want only created", live)
+	}
+}
+
 // A callback whose object can't be unwrapped (extract failure) must not feed
 // the tombstone — an empty entry would clobber the enrichment a prior good
 // entry was preserving.
@@ -164,11 +194,11 @@ func TestK8sEvent_FailedExtractDoesNotClobberTombstone(t *testing.T) {
 
 	created := time.Now().Add(-45 * time.Minute)
 	pod := tombstoneTestPod("web-abc", created)
-	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", "web-abc", string(pod.UID), "delete", nil, pod, nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", "web-abc", string(pod.UID), "delete", nil, pod, nil, false, false)
 
 	// Same resource identity, but a payload ExtractTombstoneEntry can't
 	// unwrap (not a metav1.Object, not a DeletedFinalStateUnknown).
-	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", "web-abc", string(pod.UID), "delete", nil, "not-an-object", nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", "web-abc", string(pod.UID), "delete", nil, "not-an-object", nil, false, false)
 
 	state.recordK8sEventToTimeline(timeline.CaptureStore(), ActiveClusterContext(), k8sEventPod("web-abc", "Killing"))
 
@@ -243,7 +273,7 @@ func TestInformerAdd_RecordsOwnerEvidence(t *testing.T) {
 	pod := tombstoneTestPod("web-ev", time.Now())
 	pod.OwnerReferences[0].APIVersion = "apps/v1"
 	pod.OwnerReferences[0].UID = types.UID("rs-uid")
-	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", "web-ev", string(pod.UID), "add", nil, pod, nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", "web-ev", string(pod.UID), "add", nil, pod, nil, false, false)
 
 	events, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{
 		Kinds: []string{"Pod"}, IncludeManaged: true,
@@ -280,7 +310,7 @@ func TestRetiredCacheTimelineCallbacksStayOnTheirConnection(t *testing.T) {
 	old := Current().cacheState()
 	dep := testDeployment("old-uid", "nginx", time.Now())
 	recordDelete := func() {
-		old.recordToTimelineStore(timeline.CaptureStore(), "a", "Deployment", "shop", "web", "old-uid", "delete", nil, dep, nil, false)
+		old.recordToTimelineStore(timeline.CaptureStore(), "a", "Deployment", "shop", "web", "old-uid", "delete", nil, dep, nil, false, false)
 	}
 	recordDelete()
 	if old.tombstones.Len() != 1 {

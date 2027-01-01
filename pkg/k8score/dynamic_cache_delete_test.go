@@ -34,6 +34,8 @@ func TestDynamicDeleteTombstonePassesUnwrappedObjectToCallbacks(t *testing.T) {
 		cache.DeletedFinalStateUnknown{Key: "shop/checkout", Obj: deleted},
 		nil,
 		OpDelete,
+		false,
+		false,
 	)
 
 	if callbackObject != deleted {

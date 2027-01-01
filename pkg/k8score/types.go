@@ -56,6 +56,9 @@ const (
 	OpAdd    = "add"
 	OpUpdate = "update"
 	OpDelete = "delete"
+	// OpLoaded says a kind's first list is in the store. The dynamic cache sends
+	// one on Changes, naming no object, in place of the adds it holds back.
+	OpLoaded = "loaded"
 )
 
 // ResourceChange represents a resource change event from an informer callback.
@@ -64,7 +67,7 @@ type ResourceChange struct {
 	Namespace string
 	Name      string
 	UID       string
-	Operation string    // "add", "update", "delete"
+	Operation string    // "add", "update", "delete", "loaded"
 	Diff      *DiffInfo // Diff details for updates (optional)
 
 	// Group and Resource carry the GVR coordinates for per-kind RBAC
@@ -75,6 +78,10 @@ type ResourceChange struct {
 	// Resource is the plural REST name (e.g. "secrets", "deployments").
 	Group    string
 	Resource string
+
+	// Existing marks an add from a watch's first list: the object was there
+	// before the cache started watching, however recently it was created.
+	Existing bool
 }
 
 // DiffInfo contains the diff details for an update operation.
@@ -198,9 +205,12 @@ type CacheConfig struct {
 	NamespaceScoped bool
 	Namespace       string
 
-	// SuppressInitialAdds, when true, suppresses all "add" operations
-	// during the initial sync phase. The OnChange callback will not be
-	// called for adds until IsSyncComplete() returns true.
+	// SuppressInitialAdds, when true, keeps what the initial sync loads from
+	// OnChange, for a consumer that reads the store once IsSyncComplete()
+	// returns true. Before that no add reaches OnChange. After it, a first
+	// list's objects do only for kinds that were still loading (deferred or
+	// slow); such a kind read through several namespaces can already hold
+	// objects that were not delivered, so read its store too.
 	// In Radar mode this is false (Radar's callback decides per-add).
 	// In connector mode this is true.
 	SuppressInitialAdds bool

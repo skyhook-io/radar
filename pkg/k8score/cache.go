@@ -557,7 +557,7 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 		if s.isEvent {
 			reg, err = rc.addEventHandlers(inf, changes)
 		} else {
-			reg, err = rc.addChangeHandlers(inf, s.kind, changes)
+			reg, err = rc.addChangeHandlers(inf, s.kind, changes, idx)
 		}
 		if err != nil {
 			return fmt.Errorf("failed to register %s event handler: %w", s.kind, err)
@@ -955,7 +955,7 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 				}
 				emitProgress(useMinimalSet && patienceElapsed && minimalReady())
 			default:
-				time.Sleep(100 * time.Millisecond)
+				time.Sleep(syncPollDelay(time.Since(syncStart)))
 			}
 			if timedOut {
 				break
@@ -1129,7 +1129,7 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 					stdlog.Printf("Deferred sync progress: %d/%d synced (%.0fs elapsed) — pending: %s",
 						len(synced), len(synced)+len(pendingParts), time.Since(deferredStart).Seconds(), strings.Join(pendingParts, ", "))
 				default:
-					time.Sleep(100 * time.Millisecond)
+					time.Sleep(syncPollDelay(time.Since(deferredStart)))
 				}
 
 				if timedOut {
@@ -1171,7 +1171,7 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 	if len(backgroundSyncFuncs) > 0 {
 		go func() {
 			bgStart := time.Now()
-			if cache.WaitForCacheSync(stopCh, backgroundSyncFuncs...) {
+			if waitForSync(stopCh, backgroundSyncFuncs...) {
 				rc.deferredMu.Lock()
 				for _, k := range backgroundKeys {
 					rc.deferredSynced[k] = true
@@ -1322,18 +1322,28 @@ func buildInformerSetups() []informerSetup {
 }
 
 // addChangeHandlers registers event handlers for non-Event resource changes.
-func (rc *ResourceCache) addChangeHandlers(inf cache.SharedIndexInformer, kind string, ch chan<- ResourceChange) (cache.ResourceEventHandlerRegistration, error) {
-	return inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			rc.enqueueChange(ch, kind, obj, nil, OpAdd)
+// statusIdx is the kind's position in informerStatuses.
+func (rc *ResourceCache) addChangeHandlers(inf cache.SharedIndexInformer, kind string, ch chan<- ResourceChange, statusIdx int) (cache.ResourceEventHandlerRegistration, error) {
+	return inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
+		AddFunc: func(obj any, isInInitialList bool) {
+			rc.enqueueChange(ch, kind, obj, nil, OpAdd, isInInitialList, statusIdx)
 		},
 		UpdateFunc: func(oldObj, newObj any) {
-			rc.enqueueChange(ch, kind, newObj, oldObj, OpUpdate)
+			rc.enqueueChange(ch, kind, newObj, oldObj, OpUpdate, false, statusIdx)
 		},
 		DeleteFunc: func(obj any) {
-			rc.enqueueChange(ch, kind, obj, nil, OpDelete)
+			rc.enqueueChange(ch, kind, obj, nil, OpDelete, false, statusIdx)
 		},
 	})
+}
+
+// kindDeferred reports whether a kind loads after the initial sync, so that its
+// first list still reaches OnChange: deferred from the start, or promoted
+// because its list was slow.
+func (rc *ResourceCache) kindDeferred(statusIdx int) bool {
+	rc.informerMu.RLock()
+	defer rc.informerMu.RUnlock()
+	return rc.informerStatuses[statusIdx].Deferred
 }
 
 // addEventHandlers registers special handlers for K8s Events.
@@ -1352,8 +1362,9 @@ func (rc *ResourceCache) addEventHandlers(inf cache.SharedIndexInformer, ch chan
 	})
 }
 
-// enqueueChange handles non-Event resource change notifications.
-func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, obj any, oldObj any, op string) {
+// enqueueChange handles non-Event resource change notifications. existing marks
+// an add from the informer's first list.
+func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, obj any, oldObj any, op string, existing bool, statusIdx int) {
 	meta, ok := obj.(metav1.Object)
 	if !ok {
 		if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
@@ -1389,8 +1400,11 @@ func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, ob
 	}
 	skipCallback := isNoisy
 
-	// SuppressInitialAdds: during initial sync, skip OnChange for adds
-	if op == "add" && rc.config.SuppressInitialAdds && !rc.syncComplete.Load() {
+	// SuppressInitialAdds: skip OnChange for what the initial sync loaded. Handlers
+	// can still be working through a first list once the sync is complete, and only
+	// then is it settled which kinds load after it.
+	if op == OpAdd && rc.config.SuppressInitialAdds &&
+		(!rc.syncComplete.Load() || (existing && !rc.kindDeferred(statusIdx))) {
 		skipCallback = true
 	}
 
@@ -1407,6 +1421,7 @@ func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, ob
 		UID:       uid,
 		Operation: op,
 		Diff:      diff,
+		Existing:  existing,
 	}
 
 	if rc.config.OnObservedChange != nil {

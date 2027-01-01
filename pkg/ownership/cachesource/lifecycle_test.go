@@ -95,8 +95,42 @@ func (d *driver) update(ref resourceid.Ref, change func(*ownershiptest.Object)) 
 	d.w.Objects[i] = o
 }
 
+// awaitWatch waits until Radar's watch holding ref is open, if it collects ref.
+// The fakes replay what was created or updated between an informer's list and
+// its watch, but not what was deleted.
+func (d *driver) awaitWatch(o ownershiptest.Object) {
+	d.t.Helper()
+	k, gvr := d.resource(o)
+	c := d.w.Collection[k.GroupKind]
+	if !k.HasGCVerbs || c.State != ownershiptest.Collected ||
+		c.Namespaces != nil && k.Namespaced && !slices.Contains(c.Namespaces, o.Ref.Namespace) {
+		return
+	}
+	actions := d.r.dynamic.Actions
+	if k.Typed {
+		actions = d.r.typed.Actions
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		open := map[string]bool{}
+		for _, a := range actions() {
+			if verb := a.GetVerb(); a.GetResource() == gvr && (verb == "list" || verb == "watch") {
+				open[a.GetNamespace()] = verb == "watch"
+			}
+		}
+		if open[""] || open[o.Ref.Namespace] {
+			return
+		}
+		if time.Now().After(deadline) {
+			d.t.Fatalf("the watch for %v never opened", o.Ref)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func (d *driver) delete(ref resourceid.Ref) {
 	i := d.index(ref)
+	d.awaitWatch(d.w.Objects[i])
 	d.apply("delete", d.w.Objects[i])
 	d.w.Objects = slices.Delete(d.w.Objects, i, i+1)
 }

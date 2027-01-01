@@ -141,7 +141,7 @@ func TestSveltosRequestedVersion(t *testing.T) {
 	u.SetResourceVersion("1")
 	u.SetCreationTimestamp(metav1.Now())
 	record := func(op string, oldObj, newObj any) {
-		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), u.GetKind(), "team", "shop", "uid", op, oldObj, newObj, nil, false)
+		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), u.GetKind(), "team", "shop", "uid", op, oldObj, newObj, nil, false, false)
 	}
 	record("add", nil, u.DeepCopy())
 	old := u.DeepCopy()

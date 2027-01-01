@@ -160,7 +160,7 @@ func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfi
 	}
 	cfg.OnChange = func(change ResourceChange, obj, oldObj any) {
 		if lifetime.Err() == nil && extractUnstructured(obj) != nil {
-			history.recordToTimelineStore(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true)
+			history.recordToTimelineStore(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true, change.Existing)
 		}
 	}
 	cfg.OnDrop = func(kind, ns, name, reason, op string) {

@@ -123,7 +123,7 @@ func TestRecordBindingDeleteKeepsWhatItGranted(t *testing.T) {
 	}
 	t.Cleanup(timeline.ResetStore)
 
-	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "RoleBinding", "saleor", "vpa-updater", "rb-1", "delete", testRoleBinding(vpaUpdaterSA), nil, nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "RoleBinding", "saleor", "vpa-updater", "rb-1", "delete", testRoleBinding(vpaUpdaterSA), nil, nil, false, false)
 	events, err := timeline.GetStore().Query(context.Background(), timeline.QueryOptions{Kinds: []string{"RoleBinding"}})
 	if err != nil || len(events) != 1 {
 		t.Fatalf("events = %+v, err = %v", events, err)
@@ -146,8 +146,8 @@ func TestRecordBindingDeleteKeepsWhatItGranted(t *testing.T) {
 		rb.Name, rb.CreationTimestamp = name, metav1.Now()
 		return rb
 	}
-	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "RoleBinding", "saleor", "vpa-updater", "rb-2", "add", nil, created("vpa-updater", vpaUpdaterSA), nil, false)
-	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "RoleBinding", "saleor", "local", "rb-3", "add", nil, created("local", rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "saleor", Name: "app"}), nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "RoleBinding", "saleor", "vpa-updater", "rb-2", "add", nil, created("vpa-updater", vpaUpdaterSA), nil, false, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "RoleBinding", "saleor", "local", "rb-3", "add", nil, created("local", rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "saleor", Name: "app"}), nil, false, false)
 	events, _ = timeline.GetStore().Query(context.Background(), timeline.QueryOptions{Kinds: []string{"RoleBinding"}, EventTypes: []timeline.EventType{timeline.EventTypeAdd}})
 	if len(events) != 2 {
 		t.Fatalf("creates = %+v", events)
@@ -166,7 +166,7 @@ func TestRecordBindingDeleteKeepsWhatItGranted(t *testing.T) {
 	}
 
 	// Other kinds' deletes stay content-free.
-	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Role", "saleor", "vpa-updater", "role-1", "delete", &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "vpa-updater", Namespace: "saleor"}}, nil, nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Role", "saleor", "vpa-updater", "role-1", "delete", &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "vpa-updater", Namespace: "saleor"}}, nil, nil, false, false)
 	events, _ = timeline.GetStore().Query(context.Background(), timeline.QueryOptions{Kinds: []string{"Role"}})
 	if len(events) != 1 || events[0].Diff != nil {
 		t.Fatalf("Role delete = %+v, want no diff", events)

@@ -30,18 +30,18 @@ func TestTimelineStoreDownCountsLostChangesOnly(t *testing.T) {
 	}
 
 	state.initialSyncComplete.Store(false)
-	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "listed", "u1", "add", nil, pod("listed", time.Hour), nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "listed", "u1", "add", nil, pod("listed", time.Hour), nil, false, false)
 	if got := storeDown(); got != 0 {
 		t.Fatalf("an object listed at startup counted as a lost change: store_unavailable=%d", got)
 	}
 
 	state.initialSyncComplete.Store(true)
-	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "relisted", "u2", "add", nil, pod("relisted", time.Hour), nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "relisted", "u2", "add", nil, pod("relisted", time.Hour), nil, false, false)
 	if got := storeDown(); got != 0 {
 		t.Fatalf("a relisted old object counted as a lost change: store_unavailable=%d", got)
 	}
 
-	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "listed", "u1", "update", pod("listed", time.Hour), pod("listed", time.Hour), nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "listed", "u1", "update", pod("listed", time.Hour), pod("listed", time.Hour), nil, false, false)
 	if got := storeDown(); got != 0 {
 		t.Fatalf("an update with nothing to record counted as a lost change: store_unavailable=%d", got)
 	}
@@ -51,9 +51,9 @@ func TestTimelineStoreDownCountsLostChangesOnly(t *testing.T) {
 
 	running := pod("listed", time.Hour)
 	running.Status.Phase = corev1.PodRunning
-	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "new", "u3", "add", nil, pod("new", time.Second), nil, false)
-	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "listed", "u1", "update", pod("listed", time.Hour), running, nil, false)
-	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "listed", "u1", "delete", pod("listed", time.Hour), nil, nil, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "new", "u3", "add", nil, pod("new", time.Second), nil, false, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "listed", "u1", "update", pod("listed", time.Hour), running, nil, false, false)
+	state.recordToTimelineStore(timeline.CaptureStore(), "ctx", "Pod", "shop", "listed", "u1", "delete", pod("listed", time.Hour), nil, nil, false, false)
 	state.recordK8sEventToTimeline(timeline.CaptureStore(), "ctx", k8sEventPod("new", "Started"))
 	if got := storeDown(); got != 4 {
 		t.Fatalf("store_unavailable=%d, want 4 (new add, update, delete, K8s event)", got)

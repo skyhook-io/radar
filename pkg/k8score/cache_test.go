@@ -654,10 +654,8 @@ func TestNewResourceCache_SuppressInitialAdds(t *testing.T) {
 	mu.Unlock()
 
 	// With SuppressInitialAdds, the OnChange callback should NOT fire for
-	// pre-existing resources during sync. However, the add events still
-	// go to the changes channel. Note: since NewResourceCache blocks until
-	// sync completes, the add fires DURING construction when syncComplete
-	// is still false, so callback should be suppressed.
+	// pre-existing resources, whether their handlers run before or after the
+	// sync completes. The add events still go to the changes channel.
 	if got != 0 {
 		t.Errorf("expected 0 callback changes with SuppressInitialAdds, got %d", got)
 	}
@@ -1498,19 +1496,7 @@ func TestDynamicResourceCache_ListEmptyNamespaceUnionsWhenNamespaceScoped(t *tes
 		t.Errorf("List(gvr, \"\") = %d objects, want 2 (union of per-namespace informers in namespace-scoped mode)", len(got))
 	}
 
-	// Count gates on the cache's own per-informer `synced` flag, which a
-	// background goroutine sets shortly AFTER informer.HasSynced() (what
-	// ListBlocking waited on) — so poll briefly rather than racing that
-	// propagation.
-	var n int
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		n, err = d.Count(gvr, nil)
-		if err == nil || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	n, err := d.Count(gvr, nil)
 	if err != nil {
 		t.Fatalf("Count(gvr, nil) failed: %v", err)
 	}
@@ -2084,9 +2070,9 @@ func TestNoisyUpdatePreservesObservation(t *testing.T) {
 		old := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: "1"}}
 		cm := old.DeepCopy()
 		cm.ResourceVersion = "2"
-		rc.enqueueChange(queue, "ConfigMap", cm, old, OpUpdate)
+		rc.enqueueChange(queue, "ConfigMap", cm, old, OpUpdate, false, 0)
 	}
-	rc.enqueueChange(queue, "ConfigMap", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "add"}}, nil, OpAdd)
+	rc.enqueueChange(queue, "ConfigMap", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "add"}}, nil, OpAdd, false, 0)
 	if !slices.Equal(checked, []string{"noise", "edit"}) || !slices.Equal(observed, []string{"excluded", "noise", "edit", "add"}) {
 		t.Fatalf("checked %v, observed %v", checked, observed)
 	}
