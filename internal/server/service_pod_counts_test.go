@@ -44,6 +44,7 @@ func TestServicePodCounts(t *testing.T) {
 	}
 	signedIn.seedUserPerms("partial", nil, perms([]string{"shop", "billing"}, []string{"shop"}))
 	signedIn.seedUserPerms("no-pods", nil, perms([]string{"shop", "billing"}, nil))
+	signedIn.seedUserPerms("unanswered", nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
 	signedIn.seedUserPerms("nobody", nil, perms([]string{}, nil))
 
 	one := k8s.ServicePodCount{Ready: 1, Total: 1}
@@ -64,6 +65,8 @@ func TestServicePodCounts(t *testing.T) {
 			counts: map[string]k8s.ServicePodCount{"shop/web": one}, uncounted: map[string]readreason.Code{"billing": forbidden}},
 		{name: "no pod access", server: signedIn, user: "no-pods", code: 200,
 			counts: map[string]k8s.ServicePodCount{}, uncounted: map[string]readreason.Code{"shop": forbidden, "billing": forbidden}},
+		{name: "access check unanswered", server: signedIn, user: "unanswered", code: 200,
+			counts: map[string]k8s.ServicePodCount{}, uncounted: map[string]readreason.Code{"shop": readreason.UserPermissionCheckFailed}},
 		{name: "no namespace access", server: signedIn, user: "nobody", code: 403},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1575,6 +1575,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         for (const k of s.updatedKinds) {
           queryClient.invalidateQueries({ queryKey: ['resources', k] })
         }
+        // A changed selector picks other pods.
+        if (s.updatedKinds.has('services')) {
+          queryClient.invalidateQueries({ queryKey: ['service-pod-counts'] })
+        }
         if (s.vpaUpdates.size > 0) {
           vpaInvalidatorRef.current?.invalidateLists(queryClient, s.vpaUpdates, s.apiBase)
         }

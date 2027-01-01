@@ -1,0 +1,52 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { afterEach, expect, it, vi } from 'vitest'
+import { useServicePodCounts } from './client'
+import { setApiBase } from './config'
+
+vi.mock('../context/clusterConnected', () => ({ useClusterConnected: () => true }))
+
+afterEach(() => {
+  setApiBase('/api')
+  vi.unstubAllGlobals()
+})
+
+const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+
+it('never shows one cluster\'s counts for another, and stops asking a Radar without them', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  setApiBase('/c/east/api')
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const url = new URL(input, 'http://localhost')
+    const east = url.pathname.startsWith('/c/east/')
+    if (url.pathname.endsWith('/capabilities')) return json({ features: east ? { servicePodCounts: true } : {} })
+    if (url.pathname.endsWith('/version')) return json({ currentVersion: 'v1.25.0' })
+    if (!east) return new Response('404 page not found\n', { status: 404, headers: { 'Content-Type': 'text/plain' } })
+    return json({ counts: { 'shop/web': { ready: 1, total: 3 } } })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const seen: unknown[] = []
+  let result!: ReturnType<typeof useServicePodCounts>
+  function Probe() {
+    result = useServicePodCounts(['shop'])
+    seen.push(result.data)
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  const render = () => act(async () => { root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>) })
+  try {
+    await render()
+    await vi.waitFor(() => expect(result.data?.counts['shop/web']).toEqual({ ready: 1, total: 3 }))
+    setApiBase('/c/west/api')
+    client.removeQueries({ queryKey: ['capabilities'] })
+    seen.length = 0
+    await render()
+    await vi.waitFor(() => expect(result.error?.message).toMatch(/Radar/))
+    expect(seen.every(data => data === undefined)).toBe(true)
+  } finally {
+    act(() => root.unmount())
+    client.clear()
+  }
+})
