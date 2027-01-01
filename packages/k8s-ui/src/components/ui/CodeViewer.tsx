@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { Copy, Check, ChevronUp, ChevronDown, X, Search } from 'lucide-react'
 import { highlightCode } from './shikiHighlighter'
 import { Input } from './Input'
+import { scrollBehavior } from '../../utils/animation'
 
 interface CodeViewerProps {
   code: string
@@ -189,7 +190,7 @@ export function CodeViewer({
       requestAnimationFrame(() => {
         const activeMark = container.querySelector(`mark.search-highlight[data-match-index="${clampedIndex}"]`)
         if (activeMark) {
-          activeMark.scrollIntoView({ block: 'center', behavior: 'smooth' })
+          activeMark.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
         }
       })
     }
@@ -210,7 +211,7 @@ export function CodeViewer({
     const next = container.querySelector(`mark.search-highlight[data-match-index="${newIndex}"]`)
     if (next) {
       next.className = 'search-highlight active'
-      next.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      next.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
     }
 
     currentIndexRef.current = newIndex

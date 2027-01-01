@@ -153,7 +153,7 @@ export function ColumnPickerList({
                     setDragKey(col.key)
                   }}
                   onDragEnd={endDrag}
-                  className="flex shrink-0 cursor-grab items-center text-theme-text-tertiary opacity-60 group-hover:opacity-100 active:cursor-grabbing"
+                  className="flex shrink-0 cursor-grab items-center text-theme-text-tertiary opacity-60 transition-opacity group-hover:opacity-100 active:cursor-grabbing"
                 >
                   <GripVertical className="w-3.5 h-3.5" />
                 </span>
@@ -203,7 +203,7 @@ export function ColumnPickerList({
                 <button
                   type="button"
                   onClick={() => onRemoveCustom(col.key)}
-                  className="shrink-0 p-0.5 text-theme-text-tertiary hover:text-red-500 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                  className="shrink-0 p-0.5 text-theme-text-tertiary hover:text-red-500 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
                   title="Remove column"
                 >
                   <X className="w-3.5 h-3.5" />

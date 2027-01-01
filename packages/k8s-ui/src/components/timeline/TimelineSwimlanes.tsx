@@ -2317,7 +2317,7 @@ function PinButton({ pinned, onToggle, alwaysVisible, isAppGroup }: { pinned: bo
         className={clsx(
           'p-0.5 rounded hover:bg-theme-elevated transition-opacity',
           pinned ? 'text-accent-text opacity-100' : 'text-theme-text-tertiary hover:text-theme-text-primary',
-          !pinned && !alwaysVisible && 'opacity-0 group-hover/pin:opacity-100',
+          !pinned && !alwaysVisible && 'opacity-0 group-hover/pin:opacity-100 focus-visible:opacity-100',
         )}
         aria-label={isAppGroup ? (pinned ? 'Unpin app' : 'Pin app') : (pinned ? 'Unpin' : 'Pin')}
       >

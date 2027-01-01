@@ -4,6 +4,7 @@ import { formatMemoryBytes } from '@skyhook-io/k8s-ui/utils/format'
 import { isForbiddenError, useAutoPromConnect, useCloudRole, usePrometheusPVCUsage, usePrometheusStatus } from '../../api/client'
 import { useNavCustomization } from '../../context/NavCustomization'
 import { previousSettingsNote, usePreviousIntegrationSettings } from '../../hooks/usePreviousIntegrationSettings'
+import { TRANSITION_BAR } from '../../utils/animation'
 
 export function PVCUsageBar({ namespace, name }: { namespace: string; name: string }) {
   // PVC detail can be the first Prometheus-backed surface a user opens; without
@@ -129,7 +130,7 @@ export function PVCUsageBar({ namespace, name }: { namespace: string; name: stri
         </span>
       </div>
       <div className="h-2 rounded-full bg-theme-elevated overflow-hidden">
-        <div className={`h-full ${barColor} transition-all`} style={{ width: `${pct * 100}%` }} />
+        <div className={`h-full ${barColor} ${TRANSITION_BAR}`} style={{ width: `${pct * 100}%` }} />
       </div>
     </section>
   )

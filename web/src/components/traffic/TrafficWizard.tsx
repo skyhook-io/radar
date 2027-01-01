@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import type { TrafficSourcesResponse, TrafficWizardState } from '../../types'
 import { CheckCircle2, XCircle, AlertTriangle, Copy, ExternalLink, ArrowRight, ArrowLeft, Package } from 'lucide-react'
 import { AlertBanner, assetUrl, PaneLoader } from '@skyhook-io/k8s-ui'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 import radarLoadingIcon from '@skyhook-io/k8s-ui/assets/radar/radar-icon-loading.svg'
 import { InstallWizard } from '../helm/InstallWizard'
 import { trafficSourceName } from './sourceName'
@@ -74,22 +75,26 @@ export function TrafficWizard({
   }
 
   // Render Helm InstallWizard as overlay if shown
-  const helmInstallOverlay = showHelmInstall && helmChart ? (
-    <InstallWizard
-      repo={helmChart.repo}
-      chartName={helmChart.chartName}
-      version={helmChart.version || 'latest'}
-      source="artifacthub"
-      repoUrl={helmChart.repoUrl}  // Pass direct repo URL for non-ArtifactHub charts
-      defaultValues={helmChart.defaultValues}
-      onClose={() => setShowHelmInstall(false)}
-      onSuccess={() => {
-        setShowHelmInstall(false)
-        setState('checking')
-        setLastChecked(null)
-      }}
-    />
-  ) : null
+  const helmInstallOverlay = (
+    <DialogPresence>
+      {showHelmInstall && helmChart && (
+        <InstallWizard
+          repo={helmChart.repo}
+          chartName={helmChart.chartName}
+          version={helmChart.version || 'latest'}
+          source="artifacthub"
+          repoUrl={helmChart.repoUrl}  // Pass direct repo URL for non-ArtifactHub charts
+          defaultValues={helmChart.defaultValues}
+          onClose={() => setShowHelmInstall(false)}
+          onSuccess={() => {
+            setShowHelmInstall(false)
+            setState('checking')
+            setLastChecked(null)
+          }}
+        />
+      )}
+    </DialogPresence>
+  )
 
   // Detecting state
   if (state === 'detecting' || sourcesLoading) {

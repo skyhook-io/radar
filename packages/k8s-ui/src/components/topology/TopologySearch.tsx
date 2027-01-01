@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
-import { createPortal } from 'react-dom'
 import { Search, X, ChevronRight } from 'lucide-react'
 import { Input } from '../ui/Input'
+import { SearchOverlay } from '../ui/SearchOverlay'
 import { getTopologyIcon } from '../../utils/resource-icons'
 import { clsx } from 'clsx'
 import type { TopologyNode } from '../../types'
@@ -96,7 +96,6 @@ export function TopologySearch({ nodes, onNodeSelect, onZoomToNode, allNodes, vi
     }
   }, [selectedIndex, filteredNodes.length])
 
-  // Keyboard shortcuts for topology search
   useRegisterShortcut({
     id: 'topology-search',
     keys: '/',
@@ -107,15 +106,6 @@ export function TopologySearch({ nodes, onNodeSelect, onZoomToNode, allNodes, vi
       setIsOpen(true)
       setTimeout(() => inputRef.current?.focus(), 0)
     },
-  })
-  useRegisterShortcut({
-    id: 'topology-search-close',
-    keys: 'Escape',
-    description: 'Close search',
-    category: 'Topology',
-    scope: 'topology',
-    handler: () => { if (isOpen) handleClose() },
-    enabled: isOpen,
   })
 
   // Navigate to node and zoom
@@ -163,12 +153,6 @@ export function TopologySearch({ nodes, onNodeSelect, onZoomToNode, allNodes, vi
     setTimeout(() => inputRef.current?.focus(), 0)
   }, [])
 
-  // Portal the overlay OUT of the (pointer-events-none) overlay bar the trigger
-  // sits in. With a container → `absolute inset-0` scoped to it (the pane);
-  // without → a viewport `fixed` overlay on document.body.
-  const portalTarget = overlayContainer ?? (typeof document !== 'undefined' ? document.body : null)
-  const overlayPositionClass = overlayContainer ? 'absolute' : 'fixed'
-
   return (
     <>
       {/* Search trigger button */}
@@ -185,145 +169,133 @@ export function TopologySearch({ nodes, onNodeSelect, onZoomToNode, allNodes, vi
         </kbd>
       </button>
 
-      {/* Portaled out of the overlay bar (see portalTarget above) so the
-          backdrop is clickable and the dim covers only the pane, not the app. */}
-      {isOpen && portalTarget && createPortal(
-        <div className={`${overlayPositionClass} inset-0 z-50 flex items-start justify-center pt-[10vh]`}>
-          {/* Backdrop */}
-          <div
-            className="absolute inset-0 bg-theme-base/60 backdrop-blur-sm"
-            onClick={handleClose}
+      {/* Portaled out of the (pointer-events-none) overlay bar, so its backdrop is
+          clickable and dims only the pane. */}
+      <SearchOverlay open={isOpen} onClose={handleClose} ariaLabel="Search topology" container={overlayContainer}>
+        {/* Search input */}
+        <div className="flex items-center gap-3 px-4 py-3 border-b border-theme-border">
+          <Search className="w-5 h-5 text-theme-text-secondary" />
+          <Input
+            ref={inputRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleInputKeyDown}
+            placeholder="Search resources by name, kind, or namespace..."
+            className="flex-1 bg-transparent text-theme-text-primary placeholder-theme-text-disabled outline-none text-sm"
+            autoFocus
           />
+          {query && (
+            <button
+              onClick={() => setQuery('')}
+              className="p-1 text-theme-text-secondary hover:text-theme-text-primary"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+          <kbd className="px-1.5 py-0.5 text-xs text-theme-text-tertiary bg-theme-elevated rounded border border-theme-border-light">
+            ESC
+          </kbd>
+        </div>
 
-          {/* Search panel */}
-          <div className="relative w-full max-w-lg mx-4 bg-theme-raised border border-theme-border rounded-xl shadow-2xl overflow-hidden">
-            {/* Search input */}
-            <div className="flex items-center gap-3 px-4 py-3 border-b border-theme-border">
-              <Search className="w-5 h-5 text-theme-text-secondary" />
-              <Input
-                ref={inputRef}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={handleInputKeyDown}
-                placeholder="Search resources by name, kind, or namespace..."
-                className="flex-1 bg-transparent text-theme-text-primary placeholder-theme-text-disabled outline-none text-sm"
-                autoFocus
-              />
-              {query && (
-                <button
-                  onClick={() => setQuery('')}
-                  className="p-1 text-theme-text-secondary hover:text-theme-text-primary"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+        {/* Results */}
+        <div ref={resultsRef} className="max-h-[60vh] overflow-y-auto">
+          {query && filteredNodes.length === 0 && (
+            <div className="px-4 py-8 text-center text-theme-text-tertiary">
+              <Search className="w-8 h-8 mx-auto mb-2 opacity-50" />
+              <p>No resources found for "{query}"{viewModeLabel ? ` in ${viewModeLabel}` : ''}</p>
+              {hiddenMatchCount > 0 && (
+                <p className="mt-2 text-xs text-amber-400">
+                  {hiddenMatchCount} {hiddenMatchCount === 1 ? 'match is' : 'matches are'} hidden by the current view{viewModeLabel ? ` (${viewModeLabel})` : ''}. Switch view to see them.
+                </p>
               )}
-              <kbd className="px-1.5 py-0.5 text-xs text-theme-text-tertiary bg-theme-elevated rounded border border-theme-border-light">
-                ESC
-              </kbd>
             </div>
+          )}
 
-            {/* Results */}
-            <div ref={resultsRef} className="max-h-[60vh] overflow-y-auto">
-              {query && filteredNodes.length === 0 && (
-                <div className="px-4 py-8 text-center text-theme-text-tertiary">
-                  <Search className="w-8 h-8 mx-auto mb-2 opacity-50" />
-                  <p>No resources found for "{query}"{viewModeLabel ? ` in ${viewModeLabel}` : ''}</p>
-                  {hiddenMatchCount > 0 && (
-                    <p className="mt-2 text-xs text-amber-400">
-                      {hiddenMatchCount} {hiddenMatchCount === 1 ? 'match is' : 'matches are'} hidden by the current view{viewModeLabel ? ` (${viewModeLabel})` : ''}. Switch view to see them.
-                    </p>
+          {filteredNodes.map((node, index) => {
+            const Icon = getNodeIcon(node.kind)
+            const isSelected = index === selectedIndex
+            const namespace = node.data.namespace as string || ''
+            // Optional caller-supplied visibility tag (e.g. "Hidden infra") rendered next to kind.
+            const visibilityBadge =
+              typeof node.data.visibilityBadge === 'string' ? node.data.visibilityBadge : undefined
+
+            return (
+              <button
+                key={node.id}
+                onClick={() => navigateToNode(node)}
+                onMouseEnter={() => setSelectedIndex(index)}
+                className={clsx(
+                  'w-full flex items-center gap-3 px-4 py-3 text-left transition-colors',
+                  isSelected ? 'bg-theme-elevated/50' : 'hover:bg-theme-elevated/30'
+                )}
+              >
+                <div className={clsx(
+                  'flex items-center justify-center w-8 h-8 rounded-lg',
+                  isSelected ? 'bg-blue-500/20' : 'bg-theme-elevated/50'
+                )}>
+                  <Icon className="w-4 h-4 text-theme-text-secondary" />
+                </div>
+
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-theme-text-primary truncate">{node.name}</span>
+                    <span className={clsx(
+                      'px-1.5 py-0.5 text-xs rounded shrink-0',
+                      'bg-theme-elevated text-theme-text-secondary'
+                    )}>
+                      {node.kind}
+                    </span>
+                    {visibilityBadge && (
+                      <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 shrink-0">
+                        {visibilityBadge}
+                      </span>
+                    )}
+                  </div>
+                  {namespace && (
+                    <div className="text-xs text-theme-text-tertiary truncate">
+                      {namespace}
+                    </div>
                   )}
                 </div>
-              )}
 
-              {filteredNodes.map((node, index) => {
-                const Icon = getNodeIcon(node.kind)
-                const isSelected = index === selectedIndex
-                const namespace = node.data.namespace as string || ''
-                // Optional caller-supplied visibility tag (e.g. "Hidden infra") rendered next to kind.
-                const visibilityBadge =
-                  typeof node.data.visibilityBadge === 'string' ? node.data.visibilityBadge : undefined
+                <ChevronRight className={clsx(
+                  'w-4 h-4 transition-opacity',
+                  isSelected ? 'text-theme-text-secondary opacity-100' : 'opacity-0'
+                )} />
+              </button>
+            )
+          })}
+        </div>
 
-                return (
-                  <button
-                    key={node.id}
-                    onClick={() => navigateToNode(node)}
-                    onMouseEnter={() => setSelectedIndex(index)}
-                    className={clsx(
-                      'w-full flex items-center gap-3 px-4 py-3 text-left transition-colors',
-                      isSelected ? 'bg-theme-elevated/50' : 'hover:bg-theme-elevated/30'
-                    )}
-                  >
-                    <div className={clsx(
-                      'flex items-center justify-center w-8 h-8 rounded-lg',
-                      isSelected ? 'bg-blue-500/20' : 'bg-theme-elevated/50'
-                    )}>
-                      <Icon className="w-4 h-4 text-theme-text-secondary" />
-                    </div>
-
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium text-theme-text-primary truncate">{node.name}</span>
-                        <span className={clsx(
-                          'px-1.5 py-0.5 text-xs rounded shrink-0',
-                          'bg-theme-elevated text-theme-text-secondary'
-                        )}>
-                          {node.kind}
-                        </span>
-                        {visibilityBadge && (
-                          <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 shrink-0">
-                            {visibilityBadge}
-                          </span>
-                        )}
-                      </div>
-                      {namespace && (
-                        <div className="text-xs text-theme-text-tertiary truncate">
-                          {namespace}
-                        </div>
-                      )}
-                    </div>
-
-                    <ChevronRight className={clsx(
-                      'w-4 h-4 transition-opacity',
-                      isSelected ? 'text-theme-text-secondary opacity-100' : 'opacity-0'
-                    )} />
-                  </button>
-                )
-              })}
+        {/* Footer hint */}
+        {filteredNodes.length > 0 && (
+          <div className="px-4 py-2 border-t border-theme-border bg-theme-surface/50">
+            <div className="flex items-center gap-4 text-xs text-theme-text-tertiary">
+              <span className="flex items-center gap-1">
+                <kbd className="px-1 py-0.5 bg-theme-elevated rounded">↑</kbd>
+                <kbd className="px-1 py-0.5 bg-theme-elevated rounded">↓</kbd>
+                <span>Navigate</span>
+              </span>
+              <span className="flex items-center gap-1">
+                <kbd className="px-1.5 py-0.5 bg-theme-elevated rounded">Enter</kbd>
+                <span>Zoom to resource</span>
+              </span>
             </div>
-
-            {/* Footer hint */}
-            {filteredNodes.length > 0 && (
-              <div className="px-4 py-2 border-t border-theme-border bg-theme-surface/50">
-                <div className="flex items-center gap-4 text-xs text-theme-text-tertiary">
-                  <span className="flex items-center gap-1">
-                    <kbd className="px-1 py-0.5 bg-theme-elevated rounded">↑</kbd>
-                    <kbd className="px-1 py-0.5 bg-theme-elevated rounded">↓</kbd>
-                    <span>Navigate</span>
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <kbd className="px-1.5 py-0.5 bg-theme-elevated rounded">Enter</kbd>
-                    <span>Zoom to resource</span>
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {/* Empty state with hints */}
-            {!query && (
-              <div className="px-4 py-6 text-center text-theme-text-tertiary">
-                <p className="text-sm mb-3">Search for resources in the topology</p>
-                <div className="flex flex-wrap justify-center gap-2 text-xs">
-                  <span className="px-2 py-1 bg-theme-elevated/50 rounded">nginx</span>
-                  <span className="px-2 py-1 bg-theme-elevated/50 rounded">service/api</span>
-                  <span className="px-2 py-1 bg-theme-elevated/50 rounded">production</span>
-                </div>
-              </div>
-            )}
           </div>
-        </div>,
-        portalTarget,
-      )}
+        )}
+
+        {/* Empty state with hints */}
+        {!query && (
+          <div className="px-4 py-6 text-center text-theme-text-tertiary">
+            <p className="text-sm mb-3">Search for resources in the topology</p>
+            <div className="flex flex-wrap justify-center gap-2 text-xs">
+              <span className="px-2 py-1 bg-theme-elevated/50 rounded">nginx</span>
+              <span className="px-2 py-1 bg-theme-elevated/50 rounded">service/api</span>
+              <span className="px-2 py-1 bg-theme-elevated/50 rounded">production</span>
+            </div>
+          </div>
+        )}
+      </SearchOverlay>
     </>
   )
 }

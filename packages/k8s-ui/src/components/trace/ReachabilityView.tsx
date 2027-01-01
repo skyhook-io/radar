@@ -13,6 +13,7 @@ import { buildSidebar, buildVerdict, type Sidebar, type HopReport, type Inspecto
 import { markStyle, glyphStyle, markHelp, scenariosFor, routeTone, routeChip, routeIdentity, routeForOrigin, traceInClusterRunnable, SEV_COLOR, SEV_BADGE, type Scenario } from './reachMarks'
 import { evidenceBannerTitle } from './inClusterSummary'
 import { DEV_STATES, devTrace, type DevState } from './reachFixtures'
+import { scrollBehavior } from '../../utils/animation'
 
 export { podReach, podProbeKey } from './podReach'
 
@@ -982,7 +983,7 @@ function HopSection({
   useEffect(() => {
     if (!selected) return
     setOpenOverride(null)
-    ref.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    ref.current?.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() })
   }, [selected])
   // Becoming the BREAK also clears a manual collapse: the break is the answer
   // this panel exists to show, and a collapse made while reading a different

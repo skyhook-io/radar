@@ -27,6 +27,7 @@ import { VeleroPhaseValue } from './velero-cells'
 import { VELERO_SERVER_DEFAULT_RETENTION, veleroDeclaredRetention } from '../../velero/reading'
 import { getBackupStorageLocation, veleroPhaseLabel } from '../resource-utils-velero'
 import { TimeValue } from '../../ui/ScheduleValue'
+import { TRANSITION_BAR } from '../../../utils/animation'
 
 interface VeleroBackupRendererProps {
   data: any
@@ -164,7 +165,7 @@ export function VeleroBackupRenderer({ data, storageLocationPhase, storageLocati
             </div>
             <div className="w-full bg-theme-elevated rounded-full h-2">
               <div
-                className="bg-blue-500 h-2 rounded-full transition-all"
+                className={`bg-blue-500 h-2 rounded-full ${TRANSITION_BAR}`}
                 style={{ width: `${progressPercent}%` }}
               />
             </div>

@@ -15,6 +15,7 @@ import { type OpenSubject, SubjectLink } from './SubstrateAttentionList'
 import { ACTOR_STATE_LABEL, KAGENT_OUTCOME, kagentRecoverStep, kagentUnattributedText, shortSessionId, DISCARD_WHY, definitiveFailure, killLineLabel, killTie, killTiming, memoryKillText, attentionTone, bytesText, coverageReason, cpuText, fidelityLabel, refText, resumeConditionSentence, resumeSentence, revertCommand, localTime, relativeTime, servingEvidence, splitReading, withoutRepeats, workerImpactTone } from './readings'
 import { CommandChip, Unread, When } from './shared'
 import { RefreshFailedNotice } from '../workspace/layout'
+import { scrollBehavior } from '../../utils/animation'
 
 const WORKER_RULES = new Set<SubstrateAttention['rule']>(['workerUnavailable', 'workerDraining', 'workerRestarting'])
 
@@ -328,7 +329,7 @@ export function ActorLogsBody({ actor, logs, compact, killNoticeAbove }: { actor
     // The cause in full is the Overview banner's; here one short line points at the line, with the timing that ties it.
     const tie = kill ? killTie(kill, crashedAt) : undefined
     const jump = mark && !compact ? (
-      <button type="button" onClick={() => document.getElementById(mark.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })} className="ml-2 whitespace-nowrap text-xs font-medium text-accent-text hover:underline">
+      <button type="button" onClick={() => document.getElementById(mark.id)?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })} className="ml-2 whitespace-nowrap text-xs font-medium text-accent-text hover:underline">
         Jump to line
       </button>
     ) : null

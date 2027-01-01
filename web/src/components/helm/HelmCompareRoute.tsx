@@ -30,7 +30,7 @@ import type { HelmHook, HelmRevision, HooksDiff, ResourceDiff } from '../../type
 import { getHelmStatusColor, getKindBadgeColor, SEVERITY_BADGE } from '../../utils/badge-colors'
 import { formatDate } from './helm-utils'
 import { Tooltip } from '../ui/Tooltip'
-import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
+import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle, scrollBehavior } from '../../utils/animation'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 
 type DiffTone = 'success' | 'warning' | 'error' | 'info' | 'neutral'
@@ -729,7 +729,7 @@ function SignalPill({
 
 function scrollCompareSection(event: ReactMouseEvent<HTMLAnchorElement>, sectionId: string) {
   event.preventDefault()
-  document.getElementById(sectionId)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  document.getElementById(sectionId)?.scrollIntoView({ block: 'start', behavior: scrollBehavior() })
   const nextUrl = `${window.location.pathname}${window.location.search}#${encodeURIComponent(sectionId)}`
   window.history.replaceState(null, '', nextUrl)
 }

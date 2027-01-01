@@ -27,6 +27,7 @@ export { FoldSection, RowDetails, SectionHeading, type FoldSummary } from './Fol
 export type { StatusTone, StatusDotProps } from './status-tone'
 export { DialogPortal } from './DialogPortal'
 export { DialogPresence } from './DialogPresence'
+export { SearchOverlay } from './SearchOverlay'
 export { ConfirmDialog } from './ConfirmDialog'
 export { HealthRing } from './HealthRing'
 export { MetricsChart, MetricsSparkline } from './MetricsChart'

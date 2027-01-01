@@ -1,6 +1,8 @@
 import { isRightsizingScanPath } from '../../utils/page-links'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useId } from 'react'
 import { useLocation } from 'react-router-dom'
+import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 import {
   COST_DISCOVERY_GRACE_MS,
   useClusterInfo,
@@ -52,6 +54,7 @@ import {
   costWithheldScope,
   isCostDiscoveryPending,
 } from './source'
+import { TRANSITION_BAR } from '../../utils/animation'
 
 interface CostViewProps {
   onBack: () => void
@@ -313,16 +316,16 @@ function CostOverview({ onBack, onOpenResource }: CostViewProps) {
           </div>
           <div className="h-3 rounded-full overflow-hidden bg-theme-hover flex">
             <div
-              className="h-full bg-accent transition-all duration-300"
+              className={`h-full bg-accent ${TRANSITION_BAR}`}
               style={{ width: `${cpuPct}%` }}
             />
             <div
-              className="h-full bg-amber-500 transition-all duration-300"
+              className={`h-full bg-amber-500 ${TRANSITION_BAR}`}
               style={{ width: `${memPct}%` }}
             />
             {hasStorage && !storageUnknown && (
               <div
-                className="h-full bg-teal-500 transition-all duration-300"
+                className={`h-full bg-teal-500 ${TRANSITION_BAR}`}
                 style={{ width: `${storagePct}%` }}
               />
             )}
@@ -413,7 +416,9 @@ function CostOverview({ onBack, onOpenResource }: CostViewProps) {
       </div>
 
       {/* Help dialog */}
-      {showHelp && <CostHelpDialog currency={currency} source={data.source} window={data.window} onClose={() => setShowHelp(false)} />}
+      <DialogPresence>
+        {showHelp && <CostHelpDialog currency={currency} source={data.source} window={data.window} onClose={() => setShowHelp(false)} />}
+      </DialogPresence>
     </div>
   )
 }
@@ -859,110 +864,102 @@ function apiGroupForCostWorkload(kind: string): string | undefined {
 
 function CostHelpDialog({ currency, source, window, onClose }: { currency: string; source?: 'prometheus' | 'kubecost'; window?: string; onClose: () => void }) {
   const rateLabels = costRateLabels(source === 'kubecost' ? window : undefined)
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
+  const titleId = useId()
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative dialog max-w-2xl w-full mx-4 max-h-[80vh] overflow-y-auto">
-        {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-theme-border sticky top-0 bg-theme-surface rounded-t-lg">
-          <div className="flex items-center gap-2">
-            <HelpCircle className="w-5 h-5 text-indigo-500" />
-            <h2 className="text-base font-semibold text-theme-text-primary">
-              Understanding Cost Data
-            </h2>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded"
-          >
-            <X className="w-5 h-5" />
-          </button>
+    <DialogPortal open onClose={onClose} ariaLabelledBy={titleId} className="max-w-2xl w-full max-h-[80vh] overflow-y-auto">
+      {/* Header */}
+      <div className="flex items-center justify-between p-4 border-b border-theme-border sticky top-0 bg-theme-surface rounded-t-lg">
+        <div className="flex items-center gap-2">
+          <HelpCircle className="w-5 h-5 text-indigo-500" />
+          <h2 id={titleId} className="text-base font-semibold text-theme-text-primary">
+            Understanding Cost Data
+          </h2>
         </div>
-
-        <div className="p-4 space-y-5 text-sm text-theme-text-secondary">
-          {/* Where costs come from */}
-          <section>
-            <h3 className="text-sm font-semibold text-theme-text-primary mb-1.5">
-              Where do these costs come from?
-            </h3>
-            <p>
-              Radar reads either OpenCost-compatible metrics from Prometheus or allocation
-              and asset data from a Kubecost 3 Aggregator. This view is currently using{' '}
-              <strong>{costSourceLabel(source)}</strong>.
-            </p>
-          </section>
-
-          <section>
-            <h3 className="text-sm font-semibold text-theme-text-primary mb-1.5">
-              Which currency is shown?
-            </h3>
-            <p>
-              Radar labels these values <strong>{currency}</strong> and does not convert them. Automatic
-              reads <code>currencyCode</code> or <code>DISPLAY_CURRENCY</code> from a
-              cluster-discovered OpenCost installation or any active Kubecost installation, then
-              falls back to USD. A manually configured Prometheus URL disables OpenCost currency
-              detection.
-              Override it in <strong>Settings → Cost</strong> or, for automation, with{' '}
-              <code>--opencost-currency</code> (Helm: <code>cost.currency</code>).
-            </p>
-          </section>
-
-          {/* What costs represent */}
-          <section>
-            <h3 className="text-sm font-semibold text-theme-text-primary mb-1.5">
-              What do monthly, daily, and hourly cost mean?
-            </h3>
-            <p>
-              OpenCost assigns CPU and memory allocation using the greater of a workload's request
-              or observed use, then applies the node's cloud pricing. Allocation cost is therefore
-              useful for attribution, but it is not a direct measurement of request headroom.
-            </p>
-            <p className="mt-1.5">
-              Projected monthly and daily numbers multiply the {rateLabels.rate}. They
-              are useful for budget impact, but they are not a historical invoice total. Historical
-              spend on application and workload tabs uses the selected range.
-            </p>
-          </section>
-
-          {/* Time context */}
-          <section>
-            <h3 className="text-sm font-semibold text-theme-text-primary mb-1.5">
-              How fresh is this data?
-            </h3>
-            <p>
-              {source === 'kubecost' ? (
-                <>Allocation rates use the latest completed Kubecost ETL window and show its data-through time. The cluster trend shows the allocation history Kubecost retained for the selected range; workload and application history are not available through this integration.</>
-              ) : (
-                <>Cost rates and breakdowns are <strong>snapshots based on the last 1 hour</strong> of data. They update automatically every minute. The trend chart shows historical hourly allocation rate over the selected time range.</>
-              )}
-            </p>
-            <p className="mt-1.5">
-              Short-lived spikes or dips may not be reflected in the {rateLabels.rate}. Projected daily
-              and monthly values are estimates, not invoice totals.
-            </p>
-          </section>
-
-          {/* Node costs */}
-          <section>
-            <h3 className="text-sm font-semibold text-theme-text-primary mb-1.5">
-              What are node costs?
-            </h3>
-            <p>
-              Node costs show the hourly price of each machine in your cluster, based on instance
-              type and cloud pricing. This is the total capacity cost — the namespace and workload
-              breakdowns above show how that capacity is allocated across your workloads.
-            </p>
-          </section>
-        </div>
+        <button
+          onClick={onClose}
+          aria-label="Close"
+          className="p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded"
+        >
+          <X className="w-5 h-5" />
+        </button>
       </div>
-    </div>
+
+      <div className="p-4 space-y-5 text-sm text-theme-text-secondary">
+        {/* Where costs come from */}
+        <section>
+          <h3 className="text-sm font-semibold text-theme-text-primary mb-1.5">
+            Where do these costs come from?
+          </h3>
+          <p>
+            Radar reads either OpenCost-compatible metrics from Prometheus or allocation
+            and asset data from a Kubecost 3 Aggregator. This view is currently using{' '}
+            <strong>{costSourceLabel(source)}</strong>.
+          </p>
+        </section>
+
+        <section>
+          <h3 className="text-sm font-semibold text-theme-text-primary mb-1.5">
+            Which currency is shown?
+          </h3>
+          <p>
+            Radar labels these values <strong>{currency}</strong> and does not convert them. Automatic
+            reads <code>currencyCode</code> or <code>DISPLAY_CURRENCY</code> from a
+            cluster-discovered OpenCost installation or any active Kubecost installation, then
+            falls back to USD. A manually configured Prometheus URL disables OpenCost currency
+            detection.
+            Override it in <strong>Settings → Cost</strong> or, for automation, with{' '}
+            <code>--opencost-currency</code> (Helm: <code>cost.currency</code>).
+          </p>
+        </section>
+
+        {/* What costs represent */}
+        <section>
+          <h3 className="text-sm font-semibold text-theme-text-primary mb-1.5">
+            What do monthly, daily, and hourly cost mean?
+          </h3>
+          <p>
+            OpenCost assigns CPU and memory allocation using the greater of a workload's request
+            or observed use, then applies the node's cloud pricing. Allocation cost is therefore
+            useful for attribution, but it is not a direct measurement of request headroom.
+          </p>
+          <p className="mt-1.5">
+            Projected monthly and daily numbers multiply the {rateLabels.rate}. They
+            are useful for budget impact, but they are not a historical invoice total. Historical
+            spend on application and workload tabs uses the selected range.
+          </p>
+        </section>
+
+        {/* Time context */}
+        <section>
+          <h3 className="text-sm font-semibold text-theme-text-primary mb-1.5">
+            How fresh is this data?
+          </h3>
+          <p>
+            {source === 'kubecost' ? (
+              <>Allocation rates use the latest completed Kubecost ETL window and show its data-through time. The cluster trend shows the allocation history Kubecost retained for the selected range; workload and application history are not available through this integration.</>
+            ) : (
+              <>Cost rates and breakdowns are <strong>snapshots based on the last 1 hour</strong> of data. They update automatically every minute. The trend chart shows historical hourly allocation rate over the selected time range.</>
+            )}
+          </p>
+          <p className="mt-1.5">
+            Short-lived spikes or dips may not be reflected in the {rateLabels.rate}. Projected daily
+            and monthly values are estimates, not invoice totals.
+          </p>
+        </section>
+
+        {/* Node costs */}
+        <section>
+          <h3 className="text-sm font-semibold text-theme-text-primary mb-1.5">
+            What are node costs?
+          </h3>
+          <p>
+            Node costs show the hourly price of each machine in your cluster, based on instance
+            type and cloud pricing. This is the total capacity cost — the namespace and workload
+            breakdowns above show how that capacity is allocated across your workloads.
+          </p>
+        </section>
+      </div>
+    </DialogPortal>
   )
 }

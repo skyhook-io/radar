@@ -10,13 +10,12 @@ const nav = vi.hoisted(() => ({ embedded: false }))
 vi.mock('../diagnose/DiagnoseContext', () => ({ useDiagnose: () => diagnose.current }))
 vi.mock('../../context/NavCustomization', () => ({ useNavCustomization: () => nav }))
 vi.mock('./MCPSetupDialog', () => ({
-  MCPSetupDialog: ({ open, readOnly, onInvestigate }: { open: boolean; readOnly?: boolean; onInvestigate?: () => void }) =>
-    open ? (
-      <div data-testid="mcp-dialog">
-        {readOnly ? 'read-only' : 'full'}
-        {onInvestigate && <button onClick={onInvestigate}>dialog-investigate</button>}
-      </div>
-    ) : null,
+  MCPSetup: ({ readOnly, onInvestigate }: { readOnly?: boolean; onInvestigate?: () => void }) => (
+    <div data-testid="mcp-dialog">
+      {readOnly ? 'read-only' : 'full'}
+      {onInvestigate && <button onClick={onInvestigate}>dialog-investigate</button>}
+    </div>
+  ),
 }))
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -45,7 +44,7 @@ function render(props: { readOnly?: boolean } = {}) {
 }
 
 const button = (name: RegExp) =>
-  [...host.querySelectorAll('button')].find((b) => name.test(b.textContent ?? ''))
+  [...document.querySelectorAll('button')].find((b) => name.test(b.textContent ?? ''))
 
 beforeAll(() => import('./MCPSetupDialog'))
 
@@ -113,9 +112,9 @@ describe('HomeAgentBlock', () => {
     render({ readOnly: true })
     expect(host.textContent).toContain('MCP live (read-only)')
     expect(host.textContent).toContain('localhost:9280/mcp')
-    expect(host.querySelector('[data-testid="mcp-dialog"]')).toBeNull()
+    expect(document.querySelector('[data-testid="mcp-dialog"]')).toBeNull()
     await act(async () => button(/^Connect$/)!.click())
-    expect(host.querySelector('[data-testid="mcp-dialog"]')?.textContent).toContain('read-only')
+    expect(document.querySelector('[data-testid="mcp-dialog"]')?.textContent).toContain('read-only')
   })
 
   it.each([
@@ -137,7 +136,19 @@ describe('HomeAgentBlock', () => {
     arrange()
     render()
     await act(async () => button(/^Connect$/)!.click())
-    expect(host.querySelector('[data-testid="mcp-dialog"]')).toBeTruthy()
+    expect(document.querySelector('[data-testid="mcp-dialog"]')).toBeTruthy()
     expect(button(/dialog-investigate/)).toBeUndefined()
+  })
+
+  it('opens one dialog that its content loads into, and Escape closes it', async () => {
+    render()
+    act(() => button(/^Connect$/)!.click())
+    const dialog = document.querySelector('[role="dialog"]')!
+    await act(async () => {})
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    expect(dialog.getAttribute('aria-label')).toBe('MCP Server')
+    expect(dialog.contains(document.querySelector('[data-testid="mcp-dialog"]'))).toBe(true)
+    act(() => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(dialog.closest('[inert]')).not.toBeNull()
   })
 })

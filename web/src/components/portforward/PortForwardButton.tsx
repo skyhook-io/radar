@@ -1,5 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
-import { createPortal } from 'react-dom'
+import { useState, useRef, useEffect, useId } from 'react'
 import { Plug, ChevronDown, Loader2, Globe, Monitor, Copy, Check, X, Terminal } from 'lucide-react'
 import { clsx } from 'clsx'
 import { useAvailablePorts, AvailablePort } from '../../api/client'
@@ -8,6 +7,8 @@ import { useIsLocalDeployment } from '../../contexts/CapabilitiesContext'
 import { validatePort } from '@skyhook-io/k8s-ui/utils/validators'
 import { Tooltip } from '../ui/Tooltip'
 import { Input } from '@skyhook-io/k8s-ui'
+import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 interface PortForwardButtonProps {
   type: 'pod' | 'service'
@@ -55,7 +56,7 @@ function KubectlCommandDialog({
   const localPort = portValidation.valid ? portValidation.value : info.port
   const portError = portValidation.valid ? null : portValidation.error
   const commandRef = useRef<HTMLElement>(null)
-  const dialogRef = useRef<HTMLDivElement>(null)
+  const titleId = useId()
 
   const command = buildKubectlCommand(info.type, info.namespace, info.name, localPort, info.port)
 
@@ -78,97 +79,72 @@ function KubectlCommandDialog({
     }
   }
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      // Capture + stopPropagation so Escape closes only this dialog, not the
-      // drawer behind it (whose Escape shortcut listens in the bubble phase).
-      e.stopPropagation()
-      onClose()
-    }
-    document.addEventListener('keydown', handleKeyDown, true)
-    return () => document.removeEventListener('keydown', handleKeyDown, true)
-  }, [onClose])
-
-  useEffect(() => {
-    dialogRef.current?.focus()
-  }, [])
-
-  // Portal to <body>: the drawer is a transformed ancestor that would otherwise
-  // trap this position:fixed dialog inside the drawer instead of centering it.
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className="relative dialog max-w-lg w-full mx-4 outline-none"
-      >
-        <div className="flex items-center justify-between p-4 border-b border-theme-border">
-          <div className="flex items-center gap-2">
-            <Terminal className="w-5 h-5 text-blue-400" />
-            <h3 className="text-base font-semibold text-theme-text-primary">Port Forward</h3>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded"
-          >
-            <X className="w-5 h-5" />
-          </button>
+  return (
+    <DialogPortal open onClose={onClose} ariaLabelledBy={titleId} className="max-w-lg w-full">
+      <div className="flex items-center justify-between p-4 border-b border-theme-border">
+        <div className="flex items-center gap-2">
+          <Terminal className="w-5 h-5 text-blue-400" />
+          <h3 id={titleId} className="text-base font-semibold text-theme-text-primary">Port Forward</h3>
         </div>
+        <button
+          onClick={onClose}
+          aria-label="Close"
+          className="p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
 
-        <div className="p-4 space-y-3">
-          <p className="text-sm text-theme-text-secondary">
-            Forward this port to your own machine — run it from your terminal:
-          </p>
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2 text-sm text-theme-text-secondary">
-              <label htmlFor="local-port">Local port:</label>
-              <Input
-                id="local-port"
-                inputMode="numeric"
-                value={portInput}
-                onChange={(e) => setPortInput(e.target.value)}
-                aria-invalid={portError ? true : undefined}
-                aria-describedby="local-port-help"
-                className={clsx(
-                  'w-24 bg-theme-well border rounded px-2 py-1 text-sm text-theme-text-primary font-mono text-center',
-                  portError
-                    ? 'border-red-500/60 focus:outline-none focus:ring-2 focus:ring-red-500'
-                    : 'border-theme-border',
-                )}
-              />
-              {portError && (
-                <span className="text-xs text-red-400">
-                  using {info.port}
-                </span>
+      <div className="p-4 space-y-3">
+        <p className="text-sm text-theme-text-secondary">
+          Forward this port to your own machine — run it from your terminal:
+        </p>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2 text-sm text-theme-text-secondary">
+            <label htmlFor="local-port">Local port:</label>
+            <Input
+              id="local-port"
+              inputMode="numeric"
+              value={portInput}
+              onChange={(e) => setPortInput(e.target.value)}
+              aria-invalid={portError ? true : undefined}
+              aria-describedby="local-port-help"
+              className={clsx(
+                'w-24 bg-theme-well border rounded px-2 py-1 text-sm text-theme-text-primary font-mono text-center',
+                portError
+                  ? 'border-red-500/60 focus:outline-none focus:ring-2 focus:ring-red-500'
+                  : 'border-theme-border',
               )}
-            </div>
+            />
             {portError && (
-              <p id="local-port-help" className="text-xs text-red-400">
-                {portError.charAt(0).toUpperCase() + portError.slice(1)}.
-              </p>
+              <span className="text-xs text-red-400">
+                using {info.port}
+              </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <code ref={commandRef} className="flex-1 text-sm bg-theme-well rounded px-3 py-2 text-blue-400 font-mono select-all">
-              {command}
-            </code>
-            <button
-              onClick={handleCopy}
-              className="shrink-0 px-3 py-2 btn-brand text-sm rounded-lg flex items-center gap-1.5"
-            >
-              {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-              {copied ? 'Copied' : copyFallback ? 'Press Ctrl+C' : 'Copy'}
-            </button>
-          </div>
-          <p className="text-xs text-theme-text-tertiary">
-            You&apos;ll need <code className="inline-code">kubectl</code> and access to this cluster.
-          </p>
+          {portError && (
+            <p id="local-port-help" className="text-xs text-red-400">
+              {portError.charAt(0).toUpperCase() + portError.slice(1)}.
+            </p>
+          )}
         </div>
+        <div className="flex items-center gap-2">
+          <code ref={commandRef} className="flex-1 text-sm bg-theme-well rounded px-3 py-2 text-blue-400 font-mono select-all">
+            {command}
+          </code>
+          <button
+            onClick={handleCopy}
+            className="shrink-0 px-3 py-2 btn-brand text-sm rounded-lg flex items-center gap-1.5"
+          >
+            {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+            {copied ? 'Copied' : copyFallback ? 'Press Ctrl+C' : 'Copy'}
+          </button>
+        </div>
+        <p className="text-xs text-theme-text-tertiary">
+          You&apos;ll need <code className="inline-code">kubectl</code> and access to this cluster.
+        </p>
       </div>
-    </div>,
-    document.body,
+    </DialogPortal>
   )
 }
 
@@ -379,9 +355,9 @@ export function PortForwardButton({
   return (
     <>
       {renderButton()}
-      {dialogInfo && (
-        <KubectlCommandDialog info={dialogInfo} onClose={() => setDialogInfo(null)} />
-      )}
+      <DialogPresence>
+        {dialogInfo && <KubectlCommandDialog info={dialogInfo} onClose={() => setDialogInfo(null)} />}
+      </DialogPresence>
     </>
   )
 }
@@ -462,9 +438,9 @@ export function PortForwardInlineButton({
         )}
       </button>
       </Tooltip>
-      {dialogInfo && (
-        <KubectlCommandDialog info={dialogInfo} onClose={() => setDialogInfo(null)} />
-      )}
+      <DialogPresence>
+        {dialogInfo && <KubectlCommandDialog info={dialogInfo} onClose={() => setDialogInfo(null)} />}
+      </DialogPresence>
     </>
   )
 }

@@ -29,6 +29,7 @@ import {
   SLACK_COLORS_ON_ROW_HOVER,
   SlackIcon,
 } from "../community";
+import { TW_EASE_UI } from "../../utils/animation";
 
 const radarLogoUrl = assetUrl("/images/radar/radar-icon.svg");
 
@@ -153,7 +154,8 @@ export function PrimaryNavRail({
         // facet pane happens to sit next to it (the content floor is `base`, which
         // a `base` rail blends into). Neutral by design: the brand accent lives on
         // the active item, not the nav background.
-        "shrink-0 flex flex-col bg-theme-sidebar border-r border-theme-border h-full transition-[width] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]",
+        "shrink-0 flex flex-col bg-theme-sidebar border-r border-theme-border h-full transition-[width] duration-300",
+        TW_EASE_UI,
         // w-44 (176px): OSS labels are short (longest is "Applications"), so the
         // rail is trimmer than Radar Cloud's w-60 (which carries long cluster
         // names). Keep in sync with the minWidth content-floor calc in App.tsx.

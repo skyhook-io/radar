@@ -17,7 +17,7 @@ interface Props {
   usageLabel?: string
   /** Render a compact floating dismissible card instead of an in-flow full-height panel (for drawers/dialogs/dock). */
   overlay?: boolean
-  /** Optional dismiss callback invoked when closing an overlay error card. */
+  /** Closes what the boundary sits in: the overlay error card, or the dialog around an inline one. */
   onDismiss?: () => void
   /** For overlays kept mounted during exit animations: reopening (false -> true) clears a prior error/dismissal. */
   active?: boolean
@@ -151,6 +151,11 @@ export class ErrorBoundary extends Component<Props, State> {
           <RefreshCw className="w-4 h-4" />
           {isChunkErr ? 'Reload' : 'Try Again'}
         </button>
+        {this.props.onDismiss && (
+          <button onClick={this.props.onDismiss} className="mt-2 px-4 py-2 text-sm text-theme-text-secondary hover:text-theme-text-primary">
+            Close
+          </button>
+        )}
       </div>
     )
   }

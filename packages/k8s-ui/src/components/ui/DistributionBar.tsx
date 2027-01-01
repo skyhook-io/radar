@@ -1,4 +1,5 @@
 import { clsx } from 'clsx'
+import { TRANSITION_BAR } from '../../utils/animation'
 
 export interface DistributionSegment {
   key: string
@@ -34,7 +35,7 @@ export function DistributionBar({
         s.count > 0 ? (
           <div
             key={s.key}
-            className={clsx(s.fillClass, 'transition-[width] duration-500 ease-out')}
+            className={clsx(s.fillClass, TRANSITION_BAR)}
             style={{ width: `${(s.count / sum) * 100}%` }}
           />
         ) : null,

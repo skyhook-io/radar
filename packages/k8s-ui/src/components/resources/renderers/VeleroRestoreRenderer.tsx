@@ -24,6 +24,7 @@ import { VeleroPhaseValue } from './velero-cells'
 import { veleroPhaseLabel } from '../resource-utils-velero'
 import { VeleroRunMessages, type VeleroRunMessagesFetch } from './VeleroRunMessages'
 import { TimeValue } from '../../ui/ScheduleValue'
+import { TRANSITION_BAR } from '../../../utils/animation'
 
 interface VeleroRestoreRendererProps {
   data: any
@@ -160,7 +161,7 @@ export function VeleroRestoreRenderer({ data, messages, onNavigate }: VeleroRest
             </div>
             <div className="w-full bg-theme-elevated rounded-full h-2">
               <div
-                className="bg-blue-500 h-2 rounded-full transition-all"
+                className={`bg-blue-500 h-2 rounded-full ${TRANSITION_BAR}`}
                 style={{ width: `${progressPercent}%` }}
               />
             </div>

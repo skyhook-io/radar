@@ -89,6 +89,12 @@ export function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+/** The behavior for every scrollIntoView / scrollTo that should glide. A scroll
+ *  started from JS bypasses the stylesheet's reduced-motion rule. */
+export function scrollBehavior(): 'auto' | 'smooth' {
+  return prefersReducedMotion() ? 'auto' : 'smooth'
+}
+
 // -- Tailwind class presets ---------------------------------------------------
 // Reusable class fragments — import and spread into clsx() calls.
 
@@ -100,6 +106,10 @@ export const TRANSITION_DISCLOSURE =
 /** Disclosure caret (rotate). Same duration and curve as the panel it opens. */
 export const TRANSITION_CHEVRON =
   `transition-transform duration-300 ${TW_EASE} motion-reduce:transition-none`
+
+/** A bar whose fill follows a value (usage, progress, shares of a whole). */
+export const TRANSITION_BAR =
+  `transition-[width,background-color] duration-300 ${TW_EASE} motion-reduce:transition-none`
 
 /** Drawer slide from right — use with translate-x-0/translate-x-full + opacity.
  *  Also handles expand/collapse (width) so a single transition covers both. */

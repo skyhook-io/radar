@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useId, useMemo, useRef, useState, type RefObject } from "react";
 import { Layers3, X } from "lucide-react";
 import {
   Collapse,
   CollapseChevron,
+  DialogPortal,
   formatDuration,
   StatusDot,
   Tooltip,
@@ -40,6 +41,7 @@ import { actionSeverity, CapacityFreshness, capacityManagerLabel, coverageHasObs
 import { CertaintyGlyph, PageArtFrame } from "@skyhook-io/k8s-ui";
 import { Notice, ScreenEmptyState } from "../workspace/layout";
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
+import { scrollBehavior } from "../../utils/animation";
 
 const EXPLAIN_CARDS: { term: string; body: string }[] = [
   {
@@ -457,7 +459,7 @@ export function CapacityOverview({
           linkLabel="View inventory ↓"
           onClick={() =>
             inventoryRef.current?.scrollIntoView({
-              behavior: "smooth",
+              behavior: scrollBehavior(),
               block: "start",
             })
           }
@@ -539,7 +541,7 @@ export function CapacityOverview({
             linkLabel="Inspect queues ↓"
             onClick={() =>
               kueueRef.current?.scrollIntoView({
-                behavior: "smooth",
+                behavior: scrollBehavior(),
                 block: "start",
               })
             }
@@ -971,74 +973,57 @@ function ExplainDialog({
   showKueue: boolean;
 }) {
   const cards = showKueue ? [...EXPLAIN_CARDS, KUEUE_EXPLAIN_CARD] : EXPLAIN_CARDS;
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    dialogRef.current?.focus();
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-  if (!open) return null;
+  const titleId = useId();
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div
-        className="absolute inset-0 bg-black/60 backdrop-blur-sm"
-        onClick={onClose}
-      />
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-label="How to read capacity numbers"
-        className="dialog relative mx-4 flex max-h-[85vh] w-full max-w-3xl flex-col outline-none"
-      >
-        <div className="flex shrink-0 items-center justify-between border-b border-theme-border/50 px-6 py-4">
-          <div className="flex items-center gap-3">
-            <Layers3 className="h-5 w-5 text-accent-text" />
-            <h3 className="text-lg font-semibold text-theme-text-primary">
-              How to read these numbers
-            </h3>
-          </div>
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            className="rounded-md p-1.5 transition-colors hover:bg-theme-elevated"
-          >
-            <X className="h-5 w-5 text-theme-text-tertiary" />
-          </button>
+    <DialogPortal
+      open={open}
+      onClose={onClose}
+      ariaLabelledBy={titleId}
+      className="flex max-h-[85vh] w-full max-w-3xl flex-col"
+    >
+      <div className="flex shrink-0 items-center justify-between border-b border-theme-border/50 px-6 py-4">
+        <div className="flex items-center gap-3">
+          <Layers3 className="h-5 w-5 text-accent-text" />
+          <h3 id={titleId} className="text-lg font-semibold text-theme-text-primary">
+            How to read these numbers
+          </h3>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-          <p className="text-sm text-theme-text-secondary">
-            Scheduling capacity ≠ actual usage. Requests are what the scheduler
-            consumes; usage is an efficiency signal — the two never mix, and no
-            bar here is a health score.
-          </p>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            {cards.map((card) => (
-              <div key={card.term} className="text-xs leading-relaxed">
-                <div className="font-semibold text-theme-text-primary">
-                  {card.term}
-                </div>
-                <div className="mt-0.5 text-theme-text-tertiary">
-                  {card.body}
-                </div>
-              </div>
-            ))}
-          </div>
-          <p className="mt-4 border-t border-theme-border-subtle pt-3 text-[11px] text-theme-text-tertiary">
-            Certainty on each value — <span className="font-mono">=</span> exact
-            · <span className="font-mono">≥</span> lower bound ·{" "}
-            <span className="font-mono">≤</span> upper bound (a difference
-            computed from a lower-bound input) ·{" "}
-            <span className="font-mono">?</span> unknown. Hover a glyph for its
-            coverage detail.
-          </p>
-        </div>
+        <button
+          onClick={onClose}
+          aria-label="Close"
+          className="rounded-md p-1.5 transition-colors hover:bg-theme-elevated"
+        >
+          <X className="h-5 w-5 text-theme-text-tertiary" />
+        </button>
       </div>
-    </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        <p className="text-sm text-theme-text-secondary">
+          Scheduling capacity ≠ actual usage. Requests are what the scheduler
+          consumes; usage is an efficiency signal — the two never mix, and no
+          bar here is a health score.
+        </p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          {cards.map((card) => (
+            <div key={card.term} className="text-xs leading-relaxed">
+              <div className="font-semibold text-theme-text-primary">
+                {card.term}
+              </div>
+              <div className="mt-0.5 text-theme-text-tertiary">
+                {card.body}
+              </div>
+            </div>
+          ))}
+        </div>
+        <p className="mt-4 border-t border-theme-border-subtle pt-3 text-[11px] text-theme-text-tertiary">
+          Certainty on each value — <span className="font-mono">=</span> exact
+          · <span className="font-mono">≥</span> lower bound ·{" "}
+          <span className="font-mono">≤</span> upper bound (a difference
+          computed from a lower-bound input) ·{" "}
+          <span className="font-mono">?</span> unknown. Hover a glyph for its
+          coverage detail.
+        </p>
+      </div>
+    </DialogPortal>
   );
 }
 

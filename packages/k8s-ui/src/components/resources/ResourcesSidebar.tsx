@@ -17,6 +17,7 @@ import { getResourceIcon } from '../../utils/resource-icons'
 import { Tooltip } from '../ui/Tooltip'
 import { certaintyGlyph } from '../facts'
 import { Input } from '../ui/Input'
+import { scrollBehavior } from '../../utils/animation'
 
 // Selected resource type info (need both name for API and kind for display)
 export interface SelectedKindInfo {
@@ -626,7 +627,7 @@ export function ResourcesSidebar({
   const highlightedRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (highlightedRef.current) {
-      highlightedRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      highlightedRef.current.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() })
     }
   }, [highlightedIndex])
 
@@ -670,7 +671,7 @@ export function ResourcesSidebar({
     requestAnimationFrame(() => {
       if (selectedSidebarRef.current) {
         selectedSidebarRef.current.scrollIntoView({
-          behavior: instant ? 'instant' : 'smooth',
+          behavior: instant ? 'instant' : scrollBehavior(),
           block: 'center',
         })
       }

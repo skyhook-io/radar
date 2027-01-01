@@ -358,8 +358,9 @@ function ResourceItem({ resource, onNavigate }: ResourceItemProps) {
         {canNavigate && (
           <Tooltip content="View details">
           <button
+            aria-label="View details"
             onClick={handleClick}
-            className="p-1 text-theme-text-tertiary opacity-0 group-hover:opacity-100 hover:text-theme-text-primary hover:bg-theme-elevated rounded transition-all"
+            className="p-1 text-theme-text-tertiary opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-theme-text-primary hover:bg-theme-elevated rounded transition-all"
           >
             <ExternalLink className="w-3.5 h-3.5" />
           </button>
@@ -447,13 +448,14 @@ function PodQuickActions({ namespace, podName, isRunning }: PodQuickActionsProps
   const ports = portsData?.ports || []
 
   return (
-    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+    <div className={clsx('flex items-center gap-1 group-hover:opacity-100 has-[:focus-visible]:opacity-100 transition-opacity', isLoadingAction ? 'opacity-100' : 'opacity-0')}>
       {isLoadingAction && <Loader2 className="w-3.5 h-3.5 animate-spin text-theme-text-tertiary" />}
 
       {/* Terminal */}
       {isRunning && canExec && (
         <Tooltip content="Open terminal">
         <button
+          aria-label="Open terminal"
           onClick={(e) => { e.stopPropagation(); handleOpenTerminal() }}
           disabled={isLoadingAction}
           className="p-1 text-theme-text-tertiary hover:text-blue-400 hover:bg-blue-500/10 rounded transition-colors disabled:opacity-50 disabled:pointer-events-none"
@@ -467,6 +469,7 @@ function PodQuickActions({ namespace, podName, isRunning }: PodQuickActionsProps
       {canViewLogs && (
         <Tooltip content="View logs">
         <button
+          aria-label="View logs"
           onClick={(e) => { e.stopPropagation(); handleOpenLogs() }}
           disabled={isLoadingAction}
           className="p-1 text-theme-text-tertiary hover:text-blue-400 hover:bg-blue-500/10 rounded transition-colors disabled:opacity-50 disabled:pointer-events-none"
@@ -499,7 +502,7 @@ function ServiceQuickActions({ namespace, serviceName }: ServiceQuickActionsProp
   if (!showPortForward || portsLoading || ports.length === 0) return null
 
   return (
-    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 has-[:focus-visible]:opacity-100 transition-opacity">
       <PortForwardInlineButton namespace={namespace} serviceName={serviceName} port={ports[0].port} />
     </div>
   )

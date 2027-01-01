@@ -11,7 +11,7 @@ import {
   pluralNoun,
   type StatusTone,
 } from '@skyhook-io/k8s-ui'
-import { prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
+import { scrollBehavior, TRANSITION_BAR } from '@skyhook-io/k8s-ui/utils/animation'
 import type {
   AcceleratorClass,
   GPUAdvisoriesResponse,
@@ -392,8 +392,8 @@ function ClassAllocationRow({
                     data-segment="occupied"
                     className={
                       tone === 'whole'
-                        ? 'h-full shrink-0 bg-accent transition-[width] motion-reduce:transition-none'
-                        : 'h-full shrink-0 bg-theme-text-tertiary/65 transition-[width] motion-reduce:transition-none'
+                        ? `h-full shrink-0 bg-accent ${TRANSITION_BAR}`
+                        : `h-full shrink-0 bg-theme-text-tertiary/65 ${TRANSITION_BAR}`
                     }
                     style={{ width: `${pct}%` }}
                   />
@@ -402,7 +402,7 @@ function ClassAllocationRow({
                   <div
                     data-segment="unavailable"
                     aria-hidden="true"
-                    className="h-full shrink-0 bg-amber-500/20 text-amber-500/55 transition-[width] motion-reduce:transition-none"
+                    className={`h-full shrink-0 bg-amber-500/20 text-amber-500/55 ${TRANSITION_BAR}`}
                     style={{
                       width: `${unavailablePct}%`,
                       backgroundImage:
@@ -988,7 +988,7 @@ export function GPUAllocationCard({
               onClick={() => {
                 const el = document.getElementById('gpu-needs-attention')
                 el?.scrollIntoView({
-                  behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+                  behavior: scrollBehavior(),
                   block: 'nearest',
                 })
                 el?.focus({ preventScroll: true })
