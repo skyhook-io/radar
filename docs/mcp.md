@@ -1897,13 +1897,12 @@ for example "Selects 2 pods from 2 workloads: frontend (1), search (1)". This is
 context only. Workloads the caller can't read are withheld, and `omitted` says so.
 
 Radar leaves out the "Selector matches no pods" issue and the matching audit finding when a
-Service selects no Pods and its matching DaemonSets want none, such as a Windows or GPU agent
-on a cluster without such nodes. It keeps them when it can't fully read the workloads that
-could back the Service, or when an admission webhook configuration it has loaded points at the
-Service. When they are left out, resource context reports `selectedPods.total: 0` and
-`serviceSummary.daemonSetHasNoMatchingNodes: true` without the `no_selected_pods` warning, and
-a reachability trace or `diagnose` still reports `svc:daemonset-no-nodes` on the Service,
-because the path has no Pod to reach.
+Service selects no Pods, every DaemonSet it selects currently wants none because no node
+matches (a Windows or GPU agent on a cluster without such nodes), and no other workload matches.
+This needs complete reads of the Pods and workloads in the namespace. Resource context then
+reports `serviceSummary.selectedPods.total: 0` with `daemonSetHasNoMatchingNodes: true` instead
+of the `no_selected_pods` warning, and a reachability trace or `diagnose` reports
+`svc:daemonset-no-nodes` on the Service.
 
 Radar raises a `service_mixed_backends` warning, never critical, and resource
 context adds the `mixed_backends` warning with the same sentence in

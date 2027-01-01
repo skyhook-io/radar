@@ -1383,7 +1383,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 		} else if selectorMatchesSucceededPod(svc, pods) {
 			reason = SelectorMatchesOnlyCompletedPodsReason
 			message = "selector matches finished Job pods, which are not routable endpoints"
-		} else if noneMatch && matchingIdleDaemonSet(cache, svc) != nil {
+		} else if noneMatch && onlyIdleDaemonSetsMatch(cache, svc) {
 			return nil
 		} else {
 			switch rolloutLookup {

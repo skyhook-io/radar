@@ -3,68 +3,54 @@ package k8s
 import (
 	"slices"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/skyhook-io/radar/pkg/health"
 )
 
-// IdleDaemonSetForService returns a DaemonSet that explains why the Service
-// selects no pods: no node matches it, and no Deployment, StatefulSet, Rollout
-// or other DaemonSet that wants pods matches the selector.
-// It returns nil while a read that could show another backend is incomplete,
-// and for a Service a known admission webhook calls, which can't do without pods.
-func IdleDaemonSetForService(cache *ResourceCache, svc *corev1.Service) *appsv1.DaemonSet {
+// ServiceBackedByIdleDaemonSet reports that the Service selects no pods only
+// because no node matches the DaemonSets behind it: no Deployment, StatefulSet,
+// Rollout or DaemonSet that wants pods matches the selector.
+// It is false while a read that could show another backend is incomplete, and
+// never starts one.
+func ServiceBackedByIdleDaemonSet(cache *ResourceCache, svc *corev1.Service) bool {
 	if cache == nil || svc == nil || len(svc.Spec.Selector) == 0 || svc.Spec.Type == corev1.ServiceTypeExternalName {
-		return nil
+		return false
 	}
-	idle := matchingIdleDaemonSet(cache, svc)
-	if idle == nil {
-		return nil
+	if !onlyIdleDaemonSetsMatch(cache, svc) || !rolloutReadComplete(cache.connection(), svc.Namespace) {
+		return false
 	}
-	if _, noneMatch, _ := scanBackingWorkloads(cache, svc); !noneMatch {
-		return nil
-	}
-	return idle
+	_, noneMatch, _ := scanBackingWorkloads(cache, svc)
+	return noneMatch
 }
 
-// matchingIdleDaemonSet is IdleDaemonSetForService for a caller that has
+// onlyIdleDaemonSetsMatch is ServiceBackedByIdleDaemonSet for a caller that has
 // already ruled out a matching Deployment, StatefulSet or Rollout.
-func matchingIdleDaemonSet(cache *ResourceCache, svc *corev1.Service) *appsv1.DaemonSet {
+func onlyIdleDaemonSetsMatch(cache *ResourceCache, svc *corev1.Service) bool {
 	if !namespaceReadComplete(cache, svc.Namespace, "pods", "daemonsets") {
-		return nil
+		return false
 	}
 	selector := labels.SelectorFromSet(svc.Spec.Selector)
 	daemonSets, err := cache.DaemonSets().DaemonSets(svc.Namespace).List(labels.Everything())
 	if err != nil {
-		return nil
+		return false
 	}
-	var idle *appsv1.DaemonSet
+	matched := false
 	for _, ds := range daemonSets {
 		if !selector.Matches(labels.Set(ds.Spec.Template.Labels)) {
 			continue
 		}
 		if ds.DeletionTimestamp != nil || !health.DaemonSetMatchesNoNode(ds) {
-			return nil
+			return false
 		}
-		if idle == nil || ds.Name < idle.Name {
-			idle = ds
-		}
+		matched = true
 	}
-	if idle == nil {
-		return nil
+	if !matched {
+		return false
 	}
-	if pods, err := cache.Pods().Pods(svc.Namespace).List(selector); err != nil || len(pods) > 0 {
-		return nil
-	}
-	conn := cache.connection()
-	if slices.ContainsFunc(AdmissionWebhookServiceReferencesWatched(conn.DynamicResourceCache(), conn.Discovery()), func(ref AdmissionWebhookServiceReference) bool {
-		return ref.ServiceNamespace == svc.Namespace && ref.ServiceName == svc.Name
-	}) {
-		return nil
-	}
-	return idle
+	pods, err := cache.Pods().Pods(svc.Namespace).List(selector)
+	return err == nil && len(pods) == 0
 }
 
 func namespaceReadComplete(cache *ResourceCache, namespace string, kinds ...string) bool {

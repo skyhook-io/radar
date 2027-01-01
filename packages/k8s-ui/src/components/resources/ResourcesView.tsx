@@ -10190,7 +10190,7 @@ function ServiceCell({ resource, column }: { resource: any; column: string }) {
       const { status, color } = getServiceEndpointsStatus(resource)
       if (status === '-') {
         return (
-          <Tooltip content="Endpoint count isn't available in this list">
+          <Tooltip content="Open the Service to see its endpoints">
             <span className="text-sm text-theme-text-secondary">-</span>
           </Tooltip>
         )

@@ -2014,7 +2014,7 @@ func TestBuildTrace_DaemonSetWithNoMatchingNodes(t *testing.T) {
 			if idle.Verdict != mismatch.Verdict || idle.Verdict == VerdictHealthy {
 				t.Errorf("verdict = %q, want %q like any Service without pods", idle.Verdict, mismatch.Verdict)
 			}
-			if len(findings) != 1 || findings[0].Code != codeDaemonSetNoNodes || !strings.Contains(findings[0].Command, "daemonset exporter") {
+			if len(findings) != 1 || findings[0].Code != codeDaemonSetNoNodes {
 				t.Errorf("findings = %+v, want the missing nodes named once", findings)
 			}
 		})

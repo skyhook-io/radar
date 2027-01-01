@@ -949,7 +949,7 @@ func (l ServiceBackendLookup) PodsForServiceSelector(namespace string, selector 
 }
 
 func (l ServiceBackendLookup) ServiceBackedByIdleDaemonSet(svc *corev1.Service) bool {
-	return IdleDaemonSetForService(l.Cache, svc) != nil
+	return ServiceBackedByIdleDaemonSet(l.Cache, svc)
 }
 
 func (l ServiceBackendLookup) GroupServiceBackends(svc *corev1.Service, pods []*corev1.Pod) resourcecontext.ServiceBackendGrouping {

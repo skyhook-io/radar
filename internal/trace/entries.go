@@ -334,19 +334,14 @@ const codeDaemonSetNoNodes = "svc:daemonset-no-nodes"
 // appendIdleDaemonSet keeps a path through a Service with no pods from reading
 // healthy when Issues leaves it out because no node matches its DaemonSet.
 func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service, noPods bool) {
-	if !noPods {
-		return
-	}
-	ds := k8s.IdleDaemonSetForService(deps.Cache, svc)
-	if ds == nil {
+	if !noPods || !k8s.ServiceBackedByIdleDaemonSet(deps.Cache, svc) {
 		return
 	}
 	hop.Findings = append(hop.Findings, Finding{
 		Code:     codeDaemonSetNoNodes,
 		Severity: SeverityWarning,
-		Message:  fmt.Sprintf("This Service has no pods. No node matches DaemonSet %s", ds.Name),
-		Action:   "If its pods should run here, check the DaemonSet's node selector, affinity and tolerations",
-		Command:  fmt.Sprintf("kubectl describe daemonset %s -n %s", ds.Name, ds.Namespace),
+		Message:  "This Service has no pods because no node matches any DaemonSet it selects",
+		Action:   "If pods should run here, check the DaemonSet's node selector, affinity and tolerations",
 	})
 	sortFindingsBySeverity(hop.Findings)
 }
