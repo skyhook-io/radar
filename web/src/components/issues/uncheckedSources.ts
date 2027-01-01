@@ -27,17 +27,18 @@ function nameList(names: string[]): string {
 
 // An older Radar leaves the namespace unnamed, and then the entry can also
 // stand for namespaces the caller was denied.
-function isOwnNamespaceOnly({ reason, namespaces }: Pick<UncheckedSource, "reason" | "namespaces">): boolean {
-  return isProtectedReason(reason) && !!namespaces?.length;
+function isOwnNamespaceOnly({ source, reason, namespaces }: UncheckedSource): boolean {
+  return source === "helm" && isProtectedReason(reason) && !!namespaces?.length;
 }
 
-function helmLine({ reason, namespaces }: UncheckedSource): string {
+function helmLine(source: UncheckedSource): string {
+  const { reason, namespaces } = source;
   const where = namespaces?.length
     ? namespaces.length === 1
       ? `in ${namespaces[0]} `
       : `in ${namespaces.length} namespaces (${nameList(namespaces)}) `
     : "";
-  if (isOwnNamespaceOnly({ reason, namespaces })) return `Radar skips Helm checks in its protected namespace (${nameList(namespaces ?? [])}).`;
+  if (isOwnNamespaceOnly(source)) return `Radar skips Helm checks in its protected namespace (${nameList(namespaces ?? [])}).`;
   const missing = where ? "failed or stuck releases there may be missing" : "failed or stuck releases may be missing";
   if (reason === "collector_access_denied") {
     return `Helm releases ${where}couldn't be checked because Radar's service account isn't allowed to impersonate users, so ${missing}.`;

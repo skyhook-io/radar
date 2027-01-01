@@ -111,6 +111,10 @@ describe("Radar's own protected namespace", () => {
     expect(uncheckedSourceLines([own])).toEqual(['Radar skips Helm checks in its protected namespace (radar).'])
   })
 
+  it('hides only the Helm gap', () => {
+    expect(uncheckedSourceNotice([{ ...own, source: 'kueue' }]).lines).toHaveLength(1)
+  })
+
   it('keeps a notice when an older Radar doesn’t name it, since other namespaces may be unread too', () => {
     const { lines } = uncheckedSourceNotice([{ source: 'helm', reason: 'radar_namespace_protected' }])
     expect(lines).toEqual(["Helm releases couldn't be checked, so failed or stuck releases may be missing."])
