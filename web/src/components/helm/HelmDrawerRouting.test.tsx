@@ -8,7 +8,6 @@ const state = vi.hoisted(() => ({
   error: null as unknown,
   support: 'supported' as 'supported' | 'unsupported',
   detailEnabled: [] as (boolean | undefined)[],
-  caps: { namespaceProtected: false, workloadWritesPending: false },
 }))
 
 vi.mock('../../api/client', async (importOriginal) => ({
@@ -19,13 +18,9 @@ vi.mock('../../api/client', async (importOriginal) => ({
   },
   useRadarFeature: () => ({ support: state.support }),
 }))
-vi.mock('../../contexts/CapabilitiesContext', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../contexts/CapabilitiesContext')>()),
-  useNamespacedCapabilities: () => state.caps,
-}))
 vi.mock('./HelmDrawerFrame', () => ({ HelmDrawerFrame: ({ children }: { children: unknown }) => children }))
 vi.mock('./ObservedHelmReleaseDrawer', () => ({
-  ObservedHelmReleaseDrawer: ({ notCollected, protection }: { notCollected?: boolean; protection?: string }) => ['observed drawer', notCollected && 'not collected', protection].filter(Boolean).join(', '),
+  ObservedHelmReleaseDrawer: ({ notCollected }: { notCollected?: boolean }) => (notCollected ? 'observed drawer, not collected' : 'observed drawer'),
 }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -58,7 +53,6 @@ afterEach(() => {
   state.error = null
   state.support = 'supported'
   state.detailEnabled = []
-  state.caps = { namespaceProtected: false, workloadWritesPending: false }
 })
 
 const denied = async () => {
@@ -91,17 +85,6 @@ describe('HelmReleaseDrawer', () => {
   it('leaves any other 403 to the full drawer, which reports it', async () => {
     state.error = (await denied()).other
     expect(render({ namespace: 'apps', name: 'api' })).toBe('full drawer')
-  })
-
-  it('opens a shared link into the protected namespace with that reason', async () => {
-    state.error = (await denied()).other
-    state.caps = { namespaceProtected: true, workloadWritesPending: false }
-    expect(render({ namespace: 'radar', name: 'radar' })).toBe('observed drawer, protected')
-  })
-
-  it('holds the reason on an observed row until the namespace answers', () => {
-    state.caps = { namespaceProtected: false, workloadWritesPending: true }
-    expect(render({ namespace: 'radar', name: 'radar', observed: true })).toBe('observed drawer, checking')
   })
 
   it('stays with the full drawer on a Radar without the inventory', async () => {

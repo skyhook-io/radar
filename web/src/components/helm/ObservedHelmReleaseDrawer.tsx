@@ -4,6 +4,7 @@ import { clsx } from 'clsx'
 import { GitBranch, History, Link2, Package, RefreshCw, X } from 'lucide-react'
 import { FactGrid, FactRow, FactValue, FetchResult, type Fact } from '@skyhook-io/k8s-ui'
 import { isStableClientError, useObservedHelmRelease } from '../../api/client'
+import { useNamespacedCapabilities } from '../../contexts/CapabilitiesContext'
 import { useRefreshAnimation } from '../../hooks/useRefreshAnimation'
 import { getHelmStatusColor, SEVERITY_BADGE } from '../../utils/badge-colors'
 import type { NavigateToResource } from '../../utils/navigation'
@@ -41,8 +42,6 @@ interface ObservedHelmReleaseDrawerProps {
   release: SelectedHelmRelease
   /** Helm's storage went unread because Radar's Secret collection is off, not the caller's access. */
   notCollected?: boolean
-  /** Its records are in the namespace Radar protects; 'checking' until Radar answers. */
-  protection?: 'protected' | 'checking'
   onClose: () => void
   onNavigateToResource?: NavigateToResource
 }
@@ -52,7 +51,7 @@ interface ObservedHelmReleaseDrawerProps {
  * Helm's storage. It issues no read of Helm's release routes, and what only
  * those routes know stays visibly unknown.
  */
-export function ObservedHelmReleaseDrawer({ release, notCollected, protection, onClose, onNavigateToResource }: ObservedHelmReleaseDrawerProps) {
+export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNavigateToResource }: ObservedHelmReleaseDrawerProps) {
   const navigate = useWorkspaceNavigate()
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const { data, isLoading, error, refetch: refetchRelease } = useObservedHelmRelease(release.namespace, release.name)
@@ -60,7 +59,9 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, protection, o
   const [refetch, isRefreshAnimating] = useRefreshAnimation(() => Promise.all([refetchRelease(), refresh()]))
   useEffect(() => setActiveTab('overview'), [release.namespace, release.name])
 
-  const unread = protection === 'protected' ? PROTECTED_RECORDS : UNREAD
+  // The note waits for this answer rather than blame the caller's access first.
+  const { namespaceProtected, workloadWritesPending: checkingProtection } = useNamespacedCapabilities(release.storageNamespace || release.namespace)
+  const unread = namespaceProtected ? PROTECTED_RECORDS : UNREAD
   const flux = data?.managedByFluxHelmRelease
   const managers = data && releaseManagers(managerIndex, data)
   const otherController = data ? otherControllerOf(data) : undefined
@@ -140,7 +141,7 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, protection, o
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {protection !== 'checking' && <ObservedHelmDrawerNote coverage={data?.objectCoverage} notCollected={notCollected} protectedNamespace={protection === 'protected'} refreshFailed={Boolean(data && error && !isStableClientError(error))} />}
+        {(notCollected || !checkingProtection) && <ObservedHelmDrawerNote coverage={data?.objectCoverage} notCollected={notCollected} protectedNamespace={namespaceProtected} refreshFailed={Boolean(data && error && !isStableClientError(error))} />}
         {!data || isStableClientError(error) ? (
           <FetchResult loading={isLoading} error={error} notFoundMessage="No release found on the objects you can read" className="h-32" />
         ) : shownTab === 'overview' ? (

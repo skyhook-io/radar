@@ -151,7 +151,8 @@ func (h *Handlers) bind(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // ReleaseReadDeniedCode tags a 403 that is Kubernetes refusing the caller's own
-// read of Helm's storage, not any other refusal on the same route.
+// read of Helm's storage, or Radar refusing it in the namespace it protects, not
+// any other refusal on the same route.
 const ReleaseReadDeniedCode = "release_read_denied"
 
 // NewHandlers creates a new Handlers instance. resolveNamespaces lets the list
@@ -426,17 +427,15 @@ func (h *Handlers) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, release)
 }
 
-// writeGetReleaseError tags only the caller's own denial, which is what tells
-// the UI to show the release from its objects instead. Any other 403 is Radar's
-// access failing, and the same fallback would hide that behind a permissions
-// note. A release in a namespace blocked in Radar is untagged
-// too and says why Radar won't read it: the caller's permissions are not the
-// reason, and the same fallback would say they are.
+// writeGetReleaseError tags the caller's own denial and the refusal in Radar's
+// protected namespace, which is what tells the UI to show the release from its
+// objects instead. Any other 403 is Radar's access failing, and the same
+// fallback would hide that behind a permissions note.
 func writeGetReleaseError(w http.ResponseWriter, err error) {
 	refusal, blocked := k8s.BlockedRefusalIn(err.Error())
 	switch {
 	case blocked:
-		writeError(w, http.StatusForbidden, refusal)
+		writeErrorCode(w, http.StatusForbidden, ReleaseReadDeniedCode, refusal)
 	case ReleaseReadDeniedForCaller(err):
 		message := "insufficient permissions to get Helm release"
 		if _, _, refused := k8s.RadarRefusal(err); refused {
