@@ -191,7 +191,7 @@ export function appendThinking(
     if (last?.kind === "thinking" && !(beginsBeat && priorBeatComplete)) {
       next[next.length - 1] = {
         ...last,
-        text: (last.text + block).slice(-4000),
+        text: last.text + block,
         animate: last.animate === true || animate,
       };
       continue;

@@ -330,6 +330,21 @@ describe("explanation placement", () => {
 });
 
 describe("appendThinking", () => {
+  it("keeps the beginning of long uninterrupted reasoning", () => {
+    const sentences = Array.from(
+      { length: 120 },
+      (_, i) => `Step ${i + 1}: comparing the rollout with its events. `,
+    );
+    const timeline = sentences.reduce(
+      (items, sentence) => appendThinking(items, sentence, false),
+      [] as ReturnType<typeof appendThinking>,
+    );
+    expect(sentences.join("").length).toBeGreaterThan(4_000);
+    expect(timeline).toEqual([
+      { kind: "thinking", text: sentences.join(""), animate: false },
+    ]);
+  });
+
   it("separates adjacent bold reasoning headings without changing ordinary chunks", () => {
     const first = appendThinking([], "**Inspecting workload**", false);
     const headings = appendThinking(first, "**Reading crash logs**", false);
