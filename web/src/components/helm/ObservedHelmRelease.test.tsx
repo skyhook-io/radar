@@ -16,6 +16,7 @@ import { ObservedHelmNotice } from './ObservedHelmNotice'
 const inventoryState = vi.hoisted(() => ({
   current: { data: undefined, isPending: false, error: null } as { data?: unknown; isPending: boolean; error: unknown },
   refetchUpgrades: vi.fn(),
+  upgradesAsked: [] as string[],
 }))
 
 vi.mock('../../api/client', async (importOriginal) => ({
@@ -61,12 +62,12 @@ function notCollected(rows: ObservedHelmRelease[]): HelmInventory {
   return { releases: [], observed: rows, storageDenied: { extent: 'all' }, storageNotCollected: true, objectCoverage: { status: 'complete', gaps: [] } }
 }
 
-function renderView(state: Partial<typeof inventoryState.current>, onReleaseClick?: Parameters<typeof HelmView>[0]['onReleaseClick']) {
+function renderView(state: Partial<typeof inventoryState.current>, onReleaseClick?: Parameters<typeof HelmView>[0]['onReleaseClick'], namespaces: string[] = []) {
   inventoryState.current = { data: undefined, isPending: false, error: null, ...state }
   return mount(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
-        <KeyboardShortcutProvider><HelmView namespaces={[]} onReleaseClick={onReleaseClick} /></KeyboardShortcutProvider>
+        <KeyboardShortcutProvider><HelmView namespaces={namespaces} onReleaseClick={onReleaseClick} /></KeyboardShortcutProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -487,6 +488,11 @@ describe('Helm list when Radar protects its own namespace', () => {
     const container = renderView({ data: { ...ownOnly, observed: [{ ...observed, name: 'stored', storageNamespace: 'radar' }, { ...radar, name: 'placed', storageNamespace: 'flux-system' }], storageDenied: { count: 2, names: ['flux-system', 'radar'] } } })
     expect(row(container, 'stored')).toContain('Limited details')
     expect(row(container, 'placed')).not.toContain('Limited details')
+  })
+
+  it('leaves the protected namespace out of the upgrade check', () => {
+    renderView({ data: ownOnly }, undefined, ['radar', 'team-a'])
+    expect(inventoryState.upgradesAsked).toEqual(['team-a'])
   })
 
   it('marks a release stored outside the picked namespaces when no callout explains it', () => {
