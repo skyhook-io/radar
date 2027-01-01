@@ -128,6 +128,7 @@ describe("original investigation issue", () => {
     await render(openResource);
     expect(fetch).toHaveBeenCalledWith(base + "/diagnose/runs/run-1/original-issue", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(host.querySelector("[role=status]")?.textContent).toBe("Detected");
+    expect(host.querySelector("[aria-label='Original issue'] p")).toBeNull();
     await refresh();
     expect(host.querySelector("[role=status]")?.textContent).toBe("Cleared");
     expect(host.querySelector("h3")?.textContent).toBe("Original issue · Can't be scheduled");
