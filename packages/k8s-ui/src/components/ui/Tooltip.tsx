@@ -128,7 +128,7 @@ export function Tooltip({
   const showTooltip = () => {
     if (disabled || !content || (showWhen && !showWhen())) return
     cancelHide()
-    timeoutRef.current = window.setTimeout(() => {
+    const show = () => {
       // Singleton: hide whoever was visible before us, register self
       // as the new active tooltip. Guards against stuck duplicates.
       if (activeHide && activeHide !== hide) {
@@ -136,7 +136,10 @@ export function Tooltip({
       }
       activeHide = hide
       setPhase('visible')
-    }, delay)
+    }
+    // Back while it was still fading: carry on, without the delay.
+    if (phase === 'leaving') show()
+    else timeoutRef.current = window.setTimeout(show, delay)
   }
 
   // For a pointer or focus that simply moved on. A click, Escape or navigation
@@ -144,7 +147,7 @@ export function Tooltip({
   // appear under a fading tooltip.
   const fadeTooltip = () => {
     const wasVisible = activeHide === hide
-    if (!wasVisible || !coords || prefersReducedMotion()) {
+    if (!wasVisible || prefersReducedMotion()) {
       hide()
       return
     }
@@ -153,7 +156,7 @@ export function Tooltip({
       clearTimeout(timeoutRef.current)
       timeoutRef.current = null
     }
-    activeHide = null
+    // Still the active one while it fades, so the next tooltip replaces it.
     setPhase('leaving')
     hideTimeoutRef.current = window.setTimeout(hide, overlayExitMs('menu'))
   }
@@ -218,19 +221,25 @@ export function Tooltip({
 
   // Mouseleave doesn't fire when the trigger stays mounted across a
   // navigation and the cursor is still over it; popstate + Escape give
-  // a deterministic dismissal path for those cases.
+  // a deterministic dismissal path for those cases. A press anywhere else
+  // does the same for a tooltip that keyboard focus opened.
   useEffect(() => {
-    if (!isVisible) return
+    if (phase === 'hidden') return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') hide()
     }
+    const onPress = (e: PointerEvent) => {
+      if (!tooltipRef.current?.contains(e.target as Node)) hide()
+    }
     window.addEventListener('popstate', hide)
     window.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onPress, true)
     return () => {
       window.removeEventListener('popstate', hide)
       window.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onPress, true)
     }
-  }, [isVisible])
+  }, [phase, hide])
 
   const tapActivatesControl = () => isTouchIntent() && !!triggerRef.current?.querySelector(ENABLED_CONTROL)
 
