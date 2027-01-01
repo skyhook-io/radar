@@ -90,12 +90,14 @@ export function createKindFilterStore(cluster: string) {
 
 /**
  * What a cluster switch keeps of a Resources list: its kind and its search
- * text. Column and problem filters are each cluster's own.
+ * text. `pending` is search text typed but not yet in the URL. Column and problem
+ * filters are each cluster's own.
  */
-export function resourceListSwitchSearch(pathname: string, search: string): URLSearchParams {
+export function resourceListSwitchSearch(pathname: string, search: string, pending: string | null = null): URLSearchParams {
   const next = new URLSearchParams()
   if (!RESOURCE_LIST_PATH.test(pathname.replace(/\/+$/, ''))) return next
   const current = new URLSearchParams(search)
+  if (pending !== null) current.set('search', pending)
   for (const key of current.get('search') ? ['apiGroup', 'search', 'regex'] : ['apiGroup']) {
     const value = current.get(key)
     if (value) next.set(key, value)

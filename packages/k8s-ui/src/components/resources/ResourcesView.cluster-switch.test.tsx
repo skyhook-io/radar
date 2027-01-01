@@ -19,6 +19,7 @@ afterEach(() => { act(() => root?.unmount()); host?.remove(); localStorage.clear
 
 function renderList(searchCarriedOver: boolean) {
   const save = vi.fn()
+  const pendingSearch: { current: string | null } = { current: null }
   window.history.replaceState(null, '', '/resources/pods?search=api')
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   act(() => root.render(<VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 40 }}><KeyboardShortcutProvider><ResourcesView
@@ -32,9 +33,10 @@ function renderList(searchCarriedOver: boolean) {
     rememberedKindSearch={() => 'filters=namespace%3Ashop'}
     onKindFiltersChange={save}
     searchCarriedOver={searchCarriedOver}
+    pendingSearchRef={pendingSearch}
   /></KeyboardShortcutProvider></VirtuosoMockContext.Provider>))
   const names = [...host.querySelectorAll('td[data-column-key="name"]')].map((cell) => cell.textContent)
-  return { names, save }
+  return { names, save, pendingSearch }
 }
 
 it("restores the new cluster's filters beside a carried-over search, without saving them again", () => {
@@ -45,4 +47,26 @@ it("restores the new cluster's filters beside a carried-over search, without sav
 
 it('shows a link with a search as it is', () => {
   expect(renderList(false).names).toEqual(['api-0', 'api-1'])
+})
+
+it('tells the host the search text the URL does not have yet, and nothing otherwise', () => {
+  vi.useFakeTimers()
+  try {
+    const { pendingSearch } = renderList(false)
+    const input = host.querySelector<HTMLInputElement>('input[placeholder^="Search..."]')!
+    const type = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(pendingSearch.current).toBeNull()
+    type('api-1')
+    expect(pendingSearch.current).toBe('api-1')
+    act(() => vi.advanceTimersByTime(300))
+    expect(pendingSearch.current).toBeNull()
+    type('api-0')
+    act(() => root.unmount())
+    expect(pendingSearch.current).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
 })

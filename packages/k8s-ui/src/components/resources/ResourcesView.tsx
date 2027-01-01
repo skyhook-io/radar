@@ -4181,6 +4181,8 @@ interface ResourcesViewProps {
   rememberedKindSearch?: (kind: { name: string; group: string }) => string | undefined
   /** Read at mount: the URL's search text was carried over by a cluster switch (see `hasFilterIntent`). */
   searchCarriedOver?: boolean
+  /** Holds search text typed but not yet in the URL, which gets it after a pause; null otherwise. */
+  pendingSearchRef?: React.RefObject<string | null>
   /**
    * Called with a kind's serialized `filters` + `problems` query ('' when
    * none) whenever the filters the kind shows change, including the ones a
@@ -4438,6 +4440,7 @@ export function ResourcesView({
   onClearNamespaces,
   rememberedKindSearch,
   searchCarriedOver: searchCarriedOverProp,
+  pendingSearchRef,
   onKindFiltersChange,
   onApplyNamespacesToAllSections,
   emptyScopeHint,
@@ -4500,6 +4503,11 @@ export function ResourcesView({
   // Clearing skips the debounce so the × cleans the URL immediately.
   const deferredSearchTerm = useDeferredValue(searchTerm)
   const debouncedSearchTerm = useDebouncedValue(searchTerm, 300, (v) => v === '')
+  useEffect(() => {
+    if (!pendingSearchRef) return
+    pendingSearchRef.current = searchTerm === debouncedSearchTerm ? null : searchTerm
+    return () => { pendingSearchRef.current = null }
+  }, [pendingSearchRef, searchTerm, debouncedSearchTerm])
   const [regexMode, setRegexMode] = useState(initialFilters.regex)
   const [sortColumn, setSortColumn] = useState<string | null>(null)
   const [sortDirection, setSortDirection] = useState<SortDirection>(null)

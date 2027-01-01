@@ -36,6 +36,13 @@ describe('resourceListSwitchSearch', () => {
     expect(after('/resources/pods', '?regex=true')).toBe('')
   })
 
+  it('takes search text typed but not yet in the URL', () => {
+    const pending = (text: string | null) => resourceListSwitchSearch('/resources/pods', '?search=k&regex=true', text).toString()
+    expect(pending('kube')).toBe('search=kube&regex=true')
+    expect(pending('')).toBe('')
+    expect(pending(null)).toBe('search=k&regex=true')
+  })
+
   it("leaves the old cluster's filters, selection and namespaces behind", () => {
     expect(after('/resources/pods', '?search=api&filters=node%3An1&problems=failed&labels=a%3Db&ownerKind=Job&ownerName=j&resource=shop%2Fapi&namespaces=shop')).toBe('search=api')
   })

@@ -582,6 +582,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     viewMemory?.record(mainView, location.pathname, location.search)
     if (mainView === 'resources') kindFilterStore?.recordLastKind(location.pathname, location.search)
   }, [viewMemory, kindFilterStore, mainView, location.pathname, location.search])
+  const pendingResourceSearchRef = useRef<string | null>(null)
   const rememberedKindSearch = useMemo(
     () => kindFilterStore && ((kind: { name: string; group: string }) => kindFilterStore.get(kind.name, kind.group)),
     [kindFilterStore],
@@ -1663,7 +1664,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         const diagnoseRun = new URLSearchParams(location.search).get('ai-run')
         if (diagnoseRun) nextParams.set('ai-run', diagnoseRun)
         for (const [key, value] of workspaceContextSwitchSearch(location.pathname, new URLSearchParams(location.search))) nextParams.set(key, value)
-        for (const [key, value] of resourceListSwitchSearch(location.pathname, location.search)) nextParams.set(key, value)
+        for (const [key, value] of resourceListSwitchSearch(location.pathname, location.search, pendingResourceSearchRef.current)) nextParams.set(key, value)
         navigate(
           { pathname: location.pathname, search: nextParams.toString() },
           { replace: true, state: { ...stripArchK8sHistoryState(location.state), clusterSwitched: true } },
@@ -3085,6 +3086,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onKindChange={() => setSelectedResource(null)}
             onClearNamespaces={clearAllNamespaces}
             rememberedKindSearch={rememberedKindSearch}
+            pendingSearchRef={pendingResourceSearchRef}
             onKindFiltersChange={saveKindFilters}
             // Embedded hosts own their namespace picker, and a cache-scoped
             // Radar can't take an arbitrary set.
