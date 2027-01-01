@@ -2,7 +2,10 @@ package redaction
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
+
+	"sigs.k8s.io/yaml"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
@@ -123,4 +126,132 @@ func redactSecretFindings(obj map[string]any) {
 		}
 		delete(finding, "code")
 	}
+}
+
+// RedactCloudInit blanks the inline cloud-init of KubeVirt volumes at any depth,
+// also in YAML text such as an Application's Helm values, and reports whether
+// there was any. It is a script or config that usually sets passwords and keys,
+// often base64-encoded, so pattern redaction is not enough. Secret references
+// stay. The applied manifests that may keep another copy are dropped.
+func RedactCloudInit(node any) (found bool) {
+	switch node := node.(type) {
+	case map[string]any:
+		for key, value := range node {
+			if (key == "cloudInitNoCloud" || key == "cloudInitConfigDrive") && !isFlag(value) {
+				found = true
+				// Helm values may hold the source or a payload in any shape the chart renders.
+				source, ok := value.(map[string]any)
+				if !ok && value != nil {
+					node[key] = HiddenValue
+					continue
+				}
+				hideCloudInitPayload(source)
+			}
+			if text, ok := value.(string); ok {
+				if clean, changed := redactCloudInitText(text); changed {
+					node[key], found = clean, true
+				}
+				continue
+			}
+			found = RedactCloudInit(value) || found
+		}
+		// A payload set by path: an Argo CD Helm parameter {name, value} or a
+		// JSON Patch operation {path, value}.
+		for _, key := range []string{"name", "path"} {
+			path, _ := node[key].(string)
+			switch last := path[strings.LastIndexAny(path, "./")+1:]; {
+			case node["value"] == nil || isFlag(node["value"]):
+			case last == "cloudInitNoCloud" || last == "cloudInitConfigDrive":
+				found = true
+				if source, ok := node["value"].(map[string]any); ok {
+					hideCloudInitPayload(source)
+				} else {
+					node["value"] = HiddenValue
+				}
+			case cloudInitPath.MatchString(path):
+				node["value"], found = HiddenValue, true
+			}
+		}
+		if found {
+			dropAppliedCopies(node)
+		}
+	case []any:
+		for i, value := range node {
+			if text, ok := value.(string); ok {
+				if clean, changed := redactCloudInitText(text); changed {
+					node[i], found = clean, true
+				}
+				continue
+			}
+			found = RedactCloudInit(value) || found
+		}
+	}
+	return found
+}
+
+var cloudInitPayloads = []string{"userData", "userDataBase64", "networkData", "networkDataBase64"}
+
+func hideCloudInitPayload(source map[string]any) {
+	for _, field := range cloudInitPayloads {
+		if source[field] != nil && !isFlag(source[field]) {
+			source[field] = HiddenValue
+		}
+	}
+}
+
+// isFlag reports whether a chart's value only turns cloud-init on or off.
+func isFlag(value any) bool {
+	_, flag := value.(bool)
+	return flag
+}
+
+var (
+	yamlDocumentMark    = regexp.MustCompile(`(?m)^(?:---|\.\.\.)(?:\s|$)`)
+	cloudInitAssignment = regexp.MustCompile(`(?:userData|networkData)(?:Base64)?["']?\s*:`)
+	// The path of a JSON Patch operation or a Helm parameter, whose value is a field of its own.
+	cloudInitPath = regexp.MustCompile(`(?m)cloudInit(?:NoCloud|ConfigDrive)[./](?:userData|networkData)(?:Base64)?["']?\s*(?:[,}]|$)`)
+	yamlAlias     = regexp.MustCompile(`(?m)[:\-\[{,]\s*\*[\w-]+\s*(?:[,}\]#]|$)`)
+)
+
+// redactCloudInitText is RedactCloudInit for a string that holds YAML documents.
+func redactCloudInitText(text string) (string, bool) {
+	if !strings.Contains(text, "cloudInit") {
+		return text, false
+	}
+	var out strings.Builder
+	found, start := false, 0
+	document := func(raw string) {
+		if !strings.Contains(raw, "cloudInit") {
+			out.WriteString(raw)
+			return
+		}
+		lead := ""
+		if start > 0 {
+			lead = "\n"
+		}
+		var doc any
+		if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+			// A chart template doesn't parse; a message that only names the field stays.
+			if cloudInitAssignment.MatchString(raw) || cloudInitPath.MatchString(raw) && strings.Contains(raw, "value") {
+				raw, found = lead+HiddenValue+"\n", true
+			}
+		} else if RedactCloudInit(doc) {
+			clean := HiddenValue + "\n" // an anchor elsewhere in the document can hold the payload too
+			if !yamlAlias.MatchString(raw) {
+				document, _ := yaml.Marshal(doc)
+				clean = string(document)
+			}
+			raw, found = lead+clean, true
+		}
+		out.WriteString(raw)
+	}
+	for _, mark := range yamlDocumentMark.FindAllStringIndex(text, -1) {
+		// What follows the mark on its line already belongs to the next document.
+		end := mark[0] + len("---")
+		document(text[start:mark[0]])
+		out.WriteString(text[mark[0]:end])
+		start = end
+	}
+	document(text[start:])
+	return out.String(), found
 }
