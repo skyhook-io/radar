@@ -35,6 +35,8 @@ type UninstallIncompleteError struct {
 	Failures  []error
 }
 
+const uninstallIncompleteCode = "uninstall_incomplete"
+
 // maxReportedUninstallFailures keeps a message about a large release readable.
 const maxReportedUninstallFailures = 10
 
@@ -68,7 +70,8 @@ func (e *UninstallIncompleteError) status() int {
 	return http.StatusForbidden
 }
 
-// browserMessage is the text the uninstall dialog shows.
+// browserMessage is the text the uninstall dialog shows. Its first paragraph
+// names no resource, because Radar's shared error log keeps it.
 func (e *UninstallIncompleteError) browserMessage() string {
 	reasons := redaction.RedactKnownSecrets(e.reasons("\n"))
 	if e.Requested == 0 {
@@ -224,7 +227,10 @@ func (p *MCPUninstallPreview) checkUninstallAccess(ctx context.Context, cfg *act
 	group.SetLimit(8)
 	for t, refs := range targets {
 		group.Go(func() error {
-			if len(refs) > 1 {
+			// Radar protects its own Namespace by name, so a review without a
+			// name can't clear Namespaces.
+			byName := t.group == "" && t.resource == "namespaces"
+			if len(refs) > 1 && !byName {
 				reason := review(t, "")
 				if reason == "" || reason == k8s.ReasonCheckFailed {
 					record(reason, refs...)
@@ -251,7 +257,7 @@ func writeUninstallError(w http.ResponseWriter, err error) {
 	var incomplete *UninstallIncompleteError
 	switch {
 	case errors.As(err, &incomplete):
-		writeErrorCode(w, incomplete.status(), "uninstall_incomplete", incomplete.browserMessage())
+		writeErrorCode(w, incomplete.status(), uninstallIncompleteCode, incomplete.browserMessage())
 	case IsForbiddenError(err):
 		writeHelmForbidden(w, "uninstall Helm release", err)
 	default:

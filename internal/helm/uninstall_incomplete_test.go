@@ -12,8 +12,13 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/helm/helmtest"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"helm.sh/helm/v3/pkg/release"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 // uninstallOverREST runs DELETE on the release as the restricted caller.
@@ -98,6 +103,57 @@ func TestUninstallOverRESTReportsWhatHelmHides(t *testing.T) {
 	}
 }
 
+// Diagnostics shows the error log to everyone, whatever they may read.
+func TestUninstallReasonsStayOutOfTheSharedErrorLog(t *testing.T) {
+	api := helmtest.New(t, helmtest.ConfigMap("settings")+helmtest.Route("web"))
+	api.Deny["httproutes"] = true
+	api.Break["configmaps/settings"] = "storage unavailable"
+	errorlog.Reset()
+	t.Cleanup(errorlog.Reset)
+	if code, body := uninstallOverREST(t); code != http.StatusInternalServerError {
+		t.Fatalf("%d %v", code, body)
+	}
+	entries := errorlog.GetEntries()
+	if len(entries) != 1 || !strings.HasPrefix(entries[0].Message, "2 of 2 resources couldn't be deleted.") {
+		t.Fatalf("%+v", entries)
+	}
+	for _, private := range []string{"web", "settings", helmtest.User, helmtest.Namespace, "storage"} {
+		if strings.Contains(entries[0].Message, private) {
+			t.Errorf("%q in the shared log: %s", private, entries[0].Message)
+		}
+	}
+}
+
+func TestUninstallStatusWhenRadarRefusedOnlySome(t *testing.T) {
+	setConstrainedImpersonation(t)
+	for _, tt := range []struct {
+		name   string
+		others []error
+		status int
+	}{
+		{"only refusals", nil, http.StatusForbidden},
+		{"and a failure", []error{errors.New("storage unavailable")}, http.StatusInternalServerError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			k8s.RecordImpersonationRefusals(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				client, err := kubernetes.NewForConfig(k8s.UserRESTConfig(&rest.Config{Host: "http://127.0.0.1:1"}, mastersUser))
+				if err != nil {
+					t.Fatal(err)
+				}
+				refused := client.CoreV1().ConfigMaps("shop").Delete(r.Context(), "settings", metav1.DeleteOptions{})
+				if _, recorded := k8s.ImpersonationRefusal(w, fmt.Sprint(refused)); !recorded {
+					t.Fatalf("no refusal recorded for %v", refused)
+				}
+				writeUninstallError(w, &UninstallIncompleteError{Requested: 3, Failures: append(tt.others, refused)})
+			})).ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/helm/releases/shop/web", nil))
+			if rec.Code != tt.status || !strings.Contains(rec.Body.String(), `"error_code":"uninstall_incomplete"`) {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
 func TestUninstallOverRESTRetriesOnceAllowed(t *testing.T) {
 	api := helmtest.New(t, helmtest.ConfigMap("settings")+helmtest.Route("web"))
 	api.Deny["httproutes"] = true
@@ -131,6 +187,7 @@ func TestRefusedHelmWriteNamesTheResource(t *testing.T) {
 
 func TestUninstallPreviewChecksDeleteAccess(t *testing.T) {
 	maps := helmtest.ConfigMap("one") + helmtest.ConfigMap("two")
+	namespaces := strings.ReplaceAll(maps, "kind: ConfigMap", "kind: Namespace")
 	many := ""
 	for i := range maxUninstallAccessReviews + 5 {
 		many += helmtest.ConfigMap(fmt.Sprintf("m%03d", i))
@@ -145,6 +202,7 @@ func TestUninstallPreviewChecksDeleteAccess(t *testing.T) {
 		{name: "allowed: one review per kind", manifest: many, reviews: 1},
 		{name: "one kind denied", manifest: maps + helmtest.Route("web"), setup: func(a *helmtest.API) { a.Deny["httproutes"] = true }, denied: "web", reviews: 2},
 		{name: "allowed by name only", manifest: maps, setup: func(a *helmtest.API) { a.Deny["configmaps"], a.Allow["configmaps/two"] = true, true }, denied: "one", reviews: 3},
+		{name: "one Namespace protected by name", manifest: namespaces, setup: func(a *helmtest.API) { a.Deny["namespaces/two"] = true }, denied: "two", reviews: 2},
 		{name: "review fails", manifest: maps, setup: func(a *helmtest.API) { a.FailReviews = true }, unchecked: "one,two", reviews: 1},
 		{name: "kind no longer served", manifest: maps + helmtest.Route("web"), setup: func(a *helmtest.API) { a.WithoutRoutes = true }, unknown: "web", reviews: 1},
 	} {

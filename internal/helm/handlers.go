@@ -1601,8 +1601,12 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 	for k, v := range payload {
 		body[k] = v
 	}
+	incomplete := payload["error_code"] == uninstallIncompleteCode
 	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok {
-		status = refusal.Status
+		// Granting what Radar refused wouldn't fix the other failures.
+		if !incomplete || status < 500 {
+			status = refusal.Status
+		}
 		if payload["error_code"] == "" && refusal.Code != "" {
 			body["error_code"] = refusal.Code
 		}
@@ -1614,7 +1618,13 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 		status = http.StatusServiceUnavailable
 	}
 	if status >= 500 {
-		errorlog.Record("helm", "error", "%s", message)
+		recorded := message
+		if incomplete {
+			// Everyone who can open diagnostics reads this log, and the
+			// reasons name resources only the caller may be allowed to see.
+			recorded, _, _ = strings.Cut(message, "\n\n")
+		}
+		errorlog.Record("helm", "error", "%s", recorded)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

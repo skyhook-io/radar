@@ -139,7 +139,7 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request) {
 		write(list)
 		return
 	case "/api/v1":
-		write(metav1.APIResourceList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "APIResourceList"}, GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: verbs}}})
+		write(metav1.APIResourceList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "APIResourceList"}, GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: verbs}, {Name: "namespaces", Kind: "Namespace", Verbs: verbs}}})
 		return
 	case "/apis/" + group + "/v1":
 		if a.WithoutRoutes {
