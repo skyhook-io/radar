@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import type { ResourceCoverage } from '@skyhook-io/k8s-ui/types/resource-coverage'
-import { isLowerBound } from '@skyhook-io/k8s-ui/utils/resource-coverage'
+import { namespaceWasRead } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 import type { APIResource } from '../../types'
 import { ApiError, fetchResourceList, isKindSyncFailed, isStillLoadingError, isUnretryableReadError } from '../../api/client'
 import { createListRefetchInterval } from '../../api/resourceLists'
@@ -38,19 +38,10 @@ export function readItems(read: KindRead): any[] {
   return read.state === 'read' ? read.items : []
 }
 
-/**
- * Whether Radar read the kind in full in one namespace, so an object missing
- * from it there is absent rather than unread. A Radar that predates coverage
- * says nothing about it.
- */
+/** Whether an object missing from the read in this namespace is absent rather than unread. */
 export function readInNamespace(read: KindRead, namespace: string): boolean {
   if (read.state === 'notServed') return true
-  if (read.state !== 'read') return false
-  const c = read.coverage
-  if (c.status === 'unknown') return false
-  if (c.status === 'partial') return !!c.read?.namespaces?.names?.includes(namespace)
-  if (c.scope.type === 'namespaces' || isLowerBound(c)) return !!c.scope.namespaces?.names?.includes(namespace)
-  return true
+  return read.state === 'read' && namespaceWasRead(read.coverage, namespace)
 }
 
 const KINDS = [

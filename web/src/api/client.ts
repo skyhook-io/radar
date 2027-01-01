@@ -3522,6 +3522,12 @@ export function refetchOnResourceEvents(
 // When `cacheScope` is a cluster API base (path or URL), the request URL is
 // pinned to that base so every observer sharing the key fetches from the same
 // cluster even after `setApiBase` moves elsewhere.
+// The cluster a scoped cache entry belongs to, so a refetch after the host moved
+// to another cluster can't store that one's answer under it.
+function cacheScopeBase(scope?: string): string | undefined {
+  return scope && (scope.startsWith("/") || /^https?:\/\//.test(scope)) ? scope : undefined;
+}
+
 export function resourceQueryOptions<T>(
   kind: string,
   namespace: string,
@@ -3530,7 +3536,7 @@ export function resourceQueryOptions<T>(
   options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string },
 ) {
   const scope = options?.cacheScope;
-  const baseOverride = scope && (scope.startsWith("/") || /^https?:\/\//.test(scope)) ? scope : undefined;
+  const baseOverride = cacheScopeBase(scope);
   return {
     queryKey: ["resource", kind, namespace, name, group, ...(scope ? [scope] : [])],
     queryFn: ({ signal }: { signal: AbortSignal }) =>
@@ -3696,6 +3702,7 @@ export interface ResourceListOptions {
   table?: boolean
   summary?: boolean
   signal?: AbortSignal
+  baseOverride?: string
 }
 
 export async function fetchResourceList<T>(kind: string, options: ResourceListOptions = {}): Promise<ResourceListResult<T>> {
@@ -3706,7 +3713,7 @@ export async function fetchResourceList<T>(kind: string, options: ResourceListOp
   if (options.summary) params.set('include', 'summary')
   // A Radar that predates the list budget ignores the parameter.
   params.set('maxItems', options.summary ? '50000' : '25000')
-  const body = await fetchJSON<ResourceListBody<T>>(`/resources/${encodeURIComponent(kind)}?${params}`, options.signal)
+  const body = await fetchJSON<ResourceListBody<T>>(`/resources/${encodeURIComponent(kind)}?${params}`, options.signal, options.baseOverride)
   return normalizeResourceList<T>(body)
 }
 
@@ -3736,7 +3743,7 @@ export function useResources<T>(
   const nsKey = Array.isArray(namespace) ? [...namespace].sort().join(',') : (namespace ?? '')
   const query = useQuery<ResourceListResult<T>>({
     queryKey: ["resources", kind, group, nsKey || undefined, ...(options?.cacheScope ? [options.cacheScope] : []), ...(options?.summary ? ['summary'] : [])],
-    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: nsKey ? nsKey.split(',') : [], group, signal, summary: options?.summary }),
+    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: nsKey ? nsKey.split(',') : [], group, signal, summary: options?.summary, baseOverride: cacheScopeBase(options?.cacheScope) }),
     enabled: (options?.enabled ?? true) && Boolean(kind),
     staleTime: options?.staleTime ?? 30000, // 30 seconds - matches refetchInterval in ResourcesView
     ...(options?.refetchOnMount !== undefined ? { refetchOnMount: options.refetchOnMount } : {}),

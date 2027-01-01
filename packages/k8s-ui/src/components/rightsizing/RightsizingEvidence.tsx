@@ -157,7 +157,7 @@ export function RightsizingEvidence({
   )
 }
 
-function VPASummary({ vpa }: { vpa: RightsizingVPA }) {
+export function VPASummary({ vpa }: { vpa: RightsizingVPA }) {
   const hasTargets = Object.values(vpa.targets).some(t => Boolean(t?.cpu || t?.memory))
   return (
     <p className="text-xs text-theme-text-secondary">

@@ -17,7 +17,8 @@ import {
   usePrometheusStatus,
   useRightsizingScan,
 } from '../../api/client'
-import { RIGHTSIZING_DOCS_URL } from '../resource/RightsizingStrip'
+import { useWorkloadVPAs } from '../../api/podVPA'
+import { RIGHTSIZING_DOCS_URL, withVPALink } from '../resource/RightsizingStrip'
 import { buildWorkloadPath } from '../../utils/navigation'
 import { CostViewTabs } from '../cost/CostViewTabs'
 import {
@@ -130,6 +131,7 @@ export function RightsizingScanView({ namespaces }: RightsizingScanViewProps) {
   }
 
   const rows = useMemo(() => (result ? flattenScanResults(result) : []), [result])
+  const vpaOf = useWorkloadVPAs(namespaces, rows.length > 0)
   const filters = readResultFilters(params, 'actions')
   const { includeSystem, classFilter, search, kindFilter, namespaceFilter } = filters
   const scopeRows = includeSystem ? rows : rows.filter((row) => !row.system)
@@ -372,6 +374,10 @@ export function RightsizingScanView({ namespaces }: RightsizingScanViewProps) {
                       rows={visibleRows}
                       openRowId={openRow}
                       onOpenRowChange={setOpenRow}
+                      vpaFor={vpaOf && ((row) => {
+                        const vpa = vpaOf(row)
+                        return typeof vpa === 'object' ? withVPALink(vpa) : vpa
+                      })}
                       renderWorkloadLink={row => (
                         <button type="button" onClick={() => openWorkload(row)} className="self-start text-xs font-medium text-accent-text hover:underline">
                           Open workload

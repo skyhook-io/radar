@@ -4,6 +4,7 @@ import { RightsizingScanLink } from '../rightsizing/RightsizingScanLink'
 import {
   RightsizingEvidence,
   RightsizingEmptyState as EmptyState,
+  type RightsizingVPA,
 } from '@skyhook-io/k8s-ui/components/rightsizing/RightsizingEvidence'
 import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
 import { isClusterScopeWithheld } from '@skyhook-io/k8s-ui/types/cluster-scope'
@@ -174,11 +175,11 @@ export function RightsizingBody({
   if (isClusterScopeWithheld(state.data.clusterScope)) {
     return <ClusterScopeNote scope={state.data.clusterScope} title="Recommendations withheld" />
   }
-  const vpa = state.vpa && {
-    ...state.vpa,
-    label: <VPALink vpa={state.vpa.vpa} onNavigateToResource={onNavigateToResource} />,
-  }
-  return <RightsizingEvidence data={state.data} compact={compact} vpa={vpa} />
+  return <RightsizingEvidence data={state.data} compact={compact} vpa={state.vpa && withVPALink(state.vpa, onNavigateToResource)} />
+}
+
+export function withVPALink(recommendation: VPARecommendation, onNavigateToResource?: NavigateToResource): RightsizingVPA {
+  return { ...recommendation, label: <VPALink vpa={recommendation.vpa} onNavigateToResource={onNavigateToResource} /> }
 }
 
 function VPALink({

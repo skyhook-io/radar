@@ -7,16 +7,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NavCustomizationProvider, type NavCustomization } from '../../context/NavCustomization'
 import { RIGHTSIZING_SCAN_DESCRIPTION, RightsizingScanView } from './RightsizingScanView'
 
+const state = vi.hoisted(() => ({ scan: undefined as unknown, vpaOf: undefined as unknown, useWorkloadVPAs: vi.fn() }))
+
+vi.mock('../../api/podVPA', () => ({ useWorkloadVPAs: state.useWorkloadVPAs.mockImplementation(() => state.vpaOf) }))
+
 vi.mock('../../api/client', () => ({
   useAutoPromConnect: vi.fn(),
   useClusterInfo: () => ({ data: { context: 'prod' } }),
   usePrometheusStatus: () => ({
-    data: { connected: false, discovering: false },
+    data: { connected: Boolean(state.scan), discovering: false },
     isLoading: false,
     refetch: vi.fn(),
   }),
   useRightsizingScan: () => ({
-    data: undefined,
+    data: state.scan,
     error: null,
     isLoading: false,
     isPending: false,
@@ -54,15 +58,16 @@ afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
   client.clear()
+  state.scan = state.vpaOf = undefined
 })
 
-async function renderView(nav: NavCustomization) {
+async function renderView(nav: NavCustomization, namespaces: string[] = []) {
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={['/cost/rightsizing']}>
           <NavCustomizationProvider value={nav}>
-            <RightsizingScanView namespaces={[]} />
+            <RightsizingScanView namespaces={namespaces} />
           </NavCustomizationProvider>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -90,5 +95,48 @@ describe('RightsizingScanView cost-disabled copy', () => {
     expect(container.textContent).not.toContain('Cost Overview')
     expect(container.querySelector('nav[aria-label="Cost views"]')).toBeNull()
     expect(container.textContent).toContain('Methodology')
+  })
+})
+
+describe('RightsizingScanView VPA targets', () => {
+  const row = {
+    container: 'app', resource: 'cpu', currentRequest: '20m', recommendedRequest: '50m', fit: 'under_requested',
+    action: 'increase_request', confidence: 'high', sampleCount: 1000, expectedSamples: 2016, recentSampleCount: 12, contextComplete: true,
+  }
+  const workload = (name: string) => ({ kind: 'Deployment', namespace: 'shop', name, podCount: 1, rows: [row] })
+  beforeEach(() => {
+    state.scan = {
+      scanId: 'rs_test', scanStatus: 'finished', deadlineAt: '2026-09-19T10:03:00Z', state: 'complete',
+      scannedAt: '2026-09-19T06:52:54Z', window: '7d', source: 'radar',
+      coverage: { workloadsDiscovered: 2, workloadsEvaluated: 2, workloadsWithData: 2, batches: 1, attemptedBatches: 1, completedBatches: 1 },
+      workloads: [workload('web'), workload('worker')],
+    }
+  })
+
+  it('looks each row up by its workload and links the VPA from the open row', async () => {
+    const vpa = { kind: 'VerticalPodAutoscaler', group: 'autoscaling.k8s.io', namespace: 'shop', name: 'web-vpa' }
+    state.vpaOf = (w: { kind: string; namespace: string; name: string }) =>
+      w.kind === 'Deployment' && w.namespace === 'shop' && w.name === 'web' ? { vpa, targets: { app: { cpu: '35m' } }, updateMode: 'Off' } : 'several'
+    await renderView({ embedded: true })
+    const [web, worker] = [...container.querySelectorAll('button[aria-expanded]')].filter(b => b.textContent?.includes('app'))
+    expect(web.textContent).toContain('CPU 35m')
+    expect(worker.textContent).toContain('Several VPAs')
+    await act(async () => (web as HTMLButtonElement).click())
+    const link = [...container.querySelectorAll('a')].find(a => a.textContent === 'web-vpa')
+    expect(link?.getAttribute('href')).toContain('verticalpodautoscalers')
+  })
+
+  it("reads VPAs in the scan's namespaces, and only when it has rows", async () => {
+    await renderView({ embedded: true }, ['shop'])
+    expect(state.useWorkloadVPAs).toHaveBeenLastCalledWith(['shop'], true)
+    state.scan = { ...(state.scan as object), state: 'unavailable', workloads: null }
+    await renderView({ embedded: true }, ['shop'])
+    expect(state.useWorkloadVPAs).toHaveBeenLastCalledWith(['shop'], false)
+  })
+
+  it('has no VPA column when there is no VPA to show', async () => {
+    await renderView({ embedded: true })
+    expect(container.textContent).toContain('worker')
+    expect(container.textContent).not.toContain('VPA')
   })
 })

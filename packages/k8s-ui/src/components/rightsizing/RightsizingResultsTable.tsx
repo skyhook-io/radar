@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react'
 import type { RightsizingRow } from '../../types/rightsizing'
 import { formatRelativeAgeTime } from '../../utils/format'
+import { formatVPATarget } from '../../utils/vpa'
 import { Badge } from '../ui/Badge'
 import { Collapse, CollapseChevron } from '../ui/Collapse'
+import { VPASummary, type RightsizingVPA } from './RightsizingEvidence'
 import { currentPodEvidenceLabel, explainRightsizingReasons } from './reasons'
 import {
   getResourceRequestPresentation,
@@ -16,27 +18,40 @@ export type { RightsizingResultRow } from './results-model'
 
 const gridColumns =
   'grid-cols-[minmax(230px,1.15fr)_minmax(190px,1fr)_minmax(200px,1fr)_minmax(220px,.9fr)_28px]'
+const vpaGridColumns =
+  'grid-cols-[minmax(230px,1.15fr)_minmax(190px,1fr)_minmax(200px,1fr)_minmax(140px,.6fr)_minmax(220px,.9fr)_28px]'
+
+const vpaStateText = { several: 'Several VPAs', unknown: 'Unknown' }
+
+/** What Radar knows of the VerticalPodAutoscaler on a row's workload; undefined
+ * when none targets it, 'unknown' when Radar can't tell. */
+export type RightsizingRowVPA = RightsizingVPA | keyof typeof vpaStateText | undefined
 
 export function RightsizingResultsTable<T extends RightsizingResultRow>({
   rows,
   openRowId,
   onOpenRowChange,
   renderWorkloadLink,
+  vpaFor,
 }: {
   rows: T[]
   openRowId: string | null
   onOpenRowChange: (id: string | null) => void
   renderWorkloadLink: (row: T) => ReactNode
+  /** Adds the VPA target column. */
+  vpaFor?: (row: T) => RightsizingRowVPA
 }) {
+  const columns = vpaFor ? vpaGridColumns : gridColumns
   return (
     <div className="overflow-x-auto">
-      <div className="min-w-[955px]">
+      <div className={vpaFor ? 'min-w-[1105px]' : 'min-w-[955px]'}>
         <div
-          className={`grid ${gridColumns} gap-3 border-b border-theme-border px-3.5 py-2 text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary`}
+          className={`grid ${columns} gap-3 border-b border-theme-border px-3.5 py-2 text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary`}
         >
           <span>Workload / container</span>
           <span>CPU request</span>
           <span>Memory request</span>
+          {vpaFor && <span>VPA target</span>}
           <span>Total request change</span>
           <span />
         </div>
@@ -48,6 +63,9 @@ export function RightsizingResultsTable<T extends RightsizingResultRow>({
               open={openRowId === row.id}
               onToggle={() => onOpenRowChange(openRowId === row.id ? null : row.id)}
               workloadLink={openRowId === row.id && renderWorkloadLink(row)}
+              columns={columns}
+              vpaCell={vpaFor && <VPATargetCell vpa={vpaFor(row)} container={row.container} />}
+              vpa={openRowId === row.id ? vpaFor?.(row) : undefined}
             />
           ))}
         </div>
@@ -61,11 +79,17 @@ function ScanResultRow({
   open,
   onToggle,
   workloadLink,
+  columns,
+  vpaCell,
+  vpa,
 }: {
   row: RightsizingResultRow
   open: boolean
   onToggle: () => void
   workloadLink: ReactNode
+  columns: string
+  vpaCell?: ReactNode
+  vpa: RightsizingRowVPA
 }) {
   return (
     <div>
@@ -78,11 +102,11 @@ function ScanResultRow({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className={`grid w-full ${gridColumns} items-center gap-3 px-3.5 py-2.5 text-left hover:bg-theme-hover/50`}
+        className={`grid w-full ${columns} items-center gap-3 px-3.5 py-2.5 text-left hover:bg-theme-hover/50`}
       >
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Badge kind={row.kind} size="sm">
+            <Badge kind={row.kind} size="sm" className="shrink-0">
               {row.kind}
             </Badge>
             <span className="truncate text-sm font-medium text-theme-text-primary">{row.name}</span>
@@ -105,6 +129,7 @@ function ScanResultRow({
         </div>
         <ResourceRequestCell row={row.cpu} review={row.review?.cpu} scaledToZero={row.scaledToZero} />
         <ResourceRequestCell row={row.memory} review={row.review?.memory} scaledToZero={row.scaledToZero} />
+        {vpaCell}
         <div>
           {row.workloadImpact && (
             <div className="mb-1 text-xs font-medium text-theme-text-primary">
@@ -122,8 +147,32 @@ function ScanResultRow({
           <FitWhy label="CPU" row={row.cpu} review={row.review?.cpu} source={row.source} />
           <FitWhy label="Memory" row={row.memory} review={row.review?.memory} source={row.source} />
           {workloadLink}
+          {typeof vpa === 'object' && <div className="min-w-0 [overflow-wrap:anywhere] md:col-span-3"><VPASummary vpa={vpa} /></div>}
         </div>
       </Collapse>
+    </div>
+  )
+}
+
+function VPATargetCell({ vpa, container }: { vpa: RightsizingRowVPA; container: string }) {
+  const target = typeof vpa === 'object' ? vpa.targets[container] : undefined
+  const hasTarget = !!(target?.cpu || target?.memory)
+  return (
+    <div className="relative min-w-0 text-xs text-theme-text-tertiary">
+      {/* The row is one button, so its name needs the column's. */}
+      <span className="sr-only">VPA target: </span>
+      {typeof vpa !== 'object' ? (vpa ? vpaStateText[vpa] : '—') : (
+        <>
+          {hasTarget ? (
+            <div className="tabular-nums text-theme-text-primary">
+              {target.cpu && <div>CPU {formatVPATarget('cpu', target.cpu)}</div>}
+              {target.memory && <div>Memory {formatVPATarget('memory', target.memory)}</div>}
+            </div>
+          ) : 'No recommendation'}
+          {/* A VPA that recommends only for other containers leaves this one alone. */}
+          {vpa.updateMode !== 'Off' && (hasTarget || Object.keys(vpa.targets).length === 0) && <div className="mt-0.5">Can set Pod requests</div>}
+        </>
+      )}
     </div>
   )
 }
