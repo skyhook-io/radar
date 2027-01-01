@@ -219,3 +219,50 @@ func TestIsLoopbackHost(t *testing.T) {
 		}
 	}
 }
+
+func TestHostPort(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"argocd.example.com:443", "argocd.example.com"},
+		{"argocd.example.com:80", "argocd.example.com"},
+		{"https://argocd.example.com:443/api", "argocd.example.com"},
+		{"argocd.example.com:8443", "argocd.example.com:8443"},
+		{"127.0.0.1:80", "127.0.0.1"},
+		{"[::1]:443", "[::1]"},
+		{"[2001:db8::1]:80", "[2001:db8::1]"},
+		{"[2001:db8::443]", "[2001:db8::443]"},
+		{"2001:db8::443", "2001:db8::443"},
+		{"2001:db8::80", "2001:db8::80"},
+		{"::443", "::443"},
+		{"::80", "::80"},
+	}
+	for _, tt := range tests {
+		if got := hostPort(tt.in); got != tt.want {
+			t.Errorf("hostPort(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestTokenFromCLIConfigBareIPv6Distinct(t *testing.T) {
+	cfg := `contexts:
+- name: v6-443
+  server: 2001:db8::443
+  user: u443
+users:
+- name: u443
+  auth-token: tok-443
+`
+	path := writeFixture(t, cfg)
+	if _, err := TokenFromCLIConfig(path, "2001:db8::80"); err == nil {
+		t.Fatal("expected no match for distinct bare IPv6 address 2001:db8::80")
+	}
+	got, err := TokenFromCLIConfig(path, "2001:db8::443")
+	if err != nil {
+		t.Fatalf("TokenFromCLIConfig(2001:db8::443): %v", err)
+	}
+	if got != "tok-443" {
+		t.Errorf("token = %q, want %q", got, "tok-443")
+	}
+}

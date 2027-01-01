@@ -208,7 +208,12 @@ func hostPort(s string) string {
 		s = s[:i]
 	}
 	s = strings.ToLower(s)
-	s = strings.TrimSuffix(s, ":443")
-	s = strings.TrimSuffix(s, ":80")
+	// Only strip default HTTP(S) ports when a port is actually present (a
+	// single colon for host/IPv4, or a bracketed IPv6 literal) so a bare IPv6
+	// address ending in ":443" or ":80" is left intact.
+	if strings.HasPrefix(s, "[") || strings.Count(s, ":") == 1 {
+		s = strings.TrimSuffix(s, ":443")
+		s = strings.TrimSuffix(s, ":80")
+	}
 	return s
 }
