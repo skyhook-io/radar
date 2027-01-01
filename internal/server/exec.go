@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
@@ -318,19 +319,43 @@ type wsWriter struct {
 	wroteOutput atomic.Bool
 	conn        *websocket.Conn
 	mu          sync.Mutex
+	text        terminalText
+}
+
+// terminalText turns chunks of terminal output into text for JSON messages. A
+// chunk can end inside a multi-byte character, and JSON encoding replaces a
+// partial character with U+FFFD, so its bytes wait for the next chunk.
+type terminalText struct {
+	pending []byte
+}
+
+func (t *terminalText) next(chunk []byte) string {
+	b := append(t.pending, chunk...)
+	end := len(b)
+	for i := end - 1; i >= 0 && i > end-utf8.UTFMax; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				end = i
+			}
+			break
+		}
+	}
+	t.pending = b[end:]
+	return string(b[:end])
 }
 
 func (w *wsWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	msg := TerminalMessage{Type: "output", Data: string(p)}
-	data, err := json.Marshal(msg)
-	if err != nil {
-		return 0, err
-	}
-	if err := w.conn.WriteMessage(websocket.TextMessage, data); err != nil {
-		return 0, err
+	if text := w.text.next(p); text != "" {
+		data, err := json.Marshal(TerminalMessage{Type: "output", Data: text})
+		if err != nil {
+			return 0, err
+		}
+		if err := w.conn.WriteMessage(websocket.TextMessage, data); err != nil {
+			return 0, err
+		}
 	}
 	if len(p) > 0 {
 		w.wroteOutput.Store(true)

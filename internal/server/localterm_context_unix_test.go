@@ -76,6 +76,47 @@ func TestLocalTerminalReportsExportedContextBeforeOutput(t *testing.T) {
 	}
 }
 
+func TestLocalTerminalKeepsCharactersWholeAcrossReads(t *testing.T) {
+	t.Cleanup(k8s.SetTestLocalMode())
+	previousDisabled := k8s.ForceDisableLocalTerminal
+	k8s.ForceDisableLocalTerminal = false
+	t.Cleanup(func() { k8s.ForceDisableLocalTerminal = previousDisabled })
+	dir := t.TempDir()
+	want := strings.Repeat("├── 界\r\n", 2000)
+	fixture := filepath.Join(dir, "fixture.txt")
+	if err := os.WriteFile(fixture, []byte(strings.ReplaceAll(want, "\r\n", "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shell := filepath.Join(dir, "fixture-shell")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\ncat '"+fixture+"'\nprintf done\ncat\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	t.Cleanup(k8s.SetTestProfileSource("", "", ""))
+	server := &Server{listenAddress: DefaultListenAddress}
+	httpServer := httptest.NewServer(http.HandlerFunc(server.handleLocalTerminal))
+	defer httpServer.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/api/local-terminal?expectedContext=", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var got strings.Builder
+	for !strings.HasSuffix(got.String(), "done") {
+		var msg TerminalMessage
+		if err := conn.ReadJSON(&msg); err != nil {
+			t.Fatalf("read after %d bytes: %v", got.Len(), err)
+		}
+		if msg.Type == "output" {
+			got.WriteString(msg.Data)
+		}
+	}
+	if output := strings.TrimSuffix(got.String(), "done"); output != want {
+		t.Fatalf("output has %d bytes and %d replacement characters, want %d bytes and none", len(output), strings.Count(output, "\uFFFD"), len(want))
+	}
+}
+
 func TestLocalTerminalContextGuardBeforeShell(t *testing.T) {
 	t.Cleanup(k8s.SetTestLocalMode())
 	previousDisabled := k8s.ForceDisableLocalTerminal

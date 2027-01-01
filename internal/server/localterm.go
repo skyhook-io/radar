@@ -227,10 +227,11 @@ func (s *Server) handleLocalTerminal(w http.ResponseWriter, r *http.Request) {
 	// Read from PTY → write to WebSocket
 	go func() {
 		buf := make([]byte, 4096)
+		var output terminalText
 		for {
 			n, err := proc.pty.Read(buf)
-			if n > 0 {
-				msg := TerminalMessage{Type: "output", Data: string(buf[:n])}
+			if text := output.next(buf[:n]); text != "" {
+				msg := TerminalMessage{Type: "output", Data: text}
 				data, _ := json.Marshal(msg)
 				wsMu.Lock()
 				writeErr := conn.WriteMessage(websocket.TextMessage, data)
