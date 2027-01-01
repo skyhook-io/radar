@@ -61,3 +61,35 @@ it('starts its content over when it opens again before it has left', async () =>
   await act(async () => root.unmount())
   host.remove()
 })
+
+it('resizes from the width on screen, in the page\'s own pixels, and takes the window when zoomed past the column', async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const zoom = (value: number) => {
+    Object.defineProperty(document.body, 'currentCSSZoom', { value, configurable: true })
+    return act(async () => { window.dispatchEvent(new CustomEvent('radar:desktop-zoom', { detail: value })) })
+  }
+  vi.stubGlobal('innerWidth', 1600)
+  await act(async () => root.render(<HelmDrawerFrame isOpen isLeaving={false} onClose={() => {}} rightInset={560}>release</HelmDrawerFrame>))
+  const frame = host.firstElementChild as HTMLElement
+  const drag = async (from: number, to: number) => {
+    await act(async () => { frame.querySelector('.cursor-ew-resize')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: from })) })
+    await act(async () => { document.dispatchEvent(new MouseEvent('mousemove', { clientX: to })) })
+    await act(async () => { document.dispatchEvent(new MouseEvent('mouseup')) })
+  }
+  // The rail and the panel leave 864 of the 1000 it asks for.
+  Object.defineProperty(frame, 'offsetWidth', { value: 864, configurable: true })
+  await drag(176, 196)
+  expect(frame.style.width).toBe('844px')
+  expect(frame.classList).toContain('absolute')
+  await zoom(1.25)
+  await drag(100, 200)
+  expect(frame.style.width).toBe('784px')
+  await zoom(2)
+  expect(frame.classList).toContain('fixed')
+  await act(async () => root.unmount())
+  host.remove()
+  vi.unstubAllGlobals()
+  Reflect.deleteProperty(document.body, 'currentCSSZoom')
+})

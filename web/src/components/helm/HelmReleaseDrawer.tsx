@@ -44,6 +44,8 @@ interface HelmReleaseDrawerProps {
   isLeaving?: boolean
   /** Right inset in px so the drawer sits beside a docked side panel (AI), not under it. */
   rightInset?: number
+  /** Top offset in px. Defaults to Radar's own header; 0 where a host app hides it. */
+  headerHeight?: number
 }
 
 export function effectiveHelmStorageNamespace(release: SelectedHelmRelease): string {
@@ -151,7 +153,7 @@ export function upgradePickerVersions(available: string[] | undefined, current: 
 
 export const DEFAULT_SHOW_EFFECTIVE_VALUES = false
 
-export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOpen = true, isLeaving = false, rightInset = 0 }: HelmReleaseDrawerProps) {
+export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOpen = true, isLeaving = false, rightInset = 0, headerHeight }: HelmReleaseDrawerProps) {
   // A row built without Helm's storage says so, which spares a read that would
   // only be refused. A shared link doesn't, so it learns from the refusal:
   // the caller's own denial, or Radar not collecting Secrets at all.
@@ -164,7 +166,7 @@ export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOp
   const notCollected = Boolean(release.storageNotCollected) || (support === 'supported' && isHelmReleaseNotCollected(error))
   const observed = release.observed || notCollected || (support === 'supported' && isHelmReleaseReadDenied(error))
   return (
-    <HelmDrawerFrame onClose={onClose} isOpen={isOpen} isLeaving={isLeaving} rightInset={rightInset}>
+    <HelmDrawerFrame onClose={onClose} isOpen={isOpen} isLeaving={isLeaving} rightInset={rightInset} headerHeight={headerHeight}>
       {observed ? (
         <ObservedHelmReleaseDrawer release={release} notCollected={notCollected} onClose={onClose} onNavigateToResource={onNavigateToResource} />
       ) : (
