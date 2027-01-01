@@ -1017,7 +1017,7 @@ function ClusterFilter({
             aria-multiselectable
             inert={!menu}
             className={[
-              'fixed z-[60] max-h-80 w-64 origin-top-left overflow-auto rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
+              'fixed z-[60] max-h-80 w-64 origin-top-left overflow-auto overscroll-contain rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
               TRANSITION_MENU,
               isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
               !menu && 'pointer-events-none',
@@ -1061,12 +1061,12 @@ function ClusterFilter({
 }
 
 // The OSS local-tuning actions (hide check / category), quiet until the row is
-// hovered, its button is focused, or its menu is open. The menu is portaled:
-// the row clips its overflow.
+// hovered, its button is focused, or its menu is open; always shown on touch.
+// The menu is portaled: the row clips its overflow.
 function RowMenu({ items }: { items: { label: string; onClick: () => void }[] }) {
   return (
-    <span className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100">
+    <div className="inline-flex shrink-0 opacity-0 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100 any-pointer-coarse:opacity-100">
       <RowActionMenu portal ariaLabel="More actions" items={items.map(it => ({ key: it.label, icon: EyeOff, ...it }))} />
-    </span>
+    </div>
   )
 }
