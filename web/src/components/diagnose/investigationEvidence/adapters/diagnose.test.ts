@@ -540,7 +540,7 @@ describe("semantic diagnose evidence projection", () => {
     expect(result.limitations).toContainEqual(
       expect.objectContaining({
         source: "Permission needed to read",
-        message: "the config, Secrets and storage it uses",
+        message: "the config, Secrets, storage and service account it uses",
       }),
     );
     expect(limitationText).toContain("referenced-by relationships");

@@ -208,6 +208,7 @@ const INVESTIGATION_RESULT_LABELS: Readonly<Record<string, string>> = {
   top_resources: "Resource ranking",
   get_cluster_audit: "Posture findings",
   get_cluster_overview: "Cluster overview",
+  get_dashboard: "Cluster overview",
   get_cluster_upgrade_readiness: "Upgrade readiness",
   get_runtime_versions: "Runtime versions",
   list_helm_releases: "Helm releases",
@@ -559,9 +560,9 @@ export function addUncheckedIssueLimitations(
     builder.limit(source, "Issue scan", line, "unknown");
   }
 }
-// What each field Radar can leave out of a resource's context is about, named
-// by its first segment: "uses.secrets" and "uses.pvcs" both read as what the
-// resource uses.
+// What each field Radar can leave out of a resource's context is about. A path
+// without its own entry is named by its first segment: "uses.secrets" and
+// "uses.pvcs" are left out together and read as one thing.
 const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
   managedBy: "what manages this resource",
   owner: "what owns this resource",
@@ -574,6 +575,7 @@ const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
   stagedPolicies: "policies for it that are not enforced yet",
   policySummary: "policy results",
   scaledBy: "its autoscaler",
+  "scaledBy.managedBy": "what manages its autoscaler",
   protects: "what it protects",
   healthChecks: "its health checks",
   monitors: "its monitoring",
@@ -583,11 +585,16 @@ const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
   referencedBy: "what refers to it",
   ruleReferrers: "what refers to it",
   ruleReferences: "what it refers to",
-  uses: "the config, Secrets and storage it uses",
+  uses: "the config, Secrets, storage and service account it uses",
   appReferences: "what its settings refer to",
   runsOn: "the node it runs on",
   reflection: "its original or copies in other namespaces",
-  scheduling: "its scheduling queue",
+  scheduling: "its scheduling details",
+  ingressSummary: "the Services and TLS Secrets it uses",
+  serviceAccountSummary: "the Secrets it refers to",
+  jobSummary: "how its containers finished",
+  cronJobSummary: "its recent Jobs",
+  autoInstrumentation: "its automatic tracing setup",
   history: "its history",
   subgraph: "related resources",
 };
@@ -619,7 +626,8 @@ export function addOmittedFieldLimitations(
     builder.limit(
       source,
       OMITTED_REASON_LABELS[omitted.reason] ?? "Radar couldn't read",
-      OMITTED_FIELD_SUBJECTS[omitted.field.split(".")[0]] ??
+      OMITTED_FIELD_SUBJECTS[omitted.field] ??
+        OMITTED_FIELD_SUBJECTS[omitted.field.split(".")[0]] ??
         "other details about this resource",
       omitted.reason === "budget_exceeded" ? "truncated" : "unknown",
     );

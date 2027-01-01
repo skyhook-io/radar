@@ -2428,7 +2428,7 @@ describe("honest zero and partial-result states", () => {
         .slice(1)
         .map((item) => `${item.source}: ${item.message}`),
     ).toEqual([
-      "Permission needed to read: the config, Secrets and storage it uses",
+      "Permission needed to read: the config, Secrets, storage and service account it uses",
       "Not listed in full: what refers to it",
     ]);
   });
@@ -2447,6 +2447,7 @@ describe("honest zero and partial-result states", () => {
             { field: "managedBy", reason: "rbac_denied" },
             { field: "uses.secrets", reason: "rbac_denied" },
             { field: "uses.pvcs", reason: "rbac_denied" },
+            { field: "scaledBy.managedBy", reason: "unavailable" },
             { field: "somethingNew.nested", reason: "unavailable" },
             { field: "referencedBy", reason: "budget_exceeded" },
           ],
@@ -2455,8 +2456,8 @@ describe("honest zero and partial-result states", () => {
     ]);
     expect(assessmentLimitLines(result.limitations)).toEqual({
       open: [
-        "Permission needed to read: what manages this resource · the config, Secrets and storage it uses",
-        "Radar couldn't read: other details about this resource",
+        "Permission needed to read: what manages this resource · the config, Secrets, storage and service account it uses",
+        "Radar couldn't read: what manages its autoscaler · other details about this resource",
       ],
       routine: ["Not listed in full: what refers to it"],
     });
