@@ -3430,7 +3430,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {helpOverlay.shouldRender && (
         <LazyOverlay resetKey={`help:${location.pathname}`} usageLabel="ShortcutHelp" active={showHelp} onDismiss={() => setShowHelp(false)}>
           <LazyEntrance isOpen={helpOverlay.isOpen}>
-            {(isOpen) => <ShortcutHelpOverlay isOpen={isOpen} onClose={() => setShowHelp(false)} currentView={mainView} />}
+            {(isOpen) => <ShortcutHelpOverlay open={showHelp} isOpen={isOpen} onClose={() => setShowHelp(false)} currentView={mainView} />}
           </LazyEntrance>
         </LazyOverlay>
       )}
@@ -3439,7 +3439,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {diagnosticsOverlay.shouldRender && (
         <LazyOverlay resetKey={`diagnostics:${location.pathname}`} usageLabel="Diagnostics" active={showDiagnostics} onDismiss={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }}>
           <LazyEntrance isOpen={diagnosticsOverlay.isOpen}>
-            {(isOpen) => <DiagnosticsOverlay isOpen={isOpen} focus={diagnosticsFocus} communityUrl={embedded ? undefined : COMMUNITY_SLACK_URL} onClose={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }} />}
+            {(isOpen) => <DiagnosticsOverlay open={showDiagnostics} isOpen={isOpen} focus={diagnosticsFocus} communityUrl={embedded ? undefined : COMMUNITY_SLACK_URL} onClose={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }} />}
           </LazyEntrance>
         </LazyOverlay>
       )}

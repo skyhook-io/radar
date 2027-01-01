@@ -12,13 +12,17 @@ export type DiagnosticsFocus = 'timeline'
 
 interface DiagnosticsOverlayProps {
   onClose: () => void
+  /** Drives the transition; false until the closed state has painted. */
   isOpen?: boolean
+  /** Whether it is open as far as the user is concerned, which starts before
+   *  the entrance does. Escape and clicks follow this. Defaults to `isOpen`. */
+  open?: boolean
   /** Section to scroll to on open, for callers linking to one specific problem. */
   focus?: DiagnosticsFocus
   communityUrl?: string
 }
 
-export function DiagnosticsOverlay({ onClose, isOpen = true, focus, communityUrl }: DiagnosticsOverlayProps) {
+export function DiagnosticsOverlay({ onClose, isOpen = true, open = isOpen, focus, communityUrl }: DiagnosticsOverlayProps) {
   const { data, isLoading, isFetching, error, refetch } = useDiagnostics(true)
   const [copied, setCopied] = useState<'json' | 'formatted' | null>(null)
   const [reportOpened, setReportOpened] = useState(false)
@@ -36,7 +40,7 @@ export function DiagnosticsOverlay({ onClose, isOpen = true, focus, communityUrl
   // Close on Escape (capture phase) — only while logically open: the overlay
   // stays mounted through its exit.
   useEffect(() => {
-    if (!isOpen) return
+    if (!open) return
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
@@ -46,7 +50,7 @@ export function DiagnosticsOverlay({ onClose, isOpen = true, focus, communityUrl
     }
     document.addEventListener('keydown', handler, true)
     return () => document.removeEventListener('keydown', handler, true)
-  }, [isOpen, onClose])
+  }, [open, onClose])
 
   const copyToClipboard = useCallback(async (type: 'json' | 'formatted') => {
     if (!data) return
@@ -82,16 +86,17 @@ export function DiagnosticsOverlay({ onClose, isOpen = true, focus, communityUrl
   }, [data])
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-start justify-center pt-[8vh]" inert={!isOpen || undefined}>
+    <div className="fixed inset-0 z-[100] flex items-start justify-center pt-[8vh]" inert={!open || undefined}>
       {/* Backdrop */}
       <div
         className={clsx(
           'absolute inset-0 bg-theme-base/60 backdrop-blur-sm',
           TRANSITION_BACKDROP,
-          isOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          isOpen ? 'opacity-100' : 'opacity-0',
+          !open && 'pointer-events-none'
         )}
         style={overlayTransitionStyle(isOpen, 'dialog')}
-        onClick={isOpen ? onClose : undefined}
+        onClick={open ? onClose : undefined}
       />
 
       {/* Panel */}
