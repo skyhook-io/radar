@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkRestartPods, useBulkRerunJobs, useBulkScaleWorkloads, useAuditBadges, useIssues, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature } from '../../api/client'
@@ -44,6 +44,7 @@ interface ResourcesViewProps {
   onKindChange?: () => void
   onClearNamespaces?: () => void
   rememberedKindSearch?: (kind: { name: string; group: string }) => string | undefined
+  pendingSearchRef?: RefObject<string | null>
   onKindFiltersChange?: (kind: { name: string; group: string }, search: string) => void
   onApplyNamespacesToAllSections?: (namespaces: string[]) => Promise<unknown> | void
 }
@@ -89,7 +90,7 @@ function hasResourceCount(counts: Record<string, number> | undefined, key: strin
   return Object.prototype.hasOwnProperty.call(counts ?? {}, key)
 }
 
-export function ResourcesView({ namespaces, selectedResource, onResourceClick, onResourceClickYaml, onKindChange, onClearNamespaces, rememberedKindSearch, onKindFiltersChange, onApplyNamespacesToAllSections }: ResourcesViewProps) {
+export function ResourcesView({ namespaces, selectedResource, onResourceClick, onResourceClickYaml, onKindChange, onClearNamespaces, rememberedKindSearch, pendingSearchRef, onKindFiltersChange, onApplyNamespacesToAllSections }: ResourcesViewProps) {
   const location = useLocation()
   const navigate = useNavigate()
   const { connection } = useConnection()
@@ -458,6 +459,8 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       onKindChange={onKindChange}
       onClearNamespaces={onClearNamespaces}
       rememberedKindSearch={rememberedKindSearch}
+      pendingSearchRef={pendingSearchRef}
+      searchCarriedOver={!!(location.state as { clusterSwitched?: boolean } | null)?.clusterSwitched}
       onKindFiltersChange={onKindFiltersChange}
       onApplyNamespacesToAllSections={onApplyNamespacesToAllSections}
       emptyScopeHint={emptyHint && selectedKindCanonical

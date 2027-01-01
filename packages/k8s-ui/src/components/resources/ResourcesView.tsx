@@ -4179,6 +4179,10 @@ interface ResourcesViewProps {
    * bare URL.
    */
   rememberedKindSearch?: (kind: { name: string; group: string }) => string | undefined
+  /** Read at mount: the URL's search text was carried over by a cluster switch (see `hasFilterIntent`). */
+  searchCarriedOver?: boolean
+  /** Holds search text typed but not yet in the URL, which gets it after a pause; null otherwise. */
+  pendingSearchRef?: React.RefObject<string | null>
   /**
    * Called with a kind's serialized `filters` + `problems` query ('' when
    * none) whenever the filters the kind shows change, including the ones a
@@ -4346,10 +4350,12 @@ const FILTER_INTENT_PARAMS = [...RESOURCE_LIST_FILTER_PARAMS, 'resource']
 /**
  * Whether a URL states its own list state. Only a URL without any of these
  * (a bare `/resources/<kind>`) gets the kind's remembered filters.
+ * `searchCarriedOver` says the search text came along from another cluster's
+ * list, so on its own it states nothing about this one's filters.
  */
-export function hasFilterIntent(search: string): boolean {
+export function hasFilterIntent(search: string, searchCarriedOver = false): boolean {
   const params = new URLSearchParams(search)
-  return FILTER_INTENT_PARAMS.some((key) => params.has(key))
+  return FILTER_INTENT_PARAMS.some((key) => params.has(key) && !(searchCarriedOver && (key === 'search' || key === 'regex')))
 }
 
 const OWNER_FILTER_PARAMS = ['ownerGroup', 'ownerKind', 'ownerName', 'ownerNamespace']
@@ -4433,6 +4439,8 @@ export function ResourcesView({
   resolveRowCluster,
   onClearNamespaces,
   rememberedKindSearch,
+  searchCarriedOver: searchCarriedOverProp,
+  pendingSearchRef,
   onKindFiltersChange,
   onApplyNamespacesToAllSections,
   emptyScopeHint,
@@ -4495,6 +4503,11 @@ export function ResourcesView({
   // Clearing skips the debounce so the × cleans the URL immediately.
   const deferredSearchTerm = useDeferredValue(searchTerm)
   const debouncedSearchTerm = useDebouncedValue(searchTerm, 300, (v) => v === '')
+  useEffect(() => {
+    if (!pendingSearchRef) return
+    pendingSearchRef.current = searchTerm === debouncedSearchTerm ? null : searchTerm
+    return () => { pendingSearchRef.current = null }
+  }, [pendingSearchRef, searchTerm, debouncedSearchTerm])
   const [regexMode, setRegexMode] = useState(initialFilters.regex)
   const [sortColumn, setSortColumn] = useState<string | null>(null)
   const [sortDirection, setSortDirection] = useState<SortDirection>(null)
@@ -4513,11 +4526,12 @@ export function ResourcesView({
   // A bare URL at mount takes the kind's saved filters. Adjusted during render
   // (not in an effect) so the unfiltered list never paints, and so it still
   // applies when the host's lookup arrives after mount.
-  const [mountRestorePending, setMountRestorePending] = useState(() => !hasFilterIntent(locationSearch ?? window.location.search))
+  const [searchCarriedOver] = useState(searchCarriedOverProp)
+  const [mountRestorePending, setMountRestorePending] = useState(() => !hasFilterIntent(locationSearch ?? window.location.search, searchCarriedOver))
   if (mountRestorePending && rememberedKindSearch) {
     setMountRestorePending(false)
     const restored = kindFiltersToSearch(kindFiltersFromSearch(rememberedKindSearch(selectedKind)))
-    if (restored && !hasFilterIntent(locationSearch ?? window.location.search)) {
+    if (restored && !hasFilterIntent(locationSearch ?? window.location.search, searchCarriedOver)) {
       const remembered = kindFiltersFromSearch(restored)
       setColumnFilters(remembered.columnFilters)
       setColumnFilterExcludes(remembered.columnFilterExcludes)

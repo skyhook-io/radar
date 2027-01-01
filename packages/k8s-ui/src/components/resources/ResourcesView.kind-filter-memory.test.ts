@@ -49,4 +49,10 @@ describe('hasFilterIntent', () => {
       expect(hasFilterIntent(`?namespaces=a&${param}`)).toBe(true)
     },
   )
+
+  it('is false for search text carried over from another cluster, unless the URL states more', () => {
+    expect(hasFilterIntent('?search=web&regex=true', true)).toBe(false)
+    expect(hasFilterIntent('?search=web&problems=failed', true)).toBe(true)
+    expect(hasFilterIntent('?search=web&resource=a/web', true)).toBe(true)
+  })
 })

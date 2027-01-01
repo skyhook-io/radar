@@ -127,7 +127,7 @@ const DebugOverlay = lazyNamed(() => import('./components/DebugOverlay'), 'Debug
 import type { APIResource, TopologyNode, GroupingMode, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
 import { VIEW_SHORTCUT_KEYS, viewShortcutViews, type AppMainView } from './utils/viewShortcuts'
 import { createViewMemory } from './utils/viewMemory'
-import { createKindFilterStore } from './utils/kindFilterStore'
+import { createKindFilterStore, resourceListSwitchSearch } from './utils/kindFilterStore'
 import { kindToPluralWithGroup, pluralToKind, openExternal, apiVersionToGroup, relatedResourcePath, runGroupHistoryPath, searchHitToSelectedResource, withCrossViewParams, writeViewParams, CROSS_VIEW_PARAMS, namespacesFromSearch } from './utils/navigation'
 import { findSelectedTopologyNode, isVirtualPodGroup, pickedPodGroupAfter } from './utils/topology-selection'
 import {
@@ -582,6 +582,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     viewMemory?.record(mainView, location.pathname, location.search)
     if (mainView === 'resources') kindFilterStore?.recordLastKind(location.pathname, location.search)
   }, [viewMemory, kindFilterStore, mainView, location.pathname, location.search])
+  const pendingResourceSearchRef = useRef<string | null>(null)
   const rememberedKindSearch = useMemo(
     () => kindFilterStore && ((kind: { name: string; group: string }) => kindFilterStore.get(kind.name, kind.group)),
     [kindFilterStore],
@@ -1663,9 +1664,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         const diagnoseRun = new URLSearchParams(location.search).get('ai-run')
         if (diagnoseRun) nextParams.set('ai-run', diagnoseRun)
         for (const [key, value] of workspaceContextSwitchSearch(location.pathname, new URLSearchParams(location.search))) nextParams.set(key, value)
+        for (const [key, value] of resourceListSwitchSearch(location.pathname, location.search, pendingResourceSearchRef.current)) nextParams.set(key, value)
         navigate(
           { pathname: location.pathname, search: nextParams.toString() },
-          { replace: true, state: stripArchK8sHistoryState(location.state) },
+          { replace: true, state: { ...stripArchK8sHistoryState(location.state), clusterSwitched: true } },
         )
       }
 
@@ -2048,7 +2050,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
     // Only update if params actually changed vs current URL.
     // Preserve location.state while staying in Resources mode so URL param sync
-    // never clobbers an active Architecture → K8s drill-down history state.
+    // never clobbers an active Architecture → K8s drill-down history state, and on
+    // a resource list, which reads clusterSwitched when it mounts after a switch.
     if (params.toString() !== new URLSearchParams(currentSearch).toString()) {
       debugNamespaceLog('app:url-write', {
         namespaces,
@@ -2057,7 +2060,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         mainView,
       })
       const preserveState =
-        mainView === 'topology' && topologyMode === 'resources'
+        mainView === 'resources' || (mainView === 'topology' && topologyMode === 'resources')
           ? locationRef.current.state
           : undefined
       setSearchParams(params, { replace: true, state: preserveState })
@@ -3084,6 +3087,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onKindChange={() => setSelectedResource(null)}
             onClearNamespaces={clearAllNamespaces}
             rememberedKindSearch={rememberedKindSearch}
+            pendingSearchRef={pendingResourceSearchRef}
             onKindFiltersChange={saveKindFilters}
             // Embedded hosts own their namespace picker, and a cache-scoped
             // Radar can't take an arbitrary set.
