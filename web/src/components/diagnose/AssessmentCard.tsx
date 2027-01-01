@@ -345,7 +345,7 @@ function AssessmentHeadline({
       <div className="flex items-start justify-between gap-2">
         {/* The answer is the largest text in the assessment, above its label. */}
         <p
-          className={`text-lg font-semibold leading-snug text-theme-text-primary [overflow-wrap:anywhere] [text-wrap:pretty] ${SOFT_INLINE_CODE}`}
+          className={`max-w-[85ch] text-lg font-semibold leading-snug text-theme-text-primary [overflow-wrap:anywhere] [text-wrap:pretty] ${SOFT_INLINE_CODE}`}
         >
           <VerdictText text={summary} />
         </p>
@@ -404,7 +404,7 @@ function AssessmentHeadline({
               ? "What blocked a conclusion"
               : "Still open"}
           </div>
-          <ul className="space-y-0.5 text-xs text-theme-text-primary">
+          <ul className="max-w-[100ch] space-y-0.5 text-xs text-theme-text-primary">
             {unresolved.map((item, index) => (
               <li key={`open-${index}`} className="flex gap-1.5">
                 <span aria-hidden className="text-theme-text-tertiary">
@@ -895,7 +895,7 @@ function AssessmentDetails({
                             : ""}
                         </p>
                       )}
-                      <AIMarkdown className="text-sm [overflow-wrap:anywhere] [&_h2:first-child]:mt-0 [&_h2]:mb-1.5 [&_h2]:mt-3 [&_h2]:text-xs [&_h2]:font-semibold [&_h2]:uppercase [&_h2]:tracking-wide [&_h2]:text-theme-text-tertiary [&_h3]:text-sm [&_li]:text-theme-text-secondary [&_p]:my-1.5 [&_p]:text-theme-text-secondary">
+                      <AIMarkdown className="text-sm [overflow-wrap:anywhere] [&_li]:max-w-prose [&_p]:max-w-prose [&_h2:first-child]:mt-0 [&_h2]:mb-1.5 [&_h2]:mt-3 [&_h2]:text-xs [&_h2]:font-semibold [&_h2]:uppercase [&_h2]:tracking-wide [&_h2]:text-theme-text-tertiary [&_h3]:text-sm [&_li]:text-theme-text-secondary [&_p]:my-1.5 [&_p]:text-theme-text-secondary">
                         {analysisText}
                       </AIMarkdown>
                     </>
@@ -917,7 +917,7 @@ function AssessmentDetails({
                     </div>
                   ) : explanation?.status === "done" ? (
                     <div className="flex items-start gap-2">
-                      <AIMarkdown className="min-w-0 flex-1 text-sm text-theme-text-secondary [overflow-wrap:anywhere]">
+                      <AIMarkdown className="min-w-0 flex-1 [&_li]:max-w-prose [&_p]:max-w-prose text-sm text-theme-text-secondary [overflow-wrap:anywhere]">
                         {explanation.text || ""}
                       </AIMarkdown>
                       <CopyButton
@@ -1106,7 +1106,7 @@ function DiagnosisResult({
             {step?.precondition ? (
               <p
                 data-step-precondition
-                className="mb-1.5 text-[13px] leading-snug text-warning-text"
+                className="mb-1.5 max-w-[100ch] text-[13px] leading-snug text-warning-text"
               >
                 {/* The agent writes a full sentence; after "Only if" its first
                     capital drops when it is an ordinary word ("You"), never
@@ -1120,7 +1120,7 @@ function DiagnosisResult({
             {isRec && diagnosis.recommendedReason && (
               <p
                 data-recommended-reason
-                className="mb-1.5 text-[13px] leading-snug text-theme-text-secondary"
+                className="mb-1.5 max-w-[100ch] text-[13px] leading-snug text-theme-text-secondary"
               >
                 {diagnosis.recommendedReason}
               </p>
@@ -1517,7 +1517,7 @@ export function AllClearCard({
           </div>
           <CopyButton text={report} label="Copy assessment" />
         </div>
-        <AIMarkdown className="text-sm text-theme-text-primary [overflow-wrap:anywhere] [&_code]:font-normal [&_li]:text-theme-text-primary [&_p]:my-1 [&_p]:text-theme-text-primary [&_p:first-child]:mt-0 [&_p:last-child]:mb-0">
+        <AIMarkdown className="[&_li]:max-w-prose [&_p]:max-w-prose text-sm text-theme-text-primary [overflow-wrap:anywhere] [&_code]:font-normal [&_li]:text-theme-text-primary [&_p]:my-1 [&_p]:text-theme-text-primary [&_p:first-child]:mt-0 [&_p:last-child]:mb-0">
           {summary}
         </AIMarkdown>
         {unexplainedConflict ? (
@@ -1604,7 +1604,7 @@ export function InconclusiveCard({
           />
         ) : null}
         {text ? (
-          <AIMarkdown className="mt-2 text-sm text-theme-text-primary [overflow-wrap:anywhere] [&_code]:font-normal [&_li]:text-theme-text-primary [&_p]:my-1 [&_p]:text-theme-text-primary [&_p:first-child]:mt-0 [&_p:last-child]:mb-0">
+          <AIMarkdown className="mt-2 [&_li]:max-w-prose [&_p]:max-w-prose text-sm text-theme-text-primary [overflow-wrap:anywhere] [&_code]:font-normal [&_li]:text-theme-text-primary [&_p]:my-1 [&_p]:text-theme-text-primary [&_p:first-child]:mt-0 [&_p:last-child]:mb-0">
             {text}
           </AIMarkdown>
         ) : null}
