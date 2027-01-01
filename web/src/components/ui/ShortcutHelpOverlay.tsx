@@ -7,8 +7,11 @@ import { useActiveShortcuts, type ShortcutCategory } from '../../hooks/useKeyboa
 interface ShortcutHelpOverlayProps {
   onClose: () => void
   currentView?: string
-  /** Controls fade-in/out animation (driven by useAnimatedUnmount) */
+  /** Drives the transition; false until the closed state has painted. */
   isOpen?: boolean
+  /** Whether it is open as far as the user is concerned, which starts before
+   *  the entrance does. Escape and clicks follow this. Defaults to `isOpen`. */
+  open?: boolean
 }
 
 // Categories that always appear at the top
@@ -178,7 +181,7 @@ function TwoColumnSection({ categories, grouped }: { categories: ShortcutCategor
   )
 }
 
-export function ShortcutHelpOverlay({ onClose, currentView, isOpen = true }: ShortcutHelpOverlayProps) {
+export function ShortcutHelpOverlay({ onClose, currentView, isOpen = true, open = isOpen }: ShortcutHelpOverlayProps) {
   const shortcuts = useActiveShortcuts()
   const overlayRef = useRef<HTMLDivElement>(null)
 
@@ -186,7 +189,7 @@ export function ShortcutHelpOverlay({ onClose, currentView, isOpen = true }: Sho
   // through its exit and must not keep swallowing Escape (or blocking
   // clicks) while it fades.
   useEffect(() => {
-    if (!isOpen) return
+    if (!open) return
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
@@ -197,7 +200,7 @@ export function ShortcutHelpOverlay({ onClose, currentView, isOpen = true }: Sho
     // Use capture to intercept before the shortcut system
     document.addEventListener('keydown', handler, true)
     return () => document.removeEventListener('keydown', handler, true)
-  }, [isOpen, onClose])
+  }, [open, onClose])
 
   // Group shortcuts by category, merging duplicates with same description
   // (e.g., "Zoom in" registered for both + and = shows as one row)
@@ -227,16 +230,17 @@ export function ShortcutHelpOverlay({ onClose, currentView, isOpen = true }: Sho
   const isEmpty = globalCategories.length === 0 && !hasViewSection && !hasContextSection
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4" inert={!isOpen || undefined}>
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4" inert={!open || undefined}>
       {/* Backdrop */}
       <div
         className={clsx(
           'absolute inset-0 bg-theme-base/70 backdrop-blur-sm',
           TRANSITION_BACKDROP,
-          isOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          isOpen ? 'opacity-100' : 'opacity-0',
+          !open && 'pointer-events-none'
         )}
         style={overlayTransitionStyle(isOpen, 'dialog')}
-        onClick={isOpen ? onClose : undefined}
+        onClick={open ? onClose : undefined}
       />
 
       {/* Panel */}

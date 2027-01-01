@@ -336,6 +336,7 @@ One curve, a handful of durations, and a primitive per surface. All timing lives
 |---------|-----------|--------|
 | In-flow disclosure (section, row expander, "show details") | `<Collapse open>` + `<CollapseChevron open>` + `useDisclosure(open)` | `DURATION_DISCLOSURE` 300ms, symmetric, height-only (`grid-template-rows` 0fr↔1fr) |
 | Menu / popover / listbox | `useAnimatedUnmount(open, overlayExitMs('menu'))` + `TRANSITION_MENU` + `overlayTransitionStyle(isOpen, 'menu')` | 140ms in / 100ms out, from the anchor corner (`origin-top-left` etc.) |
+| Tooltip | `<Tooltip>` | Fades on the menu clock, 140ms in / 100ms out, when the pointer or focus moves on. A press, Escape or navigation hides it at once, so it never sits over what the press opened |
 | Dialog / command palette | `DialogPortal`, or the same recipe with `'dialog'`. Keep it mounted and pass `open`; if it is rendered only while needed, wrap it in `<DialogPresence>` so it can still fade out | 220ms in / 160ms out |
 | Bottom sheet | recipe with `'sheet'` | 280ms in / 220ms out |
 | Side drawer | `TRANSITION_DRAWER`; backdrop uses `'drawer'` | 300ms both ways |
@@ -359,6 +360,7 @@ The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out 
 - While exiting: `inert` + `pointer-events-none`. Keep the last placement through the exit (don't clear an anchor at logical close). Effects that need the menu in the DOM depend on `shouldRender`, not just `open`.
 - `TRANSITION_BACKDROP` / `TRANSITION_PANEL` / `TRANSITION_MENU` carry no duration on purpose; every element that uses them also gets `overlayTransitionStyle(isOpen, kind)`.
 - Modal: focus restore and scroll unlock happen at logical close, not after the exit.
+- A lazily loaded surface whose parent owns `useAnimatedUnmount` goes through `<LazyEntrance>` inside its Suspense boundary. The hook's clock starts at the click, so without it the first open appears already open once the code arrives.
 
 **Reduced motion** is an app-level policy in `web/src/index.css` (durations and delays → 0, every loop runs once, spinners exempt), not a per-class list. JS-coordinated motion checks `prefersReducedMotion()` and disposes at logical close.
 

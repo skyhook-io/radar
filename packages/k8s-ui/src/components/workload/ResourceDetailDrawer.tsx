@@ -89,12 +89,13 @@ function usePrefersReducedMotion(): boolean {
   return reduced
 }
 
-export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab, isOpen = true, isLeaving = false, expanded, onCollapse, onExpand, canCollapseToDrawer = true, onNavigateToResource, headerHeight: headerHeightProp, leftOffset = 0, rightInset = 0, children }: ResourceDetailDrawerProps) {
+export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab, isOpen = true, isLeaving: leaving, expanded, onCollapse, onExpand, canCollapseToDrawer = true, onNavigateToResource, headerHeight: headerHeightProp, leftOffset = 0, rightInset = 0, children }: ResourceDetailDrawerProps) {
   const [drawerWidth, setDrawerWidth] = useState(() => getDefaultWidth(resource.kind))
   const [isResizing, setIsResizing] = useState(false)
   const resizeStartX = useRef(0)
   const resizeStartWidth = useRef(getDefaultWidth(resource.kind))
   const containerRef = useRef<HTMLDivElement>(null)
+  const isLeaving = leaving ?? false
   const leavingSurface = useLeavingSurface(containerRef, isLeaving)
   const openingKey = useOpeningKey(isLeaving)
   const prefersReducedMotion = usePrefersReducedMotion()
@@ -329,11 +330,14 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
             )
           }
           // Idle (or the visible collapsed layer during prewarm): fills the container.
-          // Inactive while closing, so a drawer animating out can't rewrite the
-          // URL of the page it navigated to (its tab fallback reads that URL).
+          // Active from the moment it opens, before the slide starts, so Escape
+          // closes it and doesn't reach the page behind. Inactive while closing,
+          // so a drawer animating out can't rewrite the URL of the page it
+          // navigated to (its tab fallback reads that URL). A caller that
+          // doesn't say when it is leaving is active only while open.
           return (
             <div key={layerExpanded ? 'expanded' : 'collapsed'} className="absolute inset-0">
-              {renderLayer(layerExpanded, isOpen)}
+              {renderLayer(layerExpanded, leaving === undefined ? isOpen : !leaving)}
             </div>
           )
         }

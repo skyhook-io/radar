@@ -83,6 +83,7 @@ import { isInNamespaceScope, scopeNodesToNamespaces } from './utils/topology-nam
 import { routePath, apiUrl, getApiBase, getAuthHeaders, getCredentialsMode, stripBasename } from './api/config'
 import { KeyboardShortcutProvider, useRegisterShortcut, useRegisterShortcuts, useSuppressBaseShortcuts } from './hooks/useKeyboardShortcuts'
 import { useAnimatedUnmount } from './hooks/useAnimatedUnmount'
+import { LazyEntrance } from './components/ui/LazyEntrance'
 import { useDocumentTitle } from './hooks/useDocumentTitle'
 import type { ClusterLoadState } from './types/clusterLoadState'
 import { useClusterLoadState } from './hooks/useClusterLoadState'
@@ -108,14 +109,7 @@ const AuditView = lazyNamed(() => import('./components/audit/AuditView'), 'Audit
 const IssuesPane = lazyNamed(() => import('./components/issues/IssuesPane'), 'IssuesPane')
 const WorkloadViewRoute = lazyNamed(() => import('./components/workload/WorkloadView'), 'WorkloadViewRoute')
 const CompareViewRoute = lazyNamed(() => import('./components/compare/CompareViewRoute'), 'CompareViewRoute')
-let resourceDetailDrawerPromise: Promise<typeof import('./components/resources/ResourceDetailDrawer')> | null = null
-function loadResourceDetailDrawer() {
-  return (resourceDetailDrawerPromise ??= import('./components/resources/ResourceDetailDrawer').catch((err) => {
-    resourceDetailDrawerPromise = null
-    throw err
-  }))
-}
-const ResourceDetailDrawer = lazyNamed(loadResourceDetailDrawer, 'ResourceDetailDrawer')
+const ResourceDetailDrawer = lazyNamed(() => import('./components/resources/ResourceDetailDrawer'), 'ResourceDetailDrawer')
 const HelmReleaseDrawer = lazyNamed(() => import('./components/helm/HelmReleaseDrawer'), 'HelmReleaseDrawer')
 const DiagnoseSurface = lazyNamed(() => import('./components/diagnose/DiagnoseSurface'), 'DiagnoseSurface')
 const BottomDock = lazyNamed(() => import('./components/dock/BottomDock'), 'BottomDock')
@@ -1260,6 +1254,22 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // a drawer only ever sits over a real content surface.
   const contentReady = !isSwitching && !authMePending && !identityRefusal &&
     !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connected' && !failedSwitch
+
+  // Fetched once the page has settled, so the first open starts at the click
+  // instead of waiting for the chunk.
+  useEffect(() => {
+    if (!contentReady) return
+    const preload = () => {
+      for (const overlay of [ResourceDetailDrawer, HelmReleaseDrawer, ShortcutHelpOverlay, DiagnosticsOverlay]) overlay.preload()
+    }
+    // Safari has no requestIdleCallback.
+    if (!('requestIdleCallback' in window)) {
+      const timer = setTimeout(preload, 500)
+      return () => clearTimeout(timer)
+    }
+    const idle = requestIdleCallback(preload, { timeout: 2000 })
+    return () => cancelIdleCallback(idle)
+  }, [contentReady])
 
   // The last context that was connected, so a screen about a cluster that
   // won't connect can offer a way back to it.
@@ -2882,13 +2892,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {(contentReady || shellDuringSync) && <div
         className={phoneScroll ? 'flex-1 flex overflow-x-auto overflow-y-hidden' : 'flex-1 flex overflow-hidden'}
         inert={expandedView}
-        onPointerDownCapture={(e) => {
-          if (resourceDetailDrawerPromise || mainView !== 'resources') return
-          if (e.pointerType === 'touch' || e.button !== 0) return
-          if (!(e.target instanceof Element)) return
-          if (!e.target.closest('tbody tr') || e.target.closest('button, a, input, [role="checkbox"]')) return
-          void loadResourceDetailDrawer().catch(() => {})
-        }}
       >
         {/* A view without a phone layout keeps its desktop width on a phone and
             scrolls sideways; `contents` leaves every other layout untouched. */}
@@ -3258,14 +3261,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="absolute inset-0 z-40 bg-theme-base" /> : null}
         >
         <ServicesListScopeContext.Provider value={/^\/resources\/services\/?$/.test(location.pathname) && !searchParams.get('apiGroup') ? namespaces : undefined}>
-        <ResourceDetailDrawer
+        {/* Full screen takes over from the loader; sliding in would show the page behind it. */}
+        <LazyEntrance isOpen={resourceDrawer.isOpen} skip={drawerExpandedProp}>
+        {(isOpen) => <ResourceDetailDrawer
           resource={drawerResource}
           initialTab={drawerInitialTab}
           // No Radar header in chromeless embeds (Radar Hub) — anchor the drawer
           // to the top of the content area instead of leaving a 49px gap.
           headerHeight={embedded ? 0 : undefined}
           rightInset={contentGutter}
-          isOpen={resourceDrawer.isOpen}
+          isOpen={isOpen}
           isLeaving={resourceDrawer.isLeaving}
           expanded={drawerExpandedProp}
           onClose={closeDrawer}
@@ -3311,7 +3316,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             p.set('full', '1')
             navigate({ pathname: `/resources/${pluralKind}`, search: p.toString() })
           }}
-        />
+        />}
+        </LazyEntrance>
         </ServicesListScopeContext.Provider>
         </LazyOverlay>
       )}
@@ -3327,9 +3333,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         }
         return (
         <LazyOverlay resetKey={`${drawerHelmRelease.namespace}/${drawerHelmRelease.name}`} usageLabel="HelmDrawer" active={!!(mainView === 'helm' && selectedHelmRelease)} onDismiss={closeHelmDrawer}>
-        <HelmReleaseDrawer
+        <LazyEntrance isOpen={helmDrawer.isOpen}>
+        {(isOpen) => <HelmReleaseDrawer
           release={drawerHelmRelease}
-          isOpen={helmDrawer.isOpen}
+          isOpen={isOpen}
           isLeaving={helmDrawer.isLeaving}
           headerHeight={embedded ? 0 : undefined}
           rightInset={contentGutter}
@@ -3343,7 +3350,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             navigate({ pathname: `/resources/${resource.kind}`, search: newParams.toString() })
             setSelectedResource(resource)
           }}
-        />
+        />}
+        </LazyEntrance>
         </LazyOverlay>
         )
       })()}
@@ -3423,14 +3431,18 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {/* Keyboard shortcut help overlay */}
       {helpOverlay.shouldRender && (
         <LazyOverlay resetKey={`help:${location.pathname}`} usageLabel="ShortcutHelp" active={showHelp} onDismiss={() => setShowHelp(false)}>
-          <ShortcutHelpOverlay isOpen={helpOverlay.isOpen} onClose={() => setShowHelp(false)} currentView={mainView} />
+          <LazyEntrance isOpen={helpOverlay.isOpen}>
+            {(isOpen) => <ShortcutHelpOverlay open={showHelp} isOpen={isOpen} onClose={() => setShowHelp(false)} currentView={mainView} />}
+          </LazyEntrance>
         </LazyOverlay>
       )}
 
       {/* Diagnostics overlay */}
       {diagnosticsOverlay.shouldRender && (
         <LazyOverlay resetKey={`diagnostics:${location.pathname}`} usageLabel="Diagnostics" active={showDiagnostics} onDismiss={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }}>
-          <DiagnosticsOverlay isOpen={diagnosticsOverlay.isOpen} focus={diagnosticsFocus} communityUrl={embedded ? undefined : COMMUNITY_SLACK_URL} onClose={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }} />
+          <LazyEntrance isOpen={diagnosticsOverlay.isOpen}>
+            {(isOpen) => <DiagnosticsOverlay open={showDiagnostics} isOpen={isOpen} focus={diagnosticsFocus} communityUrl={embedded ? undefined : COMMUNITY_SLACK_URL} onClose={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }} />}
+          </LazyEntrance>
         </LazyOverlay>
       )}
 
