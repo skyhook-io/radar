@@ -1,6 +1,7 @@
 package prometheus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,8 +18,10 @@ import (
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
+	"github.com/skyhook-io/radar/pkg/cnpg"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/prom"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rightsizing"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -177,6 +180,10 @@ func (client *Client) RightsizingForWorkload(ctx context.Context, kind, namespac
 	if err != nil {
 		return RightsizingResponse{}, err
 	}
+	return client.rightsizeLoaded(ctx, kind, namespace, name, workload)
+}
+
+func (client *Client) rightsizeLoaded(ctx context.Context, kind, namespace, name string, workload rightsizingWorkload) (RightsizingResponse, error) {
 	if len(workload.containers) == 0 {
 		return RightsizingResponse{
 			Kind: kind, Namespace: namespace, Name: name,
@@ -208,7 +215,7 @@ func (client *Client) RightsizingForWorkload(ctx context.Context, kind, namespac
 
 	var resp RightsizingResponse
 	if cloud.IsAuthenticatedTunnelRequest(ctx) && scope.State == ViewScopeUnlabeled && !scope.Withheld {
-		input := scanWorkload{kind: k8s.CanonicalWorkloadKind(kind), namespace: namespace, name: name, replicas: workload.replicas, workload: workload}
+		input := scanWorkload{kind: cmp.Or(k8s.CanonicalWorkloadKind(kind), kind), namespace: namespace, name: name, replicas: workload.replicas, workload: workload}
 		// Range reads for a large cohort run in bounded chunks. Give them
 		// a separate budget after the store and cluster have been verified.
 		rangeCtx, stop := context.WithTimeout(ctx, rightsizingScanQueryTimeout)
@@ -254,6 +261,8 @@ func currentPodRightsizingDetail(ctx context.Context, store rightsizingScanQueri
 			case ReasonPodResizePending:
 				resp.Reason = "At least one live Pod has a pending or in-progress in-place resource resize."
 				resp.Warnings = append(resp.Warnings, RightsizingScanWarning{Code: ReasonPodResizePending, Message: resp.Reason})
+			case reasonClusterScopeRequired:
+				resp.Reason = cnpgScopeRequired
 			default:
 				resp.Reason = "Radar could not verify a complete set of ready Pods matching the current workload template."
 			}
@@ -330,6 +339,11 @@ type rightsizingWorkload struct {
 	// empty because nothing answered — not because the workload has no pods.
 	liveInventoryUnavailable bool
 	managedBy                *WorkloadManager
+	// sharedBuffers is the least memory a CloudNativePG Cluster may request.
+	sharedBuffers *resource.Quantity
+	// measuredSince, when set, leaves out samples of an earlier workload with
+	// the same name.
+	measuredSince time.Time
 }
 
 // warmingRetryBudget bounds how long a rightsizing read waits for an informer
@@ -449,19 +463,24 @@ func loadRightsizingWorkload(ctx context.Context, cache *k8s.ResourceCache, kind
 		workload.liveInventoryUnavailable = true
 		return workload, nil
 	}
-	collectPodIdentities := cloud.IsAuthenticatedTunnelRequest(ctx)
-	windowEnd := time.Now()
-	for _, pod := range pods {
-		workload.qos.Observe(pod.Status.QOSClass)
-		workload.podNames = append(workload.podNames, pod.Name)
-		if collectPodIdentities {
+	if cloud.IsAuthenticatedTunnelRequest(ctx) {
+		for _, pod := range pods {
 			workload.observeSizingPodIdentity(ctx, cache, pod)
 		}
-		workload.observePodResize(pod)
-		workload.observePodTerminations(pod, windowEnd)
 	}
-	sort.Strings(workload.podNames)
+	workload.observePods(pods)
 	return workload, nil
+}
+
+func (w *rightsizingWorkload) observePods(pods []*corev1.Pod) {
+	windowEnd := time.Now()
+	for _, pod := range pods {
+		w.qos.Observe(pod.Status.QOSClass)
+		w.podNames = append(w.podNames, pod.Name)
+		w.observePodResize(pod)
+		w.observePodTerminations(pod, windowEnd)
+	}
+	sort.Strings(w.podNames)
 }
 
 func (w *rightsizingWorkload) observePodTerminations(pod *corev1.Pod, windowEnd time.Time) {
@@ -542,6 +561,10 @@ func loadHPAManagedResources(ctx context.Context, cache *k8s.ResourceCache, kind
 func AddHPATargetResources(managed rightsizing.HPATargets, hpa *autoscalingv2.HorizontalPodAutoscaler, kind, name string) {
 	ref := hpa.Spec.ScaleTargetRef
 	if !strings.EqualFold(ref.Kind, kind) || ref.Name != name {
+		return
+	}
+	// The one sized kind whose name another API group (Cluster API) shares.
+	if kind == cnpgClusterKind && resourceid.GroupFromAPIVersion(ref.APIVersion) != cnpg.Group {
 		return
 	}
 	for _, metric := range hpa.Spec.Metrics {
@@ -636,7 +659,7 @@ func computeRightsizing(ctx context.Context, client rightsizingQuerier, kind, na
 		}
 	}
 	client = strictRightsizingQuerier{client}
-	selection, coverage, ownerErr := workloadSelection(ctx, client, kind, namespace, name, workload.podNames, scope)
+	selection, coverage, ownerErr := workloadSelection(ctx, client, kind, namespace, name, workload.podNames, scope, workload.measuredSince)
 	if isIncompleteAnswer(ownerErr) {
 		// Ownership answered in part may have left out Pods the workload
 		// ran this week; the current Pods alone would size it from some of
@@ -661,6 +684,9 @@ func computeRightsizing(ctx context.Context, client rightsizingQuerier, kind, na
 			row := buildRightsizingRow(container, resourceName, expected, coverage, workload, results)
 			resp.Rows = append(resp.Rows, row)
 		}
+	}
+	if workload.sharedBuffers != nil {
+		rightsizing.WithholdBelowSharedBuffers(resp.Rows, *workload.sharedBuffers)
 	}
 	rightsizing.Finalize(resp.Rows, workload.podSpec, workload.qos, workload.scaledToZero)
 	if workload.podResizeInfeasible {
@@ -757,14 +783,18 @@ type metricSelection struct {
 
 // workloadSelection selects the workload's Pods by retained ownership, else
 // by its current Pods. The error is the ownership probe's, when it failed.
-func workloadSelection(ctx context.Context, client rightsizingQuerier, kind, namespace, name string, podNames []string, scope ViewScope) (metricSelection, OwnerCoverage, error) {
+func workloadSelection(ctx context.Context, client rightsizingQuerier, kind, namespace, name string, podNames []string, scope ViewScope, since time.Time) (metricSelection, OwnerCoverage, error) {
+	cutoff := ""
+	if !since.IsZero() {
+		cutoff = measuredSinceCutoff(since)
+	}
 	owner := ownerSelection(kind, namespace, name, scope)
 	var probeErr error
 	if owner != "" {
-		probe := fmt.Sprintf(`sum(count_over_time((%s)[7d:5m]))`, owner)
+		probe := fmt.Sprintf(`sum(count_over_time((%s%s)[7d:5m]))`, owner, cutoff)
 		result, err := client.Query(ctx, probe)
 		if err == nil && firstValue(result) != nil && *firstValue(result) > 0 {
-			return metricSelection{join: fmt.Sprintf(`* on (namespace,pod) group_left() (%s)`, owner), scope: scope}, OwnerCoverageKSMHistory, nil
+			return metricSelection{join: fmt.Sprintf(`* on (namespace,pod) group_left() (%s)%s`, owner, cutoff), scope: scope}, OwnerCoverageKSMHistory, nil
 		}
 		probeErr = err
 	}
@@ -775,7 +805,11 @@ func workloadSelection(ctx context.Context, client rightsizingQuerier, kind, nam
 	for _, podName := range podNames {
 		escaped = append(escaped, prom.EscapeRegexMeta(prom.SanitizeLabelValue(podName)))
 	}
-	return metricSelection{podPattern: fmt.Sprintf("^(%s)$", strings.Join(escaped, "|")), scope: scope}, OwnerCoverageCurrentPods, probeErr
+	return metricSelection{join: cutoff, podPattern: fmt.Sprintf("^(%s)$", strings.Join(escaped, "|")), scope: scope}, OwnerCoverageCurrentPods, probeErr
+}
+
+func measuredSinceCutoff(since time.Time) string {
+	return fmt.Sprintf(` and on () (vector(time()) >= %d)`, since.Unix())
 }
 
 func ownerSelection(kind, namespace, name string, scope ViewScope) string {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { RightsizingScanResponse, RightsizingRow } from '../../api/client'
 import { calculateImpact, classifyRows, matchesResultClass, scanClassCounts } from '@skyhook-io/k8s-ui/components/rightsizing/results-model'
-import { flattenScanResults } from './model'
+import { flattenScanResults, scanRowPath } from './model'
 
 function metric(overrides: Partial<RightsizingRow> = {}): RightsizingRow {
   return {
@@ -54,6 +54,16 @@ function response(
 describe('rightsizing scan model', () => {
   it('can render a retained unavailable scan from a disconnected spoke', () => {
     expect(flattenScanResults({ ...response([]), state: 'unavailable', workloads: null })).toEqual([])
+  })
+
+  it("opens a CloudNativePG Cluster's Rightsizing section and any other row's workload page", () => {
+    const scan = response([metric()])
+    scan.workloads.push({ ...scan.workloads[0], kind: 'Cluster', group: 'postgresql.cnpg.io', name: 'pg' })
+    const paths = flattenScanResults(scan).map((row) => scanRowPath(row, 'prod'))
+    expect(paths).toEqual([
+      expect.stringMatching(/\/shop\/api\?tab=cost$/),
+      '/cnpg/clusters/shop/pg?ctx=prod&tab=performance&section=rightsizing',
+    ])
   })
 
   it('prioritizes reliability guidance and explicit safety review', () => {

@@ -4683,6 +4683,8 @@ export type RightsizingScanState = "complete" | "partial" | "unavailable";
 
 export interface RightsizingScanWorkload {
   kind: string;
+  /** Set for a CloudNativePG Cluster, whose kind Cluster API shares. */
+  group?: string;
   namespace: string;
   name: string;
   replicas: number;

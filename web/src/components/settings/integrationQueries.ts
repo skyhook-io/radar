@@ -6,7 +6,7 @@ const metricsKeys = new Set([
   'traffic-sources', 'traffic-flows', 'traffic-source-active', 'traffic-connection',
   'gpu-telemetry', 'gpu-advisory', 'openobserve-links',
 ])
-const cnpgMetricsKeys = ['history', 'fleet-metrics', 'storage', 'disk']
+const cnpgMetricsKeys = ['history', 'fleet-metrics', 'storage', 'disk', 'rightsizing']
 const argoKeys = new Set([
   'argocd-status', 'gitops-tree', 'gitops-insights', 'argo-resource-diff',
   'argo-sync-diff', 'argo-revision-metadata',

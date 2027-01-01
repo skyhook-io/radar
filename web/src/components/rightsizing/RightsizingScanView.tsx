@@ -18,10 +18,11 @@ import {
   useRightsizingScan,
 } from '../../api/client'
 import { RIGHTSIZING_DOCS_URL } from '../resource/RightsizingStrip'
-import { buildWorkloadPath } from '../../utils/navigation'
+import { currentPageLabel } from '../../utils/page-links'
 import { CostViewTabs } from '../cost/CostViewTabs'
 import {
   flattenScanResults,
+  scanRowPath,
   type RightsizingScanRow,
 } from './model'
 import { matchesResultClass, matchesResultIdentity, readResultFilters, resultFilterKeys, scanClassCounts, type ClassFilter, type ScanClass } from '@skyhook-io/k8s-ui/components/rightsizing/results-model'
@@ -171,9 +172,7 @@ export function RightsizingScanView({ namespaces }: RightsizingScanViewProps) {
   })
 
   const openWorkload = (row: RightsizingScanRow) => {
-    navigate(
-      `${buildWorkloadPath({ kind: row.kind, namespace: row.namespace, name: row.name })}?tab=cost`,
-    )
+    navigate(scanRowPath(row, clusterInfo?.context), { state: { returnLabel: currentPageLabel(), returnCtx: clusterInfo?.context } })
   }
 
   const headerActions = (
@@ -330,7 +329,7 @@ export function RightsizingScanView({ namespaces }: RightsizingScanViewProps) {
               <EmptyState
                 variant="card"
                 headline="No supported workloads in this scope"
-                body="No Deployment, StatefulSet, or DaemonSet containers are visible in the selected namespaces."
+                body="No Deployment, StatefulSet, DaemonSet, or CloudNativePG Cluster containers are visible in the selected namespaces."
               />
             ) : (
               <section className="overflow-visible rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
@@ -548,7 +547,7 @@ export function ScanNotices({ result }: { result: ScanResult }) {
   if ((result.coverage.restrictedKinds?.length ?? 0) > 0)
     notices.push('Some workload kinds or namespaces were excluded by your Kubernetes access.')
   if ((result.coverage.unavailableKinds?.length ?? 0) > 0)
-    notices.push('Some workload kinds could not be evaluated with the available ownership data.')
+    notices.push('Some workload kinds could not be read or matched to their Pods.')
   if ((result.coverage.partiallyCachedKinds?.length ?? 0) > 0)
     notices.push(
       'Radar is caching only some namespaces, so this scan covered a narrower scope than the whole cluster.',
@@ -703,6 +702,8 @@ function warningMessage(code: string): string {
     return 'At least one live Pod encountered a runtime error while applying an in-place resource resize.'
   if (code === 'pod_resize_pending')
     return 'At least one live Pod has a pending or in-progress in-place resource resize.'
+  if (code === 'cluster_scope_required')
+    return 'CloudNativePG Clusters were not measured: configure the Prometheus cluster scope.'
   if (code === 'oom_evidence_unavailable')
     return 'Radar could not verify restart history for some containers, so it withheld their memory reductions.'
   if (code.endsWith('_query_failed'))

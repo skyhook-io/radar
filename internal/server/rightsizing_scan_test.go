@@ -202,3 +202,34 @@ func TestScanIDUsesOriginalScopeAndRechecksPermissions(t *testing.T) {
 		t.Fatalf("revoked scope still readable: %d %s", revoked.Code, revoked.Body)
 	}
 }
+
+func TestResolveRightsizingScanScopeCNPGClusters(t *testing.T) {
+	seedCNPGStorageCluster(t, "alpha")
+	s := newTestServer(t)
+	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	for _, tc := range []struct {
+		user           string
+		clusters, pods bool
+	}{{"reader", true, true}, {"no-clusters", false, true}, {"no-pods", true, false}} {
+		for _, namespaces := range [][]string{nil, {"alpha"}} {
+			perms := &pkgauth.UserPermissions{AllowedNamespaces: namespaces}
+			scopeNS := ""
+			if namespaces != nil {
+				scopeNS = "alpha"
+			}
+			for _, resource := range []string{"deployments", "statefulsets", "daemonsets"} {
+				perms.SetCanI("list", "apps", resource, scopeNS, true)
+			}
+			perms.SetCanI("list", "postgresql.cnpg.io", "clusters", "", tc.clusters && namespaces == nil)
+			perms.SetCanI("list", "postgresql.cnpg.io", "clusters", scopeNS, tc.clusters)
+			perms.SetCanI("get", "", "pods", scopeNS, tc.pods)
+			s.seedUserPerms(tc.user, nil, perms)
+
+			scope := s.resolveRightsizingScanScope(reqAs(tc.user), namespaces)
+			got, readable := scope.NamespacesByKind["Cluster"]
+			if want := tc.clusters && tc.pods; readable != want || !slices.Equal(got, namespaces) && want || slices.Contains(scope.RestrictedKinds, "Cluster") == want {
+				t.Errorf("%s in %v: Clusters in %v (%v), restricted %v", tc.user, namespaces, got, readable, scope.RestrictedKinds)
+			}
+		}
+	}
+}

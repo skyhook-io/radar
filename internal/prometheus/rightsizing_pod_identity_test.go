@@ -132,7 +132,7 @@ func TestCurrentPodRightsizingDetailAndScanAgreeOnDaemonSetCohort(t *testing.T) 
 			t.Fatalf("standalone restricted to current UIDs: %s", q)
 		}
 	}
-	workloads, _, _ := snapshotScanWorkloads(sizingTunnelTestContext(ctx), k8s.GetResourceCache(), map[string][]string{"DaemonSet": {"apps"}}, time.Now())
+	workloads, _, _ := snapshotScanWorkloads(sizingTunnelTestContext(ctx), k8s.GetResourceCache(), map[string][]string{"DaemonSet": {"apps"}}, nil, time.Now())
 	if len(workloads) != 2 {
 		t.Fatalf("scan snapshot: %+v", workloads)
 	}
@@ -252,7 +252,7 @@ func TestControllerNotReadyBeatsPodResizeReason(t *testing.T) {
 	cache := scopeTestCache(t, map[string]bool{k8score.StatefulSets: true, k8score.Pods: true}, ss, &pod)
 	ctx := sizingTunnelTestContext(context.Background())
 
-	workloads, _, _ := snapshotScanWorkloads(ctx, cache, map[string][]string{"StatefulSet": {"apps"}}, time.Now())
+	workloads, _, _ := snapshotScanWorkloads(ctx, cache, map[string][]string{"StatefulSet": {"apps"}}, nil, time.Now())
 	if len(workloads) != 1 {
 		t.Fatalf("expected 1 StatefulSet workload, got %d", len(workloads))
 	}

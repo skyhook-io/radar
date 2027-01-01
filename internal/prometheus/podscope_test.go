@@ -172,7 +172,7 @@ func TestCurrentReadersExcludePreviousControllerIncarnations(t *testing.T) {
 		pod("previous-rs", staleOwner, corev1.PodQOSGuaranteed),
 		pod("wrong-group", wrongGroup, corev1.PodQOSGuaranteed),
 	)
-	scan, _, _ := snapshotScanWorkloads(context.Background(), cache, map[string][]string{"Deployment": {"shop"}}, time.Now())
+	scan, _, _ := snapshotScanWorkloads(context.Background(), cache, map[string][]string{"Deployment": {"shop"}}, nil, time.Now())
 	var currentQoS rightsizing.PodQoS
 	currentQoS.Observe(corev1.PodQOSBurstable)
 	if len(scan) != 1 || scan[0].workload.qos != currentQoS || !reflect.DeepEqual(scan[0].workload.currentPodOOM, map[string]bool{"current": true}) {

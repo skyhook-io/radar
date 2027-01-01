@@ -100,6 +100,23 @@ type Row struct {
 // withheld like one that exceeds the container's own limit.
 const ReasonRequestsExceedPodLimit = "requests_exceed_pod_limit"
 
+// ReasonBelowSharedBuffers marks a memory suggestion below PostgreSQL's
+// shared_buffers.
+const ReasonBelowSharedBuffers = "below_shared_buffers"
+
+// WithholdBelowSharedBuffers drops memory suggestions CloudNativePG would
+// refuse: its webhook rejects a memory request below shared_buffers.
+func WithholdBelowSharedBuffers(rows []Row, sharedBuffers resource.Quantity) {
+	for i := range rows {
+		row := &rows[i]
+		if row.Resource != "memory" || row.RecommendedRequestValue == nil || *row.RecommendedRequestValue >= QuantityToFloat(sharedBuffers, "memory") {
+			continue
+		}
+		row.RecommendedReq, row.RecommendedRequestValue, row.ReductionLimited = nil, nil, false
+		row.RecommendationReason = ReasonBelowSharedBuffers
+	}
+}
+
 // withholdIncreasesAbovePodLimit checks a workload's suggested increases
 // against the pod-level limit when the pod has one but no fixed pod-level
 // request: the pod request is then derived from the containers' requests and
@@ -490,6 +507,9 @@ func reviewReasons(row Row) []string {
 	}
 	if isWithheldRecommendationReason(row.RecommendationReason) {
 		reasons = append(reasons, "recommendation_withheld", row.RecommendationReason)
+	}
+	if row.RecommendationReason == ReasonBelowSharedBuffers {
+		reasons = append(reasons, ReasonBelowSharedBuffers)
 	}
 	// Radar sizes container requests, and this pod's reservation is the
 	// pod-level request it does not size. Left out of review, the workload

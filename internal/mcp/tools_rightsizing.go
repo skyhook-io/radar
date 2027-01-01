@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/connectionruntime"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -47,7 +48,7 @@ type getRightsizingInput struct {
 	ScanID         string   `json:"scan_id,omitempty" jsonschema:"scan only: retrieve this existing scan with the same scope and namespaces; never starts a replacement. Omit to reuse the latest scan or start one."`
 	Refresh        bool     `json:"refresh,omitempty" jsonschema:"scan only: start fresh instead of reusing a retained result (up to 15 minutes old). An already running scan is reused. Cannot combine with scan_id."`
 	Classification string   `json:"classification,omitempty" jsonschema:"scan only: reduction, increase, review, need_data, or in_range; filters before limit and returns all rows of matching workloads; does not reduce scan effort"`
-	Scope          string   `json:"scope" jsonschema:"required. workload for one workload (needs kind, name, namespace) - cheap and precise. namespace scans one namespace (needs namespace). cluster scans every Deployment/StatefulSet/DaemonSet and runs 7-day range queries, running in the background for up to 3 minutes. Follow nextCall while scanStatus=running; retained results are reused for up to 15 minutes unless refresh=true"`
+	Scope          string   `json:"scope" jsonschema:"required. workload for one workload (needs kind, name, namespace) - cheap and precise. namespace scans one namespace (needs namespace). cluster scans every namespace with 7-day range queries, running in the background for up to 3 minutes. Follow nextCall while scanStatus=running; retained results are reused for up to 15 minutes unless refresh=true"`
 	Kind           string   `json:"kind,omitempty" jsonschema:"for scope=workload: Deployment, StatefulSet, or DaemonSet"`
 	Name           string   `json:"name,omitempty" jsonschema:"for scope=workload: the workload name"`
 	Namespace      string   `json:"namespace,omitempty" jsonschema:"one namespace: required for scope=workload, and for scope=namespace unless namespaces is set; rejected for scope=cluster"`
@@ -114,6 +115,7 @@ type rightsizingWorkloadDTO struct {
 	LiveInventoryUnavailable bool                     `json:"liveInventoryUnavailable,omitempty"`
 	RequestDelta             *rightsizingRequestDelta `json:"requestDelta,omitempty"`
 	Kind                     string                   `json:"kind"`
+	Group                    string                   `json:"group,omitempty"`
 	Namespace                string                   `json:"namespace"`
 	Name                     string                   `json:"name"`
 	// Replicas is what turns a per-container recommendation into cluster
@@ -259,7 +261,7 @@ func errRightsizingScope(given string) error {
 
 const rightsizingScopeHelp = `use scope="workload" with kind+name+namespace for one workload (cheap), ` +
 	`scope="namespace" with namespace to scan one namespace, or scope="cluster" to scan every ` +
-	`Deployment/StatefulSet/DaemonSet (7-day range queries, up to 3 minutes in the background — follow nextCall while running, then drill in with scope="workload")`
+	`Deployment/StatefulSet/DaemonSet and CloudNativePG Cluster (7-day range queries, up to 3 minutes in the background — follow nextCall while running, then drill in with scope="workload", or scope="namespace" for a Cluster)`
 
 func errUnsupportedRightsizingKind(kind string) error {
 	return fmt.Errorf("rightsizing supports only Deployment, StatefulSet, and DaemonSet, not %q — recommendations are per container template, so Pods are the wrong granularity", kind)
@@ -438,7 +440,7 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 		return toJSONResult(out)
 	}
 
-	scanScope := prometheuspkg.ResolveScanScope(allowed, mcpScanAuthorizer{ctx: scanCtx})
+	scanScope := resolveRightsizingScanScope(scanCtx, allowed)
 
 	if scanCtx.Err() != nil {
 		return nil, nil, fmt.Errorf("could not authorize scan scope within the request budget: %w", scanCtx.Err())
@@ -949,6 +951,7 @@ func selectRightsizingWorkloads(workloads []prometheuspkg.RightsizingScanWorkloa
 		impact := filtered.impact
 		ranked = append(ranked, rightsizingWorkloadDTO{
 			Kind:                     workload.Kind,
+			Group:                    workload.Group,
 			Namespace:                workload.Namespace,
 			Name:                     workload.Name,
 			Replicas:                 workload.Replicas,
@@ -985,17 +988,21 @@ func rightsizingRowActionable(fit prometheuspkg.RightsizingFit) bool {
 	return false
 }
 
+func resolveRightsizingScanScope(ctx context.Context, namespaces []string) prometheuspkg.RightsizingScanScope {
+	return prometheuspkg.ResolveScanScope(prometheuspkg.RightsizingScanKinds(k8s.BoundOrCurrent(ctx).Discovery()), namespaces, mcpScanAuthorizer{ctx: ctx})
+}
+
 // mcpScanAuthorizer answers scope questions for the impersonated MCP caller.
 type mcpScanAuthorizer struct {
 	ctx context.Context
 }
 
-func (a mcpScanAuthorizer) CanListAllNamespaces(resource string) bool {
-	return canReadInNamespace(a.ctx, "apps", resource, "", "list")
+func (a mcpScanAuthorizer) CanInAllNamespaces(group, resource, verb string) bool {
+	return canReadInNamespace(a.ctx, group, resource, "", verb)
 }
 
-func (a mcpScanAuthorizer) FilterNamespaces(resource string, namespaces []string) []string {
-	return filterNamespacesByCanRead(a.ctx, "apps", resource, "list", namespaces)
+func (a mcpScanAuthorizer) FilterNamespaces(group, resource, verb string, namespaces []string) []string {
+	return filterNamespacesByCanRead(a.ctx, group, resource, verb, namespaces)
 }
 
 func rightsizingScanUnavailable(ctx context.Context, scope, namespace, reason string) rightsizingResponse {
@@ -1065,7 +1072,7 @@ func rightsizingRemediation(ctx context.Context, scope, reason string) string {
 	case "resource_cache_unavailable":
 		return "Radar is not connected to a cluster yet. Retry once the resource cache has synced."
 	case "workload_kinds_unavailable":
-		return "Deployments, StatefulSets, and DaemonSets are all unreadable in the requested scope — either this identity cannot list them, or the informer cache has not synced them. coverage.restrictedKinds and coverage.unavailableKinds separate the two."
+		return "Every kind the scan covers (Deployments, StatefulSets, DaemonSets, and CloudNativePG Clusters where installed) is unreadable in the requested scope — either this identity cannot list them, or the informer cache has not synced them. coverage.restrictedKinds and coverage.unavailableKinds separate the two."
 	case reasonRowEvidenceIncomplete:
 		return "Some rows lack usage or supporting evidence for a request change. Check omitted counts, recommendationReason and reviewReasons before acting on a proposal."
 	case "limited_scope_no_workloads":
@@ -1073,7 +1080,7 @@ func rightsizingRemediation(ctx context.Context, scope, reason string) string {
 	case reasonOnlyDaemonSetsWithoutNodes:
 		return "The scope holds workloads, but every one is a DaemonSet whose node selector matches no node right now, so none was scanned. A node pool scaled to zero may still have history for them: read one with scope=\"workload\", which reports state=unavailable when it does not."
 	case "no_workloads":
-		return "The scan covered the requested scope and found no Deployment, StatefulSet or DaemonSet in it."
+		return "The scan covered the requested scope and found no Deployment, StatefulSet, DaemonSet or CloudNativePG Cluster in it."
 	case prometheuspkg.ReasonPodResizeInfeasible:
 		return "At least one live Pod has an infeasible in-place resource resize that the node could not satisfy. Resolve the resize or recreate the Pod before changing workload requests; affected proposals are marked for manual review."
 	case prometheuspkg.ReasonPodResizeError:

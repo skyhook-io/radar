@@ -14,6 +14,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/cnpg"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/prom"
@@ -24,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	listersappsv1 "k8s.io/client-go/listers/apps/v1"
@@ -42,17 +44,30 @@ const (
 // and SubjectAccessReviews use.
 type RightsizingScanKind struct {
 	Kind     string
+	Group    string
 	Resource string
+}
+
+// RightsizingWorkloadKinds are the built-in kinds that can be sized by kind and
+// name alone.
+var RightsizingWorkloadKinds = []RightsizingScanKind{
+	{Kind: "Deployment", Group: "apps", Resource: "deployments"},
+	{Kind: "StatefulSet", Group: "apps", Resource: "statefulsets"},
+	{Kind: "DaemonSet", Group: "apps", Resource: "daemonsets"},
 }
 
 // RightsizingScanKinds is the canonical set of kinds a scan walks. Both the
 // REST handler and the MCP tool build their scope from this one list: a kind
 // present on one surface and missing on the other is silently absent from
-// results rather than reported as restricted.
-var RightsizingScanKinds = []RightsizingScanKind{
-	{Kind: "Deployment", Resource: "deployments"},
-	{Kind: "StatefulSet", Resource: "statefulsets"},
-	{Kind: "DaemonSet", Resource: "daemonsets"},
+// results rather than reported as restricted. CloudNativePG Clusters are in it
+// only where the cluster serves them, so other clusters don't read as partly
+// scanned.
+func RightsizingScanKinds(discovery *k8s.ResourceDiscovery) []RightsizingScanKind {
+	gvr, served := discovery.GetGVRWithGroup(cnpgClusterKind, cnpg.Group)
+	if !served {
+		return RightsizingWorkloadKinds
+	}
+	return append(slices.Clip(RightsizingWorkloadKinds), RightsizingScanKind{Kind: cnpgClusterKind, Group: gvr.Group, Resource: gvr.Resource})
 }
 
 // ScanKindResource maps a workload kind to the API resource its informer and
@@ -60,7 +75,7 @@ var RightsizingScanKinds = []RightsizingScanKind{
 // pluralizing the kind, so a resource whose plural is not kind+"s" cannot
 // silently authorize against a resource that does not exist.
 func ScanKindResource(kind string) string {
-	for _, k := range RightsizingScanKinds {
+	for _, k := range RightsizingWorkloadKinds {
 		if strings.EqualFold(k.Kind, kind) {
 			return k.Resource
 		}
@@ -73,10 +88,10 @@ func ScanKindResource(kind string) string {
 // scope policy itself — which kinds are restricted, and how a partial namespace
 // answer is recorded — lives here rather than being written once per surface.
 type ScanAuthorizer interface {
-	// CanListAllNamespaces reports cluster-wide list access for a resource.
-	CanListAllNamespaces(resource string) bool
-	// FilterNamespaces returns the subset of namespaces the identity can list.
-	FilterNamespaces(resource string, namespaces []string) []string
+	// CanInAllNamespaces reports cluster-wide access to a resource.
+	CanInAllNamespaces(group, resource, verb string) bool
+	// FilterNamespaces returns the namespaces where the identity has access.
+	FilterNamespaces(group, resource, verb string, namespaces []string) []string
 }
 
 // ResolveScanScope builds the scan scope for an identity. A nil namespaces
@@ -84,20 +99,26 @@ type ScanAuthorizer interface {
 // kind readable in only some of the requested namespaces is recorded as
 // restricted, so the scan reports a narrowed answer as partial rather than
 // as a complete one over fewer workloads.
-func ResolveScanScope(namespaces []string, authz ScanAuthorizer) RightsizingScanScope {
+func ResolveScanScope(kinds []RightsizingScanKind, namespaces []string, authz ScanAuthorizer) RightsizingScanScope {
 	scope := RightsizingScanScope{
-		NamespacesByKind: make(map[string][]string, len(RightsizingScanKinds)),
+		NamespacesByKind: make(map[string][]string, len(kinds)),
 	}
-	for _, workloadKind := range RightsizingScanKinds {
+	for _, workloadKind := range kinds {
+		// A Cluster's figures are Pod metrics, which its own page also gates on
+		// reading Pods.
+		needsPods := workloadKind.Kind == cnpgClusterKind
 		if namespaces == nil {
-			if authz.CanListAllNamespaces(workloadKind.Resource) {
+			if authz.CanInAllNamespaces(workloadKind.Group, workloadKind.Resource, "list") && (!needsPods || authz.CanInAllNamespaces("", "pods", "get")) {
 				scope.NamespacesByKind[workloadKind.Kind] = nil
 			} else {
 				scope.RestrictedKinds = append(scope.RestrictedKinds, workloadKind.Kind)
 			}
 			continue
 		}
-		allowed := authz.FilterNamespaces(workloadKind.Resource, namespaces)
+		allowed := authz.FilterNamespaces(workloadKind.Group, workloadKind.Resource, "list", namespaces)
+		if needsPods && len(allowed) > 0 {
+			allowed = authz.FilterNamespaces("", "pods", "get", allowed)
+		}
 		if len(allowed) > 0 {
 			scope.NamespacesByKind[workloadKind.Kind] = allowed
 		}
@@ -163,8 +184,18 @@ type RightsizingScanCoverage struct {
 	deniedKinds []string
 }
 
+func (c RightsizingScanCoverage) kindsInScope() int {
+	kinds := len(RightsizingWorkloadKinds)
+	if _, scanned := c.ScannedNamespacesByKind[cnpgClusterKind]; scanned || slices.Contains(c.RestrictedKinds, cnpgClusterKind) {
+		kinds++
+	}
+	return kinds
+}
+
 type RightsizingScanWorkload struct {
-	Kind         string           `json:"kind"`
+	Kind string `json:"kind"`
+	// Group is set for a CloudNativePG Cluster, whose kind Cluster API shares.
+	Group        string           `json:"group,omitempty"`
 	Namespace    string           `json:"namespace"`
 	Name         string           `json:"name"`
 	Replicas     int              `json:"replicas"`
@@ -205,6 +236,13 @@ type scanWorkload struct {
 	workload  rightsizingWorkload
 }
 
+func (w scanWorkload) group() string {
+	if w.kind == cnpgClusterKind {
+		return cnpg.Group
+	}
+	return "apps"
+}
+
 type scanKey struct {
 	namespace string
 	kind      string
@@ -235,7 +273,20 @@ func runRightsizingScan(ctx context.Context, scope RightsizingScanScope, client 
 	effective, partiallyCached := clampScopeToCacheCoverage(cache, scope.NamespacesByKind)
 	resp.Coverage.PartiallyCachedKinds = partiallyCached
 	resp.Coverage.ScannedNamespacesByKind = effective
-	workloads, unavailable, skippedDaemonSets := snapshotScanWorkloads(ctx, cache, effective, resp.ScannedAt)
+	var clusters []*unstructured.Unstructured
+	clustersRead := true
+	if requested, ok := effective[cnpgClusterKind]; ok {
+		var covered []string
+		clusters, covered, clustersRead = readScanClusters(ctx, requested)
+		effective[cnpgClusterKind] = covered
+		if clustersRead && covered != nil && (requested == nil || len(covered) < len(requested)) {
+			resp.Coverage.PartiallyCachedKinds = appendUniqueSorted(resp.Coverage.PartiallyCachedKinds, cnpgClusterKind)
+		}
+	}
+	workloads, unavailable, skippedDaemonSets := snapshotScanWorkloads(ctx, cache, effective, clusters, resp.ScannedAt)
+	if !clustersRead {
+		unavailable = appendUniqueSorted(unavailable, cnpgClusterKind)
+	}
 	resp.Coverage.UnavailableKinds = unavailable
 	resp.Coverage.DaemonSetsWithoutNodes = len(skippedDaemonSets)
 	sort.Strings(skippedDaemonSets)
@@ -361,7 +412,7 @@ func computeRightsizingScanProgress(ctx context.Context, client rightsizingScanQ
 		unreadable := countDistinct(resp.Coverage.deniedKinds, resp.Coverage.UnavailableKinds)
 		narrowed := countDistinct(resp.Coverage.RestrictedKinds, resp.Coverage.UnavailableKinds, resp.Coverage.PartiallyCachedKinds)
 		switch {
-		case unreadable >= len(RightsizingScanKinds):
+		case unreadable >= resp.Coverage.kindsInScope():
 			resp.State = RightsizingScanUnavailable
 			resp.Reason = "workload_kinds_unavailable"
 		case narrowed > 0:
@@ -488,6 +539,8 @@ func computeRightsizingScanProgress(ctx context.Context, client rightsizingScanQ
 						appendScanWarning(&resp, ReasonPodResizeError, "Some workloads could not be measured because at least one live Pod encountered a runtime error while applying an in-place resource resize.")
 					case ReasonPodResizePending:
 						appendScanWarning(&resp, ReasonPodResizePending, "Some workloads could not be measured because at least one live Pod has a pending or in-progress in-place resource resize.")
+					case reasonClusterScopeRequired:
+						appendScanWarning(&resp, reasonClusterScopeRequired, "CloudNativePG Clusters could not be measured. "+cnpgScopeRequired)
 					default:
 						appendScanWarning(&resp, reasonCurrentReplicasUnverified, "Some workloads could not be measured because Radar could not verify a complete set of ready Pods matching their current template.")
 					}
@@ -684,14 +737,24 @@ func buildScanQueries(batch []scanWorkload, scope ViewScope, restrictContainers 
 func rightsizingScanOwnerVector(batch []scanWorkload, scope ViewScope) string {
 	podOwner, replicaSetOwner := scopeMatchers(scope, metricPodOwner), scopeMatchers(scope, metricReplicaSetOwner)
 	byKindNamespace := map[string]map[string][]string{}
+	var terms []string
+	directOwner := func(kind, namespace string, names []string) string {
+		return fmt.Sprintf(`label_replace(max by (namespace,pod,owner_name) (kube_pod_owner{namespace="%s",owner_kind="%s",owner_name=~"%s",owner_is_controller="true"%s}), "workload", "$1", "owner_name", "(.*)")`, prom.SanitizeLabelValue(namespace), kind, exactRegex(names), podOwner)
+	}
+	addTerm := func(owner, kind string) {
+		terms = append(terms, fmt.Sprintf(`label_replace((%s), "workload_kind", "%s", "workload", ".*")`, owner, kind))
+	}
 	for _, workload := range batch {
+		if since := workload.workload.measuredSince; !since.IsZero() {
+			addTerm(directOwner(workload.kind, workload.namespace, []string{workload.name})+measuredSinceCutoff(since), workload.kind)
+			continue
+		}
 		if byKindNamespace[workload.kind] == nil {
 			byKindNamespace[workload.kind] = map[string][]string{}
 		}
 		byKindNamespace[workload.kind][workload.namespace] = append(byKindNamespace[workload.kind][workload.namespace], workload.name)
 	}
-	var terms []string
-	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet"} {
+	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet", cnpgClusterKind} {
 		namespaces := byKindNamespace[kind]
 		var namespaceNames []string
 		for namespace := range namespaces {
@@ -701,16 +764,14 @@ func rightsizingScanOwnerVector(batch []scanWorkload, scope ViewScope) string {
 		for _, namespace := range namespaceNames {
 			names := namespaces[namespace]
 			sort.Strings(names)
-			ns := prom.SanitizeLabelValue(namespace)
-			namePattern := exactRegex(names)
 			if kind == "Deployment" {
+				ns, namePattern := prom.SanitizeLabelValue(namespace), exactRegex(names)
 				right := fmt.Sprintf(`label_replace(max by (namespace,replicaset,owner_name) (kube_replicaset_owner{namespace="%s",owner_kind="Deployment",owner_name=~"%s",owner_is_controller="true"%s}), "workload", "$1", "owner_name", "(.*)")`, ns, namePattern, replicaSetOwner)
 				joined := fmt.Sprintf(`label_replace(max by (namespace,pod,owner_name) (kube_pod_owner{namespace="%s",owner_kind="ReplicaSet",owner_is_controller="true"%s}), "replicaset", "$1", "owner_name", "(.*)") * on (namespace,replicaset) group_left(workload) (%s)`, ns, podOwner, right)
-				terms = append(terms, fmt.Sprintf(`label_replace((%s), "workload_kind", "Deployment", "workload", ".*")`, joined))
+				addTerm(joined, kind)
 				continue
 			}
-			owner := fmt.Sprintf(`label_replace(max by (namespace,pod,owner_name) (kube_pod_owner{namespace="%s",owner_kind="%s",owner_name=~"%s",owner_is_controller="true"%s}), "workload", "$1", "owner_name", "(.*)")`, ns, kind, namePattern, podOwner)
-			terms = append(terms, fmt.Sprintf(`label_replace((%s), "workload_kind", "%s", "workload", ".*")`, owner, kind))
+			addTerm(directOwner(kind, namespace, names), kind)
 		}
 	}
 	return strings.Join(terms, " or ")
@@ -799,6 +860,7 @@ func scanSeriesKey(labels map[string]string) (scanKey, bool) {
 
 const (
 	reasonCurrentReplicasUnverified = "current_replicas_unverified"
+	reasonClusterScopeRequired      = "cluster_scope_required"
 	reasonCurrentPodSamplesMissing  = "current_pod_samples_missing"
 	ReasonPodResizeInfeasible       = "pod_resize_infeasible"
 	ReasonPodResizeError            = "pod_resize_error"
@@ -847,6 +909,9 @@ func HasNonPodResizeWarning(warnings []RightsizingScanWarning) bool {
 
 func unverifiedCohortReason(input scanWorkload) string {
 	w := input.workload
+	if input.kind == cnpgClusterKind {
+		return reasonClusterScopeRequired
+	}
 	if w.liveInventoryUnavailable || w.podIdentityNonResizeIncomplete || w.podIdentityEligibleCount != input.replicas {
 		return reasonCurrentReplicasUnverified
 	}
@@ -864,6 +929,9 @@ func unverifiedCohortReason(input scanWorkload) string {
 
 func buildScanWorkload(input scanWorkload, evidence scanBatchEvidence) RightsizingScanWorkload {
 	out := RightsizingScanWorkload{Kind: input.kind, Namespace: input.namespace, Name: input.name, Replicas: input.replicas, ScaledToZero: input.workload.scaledToZero, ManagedBy: input.workload.managedBy, Rows: make([]RightsizingRow, 0, len(input.workload.containers)*2)}
+	if input.kind == cnpgClusterKind {
+		out.Group = cnpg.Group
+	}
 	expected := int(rightsizingWindow/rightsizingStep) + 1
 	missingReason := ""
 	if evidence.ownerCoverage == OwnerCoverageCurrentPods {
@@ -883,6 +951,9 @@ func buildScanWorkload(input scanWorkload, evidence scanBatchEvidence) Rightsizi
 			}
 			out.Rows = append(out.Rows, row)
 		}
+	}
+	if input.workload.sharedBuffers != nil {
+		rightsizing.WithholdBelowSharedBuffers(out.Rows, *input.workload.sharedBuffers)
 	}
 	rightsizing.Finalize(out.Rows, input.workload.podSpec, input.workload.qos, out.ScaledToZero)
 	if input.workload.podResizeInfeasible {
@@ -1118,7 +1189,7 @@ func sortScanWorkloads(workloads []scanWorkload) {
 
 // snapshotScanWorkloads also returns each DaemonSet it skipped for matching no
 // node, as namespace/name.
-func snapshotScanWorkloads(ctx context.Context, cache *k8s.ResourceCache, scopes map[string][]string, windowEnd time.Time) ([]scanWorkload, []string, []string) {
+func snapshotScanWorkloads(ctx context.Context, cache *k8s.ResourceCache, scopes map[string][]string, clusters []*unstructured.Unstructured, windowEnd time.Time) ([]scanWorkload, []string, []string) {
 	workloads := map[string]*scanWorkload{}
 	var unavailable, skippedDaemonSets []string
 	add := func(obj metav1.Object, kind string, replicas int, podSpec *corev1.PodSpec, scaledToZero, cohortReady bool) {
@@ -1174,6 +1245,19 @@ func snapshotScanWorkloads(ctx context.Context, cache *k8s.ResourceCache, scopes
 				// count to weigh impact by.
 				add(item, "DaemonSet", int(item.Status.DesiredNumberScheduled), &item.Spec.Template.Spec, item.Status.DesiredNumberScheduled == 0, sizingControllerCohortReady(item, item.Status.ObservedGeneration, item.Status.DesiredNumberScheduled, item.Status.CurrentNumberScheduled, item.Status.UpdatedNumberScheduled, item.Status.NumberReady) && item.Status.NumberMisscheduled == 0)
 			}
+		}
+	}
+
+	for _, cluster := range clusters {
+		workload, err := cnpgRightsizingWorkload(cluster)
+		if err != nil {
+			log.Printf("[rightsizing] Failed to read Cluster %s/%s: %v", cluster.GetNamespace(), cluster.GetName(), err)
+			unavailable = appendUniqueSorted(unavailable, cnpgClusterKind)
+			continue
+		}
+		workload.hpaManaged = map[string]bool{}
+		workloads[workloadIdentity(cnpgClusterKind, cluster.GetNamespace(), cluster.GetName())] = &scanWorkload{
+			uid: cluster.GetUID(), kind: cnpgClusterKind, namespace: cluster.GetNamespace(), name: cluster.GetName(), replicas: workload.replicas, workload: workload,
 		}
 	}
 
@@ -1270,7 +1354,7 @@ func enrichScanHPA(ctx context.Context, cache *k8s.ResourceCache, scopes map[str
 		if workload == nil {
 			continue
 		}
-		AddHPATargetResources(workload.workload.hpaManaged, hpa, ref.Kind, ref.Name)
+		AddHPATargetResources(workload.workload.hpaManaged, hpa, workload.kind, workload.name)
 	}
 }
 
@@ -1400,12 +1484,15 @@ func enrichScanCurrentOOM(ctx context.Context, cache *k8s.ResourceCache, scopes 
 			if owner == nil || owner.Kind != "Deployment" {
 				continue
 			}
-		case "DaemonSet", "StatefulSet":
+		case "DaemonSet", "StatefulSet", cnpgClusterKind:
 		default:
 			continue
 		}
 		workload := workloads[workloadIdentity(owner.Kind, pod.Namespace, owner.Name)]
-		if workload == nil || !k8s.ControllerMatchesIdentity(owner, workload.kind, workload.name, "apps", workload.uid) {
+		if workload == nil || !k8s.ControllerMatchesIdentity(owner, workload.kind, workload.name, workload.group(), workload.uid) {
+			continue
+		}
+		if workload.kind == cnpgClusterKind && !cnpg.IsInstancePod(pod, workload.namespace, workload.name, workload.uid) {
 			continue
 		}
 		if collectPodIdentities {
@@ -1440,7 +1527,7 @@ func scanPods(cache *k8s.ResourceCache, namespaces []string) ([]*corev1.Pod, boo
 
 func scanScopeNamespaces(scopes map[string][]string) []string {
 	seen := map[string]bool{}
-	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet"} {
+	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet", cnpgClusterKind} {
 		namespaces, ok := scopes[kind]
 		if !ok {
 			continue
