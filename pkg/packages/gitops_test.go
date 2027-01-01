@@ -227,6 +227,53 @@ func TestParseFluxHelmRelease_ChartRefUsesDeployedChart(t *testing.T) {
 	}
 }
 
+// With a Git or Bucket source, spec.chart.spec.chart is a directory, and the
+// CRD fills in version "*", which Flux ignores there.
+func TestParseFluxHelmRelease_PathChartUsesDeployedChart(t *testing.T) {
+	release := func(sourceKind, chart string, history ...any) map[string]any {
+		return map[string]any{
+			"apiVersion": "helm.toolkit.fluxcd.io/v2",
+			"kind":       "HelmRelease",
+			"metadata":   map[string]any{"name": "shop", "namespace": "apps"},
+			"spec": map[string]any{"chart": map[string]any{"spec": map[string]any{
+				"chart": chart, "version": "*", "sourceRef": map[string]any{"kind": sourceKind, "name": "repo"},
+			}}},
+			"status": map[string]any{"history": history},
+		}
+	}
+	deployed := map[string]any{"name": "shop", "namespace": "apps", "version": int64(1), "chartName": "storefront", "chartVersion": "2.3.0", "status": "deployed"}
+	tests := []struct {
+		name                string
+		obj                 map[string]any
+		wantChart, wantVers string
+	}{
+		{"Git path", release("GitRepository", "./charts/shop", deployed), "storefront", "2.3.0"},
+		{"Git path without a slash", release("GitRepository", "shop", deployed), "storefront", "2.3.0"},
+		{"Bucket path", release("Bucket", "charts/shop", deployed), "storefront", "2.3.0"},
+		{"Git path, never deployed", release("GitRepository", "./charts/shop"), "", ""},
+		{"Helm repository keeps what it declares", release("HelmRepository", "storefront", deployed), "storefront", "*"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, ok := ParseFluxHelmRelease(tt.obj)
+			if !ok || d.Chart != tt.wantChart || d.ChartVersion != tt.wantVers {
+				t.Errorf("got ok=%v chart=%q version=%q, want %q %q", ok, d.Chart, d.ChartVersion, tt.wantChart, tt.wantVers)
+			}
+		})
+	}
+
+	moving := release("GitRepository", "./charts/shop", deployed)
+	moving["spec"].(map[string]any)["targetNamespace"] = "elsewhere"
+	d, _ := ParseFluxHelmRelease(moving)
+	rows := Aggregate(Sources{
+		Helm:               []HelmRelease{{Name: "shop", Namespace: "apps", ChartName: "storefront", ChartVersion: "2.3.0"}},
+		GitOpsDeclarations: []Declaration{d},
+	})
+	if len(rows) != 1 || rows[0].Contributor(SourceHelm) == nil || rows[0].Contributor(SourceFluxCD) == nil {
+		t.Errorf("one install must be one row with both sources, got %+v", rows)
+	}
+}
+
 func TestParseFluxKustomization(t *testing.T) {
 	obj := map[string]any{
 		"metadata": map[string]any{"name": "platform", "namespace": "flux-system"},
