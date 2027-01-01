@@ -388,7 +388,7 @@ function AssessmentHeadline({
         ) : null}
       </div>
       {tone === "cause" && diagnosis.rootCause ? (
-        <AIMarkdown className="max-w-prose text-[13px] leading-relaxed text-theme-text-secondary [overflow-wrap:anywhere] [&_code]:font-normal [&_p]:my-0 [&_p]:text-theme-text-secondary">
+        <AIMarkdown className="text-[13px] leading-relaxed text-theme-text-secondary [overflow-wrap:anywhere] [&_code]:font-normal [&_p]:my-0 [&_p]:text-theme-text-secondary">
           {diagnosis.rootCause}
         </AIMarkdown>
       ) : null}
@@ -1126,7 +1126,7 @@ function DiagnosisResult({
               </p>
             )}
             <AIMarkdown
-              className="max-w-[100ch] text-sm [overflow-wrap:anywhere] [&_p]:my-0 [&_p]:max-w-prose [&_pre]:my-1.5"
+              className="max-w-[100ch] text-sm [overflow-wrap:anywhere] [&_p]:my-0 [&_pre]:my-1.5"
               codeActions={(code) => {
                 const command = code.trim();
                 if (!commands.includes(command)) return null;
@@ -1196,7 +1196,7 @@ function DiagnosisResult({
             </div>
           </div>
           <AIMarkdown
-            className={`max-w-prose ${section === "conclusion" ? "col-start-1 row-start-1" : ""} text-sm leading-relaxed text-theme-text-primary [overflow-wrap:anywhere] [&_code]:font-normal [&_p]:my-0 [&_p]:text-theme-text-primary`}
+            className={`${section === "conclusion" ? "col-start-1 row-start-1 max-w-[100ch]" : "max-w-prose"} text-sm leading-relaxed text-theme-text-primary [overflow-wrap:anywhere] [&_code]:font-normal [&_p]:my-0 [&_p]:text-theme-text-primary`}
           >
             {rootCause}
           </AIMarkdown>
