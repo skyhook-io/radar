@@ -713,7 +713,7 @@ export function InvestigationEvidencePane({
             title="Captured results"
             description={[
               placedCount > 0
-                ? `${placedCount} shown above`
+                ? `${placedCount} in the analysis above`
                 : collecting
                   ? `${capturedTotal} collected so far`
                   : "Recorded during this investigation",

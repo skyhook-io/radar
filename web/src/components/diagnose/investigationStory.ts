@@ -152,9 +152,9 @@ export function splitStory(
       continue;
     }
     // A blank line outside a fence ends a paragraph. Prose is segmented per
-    // paragraph so the collapsed preview can show exactly the paragraph
-    // before the first placed card, and a line clamp applies to one
-    // paragraph rather than to everything before the card.
+    // paragraph so the collapsed preview can stop after a whole paragraph,
+    // and a line clamp applies to one paragraph rather than to everything
+    // before the card.
     if (line.trim() === "") {
       flush();
       continue;

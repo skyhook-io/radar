@@ -283,20 +283,41 @@ describe("AnalysisStory", () => {
       />,
     );
 
-  it("previews the paragraph before the first placed card plus that card, compact, and nothing after", () => {
+  it("previews from the first paragraph through an early card, compact, and nothing after", () => {
     const html = render(
       "Intro paragraph.\n\nThe container dies on start.\n\n[[radar:evidence=0]]\n\nThen a second thought.\n\n[[radar:evidence=1]]",
     );
     expect(html).toContain("The container dies on start.");
     expect(html).toContain('data-placed="story-group-crash"');
     expect(html).toContain('data-compact="1"');
-    expect(html).not.toContain("Intro paragraph.");
+    expect(html).toContain("Intro paragraph.");
     // The paragraph behind the fold shows only as the faded, aria-hidden teaser.
     expect(html).toContain("data-story-teaser");
     expect(html.split("Then a second thought.").length).toBe(2);
     expect(html).not.toContain("story-group-chart");
     expect(html).toContain("Expand");
     expect(html).toContain('data-story-open="false"');
+  });
+
+  it("previews only the opening paragraph when the first card comes late", () => {
+    const html = render(
+      "## What happened\n\nOpening.\n\nSecond.\n\nThird.\n\n[[radar:evidence=0]]\n\nLast.",
+    );
+    expect(html).toContain("What happened");
+    expect(html).toContain("Opening.");
+    expect(html).toContain("Second.");
+    expect(html).toContain("data-story-teaser");
+    expect(html).not.toContain("Third.");
+    expect(html).not.toContain("story-group-crash");
+    expect(html).toContain("Expand");
+  });
+
+  it("does not count headings toward an early card", () => {
+    const html = render(
+      "## What happened\n\nOpening.\n\n## Why\n\nSecond.\n\n[[radar:evidence=0]]\n\nLast.",
+    );
+    expect(html).toContain("Second.");
+    expect(html).toContain("story-group-crash");
   });
 
   it("opens to the whole story with full cards, reference chips and visible lost support", () => {

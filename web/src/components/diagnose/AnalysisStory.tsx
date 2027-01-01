@@ -309,6 +309,10 @@ function ReferenceChip({
   );
 }
 
+// A card further down than this would push the next steps off the screen.
+const MAX_PREVIEW_PARAGRAPHS = 2;
+const HEADING_ONLY_RE = /^ {0,3}#{1,6}[ \t][^\n]*$/;
+
 const STORY_PROSE_CLASS =
   "text-sm leading-relaxed text-theme-text-primary [overflow-wrap:anywhere] [&_code]:font-normal [&_h2]:mb-1 [&_h2]:mt-3 [&_h2]:text-xs [&_h2]:font-semibold [&_h2]:uppercase [&_h2]:tracking-wide [&_h2]:text-theme-text-tertiary [&_h3]:text-sm [&_li]:text-theme-text-primary [&_p]:my-1.5 [&_p]:text-theme-text-primary [&_p:first-child]:mt-0 [&_p:last-child]:mb-0";
 
@@ -317,11 +321,12 @@ const STORY_PROSE_CLASS =
  * prose is the agent's; every placed card is rendered by the host from Radar's
  * record, so a reader checks each sentence against the fact beneath it.
  *
- * Collapsed by default to a bounded preview: the paragraph before the first
- * placed card, line-clamped, plus that card in compact form — never a sliced
- * card, and never more than the agent's prose decides. The fold bounds the
- * scroll to the next steps below it; it does not decide what matters, which is
- * why the summary and the unresolved list live above it.
+ * Collapsed by default to a bounded preview that starts where the story
+ * starts: the paragraphs up to the first placed card, line-clamped, plus that
+ * card in compact form when it comes early, otherwise the opening paragraph
+ * alone. The fold bounds the scroll to the next steps below it; it does not
+ * decide what matters, which is why the summary and the unresolved list live
+ * above it.
  */
 export function AnalysisStory({
   placements: story,
@@ -364,31 +369,21 @@ export function AnalysisStory({
       segment.kind === "placement" &&
       story.byIndex.get(segment.index)?.kind === "placed",
   );
-  // The preview is the prose immediately before the first placed card plus
-  // that card; with nothing placed, the first prose block. Everything else
-  // is what "Expand" reveals.
-  const firstProseAt = story.segments.findIndex(
-    (segment) => segment.kind === "prose",
-  );
-  // With nothing placed, the preview is the first paragraph — and the
+  const isParagraph = (segment: StorySegment) =>
+    segment.kind === "prose" && !HEADING_ONLY_RE.test(segment.markdown);
+  const openingAt = Math.max(story.segments.findIndex(isParagraph), 0);
+  // Without an early card, the preview is the opening paragraph — and the
   // placement right after it when there is one, so a citation Radar could
   // not render is visible as such rather than hidden behind the fold.
   const previewEnd =
-    firstPlacedAt >= 0
+    firstPlacedAt >= 0 &&
+    story.segments.slice(0, firstPlacedAt).filter(isParagraph).length <=
+      MAX_PREVIEW_PARAGRAPHS
       ? firstPlacedAt
-      : firstProseAt >= 0 &&
-          story.segments[firstProseAt + 1]?.kind === "placement"
-        ? firstProseAt + 1
-        : firstProseAt;
-  const previewStart =
-    firstPlacedAt > 0 && story.segments[firstPlacedAt - 1]?.kind === "prose"
-      ? firstPlacedAt - 1
-      : firstPlacedAt >= 0
-        ? firstPlacedAt
-        : Math.max(firstProseAt, 0);
-  const hiddenSegments =
-    story.segments.length - (previewEnd - previewStart + 1);
-  const foldable = hiddenSegments > 0 || previewStart > 0 || !!trailing;
+      : story.segments[openingAt + 1]?.kind === "placement"
+        ? openingAt + 1
+        : openingAt;
+  const foldable = story.segments.length > previewEnd + 1 || !!trailing;
   const linkRendererAt = (position: number) => (href: string | undefined) => {
     const index = storyReferenceIndex(href);
     if (index === undefined) return null;
@@ -460,18 +455,13 @@ export function AnalysisStory({
       </div>
     );
   };
-  // The preview stays mounted in both states; what the fold hides sits in
-  // animated collapses on either side of it, mounted on first open so the
-  // collapsed page carries no hidden prose.
-  const before = story.segments
-    .slice(0, previewStart)
-    .map((segment, position) => renderSegment(segment, position, false));
+  // The preview stays mounted in both states; what the fold hides sits in an
+  // animated collapse below it, mounted on first open so the collapsed page
+  // carries no hidden prose.
   const folded = foldable && !open;
   const preview = story.segments
-    .slice(previewStart, previewEnd + 1)
-    .map((segment, offset) =>
-      renderSegment(segment, previewStart + offset, folded),
-    );
+    .slice(0, previewEnd + 1)
+    .map((segment, position) => renderSegment(segment, position, folded));
   // The hint that more follows: the first two lines of the hidden paragraph
   // after the preview, faded out. It points at what the fold hides instead of
   // greying text the reader can already see.
@@ -492,11 +482,6 @@ export function AnalysisStory({
       className={clsx("space-y-2", className)}
     >
       <div id={regionId}>
-        {before.length > 0 ? (
-          <Collapse open={open} mountLazily>
-            <div className="space-y-2 pb-2">{before}</div>
-          </Collapse>
-        ) : null}
         <div className="space-y-2">{preview}</div>
         {teaser && teaser.kind === "prose" ? (
           // The inert inner block keeps the teaser out of the tab order and
