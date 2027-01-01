@@ -42,7 +42,7 @@ func recordFailedDeletions(cfg *action.Configuration) {
 	}
 }
 
-// failedDeletions returns what the operation that ran on cfg couldn't delete.
+// failedDeletions returns what the operation that ran on cfg didn't delete.
 // It is meaningful only when that operation succeeded: after a failed upgrade,
 // the next one tries the deletions again.
 func failedDeletions(cfg *action.Configuration) []FailedDeletion {
@@ -69,15 +69,15 @@ func (c *deletionChecker) Update(original, target kube.ResourceList, force bool)
 	return result, nil
 }
 
-// whyNotDeleted returns nil for a resource that is gone or that Helm keeps on
-// purpose. Helm doesn't return the error it got, so a dry run asks again.
+// whyNotDeleted returns nil for a resource that is gone, going, or kept by Helm
+// on purpose. Helm doesn't return the error it got, so a dry run asks again.
 func whyNotDeleted(info *resource.Info) error {
 	if err := info.Get(); apierrors.IsNotFound(err) {
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("couldn't check whether it was removed or kept on purpose: %w", err)
 	}
-	if annotations, err := meta.NewAccessor().Annotations(info.Object); err == nil && annotations[kube.ResourcePolicyAnno] == kube.KeepPolicy {
+	if live, err := meta.Accessor(info.Object); err == nil && (live.GetDeletionTimestamp() != nil || live.GetAnnotations()[kube.ResourcePolicyAnno] == kube.KeepPolicy) {
 		return nil
 	}
 	policy := metav1.DeletePropagationBackground
@@ -98,7 +98,7 @@ func whyNotDeleted(info *resource.Info) error {
 func operationDone(key, value, message string, failed []FailedDeletion) map[string]any {
 	done := map[string]any{key: value, "message": message}
 	if len(failed) > 0 {
-		done["message"] = fmt.Sprintf("%s, but Helm couldn't delete %d of the resources it dropped", message, len(failed))
+		done["message"] = fmt.Sprintf("%s, but Helm didn't delete %d of the resources it dropped", message, len(failed))
 		done["failedDeletions"] = failed
 	}
 	return done

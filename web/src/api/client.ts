@@ -7848,7 +7848,7 @@ interface HelmFailedDeletion {
 function showFailedDeletions(release: string, failed: HelmFailedDeletion[]) {
   const one = failed.length === 1;
   showApiNotice(
-    `Helm couldn't delete ${one ? "1 resource" : `${failed.length} resources`}`,
+    `Helm didn't delete ${one ? "1 resource" : `${failed.length} resources`}`,
     [
       `${release} is updated and no longer includes:`,
       "",
