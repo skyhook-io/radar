@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +68,11 @@ func TestManageHelmTellsNothingAboutAnUnreadableRelease(t *testing.T) {
 	api := helmtest.New(t, helmtest.ConfigMap("private-settings")+helmtest.Route("private-web"))
 	api.DenySecrets = true
 	api.Deny["httproutes"] = true
+	api.OnRequest = func(r *http.Request) {
+		if got := r.Header.Get("Impersonate-User"); got != helmtest.User {
+			t.Errorf("%s %s as %q, want the caller", r.Method, r.URL.Path, got)
+		}
+	}
 	helm.Initialize(nil)
 	t.Cleanup(helm.ResetTestClient)
 	ctx := auth.ContextWithUser(t.Context(), &auth.User{Username: helmtest.User})

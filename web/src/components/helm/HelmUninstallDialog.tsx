@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
-import { useHelmUninstall } from '../../api/client'
+import { UninstallUnconfirmedError, useHelmUninstall } from '../../api/client'
 import type { SelectedHelmRelease } from '../../types'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 
@@ -41,7 +41,14 @@ export function HelmUninstallDialog({ release, storageNamespace, open, onClose, 
       className="flex max-h-[85vh] max-w-md flex-col"
     >
       {error && (
-        <AlertBanner className="mb-0" variant="error" title="Uninstall failed" message={<span className="whitespace-pre-line [overflow-wrap:anywhere]">{error.message}</span>} />
+        <div role="alert">
+          <AlertBanner
+            className="mb-0"
+            variant="error"
+            title={error instanceof UninstallUnconfirmedError ? 'Uninstall not confirmed' : 'Uninstall failed'}
+            message={<span className="whitespace-pre-line [overflow-wrap:anywhere]">{error.message}</span>}
+          />
+        </div>
       )}
     </ConfirmDialog>
   )

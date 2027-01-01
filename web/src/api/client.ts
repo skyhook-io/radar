@@ -7798,6 +7798,13 @@ export function useHelmRollback() {
   });
 }
 
+// Radar's answer to an uninstall was lost, so it may still be running.
+export class UninstallUnconfirmedError extends Error {
+  constructor(reason: string) {
+    super(`Radar's answer didn't arrive (${reason}). The uninstall may still be running, so check the release before trying again.`);
+  }
+}
+
 // Uninstall a release
 export function useHelmUninstall() {
   const queryClient = useQueryClient();
@@ -7819,16 +7826,19 @@ export function useHelmUninstall() {
             method: "DELETE",
           },
         ).catch((error: Error) => {
-          throw new Error(
-            `Radar's answer didn't arrive (${error.message}). The uninstall may still be running, so check the release before trying again.`,
-            { cause: error },
-          );
+          throw new UninstallUnconfirmedError(error.message);
         });
         if (!response.ok) {
           const error = await readErrorBody(response);
+          // A gateway that gives up sends its own 502 or 504, without Radar's error_code.
+          if (response.status === 502 || response.status === 504) {
+            throw new UninstallUnconfirmedError(`HTTP ${response.status}`);
+          }
           throw new Error(error.error || `HTTP ${response.status}`);
         }
-        return await response.json();
+        return await response.json().catch((error: Error) => {
+          throw new UninstallUnconfirmedError(error.message);
+        });
       } catch (error) {
         const reason = error instanceof Error ? error : new Error(String(error));
         // The toast can appear over another release.

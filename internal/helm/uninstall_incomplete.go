@@ -48,6 +48,9 @@ func (e *UninstallIncompleteError) headline() string {
 	if !e.Refused() {
 		verb = "confirm deleting"
 	}
+	if e.Requested == 1 {
+		return fmt.Sprintf("Helm couldn't %s the only resource it tried", verb)
+	}
 	return fmt.Sprintf("Helm couldn't %s %d of the %d resources it tried", verb, len(e.Failures), e.Requested)
 }
 
@@ -101,17 +104,17 @@ func (e *UninstallIncompleteError) browserMessage() string {
 	reasons := redaction.RedactKnownSecrets(e.reasons("\n"))
 	if e.Requested == 0 {
 		return "Helm stopped before deleting any of the release's resources, though its pre-delete hooks may have run. Helm still has the release and its history.\n\n" +
-			"Reason:\n" + reasons + "\n\nFix this, then uninstall again."
+			"Reason:\n" + reasons + "\n\nFix this, then uninstall again. Pre-delete hooks will run again."
 	}
 	state := "Helm still has the release and its history."
 	if others := e.Others(); others != "" {
 		state = others + ", and " + state
 	}
-	next := "Fix this, then uninstall again. If permission is missing, the uninstall needs an account that has it."
+	next := "Fix this, then uninstall again. If permission is missing, use an account that has it."
 	if !e.Refused() {
 		next = "Fix this and check what's left, then uninstall again."
 	}
-	next += " That also deletes anything recreated since under the same names."
+	next += " Uninstalling again reruns pre-delete hooks and deletes anything recreated under the same names."
 	return fmt.Sprintf("%s. %s\n\nReason:\n%s\n\n%s", e.headline(), state, reasons, next)
 }
 
@@ -195,7 +198,7 @@ func writeUninstallError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &incomplete):
 		writeErrorCode(w, incomplete.status(), UninstallIncompleteCode, incomplete.browserMessage())
-	case IsForbiddenError(err):
+	case IsForbiddenError(err), apierrors.IsForbidden(err):
 		writeHelmForbidden(w, "uninstall Helm release", err)
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())

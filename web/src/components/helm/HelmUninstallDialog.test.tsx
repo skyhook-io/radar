@@ -88,12 +88,14 @@ afterEach(() => {
 
 it.each([
   ['a refusal', refusal, REASON],
-  ['a lost connection', () => new TypeError('Failed to fetch'), 'The uninstall may still be running'],
+  ['a lost connection', () => new TypeError('Failed to fetch'), 'Uninstall not confirmed'],
+  ["a gateway's timeout", () => new Response('<html>Gateway Timeout</html>', { status: 504 }), 'Uninstall not confirmed'],
+  ['an answer cut short', () => new Response('{"sta', { status: 200 }), 'Uninstall not confirmed'],
 ])('keeps %s in the open dialog, with its warning and without a toast', async (_name, failure, shown) => {
   await startUninstall()
   const before = detailReads
   await fail(failure())
-  expect(dialog()?.textContent).toContain(shown)
+  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain(shown)
   expect(dialog()?.textContent).toContain('cannot be undone')
   expect(toasts.errors).toEqual([])
   expect(detailReads).toBeGreaterThan(before)

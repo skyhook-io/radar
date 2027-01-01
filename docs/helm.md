@@ -273,7 +273,7 @@ it stops before it deletes any of the release's resources, though pre-delete hoo
 already have run.
 
 Over REST and MCP, both cases carry `error_code: uninstall_incomplete`. The REST status is 403
-when every failure was a refusal and a 5xx otherwise. A 403 without that code means
+when Kubernetes answered every failed delete with Forbidden and a 5xx otherwise. A 403 without that code means
 the uninstall was refused before Helm deleted any of the release's resources, or
 that a later step such as a post-delete hook was refused; the message says which.
 
