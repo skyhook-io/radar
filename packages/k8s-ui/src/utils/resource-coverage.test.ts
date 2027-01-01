@@ -139,6 +139,8 @@ describe("Secrets in Radar's own namespace", () => {
     const both: ResourceReadCoverage = { ...collected, status: 'partial', gaps: [own] }
     expect(resourceCoverageNotice(both, 'Secrets')).toBeUndefined()
     expect(resourceNarrowedNotice(both)).toBe(`Radar collects this kind only in 12 namespaces: alpha, beta, gamma and 9 more. ${line}`)
+    const limited: ResourceReadCoverage = { ...both, narrowedBy: ['user_access', 'namespace_collection'], scope: { type: 'namespaces', namespaces: { count: 2, names: ['alpha', 'radar'] } }, read: { type: 'namespaces', namespaces: { count: 1, names: ['alpha'] } } }
+    expect(resourceNarrowedNotice(limited)).toBe(`Radar collects this kind only in 1 of your namespaces: alpha. ${line}`)
     const warned = { ...both, gaps: [own, { code: 'radar_forbidden' }] }
     expect(resourceCoverageNotice(warned, 'Secrets')).toContain('Radar read alpha, beta, gamma and 9 more;')
     expect(resourceNarrowedNotice(warned)).toBe(line)

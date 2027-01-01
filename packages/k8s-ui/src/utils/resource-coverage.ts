@@ -83,18 +83,19 @@ export function resourceNarrowedNotice(coverage: ResourceCoverage | undefined): 
   const own = coverage.gaps.find(isProtectedGap)
   const ownNotice = own && `Secrets in ${own.namespaces?.names?.join(', ') || "Radar's namespace"} aren't listed: Radar protects its own namespace.`
   const onlyOwn = own && coverage.gaps.every(isProtectedGap)
-  const collection = coverage.status === 'complete' || onlyOwn ? collectionNotice(coverage) : undefined
+  // The scope of someone limited to some namespaces still names Radar's own.
+  const collected = onlyOwn ? coverage.read : coverage.scope
+  const collection = coverage.status === 'complete' || onlyOwn ? collectionNotice(coverage.narrowedBy, collected?.namespaces) : undefined
   return [collection, ownNotice].filter(Boolean).join(' ') || undefined
 }
 
-function collectionNotice(coverage: ResourceReadCoverage): string | undefined {
-  if (!coverage.narrowedBy?.includes('namespace_collection')) return undefined
-  const namespaces = coverage.scope.namespaces
+function collectionNotice(narrowedBy: ResourceReadCoverage['narrowedBy'], namespaces: ReadNameSet | undefined): string | undefined {
+  if (!narrowedBy?.includes('namespace_collection')) return undefined
   if (!namespaces) return 'Radar collects this kind only in some namespaces.'
   const preview = namespacePreview(namespaces)
   // With the caller's access also narrowing it, the scope is the part of their
   // namespaces Radar collects, not everything Radar collects.
-  const where = coverage.narrowedBy.includes('user_access')
+  const where = narrowedBy.includes('user_access')
     ? `${namespaces.count.toLocaleString()} of your namespaces`
     : pluralize(namespaces.count, 'namespace')
   return `Radar collects this kind only in ${where}${preview ? `: ${preview}` : ''}.`
