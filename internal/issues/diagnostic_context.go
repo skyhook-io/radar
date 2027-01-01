@@ -493,7 +493,7 @@ func rewriteSealedSecretProducerActions(out []Issue) {
 		parent := byID[p.ID]
 		decrypt := parent != nil && strings.Contains(strings.ToLower(cmp.Or(parent.RawMessage, parent.Message)), "no key could decrypt")
 		if decrypt {
-			sym.Action = fmt.Sprintf("SealedSecret %q can't be decrypted, so this Secret isn't created. See its issue for details; the usual fix is to re-seal it from plaintext with its intended scope and the controller's current certificate. Temporary workaround: restore Secret %q manually. It won't fix reconciliation, and the controller may not adopt an unowned Secret later.", name, name)
+			sym.Action = fmt.Sprintf("SealedSecret %q couldn't be decrypted, so this Secret isn't created. See its issue for details; the usual fix is to re-seal it from plaintext with its intended scope and the controller's current certificate. Temporary workaround: restore Secret %q manually. It won't fix reconciliation, and the controller may not adopt an unowned Secret later.", name, name)
 		} else {
 			sym.Action = fmt.Sprintf("SealedSecret %q produces this Secret and is failing to reconcile (Synced=False) — inspect its issue. As a temporary workaround, restore Secret %q manually to unblock the workload (it may need cleanup once reconciliation recovers).", name, name)
 		}

@@ -179,7 +179,7 @@ func TestSealedSecretMissingSecretAfterRewrite(t *testing.T) {
 	if byKind["SealedSecret"].RawMessage == "" {
 		t.Fatalf("the SealedSecret's message was not rewritten: %+v", byKind["SealedSecret"])
 	}
-	if action := byKind["Deployment"].Action; !strings.Contains(action, `SealedSecret "web-env" can't be decrypted`) {
+	if action := byKind["Deployment"].Action; !strings.Contains(action, `SealedSecret "web-env" couldn't be decrypted`) {
 		t.Fatalf("workload action %q", action)
 	}
 }
