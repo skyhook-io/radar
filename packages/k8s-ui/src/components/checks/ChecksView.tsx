@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, AlertOctagon, AlertTriangle, ChevronDown, ExternalLink, EyeOff, Info, Layers, MoreHorizontal, Search, ShieldCheck, Wrench, X } from 'lucide-react'
+import { AlertCircle, AlertOctagon, AlertTriangle, ChevronDown, ExternalLink, EyeOff, Info, Layers, Search, ShieldCheck, Wrench, X } from 'lucide-react'
 import { AlertBanner, Disclosure, CardBody, CardSection, ClusterName, EmptyState, FilterPill, DistributionBar, DistributionLegendChip, Input, NEUTRAL_CHIP_CLASS, renderProse } from '../ui'
 import { Collapse, CollapseChevron, useDisclosure, disclosurePanelId } from '../ui/Collapse'
 import { useFilterState, defineFilterSchema } from '../../filter-state'
@@ -16,6 +16,7 @@ import {
   SEVERITY_SOLID_CLASS,
   SEVERITY_TEXT_CLASS,
 } from './severity'
+import { RowActionMenu } from '../ui/RowActionMenu'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { CopyableCommand } from '../trace/TracePanel'
 import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
@@ -960,18 +961,19 @@ function ClusterFilter({
   useEffect(() => {
     if (!menu) return
     const close = () => setMenu(null)
+    const inMenu = (target: EventTarget | null) => target instanceof Element && !!target.closest('[data-cluster-menu]')
     const onDown = (e: MouseEvent) => {
-      if (btnRef.current?.contains(e.target as Node)) return
-      // keep open when clicking inside the menu
-      if ((e.target as HTMLElement)?.closest?.('[data-cluster-menu]')) return
+      if (btnRef.current?.contains(e.target as Node) || inMenu(e.target)) return
       close()
     }
+    // The page scrolling moves the button away; the list scrolling doesn't.
+    const onScroll = (e: Event) => { if (!inMenu(e.target)) close() }
     document.addEventListener('mousedown', onDown)
-    window.addEventListener('scroll', close, true)
+    window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', close)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', close)
     }
   }, [menu])
@@ -1015,7 +1017,7 @@ function ClusterFilter({
             aria-multiselectable
             inert={!menu}
             className={[
-              'fixed z-[60] max-h-80 w-64 origin-top-left overflow-auto rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
+              'fixed z-[60] max-h-80 w-64 origin-top-left overflow-auto overscroll-contain rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
               TRANSITION_MENU,
               isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
               !menu && 'pointer-events-none',
@@ -1058,94 +1060,13 @@ function ClusterFilter({
   )
 }
 
-// Quiet per-row overflow menu for the OSS local-tuning actions (hide check /
-// category). Portaled to document.body so the row's overflow-hidden can't clip
-// it; position captured at open time, any scroll/resize closes it.
+// The OSS local-tuning actions (hide check / category), quiet until the row is
+// hovered, its button is focused, or its menu is open; always shown on touch.
+// The menu is portaled: the row clips its overflow.
 function RowMenu({ items }: { items: { label: string; onClick: () => void }[] }) {
-  const [menu, setMenu] = useState<{ top: number; right: number } | null>(null)
-  // See ClusterFilter: placement outlives the logical open state for the exit.
-  const placementRef = useRef<{ top: number; right: number } | null>(null)
-  const { shouldRender, isOpen } = useAnimatedUnmount(menu != null, overlayExitMs('menu'))
-  const btnRef = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    if (!menu) return
-    const close = () => setMenu(null)
-    const onDown = (e: MouseEvent) => {
-      if (btnRef.current?.contains(e.target as Node)) return
-      close()
-    }
-    document.addEventListener('mousedown', onDown)
-    window.addEventListener('scroll', close, true)
-    window.addEventListener('resize', close)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      window.removeEventListener('scroll', close, true)
-      window.removeEventListener('resize', close)
-    }
-  }, [menu])
-
-  const toggle = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    if (menu) {
-      setMenu(null)
-      return
-    }
-    const r = btnRef.current?.getBoundingClientRect()
-    if (r) {
-      placementRef.current = { top: r.bottom + 4, right: window.innerWidth - r.right }
-      setMenu(placementRef.current)
-    }
-  }
-  const placement = menu ?? placementRef.current
-
   return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        aria-label="More actions"
-        aria-haspopup="menu"
-        aria-expanded={menu != null}
-        onClick={toggle}
-        onKeyDown={(e) => e.stopPropagation()}
-        className="shrink-0 rounded p-1 text-theme-text-tertiary opacity-0 transition-opacity hover:bg-theme-hover hover:text-theme-text-secondary group-hover:opacity-100"
-      >
-        <MoreHorizontal className="h-4 w-4" />
-      </button>
-      {shouldRender && placement &&
-        createPortal(
-          <div
-            role="menu"
-            inert={!menu}
-            className={[
-              'fixed z-[60] min-w-48 origin-top-right rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl',
-              TRANSITION_MENU,
-              isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
-              !menu && 'pointer-events-none',
-            ].filter(Boolean).join(' ')}
-            style={{ top: placement.top, right: placement.right, ...overlayTransitionStyle(isOpen, 'menu') }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {items.map((it, i) => (
-              <button
-                key={i}
-                type="button"
-                role="menuitem"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  it.onClick()
-                  setMenu(null)
-                }}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary"
-              >
-                <EyeOff className="h-3.5 w-3.5 shrink-0" />
-                {it.label}
-              </button>
-            ))}
-          </div>,
-          document.body,
-        )}
-    </>
+    <div className="inline-flex shrink-0 opacity-0 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100 any-pointer-coarse:opacity-100">
+      <RowActionMenu portal ariaLabel="More actions" items={items.map(it => ({ key: it.label, icon: EyeOff, ...it }))} />
+    </div>
   )
 }

@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useId } from 'react'
 import { Virtuoso } from 'react-virtuoso'
 import type { TrafficFlow, TrafficEndpoint, TrafficPolicyRef } from '../../types'
 import { clsx } from 'clsx'
@@ -12,6 +12,7 @@ import { isPolicyDropReason, portLabel, protocolLabel } from './trafficFilters'
 import { useQuery } from '@tanstack/react-query'
 import { fetchJSON } from '../../api/client'
 import { Tooltip } from '../ui/Tooltip'
+import { Collapse, disclosurePanelId } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 
 // DNS response code names
 const DNS_RCODES: Record<number, string> = {
@@ -67,6 +68,7 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
   const [sortField, setSortField] = useState<SortField>('time')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
   const [expandedIdx, setExpandedIdx] = useState<number | null>(null)
+  const panelIds = useId()
 
   const toggleSort = (field: SortField) => {
     if (sortField === field) {
@@ -157,6 +159,8 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
             return (
               <div key={i}>
                 <button
+                  aria-expanded={isExpanded}
+                  aria-controls={disclosurePanelId(panelIds, i)}
                   onClick={() => setExpandedIdx(isExpanded ? null : i)}
                   className={clsx(
                     'w-full grid items-center gap-x-3 px-3 py-1.5 text-xs text-left hover:bg-theme-hover transition-colors border-b border-theme-border/50',
@@ -244,7 +248,7 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
                 </button>
 
                 {/* Expanded detail */}
-                {isExpanded && (
+                <Collapse open={isExpanded} id={disclosurePanelId(panelIds, i)} unmountOnExit>
                   <div className="px-3 py-2 bg-theme-elevated border-b border-theme-border space-y-2 text-xs">
                     <div className="grid grid-cols-2 gap-x-6 gap-y-1">
                       <div>
@@ -343,7 +347,7 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
                       <PolicyCorrelation flow={flow} />
                     )}
                   </div>
-                )}
+                </Collapse>
               </div>
             )
           }}

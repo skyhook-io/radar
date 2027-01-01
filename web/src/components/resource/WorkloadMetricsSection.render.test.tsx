@@ -75,7 +75,7 @@ describe('Workload metrics interpretation', () => {
     result.data!.panels.memory = panel(100, 'bytes')
     const html = renderToString(<MemoryRouter><WorkloadMetricsSection kind="Deployment" namespace="shop" name="checkout" range="1h" nameMatchedCharts={{ cpu: <span>Existing CPU chart</span>, memory: <span>Existing memory chart</span> }} /></MemoryRouter>)
     expect(html.replaceAll('<!-- -->', '')).toContain('Basic CPU · identity unverified')
-    expect(html).toContain('<details aria-label="Name-matched resource metrics">')
+    expect(html).toContain('aria-label="Name-matched resource metrics"')
     expect(html).toContain('matching names in a shared backend may include another cluster')
     expect(html).toContain('Existing CPU chart')
     expect(html).toContain('History lookup failed')
@@ -286,7 +286,7 @@ describe('Workload metrics interpretation', () => {
     expect(html).toContain('About these metrics')
     expect(html).not.toContain('Matched CPU identity')
     expect(html).toContain('Resource totals include reporting containers and sidecars.')
-    expect(html).not.toMatch(/<details[^>]*\bopen[=> ]/)
+    expect(html).not.toContain('aria-expanded="true"')
   })
   it('deduplicates stale RED notices without losing individual reasons', () => {
     for (const key of ['requests', 'errors', 'p50', 'p95'] as const) {

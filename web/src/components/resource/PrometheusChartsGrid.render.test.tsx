@@ -159,7 +159,7 @@ describe('Expanded metrics recovery and scope', () => {
   it('leaves unverified charts accessible without template overlays or saturation', () => {
     connected = true
     const html = render()
-    expect(html).toContain('<details aria-label="Name-matched resource metrics">')
+    expect(html).toContain('aria-label="Name-matched resource metrics"')
     expect(html).toContain('Network and storage')
     expect(html).not.toContain('% of limit')
     expect(charts.length).toBeGreaterThan(0)

@@ -1,12 +1,15 @@
 import { createContext, useContext, useState, type ComponentType, type ReactNode } from "react";
 import { commitURLForRepo, compareSyncURL, gitTreeURL, shortRevisionForCommit } from "../gitops/git-source-links";
-import { ChevronRight, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { type AppHistoryAnchor, type AppSourceRef, CHIP, CHIP_TONE } from "../../utils/applications";
 import { AlertBanner } from "../ui/drawer-components";
 import { isAmbiguousGitOpsSetter, normalizeGitOpsManager, type AppCodeChange, type GitOpsManager } from "../../utils/app-code";
 import { formatRepoDisplayName } from "../../utils/git-provider-urls";
 import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
+import { Disclosure } from "../ui/Disclosure";
 import { Tooltip } from "../ui/Tooltip";
+import { useAnimatedUnmount } from "../../hooks/useAnimatedUnmount";
+import { DURATION_DISCLOSURE } from "../../utils/animation";
 
 // Tooltip's wrapper is inline-flex; a full-width row needs its display overridden inline.
 const FULL_WIDTH = { display: "flex", width: "100%" } as const;
@@ -79,6 +82,8 @@ export function DeliveryRecord({ record, source, onOpenSource, codeNote }: {
 }) {
   const [open, setOpen] = useState(false);
   const SyncDetails = useContext(ArgoSyncDetailsContext);
+  // It queries Argo CD, so it is mounted only while the row is open or closing.
+  const syncDetails = useAnimatedUnmount(open, DURATION_DISCLOSURE);
   const git = record.git;
   const revision = record.revision ?? "";
   const commit = git && commitURLForRepo(git.repoURL, revision);
@@ -86,19 +91,27 @@ export function DeliveryRecord({ record, source, onOpenSource, codeNote }: {
   const tree = git && git.path && /^[0-9a-f]{40}$/i.test(revision) && gitTreeURL(`${git.repoURL} · ${git.path}`, revision);
   const revisionInTitle = record.type === "helm" && record.title === `Helm revision ${record.revision}`;
   return (
-    <details onToggle={event => setOpen(event.currentTarget.open)} className="group border-b border-theme-border last:border-0">
-      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm hover:bg-theme-hover">
-        <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-theme-text-tertiary group-open:rotate-90" />
-        <span className="font-medium text-theme-text-primary">{record.title}</span>
-        {!revisionInTitle && <span className="min-w-0 truncate font-mono text-xs text-theme-text-secondary" title={revision}>{git ? shortRevisionForCommit(revision) : revision}</span>}
-        {record.status && <span className={`${CHIP} ${historyStatusTone(record.status)}`}>{record.status}</span>}
-        {codeNote && <CodeNote note={codeNote} />}
-        {record.timestamp && <time dateTime={record.timestamp} className="ml-auto text-xs text-theme-text-tertiary">{new Date(record.timestamp).toLocaleString()}</time>}
-      </summary>
+    <Disclosure
+      open={open}
+      onOpenChange={setOpen}
+      className="border-b border-theme-border last:border-0"
+      summaryClassName="flex-wrap gap-x-3 gap-y-1 px-4 py-3 text-sm hover:bg-theme-hover"
+      chevronClassName="h-4 w-4"
+      inheritColor={false}
+      summary={
+        <>
+          <span className="font-medium text-theme-text-primary">{record.title}</span>
+          {!revisionInTitle && <span className="min-w-0 truncate font-mono text-xs text-theme-text-secondary" title={revision}>{git ? shortRevisionForCommit(revision) : revision}</span>}
+          {record.status && <span className={`${CHIP} ${historyStatusTone(record.status)}`}>{record.status}</span>}
+          {codeNote && <CodeNote note={codeNote} />}
+          {record.timestamp && <time dateTime={record.timestamp} className="ml-auto text-xs text-theme-text-tertiary">{new Date(record.timestamp).toLocaleString()}</time>}
+        </>
+      }
+    >
       <div className="space-y-2 bg-theme-elevated px-5 py-3 text-sm text-theme-text-secondary">
         {git ? (
           <>
-            {open && SyncDetails && <SyncDetails source={source} revision={revision} git={git} />}
+            {(open || syncDetails.shouldRender) && SyncDetails && <SyncDetails source={source} revision={revision} git={git} />}
             {git.previousRevision && git.previousRevision !== revision && <p>
               Previous sync <code title={git.previousRevision}>{shortRevisionForCommit(git.previousRevision)}</code>
               {" → "}<code title={revision}>{shortRevisionForCommit(revision)}</code>
@@ -122,7 +135,7 @@ export function DeliveryRecord({ record, source, onOpenSource, codeNote }: {
           {onOpenSource && <button type="button" className="font-medium text-accent-text hover:underline" onClick={() => onOpenSource(source)}>View {sourceObjectLabel(source)}</button>}
         </div>
       </div>
-    </details>
+    </Disclosure>
   );
 }
 
@@ -348,27 +361,34 @@ function DeliveryRun({ groups, note, source, onOpenSource }: { groups: RecordGro
   const oldest = groups[groups.length - 1].record.record.timestamp!;
   const revision = first.revision ?? "";
   return (
-    <details data-delivery-run={groups.length} className="group/run border-b border-theme-border last:border-0">
-      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm hover:bg-theme-hover">
-        <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-theme-text-tertiary group-open/run:rotate-90" />
-        <span className="font-medium text-theme-text-primary">{first.title}</span>
-        <span className="font-mono text-xs text-theme-text-secondary" title={revision}>
-          {first.git ? shortRevisionForCommit(revision) : revision} ×{groups.length}
-        </span>
-        {first.status && <span className={`${CHIP} ${historyStatusTone(first.status)}`}>{first.status}</span>}
-        {note && <CodeNote note={note} />}
-        <span className="ml-auto text-xs text-theme-text-tertiary">
-          <time dateTime={oldest}>{new Date(oldest).toLocaleString()}</time>
-          {" – "}
-          <time dateTime={newest}>{new Date(newest).toLocaleString()}</time>
-        </span>
-      </summary>
-      <div className="border-t border-theme-border pl-6">
-        {groups.map((g) => (
-          <DeliveryRecord key={g.record.key} record={g.record.record} source={source} onOpenSource={onOpenSource} codeNote={note} />
-        ))}
-      </div>
-    </details>
+    <div data-delivery-run={groups.length} className="border-b border-theme-border last:border-0">
+      <Disclosure
+        summaryClassName="flex-wrap gap-x-3 gap-y-1 px-4 py-3 text-sm hover:bg-theme-hover"
+        chevronClassName="h-4 w-4"
+        inheritColor={false}
+        summary={
+          <>
+            <span className="font-medium text-theme-text-primary">{first.title}</span>
+            <span className="font-mono text-xs text-theme-text-secondary" title={revision}>
+              {first.git ? shortRevisionForCommit(revision) : revision} ×{groups.length}
+            </span>
+            {first.status && <span className={`${CHIP} ${historyStatusTone(first.status)}`}>{first.status}</span>}
+            {note && <CodeNote note={note} />}
+            <span className="ml-auto text-xs text-theme-text-tertiary">
+              <time dateTime={oldest}>{new Date(oldest).toLocaleString()}</time>
+              {" – "}
+              <time dateTime={newest}>{new Date(newest).toLocaleString()}</time>
+            </span>
+          </>
+        }
+      >
+        <div className="border-t border-theme-border pl-6">
+          {groups.map((g) => (
+            <DeliveryRecord key={g.record.key} record={g.record.record} source={source} onOpenSource={onOpenSource} codeNote={note} />
+          ))}
+        </div>
+      </Disclosure>
+    </div>
   );
 }
 
