@@ -2017,8 +2017,6 @@ A VM that keeps failing to start alternates between "Starting" and "CrashLoopBac
 
 **Issues:** a red status is critical and an amber one is a warning, under "Controller reports a problem". A VM and its VMI share one Issue. When the launcher Pod can't be scheduled or can't pull its image, the Pod's Issue is shown on the VM instead of KubeVirt's copy, because it has the diagnosis. Stopping or pausing a VM raises nothing by itself. MCP list summaries carry the same status, reason and run strategy.
 
-**Cloud-init:** MCP and Radar's AI answers redact `userData`, `networkData` and their base64 forms. The YAML tab shows the object as it is.
-
 ### Supported Resources
 
 | Resource | API Group | Topology | Detail View | Issues |

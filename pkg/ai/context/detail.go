@@ -38,7 +38,6 @@ func minifyDetail(obj runtime.Object) (map[string]any, error) {
 
 	_, pod := obj.(*corev1.Pod)
 	pruneMapDetail(m, pod)
-	redaction.RedactCloudInit(m) // a ConfigMap can hold a VM manifest
 	return m, nil
 }
 
@@ -104,7 +103,6 @@ func minifySecretDetail(secret *corev1.Secret) map[string]any {
 			annotations[key] = value
 		}
 		omitLastApplied(annotations)
-		redaction.RedactCloudInit(annotations)
 		result["annotations"] = annotations
 	}
 

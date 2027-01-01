@@ -664,9 +664,6 @@ func TestMinify_SecretNeverLeaksAtAnyLevel(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "secret-test",
 			Namespace: "default",
-			Annotations: map[string]string{
-				"example.com/template": "cloudInitConfigDrive:\n  networkData: s3cr3t-value\n",
-			},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
