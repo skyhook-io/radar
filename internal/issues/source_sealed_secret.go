@@ -75,7 +75,7 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 	}
 
 	iss.RawMessage = message
-	iss.Message, iss.MessageSource = fmt.Sprintf("The controller can't %s Nothing in the Secret updates until this is fixed.", failing), issuesapi.MessageSourceRadar
+	iss.Message, iss.MessageSource = fmt.Sprintf("The controller can't %s Nothing in the Secret updates.", failing), issuesapi.MessageSourceRadar
 	iss.Cause = fmt.Sprintf("The controller can't %s Likely causes: sealed with a different %s; sealed for another cluster; or %s is gone from the controller. Nothing in the Secret updates until this is fixed; if the Secret already exists, it keeps its old values.", failing, mismatch, lostKey)
 	iss.Action = fmt.Sprintf("Re-seal %s with this SealedSecret's scope (%s)%s, using the controller's current certificate.%s Before merging, check the final manifest with kubeseal --validate against this controller.", target, scope, tiedTo, next)
 }

@@ -116,7 +116,7 @@ func TestSealedSecretDecryptGuidance(t *testing.T) {
 			}
 			// The one-line summary states the same failure as the cause.
 			failing, _, _ := strings.Cut(tc.cause, " Likely causes")
-			if want := failing + " Nothing in the Secret updates until this is fixed."; got.Message != want {
+			if want := failing + " Nothing in the Secret updates."; got.Message != want {
 				t.Errorf("message\n got %s\nwant %s", got.Message, want)
 			}
 		})
