@@ -6,6 +6,7 @@ import type { HelmReleaseController } from '@skyhook-io/k8s-ui'
 import { useRegisterShortcuts } from '../../hooks/useKeyboardShortcuts'
 import { GitBranch, Package, Search, ArrowUpCircle, LayoutGrid, List, Shield, ChevronRight, RotateCcw, Clock } from 'lucide-react'
 import { CertaintyGlyph, PaneLoader, PageHeader, SortableTh, FreshnessControl, type SortDir, Input, naturalSort, usePhoneLayout } from '@skyhook-io/k8s-ui'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 import { useConnection } from '../../context/ConnectionContext'
 import { clsx } from 'clsx'
 import { useHelmInventory, useHelmBatchUpgradeInfo, isForbiddenError } from '../../api/client'
@@ -389,16 +390,18 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
       </div>
 
       {/* Install wizard modal */}
-      {selectedChart && (
-        <InstallWizard
-          repo={selectedChart.repo}
-          chartName={selectedChart.chart}
-          version={selectedChart.version}
-          source={selectedChart.source}
-          onClose={() => setSelectedChart(null)}
-          onSuccess={handleInstallSuccess}
-        />
-      )}
+      <DialogPresence>
+        {selectedChart && (
+          <InstallWizard
+            repo={selectedChart.repo}
+            chartName={selectedChart.chart}
+            version={selectedChart.version}
+            source={selectedChart.source}
+            onClose={() => setSelectedChart(null)}
+            onSuccess={handleInstallSuccess}
+          />
+        )}
+      </DialogPresence>
     </div>
   )
 }

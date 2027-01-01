@@ -1,5 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef } from 'react'
-import { createPortal } from 'react-dom'
+import { useState, useEffect, useId, useLayoutEffect, useRef } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Activity, Loader2, X, Maximize2, Copy, Check } from 'lucide-react'
 import { clsx } from 'clsx'
@@ -8,6 +7,8 @@ import { apiUrl } from '../../api/config'
 import { readErrorBody } from '../../api/httpErrors'
 import { Tooltip } from '../ui/Tooltip'
 import { Input } from '@skyhook-io/k8s-ui'
+import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 
 // A port is "curl-able" only if it plausibly speaks HTTP — probing a raw TCP
@@ -193,63 +194,50 @@ function CurlResponseDialog({
 }) {
   const [showHeaders, setShowHeaders] = useState(false)
   const { text, label } = formatBody(result)
-  useEffect(() => {
-    // Capture + stopPropagation so Escape closes only this dialog, not the drawer
-    // behind it (its Escape shortcut listens in the bubble phase).
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }
-    document.addEventListener('keydown', onKey, true)
-    return () => document.removeEventListener('keydown', onKey, true)
-  }, [onClose])
-  // Portal to <body>: the drawer is a transformed ancestor, which would otherwise
-  // trap this position:fixed dialog inside the drawer instead of centering it on
-  // the viewport.
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center" onClick={(e) => e.stopPropagation()}>
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative dialog w-full max-w-4xl mx-4 max-h-[85vh] flex flex-col outline-none">
-        <div className="flex items-center justify-between gap-3 p-4 border-b border-theme-border">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <Activity className="w-4 h-4 text-blue-400 shrink-0" />
-              <h3 className="text-sm font-semibold text-theme-text-primary truncate">Response</h3>
-            </div>
-            <div className="text-xs text-theme-text-tertiary font-mono mt-0.5 truncate">
-              GET {scheme}://{serviceName}:{port}{path}
-            </div>
+  const titleId = useId()
+  return (
+    <DialogPortal open onClose={onClose} ariaLabelledBy={titleId} className="w-full max-w-4xl max-h-[85vh] flex flex-col">
+      <div className="flex items-center justify-between gap-3 p-4 border-b border-theme-border">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <Activity className="w-4 h-4 text-blue-400 shrink-0" />
+            <h3 id={titleId} className="text-sm font-semibold text-theme-text-primary truncate">Response</h3>
           </div>
-          <button onClick={onClose} aria-label="Close" className="p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded shrink-0">
-            <X className="w-5 h-5" />
-          </button>
+          <div className="text-xs text-theme-text-tertiary font-mono mt-0.5 truncate">
+            GET {scheme}://{serviceName}:{port}{path}
+          </div>
         </div>
-
-        <div className="px-4 py-2 border-b border-theme-border">
-          <VerdictLine result={result} showHeaders={showHeaders} onToggleHeaders={() => setShowHeaders((v) => !v)} />
-        </div>
-
-        <Collapse open={showHeaders} className="mx-4">
-          <pre className="text-xs bg-theme-well mt-4 rounded p-3 overflow-auto max-h-48 text-theme-text-secondary font-mono whitespace-pre">
-            {Object.entries(result.headers).map(([k, v]) => `${k}: ${v}`).join('\n') || '(no headers)'}
-          </pre>
-        </Collapse>
-
-        {result.error ? (
-          <div className="m-4 text-sm text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded px-3 py-2">
-            {result.error}
-          </div>
-        ) : (
-          <div className="flex flex-col min-h-0 flex-1 m-4">
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="badge-sm bg-theme-elevated text-theme-text-secondary border border-theme-border">{label}</span>
-              {result.body && <CopyButton text={text} />}
-            </div>
-            <pre className="flex-1 text-xs bg-theme-well rounded p-3 overflow-auto text-theme-text-primary font-mono whitespace-pre">
-              {text || '(empty response body)'}
-            </pre>
-          </div>
-        )}
+        <button onClick={onClose} aria-label="Close" className="p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded shrink-0">
+          <X className="w-5 h-5" />
+        </button>
       </div>
-    </div>,
-    document.body,
+
+      <div className="px-4 py-2 border-b border-theme-border">
+        <VerdictLine result={result} showHeaders={showHeaders} onToggleHeaders={() => setShowHeaders((v) => !v)} />
+      </div>
+
+      <Collapse open={showHeaders} className="mx-4">
+        <pre className="text-xs bg-theme-well mt-4 rounded p-3 overflow-auto max-h-48 text-theme-text-secondary font-mono whitespace-pre">
+          {Object.entries(result.headers).map(([k, v]) => `${k}: ${v}`).join('\n') || '(no headers)'}
+        </pre>
+      </Collapse>
+
+      {result.error ? (
+        <div className="m-4 text-sm text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded px-3 py-2">
+          {result.error}
+        </div>
+      ) : (
+        <div className="flex flex-col min-h-0 flex-1 m-4">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="badge-sm bg-theme-elevated text-theme-text-secondary border border-theme-border">{label}</span>
+            {result.body && <CopyButton text={text} />}
+          </div>
+          <pre className="flex-1 text-xs bg-theme-well rounded p-3 overflow-auto text-theme-text-primary font-mono whitespace-pre">
+            {text || '(empty response body)'}
+          </pre>
+        </div>
+      )}
+    </DialogPortal>
   )
 }
 
@@ -426,16 +414,18 @@ export function CurlPanel({
       )}
       </Collapse>
 
-      {sheetOpen && result && (
-        <CurlResponseDialog
-          serviceName={serviceName}
-          port={port}
-          scheme={sent.scheme}
-          path={sent.path}
-          result={result}
-          onClose={() => setSheetOpen(false)}
-        />
-      )}
+      <DialogPresence>
+        {sheetOpen && result && (
+          <CurlResponseDialog
+            serviceName={serviceName}
+            port={port}
+            scheme={sent.scheme}
+            path={sent.path}
+            result={result}
+            onClose={() => setSheetOpen(false)}
+          />
+        )}
+      </DialogPresence>
       </div>
     </Collapse>
   )

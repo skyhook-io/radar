@@ -4,6 +4,7 @@ import { useAudit, useAuditSettings, useUpdateAuditSettings, useCloudRole } from
 import type { SelectedResource } from '../../types'
 import { ChecksView, PaneLoader, PageHeader, FreshnessControl, missingInputsToShow, type CheckResourceRef } from '@skyhook-io/k8s-ui'
 import { ShieldCheck, Settings } from 'lucide-react'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 import { AuditSettingsDialog } from './AuditSettingsDialog'
 import { Tooltip } from '../ui/Tooltip'
 import { useConnection } from '../../context/ConnectionContext'
@@ -157,7 +158,9 @@ function BestPracticesView({ namespaces, onNavigateToResource }: AuditViewProps)
         namespaceIgnoreChecks={data.namespaceIgnoreChecks}
       />
 
-      {showSettings && <AuditSettingsDialog namespaces={namespaces} onClose={() => setShowSettings(false)} />}
+      <DialogPresence>
+        {showSettings && <AuditSettingsDialog namespaces={namespaces} onClose={() => setShowSettings(false)} />}
+      </DialogPresence>
     </div>
   )
 }
