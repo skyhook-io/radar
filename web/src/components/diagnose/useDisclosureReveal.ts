@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import {
   DURATION_DISCLOSURE,
   prefersReducedMotion,
+  scrollBehavior,
 } from "@skyhook-io/k8s-ui/utils/animation";
 
 // Shared Collapse runs DURATION_DISCLOSURE. Keep a small paint margin before
@@ -106,7 +107,7 @@ export function useDisclosureReveal<T extends HTMLElement>() {
       if (top === undefined) return;
       scroller.scrollTo({
         top,
-        behavior: settleDelay === 0 ? "auto" : "smooth",
+        behavior: scrollBehavior(),
       });
     }, settleDelay);
   }, []);

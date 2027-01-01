@@ -335,7 +335,7 @@ One curve, a handful of durations, and a primitive per surface. All timing lives
 | Surface | Primitive | Timing |
 |---------|-----------|--------|
 | In-flow disclosure (section, row expander, "show details") | `<Collapse open>` + `<CollapseChevron open>` + `useDisclosure(open)` | `DURATION_DISCLOSURE` 300ms, symmetric, height-only (`grid-template-rows` 0fr↔1fr) |
-| Menu / popover / listbox | `SelectMenu` or `RowActionMenu` where they fit, else `<PopoverSurface open origin>` around your own content. Render it always; `{open && …}` has no exit, and `web/scripts/check-floating-motion.mjs` rejects it | 140ms in / 100ms out, from the anchor corner (`origin="top-left"` etc.) |
+| Menu / popover / listbox | `SelectMenu` or `RowActionMenu` where they fit, else `<PopoverSurface open origin>` around your own content. Render it always; `{open && …}` has no exit, and `web/scripts/check-motion.mjs` rejects it | 140ms in / 100ms out, from the anchor corner (`origin="top-left"` etc.) |
 | Tooltip | `<Tooltip>` | Fades on the menu clock, 140ms in / 100ms out, when the pointer or focus moves on. A press, Escape or navigation hides it at once, so it never sits over what the press opened |
 | Dialog / command palette | `DialogPortal`, or the same recipe with `'dialog'`. Keep it mounted and pass `open`; if it is rendered only while needed, wrap it in `<DialogPresence>` so it can still fade out. Content that loads on first use goes inside the dialog, which keeps its full size while it waits. `SearchOverlay` is the search box over a graph's pane | 220ms in / 160ms out |
 | Bottom sheet | recipe with `'sheet'` | 280ms in / 220ms out |
@@ -354,7 +354,7 @@ The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out 
 - One predicate drives the header's `aria-expanded`, the caret and the panel's `open`. If the panel can't open (no content yet), the header must not announce expanded.
 - Rows mapped inline can't call `useDisclosure`; build ids with `disclosurePanelId(useId(), key)` so display keys with spaces don't split `aria-controls`.
 - Caret convention: in-flow disclosures use `CollapseChevron` (ChevronRight → 90°). Menu triggers keep a `ChevronDown` flip toward the menu. Inside a tinted header (amber warning, red error) pass `inheritColor`.
-- No native `<details>` on primary paths; `web/src/components/ui/Disclosure.tsx` is the drop-in.
+- No native `<details>` (`web/scripts/check-motion.mjs` rejects it); `Disclosure` in k8s-ui (`packages/k8s-ui/src/components/ui/Disclosure.tsx`) is the drop-in.
 
 **Presence rules (menus, dialogs, sheets)**
 - Logical close → visual exit → disposal. Render on `shouldRender`, drive classes from `isOpen`, key dismiss / focus / keyboard logic on the logical `open`.
@@ -363,7 +363,7 @@ The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out 
 - Modal: focus restore and scroll unlock happen at logical close, not after the exit.
 - A lazily loaded surface whose parent owns `useAnimatedUnmount` goes through `<LazyEntrance>` inside its Suspense boundary. The hook's clock starts at the click, so without it the first open appears already open once the code arrives.
 
-**Reduced motion** is an app-level policy in `web/src/index.css` (durations and delays → 0, every loop runs once, spinners exempt), not a per-class list. JS-coordinated motion checks `prefersReducedMotion()` and disposes at logical close. A scroll started from JS takes its behavior from `scrollBehavior()`, never a literal `'smooth'`.
+**Reduced motion** is an app-level policy in `web/src/index.css` (durations and delays → 0, every loop runs once, spinners exempt), not a per-class list. JS-coordinated motion checks `prefersReducedMotion()` and disposes at logical close. A scroll started from JS takes its behavior from `scrollBehavior()`, never a literal `'smooth'` (same check).
 
 ## 8. Do's and Don'ts
 
