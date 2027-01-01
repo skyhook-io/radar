@@ -23,6 +23,10 @@ vi.mock('../../api/client', async (original) => ({
   useMetricsRelayChecking: () => false,
   useRadarFeature: () => ({ support: 'supported' }),
 }))
+vi.mock('../../api/loki', async (original) => ({
+  ...(await original<typeof import('../../api/loki')>()),
+  useLokiStatus: () => ({ data: undefined }),
+}))
 vi.mock('../../contexts/CapabilitiesContext', () => ({
   useCapabilitiesContext: () => ({ deployment: { mode: 'local' }, mcpEnabled: true, mcpReadOnly: false, substrateLocalConnection: true }),
 }))
