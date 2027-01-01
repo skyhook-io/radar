@@ -11,7 +11,7 @@ import {
   pluralNoun,
   type StatusTone,
 } from '@skyhook-io/k8s-ui'
-import { prefersReducedMotion, TRANSITION_BAR } from '@skyhook-io/k8s-ui/utils/animation'
+import { scrollBehavior, TRANSITION_BAR } from '@skyhook-io/k8s-ui/utils/animation'
 import type {
   AcceleratorClass,
   GPUAdvisoriesResponse,
@@ -988,7 +988,7 @@ export function GPUAllocationCard({
               onClick={() => {
                 const el = document.getElementById('gpu-needs-attention')
                 el?.scrollIntoView({
-                  behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+                  behavior: scrollBehavior(),
                   block: 'nearest',
                 })
                 el?.focus({ preventScroll: true })

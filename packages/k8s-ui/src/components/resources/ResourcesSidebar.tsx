@@ -671,7 +671,7 @@ export function ResourcesSidebar({
     requestAnimationFrame(() => {
       if (selectedSidebarRef.current) {
         selectedSidebarRef.current.scrollIntoView({
-          behavior: instant ? 'instant' : 'smooth',
+          behavior: instant ? 'instant' : scrollBehavior(),
           block: 'center',
         })
       }

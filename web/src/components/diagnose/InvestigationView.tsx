@@ -4,8 +4,11 @@
 // away just unsubscribes; the run keeps going and re-subscribing replays it.
 import {
   investigationDisclosureSettleDelay,
-  prefersReducedMotion,
 } from "./useDisclosureReveal";
+import {
+  prefersReducedMotion,
+  scrollBehavior,
+} from "@skyhook-io/k8s-ui/utils/animation";
 import {
   investigationExplanation,
   supportsAssessmentExplanation,
@@ -1013,7 +1016,7 @@ export function InvestigationView({
     setShowJump(false);
     el.scrollTo({
       top: el.scrollHeight,
-      behavior: prefersReducedMotion() ? "auto" : "smooth",
+      behavior: scrollBehavior(),
     });
   };
 
@@ -1650,7 +1653,7 @@ export function InvestigationView({
                 targetTop: targetRect.top - containerRect.top,
                 targetHeight: targetRect.height,
               }),
-              behavior: prefersReducedMotion() ? "auto" : "smooth",
+              behavior: scrollBehavior(),
             });
           }
           target?.focus({ preventScroll: true });
@@ -2029,7 +2032,7 @@ export function InvestigationView({
     }
     evidenceScrollRef.current?.scrollTo({
       top: 0,
-      behavior: prefersReducedMotion() ? "auto" : "smooth",
+      behavior: scrollBehavior(),
     });
     setEvidenceUpdateAvailable(false);
   };
@@ -2884,7 +2887,7 @@ export function InvestigationView({
                                   focusFindingsSection(
                                     scroller,
                                     section,
-                                    prefersReducedMotion() ? "auto" : "smooth",
+                                    scrollBehavior(),
                                   );
                                 }}
                               />

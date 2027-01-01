@@ -28,8 +28,11 @@ import type {
 } from "./investigationCase";
 import {
   investigationDisclosureSettleDelay,
-  prefersReducedMotion,
 } from "./useDisclosureReveal";
+import {
+  prefersReducedMotion,
+  scrollBehavior,
+} from "@skyhook-io/k8s-ui/utils/animation";
 import {
   EvidenceNavigationContext,
   type InvestigationTimelineScope,
@@ -197,7 +200,7 @@ export function InvestigationEvidencePane({
           const element = document.getElementById(groupId);
           element?.scrollIntoView({
             block: "start",
-            behavior: prefersReducedMotion() ? "auto" : "smooth",
+            behavior: scrollBehavior(),
           });
           element?.focus({ preventScroll: true });
         });
@@ -452,7 +455,7 @@ export function InvestigationEvidencePane({
       const land = (placed: HTMLElement) => {
         placed.scrollIntoView({
           block: "center",
-          behavior: prefersReducedMotion() ? "auto" : "smooth",
+          behavior: scrollBehavior(),
         });
         placed.focus({ preventScroll: true });
       };

@@ -18,7 +18,7 @@ import { clsx } from 'clsx'
 import { Virtuoso, type VirtuosoHandle, type ListItem, type SizeRange } from 'react-virtuoso'
 import { rowOffset } from './timeline-row-offset'
 import { Collapse, CollapseChevron } from '../ui/Collapse'
-import { DURATION_DISCLOSURE, prefersReducedMotion } from '../../utils/animation'
+import { DURATION_DISCLOSURE, prefersReducedMotion, scrollBehavior } from '../../utils/animation'
 import { DiffViewer, DiffBadge } from './DiffViewer'
 import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote } from '../code/CodeChangeBadge'
 import { codeChangesOfEvent, type AppCodeChange, type GitOpsManager } from '../../utils/app-code'
@@ -807,7 +807,7 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
     if (index < 0) return
     const rendered = renderedItems.current
     const nearby = rendered.length > 0 && index >= rendered[0].index && index <= rendered[rendered.length - 1].index
-    virtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: nearby && !prefersReducedMotion() ? 'smooth' : 'auto' })
+    virtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: nearby ? scrollBehavior() : 'auto' })
   }, [selectedEventId, listRows, listReady, scroller, isLoading])
 
   const mountAllRows = compact || listRows.length <= FULL_MOUNT_MAX_ROWS
