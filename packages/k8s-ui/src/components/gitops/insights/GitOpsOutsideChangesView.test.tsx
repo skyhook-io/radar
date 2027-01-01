@@ -142,7 +142,8 @@ describe('outsideChangesCounts', () => {
   })
 
   it('reads a partial scan as a lower bound', () => {
-    for (const coverage of [{ truncated: true }, { denied: [{ resource: 'services', namespace: 'prod' }] }, { failed: [{ resource: 'services', namespace: 'prod' }] }, { unlisted: [base.root] }, { notChecked: ['Widget'] }, { skipped: ['secrets'] }, { hiddenMembers: true }, { outsidePin: ['elsewhere'] }]) {
+    expect(outsideChangesCounts({ ...base, count: 4, objects, coverage: { listed: 4, skipped: ['secrets'] } }).lowerBound).toBe(false)
+    for (const coverage of [{ truncated: true }, { denied: [{ resource: 'services', namespace: 'prod' }] }, { failed: [{ resource: 'services', namespace: 'prod' }] }, { unlisted: [base.root] }, { notChecked: ['Widget'] }, { hiddenMembers: true }, { outsidePin: ['elsewhere'] }]) {
       expect(outsideChangesCounts({ ...base, count: 4, objects, coverage: { listed: 4, ...coverage } }).lowerBound).toBe(true)
     }
   })
