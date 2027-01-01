@@ -1,6 +1,6 @@
 import { GitOpsPermissionsDisclosure } from './GitOpsPermissionsDisclosure'
 import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react'
-import { ArrowDownUp, Clock3, GitBranch, GitCommit, Loader2, Pause, Play, RefreshCw, Settings, Trash2, XCircle, Zap } from 'lucide-react'
+import { ArrowDownUp, Clock3, GitBranch, GitCommit, Hand, Loader2, Pause, Play, RefreshCw, Settings, Trash2, XCircle, Zap } from 'lucide-react'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { gitOpsDenialMessage, uniqueGitOpsPermissions, type GitOpsPermission } from '../../utils/gitops-permissions'
 import { PaneLoader } from '../ui/PaneLoader'
@@ -9,11 +9,13 @@ import { AlertBanner } from '../ui/drawer-components'
 import { HealthStatusBadge, SyncStatusBadge } from './GitOpsStatusBadge'
 import { GitOpsDetailFact, GitOpsDetailHeader, GitOpsDetailTabBar, type GitOpsDetailCrumb, type GitOpsDetailTabItem } from './GitOpsDetailHeader'
 import { GitOpsIssuesBand, GitOpsStatusStrip } from './insights/GitOpsInsightViews'
+import type { OutsideChangesCounts } from './insights/GitOpsOutsideChangesView'
 import { gitOpsSummaryParts } from './insights/GitOpsInsightViews'
 import { compactSource } from './insights/insights-helpers'
 import { formatSyncWindowNextChange, formatSyncWindowSentenceTiming, formatSyncWindowTimingPhrase } from './useSyncWindowRefresh'
 import { GitOpsHealthSourceNotice } from './GitOpsHealthSourceNotice'
 import { Tooltip } from '../ui/Tooltip'
+import { Badge } from '../ui/Badge'
 import { RadarUpgradeNote, radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
 import type { GitOpsHealthStatus, GitOpsInsight, GitOpsIssue, GitOpsRemediation, GitOpsSyncWindowSummary, SyncStatus } from '../../types'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
@@ -146,7 +148,7 @@ export interface GitOpsHelmValuesData {
   source: 'flux' | 'argo-object' | 'argo-string' | 'argo-parameters'
 }
 
-export type GitOpsDetailTab = 'topology' | 'changes' | 'activity'
+export type GitOpsDetailTab = 'topology' | 'changes' | 'activity' | 'outside'
 
 export interface GitOpsDetailLayoutProps {
   // Identity
@@ -224,6 +226,11 @@ export interface GitOpsDetailLayoutProps {
   }>
   argo?: ArgoActionHandlers
   flux?: FluxActionHandlers
+
+  // Changes made outside Flux. Absent hides the tab and the header count
+  // (Argo, older Radars, hosts that don't fetch it); count is the number of
+  // objects with a hand edit, undefined while it loads.
+  outsideChanges?: OutsideChangesCounts
 
   // Tab state
   activeTab: GitOpsDetailTab
@@ -317,6 +324,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
     isFluxWorkload,
     argo,
     flux,
+    outsideChanges,
     activeTab,
     onTabChange,
     fullscreen,
@@ -413,6 +421,15 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
     </>
   ) : undefined
 
+  const detailTabs: readonly GitOpsDetailTabItem<GitOpsDetailTab>[] = outsideChanges ? [
+    ...DETAIL_TABS,
+    {
+      id: 'outside',
+      label: typeof outsideChanges.count === 'number' ? `Outside Flux (${outsideChanges.lowerBound ? '≥' : ''}${outsideChanges.count})` : 'Outside Flux',
+      icon: Hand,
+    },
+  ] : DETAIL_TABS
+
   const breadcrumbs: GitOpsDetailCrumb[] | undefined = parent && onNavigateParent
     ? [{
         label: `${parent.namespace ? `${parent.namespace}/` : ''}${parent.name}`,
@@ -446,6 +463,11 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
 
   const headerAfterChip = (
     <>
+      {(outsideChanges?.attention ?? 0) > 0 && (
+        <button type="button" onClick={() => onTabChange('outside')} className="shrink-0">
+          <Badge severity="warning" size="sm">{outsideChanges?.lowerBound && '≥'}{outsideChanges?.attention} {outsideChanges?.attention === 1 ? 'object' : 'objects'} changed outside Flux</Badge>
+        </button>
+      )}
       {isFleetContext && destinationCluster && (
         // Cross-cluster lineage chip — fleet-only. Renders the
         // destination cluster alongside the tool/kind chip so
@@ -692,7 +714,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
           {fullscreen && coverageNotice}
           <GitOpsDetailTabBar
             ariaLabel="GitOps detail view"
-            tabs={DETAIL_TABS}
+            tabs={detailTabs}
             activeTab={activeTab}
             onTabChange={onTabChange}
             center={fullscreen ? (

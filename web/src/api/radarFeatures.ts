@@ -99,6 +99,8 @@ export const RADAR_FEATURES = {
   resourceActions: { label: 'Resource action preview and execute', flag: 'resourceActions', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceDeletePreconditions: { label: 'Delete only the object you reviewed', flag: 'resourceDeletePreconditions', flagShippedWithEndpoint: true },
   gitopsWriteEvidence: { label: 'GitOps revert warnings', flag: 'gitopsWriteEvidence', flagShippedWithEndpoint: true },
+  gitopsOutsideChanges: { label: 'Changes made outside Flux', flag: 'gitopsOutsideChanges', flagShippedWithEndpoint: true },
+  gitopsFieldWriters: { label: 'Edited outside Flux marker', flag: 'gitopsFieldWriters', flagShippedWithEndpoint: true },
   servicePodCounts: { label: 'Pod counts in the Services list', flag: 'servicePodCounts', flagShippedWithEndpoint: true },
   serviceEndpointSlices: { label: 'Service EndpointSlice inventories', flag: 'serviceEndpointSlices', flagShippedWithEndpoint: true },
   metalLBAnnouncements: { label: 'MetalLB announcing nodes', flag: 'metalLBAnnouncements', flagShippedWithEndpoint: true },

@@ -323,6 +323,8 @@ export interface FeatureCapabilities {
   /** /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe} */
   resourceActions?: boolean
   gitopsWriteEvidence?: boolean
+  gitopsOutsideChanges?: boolean
+  gitopsFieldWriters?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
   metalLBAnnouncements?: boolean // GET /api/services/{namespace}/{name}/metallb-announcements

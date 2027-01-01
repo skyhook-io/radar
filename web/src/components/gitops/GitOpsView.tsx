@@ -9,6 +9,7 @@ import { previousSettingsNote, usePreviousIntegrationSettings } from '../../hook
 import {
   GitOpsActivityInsightView,
   GitOpsChangesView,
+  GitOpsOutsideChangesView,
   GitOpsDetailLayout,
   GitOpsGraphFilterRail,
   GitOpsTableView as SharedGitOpsTableView,
@@ -63,6 +64,7 @@ import {
   type GitOpsTreeRef,
   type GitOpsTreePreset,
   type SelectedResource,
+  outsideChangesCounts,
 } from '@skyhook-io/k8s-ui'
 import { GitOpsActionError } from '../../api/httpErrors'
 import { buildWorkloadPath, withCrossViewParams } from '../../utils/navigation'
@@ -95,6 +97,7 @@ import {
   useFluxSuspend,
   useFluxSyncWithSource,
   useGitOpsInsights,
+  useGitOpsOutsideChanges,
   useGitOpsTree,
   useRadarFeature,
   useResource,
@@ -753,6 +756,17 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const isRunning = resourceQ.data?.status?.operationState?.phase === 'Running'
   const operationInProgress = isArgoOperationInProgress(resourceQ.data)
   const isFluxWorkload = tool === 'flux' && (kind === 'kustomizations' || kind === 'helmreleases')
+  const outsideQ = useGitOpsOutsideChanges(kind, namespace, name, effectiveGroup, isFluxWorkload, appView === 'outside')
+  const outsideAvailable = isFluxWorkload && outsideQ.support === 'supported'
+  // Opening the tab catches up on edits made while it was closed.
+  useEffect(() => {
+    if (appView === 'outside' && outsideQ.isStale) void outsideQ.refetch()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appView])
+  // The tab state outlives navigation to a root that has no Outside Flux tab.
+  useEffect(() => {
+    if (appView === 'outside' && !outsideAvailable) setAppView('topology')
+  }, [appView, outsideAvailable])
   const isFlux = tool === 'flux'
   const notGitOpsError = resourceQ.data && tool === null
     ? new Error(notGitOpsMessage(resourceQ.data.kind ?? apiKind?.kind ?? kind, effectiveGroup, namespace, name))
@@ -1013,6 +1027,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       permissionCheckUnavailable={permissionCheckUnavailable}
       argo={argoHandlers}
       flux={fluxHandlers}
+      outsideChanges={outsideAvailable ? outsideChangesCounts(outsideQ.isError ? undefined : outsideQ.data) : undefined}
       activeTab={appView}
       onTabChange={(tab) => setAppView(tab)}
       fullscreen={graphFullscreen}
@@ -1082,6 +1097,16 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
                   onOpenSettings={onOpenSettings}
                 />
               ) : undefined}
+            />
+          )
+        }
+        if (tab === 'outside') {
+          return (
+            <GitOpsOutsideChangesView
+              data={outsideQ.data}
+              error={outsideQ.error as Error | null}
+              loading={outsideQ.isLoading}
+              onOpenResource={(ref) => openResourceFromTree({ group: ref.group, kind: ref.kind, namespace: ref.namespace ?? '', name: ref.name })}
             />
           )
         }
