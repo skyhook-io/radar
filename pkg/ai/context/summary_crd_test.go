@@ -701,3 +701,30 @@ func TestSveltosProfileWriteConflicts(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestParseProviderName(t *testing.T) {
+	tests := []struct {
+		providerID string
+		want       string
+	}{
+		{"aws:///us-east-1a/i-123456", "AWS/us-east-1a"},
+		{"aws://us-east-1a/i-123456", "AWS/us-east-1a"},
+		{"aws:///", "AWS"},
+		{"aws://", "AWS"},
+		{"gce:///my-project/us-central1-a/my-node", "GCP/us-central1-a"},
+		{"gce://my-project/us-central1-a/my-node", "GCP/us-central1-a"},
+		{"gce:///", "GCP"},
+		{"gce://", "GCP"},
+		{"gce://my-project/", "GCP"},
+		{"azure:///subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1", "Azure"},
+		{"vsphere://4226-uuid", "vSphere"},
+		{"docker:////node-1", "Docker"},
+		{"k3s://node-1", "k3s"},
+		{"custom", "custom"},
+	}
+	for _, tt := range tests {
+		if got := parseProviderName(tt.providerID); got != tt.want {
+			t.Errorf("parseProviderName(%q) = %q, want %q", tt.providerID, got, tt.want)
+		}
+	}
+}

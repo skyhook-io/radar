@@ -1860,13 +1860,15 @@ func extractCAPICondition(obj *unstructured.Unstructured) string {
 func parseProviderName(providerID string) string {
 	switch {
 	case strings.HasPrefix(providerID, "aws://"):
-		parts := strings.Split(strings.TrimPrefix(providerID, "aws:///"), "/")
+		rest := strings.TrimPrefix(strings.TrimPrefix(providerID, "aws://"), "/")
+		parts := strings.Split(rest, "/")
 		if len(parts) >= 1 && parts[0] != "" {
 			return "AWS/" + parts[0]
 		}
 		return "AWS"
 	case strings.HasPrefix(providerID, "gce://"):
-		parts := strings.Split(strings.TrimPrefix(providerID, "gce:///"), "/")
+		rest := strings.TrimPrefix(strings.TrimPrefix(providerID, "gce://"), "/")
+		parts := strings.Split(rest, "/")
 		if len(parts) >= 2 && parts[1] != "" {
 			return "GCP/" + parts[1]
 		}
