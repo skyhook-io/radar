@@ -93,6 +93,37 @@ describe('Home All resources card', () => {
   }
 })
 
+describe('Home All resources note', () => {
+  const kind = (group: string, kind: string, isCrd = false, verbs = ['list', 'watch']) => ({ group, kind, name: `${kind.toLowerCase()}s`, verbs, namespaced: true, isCrd })
+  const builtIn = [kind('', 'ConfigMap'), kind('coordination.k8s.io', 'Lease'), kind('', 'Endpoints')]
+  const widget = kind('example.com', 'Widget', true)
+  const metrics = kind('metrics.k8s.io', 'PodMetrics', true, ['get', 'list'])
+  for (const [name, kinds, data, noted] of [
+    ['only built-in kinds Radar never counts have no count', [...builtIn, widget], { counts: { ConfigMap: 5, 'example.com/Widget': 0 } }, false],
+    ['only a custom kind that can’t be watched has no count', [...builtIn, metrics], { counts: { ConfigMap: 5 } }, false],
+    ['only a custom kind that can’t be listed has no count', [...builtIn, kind('example.com', 'Hook', true, ['create', 'watch'])], { counts: { ConfigMap: 5 } }, false],
+    ['a custom kind whose verbs are empty has no count', [...builtIn, kind('example.com', 'Widget', true, [])], { counts: { ConfigMap: 5 } }, true],
+    ['a custom kind whose verbs are missing has no count', [...builtIn, { ...widget, verbs: null }], { counts: { ConfigMap: 5 } }, true],
+    ['a custom resource is unavailable', [...builtIn, widget], { counts: { ConfigMap: 5 }, unavailable: ['example.com/Widget'] }, true],
+    ['a custom resource is partly counted', [...builtIn, widget], { counts: { ConfigMap: 5, 'example.com/Widget': 2 }, coverage: { 'example.com/Widget': { status: 'partial', gaps: [] } } }, true],
+    ['a custom kind that can’t be watched is refused', [...builtIn, metrics], { counts: { ConfigMap: 5 }, forbidden: ['metrics.k8s.io/PodMetrics'] }, true],
+    ['a custom resource has no count yet', [...builtIn, widget], { counts: { ConfigMap: 5 } }, true],
+    ['a kind discovery missed is unavailable', builtIn, { counts: { ConfigMap: 5 }, unavailable: ['LimitRange'] }, true],
+    ['a kind is refused', builtIn, { counts: { ConfigMap: 5 }, forbidden: ['Secret'] }, true],
+    ['a kind discovery missed is partly counted', [kind('', 'Lease')], { counts: { ConfigMap: 5 }, coverage: { ConfigMap: { status: 'partial', gaps: [] } } }, true],
+  ] as const) {
+    it(`${noted ? 'shows' : 'leaves out'} the line when ${name}`, () => {
+      resourceCounts.data = data
+      try {
+        const out = renderToStaticMarkup(<AllResourcesCard namespaces={[]} apiResources={kinds as never} onNavigate={() => {}} />)
+        expect(out.includes('aren’t fully counted')).toBe(noted)
+      } finally {
+        resourceCounts.data = undefined
+      }
+    })
+  }
+})
+
 describe('Home Topology card', () => {
   const data = (namespaces: number, restricted: string[] = []) => ({
     resourceCounts: { pods: {}, deployments: { total: 1 }, statefulSets: {}, daemonSets: {}, jobs: {}, cronJobs: {}, nodes: {}, pvcs: {}, services: 2, ingresses: 0, namespaces, restricted },
