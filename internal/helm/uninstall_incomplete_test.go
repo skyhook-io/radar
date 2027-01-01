@@ -161,32 +161,34 @@ func TestUninstallStatusWhenRadarRefusedOnlySome(t *testing.T) {
 	}
 }
 
-func TestUninstallMentionsHooksOnlyWhenTheyRunAgain(t *testing.T) {
-	hook := &release.Hook{Name: "drop-db", Events: []release.HookEvent{release.HookPreDelete}, DeletePolicies: []release.HookDeletePolicy{release.HookFailed}}
-	other := &release.Hook{Name: "seed-db", Events: []release.HookEvent{release.HookPostDelete}, DeletePolicies: []release.HookDeletePolicy{release.HookFailed}}
-	recreated := "That also deletes anything recreated under the same names."
+func TestUninstallMentionsHooksOnlyWhenTheyCanRunAgain(t *testing.T) {
 	for _, tt := range []struct {
-		name    string
-		hook    *release.Hook
-		missing bool
-		end     string
-	}{
-		{"pre-delete hook", hook, false, "then uninstall again. That also reruns pre-delete hooks and deletes anything recreated under the same names."},
-		{"another hook", other, false, "then uninstall again. " + recreated},
-		{"pre-delete hook, nothing deleted", hook, true, "then uninstall again. That also reruns pre-delete hooks."},
-		{"another hook, nothing deleted", other, true, "then uninstall again."},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			api := helmtest.New(t, helmtest.ConfigMap("settings")+helmtest.Route("web"), tt.hook)
-			api.Deny["httproutes"], api.WithoutRoutes = true, tt.missing
-			_, body := uninstallOverREST(t)
-			if got, _ := body["error"].(string); !strings.HasSuffix(got, tt.end) {
-				t.Errorf("got %q, want it to end %q", got, tt.end)
-			}
-		})
+		event release.HookEvent
+		want  bool
+	}{{release.HookPreDelete, true}, {release.HookPostDelete, false}} {
+		if got := hasPreDeleteHook(&release.Release{Hooks: []*release.Hook{{Events: []release.HookEvent{tt.event}}}}); got != tt.want {
+			t.Errorf("%s: %v", tt.event, got)
+		}
 	}
-	if got := (&UninstallIncompleteError{Requested: 1}).RetryEffects(); !strings.Contains(got, "pre-delete hooks") {
-		t.Errorf("unknown hooks left out: %q", got)
+	const recreated = "deletes anything recreated under the same names."
+	for _, tt := range []struct {
+		err  UninstallIncompleteError
+		want string
+	}{
+		{UninstallIncompleteError{Requested: 2}, " That also reruns any pre-delete hooks and " + recreated},
+		{UninstallIncompleteError{Requested: 2, noPreDeleteHooks: true}, " That also " + recreated},
+		{UninstallIncompleteError{}, " That also reruns any pre-delete hooks."},
+		{UninstallIncompleteError{noPreDeleteHooks: true}, ""},
+	} {
+		if got := tt.err.RetryEffects(); got != tt.want {
+			t.Errorf("got %q, want %q", got, tt.want)
+		}
+	}
+
+	api := helmtest.New(t, helmtest.ConfigMap("settings")+helmtest.Route("web"))
+	api.Deny["httproutes"] = true
+	if _, body := uninstallOverREST(t); !strings.HasSuffix(fmt.Sprint(body["error"]), "then uninstall again. That also "+recreated) {
+		t.Errorf("a release without pre-delete hooks: %v", body)
 	}
 }
 

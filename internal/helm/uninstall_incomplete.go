@@ -91,7 +91,7 @@ func (e *UninstallIncompleteError) OtherResources() string {
 func (e *UninstallIncompleteError) RetryEffects() string {
 	var effects []string
 	if !e.noPreDeleteHooks {
-		effects = append(effects, "reruns pre-delete hooks")
+		effects = append(effects, "reruns any pre-delete hooks")
 	}
 	if e.Requested > 0 {
 		effects = append(effects, "deletes anything recreated under the same names")
@@ -205,13 +205,17 @@ func runUninstall(cfg *action.Configuration, name string) error {
 	if err != nil && len(hidden) > 0 {
 		incomplete := &UninstallIncompleteError{Requested: deleter.requested, Failures: hidden}
 		if rel, relErr := cfg.Releases.Last(name); relErr == nil {
-			incomplete.noPreDeleteHooks = !slices.ContainsFunc(rel.Hooks, func(h *release.Hook) bool {
-				return slices.Contains(h.Events, release.HookPreDelete)
-			})
+			incomplete.noPreDeleteHooks = !hasPreDeleteHook(rel)
 		}
 		return incomplete
 	}
 	return err
+}
+
+func hasPreDeleteHook(rel *release.Release) bool {
+	return slices.ContainsFunc(rel.Hooks, func(h *release.Hook) bool {
+		return slices.Contains(h.Events, release.HookPreDelete)
+	})
 }
 
 // writeUninstallError answers a failed uninstall. The code tells an incomplete
