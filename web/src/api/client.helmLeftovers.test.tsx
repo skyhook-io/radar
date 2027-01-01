@@ -45,7 +45,7 @@ it.each([
   answer(body({ failedDeletions: [budget] }))
   await change()
   expect(toasts.notice).toHaveBeenCalledExactlyOnceWith(
-    "Helm didn't delete 1 resource",
+    "Helm couldn't delete 1 resource",
     "shop/web is updated and no longer includes:\n\nPodDisruptionBudget shop/web-budget: forbidden\n\nHelm won't try again, even on uninstall. If it's still there and nothing needs it, delete it or ask someone who can.",
     'warning',
     { duration: 0 },
@@ -64,7 +64,7 @@ it('lists every resource and leaves out the namespace of a cluster-wide one', as
   answer(`data: ${JSON.stringify({ type: 'complete', failedDeletions })}\n\n`)
   await rollback()
   const [title, detail] = toasts.notice.mock.calls[0]
-  expect(title).toBe("Helm didn't delete 12 resources")
+  expect(title).toBe("Helm couldn't delete 12 resources")
   expect(detail).toContain('\nClusterRole role-0: forbidden\n')
   expect(detail).toContain('\nClusterRole role-11: forbidden\n')
 })

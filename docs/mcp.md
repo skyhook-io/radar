@@ -400,11 +400,11 @@ directly. A completed rollback returns `revision`, `targetRevision` and
 
 An upgrade or rollback that completes can still fail to delete resources the new
 revision dropped. The `state` stays `completed`, and `failedDeletions` lists up
-to 100 of them with `kind`, `apiVersion`, `namespace`, `name` and `error` (why,
-or that the reason is unknown), plus the total in `failedDeletionsCount`, and
-`failedDeletionsTruncated`. All three are absent when there are none. The release
-no longer tracks these resources, so neither repeating the operation nor
-uninstalling removes them.
+to 100 of them with `kind`, `apiVersion`, `namespace`, `name` and `error` (why it
+couldn't be deleted, or read to check whether to keep it), plus the total in
+`failedDeletionsCount`, and `failedDeletionsTruncated`. All three are absent when
+there are none. The release no longer tracks these resources, so neither
+repeating the operation nor uninstalling removes them.
 
 ### Uninstall
 

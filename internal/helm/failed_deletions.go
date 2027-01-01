@@ -1,9 +1,7 @@
 package helm
 
 import (
-	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/skyhook-io/radar/pkg/redaction"
 
@@ -11,12 +9,11 @@ import (
 	"helm.sh/helm/v3/pkg/kube"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/cli-runtime/pkg/resource"
 )
 
 // FailedDeletion is a resource that a successful upgrade or rollback dropped
-// from the release but Helm didn't delete, other than one it keeps on purpose.
+// from the release but couldn't delete, or couldn't read to decide whether to.
 // It can still be in the cluster, and since the new revision doesn't list it,
 // neither repeating the change nor uninstalling removes it.
 type FailedDeletion struct {
@@ -26,9 +23,9 @@ type FailedDeletion struct {
 	Error string `json:"error"`
 }
 
-// deletionChecker is Helm's client, which only logs a deletion that fails, plus
-// a check of what Helm left behind. It never deletes anything itself.
-type deletionChecker struct {
+// droppedResourceDeleter deletes what an upgrade or rollback drops. Helm's own
+// client only logs a deletion that fails.
+type droppedResourceDeleter struct {
 	*kube.Client
 	failed []FailedDeletion
 }
@@ -38,59 +35,54 @@ type deletionChecker struct {
 // needs Helm's own client, and cfg must belong to this operation alone.
 func recordFailedDeletions(cfg *action.Configuration) {
 	if client, ok := cfg.KubeClient.(*kube.Client); ok {
-		cfg.KubeClient = &deletionChecker{Client: client}
+		cfg.KubeClient = &droppedResourceDeleter{Client: client}
 	}
 }
 
-// failedDeletions returns what the operation that ran on cfg didn't delete.
+// failedDeletions returns what the operation that ran on cfg couldn't delete.
 // It is meaningful only when that operation succeeded: after a failed upgrade,
 // the next one tries the deletions again.
 func failedDeletions(cfg *action.Configuration) []FailedDeletion {
-	if checker, ok := cfg.KubeClient.(*deletionChecker); ok {
-		return checker.failed
+	if deleter, ok := cfg.KubeClient.(*droppedResourceDeleter); ok {
+		return deleter.failed
 	}
 	return nil
 }
 
-func (c *deletionChecker) Update(original, target kube.ResourceList, force bool) (*kube.Result, error) {
-	result, err := c.Client.Update(original, target, force)
+// Update leaves creating and updating to Helm, then deletes the dropped
+// resources as Helm does: in order, one at a time, except those already gone or
+// marked to be kept.
+func (d *droppedResourceDeleter) Update(original, target kube.ResourceList, force bool) (*kube.Result, error) {
+	result, err := d.Client.Update(original.Intersect(target), target, force)
 	if err != nil {
 		return result, err
 	}
-	for _, info := range original.Difference(target).Difference(result.Deleted) {
-		if err := whyNotDeleted(info); err != nil {
-			gvk := info.Mapping.GroupVersionKind
-			c.failed = append(c.failed, FailedDeletion{
-				ResourceRef: ResourceRef{Kind: gvk.Kind, APIVersion: gvk.GroupVersion().String(), Name: info.Name, Namespace: info.Namespace},
-				Error:       redaction.RedactKnownSecrets(err.Error()),
-			})
+	for _, info := range original.Difference(target) {
+		if err := info.Get(); apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			d.fail(info, fmt.Errorf("couldn't check whether to keep it: %w", err))
+			continue
 		}
+		if annotations, err := meta.NewAccessor().Annotations(info.Object); err == nil && annotations[kube.ResourcePolicyAnno] == kube.KeepPolicy {
+			continue
+		}
+		deleted, errs := d.Delete(kube.ResourceList{info})
+		if len(errs) > 0 {
+			d.fail(info, errs[0])
+			continue
+		}
+		result.Deleted = append(result.Deleted, deleted.Deleted...)
 	}
 	return result, nil
 }
 
-// whyNotDeleted returns nil for a resource that is gone, going, or kept by Helm
-// on purpose. Helm doesn't return the error it got, so a dry run asks again.
-func whyNotDeleted(info *resource.Info) error {
-	if err := info.Get(); apierrors.IsNotFound(err) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("couldn't check whether it was removed or kept on purpose: %w", err)
-	}
-	if live, err := meta.Accessor(info.Object); err == nil && (live.GetDeletionTimestamp() != nil || live.GetAnnotations()[kube.ResourcePolicyAnno] == kube.KeepPolicy) {
-		return nil
-	}
-	policy := metav1.DeletePropagationBackground
-	_, err := resource.NewHelper(info.Client, info.Mapping).DeleteWithOptions(info.Namespace, info.Name,
-		&metav1.DeleteOptions{PropagationPolicy: &policy, DryRun: []string{metav1.DryRunAll}})
-	switch {
-	case apierrors.IsNotFound(err):
-		return nil
-	// Such a webhook hides the real reason; Kubernetes gives this refusal no type.
-	case err == nil, strings.Contains(err.Error(), "does not support dry run"):
-		return errors.New("reason unknown")
-	}
-	return err
+func (d *droppedResourceDeleter) fail(info *resource.Info, err error) {
+	gvk := info.Mapping.GroupVersionKind
+	d.failed = append(d.failed, FailedDeletion{
+		ResourceRef: ResourceRef{Kind: gvk.Kind, APIVersion: gvk.GroupVersion().String(), Name: info.Name, Namespace: info.Namespace},
+		Error:       redaction.RedactKnownSecrets(err.Error()),
+	})
 }
 
 // operationDone is the answer to a change that succeeded, also as the last
@@ -98,7 +90,7 @@ func whyNotDeleted(info *resource.Info) error {
 func operationDone(key, value, message string, failed []FailedDeletion) map[string]any {
 	done := map[string]any{key: value, "message": message}
 	if len(failed) > 0 {
-		done["message"] = fmt.Sprintf("%s, but Helm didn't delete %d of the resources it dropped", message, len(failed))
+		done["message"] = fmt.Sprintf("%s, but Helm couldn't delete %d of the resources it dropped", message, len(failed))
 		done["failedDeletions"] = failed
 	}
 	return done

@@ -420,7 +420,7 @@ func manageHelm(ctx context.Context, _ *mcp.CallToolRequest, in manageHelmInput)
 		failed = rollback.FailedDeletions
 	}
 	if len(failed) > 0 {
-		message = fmt.Sprintf("The new revision is deployed, but Helm didn't delete %d of the resources it dropped; failedDeletions says why. The release no longer tracks them, so repeating the %s or uninstalling won't remove them. Tell the user. Check that each still exists and nothing needs it, and delete it only with the user's approval. ", len(failed), in.Action) + message
+		message = fmt.Sprintf("The new revision is deployed, but Helm couldn't delete %d of the resources it dropped; failedDeletions says why. The release no longer tracks them, so repeating the %s or uninstalling won't remove them. Tell the user. Check that each still exists and nothing needs it, and delete it only with the user's approval. ", len(failed), in.Action) + message
 	}
 	result := map[string]any{"action": in.Action, "state": "completed", "namespace": in.Namespace, "name": in.Name, "message": message}
 	if len(failed) > 0 {

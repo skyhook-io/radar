@@ -164,7 +164,7 @@ func TestHelmRollbackReportsWhatItCouldNotDelete(t *testing.T) {
 			t.Fatalf("%s: a deployed revision is a success: %d\n%s", name, rec.Code, rec.Body)
 		}
 		got.check(t, name, name+"-user may not delete it")
-		if !strings.HasSuffix(got.Message, ", but Helm didn't delete 1 of the resources it dropped") {
+		if !strings.HasSuffix(got.Message, ", but Helm couldn't delete 1 of the resources it dropped") {
 			t.Errorf("%s: message %q", name, got.Message)
 		}
 	}
