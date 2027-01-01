@@ -69,7 +69,7 @@ export function OriginalIssueStatus({ run, query, onOpenResource }: {
         </span>
         {observation?.checkedAt && (
           <Tooltip content={new Date(observation.checkedAt).toLocaleString()}>
-            <time dateTime={observation.checkedAt} className="text-xs text-theme-text-tertiary">
+            <time dateTime={observation.checkedAt} tabIndex={0} className="text-xs text-theme-text-tertiary">
               Checked {formatVisitTime(Date.parse(observation.checkedAt), Date.now())}
             </time>
           </Tooltip>
