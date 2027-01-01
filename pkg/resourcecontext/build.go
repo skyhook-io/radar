@@ -163,10 +163,11 @@ type ServiceBackendGrouper interface {
 	GroupServiceBackends(svc *corev1.Service, pods []*corev1.Pod) ServiceBackendGrouping
 }
 
-// IdleDaemonSetLookup is optional on a ServiceBackendLookup: it returns
-// a DaemonSet no node matches, when that is why a Service selects no Pods.
+// IdleDaemonSetLookup is optional on a ServiceBackendLookup: it reports a
+// Service that selects no Pods only because no node matches its DaemonSet.
+// Without it the Service gets the no_selected_pods warning.
 type IdleDaemonSetLookup interface {
-	IdleDaemonSetForService(svc *corev1.Service) (ContextRef, bool)
+	ServiceBackedByIdleDaemonSet(svc *corev1.Service) bool
 }
 
 type ServiceBackendGrouping struct {
@@ -748,9 +749,7 @@ func buildServiceSummary(ctx context.Context, svc *corev1.Service, lookup Servic
 
 	if sel.Total == 0 {
 		if idle, ok := lookup.(IdleDaemonSetLookup); ok && len(pods) == 0 {
-			if ref, found := idle.IdleDaemonSetForService(svc); found && checkRef(ctx, ac, &ref) {
-				out.DaemonSetHasNoMatchingNodes = true
-			}
+			out.DaemonSetHasNoMatchingNodes = idle.ServiceBackedByIdleDaemonSet(svc)
 		}
 		if !out.DaemonSetHasNoMatchingNodes {
 			out.Warnings = append(out.Warnings, ServiceWarningNoSelectedPods)

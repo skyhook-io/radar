@@ -3,7 +3,6 @@ package trace
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -1977,7 +1976,7 @@ func TestBuildTrace_DaemonSetWithNoMatchingNodes(t *testing.T) {
 			Spec:       appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels}}},
 		}
 	}
-	build := func(t *testing.T, ds *appsv1.DaemonSet, canRead bool, kind, name string) (*Trace, []Finding) {
+	build := func(t *testing.T, ds *appsv1.DaemonSet, kind, name string) (*Trace, []Finding) {
 		t.Helper()
 		defer k8s.ResetTestState()
 		if err := k8s.InitTestResourceCache(fake.NewClientset(svc, ds, ing)); err != nil {
@@ -1996,9 +1995,6 @@ func TestBuildTrace_DaemonSetWithNoMatchingNodes(t *testing.T) {
 		tr, err := BuildTraceWithOptions(context.Background(), Deps{
 			Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(),
 			Issues: issues.NewCacheProviderFor(k8s.Current()),
-			IssueAccess: IssueAccess{
-				CanReadEvidence: func(read issues.EvidenceRead) bool { return canRead || read.Resource != "daemonsets" },
-			},
 		}, kind, "prod", name, Options{})
 		if err != nil {
 			t.Fatal(err)
@@ -2013,17 +2009,13 @@ func TestBuildTrace_DaemonSetWithNoMatchingNodes(t *testing.T) {
 	}
 	for _, subject := range []struct{ kind, name string }{{"Service", "exporter"}, {"Ingress", "front"}, {"HTTPRoute", "front"}} {
 		t.Run(subject.kind, func(t *testing.T) {
-			mismatch, _ := build(t, daemonSet(map[string]string{"app": "other"}), true, subject.kind, subject.name)
-			idle, findings := build(t, daemonSet(selector), true, subject.kind, subject.name)
+			mismatch, _ := build(t, daemonSet(map[string]string{"app": "other"}), subject.kind, subject.name)
+			idle, findings := build(t, daemonSet(selector), subject.kind, subject.name)
 			if idle.Verdict != mismatch.Verdict || idle.Verdict == VerdictHealthy {
 				t.Errorf("verdict = %q, want %q like any Service without pods", idle.Verdict, mismatch.Verdict)
 			}
 			if len(findings) != 1 || findings[0].Code != codeDaemonSetNoNodes || !strings.Contains(findings[0].Command, "daemonset exporter") {
 				t.Errorf("findings = %+v, want the missing nodes named once", findings)
-			}
-			_, withheld := build(t, daemonSet(selector), false, subject.kind, subject.name)
-			if len(withheld) != 1 || strings.Contains(fmt.Sprintf("%+v", withheld), "DaemonSet") || !strings.Contains(withheld[0].Message, k8s.SelectorMatchesNoPodsReason) {
-				t.Errorf("findings = %+v, want the empty Service without its DaemonSet", withheld)
 			}
 		})
 	}

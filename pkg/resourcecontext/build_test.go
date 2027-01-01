@@ -2604,9 +2604,7 @@ func TestJobSummaryBackoffLimit(t *testing.T) {
 
 type idleServiceBackends struct{ mockServiceBackends }
 
-func (idleServiceBackends) IdleDaemonSetForService(svc *corev1.Service) (ContextRef, bool) {
-	return ContextRef{Kind: "DaemonSet", Group: "apps", Namespace: svc.Namespace, Name: "exporter"}, true
-}
+func (idleServiceBackends) ServiceBackedByIdleDaemonSet(*corev1.Service) bool { return true }
 
 func TestBuild_Service_DaemonSetWithNoMatchingNodes(t *testing.T) {
 	for _, tc := range []struct {
@@ -2616,7 +2614,6 @@ func TestBuild_Service_DaemonSetWithNoMatchingNodes(t *testing.T) {
 		idle    bool
 	}{
 		{"explains the empty Service", allowAllChecker{}, nil, true},
-		{"DaemonSet the caller can't read", denyChecker{group: "apps", kind: "DaemonSet", namespace: "prod"}, nil, false},
 		{"pods the caller can't read", denyChecker{kind: "Pod", namespace: "prod"}, mockServiceBackends{readyPod("api-1", "prod", map[string]string{"app": "api"}, true)}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

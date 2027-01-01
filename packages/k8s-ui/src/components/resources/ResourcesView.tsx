@@ -10190,7 +10190,7 @@ function ServiceCell({ resource, column }: { resource: any; column: string }) {
       const { status, color } = getServiceEndpointsStatus(resource)
       if (status === '-') {
         return (
-          <Tooltip content="Radar doesn't read endpoint counts for this list">
+          <Tooltip content="Endpoint count isn't available in this list">
             <span className="text-sm text-theme-text-secondary">-</span>
           </Tooltip>
         )

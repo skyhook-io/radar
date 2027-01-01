@@ -838,7 +838,7 @@ func admissionWebhookServiceReferences(dynamicCache *DynamicResourceCache, disco
 			if !dynamicCache.IsClusterWideSynced(gvr) {
 				continue
 			}
-			items, err = dynamicCache.ListWatched(gvr)
+			items, err = dynamicCache.ListWatchedReadOnly(gvr)
 		} else {
 			items, err = dynamicCache.List(gvr, "")
 		}

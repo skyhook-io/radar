@@ -8,7 +8,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/skyhook-io/radar/pkg/health"
-	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
 // IdleDaemonSetForService returns a DaemonSet that explains why the Service
@@ -20,10 +19,21 @@ func IdleDaemonSetForService(cache *ResourceCache, svc *corev1.Service) *appsv1.
 	if cache == nil || svc == nil || len(svc.Spec.Selector) == 0 || svc.Spec.Type == corev1.ServiceTypeExternalName {
 		return nil
 	}
-	for _, kind := range []string{"pods", "daemonsets", "deployments", "statefulsets"} {
-		if !cache.AssessKindRead(kind, []string{svc.Namespace}).Complete {
-			return nil
-		}
+	idle := matchingIdleDaemonSet(cache, svc)
+	if idle == nil {
+		return nil
+	}
+	if _, noneMatch, _ := scanBackingWorkloads(cache, svc); !noneMatch {
+		return nil
+	}
+	return idle
+}
+
+// matchingIdleDaemonSet is IdleDaemonSetForService for a caller that has
+// already ruled out a matching Deployment, StatefulSet or Rollout.
+func matchingIdleDaemonSet(cache *ResourceCache, svc *corev1.Service) *appsv1.DaemonSet {
+	if !namespaceReadComplete(cache, svc.Namespace, "pods", "daemonsets") {
+		return nil
 	}
 	selector := labels.SelectorFromSet(svc.Spec.Selector)
 	daemonSets, err := cache.DaemonSets().DaemonSets(svc.Namespace).List(labels.Everything())
@@ -48,9 +58,6 @@ func IdleDaemonSetForService(cache *ResourceCache, svc *corev1.Service) *appsv1.
 	if pods, err := cache.Pods().Pods(svc.Namespace).List(selector); err != nil || len(pods) > 0 {
 		return nil
 	}
-	if _, noneMatch, _ := scanBackingWorkloads(cache, svc); !noneMatch {
-		return nil
-	}
 	conn := cache.connection()
 	if slices.ContainsFunc(AdmissionWebhookServiceReferencesWatched(conn.DynamicResourceCache(), conn.Discovery()), func(ref AdmissionWebhookServiceReference) bool {
 		return ref.ServiceNamespace == svc.Namespace && ref.ServiceName == svc.Name
@@ -60,8 +67,8 @@ func IdleDaemonSetForService(cache *ResourceCache, svc *corev1.Service) *appsv1.
 	return idle
 }
 
-// IdleDaemonSetEvidence is the access a caller needs to be told that a
-// Service's DaemonSet matches no node. Without it they get the plain warning.
-func IdleDaemonSetEvidence(namespace string) issuesapi.EvidenceRead {
-	return issuesapi.EvidenceRead{Group: "apps", Resource: "daemonsets", Namespace: namespace, Verb: "get", Exact: true}
+func namespaceReadComplete(cache *ResourceCache, namespace string, kinds ...string) bool {
+	return !slices.ContainsFunc(kinds, func(kind string) bool {
+		return !cache.AssessKindRead(kind, []string{namespace}).Complete
+	})
 }

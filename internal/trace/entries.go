@@ -332,10 +332,9 @@ func appendTargetPortAdvisory(hop *Hop, svc *corev1.Service, pods []*corev1.Pod)
 const codeDaemonSetNoNodes = "svc:daemonset-no-nodes"
 
 // appendIdleDaemonSet keeps a path through a Service with no pods from reading
-// healthy for a caller Issues leaves it out for, because no node matches its
-// DaemonSet. Everyone else already has the plain warning on the hop.
+// healthy when Issues leaves it out because no node matches its DaemonSet.
 func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service, noPods bool) {
-	if !noPods || deps.IssueAccess.CanReadEvidence == nil || !deps.IssueAccess.CanReadEvidence(k8s.IdleDaemonSetEvidence(svc.Namespace)) {
+	if !noPods {
 		return
 	}
 	ds := k8s.IdleDaemonSetForService(deps.Cache, svc)

@@ -1383,6 +1383,8 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 		} else if selectorMatchesSucceededPod(svc, pods) {
 			reason = SelectorMatchesOnlyCompletedPodsReason
 			message = "selector matches finished Job pods, which are not routable endpoints"
+		} else if noneMatch && matchingIdleDaemonSet(cache, svc) != nil {
+			return nil
 		} else {
 			switch rolloutLookup {
 			case rolloutLookupForbidden:
@@ -1395,13 +1397,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 				message += "; a backing Argo Rollout delegates its pod template to a workload Radar couldn't resolve, so a scale-to-zero couldn't be confirmed - check the Rollout directly"
 			}
 		}
-		det := serviceBackendDetection(svc, ageDur, "warning", reason, message, fingerprint)
-		if noneMatch && reason == SelectorMatchesNoPodsReason && IdleDaemonSetForService(cache, svc) != nil {
-			det.ExpectedWhenVerified = true
-			det.RequiredReads = []issuesapi.EvidenceRead{IdleDaemonSetEvidence(svc.Namespace)}
-			det.Degraded = &issuesapi.DegradedFinding{Message: message, KeepSubjectOnset: true}
-		}
-		return []Detection{det}
+		return []Detection{serviceBackendDetection(svc, ageDur, "warning", reason, message, fingerprint)}
 	}
 
 	ready := 0
@@ -2484,6 +2480,8 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 
 // scanBackingWorkloads also reports noneMatch: the scan was complete and no
 // Deployment, StatefulSet or Rollout matches the Service, at any scale.
+// Completeness is taken before each list, so a sync that finishes in between
+// can't vouch for an empty one.
 func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) (scaledZero, noneMatch bool, outcome rolloutLookupOutcome) {
 	if cache == nil || len(svc.Spec.Selector) == 0 {
 		return false, false, rolloutLookupConclusive
@@ -2496,6 +2494,7 @@ func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) (scaledZero
 	// no-match conclusions below.
 	typedCovered := cache.KindCoversNamespace("deployments", svc.Namespace) &&
 		cache.KindCoversNamespace("statefulsets", svc.Namespace)
+	typedComplete := namespaceReadComplete(cache, svc.Namespace, "deployments", "statefulsets")
 	sel := labels.SelectorFromSet(labels.Set(svc.Spec.Selector))
 
 	// Typed dormancy is tracked apart from Rollout dormancy: a found-dormant typed
@@ -2601,7 +2600,7 @@ func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) (scaledZero
 		if !rolloutNamespaceSynced(conn, svc.Namespace) {
 			return false, false, rolloutLookupTransient
 		}
-		return false, rolloutsComplete, rolloutLookupConclusive
+		return false, typedComplete && rolloutsComplete, rolloutLookupConclusive
 	}
 }
 
@@ -2724,8 +2723,7 @@ func rolloutNamespaceSynced(conn *Connection, namespace string) bool {
 }
 
 // rolloutReadComplete is the strict form of rolloutNamespaceSynced: it also
-// fails when Radar can't tell whether the cluster has Rollouts. Ask before
-// listing, so a sync that finishes in between can't vouch for an empty list.
+// fails when Radar can't tell whether the cluster has Rollouts.
 func rolloutReadComplete(conn *Connection, namespace string) bool {
 	disc := conn.Discovery()
 	if disc == nil {

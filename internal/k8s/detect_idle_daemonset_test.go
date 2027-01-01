@@ -16,7 +16,6 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
-	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -50,28 +49,23 @@ func serveNoCustomKinds(t *testing.T) {
 }
 
 // wantServiceWarning also holds the shared predicate to the detector's answer:
-// no reason means a caller who can read the DaemonSet is not warned, and one
-// who can't gets the plain warning.
+// no reason means the Service is left alone.
 func wantServiceWarning(t *testing.T, reason string) {
 	t.Helper()
-	var got []Detection
+	var got, want []string
 	for _, d := range DetectProblems(GetResourceCache(), "prod") {
 		if d.Kind == "Service" {
-			got = append(got, d)
+			got = append(got, d.Severity+" "+d.Reason)
 		}
 	}
-	idle := reason == ""
-	if idle {
-		reason = SelectorMatchesNoPodsReason
+	if reason != "" {
+		want = []string{"warning " + reason}
 	}
-	if len(got) != 1 || got[0].Severity != "warning" || got[0].Reason != reason || got[0].ExpectedWhenVerified != idle {
-		t.Fatalf("detections = %+v, want one %q, expected %v", got, reason, idle)
+	if !slices.Equal(got, want) {
+		t.Fatalf("detections = %q, want %q", got, want)
 	}
-	if idle && (!slices.Equal(got[0].RequiredReads, []issuesapi.EvidenceRead{IdleDaemonSetEvidence("prod")}) || got[0].Degraded == nil || got[0].Degraded.Message != got[0].Message) {
-		t.Fatalf("detection = %+v, want the plain warning for a caller who can't read the DaemonSet", got[0])
-	}
-	if found := IdleDaemonSetForService(GetResourceCache(), scaleZeroSvc("prod")) != nil; found != idle {
-		t.Fatalf("idle = %v, but the detector said %v", found, idle)
+	if idle := IdleDaemonSetForService(GetResourceCache(), scaleZeroSvc("prod")) != nil; idle != (reason == "") {
+		t.Fatalf("idle = %v, but the detector said %q", idle, reason)
 	}
 }
 
