@@ -34,7 +34,7 @@ export function HelmUninstallDialog({ release, storageNamespace, open, onClose, 
       )}
       title="Uninstall Release"
       message={`Are you sure you want to uninstall "${release.name}"?`}
-      details={error ? undefined : `This will remove the Helm release and all associated Kubernetes resources from the "${release.namespace}" namespace. This action cannot be undone.`}
+      details={`This will remove the Helm release and all associated Kubernetes resources from the "${release.namespace}" namespace. This action cannot be undone.`}
       confirmLabel="Uninstall"
       variant="danger"
       isLoading={isPending}

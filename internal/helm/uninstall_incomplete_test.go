@@ -171,6 +171,9 @@ func TestUninstallOverRESTRetriesOnceAllowed(t *testing.T) {
 	if code, body := uninstallOverREST(t); code != http.StatusOK || api.Stored() != nil {
 		t.Fatalf("retry: %d %v, stored %v", code, body, api.Stored())
 	}
+	if want := []string{"configmaps/settings", "httproutes/web"}; !slices.Equal(api.Deleted(), want) {
+		t.Errorf("deleted %v, want %v", api.Deleted(), want)
+	}
 }
 
 func TestUninstallIncompleteErrorCapsReasons(t *testing.T) {
@@ -216,11 +219,15 @@ func TestUninstallFinishesOneKindBeforeTheNext(t *testing.T) {
 	api := helmtest.New(t, manifest)
 	var mu sync.Mutex
 	running, most := map[string]int{}, map[string]int{}
+	var order []string
 	api.OnDelete = func(resource string) {
 		if resource == "secrets" {
 			return
 		}
 		mu.Lock()
+		if !slices.Contains(order, resource) {
+			order = append(order, resource)
+		}
 		running[resource]++
 		most[resource] = max(most[resource], running[resource])
 		if running["configmaps"] > 0 && running["httproutes"] > 0 {
@@ -234,6 +241,9 @@ func TestUninstallFinishesOneKindBeforeTheNext(t *testing.T) {
 	}
 	if code, body := uninstallOverREST(t); code != http.StatusOK {
 		t.Fatalf("%d %v", code, body)
+	}
+	if want := []string{"configmaps", "httproutes"}; !slices.Equal(order, want) {
+		t.Errorf("kinds deleted in order %v, Helm's is %v", order, want)
 	}
 	if most["configmaps"] < 2 || most["httproutes"] < 2 || len(api.Deleted()) != 8 {
 		t.Errorf("overlapping deletes per kind: %v, deleted %v", most, api.Deleted())

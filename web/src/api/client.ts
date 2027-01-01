@@ -7818,7 +7818,12 @@ export function useHelmUninstall() {
           {
             method: "DELETE",
           },
-        );
+        ).catch((error: Error) => {
+          throw new Error(
+            `Radar's answer didn't arrive (${error.message}). The uninstall may still be running, so check the release before trying again.`,
+            { cause: error },
+          );
+        });
         if (!response.ok) {
           const error = await readErrorBody(response);
           throw new Error(error.error || `HTTP ${response.status}`);
@@ -7827,7 +7832,7 @@ export function useHelmUninstall() {
       } catch (error) {
         const reason = error instanceof Error ? error : new Error(String(error));
         // The toast can appear over another release.
-        if (!isErrorShownInline?.()) throw new Error(`${namespace}/${name}: ${reason.message}`);
+        if (!isErrorShownInline?.()) throw new Error(`${namespace}/${name}: ${reason.message}`, { cause: reason });
         markShownInline(reason);
         throw reason;
       }

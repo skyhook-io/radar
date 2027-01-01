@@ -86,11 +86,15 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it.each([['a refusal', refusal], ['a lost connection', () => new Error(REASON)]])('keeps %s in the open dialog, without a toast', async (_name, failure) => {
+it.each([
+  ['a refusal', refusal, REASON],
+  ['a lost connection', () => new TypeError('Failed to fetch'), 'The uninstall may still be running'],
+])('keeps %s in the open dialog, with its warning and without a toast', async (_name, failure, shown) => {
   await startUninstall()
   const before = detailReads
   await fail(failure())
-  expect(dialog()?.textContent).toContain(REASON)
+  expect(dialog()?.textContent).toContain(shown)
+  expect(dialog()?.textContent).toContain('cannot be undone')
   expect(toasts.errors).toEqual([])
   expect(detailReads).toBeGreaterThan(before)
 })

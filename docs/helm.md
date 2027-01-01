@@ -255,10 +255,10 @@ chart.
 
 ### When an uninstall can't delete everything
 
-Helm asks Kubernetes to delete every resource in the release before it checks the
-results. If one is refused, for example because your access doesn't cover its
-kind, Helm still deletes the others, then stops. Radar still lists the release,
-normally as `uninstalling`, with its history.
+Helm asks Kubernetes to delete every resource the chart doesn't tell it to keep,
+and only then checks the results. If one is refused, for example because your
+access doesn't cover its kind, Helm still deletes the others, then stops and
+keeps the release, normally as `uninstalling`, with its history.
 
 Radar's error says how many resources it couldn't delete, or couldn't confirm
 deleted after an error such as a lost connection, and why. To finish, fix the

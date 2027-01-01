@@ -156,7 +156,7 @@ export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOp
   const storageNamespace = effectiveHelmStorageNamespace(release)
   const releaseKey = `${storageNamespace}/${release.name}`
   const [uninstalling, setUninstalling] = useState<string | null>(null)
-  useEffect(() => () => setUninstalling(null), [releaseKey])
+  useEffect(() => () => setUninstalling(null), [releaseKey, isOpen])
   const { error } = useHelmRelease(storageNamespace, release.name, { enabled: !release.observed })
   const { support } = useRadarFeature('helmInventory')
   const notCollected = Boolean(release.storageNotCollected) || (support === 'supported' && isHelmReleaseNotCollected(error))
