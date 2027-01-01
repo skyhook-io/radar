@@ -4094,9 +4094,10 @@ export function useServiceEndpointSlices(namespace: string, name: string, enable
 export function useServicePodCounts(namespaces: string[] = [], enabled = true) {
   const { guard, gatedKey, support, capabilitiesFailed } = useRadarFeature("servicePodCounts");
   const apiBase = getApiBase();
-  const params = namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
+  const scope = [...namespaces].sort().join(",");
+  const params = scope ? `?namespaces=${scope}` : "";
   return useQuery<ServicePodCounts>({
-    queryKey: ["service-pod-counts", apiBase, namespaces, ...gatedKey],
+    queryKey: ["service-pod-counts", apiBase, scope, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchJSON<ServicePodCounts>(`/services/pod-counts${params}`, signal, apiBase)),
     retry: shouldRetryRadarQuery,
     refetchInterval: (query) =>

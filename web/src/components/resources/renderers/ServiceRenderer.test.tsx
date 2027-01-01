@@ -12,10 +12,15 @@ const mock = vi.hoisted(() => ({
   namespaceReads: [] as any[],
   metalLBQuery: {} as any,
   metalLBReads: [] as any[],
+  actives: [] as string[],
+  countQuery: {} as any,
+  countReads: [] as any[],
 }))
 vi.mock('../../../api/client', () => ({
   useServiceEndpointSlices: (...args: any[]) => { mock.serviceReads.push(args); return mock.serviceQuery },
   useServiceMetalLBAnnouncements: (...args: any[]) => { mock.metalLBReads.push(args); return mock.metalLBQuery },
+  useNamespaceScope: () => ({ data: { actives: mock.actives } }),
+  useServicePodCounts: (...args: any[]) => { mock.countReads.push(args); return mock.countQuery },
   useResources: (...args: any[]) => { mock.namespaceReads.push(args); return mock.namespaceQuery },
 }))
 vi.mock('../../../contexts/CapabilitiesContext', () => ({ useNamespacedCapabilities: () => ({ showPortForward: !mock.local && !mock.hideConnectionActions, showCurl: !mock.local && !mock.hideConnectionActions }) }))
@@ -37,6 +42,9 @@ beforeEach(() => {
   mock.namespaceReads = []
   mock.metalLBQuery = {}
   mock.metalLBReads = []
+  mock.actives = []
+  mock.countQuery = {}
+  mock.countReads = []
 })
 
 it('renders the server-selected slices for a selector Service without listing the namespace', () => {
@@ -134,4 +142,28 @@ it('keeps the pool and drops the announcing nodes on an older Radar', () => {
   const html = render(metalLBService)
   expect(html).toContain('small')
   expect(html).not.toContain('announces')
+})
+
+it('shows the Services list count as the only readiness number', () => {
+  const published = { ...slice('web-abc'), endpoints: [1, 2, 3, 4].map(() => ({ addresses: ['10.0.0.1'], conditions: { ready: true } })) }
+  mock.serviceQuery = { data: { items: [published], truncated: false } }
+  mock.countQuery = { data: { counts: { 'team/web': { ready: 1, total: 3 } } } }
+  const html = render()
+  expect(html).toContain('1/3 ready')
+  expect(html).not.toContain('4/4 ready')
+  expect(html).toContain('4 addresses')
+
+  // Without a current count, a slice's own readiness is all there is to show.
+  mock.countQuery = { ...mock.countQuery, isError: true }
+  expect(render()).toContain('4/4 ready')
+})
+
+it('reads the same counts as the Services list when the list covers this Service', () => {
+  for (const [actives, scope] of [[[], []], [['team', 'ops'], ['team', 'ops']], [['ops'], ['team']]]) {
+    mock.actives = actives
+    render()
+    expect(mock.countReads.at(-1)).toEqual([scope, true])
+  }
+  render(selectorless)
+  expect(mock.countReads.at(-1)[1]).toBe(false)
 })

@@ -7,15 +7,18 @@ import (
 )
 
 // ServicePodCount is how many pods a Service selects and how many are ready.
+// Terminating pods are in neither number.
 type ServicePodCount struct {
-	Ready int `json:"ready"`
-	Total int `json:"total"`
+	Ready       int `json:"ready"`
+	Total       int `json:"total"`
+	Terminating int `json:"terminating,omitempty"`
 }
 
 // CountServicePods counts the pods behind each Service that selects any, keyed
-// namespace/name. As in EndpointSlices, a finished pod (Succeeded or Failed)
-// doesn't count, and a terminating one isn't ready. Unlike there, a pod without
-// an IP yet counts, so pods that can't be scheduled show as not ready.
+// namespace/name. A finished pod (Succeeded or Failed) doesn't count. Neither
+// does a terminating one, or every rollout would look degraded until the old
+// pods are gone. Unlike in EndpointSlices, a pod without an IP yet counts, so
+// pods that can't be scheduled show as not ready.
 //
 // Each Service is filed under one pair of its selector, so a pod is only
 // compared with Services that share one of its labels.
@@ -47,10 +50,14 @@ func CountServicePods(services, pods []runtime.Object) map[string]ServicePodCoun
 		if !ok || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
-		ready := pod.DeletionTimestamp == nil && isPodReadyForProblem(pod)
+		ready := isPodReadyForProblem(pod)
 		for key, value := range pod.Labels {
 			for _, c := range byPair[labelPair{pod.Namespace, key, value}] {
 				if !c.selector.Matches(labels.Set(pod.Labels)) {
+					continue
+				}
+				if pod.DeletionTimestamp != nil {
+					c.count.Terminating++
 					continue
 				}
 				c.count.Total++

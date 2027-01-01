@@ -3,7 +3,7 @@ import { ServiceRenderer as BaseServiceRenderer } from '@skyhook-io/k8s-ui/compo
 import { getMetalLBServicePools } from '@skyhook-io/k8s-ui/components/resources/resource-utils-metallb'
 import { PortForwardInlineButton } from '../../portforward/PortForwardButton'
 import { CurlButton, CurlPanel, isHttpishPort, defaultScheme, defaultPathForPort } from '../../curl/ServiceCurlButton'
-import { useResources, useServiceEndpointSlices, useServiceMetalLBAnnouncements } from '../../../api/client'
+import { useNamespaceScope, useResources, useServiceEndpointSlices, useServiceMetalLBAnnouncements, useServicePodCounts } from '../../../api/client'
 import { isRadarFeatureUnsupported } from '../../../api/radarFeatures'
 import { useNamespacedCapabilities } from '../../../contexts/CapabilitiesContext'
 import type { ResourceRef } from '../../../types'
@@ -47,6 +47,13 @@ export function ServiceRenderer({ data, onCopy, copied, onNavigate }: ServiceRen
     () => (namespaceSlices || []).filter((slice: any) => slice.metadata?.labels?.['kubernetes.io/service-name'] === serviceName),
     [namespaceSlices, serviceName]
   )
+  // The Services list's scope, so both read one answer and never show two numbers.
+  const { data: scope } = useNamespaceScope()
+  const listed = scope?.actives ?? []
+  const podCounts = useServicePodCounts(
+    listed.length === 0 || listed.includes(namespace) ? listed : [namespace],
+    Boolean(scope && namespace && !hasNoSelector && spec.type !== 'ExternalName'),
+  )
   const fromMetalLB = Boolean(spec.type === 'LoadBalancer' && getMetalLBServicePools(data).assigned)
   const announcements = useServiceMetalLBAnnouncements(namespace, serviceName, fromMetalLB)
   const showAnnouncements = fromMetalLB && !isRadarFeatureUnsupported(announcements.error, 'metalLBAnnouncements')
@@ -61,6 +68,7 @@ export function ServiceRenderer({ data, onCopy, copied, onNavigate }: ServiceRen
       endpointSlicesEnabled={!legacy && canListEndpointSlices}
       endpointSlicesError={(legacy ? namespaceSlicesError : serviceSlices.error)?.message}
       endpointSlicesTruncated={!legacy && serviceSlices.data?.truncated}
+      servicePodCounts={podCounts.isError ? undefined : podCounts.data}
       metalLBAnnouncements={showAnnouncements ? { data: announcements.data, loading: announcements.isLoading, error: announcements.error?.message } : undefined}
       onNavigate={onNavigate}
       renderPortAction={({ port, name, appProtocol, protocol }) => (

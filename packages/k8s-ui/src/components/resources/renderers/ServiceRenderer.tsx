@@ -2,6 +2,8 @@ import { type ReactNode } from 'react'
 import { Globe, Clock, Radio, Network } from 'lucide-react'
 import { Section, PropertyList, Property, KeyValueBadgeList, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { describeMetalLBAnnouncementGap, getMetalLBServicePools, type MetalLBAnnouncements } from '../resource-utils-metallb'
+import { getServiceEndpointsStatus, type ServicePodCounts } from '../resource-utils'
+import { Tooltip } from '../../ui/Tooltip'
 import type { ResourceRef } from '../../../types'
 
 export interface ServicePortRenderProps {
@@ -22,6 +24,8 @@ interface ServiceRendererProps {
   endpointSlicesEnabled?: boolean
   endpointSlicesError?: string
   endpointSlicesTruncated?: boolean
+  /** The Services list's own counts, so both show the same number. */
+  servicePodCounts?: ServicePodCounts
   /** The nodes MetalLB reports for this Service. Omit when the host doesn't read them. */
   metalLBAnnouncements?: { data?: MetalLBAnnouncements; loading?: boolean; error?: string }
   onNavigate?: (ref: ResourceRef) => void
@@ -83,7 +87,7 @@ function MetalLBSection({ service, announcements, onNavigate }: {
   )
 }
 
-export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpointSlicesLoading, endpointSlicesEnabled, endpointSlicesError, endpointSlicesTruncated, metalLBAnnouncements, onNavigate, renderPortAction, renderPortPanel }: ServiceRendererProps) {
+export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpointSlicesLoading, endpointSlicesEnabled, endpointSlicesError, endpointSlicesTruncated, servicePodCounts, metalLBAnnouncements, onNavigate, renderPortAction, renderPortPanel }: ServiceRendererProps) {
   const spec = data.spec || {}
   const ports = spec.ports || []
   const lbIngress = data.status?.loadBalancer?.ingress || []
@@ -94,6 +98,8 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
   const operationalIssuesShown = useOperationalIssuesShown()
   const lbPending = isLoadBalancer && lbIngress.length === 0
   const hasNoSelector = !spec.selector || Object.keys(spec.selector).length === 0
+
+  const pods = servicePodCounts?.counts[`${namespace}/${data.metadata?.name}`] && getServiceEndpointsStatus(data, { servicePodCounts })
 
   return (
     <>
@@ -138,6 +144,9 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
             />
           ))}
           {lbPending && <Property label="Load Balancer" value="Pending" />}
+          {pods && (
+            <Property label="Pods" value={<Tooltip content={pods.hint}><span className={`badge-sm ${pods.color}`}>{pods.status}</span></Tooltip>} />
+          )}
           <Property label="Session Affinity" value={spec.sessionAffinity} />
           <Property label="External Traffic" value={spec.externalTrafficPolicy} />
           <Property label="Internal Traffic" value={spec.internalTrafficPolicy} />
@@ -191,7 +200,8 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
                         <div className="text-xs text-theme-text-tertiary mt-0.5">{slice.addressType || 'Unknown'} address type</div>
                       </div>
                       <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
-                        <span className={`badge-sm ${endpointSliceReadyClass(ready, endpoints.length)}`}>{ready}/{endpoints.length} ready</span>
+                        {/* A slice counts differently (one address family, terminating pods, unready pods it publishes), so it would contradict Pods above. */}
+                        {!pods && <span className={`badge-sm ${endpointSliceReadyClass(ready, endpoints.length)}`}>{ready}/{endpoints.length} ready</span>}
                         <span className="badge-sm bg-theme-elevated text-theme-text-secondary border border-theme-border">{addresses} addresses</span>
                       </div>
                     </div>

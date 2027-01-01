@@ -898,7 +898,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
     { key: 'type', label: 'Type', width: 'w-32', sizing: 'fit' },
     { key: 'selector', label: 'Selector', width: 'w-40', sizing: 'grow', growWeight: 2 },
-    { key: 'endpoints', label: 'Endpoints', width: 'w-32', sizing: 'fit', tooltip: "Ready pods out of the pods this Service selects. Finished pods aren't counted." },
+    { key: 'endpoints', label: 'Endpoints', width: 'w-32', sizing: 'fit', tooltip: "Ready pods out of the pods this Service selects. Finished and terminating pods aren't counted." },
     { key: 'ports', label: 'Ports', width: 'w-40', sizing: 'fit' },
     { key: 'externalIP', label: 'External', width: 'w-40', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },

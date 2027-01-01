@@ -39,7 +39,7 @@ func TestCountServicePods(t *testing.T) {
 			pod("shop", map[string]string{"track": "blue"}, corev1.PodRunning, true),
 			pod("other", web, corev1.PodRunning, true),
 		})
-	want := map[string]ServicePodCount{"shop/web": {Ready: 2, Total: 4}, "shop/web-blue": {Ready: 1, Total: 2}, "shop/empty": {}}
+	want := map[string]ServicePodCount{"shop/web": {Ready: 2, Total: 3, Terminating: 1}, "shop/web-blue": {Ready: 1, Total: 2}, "shop/empty": {}}
 	if !maps.Equal(got, want) {
 		t.Fatalf("CountServicePods = %v, want %v", got, want)
 	}

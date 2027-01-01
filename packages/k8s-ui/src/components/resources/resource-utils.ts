@@ -1370,7 +1370,7 @@ export function getServiceSelector(service: any): string {
 
 /** Pods behind each Service, keyed "namespace/name"; a namespace Radar can't count pods in is in uncounted with the reason. */
 export interface ServicePodCounts {
-  counts: Record<string, { ready: number; total: number }>
+  counts: Record<string, { ready: number; total: number; terminating?: number }>
   uncounted?: Record<string, string>
 }
 
@@ -1394,7 +1394,7 @@ function uncountedPodsHint(reason: string): string {
   }
 }
 
-/** What the Services list shows under Endpoints. A status of "-" means Radar can't tell, and hint says why. */
+/** What the Services list shows under Endpoints, and a Service's own page under Pods. A status of "-" means Radar can't tell, and hint says why. */
 export function getServiceEndpointsStatus(service: any, ctx: ServiceEndpointsContext = {}): { status: string; color: string; hint?: string } {
   if (service.spec?.type === 'ExternalName') {
     return { status: 'External', color: 'status-violet' }
@@ -1405,14 +1405,16 @@ export function getServiceEndpointsStatus(service: any, ctx: ServiceEndpointsCon
   const namespace = service.metadata?.namespace || ''
   const key = `${namespace}/${service.metadata?.name}`
   const pods = ctx.servicePodCounts?.counts[key]
+  const terminating = pods?.terminating ? { hint: `Not counting ${pods.terminating} terminating pod${pods.terminating === 1 ? '' : 's'}` } : {}
   if (pods && pods.total > 0) {
     const status = `${pods.ready}/${pods.total} ready`
-    if (pods.ready === pods.total) return { status, color: 'status-healthy' }
+    if (pods.ready === pods.total) return { status, color: 'status-healthy', ...terminating }
     if (service.spec.publishNotReadyAddresses) {
       return { status, color: 'status-unknown', hint: "This Service can send traffic to pods that aren't ready (publishNotReadyAddresses)" }
     }
-    return { status, color: pods.ready > 0 ? 'status-degraded' : 'status-unhealthy' }
+    return { status, color: pods.ready > 0 ? 'status-degraded' : 'status-unhealthy', ...terminating }
   }
+  if (pods?.terminating) return { status: '0 pods', color: 'status-unknown', ...terminating }
   const reason = ctx.servicePodCounts?.uncounted?.[namespace]
   if (reason) return { status: '-', color: 'status-unknown', hint: uncountedPodsHint(reason) }
   const finding = ctx.auditBadges?.[key]

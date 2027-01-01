@@ -34,6 +34,12 @@ describe('getServiceEndpointsStatus', () => {
     expect(getServiceEndpointsStatus(peers, counted(3, 3)).color).toBe('status-healthy')
   })
 
+  it('mentions terminating pods without counting them against the Service', () => {
+    const draining = (ready: number, total: number, terminating: number) => ({ ...flagged, servicePodCounts: { counts: { 'shop/web': { ready, total, terminating } } } })
+    expect(getServiceEndpointsStatus(service(), draining(3, 3, 1))).toEqual({ status: '3/3 ready', color: 'status-healthy', hint: 'Not counting 1 terminating pod' })
+    expect(getServiceEndpointsStatus(service(), draining(0, 0, 2))).toEqual({ status: '0 pods', color: 'status-unknown', hint: 'Not counting 2 terminating pods' })
+  })
+
   it('leaves Services without a pod selector as they were', () => {
     expect(getServiceEndpointsStatus(service({ type: 'ExternalName' }), counted(0, 0)).status).toBe('External')
     expect(getServiceEndpointsStatus(service({ selector: undefined })).status).toBe('None')
