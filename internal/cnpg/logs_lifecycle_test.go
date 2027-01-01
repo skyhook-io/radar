@@ -483,6 +483,12 @@ func TestCNPGLogsFollowQueuedOldLinesDoNotClearReplacementNotice(t *testing.T) {
 	var discovering atomic.Bool
 	target.reader.Observations.DynamicList = func(ctx context.Context, _ *k8s.ResourceCache, _, _, _ string) ([]*unstructured.Unstructured, error) {
 		if discovering.CompareAndSwap(false, true) {
+			for ctx.Err() == nil {
+				if current, err := target.cache.Pods().Pods(pod.Namespace).Get(pod.Name); err == nil && current.UID == "new" {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
 			close(produce)
 			select {
 			case <-queued:

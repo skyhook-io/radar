@@ -204,6 +204,7 @@ func InitScopedTestResourceCacheNamespaces(client kubernetes.Interface, scopes m
 }
 
 func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8score.ResourceScope, scopeNamespaces map[string][]string) error {
+	k8score.UseFastSyncForTests()
 	state := testCacheState()
 
 	enabled := allTestResourceTypes()
@@ -258,6 +259,7 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 // does not wait for it to sync, for tests whose informers must stay loading
 // (a namespace that never answers, a deadline that has to fire).
 func InitTestResourceCacheFromConfig(cfg k8score.CacheConfig) error {
+	k8score.UseFastSyncForTests()
 	state := testCacheState()
 	core, err := k8score.NewResourceCache(cfg)
 	if err != nil {
@@ -299,7 +301,7 @@ func SetTestWatchClock(clock func() time.Time) func() {
 //
 // NewResourceCache returns as soon as the informers' stores are full, while their
 // handlers may still be working through the first list. A goroutine per informer
-// waits for those and then records both, so a test that reads what the handlers
+// records the boundary once they finish, so a test that reads what the handlers
 // fill, or change coverage, on the next line could otherwise find it incomplete.
 //
 // Best-effort: on timeout the caller proceeds and its own assertions report the

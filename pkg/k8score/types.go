@@ -200,9 +200,7 @@ type CacheConfig struct {
 
 	// SuppressInitialAdds, when true, suppresses all "add" operations
 	// during the initial sync phase. The OnChange callback will not be
-	// called for adds until IsSyncComplete() returns true, nor for what
-	// the synced kinds' first lists held, even if handled after that.
-	// Kinds still loading then (deferred or slow) do reach OnChange.
+	// called for adds until IsSyncComplete() returns true.
 	// In Radar mode this is false (Radar's callback decides per-add).
 	// In connector mode this is true.
 	SuppressInitialAdds bool
