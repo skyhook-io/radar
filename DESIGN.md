@@ -433,7 +433,7 @@ Elevation:           shadow-theme-sm / shadow-theme-md / shadow-theme-lg
 
 Disclosure:          <Collapse open> + <CollapseChevron open> + useDisclosure(open)
 Menu / popover:      <PopoverSurface open origin="top-left">
-Dialog:              <DialogPortal>  (or the recipe above with 'dialog')
+Dialog:              <DialogPortal>  (or useAnimatedUnmount + overlayTransitionStyle(isOpen, 'dialog'))
 
 Status badge:        <Badge severity="success|warning|error|info|neutral">
 Kind badge:          <Badge kind="Deployment|Pod|Service|...">

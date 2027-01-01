@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
+import { forwardRef, useCallback, useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
 import { createPortal } from 'react-dom'
 import { clsx } from 'clsx'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
@@ -48,8 +48,12 @@ export const PopoverSurface = forwardRef<HTMLDivElement, PopoverSurfaceProps>(fu
   const [opening, setOpening] = useState({ open, count: 0 })
   if (opening.open !== open) setOpening({ open, count: opening.count + (open ? 1 : 0) })
 
-  const box = useRef<HTMLDivElement>(null)
-  useImperativeHandle(ref, () => box.current!)
+  const box = useRef<HTMLDivElement | null>(null)
+  const attach = useCallback((el: HTMLDivElement | null) => {
+    box.current = el
+    if (typeof ref === 'function') ref(el)
+    else if (ref) ref.current = el
+  }, [ref])
   // Let go of focus at once, as removing the element would: a caller that puts
   // focus back on its trigger looks for it on the page right after closing.
   useLayoutEffect(() => {
@@ -63,7 +67,7 @@ export const PopoverSurface = forwardRef<HTMLDivElement, PopoverSurfaceProps>(fu
     <div
       {...rest}
       key={opening.count}
-      ref={box}
+      ref={attach}
       inert={!open}
       className={clsx(
         className,

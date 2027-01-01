@@ -760,8 +760,9 @@ export function ArchBottomOverlays({
   const defaultExpanded = q.length > 0 || platformGroups.length <= 3
 
   return (
-    <div className="absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2 max-w-[calc(100%-120px)]">
-      <PopoverSurface open={showLegend} origin="bottom-left" className="w-[330px] max-w-[90vw] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-3.5 text-xs space-y-2.5">
+    <div className="absolute bottom-3 left-3 z-20 max-w-[calc(100%-120px)]">
+      {/* Both panels sit over the same spot above the buttons: switching swaps them in place. */}
+      <PopoverSurface open={showLegend} origin="bottom-left" className="absolute bottom-full left-0 mb-2 w-[330px] max-w-[90vw] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-3.5 text-xs space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="font-semibold text-theme-text-primary">Diagram Key</span>
           <button
@@ -854,7 +855,7 @@ export function ArchBottomOverlays({
         </div>
       </PopoverSurface>
 
-      <PopoverSurface open={showPlatformDrawer && hasPanelItems} origin="bottom-left" className="w-[410px] max-w-[92vw] max-h-[60vh] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg flex flex-col overflow-hidden">
+      <PopoverSurface open={showPlatformDrawer && hasPanelItems} origin="bottom-left" className="absolute bottom-full left-0 mb-2 w-[410px] max-w-[92vw] max-h-[60vh] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg flex flex-col overflow-hidden">
         <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-theme-border">
           <div className="flex items-center gap-2 min-w-0">
             <Layers className="w-4 h-4 text-theme-text-secondary shrink-0" />

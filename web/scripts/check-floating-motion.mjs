@@ -28,21 +28,26 @@ function unwrap(node) {
 
 function scan(file) {
   const src = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
-  const visit = (node) => {
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
-      const shown = unwrap(node.right)
-      const tag = ts.isJsxElement(shown) ? shown.openingElement : null
-      if (tag && /^[a-z]/.test(tag.tagName.getText(src))) {
-        const attrs = tag.attributes.getText(src)
-        const floats = /\b(absolute|fixed)\b/.test(attrs) && /\bbg-theme-raised\b|\bdialog\b/.test(attrs) && /\bshadow-/.test(attrs)
-        // Driven by a presence hook: the condition only says whether it is in the DOM.
-        const animated = /TRANSITION_|animate-/.test(attrs)
-        if (floats && !animated) {
-          const { line } = src.getLineAndCharacterOfPosition(tag.getStart(src))
-          offenders.push(`${file}:${line + 1}  {${node.left.getText(src).slice(0, 50)} && <${tag.tagName.getText(src)}>}`)
-        }
-      }
+  const check = (condition, branch) => {
+    const shown = unwrap(branch)
+    const tag = ts.isJsxElement(shown) ? shown.openingElement : ts.isJsxSelfClosingElement(shown) ? shown : null
+    if (!tag) return
+    const name = tag.tagName.getText(src)
+    const attrs = tag.attributes.getText(src)
+    const floats = /^[a-z]/.test(name) && /\b(absolute|fixed)\b/.test(attrs) && /\bbg-theme-raised\b|\bdialog\b/.test(attrs) && /\bshadow-/.test(attrs)
+    // Driven by a presence hook: the condition only says whether it is in the DOM.
+    const animated = /TRANSITION_|animate-/.test(attrs)
+    // `{open && <PopoverSurface open={open}>}` takes the popover away before its exit.
+    const open = /\bopen=\{([^}]*)\}/.exec(attrs)?.[1]
+    const cutShort = name === 'PopoverSurface' && open === condition.getText(src)
+    if ((floats && !animated) || cutShort) {
+      const { line } = src.getLineAndCharacterOfPosition(tag.getStart(src))
+      offenders.push(`${file}:${line + 1}  {${condition.getText(src).slice(0, 50)} && <${name}>}`)
     }
+  }
+  const visit = (node) => {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) check(node.left, node.right)
+    if (ts.isConditionalExpression(node)) { check(node.condition, node.whenTrue); check(node.condition, node.whenFalse) }
     ts.forEachChild(node, visit)
   }
   visit(src)

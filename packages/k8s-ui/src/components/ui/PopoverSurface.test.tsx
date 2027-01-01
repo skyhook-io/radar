@@ -87,6 +87,17 @@ it('lets go of focus as it closes, before the caller looks where focus is', () =
   expect(seen).toEqual([document.body])
 })
 
+it('calls a callback ref once per opening, not on every render', () => {
+  const calls: boolean[] = []
+  const onRef = (el: HTMLDivElement | null) => { calls.push(!!el) }
+  const at = (open: boolean, text: string) => act(() => root.render(<PopoverSurface ref={onRef} open={open} origin="top-left">{text}</PopoverSurface>))
+  at(false, 'a')
+  at(true, 'a')
+  at(true, 'b')
+  at(true, 'c')
+  expect(calls).toEqual([true])
+})
+
 it('leaves at once under reduced motion', () => {
   show(true)
   wait(50)

@@ -1371,23 +1371,25 @@ export function TopologyGraph({
               fitViewPadding={fitViewPadding}
             />
           </div>
-          <PopoverSurface open={showLegend} origin="bottom-left" className="rounded-md border border-theme-border bg-theme-raised/95 px-3 py-2 shadow-theme-md backdrop-blur">
-            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Edge colors</div>
-            <div className="flex flex-col gap-1">
-              {EDGE_LEGEND.filter((e) => e.label !== 'references' || drawsReferences).map((e) => (
-                <div key={e.label} className="flex items-center gap-2 text-[11px] text-theme-text-secondary">
-                  <span className="inline-block h-0.5 w-5 rounded-full" style={e.dashed ? { backgroundImage: `repeating-linear-gradient(90deg, ${e.color} 0 2px, transparent 2px 5px)` } : { background: e.color }} />
-                  {e.label}
-                </div>
-              ))}
+          <div className="relative">
+            <div className="react-flow__controls overflow-hidden" style={{ position: 'static', margin: 0 }}>
+              <Tooltip content="Edge color legend" delay={100} position="right" disabled={showLegend} preserveWrapperWhenDisabled>
+                <button className="react-flow__controls-button" onClick={() => setShowLegend((v) => !v)}>
+                  <Info className="w-3.5 h-3.5" />
+                </button>
+              </Tooltip>
             </div>
-          </PopoverSurface>
-          <div className="react-flow__controls overflow-hidden" style={{ position: 'static', margin: 0 }}>
-            <Tooltip content="Edge color legend" delay={100} position="right">
-              <button className="react-flow__controls-button" onClick={() => setShowLegend((v) => !v)}>
-                <Info className="w-3.5 h-3.5" />
-              </button>
-            </Tooltip>
+            <PopoverSurface open={showLegend} origin="bottom-left" className="absolute bottom-0 left-full ml-2 whitespace-nowrap rounded-md border border-theme-border bg-theme-raised/95 px-3 py-2 shadow-theme-md backdrop-blur">
+              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Edge colors</div>
+              <div className="flex flex-col gap-1">
+                {EDGE_LEGEND.filter((e) => e.label !== 'references' || drawsReferences).map((e) => (
+                  <div key={e.label} className="flex items-center gap-2 text-[11px] text-theme-text-secondary">
+                    <span className="inline-block h-0.5 w-5 rounded-full" style={e.dashed ? { backgroundImage: `repeating-linear-gradient(90deg, ${e.color} 0 2px, transparent 2px 5px)` } : { background: e.color }} />
+                    {e.label}
+                  </div>
+                ))}
+              </div>
+            </PopoverSurface>
           </div>
         </Panel>
         <ViewportController

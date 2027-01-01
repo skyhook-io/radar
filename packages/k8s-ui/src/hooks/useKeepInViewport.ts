@@ -8,8 +8,8 @@ import { prefersReducedMotion } from '../utils/animation'
  *  screen a trigger near the edge pushes the menu out of view. After each
  *  layout, and on resize while open, this shifts the element back with the
  *  `translate` property (which moves it whichever side it's anchored to), and
- *  narrows it only if it can't fit. Don't use it on an element whose own
- *  motion animates `translate`: the inline value would override it.
+ *  narrows it only if it can't fit. A shifted menu gives up any `translate`
+ *  of its own, such as PopoverSurface's small slide; its scale and fade stay.
  *
  *  Runs after every render while `active`, so a menu whose content changes
  *  width (a filter narrowing a list) is re-measured. */
@@ -49,11 +49,12 @@ function keepInView(el: HTMLElement | null, margin: number): void {
 /** The element's box without the scale a menu has while it eases in. */
 function fullSizeEdges(el: HTMLElement): { left: number; right: number } {
   const { left, right, width } = el.getBoundingClientRect()
-  const full = el.offsetWidth
-  if (!full || Math.abs(full - width) < 1) return { left, right }
-  const fixed = parseFloat(getComputedStyle(el).transformOrigin) || 0
-  const edge = left - fixed * (1 - width / full)
-  return { left: edge, right: edge + full }
+  const { scale, transformOrigin } = getComputedStyle(el)
+  const factor = parseFloat(scale) || 1 // 'none' when it has no scale
+  // How far along the menu its fixed point is, 0 at the left edge and 1 at the right.
+  const fixed = (parseFloat(transformOrigin) || 0) / (el.offsetWidth || 1)
+  const missing = width / factor - width
+  return { left: left - fixed * missing, right: right + (1 - fixed) * missing }
 }
 
 function place(el: HTMLElement, margin: number): void {

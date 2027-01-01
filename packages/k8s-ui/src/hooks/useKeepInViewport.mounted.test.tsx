@@ -85,16 +85,26 @@ it('never measures mid-transition under reduced motion', () => {
   expect(seen.every((d) => d === '0s')).toBe(true)
 })
 
-it('places a menu by its full size while it is still scaled down', () => {
-  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1024 })
+it.each([
+  ['at 100%', 1],
+  ['in a zoomed desktop window', 1.25],
+])('places a menu by its full size while it is still scaled down, %s', (_, zoom) => {
+  const clientWidth = 1024
+  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: clientWidth })
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
   const el = render(1)
-  // 400px wide at 97%, growing from its left edge at 620: its right edge ends at 1020, 4px past the margin.
-  Object.defineProperty(el, 'offsetWidth', { configurable: true, value: 400 })
-  el.style.transformOrigin = '0px 0px'
-  el.getBoundingClientRect = () => ({ left: 620, right: 1008, top: 0, bottom: 0, width: 388, height: 0, x: 620, y: 0, toJSON: () => ({}) })
+  // Growing from its left edge at 97%. At full size its right edge is 4px past the margin.
+  const width = 300 * zoom
+  const left = clientWidth - 8 + 4 - width
+  Object.defineProperty(el, 'offsetWidth', { configurable: true, value: 300 })
+  el.getBoundingClientRect = () => ({ left, right: left + width * 0.97, top: 0, bottom: 0, width: width * 0.97, height: 0, x: left, y: 0, toJSON: () => ({}) })
+  const computed = window.getComputedStyle.bind(window)
+  const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((target) => target === el
+    ? { scale: '0.97', transformOrigin: '0px 0px', overflowX: 'visible' } as CSSStyleDeclaration
+    : computed(target))
   render(2)
-  expect(el.style.translate).toContain('-4px')
+  spy.mockRestore()
+  expect(parseFloat(el.style.translate)).toBeCloseTo(-4, 5)
 })
