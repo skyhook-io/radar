@@ -266,7 +266,9 @@ export function ResourceSetInputProviderRenderer({ data }: Props) {
   const limit = spec.type === 'Static' ? undefined : spec.filter?.limit || DEFAULT_INPUT_LIMIT
   const schedules: any[] = spec.schedule || []
   // A paused or stalled provider keeps the last nextSchedule, which it won't run.
-  const stopped = isFluxOperatorPaused(data) || (status.conditions || []).some((c: any) => c.type === 'Stalled' && c.status === 'True')
+  // A Stalled condition from an older spec says nothing: a run skipped by the schedule doesn't clear it.
+  const stopped = isFluxOperatorPaused(data) || (status.conditions || []).some((c: any) =>
+    c.type === 'Stalled' && c.status === 'True' && !(c.observedGeneration < data.metadata?.generation))
   const now = useNow(schedules.length > 0, 30_000)
   return (
     <>

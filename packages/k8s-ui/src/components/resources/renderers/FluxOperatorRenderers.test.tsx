@@ -71,7 +71,7 @@ describe('Flux Operator drawers', () => {
 
   describe('ResourceSetInputProvider: export and schedule', () => {
     const render = (spec: any, status: any, annotations?: any) => text(renderToString(<ResourceSetInputProviderRenderer data={{
-      apiVersion: 'fluxcd.controlplane.io/v1', kind: 'ResourceSetInputProvider', metadata: { name: 'prs', namespace: 'flux-system', annotations },
+      apiVersion: 'fluxcd.controlplane.io/v1', kind: 'ResourceSetInputProvider', metadata: { name: 'prs', namespace: 'flux-system', generation: 2, annotations },
       spec: { type: 'GitHubPullRequest', ...spec }, status: { ...ready, ...status },
     }} />))
     const sets = (n: number) => Array.from({ length: n }, (_, i) => ({ id: String(i), branch: 'secret-branch' }))
@@ -128,7 +128,10 @@ describe('Flux Operator drawers', () => {
     it('hides a next run the operator will not make', () => {
       const nextSchedule = { ...schedule[0], when }
       expect(render({ schedule }, { nextSchedule }, { 'fluxcd.controlplane.io/reconcile': 'Disabled' })).not.toContain('Next scheduled run')
-      expect(render({ schedule }, { nextSchedule, conditions: [{ type: 'Stalled', status: 'True', reason: 'InvalidSchedule' }] })).not.toContain('Next scheduled run')
+      const stalled = (observedGeneration?: number) => render({ schedule }, { nextSchedule, conditions: [{ type: 'Stalled', status: 'True', reason: 'InvalidSchedule', observedGeneration }] })
+      expect(stalled()).not.toContain('Next scheduled run')
+      expect(stalled(2)).not.toContain('Next scheduled run')
+      expect(stalled(1)).toContain('Next scheduled run')
       expect(render({}, {})).not.toContain('Schedule')
     })
   })
