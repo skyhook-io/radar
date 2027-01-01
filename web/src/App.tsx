@@ -3257,6 +3257,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           headerHeight={embedded ? 0 : undefined}
           rightInset={contentGutter}
           isOpen={resourceDrawer.isOpen}
+          isLeaving={resourceDrawer.isLeaving}
           expanded={drawerExpandedProp}
           onClose={closeDrawer}
           onNavigate={(res) => navigateToResource(res)}
@@ -3319,6 +3320,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         <HelmReleaseDrawer
           release={drawerHelmRelease}
           isOpen={helmDrawer.isOpen}
+          isLeaving={helmDrawer.isLeaving}
           rightInset={contentGutter}
           onClose={closeHelmDrawer}
           onNavigateToResource={(resource) => {

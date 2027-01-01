@@ -39,6 +39,8 @@ interface HelmReleaseDrawerProps {
   onNavigateToResource?: NavigateToResource
   /** Controls slide-in/out animation (driven by useAnimatedUnmount) */
   isOpen?: boolean
+  /** Closed and sliding out (from useAnimatedUnmount): takes no more input, and gives focus back */
+  isLeaving?: boolean
   /** Right inset in px so the drawer sits beside a docked side panel (AI), not under it. */
   rightInset?: number
 }
@@ -148,7 +150,7 @@ export function upgradePickerVersions(available: string[] | undefined, current: 
 
 export const DEFAULT_SHOW_EFFECTIVE_VALUES = false
 
-export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOpen = true, rightInset = 0 }: HelmReleaseDrawerProps) {
+export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOpen = true, isLeaving = false, rightInset = 0 }: HelmReleaseDrawerProps) {
   // A row built without Helm's storage says so, which spares a read that would
   // only be refused. A shared link doesn't, so it learns from the refusal:
   // the caller's own denial, or Radar not collecting Secrets at all.
@@ -157,7 +159,7 @@ export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOp
   const notCollected = Boolean(release.storageNotCollected) || (support === 'supported' && isHelmReleaseNotCollected(error))
   const observed = release.observed || notCollected || (support === 'supported' && isHelmReleaseReadDenied(error))
   return (
-    <HelmDrawerFrame onClose={onClose} isOpen={isOpen} rightInset={rightInset}>
+    <HelmDrawerFrame onClose={onClose} isOpen={isOpen} isLeaving={isLeaving} rightInset={rightInset}>
       {observed ? (
         <ObservedHelmReleaseDrawer release={release} notCollected={notCollected} onClose={onClose} onNavigateToResource={onNavigateToResource} />
       ) : (
