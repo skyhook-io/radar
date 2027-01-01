@@ -92,13 +92,13 @@ func TestSealedSecretDecryptGuidance(t *testing.T) {
 		{
 			name: "another error beside it, before v0.25.0", message: "illegal base64 data at input byte 2 (DB_USER); no key could decrypt secret (API_TOKEN)", scope: "cluster-wide",
 			keys:   []string{"API_TOKEN", "DB_USER"},
-			cause:  "The controller can't decrypt 1 of 2 keys: API_TOKEN. It reported another error too. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
+			cause:  "The controller can't decrypt API_TOKEN. It reported another error too. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
 			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + otherError + validate,
 		},
 		{
 			name: "another error after it, since v0.25.0", message: "no key could decrypt secret (API_TOKEN)\nillegal base64 data at input byte 2 (DB_USER)", scope: "cluster-wide",
 			keys:   []string{"API_TOKEN", "DB_USER"},
-			cause:  "The controller can't decrypt 1 of 2 keys: API_TOKEN. It reported another error too. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
+			cause:  "The controller can't decrypt API_TOKEN. It reported another error too. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
 			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + otherError + validate,
 		},
 	}

@@ -70,7 +70,7 @@ describe('SealedSecretRenderer controller section', () => {
     const html = withStatus({ conditions: [{ type: 'Synced', status: 'False', message: 'no key could decrypt secret (password)' }] }).replace(/<!-- -->/g, '')
     expect(html).toContain('--fetch-cert')
     expect(html).toContain('If it was sealed with a different scope, name or namespace, for another cluster, or with a key')
-    expect(html).toContain('re-seal it with the scope shown above')
+    expect(html).toContain('re-seal it with its intended scope')
   })
 
   it('names only what the scope ties a sealed value to', () => {
@@ -108,7 +108,7 @@ it('counts SealedSecrets without a Synced condition instead of dropping them', (
 it('keeps the re-seal hint when the controller status could not be loaded', () => {
   const html = render('False', null)
   expect(html).toContain('could not be loaded')
-  expect(html).toContain('re-seal it with the scope shown above and the current certificate')
+  expect(html).toContain('re-seal it with its intended scope and the current certificate')
   expect(html).not.toContain('kubeseal')
   expect(render('True', null)).not.toContain('re-seal')
 })

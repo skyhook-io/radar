@@ -69,7 +69,8 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 	}
 	failing += "."
 	if match[0] != message {
-		failing += " It reported another error too."
+		// The other error may be about other keys, so a count would mislead.
+		failing = "decrypt " + names + ". It reported another error too."
 		next += " Fix the other error in the controller's message as well."
 	}
 
