@@ -13,8 +13,9 @@ type ServicePodCount struct {
 }
 
 // CountServicePods counts the pods behind each Service that selects any, keyed
-// namespace/name. It follows EndpointSlices: a finished pod (Succeeded or
-// Failed) doesn't count, and a terminating one isn't ready.
+// namespace/name. As in EndpointSlices, a finished pod (Succeeded or Failed)
+// doesn't count, and a terminating one isn't ready. Unlike there, a pod without
+// an IP yet counts, so pods that can't be scheduled show as not ready.
 //
 // Each Service is filed under one pair of its selector, so a pod is only
 // compared with Services that share one of its labels.
