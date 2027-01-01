@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useEffect,
   useRef,
   type FocusEvent as ReactFocusEvent,
@@ -23,6 +25,11 @@ interface DialogPortalProps {
   /** Accessible name when there is no visible title to reference. */
   ariaLabel?: string
 }
+
+/** False once the surface a dialog was opened from has closed but is still
+ *  animating out. Its dialogs close with it: they render in document.body,
+ *  where the surface's `inert` doesn't reach them. */
+export const DialogHostOpenContext = createContext(true)
 
 const FOCUS_GUARD = 'fixed top-0 left-0 w-px h-0 overflow-hidden outline-none'
 
@@ -66,7 +73,7 @@ function tabbableElements(panel: HTMLElement): HTMLElement[] {
  *   </DialogPortal>
  */
 export function DialogPortal({
-  open,
+  open: openProp,
   onClose,
   children,
   className,
@@ -74,6 +81,7 @@ export function DialogPortal({
   ariaLabelledBy,
   ariaLabel,
 }: DialogPortalProps) {
+  const open = useContext(DialogHostOpenContext) && openProp
   const dialogRef = useRef<HTMLDivElement>(null)
   // `el` is null when focus entered from nowhere restorable (body, or an
   // element outside the panel that has since been removed).
