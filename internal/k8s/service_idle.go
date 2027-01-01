@@ -27,7 +27,7 @@ type IdleServiceBackend struct {
 // the reason it selects none can't be established.
 func IdleBackendForService(cache *ResourceCache, svc *corev1.Service) *IdleServiceBackend {
 	if cache == nil || svc == nil || len(svc.Spec.Selector) == 0 || svc.Spec.Type == corev1.ServiceTypeExternalName ||
-		cache.Pods() == nil || !cache.KindCoversNamespace("pods", svc.Namespace) {
+		cache.Pods() == nil {
 		return nil
 	}
 	// Most empty Services have no such DaemonSet; skip the wider scan for them.
@@ -42,7 +42,7 @@ func IdleBackendForService(cache *ResourceCache, svc *corev1.Service) *IdleServi
 }
 
 func idleServiceBackend(cache *ResourceCache, svc *corev1.Service, scan backingWorkloadScan) *IdleServiceBackend {
-	if len(scan.idleDaemonSets) == 0 {
+	if len(scan.idleDaemonSets) == 0 || !cache.KindCoversNamespace("pods", svc.Namespace) {
 		return nil
 	}
 	return &IdleServiceBackend{DaemonSets: scan.idleDaemonSets, InUse: serviceReceivesTraffic(cache, svc)}

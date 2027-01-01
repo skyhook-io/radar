@@ -1316,18 +1316,19 @@ func trustworthyCauseCode(code string) bool {
 	return IsMissingRefCode(code) || strings.HasPrefix(code, "svc:")
 }
 
-// isIdleBackendFinding matches a backend with no pods by design: scaled to 0, or
-// a DaemonSet no node matches. Either form matches (the raw detection
-// fingerprint, or the "<source>:<reason>" code that issue grouping leaves).
+// codeIdleDaemonSet marks a Service whose DaemonSet matches no node and that
+// nothing is known to send traffic to. One in use keeps its issue finding, and
+// its path is judged like any other with no endpoints.
+const codeIdleDaemonSet = "svc:idle-daemonset"
+
+// isIdleBackendFinding matches a backend with no pods that isn't a fault: scaled
+// to 0, in either form (the raw detection fingerprint, or the "<source>:<reason>"
+// code that issue grouping leaves), or an idle DaemonSet.
 func isIdleBackendFinding(f Finding) bool {
 	if f.Severity == SeverityCritical {
 		return false
 	}
-	return f.Code == k8s.ScaledToZeroFingerprint || strings.HasSuffix(f.Code, k8s.ScaledToZeroReason) || isDaemonSetNoNodesCode(f.Code)
-}
-
-func isDaemonSetNoNodesCode(code string) bool {
-	return code == k8s.DaemonSetNoNodesFingerprint || strings.HasSuffix(code, k8s.DaemonSetNoNodesReason)
+	return f.Code == k8s.ScaledToZeroFingerprint || strings.HasSuffix(f.Code, k8s.ScaledToZeroReason) || f.Code == codeIdleDaemonSet
 }
 
 func worstNonBenignFailedRoute(routes []RouteResult) (RouteResult, bool) {
@@ -1759,7 +1760,7 @@ const (
 	idleCauseNoNodes      = "no matching nodes"
 )
 
-// idleBackendCause names why the hops' backend has no pods by design, or "".
+// idleBackendCause names why the hops' backend has no pods without a fault, or "".
 func idleBackendCause(hops []Hop) string {
 	for _, h := range hops {
 		for _, f := range h.Findings {
@@ -1768,7 +1769,7 @@ func idleBackendCause(hops []Hop) string {
 			// so the trace usually sees the "<source>:<reason>" code instead.
 			// Match either form against the shared constants.
 			if isIdleBackendFinding(f) {
-				if isDaemonSetNoNodesCode(f.Code) {
+				if f.Code == codeIdleDaemonSet {
 					return idleCauseNoNodes
 				}
 				return idleCauseScaledToZero

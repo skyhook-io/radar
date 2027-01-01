@@ -2715,19 +2715,16 @@ func canNameWorkloads(deps Deps, workloads []k8s.ServiceBackendWorkload, namespa
 }
 
 // appendIdleDaemonSet states why the Service has no pods when no node matches
-// its DaemonSet. Issues leaves that out, as nothing is broken, but a path that
-// ends there still carries no traffic.
+// its DaemonSet and nothing is known to use it. Issues leaves that out, but a
+// path that ends there still carries no traffic.
 func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service) {
-	if slices.ContainsFunc(hop.Findings, func(f Finding) bool { return isDaemonSetNoNodesCode(f.Code) }) {
-		return
-	}
 	idle := k8s.IdleBackendForService(deps.Cache, svc)
-	if idle == nil {
+	if idle == nil || idle.InUse {
 		return
 	}
 	daemonSet := idle.DaemonSets[0].Name
 	finding := Finding{
-		Code:     k8s.DaemonSetNoNodesFingerprint,
+		Code:     codeIdleDaemonSet,
 		Severity: SeverityWarning,
 		Message:  "No node currently matches the DaemonSet that runs this Service's pods, so it has no endpoints",
 	}

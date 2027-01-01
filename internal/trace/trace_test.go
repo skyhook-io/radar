@@ -1977,7 +1977,7 @@ func TestBuildTrace_ServiceWithIdleDaemonSetExplainsEmptyBackend(t *testing.T) {
 		}
 		var got []Finding
 		for _, f := range tr.Downstream[0].Findings {
-			if isDaemonSetNoNodesCode(f.Code) {
+			if f.Code == codeIdleDaemonSet {
 				got = append(got, f)
 			}
 		}
@@ -1987,5 +1987,18 @@ func TestBuildTrace_ServiceWithIdleDaemonSetExplainsEmptyBackend(t *testing.T) {
 		if tr.Verdict != VerdictDegraded {
 			t.Errorf("verdict = %q, want degraded like a backend scaled to 0", tr.Verdict)
 		}
+	}
+
+	svc.Spec.Type = corev1.ServiceTypeNodePort
+	if err := k8s.InitTestResourceCache(fake.NewClientset(svc, ds)); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := BuildTraceWithOptions(context.Background(), Deps{Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProviderFor(k8s.Current())}, "Service", "prod", "exporter", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings := tr.Downstream[0].Findings
+	if len(findings) == 0 || !strings.Contains(findings[0].Message, k8s.DaemonSetNoNodesReason) || slices.ContainsFunc(findings, isIdleBackendFinding) {
+		t.Fatalf("findings = %+v, want the issue for a Service in use, not counted as harmless", findings)
 	}
 }
