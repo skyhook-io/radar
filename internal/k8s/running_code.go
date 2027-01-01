@@ -445,14 +445,9 @@ func unwrapReplicaSet(obj any) *appsv1.ReplicaSet {
 	return rs
 }
 
-// isPreStartPod allows for clock skew, except for a Pod that existed when its
-// watch began, which needs no such margin.
-func (t *runningCodeTracker) isPreStartPod(pod *corev1.Pod, existing bool) bool {
+func (t *runningCodeTracker) isPreStartPod(pod *corev1.Pod) bool {
 	if pod == nil || pod.CreationTimestamp.IsZero() {
 		return false
-	}
-	if existing && !pod.CreationTimestamp.Time.After(t.startedAt) {
-		return true
 	}
 	return pod.CreationTimestamp.Time.Before(t.startedAt.Add(-runningCodeBaselineSkewMargin))
 }
@@ -494,7 +489,9 @@ func (t *runningCodeTracker) observePod(op string, obj, oldObj any, existing boo
 		return
 	}
 
-	baseline := !t.isSynced() || (op == k8score.OpAdd && t.isPreStartPod(pod, existing))
+	// A first list comes in no particular order, so it says nothing about which
+	// of its Pods' versions came last.
+	baseline := existing || !t.isSynced() || (op == k8score.OpAdd && t.isPreStartPod(pod))
 
 	root, pendingRSName, pendingRSUID, resolved := t.resolvePodRoot(pod)
 	if !resolved {

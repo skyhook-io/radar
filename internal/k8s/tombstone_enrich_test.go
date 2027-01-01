@@ -163,19 +163,21 @@ func TestTimelineRecordsNoCreationForARecentObjectThatAlreadyExisted(t *testing.
 	initMemoryTimeline(t)
 	state.initialSyncComplete.Store(true)
 
-	state.startedAt = time.Now().Add(-10 * time.Second)
+	connected := time.Now().Add(-10 * time.Second).Truncate(time.Second).Add(500 * time.Millisecond)
+	state.startedAt = connected
 
 	for _, add := range []struct {
 		name     string
-		age      time.Duration
+		created  time.Time
 		existing bool
 	}{
-		{"found", 15 * time.Second, true},
-		{"relisted", 15 * time.Second, false},
-		{"created-before-its-kind-was-watched", 5 * time.Second, true},
-		{"created", 5 * time.Second, false},
+		{"found", connected.Add(-5 * time.Second), true},
+		{"relisted", connected.Add(-5 * time.Second), false},
+		{"created-before-its-kind-was-watched", connected.Add(5 * time.Second), true},
+		{"created-as-radar-connected", connected.Truncate(time.Second), true},
+		{"created", connected.Add(5 * time.Second), false},
 	} {
-		pod := tombstoneTestPod(add.name, time.Now().Add(-add.age))
+		pod := tombstoneTestPod(add.name, add.created)
 		state.recordToTimelineStore(timeline.CaptureStore(), ActiveClusterContext(), "Pod", "shop", add.name, add.name, "add", nil, pod, nil, false, add.existing)
 	}
 
@@ -192,7 +194,7 @@ func TestTimelineRecordsNoCreationForARecentObjectThatAlreadyExisted(t *testing.
 		}
 	}
 	slices.Sort(live)
-	if want := []string{"created", "created-before-its-kind-was-watched", "relisted"}; !slices.Equal(live, want) {
+	if want := []string{"created", "created-as-radar-connected", "created-before-its-kind-was-watched", "relisted"}; !slices.Equal(live, want) {
 		t.Fatalf("creations recorded as seen live = %v, want %v", live, want)
 	}
 }

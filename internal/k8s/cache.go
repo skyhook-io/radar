@@ -445,7 +445,8 @@ type connectionCache struct {
 	promoted            atomic.Pointer[ResourceCache]
 	syncing             *ResourceCache
 	initialSyncComplete atomic.Bool
-	// startedAt is when Radar connected to the cluster.
+	// startedAt is when Radar began watching the cluster. Set before any informer
+	// starts.
 	startedAt time.Time
 
 	// Late events can arrive after the subject has left the live informer.
@@ -590,6 +591,7 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 		}
 		cfg.DebugSyncDelays = parseDebugSyncDelays(os.Getenv("RADAR_DEBUG_SYNC_DELAY"))
 
+		state.startedAt = time.Now()
 		core, err := k8score.NewResourceCache(cfg)
 		if stopOnCancel != nil {
 			stopOnCancel()
@@ -1135,7 +1137,7 @@ func generationBumpSignalsSpecChange(kind string, oldObj, newObj any) bool {
 // isSyncAdd reports whether an add is an object Radar found rather than saw
 // created: everything listed before the initial sync completes, objects older
 // than 30s (a relist after a watch gap), and existing ones from before Radar
-// connected. A kind's watch can start later than that, as a new CRD's does, and
+// began watching. A kind's watch can start later than that, as a new CRD's does, and
 // what was created in between is news though the watch's first list holds it.
 func (state *connectionCache) isSyncAdd(obj any, existing bool) bool {
 	if !state.initialSyncComplete.Load() {
@@ -1143,7 +1145,8 @@ func (state *connectionCache) isSyncAdd(obj any, existing bool) bool {
 	}
 	if meta, ok := obj.(metav1.Object); ok {
 		created := meta.GetCreationTimestamp().Time
-		return time.Since(created) > 30*time.Second || existing && created.Before(state.startedAt)
+		// Creation times carry whole seconds: one from the same second is later.
+		return time.Since(created) > 30*time.Second || existing && created.Before(state.startedAt.Truncate(time.Second))
 	}
 	return existing
 }

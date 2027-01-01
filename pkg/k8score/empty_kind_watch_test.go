@@ -53,7 +53,9 @@ func newEmptyKindCache(t *testing.T, lazy bool) (*DynamicResourceCache, *emptyKi
 		}
 		list := &unstructured.UnstructuredList{Object: map[string]any{"apiVersion": "example.com/v1", "kind": "WidgetList"}}
 		list.SetResourceVersion(api.rv)
-		list.Items = append(list.Items, api.objects...)
+		for i := range api.objects {
+			list.Items = append(list.Items, *api.objects[i].DeepCopy())
+		}
 		return true, list, nil
 	})
 	dyn.PrependWatchReactor("widgets", func(action k8stesting.Action) (bool, watch.Interface, error) {

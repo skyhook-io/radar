@@ -394,7 +394,9 @@ func TestSSELoadedKindRefreshesTopologyWithoutAFrame(t *testing.T) {
 	t.Cleanup(b.Stop)
 	events := make(chan SSEEvent, 4)
 	b.clients[events] = ClientInfo{}
-	warmupDone := b.watchDeferredSync(adm)
+	// Already warm: the end of a warmup refreshes the topology too.
+	warmupDone := make(chan struct{})
+	close(warmupDone)
 	go b.watchResourceChanges(adm, warmupDone)
 
 	adm.Connection().ResourceCache().ChangesRaw() <- k8s.ResourceChange{Group: "example.com", Resource: "widgets", Operation: k8s.OpKindLoaded}

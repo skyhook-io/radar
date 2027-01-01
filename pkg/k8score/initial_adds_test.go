@@ -72,7 +72,7 @@ func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 	}
 }
 
-// Without OnFirstList, a consumer has no other signal that a slow list arrived.
+// Screens drawn while a slow list was pending refresh from its objects.
 func TestDynamicSlowFirstListIsSentLive(t *testing.T) {
 	d, api, changes := newEmptyKindCache(t, false)
 	d.slowFirstList = 20 * time.Millisecond
@@ -94,38 +94,6 @@ func TestDynamicSlowFirstListIsSentLive(t *testing.T) {
 	}
 }
 
-func TestDynamicSlowFirstListIsReportedOnce(t *testing.T) {
-	d, api, changes := newEmptyKindCache(t, false)
-	d.slowFirstList = time.Millisecond
-	loaded := make(chan struct{}, 2)
-	d.config.OnFirstList = func(schema.GroupVersionResource) { loaded <- struct{}{} }
-	handled := make(chan struct{}, 2)
-	d.config.OnChange = func(ResourceChange, any, any) { handled <- struct{}{} }
-	api.add("existing")
-	hold := make(chan struct{})
-	releaseHold := sync.OnceFunc(func() { close(hold) })
-	defer releaseHold()
-	api.hold = hold
-	if err := d.startWatching(emptyKindGVR, ""); err != nil {
-		t.Fatalf("startWatching: %v", err)
-	}
-	time.Sleep(50 * time.Millisecond) // well past slowFirstList
-	releaseHold()
-	for name, signal := range map[string]chan struct{}{"first list report": loaded, "handler": handled} {
-		select {
-		case <-signal:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("no %s", name)
-		}
-	}
-	waitUntilTrue(t, "the watch", func() bool { return api.watchCount() == 1 })
-	w, _ := api.lastWatch()
-	w.Add(api.add("live"))
-	if c := nextChange(t, changes); c.Name != "live" {
-		t.Fatalf("first change = %+v, want only the add of live", c)
-	}
-}
-
 // What a later list finds appeared while nobody was watching, so it is new.
 func TestDynamicRelistFindsNewObjectsLive(t *testing.T) {
 	d, api, changes := newEmptyKindCache(t, false)
@@ -137,8 +105,12 @@ func TestDynamicRelistFindsNewObjectsLive(t *testing.T) {
 	api.add("missed")
 	w, _ := api.lastWatch()
 	w.Error(&metav1.Status{Status: metav1.StatusFailure, Code: http.StatusGone, Reason: metav1.StatusReasonExpired})
-	if c := nextChange(t, changes); c.Name != "missed" || c.Operation != OpAdd || c.Existing {
-		t.Fatalf("first change = %+v, want the add of missed", c)
+	c := nextChange(t, changes)
+	if c.Name == "existing" && c.Operation == OpUpdate { // listed again, in either order
+		c = nextChange(t, changes)
+	}
+	if c.Name != "missed" || c.Operation != OpAdd || c.Existing {
+		t.Fatalf("change = %+v, want the add of missed", c)
 	}
 }
 

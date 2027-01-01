@@ -53,8 +53,8 @@ type informerKey struct {
 	ns  string
 }
 
-// slowFirstList is how long a kind's first list may take before it is logged
-// and, without OnFirstList, before its objects are sent as live changes.
+// slowFirstList is how long a kind's first list may take before its objects
+// are sent as live changes.
 const slowFirstList = 30 * time.Second
 
 // informerEntry is one running informer plus its lifecycle handle.
@@ -65,8 +65,8 @@ type informerEntry struct {
 	// watchingSince is when the cache began observing this scope: startedAt,
 	// or for an informer that replaced an emptyKindWatch, when that watch began.
 	watchingSince time.Time
-	// firstListLive sends a slow first list's objects as live changes, for a
-	// consumer with no OnFirstList to tell it they arrived.
+	// firstListLive sends a slow first list's objects as live changes: screens
+	// were drawn without them.
 	firstListLive atomic.Bool
 }
 
@@ -812,7 +812,7 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 		case <-synced:
 			log.Printf("Dynamic resource synced: %s.%s/%s (%s)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc)
 		case <-slow.C:
-			entry.firstListLive.Store(d.config.OnFirstList == nil)
+			entry.firstListLive.Store(true)
 			log.Printf("Warning: cache sync timeout for %v (%s)", gvr, scopeDesc)
 			select {
 			case <-ctx.Done():
@@ -820,7 +820,7 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 			case <-synced:
 			}
 		}
-		if d.config.OnFirstList != nil && replaces == nil {
+		if d.config.OnFirstList != nil && replaces == nil && ctx.Err() == nil {
 			d.safeCallback("OnFirstList", func() { d.config.OnFirstList(gvr) })
 		}
 	}()

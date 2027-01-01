@@ -77,8 +77,8 @@ type ResourceChange struct {
 	Resource string
 
 	// Existing marks an add from a watch's first list: the object was there
-	// before the cache started watching, however recently it was created. Not set
-	// for Kubernetes Events.
+	// before that watch started, however recently it was created. Not set for
+	// Kubernetes Events.
 	Existing bool
 }
 
@@ -398,10 +398,12 @@ type DynamicCacheConfig struct {
 	// the ResourceChange plus the raw new and old objects. May be nil.
 	OnChange func(change ResourceChange, obj, oldObj any)
 
-	// OnFirstList is called when a watch's first list is in the store, once per
-	// watched namespace when a kind is read through several. Changes doesn't
-	// carry that list's objects. When this is nil, it does carry those of a list
-	// that took over 30 seconds. May be nil.
+	// OnFirstList is called when an informer's first list is in the store, once
+	// per watched namespace when a kind is read through several. Changes doesn't
+	// carry that list's objects, except some or all of one that took over 30
+	// seconds. Not called for a kind watched without an informer because it is
+	// empty (WatchEmptyKindsLazily): its first objects arrive on Changes. May be
+	// nil.
 	OnFirstList func(gvr schema.GroupVersionResource)
 
 	// OnDrop is called when a change cannot be sent to the channel.
