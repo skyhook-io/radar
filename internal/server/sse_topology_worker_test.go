@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -11,7 +12,10 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/topology"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -385,47 +389,91 @@ func TestSSEChangeReaderFollowsServingAdmission(t *testing.T) {
 	}
 }
 
-// A custom resource's first list reaches the broadcaster as one change naming no
-// object. It refreshes the topology, and the tables that adds of its kind refresh.
 func TestSSELoadedKindRefreshesScreens(t *testing.T) {
-	for _, tc := range []struct {
-		change k8s.ResourceChange
-		frame  bool
-	}{
-		{k8s.ResourceChange{Kind: "Application", Group: "argoproj.io", Resource: "applications"}, true},
-		{k8s.ResourceChange{Kind: "ClusterSummary", Group: "config.projectsveltos.io", Resource: "clustersummaries"}, true},
-		{k8s.ResourceChange{Kind: "Widget", Group: "example.com", Resource: "widgets"}, false},
-	} {
-		t.Run(tc.change.Kind, func(t *testing.T) {
-			t.Cleanup(k8s.SnapshotTestConnection())
-			adm := admitSSETestCache(t, k8score.CacheConfig{Client: fake.NewClientset(), ResourceTypes: map[string]bool{}})
-			b := NewSSEBroadcaster()
-			t.Cleanup(b.Stop)
-			events := make(chan SSEEvent, 4)
-			b.clients[events] = ClientInfo{}
-			// Already warm: the end of a warmup refreshes the topology too.
-			warmupDone := make(chan struct{})
-			close(warmupDone)
-			go b.watchResourceChanges(adm, warmupDone)
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.InstallTestConnection("sse-test", nil, nil, nil)
+	if err := k8s.InitTestResourceCacheFromConfig(k8score.CacheConfig{Client: fake.NewClientset(), ResourceTypes: map[string]bool{}}); err != nil {
+		t.Fatal(err)
+	}
+	gvr := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+		"metadata": map[string]any{"name": "web", "namespace": "argocd"},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "ApplicationList"}, app)
+	if err := k8s.InitTestStreamingDynamicResourceCache(dyn, []k8s.APIResource{{Group: gvr.Group, Version: gvr.Version, Kind: "Application", Name: gvr.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}}}); err != nil {
+		t.Fatal(err)
+	}
+	conn := k8s.Current()
+	t.Cleanup(func() { k8s.CloseTestConnectionCaches(conn) })
+	adm := admitTestConnection(t, conn.ContextName())
+	t.Cleanup(k8s.RetireServingConnection)
+	b := NewSSEBroadcaster()
+	t.Cleanup(b.Stop)
+	events := make(chan SSEEvent, 4)
+	b.clients[events] = ClientInfo{}
+	// Already warm: the end of a warmup refreshes the topology too.
+	warmupDone := make(chan struct{})
+	close(warmupDone)
+	go b.watchResourceChanges(adm, warmupDone)
 
-			tc.change.Operation = k8s.OpKindLoaded
-			adm.Connection().ResourceCache().ChangesRaw() <- tc.change
-			select {
-			case <-b.topoTrigger:
-			case <-time.After(10 * time.Second):
-				t.Fatal("no topology refresh after a kind loaded")
-			}
-			var frames []string
-			for len(events) > 0 {
-				event := <-events
-				frames = append(frames, event.Event+" "+string(event.Data.(json.RawMessage)))
-			}
-			var want []string
-			if tc.frame {
-				want = []string{`k8s_event {"group":"` + tc.change.Group + `","kind":"` + tc.change.Kind + `","name":"","namespace":"","operation":"add"}`}
-			}
-			if !slices.Equal(frames, want) {
-				t.Fatalf("frames = %v, want %v", frames, want)
+	if err := conn.DynamicResourceCache().EnsureWatching(gvr); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-b.topoTrigger:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no topology refresh after a kind loaded")
+	}
+	if len(events) != 1 {
+		t.Fatalf("%d frames, want one", len(events))
+	}
+	event := <-events
+	want := `k8s_event {"group":"argoproj.io","kind":"Application","name":"","namespace":"","operation":"add"}`
+	if got := event.Event + " " + string(event.Data.(json.RawMessage)); got != want {
+		t.Fatalf("frame = %s, want %s", got, want)
+	}
+}
+
+func TestSSELoadedKindAccess(t *testing.T) {
+	apps := k8s.KindLoaded{Kind: "Application", Group: "argoproj.io", Resource: "applications", Namespaces: []string{"argocd", "team-a"}}
+	pools := k8s.KindLoaded{Kind: "ClusterProfile", Group: "config.projectsveltos.io", Resource: "clusterprofiles", Namespaces: []string{""}}
+	widgets := k8s.KindLoaded{Kind: "Widget", Group: "example.com", Resource: "widgets", Namespaces: []string{"argocd"}}
+	crowded := apps
+	crowded.Namespaces = nil
+	for i := range 500 {
+		crowded.Namespaces = append(crowded.Namespaces, fmt.Sprintf("ns-%d", i))
+	}
+	for _, tc := range []struct {
+		name       string
+		loaded     k8s.KindLoaded
+		namespaces []string
+		mayList    []string
+		want       bool
+		reviews    int
+	}{
+		{name: "one readable namespace holds an object", loaded: apps, mayList: []string{"team-a"}, want: true, reviews: 2},
+		{name: "the kind is denied", loaded: apps, want: false, reviews: 2},
+		{name: "objects only outside the client's namespaces", loaded: apps, namespaces: []string{"team-b"}, mayList: []string{"team-b"}, want: false},
+		{name: "a readable cluster-scoped kind", loaded: pools, namespaces: []string{"team-b"}, mayList: []string{""}, want: true, reviews: 1},
+		{name: "a denied cluster-scoped kind", loaded: pools, mayList: []string{"team-a"}, want: false, reviews: 1},
+		{name: "a kind no table refreshes on", loaded: widgets, mayList: []string{"argocd"}, want: false},
+		{name: "reviews are capped", loaded: crowded, want: false, reviews: maxLoadedKindReviews},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewSSEBroadcaster()
+			events := make(chan SSEEvent, 1)
+			reviews := 0
+			b.clients[events] = ClientInfo{Namespaces: tc.namespaces, Authorize: func(group, resource, namespace, verb string) bool {
+				if group != tc.loaded.Group || resource != tc.loaded.Resource || verb != "list" {
+					t.Errorf("reviewed %s %s/%s", verb, group, resource)
+				}
+				reviews++
+				return slices.Contains(tc.mayList, namespace)
+			}}
+			b.broadcastKindLoaded(tc.loaded)
+			if got := len(events) == 1; got != tc.want || reviews != tc.reviews {
+				t.Fatalf("sent = %v after %d reviews, want %v after %d", got, reviews, tc.want, tc.reviews)
 			}
 		})
 	}

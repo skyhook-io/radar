@@ -1492,7 +1492,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         const apiBase = f.apiBase
         const vpaOwnerNamespaces = new Set(
           f.vpaEvents
-            .filter((e) => (!e.group || e.group === 'autoscaling.k8s.io') && e.namespace)
+            .filter((e) => !e.group || e.group === 'autoscaling.k8s.io')
             .map((e) => e.namespace),
         )
         for (const k of f.changedKinds) {

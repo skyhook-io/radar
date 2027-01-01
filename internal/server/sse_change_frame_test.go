@@ -22,6 +22,8 @@ func TestStreamsChangeFrame(t *testing.T) {
 		{"kustomize.config.k8s.io is not Flux", k8s.ResourceChange{Kind: "Kustomization", Group: "kustomize.config.k8s.io", Operation: "add"}, false},
 		{"ConfigMap add", k8s.ResourceChange{Kind: "ConfigMap", Operation: "add"}, false},
 		{"Sveltos retry without a diff", k8s.ResourceChange{Kind: "ClusterSummary", Group: "config.projectsveltos.io", Resource: "clustersummaries", Operation: "update"}, false},
+		{"Cluster API cluster add", k8s.ResourceChange{Kind: "Cluster", Group: "cluster.x-k8s.io", Resource: "clusters", Operation: "add"}, true},
+		{"CloudNativePG cluster add", k8s.ResourceChange{Kind: "Cluster", Group: "postgresql.cnpg.io", Resource: "clusters", Operation: "add"}, false},
 		{"Sveltos summary created", k8s.ResourceChange{Kind: "ClusterSummary", Group: "config.projectsveltos.io", Resource: "clustersummaries", Operation: "add"}, true},
 		{"unrelated profile", k8s.ResourceChange{Kind: "Profile", Group: "example.org", Resource: "profiles", Operation: "add"}, false},
 		{"GitOps update without a diff", k8s.ResourceChange{Kind: "Kustomization", Group: "kustomize.toolkit.fluxcd.io", Operation: "update"}, false},

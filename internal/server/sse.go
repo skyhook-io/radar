@@ -400,6 +400,7 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 	if changes == nil {
 		return
 	}
+	loadedKinds := conn.KindsLoaded()
 
 	// Debounce strategy:
 	// - During warmup: critical informers that didn't make the patience
@@ -418,6 +419,24 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 	defer debounceTimer.Stop()
 	<-debounceTimer.C // drain initial timer
 	pendingUpdate := false
+	// Schedule debounced topology update. Re-evaluate debounce on
+	// every reset so a cluster that grows past a ladder threshold
+	// starts coalescing more aggressively without restart, and so
+	// a namespace switch (which changes the active client groups
+	// and therefore the next broadcast's max estimate) settles
+	// within one debounce cycle.
+	scheduleTopology := func() {
+		if !pendingUpdate {
+			dur := warmupDebounce
+			select {
+			case <-warmupDone:
+				dur = topologyDebounceFor(b.lastBroadcastMaxEstimated.Load(), cache)
+			default:
+			}
+			debounceTimer.Reset(dur)
+			pendingUpdate = true
+		}
+	}
 
 	for {
 		select {
@@ -432,9 +451,7 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 				return
 			}
 
-			if change.Operation == k8s.OpKindLoaded {
-				b.broadcastKindLoaded(change)
-			} else if streamsChangeFrame(change) {
+			if streamsChangeFrame(change) {
 				// Resolve the GVR for per-kind authorization. The dynamic cache
 				// stamps the exact GVR on the change (disambiguates CRD kind
 				// collisions); the typed cache leaves it empty, so resolve from
@@ -456,22 +473,11 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 				}, namespace, group, resource, change.Kind)
 			}
 
-			// Schedule debounced topology update. Re-evaluate debounce on
-			// every reset so a cluster that grows past a ladder threshold
-			// starts coalescing more aggressively without restart, and so
-			// a namespace switch (which changes the active client groups
-			// and therefore the next broadcast's max estimate) settles
-			// within one debounce cycle.
-			if !pendingUpdate {
-				dur := warmupDebounce
-				select {
-				case <-warmupDone:
-					dur = topologyDebounceFor(b.lastBroadcastMaxEstimated.Load(), cache)
-				default:
-				}
-				debounceTimer.Reset(dur)
-				pendingUpdate = true
-			}
+			scheduleTopology()
+
+		case loaded := <-loadedKinds:
+			b.broadcastKindLoaded(loaded)
+			scheduleTopology()
 
 		case <-debounceTimer.C:
 			if pendingUpdate {
@@ -503,6 +509,7 @@ func streamsChangeFrame(change k8s.ResourceChange) bool {
 		return change.Kind == "Pod" ||
 			(change.Kind == "VerticalPodAutoscaler" && change.Group == "autoscaling.k8s.io") ||
 			gitopsChangeGroups[change.Group] ||
+			(change.Group == "cluster.x-k8s.io" && change.Resource == "clusters") ||
 			sveltos.IsWatchedResource(change.Group, change.Resource)
 	case change.Operation == "update":
 		// Their open pages show resize steps and error messages that no diff
@@ -513,14 +520,34 @@ func streamsChangeFrame(change k8s.ResourceChange) bool {
 	return false
 }
 
-// broadcastKindLoaded sends one add frame that names no object, for a kind whose
-// adds refresh open tables. Every client gets it: which kinds a cluster has is
-// already served to all of them.
-func (b *SSEBroadcaster) broadcastKindLoaded(change k8s.ResourceChange) {
-	change.Operation = "add"
-	if streamsChangeFrame(change) {
-		b.Broadcast(SSEEvent{Event: "k8s_event", Data: resourceChangeEventData(change, change.Group)})
+// maxLoadedKindReviews caps the access reviews one client costs when a kind
+// loads. A client still undecided then waits for its screens' own polling.
+const maxLoadedKindReviews = 20
+
+// broadcastKindLoaded sends an add frame that names no object or namespace, for
+// a kind whose adds refresh open tables. A client gets it when it may see an add
+// in one of the namespaces that hold an object.
+func (b *SSEBroadcaster) broadcastKindLoaded(loaded k8s.KindLoaded) {
+	change := k8s.ResourceChange{Kind: loaded.Kind, Group: loaded.Group, Resource: loaded.Resource, Operation: "add"}
+	if !streamsChangeFrame(change) {
+		return
 	}
+	event := SSEEvent{Event: "k8s_event", Data: resourceChangeEventData(change, change.Group)}
+	b.sendWhere(event, func(info ClientInfo) bool {
+		reviews := 0
+		for _, namespace := range loaded.Namespaces {
+			if namespace != "" && info.Namespaces != nil && !slices.Contains(info.Namespaces, namespace) {
+				continue
+			}
+			if reviews++; reviews > maxLoadedKindReviews {
+				return false
+			}
+			if clientCanSeeChange(info, namespace, loaded.Group, loaded.Resource, loaded.Kind) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func resourceChangeEventData(change k8s.ResourceChange, group string) map[string]any {
@@ -951,6 +978,12 @@ func (b *SSEBroadcaster) Broadcast(event SSEEvent) {
 // b.mu across that would stall registrations and other broadcasts. safeSend
 // tolerates a channel closed by a concurrent Unsubscribe after the snapshot.
 func (b *SSEBroadcaster) broadcastResourceChange(event SSEEvent, namespace, group, resource, kind string) {
+	b.sendWhere(event, func(info ClientInfo) bool {
+		return clientCanSeeChange(info, namespace, group, resource, kind)
+	})
+}
+
+func (b *SSEBroadcaster) sendWhere(event SSEEvent, allowed func(ClientInfo) bool) {
 	event = premarshalEventData(event)
 
 	type target struct {
@@ -965,7 +998,7 @@ func (b *SSEBroadcaster) broadcastResourceChange(event SSEEvent, namespace, grou
 	b.mu.RUnlock()
 
 	for _, t := range targets {
-		if clientCanSeeChange(t.info, namespace, group, resource, kind) {
+		if allowed(t.info) {
 			safeSend(t.ch, event)
 		}
 	}

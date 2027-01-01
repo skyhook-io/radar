@@ -31,6 +31,21 @@ type connectionDynamicCache struct {
 	cancel   context.CancelFunc
 	promoted atomic.Pointer[DynamicResourceCache]
 	pending  []func()
+	loaded   chan KindLoaded
+}
+
+// KindLoaded says that a custom resource's first list is in the cache, so what
+// was drawn without it is out of date. Namespaces are those holding an object
+// ("" for a cluster-scoped kind).
+type KindLoaded struct {
+	Kind, Group, Resource string
+	Namespaces            []string
+}
+
+// KindsLoaded has one reader, the SSE broadcaster. It is apart from the change
+// channel because that one drops what doesn't fit, and this is sent only once.
+func (conn *Connection) KindsLoaded() <-chan KindLoaded {
+	return conn.dynamicCacheState().loaded
 }
 
 func (conn *Connection) dynamicCacheState() *connectionDynamicCache {
@@ -44,7 +59,7 @@ func (conn *Connection) dynamicCacheState() *connectionDynamicCache {
 		return state
 	}
 	lifetime, cancel := context.WithCancel(context.Background())
-	state := &connectionDynamicCache{lifetime: lifetime, cancel: cancel, pending: slices.Clone(crdCompleteSubscribers)}
+	state := &connectionDynamicCache{lifetime: lifetime, cancel: cancel, pending: slices.Clone(crdCompleteSubscribers), loaded: make(chan KindLoaded)}
 	conn.dynamicCache.Store(state)
 	return state
 }
@@ -130,10 +145,11 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			DebugEvents:            DebugEvents,
 		}
 		if changeCh != nil {
-			cfg.OnFirstList = func(kind string, gvr schema.GroupVersionResource) {
+			state := conn.dynamicCacheState()
+			cfg.OnFirstList = func(kind string, gvr schema.GroupVersionResource, namespaces []string) {
 				select {
-				case changeCh <- ResourceChange{Kind: kind, Operation: OpKindLoaded, Group: gvr.Group, Resource: gvr.Resource}:
-				default: // the changes that fill the channel refresh screens too
+				case state.loaded <- KindLoaded{Kind: kind, Group: gvr.Group, Resource: gvr.Resource, Namespaces: namespaces}:
+				case <-state.lifetime.Done():
 				}
 			}
 		}
@@ -146,10 +162,6 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 		return &DynamicResourceCache{DynamicResourceCache: core}, nil
 	})
 }
-
-// OpKindLoaded is a change that names no object: a custom resource's first list
-// is in the cache, so what was drawn without it is out of date.
-const OpKindLoaded = "kind_loaded"
 
 func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfig) {
 	lifetime := conn.dynamicCacheState().lifetime

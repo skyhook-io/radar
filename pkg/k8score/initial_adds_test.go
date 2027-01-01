@@ -25,7 +25,7 @@ import (
 func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 	d, api, changes := newEmptyKindCache(t, false)
 	loaded := make(chan schema.GroupVersionResource, 2)
-	d.config.OnFirstList = func(_ string, gvr schema.GroupVersionResource) { loaded <- gvr }
+	d.config.OnFirstList = func(_ string, gvr schema.GroupVersionResource, _ []string) { loaded <- gvr }
 	for i := range 5 {
 		api.add(fmt.Sprintf("existing-%d", i))
 	}
@@ -87,7 +87,7 @@ func TestDynamicSlowFirstList(t *testing.T) {
 			d.slowFirstList = 20 * time.Millisecond
 			loaded := make(chan struct{}, 2)
 			if tc.onFirstList {
-				d.config.OnFirstList = func(string, schema.GroupVersionResource) { loaded <- struct{}{} }
+				d.config.OnFirstList = func(string, schema.GroupVersionResource, []string) { loaded <- struct{}{} }
 			}
 			api.add("existing")
 			hold := make(chan struct{})

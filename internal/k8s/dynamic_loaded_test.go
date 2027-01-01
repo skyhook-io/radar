@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 
 // Screens drawn before a custom resource's first list arrived have nothing else
 // to refresh them: its objects are not sent one by one.
-func TestFirstListOfACustomResourceIsOneChange(t *testing.T) {
+func TestFirstListOfACustomResourceIsReportedOnce(t *testing.T) {
 	if err := InitTestResourceCache(fake.NewClientset()); err != nil {
 		t.Fatal(err)
 	}
@@ -34,18 +35,18 @@ func TestFirstListOfACustomResourceIsOneChange(t *testing.T) {
 	if err := GetDynamicResourceCache().EnsureWatching(gvr); err != nil {
 		t.Fatal(err)
 	}
-	for timeout := time.After(5 * time.Second); ; {
-		select {
-		case change := <-GetResourceCache().Changes():
-			if change.Resource != gvr.Resource {
-				continue
-			}
-			if change.Operation != OpKindLoaded || change.Kind != "Widget" || change.Group != gvr.Group || change.Name != "" {
-				t.Fatalf("first change = %+v, want the kind reported loaded", change)
-			}
-			return
-		case <-timeout:
-			t.Fatal("the first list was never reported")
+	select {
+	case loaded := <-Current().KindsLoaded():
+		want := KindLoaded{Kind: "Widget", Group: gvr.Group, Resource: gvr.Resource, Namespaces: []string{"shop"}}
+		if !reflect.DeepEqual(loaded, want) {
+			t.Fatalf("loaded = %+v, want %+v", loaded, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first list was never reported")
+	}
+	for changes := GetResourceCache().Changes(); len(changes) > 0; {
+		if change := <-changes; change.Resource == gvr.Resource {
+			t.Fatalf("a listed object was sent as a change: %+v", change)
 		}
 	}
 }

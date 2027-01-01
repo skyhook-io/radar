@@ -801,6 +801,7 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 	log.Printf("Started watching dynamic resource: %s.%s/%s (%s) (total dynamic informers: %d)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc, informerCount)
 
 	go func() {
+		report := d.config.OnFirstList != nil && replaces == nil
 		synced := informer.HasSyncedChecker().Done()
 		slow := time.NewTimer(d.slowFirstList)
 		defer slow.Stop()
@@ -808,18 +809,22 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 		case <-ctx.Done():
 			return
 		case <-synced:
-			log.Printf("Dynamic resource synced: %s.%s/%s (%s)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc)
 		case <-slow.C:
 			entry.firstListSlow.Store(true)
 			log.Printf("Warning: cache sync timeout for %v (%s)", gvr, scopeDesc)
+			if !report {
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-synced:
 			}
 		}
-		if d.config.OnFirstList != nil && replaces == nil && ctx.Err() == nil {
-			d.safeCallback("OnFirstList", func() { d.config.OnFirstList(kind, gvr) })
+		log.Printf("Dynamic resource synced: %s.%s/%s (%s)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc)
+		if report && ctx.Err() == nil {
+			namespaces := informer.GetIndexer().ListIndexFuncValues(cache.NamespaceIndex)
+			d.safeCallback("OnFirstList", func() { d.config.OnFirstList(kind, gvr, namespaces) })
 		}
 	}()
 }
