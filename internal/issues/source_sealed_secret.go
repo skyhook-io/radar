@@ -51,9 +51,8 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 	}
 	scope, mismatch, sealFor := sealedSecretScope(u)
 	failing := fmt.Sprintf("decrypt %d of %d keys: %s", len(failed), len(encrypted), names)
-	lostKey, next := "an older sealing key", ""
+	next := ""
 	if len(failed) == len(encrypted) {
-		lostKey = "the sealing key"
 		next = " If the controller lost its sealing key and you have a backup, restore it and restart the controller instead."
 		if len(encrypted) == 1 {
 			failing = "decrypt the only key, " + names
@@ -71,8 +70,8 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 
 	iss.RawMessage = message
 	iss.Message, iss.MessageSource = fmt.Sprintf("The controller can't %s Nothing in the Secret updates.", failing), issuesapi.MessageSourceRadar
-	iss.Cause = fmt.Sprintf("The controller can't %s Likely causes: sealed with a different %s; sealed for another cluster; or %s is gone from the controller. Nothing in the Secret updates until this is fixed; if the Secret already exists, it keeps its old values.", failing, mismatch, lostKey)
-	iss.Action = fmt.Sprintf("Re-seal %s with this SealedSecret's scope (%s)%s, using the controller's current certificate.%s Before merging, check the final manifest with kubeseal --validate against this controller.", target, scope, sealFor, next)
+	iss.Cause = fmt.Sprintf("The controller can't %s Likely causes: sealed with a different %s; sealed for another cluster or controller; or sealed with a key the controller no longer has. Nothing in the Secret updates until this is fixed; if the Secret already exists, it keeps its old values.", failing, mismatch)
+	iss.Action = fmt.Sprintf("Re-seal %s from plaintext with this SealedSecret's scope (%s)%s, using the controller's current certificate.%s Before applying it, check the manifest with kubeseal --validate against the controller serving this namespace.", target, scope, sealFor, next)
 }
 
 // sealedSecretScope returns the scope the controller decrypts with, which it

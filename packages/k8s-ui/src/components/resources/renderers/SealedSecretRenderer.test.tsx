@@ -69,14 +69,14 @@ describe('SealedSecretRenderer controller section', () => {
     expect(withStatus(exists)).not.toContain('--fetch-cert')
     const html = withStatus({ conditions: [{ type: 'Synced', status: 'False', message: 'no key could decrypt secret (password)' }] }).replace(/<!-- -->/g, '')
     expect(html).toContain('--fetch-cert')
-    expect(html).toContain('If it was sealed with a different scope, name or namespace, for another cluster, or with a key')
+    expect(html).toContain('If it was sealed with a different scope, name or namespace, for another cluster or controller, or with a key')
     expect(html).toContain('re-seal it with its intended scope')
   })
 
   it('names only what the scope ties a sealed value to', () => {
     const scoped = (scope: string) => renderToString(<SealedSecretRenderer data={{ ...sealed('False'), metadata: { name: 'db', namespace: 'team', annotations: { [`sealedsecrets.bitnami.com/${scope}`]: 'true' } } }} controller={controller()} />).replace(/<!-- -->/g, '')
-    expect(scoped('cluster-wide')).toContain('sealed with a different scope, for another cluster')
-    expect(scoped('namespace-wide')).toContain('sealed with a different scope or namespace, for another cluster')
+    expect(scoped('cluster-wide')).toContain('sealed with a different scope, for another cluster or controller')
+    expect(scoped('namespace-wide')).toContain('sealed with a different scope or namespace, for another cluster or controller')
   })
 
   it('never calls a key expired or compromised', () => {

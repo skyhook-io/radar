@@ -493,13 +493,7 @@ func rewriteSealedSecretProducerActions(out []Issue) {
 		parent := byID[p.ID]
 		decrypt := parent != nil && strings.Contains(strings.ToLower(cmp.Or(parent.RawMessage, parent.Message)), "no key could decrypt")
 		if decrypt {
-			// The parent's own action when its keys are known, so the two rows
-			// never give different repairs.
-			repair := parent.Action
-			if repair == "" {
-				repair = "Confirm its scope, name and namespace still match how it was sealed and that the controller still holds the sealing key — otherwise re-seal from plaintext with the current controller key."
-			}
-			sym.Action = fmt.Sprintf("SealedSecret %q can't be decrypted, so this Secret isn't created. %s Temporary workaround: restore Secret %q manually. It won't fix reconciliation, and the controller may not adopt an unowned Secret later.", name, repair, name)
+			sym.Action = fmt.Sprintf("SealedSecret %q can't be decrypted, so this Secret isn't created. See its issue for the failing keys and likely causes; the usual fix is to re-seal them from plaintext with the right scope, name and namespace and the current controller key. Temporary workaround: restore Secret %q manually. It won't fix reconciliation, and the controller may not adopt an unowned Secret later.", name, name)
 		} else {
 			sym.Action = fmt.Sprintf("SealedSecret %q produces this Secret and is failing to reconcile (Synced=False) — inspect its issue. As a temporary workaround, restore Secret %q manually to unblock the workload (it may need cleanup once reconciliation recovers).", name, name)
 		}
