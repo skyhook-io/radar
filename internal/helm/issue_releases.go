@@ -124,7 +124,12 @@ func IssueReadUnchecked(ctx context.Context, err error) (issuesapi.UncheckedSour
 		}
 		return unchecked, true
 	}
-	return issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: uncheckedReason(err)}, true
+	unchecked := issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: uncheckedReason(err)}
+	// Radar refuses only its own namespace, so the entry covers nothing else.
+	if own := k8s.ProtectedNamespace(); own != "" && unchecked.Reason == issuesapi.UncheckedReasonNamespaceProtected {
+		unchecked.Namespaces = []string{own}
+	}
+	return unchecked, true
 }
 
 // sharedReason is the reason for an entry covering namespaces unread for a and

@@ -41,6 +41,14 @@ describe('Best practices verdict', () => {
     expect(html).not.toContain('All passing')
   })
 
+  it('doesn’t call checks partial when only Radar’s own namespace is unread', () => {
+    const card = (missingInputs: string[], own?: boolean) => renderToStaticMarkup(<ChecksCard onNavigate={() => {}} data={dashboard({ onlyProtectedSecretsUnread: own, audit: { passing: 40, warning: 0, danger: 0, categories: {}, missingInputs } })} />)
+    expect(card(['secrets'], true)).toContain('All passing')
+    expect(card(['secrets'], true)).not.toContain('not read')
+    expect(card(['pods', 'secrets'], true)).toContain('pods not read')
+    expect(card(['secrets'])).toContain('secrets not read')
+  })
+
   it('gives no all-clear when some inputs were not read', () => {
     const html = renderToStaticMarkup(<ChecksCard onNavigate={() => {}} data={dashboard({ audit: { passing: 40, warning: 0, danger: 0, categories: {}, missingInputs: ['pods'] } })} />)
     expect(html).toContain('Partly checked')
@@ -95,10 +103,10 @@ describe('Certificates with none found in a partial read', () => {
   })
 
   it('doesn’t call Certificates partly checked when only Radar’s own namespace is unread', () => {
-    const card = (health: object) => renderToStaticMarkup(<CertificatesCard onNavigate={() => {}} data={dashboard({ certificateHealth: { total: 3, healthy: 3, warning: 0, critical: 0, expired: 0, partial: true, ...health } })} />)
-    expect(card({ onlyProtectedUnread: true })).not.toContain('Partly checked')
-    expect(card({ onlyProtectedUnread: true })).toContain('none expiring soon')
-    expect(card({ total: 0, healthy: 0, unread: true, onlyProtectedUnread: true })).toBe('')
+    const card = ({ own, ...health }: { own?: boolean; total?: number; healthy?: number; unread?: boolean }) => renderToStaticMarkup(<CertificatesCard onNavigate={() => {}} data={dashboard({ onlyProtectedSecretsUnread: own, certificateHealth: { total: 3, healthy: 3, warning: 0, critical: 0, expired: 0, partial: true, ...health } })} />)
+    expect(card({ own: true })).not.toContain('Partly checked')
+    expect(card({ own: true })).toContain('none expiring soon')
+    expect(card({ total: 0, healthy: 0, unread: true, own: true })).toBe('')
     // A real gap, and an older Radar, which can't tell them apart.
     expect(card({})).toContain('Partly checked')
   })

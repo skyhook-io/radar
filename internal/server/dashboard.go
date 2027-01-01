@@ -69,6 +69,10 @@ type DashboardResponse struct {
 	// NodesUncollected: the caller may list Nodes, but Radar holds none to
 	// count (its own identity can't list them), so the gap isn't the caller's.
 	NodesUncollected bool `json:"nodesUncollected,omitempty"`
+	// OnlyProtectedSecretsUnread: every Secret in scope was read except those
+	// in the namespace Radar protects from everyone, which nobody can act on.
+	// It explains certificateHealth.partial and "secrets" in audit.missingInputs.
+	OnlyProtectedSecretsUnread bool `json:"onlyProtectedSecretsUnread,omitempty"`
 }
 
 // DashboardCRDsResponse is the response for CRD counts (loaded lazily)
@@ -537,7 +541,10 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 				resp.CertificateHealth = &DashboardCertificateHealth{}
 			}
 			resp.CertificateHealth.Partial = true
-			resp.CertificateHealth.OnlyProtectedUnread = secretsChecked && secretRead.Complete &&
+			// certNamespaces can come from what Radar collected, so an
+			// all-namespaces answer also needs Secrets collected everywhere.
+			resp.OnlyProtectedSecretsUnread = secretsChecked && secretRead.Complete && secretRead.Readiness == k8s.KindReady &&
+				(namespaces != nil || secretRead.AllNamespaces) &&
 				onlyProtectedSecretsUnread(auth.UserFromContext(ctx), slices.Concat(namespaces, requested), certNamespaces)
 			// Where Secrets weren't read, cert-manager's Certificates still
 			// say when their certificates expire.

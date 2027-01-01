@@ -105,7 +105,15 @@ describe("Radar's own protected namespace", () => {
 
   it('gets no line, and is kept only to compare visits', () => {
     expect(uncheckedSourceNotice([own])).toEqual({ lines: [], loadingKinds: [], onlyLoading: false, protectedScope: 'radar' })
-    expect(uncheckedSourceLines([own])).toEqual([])
+  })
+
+  it('stays a limitation of an investigation, which reads the lines directly', () => {
+    expect(uncheckedSourceLines([own])).toEqual(['Radar skips Helm checks in its protected namespace (radar).'])
+  })
+
+  it('keeps a notice when an older Radar doesn’t name it, since other namespaces may be unread too', () => {
+    const { lines } = uncheckedSourceNotice([{ source: 'helm', reason: 'radar_namespace_protected' }])
+    expect(lines).toEqual(["Helm releases couldn't be checked, so failed or stuck releases may be missing."])
   })
 
   it('is left out of a notice about another gap', () => {

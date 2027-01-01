@@ -989,12 +989,13 @@ export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNa
   const a = data.audit
   if (!a) return null
   const np = data.networkPolicyCoverage
+  const missing = (a.missingInputs ?? []).filter((input) => !(input === 'secrets' && data.onlyProtectedSecretsUnread))
   // An all-clear needs something checked and every input read.
-  const verdict = a.danger ? `${formatCount(a.danger)} high` : a.warning ? `${formatCount(a.warning)} medium` : a.missingInputs?.length ? 'Partly checked' : a.passing ? 'All passing' : 'Nothing checked yet'
+  const verdict = a.danger ? `${formatCount(a.danger)} high` : a.warning ? `${formatCount(a.warning)} medium` : missing.length ? 'Partly checked' : a.passing ? 'All passing' : 'Nothing checked yet'
   // A standing backlog, not breakage: the frame stays neutral so red keeps meaning "broken now"; the figures carry the colour.
   const cats = Object.entries(a.categories).filter(([, c]) => c.danger + c.warning > 0).sort(([, x], [, y]) => y.danger - x.danger || y.warning - x.warning).slice(0, 3)
   return (
-    <HomeCard title="Best practices" art="checks" tone={verdict === 'All passing' ? 'ok' : 'quiet'} status={verdict} partial={a.missingInputs?.length ? `${a.missingInputs.join(', ')} not read` : undefined} onNavigate={onNavigate}>
+    <HomeCard title="Best practices" art="checks" tone={verdict === 'All passing' ? 'ok' : 'quiet'} status={verdict} partial={missing.length ? `${missing.join(', ')} not read` : undefined} onNavigate={onNavigate}>
       {/* Orange for High, as the Checks page colours it; red is for Critical, which these checks don't raise. */}
       <SplitBar parts={[{ value: a.danger, tone: 'alert' }, { value: a.warning, tone: 'warn' }, { value: a.passing, tone: 'ok' }]} />
       <div className="mt-3 flex flex-wrap gap-x-6 gap-y-3">
@@ -1060,7 +1061,7 @@ export function VulnerabilitiesCard({ row }: { row?: AuditCardVulnerabilities })
 
 export function CertificatesCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
   const health = data.certificateHealth
-  const c = health?.onlyProtectedUnread ? { ...health, partial: false, unread: false } : health
+  const c = health && data.onlyProtectedSecretsUnread ? { ...health, partial: false, unread: false } : health
   const secretsUnchecked = (data.resourceCounts?.accessUnchecked ?? []).includes('secrets')
   // Unread here means no TLS Secret and no cert-manager Certificate was readable.
   const inLine = useUnreadArea(c?.unread && !secretsUnchecked ? { title: 'Certificates', why: 'TLS Secrets can’t be read here, and Radar found no cert-manager Certificate with an expiry to stand in for them.' } : undefined)

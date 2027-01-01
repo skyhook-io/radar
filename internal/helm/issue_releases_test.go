@@ -644,6 +644,8 @@ func TestProtectedNamespaceDoesNotHideADenialWhenNothingWasRead(t *testing.T) {
 		_, err := NewUninstallMemo().listIssueReleasesWithClients(t.Context(), fake.NewSimpleClientset(), labels, tc.namespaces)
 		if got, _ := IssueReadUnchecked(t.Context(), err); got.Reason != tc.want {
 			t.Errorf("%v: reason %q, want %q", tc.namespaces, got.Reason, tc.want)
+		} else if named := slices.Equal(got.Namespaces, []string{"radar"}); named != (tc.want == issuesapi.UncheckedReasonNamespaceProtected) {
+			t.Errorf("%v: namespaces %v, want Radar's own named only when it is the whole gap", tc.namespaces, got.Namespaces)
 		}
 	}
 }

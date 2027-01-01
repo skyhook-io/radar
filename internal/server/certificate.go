@@ -408,9 +408,6 @@ type DashboardCertificateHealth struct {
 	// Unread: the caller may read Secrets nowhere in scope and no cert-manager
 	// Certificate stood in, so the zero counts say nothing. Set with Partial.
 	Unread bool `json:"unread,omitempty"`
-	// OnlyProtectedUnread: every Secret left unread is in the namespace Radar
-	// protects from everyone, which nobody can act on. Set with Partial.
-	OnlyProtectedUnread bool `json:"onlyProtectedUnread,omitempty"`
 	// CertManager counts the certificates taken from cert-manager Certificates
 	// in namespaces whose TLS Secrets weren't read. Other TLS Secrets there
 	// stay unknown, so it comes with Partial.

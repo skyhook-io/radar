@@ -25,12 +25,19 @@ function nameList(names: string[]): string {
   return `${names.slice(0, NAMED_LIMIT - 1).join(", ")} and ${names.length - (NAMED_LIMIT - 1)} more`;
 }
 
+// An older Radar leaves the namespace unnamed, and then the entry can also
+// stand for namespaces the caller was denied.
+function isOwnNamespaceOnly({ reason, namespaces }: Pick<UncheckedSource, "reason" | "namespaces">): boolean {
+  return isProtectedReason(reason) && !!namespaces?.length;
+}
+
 function helmLine({ reason, namespaces }: UncheckedSource): string {
   const where = namespaces?.length
     ? namespaces.length === 1
       ? `in ${namespaces[0]} `
       : `in ${namespaces.length} namespaces (${nameList(namespaces)}) `
     : "";
+  if (isOwnNamespaceOnly({ reason, namespaces })) return `Radar skips Helm checks in its protected namespace (${nameList(namespaces ?? [])}).`;
   const missing = where ? "failed or stuck releases there may be missing" : "failed or stuck releases may be missing";
   if (reason === "collector_access_denied") {
     return `Helm releases ${where}couldn't be checked because Radar's service account isn't allowed to impersonate users, so ${missing}.`;
@@ -74,12 +81,11 @@ function lineFor(source: UncheckedSource): string | undefined {
   return kindsLine(source) ?? SOURCE_LINES[source.source];
 }
 
-/** One line per unchecked source, known sources first, without repeats. Radar's own protected namespace gets none. */
+/** One line per unchecked source, known sources first, without repeats. */
 export function uncheckedSourceLines(sources: IssuesResponse["unchecked_sources"]): string[] {
   const known = new Set<string>();
   let unknown = false;
   for (const source of sources ?? []) {
-    if (isProtectedReason(source.reason)) continue;
     const line = lineFor(source);
     if (line) known.add(line);
     else unknown = true;
@@ -107,13 +113,13 @@ export interface UncheckedNotice {
   protectedScope?: string;
 }
 
-/** The unchecked-sources notice: loading gaps fold into one short line. */
+/** The unchecked-sources notice: loading gaps fold into one short line, and Radar's own protected namespace gets none. */
 export function uncheckedSourceNotice(sources: IssuesResponse["unchecked_sources"]): UncheckedNotice {
   const loading = (sources ?? []).filter(
     (source) => source.reason === "kind_sync_pending" && source.source !== "helm" && Object.hasOwn(SOURCE_LINES, source.source),
   );
-  const protection = sources?.find((s) => isProtectedReason(s.reason));
-  const rest = (sources ?? []).filter((source) => !loading.includes(source));
+  const protection = sources?.find(isOwnNamespaceOnly);
+  const rest = (sources ?? []).filter((source) => !loading.includes(source) && !isOwnNamespaceOnly(source));
   const loadingKinds = [
     ...new Set(
       loading.flatMap((source) => {
@@ -125,7 +131,7 @@ export function uncheckedSourceNotice(sources: IssuesResponse["unchecked_sources
   const restLines = uncheckedSourceLines(rest);
   return {
     lines: loading.length > 0 ? [LOADING_LINE, ...restLines] : restLines,
-    ...(protection && { protectedScope: protection.namespaces?.[0] ?? "*" }),
+    ...(protection && { protectedScope: protection.namespaces?.[0] }),
     loadingKinds,
     onlyLoading: loading.length > 0 && restLines.length === 0,
   };
