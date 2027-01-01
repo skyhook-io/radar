@@ -7,7 +7,6 @@ import { useActiveShortcuts, type ShortcutCategory } from '../../hooks/useKeyboa
 interface ShortcutHelpOverlayProps {
   onClose: () => void
   currentView?: string
-  /** Controls fade-in/out animation (driven by useAnimatedUnmount) */
   /** Drives the transition; false until the closed state has painted. */
   isOpen?: boolean
   /** Whether it is open as far as the user is concerned, which starts before

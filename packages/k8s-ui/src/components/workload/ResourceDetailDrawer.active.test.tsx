@@ -17,7 +17,7 @@ afterEach(() => {
 })
 
 it('is active before its slide starts and while open, and not while it leaves', () => {
-  const at = (isOpen: boolean, isLeaving: boolean) => {
+  const at = (isOpen: boolean, isLeaving?: boolean) => {
     act(() => root.render(
       <ResourceDetailDrawer resource={{ kind: 'pods', namespace: 'default', name: 'web' }} onClose={() => {}} isOpen={isOpen} isLeaving={isLeaving}>
         {({ active }) => <p>{active ? 'active' : 'inactive'}</p>}
@@ -28,4 +28,7 @@ it('is active before its slide starts and while open, and not while it leaves', 
   expect(at(false, false)).toBe('active')
   expect(at(true, false)).toBe('active')
   expect(at(false, true)).toBe('inactive')
+  // A caller that only passes isOpen.
+  expect(at(true)).toBe('active')
+  expect(at(false)).toBe('inactive')
 })

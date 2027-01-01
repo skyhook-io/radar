@@ -128,6 +128,8 @@ export function Tooltip({
   const showTooltip = () => {
     if (disabled || !content || (showWhen && !showWhen())) return
     cancelHide()
+    // Hover and focus can both ask before the first delay is up.
+    if (timeoutRef.current) clearTimeout(timeoutRef.current)
     const show = () => {
       // Singleton: hide whoever was visible before us, register self
       // as the new active tooltip. Guards against stuck duplicates.
