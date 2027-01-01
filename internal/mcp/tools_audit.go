@@ -21,12 +21,13 @@ type auditInput struct {
 }
 
 type auditToolResult struct {
-	MissingInputs []string       `json:"missingInputs,omitempty"`
-	Summary       auditSummary   `json:"summary"`
-	Findings      []auditFinding `json:"findings"`
-	TotalCount    int            `json:"totalCount"`
-	Truncated     bool           `json:"truncated,omitempty"`
-	NarrowHint    string         `json:"narrowHint,omitempty"`
+	AnnotationHiddenCount int            `json:"annotationHiddenCount"`
+	MissingInputs         []string       `json:"missingInputs,omitempty"`
+	Summary               auditSummary   `json:"summary"`
+	Findings              []auditFinding `json:"findings"`
+	TotalCount            int            `json:"totalCount"`
+	Truncated             bool           `json:"truncated,omitempty"`
+	NarrowHint            string         `json:"narrowHint,omitempty"`
 }
 
 type auditSummary struct {
@@ -84,6 +85,13 @@ func handleGetAudit(ctx context.Context, req *mcp.CallToolRequest, input auditIn
 	cfg := loadAuditConfig()
 	results = bp.ApplySettings(results, cfg.IgnoredNamespaces, cfg.DisabledChecks)
 
+	annotationHiddenCount := 0
+	for _, namespaceCounts := range results.AnnotationIgnoredByNamespace {
+		for _, count := range namespaceCounts {
+			annotationHiddenCount += count
+		}
+	}
+
 	// Build the check registry lookup for remediation
 	registry := bp.CheckRegistry
 
@@ -112,12 +120,13 @@ func handleGetAudit(ctx context.Context, req *mcp.CallToolRequest, input auditIn
 	}
 
 	return toJSONResult(auditToolResult{
-		MissingInputs: results.MissingInputs,
-		Summary:       summary,
-		Findings:      filtered,
-		TotalCount:    totalCount,
-		Truncated:     truncated,
-		NarrowHint:    narrowHint,
+		AnnotationHiddenCount: annotationHiddenCount,
+		MissingInputs:         results.MissingInputs,
+		Summary:               summary,
+		Findings:              filtered,
+		TotalCount:            totalCount,
+		Truncated:             truncated,
+		NarrowHint:            narrowHint,
 	})
 }
 
