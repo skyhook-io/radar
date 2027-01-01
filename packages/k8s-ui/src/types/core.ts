@@ -313,6 +313,8 @@ export interface FeatureCapabilities {
   veleroDeleteBackup?: boolean
   veleroRunArtifacts?: boolean
   veleroRunVolumes?: boolean
+  /** GET /api/longhorn/workspace */
+  longhornWorkspace?: boolean
   /** POST /api/velero/{backups|restores}/{namespace}/{name}/log/download */
   veleroLogDownload?: boolean
   /** DELETE /api/resources/... honours ?uid=&resourceVersion= preconditions */
