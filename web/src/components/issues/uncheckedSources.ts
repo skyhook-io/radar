@@ -1,4 +1,5 @@
 import { englishPlural } from "@skyhook-io/k8s-ui/utils/pluralize";
+import { isProtectedReason } from "@skyhook-io/k8s-ui/utils/resource-coverage";
 import type { IssuesResponse, UncheckedSource } from "../../api/client";
 
 // The line each issue source gets wherever Radar's issues would otherwise read
@@ -30,9 +31,6 @@ function helmLine({ reason, namespaces }: UncheckedSource): string {
       ? `in ${namespaces[0]} `
       : `in ${namespaces.length} namespaces (${nameList(namespaces)}) `
     : "";
-  if (reason === "radar_namespace_protected") {
-    return "Radar skips Helm checks in its protected namespace" + (namespaces?.length ? " (" + nameList(namespaces) + ")." : ".");
-  }
   const missing = where ? "failed or stuck releases there may be missing" : "failed or stuck releases may be missing";
   if (reason === "collector_access_denied") {
     return `Helm releases ${where}couldn't be checked because Radar's service account isn't allowed to impersonate users, so ${missing}.`;
@@ -76,11 +74,12 @@ function lineFor(source: UncheckedSource): string | undefined {
   return kindsLine(source) ?? SOURCE_LINES[source.source];
 }
 
-/** One line per unchecked source, known sources first, without repeats. */
+/** One line per unchecked source, known sources first, without repeats. Radar's own protected namespace gets none. */
 export function uncheckedSourceLines(sources: IssuesResponse["unchecked_sources"]): string[] {
   const known = new Set<string>();
   let unknown = false;
   for (const source of sources ?? []) {
+    if (isProtectedReason(source.reason)) continue;
     const line = lineFor(source);
     if (line) known.add(line);
     else unknown = true;
@@ -104,7 +103,8 @@ export interface UncheckedNotice {
   loadingKinds: string[];
   /** Every gap is a first load, which clears on its own. */
   onlyLoading: boolean;
-  protection?: { note: string; scope: string };
+  /** The namespace Radar protects, when it went unchecked; for comparing visits, never shown. */
+  protectedScope?: string;
 }
 
 /** The unchecked-sources notice: loading gaps fold into one short line. */
@@ -112,8 +112,8 @@ export function uncheckedSourceNotice(sources: IssuesResponse["unchecked_sources
   const loading = (sources ?? []).filter(
     (source) => source.reason === "kind_sync_pending" && source.source !== "helm" && Object.hasOwn(SOURCE_LINES, source.source),
   );
-  const protection = sources?.find((s) => s.source === "helm" && s.reason === "radar_namespace_protected");
-  const rest = (sources ?? []).filter((source) => source !== protection && !loading.includes(source));
+  const protection = sources?.find((s) => isProtectedReason(s.reason));
+  const rest = (sources ?? []).filter((source) => !loading.includes(source));
   const loadingKinds = [
     ...new Set(
       loading.flatMap((source) => {
@@ -125,7 +125,7 @@ export function uncheckedSourceNotice(sources: IssuesResponse["unchecked_sources
   const restLines = uncheckedSourceLines(rest);
   return {
     lines: loading.length > 0 ? [LOADING_LINE, ...restLines] : restLines,
-    ...(protection && { protection: { note: helmLine(protection), scope: protection.namespaces?.[0] ?? "*" } }),
+    ...(protection && { protectedScope: protection.namespaces?.[0] ?? "*" }),
     loadingKinds,
     onlyLoading: loading.length > 0 && restLines.length === 0,
   };
@@ -137,7 +137,7 @@ export function uncheckedSubjectWhy(sources: UncheckedSource[] | undefined): str
   if (!first) return undefined;
   const plural = [...new Set((first.kinds ?? []).map((k) => englishPlural(k.kind)))];
   const kinds = plural.length > 0 ? nameList(plural) : undefined;
-  if (first.reason === "radar_namespace_protected") return "Radar skips Helm checks in its protected namespace";
+  if (isProtectedReason(first.reason)) return "Radar skips Helm checks in its protected namespace";
   if (first.reason === "caller_access_denied") {
     return kinds ? `you can't read ${kinds}, which this check needs` : "you can't read what this check needs";
   }

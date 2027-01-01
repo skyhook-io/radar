@@ -99,3 +99,17 @@ describe('uncheckedSourceNotice', () => {
     expect(uncheckedSourceNotice(undefined)).toEqual({ lines: [], loadingKinds: [], onlyLoading: false })
   })
 })
+
+describe("Radar's own protected namespace", () => {
+  const own = { source: 'helm', reason: 'radar_namespace_protected', namespaces: ['radar'] }
+
+  it('gets no line, and is kept only to compare visits', () => {
+    expect(uncheckedSourceNotice([own])).toEqual({ lines: [], loadingKinds: [], onlyLoading: false, protectedScope: 'radar' })
+    expect(uncheckedSourceLines([own])).toEqual([])
+  })
+
+  it('is left out of a notice about another gap', () => {
+    const { lines } = uncheckedSourceNotice([own, { source: 'helm', reason: 'caller_access_denied', namespaces: ['team-b'] }])
+    expect(lines).toEqual(["Radar can't read Helm's release Secrets in team-b, so failed or stuck releases there may be missing."])
+  })
+})

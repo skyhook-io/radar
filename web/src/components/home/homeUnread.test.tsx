@@ -215,10 +215,15 @@ describe('Helm releases found from labels', () => {
     expect(await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toBe('')
   })
 
+  it('doesn’t call Helm unreadable when only Radar’s own namespace is picked', async () => {
+    inventory.value = { releases: [], observed: [], ...ownNamespace, storageReadNowhere: true }
+    expect(await renderInLine(<HelmCard namespaces={['radar']} onNavigate={() => {}} />)).toBe('')
+  })
+
   it('keeps the card when the search for that release is incomplete', async () => {
     inventory.value = { releases: [], observed: [], ...ownNamespace, objectCoverage: { status: 'partial', gaps: [{ code: 'read_error', action: 'retry' }] } }
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
-    expect(text).toContain('Radar protects its own namespace')
+    expect(text).not.toContain('protects')
     expect(text).toContain('couldn’t search every object')
   })
 

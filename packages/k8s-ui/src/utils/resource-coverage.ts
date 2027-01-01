@@ -36,10 +36,12 @@ function namespacePreview({ names, count }: ReadNameSet): string {
   return `${names.slice(0, 3).join(', ')}${extra > 0 ? ` and ${extra} more` : ''}`
 }
 
-// Radar keeps Secrets, and only Secrets, in its own namespace from everyone.
-// Nobody can act on that, so it is a note (resourceNarrowedNotice) and never a
-// warning.
-const isProtectedGap = (gap: { code: string }) => gap.code === 'radar_namespace_protected'
+/**
+ * Whether a gap is only Radar keeping Secrets in its own namespace from
+ * everyone. Nobody can act on that, so it never shows as a warning.
+ */
+export const isProtectedReason = (reason: string | undefined) => reason === 'radar_namespace_protected'
+const isProtectedGap = (gap: { code: string }) => isProtectedReason(gap.code)
 
 export function resourceCoverageNotice(coverage: ResourceCoverage | undefined, kind = "resources"): string | undefined {
   if (coverage?.status !== 'partial') return undefined
