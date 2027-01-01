@@ -39,6 +39,9 @@ describe('missingOutputRefs', () => {
     expect(protectedOutputRefs(flow, outs, ['logging'])).toEqual(['loki'])
     expect(protectedOutputRefs({ ...flow, kind: 'ClusterFlow' }, outs, ['logging'])).toEqual([])
   })
+  it('names nothing when no Logging has the flow\'s loggingRef', () => {
+    expect(missingOutputRefs(flow, [], [], [])).toEqual([])
+  })
   it('never calls a ref missing when its kind was not read completely', () => {
     expect(missingOutputRefs(flow, undefined, undefined)).toEqual([])
   })
@@ -48,6 +51,7 @@ describe('loggingsReadComplete', () => {
   it('trusts only a read that says it is complete', () => {
     expect(loggingsReadComplete({ isError: false, coverage: { status: 'complete' } })).toBe(true)
     expect(loggingsReadComplete({ isError: false, coverage: { status: 'partial' } })).toBe(false)
+    expect(loggingsReadComplete({ isError: false, coverage: { status: 'complete', narrowedBy: ['user_access'] } })).toBe(false)
     expect(loggingsReadComplete({ isError: false, coverage: undefined })).toBe(false) // an older Radar's bare array
     expect(loggingsReadComplete({ isError: true, coverage: { status: 'complete' } })).toBe(false)
   })

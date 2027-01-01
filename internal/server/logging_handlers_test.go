@@ -633,6 +633,8 @@ func TestLoggingPodShippingInvalidFlowBlocksItsLogging(t *testing.T) {
 		{"invalid Flow in another namespace", map[string]any{"controlNamespace": "logging-system"}, []runtime.Object{all, loki, broken}, true, false},
 		{"skipInvalidResources", map[string]any{"controlNamespace": "logging-system", "skipInvalidResources": true}, []runtime.Object{all, loki, broken}, false, true},
 		{"defaultFlow names a missing output", map[string]any{"controlNamespace": "logging-system", "skipInvalidResources": true, "defaultFlow": map[string]any{"globalOutputRefs": []any{"gone"}}}, []runtime.Object{all, loki}, true, false},
+		{"errorOutputRef names a missing output", map[string]any{"controlNamespace": "logging-system", "skipInvalidResources": true, "errorOutputRef": "gone"}, []runtime.Object{all, loki}, true, false},
+		{"errorOutputRef names an existing output", map[string]any{"controlNamespace": "logging-system", "errorOutputRef": "loki"}, []runtime.Object{all, loki}, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			seedLoggingWith(t, lgObj("Logging", "", "default", c.spec, nil), c.objs...)
@@ -648,11 +650,35 @@ func TestLoggingPodShippingInvalidFlowBlocksItsLogging(t *testing.T) {
 	}
 }
 
+// Two Loggings may share a loggingRef and split the namespaces: each Flow is
+// processed by, and resolves its outputs in, its own.
+func TestLoggingPodShippingLoggingsSharingARef(t *testing.T) {
+	watching := func(name, ns string) *unstructured.Unstructured {
+		return lgObj("Logging", "", name, map[string]any{"controlNamespace": name, "watchNamespaces": []any{ns}}, nil)
+	}
+	loki := lgObj("ClusterOutput", "logging-b", "loki", map[string]any{"loki": map[string]any{}}, map[string]any{"active": true})
+	app := lgObj("Flow", "team", "app", map[string]any{"globalOutputRefs": []any{"loki"}}, map[string]any{"active": true})
+	broken := lgObj("Flow", "other", "broken", map[string]any{"localOutputRefs": []any{"gone"}}, nil)
+	for name, loggings := range map[string][2]*unstructured.Unstructured{
+		"own Logging second": {watching("logging-a", "other"), watching("logging-b", "team")},
+		"own Logging first":  {watching("logging-b", "team"), watching("logging-c", "other")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			seedLoggingWith(t, loggings[0], loggings[1], loki, app, broken)
+			got, _ := getLoggingPod(t, mustGet(t, "/api/logging/pods/team/app-1"))
+			f := flowByName(got, "app")
+			if !got.Shipped || f.Ignored || f.RenderBlocked || len(f.Destinations) != 1 || f.Destinations[0].Namespace != "logging-b" {
+				t.Fatalf("shipped=%v app=%+v", got.Shipped, f)
+			}
+		})
+	}
+}
+
 // fluent-bit drops the logs of a pod annotated fluentbit.io/exclude: "true"
 // (K8S-Logging.Exclude, on by default), whatever the Flows select.
 func TestLoggingPodShippingExcludeAnnotation(t *testing.T) {
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "app-1", Annotations: map[string]string{"fluentbit.io/exclude": "true"}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "app-1", Annotations: map[string]string{"fluentbit.io/exclude": "Yes"}},
 		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
 	}
 	seedLoggingPod(t, pod,

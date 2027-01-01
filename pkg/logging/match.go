@@ -60,9 +60,7 @@ type Flow struct {
 	LegacySelector map[string]string // spec.selectors, used only when Match is empty
 	GlobalOutputs  []string          // spec.globalOutputRefs
 	LocalOutputs   []string          // spec.localOutputRefs
-	// DeprecatedOutputs: spec.outputRefs, which the operator never renders.
-	DeprecatedOutputs []string
-	HasFilters        bool
+	HasFilters     bool
 	// Invalid: why the operator rejects the Flow (it never renders it); empty when valid.
 	Invalid string
 }
@@ -104,21 +102,33 @@ func Selects(flow Flow, pod PodFacts) Decision {
 	}
 	firstRule, uncertainRule := -1, -1
 	for ci, container := range pod.Containers {
+		// An unevaluated rule leaves the answer open only when the rules after it
+		// would answer differently.
+		maybeSelect, maybeExclude := -1, -1
 		for ri, r := range flow.Match {
 			if !ruleHolds(r, pod, container) {
 				continue
 			}
 			if _, known := namespaceRegexHolds(r, pod.Namespace); len(r.NamespaceLabels) > 0 || !known {
-				if uncertainRule < 0 {
-					uncertainRule = ri
+				if r.Exclude && maybeExclude < 0 {
+					maybeExclude = ri
+				} else if !r.Exclude && maybeSelect < 0 {
+					maybeSelect = ri
 				}
-			} else if !r.Exclude {
+				continue
+			}
+			if !r.Exclude && maybeExclude < 0 {
 				return Decision{Selected: true, Rule: ri}
 			}
-			if ci == 0 && firstRule < 0 {
+			if !r.Exclude {
+				maybeSelect = maybeExclude
+			} else if ci == 0 && firstRule < 0 {
 				firstRule = ri
 			}
 			break
+		}
+		if maybeSelect >= 0 && uncertainRule < 0 {
+			uncertainRule = maybeSelect
 		}
 	}
 	if uncertainRule >= 0 {

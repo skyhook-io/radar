@@ -36,6 +36,11 @@ describe('Logging operator drawers', () => {
     expect(html).not.toContain('forwards nothing')
     expect(text(renderToString(<LoggingFlowRenderer data={flow} controlNamespaces={['logging-system']} />))).not.toContain('Outside every Logging')
   })
+  it.each(['Flow', 'ClusterFlow'])('says when no Logging has the loggingRef of a %s', (kind) => {
+    const html = text(renderToString(<LoggingFlowRenderer data={{ ...flow, kind }} controlNamespaces={[]} />))
+    expect(html).toContain('No Logging has this loggingRef')
+    expect(html).not.toContain('Outside every Logging')
+  })
   it('links a namespaced Flow to a ClusterOutput only when its namespace is known', () => {
     const nsFlow = { ...flow, kind: 'Flow', metadata: { name: 'app', namespace: 'team' } }
     const navigated: any[] = []
