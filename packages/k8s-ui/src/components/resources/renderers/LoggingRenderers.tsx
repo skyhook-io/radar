@@ -64,8 +64,8 @@ export function LoggingFlowRenderer({ data, onNavigate, controlNamespaces, loggi
   const noLogging = controlNamespaces?.length === 0
   const notCounted = cluster && !noLogging && controlNamespaces !== undefined && !controlNamespaces.includes(ns)
   // ClusterOutputs live in the Logging's control namespace: a ClusterFlow's own,
-  // or for a Flow the single known one (several Loggings: no link rather than a wrong one).
-  const outputNamespace = cluster ? ns : controlNamespaces?.length === 1 ? controlNamespaces[0] : undefined
+  // or for a Flow the single known one (unknown or several: no link rather than a wrong one).
+  const outputNamespace = cluster ? (controlNamespaces?.includes(ns) ? ns : undefined) : controlNamespaces?.length === 1 ? controlNamespaces[0] : undefined
   return <>
     {cluster && loggingsUnreadable && <AlertBanner variant="info" title="Could not read Loggings" message="Radar can't tell whether this ClusterFlow is in a Logging's control namespace, so whether the operator counts it is unknown." />}
     {noLogging && <AlertBanner variant="warning" title="No Logging has this loggingRef" message={`The Logging operator ignores a ${data.kind} whose loggingRef (${data.spec?.loggingRef || 'empty'}) matches no Logging.`} />}

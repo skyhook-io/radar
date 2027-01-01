@@ -192,7 +192,7 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 	// invalid route stops it rendering, and whether an unread one may.
 	blocked, unverified := defaultFlowsBlocking(loggings, outputs, outputsUnread["ClusterOutput"]), map[string]bool{}
 	for _, l := range loggings {
-		unverified[l.Name] = !l.SkipInvalidResources && !flowsEverywhere && !unread("flows") && !l.WatchesOnly(ns)
+		unverified[l.Name] = !l.SkipInvalidResources && (unread("flows") || unread("clusterflows") || !flowsEverywhere && !l.WatchesOnly(ns))
 	}
 
 	type candidate struct {
@@ -206,13 +206,13 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 	for _, u := range flows {
 		f := logging.FlowFrom(u)
 		d := logging.Selects(f, facts)
-		outputUnread := !outputsEverywhere && f.Namespace != ns
-		res := resolveFlow(f, loggings, outputs, map[string]bool{"ClusterOutput": outputsUnread["ClusterOutput"], "Output": outputsUnread["Output"] || outputUnread})
+		outputUnread := outputsUnread["Output"] || !outputsEverywhere && f.Namespace != ns
+		res := resolveFlow(f, loggings, outputs, map[string]bool{"ClusterOutput": outputsUnread["ClusterOutput"], "Output": outputUnread})
 		for _, l := range loggings {
 			if slices.Contains(res.blocks, l.Name) {
 				blocked[l.Name] = true
 			} else if slices.Contains(res.mayBlock, l.Name) ||
-				outputUnread && len(f.LocalOutputs) > 0 && !outputsUnread["Output"] && !l.SkipInvalidResources && slices.Contains(res.owners, l.Name) {
+				(outputUnread && len(f.LocalOutputs) > 0 || outputsUnread["ClusterOutput"] && len(f.GlobalOutputs) > 0) && !l.SkipInvalidResources && slices.Contains(res.owners, l.Name) {
 				unverified[l.Name] = true
 			}
 		}

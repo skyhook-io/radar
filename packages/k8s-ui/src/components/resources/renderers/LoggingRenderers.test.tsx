@@ -50,6 +50,12 @@ describe('Logging operator drawers', () => {
     const linked = text(renderToString(<LoggingFlowRenderer data={nsFlow} onNavigate={() => {}} controlNamespaces={['logging-system']} />))
     expect(linked).toMatch(/<button[^>]*>[^<]*ClusterOutput loki/)
   })
+  it('links a ClusterFlow to a ClusterOutput only in its control namespace', () => {
+    const link = (controlNamespaces?: string[]) => text(renderToString(<LoggingFlowRenderer data={flow} onNavigate={() => {}} controlNamespaces={controlNamespaces} />))
+    expect(link(['logging-system'])).toMatch(/<button[^>]*>[^<]*ClusterOutput loki/)
+    // A Logging that takes cluster resources from every namespace: the output may be in any of them.
+    expect(link()).not.toMatch(/<button[^>]*>[^<]*ClusterOutput loki/)
+  })
   it('says when Loggings could not be read', () => {
     const html = text(renderToString(<LoggingFlowRenderer data={flow} loggingsUnreadable />))
     expect(html).toContain('Could not read Loggings')

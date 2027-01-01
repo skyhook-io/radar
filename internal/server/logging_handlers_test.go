@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -185,6 +186,47 @@ func TestLoggingPodShippingReadErrors(t *testing.T) {
 	got, _ := getLoggingPod(t, resp)
 	if len(got.ReadErrors) != 1 || got.ReadErrors[0] != (logReadError{Group: logging.Group, Resource: "clusterflows"}) {
 		t.Fatalf("readErrors = %v", got.ReadErrors)
+	}
+}
+
+// A Flow Radar couldn't read, or one whose output it couldn't, may be invalid
+// and stop the Logging, so a route that delivers isn't called shipped either.
+func TestLoggingPodShippingUnreadKindsLeaveItOpen(t *testing.T) {
+	active := map[string]any{"active": true}
+	toCluster, toLocal := map[string]any{"globalOutputRefs": []any{"loki"}}, map[string]any{"localOutputRefs": []any{"out"}}
+	for _, c := range []struct {
+		unread      string
+		skipInvalid bool
+		route       *unstructured.Unstructured
+	}{
+		{"flows", false, lgObj("ClusterFlow", "logging-system", "all", toCluster, active)},
+		{"clusterflows", false, lgObj("Flow", "team", "all", toCluster, active)},
+		{"outputs", false, lgObj("ClusterFlow", "logging-system", "all", toCluster, active)},
+		{"clusteroutputs", false, lgObj("Flow", "team", "all", toLocal, active)},
+		{"flows", true, lgObj("ClusterFlow", "logging-system", "all", toCluster, active)},
+		{"outputs", true, lgObj("ClusterFlow", "logging-system", "all", toCluster, active)},
+	} {
+		t.Run(fmt.Sprint(c.unread, " skipInvalidResources=", c.skipInvalid), func(t *testing.T) {
+			restoreFixtureCache(t)
+			k8s.ResetResourceCache()
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "app-1"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}}}
+			if err := k8s.InitTestResourceCache(fake.NewClientset(pod)); err != nil {
+				t.Fatal(err)
+			}
+			objs := []runtime.Object{c.route,
+				lgObj("Logging", "", "default", map[string]any{"controlNamespace": "logging-system", "watchNamespaces": []any{"team"}, "skipInvalidResources": c.skipInvalid}, nil),
+				lgObj("Flow", "team", "local", toLocal, active),
+				lgObj("Flow", "team", "cluster", toCluster, active),
+				lgObj("ClusterOutput", "logging-system", "loki", map[string]any{"loki": map[string]any{}}, active),
+				lgObj("Output", "team", "out", map[string]any{"loki": map[string]any{}}, active),
+			}
+			seedCNPGWorkspace(t, loggingKinds(c.unread), objs...)
+			got, _ := getLoggingPod(t, mustGet(t, "/api/logging/pods/team/app-1"))
+			f := flowByName(got, "all")
+			if !f.Selected || f.RenderUnverified == c.skipInvalid || got.Shipped != c.skipInvalid || got.Uncertain == c.skipInvalid {
+				t.Fatalf("shipped=%v uncertain=%v all=%+v", got.Shipped, got.Uncertain, f)
+			}
+		})
 	}
 }
 

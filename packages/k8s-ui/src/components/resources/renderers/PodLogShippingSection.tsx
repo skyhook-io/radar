@@ -41,7 +41,7 @@ function RouteLine({ flow, unreadKinds, onNavigate }: { flow: LogRoute; unreadKi
         ))}
       </div>
       {flow.selected && flow.hasFilters && <div className="text-xs text-theme-text-tertiary">This {flow.fallback ? 'default flow' : flow.kind} filters records; some lines may be dropped.</div>}
-      {flow.renderUnverified && <div className="text-xs text-theme-text-tertiary">Radar couldn't check every Flow its Logging may process. An invalid one would stop the operator rendering the Logging's configuration, this route included.</div>}
+      {flow.renderUnverified && <div className="text-xs text-theme-text-tertiary">Radar couldn't check every Flow its Logging may process. If one is invalid, the operator renders none of the Logging's configuration, so Radar can't tell whether this route works.</div>}
       {flow.renderBlocked && !flow.invalid && <div className="text-xs text-theme-text-tertiary">Its Logging has an invalid route and skipInvalidResources is off, so the operator can't render the Logging's configuration; Radar can't tell whether the configuration still running includes this route.</div>}
     </div>
   )
