@@ -44,30 +44,25 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 	}
 
 	names := strings.Join(failed, ", ")
+	target := names
 	if extra := len(failed) - maxNamedSealedKeys; extra > 0 {
 		names = fmt.Sprintf("%s and %d more", strings.Join(failed[:maxNamedSealedKeys], ", "), extra)
+		target = "the failing keys"
 	}
-
 	mismatch, sealWith := sealedSecretScope(u)
-	target, were := names, "It was"
-	if len(failed) > 1 {
-		target, were = "those keys", "They were"
-	}
 	failing := fmt.Sprintf("decrypt %d of %d keys: %s", len(failed), len(encrypted), names)
-	all := len(failed) == len(encrypted)
-	switch {
-	case all && len(encrypted) == 1:
-		failing = "decrypt the only key, " + names
-	case all:
-		failing = fmt.Sprintf("decrypt any of the %d keys: %s", len(encrypted), names)
+	lostKey, restore := "an older sealing key", ""
+	if len(failed) == len(encrypted) {
+		lostKey = "the sealing key"
+		restore = " If the controller lost its sealing key and you have a backup, restore it and restart the controller instead."
+		if len(encrypted) == 1 {
+			failing = "decrypt the only key, " + names
+		} else {
+			failing = fmt.Sprintf("decrypt any of the %d keys: %s", len(encrypted), names)
+			target = "every key"
+		}
 	}
-	sealed := fmt.Sprintf("%s likely sealed with a different %s, or for another cluster", were, mismatch)
-	cause := fmt.Sprintf("The controller can't %s. %s. The controller may also have lost an older sealing key.", failing, sealed)
-	action := fmt.Sprintf("Re-seal %s with %s, using the controller's current certificate.", target, sealWith)
-	if all {
-		cause = fmt.Sprintf("The controller can't %s. %s, or the controller no longer has the sealing key.", failing, sealed)
-		action += " If the controller lost its sealing key and you have a backup, restore it and restart the controller instead."
-	}
+	cause := fmt.Sprintf("The controller can't %s. Likely causes: sealed with a different %s; sealed for another cluster; or %s is gone from the controller.", failing, mismatch, lostKey)
 	cause += " Nothing in the Secret updates until this is fixed; if the Secret already exists, it keeps its old values."
 	if match[0] != message {
 		cause += " The controller reported another error too; see its full message."
@@ -76,7 +71,7 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 	iss.RawMessage = message
 	iss.Message, iss.MessageSource = fmt.Sprintf("Can't %s. Nothing in the Secret updates until this is fixed.", failing), issuesapi.MessageSourceRadar
 	iss.Cause = cause
-	iss.Action = action + " Before merging, check the file with kubeseal --validate."
+	iss.Action = fmt.Sprintf("Re-seal %s with %s, using the controller's current certificate.%s Before merging, check the file with kubeseal --validate.", target, sealWith, restore)
 }
 
 // sealedSecretScope words the scope the controller decrypts with, which it

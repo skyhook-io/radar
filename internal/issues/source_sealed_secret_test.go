@@ -61,31 +61,31 @@ func TestSealedSecretDecryptGuidance(t *testing.T) {
 		{
 			name: "one of several keys, cluster-wide", message: "no key could decrypt secret (API_TOKEN)", scope: "cluster-wide",
 			keys:   []string{"API_TOKEN", "DB_USER", "DB_PASSWORD"},
-			cause:  "The controller can't decrypt 1 of 3 keys: API_TOKEN. It was likely sealed with a different scope, or for another cluster. The controller may also have lost an older sealing key." + blocked,
+			cause:  "The controller can't decrypt 1 of 3 keys: API_TOKEN. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
 			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + validate,
 		},
 		{
 			name: "several of more keys, namespace-wide", message: "no key could decrypt secret (tls.key, API_TOKEN)", scope: "namespace-wide",
 			keys:   []string{"API_TOKEN", "tls.key", "DB_USER"},
-			cause:  "The controller can't decrypt 2 of 3 keys: API_TOKEN, tls.key. They were likely sealed with a different scope or namespace, or for another cluster. The controller may also have lost an older sealing key." + blocked,
-			action: "Re-seal those keys with this SealedSecret's scope (namespace-wide) and namespace, using the controller's current certificate." + validate,
+			cause:  "The controller can't decrypt 2 of 3 keys: API_TOKEN, tls.key. Likely causes: sealed with a different scope or namespace; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
+			action: "Re-seal API_TOKEN, tls.key with this SealedSecret's scope (namespace-wide) and namespace, using the controller's current certificate." + validate,
 		},
 		{
 			name: "all keys, strict", message: "no key could decrypt secret (DB_USER, API_TOKEN)",
 			keys:   []string{"API_TOKEN", "DB_USER"},
-			cause:  "The controller can't decrypt any of the 2 keys: API_TOKEN, DB_USER. They were likely sealed with a different scope, name or namespace, or for another cluster, or the controller no longer has the sealing key." + blocked,
-			action: "Re-seal those keys with this SealedSecret's scope (strict), name and namespace, using the controller's current certificate." + restoreKey + validate,
+			cause:  "The controller can't decrypt any of the 2 keys: API_TOKEN, DB_USER. Likely causes: sealed with a different scope, name or namespace; sealed for another cluster; or the sealing key is gone from the controller." + blocked,
+			action: "Re-seal every key with this SealedSecret's scope (strict), name and namespace, using the controller's current certificate." + restoreKey + validate,
 		},
 		{
 			name: "a SealedSecret with one key", message: "no key could decrypt secret (API_TOKEN)",
 			keys:   []string{"API_TOKEN"},
-			cause:  "The controller can't decrypt the only key, API_TOKEN. It was likely sealed with a different scope, name or namespace, or for another cluster, or the controller no longer has the sealing key." + blocked,
+			cause:  "The controller can't decrypt the only key, API_TOKEN. Likely causes: sealed with a different scope, name or namespace; sealed for another cluster; or the sealing key is gone from the controller." + blocked,
 			action: "Re-seal API_TOKEN with this SealedSecret's scope (strict), name and namespace, using the controller's current certificate." + restoreKey + validate,
 		},
 		{
 			name: "another error beside it", message: "illegal base64 data at input byte 2 (DB_USER); no key could decrypt secret (API_TOKEN)", scope: "cluster-wide",
 			keys:   []string{"API_TOKEN", "DB_USER"},
-			cause:  "The controller can't decrypt 1 of 2 keys: API_TOKEN. It was likely sealed with a different scope, or for another cluster. The controller may also have lost an older sealing key." + blocked + " The controller reported another error too; see its full message.",
+			cause:  "The controller can't decrypt 1 of 2 keys: API_TOKEN. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked + " The controller reported another error too; see its full message.",
 			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + validate,
 		},
 	}
@@ -114,7 +114,7 @@ func TestSealedSecretDecryptGuidanceCapsKeyNames(t *testing.T) {
 	keys := []string{"A", "B", "C", "D", "E", "F", "G"}
 	message := "no key could decrypt secret (" + strings.Join(keys, ", ") + ")"
 	got := sealedSecretTestIssue(t, testSealedSecret(message, "", append(keys, "H")...))
-	if !strings.Contains(got.Cause, "7 of 8 keys: A, B, C, D, E and 2 more.") || got.RawMessage != message {
+	if !strings.Contains(got.Cause, "7 of 8 keys: A, B, C, D, E and 2 more.") || got.RawMessage != message || !strings.HasPrefix(got.Action, "Re-seal the failing keys with ") {
 		t.Fatalf("cause %q, raw message %q", got.Cause, got.RawMessage)
 	}
 }
