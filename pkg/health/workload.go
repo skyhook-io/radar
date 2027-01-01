@@ -10,6 +10,13 @@ import (
 	"github.com/skyhook-io/radar/pkg/cronsched"
 )
 
+// DaemonSetMatchesNoNode trusts a zero desired count only once the controller
+// has observed the current spec: a selector changed to match nodes keeps the
+// old status until the controller reconciles it.
+func DaemonSetMatchesNoNode(ds *appsv1.DaemonSet) bool {
+	return ds.Status.DesiredNumberScheduled == 0 && ds.Status.ObservedGeneration >= ds.Generation
+}
+
 // Workload classifies a controller / batch / storage object into a canonical
 // Verdict. Kinds it doesn't handle return LevelUnknown so the caller can fall
 // back. This subsumes the four divergent replica/job/pvc classifiers that lived
