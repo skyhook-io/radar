@@ -46,6 +46,8 @@ type MCPUpgradeResult struct {
 	Changed          []ResourceRef
 	Removed          []ResourceRef
 	ParseErrors      int
+	// FailedDeletions is set only by an executed change.
+	FailedDeletions []FailedDeletion
 }
 
 // UpgradeForMCPAsUser previews or executes an upgrade without round-tripping
@@ -62,7 +64,12 @@ func (c *Client) UpgradeForMCPAsUser(ctx context.Context, req MCPUpgradeRequest,
 	if err != nil {
 		return nil, err
 	}
-	return mcpUpgradeResult(c.conn, before, after, req.DryRun)
+	result, err := mcpUpgradeResult(c.conn, before, after, req.DryRun)
+	if err != nil {
+		return nil, err
+	}
+	result.FailedDeletions = failedDeletions(cfg)
+	return result, nil
 }
 
 func mcpUpgradeResult(conn *k8s.Connection, before, after *release.Release, dryRun bool) (*MCPUpgradeResult, error) {

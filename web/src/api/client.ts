@@ -1,10 +1,13 @@
 import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from './prometheusCharts'
+import type { MetalLBAnnouncements } from '@skyhook-io/k8s-ui/components/resources/resource-utils-metallb'
+import type { ServicePodCounts } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
 import type { RightsizingRow, WorkloadRightsizingEvidence } from '@skyhook-io/k8s-ui/types/rightsizing'
 import { followSwitch, switchFinished, switchInProgress, type ContextSwitchOperation } from './contextSwitch'
 import { createListRefetchInterval, normalizeResourceList, type ResourceListBody, type ResourceListResult } from './resourceLists'
 import type { CascadeDetail } from '@skyhook-io/k8s-ui/components/ui/ForceDeleteConfirmDialog'
 import type { AccessReason, DeleteAccess } from '@skyhook-io/k8s-ui/types'
 import { canonicalResourceGroup } from '@skyhook-io/k8s-ui/utils/api-resources'
+import { isBlockedInRadarError } from '@skyhook-io/k8s-ui/types/fetch-error'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import type { ReadGap, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
@@ -92,7 +95,7 @@ import type { GitOpsOperationResponse } from '../types/gitops'
 import type { GitOpsOutsideChanges } from '@skyhook-io/k8s-ui/types/gitops-outside'
 import { apiUrl, automaticRequestHeaders, getApiBase, getAuthHeaders, getCredentialsMode, getBasename, routePath, stripBasename } from './config'
 import { CONNECTION_HEADER, connectionHeaderValue, useCurrentConnectionId } from './connectionBinding'
-import { GitOpsActionError, httpStatusMessage, markShownInline, readErrorBody, readErrorResponse } from './httpErrors'
+import { GitOpsActionError, httpStatusMessage, markShownInline, readErrorBody, readErrorResponse, type ErrorBody } from './httpErrors'
 import {
   isRadarFeatureUnsupported,
   RadarFeatureUnsupportedError,
@@ -200,6 +203,24 @@ export function apiFetch(
       response.status === 401 &&
       !window.location.pathname.startsWith(authPrefix)
     ) {
+      let authMode: string | undefined;
+      let errorCode: string | undefined;
+      let registryType: string | undefined;
+      try {
+        const body = await response.clone().json();
+        authMode = body.authMode;
+        registryType = body.registryType;
+        if (typeof body.code === "string") errorCode = body.code;
+      } catch {
+        console.warn("Authentication required (unable to determine auth mode)");
+      }
+
+      // Not an expired session: the action needs a user identity, or an image's
+      // registry needs credentials. The caller shows the error.
+      if (!authMode && (errorCode === "identity_required" || registryType)) {
+        return response;
+      }
+
       // Save current location so user returns to where they were after re-auth.
       // Stored basename-relative: the restore path replays it through React
       // Router's navigate(), which re-applies the basename itself.
@@ -208,23 +229,9 @@ export function apiFetch(
         sessionStorage.setItem(
           'radar_return_path',
           stripBasename(window.location.pathname) + window.location.search,
-        )
+        );
       } catch {
         /* best-effort */
-      }
-
-      let authMode: string | undefined;
-      let errorCode: string | undefined;
-      try {
-        const body = await response.clone().json();
-        authMode = body.authMode;
-        if (typeof body.code === "string") errorCode = body.code;
-      } catch {
-        console.warn("Authentication required (unable to determine auth mode)");
-      }
-
-      if (!authMode && errorCode === "identity_required") {
-        return response;
       }
 
       if (authMode === "oidc") {
@@ -732,6 +739,9 @@ export interface DashboardCertificateHealth {
   partial?: boolean;
   // No Secret and no cert-manager Certificate was read, so nothing was checked.
   unread?: boolean;
+  // Every Secret left unread is in the namespace Radar protects from everyone.
+  // An older Radar doesn't send it.
+  onlyProtectedUnread?: boolean;
   // Certificates counted from cert-manager where TLS Secrets weren't read;
   // other TLS Secrets there stay unknown.
   certManager?: number;
@@ -2216,6 +2226,13 @@ function cachedContextName(queryClient: QueryClient): string | undefined {
     ?? queryClient.getQueryData<{ context: string }>(["connection-status"])?.context;
 }
 
+function onCurrentCluster(queryClient: QueryClient, resource: string): string {
+  const clusterId = /\/c\/([^/]+)$/.exec(getBasename())?.[1];
+  const context = cachedContextName(queryClient);
+  const cluster = clusterId ?? (context && context !== "in-cluster" ? parseContextName(context).clusterName : undefined);
+  return cluster ? `${resource} on ${cluster}` : resource;
+}
+
 // Version check
 export type InstallMethod =
   "homebrew" | "krew" | "scoop" | "direct" | "desktop";
@@ -3483,6 +3500,7 @@ export function fetchResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
+  options?: { signal?: AbortSignal; baseOverride?: string },
 ): Promise<ResourceWithRelationships<T>> {
   const params = new URLSearchParams();
   if (group) params.set("group", group);
@@ -3490,6 +3508,8 @@ export function fetchResourceWithRelationships<T>(
 
   return fetchJSON(
     `/resources/${resourcePathSegments(kind, namespace, name)}${queryString ? `?${queryString}` : ""}`,
+    options?.signal,
+    options?.baseOverride,
   );
 }
 
@@ -3522,14 +3542,19 @@ export function refetchOnResourceEvents(
   query: { queryKey: readonly unknown[]; state: { error: unknown } },
   kind: string,
   namedObjects: ReadonlySet<string>,
+  apiBase?: string,
 ): boolean {
+  const [, , namespace, name, , scope] = query.queryKey;
+  if (apiBase && scope !== undefined && scope !== "availability" && scope !== apiBase) return false;
   if (!isNotFoundError(query.state.error)) return true;
-  const [, , namespace, name] = query.queryKey;
   return namedObjects.has(resourceEventKey(kind, String(namespace ?? ""), String(name ?? "")));
 }
 
 // The query behind useResource, for callers that read several resources at
 // once (useQueries) and must keep its key, polling and retry rules.
+// When `cacheScope` is a cluster API base (path or URL), the request URL is
+// pinned to that base so every observer sharing the key fetches from the same
+// cluster even after `setApiBase` moves elsewhere.
 export function resourceQueryOptions<T>(
   kind: string,
   namespace: string,
@@ -3537,9 +3562,12 @@ export function resourceQueryOptions<T>(
   group?: string,
   options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string },
 ) {
+  const scope = options?.cacheScope;
+  const baseOverride = scope && (scope.startsWith("/") || /^https?:\/\//.test(scope)) ? scope : undefined;
   return {
-    queryKey: ["resource", kind, namespace, name, group, ...(options?.cacheScope ? [options.cacheScope] : [])],
-    queryFn: () => fetchResourceWithRelationships<T>(kind, namespace, name, group),
+    queryKey: ["resource", kind, namespace, name, group, ...(scope ? [scope] : [])],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      fetchResourceWithRelationships<T>(kind, namespace, name, group, { signal, baseOverride }),
     enabled: (options?.enabled ?? true) && Boolean(kind && name), // namespace can be empty for cluster-scoped resources
     refetchInterval: (query: { state: { error: unknown } }) => goneRecheckInterval(query, options?.refetchInterval),
     // Kind still completing its initial sync: stay in loading and poll until
@@ -4078,6 +4106,51 @@ export function useServiceEndpointSlices(namespace: string, name: string, enable
       guard(() =>
         fetchJSON<ServiceEndpointSlicesResult>(
           `/services/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/endpointslices`,
+          signal,
+        ),
+      ),
+    retry: shouldRetryRadarQuery,
+    refetchInterval: (query) =>
+      query.state.error instanceof RadarFeatureUnsupportedError ? false : 30000,
+    enabled,
+  });
+  const { error, refetch } = query;
+  useEffect(() => {
+    if (support === "supported" && error instanceof RadarFeatureUnsupportedError) void refetch();
+  }, [support, error, refetch]);
+  return query;
+}
+
+// Ready and total pods behind every Service, for the Services list. Polled, since
+// pods change far more often than the list and events would refetch it constantly.
+export function useServicePodCounts(namespaces: string[] = [], enabled = true) {
+  const { guard, gatedKey, support, capabilitiesFailed } = useRadarFeature("servicePodCounts");
+  const apiBase = getApiBase();
+  const scope = [...namespaces].sort().join(",");
+  const params = scope ? `?namespaces=${scope}` : "";
+  return useQuery<ServicePodCounts>({
+    queryKey: ["service-pod-counts", apiBase, scope, ...gatedKey],
+    queryFn: ({ signal }) => guard(() => fetchJSON<ServicePodCounts>(`/services/pod-counts${params}`, signal, apiBase)),
+    retry: shouldRetryRadarQuery,
+    refetchInterval: ({ state }) => {
+      if (state.error instanceof RadarFeatureUnsupportedError) return false;
+      const loading = isStillLoadingError(state.error) ||
+        Object.values(state.data?.uncounted ?? {}).includes("kind_sync_pending");
+      return loading ? 3000 : 15000;
+    },
+    enabled: enabled && (support !== "unknown" || capabilitiesFailed),
+  });
+}
+
+// The nodes MetalLB reports as announcing one Service.
+export function useServiceMetalLBAnnouncements(namespace: string, name: string, enabled = true) {
+  const { guard, gatedKey, support } = useRadarFeature("metalLBAnnouncements");
+  const query = useQuery<MetalLBAnnouncements>({
+    queryKey: ["service-metallb-announcements", namespace, name, ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() =>
+        fetchJSON<MetalLBAnnouncements>(
+          `/services/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/metallb-announcements`,
           signal,
         ),
       ),
@@ -5466,6 +5539,11 @@ interface DeleteResourceResult {
   outcomeUnknown?: boolean;
 }
 
+// Radar answers cluster_unavailable before it sends anything to the cluster.
+function mayHaveBeenApplied(response: Response, body: ErrorBody): boolean {
+  return (response.status >= 500 || response.status === 408) && body.error_code !== "cluster_unavailable";
+}
+
 async function readDeleteResult(request: Promise<Response>): Promise<DeleteResourceResult> {
   let response: Response;
   try {
@@ -5475,7 +5553,7 @@ async function readDeleteResult(request: Promise<Response>): Promise<DeleteResou
   }
   if (!response.ok) {
     const error = await readErrorBody(response);
-    if (response.status >= 500 || response.status === 408) {
+    if (mayHaveBeenApplied(response, error)) {
       return { outcomeUnknown: true, observationError: error.error || `HTTP ${response.status}` };
     }
     throw new Error(error.error || `HTTP ${response.status}`);
@@ -5578,17 +5656,21 @@ export function useBulkDeleteResources() {
         group?: string;
         namespace: string;
         name: string;
+        /** Delete only this object: a Radar with resourceDeletePreconditions answers 409 for a same-named replacement. */
+        uid?: string;
       }>;
       force?: boolean;
     }) => {
       const results = await Promise.allSettled(
-        items.map(async ({ kind, group, namespace, name }) => {
+        items.map(async ({ kind, group, namespace, name, uid }) => {
           const url = new URL(
             apiUrl(`/resources/${resourcePathSegments(kind, namespace, name)}`),
             window.location.origin,
           );
           if (group) url.searchParams.set("group", group);
+          // Radar refuses force together with a uid.
           if (force) url.searchParams.set("force", "true");
+          else if (uid) url.searchParams.set("uid", uid);
           return { kind, namespace, name, result: await readDeleteResult(apiFetch(url.toString(), { method: "DELETE" })) };
         }),
       );
@@ -5741,6 +5823,131 @@ export function useBulkRestartWorkloads() {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["resources"] });
+      queryClient.invalidateQueries({ queryKey: ["topology"] });
+    },
+  });
+}
+
+interface BulkRestartTarget {
+  namespace: string;
+  name: string;
+  uid?: string;
+}
+
+interface BulkRestartOutcome {
+  requested: number;
+  failed: string[];
+  failedItems: BulkRestartTarget[];
+  // The request may have reached the cluster: say so instead of inviting a retry.
+  unconfirmed: string[];
+}
+
+async function runBulkRestart(
+  items: BulkRestartTarget[],
+  verb: string,
+  noun: string,
+  // Returns why the outcome is unknown, or nothing once the change is accepted.
+  run: (item: BulkRestartTarget) => Promise<string | undefined>,
+): Promise<BulkRestartOutcome> {
+  const failed: string[] = [];
+  const failedItems: BulkRestartTarget[] = [];
+  const unconfirmed: string[] = [];
+  await Promise.all(items.map(async (item) => {
+    const label = `${item.namespace}/${item.name}`;
+    try {
+      const unknown = await run(item);
+      if (unknown) unconfirmed.push(`${label} (${unknown})`);
+    } catch (error) {
+      failed.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+      failedItems.push(item);
+    }
+  }));
+  if (items.length > 0 && failed.length === items.length) {
+    throw new Error(`Could not ${verb} ${failed.length} ${noun}${failed.length === 1 ? "" : "s"}:\n${failed.join("\n")}`);
+  }
+  return { requested: items.length, failed, failedItems, unconfirmed };
+}
+
+function reportBulkRestart({ requested, failed, unconfirmed }: BulkRestartOutcome, noun: string, past: string, ongoing: string) {
+  const things = (n: number) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const partial = `${past} ${requested - failed.length - unconfirmed.length} of ${things(requested)}`;
+  if (unconfirmed.length > 0) {
+    // Nothing else on screen says which ones to check, so it stays until dismissed.
+    showApiNotice(
+      failed.length > 0 ? `${partial}, ${unconfirmed.length} not confirmed` : `Could not confirm ${unconfirmed.length} of ${things(requested)}`,
+      [
+        "Not confirmed, check the list before trying again:",
+        ...unconfirmed,
+        ...(failed.length > 0 ? ["Refused:", ...failed] : []),
+      ].join("\n"),
+      "warning",
+      { duration: 0 },
+    );
+  } else if (failed.length > 0) {
+    showApiError(partial, failed.join("\n"));
+  } else {
+    showApiSuccess(`${ongoing} ${things(requested)}`);
+  }
+}
+
+/** Restarts Pods by deleting them. The caller passes only Pods a controller replaces. */
+export function useBulkRestartPods() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ items }: { items: BulkRestartTarget[] }) =>
+      runBulkRestart(items, "restart", "Pod", async ({ namespace, name, uid }) => {
+        const url = new URL(
+          apiUrl(`/resources/${resourcePathSegments("pods", namespace, name)}`),
+          window.location.origin,
+        );
+        if (uid) url.searchParams.set("uid", uid);
+        const result = await readDeleteResult(apiFetch(url.toString(), { method: "DELETE" }));
+        return result.outcomeUnknown ? result.observationError || "no answer" : undefined;
+      }),
+    meta: { errorMessage: "Failed to restart Pods" },
+    onSuccess: (outcome) => reportBulkRestart(outcome, "Pod", "Restarted", "Restarting"),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["resources"] });
+      queryClient.invalidateQueries({ queryKey: ["resource-counts"] });
+      queryClient.invalidateQueries({ queryKey: ["topology"] });
+    },
+  });
+}
+
+/** Runs finished Jobs again, each as a new Job. */
+export function useBulkRerunJobs() {
+  const queryClient = useQueryClient();
+  const { guard } = useRadarFeature("jobRerun");
+
+  return useMutation({
+    mutationFn: ({ items }: { items: BulkRestartTarget[] }) =>
+      guard(() => runBulkRestart(items, "re-run", "Job", async ({ namespace, name, uid }) => {
+        let response: Response;
+        try {
+          response = await apiFetch(
+            apiUrl(`/jobs/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/rerun`),
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ uid }),
+            },
+          );
+        } catch (error) {
+          return String(error);
+        }
+        if (response.ok) return undefined;
+        const body = await readErrorBody(response);
+        const message = body.error || `HTTP ${response.status}`;
+        if (mayHaveBeenApplied(response, body)) return message;
+        throw new Error(message);
+      })),
+    meta: { errorMessage: "Failed to re-run Jobs" },
+    onSuccess: (outcome) => reportBulkRestart(outcome, "Job", "Re-ran", "Re-running"),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["workload-runs"] });
+      queryClient.invalidateQueries({ queryKey: ["resources"] });
+      queryClient.invalidateQueries({ queryKey: ["resource-counts"] });
       queryClient.invalidateQueries({ queryKey: ["topology"] });
     },
   });
@@ -7317,10 +7524,11 @@ export function useHelmInventory(namespaces: string[] = [], options?: { poll?: b
   });
 }
 
-// Kubernetes refused the caller's own read of Helm's storage. Other 403s on the
-// same route mean something else, and a Radar without inventory sends no code.
+// Kubernetes refused the caller's own read of Helm's storage, or Radar refused
+// it in the namespace it protects. Other 403s on the same route mean something
+// else, and a Radar without inventory sends no code.
 export function isHelmReleaseReadDenied(error: unknown): boolean {
-  return isForbiddenError(error) && (error as ApiError).data?.error_code === "release_read_denied";
+  return isForbiddenError(error) && ((error as ApiError).data?.error_code === "release_read_denied" || isBlockedInRadarError(error));
 }
 
 // Radar didn't read Helm's storage because its Secret collection is turned off
@@ -7645,6 +7853,17 @@ export function useHelmRollback() {
   });
 }
 
+// Radar's answer to an uninstall was lost, so it may still be running.
+export class UninstallUnconfirmedError extends Error {
+  constructor(reason: string) {
+    super(`Radar's answer didn't arrive (${reason}). The uninstall may still be running, so check the release before trying again.`);
+  }
+}
+
+export function uninstallErrorTitle(error: Error): string {
+  return error instanceof UninstallUnconfirmedError ? "Uninstall not confirmed" : "Uninstall failed";
+}
+
 // Uninstall a release
 export function useHelmUninstall() {
   const queryClient = useQueryClient();
@@ -7656,37 +7875,87 @@ export function useHelmUninstall() {
     }: {
       namespace: string;
       name: string;
+      isErrorShownInline: () => boolean;
     }) => {
+      const unconfirmed = (error: Error) => {
+        throw new UninstallUnconfirmedError(error.message);
+      };
       const response = await apiFetch(
         `${getApiBase()}/helm/releases/${namespace}/${name}`,
         {
           method: "DELETE",
         },
-      );
+      ).catch(unconfirmed);
       if (!response.ok) {
+        // Radar's own errors are JSON with the reason as text.
+        const fromRadar = await response.clone().json().then((body) => typeof body?.error === "string", () => false);
         const error = await readErrorBody(response);
-        throw new Error(error.error || `HTTP ${response.status}`);
+        const reason = typeof error.error === "string" && error.error ? error.error : `HTTP ${response.status}`;
+        // From a gateway that lost Radar, maybe after it passed the request on.
+        if (!error.error_code && ([408, 502, 504].includes(response.status) || (response.status === 503 && !fromRadar))) {
+          throw new UninstallUnconfirmedError(reason);
+        }
+        throw new Error(reason);
       }
-      return response.json();
+      return response.json().catch(unconfirmed);
     },
     meta: {
-      errorMessage: "Uninstall failed",
       successMessage: "Release uninstalled",
     },
-    onSuccess: () => {
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["helm-releases"] });
       queryClient.invalidateQueries({ queryKey: ["helm-batch-upgrade-info"] });
+    },
+    onError: (error, { namespace, name, isErrorShownInline }) => {
+      // A failed uninstall can still have deleted resources and changed the
+      // release's status.
+      queryClient.invalidateQueries({
+        queryKey: ["helm-release", namespace, name],
+      });
+      // The toast can appear over another release, so it names this one.
+      if (!isErrorShownInline()) {
+        showApiError(uninstallErrorTitle(error), `${namespace}/${name}: ${error.message}`);
+      }
     },
   });
 }
 
 export class HelmSourceSelectionError extends Error {}
 
+interface HelmFailedDeletion {
+  kind: string;
+  namespace?: string;
+  name: string;
+  error: string;
+}
+
+// An upgrade or rollback can succeed without deleting everything it dropped.
+// Nothing later removes or lists those resources, so the notice stays until
+// dismissed.
+function showFailedDeletions(release: string, failed: HelmFailedDeletion[]) {
+  const one = failed.length === 1;
+  showApiNotice(
+    `Helm couldn't delete ${one ? "1 resource" : `${failed.length} resources`}`,
+    [
+      `${release} is updated and no longer includes:`,
+      "",
+      ...failed.map((f) => `${f.kind} ${f.namespace ? `${f.namespace}/` : ""}${f.name}: ${f.error}`),
+      "",
+      one
+        ? "Helm won't try again, even on uninstall. If it's still there and nothing needs it, delete it or ask someone who can."
+        : "Helm won't try again, even on uninstall. If they're still there and nothing needs them, delete them or ask someone who can.",
+    ].join("\n"),
+    "warning",
+    { duration: 0 },
+  );
+}
+
 // Stream SSE progress events from a Helm operation endpoint.
 // Resolves on 'complete', rejects on 'error'. Returns the complete event data for install (which includes release).
 function streamHelmProgress(
   url: string,
   options: RequestInit,
+  release: string,
   onProgress: (event: InstallProgressEvent) => void,
   failureLabel: string,
 ): Promise<InstallProgressEvent> {
@@ -7725,6 +7994,7 @@ function streamHelmProgress(
                 onProgress(data);
 
                 if (data.type === "complete") {
+                  if (data.failedDeletions) showFailedDeletions(release, data.failedDeletions);
                   resolve(data);
                   return;
                 } else if (data.type === "error") {
@@ -7752,6 +8022,7 @@ function streamHelmProgress(
 // When `values` is provided, the upgrade applies exactly those edited values
 // instead of carrying the release's prior values over blindly.
 export function upgradeWithProgress(
+  queryClient: QueryClient,
   namespace: string,
   name: string,
   version: string,
@@ -7772,6 +8043,7 @@ export function upgradeWithProgress(
   return streamHelmProgress(
     `${getApiBase()}/helm/releases/${namespace}/${name}/${sourceUpgrade ? "source/upgrade-stream" : "upgrade-stream"}?${params.toString()}`,
     options,
+    onCurrentCluster(queryClient, `${namespace}/${name}`),
     onProgress,
     "Upgrade failed",
   ).then(() => {});
@@ -7779,6 +8051,7 @@ export function upgradeWithProgress(
 
 // Rollback a release with progress streaming via SSE
 export function rollbackWithProgress(
+  queryClient: QueryClient,
   namespace: string,
   name: string,
   revision: number,
@@ -7787,6 +8060,7 @@ export function rollbackWithProgress(
   return streamHelmProgress(
     `${getApiBase()}/helm/releases/${namespace}/${name}/rollback-stream?revision=${revision}`,
     { method: "POST" },
+    onCurrentCluster(queryClient, `${namespace}/${name}`),
     onProgress,
     "Rollback failed",
   ).then(() => {});
@@ -7839,6 +8113,7 @@ export function useHelmApplyValues() {
       name: string;
       values: Record<string, unknown>;
     }) => {
+      const release = onCurrentCluster(queryClient, `${namespace}/${name}`);
       const response = await apiFetch(
         `${getApiBase()}/helm/releases/${namespace}/${name}/values`,
         {
@@ -7851,13 +8126,17 @@ export function useHelmApplyValues() {
         const error = await readErrorBody(response);
         throw new Error(error.error || `HTTP ${response.status}`);
       }
-      return response.json();
+      return { ...(await response.json()), release };
     },
     meta: {
       errorMessage: "Failed to apply values",
-      successMessage: "Values applied",
     },
-    onSuccess: (_, variables) => {
+    onSuccess: (data: { release: string; failedDeletions?: HelmFailedDeletion[] }, variables) => {
+      if (data.failedDeletions) {
+        showFailedDeletions(data.release, data.failedDeletions);
+      } else {
+        showApiSuccess("Values applied");
+      }
       queryClient.invalidateQueries({ queryKey: ["helm-releases"] });
       queryClient.invalidateQueries({
         queryKey: ["helm-release", variables.namespace, variables.name],
@@ -8150,10 +8429,12 @@ export interface InstallProgressEvent {
   message?: string;
   detail?: string;
   release?: HelmRelease;
+  failedDeletions?: HelmFailedDeletion[];
 }
 
 // Install a chart with progress streaming via SSE
 export function installChartWithProgress(
+  queryClient: QueryClient,
   req: InstallChartRequest,
   onProgress: (event: InstallProgressEvent) => void,
 ): Promise<HelmRelease> {
@@ -8164,6 +8445,7 @@ export function installChartWithProgress(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
     },
+    onCurrentCluster(queryClient, `${req.namespace}/${req.releaseName}`),
     onProgress,
     "Install failed",
   ).then((event) => event.release as HelmRelease);
@@ -8240,11 +8522,7 @@ type GitOpsConnection = { apiBase: string; connectionId?: string };
 type GitOpsTargetVars = ArgoAppVars & { kind?: string; expectedConnection?: GitOpsConnection };
 
 function gitOpsRequestTarget(queryClient: QueryClient, { namespace, name, kind }: GitOpsTargetVars): string {
-  const clusterId = /^\/c\/([^/]+)$/.exec(getBasename())?.[1];
-  const context = cachedContextName(queryClient);
-  const cluster = clusterId ?? (context && context !== "in-cluster" ? parseContextName(context).clusterName : undefined);
-  const resource = `${kind ? pluralToKind(kind) : "Application"} ${namespace}/${name}`;
-  return cluster ? `${resource} on ${cluster}` : resource;
+  return onCurrentCluster(queryClient, `${kind ? pluralToKind(kind) : "Application"} ${namespace}/${name}`);
 }
 
 const GITOPS_PERMISSION_MAX_AGE = 120_000;
@@ -8680,6 +8958,69 @@ export class SwitchContextError extends Error {
     super(message);
     this.name = "SwitchContextError";
   }
+}
+
+export interface ContextProxyResult {
+  context: string;
+  proxyUrl?: string;
+  /** The context is the active one; retry the connection to use the proxy. */
+  current: boolean;
+}
+
+// Saves (or, with an empty proxyUrl, removes) the proxy Radar uses for a
+// context. The server saves a proxy only after the cluster answered through it.
+export function useSetContextProxy() {
+  const queryClient = useQueryClient();
+  return useMutation<ContextProxyResult, Error, { name: string; proxyUrl: string; acknowledgeInsecureTls?: boolean }>({
+    mutationFn: async ({ name, proxyUrl, acknowledgeInsecureTls }) => {
+      const resp = await apiFetch(`${getApiBase()}/contexts/${encodeURIComponent(name)}/proxy`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ proxyUrl, acknowledgeInsecureTls }),
+      });
+      if (!resp.ok) {
+        const body = await readErrorBody(resp);
+        // The body carries error_code: the form asks before an unverified cluster.
+        throw new ApiError(body.error || `HTTP ${resp.status}`, resp.status, body as Record<string, unknown>);
+      }
+      return resp.json();
+    },
+    // No toasts: the form's save row reports the result, like the other Settings forms.
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["contexts"] });
+      queryClient.invalidateQueries({ queryKey: ["cluster-proxies-unused"] });
+    },
+  });
+}
+
+export interface UnusedClusterProxy {
+  id: string;
+  proxyUrl: string;
+}
+
+// Saved proxies that no kubeconfig context Radar sees now would use.
+export function useUnusedClusterProxies() {
+  return useQuery<UnusedClusterProxy[]>({
+    queryKey: ["cluster-proxies-unused"],
+    queryFn: () => fetchJSON("/cluster-proxies/unused"),
+    staleTime: 30000,
+  });
+}
+
+export function useRemoveUnusedClusterProxy() {
+  const queryClient = useQueryClient();
+  return useMutation<void, Error, string>({
+    mutationFn: async (id) => {
+      const resp = await apiFetch(`${getApiBase()}/cluster-proxies/unused/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!resp.ok) {
+        const body = await readErrorBody(resp);
+        throw new Error(body.error || `HTTP ${resp.status}`);
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["cluster-proxies-unused"] });
+    },
+  });
 }
 
 export function useSwitchContext() {
@@ -9532,6 +9873,7 @@ export interface DiagnosticsSnapshot {
   cache?: {
     watchedKinds: string[];
     totalResources: number;
+    firstLoad?: string;
   };
   metrics?: {
     podMetrics: DiagMetricsSourceHealth;

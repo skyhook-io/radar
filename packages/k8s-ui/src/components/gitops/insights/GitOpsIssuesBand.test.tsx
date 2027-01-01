@@ -80,15 +80,27 @@ describe('GitOpsIssuesBand headline', () => {
     expect(html).not.toContain('title="CrashLoopBackOff"')
   })
 
-  it('strips a bare duplicate label prefix from the inline headline without repeating Auto-sync blocked', () => {
-    const html = renderToString(
+  it('strips a bare duplicate label prefix from both headline and expanded rows without repeating Auto-sync blocked', () => {
+    const headlineHtml = renderToString(
       <GitOpsIssuesBand
         issues={[{ severity: 'critical', scope: 'condition', reason: 'AutoSyncBlockedEmpty', message: 'Auto-sync blocked to prevent deleting managed resources' }]}
       />,
     )
-    expect(html).toContain('>Auto-sync blocked<')
-    expect(html).toContain('>to prevent deleting managed resources<')
-    expect(html).not.toContain('>Auto-sync blocked to prevent deleting managed resources<')
+    expect(headlineHtml).toContain('>Auto-sync blocked<')
+    expect(headlineHtml).toContain('>to prevent deleting managed resources<')
+    expect(headlineHtml).not.toContain('>Auto-sync blocked to prevent deleting managed resources<')
+
+    const expandedHtml = renderToString(
+      <GitOpsIssuesBand
+        issues={[
+          { severity: 'critical', scope: 'condition', reason: 'SyncError', message: 'failed to sync' },
+          { severity: 'critical', scope: 'condition', reason: 'AutoSyncBlockedEmpty', message: 'Auto-sync blocked to prevent deleting managed resources' },
+        ]}
+      />,
+    )
+    expect(expandedHtml).toContain('>Auto-sync blocked<')
+    expect(expandedHtml).toContain('>to prevent deleting managed resources<')
+    expect(expandedHtml).not.toContain('>Auto-sync blocked to prevent deleting managed resources<')
   })
 
   it('humanizes the operation failure card fallback title when cause and message are empty', () => {

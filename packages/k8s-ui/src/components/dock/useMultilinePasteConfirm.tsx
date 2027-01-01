@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import type { PasteConfirmInfo, PasteConfirmer } from './terminalClipboard'
+import { DialogPresence } from '../ui/DialogPresence'
 
 // Session-scoped "Don't ask again" — app-wide for the page session (shared across
 // terminal tabs), reset on reload. Deliberately not persisted: a multi-line paste
@@ -47,29 +48,33 @@ export function useMultilinePasteConfirm(): { confirmPaste: PasteConfirmer; past
     [dontAskAgain],
   )
 
-  const pasteDialog = pending ? (
-    <ConfirmDialog
-      open
-      variant="warning"
-      title="Paste multiple lines?"
-      message={`This pastes ${pending.lineCount} lines into the shell — they run immediately.`}
-      details={pending.text}
-      confirmLabel="Paste"
-      cancelLabel="Cancel"
-      onConfirm={() => settle(true)}
-      onClose={() => settle(false)}
-    >
-      <label className="flex items-center gap-2 text-sm text-theme-text-secondary cursor-pointer">
-        <input
-          type="checkbox"
-          checked={dontAskAgain}
-          onChange={(e) => setDontAskAgain(e.target.checked)}
-          className="w-4 h-4 rounded border-theme-border bg-theme-field accent-amber-500"
-        />
-        <span>Don&apos;t ask again this session</span>
-      </label>
-    </ConfirmDialog>
-  ) : null
+  const pasteDialog = (
+    <DialogPresence>
+      {pending && (
+        <ConfirmDialog
+          open
+          variant="warning"
+          title="Paste multiple lines?"
+          message={`This pastes ${pending.lineCount} lines into the shell — they run immediately.`}
+          details={pending.text}
+          confirmLabel="Paste"
+          cancelLabel="Cancel"
+          onConfirm={() => settle(true)}
+          onClose={() => settle(false)}
+        >
+          <label className="flex items-center gap-2 text-sm text-theme-text-secondary cursor-pointer">
+            <input
+              type="checkbox"
+              checked={dontAskAgain}
+              onChange={(e) => setDontAskAgain(e.target.checked)}
+              className="w-4 h-4 rounded border-theme-border bg-theme-field accent-amber-500"
+            />
+            <span>Don&apos;t ask again this session</span>
+          </label>
+        </ConfirmDialog>
+      )}
+    </DialogPresence>
+  )
 
   return { confirmPaste, pasteDialog }
 }

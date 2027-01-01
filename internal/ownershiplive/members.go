@@ -49,7 +49,7 @@ func liveMembership(gk resourceid.GroupKind, u *unstructured.Unstructured, scope
 	switch gk {
 	case ownership.ArgoApplication:
 		return argoMembership(spec, status, scope)
-	case ownership.FluxHelmRelease, ownership.FluxKustomization:
+	case ownership.FluxHelmRelease, ownership.FluxKustomization, ownership.FluxResourceSet:
 		return fluxMembership(spec, status, scope)
 	}
 	return ownership.MembersUnreadable, nil, ""

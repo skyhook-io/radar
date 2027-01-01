@@ -537,6 +537,11 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 				resp.CertificateHealth = &DashboardCertificateHealth{}
 			}
 			resp.CertificateHealth.Partial = true
+			// certNamespaces can come from what Radar collected, so an
+			// all-namespaces answer also needs Secrets collected everywhere.
+			resp.CertificateHealth.OnlyProtectedUnread = secretsChecked && secretRead.Complete && secretRead.Readiness == k8s.KindReady &&
+				(namespaces != nil || secretRead.AllNamespaces) &&
+				onlyProtectedSecretsUnread(auth.UserFromContext(ctx), slices.Concat(namespaces, requested), certNamespaces)
 			// Where Secrets weren't read, cert-manager's Certificates still
 			// say when their certificates expire.
 			canList := map[string]bool{}

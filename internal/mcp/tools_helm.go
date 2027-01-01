@@ -409,7 +409,11 @@ func observedHelmReleaseResult(ctx context.Context, input getHelmReleaseInput) (
 	case detail == nil:
 		return nil, "none of the objects you can read belong to it"
 	}
-	result := map[string]any{"summary": detail.Summary(), "observed": detail}
+	summary := detail.Summary()
+	if slices.Contains(k8s.BlockedSecretNamespaces(userFromContext(ctx), "", "secrets"), input.Namespace) {
+		summary += helm.ProtectedNamespaceNote(input.Namespace)
+	}
+	result := map[string]any{"summary": summary, "observed": detail}
 	// Every include reads Helm's records, so none of them can be answered here.
 	var unavailable []string
 	for _, part := range strings.Split(input.Include, ",") {

@@ -23,6 +23,9 @@ func TestRecordAPIClassifiesByRoutePattern(t *testing.T) {
 	RecordAPI("GET", "/api/resources/{kind}", 500)                // failed read
 	RecordAPI("PUT", "/api/settings", 403)                        // failed change
 	RecordAPI("POST", "/api/usage-data/event", 204)               // our own traffic: ignored
+	RecordAPI("POST", "/api/poll/shown", 204)                     // the poll's own traffic: ignored
+	RecordAPI("POST", "/api/poll/submit", 200)                    // the same
+	RecordAPI("POST", "/api/poll/submit", 503)                    // a failed send still counts as failed
 	RecordAPI("GET", "/api/pods/prod/payments-db/logs", 200)      // not a pattern shape we trust? still no braces
 	RecordAPI("POST", "/api/resources/<script>", 200)             // rejected by the pattern check
 	RecordAPI("ACME-PROD", "/api/contexts/{name}", 405)           // a client-chosen method
@@ -41,6 +44,14 @@ func TestRecordAPIClassifiesByRoutePattern(t *testing.T) {
 	}
 	if st.Preview.Actions["GET /api/dashboard"] != 0 || st.Preview.Actions["POST /api/usage-data/event"] != 0 {
 		t.Errorf("polling or usage-data traffic counted: %v", st.Preview.Actions)
+	}
+	for k := range st.Preview.Actions {
+		if strings.Contains(k, "/api/poll") {
+			t.Errorf("poll traffic counted as an action: %q", k)
+		}
+	}
+	if st.Preview.Errors["POST /api/poll/submit 503"] != 1 {
+		t.Errorf("failed poll send not counted: %v", st.Preview.Errors)
 	}
 	for k := range st.Preview.Errors {
 		if strings.HasPrefix(k, "ACME") {

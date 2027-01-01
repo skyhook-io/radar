@@ -105,25 +105,31 @@ export function CNPGLogicalPathView({
             <span className="text-theme-text-secondary">Outside Radar's view: {publisher.reason}</span>
           )}
           <div className="mt-0.5 text-[11.5px] text-theme-text-tertiary">
-            {path.externalCluster.name && path.externalCluster.declared ? (
-              <Tooltip content={`Subscriber spec.externalClusters[${path.externalCluster.name}].connectionParameters.host`}>
-                <span>From external cluster {path.externalCluster.name}</span>
-              </Tooltip>
-            ) : path.externalCluster.name ? (
-              <Tooltip
-                content={
-                  path.externalCluster.subscriberVisible
+            {(() => {
+              const extTip = path.externalCluster.name && path.externalCluster.declared
+                ? `Subscriber spec.externalClusters[${path.externalCluster.name}].connectionParameters.host`
+                : path.externalCluster.name
+                  ? (path.externalCluster.subscriberVisible
                     ? `From the Subscription's spec.externalClusterName; not found in subscriber's spec.externalClusters`
-                    : `From the Subscription's spec.externalClusterName; subscriber Cluster is not visible so this reference could not be checked`
-                }
-              >
-                <span>Subscription references {path.externalCluster.name}</span>
-              </Tooltip>
-            ) : (
-              <Tooltip content="Subscription spec.externalClusterName is not set">
-                <span>The Subscription does not name an external cluster</span>
-              </Tooltip>
-            )}
+                    : `From the Subscription's spec.externalClusterName; subscriber Cluster is not visible so this reference could not be checked`)
+                  : 'Subscription spec.externalClusterName is not set'
+              const extText = path.externalCluster.name && path.externalCluster.declared
+                ? `From external cluster ${path.externalCluster.name}`
+                : path.externalCluster.name
+                  ? `Subscription references ${path.externalCluster.name}`
+                  : 'The Subscription does not name an external cluster'
+              return (
+                <Tooltip content={extTip}>
+                  <span
+                    tabIndex={0}
+                    aria-description={extTip}
+                    className="cursor-help rounded-sm focus-visible:text-theme-text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                  >
+                    {extText}
+                  </span>
+                </Tooltip>
+              )
+            })()}
           </div>
         </FactRow>
         <FactRow label="Publication object">
@@ -143,27 +149,11 @@ export function CNPGLogicalPathView({
         </FactRow>
         <FactRow label="Slot">
           <FactValue fact={slotFact} />
-          {slotFact.detail ? (
-            <div>
-              <Tooltip content={slotFact.detail}>
-                <FactSource fact={slotFact} />
-              </Tooltip>
-            </div>
-          ) : (
-            <FactSource fact={slotFact} />
-          )}
+          <FactSource fact={slotFact} detailTooltip />
         </FactRow>
         <FactRow label="Survives failover">
           <FactValue fact={path.failover} />
-          {path.failover.detail ? (
-            <div>
-              <Tooltip content={path.failover.detail}>
-                <FactSource fact={path.failover} />
-              </Tooltip>
-            </div>
-          ) : (
-            <FactSource fact={path.failover} />
-          )}
+          <FactSource fact={path.failover} detailTooltip />
         </FactRow>
         <FactRow label="Subscription status">
           {s.applied === false ? (
@@ -175,7 +165,13 @@ export function CNPGLogicalPathView({
           )}
           <div className="mt-0.5 text-[11.5px] text-theme-text-tertiary">
             <Tooltip content="CloudNativePG's default exporter does not query pg_stat_subscription">
-              <span>Apply errors and replication lag are not reported</span>
+              <span
+                tabIndex={0}
+                aria-description="CloudNativePG's default exporter does not query pg_stat_subscription"
+                className="cursor-help rounded-sm focus-visible:text-theme-text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                Apply errors and replication lag are not reported
+              </span>
             </Tooltip>
           </div>
         </FactRow>

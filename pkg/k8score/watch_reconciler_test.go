@@ -168,6 +168,26 @@ func TestWatchReconcilerBypassesLargeKindDeferral(t *testing.T) {
 	waitUntilTrue(t, "required kind watch", func() bool { return d.IsSynced(deniedWidgets) })
 }
 
+func TestSkipEagerWatchLeavesAnEmptyKindUnwatchedUntilRead(t *testing.T) {
+	d, err := NewDynamicResourceCache(DynamicCacheConfig{
+		Discovery:      widgetDiscovery(t),
+		SkipEagerWatch: func(gvr schema.GroupVersionResource) bool { return gvr == deniedWidgets },
+		DynamicClient:  dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{deniedWidgets: "WidgetList"}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Stop()
+	stats := d.watchSmallCRDs([]schema.GroupVersionResource{deniedWidgets})
+	if stats.eager != 0 || stats.deferred != 1 || d.IsSynced(deniedWidgets) {
+		t.Fatalf("discovery watched a skipped kind: %+v", stats)
+	}
+	if err := d.EnsureWatching(deniedWidgets); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilTrue(t, "watch started by a read", func() bool { return d.IsSynced(deniedWidgets) })
+}
+
 func TestWatchReconcilerCRDAddAndUpdate(t *testing.T) {
 	oldDelay := lateCRDScanDelay
 	lateCRDScanDelay = 10 * time.Millisecond

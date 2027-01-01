@@ -122,6 +122,8 @@ type DiagCluster struct {
 type DiagCache struct {
 	WatchedKinds   []string `json:"watchedKinds"`
 	TotalResources int      `json:"totalResources"`
+	// FirstLoad is how the cache fetched its first copy of the cluster.
+	FirstLoad string `json:"firstLoad"`
 }
 
 // DiagTimeline holds timeline store info.
@@ -306,6 +308,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		snap.Cache = &DiagCache{
 			WatchedKinds:   kinds,
 			TotalResources: cache.GetResourceCount(),
+			FirstLoad:      cache.InitialLoad(),
 		}
 	})
 

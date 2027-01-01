@@ -204,6 +204,9 @@ func reloadAfterSecretAccessChange(contextName string, gen uint64) error {
 		// under the operation it started.
 		return performContextSwitch(contextName, gen, true, &checkedSwitch{ctx: context.Background()})
 	}
+	// This rebuild runs no connectivity check, and the API server may have been
+	// upgraded since the last one.
+	InvalidateServerVersionCache()
 	err := getRuntimeAuthReconnect()(contextName, gen)
 	if err != nil && !errors.Is(err, ErrReconnectSuperseded) {
 		publishFailedManualSecretReload(contextName, gen, err)

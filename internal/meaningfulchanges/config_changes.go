@@ -101,6 +101,7 @@ func annotateRunningPreviousValue(ctx context.Context, changes []issuesapi.Recen
 			sort.Strings(annotation.Keys)
 			sort.Strings(annotation.Workloads)
 			if len(annotation.Workloads) > maxConsumersPerEntry {
+				annotation.WorkloadsTruncated = true
 				annotation.Workloads = annotation.Workloads[:maxConsumersPerEntry]
 			}
 			change.RunningPreviousValue = annotation

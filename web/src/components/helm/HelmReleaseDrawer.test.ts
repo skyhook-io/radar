@@ -6,7 +6,7 @@ import { NavCustomizationProvider } from '../../context/NavCustomization'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { controllerManagedText, otherController, releaseControllerOf } from './releaseController'
-import { HelmReleaseDrawer, DEFAULT_SHOW_EFFECTIVE_VALUES, effectiveHelmStorageNamespace, isUpgradeSourceIssueActionable, upgradePickerVersions } from './HelmReleaseDrawer'
+import { HelmReleaseDrawer, DEFAULT_SHOW_EFFECTIVE_VALUES, effectiveHelmStorageNamespace, getUpgradeSourceIssueLabel, getUpgradeSourceIssueTooltip, isUpgradeSourceIssueActionable, upgradePickerVersions } from './HelmReleaseDrawer'
 
 describe('Helm values view', () => {
   it('opens on user overrides', () => {
@@ -108,17 +108,20 @@ const drawer = vi.hoisted(() => ({
   target: 7 as number | undefined,
   stuck: false,
   error: null as Error | null,
+  loaded: true,
   rollback: vi.fn(),
+  sourceSupport: 'supported',
+  upgrade: { updateAvailable: true, latestVersion: '3.4.5' } as Record<string, unknown>,
 }))
 
-vi.mock('./TrackChartSourceDialog', () => ({ TrackChartSourceDialog: () => null }))
+vi.mock('./TrackChartSourceDialog', () => ({ TrackChartSourceDialog: ({ open }: { open: boolean }) => (open ? 'chart source dialog' : null) }))
 
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
   useCanHelmAct: () => ({ allowed: drawer.allowed }),
   useHelmRelease: () => ({
     error: drawer.error,
-    data: {
+    data: !drawer.loaded ? undefined : {
       name: 'web', namespace: 'apps', revision: 9, status: drawer.stuck ? 'pending-upgrade' : 'failed', history: [], resources: [],
       lastOperation: drawer.stuck
         ? { kind: 'pending', status: 'stuck_pending', pendingStatus: 'pending-upgrade', revision: 9, message: 'Pending' }
@@ -128,10 +131,10 @@ vi.mock('../../api/client', async (importOriginal) => ({
     },
     refetch: vi.fn(),
   }),
-  useRadarFeature: () => ({ support: 'supported' }),
+  useRadarFeature: () => ({ support: drawer.sourceSupport }),
   useHelmManifest: () => ({}),
   useHelmValues: () => ({}),
-  useHelmUpgradeInfo: () => ({ data: { updateAvailable: true, latestVersion: '3.4.5' } }),
+  useHelmUpgradeInfo: () => ({ data: drawer.upgrade }),
   useHelmReleaseVersions: () => ({}),
   useHelmSourceVersions: () => ({}),
   useHelmUninstall: () => ({}),
@@ -180,6 +183,76 @@ describe('Sveltos delivery', () => {
   })
 })
 
+describe('chart source badge', () => {
+  const show = (allowed: boolean, check: (badge: HTMLElement) => void) => {
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    const upgrade = drawer.upgrade
+    drawer.allowed = allowed
+    drawer.upgrade = { updateAvailable: false, error: 'chart source is not tracked', sourceIssue: 'untracked' }
+    try {
+      act(() => root.render(createElement(QueryClientProvider, { client: new QueryClient() },
+        createElement(MemoryRouter, {}, createElement(HelmReleaseDrawer, { release: { name: 'web', namespace: 'apps' }, onClose: vi.fn() })),
+      )))
+      check([...document.querySelectorAll<HTMLElement>('.badge')].find((el) => el.textContent?.includes('chart source'))!)
+    } finally {
+      act(() => root.unmount())
+      drawer.allowed = true
+      drawer.upgrade = upgrade
+    }
+  }
+
+  it('says what to do and opens the source picker for someone who can choose', () => {
+    show(true, (badge) => {
+      expect(badge.textContent).toBe('choose chart source')
+      expect(document.body.textContent).not.toContain('chart source dialog')
+      act(() => badge.click())
+      expect(document.body.textContent).toContain('chart source dialog')
+    })
+  })
+
+  it('waits for the release, which says whether something else manages its source', () => {
+    drawer.loaded = false
+    try {
+      show(true, (badge) => {
+        expect(badge).toBeUndefined()
+        expect(document.querySelector('[aria-label="Choose chart source"]')).toBeNull()
+      })
+    } finally {
+      drawer.loaded = true
+    }
+  })
+
+  it('offers no picker on a Radar that can’t set a source', () => {
+    drawer.sourceSupport = 'unsupported'
+    try {
+      show(true, (badge) => {
+        expect(badge.tagName).toBe('SPAN')
+        expect(badge.textContent).toBe('chart source unknown')
+      })
+    } finally {
+      drawer.sourceSupport = 'supported'
+    }
+  })
+
+  it('states the fact as plain text for someone who can’t', () => {
+    show(false, (badge) => {
+      expect(badge.tagName).toBe('SPAN')
+      expect(badge.textContent).toBe('chart source unknown')
+    })
+  })
+
+  it('tells a reader what failed, then why they can’t change it', () => {
+    expect(getUpgradeSourceIssueTooltip('repo_index_error', false, 'Needs the member role.')).toBe('A configured Helm repo index failed, so Radar can’t look for updates. Needs the member role.')
+    expect(getUpgradeSourceIssueTooltip('source_unavailable', false, undefined)).toContain('not configured or cannot verify')
+  })
+
+  it('never tells a reader to choose or confirm', () => {
+    for (const issue of ['untracked', 'ambiguous_repository', 'ambiguous_source', 'source_change_required', 'source_confirmation_required', 'source_unavailable', 'repo_index_error'] as const) {
+      expect(getUpgradeSourceIssueLabel(issue, false)).not.toMatch(/^(choose|confirm) /)
+    }
+  })
+})
+
 describe('upgrade failure banner', () => {
   it('only opens the existing confirmation for a writer with an explicit rollback target', async () => {
     const root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -219,7 +292,7 @@ describe('upgrade failure banner', () => {
       act(() => button(label)!.click())
       drawer.rollback.mockRejectedValueOnce(new Error('Release changed'))
       await act(async () => button('Rollback')!.click())
-      expect(drawer.rollback).toHaveBeenCalledWith('storage', 'web', 7, expect.any(Function))
+      expect(drawer.rollback).toHaveBeenCalledWith(expect.anything(), 'storage', 'web', 7, expect.any(Function))
       expect(document.body.textContent).toContain('Release changed')
     } finally {
       act(() => root.unmount())

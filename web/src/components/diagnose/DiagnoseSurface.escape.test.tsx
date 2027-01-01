@@ -12,7 +12,26 @@ import {
 } from "./DiagnoseContext";
 import { DiagnoseSurface } from "./DiagnoseSurface";
 
-const api = vi.hoisted(() => ({ runs: [] as RunSummary[] }));
+const api = vi.hoisted(() => ({
+  runs: [] as RunSummary[],
+  consented: true,
+  recordConsent: vi.fn(async () => {}),
+  signinAnswered: () => {},
+}));
+
+// A sign-in check that answers only when the test says so.
+vi.mock("../../hooks/useAgentSignin", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useAgentSignin: () => ({
+    pending: true,
+    rechecking: false,
+    recheck: () => {},
+    settle: () =>
+      new Promise((resolve) => {
+        api.signinAnswered = () => resolve(undefined);
+      }),
+  }),
+}));
 
 vi.mock("../../api/usage-data", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -24,7 +43,7 @@ vi.mock("../../api/diagnose", async (importOriginal) => ({
   fetchAgents: async () => ({
     enabled: true,
     eligible: true,
-    consented: { "claude:safeguarded": true },
+    consented: { "claude:safeguarded": api.consented },
     agents: [
       {
         name: "claude",
@@ -40,6 +59,7 @@ vi.mock("../../api/diagnose", async (importOriginal) => ({
       },
     ],
   }),
+  recordConsent: api.recordConsent,
   listRuns: async () => ({ runs: api.runs }),
   getRun: vi.fn(() => new Promise(() => {})),
   subscribeRun: () => () => {},
@@ -59,6 +79,8 @@ Object.assign(globalThis, {
   },
 });
 let root: Root;
+// What a host does while the closed panel slides out.
+let keepMounted = false;
 const probe = {} as {
   d: ReturnType<typeof useDiagnose>;
   layout: ReturnType<typeof useDiagnoseLayout>;
@@ -71,7 +93,9 @@ function Probe() {
     probe.d = d;
     probe.layout = layout;
   });
-  return layout.open ? <DiagnoseSurface /> : null;
+  return layout.open || keepMounted ? (
+    <DiagnoseSurface isOpen={layout.open} />
+  ) : null;
 }
 
 const flush = () =>
@@ -118,6 +142,9 @@ async function openPanel(open: () => void) {
 
 beforeEach(() => {
   api.runs = [];
+  api.consented = true;
+  api.recordConsent.mockClear();
+  keepMounted = false;
   localStorage.clear();
   const element = document.createElement("div");
   document.body.appendChild(element);
@@ -214,6 +241,95 @@ describe("Escape in the docked investigation panel", () => {
   });
 });
 
+describe("the docked panel on its way out", () => {
+  const launcherWithFocus = (label: string) => {
+    const launcher = document.createElement("button");
+    launcher.textContent = label;
+    document.body.appendChild(launcher);
+    launcher.focus();
+    return launcher;
+  };
+
+  beforeEach(() => {
+    keepMounted = true;
+    api.runs = [
+      {
+        id: "run-cart",
+        kind: "Deployment",
+        group: "apps",
+        namespace: "shop",
+        name: "cart",
+        context: "cluster-a",
+        status: "running",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+    ];
+  });
+
+  it("gives focus back at close and can no longer be used", async () => {
+    const launcher = launcherWithFocus("Investigate");
+    await openPanel(() => probe.d.openRun("run-cart"));
+    pressEscape(document.activeElement!);
+    expect(probe.layout.open).toBe(false);
+    expect(surface()!.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(launcher);
+  });
+
+  it("keeps showing the investigation it was closed on", async () => {
+    await openPanel(() => probe.d.openRun("run-cart"));
+    expect(surface()!.textContent).toContain("shop/cart");
+    // Navigation dismissal also resets the view to Home.
+    await act(async () => probe.d.dismissForNavigation());
+    expect(probe.d.view).toBe("home");
+    expect(surface()!.textContent).toContain("shop/cart");
+  });
+
+  it("returns focus to the latest opener when reopened before it has left", async () => {
+    launcherWithFocus("First");
+    await openPanel(() => probe.d.openRun("run-cart"));
+    pressEscape(document.activeElement!);
+    const second = launcherWithFocus("Second");
+    await act(async () => probe.d.openRun("run-cart"));
+    expect(surface()!.hasAttribute("inert")).toBe(false);
+    expect(surface()!.contains(document.activeElement)).toBe(true);
+    pressEscape(document.activeElement!);
+    expect(document.activeElement).toBe(second);
+  });
+
+  it("starts the investigation over when reopened before it has left", async () => {
+    const view = () => surface()!.querySelector("[data-investigation-findings-scroll]");
+    await openPanel(() => probe.d.openRun("run-cart"));
+    const first = view();
+    expect(first).not.toBeNull();
+    pressEscape(document.activeElement!);
+    expect(view()).toBe(first);
+    await act(async () => probe.d.openRun("run-cart"));
+    expect(view()).not.toBeNull();
+    expect(view()).not.toBe(first);
+  });
+
+  it("drops an approval still waiting on the sign-in check", async () => {
+    api.consented = false;
+    const investigate = (name: string) =>
+      probe.d.openInvestigation({
+        kind: "Deployment",
+        group: "apps",
+        namespace: "shop",
+        name,
+      });
+    await openPanel(() => investigate("cart"));
+    expect(probe.d.needsConsent).toBe(true);
+    const approve = surface()!.querySelector<HTMLElement>("button.btn-brand")!;
+    await act(async () => approve.click());
+    expect(approve.textContent).toContain("Checking sign-in");
+    await act(async () => probe.d.close());
+    await act(async () => investigate("payments"));
+    await act(async () => api.signinAnswered());
+    expect(api.recordConsent).not.toHaveBeenCalled();
+  });
+});
+
 describe("the docked panel's edge", () => {
   afterEach(() => {
     delete (document.body as { currentCSSZoom?: number }).currentCSSZoom;
@@ -231,8 +347,29 @@ describe("the docked panel's edge", () => {
       });
     const onScreen = 600 * zoom;
     mouse("mousedown", 2560 - 560 * zoom);
+    expect(probe.layout.panelResizing).toBe(true);
     mouse("mousemove", 2560 - onScreen);
     mouse("mouseup", 2560 - onScreen);
+    expect(probe.layout.panelResizing).toBe(false);
     expect(probe.layout.panelWidth).toBeCloseTo(600);
+  });
+
+  it("is let go when the panel closes during a drag", async () => {
+    keepMounted = true;
+    window.innerWidth = 2560;
+    await openPanel(() => probe.d.openHome());
+    const width = probe.layout.panelWidth;
+    const mouse = (type: string, clientX: number) =>
+      act(() => {
+        (type === "mousedown"
+          ? surface()!.querySelector('[role="separator"]')!
+          : document
+        ).dispatchEvent(new MouseEvent(type, { bubbles: true, clientX }));
+      });
+    mouse("mousedown", 1000);
+    await act(async () => probe.d.close());
+    expect(probe.layout.panelResizing).toBe(false);
+    mouse("mousemove", 900);
+    expect(probe.layout.panelWidth).toBe(width);
   });
 });

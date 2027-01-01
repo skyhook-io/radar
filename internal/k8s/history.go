@@ -25,6 +25,8 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 
 	"github.com/skyhook-io/radar/pkg/gitops"
@@ -610,6 +612,27 @@ func diffPod(oldObj, newObj any) ([]FieldChange, []string) {
 
 	var changes []FieldChange
 	var summary []string
+
+	// Kubernetes allows editing images in place but fixes the names and
+	// order of a Pod's containers. A replacement is a different Pod.
+	if oldPod.UID != "" && oldPod.UID == newPod.UID {
+		images := func(path string, before, after []corev1.Container) {
+			for i := range before {
+				if i >= len(after) || before[i].Name != after[i].Name || before[i].Image == after[i].Image {
+					continue
+				}
+				name := after[i].Name
+				changes = append(changes, FieldChange{
+					Path:     path + "[" + name + "].image",
+					OldValue: before[i].Image,
+					NewValue: after[i].Image,
+				})
+				summary = append(summary, "image changed ("+name+")")
+			}
+		}
+		images("spec.containers", oldPod.Spec.Containers, newPod.Spec.Containers)
+		images("spec.initContainers", oldPod.Spec.InitContainers, newPod.Spec.InitContainers)
+	}
 
 	// A label edit changes which Services and NetworkPolicies select the pod.
 	if !equalStringMaps(oldPod.Labels, newPod.Labels) {
@@ -4196,7 +4219,15 @@ func getTotalRestarts(statuses []corev1.ContainerStatus) int32 {
 func getServicePorts(ports []corev1.ServicePort) []string {
 	result := make([]string, len(ports))
 	for i, p := range ports {
-		result[i] = fmt.Sprintf("%s/%d→%d", p.Protocol, p.Port, p.TargetPort.IntVal)
+		target := p.TargetPort.String()
+		switch {
+		case p.TargetPort.Type == intstr.Int && p.TargetPort.IntVal == 0, target == "":
+			target = fmt.Sprint(p.Port)
+		case p.TargetPort.Type == intstr.String && len(validation.IsValidPortName(target)) != 0:
+			// Rendered Helm manifests may not have passed API validation.
+			target = "(invalid port name)"
+		}
+		result[i] = fmt.Sprintf("%s/%d→%s", portProtocol(p.Protocol), p.Port, target)
 	}
 	return result
 }

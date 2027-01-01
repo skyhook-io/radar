@@ -1,4 +1,4 @@
-suite: MetalLB collection reads only the curated kinds and ConfigurationStates
+suite: MetalLB collection reads only the curated kinds and the status reports
 templates:
   - clusterrole.yaml
   - validate.yaml
@@ -11,7 +11,7 @@ tests:
           path: rules
           content:
             apiGroups: ["metallb.io"]
-            resources: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates"]
+            resources: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates", "servicel2statuses", "servicebgpstatuses"]
             verbs: ["get", "list", "watch"]
   - it: does not read BGPPeers, which can hold an inline password, without the Secrets grant
     templates:
@@ -58,7 +58,7 @@ tests:
           path: rules
           content:
             apiGroups: ["metallb.io"]
-            resources: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates"]
+            resources: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates", "servicel2statuses", "servicebgpstatuses"]
             verbs: ["get", "list", "watch"]
       - notContains:
           path: rules

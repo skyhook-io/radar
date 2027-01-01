@@ -231,6 +231,9 @@ func InitializeK8s(cfg AppConfig) error {
 	if err != nil {
 		return fmt.Errorf("failed to initialize K8s client: %w", err)
 	}
+	if err := k8s.CheckUserTokenServerCA(); err != nil {
+		return fmt.Errorf("user-token server CA: %w", err)
+	}
 	if cfg.RemoteCluster {
 		log.Printf("[k8s] Remote cluster mode: reading %q only through its API server. Service addresses, the local terminal, port-forward listeners and context switching are off", k8s.GetContextName())
 	}

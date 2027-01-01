@@ -914,6 +914,12 @@ func TestWriteProducerEvidenceClassification(t *testing.T) {
 			want: mutationEvidenceConfirmed,
 		},
 		{
+			name: "restart marker unconfirmed",
+			step: applyMutationStep{tool: "manage_workload", done: true, isError: success,
+				result: `{"status":"unconfirmed"}`},
+			want: mutationEvidenceUnknown,
+		},
+		{
 			name: "rollout mutation",
 			step: applyMutationStep{tool: "manage_rollout", done: true, isError: success,
 				result: `{"status":"ok","operation":"abort"}`},

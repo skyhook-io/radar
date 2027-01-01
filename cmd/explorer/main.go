@@ -129,7 +129,7 @@ func main() {
 	podShellDefault := flag.String("pod-shell-default", "", "Override the default pod exec shell command (runs as 'sh -c <value>'; empty = built-in bash -il → ash → sh cascade)")
 	debugImage := flag.String("debug-image", fileCfg.DebugImage, "Image for ephemeral debug containers and node debug pods (empty = busybox:latest; point at a mirror for air-gapped/private-registry clusters)")
 	reachabilityImage := flag.String("reachability-image", fileCfg.ReachabilityImage, "Image for the in-cluster reachability probe Job (empty = RADAR_IMAGE env, then the version-matched published Radar image; point at a mirror for air-gapped clusters)")
-	listPageSize := flag.Int64("list-page-size", 0, "Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) at this page size on clusters without WatchList streaming. 0 = off (single LIST). Try 2000 if a very large cluster fails to sync.")
+	listPageSize := flag.Int64("list-page-size", 0, "Load Pods and ReplicaSets in pages of this many objects when Radar first connects. 0 lets Radar choose: pages of 2000 when it reads a Kubernetes 1.34 to 1.36 cluster from outside, no pages otherwise. No effect where the first load is streamed. Try 2000 if a very large cluster fails to sync")
 	rbacNamespaces := flag.String("rbac-namespaces", os.Getenv("RADAR_RBAC_NAMESPACES"), "Every namespace this install's ServiceAccount is granted, as a comma-separated list. Set by the Helm chart's rbac.namespaces. When the ServiceAccount cannot list namespaces cluster-wide, Radar treats this list as its complete namespace set. Env: RADAR_RBAC_NAMESPACES")
 	namespaceScope := flag.Bool("namespace-scope", false, "Scope namespaced informer caches to a single namespace (multiple namespaces are not supported yet). Requires --namespace or a kubeconfig context namespace. Local mode can rescope by switching namespaces; auth/cloud mode locks to the startup namespace.")
 	// Timeline storage options
@@ -216,6 +216,8 @@ func main() {
 	k8sCredentials := flag.String("auth-k8s-credentials", os.Getenv("RADAR_AUTH_K8S_CREDENTIALS"), "How Radar authenticates the Kubernetes calls it makes for a user: impersonate (default; Radar's ServiceAccount impersonates the user) or user-token (the user's own token, received with each request through the Radar Cloud tunnel; no impersonation). user-token requires RADAR_CLOUD_MODE and a verified tunnel. Env: RADAR_AUTH_K8S_CREDENTIALS")
 	userTokenServer := flag.String("auth-k8s-user-token-server", os.Getenv("RADAR_AUTH_K8S_USER_TOKEN_SERVER"), "user-token mode only: https:// address to send calls made with a person's token to, instead of the API server Radar uses, such as an OIDC proxy in front of it. Radar's own calls still go to the API server. Env: RADAR_AUTH_K8S_USER_TOKEN_SERVER")
 	userTokenServerCAFile := flag.String("auth-k8s-user-token-ca-file", os.Getenv("RADAR_AUTH_K8S_USER_TOKEN_CA_FILE"), "PEM file of the CA certificates Radar trusts for --auth-k8s-user-token-server, instead of the system roots. Radar reads it again when it changes, so a rotated CA needs no restart. Env: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE")
+	userTokenServerCASecret := flag.String("auth-k8s-user-token-ca-secret", os.Getenv("RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET"), "<namespace>/<name> of a Secret holding the CA certificates Radar trusts for --auth-k8s-user-token-server, read through the Kubernetes API with Radar's own identity in the cluster Radar reads, so it may be in another namespace. Use instead of --auth-k8s-user-token-ca-file. Radar reads it again every minute. Env: RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET")
+	userTokenServerCASecretKey := flag.String("auth-k8s-user-token-ca-secret-key", os.Getenv("RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET_KEY"), "Key in --auth-k8s-user-token-ca-secret that holds the PEM. Empty: ca.crt. Env: RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET_KEY")
 	userTokenServerName := flag.String("auth-k8s-user-token-tls-server-name", os.Getenv("RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME"), "Name Radar checks the certificate of --auth-k8s-user-token-server against, when it differs from the host in its address. Env: RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME")
 	// Tunable deadlines for slow / high-latency / SSH-tunneled clusters.
 	// Defaults preserve the original behavior. Each flag falls back to an
@@ -323,6 +325,18 @@ func main() {
 	tokenServer, err := k8s.ParseUserTokenServer(*userTokenServer, *userTokenServerCAFile, *userTokenServerName)
 	if err != nil {
 		log.Fatalf("--auth-k8s-user-token-server: %v", err)
+	}
+	if *userTokenServerCASecret != "" || *userTokenServerCASecretKey != "" {
+		if tokenServer == nil {
+			log.Fatalf("--auth-k8s-user-token-ca-secret needs --auth-k8s-user-token-server")
+		}
+		ns, name, ok := strings.Cut(*userTokenServerCASecret, "/")
+		if !ok {
+			log.Fatalf("--auth-k8s-user-token-ca-secret must be <namespace>/<name>, not %q", *userTokenServerCASecret)
+		}
+		if err := tokenServer.UseCASecret(ns, name, *userTokenServerCASecretKey); err != nil {
+			log.Fatalf("--auth-k8s-user-token-ca-secret: %v", err)
+		}
 	}
 	if tokenServer != nil {
 		if credentialMode != pkgauth.CredentialsUserToken {

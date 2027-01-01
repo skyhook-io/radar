@@ -42,7 +42,7 @@ func TestCreateNodeDebugPodIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.UID != "created-uid" || result.Namespace != "default" || result.PodName == "" || result.ContainerName != "debug" {
+	if result.UID != "created-uid" || result.Namespace != "default" || !IsNodeDebugPodName(result.Namespace, result.PodName) || result.ContainerName != "debug" {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 	data, err := json.Marshal(result)

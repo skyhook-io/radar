@@ -11,6 +11,7 @@ import { useConnection } from '../../../context/ConnectionContext'
 import { actionDialogResult } from '../../../api/actions'
 import { useCNPGWriteGuard } from '../actions/useCNPGWriteGuard'
 import { useToast } from '../../ui/Toast'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 export function CNPGScheduleRepairButton({ namespace, name }: { namespace: string; name: string }) {
   const [open, setOpen] = useState(false)
@@ -19,7 +20,7 @@ export function CNPGScheduleRepairButton({ namespace, name }: { namespace: strin
       <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => setOpen(true)}>
         Match {name} to the Barman plugin…
       </button>
-      {open && <CNPGScheduleRepairDialog namespace={namespace} name={name} onClose={() => setOpen(false)} />}
+      <DialogPresence>{open && <CNPGScheduleRepairDialog namespace={namespace} name={name} onClose={() => setOpen(false)} />}</DialogPresence>
     </>
   )
 }

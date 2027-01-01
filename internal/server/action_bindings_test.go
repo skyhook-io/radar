@@ -43,6 +43,8 @@ var nonActionAPIRoutes = map[string]string{
 	// Local session upgrades and local connection/context controls.
 	"GET /api/local-terminal":                  "local-management: local host shell WebSocket upgrade (non-cluster)",
 	"POST /api/contexts/{name}":                "local-management: switch active local kubeconfig context",
+	"PUT /api/contexts/{name}/proxy":           "local-management: save a local kubeconfig context's cluster proxy",
+	"DELETE /api/cluster-proxies/unused/{id}":  "local-management: remove a saved cluster proxy no kubeconfig context uses",
 	"POST /api/cluster/namespace":              "local-management: switch active UI/session namespace filter",
 	"POST /api/connection/retry":               "local-management: retry local cluster connection",
 	"POST /api/prometheus/connect":             "local-management: reconnect Prometheus metrics client",

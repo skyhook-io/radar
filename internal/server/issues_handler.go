@@ -174,7 +174,7 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 		resp = issues.NewListResponse(out, stats)
 	}
 	if helmIncomplete {
-		resp.UncheckedSources = append(resp.UncheckedSources, helmUnchecked)
+		resp.UncheckedSources = append(resp.UncheckedSources, helm.SplitProtected(helmUnchecked)...)
 	}
 	inNamespace := s.callerNamespaces(r)
 	resp.ClusterContext = provider.ClusterContextForIssues(namespaces, resp.Issues, func(group, resource, namespace string) bool {

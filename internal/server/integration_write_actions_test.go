@@ -24,12 +24,12 @@ import (
 // Rollouts (and any future integration actions registered in the D4 engine).
 var (
 	integrationRouteFamilies = []string{"argo", "flux", "rollouts", "workflows", "workflowtemplates", "velero", "gitops", "cnpg", "policy", "capi", "resource-actions", "substrate"}
-	// Built-in kinds (cronjobs, nodes, pods), generic edits of any object as
+	// Built-in kinds (cronjobs, jobs, nodes, pods), generic edits of any object as
 	// the caller (resources), Helm, Radar's own settings, sessions and
 	// connections, and read-only queries sent as POST.
 	nonIntegrationRouteFamilies = []string{
-		"agent", "application-evidence", "cloud", "cluster", "config", "connection", "contexts", "cronjobs", "curl",
-		"desktop", "diagnose", "github", "helm", "integrations", "nodes", "opencost", "pods", "poll",
+		"agent", "application-evidence", "cloud", "cluster", "cluster-proxies", "config", "connection", "contexts", "cronjobs", "curl",
+		"desktop", "diagnose", "github", "helm", "integrations", "jobs", "nodes", "opencost", "pods", "poll",
 		"portforwards", "prometheus", "resources", "secrets", "settings", "trace", "traffic", "usage-data",
 		"version-check", "whats-new",
 	}

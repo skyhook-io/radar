@@ -314,7 +314,19 @@ export function CNPGClusterCertificates({ ha, onNavigate }: { ha: CNPGClusterHA;
   return (
     <FoldSection title="Certificates" summary={certSummary.text} attention={certSummary.attention}>
       <FactGrid>
-        <FactRow label={<Tooltip content="From Cluster status.certificates.expirations"><span>Expiry</span></Tooltip>}>
+        <FactRow
+          label={
+            <Tooltip content="From Cluster status.certificates.expirations">
+              <span
+                tabIndex={0}
+                aria-description="From Cluster status.certificates.expirations"
+                className="cursor-help rounded-sm focus-visible:text-theme-text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                Expiry
+              </span>
+            </Tooltip>
+          }
+        >
           {certs.length === 0 ? (
             <Unknown text="No expiry reported by the operator" />
           ) : (

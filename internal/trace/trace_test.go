@@ -1950,3 +1950,77 @@ func TestBuildTrace_ServiceWithMixedBackends(t *testing.T) {
 		})
 	}
 }
+
+// Issues leaves a Service alone when no node matches its DaemonSet, but a path
+// that ends there must still read like one to any other Service without pods.
+func TestBuildTrace_DaemonSetWithNoMatchingNodes(t *testing.T) {
+	selector := map[string]string{"app": "exporter"}
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "exporter", Namespace: "prod"},
+		Spec:       corev1.ServiceSpec{Selector: selector, Ports: []corev1.ServicePort{{Port: 80}}},
+	}
+	ing := &networkingv1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{Name: "front", Namespace: "prod"},
+		Spec: networkingv1.IngressSpec{DefaultBackend: &networkingv1.IngressBackend{
+			Service: &networkingv1.IngressServiceBackend{Name: "exporter", Port: networkingv1.ServiceBackendPort{Number: 80}},
+		}},
+	}
+	route := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+		"metadata": map[string]any{"name": "front", "namespace": "prod"},
+		"spec":     map[string]any{"rules": []any{map[string]any{"backendRefs": []any{map[string]any{"name": "exporter", "port": int64(80)}}}}},
+	}}
+	daemonSet := func(podLabels map[string]string) *appsv1.DaemonSet {
+		return &appsv1.DaemonSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "exporter", Namespace: "prod"},
+			Spec:       appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels}}},
+		}
+	}
+	rollouts := k8s.APIResource{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "rollouts", Namespaced: true, Verbs: []string{"list", "watch"}}
+	build := func(t *testing.T, ds *appsv1.DaemonSet, kind, name string, served ...k8s.APIResource) (*Trace, []Finding) {
+		t.Helper()
+		defer k8s.ResetTestState()
+		if err := k8s.InitTestResourceCache(fake.NewClientset(svc, ds, ing)); err != nil {
+			t.Fatal(err)
+		}
+		gvr := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+		if err := k8s.InitTestDynamicResourceCache(
+			dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "HTTPRouteList", {Group: rollouts.Group, Version: rollouts.Version, Resource: rollouts.Name}: "RolloutList"}, route),
+			append(served, k8s.APIResource{Group: gvr.Group, Version: gvr.Version, Kind: "HTTPRoute", Name: gvr.Resource, Namespaced: true, Verbs: []string{"list", "watch"}}),
+		); err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.GetDynamicResourceCache().EnsureWatching(gvr); err != nil || !k8s.GetDynamicResourceCache().WaitForSync(gvr, 2*time.Second) {
+			t.Fatalf("routes did not sync: %v", err)
+		}
+		tr, err := BuildTraceWithOptions(context.Background(), Deps{
+			Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(),
+			Issues: issues.NewCacheProviderFor(k8s.Current()),
+		}, kind, "prod", name, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, hop := range tr.Downstream {
+			if hop.Resource.Kind == "Service" {
+				return tr, hop.Findings
+			}
+		}
+		t.Fatalf("no Service hop in %+v", tr.Downstream)
+		return nil, nil
+	}
+	for _, subject := range []struct{ kind, name string }{{"Service", "exporter"}, {"Ingress", "front"}, {"HTTPRoute", "front"}} {
+		t.Run(subject.kind, func(t *testing.T) {
+			mismatch, _ := build(t, daemonSet(map[string]string{"app": "other"}), subject.kind, subject.name)
+			idle, findings := build(t, daemonSet(selector), subject.kind, subject.name)
+			if idle.Verdict != mismatch.Verdict || idle.Verdict == VerdictHealthy {
+				t.Errorf("verdict = %q, want %q like any Service without pods", idle.Verdict, mismatch.Verdict)
+			}
+			if len(findings) != 1 || findings[0].Code != codeDaemonSetNoNodes {
+				t.Errorf("findings = %+v, want the missing nodes named once", findings)
+			}
+			if _, findings := build(t, daemonSet(selector), subject.kind, subject.name, rollouts); len(findings) != 1 {
+				t.Errorf("first read of Rollouts: findings = %+v, want one explanation", findings)
+			}
+		})
+	}
+}

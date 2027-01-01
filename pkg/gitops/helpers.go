@@ -299,7 +299,7 @@ func ToolOf(obj *unstructured.Unstructured) string {
 }
 
 // SyncPolicy holds the reconcile policy flags of an Argo CD Application or
-// Flux Kustomization/HelmRelease. Nil pointers mean the flag does not apply.
+// Flux Kustomization/HelmRelease/ResourceSet. Nil pointers mean the flag does not apply.
 type SyncPolicy struct {
 	Auto      *bool
 	SelfHeal  *bool
@@ -308,7 +308,8 @@ type SyncPolicy struct {
 }
 
 // ControllerSyncPolicy reads the reconcile policy flags of a supported GitOps
-// controller object (Argo CD Application, Flux Kustomization or HelmRelease).
+// controller object (Argo CD Application, Flux Kustomization,
+// HelmRelease or ResourceSet).
 func ControllerSyncPolicy(group, kind string, obj *unstructured.Unstructured) (SyncPolicy, bool) {
 	if obj == nil {
 		return SyncPolicy{}, false
@@ -342,8 +343,28 @@ func ControllerSyncPolicy(group, kind string, obj *unstructured.Unstructured) (S
 			SelfHeal:  boolPtr(!suspended && mode == "enabled"),
 			Suspended: boolPtr(suspended),
 		}, true
+	case group == "fluxcd.controlplane.io" && strings.EqualFold(kind, "ResourceSet"):
+		// Flux Operator has no spec.suspend and no switch for drift correction or
+		// pruning on the ResourceSet; objects opt out by their own annotations.
+		suspended := FluxOperatorReconcileDisabled(obj)
+		return SyncPolicy{
+			Auto:      boolPtr(!suspended),
+			SelfHeal:  boolPtr(!suspended),
+			Prune:     boolPtr(true),
+			Suspended: boolPtr(suspended),
+		}, true
 	}
 	return SyncPolicy{}, false
+}
+
+// FluxOperatorReconcileDisabled reports whether a Flux Operator object has
+// reconciliation disabled via fluxcd.controlplane.io/reconcile, matching the
+// upstream controller's strings.ToLower(value) == "disabled" check.
+func FluxOperatorReconcileDisabled(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	return strings.ToLower(obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"]) == "disabled"
 }
 
 // FluxHelmTarget names the Helm release a Flux HelmRelease's spec implies: the

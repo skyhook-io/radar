@@ -11,8 +11,8 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
-// GitOpsMembersIndex indexes Argo CD Applications and Flux Kustomizations and
-// HelmReleases by the objects their status lists, so the managers recording
+// GitOpsMembersIndex indexes Argo CD Applications and Flux Kustomizations,
+// HelmReleases and ResourceSets by the objects their status lists, so the managers recording
 // one object are found without reading every manager's list. A manager whose
 // list can't be read is filed under UnreadableMembersKey instead.
 const GitOpsMembersIndex = "gitopsMembers"
@@ -56,6 +56,7 @@ func MemberKey(r MemberPlacement, group, kind, namespace, name string) string {
 // whatever version it is watched at.
 var gitopsMembersIndexers = map[schema.GroupResource]cache.Indexers{
 	{Group: "argoproj.io", Resource: "applications"}:                   {GitOpsMembersIndex: memberKeys(gitops.ArgoMembers, gitops.ArgoAppliesElsewhere)},
+	{Group: "fluxcd.controlplane.io", Resource: "resourcesets"}:        {GitOpsMembersIndex: memberKeys(gitops.FluxMembers, fluxAppliesElsewhere)},
 	{Group: "helm.toolkit.fluxcd.io", Resource: "helmreleases"}:        {GitOpsMembersIndex: memberKeys(gitops.FluxMembers, fluxAppliesElsewhere)},
 	{Group: "kustomize.toolkit.fluxcd.io", Resource: "kustomizations"}: {GitOpsMembersIndex: memberKeys(gitops.FluxMembers, fluxAppliesElsewhere)},
 }

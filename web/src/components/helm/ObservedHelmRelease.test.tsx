@@ -16,12 +16,14 @@ import { ObservedHelmNotice } from './ObservedHelmNotice'
 const inventoryState = vi.hoisted(() => ({
   current: { data: undefined, isPending: false, error: null } as { data?: unknown; isPending: boolean; error: unknown },
   refetchUpgrades: vi.fn(),
+  upgradesAsked: [] as string[],
+  upgradeError: null as Error | null,
 }))
 
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
   useHelmInventory: () => ({ ...inventoryState.current, dataUpdatedAt: 0, isFetching: false, refetch: vi.fn() }),
-  useHelmBatchUpgradeInfo: () => ({ data: undefined, isLoading: false, error: null, refetch: inventoryState.refetchUpgrades }),
+  useHelmBatchUpgradeInfo: (namespaces: string[]) => ((inventoryState.upgradesAsked = namespaces), { data: undefined, isLoading: false, error: inventoryState.upgradeError, refetch: inventoryState.refetchUpgrades }),
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected' } }) }))
 vi.mock('./ChartBrowser', () => ({ ChartBrowser: () => null }))
@@ -46,6 +48,7 @@ function mount(element: ReactElement): HTMLElement {
 afterEach(() => {
   act(() => root?.unmount())
   root = undefined
+  inventoryState.upgradeError = null
   document.body.innerHTML = ''
 })
 
@@ -61,12 +64,12 @@ function notCollected(rows: ObservedHelmRelease[]): HelmInventory {
   return { releases: [], observed: rows, storageDenied: { extent: 'all' }, storageNotCollected: true, objectCoverage: { status: 'complete', gaps: [] } }
 }
 
-function renderView(state: Partial<typeof inventoryState.current>, onReleaseClick?: Parameters<typeof HelmView>[0]['onReleaseClick']) {
+function renderView(state: Partial<typeof inventoryState.current>, onReleaseClick?: Parameters<typeof HelmView>[0]['onReleaseClick'], namespaces: string[] = []) {
   inventoryState.current = { data: undefined, isPending: false, error: null, ...state }
   return mount(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
-        <KeyboardShortcutProvider><HelmView namespaces={[]} onReleaseClick={onReleaseClick} /></KeyboardShortcutProvider>
+        <KeyboardShortcutProvider><HelmView namespaces={namespaces} onReleaseClick={onReleaseClick} /></KeyboardShortcutProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -426,17 +429,19 @@ describe('ObservedHelmNotice', () => {
     }
   })
 
-  it('explains a protected release without suggesting broader Secret access', () => {
-    const inventory = { ...denied([]), storageDenied: { count: 1, names: ['radar'] }, storageProtectedNamespace: 'radar' }
+  it('leaves the protected namespace out of a notice about another namespace', () => {
+    const inventory = { ...denied([]), storageProtectedNamespace: 'team-a' }
     const text = mount(<ObservedHelmNotice inventory={inventory} />).textContent
-    expect(text).toContain('Radar protects its own namespace, radar')
-    expect(text).not.toContain('get and list access')
+    expect(text).toContain('Secrets in team-b, so')
+    expect(text).not.toContain('team-a')
+    expect(text).not.toContain('protects')
+    expect(text).toContain('If Kubernetes denied the read, Helm needs get and list access')
   })
 
-  it('keeps separate guidance when both protection and Kubernetes access limit the list', () => {
-    const text = mount(<ObservedHelmNotice inventory={{ ...denied([]), storageProtectedNamespace: 'team-a' }} />).textContent
-    expect(text).toContain('Radar protects its own namespace, team-a')
-    expect(text).toContain('In the other namespaces, Helm needs get and list access')
+  it('does not count the protected namespace', () => {
+    const names = ['a', 'b', 'c', 'd', 'radar']
+    const text = mount(<ObservedHelmNotice inventory={{ ...denied([]), storageDenied: { count: 5, names }, storageProtectedNamespace: 'radar' }} />).textContent
+    expect(text).toContain('in 4 namespaces')
   })
 
   it('counts namespaces it cannot name', () => {
@@ -457,6 +462,87 @@ describe('ObservedHelmNotice', () => {
   it('adds what the object read itself did not reach', () => {
     const inventory: HelmInventory = { ...denied([]), objectCoverage: { status: 'partial', gaps: [{ code: 'kind_sync_pending', action: 'retry' }] } }
     expect(mount(<ObservedHelmNotice inventory={inventory} />).textContent).toContain('Some objects weren’t read (still loading)')
+  })
+})
+
+describe('Helm list when Radar protects its own namespace', () => {
+  const fromHelm = { name: 'web', namespace: 'team-a', chart: 'web', chartVersion: '1.0.0', appVersion: '1', status: 'deployed', revision: 4, updated: '2026-01-01T00:00:00Z' } as HelmInventory['releases'][number]
+  const radar: ObservedHelmRelease = { ...observed, name: 'radar', namespace: 'radar', chart: 'radar' }
+  const ownOnly = { releases: [fromHelm], observed: [radar], storageDenied: { count: 1, names: ['radar'] }, storageProtectedNamespace: 'radar', objectCoverage: { status: 'complete' as const, gaps: [] } }
+  const callouts = (container: HTMLElement) => container.querySelectorAll('section[aria-label]')
+  const markReason = (container: HTMLElement) => {
+    vi.useFakeTimers()
+    const mark = [...container.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => el.textContent === 'Limited details')!
+    act(() => { mark.parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); vi.advanceTimersByTime(1000) })
+    vi.useRealTimers()
+    return document.querySelector('[role="tooltip"]')?.textContent
+  }
+
+  it('shows no callout when nothing else is unread, and marks the release there', async () => {
+    const container = renderView({ data: ownOnly })
+    expect(callouts(container)).toHaveLength(0)
+    expect(row(container, 'radar')).toContain('Limited details')
+    expect(row(container, 'web')).not.toContain('Limited details')
+    expect(markReason(container)).toContain('Radar protects its own namespace')
+  })
+
+  it('marks a release stored there and deployed elsewhere, and not the reverse', () => {
+    const container = renderView({ data: { ...ownOnly, observed: [{ ...observed, name: 'stored', storageNamespace: 'radar' }, { ...radar, name: 'placed', storageNamespace: 'flux-system' }], storageDenied: { count: 2, names: ['flux-system', 'radar'] } } })
+    expect(row(container, 'stored')).toContain('Limited details')
+    expect(row(container, 'placed')).not.toContain('Limited details')
+  })
+
+  it('shows a failed upgrade check only beside releases it could be about', () => {
+    inventoryState.upgradeError = new Error('index unavailable')
+    expect(renderView({ data: { ...ownOnly, releases: [] } }).textContent).not.toContain('Upgrade checks failed')
+    act(() => root?.unmount())
+    expect(renderView({ data: ownOnly }).textContent).toContain('Upgrade checks failed: index unavailable')
+  })
+
+  it('leaves the protected namespace out of the upgrade check', () => {
+    renderView({ data: ownOnly }, undefined, ['radar', 'team-a'])
+    expect(inventoryState.upgradesAsked).toEqual(['team-a'])
+  })
+
+  it('marks a release stored outside the picked namespaces when no callout explains it', () => {
+    const container = renderView({ data: { ...ownOnly, observed: [{ ...observed, storageNamespace: 'flux-system' }] } })
+    expect(callouts(container)).toHaveLength(0)
+    expect(row(container, 'api')).toContain('Limited details')
+    expect(markReason(container)).toBe('Helm records this in its release Secret, which wasn’t read here.')
+  })
+
+  it('keeps the callout for another unread namespace, and the mark only on the protected one', () => {
+    const container = renderView({ data: { ...ownOnly, observed: [observed, radar], storageDenied: { count: 2, names: ['radar', 'team-b'] } } })
+    expect(callouts(container)[0].textContent).toContain('Secrets in team-b, so')
+    expect(row(container, 'api')).not.toContain('Limited details')
+    expect(row(container, 'radar')).toContain('Limited details')
+  })
+
+  it('says some objects weren’t read, without questioning the releases Helm answered for', () => {
+    const container = renderView({ data: { ...ownOnly, objectCoverage: { status: 'partial', gaps: [{ code: 'read_error', action: 'retry' }] } } })
+    expect(callouts(container)).toHaveLength(1)
+    expect(container.textContent).toContain('may be missing or incomplete (the read failed)')
+    expect(container.textContent).toContain('Releases read from Helm’s own records aren’t affected')
+    expect(container.textContent).not.toContain('Built from labels')
+  })
+
+  it('treats a denied namespace from a Radar that names no protected one as denied', () => {
+    const container = renderView({ data: { ...ownOnly, storageProtectedNamespace: undefined } })
+    expect(callouts(container)[0].textContent).toContain('Radar can’t read Helm’s release Secrets in radar')
+    expect(row(container, 'radar')).not.toContain('Limited details')
+  })
+
+  it('says a release there may not be listed when the list is empty', () => {
+    const container = renderView({ data: { ...ownOnly, releases: [], observed: [] } })
+    expect(callouts(container)).toHaveLength(0)
+    expect(container.textContent).toContain('No Helm releases found')
+    expect(container.textContent).toContain('a release stored there may not be listed')
+  })
+
+  it('shows neither for a local Radar that read everything', () => {
+    const container = renderView({ data: { releases: [fromHelm], observed: [] } })
+    expect(callouts(container)).toHaveLength(0)
+    expect(container.textContent).not.toContain('Limited details')
   })
 })
 
@@ -545,5 +631,9 @@ describe('isHelmReleaseReadDenied', () => {
     expect(isHelmReleaseReadDenied(new ApiError('no', 403))).toBe(false)
     expect(isHelmReleaseReadDenied(new ApiError('no', 403, { error_code: 'other' }))).toBe(false)
     expect(isHelmReleaseReadDenied(new ApiError('no', 500, { error_code: 'release_read_denied' }))).toBe(false)
+  })
+
+  it('matches Radar refusing its own namespace, so a shared link there opens the release from its objects', () => {
+    expect(isHelmReleaseReadDenied(new ApiError('Blocked in Radar: you can\'t read Secrets in namespace "radar" here. Use kubectl, or ask a cluster admin.', 403))).toBe(true)
   })
 })

@@ -119,17 +119,44 @@ func IssueReadUnchecked(ctx context.Context, err error) (issuesapi.UncheckedSour
 		unchecked := issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: uncheckedReason(partial.Err)}
 		unchecked.Namespaces = slices.Clone(partial.Namespaces)
 		slices.Sort(unchecked.Namespaces)
-		// The namespaces share one entry, so a specific reason is only
-		// honest when every one of them failed for it.
 		for _, e := range partial.Errs {
-			if uncheckedReason(e) != unchecked.Reason {
-				unchecked.Reason = issuesapi.UncheckedReasonReadFailed
-				break
-			}
+			unchecked.Reason = sharedReason(unchecked.Reason, uncheckedReason(e))
 		}
 		return unchecked, true
 	}
-	return issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: uncheckedReason(err)}, true
+	unchecked := issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: uncheckedReason(err)}
+	// Radar refuses only its own namespace, so the entry covers nothing else.
+	if own := k8s.ProtectedNamespace(); own != "" && unchecked.Reason == issuesapi.UncheckedReasonNamespaceProtected {
+		unchecked.Namespaces = []string{own}
+	}
+	return unchecked, true
+}
+
+// sharedReason is the reason for an entry covering namespaces unread for a and
+// for b. A specific one is only honest when every namespace shares it. Radar's
+// protected namespace doesn't count: SplitProtected gives it its own entry.
+func sharedReason(a, b issuesapi.UncheckedReason) issuesapi.UncheckedReason {
+	switch {
+	case a == b, b == issuesapi.UncheckedReasonNamespaceProtected:
+		return a
+	case a == issuesapi.UncheckedReasonNamespaceProtected:
+		return b
+	}
+	return issuesapi.UncheckedReasonReadFailed
+}
+
+// SplitProtected moves Radar's protected namespace out of an entry it shares
+// with namespaces that are unread for another reason, so that reason isn't
+// given for it, and a limit everyone has isn't counted as a failure.
+func SplitProtected(unchecked issuesapi.UncheckedSource) []issuesapi.UncheckedSource {
+	own := k8s.ProtectedNamespace()
+	if own == "" || len(unchecked.Namespaces) < 2 || !slices.Contains(unchecked.Namespaces, own) {
+		return []issuesapi.UncheckedSource{unchecked}
+	}
+	unchecked.Namespaces = slices.DeleteFunc(slices.Clone(unchecked.Namespaces), func(ns string) bool { return ns == own })
+	return []issuesapi.UncheckedSource{unchecked, {
+		Source: unchecked.Source, Reason: issuesapi.UncheckedReasonNamespaceProtected, Namespaces: []string{own},
+	}}
 }
 
 func uncheckedReason(err error) issuesapi.UncheckedReason {
@@ -177,10 +204,7 @@ func AddUnreadNamespaces(unchecked issuesapi.UncheckedSource, incomplete bool, u
 		slices.Sort(namespaces)
 		return issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: reason, Namespaces: namespaces}, true
 	}
-	// One entry covers both, so a specific reason holds only when they share it.
-	if unchecked.Reason != reason {
-		unchecked.Reason = issuesapi.UncheckedReasonReadFailed
-	}
+	unchecked.Reason = sharedReason(unchecked.Reason, reason)
 	if len(unchecked.Namespaces) == 0 {
 		return unchecked, true
 	}

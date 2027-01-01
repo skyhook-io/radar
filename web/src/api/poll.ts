@@ -58,6 +58,7 @@ export async function submitPoll(body: {
   seq?: number
   complete?: boolean
   answers: PollAnswers
+  reached?: string
   email?: string
   wantsCall?: boolean
   contactOnly?: boolean

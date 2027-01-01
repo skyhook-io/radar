@@ -377,8 +377,8 @@ func FlagIfClusterUnreachable(message string) bool {
 	err := clusterLivenessProbe(ctx)
 	cancel()
 	// Only a check that reached the network and failed confirms an outage: a
-	// probe that couldn't be set up (an unreadable CA file) proves nothing, and
-	// the watcher could never clear a flag raised on it.
+	// probe that couldn't be set up (an unreadable CA or token file) proves
+	// nothing, and the watcher could never clear a flag raised on it.
 	if err == nil || errors.Is(err, errProbeSetup) {
 		return false
 	}
@@ -387,13 +387,13 @@ func FlagIfClusterUnreachable(message string) bool {
 }
 
 // defaultClusterLivenessProbe checks the serving connection's endpoint without
-// credentials, so a hung exec plugin can't hold it past its deadline.
+// running an exec plugin, so a hung plugin can't hold it past its deadline.
 func defaultClusterLivenessProbe(ctx context.Context) error {
 	admission, ok := ServingAdmission()
 	if !ok {
 		return errors.New("no serving connection")
 	}
-	probeConfig, err := endpointProbeConfig(admission.Connection().Config())
+	probeConfig, err := reachabilityProbeConfig(admission.Connection())
 	if err != nil {
 		return err
 	}

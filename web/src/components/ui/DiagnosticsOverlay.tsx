@@ -309,6 +309,7 @@ function CacheSection({ data }: { data: DiagnosticsSnapshot }) {
     <Section title="Cache">
       <Row label="Total Resources" value={data.cache.totalResources.toLocaleString()} />
       <Row label="Watched Kinds" value={data.cache.watchedKinds.length} />
+      {data.cache.firstLoad && <Row label="First load" value={data.cache.firstLoad} />}
     </Section>
   )
 }
@@ -722,7 +723,7 @@ export function formatForGitHub(data: DiagnosticsSnapshot, frontendPerf?: K8sUIP
 
   if (data.cache) {
     lines.push(`### Cache`)
-    lines.push(`- Total Resources: ${data.cache.totalResources.toLocaleString()} | Watched Kinds: ${data.cache.watchedKinds.length}`)
+    lines.push(`- Total Resources: ${data.cache.totalResources.toLocaleString()} | Watched Kinds: ${data.cache.watchedKinds.length}${data.cache.firstLoad ? ` | First load: ${data.cache.firstLoad}` : ''}`)
     lines.push(``)
   }
 

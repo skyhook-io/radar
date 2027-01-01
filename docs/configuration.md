@@ -35,7 +35,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--disable-local-terminal` | `false` | Disable the host local terminal |
 | `--disable-auto-port-forward` | `false` | Never open a port-forward on Radar's own initiative (metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads). Port-forwards you start still work. See [Automatic port-forwarding](#automatic-port-forwarding) |
 | `--debug-image` | `busybox:latest` | Default image for ephemeral debug containers and node debug pods. On a running Pod, **Debug** opens a target container and image chooser. The chooser shows this default. Leave it unchanged or clear the field to use the server setting. If built-in restricted PodSecurity rejects the default pod debug container, Radar retries with a restricted-compatible Linux security context using the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. |
-| `--list-page-size` | `0` (off) | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) at this size. Helps very large clusters that fail to sync; only used when WatchList streaming is unavailable. Try `2000`. |
+| `--list-page-size` | `0` (automatic) | Load Pods and ReplicaSets in pages of this many objects when Radar first connects. `0` pages only where [First load of a large cluster](#first-load-of-a-large-cluster) says so. No effect where the first load is streamed. Try `2000` if a very large cluster fails to sync. |
 | `--context-switch-timeout` | See description | Overrides the target connectivity check (normally 5s, or 11s with a kubeconfig exec credential plugin). Synchronous switches and in-cluster recovery use a 30s initialization deadline by default. Setting this option overrides that deadline too. Widen on high-latency control planes — see [Tuning for slow clusters](#tuning-for-slow-or-high-latency-clusters). Env: `RADAR_CONTEXT_SWITCH_TIMEOUT`. |
 | `--first-paint-backstop` | `5m` | Hard upper bound on the initial critical-cache sync wait before Radar falls through to a partial-data render. Env: `RADAR_FIRST_PAINT_BACKSTOP`. |
 | `--namespace-list-timeout` | `5s` | Timeout for the cluster-wide namespace LIST used to decide if the user is RBAC-namespace-restricted. A timeout on a slow control plane is misreported in the UI as "Limited list — RBAC". Env: `RADAR_NAMESPACE_LIST_TIMEOUT`. |
@@ -96,6 +96,27 @@ RADAR_MAX_SCOPE_CANDIDATES=200 \
 
 Defaults are preserved when neither the flag nor the env var is set, so
 existing deployments are unaffected.
+
+### First load of a large cluster
+
+When Radar connects, it copies the cluster's resources once and then follows changes. How it makes that copy depends on where Radar runs and on the cluster's Kubernetes version:
+
+| Radar runs | Kubernetes | First load |
+|------------|------------|------------|
+| Outside the cluster | 1.37 and later | Streams |
+| Outside the cluster | 1.34 to 1.36 | Lists, with Pods and ReplicaSets in pages of 2,000 |
+| Outside the cluster | 1.33 and earlier | Lists |
+| In the cluster | Any | Streams, or lists if the API server can't stream |
+
+API servers before 1.37 don't compress streams, so over a home or office connection a stream takes several times longer than lists. The cost of lists is more API server memory while many people start Radar at the same moment.
+
+To choose yourself, set `KUBE_FEATURE_WatchListClient` when you start Radar. `true` streams wherever the API server can, and `false` always uses lists, in pages only if you also set `--list-page-size`:
+
+```bash
+KUBE_FEATURE_WatchListClient=true kubectl radar
+```
+
+The startup log says which one Radar chose (`First load of the cluster uses ...`), and so does the diagnostics overlay (`Ctrl+Shift+D`), under **Cache**.
 
 ## MCP exposure
 
@@ -675,6 +696,17 @@ Switching contexts in the UI never rewrites your kubeconfig — `kubectl` keeps 
 While you're connected, Radar first checks that the new cluster answers and accepts your credentials. If it doesn't, Radar shows why and how to fix it, and your current cluster stays connected: **Back to** returns to it at once. If a switch fails after Radar has already left the previous cluster, the same button switches back to it.
 
 In local Radar, **Cancel switch** keeps the current cluster while Radar checks the target. Once Radar begins closing the old cluster's sessions, it shows progress as the new cluster's resources load. **Stop switch** stops loading the target and lets you choose a cluster to reconnect. Sessions on the previous cluster have already closed; an open Logs tab keeps its lines, and **Stream** follows the new cluster. A change made from another tab that still shows the previous cluster is refused, and nothing changes on either cluster. **Hide progress** lets the switch continue. Select the switching indicator to reopen progress, or refresh the tab to follow the same switch. The connectivity timeout and initial workload sync limit apply to different stages.
+
+### Cluster proxy
+
+A context can reach its API server through an HTTP, HTTPS or SOCKS5 proxy saved in Radar, without editing the kubeconfig. **Settings → Connection → Cluster proxy** lists every kubeconfig context with its saved proxy, so you can set one before switching to a cluster Radar can only reach through it. A context that fails to connect also offers **Connect through a proxy** on the screen Radar shows. Radar saves a proxy only after the cluster answered through it; saving one for the current context reconnects.
+
+- Accepted URLs: `http://host:port`, `https://host:port` and `socks5://host:port`, the same schemes as a kubeconfig `proxy-url`. They may include `user:password@`; nothing may follow the host and port. Radar checks an `https://` proxy's certificate with the cluster's certificate settings, as `kubectl` does, so it must be one those settings trust.
+- A saved proxy takes precedence over the context's kubeconfig `proxy-url` and over `HTTPS_PROXY`. It carries all of Radar's Kubernetes traffic for that context, including exec, logs, port-forward and Helm, and the kubeconfig the local terminal hands to `kubectl` carries it as `proxy-url`. Prometheus, Argo CD or Kubecost that Radar finds in the cluster are reached through the API server, so through the proxy too; a URL you entered for them doesn't use it. The proxy doesn't change how exec credential plugins (`aws`, `gke-gcloud-auth-plugin`, `kubelogin`) reach their identity provider, and the `radar check` and `radar cloud` commands read only the kubeconfig.
+- Saving checks that the API server answers through the proxy. An answer that rejects the credentials still proves the proxy works, so the proxy is saved. For a context that skips certificate checks (`insecure-skip-tls-verify`), Radar asks first: the proxy could read what Radar sends to that cluster, including a sign-in token, and the check already sends it. Saving from Settings while port forwards or terminals are open asks first, because reconnecting ends them.
+- Each proxy is saved for one context, identified by its kubeconfig file and its name in that file, so a context that gains a source suffix in the switcher keeps its proxy. Renaming the context or moving the file drops it; Settings lists a saved proxy that no context Radar sees now would use, by its address, so you can remove it. A proxy is also saved for the API server it was tested against: when the context later points at another server, stops verifying the API server's certificate, or the saved address isn't valid, Radar connects without the proxy and Settings says so until you save it again or remove it. If the current connection doesn't use what is saved, Settings says so and offers to reconnect.
+- Proxies live in `~/.radar/cluster-proxies.json` (mode `0600`), not in `settings.json`. A user and password in the address are stored there in plain text: protect the file and your OS account. The context list and the API return them without credentials. If Radar can't read that file, it connects without a saved proxy, says so where a proxy is set, and refuses to save until the file is fixed or removed, so nothing in it is overwritten.
+- Available only in local CLI and Desktop Radar opened over a loopback address. With authentication, in a cluster, connected to Radar Hub, or on a shared listener, the setting is hidden and `PUT /api/contexts/{name}/proxy` returns 403. A proxy saved earlier still applies there, and Radar logs which one it uses.
 
 ### Expired credentials
 
@@ -1796,7 +1828,8 @@ none containing your resources, logs or events. They go to Skyhook unless noted:
   OSS" poll, to `usage.radarhq.io/poll`. Answers are sent each time you move
   to the next screen, so they count even if you stop partway; closing the
   poll sends nothing more. Every send
-  carries all your answers so far, a random ID made for that one response, and
+  carries all your answers so far, the furthest screen you got to, a random ID
+  made for that one response, and
   coarse facts about the install: Radar version, OS, install method, local or
   in-cluster, and install age in three buckets. A changed or skipped answer
   replaces the earlier one. It carries no install or browser identifier. Your

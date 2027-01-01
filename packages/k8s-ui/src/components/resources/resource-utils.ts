@@ -4,6 +4,7 @@ import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getVolumeSnapshotColumnValue } from './resource-utils-volumesnapshot'
 import { getVolumeAttachmentColumnValue } from './resource-utils-volumeattachment'
 import { getMetalLBColumnValue } from './resource-utils-metallb'
+import { getRookColumnValue } from './resource-utils-rook'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
 import { getK3sHelmChartColumnValue } from './resource-utils-k3s'
 import { getUpgradePlanColumnValue } from './resource-utils-upgrade-plan'
@@ -1367,18 +1368,62 @@ export function getServiceSelector(service: any): string {
   return `${pairs.slice(0, 2).join(', ')} +${pairs.length - 2}`
 }
 
-export function getServiceEndpointsStatus(service: any): { status: string; color: string } {
-  const type = service.spec?.type
-  if (type === 'ExternalName') {
+/** Pods behind each Service, keyed "namespace/name"; a namespace Radar can't count pods in is in uncounted with the reason. */
+export interface ServicePodCounts {
+  counts: Record<string, { ready: number; total: number; terminating?: number }>
+  uncounted?: Record<string, string>
+}
+
+export interface ServiceEndpointsContext {
+  servicePodCounts?: ServicePodCounts
+  servicePodCountsError?: string
+  auditBadges?: Record<string, { danger: number; warning: number }>
+}
+
+function uncountedPodsHint(reason: string): string {
+  switch (reason) {
+    case 'user_forbidden':
+      return "You don't have access to list pods in this namespace"
+    case 'user_permission_check_failed':
+      return "Radar couldn't check your access to pods in this namespace"
+    case 'kind_sync_pending':
+    case 'kind_sync_timed_out':
+      return 'Pods are still loading'
+    default:
+      return "Radar can't read pods in this namespace"
+  }
+}
+
+/** What the Services list shows under Endpoints, and a Service's own page under Pods. A status of "-" means Radar can't tell, and hint says why. */
+export function getServiceEndpointsStatus(service: any, ctx: ServiceEndpointsContext = {}): { status: string; color: string; hint?: string } {
+  if (service.spec?.type === 'ExternalName') {
     return { status: 'External', color: 'status-violet' }
   }
-  const selector = service.spec?.selector || {}
-  const hasSelector = Object.keys(selector).length > 0
-  if (!hasSelector) {
+  if (Object.keys(service.spec?.selector || {}).length === 0) {
     return { status: 'None', color: 'status-unknown' }
   }
-  // If it has a selector, it should have endpoints (we assume active since we can't check endpoints from service alone)
-  return { status: 'Active', color: 'status-healthy' }
+  const namespace = service.metadata?.namespace || ''
+  const key = `${namespace}/${service.metadata?.name}`
+  const pods = ctx.servicePodCounts?.counts[key]
+  const terminating: { hint?: string } = pods?.terminating ? { hint: `Not counting ${pods.terminating} terminating pod${pods.terminating === 1 ? '' : 's'}` } : {}
+  if (pods && pods.total > 0) {
+    const status = `${pods.ready}/${pods.total} ready`
+    if (pods.ready === pods.total) return { status, color: 'status-healthy', ...terminating }
+    if (service.spec.publishNotReadyAddresses) {
+      const published = "This Service can send traffic to pods that aren't ready (publishNotReadyAddresses)"
+      return { status, color: 'status-unknown', hint: terminating.hint ? `${published}. ${terminating.hint}` : published }
+    }
+    return { status, color: pods.ready > 0 ? 'status-degraded' : 'status-unhealthy', ...terminating }
+  }
+  if (pods?.terminating) return { status: '0 pods', color: 'status-unknown', ...terminating }
+  const reason = ctx.servicePodCounts?.uncounted?.[namespace]
+  if (reason) return { status: '-', color: 'status-unknown', hint: uncountedPodsHint(reason) }
+  const finding = ctx.auditBadges?.[key]
+  if (finding && finding.danger + finding.warning > 0) {
+    return { status: 'No endpoints', color: finding.danger > 0 ? 'status-alert' : 'status-degraded' }
+  }
+  if (pods) return { status: '0 pods', color: 'status-unknown' }
+  return { status: '-', color: 'status-unknown', hint: ctx.servicePodCountsError ?? "This Service's pods haven't been counted yet" }
 }
 
 // ============================================================================
@@ -2491,6 +2536,8 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
   if (volumeAttachmentValue !== undefined) return volumeAttachmentValue
   const metalLBValue = getMetalLBColumnValue(resource, column)
   if (metalLBValue !== undefined) return metalLBValue
+  const rookValue = getRookColumnValue(resource, column)
+  if (rookValue !== undefined) return rookValue
   const otelValue = getOpenTelemetryColumnValue(resource, column)
   if (otelValue !== undefined) return otelValue
   const flaggerValue = getFlaggerColumnValue(resource, column)

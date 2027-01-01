@@ -46,6 +46,7 @@ import { costWithheldScope } from '../cost/source'
 import { useUnreadArea } from './homeUnread'
 import { AttentionLine, Figure, FitList, formatCompactCount, formatCount, HomeCard, needAttention, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
 import { Tooltip } from '../ui/Tooltip'
+import { storedInProtectedNamespace, unexpectedStorageGap } from '../helm/helm-utils'
 import { gapSetNamespacesText, lowerBound, unreadNamespacesText } from '../../api/resourceLists'
 import { getRolloutStatus, getWorkloadRolloutActivity } from '@skyhook-io/k8s-ui/utils/workload-rollout'
 
@@ -263,12 +264,15 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   const { data: inventory, isError: inventoryFailed, error: inventoryError } = useHelmInventory(namespaces, { poll: true })
   const all = inventory?.releases ?? []
   const observed = inventory?.observed ?? []
-  const storageUnread = inventory?.storageDenied
+  const storageUnread = unexpectedStorageGap(inventory)
+  const onlyProtectedUnread = !!inventory?.storageDenied && !storageUnread
+  // Records went unread for more than Radar protecting its own namespace.
+  const statusNotRead = !!storageUnread || observed.some((r) => !storedInProtectedNamespace(r, inventory))
   const noneFound = !!inventory && all.length === 0 && observed.length === 0
   // Only once every readable object was searched for Helm's labels does "none" mean none here.
   // No namespace's records were read: refused everywhere in scope, or the picked
   // namespaces all named among the refused. A partial gap keeps its names.
-  const unreadEverywhere = !!inventory?.storageReadNowhere || storageUnread?.extent === 'all' || (namespaces.length > 0 && namespaces.every((ns) => storageUnread?.names?.includes(ns)))
+  const unreadEverywhere = !onlyProtectedUnread && (!!inventory?.storageReadNowhere || storageUnread?.extent === 'all' || (namespaces.length > 0 && namespaces.every((ns) => inventory?.storageDenied?.names?.includes(ns))))
   const denied = noneFound && unreadEverywhere && !inventoryFailed && inventory.objectCoverage?.status === 'complete'
   // Still running only while a kind is loading or Radar is connecting; any other gap is a reason to name.
   const gaps = inventory?.objectCoverage?.gaps ?? []
@@ -276,6 +280,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   const searching = gaps.some((gap) => loading(gap.code))
   // Lasting reasons are named even while other kinds still load.
   const searchGaps = [...new Set(gaps.filter((gap) => !loading(gap.code)).map((gap) => gapReasonText(gap.code)))].join('; ')
+  const unfinished = searchGaps ? 'some objects weren’t read' : searching ? 'the label search isn’t finished' : undefined
   // Radar's own Secret collection is off: no one's access is at fault.
   const recordsWhy = inventory?.storageNotCollected ? 'Radar doesn’t collect Secrets here, so Helm’s release records aren’t read' : 'Helm keeps its release records in Secrets, which can’t be read here'
   // Any failed read, including an older Radar's 403, which can't tell the
@@ -287,17 +292,18 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // Zero releases with namespaces unread is a partial answer, not an empty cluster.
   // An empty answer whose refresh failed may no longer be empty.
   if (noneFound && inventoryFailed) return <UncheckedCard failed reason={reason} title="Helm" art="helm" what="Helm releases" onNavigate={onNavigate} />
-  // No records readable anywhere, and the label search incomplete: say both, and why it's incomplete.
-  if (noneFound && unreadEverywhere) {
+  // No records readable anywhere, or none but the protected namespace's left
+  // unread, and the label search incomplete: say both, and why it's incomplete.
+  if (noneFound && (unreadEverywhere || (onlyProtectedUnread && gaps.length > 0))) {
     return (
       <HomeCard title="Helm" art="helm" tone="quiet" status="Couldn't check" partial={searching ? 'the label search isn’t finished' : 'some objects weren’t searched'} onNavigate={onNavigate}>
-        <div className="text-xs text-theme-text-secondary">{recordsWhy}. {searching ? 'Radar is still searching the objects you can read for Helm’s labels' : 'Radar couldn’t search every object you can read for Helm’s labels'}{searching && searchGaps ? `, and couldn’t search some of them (${searchGaps})` : !searching && searchGaps ? ` (${searchGaps})` : ''}, so this isn’t a health verdict.</div>
+        <div className="text-xs text-theme-text-secondary">{onlyProtectedUnread ? '' : `${recordsWhy}. `}{searching ? 'Radar is still searching the objects you can read for Helm’s labels' : 'Radar couldn’t search every object you can read for Helm’s labels'}{searching && searchGaps ? `, and couldn’t search some of them (${searchGaps})` : !searching && searchGaps ? ` (${searchGaps})` : ''}, so this isn’t a health verdict.</div>
       </HomeCard>
     )
   }
   // Some records were read and held none: a partial answer, kept as a card.
   if (noneFound) return storageUnread ? <UncheckedCard keepCard={!denied} title="Helm" art="helm" what="Helm releases" detail={inventory.storageNotCollected ? recordsWhy : gapSetNamespacesText(storageUnread)} onNavigate={onNavigate} /> : null
-  if (all.length === 0) return <ObservedHelmCard releases={observed} onNavigate={onNavigate} />
+  if (all.length === 0) return <ObservedHelmCard releases={observed} partial={inventoryFailed ? { text: 'the release list didn’t refresh', detail: reason } : statusNotRead ? { text: 'release status not read', detail: OBSERVED_DETAIL } : unfinished ? { text: unfinished, detail: searchGaps || undefined } : undefined} onNavigate={onNavigate} />
   const isFailed = (r: { status: string }) => r.status === 'failed'
   // Uninstalling is a release mid-operation too.
   const isPending = (r: { status: string }) => r.status.startsWith('pending') || r.status === 'uninstalling'
@@ -322,24 +328,28 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
       ? "Radar doesn’t collect Helm’s release records here"
       : storageUnread
         ? "some namespaces weren’t read"
-        : all.some((r) => r.statusUnreadCount)
-          ? "some workloads’ live status wasn’t read"
-          : statusUnknown
-            ? `${statusUnknown} ${statusUnknown === 1 ? 'release reports' : 'releases report'} an unknown status`
-            : healthUnknown
-              ? `workload health unknown for ${healthUnknown} ${healthUnknown === 1 ? 'release' : 'releases'}`
-              : undefined
+        : unfinished
+          ? unfinished
+          : statusNotRead
+            ? 'release status not read'
+            : all.some((r) => r.statusUnreadCount)
+              ? "some workloads’ live status wasn’t read"
+              : statusUnknown
+                ? `${statusUnknown} ${statusUnknown === 1 ? 'release reports' : 'releases report'} an unknown status`
+                : healthUnknown
+                  ? `workload health unknown for ${healthUnknown} ${healthUnknown === 1 ? 'release' : 'releases'}`
+                  : undefined
   return (
     <HomeCard
       title="Helm"
       art="helm"
       tone={failed.length ? 'crit' : pending.length || degraded.length || observedBad.length ? 'warn' : 'ok'}
-      status={failed.length ? `${failed.length} failed` : pending.length ? `${pending.length} pending` : degraded.length + observedBad.length ? `${degraded.length + observedBad.length} unhealthy` : notDeployed.length ? `${notDeployed.length} ${[...new Set(notDeployed.map((r) => r.status))].join(', ')}` : `${formatCount(all.length)} ${all.length === 1 ? 'release' : 'releases'}`}
+      status={failed.length ? `${failed.length} failed` : pending.length ? `${pending.length} pending` : degraded.length + observedBad.length ? `${degraded.length + observedBad.length} unhealthy` : notDeployed.length ? `${notDeployed.length} ${[...new Set(notDeployed.map((r) => r.status))].join(', ')}` : `${formatCount(all.length + observed.length)} ${all.length + observed.length === 1 ? 'release' : 'releases'}`}
       // Cached releases whose latest refresh failed can't certify the present.
-      calm={bad === 0 && !inventoryFailed && !storageUnread && observed.length === 0 && notDeployed.length === 0 && statusUnknown === 0 && healthUnknown === 0}
+      calm={bad === 0 && !inventoryFailed && !storageUnread && !unfinished && observed.length === 0 && notDeployed.length === 0 && statusUnknown === 0 && healthUnknown === 0}
       partial={unread}
-      partialDetail={storageUnread ? gapSetNamespacesText(storageUnread) : undefined}
-      calmText="All deployed, and their workloads are healthy."
+      partialDetail={inventoryFailed ? reason : storageUnread ? gapSetNamespacesText(storageUnread) : searchGaps || (!unfinished && statusNotRead ? OBSERVED_DETAIL : undefined)}
+      calmText={onlyProtectedUnread ? 'All releases read from Helm are deployed, and their workloads are healthy.' : 'All deployed, and their workloads are healthy.'}
       onNavigate={onNavigate}
     >
       <FitList
@@ -364,10 +374,12 @@ const observedUnhealthy = (r: ObservedHelmRelease) => r.resourceHealth === 'degr
 const observedTip = (r: ObservedHelmRelease) => `Namespace ${r.namespace} · ${formatCount(r.resourceCount ?? 0)} objects with Helm’s labels · release status not read`
 const observedReason = (r: ObservedHelmRelease) => observedUnhealthy(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : r.chart && r.chart !== r.name ? `${r.chart} ${r.chartVersion ?? ''}`.trim() : (r.chartVersion ?? '')
 
+const OBSERVED_DETAIL = 'Listed from the labels Helm puts on objects. Helm’s own records are Secrets, which weren’t read here, so a failed or pending release isn’t shown as one.'
+
 // Releases found from the labels and annotations Helm puts on objects. Their
 // Helm status (failed, pending) is in Helm's own records, which weren't read,
 // so the card never gives an all-clear; it shows the health of their objects.
-function ObservedHelmCard({ releases, onNavigate }: { releases: ObservedHelmRelease[]; onNavigate: () => void }) {
+function ObservedHelmCard({ releases, partial, onNavigate }: { releases: ObservedHelmRelease[]; partial?: { text: string; detail?: string }; onNavigate: () => void }) {
   const bad = releases.filter(observedUnhealthy)
   const shown = [...releases].sort((a, b) => Number(observedUnhealthy(b)) - Number(observedUnhealthy(a)) || a.name.localeCompare(b.name))
   return (
@@ -376,8 +388,8 @@ function ObservedHelmCard({ releases, onNavigate }: { releases: ObservedHelmRele
       art="helm"
       tone={bad.length ? 'warn' : 'quiet'}
       status={bad.length ? `${bad.length} with unhealthy workloads` : `${formatCount(releases.length)} found from labels`}
-      partial="release status not read"
-      partialDetail="Listed from the labels Helm puts on objects. Helm’s own records are Secrets, which can’t be read here, so a failed or pending release isn’t shown as one."
+      partial={partial?.text}
+      partialDetail={partial?.detail}
       onNavigate={onNavigate}
     >
       <FitList
@@ -1047,7 +1059,8 @@ export function VulnerabilitiesCard({ row }: { row?: AuditCardVulnerabilities })
 }
 
 export function CertificatesCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
-  const c = data.certificateHealth
+  const health = data.certificateHealth
+  const c = health?.onlyProtectedUnread ? { ...health, partial: false, unread: false } : health
   const secretsUnchecked = (data.resourceCounts?.accessUnchecked ?? []).includes('secrets')
   // Unread here means no TLS Secret and no cert-manager Certificate was readable.
   const inLine = useUnreadArea(c?.unread && !secretsUnchecked ? { title: 'Certificates', why: 'TLS Secrets can’t be read here, and Radar found no cert-manager Certificate with an expiry to stand in for them.' } : undefined)

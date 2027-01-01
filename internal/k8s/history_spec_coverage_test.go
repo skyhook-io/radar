@@ -556,6 +556,98 @@ func TestComputeDiff_HPAScalingConfig(t *testing.T) {
 	}
 }
 
+func TestComputeDiff_ServiceTargetPorts(t *testing.T) {
+	old := backendService(intstr.FromInt32(8080), intstr.FromString("dns"))
+	old.Spec.Ports[0].Name, old.Spec.Ports[0].Protocol = "web", corev1.ProtocolTCP
+	old.Spec.Ports[1].Name, old.Spec.Ports[1].Protocol = "lookup", corev1.ProtocolUDP
+	next := old.DeepCopy()
+	next.Spec.Ports[0].TargetPort = intstr.FromString("api")
+	next.Spec.Ports[1].TargetPort = intstr.FromString("resolver")
+	next.Spec.Ports[1].NodePort = 30053
+	next.Spec.Ports[0], next.Spec.Ports[1] = next.Spec.Ports[1], next.Spec.Ports[0]
+
+	diff := ComputeDiff("Service", old, next)
+	ports := findChange(diff, "spec.ports")
+	if ports == nil || fmt.Sprint(ports.OldValue) != "[TCP/80→8080 UDP/81→dns]" || fmt.Sprint(ports.NewValue) != "[UDP/81→resolver TCP/80→api]" {
+		t.Fatalf("port mappings = %+v", diff)
+	}
+	if web := findChange(diff, "spec.ports[web].targetPort"); web == nil || web.OldValue != int64(8080) || web.NewValue != "api" {
+		t.Fatalf("web target = %+v", web)
+	}
+	if lookup := findChange(diff, "spec.ports[lookup].targetPort"); lookup == nil || lookup.OldValue != "dns" || lookup.NewValue != "resolver" {
+		t.Fatalf("lookup target = %+v", lookup)
+	}
+	if findChange(diff, "spec.ports[lookup].nodePort") == nil {
+		t.Fatalf("lost simultaneous nodePort edit: %+v", diff)
+	}
+}
+
+func TestComputeDiff_ServiceDefaultTarget(t *testing.T) {
+	old := backendService(intstr.IntOrString{})
+	next := backendService(intstr.FromString("http"))
+	diff := ComputeDiff("Service", old, next)
+	if port := findChange(diff, "spec.ports[0].targetPort"); port == nil || port.OldValue != nil || port.NewValue != "http" {
+		t.Fatalf("defaulted target must not read as zero: %+v", diff)
+	}
+}
+
+func TestComputeDiff_RenderedServiceTargetPort(t *testing.T) {
+	service := func(version string, target any) *unstructured.Unstructured {
+		port := map[string]any{"port": int64(80)}
+		if target != nil {
+			port["targetPort"] = target
+		}
+		return collisionObject(version, "Service", map[string]any{"spec": map[string]any{"ports": []any{port}}})
+	}
+	base := service("v1", nil)
+	for _, tt := range []struct {
+		from, to         any
+		wantOld, wantNew string
+	}{
+		{nil, "http", "80", "http"},
+		{"http", "api", "http", "api"},
+		{"api", int64(8080), "api", "8080"},
+	} {
+		diff := ComputeDiffFromUnstructured("Service", service("v1", tt.from), service("v1", tt.to))
+		ports := findChange(diff, "spec.ports")
+		if ports == nil || fmt.Sprint(ports.OldValue) != "[TCP/80→"+tt.wantOld+"]" || fmt.Sprint(ports.NewValue) != "[TCP/80→"+tt.wantNew+"]" {
+			t.Errorf("%v to %v: %+v", tt.from, tt.to, diff)
+		}
+		if field := findChange(diff, "spec.ports[0].targetPort"); field == nil || field.OldValue != tt.from || field.NewValue != tt.to {
+			t.Errorf("target declaration %v to %v: %+v", tt.from, tt.to, field)
+		}
+	}
+	for _, zero := range []any{int64(0), float64(0), ""} {
+		unset := service("v1", zero)
+		if diff := ComputeDiffFromUnstructured("Service", base, unset); diff != nil {
+			t.Errorf("omitted to %#v must not report a change: %+v", zero, diff)
+		}
+		for target, want := range map[string]string{"http": "http", "arbitrary text": hiddenSetMarker} {
+			diff := ComputeDiffFromUnstructured("Service", unset, service("v1", target))
+			if field := findChange(diff, "spec.ports[0].targetPort"); field == nil || field.OldValue != nil || field.NewValue != want {
+				t.Errorf("%#v to %q: %+v", zero, target, diff)
+			}
+		}
+	}
+	explicit := ComputeDiffFromUnstructured("Service", base, service("v1", int64(80)))
+	if findChange(explicit, "spec.ports") != nil || findChange(explicit, "spec.ports[0].targetPort") == nil {
+		t.Errorf("setting the default only changes the declaration: %+v", explicit)
+	}
+	invalid := ComputeDiffFromUnstructured("Service", service("v1", "http"), service("v1", "arbitrary text"))
+	if invalid == nil || strings.Contains(fmt.Sprint(invalid), "arbitrary text") {
+		t.Errorf("invalid name: %+v", invalid)
+	}
+	custom := service("serving.knative.dev/v1", "http")
+	updated := service("serving.knative.dev/v1", "api")
+	custom.SetGeneration(1)
+	updated.SetGeneration(2)
+	diff := ComputeDiffFromUnstructured("Service", custom, updated)
+	field := findChange(diff, "spec.ports[0].targetPort")
+	if findChange(diff, "spec.ports") != nil || field == nil || field.OldValue != hiddenValueMarker || field.NewValue != hiddenValueMarker {
+		t.Errorf("custom Service must retain generic hidden-value rules: %+v", diff)
+	}
+}
+
 func TestComputeDiff_ServicePolicyAndBackstop(t *testing.T) {
 	base := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "shop", UID: "svc"},

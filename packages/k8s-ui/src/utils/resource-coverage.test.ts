@@ -112,8 +112,6 @@ describe('empty lists and counts', () => {
  it('names a small excluded namespace set with its kind', () => {
   const coverage: ResourceReadCoverage = { status: 'partial', scope: { type: 'all_namespaces' }, read: { type: 'namespaces', namespaces: { count: 1, names: ['read-a'] } }, gaps: [{ code: 'user_forbidden', namespaces: { count: 1, names: ['read-b'] } }] }
   expect(resourceCoverageNotice(coverage, 'Secrets')).toBe('Partial results. Radar read read-a; your permissions exclude Secrets in read-b.')
-  expect(resourceCoverageNotice({ ...coverage, gaps: [{ ...coverage.gaps[0], code: 'radar_namespace_protected' }] }, 'Secrets'))
-    .toContain('Radar protects its own namespace and hides Secrets in read-b')
   coverage.gaps[0].namespaces = { count: 3, names: ['b', 'c', 'd'] }
   expect(resourceCoverageNotice(coverage, 'Secrets')).toContain('Secrets in b, c, d.')
   coverage.gaps[0].namespaces = { count: 4, names: ['b', 'c', 'd', 'e'] }
@@ -121,6 +119,36 @@ describe('empty lists and counts', () => {
   coverage.gaps[0].namespaces = { count: 2 }
   expect(resourceCoverageNotice(coverage, 'Secrets')).toContain('your permissions exclude some namespaces.')
  })
+
+describe("Secrets in Radar's own namespace", () => {
+  const own = { code: 'radar_namespace_protected', namespaces: { count: 1, names: ['radar'] } }
+  const line = "Secrets in radar aren't listed: Radar protects its own namespace."
+  const coverage: ResourceReadCoverage = { status: 'partial', scope: { type: 'all_namespaces' }, read: { type: 'namespaces', namespaces: { count: 1, names: ['read-a'] } }, gaps: [own] }
+
+  it('are a note and no warning when nothing else is missing', () => {
+    expect(resourceCoverageNotice(coverage, 'Secrets')).toBeUndefined()
+    expect(resourceNarrowedNotice(coverage)).toBe(line)
+    expect(isLowerBound(coverage)).toBe(true)
+  })
+  it('stay a note beside a warning about only the other gap', () => {
+    const mixed = { ...coverage, gaps: [own, { code: 'user_forbidden', namespaces: { count: 1, names: ['team-b'] } }] }
+    expect(resourceCoverageNotice(mixed, 'Secrets')).toBe('Partial results. Radar read read-a; your permissions exclude Secrets in team-b.')
+    expect(resourceNarrowedNotice(mixed)).toBe(line)
+  })
+  it('do not hide that Radar collects Secrets only in some namespaces', () => {
+    const both: ResourceReadCoverage = { ...collected, status: 'partial', gaps: [own] }
+    expect(resourceCoverageNotice(both, 'Secrets')).toBeUndefined()
+    expect(resourceNarrowedNotice(both)).toBe(`This list covers only alpha, beta, gamma and 9 more, where Radar collects Secrets. ${line}`)
+    const limited: ResourceReadCoverage = { ...both, narrowedBy: ['user_access', 'namespace_collection'], scope: { type: 'namespaces', namespaces: { count: 2, names: ['alpha', 'radar'] } }, read: { type: 'namespaces', namespaces: { count: 1, names: ['alpha'] } } }
+    expect(resourceNarrowedNotice(limited)).toBe(`This list covers only alpha, where Radar collects Secrets. ${line}`)
+    const warned = { ...both, gaps: [own, { code: 'radar_forbidden' }] }
+    expect(resourceCoverageNotice(warned, 'Secrets')).toContain('Radar read alpha, beta, gamma and 9 more;')
+    expect(resourceNarrowedNotice(warned)).toBe(line)
+  })
+  it('do not silence a partial answer that gives no gaps', () => {
+    expect(resourceCoverageNotice({ ...coverage, gaps: [] }, 'Secrets')).toContain('Partial results')
+  })
+})
 
 describe('primaryCoverageGapCode', () => {
   it('picks the most actionable gap code using the canonical priority order', () => {

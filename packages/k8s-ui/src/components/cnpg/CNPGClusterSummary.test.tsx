@@ -306,6 +306,39 @@ it('shows restore validation detail on hover when restoredInto renders a RefLink
       vi.advanceTimersByTime(350)
     })
     expect(document.body.textContent).toContain('Restored Cluster created 2026-10-02T00:00:00Z · Proves one past recovery, not that current backups restore.')
+    const sourceCue = [...document.body.querySelectorAll('span[tabindex="0"]')].find((el) => el.textContent?.includes('No validation linked to this source'))
+    expect(sourceCue?.getAttribute('aria-description')).toBe('Restored Cluster created 2026-10-02T00:00:00Z · Proves one past recovery, not that current backups restore.')
+    act(() => root.unmount())
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('preserves malformed restore validation timestamps instead of showing Invalid Date in tooltips', () => {
+  vi.useFakeTimers()
+  try {
+    const r = row({
+      protection: {
+        ...row().protection,
+        restoreValidation: {
+          text: 'Validation recorded',
+          tone: 'neutral',
+          at: 'not-a-timestamp',
+          source: 'Recorded by alice on pg-restore: checked rows',
+          detail: 'Recorded note (not verified by Radar)',
+          restoredInto: { namespace: 'db', name: 'pg-restore' },
+        },
+      },
+    })
+    const root = render(<CNPGClusterBackupFacts row={r} />)
+    const link = [...document.body.querySelectorAll('span')].find((el) => el.textContent === 'Validation recorded')!
+    act(() => {
+      link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      vi.advanceTimersByTime(350)
+    })
+    const tooltip = document.body.querySelector('[role="tooltip"]')?.textContent ?? ''
+    expect(tooltip).toContain('not-a-timestamp · Recorded note (not verified by Radar)')
+    expect(tooltip).not.toContain('Invalid Date')
     act(() => root.unmount())
   } finally {
     vi.useRealTimers()

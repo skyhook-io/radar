@@ -34,7 +34,7 @@ The Helm API and MCP tools know only the controllers on this cluster.
 
 ## Without Access To Secrets
 
-Helm stores each release as a Secret, and Kubernetes has no metadata-only permission, so someone who can't read Secrets can't read Helm's records. The Helm list then shows what it can from objects that carry Helm's metadata, and says so in a callout above the list. It reads no Secret to do this, as the caller or as Radar. A row is a claim made by those objects, not proof of a release: nothing here can confirm that Helm installed it, and anyone who can edit an object can set the same metadata.
+Helm stores each release as a Secret, and Kubernetes has no metadata-only permission, so someone who can't read Secrets can't read Helm's records. The Helm list then shows what it can from objects that carry Helm's metadata, and says so in a callout above the list, unless the only records left unread are in [Radar's own namespace](#radars-own-namespace). It reads no Secret to do this, as the caller or as Radar. A row is a claim made by those objects, not proof of a release: nothing here can confirm that Helm installed it, and anyone who can edit an object can set the same metadata.
 
 Helm stamps what it deploys with the `meta.helm.sh/release-name` and `meta.helm.sh/release-namespace` annotations. Charts conventionally add the `helm.sh/chart` and `app.kubernetes.io/version` labels. Radar groups objects by those two annotations. An object with no annotations isn't counted, even with Helm labels: charts rendered by Argo CD carry the labels with no Helm release behind them. An object with a controller owner isn't counted either, because operators copy their parent's annotations onto what they create.
 
@@ -64,15 +64,21 @@ What this can miss, by design:
 
 Measured in November 2026 on one test cluster against `helm list`, over 20 kinds: 22 of 23 releases found with no false ones, and no wrong chart or version where one was shown.
 
-When the denied namespaces include Radar’s protected installation namespace by name, `storageProtectedNamespace` identifies it. Additional Kubernetes grants cannot make those release records readable in Radar.
+### Radar's own namespace
+
+An in-cluster Radar Cloud agent never reads Secrets for a user, owners included, in the namespace it is installed in. Releases stored there, usually only Radar's own, can therefore only be built from their objects, and one that created no objects isn't listed. Additional Kubernetes grants don't change that; use Helm outside Radar to see their records.
+
+Because this is expected and nobody can act on it, the list shows no callout for it. Each release listed from its objects then carries a **Limited details** mark that gives the reason, and its drawer says the same, also when opened from a shared link. Home's Helm card doesn't count the namespace as unread. When other namespaces are unread too, the callout names only those. When the read of objects had gaps, a shorter callout says a release listed from its objects may be missing or incomplete.
+
+When the denied namespaces include the protected one by name, `storageProtectedNamespace` identifies it. Without that field, unread namespaces are shown as denied.
 
 The list comes from `GET /api/helm/inventory`, which returns `{releases, observed, storageDenied?, storageProtectedNamespace?, storageNotCollected?, storageReadNowhere?, objectCoverage?}`. `releases` are ordinary rows from Helm's storage. `observed` rows exist only for releases whose storage the caller didn't read, so anyone who can read Secrets gets exactly what `GET /api/helm/releases` returns, without any object read. Access is judged per namespace: someone with Secrets in `team-a` and `view` on `team-b` gets full rows for `team-a` and observed rows for `team-b`, and a release in `team-a` that Helm no longer has stays gone even if objects from it remain. `storageDenied` names what wasn't read; `storageReadNowhere` says no namespace's storage was read at all, which a named `storageDenied` can't say on its own for a caller confined to a few namespaces; and `objectCoverage` is what the object read reached, in the [search coverage](mcp.md#search-coverage-and-cel-object-filters) shape. A namespace filter selects by storage namespace for `releases`, as `/api/helm/releases` does, and by release namespace for `observed`, so a Flux release stored elsewhere can answer differently depending on access. On an observed row, an empty `storageNamespace`, `managedByFluxHelmRelease` or `fluxHistory` means Radar got no such evidence, not that there's none.
 
-`GET /api/helm/inventory/{namespace}/{name}` returns one observed release with its resources and Flux history. The namespace is the release's, and a 404 means no object the caller can read counts toward the release, not that the release doesn't exist. A 503 means the read may still settle, so it's safe to retry, and a 409 with `error_code: connection_changed` means Radar's cluster connection changed during the read, so confirm the cluster first. `fluxHistory` is newest first, and its `digest` is Flux's checksum of the stored Helm release. `GET /api/helm/releases/{namespace}/{name}` returns 403 with `error_code: release_read_denied` when the caller's own read of Helm's storage was refused, which is what sends a shared link to the observed drawer. Any other 403, such as Radar's ServiceAccount being refused impersonation, isn't one and shows as an error.
+`GET /api/helm/inventory/{namespace}/{name}` returns one observed release with its resources and Flux history. The namespace is the release's, and a 404 means no object the caller can read counts toward the release, not that the release doesn't exist. A 503 means the read may still settle, so it's safe to retry, and a 409 with `error_code: connection_changed` means Radar's cluster connection changed during the read, so confirm the cluster first. `fluxHistory` is newest first, and its `digest` is Flux's checksum of the stored Helm release. `GET /api/helm/releases/{namespace}/{name}` returns 403 with `error_code: release_read_denied` when the caller's own read of Helm's storage was refused, which is what sends a shared link to the observed drawer. Radar's refusal in [its own namespace](#radars-own-namespace) is a 403 without that code, recognized by its `Blocked in Radar:` text, and does the same. Any other 403, such as Radar's ServiceAccount being refused impersonation, isn't one and shows as an error.
 
 Objects are read through the same walk and per-user gates as search (`internal/search.Scan`): the namespaces the caller can see, exact-kind checks for Roles and RoleBindings, and per-kind checks for cluster-scoped kinds. The namespace picker filters rows by the release's namespace after that read, so a release keeps its cluster-scoped objects and those in other namespaces. Nothing is cached across callers. Without authentication the caller is Radar's own identity, so a default chart install with `rbac.secrets=false` gets this view too, and it shows nothing `/api/resources` doesn't.
 
-Home's Helm card reads the same inventory, once a minute while Home is open, even while the object read is still settling. Where `storageDenied` is set, the card says where Helm's records weren't read, so a partial count doesn't pass for the whole, and shows the observed rows beside the full ones. When nothing was readable and no object carries Helm's labels, Home names Helm in its "Not readable here" line.
+Home's Helm card reads the same inventory, once a minute while Home is open, even while the object read is still settling. Where `storageDenied` names more than [Radar's own namespace](#radars-own-namespace), the card says Helm's records weren't all read, so a partial count doesn't pass for the whole, and shows the observed rows beside the full ones. When nothing was readable and no object carries Helm's labels, Home names Helm in its "Not readable here" line, unless Radar's own namespace is the only one unread.
 
 A Radar too old to serve the inventory doesn't advertise `helmInventory`, so the UI reads `/api/helm/releases` and keeps its "Access Restricted" state.
 
@@ -123,13 +129,41 @@ The issue suggests checking pre-delete hook Jobs and surviving resources with fi
 
 To find them, Radar first lists only the labels of the Helm release Secrets the caller can read. Helm labels each one with the release name, revision and status. Radar then reads in full only the releases whose newest revision is failed or pending, plus any release with the same name in the same read. If any release Secret lacks those labels, Radar reads them all in full, as before. Releases stored with Helm's ConfigMap or SQL drivers are not read for issues. `/api/issues` waits for this read, and the read stops as soon as the caller disconnects.
 
-When Radar skips Helm storage solely because it protects its own namespace, Issues reports `radar_namespace_protected`. Home and Issues show the exclusion without treating it as a failed check. Visits with the same protection scope remain comparable.
+When Radar skips Helm storage because it protects its own namespace, Issues reports `radar_namespace_protected` for that namespace, in an entry of its own when others couldn't be read either. When nothing could be read, the entry gives the other namespaces' reason instead. The Issues page and Home don't mention it, since nobody can act on it; issues opened for one Helm release there do, and so do `/api/issues` and the MCP tools. Home's Certificates card is the same: `certificateHealth.onlyProtectedUnread` on `/api/dashboard` says every Secret was read except those in that namespace, and the card then doesn't say it was partly checked. An older Radar doesn't send it, so Home keeps its earlier warning.
 
 When that read fails, for example because the API server returns an error or Radar's 60-second request limit runs out, `/api/issues` still answers, with `"unchecked_sources": [{"source": "helm", "reason": "read_failed"}]`: failed or stuck Helm releases may be missing from the response. The MCP `issues` tool returns the same field. A caller denied every release Secret it asked about gets no Helm issues and `{"source": "helm", "reason": "caller_access_denied"}`, because the Helm view still lists releases for them and an empty answer would read as those releases being fine. A caller denied only some namespaces keeps the issues from the others, and the entry names the denied ones, `{"source": "helm", "reason": "caller_access_denied", "namespaces": ["team-b"]}`, whether Radar tried them and was refused or left them out up front because the caller can't list Secrets there. When a permission check behind that choice goes unanswered, the namespaces it left out are reported as `read_failed` instead, since they may not be denied.
 
 When the read covers several namespaces and only some fail, the issues from the others are kept, and the entry names the ones that failed: `{"source": "helm", "reason": "read_failed", "namespaces": ["payments"]}`. When Radar's ServiceAccount is not allowed to impersonate the user, every user is refused the same way. That is Radar's own access failing, not the user's permissions, so the entry says `"reason": "collector_access_denied"` instead of the read counting as a denial. When an operator turned off Radar's Secret access (`rbac.secretAccess: none`), Radar doesn't read Helm's release Secrets with its own identities, so background checks (Radar Cloud alerts, automatic Diagnose) report `"reason": "collection_disabled_by_policy"`. A signed-in person's own reads are unaffected. See [Hardening Radar's permissions](security-hardening.md).
 
 The Home Helm card makes the same split: it says access is restricted only when Kubernetes denied the caller's own read. Rejected credentials (401) and a missing `impersonate` permission show as a failed read, with the error.
+
+## When an upgrade can't delete everything
+
+An upgrade, a values change or a rollback deletes the resources that the new
+revision no longer includes. If Kubernetes refuses one of those deletions, Helm
+still records the revision as `deployed`. The operation succeeded, but the
+resource can still be in the cluster and no longer belongs to the release:
+repeating the change or uninstalling doesn't remove it.
+
+Radar shows such resources with the reasons in a notice that stays until it is
+dismissed. Check that each still exists and that nothing needs it, then delete
+it or ask someone who can. Going back to a revision that includes the resource
+makes it part of the release again.
+
+The REST answer stays a success and adds `failedDeletions`, the full list, with
+`kind`, `apiVersion`, `namespace` (empty for a cluster-scoped resource), `name`
+and `error` (why it couldn't be deleted). The field is absent when no deletion
+failed; older Radar versions never send it. Resources kept by
+`helm.sh/resource-policy` or already gone aren't listed; one that couldn't be
+read is, because Helm can't tell whether to keep it. The list isn't added to
+Radar's shared error log.
+
+The `complete` event of the streaming routes carries the field too. So does an
+install over a failed or superseded release, next to the release's own fields
+or, when streamed, next to `release`.
+
+If the operation itself fails, for example in a post-upgrade hook, the answer is
+that failure, without this list.
 
 ## Failed Upgrades And Rollback Inference
 
@@ -252,6 +286,31 @@ MCP can't register sources. An MCP install needs a source already configured for
 Radar (locally, `helm repo add NAME URL`). A version change needs a confirmed
 source on the release; a same-version values change can reuse a complete stored
 chart.
+
+### When an uninstall can't delete everything
+
+Helm asks Kubernetes to delete every resource the chart doesn't tell it to keep,
+and only then checks the results. If one is refused, for example because your
+access doesn't cover its kind, Helm still deletes the others, then stops and
+keeps the release, normally as `uninstalling`, with its history.
+
+Radar's error says how many resources it couldn't delete, or couldn't confirm
+deleted after an error such as a lost connection, and why, for the first ten. To
+finish, fix the cause and uninstall again. Deleting the leftover by hand isn't
+enough when permission is what's missing: Kubernetes checks it even for an object
+that is already gone. Uninstalling again reruns any pre-delete hooks and
+deletes anything recreated under the same names.
+
+If Helm can't find a resource's kind in the cluster, usually because the CRD was
+removed, it stops before it deletes any of the release's resources, though
+pre-delete hooks may already have run.
+
+Both cases carry the code `uninstall_incomplete`: over REST in `error_code`, over
+MCP at the end of the error text. The REST status is 403 when every failure was a
+refusal, by Kubernetes or by Radar's own limits, and a 5xx otherwise. A 403 without
+that code means the uninstall was refused before Helm deleted any of the release's
+resources, or that a later step such as a post-delete hook was refused; the message
+says which.
 
 ## Workload health per release
 

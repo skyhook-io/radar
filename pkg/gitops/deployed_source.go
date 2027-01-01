@@ -142,7 +142,7 @@ func SelectDeployedManager(state string, lead *resourceid.Ref, claims []ManagerC
 				return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerUnreadable}
 			}
 			switch c.Source {
-			case ClaimArgoTrackingID, ClaimFluxHelmRelease, ClaimFluxKustomization:
+			case ClaimArgoTrackingID, ClaimFluxHelmRelease, ClaimFluxKustomization, ClaimFluxResourceSet:
 				switch c.Check {
 				case "unreadable", "unchecked":
 					acceptedClaim = true

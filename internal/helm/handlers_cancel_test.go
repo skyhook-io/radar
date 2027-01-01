@@ -24,7 +24,7 @@ func TestRollbackProgressAfterStreamDisconnect(t *testing.T) {
 		rec := httptest.NewRecorder()
 		resume := make(chan struct{})
 
-		streamRollback(rec, req, rec, func(progress chan<- InstallProgress) error {
+		streamRollback(rec, req, rec, func(progress chan<- InstallProgress) ([]FailedDeletion, error) {
 			cancel()
 			<-resume
 			defer func() {
@@ -33,7 +33,7 @@ func TestRollbackProgressAfterStreamDisconnect(t *testing.T) {
 				}
 			}()
 			progressSender(progress)("complete", "Rollback complete", "")
-			return nil
+			return nil, nil
 		})
 		if ctx.Err() == nil {
 			t.Error("rollback stream returned before disconnect")

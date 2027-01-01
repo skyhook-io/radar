@@ -40,6 +40,10 @@ FLUX_VERSION="${FLUX_VERSION:-v2.4.0}"
 # ArtifactGenerator, and the ExternalArtifact feature gate its consumers need;
 # the artifact-chain fixture applies only then.
 FLUX_SOURCE_WATCHER="${FLUX_SOURCE_WATCHER:-0}"
+# FLUX_OPERATOR=1 also installs Flux Operator, which reconciles ResourceSets;
+# the flux-operator fixture applies only then.
+FLUX_OPERATOR="${FLUX_OPERATOR:-0}"
+FLUX_OPERATOR_VERSION="${FLUX_OPERATOR_VERSION:-v0.64.0}"
 
 # The argo3-health Application sources its manifests from this repository
 # on GitHub. Point it at a branch to test fixture changes before they land.
@@ -87,6 +91,7 @@ cmd_up() {
   install_argocd
   install_flux
   install_source_watcher
+  install_flux_operator
   apply_fixtures
   mint_radar_token
   print_summary
@@ -188,6 +193,15 @@ install_source_watcher() {
   ok "source-watcher healthy"
 }
 
+install_flux_operator() {
+  [ "${FLUX_OPERATOR}" = "1" ] || return 0
+  step "Installing Flux Operator (${FLUX_OPERATOR_VERSION})"
+  kubectl --context "${KUBECTL_CTX}" apply --server-side --force-conflicts \
+    -f "https://github.com/controlplaneio-fluxcd/flux-operator/releases/download/${FLUX_OPERATOR_VERSION}/install.yaml" >/dev/null
+  kubectl --context "${KUBECTL_CTX}" -n flux-system rollout status deployment/flux-operator --timeout=180s >/dev/null
+  ok "Flux Operator healthy"
+}
+
 # --- Demo fixtures ---------------------------------------------------------
 
 apply_fixtures() {
@@ -213,6 +227,10 @@ apply_fixtures() {
       note "skipping $(basename "$f") (source-watcher not set up; set FLUX_SOURCE_WATCHER=1)"
       continue
     fi
+    if [ "$(basename "$f")" = "16-flux-operator.yaml" ] && [ "${FLUX_OPERATOR}" != "1" ]; then
+      note "skipping $(basename "$f") (set FLUX_OPERATOR=1)"
+      continue
+    fi
     note "applying $(basename "$f")"
     if [ "$(basename "$f")" = "12-argo3-health-app.yaml" ] && [ "${ARGO3_FIXTURE_REVISION}" != "main" ]; then
       sed "s|targetRevision: main|targetRevision: ${ARGO3_FIXTURE_REVISION}|" "$f"         | kubectl --context "${KUBECTL_CTX}" apply -f - >/dev/null
@@ -226,6 +244,7 @@ apply_fixtures() {
   setup_rollback_history
   setup_zombie
   setup_stale_source
+  setup_flux_opt_out
 }
 
 # setup_argo_health_customizations merges the demo's Argo health checks
@@ -398,6 +417,24 @@ setup_stale_source() {
     sleep 3
   done
   fail "podinfo-stale didn't report a failed fetch with its previous artifact"
+}
+
+# setup_flux_opt_out marks podinfo-opt-out's Deployment so Flux stops reconciling
+# it. The mark goes on the live object, which is how people use it: Flux skips
+# an object that carries it.
+setup_flux_opt_out() {
+  step "Opting demo-flux-opt-out/podinfo out of Flux"
+  local deadline=$((SECONDS + 180))
+  until kubectl --context "${KUBECTL_CTX}" -n demo-flux-opt-out get deployment podinfo >/dev/null 2>&1; do
+    if [ $SECONDS -ge $deadline ]; then
+      warn "podinfo-opt-out hasn't applied its Deployment yet; re-run 'up' to finish this scenario"
+      return
+    fi
+    sleep 2
+  done
+  kubectl --context "${KUBECTL_CTX}" -n demo-flux-opt-out annotate deployment podinfo \
+    kustomize.toolkit.fluxcd.io/reconcile=disabled --overwrite >/dev/null
+  ok "Flux leaves demo-flux-opt-out/podinfo alone"
 }
 
 # --- Drift inducer ---------------------------------------------------------

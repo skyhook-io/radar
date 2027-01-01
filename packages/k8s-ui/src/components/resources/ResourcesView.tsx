@@ -4,6 +4,7 @@ import { getStrimziConnectorColumnValue, getStrimziClusterColumnValue } from './
 import { getVolumeSnapshotColumnValue, getVolumeSnapshotSortValue } from './resource-utils-volumesnapshot'
 import { getVolumeAttachmentColumnValue, getVolumeAttachmentSearchFields, getVolumeAttachmentSortValue } from './resource-utils-volumeattachment'
 import { getMetalLBColumnValue, getMetalLBSortValue } from './resource-utils-metallb'
+import { getRookColumnValue, getRookSortValue } from './resource-utils-rook'
 import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
 import { K3S_HELM_GROUP, getK3sHelmChartColumnValue } from './resource-utils-k3s'
@@ -90,6 +91,7 @@ import {
   getServiceExternalIP,
   getServiceSelector,
   getServiceEndpointsStatus,
+  type ServicePodCounts,
   getIngressHosts,
   getIngressClass,
   hasIngressTLS,
@@ -270,10 +272,15 @@ import { CalicoInfraCell, CalicoPolicyCell } from './renderers/calico-cells'
 import { isCalicoPolicyResource, isCoreNetworkPolicyKind } from './resource-utils-calico'
 import { getSecretSource, getSecretSourceDisplayText } from './resource-utils-secret-source'
 import { useRegisterShortcut, useRegisterShortcuts, type KeyboardShortcut } from '../../hooks/useKeyboardShortcuts'
+import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
+import { TOAST_BOTTOM_INSET_VAR } from '../ui/Toast'
+import { overlayExitMs, overlayTransitionStyle, TRANSITION_MENU } from '../../utils/animation'
 import { ResourcesSidebar } from './ResourcesSidebar'
 import type { SelectedKindInfo, SidebarCategoryWorkspace, SidebarDisplayState } from './ResourcesSidebar'
 import { CompareTray, togglePick, pickIndex, refToParam, SIDE_TONES, type CompareTrayPick, type NamespacedRef } from '../compare'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
+import { BulkRestartDialog } from './BulkRestartDialog'
+import { planJobRerun, planPodRestart, type BulkRestartPlan } from '../../utils/bulk-restart-plan'
 import { BulkReviewedActionDialog, type BulkReviewedTargetItem } from '../shared/BulkReviewedActionDialog'
 import type { ResourceActionClientAdapter } from '../../types/resource-actions'
 import { deriveResourceActionId, resolveReviewedActionMode } from '../../utils/resource-actions'
@@ -283,6 +290,7 @@ const POD_PROBLEMS = ['Failing', 'Degraded', 'CrashLoopBackOff', 'ImagePullBackO
 const WORKLOAD_PROBLEMS = ['Unavailable', 'Rollout Stuck', 'Rollout In Progress'] as const
 const WORKLOAD_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets'])
 const BULK_RESTART_WORKLOAD_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets', 'rollouts'])
+const EMPTY_RESTART_PLAN: BulkRestartPlan = { eligible: [], skipped: [], fullyRestarted: [], fromCronJob: 0 }
 const BULK_SCALE_WORKLOAD_KINDS = new Set(['deployments', 'statefulsets'])
 
 // Columns to skip for auto-detected filters (high cardinality, text-like, or non-filterable)
@@ -311,15 +319,12 @@ export const SKIP_FILTER_COLUMNS = new Set([
   'containers', 'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'cpuLimits', 'memoryLimits', 'gpu', 'pods',
 ])
 
-// Namespace/node cardinality scales with cluster size, not kind enum size;
-// node keeps a generous cap as a sanity bound, namespace is uncapped.
+// No upper bound: a filter that disappears as the list grows is missing when it
+// is needed most. The menu searches every value and draws a page of them.
 export function isColumnFilterableByDistinctCount(colKey: string, distinctCount: number): boolean {
-  if (SKIP_FILTER_COLUMNS.has(colKey)) return false
-  const maxDistinct = colKey === 'namespace'
-    ? Number.POSITIVE_INFINITY
-    : colKey === 'node' ? 200 : 30
-  return distinctCount >= 2 && distinctCount <= maxDistinct
+  return !SKIP_FILTER_COLUMNS.has(colKey) && distinctCount >= 2
 }
+const COLUMN_FILTER_MENU_LIMIT = 100
 
 // Column definitions per resource kind
 export interface Column {
@@ -348,7 +353,8 @@ export interface Column {
   sortable?: boolean
 }
 
-type BulkResourceItem = { kind: string; group?: string; namespace: string; name: string }
+// uid is set only for a restart of Pods or Jobs, which acts on the exact object chosen.
+type BulkResourceItem = { kind: string; group?: string; namespace: string; name: string; uid?: string }
 
 /**
  * Extra column injected by the parent — for example, a leading "Cluster"
@@ -424,6 +430,13 @@ const COMPARE_COLUMN_STYLE: React.CSSProperties = {
 // The offset rides a CSS variable that only the phone classes read, so the
 // desktop header (position: relative) never moves.
 const CHECKBOX_COLUMN_WIDTH = 40
+// While checkboxes show on hover, their column stays as a narrow gutter so
+// pointing at a row never moves the table.
+const HOVER_CHECKBOX_COLUMN_WIDTH = 28
+// The floating selection bar's height plus its gap from the bottom edge.
+const BULK_BAR_CLEARANCE = 88
+const BULK_BAR_BUTTON = 'flex items-center gap-1.5 h-8 px-3.5 text-[13px] font-medium rounded-full border border-theme-text-primary/20 text-theme-text-primary hover:bg-theme-text-primary/10 disabled:opacity-50 disabled:cursor-not-allowed transition-colors'
+const HOVER_CHECKBOX_CLASS = 'opacity-0 focus-visible:opacity-100 any-pointer-coarse:opacity-100'
 const PHONE_PINNED_CELL = 'phone:sticky phone:left-[var(--pin-left)] phone:z-[1] phone:bg-theme-surface'
 const PHONE_PINNED_HEAD = 'phone:sticky phone:left-[var(--pin-left)] phone:z-[3]'
 const PHONE_NAME_MAX_VW = 45
@@ -454,6 +467,8 @@ const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
   'snapshotSource', 'restoreSize', 'snapshotClass', 'snapshotContent', 'snapshotTaken', 'snapshotRef', 'snapshotDriver', 'deletionPolicy', 'defaultClass',
   'poolAddresses', 'poolAssigned', 'poolAutoAssign', 'poolAvoidBuggyIPs', 'advertisedPools', 'advertisedNodes', 'l2Interfaces', 'bgpPeers', 'bgpCommunities',
   'peerAddress', 'peerASN', 'myASN', 'bfdProfile', 'ebgpMultiHop', 'configComponent', 'configErrors',
+  'cephPhase', 'cephMessage', 'cephHealthChecks', 'cephCapacity', 'cephVersion', 'cephMons', 'cephExternal', 'cephLastChecked',
+  'cephPoolProtection', 'cephFailureDomain', 'cephDeviceClass', 'cephMirroring',
   'name', 'namespace', 'age', 'status', 'ready', 'restarts', 'type', 'version',
   'desired', 'available', 'upToDate', 'lastSeen', 'lastSync', 'count', 'reason', 'object',
   'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'cpuLimits', 'memoryLimits', 'containers',
@@ -748,6 +763,30 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'configErrors', label: 'Errors', width: 'min-w-48' },
     { key: 'age', label: 'Age', width: 'w-24 shrink-0' },
   ],
+  cephclusters: [
+    { key: 'name', label: 'Name', width: 'min-w-40' },
+    { key: 'namespace', label: 'Namespace', width: 'w-40 shrink-0' },
+    { key: 'status', label: 'Status', width: 'w-40 shrink-0', tooltip: 'Ceph health Rook last read from ceph status, or a failed reconcile. A report Rook stopped refreshing reads as stale, never as healthy.' },
+    { key: 'cephHealthChecks', label: 'Health Checks', width: 'min-w-48', tooltip: 'Ceph health check codes in the current report.' },
+    { key: 'cephCapacity', label: 'Raw Used', width: 'w-44 shrink-0', tooltip: 'Raw capacity used / total in the current report, counting every replica.' },
+    { key: 'cephPhase', label: 'Phase', width: 'w-28 shrink-0', tooltip: 'Rook reconcile phase.' },
+    { key: 'cephMessage', label: 'Message', width: 'min-w-48' },
+    { key: 'cephVersion', label: 'Ceph Version', width: 'w-32 shrink-0' },
+    { key: 'cephMons', label: 'Mons', width: 'w-20 shrink-0', tooltip: 'Configured monitor count, not how many are in quorum.' },
+    { key: 'cephExternal', label: 'External', width: 'w-24 shrink-0', defaultVisible: false },
+    { key: 'cephLastChecked', label: 'Last Checked', width: 'w-28 shrink-0', defaultVisible: false, tooltip: 'When Rook last read the Ceph health.' },
+    { key: 'age', label: 'Age', width: 'w-24 shrink-0' },
+  ],
+  cephblockpools: [
+    { key: 'name', label: 'Name', width: 'min-w-40' },
+    { key: 'namespace', label: 'Namespace', width: 'w-40 shrink-0' },
+    { key: 'status', label: 'Status', width: 'w-36 shrink-0', tooltip: 'Whether Rook configured the pool. Placement-group health is in the CephCluster\'s Ceph health.' },
+    { key: 'cephPoolProtection', label: 'Data Protection', width: 'w-44 shrink-0', tooltip: 'Configured replication or erasure coding, not proof of current redundancy.' },
+    { key: 'cephFailureDomain', label: 'Failure Domain', width: 'w-32 shrink-0' },
+    { key: 'cephDeviceClass', label: 'Device Class', width: 'w-28 shrink-0' },
+    { key: 'cephMirroring', label: 'Mirroring', width: 'w-28 shrink-0' },
+    { key: 'age', label: 'Age', width: 'w-24 shrink-0' },
+  ],
   opentelemetrycollectors: [
     { key: 'name', label: 'Name', width: 'min-w-40' },
     { key: 'namespace', label: 'Namespace', width: 'w-40 shrink-0' },
@@ -859,7 +898,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
     { key: 'type', label: 'Type', width: 'w-32', sizing: 'fit' },
     { key: 'selector', label: 'Selector', width: 'w-40', sizing: 'grow', growWeight: 2 },
-    { key: 'endpoints', label: 'Endpoints', width: 'w-32', sizing: 'fit' },
+    { key: 'endpoints', label: 'Endpoints', width: 'w-32', sizing: 'fit', tooltip: "Ready pods out of the pods this Service selects. Finished and terminating pods aren't counted." },
     { key: 'ports', label: 'Ports', width: 'w-40', sizing: 'fit' },
     { key: 'externalIP', label: 'External', width: 'w-40', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -3383,6 +3422,8 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   bgpadvertisements: ['metallb.io'],
   bgppeers: ['metallb.io'],
   configurationstates: ['metallb.io'],
+  cephclusters: ['ceph.rook.io'],
+  cephblockpools: ['ceph.rook.io'],
   opentelemetrycollectors: ['opentelemetry.io'],
   instrumentations: ['opentelemetry.io'],
   canaries: ['flagger.app'],
@@ -3962,6 +4003,9 @@ interface ResourcesViewData {
   /** Cluster Audit findings keyed by "namespace/name". Raw compatibility
    *  counts render danger as High and warning as Medium. */
   auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[] }>
+  /** Pods behind each Service; omitted until loaded, or when this Radar can't count them (servicePodCountsError says why). */
+  servicePodCounts?: ServicePodCounts
+  servicePodCountsError?: string
   onOpenLogs?: (params: { namespace: string; podName: string; containers: string[]; containerName?: string; initContainers?: string[] }) => void
   onOpenWorkloadLogs?: (params: { namespace: string; workloadKind: string; workloadName: string }) => void
 }
@@ -4038,6 +4082,9 @@ interface ResourcesViewProps {
   /** Cluster Audit findings keyed by "namespace/name". Raw compatibility
    *  counts render danger as High and warning as Medium. */
   auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[] }>
+  /** Pods behind each Service; omitted until loaded, or when this Radar can't count them (servicePodCountsError says why). */
+  servicePodCounts?: ServicePodCounts
+  servicePodCountsError?: string
   // Pinned kinds
   pinned?: Array<{ name: string; kind: string; group: string }>
   togglePin?: (kind: { name: string; kind: string; group: string }) => void
@@ -4162,7 +4209,8 @@ interface ResourcesViewProps {
   // Bulk operations
   onBulkDelete?: (items: BulkResourceItem[], options?: { force?: boolean; onSuccess?: () => void }) => void
   isBulkDeleting?: boolean
-  onBulkRestart?: (items: BulkResourceItem[], options?: { onSuccess?: () => void }) => void
+  /** onSuccess gets the items the cluster refused, so they can stay selected. */
+  onBulkRestart?: (items: BulkResourceItem[], options?: { onSuccess?: (refused?: Array<Pick<BulkResourceItem, 'namespace' | 'name' | 'uid'>>) => void }) => void
   isBulkRestarting?: boolean
   onBulkScale?: (items: BulkResourceItem[], replicas: number, options?: { onSuccess?: () => void }) => void
   isBulkScaling?: boolean
@@ -4366,6 +4414,8 @@ export function ResourcesView({
   certExpiryError,
   storeProviders,
   auditBadges,
+  servicePodCounts,
+  servicePodCountsError,
   operationalIssues,
   operationalIssuesIncomplete,
   pinned = [],
@@ -4525,6 +4575,8 @@ export function ResourcesView({
   const [checkedResources, setCheckedResources] = useState<Set<string>>(new Set())
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false)
   const [showBulkRestartConfirm, setShowBulkRestartConfirm] = useState(false)
+  // Fixed when the dialog opens, so a Job that finishes meanwhile never joins what was reviewed.
+  const [bulkRestartPlan, setBulkRestartPlan] = useState(EMPTY_RESTART_PLAN)
   const [showBulkScaleDialog, setShowBulkScaleDialog] = useState(false)
   const [bulkReviewedDraft, setBulkReviewedDraft] = useState<{
     mode: 'restart' | 'scale'
@@ -4537,6 +4589,8 @@ export function ResourcesView({
   } | null>(null)
   const [bulkForceDelete, setBulkForceDelete] = useState(false)
   const [bulkScaleReplicas, setBulkScaleReplicas] = useState(0)
+  // The confirmations act on the live selection, so no table key may change it behind them.
+  const bulkDialogOpen = showBulkDeleteConfirm || showBulkRestartConfirm || showBulkScaleDialog || bulkReviewedDraft != null
 
   const clearBulkSelection = useCallback(() => {
     setCheckedResources(new Set())
@@ -5106,7 +5160,7 @@ export function ResourcesView({
     category: 'Search',
     scope: 'resources',
     handler: () => searchInputRef.current?.focus(),
-    enabled: tableActive && !kindsDrawerOpen,
+    enabled: tableActive && !kindsDrawerOpen && !bulkDialogOpen,
   })
 
   // Keyboard navigation: highlighted row state
@@ -5119,6 +5173,14 @@ export function ResourcesView({
   // Radar Hub's `/fleet/compare` with cluster IDs).
   const compareEnabled = !!onNavigate || !!onCompareSubmit
   const [compareMode, setCompareMode] = useState(false)
+  const selectedKindName = selectedKind.name.toLowerCase()
+  const plannedRestartKind = isCorePods(selectedKind) ? 'pods' : selectedKindName === 'jobs' && selectedKind.group === 'batch' ? 'jobs' : null
+  const canBulkRestartSelectedKind = onBulkRestart != null && (plannedRestartKind != null || BULK_RESTART_WORKLOAD_KINDS.has(selectedKindName))
+  const canBulkScaleSelectedKind = onBulkScale != null && BULK_SCALE_WORKLOAD_KINDS.has(selectedKindName)
+  // Phones skip bulk selection and create (see the toolbar): phone triage
+  // is one resource at a time.
+  const canBulkSelect = !isPhone && (onBulkDelete != null || canBulkRestartSelectedKind || canBulkScaleSelectedKind)
+  const isCheckboxMode = canBulkSelect && !compareMode
   const [comparePicks, setComparePicks] = useState<CompareTrayPick[]>([])
 
   // Kind change invalidates picks AND mode — leaving the tray on with empty
@@ -5371,12 +5433,23 @@ export function ResourcesView({
     {
       id: 'resources-bulk-select',
       keys: 'b',
-      description: 'Show or hide selection checkboxes',
+      description: 'Always show selection checkboxes, or only on hover',
+      category: 'Table',
+      scope: 'resources',
+      handler: () => toggleCheckboxVisibility(),
+      enabled: canBulkSelect,
+    },
+    {
+      id: 'resources-select-row',
+      keys: 'x',
+      description: 'Select or deselect the highlighted row',
       category: 'Table',
       scope: 'resources',
       handler: () => {
-        if (canBulkSelect) toggleCheckboxVisibility()
+        const res = getHighlightedResource()
+        if (res) toggleChecked(res)
       },
+      enabled: highlightedIndex >= 0 && isCheckboxMode,
     },
     {
       id: 'resources-clear-highlight',
@@ -5395,7 +5468,7 @@ export function ResourcesView({
         else searchInputRef.current?.blur()
       },
     },
-  ] as KeyboardShortcut[]).map((sc) => ({ ...sc, enabled: tableActive && !kindsDrawerOpen && (sc.enabled ?? true) })))
+  ] as KeyboardShortcut[]).map((sc) => ({ ...sc, enabled: tableActive && !kindsDrawerOpen && !bulkDialogOpen && (sc.enabled ?? true) })))
 
   // Refs for accessing filteredResources inside shortcuts (computed later in component)
   const filteredResourceCountRef = useRef(0)
@@ -5438,7 +5511,7 @@ export function ResourcesView({
         onKindChange?.()
       },
     },
-  ] as KeyboardShortcut[]).map((sc) => ({ ...sc, enabled: !kindsDrawerOpen && (sc.enabled ?? true) })))
+  ] as KeyboardShortcut[]).map((sc) => ({ ...sc, enabled: !kindsDrawerOpen && !bulkDialogOpen && (sc.enabled ?? true) })))
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -6207,6 +6280,8 @@ export function ResourcesView({
     if (volumeAttachmentValue !== undefined) return volumeAttachmentValue
     const metalLBValue = getMetalLBSortValue(resource, column)
     if (metalLBValue !== undefined) return metalLBValue
+    const rookValue = getRookSortValue(resource, column)
+    if (rookValue !== undefined) return rookValue
     const otelValue = getOpenTelemetryColumnValue(resource, column)
     if (otelValue !== undefined) return otelValue
     const flaggerValue = getFlaggerColumnValue(resource, column)
@@ -6657,6 +6732,12 @@ export function ResourcesView({
     return filteredResources.filter(r => checkedResources.has(getResourceKey(r)))
   }, [filteredResources, checkedResources, getResourceKey])
 
+  // A confirmation covers only what it lists: checked rows a filter hides are
+  // dropped as it opens, so a live update can't bring one back into it.
+  const dropHiddenSelection = useCallback(() => {
+    setCheckedResources(new Set(checkedItems.map(getResourceKey)))
+  }, [checkedItems, getResourceKey])
+
   const checkedBulkItems = useMemo<BulkResourceItem[]>(() => {
     return checkedItems.map(r => ({
       kind: selectedKind.name,
@@ -6670,12 +6751,6 @@ export function ResourcesView({
     return checkedItems.map(r => `${r.metadata?.namespace ? r.metadata.namespace + '/' : ''}${r.metadata?.name}`).join('\n')
   }, [checkedItems])
 
-  const selectedKindName = selectedKind.name.toLowerCase()
-  const canBulkRestartSelectedKind = onBulkRestart != null && BULK_RESTART_WORKLOAD_KINDS.has(selectedKindName)
-  const canBulkScaleSelectedKind = onBulkScale != null && BULK_SCALE_WORKLOAD_KINDS.has(selectedKindName)
-  // Phones skip bulk selection and create (see the toolbar): phone triage
-  // is one resource at a time.
-  const canBulkSelect = !isPhone && (onBulkDelete != null || canBulkRestartSelectedKind || canBulkScaleSelectedKind)
   const isBulkMutating = isBulkDeleting || isBulkRestarting || isBulkScaling
 
   const commonBulkScaleReplicas = useMemo(() => {
@@ -6723,8 +6798,12 @@ export function ResourcesView({
       })
       return
     }
+    if (plannedRestartKind) {
+      setBulkRestartPlan(plannedRestartKind === 'jobs' ? planJobRerun(checkedItems) : planPodRestart(checkedItems, resources ?? []))
+    }
+    dropHiddenSelection()
     setShowBulkRestartConfirm(true)
-  }, [bulkRestartUnknown, useReviewedBulkRestart, bulkRestartActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems])
+  }, [bulkRestartUnknown, useReviewedBulkRestart, bulkRestartActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems, plannedRestartKind, checkedItems, resources, dropHiddenSelection])
 
   const openBulkScaleDialog = useCallback(() => {
     if (bulkScaleUnknown) return
@@ -6743,8 +6822,9 @@ export function ResourcesView({
       return
     }
     setBulkScaleReplicas(initialReplicas)
+    dropHiddenSelection()
     setShowBulkScaleDialog(true)
-  }, [bulkScaleUnknown, checkedItems, useReviewedBulkScale, bulkScaleActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems, commonBulkScaleReplicas])
+  }, [bulkScaleUnknown, checkedItems, useReviewedBulkScale, bulkScaleActionId, resourceActionAdapter, selectedKind.kind, snapshotBulkReviewedItems, commonBulkScaleReplicas, dropHiddenSelection])
 
   const allVisibleChecked = filteredResources.length > 0 && checkedItems.length === filteredResources.length
 
@@ -6755,14 +6835,27 @@ export function ResourcesView({
   const toggleCheckboxVisibility = useCallback(() => {
     const next = compareMode || !showCheckboxes
     exitCompareMode()
-    clearBulkSelection()
     setShowCheckboxes(next)
     try { localStorage.setItem(CHECKBOX_VISIBILITY_KEY, String(next)) }
     catch { /* Keep the choice for this session when storage is unavailable. */ }
-  }, [compareMode, showCheckboxes, exitCompareMode, clearBulkSelection])
+  }, [compareMode, showCheckboxes, exitCompareMode])
 
-  const isCheckboxMode = canBulkSelect && !compareMode && showCheckboxes
+  const checkboxColumnWidth = !isCheckboxMode ? 0 : showCheckboxes ? CHECKBOX_COLUMN_WIDTH : HOVER_CHECKBOX_COLUMN_WIDTH
+  // Once a row is selected, every box shows so the next one is easy to find.
+  const checkboxesOnHover = !showCheckboxes && checkedItems.length === 0
+  const checkboxesPinned = isCheckboxMode && showCheckboxes
   const showBulkBar = isCheckboxMode && checkedItems.length > 0
+  const bulkBar = useAnimatedUnmount(showBulkBar, overlayExitMs('menu'))
+  // Keeps the last count on screen while the bar fades out.
+  const bulkBarCountRef = useRef(0)
+  if (showBulkBar) bulkBarCountRef.current = checkedItems.length
+  // Toasts share the bottom edge, so they rise above the bar while it shows.
+  useEffect(() => {
+    if (!showBulkBar) return
+    const { style } = document.documentElement
+    style.setProperty(TOAST_BOTTOM_INSET_VAR, `${BULK_BAR_CLEARANCE}px`)
+    return () => { style.removeProperty(TOAST_BOTTOM_INSET_VAR) }
+  }, [showBulkBar])
 
   // Stable row handlers so the memoized ResourceRowCells skips re-rendering
   // rows whose data didn't change on a refetch (React Query's structural
@@ -6851,8 +6944,8 @@ export function ResourcesView({
   // metrics or the audit badges changed. Only a pass over the rows on screen is
   // remembered (see contentWidths), so a stale one never sticks.
   const measureInputs = useMemo(() => ({
-    tableActive, resources, columns, extraColumnsByKey, sizingKind, auditBadges, metricsLookup, kindName: selectedKind.name, headerFontEpoch,
-  }), [tableActive, resources, columns, extraColumnsByKey, sizingKind, auditBadges, metricsLookup, selectedKind.name, headerFontEpoch])
+    tableActive, resources, columns, extraColumnsByKey, sizingKind, auditBadges, servicePodCounts, metricsLookup, kindName: selectedKind.name, headerFontEpoch,
+  }), [tableActive, resources, columns, extraColumnsByKey, sizingKind, auditBadges, servicePodCounts, metricsLookup, selectedKind.name, headerFontEpoch])
   const measuring = useDeferredValue(measureInputs)
   const measuredContent = useMemo(() => {
     const { resources: rows, columns: cols, extraColumnsByKey: extras, metricsLookup: metrics } = measuring
@@ -6881,7 +6974,7 @@ export function ResourcesView({
         ? { cpu: usage('cpu'), memory: usage('memory'), cpuRequested: requested('cpu'), memoryRequested: requested('memory'), cpuLimits: limits('cpu'), memoryLimits: limits('memory') }
         : undefined
     const sized = cols.map(col => ({ key: col.key, sizing: col.sizing, growWeight: col.growWeight, getFilterValue: extras.get(col.key)?.getFilterValue }))
-    const measured = measureColumnContent(rows, sized, { ...measuring.sizingKind, auditBadges: measuring.auditBadges, hostCellWidths })
+    const measured = measureColumnContent(rows, sized, { ...measuring.sizingKind, auditBadges: measuring.auditBadges, servicePodCounts: measuring.servicePodCounts, hostCellWidths })
     const flat: Record<string, number> = {}
     for (const [key, m] of Object.entries(measured)) {
       flat[key] = m.content
@@ -6933,7 +7026,7 @@ export function ResourcesView({
     return () => window.removeEventListener('resize', onResize)
   }, [])
   const phoneNameCap = isPhone && columns[0]?.key === 'name' ? Math.round(phoneViewportWidth * PHONE_NAME_MAX_VW / 100) : Infinity
-  const leadingPinWidth = (compareMode ? COMPARE_COLUMN_WIDTH : 0) + (isCheckboxMode ? CHECKBOX_COLUMN_WIDTH : 0)
+  const leadingPinWidth = (compareMode ? COMPARE_COLUMN_WIDTH : 0) + checkboxColumnWidth
 
   // The width each visible column renders at. One vector feeds the <colgroup>,
   // the pin offsets and budget, and the table's minimum width, so they agree.
@@ -7113,10 +7206,10 @@ export function ResourcesView({
       widths,
       keys: shownColumns.map(col => col.key),
       compareMode: !!compareMode,
-      checkbox: isCheckboxMode,
+      checkboxWidth: checkboxColumnWidth,
       minWidth: leadingPinWidth + widths.reduce((total, w) => total + w, 0),
     }
-  }, [shownColumns, columnLayoutWidths, compareMode, isCheckboxMode, leadingPinWidth])
+  }, [shownColumns, columnLayoutWidths, compareMode, checkboxColumnWidth, leadingPinWidth])
 
   // Calculate filter options with counts based on current resources (before filtering)
   const filterOptions = useMemo(() => {
@@ -7163,7 +7256,7 @@ export function ResourcesView({
           label: col.label,
           values: Object.entries(valueCounts)
             .map(([value, count]) => ({ value, count }))
-            .sort((a, b) => b.count - a.count),
+            .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value)),
         })
       }
     }
@@ -7309,11 +7402,13 @@ export function ResourcesView({
     certExpiry,
     certExpiryError,
     auditBadges,
+    servicePodCounts,
+    servicePodCountsError,
     operationalIssues,
     operationalIssuesIncomplete,
     onOpenLogs,
     onOpenWorkloadLogs,
-  }), [onNavigate, compareMode, resolveRowCluster, onResourceClick, certExpiry, certExpiryError, auditBadges, operationalIssues, operationalIssuesIncomplete, onOpenLogs, onOpenWorkloadLogs])
+  }), [onNavigate, compareMode, resolveRowCluster, onResourceClick, certExpiry, certExpiryError, auditBadges, servicePodCounts, servicePodCountsError, operationalIssues, operationalIssuesIncomplete, onOpenLogs, onOpenWorkloadLogs])
 
   const renderSidebar = (className?: string, inDrawer = false) => (
     <ResourcesSidebar
@@ -7796,14 +7891,14 @@ export function ResourcesView({
             </Tooltip>
           )}
           {canBulkSelect && (
-            <Tooltip content={isCheckboxMode ? 'Hide selection checkboxes' : 'Show selection checkboxes'}>
+            <Tooltip content={checkboxesPinned ? 'Show selection checkboxes only on hover' : 'Always show selection checkboxes'}>
               <button
                 onClick={toggleCheckboxVisibility}
-                aria-label={isCheckboxMode ? 'Hide selection checkboxes' : 'Show selection checkboxes'}
-                aria-pressed={isCheckboxMode}
+                aria-label="Always show selection checkboxes"
+                aria-pressed={checkboxesPinned}
                 className={clsx(
                   'p-2 rounded-lg transition-colors',
-                  isCheckboxMode
+                  checkboxesPinned
                     ? 'bg-skyhook-500/15 text-skyhook-300 border border-skyhook-400/50'
                     : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated',
                 )}
@@ -7826,56 +7921,80 @@ export function ResourcesView({
             : <FreshnessControl mode="auto" connectionState={connectionState} />}
         </div>
 
-        {/* Bulk actions bar */}
-        {showBulkBar && (
-          <div className="flex items-center gap-3 px-4 py-2 bg-skyhook-500/10 border-b border-skyhook-400/20 shrink-0 phone:flex-wrap phone:gap-2 phone:px-3">
-            <span className="text-sm font-medium text-theme-text-primary">
-              {checkedItems.length} selected
-            </span>
-            {canBulkRestartSelectedKind && (
-              <Tooltip content={bulkSupportUnknownReason} disabled={!bulkRestartUnknown} delay={150}>
-                <button
-                  type="button"
-                  onClick={openBulkRestartDialog}
-                  disabled={checkedItems.length === 0 || isBulkMutating || bulkRestartUnknown}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors"
-                >
-                  <RefreshCw className={clsx('w-3.5 h-3.5', isBulkRestarting && 'animate-spin')} />
-                  {isBulkRestarting ? 'Restarting...' : 'Restart'}
-                </button>
-              </Tooltip>
-            )}
-            {canBulkScaleSelectedKind && (
-              <Tooltip content={bulkSupportUnknownReason} disabled={!bulkScaleUnknown} delay={150}>
-                <button
-                  type="button"
-                  onClick={openBulkScaleDialog}
-                  disabled={checkedItems.length === 0 || isBulkMutating || bulkScaleUnknown}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-theme-elevated hover:bg-theme-hover disabled:opacity-50 disabled:cursor-not-allowed text-theme-text-primary border border-theme-border rounded-lg transition-colors"
-                >
-                  <Scale className="w-3.5 h-3.5" />
-                  {isBulkScaling ? 'Scaling...' : 'Scale'}
-                </button>
-              </Tooltip>
-            )}
-            {onBulkDelete && (
-              <button
-                type="button"
-                onClick={() => setShowBulkDeleteConfirm(true)}
-                disabled={checkedItems.length === 0 || isBulkMutating}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:pointer-events-none text-white rounded-lg transition-colors"
+        {/* Floats over the end of the table, so selecting a row never moves the
+            rows under the pointer. An open detail drawer can leave no room beside
+            it, so the bar moves left and layers above the drawer. `order-last`
+            keeps it ahead of the rows in tab order. */}
+        {bulkBar.shouldRender && (
+          <div className="order-last relative h-0 shrink-0 z-[39]">
+            <div className={clsx('absolute bottom-6 inset-x-4 flex pointer-events-none', selectedResource ? 'justify-start pl-6' : 'justify-center')}>
+              <div
+                role="region"
+                aria-label="Selected rows"
+                inert={!bulkBar.isOpen}
+                // Enter presses the focused button, not the table's "open highlighted row".
+                onKeyDown={e => { if (e.key === 'Enter') e.stopPropagation() }}
+                style={overlayTransitionStyle(bulkBar.isOpen, 'menu')}
+                className={clsx(
+                  'flex items-center gap-2 pl-5 pr-2 py-2 rounded-full whitespace-nowrap bg-theme-floating shadow-floating origin-bottom',
+                  TRANSITION_MENU,
+                  bulkBar.isOpen ? 'pointer-events-auto opacity-100 translate-y-0' : 'opacity-0 translate-y-2',
+                )}
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                Delete
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={clearBulkSelection}
-              className="px-3 py-1.5 text-xs text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded-lg transition-colors"
-            >
-              Clear selection
-            </button>
+                <span className="mr-2 text-sm font-medium text-theme-text-primary tabular-nums">
+                  {bulkBarCountRef.current} selected
+                </span>
+                {canBulkRestartSelectedKind && (
+                  <Tooltip content={bulkSupportUnknownReason} disabled={!bulkRestartUnknown} delay={150}>
+                    <button
+                      type="button"
+                      onClick={openBulkRestartDialog}
+                      disabled={checkedItems.length === 0 || isBulkMutating || bulkRestartUnknown}
+                      className={BULK_BAR_BUTTON}
+                    >
+                      <RefreshCw className={clsx('w-3.5 h-3.5', isBulkRestarting && 'animate-spin')} />
+                      {plannedRestartKind === 'jobs'
+                        ? isBulkRestarting ? 'Re-running...' : 'Re-run'
+                        : isBulkRestarting ? 'Restarting...' : 'Restart'}
+                    </button>
+                  </Tooltip>
+                )}
+                {canBulkScaleSelectedKind && (
+                  <Tooltip content={bulkSupportUnknownReason} disabled={!bulkScaleUnknown} delay={150}>
+                    <button
+                      type="button"
+                      onClick={openBulkScaleDialog}
+                      disabled={checkedItems.length === 0 || isBulkMutating || bulkScaleUnknown}
+                      className={BULK_BAR_BUTTON}
+                    >
+                      <Scale className="w-3.5 h-3.5" />
+                      {isBulkScaling ? 'Scaling...' : 'Scale'}
+                    </button>
+                  </Tooltip>
+                )}
+                {onBulkDelete && (
+                  <button
+                    type="button"
+                    onClick={() => { dropHiddenSelection(); setShowBulkDeleteConfirm(true) }}
+                    disabled={checkedItems.length === 0 || isBulkMutating}
+                    className={BULK_BAR_BUTTON}
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                    Delete
+                  </button>
+                )}
+                <Tooltip content="Clear selection (Esc)" delay={150}>
+                  <button
+                    type="button"
+                    onClick={clearBulkSelection}
+                    aria-label="Clear selection"
+                    className="flex items-center justify-center w-8 h-8 rounded-full text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-text-primary/10 transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
           </div>
         )}
 
@@ -8061,7 +8180,7 @@ export function ResourcesView({
               computeItemKey={(index, resource) => resource.metadata?.uid || `${resource.metadata?.namespace}-${resource.metadata?.name}-${index}`}
               components={VIRTUOSO_TABLE_COMPONENTS}
               fixedHeaderContent={() => (
-                <tr>
+                <tr className="group/head">
                   {compareMode && (
                     <th
                       // Inline px width — under `table-layout:fixed`,
@@ -8077,14 +8196,15 @@ export function ResourcesView({
                   {isCheckboxMode && (
                     <th
                       style={{ ...phonePinnedLeft(compareMode, isCheckboxMode, 'checkbox'), ...(pinStyles.size ? { position: 'sticky', left: compareMode ? COMPARE_COLUMN_WIDTH : 0, zIndex: 6 } : {}) }}
-                      className={clsx('bg-theme-surface border-b border-theme-border w-10 text-center px-0', TABLE_DENSITY.cellYClass, PHONE_PINNED_HEAD)}>
+                      className={clsx('bg-theme-base border-b border-theme-border text-center px-0', TABLE_DENSITY.cellYClass, PHONE_PINNED_HEAD)}>
                       <input
                         type="checkbox"
                         checked={allVisibleChecked}
                         ref={(el) => { if (el) el.indeterminate = checkedItems.length > 0 && checkedItems.length < filteredResources.length }}
                         onChange={toggleCheckAll}
-                        className="w-3.5 h-3.5 rounded border-theme-border accent-skyhook-500 cursor-pointer"
-                        title={checkedItems.length > 0 ? 'Deselect all' : 'Select all'}
+                        aria-label={allVisibleChecked ? 'Deselect all' : 'Select all'}
+                        className={clsx('block mx-auto w-3.5 h-3.5 rounded border-theme-border accent-skyhook-500 cursor-pointer transition-opacity', checkboxesOnHover && HOVER_CHECKBOX_CLASS, checkboxesOnHover && 'group-hover/head:opacity-100')}
+                        title={allVisibleChecked ? 'Deselect all' : 'Select all'}
                       />
                     </th>
                   )}
@@ -8152,13 +8272,16 @@ export function ResourcesView({
                                     setColumnFilterSearch('')
                                   }
                                 }}
+                                aria-label={`Filter by ${col.label}`}
+                                aria-expanded={isFilterOpen}
+                                title={`Filter by ${col.label}`}
                                 className={clsx(
                                   'rounded-l transition-colors flex items-center gap-0.5',
                                   hasActiveFilter
                                     ? 'px-1.5 py-0.5 -my-0.5 selection-strong selection-text hover:bg-skyhook-500/30'
                                     : isFilterOpen
                                       ? 'p-0.5 text-theme-text-primary'
-                                      : 'p-0.5 text-theme-text-disabled opacity-40 group-hover/th:opacity-100 hover:text-theme-text-primary'
+                                      : 'p-0.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
                                 )}
                               >
                                 <ListFilter className="w-3 h-3" />
@@ -8191,9 +8314,14 @@ export function ResourcesView({
                         {/* Column filter dropdown */}
                         {filterCol && isFilterOpen && (() => {
                           const values = filterCol.values
-                          const filtered = columnFilterSearch
-                            ? values.filter(v => v.value.toLowerCase().includes(columnFilterSearch.toLowerCase()))
+                          const query = columnFilterSearch.toLowerCase()
+                          const isExact = (v: { value: string }) => Number(v.value.toLowerCase() === query)
+                          // An exact match leads, or many longer values that contain it could push it past the page.
+                          const filtered = query
+                            ? values.filter(v => v.value.toLowerCase().includes(query)).sort((a, b) => isExact(b) - isExact(a))
                             : values
+                          // A picked value past the page stays listed, so it can be unpicked here.
+                          const listed = filtered.filter(({ value }, i) => i < COLUMN_FILTER_MENU_LIMIT || activeFilterValues.includes(value))
                           return (
                             <div
                               ref={columnFilterDropdownRef}
@@ -8236,7 +8364,7 @@ export function ResourcesView({
                                   <div className="relative flex-1">
                                     <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-theme-text-tertiary" />
                                     <Input
-                                      placeholder="Search..."
+                                      placeholder={`Search ${values.length} values`}
                                       value={columnFilterSearch}
                                       onChange={(e) => setColumnFilterSearch(e.target.value)}
                                       autoFocus
@@ -8254,7 +8382,7 @@ export function ResourcesView({
                                 </div>
                               ) : null}
                               <div className="py-1 max-h-64 overflow-y-auto">
-                                {filtered.map(({ value, count }) => {
+                                {listed.map(({ value, count }) => {
                                   const isSelected = activeFilterValues.includes(value)
                                   return (
                                     <button
@@ -8277,6 +8405,9 @@ export function ResourcesView({
                                 })}
                                 {filtered.length === 0 && (
                                   <div className="px-3 py-2 text-xs text-theme-text-disabled">No matches</div>
+                                )}
+                                {listed.length < filtered.length && (
+                                  <div className="px-3 py-2 text-xs text-theme-text-tertiary">{filtered.length - listed.length} more. Search to narrow the list.</div>
                                 )}
                               </div>
                               {col.key === 'namespace' && onApplyNamespacesToAllSections && activeFilterValues.length > 0 && !columnFilterExcludes[col.key] && (
@@ -8341,6 +8472,7 @@ export function ResourcesView({
                     isHighlighted={isHighlighted}
                     isChecked={checkedResources.has(resourceKey)}
                     showCheckbox={isCheckboxMode}
+                    checkboxOnHover={checkboxesOnHover}
                     majorityNodeMinorVersion={majorityNodeMinorVersion}
                     storeProviders={storeProviders}
                     onRowClick={handleRowClick}
@@ -8387,7 +8519,8 @@ export function ResourcesView({
         const submittedKeys = new Set(checkedItems.map(getResourceKey))
         setShowBulkDeleteConfirm(false)
         setBulkForceDelete(false)
-        onBulkDelete?.(checkedBulkItems, {
+        // The uids keep it to the objects listed here, not a same-named replacement.
+        onBulkDelete?.(snapshotBulkReviewedItems(), {
           force: bulkForceDelete,
           onSuccess: () => setCheckedResources(current => new Set([...current].filter(key => !submittedKeys.has(key)))),
         })
@@ -8400,6 +8533,8 @@ export function ResourcesView({
       isLoading={isBulkDeleting}
       isClosable
     >
+      {selectedKind.name.toLowerCase() === 'namespaces' && <p className="mb-3 text-sm text-warning-text">Everything in {checkedItems.length === 1 ? 'this namespace' : 'these namespaces'} is deleted too.</p>}
+      {selectedKind.name.toLowerCase() === 'customresourcedefinitions' && <p className="mb-3 text-sm text-warning-text">Every resource of {checkedItems.length === 1 ? 'this kind' : 'these kinds'} is deleted too, across the cluster.</p>}
       <CrossplaneDeleteNotice resources={checkedItems} force={bulkForceDelete} />
       <VolumeAttachmentDeleteNotice resources={checkedItems} force={bulkForceDelete} />
       <label className="flex items-center gap-2 text-sm text-theme-text-secondary">
@@ -8413,7 +8548,7 @@ export function ResourcesView({
       </label>
     </ConfirmDialog>
     <ConfirmDialog
-      open={tableActive && showBulkRestartConfirm}
+      open={tableActive && showBulkRestartConfirm && plannedRestartKind == null}
       onClose={() => setShowBulkRestartConfirm(false)}
       onConfirm={() => {
         onBulkRestart?.(checkedBulkItems, {
@@ -8431,6 +8566,31 @@ export function ResourcesView({
       isLoading={isBulkRestarting}
       isClosable
     />
+    {plannedRestartKind && (
+      <BulkRestartDialog
+        open={tableActive && showBulkRestartConfirm}
+        kind={plannedRestartKind}
+        plan={bulkRestartPlan}
+        onClose={() => setShowBulkRestartConfirm(false)}
+        onConfirm={() => {
+          setShowBulkRestartConfirm(false)
+          onBulkRestart?.(bulkRestartPlan.eligible.map(r => ({
+            kind: selectedKind.name,
+            group: selectedKind.group,
+            namespace: r.metadata?.namespace || '',
+            name: r.metadata?.name || '',
+            uid: r.metadata?.uid,
+          })), {
+            // An unconfirmed one may have run, so it is not left one click from running twice.
+            onSuccess: refused => {
+              const answered = new Set([...bulkRestartPlan.eligible, ...bulkRestartPlan.skipped.map(({ resource }) => resource)].map(getResourceKey))
+              for (const { uid, namespace, name } of refused ?? []) answered.delete(uid || `${namespace}/${name}`)
+              setCheckedResources(current => new Set([...current].filter(key => !answered.has(key))))
+            },
+          })
+        }}
+      />
+    )}
     <ConfirmDialog
       open={tableActive && showBulkScaleDialog}
       onClose={() => setShowBulkScaleDialog(false)}
@@ -8522,6 +8682,7 @@ interface ResourceRowCellsProps {
   isHighlighted?: boolean
   isChecked?: boolean
   showCheckbox?: boolean
+  checkboxOnHover?: boolean
   majorityNodeMinorVersion?: string
   storeProviders?: Record<string, string>
   // Row callbacks receive the resource so the parent can pass referentially
@@ -8556,12 +8717,12 @@ function rowHighlightClass(
     return 'group-hover/row:bg-theme-surface/50'
   }
   if (isSelected) return 'selection-strong group-hover/row:bg-skyhook-500/30'
-  if (isChecked) return 'selection group-hover/row:bg-skyhook-500/20'
   if (isHighlighted) return 'selection selection-ring'
+  if (isChecked) return 'selection group-hover/row:bg-skyhook-500/20'
   return 'group-hover/row:bg-theme-surface/50'
 }
 
-const ResourceRowCells = React.memo(function ResourceRowCells({ resource, kind, group, columns, extraColumnsByKey, pinStyles, isSelected, isHighlighted, isChecked, showCheckbox, majorityNodeMinorVersion, storeProviders, onRowClick, onRowMouseEnter, compareMode, comparePickIndex = -1, rowHref, onRowCheckToggle, findingMatch }: ResourceRowCellsProps) {
+const ResourceRowCells = React.memo(function ResourceRowCells({ resource, kind, group, columns, extraColumnsByKey, pinStyles, isSelected, isHighlighted, isChecked, showCheckbox, checkboxOnHover, majorityNodeMinorVersion, storeProviders, onRowClick, onRowMouseEnter, compareMode, comparePickIndex = -1, rowHref, onRowCheckToggle, findingMatch }: ResourceRowCellsProps) {
   const rowHighlight = rowHighlightClass(compareMode, comparePickIndex, isSelected, isHighlighted, isChecked)
   const pickedSide = comparePickIndex === 0 ? 'a' : comparePickIndex === 1 ? 'b' : null
   const onClick = onRowClick ? () => onRowClick(resource, !!isSelected) : undefined
@@ -8611,14 +8772,15 @@ const ResourceRowCells = React.memo(function ResourceRowCells({ resource, kind, 
       {showCheckbox && (
         <td
           style={{ ...phonePinnedLeft(compareMode, showCheckbox, 'checkbox'), ...fixedLeading(compareMode ? COMPARE_COLUMN_WIDTH : 0) }}
-          className={clsx('border-b-subtle text-center px-0 w-10 cursor-pointer transition-colors', TABLE_DENSITY.cellYClass, rowHighlight, PHONE_PINNED_CELL, pinnedHover)}
+          className={clsx('border-b-subtle text-center px-0 cursor-pointer transition-colors', TABLE_DENSITY.cellYClass, rowHighlight, PHONE_PINNED_CELL, pinnedHover)}
           onClick={(e) => { e.stopPropagation(); onRowCheckToggle?.(resource) }}
         >
           <input
             type="checkbox"
             checked={!!isChecked}
             onChange={() => {}}
-            className="w-3.5 h-3.5 rounded border-theme-border accent-skyhook-500 cursor-pointer"
+            aria-label={`Select ${resource.metadata?.namespace ? `${resource.metadata.namespace}/` : ''}${resource.metadata?.name ?? 'row'}`}
+            className={clsx('block mx-auto w-3.5 h-3.5 rounded border-theme-border accent-skyhook-500 cursor-pointer transition-opacity', checkboxOnHover && !isHighlighted && HOVER_CHECKBOX_CLASS, checkboxOnHover && 'group-hover/row:opacity-100')}
           />
         </td>
       )}
@@ -8669,14 +8831,14 @@ interface TableColumnLayout {
   widths: number[]
   keys: string[]
   compareMode: boolean
-  checkbox: boolean
+  checkboxWidth: number
   minWidth: number
 }
 
 // The widths reach the table through context so the Table component keeps one
 // identity: a new component type on each width change would remount the whole
 // table body, losing focus and hover state on every resize or data update.
-const TableColumnLayoutContext = React.createContext<TableColumnLayout>({ widths: [], keys: [], compareMode: false, checkbox: false, minWidth: 0 })
+const TableColumnLayoutContext = React.createContext<TableColumnLayout>({ widths: [], keys: [], compareMode: false, checkboxWidth: 0, minWidth: 0 })
 
 const VirtuosoTable = React.forwardRef<HTMLTableElement, React.TableHTMLAttributes<HTMLTableElement>>(function VirtuosoTable(props, ref) {
   const layout = useContext(TableColumnLayoutContext)
@@ -8698,10 +8860,17 @@ const VirtuosoTable = React.forwardRef<HTMLTableElement, React.TableHTMLAttribut
           — typically blowing this narrow column out to ~200px.
         */}
         {layout.compareMode && <col style={{ width: COMPARE_COLUMN_WIDTH }} />}
-        {layout.checkbox && <col style={{ width: CHECKBOX_COLUMN_WIDTH }} />}
+        {layout.checkboxWidth > 0 && <col style={{ width: layout.checkboxWidth }} />}
         {layout.keys.map((key, i) => <col key={key} style={{ width: `${layout.widths[i]}px` }} />)}
       </colgroup>
       {props.children}
+      {/* Room to scroll the last rows clear of the floating selection bar. It is
+          there before anything is selected, so clearing never moves the rows. */}
+      {layout.checkboxWidth > 0 && (
+        <tfoot aria-hidden="true">
+          <tr><td className="p-0" style={{ height: BULK_BAR_CLEARANCE }} /></tr>
+        </tfoot>
+      )}
     </table>
   )
 })
@@ -8882,6 +9051,11 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
   if (metalLBValue !== undefined) {
     if (column === 'status') return <GenericCell resource={resource} column={column} />
     return <span className="text-sm text-theme-text-secondary break-words">{metalLBValue || '-'}</span>
+  }
+  const rookValue = getRookColumnValue(resource, column)
+  if (rookValue !== undefined) {
+    if (column === 'status') return <GenericCell resource={resource} column={column} />
+    return <span className="text-sm text-theme-text-secondary break-words">{rookValue || '-'}</span>
   }
   if (isApiGroup(resource.apiVersion, 'opentelemetry.io') && ['opentelemetrycollectors', 'instrumentations'].includes(kindLower)) {
     if (column === 'status') return <GenericCell resource={resource} column={column} />
@@ -9999,7 +10173,7 @@ function ReplicaSetCell({ resource, column }: { resource: any; column: string })
 }
 
 function ServiceCell({ resource, column }: { resource: any; column: string }) {
-  const { auditBadges } = useContext(ResourcesViewDataContext)
+  const endpointsContext = useContext(ResourcesViewDataContext)
   switch (column) {
     case 'type': {
       const status = getServiceStatus(resource)
@@ -10013,26 +10187,11 @@ function ServiceCell({ resource, column }: { resource: any; column: string }) {
       return <TruncatedText text={getServiceSelector(resource)} className="text-sm text-theme-text-secondary" />
     }
     case 'endpoints': {
-      // getServiceEndpointsStatus can't see live pods, so it optimistically
-      // reports "Active" for any service with a selector. The audit's
-      // serviceNoMatchingPods check DOES resolve the selector against live pods —
-      // the only badge-worthy finding a Service can carry — so when it fired,
-      // trust it over the guess instead of showing a false-green "Active".
-      const meta = resource.metadata || {}
-      const flagged = auditBadges?.[`${meta.namespace || ''}/${meta.name}`]
-      if (flagged && flagged.danger + flagged.warning > 0) {
-        return (
-          <span className={clsx('badge', flagged.danger > 0 ? 'status-alert' : 'status-degraded')}>
-            No endpoints
-          </span>
-        )
-      }
-      const { status, color } = getServiceEndpointsStatus(resource)
-      return (
-        <span className={clsx('badge', color)}>
-          {status}
-        </span>
-      )
+      const { status, color, hint } = getServiceEndpointsStatus(resource, endpointsContext)
+      const value = status === '-'
+        ? <span className="text-sm text-theme-text-tertiary">-</span>
+        : <span className={clsx('badge', color)}>{status}</span>
+      return hint ? <Tooltip content={hint}>{value}</Tooltip> : value
     }
     case 'clusterIP':
       return <span className="text-sm text-theme-text-secondary font-mono">{resource.spec?.clusterIP || '-'}</span>

@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/packages"
@@ -42,15 +43,14 @@ func toPackagesOverlay(ao *subject.AppOverlay) *packages.Overlay {
 // own identity, mirroring the key format pkg/subject.ResolveOverlay produces
 // for the workloads the controller stamps — so a Helm-labeled workload and its
 // managing declaration collapse to one app. Argo App → tier 3; Flux HelmRelease
-// (has a chart) → tier 1; Flux Kustomization (no chart) → tier 2.
-func declarationOverlay(d packages.Declaration) *packages.Overlay {
-	switch strings.ToLower(d.Source) {
-	case "argocd", "argo-cd", "argo":
+// → tier 1; Flux Kustomization → tier 2.
+func declarationOverlay(kind string, d packages.Declaration) *packages.Overlay {
+	switch kind {
+	case "Application":
 		return &packages.Overlay{Key: d.Namespace + "/Application/" + d.Name, Tier: int(subject.TierArgoTrackingID), Confidence: string(subject.ConfidenceHigh)}
-	case "flux", "fluxcd":
-		if d.Chart != "" {
-			return &packages.Overlay{Key: d.Namespace + "/HelmRelease/" + d.Name, Tier: int(subject.TierFluxHelmRelease), Confidence: string(subject.ConfidenceHigh)}
-		}
+	case "HelmRelease":
+		return &packages.Overlay{Key: d.Namespace + "/HelmRelease/" + d.Name, Tier: int(subject.TierFluxHelmRelease), Confidence: string(subject.ConfidenceHigh)}
+	case "Kustomization":
 		return &packages.Overlay{Key: d.Namespace + "/Kustomization/" + d.Name, Tier: int(subject.TierFluxKustomize), Confidence: string(subject.ConfidenceHigh)}
 	}
 	return nil
@@ -747,7 +747,7 @@ func collectGitOpsDeclarations(ctx context.Context, cache *k8s.ResourceCache, er
 	if items, err := cache.ListDynamicWithGroup(ctx, "Application", "", "argoproj.io"); err == nil {
 		for _, item := range items {
 			if d, ok := packages.ParseArgoApplication(item.Object); ok {
-				d.Overlay = declarationOverlay(d)
+				d.Overlay = declarationOverlay("Application", d)
 				out = append(out, d)
 			} else {
 				log.Printf("[packages] failed to parse Argo Application %s/%s — skipping", item.GetNamespace(), item.GetName())
@@ -759,8 +759,12 @@ func collectGitOpsDeclarations(ctx context.Context, cache *k8s.ResourceCache, er
 
 	if items, err := cache.ListDynamicWithGroup(ctx, "HelmRelease", "", "helm.toolkit.fluxcd.io"); err == nil {
 		for _, item := range items {
+			// Its release is installed in another cluster.
+			if !gitops.FluxTargetsLocalCluster(item) {
+				continue
+			}
 			if d, ok := packages.ParseFluxHelmRelease(item.Object); ok {
-				d.Overlay = declarationOverlay(d)
+				d.Overlay = declarationOverlay("HelmRelease", d)
 				out = append(out, d)
 			} else {
 				log.Printf("[packages] failed to parse Flux HelmRelease %s/%s — skipping", item.GetNamespace(), item.GetName())
@@ -773,7 +777,7 @@ func collectGitOpsDeclarations(ctx context.Context, cache *k8s.ResourceCache, er
 	if items, err := cache.ListDynamicWithGroup(ctx, "Kustomization", "", "kustomize.toolkit.fluxcd.io"); err == nil {
 		for _, item := range items {
 			if d, ok := packages.ParseFluxKustomization(item.Object); ok {
-				d.Overlay = declarationOverlay(d)
+				d.Overlay = declarationOverlay("Kustomization", d)
 				out = append(out, d)
 			} else {
 				log.Printf("[packages] failed to parse Flux Kustomization %s/%s — skipping", item.GetNamespace(), item.GetName())

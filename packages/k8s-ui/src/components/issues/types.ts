@@ -158,6 +158,7 @@ export interface IssueWithheld {
 export interface IssueRunningPreviousValue {
   /** Owners the caller may read, capped at 5. */
   workloads: string[] | null;
+  workloads_truncated?: boolean;
   /** Owners left out because the caller may not read them. */
   withheld?: IssueWithheld;
   pods: number;
@@ -185,6 +186,7 @@ export interface IssueRecentChange {
   /** Workloads or Pods this ConfigMap or Secret is referenced by ("Deployment/flagd"), capped at 5.
    *  Direct spec references only; references do not establish runtime use. */
   consumed_by?: string[];
+  consumed_by_truncated?: boolean;
   /** Referencing workloads or Pods left out of consumed_by because the caller may not read them. */
   consumed_by_withheld?: IssueWithheld;
   running_previous_value?: IssueRunningPreviousValue;

@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
@@ -493,5 +494,36 @@ func TestHandedOffSecretScanMatchesNamespaceScope(t *testing.T) {
 	}
 	if got := takeManualSecretScan(&Connection{contextName: "prod", scopeOverride: "team-a"}); got == nil || !slices.Equal(got.granted, []string{"team-a"}) {
 		t.Fatalf("rebuild for team-a got %+v, want the scan handed off for it", got)
+	}
+}
+
+func TestManualSecretReloadReadsTheServerVersionAgain(t *testing.T) {
+	ResetTestState()
+	t.Cleanup(ResetTestState)
+	previousInCluster := ForceInCluster
+	ForceInCluster = true
+	t.Cleanup(func() { ForceInCluster = previousInCluster })
+
+	srv := httptest.NewServer(&loadRecorder{version: version.Info{GitVersion: "v1.36.1"}, loads: make(chan string, 1)})
+	t.Cleanup(srv.Close)
+	clients, err := newSharedKubernetesClients(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients.keepCheckedVersion(&version.Info{GitVersion: "v1.35.1"})
+	install := func() {
+		clientMu.Lock()
+		installedConn.Store(installedConnectionLocked(nil, clients))
+		clientMu.Unlock()
+	}
+	install()
+
+	setRuntimeAuthReconnect(func(string, uint64) error { install(); return nil })
+	t.Cleanup(func() { setRuntimeAuthReconnect(nil) })
+	if err := reloadAfterSecretAccessChange("in-cluster", currentOperationGen()); err != nil {
+		t.Fatal(err)
+	}
+	if got := Current().serverVersion(); got != "v1.36.1" {
+		t.Errorf("server version after the reload = %q, want the upgraded server's v1.36.1", got)
 	}
 }

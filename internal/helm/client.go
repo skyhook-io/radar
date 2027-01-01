@@ -465,7 +465,11 @@ func (m *UninstallMemo) listReleaseRows(ctx context.Context, namespaces []string
 			}
 		}
 		if denied(err) {
-			lastForbidden = err
+			// When nothing was read, a denial someone can act on speaks for the
+			// whole over Radar's refusal in its own namespace, which is expected.
+			if lastForbidden == nil || !k8s.IsBlockedRefusal(err.Error()) {
+				lastForbidden = err
+			}
 			deniedScopes = append(deniedScopes, ns)
 			denials = append(denials, err)
 			continue
@@ -2826,6 +2830,7 @@ func (c *Client) rollbackWith(actionConfig *action.Configuration, name string, r
 		return err
 	}
 
+	recordFailedDeletions(actionConfig)
 	rollbackAction := action.NewRollback(actionConfig)
 	rollbackAction.Version = revision
 	rollbackAction.Timeout = 120 * time.Second
@@ -2851,11 +2856,7 @@ func (c *Client) uninstallWith(actionConfig *action.Configuration, name string) 
 		return err
 	}
 
-	uninstallAction := action.NewUninstall(actionConfig)
-	uninstallAction.Timeout = 120 * time.Second
-
-	_, err := uninstallAction.Run(name)
-	if err != nil {
+	if err := runUninstall(actionConfig, name); err != nil {
 		return fmt.Errorf("uninstall failed: %w", err)
 	}
 
@@ -2964,6 +2965,7 @@ func (c *Client) upgradeWith(actionConfig *action.Configuration, name, targetVer
 		return err
 	}
 
+	recordFailedDeletions(actionConfig)
 	upgradeAction := action.NewUpgrade(actionConfig)
 	upgradeAction.Namespace = rel.Namespace
 	upgradeAction.Timeout = 120 * time.Second
@@ -3061,6 +3063,7 @@ func (c *Client) runValuesUpgrade(actionConfig *action.Configuration, name, targ
 		return nil, nil, err
 	}
 
+	recordFailedDeletions(actionConfig)
 	upgradeAction := action.NewUpgrade(actionConfig)
 	upgradeAction.Namespace = rel.Namespace
 	upgradeAction.Timeout = 120 * time.Second
@@ -3485,7 +3488,7 @@ func (c *Client) BatchCheckUpgradesAcrossNamespaces(ctx context.Context, namespa
 	for _, ns := range namespaces {
 		info, err := c.BatchCheckUpgradesAsUser(ctx, ns, user)
 		if err != nil {
-			if IsForbiddenError(err) {
+			if ReleaseReadDeniedForCaller(err) {
 				continue
 			}
 			return nil, err
@@ -3650,6 +3653,7 @@ func (c *Client) applyValuesWith(actionConfig *action.Configuration, name string
 		return err
 	}
 
+	recordFailedDeletions(actionConfig)
 	upgradeAction := action.NewUpgrade(actionConfig)
 	upgradeAction.Namespace = rel.Namespace
 	upgradeAction.Timeout = 120 * time.Second

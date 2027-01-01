@@ -822,20 +822,19 @@ func indexSuffixLength(jobSpec map[string]any) int {
 	return len(strconv.FormatInt(completions-1, 10)) + 1
 }
 
-// manualJobGenerateName keeps "-manual-" whole within the 58 characters the
+// jobGenerateName keeps suffix whole within the 58 characters the
 // API server keeps of a generateName before appending its 5 random ones, less
 // the room an Indexed Job's Pod hostnames need. Those hostnames are DNS
 // labels, so an Indexed Job's name has no dots.
-func manualJobGenerateName(cronJobName string, indexRoom int) string {
-	const suffix = "-manual-"
+func jobGenerateName(base, suffix string, indexRoom int) string {
 	maxBase := validation.LabelValueMaxLength - 5 - indexRoom
 	if indexRoom > 0 {
-		cronJobName = strings.ReplaceAll(cronJobName, ".", "-")
+		base = strings.ReplaceAll(base, ".", "-")
 	}
-	if len(cronJobName)+len(suffix) > maxBase {
-		cronJobName = strings.TrimRight(cronJobName[:maxBase-len(suffix)], "-.")
+	if len(base)+len(suffix) > maxBase {
+		base = strings.TrimRight(base[:maxBase-len(suffix)], "-.")
 	}
-	return cronJobName + suffix
+	return base + suffix
 }
 
 // TriggerCronJobNamed creates a Job from a CronJob. An empty jobName lets the

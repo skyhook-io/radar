@@ -41,7 +41,7 @@ and that nobody changed it.
   repository above is unsigned.
 - A valid signature proves who published the chart and that it is unchanged. It
   does not mean the chart is safe to run.
-- You need Helm 3.8 or later and
+- You need Helm 3.10 or later and
   [Cosign 3.1.4 or later](https://docs.sigstore.dev/cosign/system_config/installation/).
   There is no key to download: GitHub issues the signing certificate during the
   release, and Cosign checks it against the identity in the command.
@@ -714,7 +714,7 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `usageReporting.enabled` | Send anonymous daily usage stats ([what is sent](usage-stats.md)). Radar never asks in a cluster. Ignored when connected to Radar Cloud | unset (off) |
 | `hideCloudHints` | Hide Radar Cloud tips in the UI. The Radar Cloud button stays | `false` |
 | `debug.image` | Image for ephemeral debug containers and node debug pods. In built-in restricted PodSecurity namespaces, pod debug containers may retry as the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. | `""` (busybox:latest) |
-| `listPageSize` | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) on very large clusters that fail to sync; `0` = off, try `2000`. Only used when the apiserver lacks WatchList streaming. | `0` |
+| `listPageSize` | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) on very large clusters; `0` = off, except when `remoteCluster` reads a Kubernetes 1.34 to 1.36 cluster, which uses pages of `2000`. Try `2000` if a large cluster fails to sync. No effect where the first load is streamed. | `0` |
 | `timeline.storage` | Event storage (memory/sqlite/postgres) | `memory` |
 | `timeline.dbPath` | SQLite database path | `/data/timeline.db` |
 | `timeline.historyLimit` | Max events to retain (memory only) | `10000` |
