@@ -100,6 +100,13 @@ describe('GitOpsOutsideChangesView', () => {
     expect(html).toContain('Deployment prod/worker and 2 more')
   })
 
+  it('says what it could not check', () => {
+    const html = render({ coverage: { listed: 1, hiddenMembers: true, outsidePin: ['elsewhere'], denied: [{ resource: 'clusterroles', namespace: '', by: 'radar' }] } })
+    expect(html).toContain('Access rules hide some of the objects')
+    expect(html).toContain('pinned to another namespace with --namespace-scope: elsewhere.')
+    expect(html).toContain('identity can&#x27;t list clusterroles.')
+  })
+
   it('says when the root applies elsewhere or records no inventory', () => {
     expect(render({ coverage: { listed: 0, remote: true } })).toContain('applies to another cluster')
     expect(render({ coverage: { listed: 0, noInventory: true } })).toContain('Radar can&#x27;t read an inventory in this Kustomization&#x27;s status')
@@ -124,7 +131,7 @@ describe('outsideChangesCounts', () => {
   })
 
   it('reads a partial scan as a lower bound', () => {
-    for (const coverage of [{ truncated: true }, { denied: [{ resource: 'services', namespace: 'prod' }] }, { failed: [{ resource: 'services', namespace: 'prod' }] }, { unlisted: [base.root] }]) {
+    for (const coverage of [{ truncated: true }, { denied: [{ resource: 'services', namespace: 'prod' }] }, { failed: [{ resource: 'services', namespace: 'prod' }] }, { unlisted: [base.root] }, { notChecked: ['Widget'] }, { hiddenMembers: true }, { outsidePin: ['elsewhere'] }]) {
       expect(outsideChangesCounts({ ...base, count: 4, objects, coverage: { listed: 4, ...coverage } }).lowerBound).toBe(true)
     }
   })

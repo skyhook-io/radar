@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	gitopstree "github.com/skyhook-io/radar/pkg/gitops/tree"
 	"github.com/skyhook-io/radar/pkg/topology"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -182,7 +183,7 @@ func TestOutsideListGroupsFromTree(t *testing.T) {
 		treeNode("", "Secret", "team", "creds"), treeNode("", "Service", "team", "svc"), treeNode("unknown.io", "Widget", "team", "w"),
 		source,
 	}}
-	groups, cov := outsideListGroups(tree, kustomizationRoot(), fakeResolve)
+	groups, cov := outsideListGroups(nil, tree, kustomizationRoot(), fakeResolve)
 	var got []string
 	for _, g := range groups {
 		got = append(got, g.GVR.Resource+"/"+g.Namespace)
@@ -198,7 +199,7 @@ func TestOutsideListGroupsFromTree(t *testing.T) {
 func TestOutsideListGroupsScansHelmReleaseWithoutInventory(t *testing.T) {
 	root := fluxHelmOwner(nil)
 	root.Object["spec"].(map[string]any)["targetNamespace"] = "apps"
-	groups, cov := outsideListGroups(&gitopstree.ResourceTree{}, root, fakeResolve)
+	groups, cov := outsideListGroups(nil, &gitopstree.ResourceTree{}, root, fakeResolve)
 	if !cov.LabelScan || len(groups) != 12 {
 		t.Fatalf("groups = %d, coverage = %+v", len(groups), cov)
 	}
@@ -209,12 +210,34 @@ func TestOutsideListGroupsScansHelmReleaseWithoutInventory(t *testing.T) {
 	}
 }
 
+func TestOutsideListGroupsStayInsideTheNamespacePin(t *testing.T) {
+	k8s.ForceNamespaceScope = true
+	k8s.SetFallbackNamespace("team")
+	t.Cleanup(func() {
+		k8s.ForceNamespaceScope = false
+		k8s.SetFallbackNamespace("")
+	})
+	tree := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{
+		treeNode("apps", "Deployment", "team", "a"), treeNode("apps", "Deployment", "elsewhere", "b"), treeNode("", "Service", "elsewhere", "b"),
+	}}
+	groups, cov := outsideListGroups(nil, tree, kustomizationRoot(), fakeResolve)
+	if len(groups) != 1 || groups[0].Namespace != "team" || !reflect.DeepEqual(cov.OutsidePin, []string{"elsewhere"}) {
+		t.Fatalf("groups = %+v, coverage = %+v", groups, cov)
+	}
+}
+
+func TestOutsideListGroupsSayMembersAreHidden(t *testing.T) {
+	if _, cov := outsideListGroups(nil, &gitopstree.ResourceTree{HiddenMembers: true}, kustomizationRoot(), fakeResolve); !cov.HiddenMembers {
+		t.Fatalf("coverage = %+v", cov)
+	}
+}
+
 func TestOutsideListGroupsTruncates(t *testing.T) {
 	tree := &gitopstree.ResourceTree{}
 	for i := 0; i < 45; i++ {
 		tree.Nodes = append(tree.Nodes, treeNode("example.io", "Kind"+string(rune('A'+i/26))+string(rune('a'+i%26)), "team", "x"))
 	}
-	groups, cov := outsideListGroups(tree, kustomizationRoot(), fakeResolve)
+	groups, cov := outsideListGroups(nil, tree, kustomizationRoot(), fakeResolve)
 	if len(groups) != 40 || !cov.Truncated {
 		t.Fatalf("groups = %d, coverage = %+v", len(groups), cov)
 	}
@@ -284,24 +307,24 @@ func TestClassifyOutsideObjectSplitsIgnoredPaths(t *testing.T) {
 func TestOutsideListGroupsScansHelmReleaseWithUnreadableInventory(t *testing.T) {
 	root := fluxHelmOwner(nil)
 	root.Object["status"] = map[string]any{"inventory": map[string]any{"entries": "broken"}}
-	if _, cov := outsideListGroups(&gitopstree.ResourceTree{}, root, fakeResolve); !cov.LabelScan {
+	if _, cov := outsideListGroups(nil, &gitopstree.ResourceTree{}, root, fakeResolve); !cov.LabelScan {
 		t.Fatalf("coverage = %+v", cov)
 	}
 	root.Object["status"] = map[string]any{"inventory": map[string]any{"entries": []any{}}}
-	if _, cov := outsideListGroups(&gitopstree.ResourceTree{}, root, fakeResolve); cov.LabelScan {
+	if _, cov := outsideListGroups(nil, &gitopstree.ResourceTree{}, root, fakeResolve); cov.LabelScan {
 		t.Fatalf("readable inventory still label-scanned: %+v", cov)
 	}
 }
 
 func TestOutsideListGroupsCarryTreeMembers(t *testing.T) {
 	tree := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{treeNode("apps", "Deployment", "team", "a")}}
-	groups, _ := outsideListGroups(tree, kustomizationRoot(), fakeResolve)
+	groups, _ := outsideListGroups(nil, tree, kustomizationRoot(), fakeResolve)
 	if len(groups) != 1 || !groups[0].Members["a"] || groups[0].Members["b"] {
 		t.Fatalf("groups = %+v", groups)
 	}
 	root := fluxHelmOwner(nil)
 	root.Object["spec"].(map[string]any)["targetNamespace"] = "team"
-	groups, _ = outsideListGroups(tree, root, fakeResolve)
+	groups, _ = outsideListGroups(nil, tree, root, fakeResolve)
 	for _, g := range groups {
 		if g.Members != nil {
 			t.Fatalf("label-scanned group restricted to tree members: %+v", g)
@@ -342,7 +365,7 @@ func TestOutsideListGroupsSkipRemoteRoots(t *testing.T) {
 	for _, root := range []*unstructured.Unstructured{fluxHelmOwner(nil), kustomizationRoot()} {
 		root.Object["spec"] = map[string]any{"kubeConfig": map[string]any{"secretRef": map[string]any{"name": "remote"}}}
 		tree := &gitopstree.ResourceTree{RemoteDestination: true, Nodes: []gitopstree.Node{treeNode("apps", "Deployment", "team", "a")}}
-		groups, cov := outsideListGroups(tree, root, fakeResolve)
+		groups, cov := outsideListGroups(nil, tree, root, fakeResolve)
 		if len(groups) != 0 || !cov.Remote || cov.LabelScan {
 			t.Fatalf("%s: groups = %+v, coverage = %+v", root.GetKind(), groups, cov)
 		}
@@ -350,12 +373,12 @@ func TestOutsideListGroupsSkipRemoteRoots(t *testing.T) {
 }
 
 func TestOutsideListGroupsSayAKustomizationHasNoInventory(t *testing.T) {
-	if _, cov := outsideListGroups(&gitopstree.ResourceTree{}, kustomizationRoot(), fakeResolve); !cov.NoInventory {
+	if _, cov := outsideListGroups(nil, &gitopstree.ResourceTree{}, kustomizationRoot(), fakeResolve); !cov.NoInventory {
 		t.Fatalf("coverage = %+v", cov)
 	}
 	root := kustomizationRoot()
 	root.Object["status"] = map[string]any{"inventory": map[string]any{"entries": []any{}}}
-	if _, cov := outsideListGroups(&gitopstree.ResourceTree{}, root, fakeResolve); cov.NoInventory {
+	if _, cov := outsideListGroups(nil, &gitopstree.ResourceTree{}, root, fakeResolve); cov.NoInventory {
 		t.Fatalf("readable inventory reported missing: %+v", cov)
 	}
 }

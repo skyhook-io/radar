@@ -105,6 +105,10 @@ type outsideCoverage struct {
 	// were removed, or the object is gone), so their fields weren't checked.
 	Unlisted     []outsideRef `json:"unlisted,omitempty"`
 	UnlistedMore int          `json:"unlistedMore,omitempty"`
+	// HiddenMembers: the tree left out members the caller may not read.
+	HiddenMembers bool `json:"hiddenMembers,omitempty"`
+	// OutsidePin names the members' namespaces --namespace-scope excludes.
+	OutsidePin []string `json:"outsidePin,omitempty"`
 }
 
 const maxOutsideUnlisted = 20
@@ -455,8 +459,9 @@ var outsideLabelScanKinds = []struct{ Group, Kind string }{
 }
 
 // outsideListGroups turns the tree's managed members into one LIST per
-// (resource, namespace). Secrets are never listed.
-func outsideListGroups(tree *gitopstree.ResourceTree, root *unstructured.Unstructured,
+// (resource, namespace). Secrets and namespaces outside conn's pin are never
+// listed.
+func outsideListGroups(conn *k8s.Connection, tree *gitopstree.ResourceTree, root *unstructured.Unstructured,
 	resolve func(group, kind string) (schema.GroupVersionResource, bool)) (groups []outsideListGroup, cov outsideCoverage) {
 	if _, remote, _ := unstructured.NestedFieldNoCopy(root.Object, "spec", "kubeConfig"); remote || (tree != nil && tree.RemoteDestination) {
 		cov.Remote = true
@@ -467,9 +472,14 @@ func outsideListGroups(tree *gitopstree.ResourceTree, root *unstructured.Unstruc
 	index := map[string]int{}
 	skipped := map[string]bool{}
 	notChecked := map[string]bool{}
+	outsidePin := map[string]bool{}
 	add := func(group, kind, namespace, name string) {
 		if group == "" && kind == "Secret" {
 			skipped["secrets"] = true
+			return
+		}
+		if outsideNamespacePin(conn, namespace) != nil {
+			outsidePin[namespace] = true
 			return
 		}
 		gvr, ok := resolve(group, kind)
@@ -495,6 +505,7 @@ func outsideListGroups(tree *gitopstree.ResourceTree, root *unstructured.Unstruc
 		}
 	}
 	if tree != nil {
+		cov.HiddenMembers = tree.HiddenMembers
 		for _, n := range tree.Nodes {
 			if n.Role != gitopstree.RoleDeclared || n.Dependency || n.Remote || n.Data["relationship"] != nil {
 				continue
@@ -535,6 +546,7 @@ func outsideListGroups(tree *gitopstree.ResourceTree, root *unstructured.Unstruc
 	}
 	cov.Skipped = sortedKeys(skipped)
 	cov.NotChecked = sortedKeys(notChecked)
+	cov.OutsidePin = sortedKeys(outsidePin)
 	return groups, cov
 }
 
@@ -748,13 +760,13 @@ func (s *Server) handleGitOpsOutsideChanges(w http.ResponseWriter, r *http.Reque
 	key := contextName + "\x00" + requestCachePrincipal(r) + "\x00" + owner.Kind + "\x00" + owner.Namespace + "\x00" + owner.Name + "\x00" + r.URL.RawQuery
 	ctx := context.WithoutCancel(r.Context())
 	v, _, _ := s.outsideChangesFlight.Do(key, func() (any, error) {
-		resp, err := buildOutsideChanges(ctx, metadataOutsideLister(meta), dyn, conn.ServedGVR, tree, root, owner, resolver)
+		resp, err := buildOutsideChanges(ctx, conn, metadataOutsideLister(meta), dyn, conn.ServedGVR, tree, root, owner, resolver)
 		return resp, err
 	})
 	s.writeJSON(w, v.(outsideChangesResponse))
 }
 
-func buildOutsideChanges(ctx context.Context, list outsideLister, dyn dynamic.Interface, served func(group, kind string) (schema.GroupVersionResource, bool), tree *gitopstree.ResourceTree, root *unstructured.Unstructured, owner *topology.ResourceRef, resolver *insightsResolver) (resp outsideChangesResponse, err error) {
+func buildOutsideChanges(ctx context.Context, conn *k8s.Connection, list outsideLister, dyn dynamic.Interface, served func(group, kind string) (schema.GroupVersionResource, bool), tree *gitopstree.ResourceTree, root *unstructured.Unstructured, owner *topology.ResourceRef, resolver *insightsResolver) (resp outsideChangesResponse, err error) {
 	if list == nil || dyn == nil {
 		return outsideChangesResponse{}, errOutsideNoClient
 	}
@@ -768,7 +780,7 @@ func buildOutsideChanges(ctx context.Context, list outsideLister, dyn dynamic.In
 	if p := readGitOpsWritePolicy(owner, root, root); p != nil {
 		resp.Policy = &outsidePolicy{Tool: p.Tool, DriftDetection: p.DriftDetection, Suspended: p.Suspended != nil && *p.Suspended, Interval: p.Interval}
 	}
-	groups, cov := outsideListGroups(tree, root, served)
+	groups, cov := outsideListGroups(conn, tree, root, served)
 	resp.Coverage = cov
 	harmless := map[string]int{}
 	others := map[string]int{}

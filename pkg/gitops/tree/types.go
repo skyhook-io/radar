@@ -162,6 +162,8 @@ type ResourceTree struct {
 	// HealthAPIRetrying: the host couldn't reach the controller's API server
 	// (HealthAPIError says why) and is retrying; ask again now and then.
 	HealthAPIRetrying bool `json:"healthApiRetrying,omitempty"`
+	// HiddenMembers: the read check left out objects the root declares.
+	HiddenMembers bool `json:"-"`
 	// RemoteDestination is true for an Argo CD Application whose
 	// current destination is not confirmed local or whose last comparison
 	// names another destination, or a Flux object with

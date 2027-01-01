@@ -99,6 +99,7 @@ func TestSplitHarmless(t *testing.T) {
 		{[]string{reconcile}, nil, []string{"Flux reconcile request"}},
 		{[]string{"metadata.labels.k8slens-edit-resource-version"}, nil, []string{"Lens edit marker"}},
 		{[]string{restart, reconcile, `metadata.annotations["reconcile.fluxcd.io/forceAt"]`}, nil, []string{"Flux reconcile request", "kubectl rollout restart"}},
+		{[]string{`metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"]`, "spec.replicas"}, []string{"spec.replicas"}, []string{"kubectl's record of the last apply"}},
 		{[]string{"spec.replicas"}, []string{"spec.replicas"}, nil},
 	} {
 		kept, labels := SplitHarmless(tc.in)
