@@ -28,7 +28,7 @@ export interface VPARecommendation {
 
 export interface VPAEvent {
   group?: string
-  /** '' when a cluster's VPAs finish loading: any of them may be new. */
+  /** '' for every namespace, when the cluster's VPAs may have just loaded. */
   namespace: string
   name: string
   structural: boolean

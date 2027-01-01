@@ -1,10 +1,11 @@
 package k8s
 
 import (
-	"reflect"
+	"context"
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -20,14 +21,13 @@ func TestFirstListOfACustomResourceIsReportedOnce(t *testing.T) {
 	}
 	t.Cleanup(ResetResourceCache)
 	gvr := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"}
-	var widgets []runtime.Object
-	for _, name := range []string{"a", "b"} {
-		widgets = append(widgets, &unstructured.Unstructured{Object: map[string]any{
+	widget := func(name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "example.com/v1", "kind": "Widget",
 			"metadata": map[string]any{"name": name, "namespace": "shop"},
-		}})
+		}}
 	}
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "WidgetList"}, widgets...)
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "WidgetList"}, widget("a"), widget("b"))
 	if err := InitTestStreamingDynamicResourceCache(dyn, []APIResource{{Group: gvr.Group, Version: gvr.Version, Kind: "Widget", Name: gvr.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -36,17 +36,25 @@ func TestFirstListOfACustomResourceIsReportedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case loaded := <-Current().KindsLoaded():
-		want := KindLoaded{Kind: "Widget", Group: gvr.Group, Resource: gvr.Resource, Namespaces: []string{"shop"}}
-		if !reflect.DeepEqual(loaded, want) {
-			t.Fatalf("loaded = %+v, want %+v", loaded, want)
-		}
+	case <-Current().CustomKindLoaded():
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first list was never reported")
 	}
-	for changes := GetResourceCache().Changes(); len(changes) > 0; {
-		if change := <-changes; change.Resource == gvr.Resource {
-			t.Fatalf("a listed object was sent as a change: %+v", change)
+	if _, err := dyn.Resource(gvr).Namespace("shop").Create(context.Background(), widget("created"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for timeout := time.After(5 * time.Second); ; {
+		select {
+		case change := <-GetResourceCache().Changes():
+			if change.Resource != gvr.Resource {
+				continue
+			}
+			if change.Name != "created" {
+				t.Fatalf("first change = %+v, want the widget created after the list", change)
+			}
+			return
+		case <-timeout:
+			t.Fatal("a widget created later was never sent")
 		}
 	}
 }

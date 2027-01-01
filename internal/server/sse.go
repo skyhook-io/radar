@@ -280,10 +280,7 @@ func (b *SSEBroadcaster) watchDeferredSync(adm k8s.Admission) <-chan struct{} {
 				return
 			}
 			log.Printf("SSE broadcaster: deferred informers synced, broadcasting topology update")
-			b.Broadcast(SSEEvent{
-				Event: "deferred_ready",
-				Data:  map[string]any{},
-			})
+			b.broadcastDeferredReady()
 			b.requestTopologyBroadcast()
 			close(warmupDone)
 		case <-b.stopCh:
@@ -291,6 +288,12 @@ func (b *SSEBroadcaster) watchDeferredSync(adm k8s.Admission) <-chan struct{} {
 		}
 	}()
 	return warmupDone
+}
+
+// broadcastDeferredReady tells every client that something finished loading. It
+// doesn't say what, which not every client may know.
+func (b *SSEBroadcaster) broadcastDeferredReady() {
+	b.Broadcast(SSEEvent{Event: "deferred_ready", Data: map[string]any{}})
 }
 
 // registerConnectionStateCallback registers for connection state changes
@@ -400,7 +403,7 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 	if changes == nil {
 		return
 	}
-	loadedKinds := conn.KindsLoaded()
+	kindLoaded := conn.CustomKindLoaded()
 
 	// Debounce strategy:
 	// - During warmup: critical informers that didn't make the patience
@@ -418,7 +421,7 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 	debounceTimer := time.NewTimer(0)
 	defer debounceTimer.Stop()
 	<-debounceTimer.C // drain initial timer
-	pendingUpdate := false
+	pendingUpdate, announceLoaded := false, false
 	// Schedule debounced topology update. Re-evaluate debounce on
 	// every reset so a cluster that grows past a ladder threshold
 	// starts coalescing more aggressively without restart, and so
@@ -475,14 +478,18 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 
 			scheduleTopology()
 
-		case loaded := <-loadedKinds:
-			b.broadcastKindLoaded(loaded)
+		case <-kindLoaded:
+			announceLoaded = true
 			scheduleTopology()
 
 		case <-debounceTimer.C:
 			if pendingUpdate {
 				pendingUpdate = false
 				b.requestTopologyBroadcast()
+				if announceLoaded && !admissionRetired(adm) {
+					announceLoaded = false
+					b.broadcastDeferredReady()
+				}
 			}
 		}
 	}
@@ -518,36 +525,6 @@ func streamsChangeFrame(change k8s.ResourceChange) bool {
 		return change.Kind == "PersistentVolumeClaim" || change.Kind == "PersistentVolume"
 	}
 	return false
-}
-
-// maxLoadedKindReviews caps the access reviews one client costs when a kind
-// loads. A client still undecided then waits for its screens' own polling.
-const maxLoadedKindReviews = 20
-
-// broadcastKindLoaded sends an add frame that names no object or namespace, for
-// a kind whose adds refresh open tables. A client gets it when it may see an add
-// in one of the namespaces that hold an object.
-func (b *SSEBroadcaster) broadcastKindLoaded(loaded k8s.KindLoaded) {
-	change := k8s.ResourceChange{Kind: loaded.Kind, Group: loaded.Group, Resource: loaded.Resource, Operation: "add"}
-	if !streamsChangeFrame(change) {
-		return
-	}
-	event := SSEEvent{Event: "k8s_event", Data: resourceChangeEventData(change, change.Group)}
-	b.sendWhere(event, func(info ClientInfo) bool {
-		reviews := 0
-		for _, namespace := range loaded.Namespaces {
-			if namespace != "" && info.Namespaces != nil && !slices.Contains(info.Namespaces, namespace) {
-				continue
-			}
-			if reviews++; reviews > maxLoadedKindReviews {
-				return false
-			}
-			if clientCanSeeChange(info, namespace, loaded.Group, loaded.Resource, loaded.Kind) {
-				return true
-			}
-		}
-		return false
-	})
 }
 
 func resourceChangeEventData(change k8s.ResourceChange, group string) map[string]any {
@@ -978,12 +955,6 @@ func (b *SSEBroadcaster) Broadcast(event SSEEvent) {
 // b.mu across that would stall registrations and other broadcasts. safeSend
 // tolerates a channel closed by a concurrent Unsubscribe after the snapshot.
 func (b *SSEBroadcaster) broadcastResourceChange(event SSEEvent, namespace, group, resource, kind string) {
-	b.sendWhere(event, func(info ClientInfo) bool {
-		return clientCanSeeChange(info, namespace, group, resource, kind)
-	})
-}
-
-func (b *SSEBroadcaster) sendWhere(event SSEEvent, allowed func(ClientInfo) bool) {
 	event = premarshalEventData(event)
 
 	type target struct {
@@ -998,7 +969,7 @@ func (b *SSEBroadcaster) sendWhere(event SSEEvent, allowed func(ClientInfo) bool
 	b.mu.RUnlock()
 
 	for _, t := range targets {
-		if allowed(t.info) {
+		if clientCanSeeChange(t.info, namespace, group, resource, kind) {
 			safeSend(t.ch, event)
 		}
 	}

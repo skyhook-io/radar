@@ -823,8 +823,7 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 		}
 		log.Printf("Dynamic resource synced: %s.%s/%s (%s)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc)
 		if report && ctx.Err() == nil {
-			namespaces := informer.GetIndexer().ListIndexFuncValues(cache.NamespaceIndex)
-			d.safeCallback("OnFirstList", func() { d.config.OnFirstList(kind, gvr, namespaces) })
+			d.safeCallback("OnFirstList", func() { d.config.OnFirstList(gvr) })
 		}
 	}()
 }
