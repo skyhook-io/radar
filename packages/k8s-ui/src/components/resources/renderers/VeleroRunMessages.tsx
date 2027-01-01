@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { AlertTriangle, XCircle, Loader2 } from 'lucide-react'
+import { Collapse } from '../../ui/Collapse'
 import type { VeleroMessage } from '../../../types/policy'
 
 /**
@@ -222,7 +223,9 @@ function MessageRow({ row }: { row: VeleroMessageRow }) {
             <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="whitespace-nowrap text-accent-text hover:underline">
               × {row.variants.length}
             </button>
-            {open && <div className="break-words font-mono text-theme-text-tertiary">{row.variants.join(', ')}</div>}
+            <Collapse open={open}>
+              <div className="break-words font-mono text-theme-text-tertiary">{row.variants.join(', ')}</div>
+            </Collapse>
           </>
         )}
       </div>

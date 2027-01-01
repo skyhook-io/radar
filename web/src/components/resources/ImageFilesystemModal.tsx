@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useMemo, useCallback, useContext } from 'react'
 import { createPortal } from 'react-dom'
 import { DialogHostOpenContext } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
-import { X, Folder, File, Link2, ChevronRight, ChevronDown, AlertTriangle, Loader2, Search, Download, HardDrive, Shield, ShieldCheck, Terminal, Copy, Check, RefreshCw, WifiOff } from 'lucide-react'
+import { X, Folder, File, Link2, AlertTriangle, Loader2, Search, Download, HardDrive, Shield, ShieldCheck, Terminal, Copy, Check, RefreshCw, WifiOff } from 'lucide-react'
 import radarLoadingIcon from '@skyhook-io/k8s-ui/assets/radar/radar-icon-loading.svg'
 import { assetUrl } from '@skyhook-io/k8s-ui'
 import { clsx } from 'clsx'
@@ -10,6 +10,7 @@ import type { FileNode, ImageFilesystem } from '../../types'
 import { formatBytes } from '../../utils/format'
 import { downloadBlob, filterTree } from './file-browser-utils'
 import { Tooltip } from '../ui/Tooltip'
+import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { apiUrl, getAuthHeaders, getCredentialsMode } from '../../api/config'
 import { readErrorBody } from '../../api/httpErrors'
 import { Input } from '@skyhook-io/k8s-ui'
@@ -823,11 +824,7 @@ function FileTreeNode({ node, depth, defaultExpanded = true, image, namespace, p
       >
         {isDir && (
           <span className="w-4 h-4 flex items-center justify-center">
-            {expanded ? (
-              <ChevronDown className="w-3.5 h-3.5 text-theme-text-tertiary" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-theme-text-tertiary" />
-            )}
+            <CollapseChevron open={expanded} className="w-3.5 h-3.5" />
           </span>
         )}
         {!isDir && <span className="w-4" />}
@@ -877,8 +874,8 @@ function FileTreeNode({ node, depth, defaultExpanded = true, image, namespace, p
         )}
       </div>
 
-      {isDir && expanded && node.children && (
-        <div>
+      {isDir && node.children && (
+        <Collapse open={expanded} unmountOnExit>
           {node.children.map((child) => (
             <FileTreeNode
               key={child.path}
@@ -891,7 +888,7 @@ function FileTreeNode({ node, depth, defaultExpanded = true, image, namespace, p
               pullSecrets={pullSecrets}
             />
           ))}
-        </div>
+        </Collapse>
       )}
     </div>
   )

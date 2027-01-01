@@ -15,8 +15,6 @@ import type {
   OpenCostNodeCost,
 } from '../../api/client'
 import {
-  ChevronDown,
-  ChevronRight,
   Coins,
   ExternalLink,
   HelpCircle,
@@ -44,6 +42,7 @@ import { CostViewTabs } from './CostViewTabs'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
 import { CostConnectionAction } from './CostConnectionAction'
+import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
 import {
   costFreshnessLabel,
@@ -474,15 +473,12 @@ function NamespaceCostRow({
   return (
     <div>
       <button
+        aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
         className="w-full grid grid-cols-[minmax(180px,1fr)_110px_90px_minmax(160px,1fr)_150px] gap-2 px-4 py-2.5 text-left hover:bg-theme-hover/50 transition-colors group"
       >
         <span className="flex items-center gap-1.5 min-w-0">
-          {expanded ? (
-            <ChevronDown className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
-          ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
-          )}
+          <CollapseChevron open={expanded} className="w-3.5 h-3.5" />
           <Tooltip content={`Namespace ${ns.name}`} wrapperClassName="min-w-0">
             <span className="block truncate text-sm text-theme-text-primary font-medium">
               {ns.name}
@@ -533,16 +529,14 @@ function NamespaceCostRow({
       </button>
 
       {/* Expanded workload rows */}
-      {expanded && isSystemCostNamespace(ns.name) && (
-        <SystemNamespaceCostNote namespace={ns.name} />
-      )}
-      {expanded && (
+      <Collapse open={expanded} unmountOnExit>
+        {isSystemCostNamespace(ns.name) && <SystemNamespaceCostNote namespace={ns.name} />}
         <WorkloadRows
           namespace={ns.name}
           fallbackCurrency={currency}
           onOpenResource={onOpenResource}
         />
-      )}
+      </Collapse>
     </div>
   )
 }

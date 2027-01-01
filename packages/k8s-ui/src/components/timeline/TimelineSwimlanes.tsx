@@ -44,7 +44,7 @@ import { isChangeEvent, isHistoricalEvent, isOperation, displayKind } from '../.
 import { DiffViewer } from './DiffViewer'
 import { getHealthBadgeColor, getEventTypeColor } from '../../utils/badge-colors'
 import { MiddleEllipsis } from '../ui/MiddleEllipsis'
-import { CollapseChevron } from '../ui/Collapse'
+import { Collapse, CollapseChevron } from '../ui/Collapse'
 import { Tooltip } from '../ui/Tooltip'
 import { ResourceRefBadge } from '../ui/drawer-components'
 import { buildResourceHierarchy, extractPinnedLanes, removePinnedLanes, resolvePinnedLaneIds, isProblematicEvent, laneTrackEvents, isChildVisibleInWindow, collidingLaneKeys, laneCollisionKey, type ResourceLane as BaseResourceLane, type TimelineGrouping, type PinnedLaneRef } from '../../utils/resource-hierarchy'
@@ -1577,15 +1577,13 @@ export function TimelineSwimlanes({ events, isLoading, onResourceClick, viewMode
         gridXs={gridXs}
       />
     )
-    const childRows = isExpanded && hasVisibleChildren && (
-      <div
-        className="bg-theme-surface/30"
-        style={{ animation: 'swimlane-expand 250ms ease-out both' }}
-      >
-        {visibleChildren.map((child, idx) =>
+    const showChildren = isExpanded && hasVisibleChildren
+    const childRows = hasChildren && (
+      <LaneChildren open={showChildren}>
+        {showChildren && visibleChildren.map((child, idx) =>
           renderLane(child, keyPrefix, depth + 1, idx === visibleChildren.length - 1),
         )}
-      </div>
+      </LaneChildren>
     )
 
     if (depth === 0) {
@@ -2232,6 +2230,17 @@ function GroupChip({ group }: { group: string }) {
         {group}
       </span>
     </Tooltip>
+  )
+}
+
+// A closed lane renders no child rows, so the last ones are kept for the close.
+function LaneChildren({ open, children }: { open: boolean; children: React.ReactNode }) {
+  const last = useRef(children)
+  if (open) last.current = children
+  return (
+    <Collapse open={open} unmountOnExit className="bg-theme-surface/30">
+      {last.current}
+    </Collapse>
   )
 }
 

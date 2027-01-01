@@ -75,7 +75,7 @@ describe('Workload metrics interpretation', () => {
     result.data!.panels.memory = panel(100, 'bytes')
     const html = renderToString(<MemoryRouter><WorkloadMetricsSection kind="Deployment" namespace="shop" name="checkout" range="1h" nameMatchedCharts={{ cpu: <span>Existing CPU chart</span>, memory: <span>Existing memory chart</span> }} /></MemoryRouter>)
     expect(html.replaceAll('<!-- -->', '')).toContain('Basic CPU · identity unverified')
-    expect(html).toContain('<details aria-label="Name-matched resource metrics">')
+    expect(html).toContain('aria-label="Name-matched resource metrics"')
     expect(html).toContain('matching names in a shared backend may include another cluster')
     expect(html).toContain('Existing CPU chart')
     expect(html).toContain('History lookup failed')

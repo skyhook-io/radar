@@ -4,8 +4,6 @@ import {
   Activity,
   ArrowLeftRight,
   ArrowRight,
-  ChevronDown,
-  ChevronRight,
   Clock,
   ExternalLink,
   EyeOff,
@@ -23,6 +21,7 @@ import {
   TruncatedText,
   toneTextClass,
 } from '@skyhook-io/k8s-ui'
+import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { COMMUNITY_SLACK_URL } from '../../community'
 import { openExternal } from '../../../utils/navigation'
 import { formatRelativeAge } from '../architectureModel'
@@ -990,11 +989,7 @@ export function ArchBottomOverlays({
                               }}
                               className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
                             >
-                              {isExpanded ? (
-                                <ChevronDown className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
-                              ) : (
-                                <ChevronRight className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
-                              )}
+                              <CollapseChevron open={isExpanded} className="w-3.5 h-3.5" />
                               <span className={clsx('h-2 w-2 rounded-full shrink-0', statusDotClass(g.status))} />
                               <span className="text-[11px] font-semibold text-theme-text-primary truncate">
                                 {g.name}
@@ -1030,7 +1025,7 @@ export function ArchBottomOverlays({
                             )}
                           </div>
 
-                          {isExpanded && (
+                          <Collapse open={isExpanded} unmountOnExit>
                             <div className="px-2 pb-2 pt-0.5 space-y-1 border-t border-theme-border-subtle/70">
                               {g.nodes.map((n) => {
                                 const isEnabled = revealedPlatformIds.has(n.id)
@@ -1074,7 +1069,7 @@ export function ArchBottomOverlays({
                                 )
                               })}
                             </div>
-                          )}
+                          </Collapse>
                         </div>
                       )
                     })}
