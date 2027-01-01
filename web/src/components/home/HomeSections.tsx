@@ -312,11 +312,11 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
   const custom = listable.filter((r) => r.isCrd)
   const customInUse = custom.filter((r) => (count(r) ?? 0) > 0).length
   rows.push({ name: `Custom resources · ${customInUse} kinds`, ...sum(custom) })
-  // Radar never counts some built-in kinds and sends nothing for them. A custom
-  // resource it sends nothing for hasn't loaded.
+  // Radar sends nothing for kinds it never counts: some built-in ones, and
+  // custom ones that can't be watched. Any other custom kind hasn't loaded.
   const uncounted = unavailable.size > 0 || [...forbidden].some((k) => !ownGap(k)) ||
     Object.entries(counts?.coverage ?? {}).some(([k, c]) => !ownGap(k) && lowerBound(c)) ||
-    listable.some((r) => r.isCrd && count(r) === undefined)
+    listable.some((r) => r.isCrd && r.verbs.includes('watch') && count(r) === undefined)
   return (
     <HomeCard title="All resources" art="resources" tone="info" status={apiResources ? `${listable.length} kinds installed` : undefined} onNavigate={onNavigate}>
       <div className="space-y-1">

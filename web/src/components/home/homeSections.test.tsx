@@ -97,8 +97,11 @@ describe('Home All resources note', () => {
   const kind = (group: string, kind: string, isCrd = false, verbs = ['list', 'watch']) => ({ group, kind, name: `${kind.toLowerCase()}s`, verbs, namespaced: true, isCrd })
   const builtIn = [kind('', 'ConfigMap'), kind('coordination.k8s.io', 'Lease'), kind('', 'Endpoints')]
   const widget = kind('example.com', 'Widget', true)
+  const metrics = kind('metrics.k8s.io', 'PodMetrics', true, ['get', 'list'])
   for (const [name, kinds, data, noted] of [
     ['only built-in kinds Radar never counts have no count', [...builtIn, widget], { counts: { ConfigMap: 5, 'example.com/Widget': 0 } }, false],
+    ['only a custom kind that can’t be watched has no count', [...builtIn, metrics], { counts: { ConfigMap: 5 } }, false],
+    ['a custom kind that can’t be watched is refused', [...builtIn, metrics], { counts: { ConfigMap: 5 }, forbidden: ['metrics.k8s.io/PodMetrics'] }, true],
     ['a custom resource has no count yet', [...builtIn, widget], { counts: { ConfigMap: 5 } }, true],
     ['a kind discovery missed is unavailable', builtIn, { counts: { ConfigMap: 5 }, unavailable: ['LimitRange'] }, true],
     ['a kind is refused', builtIn, { counts: { ConfigMap: 5 }, forbidden: ['Secret'] }, true],
