@@ -351,37 +351,42 @@ function CostOverview({ onBack, onOpenResource }: CostViewProps) {
           </div>
           {hasSystemNamespaces && <SystemNamespacesCostNote />}
 
-          {/* Table header */}
-          <div className="grid grid-cols-[minmax(180px,1fr)_110px_90px_minmax(160px,1fr)_150px] gap-2 px-4 py-2 border-b border-theme-border text-[11px] font-medium text-theme-text-tertiary uppercase tracking-wider">
-            <span>Namespace</span>
-            <Tooltip
-              content={`Projected from ${rateLabels.rate} — not historical spend`}
-              wrapperClassName="!block text-right"
-            >
-              <span className="cursor-help">Projected/mo*</span>
-            </Tooltip>
-            <span className="text-right">Hourly</span>
-            <span>CPU / Memory</span>
-            <Tooltip
-              content={`Projected monthly CPU and memory allocation from the ${rateLabels.rate}`}
-              wrapperClassName="!block text-right"
-            >
-              <span className="cursor-help">CPU / Memory/mo*</span>
-            </Tooltip>
-          </div>
+          {/* The columns need 754px. They scroll here, because an expanding row clips what sticks out of it. */}
+          <div className="overflow-x-auto">
+            <div className="min-w-[754px]">
+              {/* Table header */}
+              <div className="grid grid-cols-[minmax(180px,1fr)_110px_90px_minmax(160px,1fr)_150px] gap-2 px-4 py-2 border-b border-theme-border text-[11px] font-medium text-theme-text-tertiary uppercase tracking-wider">
+                <span>Namespace</span>
+                <Tooltip
+                  content={`Projected from ${rateLabels.rate} — not historical spend`}
+                  wrapperClassName="!block text-right"
+                >
+                  <span className="cursor-help">Projected/mo*</span>
+                </Tooltip>
+                <span className="text-right">Hourly</span>
+                <span>CPU / Memory</span>
+                <Tooltip
+                  content={`Projected monthly CPU and memory allocation from the ${rateLabels.rate}`}
+                  wrapperClassName="!block text-right"
+                >
+                  <span className="cursor-help">CPU / Memory/mo*</span>
+                </Tooltip>
+              </div>
 
-          {/* Namespace rows */}
-          <div className="divide-y divide-theme-border/50">
-            {namespaces.map((ns) => (
-              <NamespaceCostRow
-                key={ns.name}
-                ns={ns}
-                maxCost={namespaces[0]?.hourlyCost ?? 0}
-                hasStorage={hasStorage}
-                currency={currency}
-                onOpenResource={onOpenResource}
-              />
-            ))}
+              {/* Namespace rows */}
+              <div className="divide-y divide-theme-border/50">
+                {namespaces.map((ns) => (
+                  <NamespaceCostRow
+                    key={ns.name}
+                    ns={ns}
+                    maxCost={namespaces[0]?.hourlyCost ?? 0}
+                    hasStorage={hasStorage}
+                    currency={currency}
+                    onOpenResource={onOpenResource}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
         </div>
 

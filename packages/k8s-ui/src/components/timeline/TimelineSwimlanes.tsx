@@ -2233,15 +2233,20 @@ function GroupChip({ group }: { group: string }) {
   )
 }
 
-// A closed lane renders no child rows, so the last ones are kept for the close.
 function LaneChildren({ open, children }: { open: boolean; children: React.ReactNode }) {
-  const last = useRef(children)
-  if (open) last.current = children
   return (
     <Collapse open={open} unmountOnExit className="bg-theme-surface/30">
-      {last.current}
+      <LastRows open={open}>{children}</LastRows>
     </Collapse>
   )
+}
+
+// A closed lane renders no child rows, so the last ones are kept for the close.
+// Inside the Collapse, so they (and the events they hold) are released with it.
+function LastRows({ open, children }: { open: boolean; children: React.ReactNode }) {
+  const last = useRef(children)
+  if (open) last.current = children
+  return last.current
 }
 
 function ChildLaneLabel({ kind, group, showGroupChip, kindTitle, name, labelWidthClass = 'w-[360px]', isLast, onClick, pinButton, title, depth = 1, hasChildren, expanded, onToggle }: { kind: string; group?: string; showGroupChip?: boolean; kindTitle?: string; name: string; labelWidthClass?: string; isLast: boolean; onClick?: () => void; pinButton?: React.ReactNode; title?: string; depth?: number; hasChildren?: boolean; expanded?: boolean; onToggle?: () => void }) {
