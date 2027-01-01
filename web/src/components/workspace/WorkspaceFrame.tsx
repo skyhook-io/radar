@@ -61,6 +61,7 @@ export function WorkspaceFrame({
         resourceCounts={counts?.counts}
         resourceCoverage={counts?.coverage}
         resourceForbidden={counts?.forbidden}
+        onlyProtectedSecretsUnread={counts?.onlyProtectedSecretsUnread}
         resourceUnavailable={counts?.unavailable}
         pinned={pinned}
         togglePin={togglePin}

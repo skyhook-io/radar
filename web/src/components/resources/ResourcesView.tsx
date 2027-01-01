@@ -474,6 +474,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       resourceCounts={countsData?.counts ?? EMPTY_RESOURCE_COUNTS}
       resourceCoverage={countsData?.coverage}
       resourceForbidden={countsData?.forbidden}
+      onlyProtectedSecretsUnread={countsData?.onlyProtectedSecretsUnread}
       resourceReasons={countsData?.reasons}
       resourceUnavailable={countsData?.unavailable}
       selectedKindQuery={selectedKindQueryResult}

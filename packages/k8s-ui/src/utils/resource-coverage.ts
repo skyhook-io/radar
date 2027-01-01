@@ -128,6 +128,11 @@ export function isEmptyCount(count: number | null | undefined, coverage: Resourc
   return count === 0 && !isLowerBound(coverage)
 }
 
+/** Whether Radar's own namespace is the only gap in a read. The gap alone doesn't prove the rest was counted. */
+export function hasOnlyProtectedGap(coverage: ResourceCoverage | undefined): boolean {
+  return coverage?.status === 'partial' && coverage.gaps.length > 0 && coverage.gaps.every(isProtectedGap) && !coverage.narrowedBy?.includes('namespace_collection')
+}
+
 /** A lower-bound count reads "≥N", and a lower-bound zero is no count at all. */
 export function boundedCountLabel(count: number, lowerBound: boolean): string {
   if (!lowerBound) return count.toLocaleString()

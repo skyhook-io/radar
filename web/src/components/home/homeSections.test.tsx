@@ -93,6 +93,29 @@ describe('Home All resources card', () => {
   }
 })
 
+describe('Home All resources note', () => {
+  const kind = (group: string, kind: string, isCrd = false, verbs = ['list', 'watch']) => ({ group, kind, name: `${kind.toLowerCase()}s`, verbs, namespaced: true, isCrd })
+  const builtIn = [kind('', 'ConfigMap'), kind('coordination.k8s.io', 'Lease'), kind('', 'Endpoints')]
+  const widget = kind('example.com', 'Widget', true)
+  for (const [name, kinds, data, noted] of [
+    ['only built-in kinds Radar never counts have no count', [...builtIn, widget], { counts: { ConfigMap: 5, 'example.com/Widget': 0 } }, false],
+    ['a custom resource has no count yet', [...builtIn, widget], { counts: { ConfigMap: 5 } }, true],
+    ['a kind is unavailable', [...builtIn, kind('', 'LimitRange')], { counts: { ConfigMap: 5 }, unavailable: ['LimitRange'] }, true],
+    ['a kind is refused', builtIn, { counts: { ConfigMap: 5 }, forbidden: ['Secret'] }, true],
+    ['a kind is partly counted', builtIn, { counts: { ConfigMap: 5 }, coverage: { ConfigMap: { status: 'partial', gaps: [] } } }, true],
+  ] as const) {
+    it(`${noted ? 'shows' : 'leaves out'} the line when ${name}`, () => {
+      resourceCounts.data = data
+      try {
+        const out = renderToStaticMarkup(<AllResourcesCard namespaces={[]} apiResources={kinds as never} onNavigate={() => {}} />)
+        expect(out.includes('aren’t fully counted')).toBe(noted)
+      } finally {
+        resourceCounts.data = undefined
+      }
+    })
+  }
+})
+
 describe('Home Topology card', () => {
   const data = (namespaces: number, restricted: string[] = []) => ({
     resourceCounts: { pods: {}, deployments: { total: 1 }, statefulSets: {}, daemonSets: {}, jobs: {}, cronJobs: {}, nodes: {}, pvcs: {}, services: 2, ingresses: 0, namespaces, restricted },

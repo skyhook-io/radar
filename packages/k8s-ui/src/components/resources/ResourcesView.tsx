@@ -4052,6 +4052,8 @@ interface ResourcesViewProps {
   resourceCounts?: Record<string, number | null>
   resourceCoverage?: Record<string, ResourceCoverage>
   resourceForbidden?: string[]
+  /** See ResourcesSidebarProps.onlyProtectedSecretsUnread. */
+  onlyProtectedSecretsUnread?: boolean
   /** Per-kind reason a forbidden kind is hidden ("rbac_denied" | "unavailable"),
    *  keyed by the same count key as resourceForbidden. Drives RestrictedState copy. */
   resourceReasons?: Record<string, string>
@@ -4400,6 +4402,7 @@ export function ResourcesView({
   resourceCounts: resourceCountsProp,
   resourceCoverage: resourceCoverageProp,
   resourceForbidden: resourceForbiddenProp,
+  onlyProtectedSecretsUnread,
   resourceReasons,
   resourceUnavailable: resourceUnavailableProp,
   selectedKindQuery: selectedKindQueryProp,
@@ -7427,6 +7430,7 @@ export function ResourcesView({
       resourceCounts={counts}
       resourceCoverage={sidebarResourceCoverage}
       resourceForbidden={Array.from(forbiddenKinds)}
+      onlyProtectedSecretsUnread={onlyProtectedSecretsUnread}
       resourceUnavailable={sidebarResourceUnavailable}
       pinned={pinned}
       togglePin={togglePin}

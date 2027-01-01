@@ -1,5 +1,5 @@
 import type { ResourceCoverage } from '../../types/resource-coverage'
-import { boundedCountLabel, isEmptyCount, isLowerBound, resourceCountHint, resourceCountLabel } from '../../utils/resource-coverage'
+import { boundedCountLabel, hasOnlyProtectedGap, isEmptyCount, isLowerBound, resourceCountHint, resourceCountLabel } from '../../utils/resource-coverage'
 import { useState, useMemo, useEffect, useRef, useCallback, useId, forwardRef, type ComponentType } from 'react'
 import {
   Search,
@@ -87,6 +87,8 @@ export interface ResourcesSidebarProps {
   resourceCoverage?: Record<string, ResourceCoverage>
   resourceUnavailable?: string[]
   resourceForbidden?: string[]
+  /** Every Secret is counted except those in Radar's own namespace, which it reads for no one. Absent when Radar isn't certain. */
+  onlyProtectedSecretsUnread?: boolean
   pinned?: PinnedItem[]
   togglePin?: (item: PinnedItem) => void
   isPinned?: (kind: string, group?: string) => boolean
@@ -294,9 +296,10 @@ export function ResourcesSidebar({
   onKindChange,
   apiResources,
   resourceCounts,
-  resourceCoverage,
+  resourceCoverage: reportedCoverage,
   resourceUnavailable,
   resourceForbidden,
+  onlyProtectedSecretsUnread,
   pinned = [],
   togglePin = () => {},
   isPinned = () => false,
@@ -483,6 +486,15 @@ export function ResourcesSidebar({
     return new Set(resourceForbidden ?? [])
   }, [resourceForbidden])
 
+  // Nobody can act on Secrets going uncounted only in Radar's own namespace, so
+  // that gap alone doesn't qualify a count.
+  const ownGapOnly = !!onlyProtectedSecretsUnread && hasOnlyProtectedGap(reportedCoverage?.Secret)
+  const resourceCoverage = useMemo(() => {
+    if (!ownGapOnly) return reportedCoverage
+    const { Secret: _, ...rest } = reportedCoverage ?? {}
+    return rest
+  }, [ownGapOnly, reportedCoverage])
+
   // Calculate category totals, filter empty kinds/groups, and sort (empty categories at bottom)
   const { sortedCategories, hiddenKindsCount, hiddenGroupsCount } = useMemo(() => {
     if (!categories) return { sortedCategories: null, hiddenKindsCount: 0, hiddenGroupsCount: 0 }
@@ -498,8 +510,12 @@ export function ResourcesSidebar({
         (sum, resource) => sum + (counts[resource.group ? `${resource.group}/${resource.kind}` : resource.kind] ?? 0),
         0
       )
-      const lowerBound = category.resources.some(resource =>
-        isLowerBound(resourceCoverage?.[resource.group ? `${resource.group}/${resource.kind}` : resource.kind]))
+      // Beside a kind that wasn't counted, the gap in Secrets still marks the total.
+      const ownGapMarks = ownGapOnly && category.resources.some(resource => !resource.group && resource.kind === 'Secret')
+      const lowerBound = category.resources.some(resource => {
+        const key = resource.group ? `${resource.group}/${resource.kind}` : resource.kind
+        return isLowerBound(resourceCoverage?.[key]) || (ownGapMarks && (unavailableKinds.has(key) || forbiddenKinds.has(key)))
+      })
       const totalLabel = boundedCountLabel(total, lowerBound)
 
       // Filter resources: hide only empty kinds. An unknown count stays visible
@@ -534,7 +550,7 @@ export function ResourcesSidebar({
     })
 
     return { sortedCategories: visibleCategories, hiddenKindsCount: totalHiddenKinds, hiddenGroupsCount: totalHiddenGroups }
-  }, [categories, counts, resourceCoverage, showEmptyKinds, effectiveSelectedKind.name, effectiveSelectedKind.kind, effectiveSelectedKind.group, categoryWorkspaces, activeDestinationCategory])
+  }, [categories, counts, resourceCoverage, ownGapOnly, unavailableKinds, forbiddenKinds, showEmptyKinds, effectiveSelectedKind.name, effectiveSelectedKind.kind, effectiveSelectedKind.group, categoryWorkspaces, activeDestinationCategory])
 
   // Filter sidebar categories/kinds by the kind search term
   const filteredCategories = useMemo(() => {
