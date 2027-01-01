@@ -130,9 +130,9 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			DebugEvents:            DebugEvents,
 		}
 		if changeCh != nil {
-			cfg.OnFirstList = func(gvr schema.GroupVersionResource) {
+			cfg.OnFirstList = func(kind string, gvr schema.GroupVersionResource) {
 				select {
-				case changeCh <- ResourceChange{Operation: OpKindLoaded, Group: gvr.Group, Resource: gvr.Resource}:
+				case changeCh <- ResourceChange{Kind: kind, Operation: OpKindLoaded, Group: gvr.Group, Resource: gvr.Resource}:
 				default: // the changes that fill the channel refresh screens too
 				}
 			}

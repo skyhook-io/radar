@@ -34,7 +34,6 @@ func TestStreamsChangeFrame(t *testing.T) {
 		{"VPA add", k8s.ResourceChange{Kind: "VerticalPodAutoscaler", Group: "autoscaling.k8s.io", Operation: "add"}, true},
 		{"foreign VPA add", k8s.ResourceChange{Kind: "VerticalPodAutoscaler", Group: "example.com", Operation: "add"}, false},
 		{"Event", k8s.ResourceChange{Kind: "Event", Operation: "update"}, true},
-		{"kind loaded", k8s.ResourceChange{Group: "argoproj.io", Resource: "applications", Operation: k8s.OpKindLoaded}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

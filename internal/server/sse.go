@@ -432,7 +432,9 @@ func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-ch
 				return
 			}
 
-			if streamsChangeFrame(change) {
+			if change.Operation == k8s.OpKindLoaded {
+				b.broadcastKindLoaded(change)
+			} else if streamsChangeFrame(change) {
 				// Resolve the GVR for per-kind authorization. The dynamic cache
 				// stamps the exact GVR on the change (disambiguates CRD kind
 				// collisions); the typed cache leaves it empty, so resolve from
@@ -495,8 +497,6 @@ var gitopsChangeGroups = map[string]bool{
 // Every frame is still gated per client by clientCanSeeChange.
 func streamsChangeFrame(change k8s.ResourceChange) bool {
 	switch {
-	case change.Operation == k8s.OpKindLoaded: // names no object
-		return false
 	case change.Kind == "Event", change.Operation == "delete", change.Diff != nil:
 		return true
 	case change.Operation == "add":
@@ -511,6 +511,16 @@ func streamsChangeFrame(change k8s.ResourceChange) bool {
 		return change.Kind == "PersistentVolumeClaim" || change.Kind == "PersistentVolume"
 	}
 	return false
+}
+
+// broadcastKindLoaded sends one add frame that names no object, for a kind whose
+// adds refresh open tables. Every client gets it: which kinds a cluster has is
+// already served to all of them.
+func (b *SSEBroadcaster) broadcastKindLoaded(change k8s.ResourceChange) {
+	change.Operation = "add"
+	if streamsChangeFrame(change) {
+		b.Broadcast(SSEEvent{Event: "k8s_event", Data: resourceChangeEventData(change, change.Group)})
+	}
 }
 
 func resourceChangeEventData(change k8s.ResourceChange, group string) map[string]any {

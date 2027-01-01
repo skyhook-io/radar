@@ -25,7 +25,7 @@ import (
 func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 	d, api, changes := newEmptyKindCache(t, false)
 	loaded := make(chan schema.GroupVersionResource, 2)
-	d.config.OnFirstList = func(gvr schema.GroupVersionResource) { loaded <- gvr }
+	d.config.OnFirstList = func(_ string, gvr schema.GroupVersionResource) { loaded <- gvr }
 	for i := range 5 {
 		api.add(fmt.Sprintf("existing-%d", i))
 	}
@@ -72,32 +72,50 @@ func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 	}
 }
 
-// Screens drawn while a slow list was pending refresh from its objects.
-func TestDynamicSlowFirstListIsSentLive(t *testing.T) {
-	d, api, changes := newEmptyKindCache(t, false)
-	d.slowFirstList = 20 * time.Millisecond
-	loaded := make(chan schema.GroupVersionResource, 2)
-	d.config.OnFirstList = func(gvr schema.GroupVersionResource) { loaded <- gvr }
-	api.add("existing")
-	hold := make(chan struct{})
-	releaseHold := sync.OnceFunc(func() { close(hold) })
-	defer releaseHold()
-	api.hold = hold
-	if err := d.startWatching(emptyKindGVR, ""); err != nil {
-		t.Fatalf("startWatching: %v", err)
-	}
-	d.mu.RLock()
-	entry := d.informers[informerKey{gvr: emptyKindGVR}]
-	d.mu.RUnlock()
-	waitUntilTrue(t, "the slow list to be noticed", entry.firstListLive.Load)
-	releaseHold()
-	if c := nextChange(t, changes); c.Name != "existing" || c.Operation != OpAdd || !c.Existing {
-		t.Fatalf("change = %+v, want the add of existing, marked as existing", c)
-	}
-	select {
-	case <-loaded:
-	case <-time.After(5 * time.Second):
-		t.Fatal("a slow first list was never reported")
+// A consumer without OnFirstList has no other signal that a slow list arrived.
+func TestDynamicSlowFirstList(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		onFirstList bool
+		want        string
+	}{
+		{"is sent live", false, "existing"},
+		{"is only reported to a consumer that asked", true, "live"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, api, changes := newEmptyKindCache(t, false)
+			d.slowFirstList = 20 * time.Millisecond
+			loaded := make(chan struct{}, 2)
+			if tc.onFirstList {
+				d.config.OnFirstList = func(string, schema.GroupVersionResource) { loaded <- struct{}{} }
+			}
+			api.add("existing")
+			hold := make(chan struct{})
+			releaseHold := sync.OnceFunc(func() { close(hold) })
+			defer releaseHold()
+			api.hold = hold
+			if err := d.startWatching(emptyKindGVR, ""); err != nil {
+				t.Fatalf("startWatching: %v", err)
+			}
+			d.mu.RLock()
+			entry := d.informers[informerKey{gvr: emptyKindGVR}]
+			d.mu.RUnlock()
+			waitUntilTrue(t, "the slow list to be noticed", entry.firstListSlow.Load)
+			releaseHold()
+			waitUntilTrue(t, "the watch", func() bool { return api.watchCount() == 1 })
+			w, _ := api.lastWatch()
+			w.Add(api.add("live"))
+			if c := nextChange(t, changes); c.Name != tc.want || c.Operation != OpAdd || c.Existing != (tc.want == "existing") {
+				t.Fatalf("first change = %+v, want the add of %s", c, tc.want)
+			}
+			if tc.onFirstList {
+				select {
+				case <-loaded:
+				case <-time.After(5 * time.Second):
+					t.Fatal("a slow first list was never reported")
+				}
+			}
+		})
 	}
 }
 
@@ -215,6 +233,7 @@ func TestSuppressInitialAddsDeliversObjectsInHandWhenTheirKindTurnsLate(t *testi
 		return a.GetNamespace() == "beta", nil, errors.New("beta is not answering")
 	})
 	inHand, releaseHandler := make(chan struct{}), make(chan struct{})
+	handlerStarted := sync.OnceFunc(func() { close(inHand) })
 	releaseHandlerOnce := sync.OnceFunc(func() { close(releaseHandler) })
 	defer releaseHandlerOnce()
 	delivered := make(chan ResourceChange, 10)
@@ -226,7 +245,7 @@ func TestSuppressInitialAddsDeliversObjectsInHandWhenTheirKindTurnsLate(t *testi
 		SuppressInitialAdds:     true,
 		SyncTimeout:             50 * time.Millisecond,
 		OnReceived: func(string) {
-			close(inHand)
+			handlerStarted()
 			<-releaseHandler
 		},
 		// The sync timeout starts after this returns.

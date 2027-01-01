@@ -11,8 +11,8 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-// A topology drawn before a custom resource's first list arrived has nothing
-// else to refresh it: the list's objects are not sent one by one.
+// Screens drawn before a custom resource's first list arrived have nothing else
+// to refresh them: its objects are not sent one by one.
 func TestFirstListOfACustomResourceIsOneChange(t *testing.T) {
 	if err := InitTestResourceCache(fake.NewClientset()); err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func TestFirstListOfACustomResourceIsOneChange(t *testing.T) {
 			if change.Resource != gvr.Resource {
 				continue
 			}
-			if change.Operation != OpKindLoaded || change.Group != gvr.Group || change.Name != "" {
+			if change.Operation != OpKindLoaded || change.Kind != "Widget" || change.Group != gvr.Group || change.Name != "" {
 				t.Fatalf("first change = %+v, want the kind reported loaded", change)
 			}
 			return

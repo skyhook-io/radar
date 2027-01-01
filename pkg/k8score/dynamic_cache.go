@@ -54,7 +54,7 @@ type informerKey struct {
 }
 
 // slowFirstList is how long a kind's first list may take before its objects
-// are sent as live changes.
+// are sent as live changes to a consumer without OnFirstList.
 const slowFirstList = 30 * time.Second
 
 // informerEntry is one running informer plus its lifecycle handle.
@@ -65,9 +65,7 @@ type informerEntry struct {
 	// watchingSince is when the cache began observing this scope: startedAt,
 	// or for an informer that replaced an emptyKindWatch, when that watch began.
 	watchingSince time.Time
-	// firstListLive sends a slow first list's objects as live changes: screens
-	// were drawn without them.
-	firstListLive atomic.Bool
+	firstListSlow atomic.Bool
 }
 
 // entryInformer is what reads use of an entry's informer: a client-go
@@ -779,7 +777,7 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 	delete(d.observations, gvr)
 
 	kind := d.gvrToKind(gvr)
-	d.addDynamicChangeHandlers(informer, kind, gvr, replaces == nil, &entry.firstListLive)
+	d.addDynamicChangeHandlers(informer, kind, gvr, replaces == nil, &entry.firstListSlow)
 	// Re-apply handlers registered via AddGVRChangeHandler so informers created
 	// lazily (per-namespace watches, or a cluster-wide one replacing them) still
 	// feed derived caches.
@@ -812,7 +810,7 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 		case <-synced:
 			log.Printf("Dynamic resource synced: %s.%s/%s (%s)", gvr.Resource, gvr.Group, gvr.Version, scopeDesc)
 		case <-slow.C:
-			entry.firstListLive.Store(true)
+			entry.firstListSlow.Store(true)
 			log.Printf("Warning: cache sync timeout for %v (%s)", gvr, scopeDesc)
 			select {
 			case <-ctx.Done():
@@ -821,7 +819,7 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 			}
 		}
 		if d.config.OnFirstList != nil && replaces == nil && ctx.Err() == nil {
-			d.safeCallback("OnFirstList", func() { d.config.OnFirstList(gvr) })
+			d.safeCallback("OnFirstList", func() { d.config.OnFirstList(kind, gvr) })
 		}
 	}()
 }
@@ -1645,11 +1643,11 @@ func (d *DynamicResourceCache) safeCallback(name string, fn func()) {
 	fn()
 }
 
-func (d *DynamicResourceCache) addDynamicChangeHandlers(inf cache.SharedIndexInformer, kind string, gvr schema.GroupVersionResource, firstListExisted bool, firstListLive *atomic.Bool) {
+func (d *DynamicResourceCache) addDynamicChangeHandlers(inf cache.SharedIndexInformer, kind string, gvr schema.GroupVersionResource, firstListExisted bool, firstListSlow *atomic.Bool) {
 	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
 		AddFunc: func(obj any, isInInitialList bool) {
 			existing := isInInitialList && firstListExisted
-			d.enqueueDynamicChange(kind, gvr, obj, nil, OpAdd, existing, existing && !firstListLive.Load())
+			d.enqueueDynamicChange(kind, gvr, obj, nil, OpAdd, existing, existing && (d.config.OnFirstList != nil || !firstListSlow.Load()))
 		},
 		UpdateFunc: func(oldObj, newObj any) {
 			d.enqueueDynamicChange(kind, gvr, newObj, oldObj, OpUpdate, false, false)

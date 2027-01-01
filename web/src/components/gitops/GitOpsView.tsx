@@ -80,7 +80,6 @@ import {
   ApiError,
   fetchJSON,
   fetchResourceList as fetchCoveredResourceList,
-  isStillLoadingError,
   buildArgoResourceSyncVars,
   useApplyResource,
   useArgoRefresh,
@@ -103,7 +102,7 @@ import {
 import { useAPIResources, GITOPS_KINDS } from '../../api/apiResources'
 import { getApiBase } from '../../api/config'
 import { connectionHeaderValue } from '../../api/connectionBinding'
-import { combinedListStatus, listSyncPending, narrowedByUserAccess } from '../../api/resourceLists'
+import { combinedListStatus, narrowedByUserAccess } from '../../api/resourceLists'
 import { useConnection } from '../../context/ConnectionContext'
 import { useRegisterShortcut } from '../../hooks/useKeyboardShortcuts'
 import { fnv1a32 } from '@skyhook-io/k8s-ui/utils/structure-hash'
@@ -135,8 +134,6 @@ const KIND_BY_NAME = new Map(GITOPS_KINDS.map((k) => [k.name, k]))
 
 // Fallback poll for the rows; SSE changes to row kinds refetch them within 15s (App.tsx slow tier).
 const GITOPS_ROWS_REFRESH_INTERVAL_MS = 120_000
-// A kind finishing its first load sends no such change, so ask until it has.
-const GITOPS_ROWS_LOADING_INTERVAL_MS = 5_000
 
 interface ResourceCountsResponse {
   counts: Record<string, number>
@@ -278,8 +275,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       // Discovery that finds no row kind is itself a complete answer: nothing
       // was fetched because there is nothing to fetch.
       const coverageStatus = combinedListStatus(coverage, failures.length > 0, apiResources != null && !hasGitOpsRowResource)
-      const stillLoading = coverage.some(listSyncPending) || failures.some(isStillLoadingError)
-      return { coverageStatus, stillLoading, // With namespaces picked, the user's pick narrowed the rows, not their access.
+      return { coverageStatus, // With namespaces picked, the user's pick narrowed the rows, not their access.
       userAccess: coverageStatus === 'complete' && namespaces.length === 0 && narrowedByUserAccess(coverage), rows: [
         ...profileLists.flat(),
         ...applications.map((r) => normalizeArgoApplication(r)),
@@ -290,8 +286,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     },
     enabled: !apiResourcesLoading && !clusters,
     staleTime: 30_000,
-    refetchInterval: ({ state }) => state.data?.stillLoading || isStillLoadingError(state.error)
-      ? GITOPS_ROWS_LOADING_INTERVAL_MS : GITOPS_ROWS_REFRESH_INTERVAL_MS,
+    refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
 
   const syncDialogRow = rowsQuery.data?.rows.find((row) => row.id === syncDialogRowId)

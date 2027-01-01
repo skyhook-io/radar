@@ -159,7 +159,7 @@ func TestEmptyKindIsWatchedWithoutInformerAndReadsEmpty(t *testing.T) {
 func TestEmptyKindPromotesOnFirstObjectAndSendsItLive(t *testing.T) {
 	d, api, changes := newEmptyKindCache(t, true)
 	var firstLists atomic.Int32
-	d.config.OnFirstList = func(schema.GroupVersionResource) { firstLists.Add(1) }
+	d.config.OnFirstList = func(string, schema.GroupVersionResource) { firstLists.Add(1) }
 	if err := d.EnsureWatching(emptyKindGVR); err != nil {
 		t.Fatalf("EnsureWatching: %v", err)
 	}

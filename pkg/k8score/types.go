@@ -399,12 +399,12 @@ type DynamicCacheConfig struct {
 	OnChange func(change ResourceChange, obj, oldObj any)
 
 	// OnFirstList is called when an informer's first list is in the store, once
-	// per watched namespace when a kind is read through several. Changes doesn't
-	// carry that list's objects, except some or all of one that took over 30
-	// seconds. Not called for a kind watched without an informer because it is
-	// empty (WatchEmptyKindsLazily): its first objects arrive on Changes. May be
-	// nil.
-	OnFirstList func(gvr schema.GroupVersionResource)
+	// per watched namespace when a kind is read through several. That list's
+	// objects are not on Changes; when this is nil, some or all of a list that
+	// took over 30 seconds are. Not called for a kind watched without an
+	// informer because it is empty (WatchEmptyKindsLazily): what its watch then
+	// finds arrives on Changes. May be nil.
+	OnFirstList func(kind string, gvr schema.GroupVersionResource)
 
 	// OnDrop is called when a change cannot be sent to the channel.
 	// Parameters: kind, namespace, name, reason, operation. May be nil.

@@ -385,30 +385,49 @@ func TestSSEChangeReaderFollowsServingAdmission(t *testing.T) {
 	}
 }
 
-// A CRD's first list reaches the broadcaster as one change naming no object, so
-// it must refresh the topology without becoming a frame of its own.
-func TestSSELoadedKindRefreshesTopologyWithoutAFrame(t *testing.T) {
-	t.Cleanup(k8s.SnapshotTestConnection())
-	adm := admitSSETestCache(t, k8score.CacheConfig{Client: fake.NewClientset(), ResourceTypes: map[string]bool{}})
-	b := NewSSEBroadcaster()
-	t.Cleanup(b.Stop)
-	events := make(chan SSEEvent, 4)
-	b.clients[events] = ClientInfo{}
-	// Already warm: the end of a warmup refreshes the topology too.
-	warmupDone := make(chan struct{})
-	close(warmupDone)
-	go b.watchResourceChanges(adm, warmupDone)
+// A custom resource's first list reaches the broadcaster as one change naming no
+// object. It refreshes the topology, and the tables that adds of its kind refresh.
+func TestSSELoadedKindRefreshesScreens(t *testing.T) {
+	for _, tc := range []struct {
+		change k8s.ResourceChange
+		frame  bool
+	}{
+		{k8s.ResourceChange{Kind: "Application", Group: "argoproj.io", Resource: "applications"}, true},
+		{k8s.ResourceChange{Kind: "ClusterSummary", Group: "config.projectsveltos.io", Resource: "clustersummaries"}, true},
+		{k8s.ResourceChange{Kind: "Widget", Group: "example.com", Resource: "widgets"}, false},
+	} {
+		t.Run(tc.change.Kind, func(t *testing.T) {
+			t.Cleanup(k8s.SnapshotTestConnection())
+			adm := admitSSETestCache(t, k8score.CacheConfig{Client: fake.NewClientset(), ResourceTypes: map[string]bool{}})
+			b := NewSSEBroadcaster()
+			t.Cleanup(b.Stop)
+			events := make(chan SSEEvent, 4)
+			b.clients[events] = ClientInfo{}
+			// Already warm: the end of a warmup refreshes the topology too.
+			warmupDone := make(chan struct{})
+			close(warmupDone)
+			go b.watchResourceChanges(adm, warmupDone)
 
-	adm.Connection().ResourceCache().ChangesRaw() <- k8s.ResourceChange{Group: "example.com", Resource: "widgets", Operation: k8s.OpKindLoaded}
-	select {
-	case <-b.topoTrigger:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no topology refresh after a kind loaded")
-	}
-	for len(events) > 0 {
-		if event := <-events; event.Event == "k8s_event" {
-			t.Fatalf("a loaded kind was sent as a change frame: %v", event)
-		}
+			tc.change.Operation = k8s.OpKindLoaded
+			adm.Connection().ResourceCache().ChangesRaw() <- tc.change
+			select {
+			case <-b.topoTrigger:
+			case <-time.After(10 * time.Second):
+				t.Fatal("no topology refresh after a kind loaded")
+			}
+			var frames []string
+			for len(events) > 0 {
+				event := <-events
+				frames = append(frames, event.Event+" "+string(event.Data.(json.RawMessage)))
+			}
+			var want []string
+			if tc.frame {
+				want = []string{`k8s_event {"group":"` + tc.change.Group + `","kind":"` + tc.change.Kind + `","name":"","namespace":"","operation":"add"}`}
+			}
+			if !slices.Equal(frames, want) {
+				t.Fatalf("frames = %v, want %v", frames, want)
+			}
+		})
 	}
 }
 
