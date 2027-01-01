@@ -6,7 +6,7 @@ import {
 } from '../../utils/animation'
 import { clsx } from 'clsx'
 import type { SelectedResource } from '../../types'
-import { useDockReservedHeight } from '../dock/DockContext'
+import { useDockInsetTransition, useDockReservedHeight } from '../dock/DockContext'
 
 interface ResourceDetailDrawerProps {
   resource: SelectedResource
@@ -221,6 +221,7 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
 
   const headerHeight = headerHeightProp ?? 49
   const dockInset = useDockReservedHeight()
+  const dockInsetTransition = useDockInsetTransition('bottom')
 
   // Width animates during expand/collapse, but snaps during manual resize and
   // when the user prefers reduced motion.
@@ -281,12 +282,12 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
         width: containerWidth,
         top: headerHeight,
         right: rightInset, // leave room for a docked side panel (AI), else flush right
-        height: `calc(100% - ${headerHeight}px - ${dockInset}px)`,
+        bottom: dockInset,
         // Inline so the morph duration/easing is controlled precisely (and stays
         // in lockstep with the crossfade + JS window). Width only animates when
         // not resizing / reduced-motion. Settled full-screen, it follows a docked
         // side panel's edge, so it takes that panel's clock, as `right` always does.
-        transition: `translate ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}, opacity ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}${animateWidth ? `, ${expanded && !transitioning ? sidePanelInsetTransition('width') : `width ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}`}` : ''}, ${sidePanelInsetTransition('right')}`,
+        transition: `translate ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}, opacity ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}${animateWidth ? `, ${expanded && !transitioning ? sidePanelInsetTransition('width') : `width ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}`}` : ''}, ${sidePanelInsetTransition('right')}, ${dockInsetTransition}`,
         willChange: 'transform, width',
       }}
     >

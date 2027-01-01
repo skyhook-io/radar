@@ -33,6 +33,12 @@ export const DURATION_NORMAL = 300
 /** Dock height, subtle layout shifts. Deliberately fast: the dock is direct
  *  manipulation the user performs dozens of times a day. */
 export const DURATION_DOCK = 150
+
+/** Inline transition for the dock's height, and for the edge of anything that
+ *  ends where the dock begins. */
+export function dockTransition(property: string): string {
+  return `${property} ${DURATION_DOCK}ms cubic-bezier(0.4, 0, 0.2, 1)`
+}
 /** Toast exit animation */
 export const DURATION_TOAST_EXIT = 200
 
