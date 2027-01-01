@@ -21,7 +21,7 @@ const inventoryState = vi.hoisted(() => ({
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
   useHelmInventory: () => ({ ...inventoryState.current, dataUpdatedAt: 0, isFetching: false, refetch: vi.fn() }),
-  useHelmBatchUpgradeInfo: () => ({ data: undefined, isLoading: false, error: null, refetch: inventoryState.refetchUpgrades }),
+  useHelmBatchUpgradeInfo: (namespaces: string[]) => ((inventoryState.upgradesAsked = namespaces), { data: undefined, isLoading: false, error: null, refetch: inventoryState.refetchUpgrades }),
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected' } }) }))
 vi.mock('./ChartBrowser', () => ({ ChartBrowser: () => null }))

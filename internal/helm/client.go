@@ -3489,8 +3489,7 @@ func (c *Client) BatchCheckUpgradesAcrossNamespaces(ctx context.Context, namespa
 	for _, ns := range namespaces {
 		info, err := c.BatchCheckUpgradesAsUser(ctx, ns, user)
 		if err != nil {
-			// Radar's refusal in its own namespace doesn't say "forbidden".
-			if IsForbiddenError(err) || k8s.IsBlockedRefusal(err.Error()) {
+			if ReleaseReadDeniedForCaller(err) {
 				continue
 			}
 			return nil, err

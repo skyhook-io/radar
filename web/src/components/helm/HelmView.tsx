@@ -50,7 +50,8 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
 
   // Lazy load upgrade info after releases are loaded
   const { data: upgradeInfo, isLoading: upgradeLoading, error: upgradeError, refetch: refetchUpgradeInfo } = useHelmBatchUpgradeInfo(
-    namespaces,
+    // Some older Radars fail the whole check when asked about the namespace they protect.
+    namespaces.filter((ns) => ns !== inventory?.storageProtectedNamespace),
     Boolean(releases && releases.length > 0)
   )
   const upgradeErrorMessage = upgradeError instanceof Error ? upgradeError.message : 'Upgrade checks failed'
