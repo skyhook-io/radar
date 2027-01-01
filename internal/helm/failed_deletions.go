@@ -13,9 +13,9 @@ import (
 )
 
 // FailedDeletion is a resource that a successful upgrade or rollback dropped
-// from the release but couldn't delete. It can still be in the cluster, and
-// since no later revision lists it, neither repeating the change nor
-// uninstalling removes it.
+// from the release but couldn't delete, or couldn't read to decide whether to.
+// It can still be in the cluster, and since the new revision doesn't list it,
+// neither repeating the change nor uninstalling removes it.
 type FailedDeletion struct {
 	ResourceRef
 	// Error says why, for the caller only: it can name resources that other
