@@ -309,8 +309,7 @@ describe("the docked panel on its way out", () => {
     expect(view()).not.toBe(first);
   });
 
-  it("drops an approval still waiting on the sign-in check", async () => {
-    api.consented = false;
+  describe("an approval still waiting on the sign-in check", () => {
     const investigate = (name: string) =>
       probe.d.openInvestigation({
         kind: "Deployment",
@@ -318,15 +317,36 @@ describe("the docked panel on its way out", () => {
         namespace: "shop",
         name,
       });
-    await openPanel(() => investigate("cart"));
-    expect(probe.d.needsConsent).toBe(true);
-    const approve = surface()!.querySelector<HTMLElement>("button.btn-brand")!;
-    await act(async () => approve.click());
-    expect(approve.textContent).toContain("Checking sign-in");
-    await act(async () => probe.d.close());
-    await act(async () => investigate("payments"));
-    await act(async () => api.signinAnswered());
-    expect(api.recordConsent).not.toHaveBeenCalled();
+    const approve = () =>
+      surface()!.querySelector<HTMLElement>("button.btn-brand")!;
+    beforeEach(async () => {
+      api.consented = false;
+      await openPanel(() => investigate("cart"));
+      expect(probe.d.needsConsent).toBe(true);
+      await act(async () => approve().click());
+      expect(approve().textContent).toContain("Checking sign-in");
+    });
+
+    it("is dropped when the panel closes", async () => {
+      await act(async () => probe.d.close());
+      await act(async () => investigate("payments"));
+      await act(async () => api.signinAnswered());
+      expect(api.recordConsent).not.toHaveBeenCalled();
+    });
+
+    it("is dropped when another resource replaces the one approved", async () => {
+      await act(async () => investigate("payments"));
+      expect(surface()!.textContent).toContain("shop/payments");
+      expect(approve().textContent).not.toContain("Checking sign-in");
+      await act(async () => api.signinAnswered());
+      expect(api.recordConsent).not.toHaveBeenCalled();
+    });
+
+    it("still counts when the same resource is asked about again", async () => {
+      await act(async () => investigate("cart"));
+      await act(async () => api.signinAnswered());
+      expect(api.recordConsent).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

@@ -131,8 +131,8 @@ export function useApproveAfterSignin({
   }, [])
   useEffect(() => abandon, [abandon, attemptKey])
 
-  // The approval in effect when the answer lands: the consent request may
-  // have been replaced by another target while waiting.
+  // The latest callback: it changes while waiting when the request gains its
+  // cluster. A different request changes attemptKey, which drops the approval.
   const latestApprove = useRef(approve)
   useLayoutEffect(() => {
     latestApprove.current = approve
