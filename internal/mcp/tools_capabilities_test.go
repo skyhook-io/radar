@@ -138,7 +138,15 @@ func TestFilterToolsByClusterCapabilities_CRDMatrix(t *testing.T) {
 			}
 		})
 	}
-	for _, entry := range gitops.FluxKinds() {
+	fluxKinds := gitops.FluxKinds()
+	for _, kind := range []string{"FluxInstance", "ResourceSet", "ResourceSetInputProvider"} {
+		entry, err := gitops.ResolveFluxKind(kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fluxKinds = append(fluxKinds, entry)
+	}
+	for _, entry := range fluxKinds {
 		t.Run("flux kind "+entry.Kind, func(t *testing.T) {
 			installStubDiscovery(t, []*metav1.APIResourceList{{
 				GroupVersion: entry.GVR.GroupVersion().String(),

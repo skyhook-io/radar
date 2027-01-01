@@ -1067,6 +1067,15 @@ own, so the card attributes them to it. No readable report means
 no card; Radar never shows zeros for a report it could not read. The status of
 all four kinds reads `Suspended` when the object carries
 `fluxcd.controlplane.io/reconcile: disabled` (they have no `spec.suspend`).
+The drawer of a FluxInstance, ResourceSet or ResourceSetInputProvider has
+**Reconcile**, **Suspend** and **Resume**. They set the annotations Flux
+Operator's own CLI sets, as the signed-in user, who needs `get` and `patch` on
+the object. Reconciling a suspended object is refused, because the operator
+would ignore the request. The operator also skips a ResourceSetInputProvider
+outside its `spec.schedule` windows (a schedule without a `window` allows any
+time), and Radar doesn't force it. A FluxReport has no
+actions: the operator writes it. An older Radar shows no buttons (capability
+`fluxOperatorActions`).
 What a ResourceSet applied names it as its manager, from the ResourceSet's
 `status.inventory` and the `resourceset.fluxcd.controlplane.io` labels on each
 object ([how](ownership.md#what-manages-an-object)): the drawer's **Managed by**

@@ -4,11 +4,11 @@ import { ResourceActionsBar } from './ResourceActionsBar'
 
 const noop = () => {}
 
-function actions(kind: string, apiVersion: string, replicaSetLogs = false) {
+function actions(kind: string, apiVersion: string, replicaSetLogs = false, annotations?: Record<string, string>) {
   return renderToString(
     <ResourceActionsBar
       resource={{ kind, name: 'example', namespace: 'test' }}
-      data={{ apiVersion, metadata: { name: 'example', namespace: 'test' } }}
+      data={{ apiVersion, metadata: { name: 'example', namespace: 'test', annotations } }}
       onFluxReconcile={noop}
       onFluxSuspend={noop}
       onFluxResume={noop}
@@ -48,6 +48,28 @@ describe('resource actions use the loaded API group', () => {
 
   it.each(['serving.knative.dev/v1', 'vendor.serving.knative.dev/v1', 'vendor.io/v1', ''])('does not port-forward a non-core Service in %s', (apiVersion) => {
     expect(actions('services', apiVersion)).not.toContain('Port forward')
+  })
+
+  it.each(['fluxinstances', 'resourcesets', 'resourcesetinputproviders'])('offers Flux Operator actions for %s in its own group only', kind => {
+    const html = actions(kind, 'fluxcd.controlplane.io/v1')
+    expect(html).toContain('>Reconcile<')
+    expect(html).toContain('>Suspend<')
+    expect(actions(kind, 'vendor.io/v1')).not.toContain('>Reconcile<')
+  })
+
+  it('offers no actions for the report Flux Operator writes', () => {
+    expect(actions('fluxreports', 'fluxcd.controlplane.io/v1')).not.toContain('>Reconcile<')
+  })
+
+  it.each([['Disabled', true], ['enabled', false]])('reads a Flux Operator pause from its annotation (%s)', (value, paused) => {
+    const html = actions('resourcesets', 'fluxcd.controlplane.io/v1', false, { 'fluxcd.controlplane.io/reconcile': value })
+    expect(html.includes('>Resume<')).toBe(paused)
+    expect(html.includes('>Suspend<')).toBe(!paused)
+  })
+
+  it('ignores the Flux Operator annotation on a Flux kind', () => {
+    const html = actions('kustomizations', 'kustomize.toolkit.fluxcd.io/v1', false, { 'fluxcd.controlplane.io/reconcile': 'disabled' })
+    expect(html).toContain('>Suspend<')
   })
 
   it('retains port forwarding for core Service', () => {

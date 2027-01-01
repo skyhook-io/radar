@@ -12,7 +12,7 @@ import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
-import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, radarCapabilityCopy, type IssueRowChange } from '@skyhook-io/k8s-ui'
+import { argoSyncOptionsForRequest, hasFluxOperatorActions, issueOccurrence, issueRowKey, radarCapabilityCopy, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
 import { dashboardClusterLoadState } from '../types/clusterLoadState'
 import type { KueueAdmissionResponse, KueuePositionResponse } from '@skyhook-io/k8s-ui/types/scheduling'
@@ -8406,8 +8406,15 @@ type CachedGitOpsActionCapabilities = GitOpsActionCapabilities & {
   confirmedAt: Record<string, number>;
 };
 
+/** False for a Flux Operator kind on a Radar whose Flux routes refuse it. */
+export function useFluxActionsServed(kind: string, group: string | undefined): boolean {
+  const { support } = useRadarFeature("fluxOperatorActions");
+  return !hasFluxOperatorActions(kind, group) || support === "supported";
+}
+
 export function useGitOpsActionCapabilities(kind: string, group: string | undefined, namespace: string, name: string, enabled = true) {
-  const active = isGitOpsActionTarget(kind, group);
+  const served = useFluxActionsServed(kind, group);
+  const active = isGitOpsActionTarget(kind, group) && served;
   const queryClient = useQueryClient();
   const { support, guard, gatedKey } = useRadarFeature("gitopsActionCapabilities");
   const apiBase = getApiBase();

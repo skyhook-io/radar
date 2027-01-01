@@ -7,6 +7,12 @@ import { getFluxResourceStatus } from './resource-utils-flux'
 
 export const FLUX_OPERATOR_GROUP = 'fluxcd.controlplane.io'
 export const FLUX_OPERATOR_PLURALS = ['fluxinstances', 'fluxreports', 'resourcesets', 'resourcesetinputproviders']
+// FluxReport is the operator's own output, so it takes no actions.
+const FLUX_OPERATOR_ACTION_PLURALS = ['fluxinstances', 'resourcesets', 'resourcesetinputproviders']
+
+export function hasFluxOperatorActions(kind: string, group: string | undefined): boolean {
+  return group === FLUX_OPERATOR_GROUP && FLUX_OPERATOR_ACTION_PLURALS.includes(kind)
+}
 
 // These kinds have no spec.suspend; Flux Operator pauses them by annotation.
 // It reads the value in any case.

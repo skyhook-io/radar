@@ -255,6 +255,7 @@ export interface FeatureCapabilities {
   /** GET /api/architecture/endpoints — compact structured ingress/outbound/cloud-identity inventory. */
   architectureEndpoints?: boolean
   gitopsActionCapabilities?: boolean
+  fluxOperatorActions?: boolean
   ownerAccessGrantReview?: boolean
   cloudClusterAccess?: boolean
  helmSourceIdentity?: boolean
