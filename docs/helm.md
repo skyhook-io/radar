@@ -66,7 +66,7 @@ Measured in November 2026 on one test cluster against `helm list`, over 20 kinds
 
 ### Radar's own namespace
 
-An in-cluster Radar Cloud agent reads no Secrets in the namespace it is installed in, for anyone, owners included. Releases stored there, usually only Radar's own, can therefore only be built from their objects, and one that created no objects isn't listed. Additional Kubernetes grants don't change that; use Helm outside Radar to see their records.
+An in-cluster Radar Cloud agent never reads Secrets for a user, owners included, in the namespace it is installed in. Releases stored there, usually only Radar's own, can therefore only be built from their objects, and one that created no objects isn't listed. Additional Kubernetes grants don't change that; use Helm outside Radar to see their records.
 
 Because this is expected and nobody can act on it, the list shows no callout for it. Each release listed from its objects then carries a **Limited details** mark that gives the reason, and its drawer says the same, also when opened from a shared link. Home's Helm card doesn't count the namespace as unread. When other namespaces are unread too, the callout names only those. When the read of objects had gaps, a shorter callout says a release listed from its objects may be missing or incomplete.
 

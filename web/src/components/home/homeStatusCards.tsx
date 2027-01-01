@@ -266,6 +266,8 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   const observed = inventory?.observed ?? []
   const storageUnread = unexpectedStorageGap(inventory)
   const onlyProtectedUnread = !!inventory?.storageDenied && !storageUnread
+  // Listed from objects, and not because Radar protects the namespace its records are in.
+  const statusNotRead = observed.some((r) => !storedInProtectedNamespace(r, inventory))
   const noneFound = !!inventory && all.length === 0 && observed.length === 0
   // Only once every readable object was searched for Helm's labels does "none" mean none here.
   // No namespace's records were read: refused everywhere in scope, or the picked
@@ -301,7 +303,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   }
   // Some records were read and held none: a partial answer, kept as a card.
   if (noneFound) return storageUnread ? <UncheckedCard keepCard={!denied} title="Helm" art="helm" what="Helm releases" detail={inventory.storageNotCollected ? recordsWhy : gapSetNamespacesText(storageUnread)} onNavigate={onNavigate} /> : null
-  if (all.length === 0) return <ObservedHelmCard releases={observed} partial={inventoryFailed ? { text: 'the release list didn’t refresh', detail: reason } : !(onlyProtectedUnread && observed.every((r) => storedInProtectedNamespace(r, inventory))) ? { text: 'release status not read', detail: OBSERVED_DETAIL } : unfinished ? { text: unfinished, detail: searchGaps || undefined } : undefined} onNavigate={onNavigate} />
+  if (all.length === 0) return <ObservedHelmCard releases={observed} partial={inventoryFailed ? { text: 'the release list didn’t refresh', detail: reason } : statusNotRead ? { text: 'release status not read', detail: OBSERVED_DETAIL } : unfinished ? { text: unfinished, detail: searchGaps || undefined } : undefined} onNavigate={onNavigate} />
   const isFailed = (r: { status: string }) => r.status === 'failed'
   // Uninstalling is a release mid-operation too.
   const isPending = (r: { status: string }) => r.status.startsWith('pending') || r.status === 'uninstalling'
@@ -328,13 +330,15 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
         ? "some namespaces weren’t read"
         : unfinished
           ? unfinished
-          : all.some((r) => r.statusUnreadCount)
-            ? "some workloads’ live status wasn’t read"
-            : statusUnknown
-              ? `${statusUnknown} ${statusUnknown === 1 ? 'release reports' : 'releases report'} an unknown status`
-              : healthUnknown
-                ? `workload health unknown for ${healthUnknown} ${healthUnknown === 1 ? 'release' : 'releases'}`
-                : undefined
+          : statusNotRead
+            ? 'release status not read'
+            : all.some((r) => r.statusUnreadCount)
+              ? "some workloads’ live status wasn’t read"
+              : statusUnknown
+                ? `${statusUnknown} ${statusUnknown === 1 ? 'release reports' : 'releases report'} an unknown status`
+                : healthUnknown
+                  ? `workload health unknown for ${healthUnknown} ${healthUnknown === 1 ? 'release' : 'releases'}`
+                  : undefined
   return (
     <HomeCard
       title="Helm"
@@ -344,7 +348,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
       // Cached releases whose latest refresh failed can't certify the present.
       calm={bad === 0 && !inventoryFailed && !storageUnread && !unfinished && observed.length === 0 && notDeployed.length === 0 && statusUnknown === 0 && healthUnknown === 0}
       partial={unread}
-      partialDetail={storageUnread ? gapSetNamespacesText(storageUnread) : searchGaps || undefined}
+      partialDetail={inventoryFailed ? reason : storageUnread ? gapSetNamespacesText(storageUnread) : searchGaps || (!unfinished && statusNotRead ? OBSERVED_DETAIL : undefined)}
       calmText={onlyProtectedUnread ? 'All releases read from Helm are deployed, and their workloads are healthy.' : 'All deployed, and their workloads are healthy.'}
       onNavigate={onNavigate}
     >

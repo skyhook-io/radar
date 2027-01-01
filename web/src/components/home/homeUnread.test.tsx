@@ -162,6 +162,11 @@ describe('Helm releases found from labels', () => {
     expect(text).not.toContain('All deployed')
   })
 
+  it('says so when a release beside it has records stored outside the picked namespaces', async () => {
+    inventory.value = { releases: [web], observed: [observed('api', { storageNamespace: 'flux-system' })], ...ownNamespace }
+    expect(await renderInLine(<HelmCard namespaces={['team-a', 'radar']} onNavigate={() => {}} />)).toContain('release status not read')
+  })
+
   it('says some objects weren’t read when the search for that release is incomplete', async () => {
     const gap = { objectCoverage: { status: 'partial', gaps: [{ code: 'read_error', action: 'retry' }] } }
     for (const releases of [[web], []]) {
