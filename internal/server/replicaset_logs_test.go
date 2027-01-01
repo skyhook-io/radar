@@ -48,6 +48,7 @@ func TestReplicaSetLogsStayWithTheSelectedRevision(t *testing.T) {
 	objects := []runtime.Object{rs, sibling, inactive, pod("ours", rs), pod("sibling", sibling), pod("bare", nil), pod("other-incarnation", recreated)}
 	cluster := fake.NewClientset(append(testNamespaces(ns), objects...)...)
 	useTestResourceCache(t, cluster)
+	k8s.WaitForTestWatch(cluster, "pods")
 	client := logAPIServer(t, http.StatusOK, "text/plain", "2026-10-20T10:00:00Z hello\n")
 	previous := k8s.SetTestClient(client)
 	t.Cleanup(func() { k8s.SetTestClient(previous) })

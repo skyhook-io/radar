@@ -215,6 +215,7 @@ func TestClusterIssuerUnknownNamespaceCannotProveOrphan(t *testing.T) {
 			t.Fatalf("known namespace did not prove use: %+v", count)
 		}
 	}
+	k8s.WaitForTestWatch(dyn, gvr.Resource)
 	if err := dyn.Resource(gvr).Delete(context.Background(), "issuer", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}

@@ -26,15 +26,19 @@ export default mergeConfig(
         },
         // A VM context per file in a warm worker, not a new process: about half the
         // time. What Node or Vitest creates (their errors, structuredClone results)
-        // comes from outside the context, so match it by content, not with
-        // instanceof or expect.any(Error).
+        // comes from outside the context and fails instanceof, in tests and in the
+        // code they cover. Match it by content, and mock a failed fetch with an
+        // error made in the test.
         {
           extends: true,
           test: {
             name: 'isolated',
             include: isolated,
             pool: 'vmForks',
-            setupFiles: [path.resolve(__dirname, '../scripts/vitest-vm-setup.ts')],
+            setupFiles: [
+              path.resolve(__dirname, '../scripts/vitest-shared-setup.ts'),
+              path.resolve(__dirname, '../scripts/vitest-vm-setup.ts'),
+            ],
           },
         },
       ],

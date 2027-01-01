@@ -325,6 +325,23 @@ func waitForInformerStatuses(rc *ResourceCache) {
 	}
 }
 
+// WaitForTestWatch blocks until a fake client's watch on resource is open.
+// client-go's fakes replay objects created or changed between an informer's
+// list and its watch, but not deletions, so a test that deletes an object right
+// after the cache syncs waits for this first. Best-effort, like
+// waitForInformerStatuses.
+func WaitForTestWatch(client interface{ Actions() []clienttesting.Action }, resource string) {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, action := range client.Actions() {
+			if action.Matches("watch", resource) {
+				return
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // informersCaughtUp reports whether every informer has its watch boundary
 // (InformerWatchedSince), which a goroutine records just after it syncs. A
 // test reading change coverage on the next line would otherwise see a kind

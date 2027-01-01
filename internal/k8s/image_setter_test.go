@@ -229,6 +229,7 @@ func TestResourceCache_CapturesImageSetByAndCleansOnDelete(t *testing.T) {
 		t.Fatalf("WorkloadImageSetBy = %+v, want argocd-controller", got)
 	}
 
+	WaitForTestWatch(client, "deployments")
 	if err := client.AppsV1().Deployments("prod").Delete(context.Background(), "api", metav1.DeleteOptions{}); err != nil {
 		t.Fatalf("delete deployment: %v", err)
 	}

@@ -1619,7 +1619,9 @@ func envHistoryTestCache(t *testing.T, objects ...runtime.Object) *ResourceCache
 		t.Fatalf("NewResourceCache: %v", err)
 	}
 	t.Cleanup(core.Stop)
-	return &ResourceCache{ResourceCache: core, secretsEnabled: true, secretWriteTimes: secretWriteTimes}
+	cache := &ResourceCache{ResourceCache: core, secretsEnabled: true, secretWriteTimes: secretWriteTimes}
+	waitForInformerStatuses(cache)
+	return cache
 }
 
 func setEnvHistoryEvents(t *testing.T, events ...timeline.TimelineEvent) {
