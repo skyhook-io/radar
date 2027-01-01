@@ -55,7 +55,9 @@ type Index struct {
 	// BindingsBySubject answers "which bindings reference this subject?"
 	// Keyed by Subject.Key(). For ServiceAccount queries, group-inherited
 	// bindings (system:authenticated etc.) are NOT included here — see
-	// EffectiveRules for the merged view that includes them.
+	// EffectiveRules for the merged view that includes them. A binding to a
+	// ServiceAccount's username is listed under both the User and the
+	// ServiceAccount.
 	BindingsBySubject map[string][]BindingRef
 
 	// BindingsByRole answers "who is bound to this role?"
@@ -154,12 +156,42 @@ func roleRefFromAPI(r rbacv1.RoleRef, bindingNS string) RoleRef {
 
 func (i *Index) indexBinding(ref BindingRef, subjects []rbacv1.Subject) {
 	i.BindingsByRole[ref.RoleRef.Key()] = append(i.BindingsByRole[ref.RoleRef.Key()], ref)
+	indexed := make(map[string]struct{}, len(subjects))
+	add := func(key string) {
+		if _, dup := indexed[key]; dup {
+			return
+		}
+		indexed[key] = struct{}{}
+		i.BindingsBySubject[key] = append(i.BindingsBySubject[key], ref)
+	}
 	for _, s := range subjects {
 		subj := Subject{Kind: s.Kind, Namespace: s.Namespace, Name: s.Name}
 		// Subjects with Kind=User/Group have empty Namespace from the API
 		// already; ServiceAccount always carries one. Don't normalise here.
-		i.BindingsBySubject[subj.Key()] = append(i.BindingsBySubject[subj.Key()], ref)
+		add(subj.Key())
+		if sa, ok := serviceAccountFromUser(subj); ok {
+			add(sa.Key())
+		}
 	}
+}
+
+// serviceAccountFromUser returns the ServiceAccount a User subject names.
+// ServiceAccounts authenticate as system:serviceaccount:<namespace>:<name>,
+// so a binding to that username grants to the ServiceAccount just as a
+// ServiceAccount subject does.
+func serviceAccountFromUser(s Subject) (Subject, bool) {
+	if s.Kind != "User" {
+		return Subject{}, false
+	}
+	rest, ok := strings.CutPrefix(s.Name, "system:serviceaccount:")
+	if !ok {
+		return Subject{}, false
+	}
+	namespace, name, ok := strings.Cut(rest, ":")
+	if !ok || namespace == "" || name == "" || strings.Contains(name, ":") {
+		return Subject{}, false
+	}
+	return Subject{Kind: "ServiceAccount", Namespace: namespace, Name: name}, true
 }
 
 // BindingRules carries the rules granted by a single binding, plus the

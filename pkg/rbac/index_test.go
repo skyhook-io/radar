@@ -223,6 +223,55 @@ func TestEffectiveRules_ImplicitGroupsSkippedForNonSA(t *testing.T) {
 	}
 }
 
+func TestEffectiveRules_ServiceAccountBoundByUsername(t *testing.T) {
+	username := userSubject("system:serviceaccount:ns1:sa1")
+	idx := BuildIndex(
+		nil,
+		[]*rbacv1.ClusterRole{
+			clusterRole("deployer", rule([]string{"create"}, []string{"apps"}, []string{"deployments"})),
+		},
+		[]*rbacv1.RoleBinding{roleBinding("ns2", "rb-1", "ClusterRole", "deployer", username)},
+		[]*rbacv1.ClusterRoleBinding{
+			clusterRoleBinding("crb-both", "deployer", saSubject("ns1", "sa1"), username),
+		},
+	)
+
+	got := idx.EffectiveRules(Subject{Kind: "ServiceAccount", Namespace: "ns1", Name: "sa1"})
+	if len(got.ViaBindings) != 2 {
+		t.Fatalf("expected rb-1 and crb-both once each, got %+v", got.ViaBindings)
+	}
+	for _, b := range got.ViaBindings {
+		if b.InheritedFromGroup != "" {
+			t.Errorf("binding %s should be direct, got group %q", b.Binding.Name, b.InheritedFromGroup)
+		}
+	}
+	if len(got.Flat) != 1 {
+		t.Errorf("expected the deployer rule, got %+v", got.Flat)
+	}
+
+	if got := idx.EffectiveRules(Subject{Kind: "User", Name: username.Name}); len(got.ViaBindings) != 2 {
+		t.Errorf("the username must stay queryable as a User, got %d bindings", len(got.ViaBindings))
+	}
+	if got := idx.EffectiveRules(Subject{Kind: "ServiceAccount", Namespace: "ns2", Name: "sa1"}); len(got.ViaBindings) != 0 {
+		t.Errorf("a same-named SA in another namespace must not match, got %+v", got.ViaBindings)
+	}
+}
+
+func TestServiceAccountFromUser_RejectsOtherSubjects(t *testing.T) {
+	for _, s := range []Subject{
+		{Kind: "User", Name: "alice"},
+		{Kind: "User", Name: "system:serviceaccount:ns1"},
+		{Kind: "User", Name: "system:serviceaccount::sa1"},
+		{Kind: "User", Name: "system:serviceaccount:ns1:"},
+		{Kind: "User", Name: "system:serviceaccount:ns1:sa1:x"},
+		{Kind: "Group", Name: "system:serviceaccount:ns1:sa1"},
+	} {
+		if got, ok := serviceAccountFromUser(s); ok {
+			t.Errorf("%+v must not map to a ServiceAccount, got %+v", s, got)
+		}
+	}
+}
+
 func TestEffectiveRules_OrphanBinding_EmptyRules(t *testing.T) {
 	// Binding references a Role that doesn't exist — index returns the
 	// binding with empty Rules, never panics.
@@ -416,6 +465,23 @@ func TestBindingsInNamespace_ClusterBindingsTouchingNamespace(t *testing.T) {
 	}
 	if len(gotNs2.ClusterRoleBindingsWithLocalSubject) != 1 {
 		t.Errorf("ns2 should also see crb-1 (its SA is also a subject), got %d", len(gotNs2.ClusterRoleBindingsWithLocalSubject))
+	}
+}
+
+func TestBindingsInNamespace_ClusterBindingToServiceAccountUsername(t *testing.T) {
+	idx := BuildIndex(
+		nil,
+		[]*rbacv1.ClusterRole{clusterRole("admin")},
+		nil,
+		[]*rbacv1.ClusterRoleBinding{
+			clusterRoleBinding("crb-1", "admin", userSubject("system:serviceaccount:ns1:sa1")),
+		},
+	)
+	if got := idx.BindingsInNamespace("ns1"); len(got.ClusterRoleBindingsWithLocalSubject) != 1 {
+		t.Errorf("ns1 should see crb-1, got %d", len(got.ClusterRoleBindingsWithLocalSubject))
+	}
+	if got := idx.BindingsInNamespace("ns2"); len(got.ClusterRoleBindingsWithLocalSubject) != 0 {
+		t.Errorf("ns2 should not see crb-1, got %d", len(got.ClusterRoleBindingsWithLocalSubject))
 	}
 }
 
