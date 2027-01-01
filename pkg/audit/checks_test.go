@@ -2,6 +2,7 @@ package audit
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -2837,35 +2838,25 @@ func TestCheckCrossplaneStuck_Composites(t *testing.T) {
 	}
 }
 
-func TestServiceIdleReplacesTheNoMatchingPodsFinding(t *testing.T) {
-	run := func(edit func(*CheckInput)) (string, []IdleService) {
-		in := &CheckInput{
-			Services: []*corev1.Service{{
-				ObjectMeta: metav1.ObjectMeta{Name: "exporter", Namespace: "default"},
-				Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "exporter"}},
-			}},
-			Pods:        []*corev1.Pod{},
-			DaemonSets:  []*appsv1.DaemonSet{},
-			ServiceIdle: func(*corev1.Service) bool { return true },
+func TestServiceNoMatchingPodsSkipsIdleServices(t *testing.T) {
+	service := func(name string) *corev1.Service {
+		return &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": name}},
 		}
-		edit(in)
-		// Settings rebuild the results, and must not lose the idle Services.
-		results := ApplySettings(RunChecks(in), nil, []string{"runAsRoot"})
-		for _, f := range results.Findings {
-			if f.CheckID == "serviceNoMatchingPods" {
-				return f.Message, results.IdleServices
-			}
+	}
+	results := RunChecks(&CheckInput{
+		Services:    []*corev1.Service{service("idle"), service("broken")},
+		Pods:        []*corev1.Pod{},
+		ServiceIdle: func(svc *corev1.Service) bool { return svc.Name == "idle" },
+	})
+	var flagged []string
+	for _, f := range results.Findings {
+		if f.CheckID == "serviceNoMatchingPods" {
+			flagged = append(flagged, f.Name)
 		}
-		return "", results.IdleServices
 	}
-
-	if finding, idle := run(func(*CheckInput) {}); finding != "" || len(idle) != 1 || idle[0] != (IdleService{Namespace: "default", Name: "exporter"}) {
-		t.Errorf("finding %q idle %+v, want only the idle Service", finding, idle)
-	}
-	if finding, idle := run(func(in *CheckInput) { in.ServiceIdle = nil }); finding != "Service selector matches no pods" || len(idle) != 0 {
-		t.Errorf("finding %q idle %+v, want the plain finding", finding, idle)
-	}
-	if finding, _ := run(func(in *CheckInput) { in.ServiceIdle, in.DaemonSets = nil, nil }); !strings.Contains(finding, "can't read DaemonSets") {
-		t.Errorf("finding %q must say DaemonSets were not read", finding)
+	if !slices.Equal(flagged, []string{"broken"}) {
+		t.Fatalf("flagged %v, want only the Service that isn't idle", flagged)
 	}
 }

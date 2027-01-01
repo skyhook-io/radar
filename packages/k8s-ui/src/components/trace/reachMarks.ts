@@ -341,7 +341,7 @@ export function routeChip(r: RouteResult, opts: { stale?: boolean; running?: boo
     case 'unreachable':
       // "only the shortcut failed" left "shortcut" undefined on the page.
       if (indirect) return 'couldn’t get through via the API server'
-      return r.benign ? 'nothing running' : 'could not get through'
+      return r.benign ? 'nothing running (on purpose)' : 'could not get through'
     case 'not-tested':
     default:
       return 'not tested'

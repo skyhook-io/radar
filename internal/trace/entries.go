@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/conditions"
 	"github.com/skyhook-io/radar/pkg/configrefs"
@@ -326,6 +327,28 @@ func appendTargetPortAdvisory(hop *Hop, svc *corev1.Service, pods []*corev1.Pod)
 		hop.Meta = map[string]any{}
 	}
 	hop.Meta["targetPortSuspectPorts"] = suspectPorts
+	sortFindingsBySeverity(hop.Findings)
+}
+
+// appendIdleDaemonSet keeps a path through a Service with no pods from reading
+// healthy when Issues leaves it out because no node matches its DaemonSet.
+func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service) {
+	ds := k8s.IdleDaemonSetForService(deps.Cache, svc)
+	if ds == nil {
+		return
+	}
+	finding := Finding{
+		Code:     string(issues.SourceProblem) + ":" + k8s.SelectorMatchesNoPodsReason,
+		Severity: SeverityWarning,
+		Message:  k8s.SelectorMatchesNoPodsReason,
+		Command:  reproducerForRef(hop.Resource),
+	}
+	if deps.CanReadWorkload != nil && deps.CanReadWorkload("apps", "DaemonSet", svc.Namespace) {
+		finding.Code = k8s.DaemonSetNoNodesFingerprint
+		finding.Message = k8s.DaemonSetNoNodesReason + " - " + k8s.DaemonSetNoNodesMessage
+		finding.Command = fmt.Sprintf("kubectl get daemonset %s -n %s", ds.Name, ds.Namespace)
+	}
+	hop.Findings = append(hop.Findings, finding)
 	sortFindingsBySeverity(hop.Findings)
 }
 
@@ -1423,6 +1446,7 @@ func traceIngressEntry(ctx context.Context, deps Deps, t *Trace) {
 		if hasPods {
 			selPods, unreadable = selectedPods(deps, svc)
 			appendTargetPortAdvisory(&svcHop, svc, selPods)
+			appendIdleDaemonSet(deps, &svcHop, svc)
 		}
 		hops = append(hops, svcHop)
 		if hasPods {
@@ -1698,6 +1722,7 @@ func traceRouteEntry(ctx context.Context, deps Deps, t *Trace, kind string) {
 		if hasPods {
 			selPods, unreadable = selectedPods(deps, svc)
 			appendTargetPortAdvisory(&svcHop, svc, selPods)
+			appendIdleDaemonSet(deps, &svcHop, svc)
 		}
 		hops = append(hops, svcHop)
 		if hasPods {
@@ -2710,27 +2735,6 @@ func canNameWorkloads(deps Deps, workloads []k8s.ServiceBackendWorkload, namespa
 		}
 	}
 	return true
-}
-
-// appendIdleDaemonSet states why the Service has no pods when no node matches
-// its DaemonSet and nothing is known to use it. Issues leaves that out, but a
-// path that ends there still carries no traffic.
-func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service) {
-	idle := k8s.IdleBackendForService(deps.Cache, svc)
-	if idle == nil || idle.InUse {
-		return
-	}
-	daemonSet := idle.DaemonSets[0].Name
-	finding := Finding{
-		Code:     codeIdleDaemonSet,
-		Severity: SeverityWarning,
-		Message:  "No node currently matches the DaemonSet that runs this Service's pods, so it has no endpoints",
-	}
-	if deps.CanReadWorkload != nil && deps.CanReadWorkload("apps", "DaemonSet", svc.Namespace) {
-		finding.Resource = &ResourceRef{Group: "apps", Kind: "DaemonSet", Namespace: svc.Namespace, Name: daemonSet}
-		finding.Command = fmt.Sprintf("kubectl get daemonset %s -n %s", daemonSet, svc.Namespace)
-	}
-	hop.Findings = append(hop.Findings, finding)
 }
 
 // maxTraceBackendWorkloads caps the breakdown like the per-pod roster; the

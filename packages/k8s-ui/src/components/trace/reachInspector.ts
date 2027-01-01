@@ -537,10 +537,10 @@ function pathSection(ctx: Ctx): Sidebar['path'] {
           : mark === 'stale'
             ? 'This result predates a change to the cluster, so it is set aside rather than trusted.'
             : mark === 'excluded'
-              // Benign (scaled to zero, no matching nodes, a not-eligible
+              // Benign by design (deliberately scaled to zero, a not-eligible
               // endpoint). It fell through to the generic "answered" sentence,
               // which described a request that was never sent.
-              ? `${asSeen?.evidence || 'Nothing is behind this path right now'} — not a failure: there is nothing to reach.`
+              ? `${asSeen?.evidence || 'Nothing is behind this path right now'} — that is deliberate, not a failure: nothing was sent, because there is nothing to reach.`
             : mark === 'running'
               ? 'A test is running. Earlier results stay until new ones replace them.'
               : // A proxy-only failure wears the same amber mark as a real answer,

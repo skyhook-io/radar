@@ -57,8 +57,7 @@ func isAdmissionWebhookBackendService(issue Issue) bool {
 	if issue.Source != SourceProblem || issue.Kind != "Service" {
 		return false
 	}
-	if issue.Fingerprint == k8s.NoReadyEndpointsFingerprint || issue.Fingerprint == k8s.ScaledToZeroFingerprint ||
-		issue.Fingerprint == k8s.DaemonSetNoNodesFingerprint {
+	if issue.Fingerprint == k8s.NoReadyEndpointsFingerprint || issue.Fingerprint == k8s.ScaledToZeroFingerprint {
 		return true
 	}
 	return issue.Reason == k8s.SelectorMatchesNoPodsReason || issue.Reason == k8s.SelectorMatchesOnlyCompletedPodsReason

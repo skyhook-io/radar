@@ -16,19 +16,15 @@ import (
 // Each field is optional — checks are skipped for nil/empty slices.
 // Callers populate this from their own cache or API client.
 type CheckInput struct {
-	ConfigReferenceEvidence *ConfigReferenceEvidence
-	Pods                    []*corev1.Pod
-	Deployments             []*appsv1.Deployment
-	ReplicaSets             []*appsv1.ReplicaSet
-	StatefulSets            []*appsv1.StatefulSet
-	DaemonSets              []*appsv1.DaemonSet
-	Jobs                    []*batchv1.Job
-	CronJobs                []*batchv1.CronJob
-	Services                []*corev1.Service
-	// ServiceIdle reports a Service that selects no Pods only because no node
-	// matches the DaemonSet behind it, and that nothing known sends traffic to.
-	// Nil means the caller can't tell, so every empty Service is a finding.
-	ServiceIdle              func(*corev1.Service) bool
+	ConfigReferenceEvidence  *ConfigReferenceEvidence
+	Pods                     []*corev1.Pod
+	Deployments              []*appsv1.Deployment
+	ReplicaSets              []*appsv1.ReplicaSet
+	StatefulSets             []*appsv1.StatefulSet
+	DaemonSets               []*appsv1.DaemonSet
+	Jobs                     []*batchv1.Job
+	CronJobs                 []*batchv1.CronJob
+	Services                 []*corev1.Service
 	Ingresses                []*networkingv1.Ingress
 	HorizontalPodAutoscalers []*autoscalingv2.HorizontalPodAutoscaler
 	PodDisruptionBudgets     []*policyv1.PodDisruptionBudget
@@ -137,6 +133,10 @@ type CheckInput struct {
 	// placement check. Nil when the reader can't list nodes, persistent
 	// volumes and storage classes, or the cluster isn't on GKE.
 	PDPlacement *PDPlacementEvidence
+
+	// ServiceIdle, when set, reports a Service that selects no Pods only because
+	// no node matches the DaemonSet behind it, which is not a finding.
+	ServiceIdle func(*corev1.Service) bool
 }
 
 // ConfigObjectRef identifies a ConfigMap or Secret dependency.
@@ -190,16 +190,6 @@ type ScanResults struct {
 	// needs. Omitted from the raw scan the Hub fan-out consumes: the Hub
 	// recomputes the rollup itself after applying org Checks policy.
 	GroupedChecks []checks.Check `json:"groupedChecks,omitempty"`
-	// IdleServices pass serviceNoMatchingPods although they have no endpoints,
-	// so a view can say so instead of showing them as serving.
-	IdleServices []IdleService `json:"idleServices,omitempty"`
-}
-
-// IdleService is a Service that selects no Pods because no node matches the
-// DaemonSet behind it.
-type IdleService struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
 }
 
 // ResourceGroup aggregates findings for a single resource.

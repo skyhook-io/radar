@@ -1898,15 +1898,9 @@ context only. Workloads the caller can't read are withheld, and `omitted` says s
 
 A Service that selects no Pods because no node matches the DaemonSet behind it (a
 Windows or GPU agent on a cluster without such nodes) is not an issue or an audit
-finding. Resource context still reports zero `selectedPods` and names the DaemonSets
-in `serviceSummary.daemonSetsWithNoMatchingNodes` instead of warning
-`no_selected_pods`, and `diagnose` says on the Service hop why the path ends there.
-Radar concludes this only when the DaemonSet's status is current and no other
-Deployment, StatefulSet, DaemonSet or Rollout matches the selector. The warning stays
-when something is known to send the Service traffic: an external address (LoadBalancer,
-NodePort, `externalIPs`), an Ingress, a Gateway API, Traefik or Contour route, or an
-admission webhook. Behind a fail-closed webhook it is critical.
-It also stays while Radar can't read one of those kinds.
+finding, unless an admission webhook calls it. Resource context still reports zero
+`selectedPods` and sets `serviceSummary.daemonSetHasNoMatchingNodes` in place of the
+`no_selected_pods` warning. `diagnose` still marks a path through the Service as degraded.
 
 Radar raises a `service_mixed_backends` warning, never critical, and resource
 context adds the `mixed_backends` warning with the same sentence in

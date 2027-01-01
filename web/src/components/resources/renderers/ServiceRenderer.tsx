@@ -61,7 +61,6 @@ export function ServiceRenderer({ data, onCopy, copied, onNavigate }: ServiceRen
       endpointSlicesEnabled={!legacy && canListEndpointSlices}
       endpointSlicesError={(legacy ? namespaceSlicesError : serviceSlices.error)?.message}
       endpointSlicesTruncated={!legacy && serviceSlices.data?.truncated}
-      idleDaemonSets={legacy ? undefined : serviceSlices.data?.daemonSetsWithNoMatchingNodes}
       metalLBAnnouncements={showAnnouncements ? { data: announcements.data, loading: announcements.isLoading, error: announcements.error?.message } : undefined}
       onNavigate={onNavigate}
       renderPortAction={({ port, name, appProtocol, protocol }) => (

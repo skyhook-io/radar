@@ -1085,7 +1085,7 @@ func computeEntryProblems(t *Trace) []EntryProblem {
 			if f.Severity != SeverityCritical && f.Severity != SeverityWarning {
 				continue
 			}
-			if isIdleBackendFinding(f) {
+			if isScaleZeroFinding(f) {
 				continue
 			}
 			summary := firstNonEmpty(f.Message, f.Cause)
@@ -1194,14 +1194,7 @@ func computeDiagnosis(t *Trace) *Diagnosis {
 	// "couldn't test" diagnosis.
 	if t.Coverage.Tested == 0 && t.Coverage.Skipped > 0 && anyProbeRan(t) {
 		// Nothing is RUNNING: the dominant fact is the workload, not the vantage.
-		switch idleBackendCause(t.Downstream) {
-		case idleCauseNoNodes:
-			return &Diagnosis{
-				Class:      DiagnosisClassCoverage,
-				Summary:    "no running pods - no node matches the DaemonSet behind this Service, so there's nothing to reach",
-				NextAction: "leave it if this cluster has no nodes of that kind, or check the DaemonSet's node selector, affinity and tolerations",
-			}
-		case idleCauseScaledToZero:
+		if hopsHaveScaleZero(t.Downstream) {
 			return &Diagnosis{
 				Class:      DiagnosisClassCoverage,
 				Summary:    "no running pods - the backing workload is scaled to 0, so there's nothing to reach",
@@ -1253,7 +1246,7 @@ func primaryProblemFinding(t *Trace) (Finding, ResourceRef, bool) {
 	gather := func(hops []Hop, base int) {
 		for i, h := range hops {
 			for _, f := range h.Findings {
-				if isIdleBackendFinding(f) {
+				if isScaleZeroFinding(f) {
 					continue
 				}
 				// A would-deny prediction that real traffic contradicted was
@@ -1316,19 +1309,14 @@ func trustworthyCauseCode(code string) bool {
 	return IsMissingRefCode(code) || strings.HasPrefix(code, "svc:")
 }
 
-// codeIdleDaemonSet marks a Service whose DaemonSet matches no node and that
-// nothing is known to send traffic to. One in use keeps its issue finding, and
-// its path is judged like any other with no endpoints.
-const codeIdleDaemonSet = "svc:idle-daemonset"
-
-// isIdleBackendFinding matches a backend with no pods that isn't a fault: scaled
-// to 0, in either form (the raw detection fingerprint, or the "<source>:<reason>"
-// code that issue grouping leaves), or an idle DaemonSet.
-func isIdleBackendFinding(f Finding) bool {
+// isScaleZeroFinding matches the intentional scale-to-0 marker in either form
+// (the raw detection fingerprint, or the "<source>:<reason>" code that issue
+// grouping leaves) - mirrors hopsHaveScaleZero.
+func isScaleZeroFinding(f Finding) bool {
 	if f.Severity == SeverityCritical {
 		return false
 	}
-	return f.Code == k8s.ScaledToZeroFingerprint || strings.HasSuffix(f.Code, k8s.ScaledToZeroReason) || f.Code == codeIdleDaemonSet
+	return f.Code == k8s.ScaledToZeroFingerprint || strings.HasSuffix(f.Code, k8s.ScaledToZeroReason)
 }
 
 func worstNonBenignFailedRoute(routes []RouteResult) (RouteResult, bool) {
@@ -1498,7 +1486,7 @@ func hasNonBenignCriticalFinding(t *Trace) bool {
 
 func hopHasNonBenignCritical(fs []Finding) bool {
 	for _, f := range fs {
-		if f.Severity == SeverityCritical && !isIdleBackendFinding(f) {
+		if f.Severity == SeverityCritical && !isScaleZeroFinding(f) {
 			return true
 		}
 	}
@@ -1718,15 +1706,14 @@ func setTargetNamespace(routes []RouteResult, namespace string) {
 // authoritatively absent by design, so a not-tested transport candidate is also
 // factually unreachable and must not become a runnable incident probe.
 func markBenignScaleZero(routes []RouteResult, hops ...Hop) {
-	cause := idleBackendCause(hops)
-	if cause == "" {
+	if !hopsHaveScaleZero(hops) {
 		return
 	}
 	for i := range routes {
 		if routes[i].Outcome == OutcomeUnreachable || routes[i].Outcome == OutcomeNotTested {
 			routes[i].Outcome = OutcomeUnreachable
 			routes[i].Benign = true
-			routes[i].Evidence = "no running backends (" + cause + ")"
+			routes[i].Evidence = "no running backends (scaled to 0)"
 		}
 	}
 }
@@ -1749,45 +1736,25 @@ func markBenignServiceSkips(t *Trace) {
 	for i := range t.NotTested {
 		if benignPorts[portKey(t.NotTested[i].Route)] {
 			t.NotTested[i].ReasonClass = SkipClassBenign
-			t.NotTested[i].Reason = "protocol reachability was not tested because the Service has no running backends (" + benignRoutesCause(t.Routes) + ")"
+			t.NotTested[i].Reason = "protocol reachability was not tested because the Service has no running backends (scaled to 0)"
 			t.NotTested[i].Command = ""
 		}
 	}
 }
 
-const (
-	idleCauseScaledToZero = "scaled to 0"
-	idleCauseNoNodes      = "no matching nodes"
-)
-
-// idleBackendCause names why the hops' backend has no pods without a fault, or "".
-func idleBackendCause(hops []Hop) string {
+func hopsHaveScaleZero(hops []Hop) bool {
 	for _, h := range hops {
 		for _, f := range h.Findings {
 			// The detection carries a stable Fingerprint, but issue grouping
 			// (RelatedIssues) does not preserve it on the grouped representative,
 			// so the trace usually sees the "<source>:<reason>" code instead.
 			// Match either form against the shared constants.
-			if isIdleBackendFinding(f) {
-				if f.Code == codeIdleDaemonSet {
-					return idleCauseNoNodes
-				}
-				return idleCauseScaledToZero
+			if isScaleZeroFinding(f) {
+				return true
 			}
 		}
 	}
-	return ""
-}
-
-// benignRoutesCause names why the benign routes have nothing to reach. Only the
-// path to a Service nothing else is known to use can be idle, so causes never mix.
-func benignRoutesCause(routes []RouteResult) string {
-	for _, r := range routes {
-		if r.Benign && strings.Contains(r.Evidence, idleCauseNoNodes) {
-			return idleCauseNoNodes
-		}
-	}
-	return idleCauseScaledToZero
+	return false
 }
 
 // routesByPort emits one RouteResult per (backend, port), the unit of coverage:
@@ -3026,9 +2993,6 @@ func CoverageHeadline(t *Trace) string {
 		// Every route is a deliberate scale-to-0, not an outage. "None reachable"
 		// would frame intentional dormancy as a failure and contradict
 		// CoverageVerdict, which softens this to amber degraded.
-		if cause := benignRoutesCause(t.Routes); cause != idleCauseScaledToZero {
-			return fmt.Sprintf("All %d %s have no running backends (%s)%s", tested, noun, cause, notTested)
-		}
 		return fmt.Sprintf("All %d %s intentionally scaled to 0 (no running backends)%s", tested, noun, notTested)
 	case c.Passed == 0 && errored > 0:
 		// At least one route answered (5xx) - "none reachable" would be dishonest.
@@ -3047,9 +3011,6 @@ func CoverageHeadline(t *Trace) string {
 		clause := failClause(unreachable, errored, indirectUnreach)
 		if benignFailed > 0 {
 			benignClause := fmt.Sprintf("%d scaled to 0", benignFailed)
-			if cause := benignRoutesCause(t.Routes); cause != idleCauseScaledToZero {
-				benignClause = fmt.Sprintf("%d with no running backends (%s)", benignFailed, cause)
-			}
 			if clause == "" {
 				clause = benignClause
 			} else {
@@ -3130,7 +3091,7 @@ func singleRouteHeadline(r RouteResult, skipped int, noun string) string {
 	}
 	// Intentional scale-to-0: deliberate dormancy, not an outage - never "Unreachable".
 	if r.Benign {
-		return "No running backends (" + benignRoutesCause([]RouteResult{r}) + ")" + suffix
+		return "No running backends (scaled to 0)" + suffix
 	}
 	switch r.Outcome {
 	case OutcomeVerified, OutcomeReached:

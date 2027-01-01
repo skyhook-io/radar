@@ -3,6 +3,7 @@ package trace
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -1951,54 +1952,77 @@ func TestBuildTrace_ServiceWithMixedBackends(t *testing.T) {
 	}
 }
 
-// Issues leaves a Service whose DaemonSet matches no node alone, so the trace
-// has to say itself why the path ends there.
-func TestBuildTrace_ServiceWithIdleDaemonSetExplainsEmptyBackend(t *testing.T) {
-	defer k8s.ResetTestState()
+// Issues leaves a Service alone when no node matches its DaemonSet, but a path
+// that ends there must still read like one to any other Service without pods.
+func TestBuildTrace_DaemonSetWithNoMatchingNodes(t *testing.T) {
 	selector := map[string]string{"app": "exporter"}
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: "exporter", Namespace: "prod"},
 		Spec:       corev1.ServiceSpec{Selector: selector, Ports: []corev1.ServicePort{{Port: 80}}},
 	}
-	ds := &appsv1.DaemonSet{
-		ObjectMeta: metav1.ObjectMeta{Name: "exporter", Namespace: "prod"},
-		Spec:       appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: selector}}},
+	ing := &networkingv1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{Name: "front", Namespace: "prod"},
+		Spec: networkingv1.IngressSpec{DefaultBackend: &networkingv1.IngressBackend{
+			Service: &networkingv1.IngressServiceBackend{Name: "exporter", Port: networkingv1.ServiceBackendPort{Number: 80}},
+		}},
 	}
-	if err := k8s.InitTestResourceCache(fake.NewClientset(svc, ds)); err != nil {
-		t.Fatal(err)
+	route := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+		"metadata": map[string]any{"name": "front", "namespace": "prod"},
+		"spec":     map[string]any{"rules": []any{map[string]any{"backendRefs": []any{map[string]any{"name": "exporter", "port": int64(80)}}}}},
+	}}
+	daemonSet := func(podLabels map[string]string) *appsv1.DaemonSet {
+		return &appsv1.DaemonSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "exporter", Namespace: "prod"},
+			Spec:       appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels}}},
+		}
 	}
-	for _, canRead := range []bool{true, false} {
+	build := func(t *testing.T, ds *appsv1.DaemonSet, canRead bool, kind, name string) (*Trace, []Finding) {
+		t.Helper()
+		defer k8s.ResetTestState()
+		if err := k8s.InitTestResourceCache(fake.NewClientset(svc, ds, ing)); err != nil {
+			t.Fatal(err)
+		}
+		gvr := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+		if err := k8s.InitTestDynamicResourceCache(
+			dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "HTTPRouteList"}, route),
+			[]k8s.APIResource{{Group: gvr.Group, Version: gvr.Version, Kind: "HTTPRoute", Name: gvr.Resource, Namespaced: true, Verbs: []string{"list", "watch"}}},
+		); err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.GetDynamicResourceCache().EnsureWatching(gvr); err != nil || !k8s.GetDynamicResourceCache().WaitForSync(gvr, 2*time.Second) {
+			t.Fatalf("routes did not sync: %v", err)
+		}
 		tr, err := BuildTraceWithOptions(context.Background(), Deps{
-			Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProviderFor(k8s.Current()),
+			Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(),
+			Issues:          issues.NewCacheProviderFor(k8s.Current()),
 			CanReadWorkload: func(string, string, string) bool { return canRead },
-		}, "Service", "prod", "exporter", Options{})
+		}, kind, "prod", name, Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got []Finding
-		for _, f := range tr.Downstream[0].Findings {
-			if f.Code == codeIdleDaemonSet {
-				got = append(got, f)
+		for _, hop := range tr.Downstream {
+			if hop.Resource.Kind == "Service" {
+				return tr, hop.Findings
 			}
 		}
-		if len(got) != 1 || (got[0].Resource != nil) != canRead {
-			t.Fatalf("canRead=%v findings = %+v, want one that names the DaemonSet only when readable", canRead, tr.Downstream[0].Findings)
-		}
-		if tr.Verdict != VerdictDegraded {
-			t.Errorf("verdict = %q, want degraded like a backend scaled to 0", tr.Verdict)
-		}
+		t.Fatalf("no Service hop in %+v", tr.Downstream)
+		return nil, nil
 	}
-
-	svc.Spec.Type = corev1.ServiceTypeNodePort
-	if err := k8s.InitTestResourceCache(fake.NewClientset(svc, ds)); err != nil {
-		t.Fatal(err)
-	}
-	tr, err := BuildTraceWithOptions(context.Background(), Deps{Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProviderFor(k8s.Current())}, "Service", "prod", "exporter", Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	findings := tr.Downstream[0].Findings
-	if len(findings) == 0 || !strings.Contains(findings[0].Message, k8s.DaemonSetNoNodesReason) || slices.ContainsFunc(findings, isIdleBackendFinding) {
-		t.Fatalf("findings = %+v, want the issue for a Service in use, not counted as harmless", findings)
+	for _, subject := range []struct{ kind, name string }{{"Service", "exporter"}, {"Ingress", "front"}, {"HTTPRoute", "front"}} {
+		t.Run(subject.kind, func(t *testing.T) {
+			mismatch, _ := build(t, daemonSet(map[string]string{"app": "other"}), true, subject.kind, subject.name)
+			idle, findings := build(t, daemonSet(selector), true, subject.kind, subject.name)
+			if idle.Verdict != mismatch.Verdict || idle.Verdict == VerdictHealthy {
+				t.Errorf("verdict = %q, want %q like any Service without pods", idle.Verdict, mismatch.Verdict)
+			}
+			if len(findings) != 1 || findings[0].Code != k8s.DaemonSetNoNodesFingerprint || !strings.Contains(findings[0].Command, "daemonset exporter") {
+				t.Errorf("findings = %+v, want the missing nodes named once", findings)
+			}
+			_, withheld := build(t, daemonSet(selector), false, subject.kind, subject.name)
+			if len(withheld) != 1 || strings.Contains(fmt.Sprintf("%+v", withheld), "DaemonSet") || !strings.Contains(withheld[0].Message, k8s.SelectorMatchesNoPodsReason) {
+				t.Errorf("findings = %+v, want the empty Service without its DaemonSet", withheld)
+			}
+		})
 	}
 }

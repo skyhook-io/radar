@@ -948,6 +948,14 @@ func (l ServiceBackendLookup) PodsForServiceSelector(namespace string, selector 
 	return l.Cache.Pods().Pods(namespace).List(selector)
 }
 
+func (l ServiceBackendLookup) IdleDaemonSetForService(svc *corev1.Service) (resourcecontext.ContextRef, bool) {
+	ds := IdleDaemonSetForService(l.Cache, svc)
+	if ds == nil {
+		return resourcecontext.ContextRef{}, false
+	}
+	return resourcecontext.ContextRef{Kind: "DaemonSet", Group: "apps", Namespace: ds.Namespace, Name: ds.Name}, true
+}
+
 func (l ServiceBackendLookup) GroupServiceBackends(svc *corev1.Service, pods []*corev1.Pod) resourcecontext.ServiceBackendGrouping {
 	backends := AnalyzeServiceBackends(l.Cache, svc, pods)
 	out := resourcecontext.ServiceBackendGrouping{}
@@ -966,15 +974,4 @@ func (l ServiceBackendLookup) GroupServiceBackends(svc *corev1.Service, pods []*
 		out.MixedBackends = backends.Problem(svc.Name)
 	}
 	return out
-}
-
-func (l ServiceBackendLookup) IdleDaemonSetsForService(svc *corev1.Service) (refs []resourcecontext.ContextRef, inUse bool) {
-	idle := IdleBackendForService(l.Cache, svc)
-	if idle == nil {
-		return nil, false
-	}
-	for _, ds := range idle.DaemonSets {
-		refs = append(refs, resourcecontext.ContextRef{Kind: "DaemonSet", Group: "apps", Namespace: ds.Namespace, Name: ds.Name})
-	}
-	return refs, idle.InUse
 }

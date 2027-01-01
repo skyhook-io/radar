@@ -1368,9 +1368,6 @@ export function getServiceSelector(service: any): string {
   return `${pairs.slice(0, 2).join(', ')} +${pairs.length - 2}`
 }
 
-/** Shown for a Service whose pods come from a DaemonSet that no node matches. */
-export const NO_MATCHING_NODES = 'No matching nodes'
-
 export function getServiceEndpointsStatus(service: any): { status: string; color: string } {
   const type = service.spec?.type
   if (type === 'ExternalName') {
@@ -1381,8 +1378,8 @@ export function getServiceEndpointsStatus(service: any): { status: string; color
   if (!hasSelector) {
     return { status: 'None', color: 'status-unknown' }
   }
-  // If it has a selector, it should have endpoints (we assume active since we can't check endpoints from service alone)
-  return { status: 'Active', color: 'status-healthy' }
+  // The Service alone doesn't say whether its selector matches any pods.
+  return { status: '-', color: 'status-unknown' }
 }
 
 // ============================================================================

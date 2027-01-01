@@ -34,7 +34,6 @@ func RunChecks(input *CheckInput) *ScanResults {
 
 	var findings []Finding
 	var missingInputs []string
-	var idleServices []IdleService
 	tr := newEvalTracker()
 
 	// Build indexes needed by cross-resource checks
@@ -121,9 +120,7 @@ func RunChecks(input *CheckInput) *ScanResults {
 	// --- Cross-resource checks --- each needs BOTH sides of its relationship
 	// listed; a nil side would flag every subject as dangling.
 	if input.Services != nil && input.Pods != nil {
-		serviceFindings, idle := checkServiceNoMatchingPods(tr, input, podsBySelector)
-		findings = append(findings, serviceFindings...)
-		idleServices = idle
+		findings = append(findings, checkServiceNoMatchingPods(tr, input.Services, podsBySelector, input.ServiceIdle)...)
 	}
 	if input.Ingresses != nil && input.Services != nil {
 		findings = append(findings, checkIngressNoMatchingService(tr, input.Ingresses, servicesByName)...)
@@ -184,7 +181,6 @@ func RunChecks(input *CheckInput) *ScanResults {
 	results.IgnoreChecksAnnotation = IgnoreChecksAnnotation
 	results.AnnotationIgnoredByNamespace = ignored
 	results.NamespaceIgnoreChecks = input != nil && input.Namespaces != nil
-	results.IdleServices = idleServices
 	return results
 }
 
@@ -852,12 +848,9 @@ func checkPodSpecEfficiency(tr *evalTracker, kind, namespace, name string, spec 
 // Cross-resource checks (Radar-native)
 // ============================================================================
 
-// checkServiceNoMatchingPods also returns the Services left out of the findings
-// because input.ServiceIdle explains why they have no Pods.
-func checkServiceNoMatchingPods(tr *evalTracker, input *CheckInput, podsBySelector map[string][]*corev1.Pod) ([]Finding, []IdleService) {
+func checkServiceNoMatchingPods(tr *evalTracker, services []*corev1.Service, podsBySelector map[string][]*corev1.Pod, isIdle func(*corev1.Service) bool) []Finding {
 	var findings []Finding
-	var idle []IdleService
-	for _, svc := range input.Services {
+	for _, svc := range services {
 		if len(svc.Spec.Selector) == 0 {
 			continue // headless or external-name services
 		}
@@ -873,24 +866,15 @@ func checkServiceNoMatchingPods(tr *evalTracker, input *CheckInput, podsBySelect
 				break
 			}
 		}
-		if found {
-			continue
+		if !found && (isIdle == nil || !isIdle(svc)) {
+			findings = append(findings, Finding{
+				Kind: "Service", Namespace: svc.Namespace, Name: svc.Name,
+				CheckID: "serviceNoMatchingPods", Category: CategoryReliability, Severity: SeverityWarning,
+				Message: "Service selector matches no pods",
+			})
 		}
-		if input.ServiceIdle != nil && input.ServiceIdle(svc) {
-			idle = append(idle, IdleService{Namespace: svc.Namespace, Name: svc.Name})
-			continue
-		}
-		message := "Service selector matches no pods"
-		if input.DaemonSets == nil {
-			message += "; Radar can't read DaemonSets, so one with no matching nodes may be the reason"
-		}
-		findings = append(findings, Finding{
-			Kind: "Service", Namespace: svc.Namespace, Name: svc.Name,
-			CheckID: "serviceNoMatchingPods", Category: CategoryReliability, Severity: SeverityWarning,
-			Message: message,
-		})
 	}
-	return findings, idle
+	return findings
 }
 
 func checkIngressNoMatchingService(tr *evalTracker, ingresses []*networkingv1.Ingress, servicesByName map[string]bool) []Finding {

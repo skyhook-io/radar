@@ -1,208 +1,160 @@
 package k8s
 
 import (
-	"strings"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
-func idleDaemonSet(desired int32) *appsv1.DaemonSet {
-	return &appsv1.DaemonSet{
+func idleDaemonSet(edits ...func(*appsv1.DaemonSet)) *appsv1.DaemonSet {
+	ds := &appsv1.DaemonSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "exporter", Namespace: "prod", Generation: 1},
-		Spec:       appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api"}}}},
-		Status:     appsv1.DaemonSetStatus{ObservedGeneration: 1, DesiredNumberScheduled: desired},
+		Spec:       appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: lbl()}}},
+		Status:     appsv1.DaemonSetStatus{ObservedGeneration: 1},
 	}
-}
-
-func edited(edit func(*appsv1.DaemonSet)) *appsv1.DaemonSet {
-	ds := idleDaemonSet(0)
-	edit(ds)
+	for _, edit := range edits {
+		edit(ds)
+	}
 	return ds
 }
 
-func ingressTo(service string) *networkingv1.Ingress {
-	return &networkingv1.Ingress{
-		ObjectMeta: metav1.ObjectMeta{Name: "front", Namespace: "prod"},
-		Spec:       networkingv1.IngressSpec{DefaultBackend: &networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: service}}},
-	}
-}
-
-func routeTo(namespace, service string) *unstructured.Unstructured {
-	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
-		"metadata": map[string]any{"name": "front", "namespace": "edge"},
-		"spec":     map[string]any{"rules": []any{map[string]any{"backendRefs": []any{map[string]any{"name": service, "namespace": namespace}}}}},
-	}}
-}
-
-func traefikRouteTo(namespace, service string) *unstructured.Unstructured {
-	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute",
-		"metadata": map[string]any{"name": "front", "namespace": namespace},
-		"spec":     map[string]any{"routes": []any{map[string]any{"services": []any{map[string]any{"name": service}}}}},
-	}}
-}
-
-func webhookTo(namespace, service, failurePolicy string) *unstructured.Unstructured {
-	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingWebhookConfiguration",
-		"metadata": map[string]any{"name": "policy"},
-		"webhooks": []any{map[string]any{
-			"name": "validate.example.com", "failurePolicy": failurePolicy,
-			"clientConfig": map[string]any{"service": map[string]any{"namespace": namespace, "name": service}},
-		}},
-	}}
-}
-
-func watchTrafficSources(t *testing.T, objects []runtime.Object) {
+// wantServiceDetection also holds the shared predicate to the detector's answer.
+func wantServiceDetection(t *testing.T, severity, reason string) {
 	t.Helper()
-	gvrs := map[schema.GroupVersionResource]string{
-		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}:                         "HTTPRouteList",
-		{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}:                               "IngressRouteList",
-		{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"}: "ValidatingWebhookConfigurationList",
-	}
-	verbs := []string{"list", "watch"}
-	if err := InitTestDynamicResourceCache(dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), gvrs, objects...), []APIResource{
-		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute", Name: "httproutes", Namespaced: true, Verbs: verbs},
-		{Group: "traefik.io", Version: "v1alpha1", Kind: "IngressRoute", Name: "ingressroutes", Namespaced: true, Verbs: verbs},
-		{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingWebhookConfiguration", Name: "validatingwebhookconfigurations", Verbs: verbs},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for gvr := range gvrs {
-		if err := GetDynamicResourceCache().EnsureWatching(gvr); err != nil {
-			t.Fatal(err)
+	var got []Detection
+	for _, d := range DetectProblems(GetResourceCache(), "prod") {
+		if d.Kind == "Service" {
+			got = append(got, d)
 		}
-		if !GetDynamicResourceCache().WaitForSync(gvr, 2*time.Second) {
-			t.Fatalf("%s did not sync", gvr.Resource)
-		}
+	}
+	if len(got) != 1 || got[0].Severity != severity || got[0].Reason != reason {
+		t.Fatalf("detections = %+v, want one %s %q", got, severity, reason)
+	}
+	if idle := IdleDaemonSetForService(GetResourceCache(), scaleZeroSvc("prod")) != nil; idle != (reason == DaemonSetNoNodesReason) {
+		t.Fatalf("idle = %v, but the detector said %q", idle, reason)
 	}
 }
 
 func TestServiceBehindDaemonSetWithNoMatchingNodes(t *testing.T) {
-	zero := int32(0)
-	parked := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "prod"},
-		Spec:       appsv1.DeploymentSpec{Replicas: &zero, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api"}}}},
-	}
-	finished := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "prod", Labels: map[string]string{"app": "api"}},
-		Status:     corev1.PodStatus{Phase: corev1.PodSucceeded},
-	}
+	parked, running := int32(0), int32(1)
 	for _, tc := range []struct {
-		name         string
-		objects      []runtime.Object
-		dynamic      []runtime.Object
-		editService  func(*corev1.Service)
-		wantSeverity string
-		wantReason   string
-		wantIdle     bool
+		name     string
+		objects  []runtime.Object
+		rollouts []*unstructured.Unstructured
+		severity string
+		reason   string
 	}{
-		{name: "no node matches", objects: []runtime.Object{idleDaemonSet(0)}, wantSeverity: "info", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "headless", objects: []runtime.Object{idleDaemonSet(0)}, editService: func(s *corev1.Service) { s.Spec.ClusterIP = "None" }, wantSeverity: "info", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "two DaemonSets, no node matches either", objects: []runtime.Object{idleDaemonSet(0), edited(func(d *appsv1.DaemonSet) { d.Name = "exporter-arm" })}, wantSeverity: "info", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "LoadBalancer", objects: []runtime.Object{idleDaemonSet(0)}, editService: func(s *corev1.Service) { s.Spec.Type = corev1.ServiceTypeLoadBalancer }, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "external IP", objects: []runtime.Object{idleDaemonSet(0)}, editService: func(s *corev1.Service) { s.Spec.ExternalIPs = []string{"192.0.2.1"} }, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "behind an Ingress", objects: []runtime.Object{idleDaemonSet(0), ingressTo("api")}, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "beside an Ingress to another Service", objects: []runtime.Object{idleDaemonSet(0), ingressTo("web")}, wantSeverity: "info", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "behind a route in another namespace", objects: []runtime.Object{idleDaemonSet(0)}, dynamic: []runtime.Object{routeTo("prod", "api")}, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "behind a Traefik route", objects: []runtime.Object{idleDaemonSet(0)}, dynamic: []runtime.Object{traefikRouteTo("prod", "api")}, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "beside a webhook to another Service", objects: []runtime.Object{idleDaemonSet(0)}, dynamic: []runtime.Object{webhookTo("prod", "web", "Fail")}, wantSeverity: "info", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "behind a fail-closed webhook", objects: []runtime.Object{idleDaemonSet(0)}, dynamic: []runtime.Object{webhookTo("prod", "api", "Fail")}, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "behind a fail-open webhook", objects: []runtime.Object{idleDaemonSet(0)}, dynamic: []runtime.Object{webhookTo("prod", "api", "Ignore")}, wantSeverity: "warning", wantReason: DaemonSetNoNodesReason, wantIdle: true},
-		{name: "status not refreshed", objects: []runtime.Object{edited(func(d *appsv1.DaemonSet) { d.Generation = 2 })}, wantSeverity: "warning", wantReason: SelectorMatchesNoPodsReason},
-		{name: "being deleted", objects: []runtime.Object{edited(func(d *appsv1.DaemonSet) {
-			d.DeletionTimestamp = &metav1.Time{Time: time.Now()}
-			d.Finalizers = []string{"test/hold"}
-		})}, wantSeverity: "warning", wantReason: SelectorMatchesNoPodsReason},
-		{name: "same labels in another namespace", objects: []runtime.Object{edited(func(d *appsv1.DaemonSet) { d.Namespace = "other" })}, wantSeverity: "warning", wantReason: SelectorMatchesNoPodsReason},
-		{name: "wants pods but has none", objects: []runtime.Object{idleDaemonSet(2)}, wantSeverity: "warning", wantReason: SelectorMatchesNoPodsReason},
-		{name: "nothing matches the selector", wantSeverity: "warning", wantReason: SelectorMatchesNoPodsReason},
-		{name: "beside a Deployment at zero", objects: []runtime.Object{idleDaemonSet(0), parked}, wantSeverity: "warning", wantReason: ScaledToZeroReason},
-		{name: "a DaemonSet wanting pods beside a Deployment at zero", objects: []runtime.Object{idleDaemonSet(2), parked}, wantSeverity: "warning", wantReason: SelectorMatchesNoPodsReason},
-		{name: "finished pods match", objects: []runtime.Object{idleDaemonSet(0), finished}, wantSeverity: "warning", wantReason: SelectorMatchesOnlyCompletedPodsReason},
+		{"no node matches", []runtime.Object{idleDaemonSet()}, nil, "info", DaemonSetNoNodesReason},
+		{"two DaemonSets, no node matches either", []runtime.Object{idleDaemonSet(), idleDaemonSet(func(d *appsv1.DaemonSet) { d.Name = "exporter-arm" })}, nil, "info", DaemonSetNoNodesReason},
+		{"wants pods but has none", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Status.DesiredNumberScheduled = 2 })}, nil, "warning", SelectorMatchesNoPodsReason},
+		{"beside a DaemonSet that wants pods", []runtime.Object{idleDaemonSet(), idleDaemonSet(func(d *appsv1.DaemonSet) { d.Name, d.Status.DesiredNumberScheduled = "exporter-arm", 2 })}, nil, "warning", SelectorMatchesNoPodsReason},
+		{"wrong selector", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Spec.Template.Labels = map[string]string{"app": "web"} })}, nil, "warning", SelectorMatchesNoPodsReason},
+		{"another namespace", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Namespace = "other" })}, nil, "warning", SelectorMatchesNoPodsReason},
+		{"status not refreshed", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) { d.Generation = 2 })}, nil, "warning", SelectorMatchesNoPodsReason},
+		{"being deleted", []runtime.Object{idleDaemonSet(func(d *appsv1.DaemonSet) {
+			d.DeletionTimestamp, d.Finalizers = &metav1.Time{Time: time.Now()}, []string{"test/hold"}
+		})}, nil, "warning", SelectorMatchesNoPodsReason},
+		{"beside a Deployment that wants pods", []runtime.Object{idleDaemonSet(), deploymentWithReplicas("api", "prod", running, lbl())}, nil, "warning", SelectorMatchesNoPodsReason},
+		{"beside a Deployment at zero", []runtime.Object{idleDaemonSet(), deploymentWithReplicas("api", "prod", parked, lbl())}, nil, "warning", ScaledToZeroReason},
+		{"beside a Rollout that wants pods", []runtime.Object{idleDaemonSet()}, []*unstructured.Unstructured{argoRolloutScaled("api", "prod", 1, lbl())}, "warning", SelectorMatchesNoPodsReason},
+		{"beside an unrelated Rollout", []runtime.Object{idleDaemonSet()}, []*unstructured.Unstructured{argoRolloutScaled("web", "prod", 1, map[string]string{"app": "web"})}, "info", DaemonSetNoNodesReason},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer ResetTestState()
-			svc := scaleZeroSvc("prod")
-			if tc.editService != nil {
-				tc.editService(svc)
-			}
-			if err := InitTestResourceCache(fake.NewClientset(append(tc.objects, svc)...)); err != nil {
-				t.Fatal(err)
-			}
-			watchTrafficSources(t, tc.dynamic)
-			var got []Detection
-			for _, d := range DetectProblems(GetResourceCache(), "prod") {
-				if d.Kind == "Service" && d.Reason != "LoadBalancer pending" {
-					got = append(got, d)
-				}
-			}
-			if len(got) != 1 || got[0].Severity != tc.wantSeverity || got[0].Reason != tc.wantReason {
-				t.Fatalf("detections = %+v, want one %s %q", got, tc.wantSeverity, tc.wantReason)
-			}
-			idle := IdleBackendForService(GetResourceCache(), svc)
-			if (idle != nil) != tc.wantIdle || idle != nil && idle.InUse != (tc.wantSeverity == "warning") {
-				t.Fatalf("idle backend = %+v, want idle %v", idle, tc.wantIdle)
-			}
+			initDormancyEnv(t, append(tc.objects, scaleZeroSvc("prod")), tc.rollouts...)
+			wantServiceDetection(t, tc.severity, tc.reason)
 		})
 	}
 }
 
-func TestIdleDaemonSetServiceKeepsItsWarningUntilSendersAreRead(t *testing.T) {
+// An unread workload kind could hold the Service's real backend; an unread
+// webhook kind says nothing about it, and the chart leaves it unread by default.
+func TestIdleDaemonSetWithAnUnreadCustomKind(t *testing.T) {
 	verbs := []string{"list", "watch"}
-	for _, unread := range []APIResource{
-		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute", Name: "httproutes", Namespaced: true, Verbs: verbs},
-		{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingWebhookConfiguration", Name: "validatingwebhookconfigurations", Verbs: verbs},
+	for _, tc := range []struct {
+		unread   APIResource
+		severity string
+		reason   string
+	}{
+		{APIResource{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "rollouts", Namespaced: true, Verbs: verbs}, "warning", SelectorMatchesNoPodsReason},
+		{APIResource{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingWebhookConfiguration", Name: "validatingwebhookconfigurations", Verbs: verbs}, "info", DaemonSetNoNodesReason},
 	} {
-		t.Run(unread.Kind, func(t *testing.T) {
+		t.Run(tc.unread.Kind, func(t *testing.T) {
 			defer ResetTestState()
-			svc := scaleZeroSvc("prod")
-			if err := InitTestResourceCache(fake.NewClientset(svc, idleDaemonSet(0))); err != nil {
+			initDormancyEnv(t, []runtime.Object{idleDaemonSet(), scaleZeroSvc("prod")})
+			client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+				{Group: tc.unread.Group, Version: tc.unread.Version, Resource: tc.unread.Name}: tc.unread.Kind + "List",
+			})
+			client.PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: tc.unread.Group, Resource: tc.unread.Name}, "", nil)
+			})
+			if err := InitTestDynamicResourceCache(client, []APIResource{tc.unread}); err != nil {
 				t.Fatal(err)
 			}
-			if err := InitTestDynamicResourceCache(dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()), []APIResource{unread}); err != nil {
-				t.Fatal(err)
-			}
-			if idle := IdleBackendForService(GetResourceCache(), svc); idle == nil || !idle.InUse {
-				t.Fatalf("idle backend = %+v, want in use while %s is unread", idle, unread.Kind)
-			}
+			wantServiceDetection(t, tc.severity, tc.reason)
 		})
 	}
 }
 
-func TestIdleDaemonSetNeedsReadableWorkloads(t *testing.T) {
-	for _, unread := range []string{"daemonsets", "deployments", "statefulsets"} {
-		t.Run(unread, func(t *testing.T) {
-			svc := scaleZeroSvc("prod")
-			scopes := map[string]k8score.ResourceScope{}
-			for _, r := range []string{"pods", "services", "deployments", "statefulsets", "daemonsets"} {
-				scopes[r] = k8score.ResourceScope{Enabled: r != unread}
-			}
-			core, err := k8score.NewResourceCache(k8score.CacheConfig{Client: fake.NewClientset(svc, idleDaemonSet(0)), ResourceScopes: scopes})
-			if err != nil {
+func TestIdleDaemonSetBehindAWebhookKeepsItsWarning(t *testing.T) {
+	defer ResetTestState()
+	initDormancyEnv(t, []runtime.Object{idleDaemonSet(), scaleZeroSvc("prod")})
+	gvr := schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"}
+	webhook := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingWebhookConfiguration",
+		"metadata": map[string]any{"name": "policy"},
+		"webhooks": []any{map[string]any{
+			"name":         "validate.example.com",
+			"clientConfig": map[string]any{"service": map[string]any{"namespace": "prod", "name": "api"}},
+		}},
+	}}
+	if err := InitTestDynamicResourceCache(
+		dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "ValidatingWebhookConfigurationList"}, webhook),
+		[]APIResource{{Group: gvr.Group, Version: gvr.Version, Kind: "ValidatingWebhookConfiguration", Name: gvr.Resource, Verbs: []string{"list", "watch"}}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := GetDynamicResourceCache().EnsureWatching(gvr); err != nil || !GetDynamicResourceCache().WaitForSync(gvr, 2*time.Second) {
+		t.Fatalf("webhook configurations did not sync: %v", err)
+	}
+	wantServiceDetection(t, "warning", SelectorMatchesNoPodsReason)
+}
+
+func TestIdleDaemonSetNeedsCompleteWorkloadReads(t *testing.T) {
+	for _, kind := range []string{"pods", "daemonsets", "deployments", "statefulsets"} {
+		t.Run(kind+" still loading", func(t *testing.T) {
+			defer ResetTestState()
+			client := fake.NewClientset(scaleZeroSvc("prod"), idleDaemonSet())
+			if err := InitTestPromotedSyncingCache(client, 5*time.Second, time.Hour, map[string]time.Duration{kind: time.Hour}); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(core.Stop)
-			cache := &ResourceCache{ResourceCache: core}
-			if idle := IdleBackendForService(cache, svc); idle != nil {
-				t.Fatalf("an unread kind must not prove the Service idle: %+v", idle)
+			if ds := IdleDaemonSetForService(GetResourceCache(), scaleZeroSvc("prod")); ds != nil {
+				t.Fatalf("%s is still loading, yet the Service was called idle", kind)
 			}
-			got := detectServiceBackendProblems(cache, svc, nil, time.Now())
-			if len(got) != 1 || got[0].Severity != "warning" || !strings.Contains(got[0].Message, "Radar can't read") {
-				t.Fatalf("detections = %+v, want a warning that names the gap", got)
+		})
+		t.Run(kind+" not readable", func(t *testing.T) {
+			defer ResetTestState()
+			scopes := map[string]k8score.ResourceScope{}
+			for _, r := range []string{"services", "pods", "daemonsets", "deployments", "statefulsets"} {
+				scopes[r] = k8score.ResourceScope{Enabled: r != kind}
+			}
+			if err := InitScopedTestResourceCache(fake.NewClientset(scaleZeroSvc("prod"), idleDaemonSet()), scopes); err != nil {
+				t.Fatal(err)
+			}
+			if ds := IdleDaemonSetForService(GetResourceCache(), scaleZeroSvc("prod")); ds != nil {
+				t.Fatalf("%s can't be read, yet the Service was called idle", kind)
 			}
 		})
 	}

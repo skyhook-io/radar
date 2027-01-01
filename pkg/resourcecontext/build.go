@@ -164,11 +164,9 @@ type ServiceBackendGrouper interface {
 }
 
 // ServiceIdleDaemonSetLookup is optional on a ServiceBackendLookup: it returns
-// the DaemonSets that explain why a Service selects no Pods, when no node
-// matches them and nothing else could back the Service. inUse reports that
-// something sends the Service traffic, which then fails.
+// a DaemonSet no node matches, when that is why a Service selects no Pods.
 type ServiceIdleDaemonSetLookup interface {
-	IdleDaemonSetsForService(svc *corev1.Service) (daemonSets []ContextRef, inUse bool)
+	IdleDaemonSetForService(svc *corev1.Service) (ContextRef, bool)
 }
 
 type ServiceBackendGrouping struct {
@@ -749,8 +747,12 @@ func buildServiceSummary(ctx context.Context, svc *corev1.Service, lookup Servic
 	}
 
 	if sel.Total == 0 {
-		explained := len(pods) == 0 && addServiceIdleDaemonSets(ctx, out, svc, lookup, ac, omitted)
-		if !explained {
+		if idle, ok := lookup.(ServiceIdleDaemonSetLookup); ok && len(pods) == 0 {
+			if ref, found := idle.IdleDaemonSetForService(svc); found && checkRef(ctx, ac, &ref) {
+				out.DaemonSetHasNoMatchingNodes = true
+			}
+		}
+		if !out.DaemonSetHasNoMatchingNodes {
 			out.Warnings = append(out.Warnings, ServiceWarningNoSelectedPods)
 		}
 	} else if sel.Ready == 0 {
@@ -761,24 +763,6 @@ func buildServiceSummary(ctx context.Context, svc *corev1.Service, lookup Servic
 		addServiceBackendWorkloads(ctx, out, grouper.GroupServiceBackends(svc, visible), ac, omitted)
 	}
 	return out
-}
-
-// addServiceIdleDaemonSets reports whether the DaemonSets it names settle why
-// the Service is empty, so it needs no warning.
-func addServiceIdleDaemonSets(ctx context.Context, out *ServiceSummary, svc *corev1.Service, lookup ServiceBackendLookup, ac RefAccessChecker, omitted *omittedTracker) (explained bool) {
-	idle, ok := lookup.(ServiceIdleDaemonSetLookup)
-	if !ok {
-		return false
-	}
-	refs, inUse := idle.IdleDaemonSetsForService(svc)
-	for _, ref := range refs {
-		if !checkRef(ctx, ac, &ref) {
-			omitted.add("serviceSummary.daemonSetsWithNoMatchingNodes", OmittedRBACDenied)
-			continue
-		}
-		out.DaemonSetsWithNoMatchingNodes = append(out.DaemonSetsWithNoMatchingNodes, ref)
-	}
-	return len(out.DaemonSetsWithNoMatchingNodes) > 0 && !inUse
 }
 
 // addServiceBackendWorkloads attaches the workload breakdown only when the

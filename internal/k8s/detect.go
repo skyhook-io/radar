@@ -37,8 +37,9 @@ const (
 	SelectorMatchesNoPodsReason            = "Selector matches no pods"
 	SelectorMatchesOnlyCompletedPodsReason = "Selector matches only completed pods"
 	ScaledToZeroFingerprint                = "svc:scaled-to-zero"
-	DaemonSetNoNodesFingerprint            = "svc:daemonset-no-nodes"
 	DaemonSetNoNodesReason                 = "Backing DaemonSet has no matching nodes"
+	DaemonSetNoNodesMessage                = "no node currently matches the DaemonSet behind this Service (node selector, affinity or taints), so it has no endpoints"
+	DaemonSetNoNodesFingerprint            = "svc:daemonset-no-nodes"
 )
 
 // ScaledToZeroReason is the detection reason for the benign scale-to-0 case,
@@ -1377,27 +1378,21 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 		reason := SelectorMatchesNoPodsReason
 		message := selectorMessage(svc.Spec.Selector)
 		fingerprint := ""
-		scan := scanBackingWorkloads(cache, svc)
-		if scan.scaledToZero {
+		zero, rolloutLookup := scaledToZeroBackingWorkload(cache, svc)
+		if zero {
 			reason = ScaledToZeroReason
 			message = "selector matches a workload (Deployment/StatefulSet/Rollout) intentionally scaled to 0 replicas"
 			fingerprint = ScaledToZeroFingerprint
 		} else if selectorMatchesSucceededPod(svc, pods) {
 			reason = SelectorMatchesOnlyCompletedPodsReason
 			message = "selector matches finished Job pods, which are not routable endpoints"
-		} else if idle := idleServiceBackend(cache, svc, scan); idle != nil {
+		} else if IdleDaemonSetForService(cache, svc) != nil {
+			severity = "info"
 			reason = DaemonSetNoNodesReason
-			message = "no node currently matches the DaemonSet that runs this Service's pods (node selector, affinity or taints), so it has no endpoints"
+			message = DaemonSetNoNodesMessage
 			fingerprint = DaemonSetNoNodesFingerprint
-			if !idle.InUse {
-				severity = "info"
-			}
 		} else {
-			switch scan.outcome {
-			case rolloutLookupConclusive:
-				if !scan.active && cache != nil && !cache.KindCoversNamespace("daemonsets", svc.Namespace) {
-					message += "; Radar can't read DaemonSets in this namespace, so a DaemonSet with no matching nodes may be the reason — check the backing workload directly"
-				}
+			switch rolloutLookup {
 			case rolloutLookupForbidden:
 				message += "; Radar doesn't have permission to list Argo Rollouts — if the backing workload is a Rollout scaled to 0 on purpose, this is expected"
 			case rolloutLookupTransient:
@@ -2485,24 +2480,15 @@ func nestedNumberInt64(obj map[string]any, fields ...string) (int64, bool) {
 }
 
 func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (scaledZero bool, outcome rolloutLookupOutcome) {
-	scan := scanBackingWorkloads(cache, svc)
-	return scan.scaledToZero, scan.outcome
+	scaledZero, _, outcome = scanBackingWorkloads(cache, svc)
+	return scaledZero, outcome
 }
 
-type backingWorkloadScan struct {
-	scaledToZero bool
-	// active: a matching workload that wants pods was observed.
-	active  bool
-	outcome rolloutLookupOutcome
-	// idleDaemonSets are the matching DaemonSets no node matches, set only when
-	// no other matching workload was seen. Like a Deployment at 0, they are
-	// trusted even when Rollouts can't be listed.
-	idleDaemonSets []*appsv1.DaemonSet
-}
-
-func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) backingWorkloadScan {
+// scanBackingWorkloads also reports noneMatch: the scan was complete and no
+// Deployment, StatefulSet or Rollout matches the Service, at any scale.
+func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) (scaledZero, noneMatch bool, outcome rolloutLookupOutcome) {
 	if cache == nil || len(svc.Spec.Selector) == 0 {
-		return backingWorkloadScan{outcome: rolloutLookupConclusive}
+		return false, false, rolloutLookupConclusive
 	}
 	// Scan EVERY matching workload, not just the first one parked at 0: a paused
 	// workload must not mask an active sibling failing behind the same Service.
@@ -2546,12 +2532,6 @@ func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) backingWork
 				sawActive = true
 			}
 		}
-	}
-
-	idleDaemonSets, daemonSetWantsPods, daemonSetUnsettled := matchingDaemonSets(cache, svc)
-	sawActive = sawActive || daemonSetWantsPods
-	if daemonSetUnsettled {
-		idleDaemonSets = nil
 	}
 
 	// Argo Rollouts are a Deployment-shaped CRD with their own spec.replicas, read
@@ -2598,31 +2578,31 @@ func scanBackingWorkloads(cache *ResourceCache, svc *corev1.Service) backingWork
 	// is trusted only from a complete (synced) Rollout scan.
 	switch {
 	case sawActive:
-		return backingWorkloadScan{active: true, outcome: rolloutLookupConclusive}
+		return false, false, rolloutLookupConclusive
 	case sawUnknownMatching:
-		return backingWorkloadScan{outcome: rolloutLookupRefUnresolved}
+		return false, false, rolloutLookupRefUnresolved
 	case !typedCovered:
-		return backingWorkloadScan{outcome: rolloutLookupScopeUnverifiable}
+		return false, false, rolloutLookupScopeUnverifiable
 	case sawDormantTyped:
-		return backingWorkloadScan{scaledToZero: true, outcome: rolloutLookupConclusive}
+		return true, false, rolloutLookupConclusive
 	case sawDormantRollout:
 		if rolloutListOutcome == rolloutLookupConclusive && rolloutNamespaceSynced(conn, svc.Namespace) {
-			return backingWorkloadScan{scaledToZero: true, outcome: rolloutLookupConclusive}
+			return true, false, rolloutLookupConclusive
 		}
 		// An incomplete Rollout scan could be hiding an active sibling, so don't
 		// harden into benign; stay transient (self-heals next poll).
-		return backingWorkloadScan{outcome: rolloutLookupTransient}
+		return false, false, rolloutLookupTransient
 	default:
 		// No matching workload anywhere. A Rollout read we couldn't trust keeps its
 		// outcome; an untrustworthy (not-yet-synced) empty read stays transient so
 		// the caller keeps the warning framing until the next poll.
 		if rolloutListOutcome != rolloutLookupConclusive {
-			return backingWorkloadScan{outcome: rolloutListOutcome, idleDaemonSets: idleDaemonSets}
+			return false, false, rolloutListOutcome
 		}
 		if !rolloutNamespaceSynced(conn, svc.Namespace) {
-			return backingWorkloadScan{outcome: rolloutLookupTransient, idleDaemonSets: idleDaemonSets}
+			return false, false, rolloutLookupTransient
 		}
-		return backingWorkloadScan{outcome: rolloutLookupConclusive, idleDaemonSets: idleDaemonSets}
+		return false, true, rolloutLookupConclusive
 	}
 }
 

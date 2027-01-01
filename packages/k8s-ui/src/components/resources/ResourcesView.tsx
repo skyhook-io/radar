@@ -91,7 +91,6 @@ import {
   getServiceExternalIP,
   getServiceSelector,
   getServiceEndpointsStatus,
-  NO_MATCHING_NODES,
   getIngressHosts,
   getIngressClass,
   hasIngressTLS,
@@ -4002,7 +4001,7 @@ interface ResourcesViewData {
   operationalIssues?: Record<string, Issue>
   /** Cluster Audit findings keyed by "namespace/name". Raw compatibility
    *  counts render danger as High and warning as Medium. */
-  auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[]; noMatchingNodes?: boolean }>
+  auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[] }>
   onOpenLogs?: (params: { namespace: string; podName: string; containers: string[]; containerName?: string; initContainers?: string[] }) => void
   onOpenWorkloadLogs?: (params: { namespace: string; workloadKind: string; workloadName: string }) => void
 }
@@ -4078,7 +4077,7 @@ interface ResourcesViewProps {
   operationalIssues?: Record<string, Issue>
   /** Cluster Audit findings keyed by "namespace/name". Raw compatibility
    *  counts render danger as High and warning as Medium. */
-  auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[]; noMatchingNodes?: boolean }>
+  auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[] }>
   // Pinned kinds
   pinned?: Array<{ name: string; kind: string; group: string }>
   togglePin?: (kind: { name: string; kind: string; group: string }) => void
@@ -10177,11 +10176,8 @@ function ServiceCell({ resource, column }: { resource: any; column: string }) {
       return <TruncatedText text={getServiceSelector(resource)} className="text-sm text-theme-text-secondary" />
     }
     case 'endpoints': {
-      // getServiceEndpointsStatus can't see live pods, so it optimistically
-      // reports "Active" for any service with a selector. The audit's
-      // serviceNoMatchingPods check DOES resolve the selector against live pods —
-      // the only badge-worthy finding a Service can carry — so when it fired,
-      // trust it over the guess instead of showing a false-green "Active".
+      // The audit's serviceNoMatchingPods check resolves the selector against
+      // live pods and is the only badge-worthy finding a Service can carry.
       const meta = resource.metadata || {}
       const flagged = auditBadges?.[`${meta.namespace || ''}/${meta.name}`]
       if (flagged && flagged.danger + flagged.warning > 0) {
@@ -10189,13 +10185,6 @@ function ServiceCell({ resource, column }: { resource: any; column: string }) {
           <span className={clsx('badge', flagged.danger > 0 ? 'status-alert' : 'status-degraded')}>
             No endpoints
           </span>
-        )
-      }
-      if (flagged?.noMatchingNodes) {
-        return (
-          <Tooltip content="No endpoints: no node currently matches the DaemonSet that runs this Service's pods.">
-            <span className={clsx('badge', healthColors.neutral)}>{NO_MATCHING_NODES}</span>
-          </Tooltip>
         )
       }
       const { status, color } = getServiceEndpointsStatus(resource)

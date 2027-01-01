@@ -8,14 +8,10 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
-	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
@@ -185,45 +181,5 @@ func TestServiceEndpointSlicesDeniesNamespaceOutsideUserAccess(t *testing.T) {
 	s.handleServiceEndpointSlices(rec, serviceEndpointSlicesRequest("team", "web", user))
 	if got := decodeServiceEndpointSlices(t, rec); len(got.Items) != 1 {
 		t.Fatalf("allowed namespace returned %d items, want 1", len(got.Items))
-	}
-}
-
-func TestServiceEndpointSlicesNamesTheDaemonSetNoNodeMatches(t *testing.T) {
-	labels := map[string]string{"app": "exporter"}
-	meta := metav1.ObjectMeta{Name: "exporter", Namespace: "team"}
-	if err := k8s.InitTestResourceCache(fake.NewClientset(
-		&corev1.Service{ObjectMeta: meta, Spec: corev1.ServiceSpec{Selector: labels}},
-		&appsv1.DaemonSet{ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}}}},
-	)); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := k8s.InitTestResourceCache(testFakeClient); err != nil {
-			t.Fatal(err)
-		}
-	})
-
-	ready := testEndpointSlice("team", "exporter-abc", map[string]any{"kubernetes.io/service-name": "exporter"})
-	ready.Object["endpoints"] = []any{map[string]any{"addresses": []any{"10.0.0.1"}}}
-	installEndpointSliceClient(t, ready)
-	rec := httptest.NewRecorder()
-	testServerSrv.handleServiceEndpointSlices(rec, serviceEndpointSlicesRequest("team", "exporter", nil))
-	if got := decodeServiceEndpointSlices(t, rec).DaemonSetsWithNoMatchingNodes; len(got) != 0 {
-		t.Fatalf("names = %v beside a published endpoint, want none", got)
-	}
-
-	installEndpointSliceClient(t)
-	for _, canRead := range []bool{true, false} {
-		s := newAuthServer(auth.Config{Mode: "proxy"})
-		perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
-		perms.SetCanI("get", "", "services", "team", true)
-		perms.SetCanI("get", "apps", "daemonsets", "team", canRead)
-		s.seedUserPerms("alice", nil, perms)
-		rec := httptest.NewRecorder()
-		s.handleServiceEndpointSlices(rec, serviceEndpointSlicesRequest("team", "exporter", &auth.User{Username: "alice"}))
-		got := decodeServiceEndpointSlices(t, rec).DaemonSetsWithNoMatchingNodes
-		if canRead != (len(got) == 1 && got[0] == "exporter") || !canRead && len(got) != 0 {
-			t.Fatalf("canRead=%v names = %v", canRead, got)
-		}
 	}
 }

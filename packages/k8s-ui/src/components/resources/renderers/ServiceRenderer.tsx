@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import { Globe, Clock, Radio, Network } from 'lucide-react'
 import { Section, PropertyList, Property, KeyValueBadgeList, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { describeMetalLBAnnouncementGap, getMetalLBServicePools, type MetalLBAnnouncements } from '../resource-utils-metallb'
@@ -22,8 +22,6 @@ interface ServiceRendererProps {
   endpointSlicesEnabled?: boolean
   endpointSlicesError?: string
   endpointSlicesTruncated?: boolean
-  /** DaemonSets that explain an empty Service: no node currently matches them. */
-  idleDaemonSets?: string[]
   /** The nodes MetalLB reports for this Service. Omit when the host doesn't read them. */
   metalLBAnnouncements?: { data?: MetalLBAnnouncements; loading?: boolean; error?: string }
   onNavigate?: (ref: ResourceRef) => void
@@ -85,7 +83,7 @@ function MetalLBSection({ service, announcements, onNavigate }: {
   )
 }
 
-export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpointSlicesLoading, endpointSlicesEnabled, endpointSlicesError, endpointSlicesTruncated, idleDaemonSets, metalLBAnnouncements, onNavigate, renderPortAction, renderPortPanel }: ServiceRendererProps) {
+export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpointSlicesLoading, endpointSlicesEnabled, endpointSlicesError, endpointSlicesTruncated, metalLBAnnouncements, onNavigate, renderPortAction, renderPortPanel }: ServiceRendererProps) {
   const spec = data.spec || {}
   const ports = spec.ports || []
   const lbIngress = data.status?.loadBalancer?.ingress || []
@@ -115,23 +113,6 @@ export function ServiceRenderer({ data, onCopy, copied, endpointSlices, endpoint
           variant="info"
           title="No Pod Selector"
           message="This service has no selector — endpoints must be managed manually or by an external controller."
-        />
-      )}
-
-      {idleDaemonSets && idleDaemonSets.length > 0 && (
-        <AlertBanner
-          variant="info"
-          title="No matching nodes"
-          message={<>
-            No node matches {idleDaemonSets.length === 1 ? 'DaemonSet ' : 'DaemonSets '}
-            {idleDaemonSets.map((name, i) => (
-              <Fragment key={name}>
-                {i > 0 && ', '}
-                <ResourceLink name={name} kind="daemonsets" group="apps" namespace={namespace} onNavigate={onNavigate} />
-              </Fragment>
-            ))}
-            , so this Service has no endpoints. If you expect it to run here, check its node selector, affinity and tolerations.
-          </>}
         />
       )}
 

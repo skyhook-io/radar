@@ -112,7 +112,6 @@ func TestAuditBadgesResponseKeepsOnlyBadgeWorthyChecks(t *testing.T) {
 			"runAsRoot":      {ID: "runAsRoot"},
 			"unusedCheck":    {ID: "unusedCheck", BadgeWorthy: true},
 		},
-		IdleServices: []bp.IdleService{{Namespace: "shop", Name: "gpu-exporter"}},
 	}
 	got := auditBadgesResponse(results)
 	want := auditBadges{
@@ -121,7 +120,6 @@ func TestAuditBadgesResponseKeepsOnlyBadgeWorthyChecks(t *testing.T) {
 			"noEndpoints":    results.Checks["noEndpoints"],
 			"missingBackend": results.Checks["missingBackend"],
 		},
-		IdleServices: results.IdleServices,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)

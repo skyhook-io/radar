@@ -13,8 +13,7 @@ vi.mock('../../context/RadarUpgradeHost', () => ({ useRadarUpgradeHost: () => ({
 vi.mock('../../context/clusterConnected', () => ({ useClusterConnected: () => true }))
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
-let lastAuditBadges: Record<string, { danger: number; warning: number; noMatchingNodes?: boolean }> | undefined
-let selectedKind = { name: 'pods', kind: 'Pod', group: '' }
+let lastAuditBadges: Record<string, { danger: number; warning: number }> | undefined
 
 vi.mock('@skyhook-io/k8s-ui', async () => {
   const actual = await vi.importActual<typeof import('@skyhook-io/k8s-ui')>('@skyhook-io/k8s-ui')
@@ -26,7 +25,7 @@ vi.mock('@skyhook-io/k8s-ui', async () => {
     }) => {
       const { onSelectedKindChange } = props
       useEffect(() => {
-        onSelectedKindChange?.(selectedKind)
+        onSelectedKindChange?.({ name: 'pods', kind: 'Pod', group: '' })
       }, [onSelectedKindChange])
       lastAuditBadges = props.auditBadges
       const keys = Object.keys(props.auditBadges ?? {})
@@ -42,7 +41,6 @@ let wasOnline: boolean
 
 beforeEach(() => {
   lastAuditBadges = undefined
-  selectedKind = { name: 'pods', kind: 'Pod', group: '' }
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
   Element.prototype.scrollIntoView = vi.fn()
   host = document.createElement('div')
@@ -65,7 +63,6 @@ beforeEach(() => {
       },
     ],
     checks: { 'broken-ref': { id: 'broken-ref', badgeWorthy: true } },
-    idleServices: [{ namespace: 'gpu', name: 'exporter' }],
   })
   wasOnline = onlineManager.isOnline()
   onlineManager.setOnline(false)
@@ -95,12 +92,6 @@ async function renderView(disabledFeatures?: DisabledFeature[]) {
 }
 
 describe('ResourcesView disabledFeatures', () => {
-  it('marks a Service whose DaemonSet no node matches, without counting a finding', async () => {
-    selectedKind = { name: 'services', kind: 'Service', group: '' }
-    await renderView(undefined)
-    expect(lastAuditBadges).toEqual({ 'gpu/exporter': { danger: 0, warning: 0, messages: [], noMatchingNodes: true } })
-  })
-
   it('drops cached auditBadges immediately when checks becomes disabled in an open session', async () => {
     await renderView(undefined)
     expect(lastAuditBadges?.['default/web-1']?.danger).toBe(1)
