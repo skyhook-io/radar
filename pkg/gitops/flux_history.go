@@ -36,6 +36,8 @@ func FluxLastApply(root *unstructured.Unstructured) (at string, succeeded bool) 
 }
 
 type FluxDeployedSnapshot struct {
+	Name         string
+	Namespace    string
 	Version      int64
 	ChartName    string
 	ChartVersion string
@@ -64,7 +66,9 @@ func FluxReleaseSnapshots(root *unstructured.Unstructured) []FluxDeployedSnapsho
 		chartVersion, _, _ := unstructured.NestedString(entry, "chartVersion")
 		chartName, _, _ := unstructured.NestedString(entry, "chartName")
 		ociDigest, _, _ := unstructured.NestedString(entry, "ociDigest")
-		snapshot := FluxDeployedSnapshot{Version: version, ChartName: chartName, ChartVersion: chartVersion, Status: status, OCIDigest: ociDigest}
+		name, _, _ := unstructured.NestedString(entry, "name")
+		namespace, _, _ := unstructured.NestedString(entry, "namespace")
+		snapshot := FluxDeployedSnapshot{Name: name, Namespace: namespace, Version: version, ChartName: chartName, ChartVersion: chartVersion, Status: status, OCIDigest: ociDigest}
 		value, _, _ := unstructured.NestedString(entry, "lastDeployed")
 		if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil && !parsed.IsZero() {
 			snapshot.LastDeployed = parsed.UTC().Format(time.RFC3339Nano)
