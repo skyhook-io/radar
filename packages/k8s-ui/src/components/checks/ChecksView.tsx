@@ -1109,7 +1109,7 @@ function RowMenu({ items }: { items: { label: string; onClick: () => void }[] })
         aria-expanded={menu != null}
         onClick={toggle}
         onKeyDown={(e) => e.stopPropagation()}
-        className="shrink-0 rounded p-1 text-theme-text-tertiary opacity-0 transition-opacity hover:bg-theme-hover hover:text-theme-text-secondary group-hover:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
+        className="shrink-0 rounded p-1 text-theme-text-tertiary opacity-0 transition-opacity hover:bg-theme-hover hover:text-theme-text-secondary group-hover:opacity-100"
       >
         <MoreHorizontal className="h-4 w-4" />
       </button>
