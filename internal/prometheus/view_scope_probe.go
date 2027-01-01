@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -18,7 +20,9 @@ import (
 // split: by metric first, then by chunks of its longest alternation (a Pod
 // list, the anchors), since each check's answer over a union of selections is
 // the union of its answers over the parts. A check no split brings under the
-// limit fails the decision; part of it is never dropped.
+// limit fails the decision; part of it is never dropped. Checks over more than
+// viewProbeSharedSpan are never batched across metrics: on a large cluster each
+// takes seconds, and together they outlast one request's time limit.
 
 // viewMatcher is one label matcher of a selector. raw keeps a matcher as it
 // was written, so an unsplit selector reads exactly as its caller built it.
@@ -101,6 +105,7 @@ type viewProbePart struct {
 	head, tail  string
 	matchers    []viewMatcher
 	expr        string
+	span        time.Duration
 }
 
 func (p viewProbePart) String() string {
@@ -139,6 +144,7 @@ func viewReadbackParts(metrics []ViewMetric, keys []string, matchers string, spa
 			head:     "topk(2, count by (" + strings.Join(keys, ",") + ") (count_over_time(",
 			tail:     "[" + promSeconds(span) + "])))",
 			matchers: append(parseViewMatchers(m.Subject), scope...),
+			span:     span,
 		}
 	}
 	return parts
@@ -156,6 +162,7 @@ func viewIdentityParts(metrics []ViewMetric, keys []string, span time.Duration, 
 			head:     "topk(2, count by (" + strings.Join(keys, ",") + ") (count_over_time(",
 			tail:     window + ")))",
 			matchers: subject,
+			span:     span,
 		})
 		if anchors && m.AnchorLabel != "" && len(m.AnchorValues) > 0 {
 			for _, anchor := range viewAnchorMatchers(m) {
@@ -164,6 +171,7 @@ func viewIdentityParts(metrics []ViewMetric, keys []string, span time.Duration, 
 					head:     "count(count_over_time(",
 					tail:     window + "))",
 					matchers: append(viewAnchorSubject(m, subject), anchor...),
+					span:     span,
 				})
 			}
 		}
@@ -251,13 +259,19 @@ func viewReadbackQuery(metrics []ViewMetric, keys []string, matchers string, spa
 // viewProbeMaxBytes bounds every probe query; tests lower it to force splits.
 var viewProbeMaxBytes = prom.MaxWorkloadQueryBytes
 
+const (
+	viewProbeSharedSpan  = 48 * time.Hour
+	viewProbeConcurrency = 3
+)
+
 type viewProbe struct {
 	query   string
 	metrics map[string]bool
 }
 
 // planViewProbes packs the parts, in order, into as few queries of at most
-// limit bytes as they fit, splitting a part that alone exceeds it.
+// limit bytes as they fit, splitting a part that alone exceeds it and keeping
+// a long-span part with its own metric's only.
 func planViewProbes(parts []viewProbePart, limit int) ([]viewProbe, error) {
 	var split []viewProbePart
 	for _, p := range parts {
@@ -270,7 +284,8 @@ func planViewProbes(parts []viewProbePart, limit int) ([]viewProbe, error) {
 	var probes []viewProbe
 	for _, p := range split {
 		expr := p.String()
-		if n := len(probes); n > 0 && len(probes[n-1].query)+len(" or ")+len(expr) <= limit {
+		if n := len(probes); n > 0 && len(probes[n-1].query)+len(" or ")+len(expr) <= limit &&
+			(p.span <= viewProbeSharedSpan || probes[n-1].metrics[p.metric]) {
 			probes[n-1].query += " or " + expr
 			probes[n-1].metrics[p.metric] = true
 			continue
@@ -425,19 +440,31 @@ func runViewProbes(ctx context.Context, q instantQuerier, at time.Time, parts []
 	if err != nil {
 		return nil, nil, err
 	}
+	type answer struct {
+		rows  map[string][]map[string]string
+		marks map[string]map[string]bool
+	}
+	answers := make([]answer, len(probes))
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(viewProbeConcurrency)
+	for i, probe := range probes {
+		group.Go(func() error {
+			res, err := q.QueryAtPost(groupCtx, probe.query, at)
+			if err != nil {
+				return err
+			}
+			answers[i].rows, answers[i].marks, err = groupViewScopeRows(probe.metrics, res)
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, nil, err
+	}
 	rows := map[string][]map[string]string{}
 	marks := map[string]map[string]bool{}
 	seen := map[string]bool{}
-	for _, probe := range probes {
-		res, err := q.QueryAtPost(ctx, probe.query, at)
-		if err != nil {
-			return nil, nil, err
-		}
-		got, gotMarks, err := groupViewScopeRows(probe.metrics, res)
-		if err != nil {
-			return nil, nil, err
-		}
-		for tag, names := range gotMarks {
+	for _, got := range answers {
+		for tag, names := range got.marks {
 			if marks[tag] == nil {
 				marks[tag] = map[string]bool{}
 			}
@@ -445,7 +472,7 @@ func runViewProbes(ctx context.Context, q instantQuerier, at time.Time, parts []
 				marks[tag][name] = true
 			}
 		}
-		for name, list := range got {
+		for name, list := range got.rows {
 			for _, row := range list {
 				if key := viewRowKey(row); !seen[key] {
 					seen[key] = true

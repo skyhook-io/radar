@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -279,11 +280,11 @@ func wantFilters(t *testing.T, scope ViewScope, want map[string]string) {
 
 type countingQuerier struct {
 	inner instantQuerier
-	n     int
+	n     atomic.Int64
 }
 
 func (c *countingQuerier) QueryAtPost(ctx context.Context, query string, at time.Time) (*prom.QueryResult, error) {
-	c.n++
+	c.n.Add(1)
 	return c.inner.QueryAtPost(ctx, query, at)
 }
 
@@ -461,7 +462,7 @@ func TestEngineViewScope(t *testing.T) {
 					if err != nil || scope.State == ViewScopeUnknown {
 						t.Fatalf("limit %d, labels %v: scope = %+v, err = %v", limit, labels, scope, err)
 					}
-					return scope, counted.n
+					return scope, int(counted.n.Load())
 				}
 				whole, wholeProbes := decideAt(prom.MaxWorkloadQueryBytes)
 				// Small enough to split every Pod list, with room for the

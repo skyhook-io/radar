@@ -2,6 +2,7 @@ package prometheus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -491,5 +492,121 @@ func TestViewMeasurementPinsAbsentIdentityAfterReadback(t *testing.T) {
 		if got := store.selected(metricMemoryWorkingSet, scope.Filter(metricMemoryWorkingSet)); len(got) != 1 || !reflect.DeepEqual(got[0], local) {
 			t.Fatalf("configured=%t filter=%s selected %v", configured, scope.Filter(metricMemoryWorkingSet), got)
 		}
+	}
+}
+
+// gatedStore holds each probe until as many are in flight as it waits for, so
+// a check that asks them one after another never gets an answer.
+type gatedStore struct {
+	*evaluatingStore
+	wait           int
+	gate           sync.Mutex
+	release        sync.Once
+	inFlight, peak int
+	arrived        chan struct{}
+	failOn         string
+}
+
+func (s *gatedStore) QueryAtPost(ctx context.Context, query string, at time.Time) (*prom.QueryResult, error) {
+	s.gate.Lock()
+	s.inFlight++
+	s.peak = max(s.peak, s.inFlight)
+	if s.inFlight == s.wait {
+		s.release.Do(func() { close(s.arrived) })
+	}
+	s.gate.Unlock()
+	defer func() { s.gate.Lock(); s.inFlight--; s.gate.Unlock() }()
+	select {
+	case <-s.arrived:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if s.failOn != "" {
+		if strings.Contains(query, s.failOn) {
+			return nil, errors.New("store refused the probe")
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.evaluatingStore.QueryAtPost(ctx, query, at)
+}
+
+func longSpanRequest(metrics ...string) (ViewScopeRequest, []map[string]string) {
+	var data []map[string]string
+	var views []ViewMetric
+	for _, name := range metrics {
+		views = append(views, ViewMetric{Name: name, AnchorLabel: "pod", AnchorValues: []string{"api-0"}})
+		data = append(data, probeSeries(name, "api-0", "cluster", "a"), probeSeries(name, "api-1", "cluster", "b"))
+	}
+	req := viewRequest(true, views...)
+	req.Span = rightsizingScopeSpan
+	return req, data
+}
+
+// A week of one metric over a large cluster takes seconds to read. Batched or
+// asked in turn, a fleet scan's metrics outlast the time limits of one request
+// and of the whole check.
+func TestViewScopeLongSpanProbesReadOneMetricEach(t *testing.T) {
+	metrics := append([]string{"kube_pod_owner", "kube_replicaset_owner"}, cadvisorMetrics...)
+	req, data := longSpanRequest(metrics...)
+	parts := viewIdentityParts(req.Metrics, partitionLabels, req.Span, true)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	store := &gatedStore{evaluatingStore: &evaluatingStore{t: t, series: data}, wait: viewProbeConcurrency, arrived: make(chan struct{})}
+	rows, marks, err := runViewProbes(ctx, store, time.Now(), parts)
+	if err != nil {
+		t.Fatalf("probes were not asked %d at a time: %v", viewProbeConcurrency, err)
+	}
+	if store.peak != viewProbeConcurrency {
+		t.Errorf("%d probes at once, want %d", store.peak, viewProbeConcurrency)
+	}
+	if len(store.queries) != len(metrics) {
+		t.Errorf("%d probes for %d metrics", len(store.queries), len(metrics))
+	}
+
+	batched := &evaluatingStore{t: t, series: data}
+	wantRows, wantMarks, err := runViewProbes(context.Background(), batched, time.Now(), viewIdentityParts(req.Metrics, partitionLabels, time.Hour, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batched.queries) != 1 {
+		t.Errorf("short-span checks took %d probes, want one", len(batched.queries))
+	}
+	if !reflect.DeepEqual(rows, wantRows) || !reflect.DeepEqual(marks, wantMarks) {
+		t.Errorf("answers differ\nseparate: %v %v\nbatched: %v %v", rows, marks, wantRows, wantMarks)
+	}
+
+	checks := []ViewMetric{
+		{Name: "container_memory_working_set_bytes", Foreign: PodForeignCheck(false)},
+		{Name: "node_cpu_hourly_cost", Foreign: ForeignCheck{Reference: "kube_node_info", Keys: []ForeignKey{{Label: "node", Reference: "node"}}}},
+	}
+	for name, build := range map[string]func(time.Duration) []viewProbePart{
+		"readback": func(span time.Duration) []viewProbePart {
+			return viewReadbackParts(checks, []string{"cluster"}, `cluster="a"`, span)
+		},
+		"reference": func(span time.Duration) []viewProbePart { return viewReferenceParts(checks, `cluster="a"`, span) },
+		"foreign":   func(span time.Duration) []viewProbePart { return viewForeignParts(checks, `cluster="a"`, span) },
+	} {
+		for span, want := range map[time.Duration]int{time.Hour: 1, rightsizingScopeSpan: len(checks)} {
+			if probes, err := planViewProbes(build(span), viewProbeMaxBytes); err != nil || len(probes) != want {
+				t.Errorf("%s over %s: %d probes, want %d (err %v)", name, span, len(probes), want, err)
+			}
+		}
+	}
+}
+
+// One failed probe fails the check with its own error and stops the others.
+func TestViewScopeFailedProbeStopsTheRest(t *testing.T) {
+	req, data := longSpanRequest(append([]string{"kube_pod_owner", "kube_replicaset_owner"}, cadvisorMetrics...)...)
+	store := &gatedStore{evaluatingStore: &evaluatingStore{t: t, series: data}, wait: viewProbeConcurrency, arrived: make(chan struct{}), failOn: `radar_metric", "kube_replicaset_owner"`}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, _, err := runViewProbes(ctx, store, time.Now(), viewIdentityParts(req.Metrics, partitionLabels, req.Span, false))
+	if rows != nil || err == nil || err.Error() != "store refused the probe" {
+		t.Fatalf("rows = %v err = %v", rows, err)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("the other probes ran on after the failure")
 	}
 }
