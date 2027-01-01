@@ -269,18 +269,20 @@ func pathsFluxDoesNotOwn(entries []metav1.ManagedFieldsEntry, classes []fieldwri
 
 // pathIgnored is ignoreRuleFor's Flux answer for one path, with the rules
 // already matched to the object. Rules name JSON pointers, which resolve
-// against the object's content; known is false when it can't be read. A live IfNotPresent annotation covers nothing: Flux reads it from
-// the desired manifest.
+// against the object's content; known is false when Radar can't tell: the
+// object can't be read, the path is too deep to parse, or only a rule whose
+// target isn't decided covers it. A live IfNotPresent annotation covers
+// nothing: Flux reads it from the desired manifest.
 func pathIgnored(policy *gitOpsWritePolicy, rules fluxIgnoreRules, content func() *unstructured.Unstructured, path string) (ignored, known bool) {
-	segs, err := parseWriteFieldPath(path)
-	if err != nil {
-		return false, true
-	}
 	if policy.ObjectReconcile == "ignore" {
 		return true, true
 	}
-	if !rules.helm || len(rules.paths) == 0 {
+	if !rules.helm || len(rules.paths)+len(rules.undecided) == 0 {
 		return false, true
+	}
+	segs, err := parseWriteFieldPath(path)
+	if err != nil {
+		return false, false
 	}
 	c := content()
 	if c == nil {
@@ -289,7 +291,11 @@ func pathIgnored(policy *gitOpsWritePolicy, rules fluxIgnoreRules, content func(
 	sets := pointerTokenSets(c.Object, segs)
 	covered := make([]bool, len(sets))
 	markCovered(rules.paths, sets, covered)
-	return allCovered(covered), true
+	if allCovered(covered) {
+		return true, true
+	}
+	markCovered(rules.undecided, sets, covered)
+	return false, !allCovered(covered)
 }
 
 // outsideOutcome is what the root's policy says Flux does about a hand edit.
@@ -497,6 +503,13 @@ func outsideListGroups(conn *k8s.Connection, tree *gitopstree.ResourceTree, root
 			notChecked[kind] = true
 			return
 		}
+		// Listing a namespaced kind without a namespace would read every one.
+		if namespace == "" {
+			if res, ok := conn.Discovery().GetResourceWithGroup(kind, group); !ok || res.Namespaced {
+				notChecked[kind] = true
+				return
+			}
+		}
 		key := gvr.String() + "\x00" + namespace
 		i, ok := index[key]
 		if !ok {
@@ -612,13 +625,13 @@ func metadataOutsideLister(client metadata.Interface) outsideLister {
 func listOutsideObjects(ctx context.Context, list outsideLister, groups []outsideListGroup, selector string, limits outsideLimits, cov *outsideCoverage, visit func(context.Context, outsideListGroup, *unstructured.Unstructured)) {
 	ctx, cancel := context.WithTimeout(ctx, limits.Timeout)
 	defer cancel()
-	visited, lists := 0, 0
+	received, lists := 0, 0
 	for _, g := range groups {
 		cont := ""
 		seen := map[string]bool{}
 		complete := false
 		for {
-			if lists >= limits.Lists || visited >= limits.Objects {
+			if lists >= limits.Lists || received >= limits.Objects {
 				cov.Truncated = true
 				return
 			}
@@ -630,7 +643,7 @@ func listOutsideObjects(ctx context.Context, list outsideLister, groups []outsid
 			// Ask for no more than the object budget left, so one crowded
 			// namespace can't make the server send everything at once.
 			page, err := list(ctx, g.GVR, g.Namespace, metav1.ListOptions{
-				LabelSelector: selector, Limit: int64(limits.Objects - visited), Continue: cont,
+				LabelSelector: selector, Limit: int64(limits.Objects - received), Continue: cont,
 			})
 			switch {
 			case apierrors.IsForbidden(err):
@@ -651,21 +664,20 @@ func listOutsideObjects(ctx context.Context, list outsideLister, groups []outsid
 					cov.Truncated = true
 					return
 				}
-				// A namespaced kind recorded without a namespace lists every one.
-				if item.Namespace != g.Namespace || g.Members != nil && !g.Members[item.Name] {
-					continue
-				}
-				seen[item.Name] = true
-				if visited >= limits.Objects {
+				if received >= limits.Objects {
 					cov.Truncated = true
 					return
 				}
+				received++
+				if g.Members != nil && !g.Members[item.Name] {
+					continue
+				}
+				seen[item.Name] = true
 				obj, err := outsideMetadataObject(g, item)
 				if err != nil {
 					log.Printf("[gitops] Failed to read the metadata of %s %s/%s for outside changes: %v", g.Kind, sanitizeForLog(item.Namespace), sanitizeForLog(item.Name), err)
 					continue
 				}
-				visited++
 				cov.Listed++
 				visit(ctx, g, obj)
 				// A full read cut off by the time limit leaves this object's value

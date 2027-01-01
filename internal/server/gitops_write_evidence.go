@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -673,8 +674,11 @@ func ignoreRuleFor(
 // once per object.
 type fluxIgnoreRules struct {
 	paths []string
-	by    string
-	helm  bool
+	// undecided are the paths of rules that match but for a label or
+	// annotation selector, which isn't evaluated.
+	undecided []string
+	by        string
+	helm      bool
 }
 
 func fluxIgnoreRulesFor(owner *topology.ResourceRef, ownerObj *unstructured.Unstructured, ref writeEvidenceRef, version string) fluxIgnoreRules {
@@ -695,6 +699,12 @@ func fluxIgnoreRulesFor(owner *topology.ResourceRef, ownerObj *unstructured.Unst
 			continue
 		}
 		if t, ok := rule["target"].(map[string]any); ok && !fluxIgnoreTargetMatches(t, ref, version) {
+			unselected := maps.Clone(t)
+			delete(unselected, "labelSelector")
+			delete(unselected, "annotationSelector")
+			if fluxIgnoreTargetMatches(unselected, ref, version) {
+				out.undecided = append(out.undecided, stringSlice(rule["paths"])...)
+			}
 			continue
 		}
 		out.paths = append(out.paths, stringSlice(rule["paths"])...)

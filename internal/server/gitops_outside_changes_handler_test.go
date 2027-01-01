@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -185,6 +186,28 @@ func TestListOutsideObjectsKeepsOnlyMembersAndPages(t *testing.T) {
 	}
 }
 
+// Objects that carry the root's labels but aren't its members are read too, so
+// they count against the object budget.
+func TestListOutsideObjectsChargesNonMembersToTheBudget(t *testing.T) {
+	var limits []int64
+	page := 0
+	list := func(_ context.Context, _ schema.GroupVersionResource, _ string, opts metav1.ListOptions) (*metav1.PartialObjectMetadataList, error) {
+		limits = append(limits, opts.Limit)
+		page++
+		l := &metav1.PartialObjectMetadataList{ListMeta: metav1.ListMeta{Continue: "more"}}
+		for i := range 2 {
+			l.Items = append(l.Items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("stale-%d-%d", page, i), Namespace: "team"}})
+		}
+		return l, nil
+	}
+	var cov outsideCoverage
+	listOutsideObjects(context.Background(), list, []outsideListGroup{{GVR: deploymentsGVR, Kind: "Deployment", Namespace: "team", Members: map[string]bool{"a": true}}}, "x=y",
+		outsideLimits{Lists: 40, Objects: 4, Timeout: time.Second}, &cov, func(context.Context, outsideListGroup, *unstructured.Unstructured) {})
+	if !reflect.DeepEqual(limits, []int64{4, 2}) || !cov.Truncated || cov.Listed != 0 {
+		t.Fatalf("list limits = %v, coverage = %+v", limits, cov)
+	}
+}
+
 func TestBuildOutsideChangesCountsFoldedActionsPerObject(t *testing.T) {
 	fd := &fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{}}
 	fd.Resources = []*metav1.APIResourceList{{GroupVersion: "apps/v1", APIResources: []metav1.APIResource{
@@ -239,6 +262,8 @@ func TestBuildOutsideChangesReadsFullObjectsOnlyForShownValues(t *testing.T) {
 	fd := &fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{}}
 	fd.Resources = []*metav1.APIResourceList{{GroupVersion: "apps/v1", APIResources: []metav1.APIResource{
 		{Name: "deployments", Kind: "Deployment", Namespaced: true, Verbs: metav1.Verbs{"get", "list"}},
+	}}, {GroupVersion: "v1", APIResources: []metav1.APIResource{
+		{Name: "namespaces", Kind: "Namespace", Verbs: metav1.Verbs{"get", "list"}},
 	}}}
 	restore, err := k8s.SetTestResourceDiscovery(fd)
 	if err != nil {
@@ -297,10 +322,20 @@ func TestBuildOutsideChangesReadsFullObjectsOnlyForShownValues(t *testing.T) {
 		}
 	}
 
-	// An inventory ID without a namespace for a namespaced kind.
+	// An inventory ID without a namespace for a namespaced kind must not list
+	// the kind in every namespace.
+	lists := 0
+	dyn.PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+		lists++
+		return false, nil, nil
+	})
 	tree = &gitopstree.ResourceTree{Nodes: []gitopstree.Node{treeNode("apps", "Deployment", "", "scaled")}}
-	if resp, err = buildOutsideChanges(context.Background(), nil, dynamicLister(dyn), dyn, k8s.ServedGVR, tree, root, helmOwner, nil); err != nil || resp.Count != 0 || len(resp.Coverage.Unlisted) != 1 {
-		t.Fatalf("err = %v, objects = %+v, coverage = %+v", err, resp.Objects, resp.Coverage)
+	if resp, err = buildOutsideChanges(context.Background(), k8s.Current(), dynamicLister(dyn), dyn, k8s.ServedGVR, tree, root, helmOwner, nil); err != nil || lists != 0 || resp.Count != 0 || !reflect.DeepEqual(resp.Coverage.NotChecked, []string{"Deployment"}) {
+		t.Fatalf("err = %v, lists = %d, objects = %+v, coverage = %+v", err, lists, resp.Objects, resp.Coverage)
+	}
+	tree = &gitopstree.ResourceTree{Nodes: []gitopstree.Node{treeNode("", "Namespace", "", "team")}}
+	if groups, cov := outsideListGroups(k8s.Current(), tree, root, k8s.ServedGVR); len(groups) != 1 || cov.NotChecked != nil {
+		t.Fatalf("a cluster-scoped member is listed without a namespace: groups = %+v, coverage = %+v", groups, cov)
 	}
 }
 
@@ -318,5 +353,31 @@ func TestClassifyOutsideObjectUnreadableObjectLeavesTheOutcomeUnknown(t *testing
 	out, _, _ = classifyOutsideObject(obj, helmOwner, fluxHelmOwner(map[string]any{"mode": "enabled"}), func() *unstructured.Unstructured { reads++; return nil })
 	if reads != 0 || len(out.Changes) != 1 {
 		t.Fatalf("read the object with no rule or value to resolve: reads = %d, changes = %+v", reads, out.Changes)
+	}
+}
+
+// Radar can't tell whether Flux leaves a field alone when the rule covering it
+// selects by label, or the path is too deep to check.
+func TestClassifyOutsideObjectUndecidedIgnoreRule(t *testing.T) {
+	deep := map[string]any{}
+	for range maxWriteFieldPathSegments {
+		deep = map[string]any{"f:x": deep}
+	}
+	for name, tc := range map[string]struct {
+		fields, rule map[string]any
+		want         string
+	}{
+		"label selector":                {map[string]any{"f:paused": map[string]any{}}, map[string]any{"paths": []any{"/spec/paused"}, "target": map[string]any{"kind": "Deployment", "labelSelector": "app=api"}}, "unknown"},
+		"annotation selector":           {map[string]any{"f:paused": map[string]any{}}, map[string]any{"paths": []any{"/spec/paused"}, "target": map[string]any{"annotationSelector": "team=a"}}, "unknown"},
+		"selector for another kind":     {map[string]any{"f:paused": map[string]any{}}, map[string]any{"paths": []any{"/spec/paused"}, "target": map[string]any{"kind": "Service", "labelSelector": "app=api"}}, "reverted"},
+		"selector for another path":     {map[string]any{"f:paused": map[string]any{}}, map[string]any{"paths": []any{"/spec/replicas"}, "target": map[string]any{"labelSelector": "app=api"}}, "reverted"},
+		"path too deep with a rule":     {deep, map[string]any{"paths": []any{"/spec/x"}}, "unknown"},
+		"path too deep, rule elsewhere": {deep, map[string]any{"paths": []any{"/spec/x"}, "target": map[string]any{"kind": "Service"}}, "reverted"},
+	} {
+		obj := evidenceTarget(t, nil, []metav1.ManagedFieldsEntry{fieldsEntry(t, "kubectl-edit", metav1.ManagedFieldsOperationUpdate, map[string]any{"f:spec": tc.fields})})
+		out, _, _ := classifyOutsideObject(obj, helmOwner, fluxHelmOwner(map[string]any{"mode": "enabled", "ignore": []any{tc.rule}}), nil)
+		if len(out.Changes) != 1 || out.Changes[0].Outcome != tc.want {
+			t.Errorf("%s: changes = %+v, want %s", name, out.Changes, tc.want)
+		}
 	}
 }
