@@ -381,6 +381,10 @@ func TestOutsideListGroupsSayAKustomizationHasNoInventory(t *testing.T) {
 	if _, cov := outsideListGroups(nil, &gitopstree.ResourceTree{}, root, fakeResolve); cov.NoInventory {
 		t.Fatalf("readable inventory reported missing: %+v", cov)
 	}
+	root.Object["status"] = map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "broken"}}}}
+	if _, cov := outsideListGroups(nil, &gitopstree.ResourceTree{}, root, fakeResolve); !cov.NoInventory {
+		t.Error("an entry Radar can't parse read as a complete inventory")
+	}
 }
 
 func TestFieldsTreeMatchesEveryKeyOfAMultiKeySelector(t *testing.T) {

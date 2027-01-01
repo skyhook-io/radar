@@ -32,6 +32,13 @@ describe('GitOpsOutsideChangesView', () => {
     expect(html).toContain('helm')
   })
 
+  it('says a failed refresh left the last list on screen', () => {
+    const html = renderToString(<GitOpsOutsideChangesView data={base} error={new Error('no namespace access')} />)
+    expect(html).toContain('this is the last list Radar read')
+    expect(html).toContain('no namespace access')
+    expect(render({})).not.toContain('last list')
+  })
+
   it('says nothing changed when no object has a hand edit', () => {
     expect(render({})).toContain('Nothing was changed outside Flux in the objects Radar could read.')
   })

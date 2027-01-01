@@ -76,6 +76,7 @@ export function GitOpsOutsideChangesView({
   const coverageNotes = outsideCoverageNotes(data)
   return (
     <div className="min-h-0 flex-1 overflow-auto px-4 py-3 text-sm">
+      {error && <AlertBanner variant="warning" title="Couldn't refresh: this is the last list Radar read" message={error.message} className="mb-3" />}
       {data.driftEvents.length > 0 && (
         <div className="mb-3 rounded-md border border-theme-border bg-theme-surface px-3 py-2">
           <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-theme-text-primary">

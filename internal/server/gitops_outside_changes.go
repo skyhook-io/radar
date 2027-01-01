@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -192,18 +194,25 @@ func classifyOutsideObject(obj *unstructured.Unstructured, owner *topology.Resou
 		}
 		// Each path is checked against the drift-ignore rules before the display
 		// cap, and covered paths get their own row: one entry can mix both.
-		var covered, uncovered []string
+		var covered, uncovered, unread []string
 		for _, p := range kept {
-			if policy != nil && pathIgnored(policy, rules, contentFor, p) {
-				covered = append(covered, p)
-				continue
+			ignored, known := false, true
+			if policy != nil {
+				ignored, known = pathIgnored(policy, rules, contentFor, p)
 			}
-			uncovered = append(uncovered, p)
+			switch {
+			case !known:
+				unread = append(unread, p)
+			case ignored:
+				covered = append(covered, p)
+			default:
+				uncovered = append(uncovered, p)
+			}
 		}
 		for _, group := range []struct {
 			paths  []string
 			ignore string
-		}{{uncovered, ""}, {covered, "effective"}} {
+		}{{uncovered, ""}, {covered, "effective"}, {unread, "unread"}} {
 			if len(group.paths) == 0 {
 				continue
 			}
@@ -260,28 +269,27 @@ func pathsFluxDoesNotOwn(entries []metav1.ManagedFieldsEntry, classes []fieldwri
 
 // pathIgnored is ignoreRuleFor's Flux answer for one path, with the rules
 // already matched to the object. Rules name JSON pointers, which resolve
-// against the object's content; when it can't be read the path stays
-// uncovered. A live IfNotPresent annotation covers nothing: Flux reads it from
+// against the object's content; known is false when it can't be read. A live IfNotPresent annotation covers nothing: Flux reads it from
 // the desired manifest.
-func pathIgnored(policy *gitOpsWritePolicy, rules fluxIgnoreRules, content func() *unstructured.Unstructured, path string) bool {
+func pathIgnored(policy *gitOpsWritePolicy, rules fluxIgnoreRules, content func() *unstructured.Unstructured, path string) (ignored, known bool) {
 	segs, err := parseWriteFieldPath(path)
 	if err != nil {
-		return false
+		return false, true
 	}
 	if policy.ObjectReconcile == "ignore" {
-		return true
+		return true, true
 	}
 	if !rules.helm || len(rules.paths) == 0 {
-		return false
+		return false, true
 	}
 	c := content()
 	if c == nil {
-		return false
+		return false, false
 	}
 	sets := pointerTokenSets(c.Object, segs)
 	covered := make([]bool, len(sets))
 	markCovered(rules.paths, sets, covered)
-	return allCovered(covered)
+	return allCovered(covered), true
 }
 
 // outsideOutcome is what the root's policy says Flux does about a hand edit.
@@ -304,6 +312,9 @@ func outsideOutcome(policy *gitOpsWritePolicy, ignore string) string {
 		return "opted-out"
 	case ignore == "effective":
 		return "ignored"
+	// An ignore rule may cover the path; Radar couldn't read the object to tell.
+	case ignore == "unread":
+		return "unknown"
 	case policy.DriftDetection == "":
 		return "may-overwrite"
 	case policy.DriftDetection == "enabled":
@@ -467,8 +478,7 @@ func outsideListGroups(conn *k8s.Connection, tree *gitopstree.ResourceTree, root
 		cov.Remote = true
 		return nil, cov
 	}
-	entries, _, _ := unstructured.NestedFieldNoCopy(root.Object, "status", "inventory", "entries")
-	_, inventoryReadable := entries.([]any)
+	inventoryReadable := gitops.FluxMembersReadable(root)
 	index := map[string]int{}
 	skipped := map[string]bool{}
 	notChecked := map[string]bool{}
@@ -548,6 +558,12 @@ func outsideListGroups(conn *k8s.Connection, tree *gitopstree.ResourceTree, root
 	cov.NotChecked = sortedKeys(notChecked)
 	cov.OutsidePin = sortedKeys(outsidePin)
 	return groups, cov
+}
+
+// specWrites is an object's managedFields without the status entries, which
+// change all the time.
+func specWrites(obj *unstructured.Unstructured) []metav1.ManagedFieldsEntry {
+	return slices.DeleteFunc(obj.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return e.Subresource == "status" })
 }
 
 func sortedKeys(m map[string]bool) []string {
@@ -635,7 +651,8 @@ func listOutsideObjects(ctx context.Context, list outsideLister, groups []outsid
 					cov.Truncated = true
 					return
 				}
-				if g.Members != nil && !g.Members[item.Name] {
+				// A namespaced kind recorded without a namespace lists every one.
+				if item.Namespace != g.Namespace || g.Members != nil && !g.Members[item.Name] {
 					continue
 				}
 				seen[item.Name] = true
@@ -791,6 +808,10 @@ func buildOutsideChanges(ctx context.Context, conn *k8s.Connection, list outside
 				if !apierrors.IsForbidden(err) && !apierrors.IsNotFound(err) && ctx.Err() == nil {
 					log.Printf("[gitops] Failed to read %s %s/%s for outside changes: %v", g.Kind, sanitizeForLog(obj.GetNamespace()), sanitizeForLog(obj.GetName()), err)
 				}
+				return nil
+			}
+			// The evidence is about the object as it was listed.
+			if got.GetUID() != obj.GetUID() || !reflect.DeepEqual(specWrites(got), specWrites(obj)) {
 				return nil
 			}
 			return got

@@ -75,7 +75,7 @@ func TestToolNames(t *testing.T) {
 		"kubectl-client-side-apply": "kubectl apply",
 		"kubectl-rollout":           "kubectl rollout",
 		"kubectl":                   "kubectl",
-		"node-fetch":                "Lens",
+		"node-fetch":                "node-fetch (often Lens)",
 		"radar":                     "Radar",
 		"Radar":                     "Radar",
 		"k9s":                       "k9s",
