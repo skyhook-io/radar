@@ -1409,7 +1409,7 @@ export function AllClearCard({
       <p className="mt-1 text-theme-text-secondary">
         {flag.status === "contradiction"
           ? "Read the card before treating this as an all-clear."
-          : "Radar couldn't match this finding to an explanation in the answer. If the answer doesn't cover it, this isn't an all-clear."}
+          : "Radar couldn't tell whether the agent explained it. If not, this isn't an all-clear."}
         {flag.sourceId && onRevealSource ? (
           <>
             {" "}
