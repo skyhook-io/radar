@@ -526,41 +526,6 @@ func TestAggregate_Contributors_LabelsCollapseAcrossWorkloads(t *testing.T) {
 	}
 }
 
-func TestAggregate_LabelAppVersion(t *testing.T) {
-	workload := func(name, appVersion string) Workload {
-		labels := map[string]string{"helm.sh/chart": "sealed-secrets-2.19.1"}
-		if appVersion != "" {
-			labels["app.kubernetes.io/version"] = appVersion
-		}
-		return Workload{Kind: "Deployment", Namespace: "kube-system", Name: name, Labels: labels, Health: HealthHealthy}
-	}
-	olderChart := workload("b", "")
-	olderChart.Labels["helm.sh/chart"] = "sealed-secrets-2.18.0"
-	helm := []HelmRelease{{Name: "sealed-secrets", Namespace: "kube-system", ChartName: "sealed-secrets", ChartVersion: "2.19.1", AppVersion: "0.38.4"}}
-	tests := []struct {
-		name               string
-		src                Sources
-		wantRow, wantLabel string
-	}{
-		{"agree, one unlabelled", Sources{Workloads: []Workload{workload("a", "0.38.4"), workload("b", ""), workload("c", "0.38.4")}}, "0.38.4", "0.38.4"},
-		{"disagree", Sources{Workloads: []Workload{workload("a", "0.38.4"), workload("b", "0.40.0")}}, "", ""},
-		{"chart versions disagree", Sources{Workloads: []Workload{workload("a", "0.38.4"), olderChart}}, "", ""},
-		{"Helm wins", Sources{Helm: helm, Workloads: []Workload{workload("a", "0.40.0")}}, "0.38.4", "0.40.0"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rows := Aggregate(tt.src)
-			if len(rows) != 1 {
-				t.Fatalf("got %d rows, want 1", len(rows))
-			}
-			r := rows[0]
-			if r.AppVersion != tt.wantRow || r.Contributor(SourceLabels).AppVersion != tt.wantLabel || r.Health != HealthHealthy {
-				t.Errorf("appVersion=%q label=%q health=%q, want %q %q", r.AppVersion, r.Contributor(SourceLabels).AppVersion, r.Health, tt.wantRow, tt.wantLabel)
-			}
-		})
-	}
-}
-
 // CRD-only rows produce a C contribution with no release identity (CRDs
 // are cluster-scoped registrations). Hub's "managed by Argo →" deep-link
 // logic relies on `Contributors[i].DeclarationName != ""` as the GitOps

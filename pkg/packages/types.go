@@ -211,13 +211,13 @@ type PackageRow struct {
 	Namespace   string `json:"namespace,omitempty"`
 	ReleaseName string `json:"releaseName,omitempty"`
 	// Version (Helm chart version > label version > GitOps declared
-	// version, or deployed version for a Flux chartRef). Empty if no package source supplied one. CRD API
-	// versions are source metadata and live on Contributors.APIVersion.
+	// version, or deployed version for a Flux chartRef). Empty if no
+	// package source supplied one. CRD API versions are source metadata
+	// and live on Contributors.APIVersion.
 	// For per-source values (and to detect same-cluster version
 	// disagreement), read Contributors.
 	Version string `json:"version,omitempty"`
-	// AppVersion from Helm, else the app.kubernetes.io/version label when the
-	// release's workloads agree on it. Optional.
+	// AppVersion if Helm provided one. Optional.
 	AppVersion string `json:"appVersion,omitempty"`
 	// Health is the worst-of across contributors.
 	Health Health `json:"health"`
