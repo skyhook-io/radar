@@ -11,6 +11,7 @@ import { LookupFailureNote } from './LookupFailureNote'
 import type { AccessReason, ImpersonationCapability, WorkloadRevision, WorkloadPodInfo } from '../../../types'
 import { accessReasonCopy, isRadarAccessReason } from '../../../utils/access-reason'
 import { formatRelativeAgeTime } from '../../../utils/format'
+import { DialogPresence } from '../../ui/DialogPresence'
 
 export type RolloutAction = 'abort' | 'retry' | 'promote' | 'promote-full' | 'skip-step'
 
@@ -459,22 +460,24 @@ export function RolloutRenderer({ data, onNavigate, capabilities, impersonation,
         </div>
       )}
 
-      {confirming?.confirm && (
-        <ConfirmDialog
-          open
-          onClose={() => setConfirming(null)}
-          onConfirm={() => {
-            const action = confirming.action
-            setConfirming(null)
-            onAction?.(action)
-          }}
-          title={confirming.confirm.title}
-          message={confirming.confirm.message}
-          details={`${data.metadata?.namespace}/${data.metadata?.name}`}
-          confirmLabel={confirming.label}
-          variant={confirming.destructive ? 'danger' : 'warning'}
-        />
-      )}
+      <DialogPresence>
+        {confirming?.confirm && (
+          <ConfirmDialog
+            open
+            onClose={() => setConfirming(null)}
+            onConfirm={() => {
+              const action = confirming.action
+              setConfirming(null)
+              onAction?.(action)
+            }}
+            title={confirming.confirm.title}
+            message={confirming.confirm.message}
+            details={`${data.metadata?.namespace}/${data.metadata?.name}`}
+            confirmLabel={confirming.label}
+            variant={confirming.destructive ? 'danger' : 'warning'}
+          />
+        )}
+      </DialogPresence>
 
       {/* Status section */}
       <Section title="Status" icon={Server}>

@@ -2,7 +2,7 @@
 import { act, StrictMode, useState, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DialogPortal } from './DialogPortal'
+import { DialogHostOpenContext, DialogPortal } from './DialogPortal'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -46,6 +46,46 @@ function Dialog({ open, onClose = () => {}, children }: { open: boolean; onClose
     </DialogPortal>
   )
 }
+
+describe('a dialog opened from a surface that closes', () => {
+  it('closes with it, though it renders outside it', async () => {
+    const view = (hostOpen: boolean) => (
+      <DialogHostOpenContext.Provider value={hostOpen}>
+        <Dialog open />
+      </DialogHostOpenContext.Provider>
+    )
+    const { render, opener } = await mount(view(true))
+    expect(dialog()?.closest('[inert]')).toBeNull()
+    await render(view(false))
+    expect(dialog()?.closest('[inert]')).not.toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+})
+
+it('keeps what it showed while it fades out', async () => {
+  const view = (name: string | null) => <Dialog open={name !== null}><p>Delete {name ?? 'null'}?</p></Dialog>
+  const { render } = await mount(view('web-1'))
+  await render(view(null))
+  expect(dialog()?.textContent).toContain('Delete web-1?')
+  await render(view('web-2'))
+  expect(dialog()?.textContent).toContain('Delete web-2?')
+})
+
+it('closes at the size it had, along with a confirmation opened from it', async () => {
+  const view = (open: boolean) => (
+    <DialogPortal open={open} onClose={() => {}} className={open ? 'w-review' : 'w-editor'} ariaLabel="Create">
+      <button>Close</button>
+      <DialogPortal open={open} onClose={() => {}} ariaLabel="Replace"><button>Replace</button></DialogPortal>
+    </DialogPortal>
+  )
+  const { render, opener } = await mount(view(true))
+  const labelled = (name: string) => document.querySelector<HTMLElement>(`[role="dialog"][aria-label="${name}"]`)!
+  expect(labelled('Replace').closest('[inert]')).toBeNull()
+  await render(view(false))
+  expect(labelled('Create').className).toContain('w-review')
+  expect(labelled('Replace').closest('[inert]')).not.toBeNull()
+  expect(document.activeElement).toBe(opener)
+})
 
 describe('DialogPortal accessibility', () => {
   it('moves focus into a dialog that was mounted closed and then opened', async () => {

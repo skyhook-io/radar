@@ -69,7 +69,22 @@ describe('SealedSecretRenderer controller section', () => {
     expect(withStatus(exists)).not.toContain('--fetch-cert')
     const html = withStatus({ conditions: [{ type: 'Synced', status: 'False', message: 'no key could decrypt secret (password)' }] }).replace(/<!-- -->/g, '')
     expect(html).toContain('--fetch-cert')
-    expect(html).toContain('If it was sealed')
+    expect(html).toContain('If it was sealed with a different scope, name or namespace, for another cluster or controller, or with a key')
+    expect(html).toContain('re-seal it with its intended scope')
+  })
+
+  it('names only what the scope ties a sealed value to', () => {
+    const scoped = (scope: string) => renderToString(<SealedSecretRenderer data={{ ...sealed('False'), metadata: { name: 'db', namespace: 'team', annotations: { [`sealedsecrets.bitnami.com/${scope}`]: 'true' } } }} controller={controller()} />).replace(/<!-- -->/g, '')
+    expect(scoped('cluster-wide')).toContain('sealed with a different scope, for another cluster or controller')
+    expect(scoped('namespace-wide')).toContain('sealed with a different scope or namespace, for another cluster or controller')
+  })
+
+  it('leaves the explanation to an issue that already gives it', () => {
+    const draw = (c: SealedSecretsController | null) =>
+      renderToString(<SealedSecretRenderer data={sealed('False')} controller={c} explained />).replace(/<!-- -->/g, '')
+    expect(draw(controller())).toContain('--fetch-cert')
+    expect(draw(controller())).not.toContain('If it was sealed')
+    expect(draw(null)).not.toContain('re-seal')
   })
 
   it('never calls a key expired or compromised', () => {
@@ -101,7 +116,7 @@ it('counts SealedSecrets without a Synced condition instead of dropping them', (
 it('keeps the re-seal hint when the controller status could not be loaded', () => {
   const html = render('False', null)
   expect(html).toContain('could not be loaded')
-  expect(html).toContain('re-seal it with the current certificate')
+  expect(html).toContain('re-seal it with its intended scope and the current certificate')
   expect(html).not.toContain('kubeseal')
   expect(render('True', null)).not.toContain('re-seal')
 })

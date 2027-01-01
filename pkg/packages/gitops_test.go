@@ -154,6 +154,79 @@ func TestParseFluxHelmRelease_V2Beta2Layout(t *testing.T) {
 	}
 }
 
+func TestParseFluxHelmRelease_ChartRefUsesDeployedChart(t *testing.T) {
+	release := func(history ...any) map[string]any {
+		return map[string]any{
+			"apiVersion": "helm.toolkit.fluxcd.io/v2",
+			"kind":       "HelmRelease",
+			"metadata":   map[string]any{"name": "certs", "namespace": "flux-system"},
+			"spec": map[string]any{
+				"targetNamespace": "pki",
+				"chartRef":        map[string]any{"kind": "OCIRepository", "name": "upstream"},
+			},
+			"status": map[string]any{"history": history},
+		}
+	}
+	entry := func(version int64, chartVersion, status string) map[string]any {
+		return map[string]any{"name": "pki-certs", "namespace": "pki", "version": version, "chartName": "cert-manager", "chartVersion": chartVersion, "status": status}
+	}
+	tests := []struct {
+		name                string
+		obj                 map[string]any
+		wantChart, wantVers string
+	}{
+		{"deployed", release(entry(1, "1.21.0", "superseded"), entry(2, "1.22.0", "deployed")), "cert-manager", "1.22.0"},
+		{"failed upgrade keeps the running version", release(entry(3, "1.23.0", "failed"), entry(2, "1.22.0", "deployed")), "cert-manager", "1.22.0"},
+		{"never deployed", release(entry(1, "1.22.0", "failed")), "", ""},
+		{"no history", release(), "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, ok := ParseFluxHelmRelease(tt.obj)
+			if !ok || d.Chart != tt.wantChart || d.ChartVersion != tt.wantVers {
+				t.Errorf("got ok=%v chart=%q version=%q, want %q %q", ok, d.Chart, d.ChartVersion, tt.wantChart, tt.wantVers)
+			}
+		})
+	}
+
+	if d, _ := ParseFluxHelmRelease(release()); d.TargetNamespace != "pki" || d.TargetName != "pki-certs" {
+		t.Errorf("an unset releaseName must follow Flux's default, got %s/%s", d.TargetNamespace, d.TargetName)
+	}
+
+	moving := release(entry(1, "1.22.0", "deployed"))
+	moving["spec"].(map[string]any)["targetNamespace"] = "elsewhere"
+	if d, _ := ParseFluxHelmRelease(moving); d.TargetNamespace != "pki" || d.TargetName != "pki-certs" {
+		t.Errorf("deployed chart must keep the release it was deployed as, got %s/%s", d.TargetNamespace, d.TargetName)
+	}
+
+	d, _ := ParseFluxHelmRelease(release(entry(1, "1.22.0", "deployed")))
+	rows := Aggregate(Sources{
+		Helm:               []HelmRelease{{Name: "pki-certs", Namespace: "pki", ChartName: "cert-manager", ChartVersion: "1.22.0"}},
+		GitOpsDeclarations: []Declaration{d},
+	})
+	if len(rows) != 1 || rows[0].Contributor(SourceHelm) == nil || rows[0].Contributor(SourceFluxCD) == nil {
+		t.Errorf("one install must be one row with both sources, got %+v", rows)
+	}
+
+	const digestVersion = "1.4.2+0f3c9a1b7e"
+	d, _ = ParseFluxHelmRelease(release(entry(1, digestVersion, "deployed")))
+	rows = Aggregate(Sources{
+		Workloads: []Workload{{
+			Kind: "Deployment", Namespace: "pki", Name: "cert-manager",
+			Labels:      map[string]string{"helm.sh/chart": "cert-manager-1.4.2_0f3c9a1b7e"},
+			Annotations: map[string]string{"meta.helm.sh/release-name": "pki-certs", "meta.helm.sh/release-namespace": "pki"},
+		}},
+		GitOpsDeclarations: []Declaration{d},
+	})
+	if len(rows) != 1 {
+		t.Fatalf("got %d rows, want 1: %+v", len(rows), rows)
+	}
+	label, flux := rows[0].Contributor(SourceLabels), rows[0].Contributor(SourceFluxCD)
+	if label == nil || flux == nil || rows[0].Version != digestVersion || label.Version != digestVersion || flux.Version != digestVersion {
+		t.Errorf("the label and Flux must agree on %s, got %+v", digestVersion, rows[0])
+	}
+}
+
 func TestParseFluxKustomization(t *testing.T) {
 	obj := map[string]any{
 		"metadata": map[string]any{"name": "platform", "namespace": "flux-system"},

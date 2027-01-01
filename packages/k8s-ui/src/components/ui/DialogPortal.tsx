@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  type FocusEvent as ReactFocusEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
-} from 'react'
+import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { clsx } from 'clsx'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
@@ -23,6 +17,11 @@ interface DialogPortalProps {
   /** Accessible name when there is no visible title to reference. */
   ariaLabel?: string
 }
+
+/** False once the surface a dialog was opened from has closed but is still
+ *  animating out. Its dialogs close with it: they render in document.body,
+ *  where the surface's `inert` doesn't reach them. */
+export const DialogHostOpenContext = createContext(true)
 
 const FOCUS_GUARD = 'fixed top-0 left-0 w-px h-0 overflow-hidden outline-none'
 
@@ -57,7 +56,8 @@ function tabbableElements(panel: HTMLElement): HTMLElement[] {
  *
  * Focus moves into the panel on open (unless a child already took it, e.g. via
  * `autoFocus`), Tab wraps at the panel's edges, and focus returns to the element
- * that opened the dialog at logical close.
+ * that opened the dialog at logical close. The content stays as it was at that
+ * point while it fades: closing usually clears the state it was rendered from.
  *
  * Usage:
  *   <DialogPortal open={showDialog} onClose={() => setShowDialog(false)} className="w-80" ariaLabelledBy={titleId}>
@@ -66,7 +66,7 @@ function tabbableElements(panel: HTMLElement): HTMLElement[] {
  *   </DialogPortal>
  */
 export function DialogPortal({
-  open,
+  open: openProp,
   onClose,
   children,
   className,
@@ -74,6 +74,17 @@ export function DialogPortal({
   ariaLabelledBy,
   ariaLabel,
 }: DialogPortalProps) {
+  const open = useContext(DialogHostOpenContext) && openProp
+  const shown = { children, className, ariaLabelledBy, ariaLabel }
+  const held = useRef<typeof shown | null>(null)
+  useLayoutEffect(() => {
+    if (open) held.current = shown
+  })
+  const view = open ? shown : (held.current ?? shown)
+  // Reopened during the fade, it starts over, as it does once the fade is done:
+  // a typed confirmation must not carry over from one opening to the next.
+  const [opening, setOpening] = useState({ open, count: 0 })
+  if (opening.open !== open) setOpening({ open, count: opening.count + (open ? 1 : 0) })
   const dialogRef = useRef<HTMLDivElement>(null)
   // `el` is null when focus entered from nowhere restorable (body, or an
   // element outside the panel that has since been removed).
@@ -198,11 +209,16 @@ export function DialogPortal({
         const active = document.activeElement
         const panel = dialogRef.current
         // Don't steal focus from wherever the close action deliberately sent it.
-        const focusStillOurs = !active || active === document.body || !!panel?.contains(active)
+        // In something inert, it is in a dialog closing along with this one.
+        const focusStillOurs = !active || active === document.body || !!panel?.contains(active) || !!active.closest('[inert]')
         if (focusStillOurs) opener.focus({ preventScroll: true })
       })
     }
   }, [open])
+
+  useLayoutEffect(() => {
+    if (!open && !shouldRender) held.current = null
+  }, [open, shouldRender])
 
   if (!shouldRender) return null
 
@@ -225,8 +241,8 @@ export function DialogPortal({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={ariaLabelledBy}
-        aria-label={ariaLabelledBy ? undefined : ariaLabel}
+        aria-labelledby={view.ariaLabelledBy}
+        aria-label={view.ariaLabelledBy ? undefined : view.ariaLabel}
         tabIndex={-1}
         onKeyDown={handleDialogKeyDown}
         onFocus={handlePanelFocus}
@@ -234,11 +250,14 @@ export function DialogPortal({
           'relative bg-theme-raised border border-theme-border rounded-lg shadow-2xl mx-4 outline-none',
           TRANSITION_PANEL,
           isOpen ? 'opacity-100 scale-100' : 'opacity-0 scale-95',
-          className,
+          view.className,
         )}
         style={overlayTransitionStyle(isOpen, 'dialog')}
       >
-        {children}
+        {/* A dialog opened from this one closes with it: held, it would stay open. */}
+        <DialogHostOpenContext.Provider value={open}>
+          <Fragment key={opening.count}>{view.children}</Fragment>
+        </DialogHostOpenContext.Provider>
       </div>
       <span tabIndex={0} aria-hidden data-focus-guard onFocus={handleGuardFocus('end')} className={FOCUS_GUARD} />
     </div>,
