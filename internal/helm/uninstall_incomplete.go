@@ -11,6 +11,7 @@ import (
 
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/kube"
+	"helm.sh/helm/v3/pkg/release"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -28,6 +29,8 @@ type UninstallIncompleteError struct {
 	Requested int
 	// Failures holds one error per failed delete, or why Helm never started.
 	Failures []error
+	// noPreDeleteHooks is set only when the stored release shows it has none.
+	noPreDeleteHooks bool
 }
 
 // UninstallIncompleteCode marks these failures over REST and MCP. One refusal's
@@ -83,6 +86,22 @@ func (e *UninstallIncompleteError) OtherResources() string {
 	return ""
 }
 
+// RetryEffects says what uninstalling again does besides deleting what is left,
+// as a sentence with a leading space, or is empty.
+func (e *UninstallIncompleteError) RetryEffects() string {
+	var effects []string
+	if !e.noPreDeleteHooks {
+		effects = append(effects, "reruns pre-delete hooks")
+	}
+	if e.Requested > 0 {
+		effects = append(effects, "deletes anything recreated under the same names")
+	}
+	if len(effects) == 0 {
+		return ""
+	}
+	return " That also " + strings.Join(effects, " and ") + "."
+}
+
 // AllForbidden reports whether every failed delete was denied. Any other
 // failure, such as a lost response, can follow a delete that went through.
 func (e *UninstallIncompleteError) AllForbidden() bool {
@@ -106,8 +125,8 @@ func (e *UninstallIncompleteError) status() int {
 func (e *UninstallIncompleteError) browserMessage() string {
 	reasons := redaction.RedactKnownSecrets(e.reasons("\n"))
 	if e.Requested == 0 {
-		return "Helm stopped before deleting any of the release's resources, though its pre-delete hooks may have run. Helm still has the release and its history.\n\n" +
-			"Reason:\n" + reasons + "\n\nFix this, then uninstall again. Pre-delete hooks will run again."
+		return "Helm stopped before deleting any of the release's resources. Helm still has the release and its history.\n\n" +
+			"Reason:\n" + reasons + "\n\nFix this, then uninstall again." + e.RetryEffects()
 	}
 	state := "Helm still has the release and its history."
 	if others := e.OtherResources(); others != "" {
@@ -117,8 +136,7 @@ func (e *UninstallIncompleteError) browserMessage() string {
 	if !e.AllForbidden() {
 		next = "Fix this and check what's left, then uninstall again."
 	}
-	next += " Uninstalling again reruns pre-delete hooks and deletes anything recreated under the same names."
-	return fmt.Sprintf("%s. %s\n\nReason:\n%s\n\n%s", e.headline(), state, reasons, next)
+	return fmt.Sprintf("%s. %s\n\nReason:\n%s\n\n%s", e.headline(), state, reasons, next+e.RetryEffects())
 }
 
 // resourceDeleter deletes as Helm's client does, and keeps count. It hands Helm
@@ -185,7 +203,13 @@ func runUninstall(cfg *action.Configuration, name string) error {
 	uninstall.Timeout = 120 * time.Second
 	_, err := uninstall.Run(name)
 	if err != nil && len(hidden) > 0 {
-		return &UninstallIncompleteError{Requested: deleter.requested, Failures: hidden}
+		incomplete := &UninstallIncompleteError{Requested: deleter.requested, Failures: hidden}
+		if rel, relErr := cfg.Releases.Last(name); relErr == nil {
+			incomplete.noPreDeleteHooks = !slices.ContainsFunc(rel.Hooks, func(h *release.Hook) bool {
+				return slices.Contains(h.Events, release.HookPreDelete)
+			})
+		}
+		return incomplete
 	}
 	return err
 }

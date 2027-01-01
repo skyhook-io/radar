@@ -53,12 +53,12 @@ type API struct {
 	deleted       []string
 }
 
-// New connects Radar to a fake cluster holding one release with manifest.
-func New(t *testing.T, manifest string) *API {
+// New connects Radar to a fake cluster holding one release.
+func New(t *testing.T, manifest string, hooks ...*release.Hook) *API {
 	t.Helper()
 	a := &API{t: t, secrets: fake.NewClientset().CoreV1().Secrets(Namespace), Deny: map[string]bool{}, Break: map[string]string{}}
 	rel := release.Mock(&release.MockReleaseOptions{Name: Release, Namespace: Namespace, Version: 1, Status: release.StatusDeployed})
-	rel.Manifest = manifest
+	rel.Manifest, rel.Hooks = manifest, hooks
 	if err := driver.NewSecrets(a.secrets).Create("sh.helm.release.v1."+Release+".v1", rel); err != nil {
 		t.Fatal(err)
 	}

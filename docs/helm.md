@@ -264,7 +264,7 @@ Radar's error says how many resources it couldn't delete, or couldn't confirm
 deleted after an error such as a lost connection, and why, for the first ten. To
 finish, fix the cause and uninstall again. Deleting the leftover by hand isn't
 enough when permission is what's missing: Kubernetes checks it even for an object
-that is already gone. Uninstalling again reruns the release's pre-delete hooks and
+that is already gone. Uninstalling again reruns any pre-delete hooks and
 deletes anything recreated under the same names.
 
 If Helm can't find a resource's kind in the cluster, usually because the CRD was

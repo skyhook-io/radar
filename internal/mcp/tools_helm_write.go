@@ -484,7 +484,7 @@ func uninstallPurgedDespiteError(ctx context.Context, client *helm.Client, in ma
 // resource left behind, and who can finish it: this tool refuses a release that
 // is uninstalling.
 func uninstallIncompleteForAgent(incomplete *helm.UninstallIncompleteError, err error) error {
-	outcome := "No resource of the release was deleted, but pre-delete hooks may have run"
+	outcome := "No resource of the release was deleted"
 	if others := incomplete.OtherResources(); others != "" {
 		outcome = others
 	} else if incomplete.Requested > 0 {
@@ -493,7 +493,7 @@ func uninstallIncompleteForAgent(incomplete *helm.UninstallIncompleteError, err 
 			outcome = "No deletion was confirmed, so check which resources are left"
 		}
 	}
-	return fmt.Errorf("Helm %w. %s. The release and its history are still stored, normally as uninstalling, and manage_helm refuses a release in that state. To finish, fix the cause, then uninstall again in Radar's UI or with the Helm CLI. That runs pre-delete hooks again and deletes anything recreated since under the same names. If permission is what's missing, deleting the resource by hand isn't enough: Kubernetes refuses a caller without it even when the object is gone (error_code: %s)", err, outcome, helm.UninstallIncompleteCode)
+	return fmt.Errorf("Helm %w. %s. The release and its history are still stored, normally as uninstalling, and manage_helm refuses a release in that state. To finish, fix the cause, then uninstall again in Radar's UI or with the Helm CLI.%s If permission is what's missing, deleting the resource by hand isn't enough: Kubernetes refuses a caller without it even when the object is gone (error_code: %s)", err, outcome, incomplete.RetryEffects(), helm.UninstallIncompleteCode)
 }
 
 func helmUninstallPreviewResult(in manageHelmInput, status, token string, preview *helm.MCPUninstallPreview) (*mcp.CallToolResult, any, error) {
