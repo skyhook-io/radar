@@ -85,10 +85,15 @@ export function getUpgradeSourceIssueLabel(issue: UpgradeSourceIssue, canChoose:
   }
 }
 
-function getUpgradeSourceIssueTooltip(issue: UpgradeSourceIssue, canChoose: boolean, disabledReason: string | undefined) {
+const SOURCE_UNAVAILABLE = 'The recorded source is not configured or cannot verify the installed chart version on this Radar installation.'
+
+export function getUpgradeSourceIssueTooltip(issue: UpgradeSourceIssue, canChoose: boolean, disabledReason: string | undefined) {
   if (issue === 'release_changing') return 'Wait for the current Helm operation to finish.'
   if (!canChoose) {
-    return ['Radar can’t look for updates until this release’s chart source is settled.', disabledReason].filter(Boolean).join(' ')
+    const fact = issue === 'repo_index_error' ? 'A configured Helm repo index failed, so Radar can’t look for updates.'
+      : issue === 'source_unavailable' ? SOURCE_UNAVAILABLE
+      : 'Radar can’t look for updates until this release’s chart source is settled.'
+    return [fact, disabledReason].filter(Boolean).join(' ')
   }
   switch (issue) {
     case 'source_confirmation_required': return 'Verify the recorded source, or select a source for the next upgrade.'
@@ -100,7 +105,7 @@ function getUpgradeSourceIssueTooltip(issue: UpgradeSourceIssue, canChoose: bool
     case 'ambiguous_source':
       return 'More than one configured source matches this chart. Choose the one it came from so Radar can look for updates.'
     case 'source_unavailable':
-      return 'The recorded source is not configured or cannot verify the installed chart version on this Radar installation.'
+      return SOURCE_UNAVAILABLE
     case 'untracked':
       return 'Helm doesn’t record which repository a chart came from. Choose the source so Radar can look for updates.'
   }

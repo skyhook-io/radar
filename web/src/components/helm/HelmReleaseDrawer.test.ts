@@ -6,7 +6,7 @@ import { NavCustomizationProvider } from '../../context/NavCustomization'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { controllerManagedText, otherController, releaseControllerOf } from './releaseController'
-import { HelmReleaseDrawer, DEFAULT_SHOW_EFFECTIVE_VALUES, effectiveHelmStorageNamespace, getUpgradeSourceIssueLabel, isUpgradeSourceIssueActionable, upgradePickerVersions } from './HelmReleaseDrawer'
+import { HelmReleaseDrawer, DEFAULT_SHOW_EFFECTIVE_VALUES, effectiveHelmStorageNamespace, getUpgradeSourceIssueLabel, getUpgradeSourceIssueTooltip, isUpgradeSourceIssueActionable, upgradePickerVersions } from './HelmReleaseDrawer'
 
 describe('Helm values view', () => {
   it('opens on user overrides', () => {
@@ -213,6 +213,11 @@ describe('chart source badge', () => {
       expect(badge.tagName).toBe('SPAN')
       expect(badge.textContent).toBe('chart source unknown')
     })
+  })
+
+  it('tells a reader what failed, then why they can’t change it', () => {
+    expect(getUpgradeSourceIssueTooltip('repo_index_error', false, 'Needs the member role.')).toBe('A configured Helm repo index failed, so Radar can’t look for updates. Needs the member role.')
+    expect(getUpgradeSourceIssueTooltip('source_unavailable', false, undefined)).toContain('not configured or cannot verify')
   })
 
   it('never tells a reader to choose or confirm', () => {
