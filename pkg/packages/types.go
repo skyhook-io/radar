@@ -125,7 +125,8 @@ type Declaration struct {
 	Name      string `json:"name"`      // declaration's own name (App name / Kustomization name)
 	// Target install identity (where the declaration says the package
 	// lives). Argo Application: spec.destination.{namespace,name}
-	// Flux HelmRelease: spec.releaseName (in spec.targetNamespace)
+	// Flux HelmRelease: the release name and namespace its spec implies, or
+	// those of the deployed release when it uses spec.chartRef
 	// Flux Kustomization: name itself (no Helm shape — chart will be empty)
 	TargetNamespace string `json:"targetNamespace"`
 	TargetName      string `json:"targetName"`

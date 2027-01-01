@@ -2,6 +2,7 @@ package packages
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -81,7 +82,8 @@ func Aggregate(s Sources) []PackageRow {
 	}
 
 	// 2. Workloads with Helm labels (source L).
-	labelAppVersions := map[key]map[string]bool{}
+	type labelVersions struct{ chart, app []string }
+	labelled := map[key]labelVersions{}
 	for _, w := range s.Workloads {
 		releaseName := w.Annotations["meta.helm.sh/release-name"]
 		releaseNs := w.Annotations["meta.helm.sh/release-namespace"]
@@ -118,20 +120,21 @@ func Aggregate(s Sources) []PackageRow {
 			ReleaseNamespace: releaseNs,
 		})
 		r.mergeOverlay(w.Overlay)
+		seen := labelled[k]
+		if chartVersion != "" {
+			seen.chart = append(seen.chart, chartVersion)
+		}
 		if v := w.Labels["app.kubernetes.io/version"]; v != "" {
-			if labelAppVersions[k] == nil {
-				labelAppVersions[k] = map[string]bool{}
-			}
-			labelAppVersions[k][v] = true
+			seen.app = append(seen.app, v)
 		}
+		labelled[k] = seen
 	}
-	// A release whose workloads disagree has no single app version.
-	for k, versions := range labelAppVersions {
-		if len(versions) != 1 {
-			continue
-		}
-		for v := range versions {
-			get(k).AddContribution(SourceContribution{Source: SourceLabels, AppVersion: v})
+	// Workloads that disagree, as an interrupted upgrade leaves them, have no
+	// single app version, and pairing one with another workload's chart version
+	// could describe neither.
+	for k, seen := range labelled {
+		if len(seen.app) > 0 && allEqual(seen.app) && allEqual(seen.chart) {
+			get(k).AddContribution(SourceContribution{Source: SourceLabels, AppVersion: seen.app[0]})
 		}
 	}
 
@@ -251,6 +254,10 @@ func Aggregate(s Sources) []PackageRow {
 		return out[i].ReleaseName < out[j].ReleaseName
 	})
 	return out
+}
+
+func allEqual(values []string) bool {
+	return !slices.ContainsFunc(values, func(v string) bool { return v != values[0] })
 }
 
 // sortSources sorts in place into canonical order H, L, C, A, F.

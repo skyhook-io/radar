@@ -20,6 +20,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/packages"
 	"github.com/skyhook-io/radar/pkg/subject"
 )
@@ -758,6 +759,10 @@ func collectGitOpsDeclarations(ctx context.Context, cache *k8s.ResourceCache, er
 
 	if items, err := cache.ListDynamicWithGroup(ctx, "HelmRelease", "", "helm.toolkit.fluxcd.io"); err == nil {
 		for _, item := range items {
+			// Its release is installed in another cluster.
+			if !gitops.FluxTargetsLocalCluster(item) {
+				continue
+			}
 			if d, ok := packages.ParseFluxHelmRelease(item.Object); ok {
 				d.Overlay = declarationOverlay("HelmRelease", d)
 				out = append(out, d)

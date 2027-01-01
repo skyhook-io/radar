@@ -526,11 +526,6 @@ func TestAggregate_Contributors_LabelsCollapseAcrossWorkloads(t *testing.T) {
 	}
 }
 
-// CRD-only rows produce a C contribution with no release identity (CRDs
-// are cluster-scoped registrations). Hub's "managed by Argo →" deep-link
-// logic relies on `Contributors[i].DeclarationName != ""` as the GitOps
-// signal — if a C contribution accidentally got a release-name from
-// somewhere, the contract breaks for downstream consumers.
 func TestAggregate_LabelAppVersion(t *testing.T) {
 	workload := func(name, appVersion string) Workload {
 		labels := map[string]string{"helm.sh/chart": "sealed-secrets-2.19.1"}
@@ -539,6 +534,8 @@ func TestAggregate_LabelAppVersion(t *testing.T) {
 		}
 		return Workload{Kind: "Deployment", Namespace: "kube-system", Name: name, Labels: labels, Health: HealthHealthy}
 	}
+	olderChart := workload("b", "")
+	olderChart.Labels["helm.sh/chart"] = "sealed-secrets-2.18.0"
 	helm := []HelmRelease{{Name: "sealed-secrets", Namespace: "kube-system", ChartName: "sealed-secrets", ChartVersion: "2.19.1", AppVersion: "0.38.4"}}
 	tests := []struct {
 		name               string
@@ -547,6 +544,7 @@ func TestAggregate_LabelAppVersion(t *testing.T) {
 	}{
 		{"agree, one unlabelled", Sources{Workloads: []Workload{workload("a", "0.38.4"), workload("b", ""), workload("c", "0.38.4")}}, "0.38.4", "0.38.4"},
 		{"disagree", Sources{Workloads: []Workload{workload("a", "0.38.4"), workload("b", "0.40.0")}}, "", ""},
+		{"chart versions disagree", Sources{Workloads: []Workload{workload("a", "0.38.4"), olderChart}}, "", ""},
 		{"Helm wins", Sources{Helm: helm, Workloads: []Workload{workload("a", "0.40.0")}}, "0.38.4", "0.40.0"},
 	}
 	for _, tt := range tests {
@@ -563,6 +561,11 @@ func TestAggregate_LabelAppVersion(t *testing.T) {
 	}
 }
 
+// CRD-only rows produce a C contribution with no release identity (CRDs
+// are cluster-scoped registrations). Hub's "managed by Argo →" deep-link
+// logic relies on `Contributors[i].DeclarationName != ""` as the GitOps
+// signal — if a C contribution accidentally got a release-name from
+// somewhere, the contract breaks for downstream consumers.
 func TestAggregate_CRDOnlyContributionShape(t *testing.T) {
 	rows := Aggregate(Sources{
 		CRDs: []CRD{{
