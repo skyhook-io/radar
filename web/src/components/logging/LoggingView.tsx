@@ -74,10 +74,11 @@ function DestinationRows({ provider, routes, gaps, open }: { provider: LogPipeli
         const key = `${ref.kind}/${ref.namespace ?? ''}/${ref.name}`
         if (!d) {
           const unread = gaps.includes(PLURALS[ref.kind] ?? '')
+          const label = ref.unresolved ? 'differs by Logging' : unread ? 'not read' : 'not found'
           return (
             <div key={key} className="flex flex-wrap items-center gap-1.5 text-sm">
               <span className="text-theme-text-primary">{ref.name}</span>
-              <Badge severity={unread ? 'neutral' : 'error'} size="sm">{unread ? 'not read' : 'not found'}</Badge>
+              <Badge severity={label === 'not found' ? 'error' : 'neutral'} size="sm">{label}</Badge>
             </div>
           )
         }
@@ -99,10 +100,10 @@ function DestinationRows({ provider, routes, gaps, open }: { provider: LogPipeli
 }
 
 function Instance({ provider, instance, gaps, open }: { provider: LogPipelineProvider; instance: LogInstance; gaps: string[]; open: Open }) {
-  const routes = provider.routes.filter((r) => r.instance === instance.name)
+  const routes = provider.routes.filter((r) => r.instances.includes(instance.name))
   return (
     <section className="card-inner space-y-3">
-      {routes.some((r) => r.renderBlocked) && <AlertBanner variant="warning" title="This Logging has an invalid Flow or default flow" message="The operator renders none of a Logging's configuration while one of its Flows is invalid (unless it sets skipInvalidResources) or its default flow names a missing ClusterOutput, so Radar can't tell what the configuration still running routes: the counts are only what Radar can confirm." className="mb-0" />}
+      {instance.renderBlocked && <AlertBanner variant="warning" title="This Logging has an invalid Flow or default flow" message="The operator renders none of a Logging's configuration while one of its Flows is invalid (unless it sets skipInvalidResources) or its default flow names a missing ClusterOutput, so Radar can't tell what the configuration still running routes: the counts are only what Radar can confirm." className="mb-0" />}
       <div className="text-sm text-theme-text-secondary">
         Logging <span className="font-medium text-theme-text-primary">{instance.name}</span> · control namespace {instance.controlNamespace}
       </div>
@@ -122,7 +123,7 @@ function Instance({ provider, instance, gaps, open }: { provider: LogPipelinePro
 // Routes no Logging Radar read carries: unprocessed when the Loggings were
 // read, unplaceable when they weren't.
 function UnplacedRoutes({ provider, gaps, open }: { provider: LogPipelineProvider; gaps: string[]; open: Open }) {
-  const routes = provider.routes.filter((r) => !r.instance)
+  const routes = provider.routes.filter((r) => r.instances.length === 0)
   if (routes.length === 0) return null
   return (
     <section className="card-inner space-y-2">

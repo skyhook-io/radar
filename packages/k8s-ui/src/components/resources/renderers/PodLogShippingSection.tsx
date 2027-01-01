@@ -34,13 +34,14 @@ function RouteLine({ flow, unreadKinds, onNavigate }: { flow: LogRoute; unreadKi
         {flow.destinations.map((o) => (
           <span key={`${o.kind}/${o.name}`} className="inline-flex items-center gap-1 text-theme-text-secondary">
             → <ResourceLink name={o.name} kind={PLURALS[o.kind] ?? 'outputs'} namespace={o.namespace ?? ''} group={flow.group} label={o.type ? `${o.name} (${o.type})` : o.name} onNavigate={o.found && o.namespace ? onNavigate : null} />
-            {!o.found && <Badge severity="neutral" size="sm">{unreadKinds.has(PLURALS[o.kind]) ? 'not read' : 'not found'}</Badge>}
+            {!o.found && <Badge severity="neutral" size="sm">{o.unresolved ? 'differs by Logging' : unreadKinds.has(PLURALS[o.kind]) ? 'not read' : 'not found'}</Badge>}
             {o.found && o.active === false && <Badge severity="error" size="sm">inactive</Badge>}
             {o.found && o.active === undefined && <Badge severity="neutral" size="sm">state not reported</Badge>}
           </span>
         ))}
       </div>
       {flow.selected && flow.hasFilters && <div className="text-xs text-theme-text-tertiary">This {flow.fallback ? 'default flow' : flow.kind} filters records; some lines may be dropped.</div>}
+      {flow.renderUnverified && <div className="text-xs text-theme-text-tertiary">Radar couldn't check every Flow its Logging may process. An invalid one would stop the operator rendering the Logging's configuration, this route included.</div>}
       {flow.renderBlocked && !flow.invalid && <div className="text-xs text-theme-text-tertiary">Its Logging has an invalid route and skipInvalidResources is off, so the operator can't render the Logging's configuration; Radar can't tell whether the configuration still running includes this route.</div>}
     </div>
   )
@@ -49,7 +50,8 @@ function RouteLine({ flow, unreadKinds, onNavigate }: { flow: LogRoute; unreadKi
 /** Which routes forward this pod's logs, or why none does. */
 export function PodLogShippingSection({ data, loading, error, onNavigate }: PodLogShippingProps) {
   if (data && data.providers.length === 0) return null
-  if (!data) {
+  // A failed refresh keeps the last answer in data: it no longer describes the pod.
+  if (!data || error) {
     return (
       <Section title="Log shipping" defaultExpanded={true}>
         {error

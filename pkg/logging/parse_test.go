@@ -21,15 +21,19 @@ func obj(kind, ns, name string, spec, status map[string]any) *unstructured.Unstr
 	return &unstructured.Unstructured{Object: o}
 }
 
-func ownerName(f Flow, loggings []Logging) (string, bool) {
-	l, certain := Owner(f, loggings)
-	if l == nil {
-		return "", certain
+func ownerNames(f Flow, loggings []Logging) string {
+	var names []string
+	for _, o := range Owners(f, loggings) {
+		if o.Certain {
+			names = append(names, o.Name)
+		} else {
+			names = append(names, o.Name+"?")
+		}
 	}
-	return l.Name, certain
+	return strings.Join(names, ",")
 }
 
-func TestFlowFromAndOwner(t *testing.T) {
+func TestFlowFromAndOwners(t *testing.T) {
 	optin := FlowFrom(obj("ClusterFlow", "logging-system", "optin", map[string]any{
 		"match":            []any{map[string]any{"select": map[string]any{"labels": map[string]any{"example.com/loki-logs": "true"}, "container_names": []any{"app"}, "hosts": []any{"n1"}, "namespaces": []any{"x"}, "namespace_labels": map[string]any{"team": "t"}}}, map[string]any{"exclude": map[string]any{"labels": map[string]any{"tier": "debug"}}}},
 		"filters":          []any{map[string]any{"dedot": map[string]any{}}},
@@ -58,8 +62,8 @@ func TestFlowFromAndOwner(t *testing.T) {
 		flow Flow
 		want string
 	}{{"cluster flow in control namespace", optin, "default"}, {"cluster flow elsewhere", stray, ""}, {"flow of a second Logging", legacy, "second"}, {"flow of a missing Logging", orphan, ""}} {
-		if got, certain := ownerName(c.flow, loggings); got != c.want || !certain {
-			t.Errorf("Owner(%s) = %q, %v, want %q", c.name, got, certain, c.want)
+		if got := ownerNames(c.flow, loggings); got != c.want {
+			t.Errorf("Owners(%s) = %q, want %q", c.name, got, c.want)
 		}
 	}
 }
@@ -106,7 +110,7 @@ func TestLoggingFromDefaultFlowAndClusterResources(t *testing.T) {
 		t.Fatalf("logging = %+v", l)
 	}
 	stray := FlowFrom(obj("ClusterFlow", "team", "stray", map[string]any{}, nil))
-	if name, _ := ownerName(stray, []Logging{l}); name != "default" {
+	if name := ownerNames(stray, []Logging{l}); name != "default" {
 		t.Error("a ClusterFlow outside the control namespace counts when the Logging allows cluster resources from all namespaces")
 	}
 	if l := LoggingFrom(obj("Logging", "", "x", map[string]any{"controlNamespace": "a"}, nil)); l.DefaultFlow != nil {
@@ -138,21 +142,62 @@ func TestOwnerWatches(t *testing.T) {
 		LoggingFrom(obj("Logging", "", "listed-too", map[string]any{"controlNamespace": "logging3", "watchNamespaces": []any{"team2", "both"}}, nil)),
 	}
 	for _, c := range []struct {
-		name    string
-		flow    Flow
-		want    string
-		certain bool
+		name string
+		flow Flow
+		want string // "?" marks a Logging that only may process the Flow
 	}{
-		{"flow in a watched namespace", Flow{Namespace: "team"}, "listed", true},
-		{"a second Logging with the same ref", Flow{Namespace: "team2"}, "listed-too", true},
-		{"two Loggings watch the namespace", Flow{Namespace: "both"}, "listed", false},
-		{"flow outside watchNamespaces", Flow{Namespace: "other"}, "", true},
-		{"cluster flow by control namespace", Flow{Namespace: "logging", Cluster: true}, "listed", true},
-		{"cluster flow of the second Logging", Flow{Namespace: "logging3", Cluster: true}, "listed-too", true},
-		{"selector can't be evaluated", Flow{Namespace: "other", LoggingRef: "sel"}, "selected", false},
+		{"flow in a watched namespace", Flow{Namespace: "team"}, "listed"},
+		{"a second Logging with the same ref", Flow{Namespace: "team2"}, "listed-too"},
+		{"two Loggings watch the namespace", Flow{Namespace: "both"}, "listed,listed-too"},
+		{"flow outside watchNamespaces", Flow{Namespace: "other"}, ""},
+		{"cluster flow by control namespace", Flow{Namespace: "logging", Cluster: true}, "listed"},
+		{"cluster flow of the second Logging", Flow{Namespace: "logging3", Cluster: true}, "listed-too"},
+		{"selector can't be evaluated", Flow{Namespace: "other", LoggingRef: "sel"}, "selected?"},
 	} {
-		if got, sure := ownerName(c.flow, loggings); got != c.want || sure != c.certain {
-			t.Errorf("%s: Owner = %q,%v want %q,%v", c.name, got, sure, c.want, c.certain)
+		if got := ownerNames(c.flow, loggings); got != c.want {
+			t.Errorf("%s: Owners = %q want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestWatchesOnly(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		l    Logging
+		want bool
+	}{
+		{"listed alone", Logging{WatchNamespaces: []string{"team"}}, true},
+		{"listed with another", Logging{WatchNamespaces: []string{"team", "other"}}, false},
+		{"every namespace", Logging{}, false},
+		{"resolved to all", Logging{WatchNamespaces: []string{"team"}, ResolvedWatchNamespaces: []string{"*"}}, false},
+		{"selector may add namespaces", Logging{WatchNamespaces: []string{"team"}, WatchSelector: true}, false},
+	} {
+		if got := c.l.WatchesOnly("team"); got != c.want {
+			t.Errorf("%s: WatchesOnly = %v", c.name, got)
+		}
+	}
+}
+
+func TestLeftOver(t *testing.T) {
+	pod := PodFacts{Namespace: "team", Containers: []string{"app", "sidecar"}}
+	container := func(names ...string) Flow {
+		return Flow{Namespace: "team", MatchSet: true, Match: []Rule{{ContainerNames: names}}}
+	}
+	unknown := Flow{Cluster: true, MatchSet: true, Match: []Rule{{NamespaceLabels: map[string]string{"a": "b"}}}}
+	for _, c := range []struct {
+		name           string
+		certain, maybe []Flow
+		left, known    bool
+	}{
+		{"no flows", nil, nil, true, true},
+		{"one container selected", []Flow{container("app")}, nil, true, true},
+		{"two flows cover the pod", []Flow{container("app"), container("sidecar")}, nil, false, true},
+		{"the rest only may be selected", []Flow{container("app")}, []Flow{container("sidecar")}, true, false},
+		{"a rule Radar can't evaluate", []Flow{unknown}, nil, true, false},
+		{"selected for certain beside an unknown rule", []Flow{unknown, container("app", "sidecar")}, nil, false, true},
+	} {
+		if left, known := LeftOver(pod, c.certain, c.maybe); left != c.left || known != c.known {
+			t.Errorf("%s: LeftOver = %v,%v want %v,%v", c.name, left, known, c.left, c.known)
 		}
 	}
 }
@@ -177,18 +222,18 @@ func TestOutputFromRedactsSchemelessCredentials(t *testing.T) {
 // ("*" for all), which wins over Radar's reading of the spec.
 func TestOwnerSelectorAndStatus(t *testing.T) {
 	for _, c := range []struct {
-		name             string
-		spec, status     map[string]any
-		watched, certain bool
+		name         string
+		spec, status map[string]any
+		want         string
 	}{
-		{"empty selector watches all", map[string]any{"watchNamespaces": []any{"a"}, "watchNamespaceSelector": map[string]any{}}, nil, true, true},
-		{"status lists the namespace", map[string]any{"watchNamespaceSelector": map[string]any{"matchLabels": map[string]any{"logs": "on"}}}, map[string]any{"watchNamespaces": []any{"a", "team"}}, true, true},
-		{"status omits the namespace", map[string]any{"watchNamespaceSelector": map[string]any{"matchLabels": map[string]any{"logs": "on"}}}, map[string]any{"watchNamespaces": []any{"a"}}, false, true},
-		{"status says all", map[string]any{"watchNamespaces": []any{"a"}}, map[string]any{"watchNamespaces": []any{"*"}}, true, true},
+		{"empty selector watches all", map[string]any{"watchNamespaces": []any{"a"}, "watchNamespaceSelector": map[string]any{}}, nil, "l"},
+		{"status lists the namespace", map[string]any{"watchNamespaceSelector": map[string]any{"matchLabels": map[string]any{"logs": "on"}}}, map[string]any{"watchNamespaces": []any{"a", "team"}}, "l"},
+		{"status omits the namespace", map[string]any{"watchNamespaceSelector": map[string]any{"matchLabels": map[string]any{"logs": "on"}}}, map[string]any{"watchNamespaces": []any{"a"}}, ""},
+		{"status says all", map[string]any{"watchNamespaces": []any{"a"}}, map[string]any{"watchNamespaces": []any{"*"}}, "l"},
 	} {
 		l := LoggingFrom(obj("Logging", "", "l", c.spec, c.status))
-		if owner, sure := Owner(Flow{Namespace: "team"}, []Logging{l}); (owner != nil) != c.watched || sure != c.certain {
-			t.Errorf("%s: Owner = %v,%v want %v,%v", c.name, owner, sure, c.watched, c.certain)
+		if got := ownerNames(Flow{Namespace: "team"}, []Logging{l}); got != c.want {
+			t.Errorf("%s: Owners = %q want %q", c.name, got, c.want)
 		}
 	}
 }

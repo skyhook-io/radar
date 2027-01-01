@@ -2335,7 +2335,7 @@ export interface WorkloadLogStreamEvent {
 // per installed shipper. The wire is provider-neutral; a provider's own words
 // (Flow, ClusterOutput) appear only as kind. readErrors non-empty means
 // "can't tell", never "not shipped".
-export interface LogDestination { kind: string; namespace?: string; name: string; type?: string; found: boolean; active?: boolean }
+export interface LogDestination { kind: string; namespace?: string; name: string; type?: string; found: boolean; active?: boolean; /** Several shipper instances may process the route and resolve this name differently. */ unresolved?: boolean }
 export interface LogReadError { group: string; resource: string }
 export interface LogRoute {
   provider: string
@@ -2350,7 +2350,9 @@ export interface LogRoute {
   invalid?: string
   /** The route's shipper has an invalid route and doesn't skip invalid ones, so it renders none of its configuration: what still runs is unknown. */
   renderBlocked?: boolean
-  /** Receives what no other route of its shipper selects (a Logging's defaultFlow). */
+  /** An invalid route would block this one the same way, and Radar couldn't check every route its shipper may take. */
+  renderUnverified?: boolean
+  /** Receives the containers no other route of its shipper selects (a Logging's defaultFlow). */
   fallback?: boolean
   excluded: boolean
   /** For a selecting route: whether its logs reach a destination; undefined = unknown. */
@@ -2386,6 +2388,8 @@ export interface LogInstance {
   /** The kind wasn't read in this Logging's control namespace: an empty list is unknown, not none. */
   collectorsUnread: boolean
   aggregatorsUnread: boolean
+  /** The Logging has an invalid route and doesn't skip invalid ones, so the operator renders none of its configuration; its routes' counts are lower bounds. */
+  renderBlocked?: boolean
 }
 export interface LogPipelineRoute {
   provider: string
@@ -2393,14 +2397,12 @@ export interface LogPipelineRoute {
   group: string
   namespace: string
   name: string
-  /** The Logging whose loggingRef the route carries; empty when none has it. */
-  instance: string
+  /** Every Logging that may process the route; empty when none does. */
+  instances: string[]
   ignored: boolean
   /** Why the operator can't render the route; empty when valid. */
   invalid?: string
-  /** The instance has an invalid route and doesn't skip invalid ones, so the operator renders none of its configuration; counts are lower bounds. */
-  renderBlocked?: boolean
-  /** Receives what no other route of its instance selects (a Logging's defaultFlow). */
+  /** Receives the containers no other route of its instance selects (a Logging's defaultFlow). */
   fallback?: boolean
   hasFilters: boolean
   active?: boolean

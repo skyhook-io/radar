@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -677,12 +678,140 @@ func TestLoggingPodShippingOverlappingLoggings(t *testing.T) {
 	seedLoggingWith(t, logging("logging-a"), logging("logging-b"), output("logging-a", "rest"), output("logging-b", "rest"), output("logging-b", "loki"),
 		lgObj("Flow", "team", "app", map[string]any{"globalOutputRefs": []any{"loki"}}, map[string]any{"active": true}))
 	got, _ := getLoggingPod(t, mustGet(t, testServer.URL+"/api/logging/pods/team/app-1"))
-	if f := flowByName(got, "app"); got.Shipped || !got.Uncertain || f.Invalid != "" || !f.Uncertain {
+	f := flowByName(got, "app")
+	if got.Shipped || !got.Uncertain || f.Invalid != "" || !f.Uncertain {
 		t.Fatalf("shipped=%v uncertain=%v app=%+v", got.Shipped, got.Uncertain, f)
+	}
+	if len(f.Destinations) != 1 || !f.Destinations[0].Unresolved || f.Destinations[0].Found || f.Destinations[0].Namespace != "" {
+		t.Errorf("only one Logging has the output, so neither it nor its absence is claimed: %+v", f.Destinations)
 	}
 	for _, name := range []string{"logging-a", "logging-b"} {
 		if d := flowByName(got, name); !d.Uncertain || d.Selected {
 			t.Errorf("default flow of %s = %+v", name, d)
+		}
+	}
+}
+
+// An invalid Flow several Loggings take stops each of them, in whatever order
+// Radar lists them.
+func TestLoggingPodShippingInvalidSharedFlowBlocksEveryLogging(t *testing.T) {
+	logging := func(name, control string, skip bool) *unstructured.Unstructured {
+		return lgObj("Logging", "", name, map[string]any{"controlNamespace": control, "skipInvalidResources": skip}, nil)
+	}
+	both := lgObj("Flow", "team", "both", map[string]any{"match": []any{}, "selectors": map[string]any{"a": "b"}}, nil)
+	all := lgObj("ClusterFlow", "logging-b", "all", map[string]any{"globalOutputRefs": []any{"loki"}}, map[string]any{"active": true})
+	loki := lgObj("ClusterOutput", "logging-b", "loki", map[string]any{"loki": map[string]any{}}, map[string]any{"active": true})
+	for _, c := range []struct {
+		name     string
+		loggings [2]*unstructured.Unstructured
+		blocked  bool
+	}{
+		{"own Logging first", [2]*unstructured.Unstructured{logging("x", "logging-b", false), logging("y", "logging-a", false)}, true},
+		{"own Logging second", [2]*unstructured.Unstructured{logging("x", "logging-a", false), logging("y", "logging-b", false)}, true},
+		{"own Logging skips invalid Flows", [2]*unstructured.Unstructured{logging("x", "logging-a", false), logging("y", "logging-b", true)}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			seedLoggingWith(t, c.loggings[0], c.loggings[1], both, all, loki)
+			got, _ := getLoggingPod(t, mustGet(t, testServer.URL+"/api/logging/pods/team/app-1"))
+			if f := flowByName(got, "all"); f.RenderBlocked != c.blocked || got.Shipped == c.blocked {
+				t.Fatalf("shipped=%v all=%+v", got.Shipped, f)
+			}
+		})
+	}
+}
+
+// Radar doesn't evaluate a namespace selector, so an invalid Flow only it could
+// admit neither blocks the Logging for certain nor leaves it checked.
+func TestLoggingPodShippingInvalidFlowOfAnUnknownWatch(t *testing.T) {
+	seedLoggingWith(t,
+		lgObj("Logging", "", "default", map[string]any{"controlNamespace": "logging-system", "watchNamespaceSelector": map[string]any{"matchLabels": map[string]any{"logs": "on"}}}, nil),
+		lgObj("ClusterFlow", "logging-system", "all", map[string]any{"globalOutputRefs": []any{"loki"}}, map[string]any{"active": true}),
+		lgObj("ClusterOutput", "logging-system", "loki", map[string]any{"loki": map[string]any{}}, map[string]any{"active": true}),
+		lgObj("Flow", "other", "broken", map[string]any{"localOutputRefs": []any{"gone"}}, nil))
+	got, _ := getLoggingPod(t, mustGet(t, testServer.URL+"/api/logging/pods/team/app-1"))
+	if f := flowByName(got, "all"); f.RenderBlocked || !f.RenderUnverified || got.Shipped || !got.Uncertain {
+		t.Fatalf("shipped=%v all=%+v", got.Shipped, f)
+	}
+}
+
+// The default flow gets the containers no Flow selects, also when a Flow selects
+// another container of the pod.
+func TestLoggingPodShippingDefaultFlowForUnselectedContainers(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "app-1"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}, {Name: "sidecar"}}}}
+	l := lgObj("Logging", "", "default", map[string]any{"controlNamespace": "logging-system", "defaultFlow": map[string]any{"globalOutputRefs": []any{"loki"}}}, nil)
+	loki := lgObj("ClusterOutput", "logging-system", "loki", map[string]any{"loki": map[string]any{}}, map[string]any{"active": true})
+	selecting := func(name string, containers ...any) *unstructured.Unstructured {
+		return lgObj("ClusterFlow", "logging-system", name, map[string]any{"match": []any{map[string]any{"select": map[string]any{"container_names": containers}}}}, nil)
+	}
+	t.Run("one container left", func(t *testing.T) {
+		seedLoggingPod(t, pod, l, loki, selecting("no-output", "app"))
+		got, _ := getLoggingPod(t, mustGet(t, testServer.URL+"/api/logging/pods/team/app-1"))
+		if fb := flowByName(got, "default"); !got.Shipped || !fb.Selected || fb.Delivers == nil || !*fb.Delivers {
+			t.Fatalf("shipped=%v default=%+v", got.Shipped, fb)
+		}
+	})
+	t.Run("Flows cover every container", func(t *testing.T) {
+		seedLoggingPod(t, pod, l, loki, selecting("one", "app"), selecting("two", "sidecar"))
+		got, _ := getLoggingPod(t, mustGet(t, testServer.URL+"/api/logging/pods/team/app-1"))
+		if fb := flowByName(got, "default"); fb.Name != "" || got.Shipped {
+			t.Fatalf("shipped=%v default=%+v", got.Shipped, fb)
+		}
+	})
+}
+
+// An invalid Flow is sent whether or not it would select the pod, so what it
+// lacks, which may name nodes, is not.
+func TestLoggingPodShippingInvalidFlowKeepsItsConditions(t *testing.T) {
+	seedLoggingWith(t, lgObj("Logging", "", "default", map[string]any{"controlNamespace": "logging-system"}, nil),
+		lgObj("Flow", "team", "broken", map[string]any{"match": []any{map[string]any{"select": map[string]any{"hosts": []any{"private-worker"}}}}, "localOutputRefs": []any{"gone"}}, nil))
+	env := newAuthTestServer(t)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
+	perms.SetCanI("get", "", "pods", "team", true)
+	perms.SetCanI("list", logging.Group, "flows", "team", false)
+	env.srv.seedUserPerms("bob", nil, perms)
+	got, raw := getLoggingPod(t, env.authGet(t, "/api/logging/pods/team/app-1", "bob", ""))
+	if flowByName(got, "broken").Invalid == "" || strings.Contains(raw, "private-worker") {
+		t.Fatalf("body = %s", raw)
+	}
+}
+
+// loggingPodFacts must not write into the cached Pod, which other requests read.
+func TestLoggingPodFactsLeaveThePodAlone(t *testing.T) {
+	inits := make([]corev1.Container, 1, 2)
+	pod := &corev1.Pod{Spec: corev1.PodSpec{InitContainers: inits, Containers: []corev1.Container{{Name: "app"}}}}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { loggingPodFacts(pod) })
+	}
+	wg.Wait()
+	if spare := inits[:2][1].Name; spare != "" {
+		t.Errorf("wrote container %q into the Pod's init containers", spare)
+	}
+}
+
+// A ref resolves among its Logging's outputs; taken from every namespace, the
+// first by namespace wins in whatever order they were read.
+func TestLogOutputsRef(t *testing.T) {
+	outputs := logOutputs{}
+	for _, o := range []logging.OutputSummary{
+		{Cluster: true, Namespace: "b", Name: "loki"},
+		{Cluster: true, Namespace: "a", Name: "loki"},
+		{Cluster: true, Namespace: "c", Name: "loki"},
+		{Cluster: true, Namespace: "0", Name: "loki", LoggingRef: "second"},
+		{Namespace: "team", Name: "local"},
+	} {
+		outputs.add(o)
+	}
+	for _, c := range []struct{ kind, namespace, ref, name, want string }{
+		{"ClusterOutput", "", "", "loki", "a"},
+		{"ClusterOutput", "c", "", "loki", "c"},
+		{"ClusterOutput", "", "second", "loki", "0"},
+		{"ClusterOutput", "a", "second", "loki", ""},
+		{"Output", "team", "", "local", "team"},
+		{"ClusterOutput", "", "", "local", ""},
+	} {
+		if got := outputs.ref(c.kind, c.namespace, c.ref, c.name); got.Found != (c.want != "") || got.Found && got.Namespace != c.want {
+			t.Errorf("ref(%s, %q, %q, %s) = %+v, want %q", c.kind, c.namespace, c.ref, c.name, got, c.want)
 		}
 	}
 }
@@ -718,34 +847,49 @@ func TestLoggingPodShippingExcludeAnnotation(t *testing.T) {
 	}
 }
 
-// Without a cluster-wide read of Outputs, a Flow elsewhere naming an Output
-// can't be called invalid, so it never blocks its Logging.
-func TestLoggingPodShippingOutputsReadOnlyInPodNamespace(t *testing.T) {
-	seedLoggingFixture(t, loggingKinds(), nil)
-	kinds := loggingKinds()
-	listKinds := map[schema.GroupVersionResource]string{}
-	for _, k := range kinds {
-		listKinds[schema.GroupVersionResource{Group: k.Group, Version: k.Version, Resource: k.Name}] = k.Kind + "List"
-	}
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds,
-		lgObj("Logging", "", "default", map[string]any{"controlNamespace": "logging-system"}, nil),
-		lgObj("ClusterFlow", "logging-system", "all", map[string]any{"globalOutputRefs": []any{"loki"}}, map[string]any{"active": true}),
-		lgObj("ClusterOutput", "logging-system", "loki", map[string]any{"loki": map[string]any{}}, map[string]any{"active": true}),
-		lgObj("Flow", "other", "ok", map[string]any{"localOutputRefs": []any{"out"}}, nil),
-		lgObj("Output", "other", "out", map[string]any{"loki": map[string]any{}}, map[string]any{"active": true}),
-	)
-	dyn.PrependReactor("list", "outputs", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		if a.GetNamespace() == "" {
-			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: logging.Group, Resource: "outputs"}, "", nil)
-		}
-		return false, nil, nil
-	})
-	k8s.ResetTestDynamicState()
-	if err := k8s.InitTestDynamicResourceCache(dyn, kinds); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := getLoggingPod(t, mustGet(t, testServer.URL+"/api/logging/pods/team/app-1"))
-	if f := flowByName(got, "all"); f.RenderBlocked || !got.Shipped || len(got.ReadErrors) != 0 {
-		t.Fatalf("shipped=%v readErrors=%v all=%+v", got.Shipped, got.ReadErrors, f)
+// Flows or Outputs Radar reads only in the pod's namespace leave open whether an
+// invalid Flow elsewhere stops the Logging, so nothing is called shipped; nor is
+// that Flow called invalid.
+func TestLoggingPodShippingReadOnlyInPodNamespace(t *testing.T) {
+	for _, c := range []struct {
+		name, denied string
+		logging      map[string]any
+		unverified   bool
+	}{
+		{"outputs", "outputs", map[string]any{"controlNamespace": "logging-system"}, true},
+		{"flows", "flows", map[string]any{"controlNamespace": "logging-system"}, true},
+		{"flows, invalid ones skipped", "flows", map[string]any{"controlNamespace": "logging-system", "skipInvalidResources": true}, false},
+		{"flows, only the pod's namespace watched", "flows", map[string]any{"controlNamespace": "logging-system", "watchNamespaces": []any{"team"}}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			seedLoggingFixture(t, loggingKinds(), nil)
+			kinds := loggingKinds()
+			listKinds := map[schema.GroupVersionResource]string{}
+			for _, k := range kinds {
+				listKinds[schema.GroupVersionResource{Group: k.Group, Version: k.Version, Resource: k.Name}] = k.Kind + "List"
+			}
+			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds,
+				lgObj("Logging", "", "default", c.logging, nil),
+				lgObj("ClusterFlow", "logging-system", "all", map[string]any{"globalOutputRefs": []any{"loki"}}, map[string]any{"active": true}),
+				lgObj("ClusterOutput", "logging-system", "loki", map[string]any{"loki": map[string]any{}}, map[string]any{"active": true}),
+				lgObj("Flow", "other", "ok", map[string]any{"localOutputRefs": []any{"out"}}, nil),
+				lgObj("Output", "other", "out", map[string]any{"loki": map[string]any{}}, map[string]any{"active": true}),
+			)
+			dyn.PrependReactor("list", c.denied, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				if a.GetNamespace() == "" {
+					return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: logging.Group, Resource: c.denied}, "", nil)
+				}
+				return false, nil, nil
+			})
+			k8s.ResetTestDynamicState()
+			if err := k8s.InitTestDynamicResourceCache(dyn, kinds); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := getLoggingPod(t, mustGet(t, testServer.URL+"/api/logging/pods/team/app-1"))
+			f := flowByName(got, "all")
+			if f.RenderBlocked || !f.Selected || f.RenderUnverified != c.unverified || got.Shipped == c.unverified || got.Uncertain != c.unverified || len(got.ReadErrors) != 0 {
+				t.Fatalf("shipped=%v uncertain=%v readErrors=%v all=%+v", got.Shipped, got.Uncertain, got.ReadErrors, f)
+			}
+		})
 	}
 }

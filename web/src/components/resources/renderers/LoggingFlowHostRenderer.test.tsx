@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { controlNamespacesOf, loggingsReadComplete, missingOutputRefs, protectedOutputRefs } from './LoggingFlowHostRenderer'
+import { controlNamespacesOf, flowOwners, invalidOutputRefs, loggingsReadComplete } from './LoggingFlowHostRenderer'
 
 describe('controlNamespacesOf', () => {
   it('lists each Logging control namespace once', () => {
@@ -24,28 +24,58 @@ describe('controlNamespacesOf', () => {
   })
 })
 
-describe('missingOutputRefs', () => {
-  const flow = { kind: 'Flow', metadata: { name: 'app', namespace: 'team' }, spec: { globalOutputRefs: ['loki'], localOutputRefs: ['out'] } }
-  it('names refs no output of the Flow\'s Logging backs', () => {
-    expect(missingOutputRefs(flow, [{ metadata: { name: 'loki', namespace: 'logging' }, spec: { loggingRef: 'other' } }], [{ metadata: { name: 'out', namespace: 'team' }, spec: {} }])).toEqual(['ClusterOutput loki'])
-    expect(missingOutputRefs(flow, [{ metadata: { name: 'loki', namespace: 'logging' }, spec: {} }], [{ metadata: { name: 'out', namespace: 'other' }, spec: {} }])).toEqual(['Output out'])
+describe('flowOwners', () => {
+  const flow = { kind: 'Flow', metadata: { name: 'app', namespace: 'team' }, spec: {} }
+  const owns = (logging: any, f: any = flow) => flowOwners(f, [logging])?.length
+  it('follows the namespaces a Logging watches', () => {
+    expect(owns({ spec: {} })).toBe(1)
+    expect(owns({ spec: { watchNamespaces: ['team'] } })).toBe(1)
+    expect(owns({ spec: { watchNamespaces: ['other'] } })).toBe(0)
+    expect(owns({ spec: { watchNamespaces: ['other'], watchNamespaceSelector: {} } })).toBe(1)
+    expect(owns({ spec: { watchNamespaces: ['other'] }, status: { watchNamespaces: ['*'] } })).toBe(1)
+    expect(owns({ spec: { loggingRef: 'second' } })).toBe(0)
   })
-  it('looks ClusterOutputs up only in the Logging\'s control namespace', () => {
-    expect(missingOutputRefs(flow, [{ metadata: { name: 'loki', namespace: 'team' }, spec: {} }], undefined, ['logging'])).toEqual(['ClusterOutput loki'])
-    expect(missingOutputRefs(flow, [{ metadata: { name: 'loki', namespace: 'team' }, spec: {} }], undefined, undefined)).toEqual([])
+  it('is unknown when only a selector could admit the Flow', () => {
+    const watchNamespaceSelector = { matchLabels: { logs: 'on' } }
+    expect(owns({ spec: { watchNamespaceSelector } })).toBeUndefined()
+    expect(owns({ spec: { watchNamespaceSelector }, status: { watchNamespaces: ['other'] } })).toBe(0)
+  })
+  it('takes a ClusterFlow by control namespace', () => {
+    const clusterFlow = { ...flow, kind: 'ClusterFlow' }
+    expect(owns({ spec: { controlNamespace: 'team', watchNamespaces: ['x'] } }, clusterFlow)).toBe(1)
+    expect(owns({ spec: { controlNamespace: 'logging' } }, clusterFlow)).toBe(0)
+    expect(owns({ spec: { controlNamespace: 'logging', allowClusterResourcesFromAllNamespaces: true } }, clusterFlow)).toBe(1)
+  })
+})
+
+describe('invalidOutputRefs', () => {
+  const flow = { kind: 'Flow', metadata: { name: 'app', namespace: 'team' }, spec: { globalOutputRefs: ['loki'], localOutputRefs: ['out'] } }
+  const logging = (controlNamespace: string, spec: any = {}) => ({ spec: { controlNamespace, ...spec } })
+  const output = (namespace: string, name: string, spec: any = {}) => ({ metadata: { name, namespace }, spec })
+  const none = { missing: [], protectedRefs: [] }
+  it('names refs no output of the Flow\'s Logging backs', () => {
+    expect(invalidOutputRefs(flow, [logging('logging')], [output('logging', 'loki', { loggingRef: 'other' })], [output('team', 'out')]).missing).toEqual(['ClusterOutput loki'])
+    expect(invalidOutputRefs(flow, [logging('logging')], [output('logging', 'loki')], [output('other', 'out')]).missing).toEqual(['Output out'])
+    expect(invalidOutputRefs(flow, [logging('logging')], [output('team', 'loki')], undefined).missing).toEqual(['ClusterOutput loki'])
+    expect(invalidOutputRefs(flow, [logging('logging', { allowClusterResourcesFromAllNamespaces: true })], [output('team', 'loki')], undefined)).toEqual(none)
   })
   it('names protected ClusterOutputs a namespaced Flow uses', () => {
-    const outs = [{ metadata: { name: 'loki', namespace: 'logging' }, spec: { protected: true } }]
-    expect(protectedOutputRefs(flow, outs, ['logging'])).toEqual(['loki'])
-    expect(protectedOutputRefs({ ...flow, kind: 'ClusterFlow' }, outs, ['logging'])).toEqual([])
-    const other = { metadata: { name: 'loki', namespace: 'logging-b' }, spec: {} }
-    expect(protectedOutputRefs(flow, [...outs, other], ['logging', 'logging-b'])).toEqual([])
+    const outs = [output('logging', 'loki', { protected: true })]
+    expect(invalidOutputRefs(flow, [logging('logging')], outs, undefined)).toEqual({ missing: [], protectedRefs: ['loki'] })
+    expect(invalidOutputRefs({ ...flow, kind: 'ClusterFlow', metadata: { namespace: 'logging' } }, [logging('logging')], outs, undefined)).toEqual(none)
   })
-  it('names nothing when no Logging has the flow\'s loggingRef', () => {
-    expect(missingOutputRefs(flow, [], [], [])).toEqual([])
+  it('ignores the outputs of a Logging that shares the ref but does not watch the Flow', () => {
+    const loggings = [logging('logging-a', { watchNamespaces: ['team'] }), logging('logging-b', { watchNamespaces: ['other'] })]
+    expect(invalidOutputRefs(flow, loggings, [output('logging-b', 'loki')], undefined).missing).toEqual(['ClusterOutput loki'])
+    expect(invalidOutputRefs(flow, loggings, [output('logging-a', 'loki', { protected: true }), output('logging-b', 'loki')], undefined).protectedRefs).toEqual(['loki'])
   })
-  it('never calls a ref missing when its kind was not read completely', () => {
-    expect(missingOutputRefs(flow, undefined, undefined)).toEqual([])
+  it('is valid while one Logging that takes the Flow can render it', () => {
+    expect(invalidOutputRefs(flow, [logging('logging-a'), logging('logging-b')], [output('logging-b', 'loki')], undefined)).toEqual(none)
+  })
+  it('claims nothing it did not read, or without a Logging', () => {
+    expect(invalidOutputRefs(flow, [logging('logging')], undefined, undefined)).toEqual(none)
+    expect(invalidOutputRefs(flow, undefined, [], [])).toEqual(none)
+    expect(invalidOutputRefs(flow, [], [], [])).toEqual(none)
   })
 })
 

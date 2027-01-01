@@ -40,7 +40,7 @@ func InstanceWorkloads(l Logging, agents []Agent, ws []Workload) (collectors, ag
 // them isn't certain).
 type Candidate struct {
 	Flow      Flow
-	Owner     string // the Logging that processes it; empty when none or unread
+	Owners    []string // the Loggings that may process it; empty when none or unread
 	Ignored   bool
 	OnlyMaybe bool
 }

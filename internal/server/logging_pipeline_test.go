@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -106,7 +108,7 @@ func TestLoggingPipeline(t *testing.T) {
 		len(p.Instances[0].Aggregators) != 1 || p.Instances[0].Aggregators[0].Name != "default-fluentd" {
 		t.Errorf("instances = %+v", p.Instances)
 	}
-	if len(p.Routes) != 1 || p.Routes[0].Name != "optin" || p.Routes[0].Instance != "default" || p.Routes[0].SelectedPods != (logPodCount{Count: 3}) || len(p.Routes[0].Destinations) != 1 || !p.Routes[0].Destinations[0].Found {
+	if len(p.Routes) != 1 || p.Routes[0].Name != "optin" || !slices.Equal(p.Routes[0].Instances, []string{"default"}) || p.Routes[0].SelectedPods != (logPodCount{Count: 3}) || len(p.Routes[0].Destinations) != 1 || !p.Routes[0].Destinations[0].Found {
 		t.Errorf("routes = %+v", p.Routes)
 	}
 	if len(p.Destinations) != 1 || p.Destinations[0].Address != "https://loki.example/push" || p.Destinations[0].Type != "loki" {
@@ -250,20 +252,93 @@ func TestLoggingPipelineUnlistableWorkloadsAreAGap(t *testing.T) {
 
 func TestPipelineCandidateWithoutLoggings(t *testing.T) {
 	f := logging.Flow{Namespace: "logging-system", Name: "optin", Cluster: true}
-	if c, _ := pipelineCandidate(f, nil, false); !c.Ignored {
+	if c := pipelineCandidate(f, resolveFlow(f, nil, nil, nil), false); !c.Ignored {
 		t.Errorf("read, no Logging counts it: %+v, want ignored", c)
 	}
-	if c, _ := pipelineCandidate(f, nil, true); c.Ignored || !c.OnlyMaybe {
+	if c := pipelineCandidate(f, resolveFlow(f, nil, nil, nil), true); c.Ignored || !c.OnlyMaybe {
 		t.Errorf("Loggings unread: %+v, want not ignored and only maybe", c)
 	}
 }
 
-// Loggings sharing a loggingRef split the namespaces: a route belongs to the
-// one that watches its namespace.
+// Loggings sharing a loggingRef split the namespaces: a route belongs to those
+// that watch its namespace, and one several take claims no destination they
+// resolve differently. An invalid one stops each of them.
 func TestLoggingPipelineLoggingsSharingARef(t *testing.T) {
-	loggings := []logging.Logging{{Name: "a", ControlNamespace: "logging-a", WatchNamespaces: []string{"x"}}, {Name: "b", ControlNamespace: "logging-b", WatchNamespaces: []string{"team"}}}
-	if c, owner := pipelineCandidate(logging.Flow{Namespace: "team"}, loggings, false); c.Owner != "b" || owner == nil || c.Ignored || c.OnlyMaybe {
-		t.Errorf("candidate = %+v", c)
+	shared := lgObj("Flow", "team", "shared", map[string]any{"globalOutputRefs": []any{"loki"}}, map[string]any{"active": true})
+	second := func(watch string) *unstructured.Unstructured {
+		return lgObj("Logging", "", "a-second", map[string]any{"controlNamespace": "other", "watchNamespaces": []any{watch}}, nil)
+	}
+	route := func(got logPipelineResponse, name string) logPipelineRoute {
+		for _, r := range got.Providers[0].Routes {
+			if r.Name == name {
+				return r
+			}
+		}
+		t.Fatalf("no route %s in %+v", name, got.Providers[0].Routes)
+		return logPipelineRoute{}
+	}
+	t.Run("one watches the namespace", func(t *testing.T) {
+		seedPipelineFixtureWith(t, map[string]any{"controlNamespace": "logging-system"}, nil, nil, []runtime.Object{second("x"), shared}, pipelinePods()...)
+		got, _ := readPipeline(t, mustGet(t, testServer.URL+"/api/logging/pipeline"))
+		if r := route(got, "shared"); !slices.Equal(r.Instances, []string{"default"}) || r.Ignored || !r.Destinations[0].Found || r.SelectedPods != (logPodCount{Count: 3}) {
+			t.Fatalf("route = %+v", r)
+		}
+	})
+	t.Run("both do", func(t *testing.T) {
+		seedPipelineFixtureWith(t, map[string]any{"controlNamespace": "logging-system"}, nil, nil, []runtime.Object{second("team"), shared}, pipelinePods()...)
+		got, _ := readPipeline(t, mustGet(t, testServer.URL+"/api/logging/pipeline"))
+		if r := route(got, "shared"); !slices.Equal(r.Instances, []string{"a-second", "default"}) || r.Ignored || !r.Destinations[0].Unresolved || r.SelectedPods != (logPodCount{LowerBound: true}) {
+			t.Fatalf("route = %+v", r)
+		}
+		for _, i := range got.Providers[0].Instances {
+			if i.RenderBlocked != (i.Name == "a-second") { // only its namespace lacks the output
+				t.Errorf("instance %s renderBlocked = %v", i.Name, i.RenderBlocked)
+			}
+		}
+	})
+	t.Run("invalid for both", func(t *testing.T) {
+		both := lgObj("Flow", "team", "both", map[string]any{"match": []any{}, "selectors": map[string]any{"a": "b"}}, nil)
+		seedPipelineFixtureWith(t, map[string]any{"controlNamespace": "logging-system"}, nil, nil, []runtime.Object{second("team"), both}, pipelinePods()...)
+		got, _ := readPipeline(t, mustGet(t, testServer.URL+"/api/logging/pipeline"))
+		for _, i := range got.Providers[0].Instances {
+			if !i.RenderBlocked {
+				t.Errorf("instance %s isn't blocked", i.Name)
+			}
+		}
+		if r := route(got, "optin"); r.SelectedPods != (logPodCount{LowerBound: true}) {
+			t.Errorf("optin = %+v", r)
+		}
+	})
+}
+
+// An invalid Flow only a namespace selector could admit may stop the Logging:
+// its counts aren't certain, and it isn't called invalid.
+func TestLoggingPipelineInvalidFlowOfAnUnknownWatch(t *testing.T) {
+	broken := lgObj("Flow", "team", "broken", map[string]any{"localOutputRefs": []any{"gone"}}, nil)
+	seedPipelineFixtureWith(t, map[string]any{"controlNamespace": "logging-system", "watchNamespaceSelector": map[string]any{"matchLabels": map[string]any{"logs": "on"}}}, nil, nil, []runtime.Object{broken}, pipelinePods()...)
+	got, _ := readPipeline(t, mustGet(t, testServer.URL+"/api/logging/pipeline"))
+	if got.Providers[0].Instances[0].RenderBlocked {
+		t.Error("the Logging may not take the invalid Flow")
+	}
+	for _, r := range got.Providers[0].Routes {
+		if r.Invalid != "" || !r.SelectedPods.LowerBound {
+			t.Errorf("route = %+v", r)
+		}
+	}
+}
+
+// The default flow counts a pod when a Flow selects only another of its
+// containers.
+func TestLoggingPipelineDefaultFlowForUnselectedContainers(t *testing.T) {
+	pod := loggingRunningPod("team", "two", nil)
+	pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "sidecar"})
+	flow := lgObj("Flow", "team", "app-only", map[string]any{"match": []any{map[string]any{"select": map[string]any{"container_names": []any{"app"}}}}}, nil)
+	seedPipelineFixtureWith(t, map[string]any{"controlNamespace": "logging-system", "defaultFlow": map[string]any{"globalOutputRefs": []any{"loki"}}}, nil, nil, []runtime.Object{flow}, pod, loggingRunningPod("team", "one", nil))
+	got, _ := readPipeline(t, mustGet(t, testServer.URL+"/api/logging/pipeline"))
+	for _, r := range got.Providers[0].Routes {
+		if want := map[string]int{"app-only": 2, "default": 1}[r.Name]; r.SelectedPods != (logPodCount{Count: want}) {
+			t.Errorf("%s = %+v, want %d", r.Name, r.SelectedPods, want)
+		}
 	}
 }
 
@@ -346,7 +421,7 @@ func TestLoggingPipelineDefaultFlow(t *testing.T) {
 			fb = &got.Providers[0].Routes[i]
 		}
 	}
-	if fb == nil || fb.Kind != "Logging" || fb.Instance != "default" || fb.SelectedPods != (logPodCount{Count: 1}) || len(fb.Destinations) != 1 || !fb.Destinations[0].Found {
+	if fb == nil || fb.Kind != "Logging" || !slices.Equal(fb.Instances, []string{"default"}) || fb.SelectedPods != (logPodCount{Count: 1}) || len(fb.Destinations) != 1 || !fb.Destinations[0].Found {
 		t.Fatalf("default flow route = %+v", fb)
 	}
 }
@@ -378,10 +453,10 @@ func TestLoggingPipelineMissingOutputRejectsFlow(t *testing.T) {
 					optin = x
 				}
 			}
-			if !r.Ignored || !strings.Contains(r.Invalid, "Output gone") || r.RenderBlocked != c.blocked || got.Unrouted.Count != 1 || got.Unrouted.Pods[0].Name != "b1" {
+			if !r.Ignored || !strings.Contains(r.Invalid, "Output gone") || got.Providers[0].Instances[0].RenderBlocked != c.blocked || got.Unrouted.Count != 1 || got.Unrouted.Pods[0].Name != "b1" {
 				t.Fatalf("broken=%+v unrouted=%+v", r, got.Unrouted)
 			}
-			if optin.RenderBlocked != c.blocked || optin.SelectedPods != c.optin {
+			if optin.SelectedPods != c.optin {
 				t.Fatalf("optin = %+v", optin)
 			}
 		})

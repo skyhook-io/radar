@@ -12,7 +12,7 @@ const pipeline = (patch: Partial<LogPipeline> = {}): LogPipeline => ({
   providers: [{
     provider: 'logging-operator',
     instances: [{ name: 'default', controlNamespace: 'logging', collectorsUnread: false, aggregatorsUnread: false, collectors: [{ kind: 'DaemonSet', namespace: 'logging', name: 'default-fluentbit', ready: 2, desired: 3 }], aggregators: [{ kind: 'StatefulSet', namespace: 'logging', name: 'default-fluentd', ready: 1, desired: 1 }] }],
-    routes: [{ provider: 'logging-operator', kind: 'ClusterFlow', group: 'logging.banzaicloud.io', namespace: 'logging', name: 'optin', instance: 'default', ignored: false, hasFilters: false, active: true,
+    routes: [{ provider: 'logging-operator', kind: 'ClusterFlow', group: 'logging.banzaicloud.io', namespace: 'logging', name: 'optin', instances: ['default'], ignored: false, hasFilters: false, active: true,
       destinations: [{ kind: 'ClusterOutput', namespace: 'logging', name: 'loki', type: 'loki', found: true, active: true }], selectedPods: { count: 12, lowerBound: false } }],
     destinations: [{ kind: 'ClusterOutput', namespace: 'logging', name: 'loki', type: 'loki', address: 'https://loki.example.com', active: true, problems: [] }],
   }],
@@ -57,10 +57,21 @@ describe('LoggingView', () => {
     Object.assign(state, { data: unread, error: null })
     expect(render()).toMatch(/gone(<[^>]+>)*[^<]*(<[^>]+>)*not read/)
   })
+  it('shows a route several Loggings take under each, its destination not called missing', () => {
+    const data = pipeline()
+    const [provider] = data.providers
+    provider.instances.push({ ...provider.instances[0], name: 'second' })
+    Object.assign(provider.routes[0], { instances: ['default', 'second'], destinations: [{ kind: 'ClusterOutput', name: 'loki', found: false, unresolved: true }] })
+    Object.assign(state, { data, error: null })
+    const html = render()
+    expect(html.split('ClusterFlow optin')).toHaveLength(3)
+    expect(html).toContain('differs by Logging')
+    expect(html).not.toContain('not found')
+  })
   it('does not call routes unprocessed when the Loggings were not read', () => {
     const data = pipeline({ coverage: { gaps: [{ group: 'logging.banzaicloud.io', resource: 'loggings' }], namespaces: null } })
     data.providers[0].instances = []
-    data.providers[0].routes[0].instance = ''
+    data.providers[0].routes[0].instances = []
     Object.assign(state, { data, error: null })
     const html = render()
     expect(html).not.toContain('Not processed')
@@ -85,7 +96,7 @@ describe('LoggingView', () => {
   })
   it('names the default flow as a route and never says unrouted logs are lost', () => {
     const data = pipeline({ unrouted: { count: 0, lowerBound: false, pods: [], truncated: false } })
-    data.providers[0].routes.push({ provider: 'logging-operator', kind: 'Logging', group: 'logging.banzaicloud.io', namespace: '', name: 'default', instance: 'default', ignored: false, fallback: true, hasFilters: false,
+    data.providers[0].routes.push({ provider: 'logging-operator', kind: 'Logging', group: 'logging.banzaicloud.io', namespace: '', name: 'default', instances: ['default'], ignored: false, fallback: true, hasFilters: false,
       destinations: [{ kind: 'ClusterOutput', namespace: 'logging', name: 'loki', found: true, active: true }], selectedPods: { count: 4, lowerBound: false } })
     Object.assign(state, { data, error: null })
     const html = render()
@@ -110,7 +121,8 @@ describe('LoggingView', () => {
   })
   it('says when an invalid route stops its Logging rendering', () => {
     const data = pipeline()
-    Object.assign(data.providers[0].routes[0], { renderBlocked: true, selectedPods: { count: 0, lowerBound: true } })
+    data.providers[0].instances[0].renderBlocked = true
+    data.providers[0].routes[0].selectedPods = { count: 0, lowerBound: true }
     Object.assign(state, { data, error: null })
     expect(render()).toContain('skipInvalidResources')
   })

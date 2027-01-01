@@ -154,6 +154,34 @@ func selects(flow Flow, pod PodFacts, explain bool) Decision {
 	return Decision{Rule: -1, Unmet: nearestUnmet(flow.Match, pod)}
 }
 
+// LeftOver reports whether the logs of some container of the pod are selected by
+// none of a Logging's Flows, so its default flow receives them. maybe holds the
+// Flows the Logging may not process; known is false when only those, or a rule
+// Radar can't evaluate, would leave nothing over.
+func LeftOver(pod PodFacts, certain, maybe []Flow) (left, known bool) {
+	for i := range pod.Containers {
+		one := pod
+		one.Containers = pod.Containers[i : i+1]
+		selected, open := false, false
+		for _, f := range certain {
+			d := selects(f, one, false)
+			selected, open = selected || d.Selected, open || d.Uncertain
+		}
+		if selected {
+			continue
+		}
+		for _, f := range maybe {
+			d := selects(f, one, false)
+			open = open || d.Selected || d.Uncertain
+		}
+		if !open {
+			return true, true
+		}
+		left = true
+	}
+	return left, !left
+}
+
 func ruleHolds(r Rule, pod PodFacts, container string) bool {
 	return labelsHold(r.Labels, pod.Labels) &&
 		(len(r.ContainerNames) == 0 || slices.Contains(r.ContainerNames, container)) &&
