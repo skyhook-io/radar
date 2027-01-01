@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/redaction"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
@@ -769,7 +770,7 @@ func (h *Handlers) handleRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to rollback Helm release")
+			writeHelmForbidden(w, "rollback Helm release", err)
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -900,11 +901,8 @@ func (h *Handlers) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		err = client.uninstallWith(cfg, name)
 	}
 	if err != nil {
-		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to uninstall Helm release")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		log.Printf("[helm] Failed to uninstall %q/%q: %s", namespace, name, redaction.RedactKnownSecrets(err.Error()))
+		writeUninstallError(w, err)
 		return
 	}
 
@@ -945,7 +943,7 @@ func (h *Handlers) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	upgradeErr := client.upgradeRequest(r.Context(), namespace, name, version, repositoryName, req, func(string, string, string) {})
 	if err := upgradeErr; err != nil {
 		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to upgrade Helm release")
+			writeHelmForbidden(w, "upgrade Helm release", err)
 			return
 		}
 		writeChartSourceOperationError(w, err, "upgrade", namespace, name)
@@ -1127,7 +1125,7 @@ func (h *Handlers) handleApplyValues(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to apply Helm values")
+			writeHelmForbidden(w, "apply Helm values", err)
 			return
 		}
 		writeChartSourceOperationError(w, err, "apply-values", namespace, name)
@@ -1605,7 +1603,10 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 	for k, v := range payload {
 		body[k] = v
 	}
-	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok {
+	incomplete := payload["error_code"] == UninstallIncompleteCode
+	// An incomplete uninstall can hold several failures, so what would fix one
+	// doesn't speak for all.
+	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok && !incomplete {
 		status = refusal.Status
 		if payload["error_code"] == "" && refusal.Code != "" {
 			body["error_code"] = refusal.Code
@@ -1618,7 +1619,13 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 		status = http.StatusServiceUnavailable
 	}
 	if status >= 500 {
-		errorlog.Record("helm", "error", "%s", message)
+		recorded := message
+		if incomplete {
+			// Everyone who can open diagnostics reads this log, and the
+			// reasons name resources only the caller may be allowed to see.
+			recorded, _, _ = strings.Cut(message, "\n\n")
+		}
+		errorlog.Record("helm", "error", "%s", recorded)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

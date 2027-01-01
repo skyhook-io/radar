@@ -2855,11 +2855,7 @@ func (c *Client) uninstallWith(actionConfig *action.Configuration, name string) 
 		return err
 	}
 
-	uninstallAction := action.NewUninstall(actionConfig)
-	uninstallAction.Timeout = 120 * time.Second
-
-	_, err := uninstallAction.Run(name)
-	if err != nil {
+	if err := runUninstall(actionConfig, name); err != nil {
 		return fmt.Errorf("uninstall failed: %w", err)
 	}
 

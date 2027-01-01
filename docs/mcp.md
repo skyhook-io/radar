@@ -297,7 +297,9 @@ release before retrying.
   echo chart text or values: Helm's own errors also mask the sensitive values
   stored in the release's revisions and those in the call's `values`.
 - A failure after Helm started may have changed resources; inspect before
-  retrying.
+  retrying. An uninstall that couldn't delete some resources says which and why, up to ten,
+  and ends with `(error_code: uninstall_incomplete)`. See
+  [When an uninstall can't delete everything](helm.md#when-an-uninstall-cant-delete-everything).
 
 ### Sources and setup
 
@@ -418,10 +420,11 @@ The preview follows Helm's own rules:
 - `historyOnly: true`: the release is already uninstalled with history kept, so
   uninstall only purges that history.
 
-History is purged once Helm has requested the deletions, even if a post-delete
-hook then fails, so rollback is impossible afterwards while deletion (finalizers)
-may still be running; the preview's `message` says so, and an error after that
-point says the release and its history are gone.
+Helm purges the history once every resource is gone or its deletion is accepted, even if a
+post-delete hook then fails, so rollback is impossible afterwards while deletion
+(finalizers) may still be running; the preview's `message` says so, and an error
+after the purge says the release and its history are gone. If Kubernetes refuses
+the purge, some history stays.
 
 The preview isn't a data-loss analysis: controller-created objects, StatefulSet
 PVCs and external data aren't listed, and hook contents aren't enumerated.
