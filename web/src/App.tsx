@@ -2050,7 +2050,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
     // Only update if params actually changed vs current URL.
     // Preserve location.state while staying in Resources mode so URL param sync
-    // never clobbers an active Architecture → K8s drill-down history state.
+    // never clobbers an active Architecture → K8s drill-down history state, and on
+    // a resource list, which reads clusterSwitched when it mounts after a switch.
     if (params.toString() !== new URLSearchParams(currentSearch).toString()) {
       debugNamespaceLog('app:url-write', {
         namespaces,
@@ -2059,7 +2060,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         mainView,
       })
       const preserveState =
-        mainView === 'topology' && topologyMode === 'resources'
+        mainView === 'resources' || (mainView === 'topology' && topologyMode === 'resources')
           ? locationRef.current.state
           : undefined
       setSearchParams(params, { replace: true, state: preserveState })
