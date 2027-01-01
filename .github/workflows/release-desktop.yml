@@ -492,8 +492,48 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Separate from the upload, so a rerun never replaces files that are public.
+  packages:
+    name: Update Homebrew and Scoop
+    runs-on: ubuntu-latest
+    needs: publish
+    if: "!contains(github.ref_name, '-')"
+    timeout-minutes: 75
+    steps:
+      - name: Download macOS artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-macos
+          path: dist
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-windows
+          path: dist
+
+      # release.yml keeps the release a draft until its image and chart are out,
+      # and a draft's files can't be downloaded.
+      - name: Wait for the release to be public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 120); do
+            latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName || true)
+            if [ "$latest" = "$GITHUB_REF_NAME" ]; then
+              echo "$GITHUB_REF_NAME is public"
+              exit 0
+            elif [ "$(printf '%s\n' "$latest" "$GITHUB_REF_NAME" | sort -V | tail -n 1)" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::$latest is already public. Updating the packages to the older $GITHUB_REF_NAME would downgrade them."
+              exit 1
+            fi
+            echo "Attempt $i/120: $GITHUB_REF_NAME is still a draft, waiting 30s..."
+            sleep 30
+          done
+          echo "::error::$GITHUB_REF_NAME is still a draft after an hour. Finish release.yml, then rerun this job."
+          exit 1
+
       - name: Update Homebrew cask
-        if: "!contains(github.ref_name, '-')"
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
@@ -531,11 +571,11 @@ jobs:
           git add Casks/radar-desktop.rb
           if ! git diff --staged --quiet; then
             git commit -m "Update radar-desktop cask to ${VERSION}"
-            git push origin main
+            # release.yml pushes here at about the same time.
+            git push origin main || { git pull --rebase origin main && git push origin main; }
           fi
 
       - name: Update Scoop manifest
-        if: "!contains(github.ref_name, '-')"
         env:
           SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
         run: |
@@ -575,5 +615,5 @@ jobs:
           git add radar-desktop.json
           if ! git diff --staged --quiet; then
             git commit -m "Update radar-desktop to ${VERSION}"
-            git push origin main
+            git push origin main || { git pull --rebase origin main && git push origin main; }
           fi

@@ -119,8 +119,8 @@ func TestWorkflowHygiene(t *testing.T) {
 				t.Error("release.yml: publish only for an explicitly stable release")
 			}
 			for _, key := range []string{"HOMEBREW_TAP_TOKEN", "SCOOP_BUCKET_TOKEN"} {
-				if step.Env[key] != "${{ "+stable+" && secrets."+key+" || '' }}" {
-					t.Errorf("release.yml: pass %s only for an explicitly stable release", key)
+				if _, ok := step.Env[key]; ok {
+					t.Errorf("release.yml: %s belongs to the publish job, not to the build", key)
 				}
 			}
 		}
@@ -128,14 +128,66 @@ func TestWorkflowHygiene(t *testing.T) {
 			t.Error("release.yml: missing GoReleaser step")
 		}
 	})
+	t.Run("release goes public last", func(t *testing.T) {
+		data, err := os.ReadFile(filepath.Join(root, "..", ".goreleaser.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		type upload struct {
+			SkipUpload any `yaml:"skip_upload"`
+		}
+		var config struct {
+			Release struct{ Draft bool }
+			Brews   []upload
+			Scoops  []upload
+		}
+		if err := yaml.Unmarshal(data, &config); err != nil {
+			t.Fatal(err)
+		}
+		if !config.Release.Draft {
+			t.Error(".goreleaser.yaml: create a draft, the publish job makes it public")
+		}
+		packages := append(config.Brews, config.Scoops...)
+		if len(packages) != 2 {
+			t.Errorf(".goreleaser.yaml: expected one formula and one manifest, got %d", len(packages))
+		}
+		for _, p := range packages {
+			if p.SkipUpload != true {
+				t.Error(".goreleaser.yaml: Homebrew and Scoop must not point at a draft's files")
+			}
+		}
+
+		publish := workflows["release.yml"].Jobs["publish"]
+		needs, _ := publish.Needs.([]any)
+		if !slices.Contains(needs, "helm") || publish.If != "needs.release.outputs.is_prerelease == 'false'" {
+			t.Error("release.yml: publish only a stable release, after its image and chart")
+		}
+		order := func(steps []workflowStep, wants ...string) {
+			t.Helper()
+			last := -1
+			for _, want := range wants {
+				at := slices.IndexFunc(steps, func(s workflowStep) bool { return strings.Contains(s.Run, want) })
+				if at <= last {
+					t.Errorf("expected a step with %q after step %d, found it at %d", want, last, at)
+				}
+				last = at
+			}
+		}
+		// "sort -V" is the check against publishing an older release over a newer one.
+		order(publish.Steps, "helm show chart radar", "sort -V", "homebrew-tap.git")
+		order(publish.Steps, "--draft=false", "scoop-bucket.git")
+		desktop := workflows["release-desktop.yml"].Jobs["packages"].Steps
+		order(desktop, "sort -V", "homebrew-tap.git")
+		order(desktop, "sort -V", "scoop-bucket.git")
+	})
 	t.Run("Krew isolation", func(t *testing.T) {
 		jobs := workflows["release.yml"].Jobs
 		krew := jobs["krew"]
 		if !readOnlyPermissions(krew.Permissions) || krew.ContinueOnError != true {
 			t.Error("release.yml: keep Krew read-only and best-effort at job level")
 		}
-		if krew.Needs != "release" || krew.If != "needs.release.outputs.is_prerelease == 'false' && !contains(github.ref_name, '-')" {
-			t.Error("release.yml: run Krew only for explicitly stable tags")
+		if needs, _ := krew.Needs.([]any); !slices.Contains(needs, "publish") || krew.If != "needs.release.outputs.is_prerelease == 'false' && !contains(github.ref_name, '-')" {
+			t.Error("release.yml: run Krew only for explicitly stable tags, once the release is public")
 		}
 		const botImage = "docker://ghcr.io/rajatjindal/krew-release-bot"
 		var botJobs []string

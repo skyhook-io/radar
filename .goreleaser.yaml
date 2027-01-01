@@ -5,8 +5,8 @@ version: 2
 
 before:
   hooks:
-    # Frontend dependency scripts do not need the publishers’ credentials.
-    - sh -c "unset GITHUB_TOKEN HOMEBREW_TAP_TOKEN SCOOP_BUCKET_TOKEN; npm ci && npm --workspace web run build"
+    # Frontend dependency scripts do not need the publisher’s credential.
+    - sh -c "unset GITHUB_TOKEN; npm ci && npm --workspace web run build"
     # Clean stale files from previous builds before copying fresh output
     - sh -c "rm -rf internal/static/dist && mkdir -p internal/static/dist"
     - sh -c "cp -r web/dist/* internal/static/dist/"
@@ -69,7 +69,9 @@ release:
   github:
     owner: skyhook-io
     name: radar
-  draft: false
+  # release.yml publishes the draft once the image and the Helm chart are out.
+  draft: true
+  use_existing_draft: true
   prerelease: auto
   replace_existing_artifacts: true
   name_template: "v{{.Version}}"
@@ -155,15 +157,14 @@ release:
 
     Questions, feedback, or just want to talk Kubernetes? Come say hi in [Slack](https://radarhq.io/slack).
 
-# Homebrew formula (publishes to skyhook-io/homebrew-tap)
+# Homebrew formula (for skyhook-io/homebrew-tap)
 brews:
   - name: radar
     repository:
       owner: skyhook-io
       name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    # A prerelease tag (v1.2.3-rc.1) must not replace the formula users install.
-    skip_upload: auto
+    # Written to dist only: release.yml pushes it once the draft is published.
+    skip_upload: true
     directory: Formula
     homepage: "https://github.com/skyhook-io/radar"
     description: "Modern Kubernetes visibility — topology, traffic, and Helm management"
@@ -174,14 +175,13 @@ brews:
     test: |
       system "#{bin}/kubectl-radar", "--version"
 
-# Scoop manifest (publishes to skyhook-io/scoop-bucket)
+# Scoop manifest (for skyhook-io/scoop-bucket)
 scoops:
   - name: radar
     repository:
       owner: skyhook-io
       name: scoop-bucket
-      token: "{{ .Env.SCOOP_BUCKET_TOKEN }}"
-    skip_upload: auto
+    skip_upload: true
     homepage: "https://github.com/skyhook-io/radar"
     description: "Modern Kubernetes visibility — topology, traffic, and Helm management"
     license: Apache-2.0

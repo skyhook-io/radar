@@ -351,11 +351,11 @@ main() {
 
   echo ""
   info "Tag pushed! GitHub Actions will now:"
-  echo "    - Build binaries and create GitHub release"
-  echo "    - Update Homebrew tap"
+  echo "    - Build binaries into a draft GitHub release"
   echo "    - Build and push Docker image"
   echo "    - Update Helm chart"
-  echo "    - Open PR to krew-index"
+  echo "    - Publish the GitHub release once the chart can be installed"
+  echo "    - Update Homebrew and Scoop, and open a krew-index PR"
   echo ""
   info "Watch progress: gh run watch"
 
