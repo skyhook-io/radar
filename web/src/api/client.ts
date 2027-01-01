@@ -7851,6 +7851,7 @@ function showFailedDeletions(release: string, failed: HelmFailedDeletion[]) {
     `Helm couldn't delete ${one ? "1 resource" : `${failed.length} resources`}`,
     [
       `${release} is updated and no longer includes:`,
+      "",
       ...failed.slice(0, 10).map((f) => `${f.kind} ${f.namespace ? `${f.namespace}/` : ""}${f.name}: ${f.error}`),
       ...(failed.length > 10 ? [`and ${failed.length - 10} more`] : []),
       "",

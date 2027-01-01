@@ -46,7 +46,7 @@ it.each([
   await change()
   expect(toasts.notice).toHaveBeenCalledExactlyOnceWith(
     "Helm couldn't delete 1 resource",
-    "shop/web is updated and no longer includes:\nPodDisruptionBudget shop/web-budget: forbidden\n\nHelm won't try again, even on uninstall. If it's still there and nothing needs it, delete it or ask someone who can.",
+    "shop/web is updated and no longer includes:\n\nPodDisruptionBudget shop/web-budget: forbidden\n\nHelm won't try again, even on uninstall. If it's still there and nothing needs it, delete it or ask someone who can.",
     'warning',
     { duration: 0 },
   )
