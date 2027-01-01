@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkScaleWorkloads, useAuditBadges, useIssues, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature } from '../../api/client'
+import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkRestartPods, useBulkRerunJobs, useBulkScaleWorkloads, useAuditBadges, useIssues, useServicePodCounts, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature } from '../../api/client'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { isBadgeWorthy } from '../../utils/auditBadges'
 import { ISSUE_SEVERITY_RANK } from '@skyhook-io/k8s-ui'
@@ -21,6 +21,7 @@ import { renderResourceKindList, resourceKindListMode, useResourceHostFeatures }
 import { useOpenLogs, useOpenWorkloadLogs } from '../dock'
 import {
   canBulkRestartKind,
+  canRerunJobs,
   canBulkScaleKind,
   ResourcesView as BaseResourcesView,
   CORE_RESOURCES,
@@ -70,6 +71,7 @@ const deniedWorkloadWrites: WorkloadWritePermissions = {
   daemonSets: false,
   statefulSets: false,
   rollouts: false,
+  createJobs: false,
 }
 
 function resourceCountKey(kind: NonNullable<SelectedKindInfo>): string {
@@ -262,6 +264,9 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const viewingSecrets = selectedKind?.kind === 'Secret' && !selectedKind.group
   const selectedKindReadLive = secretsReadLive && viewingSecrets
 
+  const viewingServices = selectedKind?.name === 'services' && !selectedKind.group
+  const servicePodCounts = useServicePodCounts(namespaces, viewingServices)
+
   // Certificate expiry for the Secrets list. Read live, it is only fetched
   // while that list is open, so elsewhere it waits to learn how it is read.
   const certExpiryQuery = useSecretCertExpiry(namespaces, viewingSecrets || (!capabilitiesPending && !secretsReadLive), secretsReadLive)
@@ -387,6 +392,17 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // Bulk delete
   const bulkDeleteMutation = useBulkDeleteResources()
   const bulkRestartMutation = useBulkRestartWorkloads()
+  const restartPodsMutation = useBulkRestartPods()
+  const rerunJobsMutation = useBulkRerunJobs()
+  const { support: jobRerunSupport } = useRadarFeature('jobRerun')
+  const { support: exactDeleteSupport } = useRadarFeature('resourceDeletePreconditions')
+  // Restarting a Pod is a delete, so the API server refuses it the same way. An older
+  // Radar ignores the uid and could delete a replacement with the same name.
+  const bulkRestart = selectedKind?.name === 'pods' && !selectedKind.group
+    ? exactDeleteSupport === 'supported' ? restartPodsMutation : null
+    : canRerunJobs(selectedKind, workloadWrites, jobRerunSupport === 'supported')
+      ? rerunJobsMutation
+      : canBulkRestartSelectedKind ? bulkRestartMutation : null
   const bulkScaleMutation = useBulkScaleWorkloads()
   const resourceActionAdapter = useResourceActionAdapter()
 
@@ -479,6 +495,9 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       operationalIssues={operationalIssues}
       operationalIssuesIncomplete={Boolean(issuesData && (issuesData.total_matched ?? issuesData.total ?? issuesData.issues.length) > issuesData.issues.length)}
       auditBadges={auditBadges}
+      // After a failed refresh the old numbers would pass for current ones.
+      servicePodCounts={!viewingServices || servicePodCounts.isError ? undefined : servicePodCounts.data}
+      servicePodCountsError={servicePodCounts.error?.message}
       // Pinned kinds
       pinned={pinned}
       togglePin={togglePin}
@@ -505,8 +524,8 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       // A Velero backup is deleted one at a time, through Velero (Delete backup in its drawer).
       onBulkDelete={isVeleroBackupKind(selectedKind?.name, selectedKind?.group) ? undefined : (items, options) => bulkDeleteMutation.mutate({ items, force: options?.force }, { onSuccess: results => { if (!results.some(({ result }) => result.outcomeUnknown)) options?.onSuccess?.() } })}
       isBulkDeleting={bulkDeleteMutation.isPending}
-      onBulkRestart={canBulkRestartSelectedKind ? (items, options) => bulkRestartMutation.mutate({ items }, { onSuccess: options?.onSuccess }) : undefined}
-      isBulkRestarting={canBulkRestartSelectedKind && bulkRestartMutation.isPending}
+      onBulkRestart={bulkRestart ? (items, options) => bulkRestart.mutate({ items }, { onSuccess: result => options?.onSuccess?.('failedItems' in result ? result.failedItems : []) }) : undefined}
+      isBulkRestarting={bulkRestart?.isPending ?? false}
       onBulkScale={canBulkScaleSelectedKind ? (items, replicas, options) => bulkScaleMutation.mutate({ items, replicas }, { onSuccess: options?.onSuccess }) : undefined}
       isBulkScaling={canBulkScaleSelectedKind && bulkScaleMutation.isPending}
       resourceActionAdapter={resourceActionAdapter}

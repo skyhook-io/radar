@@ -221,6 +221,27 @@ func TestGeneratedTreeFollowsNestedLocalInventory(t *testing.T) {
 	}
 }
 
+// A ResourceSet renders the same objects once per tenant: following its list
+// would put every tenant's resources in the tree of what applied it.
+func TestGeneratedTreeKeepsAResourceSetALeaf(t *testing.T) {
+	release := ownedObject("helm.toolkit.fluxcd.io", "HelmRelease", "team-a", "web", nil, false)
+	set := ownedObject("fluxcd.controlplane.io", "ResourceSet", "flux-system", "tenants", nil, false)
+	set.Membership, set.Members = ownership.MembersRecorded, []resourceid.Ref{release.Ref}
+	root := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+		"metadata": map[string]any{"name": "apps", "namespace": "flux-system"},
+		"status":   map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "flux-system_tenants_fluxcd.controlplane.io_ResourceSet", "v": "v1"}}}},
+	}}
+	getter := &fakeDynamic{objects: map[string]*unstructured.Unstructured{refKey(ResourceRef{Group: "kustomize.toolkit.fluxcd.io", Kind: "Kustomization", Namespace: "flux-system", Name: "apps"}): root}}
+	got, _, err := NewBuilder(getter, nil).WithOwnership(ownershipSession(t, set, release)).Build(context.Background(), "Kustomization", "flux-system", "apps", "kustomize.toolkit.fluxcd.io")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Nodes) != 2 || got.Summary.Generated != 0 || len(got.Warnings) != 0 {
+		t.Fatalf("want the Kustomization and its ResourceSet: %+v", got)
+	}
+}
+
 func TestGeneratedTreeRetainsNestedHelmClaimsOnlyWithoutLocalInventory(t *testing.T) {
 	for _, state := range []ownership.MembershipState{ownership.MembersRecorded, ownership.MembersRemote, ownership.MembersUnreadable} {
 		for _, currentClaim := range []bool{true, false} {

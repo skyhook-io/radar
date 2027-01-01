@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
@@ -379,7 +380,7 @@ func overviewIssues(ctx context.Context, conn *k8s.Connection, namespaces []stri
 	out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
 	resp := issues.NewListResponse(out, stats)
 	if helmIncomplete {
-		resp.UncheckedSources = append(resp.UncheckedSources, helmUnchecked)
+		resp.UncheckedSources = append(resp.UncheckedSources, helm.SplitProtected(helmUnchecked)...)
 	}
 	return summarizeIssues(resp.Issues, resp.UncheckedSources, namespace), nil
 }

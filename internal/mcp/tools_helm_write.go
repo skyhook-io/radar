@@ -395,8 +395,15 @@ func manageHelm(ctx context.Context, _ *mcp.CallToolRequest, in manageHelmInput)
 		if refused {
 			return nil, nil, fmt.Errorf("Helm %s refused before applying changes: %w; inspect get_helm_release; for source errors ask the Radar configuration owner to configure and confirm the release source", in.Action, err)
 		}
+		var incomplete *helm.UninstallIncompleteError
+		if errors.As(err, &incomplete) {
+			return nil, nil, uninstallIncompleteForAgent(incomplete, err)
+		}
 		if in.Action == "uninstall" && uninstallPurgedDespiteError(ctx, client, in, user) {
 			return nil, nil, fmt.Errorf("Helm uninstall removed the release and purged its history, then reported errors from a later step such as a post-delete hook: %w; the release can't be rolled back; resource deletion may still be in progress (finalizers), so check for leftover release and hook resources and external cleanup", err)
+		}
+		if in.Action == "uninstall" || in.Action == "rollback" {
+			return nil, nil, fmt.Errorf("Helm %s failed: %w; inspect get_helm_release before retrying because the operation may have partially changed the release", in.Action, err)
 		}
 		return nil, nil, fmt.Errorf("Helm %s failed: %w; for source errors ask the Radar configuration owner to configure the source and confirm it for this release; inspect get_helm_release before retrying because the operation may have partially changed the release", in.Action, err)
 	}
@@ -413,7 +420,23 @@ func manageHelm(ctx context.Context, _ *mcp.CallToolRequest, in manageHelmInput)
 	if in.Action == "uninstall" {
 		message = "Helm uninstall completed. Inspect retained resources and hooks; use wait_for condition=deleted for workloads expected to disappear. A missing Helm release alone does not prove all resources or data were deleted."
 	}
+	var failed []helm.FailedDeletion
+	if upgrade != nil {
+		failed = upgrade.FailedDeletions
+	} else if rollback != nil {
+		failed = rollback.FailedDeletions
+	}
+	if len(failed) > 0 {
+		message = fmt.Sprintf("The new revision is deployed, but Helm couldn't delete %d of the resources it dropped; failedDeletions says why. The release no longer tracks them, so repeating the %s or uninstalling won't remove them. Tell the user. Check that each still exists and nothing needs it, and delete it only with the user's approval. ", len(failed), in.Action) + message
+	}
 	result := map[string]any{"action": in.Action, "state": "completed", "namespace": in.Namespace, "name": in.Name, "message": message}
+	if len(failed) > 0 {
+		mask := errorMask(in, &knownValuesError{secrets: storedSensitiveValues(ctx, client, in, user)})
+		for i := range failed {
+			failed[i].Error = mask(failed[i].Error)
+		}
+		addCappedList(result, "failedDeletions", failed)
+	}
 	if upgrade != nil {
 		result["chartVersion"], result["revision"], result["baselineRevision"] = upgrade.ChartVersion, upgrade.Revision, upgrade.BaselineRevision
 	}
@@ -454,7 +477,7 @@ func helmRollbackPreviewResult(in manageHelmInput, preview *helm.MCPRollbackResu
 	result := map[string]any{"action": "rollback", "state": "preview", "namespace": in.Namespace, "name": in.Name,
 		"targetRevision": preview.TargetRevision, "chartVersion": preview.ChartVersion, "currentRevision": preview.BaselineRevision,
 		"valuesRedacted": true, "parseErrors": preview.ParseErrors, "liveChecked": preview.Live.Checked, "rollbackHooks": preview.Hooks,
-		"message": "Advisory preview only; nothing was applied. Rollback re-applies the target revision's stored manifest and values without re-rendering; added/changed/removed compare stored manifests and exclude hooks. rollbackHooks run on execute (a failing pre-rollback hook stops the rollback); their contents aren't enumerated. takeovers exist live but aren't recorded as this release's (owner names another release; empty means no Helm owner recorded): rollback overwrites and claims them with no ownership check, so name each takeover to the user and get approval for it specifically before executing; a general go-ahead doesn't cover claiming another release's objects. kept is the part of removed that Helm leaves because the live resource-policy is keep; the rest of removed is deleted, except objects in liveUnknown, which could not be read as you, so their ownership and retention are unknown. To execute, set dry_run=false with the same revision and expected_revision=currentRevision. This precondition is not a lock against other writers."}
+		"message": "Advisory preview only; nothing was applied. Rollback re-applies the target revision's stored manifest and values without re-rendering; added/changed/removed compare stored manifests and exclude hooks. rollbackHooks run on execute (a failing pre-rollback hook stops the rollback); their contents aren't enumerated. takeovers exist live but aren't recorded as this release's (owner names another release; empty means no Helm owner recorded): rollback overwrites and claims them with no ownership check, so name each takeover to the user and get approval for it specifically before executing; a general go-ahead doesn't cover claiming another release's objects. kept is the part of removed that Helm leaves because the live resource-policy is keep; Helm tries to delete the rest of removed and reports any it can't. Objects in liveUnknown could not be read as you, so their ownership and retention are unknown. To execute, set dry_run=false with the same revision and expected_revision=currentRevision. This precondition is not a lock against other writers."}
 	buf := &cappedBuffer{limit: 16 * 1024}
 	_, _ = buf.Write([]byte(preview.ValuesDiff))
 	addTruncation(result, "valuesDiff", buf)
@@ -473,8 +496,24 @@ func uninstallPurgedDespiteError(ctx context.Context, client *helm.Client, in ma
 	return errors.Is(err, driver.ErrReleaseNotFound)
 }
 
+// uninstallIncompleteForAgent says what an uninstall that couldn't delete every
+// resource left behind, and who can finish it: this tool refuses a release that
+// is uninstalling.
+func uninstallIncompleteForAgent(incomplete *helm.UninstallIncompleteError, err error) error {
+	outcome := "No resource of the release was deleted"
+	if others := incomplete.OtherResources(); others != "" {
+		outcome = others
+	} else if incomplete.Requested > 0 {
+		outcome = "Every deletion was refused"
+		if !incomplete.AllForbidden() {
+			outcome = "No deletion was confirmed, so check which resources are left"
+		}
+	}
+	return fmt.Errorf("Helm %w. %s. The release and its history are still stored, normally as uninstalling, and manage_helm refuses a release in that state. To finish, fix the cause, then uninstall again in Radar's UI or with the Helm CLI.%s If permission is what's missing, deleting the resource by hand isn't enough: Kubernetes refuses a caller without it even when the object is gone (error_code: %s)", err, outcome, incomplete.RetryEffects(), helm.UninstallIncompleteCode)
+}
+
 func helmUninstallPreviewResult(in manageHelmInput, status, token string, preview *helm.MCPUninstallPreview) (*mcp.CallToolResult, any, error) {
-	message := fmt.Sprintf("Release status: %s. resources are deleted; kept are left in place by helm.sh/resource-policy; deleteHooks run, each removed per its deletePolicies. A failing pre-delete hook stops the uninstall before anything is deleted; a failing post-delete hook doesn't, and history is still purged. Once Helm has requested the resource deletions, the history is purged, so the release can't be rolled back afterwards; deletion itself can still be in progress. Resources created by controllers, PVCs from StatefulSet templates and external data aren't listed; hook contents aren't enumerated. Review, then call again with confirm.", status)
+	message := fmt.Sprintf("Release status: %s. resources are deleted; kept are left in place by helm.sh/resource-policy; deleteHooks run, each removed per its deletePolicies. A failing pre-delete hook stops the uninstall before anything is deleted; a failing post-delete hook doesn't, and history is still purged. If deleting a resource fails, Helm still tries the others, then stops and keeps the history; otherwise the history is purged, so the release can't be rolled back afterwards, and deletion itself can still be in progress. If Kubernetes refuses the purge, some history stays. Resources created by controllers, PVCs from StatefulSet templates and external data aren't listed; hook contents aren't enumerated. Review, then call again with confirm.", status)
 	if preview.HistoryOnly {
 		message = "The release is already uninstalled with its history kept. Uninstall only purges the stored history: no hooks run and no resources are deleted. Review, then call again with confirm."
 	}

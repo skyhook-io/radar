@@ -78,7 +78,7 @@ it('names the connection on a WebSocket URL, which cannot carry headers', () => 
 it('names the connection on streamed Helm actions', async () => {
   observeConnectionStatus({ connectionId: 'n-1' })
   const seen = recordHeaders(200, 'event: complete\ndata: {"type":"complete"}\n\n')
-  await rollbackWithProgress('default', 'web', 2, () => {}).catch(() => {})
+  await rollbackWithProgress(new QueryClient(), 'default', 'web', 2, () => {}).catch(() => {})
   expect(seen).toEqual(['n-1'])
 })
 

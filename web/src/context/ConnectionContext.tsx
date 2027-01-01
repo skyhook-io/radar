@@ -99,18 +99,39 @@ const WAKE_RETRY_DEDUPE_MS = 2000
 const WAKE_RETRY_MIN_GAP_MS = AUTO_RETRY_INITIAL_DELAY_MS
 const CONNECTION_STATUS_FALLBACK_POLL_MS = 30000
 
+// The context each client's capabilities answer belongs to. Callers can't tell a
+// switch from a reconnect: connection.context may already name the new cluster.
+const capabilitiesContext = new WeakMap<QueryClient, string>()
+
 export function refreshQueriesAfterReconnect(queryClient: QueryClient, previousContext: string, nextContext: string) {
   queryClient.removeQueries({
     predicate: query => {
       // A context_changed frame can arrive before the operation's terminal poll.
       // Connection status is process-wide and keeps that poll alive.
       if (query.queryKey[0] === 'connection-status') return false
+      if (query.queryKey[0] === 'capabilities') return false
       if (query.queryKey[0] !== 'node-drain-activity') return true
       const activity = queryClient.getQueryData<NodeDrainActivity | null>(query.queryKey)
       return activity?.contextName ? activity.contextName !== nextContext : previousContext !== nextContext
     },
   })
-  queryClient.invalidateQueries()
+  // Never remove capabilities: that doesn't notify CapabilitiesProvider, which
+  // would keep its permissive loading defaults. A reconnect keeps the current
+  // answer until the new one arrives; another cluster's answer is dropped.
+  if (capabilitiesContext.get(queryClient) === nextContext) {
+    refetchCapabilities(queryClient)
+  } else {
+    void queryClient.resetQueries({ queryKey: ['capabilities'] })
+  }
+  capabilitiesContext.set(queryClient, nextContext)
+  queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'capabilities' })
+}
+
+// Cancel first: invalidating a query that has no data yet joins its in-flight
+// request, which would cache an answer from before the connection as fresh.
+function refetchCapabilities(queryClient: QueryClient) {
+  void queryClient.cancelQueries({ queryKey: ['capabilities'] })
+    .then(() => queryClient.invalidateQueries({ queryKey: ['capabilities'] }))
 }
 
 export function shouldAutoRetryConnection(errorType?: string): boolean {
@@ -215,6 +236,12 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   const connectionRef = useRef(connection)
   connectionRef.current = connection
 
+  useEffect(() => {
+    if (connection.context && !capabilitiesContext.has(queryClient)) {
+      capabilitiesContext.set(queryClient, connection.context)
+    }
+  }, [connection.context, queryClient])
+
   // Cache refresh shared by every path that lands on 'connected'.
   const lastCacheRefreshAtRef = useRef(0)
   const refreshCachesOnConnect = useCallback(() => {
@@ -251,10 +278,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     }
     // Capabilities answered while connecting are a restricted placeholder
     // (the server skips RBAC checks until connected), so fetch them again on
-    // every connect. Cancel first: invalidating a query that has no data yet
-    // joins its in-flight request, which would cache the placeholder as fresh.
-    void queryClient.cancelQueries({ queryKey: ['capabilities'] })
-      .then(() => queryClient.invalidateQueries({ queryKey: ['capabilities'] }))
+    // every connect.
+    refetchCapabilities(queryClient)
   }, [queryClient])
 
   // Poll quickly while connecting and slowly otherwise so a dropped SSE state

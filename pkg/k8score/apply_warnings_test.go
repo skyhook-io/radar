@@ -94,6 +94,12 @@ func TestDetectExternalManager(t *testing.T) {
 			wantInstance: "apps/hr",
 		},
 		{
+			name:         "flux operator resourceset",
+			obj:          mk(map[string]any{"resourceset.fluxcd.controlplane.io/name": "tenants", "resourceset.fluxcd.controlplane.io/namespace": "flux-system"}, nil),
+			wantManager:  "Flux Operator (ResourceSet)",
+			wantInstance: "flux-system/tenants",
+		},
+		{
 			name:         "flux kustomization beats helm label",
 			obj:          mk(map[string]any{"app.kubernetes.io/managed-by": "Helm", "kustomize.toolkit.fluxcd.io/name": "ks"}, nil),
 			wantManager:  "Flux (Kustomization)",

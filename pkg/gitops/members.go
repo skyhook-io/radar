@@ -89,8 +89,8 @@ func argoMembers(app *unstructured.Unstructured, collect bool) (list MemberList,
 	return list, true
 }
 
-// FluxMembers reads a Kustomization's or HelmRelease's status.inventory. ok is
-// false when there is no inventory or an entry's ID doesn't parse. Flux
+// FluxMembers reads a Kustomization's, HelmRelease's or ResourceSet's
+// status.inventory. ok is false when there is no inventory or an entry's ID doesn't parse. Flux
 // records no destination with its inventory, so after a spec.kubeConfig
 // change the inventory lists the previous destination's objects until a
 // reconcile applies the change.

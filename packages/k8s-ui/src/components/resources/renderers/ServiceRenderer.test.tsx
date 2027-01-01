@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
+import { OperationalIssuesShownContext } from '../../ui/drawer-components'
 import { ServiceRenderer } from './ServiceRenderer'
 
 const data = { metadata: { name: 'web', namespace: 'team' }, spec: { selector: { app: 'web' } } }
@@ -40,4 +41,47 @@ it('says when the inventory was cut off', () => {
 
 it('does not show slice inventory for ExternalName even when supplied', () => {
   expect(renderToStaticMarkup(<ServiceRenderer {...props} data={{ ...data, spec: { type: 'ExternalName', externalName: 'example.org' } }} endpointSlicesEnabled endpointSlices={[]} />)).not.toContain('EndpointSlices')
+})
+
+const loadBalancer = (annotations: Record<string, string>, ip?: string) => ({
+  metadata: { ...data.metadata, annotations },
+  spec: { ...data.spec, type: 'LoadBalancer' },
+  status: { loadBalancer: ip ? { ingress: [{ ip }] } : {} },
+})
+const announcements = (items: any[], gaps: any[] = []) => ({ data: { items, gaps, truncated: false } })
+
+it('shows the pool a pending Service asked for, and no MetalLB section otherwise', () => {
+  const html = renderToStaticMarkup(<ServiceRenderer {...props} data={loadBalancer({ 'metallb.io/address-pool': 'small' })} />)
+  expect(html).toContain('Requested pool')
+  expect(html).toContain('small')
+  expect(renderToStaticMarkup(<ServiceRenderer {...props} data={loadBalancer({})} />)).not.toContain('MetalLB')
+})
+
+it('names the announcing node, and does not present BGP configuration as a live session', () => {
+  const assigned = loadBalancer({ 'metallb.io/ip-allocated-from-pool': 'small' }, '172.18.0.10')
+  const l2 = renderToStaticMarkup(<ServiceRenderer {...props} data={assigned} metalLBAnnouncements={announcements([{ mode: 'layer2', node: 'node-a', interfaces: ['eth0'] }])} />)
+  expect(l2).toContain('Announced by')
+  expect(l2).toContain('node-a')
+  expect(l2).toContain('on eth0')
+  expect(l2).not.toContain('sessions')
+  const bgp = renderToStaticMarkup(<ServiceRenderer {...props} data={assigned} metalLBAnnouncements={announcements([{ mode: 'bgp', node: 'node-b', peers: ['tor'] }])} />)
+  expect(bgp).toContain('to tor')
+  expect(bgp).toContain('report whether the sessions are up')
+})
+
+it('says no node announces only when both modes were read', () => {
+  const assigned = loadBalancer({ 'metallb.io/ip-allocated-from-pool': 'small' }, '172.18.0.10')
+  expect(renderToStaticMarkup(<ServiceRenderer {...props} data={assigned} metalLBAnnouncements={announcements([])} />)).toContain('reported a node for this Service')
+  const denied = renderToStaticMarkup(<ServiceRenderer {...props} data={assigned} metalLBAnnouncements={announcements([], [{ mode: 'layer2', reason: 'user_forbidden' }])} />)
+  expect(denied).not.toContain('reported a node for this Service')
+  expect(denied).toContain('have permission')
+})
+
+it('leaves a pending address to the issue when one is shown', () => {
+  const pending = <ServiceRenderer {...props} data={loadBalancer({})} />
+  expect(renderToStaticMarkup(pending)).toContain('Load Balancer Pending')
+  // The issue shown may be another one, so the Service still says it is pending.
+  const withIssue = renderToStaticMarkup(<OperationalIssuesShownContext.Provider value>{pending}</OperationalIssuesShownContext.Provider>)
+  expect(withIssue).not.toContain('Load Balancer Pending')
+  expect(withIssue).toMatch(/Load Balancer<.*?>Pending</)
 })

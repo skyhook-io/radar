@@ -41,14 +41,14 @@ function managerName(m: VulnerabilityOwnerManager): string {
 
 export function managerLabel(m: VulnerabilityOwnerManager): string {
   if (m.tool === 'sveltos') return `${TOOL_LABEL[m.tool]} ${m.kind}`
-  if (m.tool === 'fluxcd') return m.kind === 'Kustomization' ? 'Flux Kustomization' : 'Flux HelmRelease'
+  if (m.tool === 'fluxcd') return `Flux ${m.kind}`
   if (m.tool === 'argocd') return 'Argo CD Application'
   return TOOL_LABEL[m.tool]
 }
 
 function readName(r: VulnerabilityOwnerRead): string {
   if (r.group === 'argoproj.io' && r.kind === 'Application') return 'Argo CD Applications'
-  if (r.group?.endsWith('.toolkit.fluxcd.io')) return `Flux ${r.kind}s`
+  if (r.group?.endsWith('.toolkit.fluxcd.io') || r.group === 'fluxcd.controlplane.io') return `Flux ${r.kind}s`
   return `${r.kind} objects`
 }
 

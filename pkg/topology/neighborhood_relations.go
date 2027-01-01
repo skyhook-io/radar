@@ -186,8 +186,12 @@ func WalkNeighborhood(ctx context.Context, session relations.Session, root Resou
 				for _, c := range ov.Children(r).Children {
 					graph.edge(r, c.Ref, relationEdge{edge: EdgeManages})
 				}
-				for _, m := range ov.Members(r).Members {
-					graph.edge(r, m.Ref, relationEdge{edge: EdgeManages})
+				// A ResourceSet can render an app per tenant: from one of them, the
+				// others aren't its neighbors.
+				if r == subject || r.GroupKind() != ownership.FluxResourceSet {
+					for _, m := range ov.Members(r).Members {
+						graph.edge(r, m.Ref, relationEdge{edge: EdgeManages})
+					}
 				}
 				graph.crossplane(session, ov, r, obj)
 			}

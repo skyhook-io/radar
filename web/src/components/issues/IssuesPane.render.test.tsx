@@ -204,6 +204,20 @@ describe('Issues page when Radar could not read Helm releases', () => {
     expect(html).not.toContain('No issues detected')
   })
 
+  it('doesn’t mention Radar’s own protected namespace, with or without issues', () => {
+    const own = { source: 'helm', reason: 'radar_namespace_protected', namespaces: ['radar'] }
+    state.fleet.data = { issues: [], total: 0, total_matched: 0, unchecked_sources: [own] }
+    const empty = text(render('/issues'))
+    expect(empty).toContain('No issues detected')
+    state.fleet.data = { issues: [{ ...issue, namespace: 'radar' }], total: 1, total_matched: 1, unchecked_sources: [own] }
+    const listed = text(render('/issues'))
+    expect(listed).toContain('The selected Pod keeps crashing')
+    state.fleet.data = { issues: [], total: 0, total_matched: 0, unchecked_sources: [own, { source: 'helm', reason: 'read_failed' }] }
+    const mixed = text(render('/issues'))
+    expect(mixed).toContain(line)
+    for (const html of [empty, listed, mixed]) expect(html).not.toContain('protected')
+  })
+
   it('keeps the all-clear for a Radar that read Helm or predates the field', () => {
     state.fleet.data = { issues: [], total: 0, total_matched: 0 }
     const html = text(render('/issues'))

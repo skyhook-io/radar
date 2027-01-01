@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strings"
@@ -490,9 +491,9 @@ func rewriteSealedSecretProducerActions(out []Issue) {
 		}
 		name := p.Ref.Name
 		parent := byID[p.ID]
-		decrypt := parent != nil && strings.Contains(strings.ToLower(parent.Message), "no key could decrypt")
+		decrypt := parent != nil && strings.Contains(strings.ToLower(cmp.Or(parent.RawMessage, parent.Message)), "no key could decrypt")
 		if decrypt {
-			sym.Action = fmt.Sprintf("SealedSecret %q can't be decrypted, so this Secret isn't created. Confirm its name and namespace still match how it was sealed and that the controller still holds the sealing key — otherwise re-seal from plaintext with the current controller key. As a temporary workaround, create Secret %q manually to unblock the workload; this won't fix reconciliation, and the controller may not adopt an unowned Secret once decryption is fixed.", name, name)
+			sym.Action = fmt.Sprintf("SealedSecret %q couldn't be decrypted, so this Secret isn't created. See its issue for details; the usual fix is to re-seal it from plaintext with its intended scope and the controller's current certificate. Temporary workaround: restore Secret %q manually. It won't fix reconciliation, and the controller may not adopt an unowned Secret later.", name, name)
 		} else {
 			sym.Action = fmt.Sprintf("SealedSecret %q produces this Secret and is failing to reconcile (Synced=False) — inspect its issue. As a temporary workaround, restore Secret %q manually to unblock the workload (it may need cleanup once reconciliation recovers).", name, name)
 		}

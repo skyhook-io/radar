@@ -9,8 +9,13 @@ export const FLUX_OPERATOR_GROUP = 'fluxcd.controlplane.io'
 export const FLUX_OPERATOR_PLURALS = ['fluxinstances', 'fluxreports', 'resourcesets', 'resourcesetinputproviders']
 
 // These kinds have no spec.suspend; Flux Operator pauses them by annotation.
+// It reads the value in any case.
+export function isFluxOperatorPaused(data: any): boolean {
+  return String(data?.metadata?.annotations?.['fluxcd.controlplane.io/reconcile'] ?? '').toLowerCase() === 'disabled'
+}
+
 export function getFluxOperatorStatus(data: any): StatusBadge {
-  if (data?.metadata?.annotations?.['fluxcd.controlplane.io/reconcile'] === 'disabled') {
+  if (isFluxOperatorPaused(data)) {
     return { text: 'Suspended', color: healthColors.degraded, level: 'degraded' }
   }
   return getFluxResourceStatus(data)

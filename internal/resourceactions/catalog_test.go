@@ -23,7 +23,7 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 	reg := NewDefaultRegistry()
 	entries := reg.Entries()
 
-	const wantTotal = 143
+	const wantTotal = 144
 	if len(entries) != wantTotal {
 		t.Fatalf("catalog entry count = %d, want %d", len(entries), wantTotal)
 	}
@@ -51,7 +51,7 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 		FamilyWorkloadRollback:  4,
 		FamilyWorkloadImages:    4,
 		FamilyCronJob:           3,
-		FamilyJob:               2,
+		FamilyJob:               3,
 		FamilyRolloutDelivery:   5,
 		FamilyArgoWorkflows:     2,
 		FamilyCertManager:       1,

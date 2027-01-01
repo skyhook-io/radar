@@ -37,6 +37,10 @@ ship with the `ExternalArtifact` feature gate off and refuse an ExternalArtifact
 and the rest of the demo is unchanged. With it, a failed download stops the run rather than
 finishing without source-watcher.
 
+`FLUX_OPERATOR=1` also installs Flux Operator (`FLUX_OPERATOR_VERSION`, default v0.64.0) beside
+Flux and applies `16-flux-operator.yaml`. To see a paused ResourceSet, set
+`fluxcd.controlplane.io/reconcile=disabled` on it: deleting it then removes nothing it applied.
+
 ## What's in the cluster
 
 ### Argo CD scenarios
@@ -56,6 +60,19 @@ finishing without source-watcher.
 | `argocd/argo3-health` | Application | Degraded on Argo CD 3 with **no per-resource health in the CR**. See "Per-resource health on Argo CD 3" below. |
 | `argocd/guestbook-remote` | Application | Destination is a cluster this Argo doesn't have (`InvalidSpecError`). Radar derives nothing for a remote destination and says so; standalone Radar adds the Radar Cloud pointer. |
 
+### Who reverts an edit
+
+Cases where "auto-sync with self-heal" is the wrong answer to "will my edit stay?". Use
+them to check the warning Radar shows before a direct write, such as Set image.
+
+| Resource | Kind | What it exercises |
+|---|---|---|
+| `argocd/guestbook-ignore-respected` | Application | Image in `ignoreDifferences` with `RespectIgnoreDifferences=true`: Argo CD leaves an edited image alone |
+| `argocd/guestbook-ignore-compare` | Application | Same rule without that option: no self-heal, but the next sync overwrites the image |
+| `argocd/guestbook-shared-a`, `-b` | Application | Both declare the same objects. `-a` syncs them; `-b` stays OutOfSync with a `SharedResourceWarning` |
+| `flux-system/podinfo-drift-detection` | HelmRelease | `driftDetection: enabled`: an edit is put back within a minute, unlike the plain `podinfo` release |
+| `flux-system/podinfo-opt-out` | Kustomization | Its live Deployment carries `kustomize.toolkit.fluxcd.io/reconcile: disabled`, so Flux skips it |
+
 ### Flux scenarios
 
 | Resource | Kind | What it exercises |
@@ -73,6 +90,7 @@ finishing without source-watcher.
 | `flux-system/podinfo-stale` | GitRepository | Fetches `master`, then `setup_stale_source` points it at a missing branch: `Ready=False` but its last artifact stays. `podinfo-stale-source` stays `Ready=True` on the old revision — Ready, but new commits won't land. |
 | `flux-system/podinfo-artifacts` | ArtifactGenerator | Only with `FLUX_SOURCE_WATCHER=1`: composes `podinfo-chart` (ExternalArtifact) from GitRepository `podinfo-charts` (alias `podinfo`, copy `@podinfo/charts/podinfo/ → @artifact/`). |
 | `flux-system/podinfo-from-artifact` | HelmRelease | Only with `FLUX_SOURCE_WATCHER=1`: installs the chart through `chartRef: {kind: ExternalArtifact}` into `demo-flux-artifacts`. Its Topology tab shows GitRepository → ArtifactGenerator → ExternalArtifact → HelmRelease. |
+| `flux-system/demo-tenants` | ResourceSet | Only with `FLUX_OPERATOR=1`: applies a Namespace, Deployment and ConfigMap for each of two tenants. Each reads **Managed by** it, and deleting it prunes all but the ConfigMaps (`prune: disabled`). |
 
 ### State coverage matrix
 

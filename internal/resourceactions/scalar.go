@@ -110,8 +110,7 @@ func checkJobSuspension(live *unstructured.Unstructured, targetDesc string, _ ti
 	if health.JobHasTerminalState(&job) {
 		return ErrActionNotApplicable(targetDesc+" is finishing or has finished", nil)
 	}
-	const prebuilt = "kueue.x-k8s.io/prebuilt-workload-name"
-	if job.Labels["kueue.x-k8s.io/queue-name"] != "" || job.Labels[prebuilt] != "" || job.Annotations[prebuilt] != "" {
+	if k8score.QueuedByKueue(&job) {
 		return ErrActionNotApplicable(targetDesc+" is managed by Kueue. Use its Workload instead.", nil)
 	}
 	if job.Spec.ManagedBy != nil && *job.Spec.ManagedBy != batchv1.JobControllerName {

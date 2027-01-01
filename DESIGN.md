@@ -24,6 +24,7 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 | `bg-theme-base` | `--bg-base` | `#F0F3F9` | `#050B14` | Page background, header, toolbar chrome |
 | `bg-theme-surface` | `--bg-surface` | `#F8FBFE` | `#0E1A2C` | Panels: cards, tables, side panes, graph nodes |
 | `bg-theme-raised` | `--bg-raised` | `#FFFFFF` | `#17253D` | Small things that float over the page: menus, popovers, dialogs, chart tooltips, canvas controls |
+| `bg-theme-floating` | `--bg-floating` | `#FFFFFF` | `#2E4366` | A bar that floats over dense rows and must stand out from them, such as the table selection bar |
 | `bg-theme-sheet` | `--bg-sheet` | = surface | = surface | Drawers and side sheets. `bg-theme-sheet-expanded` (= sheet) is a drawer opened to full page |
 | `bg-theme-well` | `--bg-well` | `#F1F4F9` | `#0A1626` | A recessed area inside a panel or sheet: inner cards (`.card-inner`, `.card-inner-lg`), code and log blocks, inline code chips |
 | `bg-theme-field` | `--bg-field` | = well | = well | Text inputs, selects and checkboxes drawn as wells |
@@ -67,7 +68,7 @@ One place each, so a change of look is a change there, not at every use:
 | Page drawings | The renderer given to `PageArtProvider` (`packages/k8s-ui/src/components/ui/PageArt.tsx`); none by default | `PageHeader` (`page` prop), `WorkspaceHeader`, `PageArtFrame` on headers with their own layout |
 | Primary nav item states | `.nav-rail-item*` in `web/src/index.css` | `PrimaryNavRail` |
 | Typeface of figures | `.num` in `components.css` | Counts and totals shown as figures (Home's counts and amounts) |
-| Surfaces | `--bg-sidebar`, `--bg-base`, `--bg-surface`, `--bg-raised`, `--bg-sheet`, `--bg-well`, `--bg-field`, `--bg-elevated` in `variables.css` | Each surface by its role (Backgrounds above) |
+| Surfaces | `--bg-sidebar`, `--bg-base`, `--bg-surface`, `--bg-raised`, `--bg-floating`, `--bg-sheet`, `--bg-well`, `--bg-field`, `--bg-elevated` in `variables.css` | Each surface by its role (Backgrounds above) |
 | Page floor decoration | `--canvas-decoration` in `variables.css` (`none` by default) | `.app-canvas` on the app shell |
 
 New page headers use `PageHeader` with a `page`, or `WorkspaceHeader` for a workspace screen, so they get the page's drawing when there is one.
@@ -99,6 +100,7 @@ Crossplane’s declared reconciliation pause is neutral context alongside record
 | `shadow-theme-md` | `--shadow-md` | Medium elevation (cards, dropdowns) |
 | `shadow-theme-lg` | `--shadow-lg` | High elevation (modals, popovers) |
 | `shadow-drawer` | `--shadow-drawer` | Slide-out drawers |
+| `shadow-floating` | `--shadow-floating` | A bar floating over dense rows; includes its own 1px edge, so no border |
 | `shadow-glow-brand-sm` | `--glow-brand-sm` | Subtle brand glow |
 | `shadow-glow-brand-md` | `--glow-brand-md` | Medium brand glow |
 
@@ -125,6 +127,10 @@ Standard Tailwind type scale. No custom sizes or tracking. Use Tailwind utilitie
 | `.btn-brand-toggle` | Toggle buttons — 50% brand bg, primary text |
 
 Hover/disabled states are built into the classes. For non-brand buttons, use shadcn/ui `<Button>` variants.
+
+### Selects and switches
+- A native `<select>` gets its arrow, and the room for it, from the theme (`components.css`). Don't add your own arrow or right padding. `appearance-none` opts out, and then you must draw an arrow yourself.
+- An on/off setting uses `ConfigToggle`. The off track stays clearly visible against the panel, never the panel's own fill.
 
 ### Object actions (drawer and page action rows)
 An integration's actions on one object follow the regular resource actions, in the drawer and on the page (where they sit at the end of the tab bar, see [Detail page headers](#detail-page-headers)):
@@ -316,6 +322,7 @@ Wider than Tailwind defaults — Radar is a desktop-first tool.
 | Fill | `bg-theme-elevated` | Inputs, chips, badges inside a panel |
 | Raised | `bg-theme-raised`, `shadow-theme-md` | Dropdowns, popovers |
 | Floating | `bg-theme-raised`, `shadow-theme-lg` | Modals, command palette |
+| Floating bar | `bg-theme-floating`, `shadow-floating`, `rounded-full` | Selection bar over a table |
 | Drawer | `bg-theme-sheet`, `shadow-drawer` | Slide-out resource drawers |
 | Inner card | `.card-inner` / `.card-inner-lg` (`bg-theme-well`) | A card inside a panel or drawer |
 
@@ -329,12 +336,13 @@ One curve, a handful of durations, and a primitive per surface. All timing lives
 |---------|-----------|--------|
 | In-flow disclosure (section, row expander, "show details") | `<Collapse open>` + `<CollapseChevron open>` + `useDisclosure(open)` | `DURATION_DISCLOSURE` 300ms, symmetric, height-only (`grid-template-rows` 0fr↔1fr) |
 | Menu / popover / listbox | `useAnimatedUnmount(open, overlayExitMs('menu'))` + `TRANSITION_MENU` + `overlayTransitionStyle(isOpen, 'menu')` | 140ms in / 100ms out, from the anchor corner (`origin-top-left` etc.) |
-| Dialog / command palette | `DialogPortal`, or the same recipe with `'dialog'` | 220ms in / 160ms out |
+| Dialog / command palette | `DialogPortal`, or the same recipe with `'dialog'`. Keep it mounted and pass `open`; if it is rendered only while needed, wrap it in `<DialogPresence>` so it can still fade out | 220ms in / 160ms out |
 | Bottom sheet | recipe with `'sheet'` | 280ms in / 220ms out |
 | Side drawer | `TRANSITION_DRAWER`; backdrop uses `'drawer'` | 300ms both ways |
+| Docked side panel that pushes the page (AI investigations) | `TRANSITION_SIDE_PANEL` on the panel, `sidePanelInsetTransition(property)` on everything that makes room for it | 300ms both ways, slide only. Both edges run one clock, so neither a gap nor an overlap opens between them. The page waits for a lazily loaded panel to mount, and follows the pointer with no transition while the edge is dragged |
 | Hover-revealed row action (row content that swaps for an action on hover / keyboard focus) | `HOVER_REVEAL_REST` on what it replaces, `HOVER_REVEAL_ACTION` on the overlay that brings the action in, `HOVER_REVEAL_HIT` on the control inside it, all in one `group` | `DURATION_HOVER_REVEAL_IN` 200ms after `HOVER_INTENT_DELAY` 60ms / `DURATION_HOVER_REVEAL_OUT` 120ms with no delay, 3px of travel. Slower than the menu clock to match Radar's 150–200ms hover effects; the delay stops actions rippling in as the pointer sweeps a long list. Only the control takes clicks, and only while shown |
 | Card that opens a page (Home cards) | `CARD_HOVER_LIFT` on the card with a hover border in its own tone, `CARD_HOVER_CHEVRON` on its chevron, in one `group`. A card whose body has its own links puts the `group` on its header and doesn't rise | 200ms on the UI curve: rises 2px onto `shadow-theme-lg`, settles back while pressed (100ms); the chevron slides 4px and takes the accent |
-| Dock height, drawer↔fullscreen morph | `DURATION_DOCK`, `DURATION_DRAWER_MORPH` | Deliberately their own clocks — direct manipulation, not a reveal |
+| Dock height, drawer↔fullscreen morph | `dockTransition`, `DURATION_DRAWER_MORPH`; whatever ends where the dock begins uses `useDockInsetTransition(property)` | Deliberately their own clocks — direct manipulation, not a reveal. The page makes room for the dock only once its code has loaded |
 
 The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out of the gate, gentle settle: the click reads as the cause of the motion and content is legible early).
 

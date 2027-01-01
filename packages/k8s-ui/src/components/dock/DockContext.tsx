@@ -1,4 +1,5 @@
 import { createContext, useContext, useState, useCallback, useRef, useEffect, ReactNode } from 'react'
+import { dockTransition } from '../../utils/animation'
 
 export type DockTabType = 'terminal' | 'logs' | 'workload-logs' | 'node-terminal' | 'local-terminal' | 'traffic-flows'
 
@@ -47,6 +48,10 @@ export interface DockContextValue {
   height: number
   isMaximized: boolean
   isResizing: boolean
+  /** The dock is on screen: it has tabs and its code has loaded. */
+  isShown: boolean
+  /** Its height eases from here on. The frame it appears in is a step. */
+  heightEases: boolean
   addTab: (tab: Omit<DockTab, 'id'>) => string
   setTabTitle: (id: string, title: string, titleTooltip?: string) => void
   setTerminalContainer: (id: string, name: string) => void
@@ -58,6 +63,7 @@ export interface DockContextValue {
   setHeight: (height: number) => void
   setMaximized: (maximized: boolean) => void
   setResizing: (resizing: boolean) => void
+  setMounted: (mounted: boolean) => void
   closeAll: () => void
 }
 
@@ -105,6 +111,20 @@ export function DockProvider({ children, connectionId }: { children: ReactNode; 
   const [height, setHeight] = useState(DOCK_DEFAULT_HEIGHT)
   const [isMaximized, setIsMaximized] = useState(false)
   const [isResizing, setIsResizing] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  const isShown = mounted && tabs.length > 0
+  const [settled, setSettled] = useState(false)
+  useEffect(() => {
+    if (!isShown) return
+    // Two frames: the first paints it, and the page beside it, in place.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setSettled(true))
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      setSettled(false)
+    }
+  }, [isShown])
   // Keep a ref to the latest tabs for deduplication without stale-closure issues
   const tabsRef = useRef<DockTab[]>(tabs)
   useEffect(() => { tabsRef.current = tabs }, [tabs])
@@ -190,6 +210,8 @@ export function DockProvider({ children, connectionId }: { children: ReactNode; 
       height,
       isMaximized,
       isResizing,
+      isShown,
+      heightEases: settled && isShown && !isResizing,
       addTab,
       setTabTitle,
       setTerminalContainer,
@@ -201,6 +223,7 @@ export function DockProvider({ children, connectionId }: { children: ReactNode; 
       setHeight,
       setMaximized: setIsMaximized,
       setResizing: setIsResizing,
+      setMounted,
       closeAll,
     }}>
       {children}
@@ -228,7 +251,8 @@ export function useDockContentVisible(): boolean {
 /**
  * Reserved vertical space at the bottom of the viewport for the dock, in px.
  * Drawers and main-content spacers subtract this so they don't sit behind the dock.
- * Maximized returns 0 — the dock covers everything by design.
+ * Maximized returns 0 — the dock covers everything by design. So does a dock whose
+ * code is still loading: there is nothing to make room for yet.
  *
  * Safe to call without a DockProvider ancestor (returns 0) — the shared
  * @skyhook/k8s-ui package exports drawers that may be consumed without a dock.
@@ -236,14 +260,24 @@ export function useDockContentVisible(): boolean {
 export function useDockReservedHeight(): number {
   const context = useContext(DockContext)
   if (!context) return 0
-  const { tabs, isExpanded, isMaximized, height } = context
-  if (tabs.length === 0) return 0
+  const { isShown, isExpanded, isMaximized, height } = context
+  if (!isShown) return 0
   // Order matches BottomDock's effectiveHeight: collapsed tab bar wins over
   // maximized so the (maximized=true, expanded=false) state — reachable by
   // Cmd+J / Ctrl+` while maximized — still reserves the 36px tab bar height.
   if (!isExpanded) return DOCK_COLLAPSED_HEIGHT
   if (isMaximized) return 0
   return height
+}
+
+/**
+ * Inline transition for the property that holds useDockReservedHeight(), so that
+ * edge moves with the dock's. None while the dock is dragged, or when it comes or
+ * goes, which it does in one frame.
+ */
+export function useDockInsetTransition(property: string): string {
+  const context = useContext(DockContext)
+  return context?.heightEases ? dockTransition(property) : `${property} 0ms`
 }
 
 // Convenience hooks for adding specific tab types

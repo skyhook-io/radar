@@ -4,7 +4,7 @@ import { GitOpsStatusBadge, ManagedResourcesList } from '../../gitops'
 import { fluxConditionsToGitOpsStatus, parseFluxInventory, type FluxCondition } from '../../../types/gitops'
 import { formatRelativeAgeTime } from '../../../utils/format'
 import { imageTag } from '../../../utils/flux-report'
-import { redactUrlCredentials } from '../resource-utils-flux-operator'
+import { isFluxOperatorPaused, redactUrlCredentials } from '../resource-utils-flux-operator'
 
 type NavigateRef = { kind: string; namespace: string; name: string; group?: string }
 interface Props {
@@ -14,7 +14,7 @@ interface Props {
 
 function OperatorStatus({ data }: { data: any }) {
   const conditions = (data.status?.conditions || []) as FluxCondition[]
-  const status = fluxConditionsToGitOpsStatus(conditions, data.metadata?.annotations?.['fluxcd.controlplane.io/reconcile'] === 'disabled', {
+  const status = fluxConditionsToGitOpsStatus(conditions, isFluxOperatorPaused(data), {
     generation: data.metadata?.generation,
     observedGeneration: data.status?.observedGeneration,
   })

@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import { Box, Settings, Cloud, ScrollText, Layers } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown} from '../../ui/drawer-components'
 import { CodeViewer } from '../../ui/CodeViewer'
@@ -12,7 +13,7 @@ import {
   getComposingXRRef,
 } from '../resource-utils-crossplane'
 import { CrossplanePauseNotice } from './CrossplanePauseContext'
-import { kindToPluralWithGroup } from '../../../utils/navigation'
+import { getCRDDefinitionsSnapshot, kindToPluralWithGroup, nearestServedGroup, objectReferenceToResourceRef, subscribeCRDDefinitions } from '../../../utils/navigation'
 
 interface ManagedResourceRendererProps {
   data: any
@@ -27,6 +28,8 @@ function extractApiGroup(apiVersion?: string): string {
 
 
 export function ManagedResourceRenderer({ data, onNavigate }: ManagedResourceRendererProps) {
+  // The links below resolve through discovery, which can load after the first render.
+  useSyncExternalStore(subscribeCRDDefinitions, getCRDDefinitionsSnapshot, getCRDDefinitionsSnapshot)
   const status = getCrossplaneStatus(data)
   const statusReason = getCrossplaneStatusReason(data)
   const providerConfigRef = getProviderConfigRef(data)
@@ -36,6 +39,13 @@ export function ManagedResourceRenderer({ data, onNavigate }: ManagedResourceRen
   const apiGroup = extractApiGroup(data?.apiVersion)
   const namespace = data?.metadata?.namespace || ''
   const composingXR = getComposingXRRef(data)
+  // An owner reference carries no namespace: the owner is cluster-scoped or shares ours.
+  const composingXRNamespace = objectReferenceToResourceRef({ ...composingXR, namespace })?.namespace ?? namespace
+
+  const providerConfigKind = providerConfigRef?.kind || 'ProviderConfig'
+  // The ref usually omits apiVersion, and several providers can serve the same kind.
+  const providerConfigGroup = extractApiGroup(providerConfigRef?.apiVersion) || nearestServedGroup(providerConfigKind, apiGroup) || ''
+  const providerConfigNamespace = providerConfigKind === 'ClusterProviderConfig' ? '' : namespace
 
   const forProvider = data?.spec?.forProvider
   const atProvider = data?.status?.atProvider
@@ -76,7 +86,7 @@ export function ManagedResourceRenderer({ data, onNavigate }: ManagedResourceRen
                 <ResourceLink
                   name={composingXR.name}
                   kind={kindToPluralWithGroup(composingXR.kind, extractApiGroup(composingXR.apiVersion))}
-                  namespace={namespace}
+                  namespace={composingXRNamespace}
                   group={extractApiGroup(composingXR.apiVersion) || undefined}
                   onNavigate={onNavigate}
                 />
@@ -95,9 +105,9 @@ export function ManagedResourceRenderer({ data, onNavigate }: ManagedResourceRen
               value={
                 <ResourceLink
                   name={providerConfigRef.name}
-                  kind="providerconfigs"
-                  namespace={namespace}
-                  group={extractApiGroup(providerConfigRef.apiVersion) || undefined}
+                  kind={kindToPluralWithGroup(providerConfigKind, providerConfigGroup)}
+                  namespace={providerConfigNamespace}
+                  group={providerConfigGroup || undefined}
                   onNavigate={onNavigate}
                 />
               }

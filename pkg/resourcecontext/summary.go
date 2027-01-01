@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/csr"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/rook"
 )
 
 // SummaryOptions configures the compact per-result enrichment produced by
@@ -78,6 +79,7 @@ func BuildSummary(obj runtime.Object, opts SummaryOptions) *ResourceSummaryConte
 // Source classification:
 //   - "argocd" for argoproj.io kinds (Application, ApplicationSet, Rollout)
 //   - "flux" for *.fluxcd.io kinds (Kustomization, HelmRelease, GitRepository, …)
+//     and Flux Operator's (ResourceSet)
 //   - "helm" for the native Helm release pseudo-owner (kind "HelmRelease"
 //     with no group — emitted by topology's ManagedByFromMeta to
 //     distinguish from Flux's HelmRelease CR in helm.toolkit.fluxcd.io)
@@ -111,7 +113,7 @@ func sourceForOwner(ownerKind, group string) string {
 	case "argoproj.io":
 		return "argocd"
 	}
-	if strings.HasSuffix(group, ".fluxcd.io") {
+	if strings.HasSuffix(group, ".fluxcd.io") || group == "fluxcd.controlplane.io" {
 		return "flux"
 	}
 	return "native"
@@ -189,6 +191,14 @@ func unstructuredHealth(u *unstructured.Unstructured) string {
 	}
 	if u.GroupVersionKind().Group == "flagger.app" && u.GetKind() == "MetricTemplate" {
 		return "neutral"
+	}
+	if u.GroupVersionKind().Group == rook.Group {
+		switch u.GetKind() {
+		case "CephCluster":
+			return levelToString(rook.ClusterLevel(u, time.Now()))
+		case "CephBlockPool":
+			return levelToString(rook.BlockPoolLevel(u))
+		}
 	}
 	if v, ok := health.KEDAScalerVerdict(u); ok {
 		return levelToString(v.Level)

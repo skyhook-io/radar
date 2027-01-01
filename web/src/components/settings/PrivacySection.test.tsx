@@ -31,7 +31,7 @@ describe('PrivacySection', () => {
   it('shows an example report and promises nothing is sent while off', () => {
     const html = render(make({}))
     expect(html).toContain('See an example report')
-    expect(html).toContain('What isn')
+    expect(html).toContain('Never sent')
     expect(html).not.toContain('usage-report.json')
     expect(html).toContain('aria-checked="false"')
   })
@@ -41,6 +41,11 @@ describe('PrivacySection', () => {
     expect(html).toContain('See the next report')
     expect(html).toContain('usage-report.json')
     expect(html).toContain('&quot;topology&quot;: 3')
+  })
+
+  it('says turning it off deletes the pending report, without opening the report', () => {
+    const html = render(make({ state: 'on', source: 'user' }))
+    expect(html.slice(html.lastIndexOf('</pre>'))).toMatch(/<\/pre><\/div>.*<\/div><p [^>]*>Waiting in/)
   })
 
   it('names the control that fixed the choice', () => {

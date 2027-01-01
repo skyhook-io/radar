@@ -2,10 +2,13 @@ import { useState, useCallback, useEffect, useLayoutEffect, useReducer, useRef, 
 import {
   DURATION_DRAWER_MORPH,
   EASE_DRAWER_MORPH,
+  sidePanelInsetTransition,
 } from '../../utils/animation'
 import { clsx } from 'clsx'
 import type { SelectedResource } from '../../types'
-import { useDockReservedHeight } from '../dock/DockContext'
+import { useDockInsetTransition, useDockReservedHeight } from '../dock/DockContext'
+import { DialogHostOpenContext } from '../ui/DialogPortal'
+import { useLeavingSurface, useOpeningKey } from '../../hooks/useLeavingSurface'
 
 interface ResourceDetailDrawerProps {
   resource: SelectedResource
@@ -15,6 +18,8 @@ interface ResourceDetailDrawerProps {
   initialTab?: 'detail' | 'yaml'
   /** Controls slide-in/out animation (driven by useAnimatedUnmount) */
   isOpen?: boolean
+  /** Closed and sliding out (from useAnimatedUnmount): takes no more input, and gives focus back */
+  isLeaving?: boolean
   /** Whether the drawer is expanded to full-screen WorkloadView */
   expanded?: boolean
   /** Called when user clicks collapse in expanded mode */
@@ -84,12 +89,14 @@ function usePrefersReducedMotion(): boolean {
   return reduced
 }
 
-export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab, isOpen = true, expanded, onCollapse, onExpand, canCollapseToDrawer = true, onNavigateToResource, headerHeight: headerHeightProp, leftOffset = 0, rightInset = 0, children }: ResourceDetailDrawerProps) {
+export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab, isOpen = true, isLeaving = false, expanded, onCollapse, onExpand, canCollapseToDrawer = true, onNavigateToResource, headerHeight: headerHeightProp, leftOffset = 0, rightInset = 0, children }: ResourceDetailDrawerProps) {
   const [drawerWidth, setDrawerWidth] = useState(() => getDefaultWidth(resource.kind))
   const [isResizing, setIsResizing] = useState(false)
   const resizeStartX = useRef(0)
   const resizeStartWidth = useRef(getDefaultWidth(resource.kind))
   const containerRef = useRef<HTMLDivElement>(null)
+  const leavingSurface = useLeavingSurface(containerRef, isLeaving)
+  const openingKey = useOpeningKey(isLeaving)
   const prefersReducedMotion = usePrefersReducedMotion()
 
   // Expand/collapse crossfade. During the window we mount BOTH the drawer and
@@ -220,6 +227,7 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
 
   const headerHeight = headerHeightProp ?? 49
   const dockInset = useDockReservedHeight()
+  const dockInsetTransition = useDockInsetTransition('bottom')
 
   // Width animates during expand/collapse, but snaps during manual resize and
   // when the user prefers reduced motion.
@@ -262,8 +270,11 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
   return (
     <div
       ref={containerRef}
+      {...leavingSurface}
       className={clsx(
-        'absolute right-0 bg-theme-sheet border-l border-theme-border flex flex-col z-40',
+        'absolute right-0 bg-theme-sheet border-l border-theme-border flex flex-col',
+        // Beside the table, the drawer sits under the table's floating selection bar (z-39).
+        expanded || transitioning ? 'z-40' : 'z-[38]',
         // Clip the wider layer only while morphing; keep overflow visible at idle
         // so drawer popovers/tooltips aren't clipped.
         transitioning && 'overflow-hidden',
@@ -278,11 +289,12 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
         width: containerWidth,
         top: headerHeight,
         right: rightInset, // leave room for a docked side panel (AI), else flush right
-        height: `calc(100% - ${headerHeight}px - ${dockInset}px)`,
+        bottom: dockInset,
         // Inline so the morph duration/easing is controlled precisely (and stays
         // in lockstep with the crossfade + JS window). Width only animates when
-        // not resizing / reduced-motion.
-        transition: `translate ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}, opacity ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}${animateWidth ? `, width ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}` : ''}`,
+        // not resizing / reduced-motion. Settled full-screen, it follows a docked
+        // side panel's edge, so it takes that panel's clock, as `right` always does.
+        transition: `translate ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}, opacity ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}${animateWidth ? `, ${expanded && !transitioning ? sidePanelInsetTransition('width') : `width ${DURATION_DRAWER_MORPH}ms ${EASE_DRAWER_MORPH}`}` : ''}, ${sidePanelInsetTransition('right')}, ${dockInsetTransition}`,
         willChange: 'transform, width',
       }}
     >
@@ -298,7 +310,7 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
         />
       )}
 
-      {layerExpandedValues.map((layerExpanded) => {
+      <DialogHostOpenContext.Provider key={openingKey} value={!isLeaving}>{layerExpandedValues.map((layerExpanded) => {
         if (!transitioning) {
           // Prewarm: the expanded layer mounted invisibly ahead of the click.
           // Pinned at full width + inert + opacity 0 so its mount cost is paid now,
@@ -343,7 +355,7 @@ export function ResourceDetailDrawer({ resource, onClose, onNavigate, initialTab
             {renderLayer(layerExpanded, false)}
           </div>
         )
-      })}
+      })}</DialogHostOpenContext.Provider>
     </div>
   )
 }

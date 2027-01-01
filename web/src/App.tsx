@@ -1,4 +1,4 @@
-import { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { isRightsizingScanPath, useClearLinkedIssue } from './utils/page-links'
 import { lazyNamed } from './utils/lazyNamed'
@@ -29,9 +29,10 @@ import {
   matchesGitOpsInsightEventNamespace,
 } from './components/gitops/gitopsRowEvents'
 import { PortForwardProvider, PortForwardIndicator, PortForwardPanel } from './components/portforward/PortForwardManager'
-import { DockProvider, useDock, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
+import { ServicesListScopeContext } from './context/servicesListScope'
+import { DockProvider, useDock, useDockInsetTransition, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
 import { TerminalPreferences } from './components/dock/TerminalPreferences'
-import { DURATION_DOCK, overlayExitMs } from '@skyhook-io/k8s-ui/utils/animation'
+import { DURATION_NORMAL, SIDE_PANEL_INSET_DURATION_VAR, overlayExitMs, sidePanelInsetTransition } from '@skyhook-io/k8s-ui/utils/animation'
 import { ContextSwitcher } from './components/ContextSwitcher'
 import { useContextSwitchFlow, useContextSwitchOutcome } from './components/useContextSwitchFlow'
 import { NamespaceSwitcher, type NamespaceSwitcherHandle } from './components/NamespaceSwitcher'
@@ -74,6 +75,7 @@ import type { DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
 import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
+import { createVPAInvalidator, isVPAOwnerQueryInNamespace, type VPAEvent, type VPAInvalidator } from './api/podVPA'
 import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
 import { buildAuditSeverityMap } from './utils/auditBadges'
@@ -436,15 +438,24 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const trafficDisabled = navCustomization.disabledFeatures?.includes('traffic') ?? false
   // The AI panel is an absolute slot in the body frame (the column under the header):
   // it reserves a right gutter on the CONTENT only, so the navbar + nav rail stay
-  // static. contentGutter is the docked panel width (0 when closed/overlay/maximized).
+  // static. contentGutter is the docked panel width (0 when closed/overlay/maximized);
+  // the page makes room only once the lazily loaded panel is there to fill it.
   const {
     open: diagnoseOpen,
     close: closeDiagnose,
     dismissForNavigation: dismissDiagnoseForNavigation,
-    contentGutter,
+    contentGutter: dockedPanelWidth,
+    panelResizing: diagnoseResizing,
     maximized: diagnoseMaximized,
     fullWidthForced: diagnoseFillsViewport,
   } = useDiagnoseLayout()
+  const [diagnoseMounted, setDiagnoseMounted] = useState(false)
+  const contentGutter = diagnoseMounted ? dockedPanelWidth : 0
+  // Only the docked panel slides out. Maximized, it is a page, and closing it
+  // navigates to another one.
+  const dockedDiagnose = useAnimatedUnmount(diagnoseOpen && !diagnoseMaximized, DURATION_NORMAL)
+  const diagnoseWasDocked = useRef(false)
+  if (diagnoseOpen) diagnoseWasDocked.current = !diagnoseMaximized
   // Hand off to a host-owned URL. The host's `onHostNavigate` (Radar Cloud's
   // cross-tree swap) navigates same-document so the chrome morphs instead of
   // cold-booting; without it we fall back to a hard `window.location` nav.
@@ -1313,9 +1324,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     structuralKinds: Set<string> // add/delete kinds → list membership + counts + dashboard
     environmentNamespaces: Set<string>
     environmentPods: Map<string, Set<string>>
+    vpaEvents: VPAEvent[]
     secretsChanged: boolean
+    apiBase: string
     timer: number | null
-  }>({ changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null })
+  }>({ changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), vpaEvents: [], secretsChanged: false, apiBase: getApiBase(), timer: null })
   const cnpgInvalidationPendingRef = useRef(false)
   const veleroInvalidationPendingRef = useRef(false)
   const kagentInvalidationPendingRef = useRef(false)
@@ -1328,10 +1341,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const traefikInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
   const slowInvalidationRef = useRef<{
     updatedKinds: Set<string>    // update-only churn → throttled list + dashboard
+    vpaUpdates: Map<string, Set<string>> // VPA status updates by group → scoped list refresh
     gitopsRowsChanged: boolean   // Argo/Flux row and source kinds → GitOps table rows
     gitopsCountsChanged: boolean // add/delete in a GitOps group → GitOps table totals
+    apiBase: string
     timer: number | null
-  }>({ updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null })
+  }>({ updatedKinds: new Set(), vpaUpdates: new Map(), gitopsRowsChanged: false, gitopsCountsChanged: false, apiBase: getApiBase(), timer: null })
   const timelineInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
   const gitopsEventsInvalidationRef = useRef<{ namespaces: Set<string>; timer: number | null }>({
     namespaces: new Set(),
@@ -1344,6 +1359,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const workloadSourceInvalidatorRef = useRef<WorkloadSourceInvalidator | null>(null)
   if (!workloadSourceInvalidatorRef.current) {
     workloadSourceInvalidatorRef.current = createWorkloadSourceInvalidator()
+  }
+  const vpaInvalidatorRef = useRef<VPAInvalidator | null>(null)
+  if (!vpaInvalidatorRef.current) {
+    vpaInvalidatorRef.current = createVPAInvalidator()
   }
 
   const handleK8sEvent = useCallback((event: K8sEvent) => {
@@ -1421,10 +1440,28 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       gpusDiscoveryInvalidationPendingRef.current = true
     }
 
+    const currentApiBase = getApiBase()
     const fast = fastInvalidationRef.current
-    fast.changedKinds.add(kind)
-    fast.changedObjects.add(resourceEventKey(kind, event.namespace ?? '', event.name))
-    if (structural) fast.structuralKinds.add(kind)
+    const slow = slowInvalidationRef.current
+    if (fast.timer === null) fast.apiBase = currentApiBase
+    if (slow.timer === null) slow.apiBase = currentApiBase
+    if (kind === 'verticalpodautoscalers') {
+      const vpaGroup = event.group || 'autoscaling.k8s.io'
+      fast.vpaEvents.push({ group: vpaGroup, namespace: event.namespace ?? '', name: event.name, structural })
+      if (!structural) {
+        let nsSet = slow.vpaUpdates.get(vpaGroup)
+        if (!nsSet) {
+          nsSet = new Set()
+          slow.vpaUpdates.set(vpaGroup, nsSet)
+        }
+        nsSet.add(event.namespace ?? '')
+      }
+    } else {
+      fast.changedKinds.add(kind)
+      fast.changedObjects.add(resourceEventKey(kind, event.namespace ?? '', event.name))
+      if (structural) fast.structuralKinds.add(kind)
+      if (!structural || applicationWorkload) slow.updatedKinds.add(kind)
+    }
     if (kind === 'secrets') fast.secretsChanged = true
     if ((kind === 'configmaps' || kind === 'secrets') && event.namespace) fast.environmentNamespaces.add(event.namespace)
     if (kind === 'pods' && event.namespace && event.name) {
@@ -1433,8 +1470,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       fast.environmentPods.set(event.namespace, names)
     }
 
-    const slow = slowInvalidationRef.current
-    if (!structural || applicationWorkload) slow.updatedKinds.add(kind)
     const gitops = gitopsTableChange(event.kind, event.group, event.operation)
     if (gitops.rows) slow.gitopsRowsChanged = true
     if (gitops.counts) slow.gitopsCountsChanged = true
@@ -1443,18 +1478,35 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (fast.timer === null) {
       fast.timer = window.setTimeout(() => {
         const f = fastInvalidationRef.current
+        const apiBase = f.apiBase
+        const vpaOwnerNamespaces = new Set(
+          f.vpaEvents
+            .filter((e) => (!e.group || e.group === 'autoscaling.k8s.io') && e.namespace)
+            .map((e) => e.namespace),
+        )
         for (const k of f.changedKinds) {
           // Open detail drawers stay live; a deleted one is left alone unless
-          // an event names it.
+          // an event names it. Live VPA owners handled by vpaInvalidatorRef in
+          // the same batch skip generic cancellation and refresh once below.
           queryClient.invalidateQueries({
             queryKey: ['resource', k],
-            predicate: (q) => refetchOnResourceEvents(q, k, f.changedObjects),
+            predicate: (q) => {
+              if (!refetchOnResourceEvents(q, k, f.changedObjects, apiBase)) return false
+              for (const ns of vpaOwnerNamespaces) {
+                if (isVPAOwnerQueryInNamespace(q, ns, apiBase)) return false
+              }
+              return true
+            },
           })
         }
         for (const k of f.structuralKinds) {
           queryClient.invalidateQueries({ queryKey: ['resources', k] }) // list membership changed
         }
-        if (f.structuralKinds.size > 0) {
+        if (f.structuralKinds.has('services')) {
+          queryClient.invalidateQueries({ queryKey: ['service-pod-counts'] })
+        }
+        const hasStructural = f.structuralKinds.size > 0 || f.vpaEvents.some((e) => e.structural)
+        if (hasStructural) {
           queryClient.invalidateQueries({ queryKey: ['resource-counts'] })
           queryClient.invalidateQueries({ queryKey: ['dashboard'] })
         }
@@ -1468,6 +1520,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           for (const name of names) {
             queryClient.invalidateQueries({ queryKey: ['pod-environment', namespace, name] })
           }
+        }
+        if (f.vpaEvents.length > 0) {
+          vpaInvalidatorRef.current?.invalidate(queryClient, f.vpaEvents, apiBase)
         }
         // GitOps behavior unchanged from before — refreshes every batch when a
         // GitOps view is mounted (Phase 2 will make this relevance-aware).
@@ -1497,10 +1552,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           gpusDiscoveryInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['gpus', 'sidebar'] })
         }
-        if (fastInvalidationRef.current.structuralKinds.size > 0 && !topologyPausedRef.current) {
-          queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
+        if (hasStructural && !topologyPausedRef.current) {
+          queryClient.invalidateQueries({ queryKey: ['architecture', apiBase] }, { cancelRefetch: false })
         }
-        fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
+        fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), vpaEvents: [], secretsChanged: false, apiBase: getApiBase(), timer: null }
       }, 3000)
     }
 
@@ -1525,13 +1580,20 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         for (const k of s.updatedKinds) {
           queryClient.invalidateQueries({ queryKey: ['resources', k] })
         }
+        // A changed selector picks other pods.
+        if (s.updatedKinds.has('services')) {
+          queryClient.invalidateQueries({ queryKey: ['service-pod-counts'] })
+        }
+        if (s.vpaUpdates.size > 0) {
+          vpaInvalidatorRef.current?.invalidateLists(queryClient, s.vpaUpdates, s.apiBase)
+        }
         if ([...s.updatedKinds].some((k) => ['deployments', 'statefulsets', 'daemonsets', 'rollouts'].includes(k))) {
           queryClient.invalidateQueries({ queryKey: ['applications'] })
         }
         if (s.gitopsRowsChanged) queryClient.invalidateQueries({ queryKey: ['gitops-rows-main'] })
         if (s.gitopsCountsChanged) queryClient.invalidateQueries({ queryKey: ['gitops-resource-counts'] })
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }) // health reflects status updates
-        slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
+        slowInvalidationRef.current = { updatedKinds: new Set(), vpaUpdates: new Map(), gitopsRowsChanged: false, gitopsCountsChanged: false, apiBase: getApiBase(), timer: null }
       }, 15000)
     }
   }, [queryClient])
@@ -1547,12 +1609,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (gitopsEventsInvalidationRef.current.timer !== null) clearTimeout(gitopsEventsInvalidationRef.current.timer)
     if (traefikInvalidationRef.current.timer !== null) clearTimeout(traefikInvalidationRef.current.timer)
     traefikInvalidationRef.current = { timer: null }
-    fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
-    slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
+    fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), vpaEvents: [], secretsChanged: false, apiBase: getApiBase(), timer: null }
+    slowInvalidationRef.current = { updatedKinds: new Set(), vpaUpdates: new Map(), gitopsRowsChanged: false, gitopsCountsChanged: false, apiBase: getApiBase(), timer: null }
     timelineInvalidationRef.current = { timer: null }
     gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
     gitopsInsightsInvalidatorRef.current?.reset()
     workloadSourceInvalidatorRef.current?.reset()
+    vpaInvalidatorRef.current?.reset()
   }, [])
 
   // SSE connection for real-time updates — no namespace filter for small/medium clusters (frontend filters).
@@ -1574,12 +1637,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       if (slowInvalidationRef.current.timer !== null) clearTimeout(slowInvalidationRef.current.timer)
       if (timelineInvalidationRef.current.timer !== null) clearTimeout(timelineInvalidationRef.current.timer)
       if (gitopsEventsInvalidationRef.current.timer !== null) clearTimeout(gitopsEventsInvalidationRef.current.timer)
-      fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
-      slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
+      fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), vpaEvents: [], secretsChanged: false, apiBase: getApiBase(), timer: null }
+      slowInvalidationRef.current = { updatedKinds: new Set(), vpaUpdates: new Map(), gitopsRowsChanged: false, gitopsCountsChanged: false, apiBase: getApiBase(), timer: null }
       timelineInvalidationRef.current = { timer: null }
       gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
       gitopsInsightsInvalidatorRef.current?.reset()
       workloadSourceInvalidatorRef.current?.reset()
+      vpaInvalidatorRef.current?.reset()
 
       // Close any open drawers/overlays — old cluster's resources don't exist on the new one
       // (?full=1 is cleared by the URL reset below).
@@ -2553,7 +2617,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           span the content area AFTER the rail rather than the full viewport
           under it. Horizontal clipping keeps translated-offscreen drawers from
           contributing document overflow. `fixed` splashes are unaffected. */}
-      <div ref={setDrawerColumn} className="relative flex flex-col flex-1 min-w-0 h-full overflow-x-clip">
+      <div
+        ref={setDrawerColumn}
+        className="relative flex flex-col flex-1 min-w-0 h-full overflow-x-clip"
+        style={{ [SIDE_PANEL_INSET_DURATION_VAR]: diagnoseResizing ? '0ms' : `${DURATION_NORMAL}ms` } as CSSProperties}
+      >
       {/* Header — suppressed in chromeless embed; the host owns the chrome.
           @container: the header's responsive layout keys off its OWN width (≈ viewport
           − nav rail), not the viewport, so it collapses gracefully on narrow windows.
@@ -2716,7 +2784,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {/* Body frame — every content state lives here and reflows left of the docked
           AI panel (an absolute slot in this column). The header + nav rail are OUTSIDE
           this wrapper, so they never move when the panel opens. */}
-      <div className="relative flex flex-1 flex-col min-h-0" style={{ paddingRight: contentGutter, transition: 'padding-right 0.2s ease' }}>
+      <div className="relative flex flex-1 flex-col min-h-0" style={{ paddingRight: contentGutter, transition: sidePanelInsetTransition('padding-right') }}>
 
       {/* Auth barrier - show when auth is enabled but user is not authenticated */}
       {authMe?.authEnabled && !authMe?.username && authMe.authMode === 'proxy' && (
@@ -3193,6 +3261,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           onDismiss={closeDrawer}
           fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="absolute inset-0 z-40 bg-theme-base" /> : null}
         >
+        <ServicesListScopeContext.Provider value={/^\/resources\/services\/?$/.test(location.pathname) && !searchParams.get('apiGroup') ? namespaces : undefined}>
         <ResourceDetailDrawer
           resource={drawerResource}
           initialTab={drawerInitialTab}
@@ -3201,6 +3270,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           headerHeight={embedded ? 0 : undefined}
           rightInset={contentGutter}
           isOpen={resourceDrawer.isOpen}
+          isLeaving={resourceDrawer.isLeaving}
           expanded={drawerExpandedProp}
           onClose={closeDrawer}
           onNavigate={(res) => navigateToResource(res)}
@@ -3246,6 +3316,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             navigate({ pathname: `/resources/${pluralKind}`, search: p.toString() })
           }}
         />
+        </ServicesListScopeContext.Provider>
         </LazyOverlay>
       )}
 
@@ -3263,6 +3334,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         <HelmReleaseDrawer
           release={drawerHelmRelease}
           isOpen={helmDrawer.isOpen}
+          isLeaving={helmDrawer.isLeaving}
+          headerHeight={embedded ? 0 : undefined}
           rightInset={contentGutter}
           onClose={closeHelmDrawer}
           onNavigateToResource={(resource) => {
@@ -3283,9 +3356,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           below the header and right of the nav rail, sharing the frame with the
           drawers above. Docked = right slot (pushes content via contentGutter);
           maximized = fills the frame. */}
-      {diagnoseOpen && (
-        <LazyOverlay resetKey="diagnose" usageLabel="Diagnose" onDismiss={closeDiagnose}>
+      {(diagnoseOpen || (diagnoseWasDocked.current && dockedDiagnose.shouldRender)) && (
+        <LazyOverlay resetKey="diagnose" usageLabel="Diagnose" active={diagnoseOpen} onDismiss={closeDiagnose}>
+        <MountSignal onChange={setDiagnoseMounted} />
         <DiagnoseSurface
+          isOpen={diagnoseOpen}
           topInset={embedded ? 0 : APP_HEADER_HEIGHT}
           onBrowseIssues={() => setMainView('issues')}
           onOpenResource={(ref, investigationRunID) => {
@@ -3435,6 +3510,16 @@ function LazyOverlay({
   )
 }
 
+// Reports whether its siblings are on screen. Inside a LazyOverlay that is once
+// the chunk has loaded, in the same frame the overlay first paints.
+function MountSignal({ onChange }: { onChange: (mounted: boolean) => void }) {
+  useLayoutEffect(() => {
+    onChange(true)
+    return () => onChange(false)
+  }, [onChange])
+  return null
+}
+
 // Mounts BottomDock (and fetches @xterm/xterm) on first tab open and keeps it
 // mounted thereafter so closing the last tab never interrupts resize cleanup
 // or removes dock keyboard shortcuts.
@@ -3458,18 +3543,16 @@ function DockHost({ viewNamespaces }: { viewNamespaces: string[] }) {
 
 // Spacer component that adds padding when dock is open
 function DockSpacer() {
-  const { tabs, isResizing } = useDock()
+  const { isShown } = useDock()
   const dockInset = useDockReservedHeight()
+  const dockInsetTransition = useDockInsetTransition('height')
   const location = useLocation()
   // Traffic view manages its own layout — spacer would break its flex sizing
-  if (tabs.length === 0 || location.pathname === '/traffic') return null
+  if (!isShown || location.pathname === '/traffic') return null
   return (
     <div
       className="shrink-0"
-      style={{
-        height: dockInset,
-        transition: isResizing ? 'none' : `height ${DURATION_DOCK}ms cubic-bezier(0.4, 0, 0.2, 1)`,
-      }}
+      style={{ height: dockInset, transition: dockInsetTransition }}
     />
   )
 }

@@ -4,12 +4,13 @@ import { clsx } from 'clsx'
 import { GitBranch, History, Link2, Package, RefreshCw, X } from 'lucide-react'
 import { FactGrid, FactRow, FactValue, FetchResult, type Fact } from '@skyhook-io/k8s-ui'
 import { isStableClientError, useObservedHelmRelease } from '../../api/client'
+import { useNamespacedCapabilities } from '../../contexts/CapabilitiesContext'
 import { useRefreshAnimation } from '../../hooks/useRefreshAnimation'
 import { getHelmStatusColor, SEVERITY_BADGE } from '../../utils/badge-colors'
 import type { NavigateToResource } from '../../utils/navigation'
 import type { FluxHelmRevision, ObservedHelmReleaseDetail, SelectedHelmRelease } from '../../types'
 import { Tooltip } from '../ui/Tooltip'
-import { formatDate } from './helm-utils'
+import { formatDate, PROTECTED_RECORDS } from './helm-utils'
 import { ObservedHelmDrawerNote } from './ObservedHelmNotice'
 import { OwnedResources } from './OwnedResources'
 import { canHaveRemoteManager, RemoteManagerLinks, releaseManagers, useRemoteManagers } from '../gitops/RemoteManagers'
@@ -26,6 +27,7 @@ const TABS: { id: TabId; label: string; icon: ComponentType<{ className?: string
 ]
 
 const UNREAD = 'Helm keeps this in its release Secret, which Radar can’t read here.'
+const NOT_READ = 'Helm keeps this in its release Secret, which wasn’t read.'
 const unknownFact = (source: string): Fact => ({ text: 'Unknown', tone: 'unknown', detail: source })
 // found lists the values when objects disagree, as an interrupted upgrade
 // leaves them; showing them is more use than "Unknown".
@@ -58,6 +60,9 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNa
   const [refetch, isRefreshAnimating] = useRefreshAnimation(() => Promise.all([refetchRelease(), refresh()]))
   useEffect(() => setActiveTab('overview'), [release.namespace, release.name])
 
+  // Unknown while Radar is asked, and if asking fails.
+  const { namespaceProtected, helmWriteUnknown: reasonUnknown } = useNamespacedCapabilities(release.storageNamespace || data?.storageNamespace || release.namespace)
+  const unread = namespaceProtected ? PROTECTED_RECORDS : reasonUnknown ? NOT_READ : UNREAD
   const flux = data?.managedByFluxHelmRelease
   const managers = data && releaseManagers(managerIndex, data)
   const otherController = data ? otherControllerOf(data) : undefined
@@ -70,7 +75,7 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNa
         <div className="flex items-center justify-between px-4 pt-3 pb-2">
           <div className="flex items-center gap-2 flex-wrap">
             <span className={clsx('badge', SEVERITY_BADGE.info)}>Helm Release</span>
-            <Tooltip content={UNREAD}>
+            <Tooltip content={unread}>
               <span className={clsx('badge', SEVERITY_BADGE.neutral)}>Status unknown</span>
             </Tooltip>
           </div>
@@ -137,11 +142,11 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNa
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        <ObservedHelmDrawerNote coverage={data?.objectCoverage} notCollected={notCollected} refreshFailed={Boolean(data && error && !isStableClientError(error))} />
+        <ObservedHelmDrawerNote reasonUnknown={reasonUnknown} coverage={data?.objectCoverage} notCollected={notCollected} protectedNamespace={namespaceProtected} refreshFailed={Boolean(data && error && !isStableClientError(error))} />
         {!data || isStableClientError(error) ? (
           <FetchResult loading={isLoading} error={error} notFoundMessage="No release found on the objects you can read" className="h-32" />
         ) : shownTab === 'overview' ? (
-          <OverviewTab release={data} />
+          <OverviewTab release={data} unread={unread} />
         ) : shownTab === 'history' ? (
           <FluxHistory release={data} />
         ) : (
@@ -152,7 +157,7 @@ export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNa
   )
 }
 
-function OverviewTab({ release }: { release: ObservedHelmReleaseDetail }) {
+function OverviewTab({ release, unread }: { release: ObservedHelmReleaseDetail; unread: string }) {
   const health = release.resourceHealth
   const lastRecord = release.fluxHistory?.[0]
   const chartWhenMissing = release.otherCharts?.length
@@ -181,14 +186,14 @@ function OverviewTab({ release }: { release: ObservedHelmReleaseDetail }) {
               ? { text: release.healthSummary ? `${health}, ${release.healthSummary}` : health, tone: health === 'healthy' ? 'healthy' : health === 'degraded' ? 'degraded' : health === 'unhealthy' ? 'unhealthy' : 'unknown', detail: 'From the objects you can read, not from Helm.' }
               : unknownFact('Radar can’t tell from the objects you can read.')} />
           </FactRow>
-          <FactRow label="Status"><FactValue fact={unknownFact(UNREAD)} /></FactRow>
+          <FactRow label="Status"><FactValue fact={unknownFact(unread)} /></FactRow>
           {lastRecord && (
             <FactRow label="Flux’s last record">
               <FactValue fact={{ text: `${lastRecord.status ?? 'No status'}, revision ${lastRecord.revision}`, tone: 'neutral', at: lastRecord.lastDeployed, detail: 'Recorded by Flux, which may not match Helm now.' }} />
             </FactRow>
           )}
-          <FactRow label="Revision"><FactValue fact={unknownFact(UNREAD)} /></FactRow>
-          <FactRow label="Last updated"><FactValue fact={unknownFact(UNREAD)} /></FactRow>
+          <FactRow label="Revision"><FactValue fact={unknownFact(unread)} /></FactRow>
+          <FactRow label="Last updated"><FactValue fact={unknownFact(unread)} /></FactRow>
         </FactGrid>
       </div>
     </div>

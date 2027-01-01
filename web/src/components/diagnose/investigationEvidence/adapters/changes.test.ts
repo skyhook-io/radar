@@ -23,6 +23,19 @@ describe("get_changes created runs", () => {
     );
   });
 
+  it("keeps unmarked saved groups and rejects malformed omission lists", () => {
+    const group = {
+      namespace: "shop",
+      first: "2026-10-16T04:43:24+03:00",
+      count: 1,
+      objects: ["+0s ConfigMap/app (used by Pod/a, Pod/b, Pod/c, Pod/d, Pod/e)"],
+    };
+    expect(createdChanges([group])?.[0].consumed_by_truncated).toBeUndefined();
+    expect(
+      createdChanges([{ ...group, consumersTruncatedFor: "ConfigMap/app" }]),
+    ).toBeUndefined();
+  });
+
   it("rebuilds each timestamp in the zone of first", () => {
     const rows = createdChanges([
       {

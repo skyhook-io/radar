@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/redaction"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
@@ -430,8 +431,8 @@ func (h *Handlers) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 // the UI to show the release from its objects instead. Any other 403 is Radar's
 // access failing, and the same fallback would hide that behind a permissions
 // note. A release in a namespace blocked in Radar is untagged
-// too and says why Radar won't read it: the caller's permissions are not the
-// reason, and the same fallback would say they are.
+// too, since the caller's permissions are not the reason; the UI knows that
+// refusal by its text and says why Radar won't read it.
 func writeGetReleaseError(w http.ResponseWriter, err error) {
 	refusal, blocked := k8s.BlockedRefusalIn(err.Error())
 	switch {
@@ -769,14 +770,14 @@ func (h *Handlers) handleRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to rollback Helm release")
+			writeHelmForbidden(w, "rollback Helm release", err)
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	writeJSON(w, map[string]string{"status": "success", "message": "Rollback completed"})
+	writeJSON(w, operationDone("status", "success", "Rollback completed", failedDeletions(cfg)))
 }
 
 // handleRollbackStream rolls back a release with SSE progress streaming
@@ -819,21 +820,29 @@ func (h *Handlers) handleRollbackStream(w http.ResponseWriter, r *http.Request) 
 	}
 
 	auth.AuditLog(r, namespace, name)
-	streamRollback(w, r, flusher, func(progressCh chan<- InstallProgress) error {
+	streamRollback(w, r, flusher, func(progressCh chan<- InstallProgress) ([]FailedDeletion, error) {
 		cfg, err := client.actionConfigForWrite(r.Context(), namespace)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		return client.rollbackWithProgressUsing(cfg, name, revision, progressCh)
+		err = client.rollbackWithProgressUsing(cfg, name, revision, progressCh)
+		return failedDeletions(cfg), err
 	})
 }
 
-func streamRollback(w http.ResponseWriter, r *http.Request, flusher http.Flusher, rollback func(chan<- InstallProgress) error) {
+// changeResult is the outcome of a streamed upgrade or rollback.
+type changeResult struct {
+	failed []FailedDeletion
+	err    error
+}
+
+func streamRollback(w http.ResponseWriter, r *http.Request, flusher http.Flusher, rollback func(chan<- InstallProgress) ([]FailedDeletion, error)) {
 	progressCh := make(chan InstallProgress, 10)
 	// The action can outlive a disconnected client; the receiver must not close the producer's channel.
-	resultCh := make(chan error, 1)
+	resultCh := make(chan changeResult, 1)
 	go func() {
-		resultCh <- rollback(progressCh)
+		failed, err := rollback(progressCh)
+		resultCh <- changeResult{failed, err}
 	}()
 
 	for {
@@ -854,8 +863,8 @@ func streamRollback(w http.ResponseWriter, r *http.Request, flusher http.Flusher
 			w.Write([]byte("data: " + string(data) + "\n\n"))
 			flusher.Flush()
 
-		case err := <-resultCh:
-			if err != nil {
+		case result := <-resultCh:
+			if err := result.err; err != nil {
 				event := map[string]any{
 					"type":    "error",
 					"message": err.Error(),
@@ -863,10 +872,7 @@ func streamRollback(w http.ResponseWriter, r *http.Request, flusher http.Flusher
 				data, _ := json.Marshal(event)
 				w.Write([]byte("data: " + string(data) + "\n\n"))
 			} else {
-				event := map[string]any{
-					"type":    "complete",
-					"message": "Rollback completed successfully",
-				}
+				event := operationDone("type", "complete", "Rollback completed successfully", result.failed)
 				data, _ := json.Marshal(event)
 				w.Write([]byte("data: " + string(data) + "\n\n"))
 			}
@@ -900,11 +906,8 @@ func (h *Handlers) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		err = client.uninstallWith(cfg, name)
 	}
 	if err != nil {
-		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to uninstall Helm release")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		log.Printf("[helm] Failed to uninstall %q/%q: %s", namespace, name, redaction.RedactKnownSecrets(err.Error()))
+		writeUninstallError(w, err)
 		return
 	}
 
@@ -942,17 +945,17 @@ func (h *Handlers) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth.AuditLog(r, namespace, name)
-	upgradeErr := client.upgradeRequest(r.Context(), namespace, name, version, repositoryName, req, func(string, string, string) {})
-	if err := upgradeErr; err != nil {
+	failed, err := client.upgradeRequest(r.Context(), namespace, name, version, repositoryName, req, func(string, string, string) {})
+	if err != nil {
 		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to upgrade Helm release")
+			writeHelmForbidden(w, "upgrade Helm release", err)
 			return
 		}
 		writeChartSourceOperationError(w, err, "upgrade", namespace, name)
 		return
 	}
 
-	writeJSON(w, map[string]string{"status": "success", "message": "Upgrade completed"})
+	writeJSON(w, operationDone("status", "success", "Upgrade completed", failed))
 }
 
 // handleUpgradeStream upgrades a release with SSE progress streaming
@@ -1002,9 +1005,10 @@ func (h *Handlers) handleUpgradeStream(w http.ResponseWriter, r *http.Request) {
 	// An upgrade may finish after the client disconnects; the receiver must not close the producer's channel.
 
 	auth.AuditLog(r, namespace, name)
-	resultCh := make(chan error, 1)
+	resultCh := make(chan changeResult, 1)
 	go func() {
-		resultCh <- client.upgradeRequest(r.Context(), namespace, name, version, repositoryName, req, progressSender(progressCh))
+		failed, err := client.upgradeRequest(r.Context(), namespace, name, version, repositoryName, req, progressSender(progressCh))
+		resultCh <- changeResult{failed, err}
 	}()
 
 	for {
@@ -1025,8 +1029,8 @@ func (h *Handlers) handleUpgradeStream(w http.ResponseWriter, r *http.Request) {
 			w.Write([]byte("data: " + string(data) + "\n\n"))
 			flusher.Flush()
 
-		case err := <-resultCh:
-			if err != nil {
+		case result := <-resultCh:
+			if err := result.err; err != nil {
 				event := map[string]any{
 					"type":      "error",
 					"message":   err.Error(),
@@ -1035,10 +1039,7 @@ func (h *Handlers) handleUpgradeStream(w http.ResponseWriter, r *http.Request) {
 				data, _ := json.Marshal(event)
 				w.Write([]byte("data: " + string(data) + "\n\n"))
 			} else {
-				event := map[string]any{
-					"type":    "complete",
-					"message": "Upgrade completed successfully",
-				}
+				event := operationDone("type", "complete", "Upgrade completed successfully", result.failed)
 				data, _ := json.Marshal(event)
 				w.Write([]byte("data: " + string(data) + "\n\n"))
 			}
@@ -1127,14 +1128,14 @@ func (h *Handlers) handleApplyValues(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to apply Helm values")
+			writeHelmForbidden(w, "apply Helm values", err)
 			return
 		}
 		writeChartSourceOperationError(w, err, "apply-values", namespace, name)
 		return
 	}
 
-	writeJSON(w, map[string]string{"status": "success", "message": "Values applied successfully"})
+	writeJSON(w, operationDone("status", "success", "Values applied successfully", failedDeletions(cfg)))
 }
 
 // ============================================================================
@@ -1429,7 +1430,10 @@ func (h *Handlers) handleInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, release)
+	writeJSON(w, struct {
+		*HelmRelease
+		FailedDeletions []FailedDeletion `json:"failedDeletions,omitempty"`
+	}{release, failedDeletions(cfg)})
 }
 
 // handleInstallStream installs a Helm release with SSE progress streaming
@@ -1488,12 +1492,14 @@ func (h *Handlers) handleInstallStream(w http.ResponseWriter, r *http.Request) {
 	auth.AuditLog(r, req.Namespace, req.ReleaseName)
 	resultCh := make(chan installResult, 1)
 	go func() {
-		var release *HelmRelease
+		var result installResult
 		cfg, err := client.actionConfigForWrite(r.Context(), req.Namespace)
 		if err == nil {
-			release, err = client.installWithProgressUsing(cfg, &req, progressCh)
+			result.release, err = client.installWithProgressUsing(cfg, &req, progressCh)
+			result.failed = failedDeletions(cfg)
 		}
-		resultCh <- installResult{release: release, err: err}
+		result.err = err
+		resultCh <- result
 	}()
 
 	// Stream progress events
@@ -1525,6 +1531,9 @@ func (h *Handlers) handleInstallStream(w http.ResponseWriter, r *http.Request) {
 					"type":    "complete",
 					"release": result.release,
 				}
+				if len(result.failed) > 0 {
+					event["failedDeletions"] = result.failed
+				}
 				data, _ := json.Marshal(event)
 				w.Write([]byte("data: " + string(data) + "\n\n"))
 			}
@@ -1539,6 +1548,7 @@ func (h *Handlers) handleInstallStream(w http.ResponseWriter, r *http.Request) {
 
 type installResult struct {
 	release *HelmRelease
+	failed  []FailedDeletion
 	err     error
 }
 
@@ -1605,7 +1615,10 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 	for k, v := range payload {
 		body[k] = v
 	}
-	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok {
+	incomplete := payload["error_code"] == UninstallIncompleteCode
+	// An incomplete uninstall can hold several failures, so what would fix one
+	// doesn't speak for all.
+	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok && !incomplete {
 		status = refusal.Status
 		if payload["error_code"] == "" && refusal.Code != "" {
 			body["error_code"] = refusal.Code
@@ -1618,7 +1631,13 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 		status = http.StatusServiceUnavailable
 	}
 	if status >= 500 {
-		errorlog.Record("helm", "error", "%s", message)
+		recorded := message
+		if incomplete {
+			// Everyone who can open diagnostics reads this log, and the
+			// reasons name resources only the caller may be allowed to see.
+			recorded, _, _ = strings.Cut(message, "\n\n")
+		}
+		errorlog.Record("helm", "error", "%s", recorded)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

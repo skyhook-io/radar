@@ -26,6 +26,12 @@ export function installDesktopZoom() {
   window.addEventListener('radar:desktop-zoom', (e) => applyZoom((e as CustomEvent<number>).detail))
 }
 
+/** The page's own scale. Pointer positions and innerWidth ignore it. */
+export const pageZoom = () => document.body.currentCSSZoom ?? 1
+
+/** The window's width in the page's own pixels. */
+export const pageWidth = () => window.innerWidth / pageZoom()
+
 /** The View menu item a Windows zoom key stands for, if any. */
 export function zoomMenuItem(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'metaKey'>): string | null {
   if (!e.ctrlKey || e.altKey || e.metaKey) return null

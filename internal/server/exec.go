@@ -355,11 +355,16 @@ func (t *terminalSizeQueue) Next() *remotecommand.TerminalSize {
 // exec failures treat it as a permission denial.
 var errExecDisabled = errors.New("forbidden: exec is disabled on this Radar instance (--disable-exec)")
 
-// requireExecEnabled rejects routes that run commands in Pods or start debug
-// shells when the operator started Radar with --disable-exec.
-func (s *Server) requireExecEnabled(w http.ResponseWriter) bool {
+// File browsing and debug containers also run commands in the target Pod.
+func (s *Server) requireExecEnabled(w http.ResponseWriter, r *http.Request) bool {
 	if k8s.ForceDisableExec {
 		s.writeError(w, http.StatusForbidden, "exec is disabled on this Radar instance (--disable-exec)")
+		return false
+	}
+	ns, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
+	if err := k8s.CheckNodeDebugPodAccess(r.Context(), ns, name); err != nil {
+		auth.AuditLogAction(r, auth.AuditActionDetails{Action: "debug_node", Namespace: ns, Name: name, Outcome: "denied"})
+		s.writeErrorCode(w, http.StatusForbidden, auth.ErrCodeCloudRoleInsufficient, err.Error())
 		return false
 	}
 	return true
@@ -381,7 +386,7 @@ func (s *Server) requireSignInWhenShared(w http.ResponseWriter, subject, advice 
 
 // handlePodExec handles WebSocket connections for pod exec
 func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) {
+	if !s.requireExecEnabled(w, r) {
 		return
 	}
 	namespace := chi.URLParam(r, "namespace")
@@ -746,7 +751,7 @@ type NodeDebugResponse struct {
 
 // handleNodeDebug creates a privileged debug pod on a node
 func (s *Server) handleNodeDebug(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) {
+	if !s.requireExecEnabled(w, r) {
 		return
 	}
 	if !s.requireConnected(w) {
@@ -758,7 +763,8 @@ func (s *Server) handleNodeDebug(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "node name is required")
 		return
 	}
-	if !s.requireSignInWhenShared(w, "Node debug", "") {
+	if !s.requireSignInWhenShared(w, "Node debug", "") ||
+		(cloudMode() && !s.requireCloudRole(w, r, auth.RoleOwner, "open a debug shell on a node")) {
 		auth.AuditLogAction(r, auth.AuditActionDetails{Action: "debug_node", Kind: "Node", Name: nodeName, Source: "ui", Outcome: "denied"})
 		return
 	}
@@ -889,7 +895,7 @@ func (s *Server) decodePodDebugBody(w http.ResponseWriter, r *http.Request, body
 
 // handleCreateDebugContainer creates an ephemeral debug container in a pod
 func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) {
+	if !s.requireExecEnabled(w, r) {
 		return
 	}
 	namespace := chi.URLParam(r, "namespace")

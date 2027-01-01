@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -29,6 +30,9 @@ type sharedKubernetesClients struct {
 	informerClientset kubernetes.Interface
 	informerDynamic   dynamic.Interface
 	generation        uint64
+	// checkedVersion is the /version answer of the last connectivity check on
+	// these clients. Nil on clients put together by tests.
+	checkedVersion *atomic.Pointer[version.Info]
 }
 
 const (
@@ -139,6 +143,7 @@ func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, 
 		informerClientset: informerClientset,
 		informerDynamic:   informerDynamic,
 		generation:        generation,
+		checkedVersion:    &atomic.Pointer[version.Info]{},
 	}, nil
 }
 
@@ -375,8 +380,8 @@ func setRuntimeAuthEndpointProbe(probe func(context.Context, *rest.Config) error
 	runtimeAuthEndpointProbe = probe
 }
 
-// errProbeSetup marks a probe that never sent a request (an unreadable CA
-// file, say): it says nothing about whether the endpoint answers.
+// errProbeSetup marks a probe that never sent a request (an unreadable CA or
+// token file, say): it says nothing about whether the endpoint answers.
 var errProbeSetup = errors.New("endpoint probe setup failed")
 
 func defaultRuntimeAuthEndpointProbe(ctx context.Context, config *rest.Config) error {
@@ -419,8 +424,10 @@ func endpointProbeConfig(config *rest.Config) (*rest.Config, error) {
 	}, nil
 }
 
-// probeEndpoint sends GET /version without credentials and returns the HTTP
-// status, or 0 when the endpoint answered with a TLS alert.
+// probeEndpoint sends GET /version using probeConfig (credential-free for auth
+// recovery and kubeconfig reachability; ServiceAccount bearer token over
+// verified HTTPS for in-cluster reachability) and returns the HTTP status, or
+// 0 when the endpoint answered with a TLS alert.
 func probeEndpoint(ctx context.Context, probeConfig *rest.Config) (int, error) {
 	httpClient, err := rest.HTTPClientFor(probeConfig)
 	if err != nil {
@@ -439,8 +446,8 @@ func probeEndpoint(ctx context.Context, probeConfig *rest.Config) (int, error) {
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		// A TLS alert IS a response from the endpoint: an mTLS-terminating
-		// proxy (Teleport, nginx with client verification) rejects this
-		// credential-free probe at the handshake, and treating that as
+		// proxy (Teleport, nginx with client verification) rejects a probe
+		// without a client certificate at the handshake, and treating that as
 		// unreachable would veto every demotion behind such a proxy forever.
 		if strings.Contains(strings.ToLower(err.Error()), "remote error: tls:") {
 			return 0, nil

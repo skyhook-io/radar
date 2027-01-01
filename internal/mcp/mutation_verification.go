@@ -108,7 +108,7 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 	}
 	if rollout := summarizeWorkloadRollout(post); len(rollout) > 0 {
 		if rollout["complete"] == false {
-			rollout["next"] = fmt.Sprintf("wait_for %s %s in %s to see it finish", post.GetKind(), post.GetName(), post.GetNamespace())
+			rollout["next"] = rolloutNext(post)
 		}
 		out["rollout"] = rollout
 	}
@@ -706,15 +706,37 @@ func resolveMutationGVRWithVersion(ctx context.Context, kind, group, version str
 	return schema.GroupVersionResource{}, false, fmt.Errorf("%w: %s (apiVersion: %s)", k8score.ErrUnknownResourceKind, kind, apiVersion)
 }
 
-func summarizeWorkloadRollout(obj *unstructured.Unstructured) map[string]any {
-	if obj == nil {
-		return nil
+func rolloutNext(obj *unstructured.Unstructured) string {
+	switch k8score.ClassifyWorkloadUpdateBehavior(obj.GetKind(), obj).Type {
+	case "paused":
+		return "This Deployment is paused. Scaling can continue, but template changes wait for a resume."
+	case "onDelete":
+		return "OnDelete leaves existing Pods on their current revision. Check Pod revisions before planning replacements."
+	case "partitioned":
+		return "Check the StatefulSet partition. A successful wait_for can leave Pods on the previous revision."
 	}
-	kind := strings.ToLower(obj.GetKind())
-	if kind != "deployment" && kind != "statefulset" && kind != "daemonset" {
-		return nil
+	next := fmt.Sprintf("wait_for %s %s in %s to follow the rollout", obj.GetKind(), obj.GetName(), obj.GetNamespace())
+	if obj.GetKind() == "Deployment" && nestedInt64Default(obj, 0, "status", "updatedReplicas") > nestedInt64Default(obj, 1, "spec", "replicas") {
+		next += ". Then use get_resource to check that status.replicas has fallen to the target (omitted means zero)."
 	}
+	return next
+}
 
+func isAppsWorkload(obj *unstructured.Unstructured) bool {
+	if obj == nil || obj.GroupVersionKind().Group != "apps" {
+		return false
+	}
+	switch obj.GetKind() {
+	case "Deployment", "StatefulSet", "DaemonSet":
+		return true
+	}
+	return false
+}
+
+func summarizeWorkloadRollout(obj *unstructured.Unstructured) map[string]any {
+	if !isAppsWorkload(obj) {
+		return nil
+	}
 	out := map[string]any{
 		"kind":       obj.GetKind(),
 		"generation": obj.GetGeneration(),
@@ -724,18 +746,22 @@ func summarizeWorkloadRollout(obj *unstructured.Unstructured) map[string]any {
 		out["observedCurrentGeneration"] = observed >= obj.GetGeneration()
 	}
 
-	switch kind {
-	case "deployment":
+	switch obj.GetKind() {
+	case "Deployment":
 		desired := nestedInt64Default(obj, 1, "spec", "replicas")
+		// unavailableReplicas uses the ReplicaSets' desired counts. An old
+		// ReplicaSet can still report Pods after its target drops to zero.
+		replicas := nestedInt64Default(obj, 0, "status", "replicas")
 		updated := nestedInt64Default(obj, 0, "status", "updatedReplicas")
 		available := nestedInt64Default(obj, 0, "status", "availableReplicas")
 		unavailable := nestedInt64Default(obj, 0, "status", "unavailableReplicas")
 		out["desiredReplicas"] = desired
+		out["replicas"] = replicas
 		out["updatedReplicas"] = updated
 		out["availableReplicas"] = available
 		out["unavailableReplicas"] = unavailable
-		out["complete"] = generationObserved(out) && desired == updated && desired == available && unavailable == 0
-	case "statefulset":
+		out["complete"] = generationObserved(out) && desired == replicas && desired == updated && desired == available && unavailable == 0
+	case "StatefulSet":
 		desired := nestedInt64Default(obj, 1, "spec", "replicas")
 		ready := nestedInt64Default(obj, 0, "status", "readyReplicas")
 		updated := nestedInt64Default(obj, 0, "status", "updatedReplicas")
@@ -743,7 +769,7 @@ func summarizeWorkloadRollout(obj *unstructured.Unstructured) map[string]any {
 		out["readyReplicas"] = ready
 		out["updatedReplicas"] = updated
 		out["complete"] = generationObserved(out) && desired == ready && desired == updated
-	case "daemonset":
+	case "DaemonSet":
 		desired := nestedInt64Default(obj, 0, "status", "desiredNumberScheduled")
 		updated := nestedInt64Default(obj, 0, "status", "updatedNumberScheduled")
 		available := nestedInt64Default(obj, 0, "status", "numberAvailable")
@@ -801,11 +827,7 @@ func compactConditions(obj *unstructured.Unstructured) []map[string]any {
 }
 
 func summarizeSelectedPods(ctx context.Context, obj *unstructured.Unstructured) map[string]any {
-	if obj == nil || obj.GetNamespace() == "" {
-		return nil
-	}
-	kind := strings.ToLower(obj.GetKind())
-	if kind != "deployment" && kind != "statefulset" && kind != "daemonset" {
+	if !isAppsWorkload(obj) || obj.GetNamespace() == "" {
 		return nil
 	}
 	selectorMap, ok, _ := unstructured.NestedMap(obj.Object, "spec", "selector")

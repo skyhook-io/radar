@@ -18,6 +18,7 @@ interface KedaScaledJobRendererProps {
 export function KedaScaledJobRenderer({ data, onNavigate }: KedaScaledJobRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
+  const ttl = spec.jobTargetRef?.ttlSecondsAfterFinished
   const conditions = status.conditions || []
 
   const jobStatus = getScaledJobStatus(data)
@@ -53,6 +54,7 @@ export function KedaScaledJobRenderer({ data, onNavigate }: KedaScaledJobRendere
           {spec.failedJobsHistoryLimit !== undefined && (
             <Property label="Failure History" value={String(spec.failedJobsHistoryLimit)} />
           )}
+          {ttl != null && <Property label="TTL After Finish" value={`${ttl}s`} />}
           {spec.minReplicaCount !== undefined && (
             <Property label="Min Replicas" value={String(spec.minReplicaCount)} />
           )}

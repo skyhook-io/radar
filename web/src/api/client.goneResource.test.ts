@@ -34,6 +34,17 @@ describe("refetchOnResourceEvents", () => {
     const query = { queryKey: ["resource", "nodes", "", "node-a", undefined], state: { error: notFound } };
     expect(refetchOnResourceEvents(query, "nodes", new Set([resourceEventKey("nodes", "", "node-a")]))).toBe(true);
   });
+
+  it("keeps availability probes live while skipping queries scoped to another cluster", () => {
+    const avail = { queryKey: ["resource", "secrets", "shop", "tls", undefined, "availability"], state: { error: null } };
+    const otherCluster = { queryKey: ["resource", "pods", "shop", "web-1", undefined, "/c/cluster-b/api"], state: { error: null } };
+    const sameCluster = { queryKey: ["resource", "pods", "shop", "web-1", undefined, "/c/cluster-a/api"], state: { error: null } };
+    const unscoped = detail("shop", "web-1", null);
+    expect(refetchOnResourceEvents(avail, "secrets", new Set(), "/c/cluster-a/api")).toBe(true);
+    expect(refetchOnResourceEvents(otherCluster, "pods", new Set(), "/c/cluster-a/api")).toBe(false);
+    expect(refetchOnResourceEvents(sameCluster, "pods", new Set(), "/c/cluster-a/api")).toBe(true);
+    expect(refetchOnResourceEvents(unscoped, "pods", new Set(), "/c/cluster-a/api")).toBe(true);
+  });
 });
 
 describe("goneRecheckInterval", () => {

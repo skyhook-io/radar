@@ -14,9 +14,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/topology"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,14 +47,16 @@ type deleteResourceInput struct {
 }
 
 type deleteConfirmation struct {
-	Resource        string
-	Namespace       string
-	Name            string
-	UID             string
-	Generation      int64
-	Finalizers      []string
-	ResourceVersion string `json:",omitempty"`
-	Propagation     metav1.DeletionPropagation
+	Resource          string
+	Namespace         string
+	Name              string
+	UID               string
+	Generation        int64
+	Finalizers        []string
+	ResourceVersion   string `json:",omitempty"`
+	Propagation       metav1.DeletionPropagation
+	ReconcileDisabled bool `json:",omitempty"`
+	HasInventory      bool `json:",omitempty"`
 }
 
 type deleteResourceResult struct {
@@ -203,7 +207,18 @@ func handleDeleteResource(ctx context.Context, req *mcp.CallToolRequest, input d
 	if dryRun {
 		cascade = deleteCascadePreview(ctx, obj, propagation, operation)
 		if cascade["rootResolved"] == true {
-			current := deleteConfirmation{Resource: gvr.String(), Namespace: namespace, Name: name, UID: string(uid), Generation: obj.GetGeneration(), Finalizers: slices.Clone(obj.GetFinalizers()), Propagation: propagation}
+			reconcileDisabled, hasInventory := resourceSetTeardownInputs(obj)
+			current := deleteConfirmation{
+				Resource:          gvr.String(),
+				Namespace:         namespace,
+				Name:              name,
+				UID:               string(uid),
+				Generation:        obj.GetGeneration(),
+				Finalizers:        slices.Clone(obj.GetFinalizers()),
+				Propagation:       propagation,
+				ReconcileDisabled: reconcileDisabled,
+				HasInventory:      hasInventory,
+			}
 			slices.Sort(current.Finalizers)
 			if current.Generation == 0 {
 				current.ResourceVersion = rv
@@ -311,9 +326,20 @@ func handleDeleteResource(ctx context.Context, req *mcp.CallToolRequest, input d
 	return toJSONResult(result)
 }
 
+func resourceSetTeardownInputs(obj *unstructured.Unstructured) (reconcileDisabled, hasInventory bool) {
+	if obj.GetKind() != ownership.FluxResourceSet.Kind || resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) != ownership.FluxResourceSet.Group {
+		return false, false
+	}
+	reconcileDisabled = gitops.FluxOperatorReconcileDisabled(obj)
+	entries, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "inventory", "entries")
+	applied, _ := entries.([]any)
+	return reconcileDisabled, len(applied) > 0
+}
+
 func (approved deleteConfirmation) check(obj *unstructured.Unstructured, propagation metav1.DeletionPropagation) error {
 	finalizers := slices.Clone(obj.GetFinalizers())
 	slices.Sort(finalizers)
+	reconcileDisabled, hasInventory := resourceSetTeardownInputs(obj)
 	switch {
 	case approved.UID != string(obj.GetUID()):
 		return fmt.Errorf("deletion object replaced since preview (UID differs); run dry_run=true again and review the replacement")
@@ -325,6 +351,10 @@ func (approved deleteConfirmation) check(obj *unstructured.Unstructured, propaga
 		return fmt.Errorf("deletion object changed since preview: its resourceVersion differs, and this kind has no generation to tell spec from status; run dry_run=true again and review the new preview")
 	case approved.Propagation != propagation:
 		return fmt.Errorf("deletion propagation changed since preview: now %s; run dry_run=true again and review the new preview", propagation)
+	case approved.ReconcileDisabled != reconcileDisabled:
+		return fmt.Errorf("deletion object changed since preview: its fluxcd.controlplane.io/reconcile state changed; run dry_run=true again and review the new preview")
+	case approved.HasInventory != hasInventory:
+		return fmt.Errorf("deletion object changed since preview: its applied inventory state changed; run dry_run=true again and review the new preview")
 	}
 	return nil
 }
@@ -355,7 +385,7 @@ func deleteCascadePreview(ctx context.Context, obj *unstructured.Unstructured, p
 		result["propagationEffect"] = "Owner-reference dependents will be orphaned; namespace, CRD and controller cleanup can still delete resources."
 	}
 	preview, err := waitStep(ctx, func() (*topology.CascadeDeletePreview, error) {
-		return k8s.DeletionPreview(ctx, obj, operation, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) }), nil
+		return k8s.DeletionPreviewWithPropagation(ctx, obj, propagation, operation, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) }), nil
 	})
 	if err != nil {
 		result["incomplete"] = true
@@ -402,6 +432,7 @@ func deleteCascadePreview(ctx context.Context, obj *unstructured.Unstructured, p
 		}
 		result["controllerTeardown"] = preview.ControllerTeardown
 	}
+	delete(result, "notEnumerated")
 	if len(preview.NotEnumerated) > 0 {
 		result["notEnumerated"] = preview.NotEnumerated
 	}

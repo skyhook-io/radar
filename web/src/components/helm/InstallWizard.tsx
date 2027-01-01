@@ -145,6 +145,7 @@ export function InstallWizard({ repo, chartName, version, source, repoUrl, defau
 
     try {
       const release = await installChartWithProgress(
+        queryClient,
         {
           releaseName: trimmedReleaseName,
           namespace: trimmedNamespace,

@@ -6,6 +6,7 @@ import { actionDialogResult, capabilityReason } from '../../../api/actions'
 import { useCNPGPoolerCapabilities, type CNPGPoolerCapabilities } from '../../../api/cnpg-sessions'
 import { useToast } from '../../ui/Toast'
 import { useCNPGWriteGuard } from './useCNPGWriteGuard'
+import { DialogPresence } from '@skyhook-io/k8s-ui/components/ui/DialogPresence'
 
 /** Pause or resume a Pooler's PgBouncers (spec.pgbouncer.paused). */
 export function CNPGPoolerActions({ namespace, name }: { namespace: string; name: string }) {
@@ -23,7 +24,7 @@ export function CNPGPoolerActions({ namespace, name }: { namespace: string; name
           {kind === 'pause' ? 'Pause' : 'Resume'}
         </button>
       </Tooltip>
-      {open && <PoolerDialog kind={open} caps={data} namespace={namespace} name={name} onClose={() => setOpen(null)} />}
+      <DialogPresence>{open && <PoolerDialog kind={open} caps={data} namespace={namespace} name={name} onClose={() => setOpen(null)} />}</DialogPresence>
     </>
   )
 }

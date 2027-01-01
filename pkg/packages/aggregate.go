@@ -91,6 +91,8 @@ func Aggregate(s Sources) []PackageRow {
 		var chartName, chartVersion string
 		if chartLabel != "" {
 			chartName, chartVersion = SplitChart(chartLabel)
+			// Labels can't hold "+", so charts write it as "_".
+			chartVersion = strings.ReplaceAll(chartVersion, "_", "+")
 		}
 		if chartName == "" && releaseName != "" {
 			chartName = releaseName

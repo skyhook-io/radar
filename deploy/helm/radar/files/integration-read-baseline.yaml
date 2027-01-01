@@ -10,6 +10,20 @@ entries:
     decision: grant
     reason: "Volume, engine and replica state: sizes, nodes, replica modes, rebuild progress and backup times. No credentials (spec.fromBackup is a backup URL, not a secret). They live in the Longhorn namespace, so a namespace-scoped caller usually can't read them."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
+  - group: "ceph.rook.io"
+    resources: ["cephblockpools"]
+    scope: Namespaced
+    collection: "rook"
+    decision: grant
+    reason: "Pool configuration, reconcile state and mirroring mode; mirroring peers are referenced by Secret name."
+    source: "https://github.com/rook/rook/blob/v1.21.3/pkg/apis/ceph.rook.io/v1/types.go"
+  - group: "ceph.rook.io"
+    resources: ["cephclusters"]
+    scope: Namespaced
+    collection: "rook"
+    decision: withhold
+    reason: "spec.cephConfig accepts literal values, which can include credentials. Native visibility adds no caller grants."
+    source: "https://github.com/rook/rook/blob/v1.21.3/pkg/apis/ceph.rook.io/v1/types.go"
   - group: ""
     resources: ["podtemplates"]
     scope: Namespaced
@@ -108,6 +122,13 @@ entries:
     decision: grant
     reason: "Status only: whether each MetalLB component accepted the configuration, its per-reconciler conditions and the parse errors. Labels name the component and node."
     source: "https://github.com/metallb/metallb/blob/v0.16.2/api/v1beta1/configurationstate_types.go"
+  - group: "metallb.io"
+    resources: ["servicel2statuses", "servicebgpstatuses"]
+    scope: Namespaced
+    collection: "metallb"
+    decision: grant
+    reason: "Status only: the node that announces a Service, its interfaces, and the names of the BGP peers it is configured to be advertised to. No credentials."
+    source: "https://github.com/metallb/metallb/tree/v0.16.2/api/v1beta1"
   - group: "metallb.io"
     resources: ["bgppeers"]
     scope: Namespaced

@@ -172,6 +172,25 @@ func TestListHelmReleasesObservedRowsFollowEachCallersAccess(t *testing.T) {
 		}
 	})
 
+	t.Run("get_helm_release says when the namespace is Radar's own, not a missing permission", func(t *testing.T) {
+		t.Cleanup(k8s.SetTestProtectedNamespace(storage.URL, "team-b"))
+		const note = `Radar protects its own namespace "team-b" for every caller`
+		wire, err := get("alice", "team-b", "app-b", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if summary, _ := wire["summary"].(string); !strings.Contains(summary, note) {
+			t.Fatalf("summary = %q", summary)
+		}
+		wire, err = get("alice", "team-a", "app-a", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if summary, _ := wire["summary"].(string); strings.Contains(summary, "protects its own namespace") {
+			t.Fatalf("summary of a release elsewhere = %q", summary)
+		}
+	})
+
 	// The fixture's cache never finishes syncing every kind, so the reason here
 	// is "try again"; the settled "none belong to it" case is a helm unit test.
 	t.Run("get_helm_release stays a denial when the caller can read none of the release", func(t *testing.T) {

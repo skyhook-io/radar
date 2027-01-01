@@ -354,6 +354,19 @@ func TestMCPInstalledPatchOnlyWithGetDenied(t *testing.T) {
 		"action": "scale", "kind": "deployment", "namespace": "shop", "name": "web", "replicas": 4,
 	})
 
+	for _, kind := range []string{"StatefulSet", "DaemonSet"} {
+		obj := waitTestObject(kind, "apps/v1", "web", map[string]any{})
+		name := strings.ToLower(kind) + "s"
+		dyn := setupMCPDynamicResource(t,
+			schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: name}, kind+"List",
+			k8s.APIResource{Group: "apps", Version: "v1", Kind: kind, Name: name, Namespaced: true}, obj,
+		).(*dynamicfake.FakeDynamicClient)
+		denyGets(dyn)
+		assertPatchOnly(t, dyn, "manage_workload", map[string]any{
+			"action": "restart", "kind": strings.ToLower(kind), "namespace": "shop", "name": "web",
+		})
+	}
+
 	cj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "batch/v1", "kind": "CronJob",
 		"metadata": map[string]any{"name": "nightly", "namespace": "ops"},
