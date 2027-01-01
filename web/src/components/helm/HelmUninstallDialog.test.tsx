@@ -32,7 +32,7 @@ function show(name: string, isOpen = true) {
   const release = { namespace: 'team-a', name }
   act(() => root.render(
     <MemoryRouter><QueryClientProvider client={client}>
-      <HelmReleaseDrawer release={release} isOpen={isOpen} onClose={() => {}} />
+      <HelmReleaseDrawer release={release} isOpen={isOpen} isLeaving={!isOpen} onClose={() => {}} />
     </QueryClientProvider></MemoryRouter>,
   ))
 }

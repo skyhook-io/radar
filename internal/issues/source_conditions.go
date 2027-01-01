@@ -339,6 +339,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				IssueTiming:       timingR.IssueTiming,
 				IssueTimingBasis:  timingR.Basis,
 			}
+			if gvr.Group == sealedSecretGroup && kind == "SealedSecret" && condType == "Synced" {
+				explainSealedSecretDecrypt(&iss, u)
+			}
 			classifyIssue(&iss)
 			enrichIdentity(&iss)
 			out = append(out, iss)

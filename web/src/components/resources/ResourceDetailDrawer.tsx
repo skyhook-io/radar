@@ -11,6 +11,8 @@ interface ResourceDetailDrawerProps {
   initialTab?: 'detail' | 'yaml'
   /** Controls slide-in/out animation (driven by useAnimatedUnmount) */
   isOpen?: boolean
+  /** Closed and sliding out (from useAnimatedUnmount): takes no more input, and gives focus back */
+  isLeaving?: boolean
   /** Whether the drawer is expanded to full-screen WorkloadView */
   expanded?: boolean
   /** Called when user clicks collapse in expanded mode */
