@@ -163,11 +163,11 @@ describe('measureColumnContent', () => {
     expect(computeColumnLayout([narrow, age], 190)).toEqual({ status: 90, age: 100 })
   })
 
-  it('measures the Endpoints badge the audit puts in place of the guess', () => {
+  it('measures the Endpoints badge from the pod counts or the audit finding', () => {
     const svc = { metadata: { name: 's', namespace: 'default' }, spec: { selector: { app: 'x' } } }
     const cols = [{ key: 'endpoints', sizing: 'fit' as const }]
-    const plain = measureColumnContent([svc], cols, { plural: 'services', cellFilterKind: 'services' }, fontMeasure)
-    expect(plain.endpoints.content).toBe('Active'.length * 7 + 18 + CELL_PADDING_PX)
+    const counted = measureColumnContent([svc], cols, { plural: 'services', cellFilterKind: 'services', servicePodCounts: { counts: { 'default/s': { ready: 10, total: 12 } } } }, fontMeasure)
+    expect(counted.endpoints.content).toBe('10/12 ready'.length * 7 + 18 + CELL_PADDING_PX)
     const flagged = measureColumnContent([svc], cols, { plural: 'services', cellFilterKind: 'services', auditBadges: { 'default/s': { danger: 0, warning: 1 } } }, fontMeasure)
     expect(flagged.endpoints.content).toBe('No endpoints'.length * 7 + 18 + CELL_PADDING_PX)
   })

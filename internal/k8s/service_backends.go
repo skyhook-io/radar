@@ -948,6 +948,10 @@ func (l ServiceBackendLookup) PodsForServiceSelector(namespace string, selector 
 	return l.Cache.Pods().Pods(namespace).List(selector)
 }
 
+func (l ServiceBackendLookup) ServiceBackedByIdleDaemonSet(svc *corev1.Service) bool {
+	return ServiceBackedByIdleDaemonSet(l.Cache, svc)
+}
+
 func (l ServiceBackendLookup) GroupServiceBackends(svc *corev1.Service, pods []*corev1.Pod) resourcecontext.ServiceBackendGrouping {
 	backends := AnalyzeServiceBackends(l.Cache, svc, pods)
 	out := resourcecontext.ServiceBackendGrouping{}

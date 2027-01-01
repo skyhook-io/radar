@@ -352,6 +352,7 @@ export interface FeatureCapabilities {
   traefikRoutes?: boolean // GET /api/traefik/routes
   cronJobTriggerJobName?: boolean
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
+  servicePodCounts?: boolean // GET /api/services/pod-counts
   jobRerun?: boolean // POST /api/jobs/{namespace}/{name}/rerun
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit

@@ -1896,6 +1896,15 @@ counts, and `diagnose` adds the same breakdown to the Pods hop as an info findin
 for example "Selects 2 pods from 2 workloads: frontend (1), search (1)". This is
 context only. Workloads the caller can't read are withheld, and `omitted` says so.
 
+Radar leaves out the "Selector matches no pods" issue and the matching audit finding when a
+Service selects no Pods, at least one DaemonSet matches its selector, and every matching
+DaemonSet currently wants none because no node matches it (a Windows or GPU agent on a cluster
+without such nodes). A matching Deployment, StatefulSet or Argo Rollout rules this out, and
+Radar must be able to read all of these kinds and Pods in the namespace. Resource context then
+reports `serviceSummary.selectedPods.total: 0` and
+`serviceSummary.daemonSetHasNoMatchingNodes: true` instead of the `no_selected_pods` warning,
+and a reachability trace or `diagnose` reports `svc:daemonset-no-nodes` on the Service.
+
 Radar raises a `service_mixed_backends` warning, never critical, and resource
 context adds the `mixed_backends` warning with the same sentence in
 `serviceSummary.mixedBackends`, only when the workloads that receive traffic don't

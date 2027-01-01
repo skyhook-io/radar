@@ -2,6 +2,7 @@ package audit
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -2834,5 +2835,28 @@ func TestCheckCrossplaneStuck_Composites(t *testing.T) {
 	}
 	if found.Kind != "AppBundle" {
 		t.Errorf("expected Kind=AppBundle, got %q", found.Kind)
+	}
+}
+
+func TestServiceNoMatchingPodsSkipsIdleServices(t *testing.T) {
+	service := func(name string) *corev1.Service {
+		return &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": name}},
+		}
+	}
+	results := RunChecks(&CheckInput{
+		Services:                     []*corev1.Service{service("idle"), service("broken")},
+		Pods:                         []*corev1.Pod{},
+		ServiceBackedByIdleDaemonSet: func(svc *corev1.Service) bool { return svc.Name == "idle" },
+	})
+	var flagged []string
+	for _, f := range results.Findings {
+		if f.CheckID == "serviceNoMatchingPods" {
+			flagged = append(flagged, f.Name)
+		}
+	}
+	if !slices.Equal(flagged, []string{"broken"}) {
+		t.Fatalf("flagged %v, want only the Service that isn't idle", flagged)
 	}
 }
