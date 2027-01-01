@@ -253,6 +253,26 @@ Radar (locally, `helm repo add NAME URL`). A version change needs a confirmed
 source on the release; a same-version values change can reuse a complete stored
 chart.
 
+### When an uninstall can't delete everything
+
+Helm asks Kubernetes to delete every resource in the release before it checks the
+results. If one is refused, for example because your access doesn't cover its
+kind, Helm still deletes the others, then stops. The release stays in the list as
+`uninstalling`, with its history.
+
+Radar's error says how many resources weren't deleted and why. To finish, fix the
+cause and uninstall again, or have someone who may delete every resource do it.
+Deleting the leftover by hand isn't enough if your account lacks the permission:
+Kubernetes checks it even for an object that is already gone.
+
+If a kind in the release is no longer served, usually because its CRD was removed,
+Helm stops before it deletes anything.
+
+Over REST, both cases carry `error_code: "uninstall_incomplete"`, with status 403
+when every failure was a refusal and 500 otherwise. A 403 without that code means
+the uninstall was refused before Helm deleted any of the release's resources, or
+that a later step such as a post-delete hook was refused; the message says which.
+
 ## Workload health per release
 
 `GET /api/workloads/managed-health` answers "are the workloads this release installed healthy?" for every release at once, and the same for what a Sveltos profile applied, as far as the caller can read. It takes no parameters and is advertised by `features.managedWorkloadHealth`.

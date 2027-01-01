@@ -232,8 +232,15 @@ type MCPUninstallPreview struct {
 	HistoryOnly bool
 	Delete      []ResourceRef
 	Kept        []ResourceRef
-	Hooks       []MCPHookPreview
-	ParseErrors int
+	// CannotDelete, UnknownKind and Unchecked are the parts of Delete that
+	// would or might stop the uninstall: the caller may not delete them,
+	// Kubernetes doesn't currently list their kind (Helm then deletes none of
+	// the release's resources), or the check got no answer.
+	CannotDelete []ResourceRef
+	UnknownKind  []ResourceRef
+	Unchecked    []ResourceRef
+	Hooks        []MCPHookPreview
+	ParseErrors  int
 }
 
 // MCPHookPreview is a hook an action runs, with its effective delete policies
@@ -256,7 +263,12 @@ func (c *Client) UninstallPreviewAsUser(ctx context.Context, namespace, name str
 	if err != nil {
 		return nil, err
 	}
-	return uninstallPreviewFor(c.conn, rel)
+	preview, err := uninstallPreviewFor(c.conn, rel)
+	if err != nil {
+		return nil, err
+	}
+	preview.checkUninstallAccess(ctx, cfg)
+	return preview, nil
 }
 
 func uninstallPreviewFor(conn *k8s.Connection, rel *release.Release) (*MCPUninstallPreview, error) {

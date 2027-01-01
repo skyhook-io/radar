@@ -7818,7 +7818,9 @@ export function useHelmUninstall() {
       );
       if (!response.ok) {
         const error = await readErrorBody(response);
-        throw new Error(error.error || `HTTP ${response.status}`);
+        const failure = new Error(error.error || `HTTP ${response.status}`);
+        markShownInline(failure);
+        throw failure;
       }
       return response.json();
     },
@@ -7826,9 +7828,16 @@ export function useHelmUninstall() {
       errorMessage: "Uninstall failed",
       successMessage: "Release uninstalled",
     },
-    onSuccess: () => {
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["helm-releases"] });
       queryClient.invalidateQueries({ queryKey: ["helm-batch-upgrade-info"] });
+    },
+    // A failed uninstall can still have deleted resources and changed the
+    // release's status.
+    onError: (_error, { namespace, name }) => {
+      queryClient.invalidateQueries({
+        queryKey: ["helm-release", namespace, name],
+      });
     },
   });
 }

@@ -769,7 +769,7 @@ func (h *Handlers) handleRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to rollback Helm release")
+			writeHelmForbidden(w, "rollback Helm release", err)
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -900,11 +900,7 @@ func (h *Handlers) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		err = client.uninstallWith(cfg, name)
 	}
 	if err != nil {
-		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to uninstall Helm release")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeUninstallError(w, err)
 		return
 	}
 
@@ -945,7 +941,7 @@ func (h *Handlers) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	upgradeErr := client.upgradeRequest(r.Context(), namespace, name, version, repositoryName, req, func(string, string, string) {})
 	if err := upgradeErr; err != nil {
 		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to upgrade Helm release")
+			writeHelmForbidden(w, "upgrade Helm release", err)
 			return
 		}
 		writeChartSourceOperationError(w, err, "upgrade", namespace, name)
@@ -1127,7 +1123,7 @@ func (h *Handlers) handleApplyValues(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to apply Helm values")
+			writeHelmForbidden(w, "apply Helm values", err)
 			return
 		}
 		writeChartSourceOperationError(w, err, "apply-values", namespace, name)

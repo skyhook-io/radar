@@ -296,8 +296,16 @@ release before retrying.
   `[REDACTED]` placeholders are refused. Errors are redacted, since Helm errors can
   echo chart text or values: Helm's own errors also mask the sensitive values
   stored in the release's revisions and those in the call's `values`.
+- The uninstall preview checks the caller's permission to delete each resource.
+  `cannotDelete` lists those Kubernetes would refuse, `unknownKind` those whose
+  kind the cluster doesn't serve, and `deleteUnchecked` those the check got no
+  answer for. Either of the first two stops the uninstall: `cannotDelete` after
+  Helm deleted the other resources, `unknownKind` before it deletes any. Settle
+  them before confirming. Admission policies, hooks and Helm's release Secrets aren't
+  checked.
 - A failure after Helm started may have changed resources; inspect before
-  retrying.
+  retrying. An uninstall that couldn't delete a resource says which and why. See
+  [When an uninstall can't delete everything](helm.md#when-an-uninstall-cant-delete-everything).
 
 ### Sources and setup
 

@@ -386,9 +386,6 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
           setShowUninstallConfirm(false)
           onClose()
         },
-        onError: () => {
-          // Keep dialog open on error so user can see the error state
-        },
       }
     )
   }
@@ -880,7 +877,10 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
       {/* Uninstall confirmation dialog */}
       <ConfirmDialog
         open={showUninstallConfirm}
-        onClose={() => setShowUninstallConfirm(false)}
+        onClose={() => {
+          setShowUninstallConfirm(false)
+          uninstallMutation.reset()
+        }}
         onConfirm={handleUninstallConfirm}
         title="Uninstall Release"
         message={`Are you sure you want to uninstall "${release.name}"?`}
@@ -888,7 +888,11 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
         confirmLabel="Uninstall"
         variant="danger"
         isLoading={uninstallMutation.isPending}
-      />
+      >
+        {uninstallMutation.error && (
+          <AlertBanner variant="error" title="Uninstall failed" message={<span className="whitespace-pre-line break-words">{uninstallMutation.error.message}</span>} />
+        )}
+      </ConfirmDialog>
 
       {/* Upgrade confirmation dialog */}
       <ConfirmDialog
