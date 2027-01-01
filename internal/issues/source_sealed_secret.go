@@ -49,16 +49,11 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 		names = fmt.Sprintf("%s and %d more", strings.Join(failed[:maxNamedSealedKeys], ", "), extra)
 		target = "the failing keys"
 	}
-	scope, mismatch, tiedTo := sealedSecretScope(u)
+	scope, mismatch, sealFor := sealedSecretScope(u)
 	failing := fmt.Sprintf("decrypt %d of %d keys: %s", len(failed), len(encrypted), names)
 	lostKey, next := "an older sealing key", ""
 	if len(failed) == len(encrypted) {
 		lostKey = "the sealing key"
-		if scope != "strict" {
-			// Re-sealing to match an annotation added by mistake would leave
-			// the values usable in more places than intended.
-			tiedTo += ", if that is the scope you want"
-		}
 		next = " If the controller lost its sealing key and you have a backup, restore it and restart the controller instead."
 		if len(encrypted) == 1 {
 			failing = "decrypt the only key, " + names
@@ -77,20 +72,20 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 	iss.RawMessage = message
 	iss.Message, iss.MessageSource = fmt.Sprintf("The controller can't %s Nothing in the Secret updates.", failing), issuesapi.MessageSourceRadar
 	iss.Cause = fmt.Sprintf("The controller can't %s Likely causes: sealed with a different %s; sealed for another cluster; or %s is gone from the controller. Nothing in the Secret updates until this is fixed; if the Secret already exists, it keeps its old values.", failing, mismatch, lostKey)
-	iss.Action = fmt.Sprintf("Re-seal %s with this SealedSecret's scope (%s)%s, using the controller's current certificate.%s Before merging, check the final manifest with kubeseal --validate against this controller.", target, scope, tiedTo, next)
+	iss.Action = fmt.Sprintf("Re-seal %s with this SealedSecret's scope (%s)%s, using the controller's current certificate.%s Before merging, check the final manifest with kubeseal --validate against this controller.", target, scope, sealFor, next)
 }
 
 // sealedSecretScope returns the scope the controller decrypts with, which it
 // takes from the SealedSecret's own annotations and not the template's, with
-// what may differ from when a value was sealed and what else the scope ties
-// the value to. A wider scope ties it to less.
-func sealedSecretScope(u *unstructured.Unstructured) (scope, mismatch, tiedTo string) {
+// what may differ from when a value was sealed and how to seal it again. A wider
+// scope ties the value to less, so one set by mistake shouldn't be followed.
+func sealedSecretScope(u *unstructured.Unstructured) (scope, mismatch, sealFor string) {
 	annotations := u.GetAnnotations()
 	switch {
 	case annotations["sealedsecrets.bitnami.com/cluster-wide"] == "true":
-		return "cluster-wide", "scope", ""
+		return "cluster-wide", "scope", ", if that is the scope you want"
 	case annotations["sealedsecrets.bitnami.com/namespace-wide"] == "true":
-		return "namespace-wide", "scope or namespace", " and namespace"
+		return "namespace-wide", "scope or namespace", " and namespace, if that is the scope you want"
 	}
 	return "strict", "scope, name or namespace", ", name and namespace"
 }

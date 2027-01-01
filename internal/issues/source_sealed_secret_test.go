@@ -63,13 +63,13 @@ func TestSealedSecretDecryptGuidance(t *testing.T) {
 			name: "one of several keys, cluster-wide", message: "no key could decrypt secret (API_TOKEN)", scope: "cluster-wide",
 			keys:   []string{"API_TOKEN", "DB_USER", "DB_PASSWORD"},
 			cause:  "The controller can't decrypt 1 of 3 keys: API_TOKEN. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
-			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + validate,
+			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), if that is the scope you want, using the controller's current certificate." + validate,
 		},
 		{
 			name: "several of more keys, namespace-wide", message: "no key could decrypt secret (tls.key, API_TOKEN)", scope: "namespace-wide",
 			keys:   []string{"API_TOKEN", "tls.key", "DB_USER"},
 			cause:  "The controller can't decrypt 2 of 3 keys: API_TOKEN, tls.key. Likely causes: sealed with a different scope or namespace; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
-			action: "Re-seal API_TOKEN, tls.key with this SealedSecret's scope (namespace-wide) and namespace, using the controller's current certificate." + validate,
+			action: "Re-seal API_TOKEN, tls.key with this SealedSecret's scope (namespace-wide) and namespace, if that is the scope you want, using the controller's current certificate." + validate,
 		},
 		{
 			name: "all keys, strict", message: "no key could decrypt secret (DB_USER, API_TOKEN)",
@@ -90,16 +90,16 @@ func TestSealedSecretDecryptGuidance(t *testing.T) {
 			action: "Re-seal every key with this SealedSecret's scope (cluster-wide), if that is the scope you want, using the controller's current certificate." + restoreKey + validate,
 		},
 		{
-			name: "another error beside it, before v0.25.0", message: "illegal base64 data at input byte 2 (DB_USER); no key could decrypt secret (API_TOKEN)", scope: "cluster-wide",
+			name: "another error beside it, before v0.25.0", message: "template: config.yaml:1: unclosed action (config.yaml); no key could decrypt secret (API_TOKEN)", scope: "cluster-wide",
 			keys:   []string{"API_TOKEN", "DB_USER"},
 			cause:  "The controller can't decrypt API_TOKEN. It reported another error too. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
-			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + otherError + validate,
+			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), if that is the scope you want, using the controller's current certificate." + otherError + validate,
 		},
 		{
 			name: "another error after it, since v0.25.0", message: "no key could decrypt secret (API_TOKEN)\nillegal base64 data at input byte 2 (DB_USER)", scope: "cluster-wide",
 			keys:   []string{"API_TOKEN", "DB_USER"},
 			cause:  "The controller can't decrypt API_TOKEN. It reported another error too. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked,
-			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + otherError + validate,
+			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), if that is the scope you want, using the controller's current certificate." + otherError + validate,
 		},
 	}
 	for _, tc := range cases {
