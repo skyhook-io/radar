@@ -21,10 +21,10 @@ func managedFieldsEntry(manager, subresource string, fieldsV1 map[string]any) ma
 	}
 }
 
-func ssaDeployment() *unstructured.Unstructured {
+func ssaResource() *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "apps/v1",
-		"kind":       "Deployment",
+		"apiVersion": "example.com/v1",
+		"kind":       "Widget",
 		"metadata": map[string]any{
 			"name": "billing", "namespace": "prod",
 			"managedFields": []any{
@@ -83,7 +83,7 @@ func ssaDeployment() *unstructured.Unstructured {
 }
 
 func TestComputeDriftFromManagedFieldsReportsUnownedLiveFields(t *testing.T) {
-	live := ssaDeployment()
+	live := ssaResource()
 	before := live.DeepCopy()
 
 	drift := computeDriftFromManagedFields(live, argoManagedFieldManagers, nil)
@@ -115,7 +115,7 @@ func TestComputeDriftFromManagedFieldsReportsUnownedLiveFields(t *testing.T) {
 
 func TestComputeDriftFromManagedFieldsDetectsUnownedFieldInsideOwnedContainer(t *testing.T) {
 	live := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "apps/v1", "kind": "Deployment",
+		"apiVersion": "example.com/v1", "kind": "Widget",
 		"metadata": map[string]any{
 			"name": "billing",
 			"managedFields": []any{
@@ -151,7 +151,7 @@ func TestComputeDriftFromManagedFieldsDetectsUnownedFieldInsideOwnedContainer(t 
 }
 
 func TestComputeDriftFromManagedFieldsRequiresAnOwnedManagerEntry(t *testing.T) {
-	live := ssaDeployment()
+	live := ssaResource()
 	metadata := live.Object["metadata"].(map[string]any)
 	metadata["managedFields"] = []any{
 		managedFieldsEntry("kubectl-edit", "", map[string]any{
@@ -165,7 +165,7 @@ func TestComputeDriftFromManagedFieldsRequiresAnOwnedManagerEntry(t *testing.T) 
 
 func TestComputeDriftFromManagedFieldsUnionsOwnedEntries(t *testing.T) {
 	live := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "apps/v1", "kind": "Deployment",
+		"apiVersion": "example.com/v1", "kind": "Widget",
 		"metadata": map[string]any{
 			"name": "billing",
 			"managedFields": []any{
@@ -199,7 +199,7 @@ func TestComputeDriftFromManagedFieldsUnionsOwnedEntries(t *testing.T) {
 
 func TestComputeDriftFromManagedFieldsPreservesListPositions(t *testing.T) {
 	live := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "apps/v1", "kind": "Deployment",
+		"apiVersion": "example.com/v1", "kind": "Widget",
 		"metadata": map[string]any{
 			"name": "billing",
 			"managedFields": []any{managedFieldsEntry("argocd-controller", "", map[string]any{
@@ -228,7 +228,7 @@ func TestComputeDriftFromManagedFieldsPreservesListPositions(t *testing.T) {
 }
 
 func TestComputeDriftFromManagedFieldsAppliesIgnoreAndServerAssignedFilters(t *testing.T) {
-	live := ssaDeployment()
+	live := ssaResource()
 	// Both unowned fields are excluded: replicas by the Application's pointer,
 	// sidecar by the pointer covering its list index.
 	if drift := computeDriftFromManagedFields(live, argoManagedFieldManagers,
@@ -248,9 +248,12 @@ func TestComputeDriftFromManagedFieldsAppliesIgnoreAndServerAssignedFilters(t *t
 			})},
 		},
 		"spec": map[string]any{
-			"clusterIP": "10.0.0.5",
-			"ports":     []any{map[string]any{"port": int64(80)}},
-			"selector":  map[string]any{"app": "api"},
+			"clusterIP":       "10.0.0.5",
+			"type":            "ClusterIP",
+			"sessionAffinity": "None",
+			"ipFamilyPolicy":  "SingleStack",
+			"ports":           []any{map[string]any{"port": int64(80), "protocol": "TCP"}},
+			"selector":        map[string]any{"app": "api"},
 		},
 	}}
 	if drift := computeDriftFromManagedFields(service, argoManagedFieldManagers, nil); drift != nil {
@@ -293,7 +296,7 @@ func TestComputeDriftFromManagedFieldsHandlesMalformedAndUnsupportedFieldsV1(t *
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			live := &unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": "apps/v1", "kind": "Deployment",
+				"apiVersion": "example.com/v1", "kind": "Widget",
 				"metadata": map[string]any{
 					"name":          "billing",
 					"managedFields": []any{managedFieldsEntry("argocd-controller", "", tc.field)},
@@ -307,7 +310,7 @@ func TestComputeDriftFromManagedFieldsHandlesMalformedAndUnsupportedFieldsV1(t *
 	}
 
 	live := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "apps/v1", "kind": "Deployment",
+		"apiVersion": "example.com/v1", "kind": "Widget",
 		"metadata": map[string]any{
 			"name": "billing",
 			"managedFields": []any{managedFieldsEntry("argocd-controller", "", map[string]any{
@@ -318,6 +321,170 @@ func TestComputeDriftFromManagedFieldsHandlesMalformedAndUnsupportedFieldsV1(t *
 	}}
 	if drift := computeDriftFromManagedFields(live, argoManagedFieldManagers, nil); drift != nil {
 		t.Fatalf("unsupported set ownership was reported as drift: %+v", drift)
+	}
+}
+
+func TestComputeDriftFromManagedFieldsAppliesServerDefaults(t *testing.T) {
+	live := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{
+			"name": "guestbook-ui", "namespace": "demo", "uid": "uid-1",
+			"managedFields": []any{managedFieldsEntry("argocd-controller", "", map[string]any{
+				"f:spec": map[string]any{
+					"f:replicas": map[string]any{},
+					"f:selector": map[string]any{"f:matchLabels": map[string]any{"f:app": map[string]any{}}},
+					"f:template": map[string]any{
+						"f:metadata": map[string]any{"f:labels": map[string]any{"f:app": map[string]any{}}},
+						"f:spec": map[string]any{"f:containers": map[string]any{
+							`k:{"name":"guestbook-ui"}`: map[string]any{
+								".":       map[string]any{},
+								"f:name":  map[string]any{},
+								"f:image": map[string]any{},
+								"f:ports": map[string]any{
+									`k:{"containerPort":80,"protocol":"TCP"}`: map[string]any{
+										".":               map[string]any{},
+										"f:containerPort": map[string]any{},
+									},
+								},
+							},
+						}},
+					},
+				},
+			})},
+		},
+		"spec": map[string]any{
+			"replicas":                int64(1),
+			"progressDeadlineSeconds": int64(600),
+			"revisionHistoryLimit":    int64(10),
+			"strategy": map[string]any{
+				"type": "RollingUpdate",
+				"rollingUpdate": map[string]any{
+					"maxSurge":       "25%",
+					"maxUnavailable": "25%",
+				},
+			},
+			"selector": map[string]any{"matchLabels": map[string]any{"app": "guestbook-ui"}},
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "guestbook-ui"}},
+				"spec": map[string]any{
+					"containers": []any{map[string]any{
+						"name":                     "guestbook-ui",
+						"image":                    "gcr.io/google-samples/gb-frontend:v5",
+						"imagePullPolicy":          "IfNotPresent",
+						"terminationMessagePath":   "/dev/termination-log",
+						"terminationMessagePolicy": "File",
+						"resources":                map[string]any{},
+						"ports": []any{map[string]any{
+							"containerPort": int64(80),
+							"protocol":      "TCP",
+						}},
+					}},
+					"dnsPolicy":                     "ClusterFirst",
+					"restartPolicy":                 "Always",
+					"schedulerName":                 "default-scheduler",
+					"securityContext":               map[string]any{},
+					"terminationGracePeriodSeconds": int64(30),
+				},
+			},
+		},
+	}}
+
+	if drift := computeDriftFromManagedFields(live, argoManagedFieldManagers, nil); drift != nil {
+		t.Fatalf("server-defaulted Deployment fields surfaced as drift: %+v", drift)
+	}
+}
+
+func TestComputeDriftFromManagedFieldsReconcilesJobServerFields(t *testing.T) {
+	live := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": map[string]any{
+			"name": "x", "namespace": "prod", "uid": "uid-1",
+			"managedFields": []any{managedFieldsEntry("argocd-controller", "", map[string]any{
+				"f:spec": map[string]any{"f:template": map[string]any{"f:spec": map[string]any{
+					"f:containers": map[string]any{
+						`k:{"name":"c"}`: map[string]any{
+							".":       map[string]any{},
+							"f:name":  map[string]any{},
+							"f:image": map[string]any{},
+						},
+					},
+					"f:restartPolicy": map[string]any{},
+				}}},
+			})},
+		},
+		"spec": map[string]any{
+			"backoffLimit":         int64(6),
+			"completionMode":       "NonIndexed",
+			"completions":          int64(1),
+			"parallelism":          int64(1),
+			"suspend":              false,
+			"manualSelector":       false,
+			"podReplacementPolicy": "TerminatingOrFailed",
+			"selector": map[string]any{
+				"matchLabels": map[string]any{"batch.kubernetes.io/controller-uid": "uid-1"},
+			},
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{
+					"batch.kubernetes.io/controller-uid": "uid-1",
+					"batch.kubernetes.io/job-name":       "x",
+					"controller-uid":                     "uid-1",
+					"job-name":                           "x",
+				}},
+				"spec": map[string]any{
+					"containers": []any{map[string]any{
+						"name":                     "c",
+						"image":                    "nginx",
+						"imagePullPolicy":          "Always",
+						"terminationMessagePath":   "/dev/termination-log",
+						"terminationMessagePolicy": "File",
+						"resources":                map[string]any{},
+					}},
+					"dnsPolicy":                     "ClusterFirst",
+					"restartPolicy":                 "Never",
+					"schedulerName":                 "default-scheduler",
+					"securityContext":               map[string]any{},
+					"terminationGracePeriodSeconds": int64(30),
+				},
+			},
+		},
+	}}
+
+	if drift := computeDriftFromManagedFields(live, argoManagedFieldManagers, nil); drift != nil {
+		t.Fatalf("server-defaulted Job fields surfaced as drift: %+v", drift)
+	}
+}
+
+func TestComputeDriftIsManagerAgnosticForHelmManagers(t *testing.T) {
+	for _, manager := range []string{"helm", "helm-controller", "kustomize-controller"} {
+		t.Run(manager, func(t *testing.T) {
+			live := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "example.com/v1", "kind": "Widget",
+				"metadata": map[string]any{
+					"name": "billing",
+					"managedFields": []any{
+						managedFieldsEntry(manager, "", map[string]any{
+							"f:spec": map[string]any{"f:value": map[string]any{}},
+						}),
+						managedFieldsEntry("kubectl-edit", "", map[string]any{
+							"f:spec": map[string]any{"f:replicas": map[string]any{}},
+						}),
+					},
+				},
+				"spec": map[string]any{"value": "managed", "replicas": int64(4)},
+			}}
+
+			drift := computeDrift(live, nil, []string{manager})
+			if drift == nil || drift.Source != DriftSourceManagedFields || len(drift.Entries) != 1 {
+				t.Fatalf("drift = %+v, want one ownership entry", drift)
+			}
+			entry := drift.Entries[0]
+			if entry.Path != "spec.replicas" || entry.Op != DriftOpAdded || entry.Live != "4" {
+				t.Fatalf("entry = %+v", entry)
+			}
+			if drift := computeDrift(live, nil, argoManagedFieldManagers); drift != nil {
+				t.Fatalf("Helm ownership leaked into Argo managers: %+v", drift)
+			}
+		})
 	}
 }
 
@@ -332,7 +499,7 @@ func TestComputeDriftFromManagedFieldsCapsEntries(t *testing.T) {
 		}
 	}
 	live := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "apps/v1", "kind": "Deployment",
+		"apiVersion": "example.com/v1", "kind": "Widget",
 		"metadata": map[string]any{
 			"name": "billing",
 			"managedFields": []any{managedFieldsEntry("argocd-controller", "", map[string]any{
@@ -356,10 +523,10 @@ func TestComputeDriftFromManagedFieldsCapsEntries(t *testing.T) {
 
 func TestBuildChangesUsesManagedFieldsFallbackWithoutLastApplied(t *testing.T) {
 	root := argoApp(map[string]any{"resources": []any{map[string]any{
-		"group": "apps", "kind": "Deployment", "namespace": "prod", "name": "billing",
+		"group": "example.com", "kind": "Widget", "namespace": "prod", "name": "billing",
 		"status": "OutOfSync", "health": map[string]any{"status": "Healthy"},
 	}}})
-	resolver := &fakeResolver{live: map[string]*unstructured.Unstructured{"billing": ssaDeployment()}}
+	resolver := &fakeResolver{live: map[string]*unstructured.Unstructured{"billing": ssaResource()}}
 
 	changes := buildChanges(root, nil, "argocd", resolver)
 	if len(changes) != 1 || changes[0].Drift == nil {

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 var argoManagedFieldManagers = []string{"argocd-controller", "argocd-application-controller"}
@@ -24,8 +25,9 @@ func computeDrift(live *unstructured.Unstructured, ignorePointers, managerNames 
 
 // computeDriftFromManagedFields projects the live spec onto fields currently
 // owned by one of managerNames, then diffs that projection against the full
-// live spec. Because owned values come from live itself, the result can only
-// contain added fields: live fields outside the controller's ownership.
+// live spec after the same defaulting and generated-field normalization as the
+// annotation path. Owned values come from live itself, so entries are fields
+// outside that ownership whose live value differs from its default.
 //
 // This is ownership drift, not a reconstruction of desired Git state. It
 // cannot recover a removed desired field, a value overwritten before the
@@ -84,6 +86,12 @@ func computeDriftFromManagedFields(live *unstructured.Unstructured, managerNames
 	if !ok {
 		return nil
 	}
+	desiredObj := map[string]any{
+		"apiVersion": live.GetAPIVersion(),
+		"kind":       live.GetKind(),
+		"spec":       runtime.DeepCopyJSONValue(desiredSpec),
+	}
+	desiredSpec, liveSpec = normalizeDriftSpecs(desiredObj, live)
 	entries := diffValues("spec", desiredSpec, liveSpec, nil)
 	if kind := builtinKind(live.Object); len(kindServerAssignedPaths[kind]) > 0 {
 		entries = filterIgnoredPaths(entries, kindServerAssignedPaths[kind])

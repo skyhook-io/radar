@@ -60,29 +60,11 @@ func computeDriftFromLastApplied(live *unstructured.Unstructured, ignorePointers
 		log.Printf("[gitops/drift] last-applied annotation unparseable for %s/%s/%s: %v", live.GetKind(), live.GetNamespace(), live.GetName(), err)
 		return nil
 	}
-	// Apply K8s API-server-style defaults to the desired side before diffing.
-	// Mirrors Argo's gitops-engine generateSchemeDefaultPatch: fields the
-	// API server fills in automatically (progressDeadlineSeconds: 600,
-	// imagePullPolicy: IfNotPresent, dnsPolicy: ClusterFirst, etc.) become
-	// the same on both sides instead of showing as drift. Without this,
-	// every Deployment applied with a partial manifest produces ~7-10 false
-	// drift entries that operators have to mentally filter out.
-	desiredObj = applySchemeDefaults(desiredObj)
-	desiredSpec, _ := desiredObj["spec"].(map[string]any)
-	liveSpec, _, _ := unstructured.NestedMap(live.Object, "spec") // a deep copy, so normalizing it leaves live alone
+	desiredSpec, liveSpec := normalizeDriftSpecs(desiredObj, live)
 	if desiredSpec == nil && liveSpec == nil {
 		return nil
 	}
 	kind := builtinKind(desiredObj)
-	switch kind {
-	case "Job":
-		reconcileJobServerFields(desiredSpec, liveSpec, live.GetName(), string(live.GetUID()))
-		dropEmptyOnBothSides(desiredSpec, liveSpec, "selector")
-		dropEmptyOnBothSides(desiredSpec, liveSpec, "template", "metadata")
-	case "CronJob":
-		dropEmptyOnBothSides(desiredSpec, liveSpec, "jobTemplate", "metadata")
-		dropEmptyOnBothSides(desiredSpec, liveSpec, "jobTemplate", "spec", "template", "metadata")
-	}
 	entries := diffValues("spec", desiredSpec, liveSpec, nil)
 	// Strip server-assigned fields (clusterIP, nodeName, etc.) from the
 	// diff output regardless of what the user set. These are *runtime*-
@@ -108,6 +90,30 @@ func computeDriftFromLastApplied(live *unstructured.Unstructured, ignorePointers
 		Source:    DriftSourceLastApplied,
 		Truncated: truncated,
 	}
+}
+
+// normalizeDriftSpecs removes API-server noise before either drift path
+// compares specs. Defaults and generated Job fields are not desired-state
+// facts; reporting them buries real drift and can consume the entry cap.
+// liveSpec is a fresh deep copy so reconciling it never mutates live.
+func normalizeDriftSpecs(desiredObj map[string]any, live *unstructured.Unstructured) (map[string]any, map[string]any) {
+	// Mirrors Argo's gitops-engine generateSchemeDefaultPatch: fields the API
+	// server fills in automatically (progressDeadlineSeconds: 600,
+	// imagePullPolicy: IfNotPresent, dnsPolicy: ClusterFirst, etc.) become the
+	// same on both sides instead of showing as drift.
+	desiredObj = applySchemeDefaults(desiredObj)
+	desiredSpec, _ := desiredObj["spec"].(map[string]any)
+	liveSpec, _, _ := unstructured.NestedMap(live.Object, "spec")
+	switch builtinKind(desiredObj) {
+	case "Job":
+		reconcileJobServerFields(desiredSpec, liveSpec, live.GetName(), string(live.GetUID()))
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "selector")
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "template", "metadata")
+	case "CronJob":
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "jobTemplate", "metadata")
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "jobTemplate", "spec", "template", "metadata")
+	}
+	return desiredSpec, liveSpec
 }
 
 // applySchemeDefaults fills in K8s API server defaults on the desired side
