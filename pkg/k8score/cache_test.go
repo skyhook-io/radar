@@ -2084,9 +2084,9 @@ func TestNoisyUpdatePreservesObservation(t *testing.T) {
 		old := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: "1"}}
 		cm := old.DeepCopy()
 		cm.ResourceVersion = "2"
-		rc.enqueueChange(queue, "ConfigMap", cm, old, OpUpdate)
+		rc.enqueueChange(queue, "ConfigMap", cm, old, OpUpdate, false)
 	}
-	rc.enqueueChange(queue, "ConfigMap", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "add"}}, nil, OpAdd)
+	rc.enqueueChange(queue, "ConfigMap", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "add"}}, nil, OpAdd, false)
 	if !slices.Equal(checked, []string{"noise", "edit"}) || !slices.Equal(observed, []string{"excluded", "noise", "edit", "add"}) {
 		t.Fatalf("checked %v, observed %v", checked, observed)
 	}

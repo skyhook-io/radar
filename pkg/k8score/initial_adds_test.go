@@ -1,0 +1,83 @@
+package k8score
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+// An informer reports synced when its store is full, while its handlers may
+// still be working through the first list. Objects handled after that point
+// existed already, so they must not go out as live changes.
+func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
+	d, api, changes := newEmptyKindCache(t, false)
+	for i := range 5 {
+		api.add(fmt.Sprintf("existing-%d", i))
+	}
+	release := make(chan struct{})
+	d.config.OnChange = func(ResourceChange, any, any) { <-release }
+	if err := d.EnsureWatching(emptyKindGVR); err != nil {
+		t.Fatalf("EnsureWatching: %v", err)
+	}
+	if !d.WaitForSync(emptyKindGVR, 5*time.Second) {
+		t.Fatal("informer never synced")
+	}
+	time.Sleep(50 * time.Millisecond) // anything else that follows the sync
+	close(release)
+
+	waitUntilTrue(t, "the watch", func() bool { return api.watchCount() == 1 })
+	w, _ := api.lastWatch()
+	w.Add(api.add("live"))
+	select {
+	case c := <-changes:
+		if c.Name != "live" || c.Operation != OpAdd {
+			t.Fatalf("first change = %s %s, want the add of live", c.Operation, c.Name)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("an object created after the first list was not sent live")
+	}
+}
+
+func TestSuppressInitialAddsCoversHandlersStillRunningAfterSync(t *testing.T) {
+	var existing []runtime.Object
+	for i := range 5 {
+		existing = append(existing, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("existing-%d", i), Namespace: "default"}})
+	}
+	client := fake.NewSimpleClientset(existing...)
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	defer releaseOnce()
+	delivered := make(chan ResourceChange, 10)
+	rc, err := NewResourceCache(CacheConfig{
+		Client:              client,
+		ResourceTypes:       map[string]bool{Pods: true},
+		SuppressInitialAdds: true,
+		OnReceived:          func(string) { <-release },
+		OnChange:            func(c ResourceChange, _, _ any) { delivered <- c },
+	})
+	if err != nil {
+		t.Fatalf("NewResourceCache: %v", err)
+	}
+	defer rc.Stop()
+	releaseOnce()
+
+	live := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "live", Namespace: "default"}}
+	if _, err := client.CoreV1().Pods("default").Create(context.Background(), live, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create pod: %v", err)
+	}
+	select {
+	case c := <-delivered:
+		if c.Name != "live" {
+			t.Fatalf("first delivered change = %s %s, want the add of live", c.Operation, c.Name)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a pod created after the first list was not delivered")
+	}
+}

@@ -557,7 +557,7 @@ func NewResourceCache(cfg CacheConfig) (*ResourceCache, error) {
 		if s.isEvent {
 			reg, err = rc.addEventHandlers(inf, changes)
 		} else {
-			reg, err = rc.addChangeHandlers(inf, s.kind, changes)
+			reg, err = rc.addChangeHandlers(inf, s.kind, changes, !deferredTypes[s.key])
 		}
 		if err != nil {
 			return fmt.Errorf("failed to register %s event handler: %w", s.kind, err)
@@ -1322,16 +1322,18 @@ func buildInformerSetups() []informerSetup {
 }
 
 // addChangeHandlers registers event handlers for non-Event resource changes.
-func (rc *ResourceCache) addChangeHandlers(inf cache.SharedIndexInformer, kind string, ch chan<- ResourceChange) (cache.ResourceEventHandlerRegistration, error) {
-	return inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			rc.enqueueChange(ch, kind, obj, nil, OpAdd)
+// Only a critical kind's first list counts as the initial sync: deferred kinds
+// load after it, and their adds reach OnChange.
+func (rc *ResourceCache) addChangeHandlers(inf cache.SharedIndexInformer, kind string, ch chan<- ResourceChange, critical bool) (cache.ResourceEventHandlerRegistration, error) {
+	return inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
+		AddFunc: func(obj any, isInInitialList bool) {
+			rc.enqueueChange(ch, kind, obj, nil, OpAdd, isInInitialList && critical)
 		},
 		UpdateFunc: func(oldObj, newObj any) {
-			rc.enqueueChange(ch, kind, newObj, oldObj, OpUpdate)
+			rc.enqueueChange(ch, kind, newObj, oldObj, OpUpdate, false)
 		},
 		DeleteFunc: func(obj any) {
-			rc.enqueueChange(ch, kind, obj, nil, OpDelete)
+			rc.enqueueChange(ch, kind, obj, nil, OpDelete, false)
 		},
 	})
 }
@@ -1353,7 +1355,7 @@ func (rc *ResourceCache) addEventHandlers(inf cache.SharedIndexInformer, ch chan
 }
 
 // enqueueChange handles non-Event resource change notifications.
-func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, obj any, oldObj any, op string) {
+func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, obj any, oldObj any, op string, isSyncAdd bool) {
 	meta, ok := obj.(metav1.Object)
 	if !ok {
 		if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
@@ -1389,8 +1391,10 @@ func (rc *ResourceCache) enqueueChange(ch chan<- ResourceChange, kind string, ob
 	}
 	skipCallback := isNoisy
 
-	// SuppressInitialAdds: during initial sync, skip OnChange for adds
-	if op == "add" && rc.config.SuppressInitialAdds && !rc.syncComplete.Load() {
+	// SuppressInitialAdds: during initial sync, skip OnChange for adds. Handlers
+	// can still be working through the first list once the sync is complete, so
+	// those adds are marked rather than told apart by time.
+	if op == OpAdd && rc.config.SuppressInitialAdds && (isSyncAdd || !rc.syncComplete.Load()) {
 		skipCallback = true
 	}
 
