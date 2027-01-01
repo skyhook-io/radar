@@ -14,7 +14,7 @@ export interface AssessmentCopyRadar {
   routineLimits?: readonly string[];
   /** Adverse Radar cards the agent explained, as shown in Still open. */
   signals?: readonly string[];
-  /** Adverse Radar cards nothing explains, as shown above a healthy verdict. */
+  /** Adverse Radar cards nothing explains, as shown with a healthy verdict. */
   flags?: readonly string[];
   /** Where and when: the header line a reader in a channel needs first. */
   context?: {

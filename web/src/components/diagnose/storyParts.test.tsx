@@ -86,7 +86,35 @@ describe("ResultCard under the story contract", () => {
       />,
     );
     expect(flagged).toContain('data-health-flag="unaddressed"');
-    expect(flagged).toContain("no explanation is linked to it");
+    expect(flagged).toContain("Radar also flagged Readiness probe failing");
+  });
+
+  it("shows an unaddressed finding right under the answer, and a contradiction above it", () => {
+    const html = renderToStaticMarkup(
+      <ResultCard
+        diagnosis={{
+          ...storyDiagnosis,
+          healthy: true,
+          summary: "The workload is fine.",
+          rootCause: "",
+          remediation: [],
+          unresolved: ["One open question."],
+        }}
+        section="conclusion"
+        healthSignals={[
+          { title: "Warning event", status: "unaddressed" },
+          { title: "Crash loop", status: "contradiction", role: "cause" },
+        ]}
+      />,
+    );
+    const positions = [
+      'data-health-flag="contradiction"',
+      "The workload is fine.",
+      'data-health-flag="unaddressed"',
+      "One open question.",
+    ].map((text) => html.indexOf(text));
+    expect(positions).not.toContain(-1);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
   });
 
   it("keeps the flag banner on a healthy verdict whose story places cards but has no summary", () => {
@@ -304,11 +332,11 @@ describe("assessmentCopyText", () => {
         "Radar flagged Warning event · the agent reads it as not a live problem: probe timeout",
       ],
       flags: [
-        "Radar flagged CrashLoopBackOff · no explanation is linked to it",
+        "Radar also flagged CrashLoopBackOff · check that the answer covers it",
       ],
     });
     expect(text).toContain(
-      "Radar flagged:\n- Radar flagged CrashLoopBackOff · no explanation is linked to it\nRead those cards before treating this as an all-clear.",
+      "Radar flagged:\n- Radar also flagged CrashLoopBackOff · check that the answer covers it\nRead those cards before treating this as an all-clear.",
     );
     expect(text).toContain("- Change history: incomplete");
     expect(text).toContain(
@@ -372,7 +400,7 @@ describe("assessmentCopyText", () => {
         rootCause: "",
         unresolved: ["One thing."],
       },
-      { flags: ["Radar flagged BackOff · no explanation is linked to it"] },
+      { flags: ["Radar also flagged BackOff · check that the answer covers it"] },
     );
     expect(text).toContain("**Fine.**");
     expect(text).toContain("Healthy");
