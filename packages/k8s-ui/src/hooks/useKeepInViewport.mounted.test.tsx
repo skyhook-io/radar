@@ -4,7 +4,7 @@
 // can't fit, and put them back exactly once it fits again.
 import { act, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { useKeepInViewport } from './useKeepInViewport'
 
 let root: Root | undefined
@@ -52,21 +52,49 @@ it('keeps the caller min-width when the menu fits, and restores it after a squee
   expect(el.style.maxWidth).toBe('')
 })
 
-it('measures with transitions off and restores the caller transition', () => {
+function measureDurations(reducedMotion: boolean) {
+  vi.stubGlobal('matchMedia', () => ({ matches: reducedMotion }))
   Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1024 })
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
   let el = render(1)
-  el.style.transition = 'opacity 100ms'
+  el.style.transitionDuration = '100ms'
   const seen: string[] = []
   el.getBoundingClientRect = () => {
-    seen.push(el.style.transition)
+    seen.push(el.style.transitionDuration)
     return { left: 410, right: 650, top: 0, bottom: 0, width: 240, height: 0, x: 410, y: 0, toJSON: () => ({}) }
   }
   el = render(2)
-  expect(seen.length).toBeGreaterThan(0)
-  expect(seen.every((t) => t === 'none')).toBe(true)
-  expect(el.style.transition).toBe('opacity 100ms')
+  vi.unstubAllGlobals()
+  expect(el.style.transitionDuration).toBe('100ms')
   expect(el.style.translate).toBe('')
+  return seen
+}
+
+it('lets an entrance start, then measures with no transition time', () => {
+  const [first, ...rest] = measureDurations(false)
+  expect(first).toBe('100ms')
+  expect(rest.length).toBeGreaterThan(0)
+  expect(rest.every((d) => d === '0s')).toBe(true)
+})
+
+it('never measures mid-transition under reduced motion', () => {
+  const seen = measureDurations(true)
+  expect(seen.length).toBeGreaterThan(0)
+  expect(seen.every((d) => d === '0s')).toBe(true)
+})
+
+it('places a menu by its full size while it is still scaled down', () => {
+  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1024 })
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  const el = render(1)
+  // 400px wide at 97%, growing from its left edge at 620: its right edge ends at 1020, 4px past the margin.
+  Object.defineProperty(el, 'offsetWidth', { configurable: true, value: 400 })
+  el.style.transformOrigin = '0px 0px'
+  el.getBoundingClientRect = () => ({ left: 620, right: 1008, top: 0, bottom: 0, width: 388, height: 0, x: 620, y: 0, toJSON: () => ({}) })
+  render(2)
+  expect(el.style.translate).toContain('-4px')
 })

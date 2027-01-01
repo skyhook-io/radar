@@ -19,7 +19,8 @@ function render(eventContentSearch = false) {
   return host.querySelector('button')!
 }
 
-const cardShown = () => document.body.textContent?.includes('Search syntax') ?? false
+// A closed card stays in the DOM, inert, while it fades.
+const cardShown = () => [...document.querySelectorAll('.dialog:not([inert])')].some((card) => card.textContent?.includes('Search syntax'))
 
 it.each([false, true])('describes only Event search supported by the server: %s', (supported) => {
   const button = render(supported)

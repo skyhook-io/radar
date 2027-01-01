@@ -57,6 +57,7 @@ import { parseContextName } from '../../utils/context-name'
 import { getFluxDeployedRelease, getFluxHelmChartVersion, getFluxLastApply, getFluxLastStatusChange } from '../../utils/flux-history'
 import { formatCompactAge, formatRelativeAgeTime } from '../../utils/format'
 import { FilterRailPanel } from '../shared/FilterRailPanel'
+import { PopoverSurface } from '../ui/PopoverSurface'
 
 // =============================================================================
 // GitOpsTableView — the canonical GitOps fleet list (Argo + Flux).
@@ -1170,24 +1171,22 @@ function GitOpsSortMenu({ sortKey, onChange }: { sortKey: SortKey; onChange: (ke
         Sort: {current}
         <ChevronDown className="h-3 w-3 opacity-60" />
       </button>
-      {open && (
-        <div className="absolute right-0 top-full z-50 mt-1 w-40 overflow-hidden rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl">
-          {SORT_OPTIONS.map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => { onChange(key); setOpen(false) }}
-              className={clsx(
-                'flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-theme-hover',
-                key === sortKey ? 'font-medium text-theme-text-primary' : 'text-theme-text-secondary',
-              )}
-            >
-              <Check className={clsx('h-3.5 w-3.5 shrink-0', key === sortKey ? 'opacity-100 text-skyhook-500' : 'opacity-0')} />
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
+      <PopoverSurface open={open} origin="top-right" className="absolute right-0 top-full z-50 mt-1 w-40 overflow-hidden rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl">
+        {SORT_OPTIONS.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => { onChange(key); setOpen(false) }}
+            className={clsx(
+              'flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-theme-hover',
+              key === sortKey ? 'font-medium text-theme-text-primary' : 'text-theme-text-secondary',
+            )}
+          >
+            <Check className={clsx('h-3.5 w-3.5 shrink-0', key === sortKey ? 'opacity-100 text-skyhook-500' : 'opacity-0')} />
+            {label}
+          </button>
+        ))}
+      </PopoverSurface>
     </div>
   )
 }
@@ -1240,64 +1239,62 @@ function LabelsDropdown({
           <span className="rounded bg-emerald-500/20 px-1 text-[10px] tabular-nums">{activeLabels.size}</span>
         )}
       </button>
-      {open && (
-        <div className="absolute right-0 top-full z-50 mt-1 w-80 overflow-hidden rounded-lg border border-theme-border bg-theme-raised shadow-xl">
-          <div className="border-b border-theme-border p-2">
-            <div className="mb-2 text-xs text-theme-text-secondary">
-              Selected labels are combined with <span className="font-semibold text-theme-text-primary">AND</span>.
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-theme-text-tertiary" />
-                <Input
-                  value={search}
-                  onChange={(e) => onSearchChange(e.target.value)}
-                  placeholder="Search labels..."
-                  autoFocus
-                  className="h-7 w-full rounded border border-theme-border bg-theme-elevated pl-7 pr-2 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
-                />
-              </div>
-              {activeLabels.size > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClear()
-                    onOpenChange(false)
-                  }}
-                  className="shrink-0 rounded px-1 py-0.5 text-xs text-theme-text-tertiary hover:text-theme-text-primary"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
+      <PopoverSurface open={open} origin="top-right" className="absolute right-0 top-full z-50 mt-1 w-80 overflow-hidden rounded-lg border border-theme-border bg-theme-raised shadow-xl">
+        <div className="border-b border-theme-border p-2">
+          <div className="mb-2 text-xs text-theme-text-secondary">
+            Selected labels are combined with <span className="font-semibold text-theme-text-primary">AND</span>.
           </div>
-          <div className="max-h-72 overflow-y-auto py-1">
-            {filtered.map((label) => {
-              const active = activeLabels.has(label.name)
-              return (
-                <button
-                  key={label.name}
-                  type="button"
-                  onClick={() => onToggle(label.name)}
-                  className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
-                    active
-                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                      : 'text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary'
-                  }`}
-                >
-                  <Tooltip content={label.name} delay={400} wrapperClassName="min-w-0 flex-1">
-                    <span className="block w-full truncate">{label.name}</span>
-                  </Tooltip>
-                  <span className="shrink-0 tabular-nums text-theme-text-tertiary">({label.count})</span>
-                </button>
-              )
-            })}
-            {filtered.length === 0 && (
-              <div className="px-3 py-2 text-xs text-theme-text-tertiary">No labels match.</div>
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-theme-text-tertiary" />
+              <Input
+                value={search}
+                onChange={(e) => onSearchChange(e.target.value)}
+                placeholder="Search labels..."
+                autoFocus
+                className="h-7 w-full rounded border border-theme-border bg-theme-elevated pl-7 pr-2 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
+              />
+            </div>
+            {activeLabels.size > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClear()
+                  onOpenChange(false)
+                }}
+                className="shrink-0 rounded px-1 py-0.5 text-xs text-theme-text-tertiary hover:text-theme-text-primary"
+              >
+                Clear
+              </button>
             )}
           </div>
         </div>
-      )}
+        <div className="max-h-72 overflow-y-auto py-1">
+          {filtered.map((label) => {
+            const active = activeLabels.has(label.name)
+            return (
+              <button
+                key={label.name}
+                type="button"
+                onClick={() => onToggle(label.name)}
+                className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+                  active
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                    : 'text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary'
+                }`}
+              >
+                <Tooltip content={label.name} delay={400} wrapperClassName="min-w-0 flex-1">
+                  <span className="block w-full truncate">{label.name}</span>
+                </Tooltip>
+                <span className="shrink-0 tabular-nums text-theme-text-tertiary">({label.count})</span>
+              </button>
+            )
+          })}
+          {filtered.length === 0 && (
+            <div className="px-3 py-2 text-xs text-theme-text-tertiary">No labels match.</div>
+          )}
+        </div>
+      </PopoverSurface>
     </div>
   )
 }

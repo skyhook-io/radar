@@ -1,4 +1,5 @@
 import { useLayoutEffect, useEffect, type RefObject } from 'react'
+import { prefersReducedMotion } from '../utils/animation'
 
 /** Keeps an open menu or popover horizontally inside the visible area: the
  *  viewport, narrowed by any ancestor that clips horizontally (a content
@@ -31,16 +32,28 @@ const sizedBy = new WeakMap<HTMLElement, { minWidth: string; maxWidth: string }>
 
 function keepInView(el: HTMLElement | null, margin: number): void {
   if (!el) return
-  // Measure and move with transitions off. Under reduced motion every
-  // element gets a near-zero transition on all properties, and a transitioned
-  // element reports its pre-change box in the same frame: a menu just moved
-  // from left 0 to its trigger still measured at 0, and was pushed off its
+  // This often runs in the frame a menu starts easing in. Let that start, then
+  // leave it alone: a zero duration, unlike `transition: none`, doesn't cut
+  // short what is already running. Under reduced motion nothing may start:
+  // there every property has a near-zero transition, and a menu just moved from
+  // left 0 to its trigger would still measure at 0 and be pushed off its
   // trigger by the margin.
-  const transition = el.style.transition
-  el.style.transition = 'none'
+  if (!prefersReducedMotion()) el.getBoundingClientRect()
+  const duration = el.style.transitionDuration
+  el.style.setProperty('transition-duration', '0s', 'important') // the reduced-motion rule is !important
   place(el, margin)
   el.getBoundingClientRect() // apply the move before transitions return
-  el.style.transition = transition
+  el.style.setProperty('transition-duration', duration)
+}
+
+/** The element's box without the scale a menu has while it eases in. */
+function fullSizeEdges(el: HTMLElement): { left: number; right: number } {
+  const { left, right, width } = el.getBoundingClientRect()
+  const full = el.offsetWidth
+  if (!full || Math.abs(full - width) < 1) return { left, right }
+  const fixed = parseFloat(getComputedStyle(el).transformOrigin) || 0
+  const edge = left - fixed * (1 - width / full)
+  return { left: edge, right: edge + full }
 }
 
 function place(el: HTMLElement, margin: number): void {
@@ -60,7 +73,7 @@ function place(el: HTMLElement, margin: number): void {
     el.style.minWidth = '0'
     el.style.maxWidth = `${room}px`
   }
-  const { left, right } = el.getBoundingClientRect()
+  const { left, right } = fullSizeEdges(el)
   const shift = keepInViewportShift(left, right, boundLeft, boundRight)
   if (shift !== 0) el.style.translate = `${shift}px 0`
 }

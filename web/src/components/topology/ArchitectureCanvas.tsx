@@ -75,6 +75,7 @@ import {
 } from './architecture/archK8sScope'
 import { computeCanvasZoomOrigin } from './architecture/archZoomTransition'
 import { MAX_SEMANTIC_MAP_DOMAINS, MAX_SEMANTIC_MAP_NODES } from './architecture/semanticZoom'
+import { PopoverSurface } from '@skyhook-io/k8s-ui/components/ui/PopoverSurface'
 
 interface ArchitectureCanvasProps {
   namespaces: string[]
@@ -1354,55 +1355,55 @@ export function ArchitectureCanvas({
                   <ChevronDown className="w-3 h-3 opacity-70" />
                 </button>
               </Tooltip>
-              {showViewMenu && (
-                <div
-                  role="menu"
-                  className="absolute left-0 top-full mt-1.5 z-40 min-w-[200px] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-1 space-y-0.5"
+              <PopoverSurface
+                open={showViewMenu}
+                origin="top-left"
+                role="menu"
+                className="absolute left-0 top-full mt-1.5 z-40 min-w-[200px] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-1 space-y-0.5"
+              >
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={displayMode === 'diagram'}
+                  onClick={() => {
+                    setDisplayModeOverride('diagram')
+                    setShowViewMenu(false)
+                  }}
+                  className={clsx(
+                    'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left',
+                    displayMode === 'diagram'
+                      ? 'bg-skyhook-600/12 text-accent-text font-medium'
+                      : 'text-theme-text-primary hover:bg-theme-hover',
+                  )}
                 >
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={displayMode === 'diagram'}
-                    onClick={() => {
-                      setDisplayModeOverride('diagram')
-                      setShowViewMenu(false)
-                    }}
-                    className={clsx(
-                      'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left',
-                      displayMode === 'diagram'
-                        ? 'bg-skyhook-600/12 text-accent-text font-medium'
-                        : 'text-theme-text-primary hover:bg-theme-hover',
-                    )}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Network className="w-3.5 h-3.5" />
-                      <span>Diagram</span>
-                    </span>
-                    {displayMode === 'diagram' && <Check className="w-3.5 h-3.5 shrink-0" />}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={displayMode === 'groups'}
-                    onClick={() => {
-                      setDisplayModeOverride('groups')
-                      setShowViewMenu(false)
-                    }}
-                    className={clsx(
-                      'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left',
-                      displayMode === 'groups'
-                        ? 'bg-skyhook-600/12 text-accent-text font-medium'
-                        : 'text-theme-text-primary hover:bg-theme-hover',
-                    )}
-                  >
-                    <span className="flex items-center gap-2">
-                      <LayoutGrid className="w-3.5 h-3.5" />
-                      <span>Groups ({derived.domains.length})</span>
-                    </span>
-                    {displayMode === 'groups' && <Check className="w-3.5 h-3.5 shrink-0" />}
-                  </button>
-                </div>
-              )}
+                  <span className="flex items-center gap-2">
+                    <Network className="w-3.5 h-3.5" />
+                    <span>Diagram</span>
+                  </span>
+                  {displayMode === 'diagram' && <Check className="w-3.5 h-3.5 shrink-0" />}
+                </button>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={displayMode === 'groups'}
+                  onClick={() => {
+                    setDisplayModeOverride('groups')
+                    setShowViewMenu(false)
+                  }}
+                  className={clsx(
+                    'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left',
+                    displayMode === 'groups'
+                      ? 'bg-skyhook-600/12 text-accent-text font-medium'
+                      : 'text-theme-text-primary hover:bg-theme-hover',
+                  )}
+                >
+                  <span className="flex items-center gap-2">
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <span>Groups ({derived.domains.length})</span>
+                  </span>
+                  {displayMode === 'groups' && <Check className="w-3.5 h-3.5 shrink-0" />}
+                </button>
+              </PopoverSurface>
             </div>
           ) : null}
 
@@ -1534,78 +1535,76 @@ export function ArchitectureCanvas({
                     <ChevronDown className="w-3 h-3 opacity-70" />
                   </button>
                 </Tooltip>
-                {showLinesMenu && (
-                  <div className="absolute left-0 top-full mt-1.5 z-40 min-w-[230px] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-1.5 space-y-0.5">
-                    {presentKinds.map((kind) => {
-                      const meta = edgeKindDisplay(kind)
-                      const count = derived.edgeCounts[kind]
-                      const active = enabledEdgeKinds[kind]
-                      return (
-                        <Tooltip
-                          key={kind}
-                          content={`${active ? 'Hide' : 'Show'} ${meta.label.toLowerCase()} — ${meta.tip}`}
-                          position="right"
-                          wrapperClassName="block w-full"
-                        >
-                          <button
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() =>
-                              setEnabledEdgeKinds((prev) => ({ ...prev, [kind]: !prev[kind] }))
-                            }
-                            className={clsx(
-                              'w-full px-2.5 py-1.5 rounded-lg text-xs transition-colors flex items-center justify-between gap-2 whitespace-nowrap',
-                              active
-                                ? 'text-theme-text-primary hover:bg-theme-hover font-medium'
-                                : 'text-theme-text-disabled hover:text-theme-text-secondary hover:bg-theme-hover/50 line-through',
-                            )}
-                          >
-                            <span className="flex items-center gap-2">
-                              <span
-                                className={clsx(
-                                  'w-3.5 border-t-2 shrink-0',
-                                  kind === 'observed'
-                                    ? 'border-skyhook-500'
-                                    : kind === 'config'
-                                      ? 'border-skyhook-500/80'
-                                      : 'border-dashed border-theme-text-tertiary',
-                                  !active && 'opacity-35',
-                                )}
-                              />
-                              <span>{meta.short}</span>
-                            </span>
-                            <span className="text-[11px] text-theme-text-tertiary tabular-nums">{count}</span>
-                          </button>
-                        </Tooltip>
-                      )
-                    })}
-                    {showSharedControl && (
-                      <div className="border-t border-theme-border-subtle mt-1.5 pt-2 px-2 pb-1 space-y-1.5">
-                        <div className="text-[11px] font-medium text-theme-text-primary">
-                          Shared-service lines
-                        </div>
-                        <p className="text-[11px] leading-snug text-theme-text-tertiary">
-                          {showSharedLines
-                            ? `Showing all ${graphView.quietEdgeIds.size} high fan-in lines into shared services.`
-                            : `${hiddenQuietEdgeCount} ${hiddenQuietEdgeCount === 1 ? 'line is' : 'lines are'} quiet to reduce clutter. Hover or select a card to reveal.`}
-                        </p>
+                <PopoverSurface open={showLinesMenu} origin="top-left" className="absolute left-0 top-full mt-1.5 z-40 min-w-[230px] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-1.5 space-y-0.5">
+                  {presentKinds.map((kind) => {
+                    const meta = edgeKindDisplay(kind)
+                    const count = derived.edgeCounts[kind]
+                    const active = enabledEdgeKinds[kind]
+                    return (
+                      <Tooltip
+                        key={kind}
+                        content={`${active ? 'Hide' : 'Show'} ${meta.label.toLowerCase()} — ${meta.tip}`}
+                        position="right"
+                        wrapperClassName="block w-full"
+                      >
                         <button
                           type="button"
-                          aria-pressed={showSharedLines}
-                          onClick={() => setShowSharedLines((v) => !v)}
+                          aria-pressed={active}
+                          onClick={() =>
+                            setEnabledEdgeKinds((prev) => ({ ...prev, [kind]: !prev[kind] }))
+                          }
                           className={clsx(
-                            'w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors text-center',
-                            showSharedLines
-                              ? 'border-skyhook-500/50 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
-                              : 'border-theme-border bg-theme-surface text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover',
+                            'w-full px-2.5 py-1.5 rounded-lg text-xs transition-colors flex items-center justify-between gap-2 whitespace-nowrap',
+                            active
+                              ? 'text-theme-text-primary hover:bg-theme-hover font-medium'
+                              : 'text-theme-text-disabled hover:text-theme-text-secondary hover:bg-theme-hover/50 line-through',
                           )}
                         >
-                          {showSharedLines ? 'Hide shared-service lines' : 'Always show shared-service lines'}
+                          <span className="flex items-center gap-2">
+                            <span
+                              className={clsx(
+                                'w-3.5 border-t-2 shrink-0',
+                                kind === 'observed'
+                                  ? 'border-skyhook-500'
+                                  : kind === 'config'
+                                    ? 'border-skyhook-500/80'
+                                    : 'border-dashed border-theme-text-tertiary',
+                                !active && 'opacity-35',
+                              )}
+                            />
+                            <span>{meta.short}</span>
+                          </span>
+                          <span className="text-[11px] text-theme-text-tertiary tabular-nums">{count}</span>
                         </button>
+                      </Tooltip>
+                    )
+                  })}
+                  {showSharedControl && (
+                    <div className="border-t border-theme-border-subtle mt-1.5 pt-2 px-2 pb-1 space-y-1.5">
+                      <div className="text-[11px] font-medium text-theme-text-primary">
+                        Shared-service lines
                       </div>
-                    )}
-                  </div>
-                )}
+                      <p className="text-[11px] leading-snug text-theme-text-tertiary">
+                        {showSharedLines
+                          ? `Showing all ${graphView.quietEdgeIds.size} high fan-in lines into shared services.`
+                          : `${hiddenQuietEdgeCount} ${hiddenQuietEdgeCount === 1 ? 'line is' : 'lines are'} quiet to reduce clutter. Hover or select a card to reveal.`}
+                      </p>
+                      <button
+                        type="button"
+                        aria-pressed={showSharedLines}
+                        onClick={() => setShowSharedLines((v) => !v)}
+                        className={clsx(
+                          'w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors text-center',
+                          showSharedLines
+                            ? 'border-skyhook-500/50 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
+                            : 'border-theme-border bg-theme-surface text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover',
+                        )}
+                      >
+                        {showSharedLines ? 'Hide shared-service lines' : 'Always show shared-service lines'}
+                      </button>
+                    </div>
+                  )}
+                </PopoverSurface>
               </div>
             )
           })()}

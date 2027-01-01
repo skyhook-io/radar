@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { Copy, Check, ChevronUp, ChevronDown, X, Search } from 'lucide-react'
 import { highlightCode } from './shikiHighlighter'
 import { Input } from './Input'
+import { PopoverSurface } from './PopoverSurface'
 import { scrollBehavior } from '../../utils/animation'
 
 interface CodeViewerProps {
@@ -354,50 +355,48 @@ export function CodeViewer({
       )}
 
       {/* Search bar */}
-      {searchOpen && (
-        <div className="absolute top-2 right-2 z-20 flex items-center gap-1 px-2 py-1.5 bg-theme-raised border border-theme-border rounded-lg shadow-lg backdrop-blur-sm">
-          <Search className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
-          <Input
-            ref={searchInputRef}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={handleSearchKeyDown}
-            placeholder="Search..."
-            className="w-40 bg-transparent text-xs text-theme-text-primary placeholder:text-theme-text-disabled outline-none"
-            autoFocus
-          />
-          {searchQuery && (
-            <span className="text-xs text-theme-text-tertiary whitespace-nowrap shrink-0">
-              {searchDisplay.matchCount > 0
-                ? `${searchDisplay.currentIndex + 1} of ${searchDisplay.matchCount}`
-                : 'No results'}
-            </span>
-          )}
-          <button
-            onClick={goToPrevMatch}
-            disabled={searchDisplay.matchCount === 0}
-            className="p-0.5 text-theme-text-tertiary hover:text-theme-text-primary disabled:opacity-30 rounded"
-            title="Previous (Shift+Enter)"
-          >
-            <ChevronUp className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={goToNextMatch}
-            disabled={searchDisplay.matchCount === 0}
-            className="p-0.5 text-theme-text-tertiary hover:text-theme-text-primary disabled:opacity-30 rounded"
-            title="Next (Enter)"
-          >
-            <ChevronDown className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={closeSearch}
-            className="p-0.5 text-theme-text-tertiary hover:text-theme-text-primary rounded"
-            title="Close (Escape)"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      <PopoverSurface open={searchOpen} origin="top-right" className="absolute top-2 right-2 z-20 flex items-center gap-1 px-2 py-1.5 bg-theme-raised border border-theme-border rounded-lg shadow-lg backdrop-blur-sm">
+        <Search className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
+        <Input
+          ref={searchInputRef}
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          onKeyDown={handleSearchKeyDown}
+          placeholder="Search..."
+          className="w-40 bg-transparent text-xs text-theme-text-primary placeholder:text-theme-text-disabled outline-none"
+          autoFocus
+        />
+        {searchQuery && (
+          <span className="text-xs text-theme-text-tertiary whitespace-nowrap shrink-0">
+            {searchDisplay.matchCount > 0
+              ? `${searchDisplay.currentIndex + 1} of ${searchDisplay.matchCount}`
+              : 'No results'}
+          </span>
+        )}
+        <button
+          onClick={goToPrevMatch}
+          disabled={searchDisplay.matchCount === 0}
+          className="p-0.5 text-theme-text-tertiary hover:text-theme-text-primary disabled:opacity-30 rounded"
+          title="Previous (Shift+Enter)"
+        >
+          <ChevronUp className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={goToNextMatch}
+          disabled={searchDisplay.matchCount === 0}
+          className="p-0.5 text-theme-text-tertiary hover:text-theme-text-primary disabled:opacity-30 rounded"
+          title="Next (Enter)"
+        >
+          <ChevronDown className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={closeSearch}
+          className="p-0.5 text-theme-text-tertiary hover:text-theme-text-primary rounded"
+          title="Close (Escape)"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </PopoverSurface>
 
       <div
         className="overflow-auto"

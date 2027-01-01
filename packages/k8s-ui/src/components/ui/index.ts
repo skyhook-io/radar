@@ -59,6 +59,8 @@ export type { YamlPreviewResult, YamlReviewProps } from "./YamlReview";
 export { objectActionClass } from "./action-button";
 export { RowActionMenu } from "./RowActionMenu";
 export type { RowActionItem } from "./RowActionMenu";
+export { PopoverSurface } from "./PopoverSurface";
+export type { PopoverOrigin, PopoverSurfaceProps } from "./PopoverSurface";
 
 export { PageHeader } from "./PageHeader";
 export { PageArtProvider, PageArtFrame, usePageArt } from "./PageArt";

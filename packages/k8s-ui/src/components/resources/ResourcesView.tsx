@@ -19,7 +19,6 @@ import type { ResourceCoverage } from '../../types/resource-coverage'
 import { resourceCoverageNotice, resourceEmptyMessage, resourceNarrowedNotice } from '../../utils/resource-coverage'
 import { describeNodePodCoverage } from '../../utils/node-requests'
 import React, { useState, useMemo, useEffect, useLayoutEffect, useCallback, useDeferredValue, useRef, useContext, useId } from 'react'
-import { createPortal } from 'react-dom'
 import { TableVirtuoso, type TableVirtuosoHandle } from 'react-virtuoso'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 import { usePhoneLayout } from '../../hooks/usePhoneLayout'
@@ -71,6 +70,7 @@ import { apiVersionToGroup, namespacesFromSearch, type NavigateToResource } from
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
 import { naturalSort } from '../../utils/natural-sort'
+import { PopoverSurface } from '../ui/PopoverSurface'
 import {
   getPodStatus,
   getPodRestarts,
@@ -7591,33 +7591,31 @@ export function ResourcesView({
                   </span>
                 )}
               </button>
-              {showProblemsDropdown && (
-                <div className="absolute right-0 top-full mt-1 min-w-48 phone:left-3 phone:right-3 phone:min-w-0 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50">
-                  {problemFilters.length > 0 && (
-                    <div className="flex items-center justify-between px-3 py-1.5 border-b border-theme-border">
-                      <span className="text-xs font-medium text-theme-text-secondary">Problems</span>
-                      <button onClick={() => { setProblemFilters([]); setShowProblemsDropdown(false) }} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 -mr-1 rounded transition-colors">Clear</button>
-                    </div>
-                  )}
-                  <div className="py-1">
-                    {filterOptions.problems.map(({ value, count }) => (
-                      <button
-                        key={value}
-                        onClick={() => toggleProblemFilter(value)}
-                        className={clsx(
-                          'w-full text-left px-3 py-1.5 text-xs flex items-center justify-between gap-2 transition-colors',
-                          problemFilters.includes(value)
-                            ? SEVERITY_BADGE.error
-                            : 'text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary'
-                        )}
-                      >
-                        <span className="truncate">{value}</span>
-                        <span className="text-theme-text-disabled shrink-0">({count})</span>
-                      </button>
-                    ))}
+              <PopoverSurface open={showProblemsDropdown} origin="top-right" className="absolute right-0 top-full mt-1 min-w-48 phone:left-3 phone:right-3 phone:min-w-0 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50">
+                {problemFilters.length > 0 && (
+                  <div className="flex items-center justify-between px-3 py-1.5 border-b border-theme-border">
+                    <span className="text-xs font-medium text-theme-text-secondary">Problems</span>
+                    <button onClick={() => { setProblemFilters([]); setShowProblemsDropdown(false) }} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 -mr-1 rounded transition-colors">Clear</button>
                   </div>
+                )}
+                <div className="py-1">
+                  {filterOptions.problems.map(({ value, count }) => (
+                    <button
+                      key={value}
+                      onClick={() => toggleProblemFilter(value)}
+                      className={clsx(
+                        'w-full text-left px-3 py-1.5 text-xs flex items-center justify-between gap-2 transition-colors',
+                        problemFilters.includes(value)
+                          ? SEVERITY_BADGE.error
+                          : 'text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary'
+                      )}
+                    >
+                      <span className="truncate">{value}</span>
+                      <span className="text-theme-text-disabled shrink-0">({count})</span>
+                    </button>
+                  ))}
                 </div>
-              )}
+              </PopoverSurface>
             </div>
           )}
 
@@ -7641,13 +7639,14 @@ export function ResourcesView({
                   </span>
                 )}
               </button>
-              {showLabelsDropdown && (() => {
-                const labels = filterOptions.labels ?? []
-                const filtered = labelSearch
-                  ? labels.filter(l => l.value.toLowerCase().includes(labelSearch.toLowerCase()))
-                  : labels
-                return (
-                  <div className="absolute right-0 top-full mt-1 min-w-64 max-w-80 phone:left-3 phone:right-3 phone:min-w-0 phone:max-w-none bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50">
+              <PopoverSurface open={showLabelsDropdown} origin="top-right" className="absolute right-0 top-full mt-1 min-w-64 max-w-80 phone:left-3 phone:right-3 phone:min-w-0 phone:max-w-none bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50">
+                {showLabelsDropdown && (() => {
+                  const labels = filterOptions.labels ?? []
+                  const filtered = labelSearch
+                    ? labels.filter(l => l.value.toLowerCase().includes(labelSearch.toLowerCase()))
+                    : labels
+                    return (
+                      <>
                     <div className="flex items-center gap-2 p-2 border-b border-theme-border">
                       <div className="relative flex-1">
                         <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-theme-text-tertiary" />
@@ -7683,9 +7682,10 @@ export function ResourcesView({
                         <div className="px-3 py-2 text-xs text-theme-text-disabled">No matches</div>
                       )}
                     </div>
-                  </div>
-                )
-              })()}
+                      </>
+                    )
+                })()}
+              </PopoverSurface>
             </div>
           )}
 
@@ -7756,108 +7756,106 @@ export function ResourcesView({
               )}
             </button>
             </Tooltip>
-            {showColumnPicker && createPortal(
-              <div ref={columnPickerPanelRef} role="region" aria-label="Columns" style={columnPickerPosition} className="fixed z-50 bg-theme-raised border border-theme-border rounded-lg shadow-theme-lg py-1 flex flex-col">
-                <div className="shrink-0 px-3 py-2 border-b border-theme-border flex items-center justify-between">
-                  <span className="text-xs font-medium text-theme-text-secondary uppercase">Columns</span>
-                  <span className="flex-1" />
-                  {Object.keys(columnWidths).length > 0 && (
-                    <Tooltip content="Columns you resized size themselves to their content again">
-                      <button
-                        onClick={() => setColumnWidths({})}
-                        className="mr-3 text-xs text-theme-text-tertiary hover:text-theme-text-primary"
-                      >
-                        Reset widths
-                      </button>
-                    </Tooltip>
-                  )}
-                  <button
-                    onClick={resetColumnSettings}
-                    className="text-xs text-theme-text-tertiary hover:text-theme-text-primary flex items-center gap-1"
-                    title="Reset to defaults"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Reset
+            <PopoverSurface open={showColumnPicker} origin="top-right" portal ref={columnPickerPanelRef} role="region" aria-label="Columns" style={columnPickerPosition} className="fixed z-50 bg-theme-raised border border-theme-border rounded-lg shadow-theme-lg py-1 flex flex-col">
+              <div className="shrink-0 px-3 py-2 border-b border-theme-border flex items-center justify-between">
+                <span className="text-xs font-medium text-theme-text-secondary uppercase">Columns</span>
+                <span className="flex-1" />
+                {Object.keys(columnWidths).length > 0 && (
+                  <Tooltip content="Columns you resized size themselves to their content again">
+                    <button
+                      onClick={() => setColumnWidths({})}
+                      className="mr-3 text-xs text-theme-text-tertiary hover:text-theme-text-primary"
+                    >
+                      Reset widths
+                    </button>
+                  </Tooltip>
+                )}
+                <button
+                  onClick={resetColumnSettings}
+                  className="text-xs text-theme-text-tertiary hover:text-theme-text-primary flex items-center gap-1"
+                  title="Reset to defaults"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Reset
+                </button>
+              </div>
+              <p className="shrink-0 px-3 pt-2 pb-1 text-xs text-theme-text-tertiary">
+                {columnPins.paused.length ? 'Some pins scroll until there is more room.' : 'Pinned columns stay visible as you scroll.'}
+                {singleNamespaceInScope && allColumns.some(c => c.key === 'namespace') && ' Namespace is left out while one namespace is selected.'}
+              </p>
+              {/* Column list scrolls; the add-column footer stays pinned so
+                  its input isn't pushed below the fold on kinds with many columns. */}
+              <div className="overflow-y-auto flex-1 min-h-0">
+              {filterOnlyColumnDefs.map(def => (
+                <div key={customColumnKey(def)} className="px-3 py-1 flex items-center gap-2 text-xs text-theme-text-secondary">
+                  <span className="min-w-0 flex-1 break-words">{def.source === 'label' ? 'Label' : 'Annotation'} {def.path} is shown while its filter is on.</span>
+                  <button type="button" onClick={() => keepFilterOnlyColumn(def)} className="shrink-0 text-theme-text-primary underline underline-offset-2">
+                    Keep column
                   </button>
                 </div>
-                <p className="shrink-0 px-3 pt-2 pb-1 text-xs text-theme-text-tertiary">
-                  {columnPins.paused.length ? 'Some pins scroll until there is more room.' : 'Pinned columns stay visible as you scroll.'}
-                  {singleNamespaceInScope && allColumns.some(c => c.key === 'namespace') && ' Namespace is left out while one namespace is selected.'}
-                </p>
-                {/* Column list scrolls; the add-column footer stays pinned so
-                    its input isn't pushed below the fold on kinds with many columns. */}
-                <div className="overflow-y-auto flex-1 min-h-0">
-                {filterOnlyColumnDefs.map(def => (
-                  <div key={customColumnKey(def)} className="px-3 py-1 flex items-center gap-2 text-xs text-theme-text-secondary">
-                    <span className="min-w-0 flex-1 break-words">{def.source === 'label' ? 'Label' : 'Annotation'} {def.path} is shown while its filter is on.</span>
-                    <button type="button" onClick={() => keepFilterOnlyColumn(def)} className="shrink-0 text-theme-text-primary underline underline-offset-2">
-                      Keep column
-                    </button>
-                  </div>
-                ))}
-                <ColumnPickerList
-                  columns={allColumns}
-                  visibleColumns={pickerVisibleColumns}
-                  hiddenToFit={droppedColumns}
-                  customColumnKeys={customColumnKeySet}
-                  onToggle={toggleColumnVisibility}
-                  onRemoveCustom={removeCustomColumn}
-                  onReorder={reorderColumns}
-                  fixedLeadingCount={fixedLeadingCount}
-                  pinning={{ pinned: effectivePinnedColumns, paused: columnPins.paused, onToggle: toggleColumnPin }}
-                />
-                </div>
-                {/* Add a label/annotation column */}
-                <div className="shrink-0 border-t border-theme-border pt-2 px-3 pb-1">
-                  <div className="flex items-center gap-1 mb-1.5">
-                    {(['label', 'annotation'] as CustomColumnSource[]).map(src => (
-                      <button
-                        key={src}
-                        type="button"
-                        onClick={() => setCustomColumnDraft(d => ({ ...d, source: src }))}
-                        className={clsx(
-                          'px-2 py-0.5 text-xs rounded capitalize',
-                          customColumnDraft.source === src
-                            ? 'bg-skyhook-500/20 text-skyhook-400'
-                            : 'text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-elevated'
-                        )}
-                      >
-                        {src}
-                      </button>
-                    ))}
-                  </div>
-                  <form
-                    className="flex items-center gap-1"
-                    onSubmit={e => {
-                      e.preventDefault()
-                      addCustomColumn(customColumnDraft)
-                      setCustomColumnDraft(d => ({ ...d, path: '' }))
-                    }}
-                  >
-                    <Input
-                      list={customColKeysListId}
-                      value={customColumnDraft.path}
-                      onChange={e => setCustomColumnDraft(d => ({ ...d, path: e.target.value }))}
-                      placeholder={`Add ${customColumnDraft.source} key…`}
-                      className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-theme-field border border-theme-border text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
-                    />
-                    <datalist id={customColKeysListId}>
-                      {customColumnKeySuggestions[customColumnDraft.source].map(k => (
-                        <option key={k} value={k} />
-                      ))}
-                    </datalist>
+              ))}
+              <ColumnPickerList
+                columns={allColumns}
+                visibleColumns={pickerVisibleColumns}
+                hiddenToFit={droppedColumns}
+                customColumnKeys={customColumnKeySet}
+                onToggle={toggleColumnVisibility}
+                onRemoveCustom={removeCustomColumn}
+                onReorder={reorderColumns}
+                fixedLeadingCount={fixedLeadingCount}
+                pinning={{ pinned: effectivePinnedColumns, paused: columnPins.paused, onToggle: toggleColumnPin }}
+              />
+              </div>
+              {/* Add a label/annotation column */}
+              <div className="shrink-0 border-t border-theme-border pt-2 px-3 pb-1">
+                <div className="flex items-center gap-1 mb-1.5">
+                  {(['label', 'annotation'] as CustomColumnSource[]).map(src => (
                     <button
-                      type="submit"
-                      disabled={!customColumnDraft.path.trim()}
-                      className="shrink-0 p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded disabled:opacity-40 disabled:hover:bg-transparent"
-                      title="Add column"
+                      key={src}
+                      type="button"
+                      onClick={() => setCustomColumnDraft(d => ({ ...d, source: src }))}
+                      className={clsx(
+                        'px-2 py-0.5 text-xs rounded capitalize',
+                        customColumnDraft.source === src
+                          ? 'bg-skyhook-500/20 text-skyhook-400'
+                          : 'text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-elevated'
+                      )}
                     >
-                      <Plus className="w-4 h-4" />
+                      {src}
                     </button>
-                  </form>
+                  ))}
                 </div>
-              </div>, document.body
-            )}
+                <form
+                  className="flex items-center gap-1"
+                  onSubmit={e => {
+                    e.preventDefault()
+                    addCustomColumn(customColumnDraft)
+                    setCustomColumnDraft(d => ({ ...d, path: '' }))
+                  }}
+                >
+                  <Input
+                    list={customColKeysListId}
+                    value={customColumnDraft.path}
+                    onChange={e => setCustomColumnDraft(d => ({ ...d, path: e.target.value }))}
+                    placeholder={`Add ${customColumnDraft.source} key…`}
+                    className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-theme-field border border-theme-border text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
+                  />
+                  <datalist id={customColKeysListId}>
+                    {customColumnKeySuggestions[customColumnDraft.source].map(k => (
+                      <option key={k} value={k} />
+                    ))}
+                  </datalist>
+                  <button
+                    type="submit"
+                    disabled={!customColumnDraft.path.trim()}
+                    className="shrink-0 p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded disabled:opacity-40 disabled:hover:bg-transparent"
+                    title="Add column"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </form>
+              </div>
+            </PopoverSurface>
           </div>
           {onCreateResource && !isPhone && (
             <Tooltip content={`Create ${selectedKind.kind || 'resource'}`}>

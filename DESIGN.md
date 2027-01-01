@@ -335,7 +335,7 @@ One curve, a handful of durations, and a primitive per surface. All timing lives
 | Surface | Primitive | Timing |
 |---------|-----------|--------|
 | In-flow disclosure (section, row expander, "show details") | `<Collapse open>` + `<CollapseChevron open>` + `useDisclosure(open)` | `DURATION_DISCLOSURE` 300ms, symmetric, height-only (`grid-template-rows` 0fr↔1fr) |
-| Menu / popover / listbox | `useAnimatedUnmount(open, overlayExitMs('menu'))` + `TRANSITION_MENU` + `overlayTransitionStyle(isOpen, 'menu')` | 140ms in / 100ms out, from the anchor corner (`origin-top-left` etc.) |
+| Menu / popover / listbox | `SelectMenu` or `RowActionMenu` where they fit, else `<PopoverSurface open origin>` around your own content. Render it always; `{open && …}` has no exit, and `web/scripts/check-floating-motion.mjs` rejects it | 140ms in / 100ms out, from the anchor corner (`origin="top-left"` etc.) |
 | Tooltip | `<Tooltip>` | Fades on the menu clock, 140ms in / 100ms out, when the pointer or focus moves on. A press, Escape or navigation hides it at once, so it never sits over what the press opened |
 | Dialog / command palette | `DialogPortal`, or the same recipe with `'dialog'`. Keep it mounted and pass `open`; if it is rendered only while needed, wrap it in `<DialogPresence>` so it can still fade out. Content that loads on first use goes inside the dialog, which keeps its full size while it waits. `SearchOverlay` is the search box over a graph's pane | 220ms in / 160ms out |
 | Bottom sheet | recipe with `'sheet'` | 280ms in / 220ms out |
@@ -432,7 +432,7 @@ Dialog/modal:        .dialog
 Elevation:           shadow-theme-sm / shadow-theme-md / shadow-theme-lg
 
 Disclosure:          <Collapse open> + <CollapseChevron open> + useDisclosure(open)
-Menu / popover:      useAnimatedUnmount(open, overlayExitMs('menu')) + TRANSITION_MENU + overlayTransitionStyle
+Menu / popover:      <PopoverSurface open origin="top-left">
 Dialog:              <DialogPortal>  (or the recipe above with 'dialog')
 
 Status badge:        <Badge severity="success|warning|error|info|neutral">

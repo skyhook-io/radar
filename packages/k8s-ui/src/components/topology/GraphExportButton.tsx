@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal, flushSync } from 'react-dom'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { useReactFlow, useStore, type Edge, type InternalNode, type Node } from '@xyflow/react'
 import { Download, Loader2, type LucideIcon } from 'lucide-react'
@@ -25,6 +25,7 @@ import {
 import { collectGraphModel, frameGraphModel, type FlowNodeInput, type GraphNodeMapper, type GraphRect } from '../../utils/graph-model'
 import { writeDrawio } from '../../utils/graph-drawio'
 import { writeSvg } from '../../utils/graph-svg'
+import { PopoverSurface } from '../ui/PopoverSurface'
 
 export interface GraphExportButtonProps {
   /** Filename prefix, followed by a timestamp (e.g. "topology"). */
@@ -248,111 +249,111 @@ export function GraphExportButton({ defaultFilename, title, onExportingChange, o
           {exporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
         </button>
       </Tooltip>
-      {showDialog && createPortal(
-        <div
-          ref={panelRef}
-          role="dialog"
-          aria-label={title}
-          style={{
-            position: 'fixed',
-            width: DIALOG_WIDTH,
-            left: anchor?.left ?? 0,
-            top: anchor?.top ?? 0,
-            maxHeight: anchor?.maxHeight,
-            visibility: anchor ? undefined : 'hidden',
-          }}
-          className="z-50 overflow-y-auto bg-theme-raised border border-theme-border rounded-lg shadow-2xl p-3"
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={handleDialogKey}
-        >
-          <div className="text-sm font-medium text-theme-text-primary mb-3">{title}</div>
-          <label className="block text-xs text-theme-text-secondary mb-1">Filename</label>
-          <Input
-            ref={inputRef}
-            value={filename}
-            onChange={(e) => setFilename(e.target.value)}
-            className="w-full px-2 py-1.5 text-sm bg-theme-field border border-theme-border rounded text-theme-text-primary outline-none focus:border-blue-500 mb-3"
-          />
-          {hasVisibleArea && (
-            <>
-              <label className="block text-xs text-theme-text-secondary mb-1">Capture</label>
-              <div className="flex gap-1 mb-3">
-                {(['full', 'viewport'] as const).map(mode => (
-                  <button
-                    key={mode}
-                    onClick={() => setCaptureMode(mode)}
-                    className={`flex-1 px-2 py-1.5 text-xs rounded transition-colors ${captureMode === mode ? 'btn-brand' : 'bg-theme-base text-theme-text-secondary hover:text-theme-text-primary border border-theme-border'}`}
-                  >
-                    {mode === 'full' ? 'Entire graph' : 'Visible area'}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-          <label className="block text-xs text-theme-text-secondary mb-1">Format</label>
-          <div className="flex gap-1 mb-3">
-            {formats.map(f => (
-              <button
-                key={f}
-                onClick={() => setFormat(f)}
-                aria-pressed={format === f}
-                className={`flex-1 px-1.5 py-1.5 text-xs rounded transition-colors ${format === f ? 'btn-brand' : 'bg-theme-base text-theme-text-secondary hover:text-theme-text-primary border border-theme-border'}`}
-              >
-                {GRAPH_FORMAT_LABELS[f]}
-              </button>
-            ))}
-          </div>
-          {isImage && captureMode === 'viewport' && (
-            <div className="mb-2">
-              <label className="block text-xs text-theme-text-secondary mb-1">Quality</label>
-              <select
-                value={scale}
-                onChange={(e) => setScale(Number(e.target.value))}
-                className="w-full px-2 py-1.5 text-sm bg-theme-field border border-theme-border rounded text-theme-text-primary outline-none focus:border-blue-500"
-              >
-                <option value={1}>Standard</option>
-                <option value={2}>High (2x)</option>
-                <option value={3}>Ultra (3x)</option>
-              </select>
+      <PopoverSurface
+        open={showDialog}
+        origin="bottom-left"
+        portal
+        ref={panelRef}
+        role="dialog"
+        aria-label={title}
+        style={{
+          position: 'fixed',
+          width: DIALOG_WIDTH,
+          left: anchor?.left ?? 0,
+          top: anchor?.top ?? 0,
+          maxHeight: anchor?.maxHeight,
+          visibility: anchor ? undefined : 'hidden',
+        }}
+        className="z-50 overflow-y-auto bg-theme-raised border border-theme-border rounded-lg shadow-2xl p-3"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={handleDialogKey}
+      >
+        <div className="text-sm font-medium text-theme-text-primary mb-3">{title}</div>
+        <label className="block text-xs text-theme-text-secondary mb-1">Filename</label>
+        <Input
+          ref={inputRef}
+          value={filename}
+          onChange={(e) => setFilename(e.target.value)}
+          className="w-full px-2 py-1.5 text-sm bg-theme-field border border-theme-border rounded text-theme-text-primary outline-none focus:border-blue-500 mb-3"
+        />
+        {hasVisibleArea && (
+          <>
+            <label className="block text-xs text-theme-text-secondary mb-1">Capture</label>
+            <div className="flex gap-1 mb-3">
+              {(['full', 'viewport'] as const).map(mode => (
+                <button
+                  key={mode}
+                  onClick={() => setCaptureMode(mode)}
+                  className={`flex-1 px-2 py-1.5 text-xs rounded transition-colors ${captureMode === mode ? 'btn-brand' : 'bg-theme-base text-theme-text-secondary hover:text-theme-text-primary border border-theme-border'}`}
+                >
+                  {mode === 'full' ? 'Entire graph' : 'Visible area'}
+                </button>
+              ))}
             </div>
-          )}
-          {dims && (
-            <div className="text-[10px] text-theme-text-tertiary mb-2">
-              Output: {dims.width} × {dims.height} px
-            </div>
-          )}
-          {format !== 'application/vnd.jgraph.mxfile' && (
-            <div className="flex items-center mb-3">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={transparent}
-                  onChange={(e) => setTransparent(e.target.checked)}
-                  className="rounded"
-                />
-                <span className="text-xs text-theme-text-secondary">Transparent background</span>
-              </label>
-            </div>
-          )}
-          <div className="flex gap-2">
+          </>
+        )}
+        <label className="block text-xs text-theme-text-secondary mb-1">Format</label>
+        <div className="flex gap-1 mb-3">
+          {formats.map(f => (
             <button
-              onClick={() => setShowDialog(false)}
-              className="flex-1 px-3 py-1.5 text-sm text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded transition-colors"
+              key={f}
+              onClick={() => setFormat(f)}
+              aria-pressed={format === f}
+              className={`flex-1 px-1.5 py-1.5 text-xs rounded transition-colors ${format === f ? 'btn-brand' : 'bg-theme-base text-theme-text-secondary hover:text-theme-text-primary border border-theme-border'}`}
             >
-              Cancel
+              {GRAPH_FORMAT_LABELS[f]}
             </button>
-            <button
-              onClick={doExport}
-              disabled={exporting}
-              className="flex-1 px-3 py-1.5 text-sm font-medium btn-brand rounded flex items-center justify-center gap-1.5"
+          ))}
+        </div>
+        {isImage && captureMode === 'viewport' && (
+          <div className="mb-2">
+            <label className="block text-xs text-theme-text-secondary mb-1">Quality</label>
+            <select
+              value={scale}
+              onChange={(e) => setScale(Number(e.target.value))}
+              className="w-full px-2 py-1.5 text-sm bg-theme-field border border-theme-border rounded text-theme-text-primary outline-none focus:border-blue-500"
             >
-              {exporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
-              Export
-            </button>
+              <option value={1}>Standard</option>
+              <option value={2}>High (2x)</option>
+              <option value={3}>Ultra (3x)</option>
+            </select>
           </div>
-        </div>,
-        document.body,
-      )}
+        )}
+        {dims && (
+          <div className="text-[10px] text-theme-text-tertiary mb-2">
+            Output: {dims.width} × {dims.height} px
+          </div>
+        )}
+        {format !== 'application/vnd.jgraph.mxfile' && (
+          <div className="flex items-center mb-3">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={transparent}
+                onChange={(e) => setTransparent(e.target.checked)}
+                className="rounded"
+              />
+              <span className="text-xs text-theme-text-secondary">Transparent background</span>
+            </label>
+          </div>
+        )}
+        <div className="flex gap-2">
+          <button
+            onClick={() => setShowDialog(false)}
+            className="flex-1 px-3 py-1.5 text-sm text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={doExport}
+            disabled={exporting}
+            className="flex-1 px-3 py-1.5 text-sm font-medium btn-brand rounded flex items-center justify-center gap-1.5"
+          >
+            {exporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+            Export
+          </button>
+        </div>
+      </PopoverSurface>
       {exporting && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40">
           <div className="bg-theme-raised border border-theme-border rounded-lg px-5 py-4 shadow-2xl">

@@ -10,6 +10,7 @@ import { Tooltip } from '../ui/Tooltip'
 import { useToast } from '../ui/Toast'
 import { artifactHubPublisher, isArtifactHubOfficial } from '../../utils/artifacthub'
 import { formatRelativeAgeTime } from '@skyhook-io/k8s-ui/utils/format'
+import { PopoverSurface } from '@skyhook-io/k8s-ui/components/ui/PopoverSurface'
 
 interface ChartBrowserProps {
   onChartSelect: (repo: string, chart: string, version: string, source: ChartSource) => void
@@ -176,39 +177,37 @@ export function ChartBrowser({ onChartSelect }: ChartBrowserProps) {
               <ChevronDown className={clsx('w-4 h-4 text-theme-text-tertiary transition-transform', repoDropdownOpen && 'rotate-180')} />
             </button>
 
-            {repoDropdownOpen && (
-              <div className="absolute top-full left-0 mt-1 w-64 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1 max-h-64 overflow-auto">
-                <button
-                  onClick={() => { setSelectedRepo('all'); setRepoDropdownOpen(false) }}
-                  className={clsx(
-                    'w-full px-3 py-2 text-left text-sm hover:bg-theme-hover flex items-center justify-between',
-                    selectedRepo === 'all' ? 'text-accent' : 'text-theme-text-primary'
-                  )}
-                >
-                  <span>All Repositories</span>
-                  {selectedRepo === 'all' && <span className="text-xs">✓</span>}
-                </button>
-                <div className="border-t border-theme-border my-1" />
-                {reposLoading ? (
-                  <div className="px-3 py-2 text-sm text-theme-text-tertiary">Loading…</div>
-                ) : repositories?.length === 0 ? (
-                  <div className="px-3 py-2 text-sm text-theme-text-tertiary">No repositories configured</div>
-                ) : (
-                  repositories?.map(repo => (
-                    <RepoDropdownItem
-                      key={repo.name}
-                      repo={repo}
-                      isSelected={selectedRepo === repo.name}
-                      onSelect={() => { setSelectedRepo(repo.name); setRepoDropdownOpen(false) }}
-                      onUpdate={() => handleUpdateRepo(repo.name)}
-                      isUpdating={updateRepoMutation.isPending}
-                      canUpdate={canHelmWrite}
-                      cantUpdateReason={helmWriteReason}
-                    />
-                  ))
+            <PopoverSurface open={repoDropdownOpen} origin="top-left" className="absolute top-full left-0 mt-1 w-64 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1 max-h-64 overflow-auto">
+              <button
+                onClick={() => { setSelectedRepo('all'); setRepoDropdownOpen(false) }}
+                className={clsx(
+                  'w-full px-3 py-2 text-left text-sm hover:bg-theme-hover flex items-center justify-between',
+                  selectedRepo === 'all' ? 'text-accent' : 'text-theme-text-primary'
                 )}
-              </div>
-            )}
+              >
+                <span>All Repositories</span>
+                {selectedRepo === 'all' && <span className="text-xs">✓</span>}
+              </button>
+              <div className="border-t border-theme-border my-1" />
+              {reposLoading ? (
+                <div className="px-3 py-2 text-sm text-theme-text-tertiary">Loading…</div>
+              ) : repositories?.length === 0 ? (
+                <div className="px-3 py-2 text-sm text-theme-text-tertiary">No repositories configured</div>
+              ) : (
+                repositories?.map(repo => (
+                  <RepoDropdownItem
+                    key={repo.name}
+                    repo={repo}
+                    isSelected={selectedRepo === repo.name}
+                    onSelect={() => { setSelectedRepo(repo.name); setRepoDropdownOpen(false) }}
+                    onUpdate={() => handleUpdateRepo(repo.name)}
+                    isUpdating={updateRepoMutation.isPending}
+                    canUpdate={canHelmWrite}
+                    cantUpdateReason={helmWriteReason}
+                  />
+                ))
+              )}
+            </PopoverSurface>
           </div>
         )}
 

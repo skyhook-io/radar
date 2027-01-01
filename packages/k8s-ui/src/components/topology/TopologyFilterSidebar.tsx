@@ -11,6 +11,7 @@ import type { LucideIcon } from 'lucide-react'
 import { clsx } from 'clsx'
 import type { NodeKind, TopologyNode } from '../../types'
 import { getTopologyIcon } from '../../utils/resource-icons'
+import { PopoverSurface } from '../ui/PopoverSurface'
 
 // Resource kind configuration
 const RESOURCE_KINDS: {
@@ -362,37 +363,35 @@ export const TopologyFilterSidebar = memo(function TopologyFilterSidebar({
                     </button>
 
                     {/* Confirmation popup */}
-                    {isPending && (
-                      <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-theme-raised border border-amber-500/30 rounded-lg shadow-lg p-3">
-                        <div className="flex items-start gap-2 mb-2">
-                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                          <div className="text-xs text-theme-text-secondary">
-                            <p className="font-medium text-amber-400">Performance Warning</p>
-                            <p className="mt-1">
-                              Showing {label}s may slow down the topology view in large clusters.
-                            </p>
-                          </div>
-                        </div>
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => {
-                              setConfirmedKinds(prev => new Set(prev).add(kind))
-                              setPendingConfirmKind(null)
-                              onEnableHiddenKind?.(kind)
-                            }}
-                            className="flex-1 px-2 py-1 text-xs bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 rounded transition-colors"
-                          >
-                            Show Anyway
-                          </button>
-                          <button
-                            onClick={() => setPendingConfirmKind(null)}
-                            className="flex-1 px-2 py-1 text-xs bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover rounded transition-colors"
-                          >
-                            Cancel
-                          </button>
+                    <PopoverSurface open={isPending} origin="top" className="absolute left-0 right-0 top-full mt-1 z-50 bg-theme-raised border border-amber-500/30 rounded-lg shadow-lg p-3">
+                      <div className="flex items-start gap-2 mb-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        <div className="text-xs text-theme-text-secondary">
+                          <p className="font-medium text-amber-400">Performance Warning</p>
+                          <p className="mt-1">
+                            Showing {label}s may slow down the topology view in large clusters.
+                          </p>
                         </div>
                       </div>
-                    )}
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => {
+                            setConfirmedKinds(prev => new Set(prev).add(kind))
+                            setPendingConfirmKind(null)
+                            onEnableHiddenKind?.(kind)
+                          }}
+                          className="flex-1 px-2 py-1 text-xs bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 rounded transition-colors"
+                        >
+                          Show Anyway
+                        </button>
+                        <button
+                          onClick={() => setPendingConfirmKind(null)}
+                          className="flex-1 px-2 py-1 text-xs bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover rounded transition-colors"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </PopoverSurface>
                   </div>
                 )
               })}

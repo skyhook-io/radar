@@ -83,7 +83,8 @@ it('downloads through the browser when no onDownloadBlob is given', async () => 
 })
 
 describe('keyboard', () => {
-  const dialog = (title: string) => document.querySelector<HTMLElement>(`[role="dialog"][aria-label="${title}"]`)
+  // A closed dialog stays in the DOM, inert, while it fades.
+  const dialog = (title: string) => document.querySelector<HTMLElement>(`[role="dialog"][aria-label="${title}"]:not([inert])`)
   const press = async (target: Element, key: string) => {
     await act(async () => {
       target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))

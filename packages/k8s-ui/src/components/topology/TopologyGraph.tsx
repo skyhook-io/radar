@@ -44,6 +44,7 @@ import { pluralize } from '../../utils/pluralize'
 import { foldHash } from '../../utils/structure-hash'
 import { nodeActivity, nodeChanging } from '../../utils/node-activity'
 import { recordLayoutDuration, recordLayoutSkipped, recordStructureKeyDuration } from '../../perf'
+import { PopoverSurface } from '../ui/PopoverSurface'
 
 // Edge colors by type
 const EDGE_COLORS = {
@@ -1370,19 +1371,17 @@ export function TopologyGraph({
               fitViewPadding={fitViewPadding}
             />
           </div>
-          {showLegend && (
-            <div className="rounded-md border border-theme-border bg-theme-raised/95 px-3 py-2 shadow-theme-md backdrop-blur">
-              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Edge colors</div>
-              <div className="flex flex-col gap-1">
-                {EDGE_LEGEND.filter((e) => e.label !== 'references' || drawsReferences).map((e) => (
-                  <div key={e.label} className="flex items-center gap-2 text-[11px] text-theme-text-secondary">
-                    <span className="inline-block h-0.5 w-5 rounded-full" style={e.dashed ? { backgroundImage: `repeating-linear-gradient(90deg, ${e.color} 0 2px, transparent 2px 5px)` } : { background: e.color }} />
-                    {e.label}
-                  </div>
-                ))}
-              </div>
+          <PopoverSurface open={showLegend} origin="bottom-left" className="rounded-md border border-theme-border bg-theme-raised/95 px-3 py-2 shadow-theme-md backdrop-blur">
+            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Edge colors</div>
+            <div className="flex flex-col gap-1">
+              {EDGE_LEGEND.filter((e) => e.label !== 'references' || drawsReferences).map((e) => (
+                <div key={e.label} className="flex items-center gap-2 text-[11px] text-theme-text-secondary">
+                  <span className="inline-block h-0.5 w-5 rounded-full" style={e.dashed ? { backgroundImage: `repeating-linear-gradient(90deg, ${e.color} 0 2px, transparent 2px 5px)` } : { background: e.color }} />
+                  {e.label}
+                </div>
+              ))}
             </div>
-          )}
+          </PopoverSurface>
           <div className="react-flow__controls overflow-hidden" style={{ position: 'static', margin: 0 }}>
             <Tooltip content="Edge color legend" delay={100} position="right">
               <button className="react-flow__controls-button" onClick={() => setShowLegend((v) => !v)}>

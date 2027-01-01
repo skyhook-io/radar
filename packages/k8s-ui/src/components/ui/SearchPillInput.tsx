@@ -1,8 +1,8 @@
 import { useRef, useState, useMemo, useEffect, useCallback } from 'react'
-import { createPortal } from 'react-dom'
 import { ListFilter, X } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Input } from './Input'
+import { PopoverSurface } from './PopoverSurface'
 
 // A structured search input: free-text plus removable `key:value` modifier
 // PILLS (ns:, kind:, label:, …). Typing a complete modifier token and pressing
@@ -262,28 +262,32 @@ export function SearchPillInput({
         )}
       />
       {rightSlot}
-      {suggesting && anchor && mod && createPortal(
-        <div
-          style={{ position: 'fixed', top: anchor.bottom + 4, left: anchor.left, width: 280, maxWidth: 'calc(100vw - 2rem)' }}
-          className="z-[130] dialog shadow-theme-lg overflow-hidden"
-        >
-          <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-theme-text-tertiary">{mod.canon}</div>
-          <div className="max-h-56 overflow-y-auto pb-1">
-            {filtered.map((opt, i) => (
-              <button
-                key={opt}
-                type="button"
-                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); commitPill(mod.canon, opt, mod.before) }}
-                onMouseMove={() => setSel(i)}
-                className={clsx('w-full text-left px-2.5 py-1 text-sm truncate', i === sel ? 'selection' : 'hover:bg-theme-elevated/40 text-theme-text-primary')}
-              >
-                {highlightPartial(opt, mod.partial)}
-              </button>
-            ))}
-          </div>
-        </div>,
-        document.body,
-      )}
+      <PopoverSurface
+        open={suggesting && anchor !== null}
+        origin="top-left"
+        portal
+        style={{ position: 'fixed', top: (anchor?.bottom ?? 0) + 4, left: anchor?.left, width: 280, maxWidth: 'calc(100vw - 2rem)' }}
+        className="z-[130] dialog shadow-theme-lg overflow-hidden"
+      >
+        {mod && (
+          <>
+            <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-theme-text-tertiary">{mod.canon}</div>
+            <div className="max-h-56 overflow-y-auto pb-1">
+              {filtered.map((opt, i) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); commitPill(mod.canon, opt, mod.before) }}
+                  onMouseMove={() => setSel(i)}
+                  className={clsx('w-full text-left px-2.5 py-1 text-sm truncate', i === sel ? 'selection' : 'hover:bg-theme-elevated/40 text-theme-text-primary')}
+                >
+                  {highlightPartial(opt, mod.partial)}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </PopoverSurface>
     </div>
   )
 }

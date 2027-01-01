@@ -35,6 +35,7 @@ import { edgeKindDisplay, roleDisplayName, statusDotClass } from './constants'
 import { NodeIcon } from './ArchNodes'
 import { ArchK8sAnatomySection } from './ArchK8sAnatomy'
 import { isExternalArchNode } from './archK8sScope'
+import { PopoverSurface } from '@skyhook-io/k8s-ui/components/ui/PopoverSurface'
 
 interface ArchConnectionEntry {
   edge: ArchEdge
@@ -760,329 +761,325 @@ export function ArchBottomOverlays({
 
   return (
     <div className="absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2 max-w-[calc(100%-120px)]">
-      {showLegend && (
-        <div className="w-[330px] max-w-[90vw] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-3.5 text-xs space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-theme-text-primary">Diagram Key</span>
-            <button
-              type="button"
-              onClick={() => onSetShowLegend(false)}
-              className="p-0.5 rounded text-theme-text-tertiary hover:text-theme-text-primary"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+      <PopoverSurface open={showLegend} origin="bottom-left" className="w-[330px] max-w-[90vw] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-3.5 text-xs space-y-2.5">
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-theme-text-primary">Diagram Key</span>
+          <button
+            type="button"
+            onClick={() => onSetShowLegend(false)}
+            className="p-0.5 rounded text-theme-text-tertiary hover:text-theme-text-primary"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <div className="space-y-1.5 text-[11px]">
+          <div className="flex items-center gap-2.5">
+            <span className="w-7 h-4 rounded-full border-[1.5px] border-indigo-400 bg-indigo-50 dark:bg-indigo-950/60 shrink-0" />
+            <span className="text-theme-text-primary font-medium w-24 shrink-0">Public Entry</span>
+            <span className="text-theme-text-tertiary">Ingress / Gateway URL</span>
           </div>
-          <div className="space-y-1.5 text-[11px]">
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-4 rounded-full border-[1.5px] border-indigo-400 bg-indigo-50 dark:bg-indigo-950/60 shrink-0" />
-              <span className="text-theme-text-primary font-medium w-24 shrink-0">Public Entry</span>
-              <span className="text-theme-text-tertiary">Ingress / Gateway URL</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-4 rounded border border-theme-border-light border-l-[3px] border-l-skyhook-500 bg-theme-surface shrink-0" />
-              <span className="text-theme-text-primary font-medium w-24 shrink-0">App Service</span>
-              <span className="text-theme-text-tertiary">API or web app</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-4 rounded border border-dashed border-amber-500 border-l-[3px] border-l-solid bg-amber-50 dark:bg-amber-950/40 shrink-0" />
-              <span className="text-theme-text-primary font-medium w-24 shrink-0">Worker / Job</span>
-              <span className="text-theme-text-tertiary">Async or scheduled task</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-4 rounded-t-[8px] rounded-b-[5px] border-[1.5px] border-emerald-500 bg-emerald-50 dark:bg-emerald-950/45 shrink-0" />
-              <span className="text-theme-text-primary font-medium w-24 shrink-0">Data Store</span>
-              <span className="text-theme-text-tertiary">Database, cache, queue</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-4 rounded-lg border-2 border-dashed border-purple-400 bg-purple-50 dark:bg-purple-950/45 shrink-0" />
-              <span className="text-theme-text-primary font-medium w-24 shrink-0">External</span>
-              <span className="text-theme-text-tertiary">Third-party / outside cluster</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-4 rounded border border-dashed border-slate-400 border-l-[3px] border-l-slate-400 bg-theme-well shrink-0" />
-              <span className="text-theme-text-primary font-medium w-24 shrink-0">Infrastructure</span>
-              <span className="text-theme-text-tertiary">Cluster add-on / controller</span>
-            </div>
+          <div className="flex items-center gap-2.5">
+            <span className="w-7 h-4 rounded border border-theme-border-light border-l-[3px] border-l-skyhook-500 bg-theme-surface shrink-0" />
+            <span className="text-theme-text-primary font-medium w-24 shrink-0">App Service</span>
+            <span className="text-theme-text-tertiary">API or web app</span>
           </div>
-          <div className="pt-2 border-t border-theme-border space-y-1 text-[11px] text-theme-text-secondary">
-            <div className="flex items-center gap-2">
-              <span className="w-6 border-t-2 border-skyhook-500 shrink-0" />
-              <span>Solid line — live traffic or routing rule</span>
+          <div className="flex items-center gap-2.5">
+            <span className="w-7 h-4 rounded border border-dashed border-amber-500 border-l-[3px] border-l-solid bg-amber-50 dark:bg-amber-950/40 shrink-0" />
+            <span className="text-theme-text-primary font-medium w-24 shrink-0">Worker / Job</span>
+            <span className="text-theme-text-tertiary">Async or scheduled task</span>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="w-7 h-4 rounded-t-[8px] rounded-b-[5px] border-[1.5px] border-emerald-500 bg-emerald-50 dark:bg-emerald-950/45 shrink-0" />
+            <span className="text-theme-text-primary font-medium w-24 shrink-0">Data Store</span>
+            <span className="text-theme-text-tertiary">Database, cache, queue</span>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="w-7 h-4 rounded-lg border-2 border-dashed border-purple-400 bg-purple-50 dark:bg-purple-950/45 shrink-0" />
+            <span className="text-theme-text-primary font-medium w-24 shrink-0">External</span>
+            <span className="text-theme-text-tertiary">Third-party / outside cluster</span>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="w-7 h-4 rounded border border-dashed border-slate-400 border-l-[3px] border-l-slate-400 bg-theme-well shrink-0" />
+            <span className="text-theme-text-primary font-medium w-24 shrink-0">Infrastructure</span>
+            <span className="text-theme-text-tertiary">Cluster add-on / controller</span>
+          </div>
+        </div>
+        <div className="pt-2 border-t border-theme-border space-y-1 text-[11px] text-theme-text-secondary">
+          <div className="flex items-center gap-2">
+            <span className="w-6 border-t-2 border-skyhook-500 shrink-0" />
+            <span>Solid line — live traffic or routing rule</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="w-6 border-t-2 border-dashed border-theme-text-tertiary shrink-0" />
+            <span>Dashed line — detected from app config</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge tone="accent1" size="sm">shared</Badge>
+            <span>High fan-in hub — inbound lines stay quiet until hovered, selected, or shown in Lines</span>
+          </div>
+          <div className="text-[10px] text-theme-text-tertiary pt-1">
+            Tip: Side-scroll or drag to pan. Click a card to inspect its details and links.
+          </div>
+          {nodeCount !== undefined && edgeCount !== undefined && (
+            <div className="pt-2 border-t border-theme-border text-[10px] text-theme-text-tertiary tabular-nums">
+              {nodeCount} components · {edgeCount} connections
+              {collapsedCount ? ` (${collapsedCount} workloads/routes collapsed)` : ''}
             </div>
-            <div className="flex items-center gap-2">
-              <span className="w-6 border-t-2 border-dashed border-theme-text-tertiary shrink-0" />
-              <span>Dashed line — detected from app config</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Badge tone="accent1" size="sm">shared</Badge>
-              <span>High fan-in hub — inbound lines stay quiet until hovered, selected, or shown in Lines</span>
-            </div>
-            <div className="text-[10px] text-theme-text-tertiary pt-1">
-              Tip: Side-scroll or drag to pan. Click a card to inspect its details and links.
-            </div>
-            {nodeCount !== undefined && edgeCount !== undefined && (
-              <div className="pt-2 border-t border-theme-border text-[10px] text-theme-text-tertiary tabular-nums">
-                {nodeCount} components · {edgeCount} connections
-                {collapsedCount ? ` (${collapsedCount} workloads/routes collapsed)` : ''}
-              </div>
-            )}
-            <div className="pt-2 border-t border-theme-border flex items-center justify-between gap-2 text-[10px]">
-              <Badge tone="accent1" size="sm">Beta</Badge>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => openExternal(COMMUNITY_SLACK_URL)}
-                  className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline"
-                >
-                  Feedback on Slack
-                  <ExternalLink className="w-2.5 h-2.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    openExternal(
-                      'https://github.com/skyhook-io/radar/issues/new?labels=enhancement&title=%5BArchitecture%5D+',
-                    )
-                  }
-                  className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-theme-text-primary hover:underline"
-                >
-                  GitHub issue
-                  <ExternalLink className="w-2.5 h-2.5" />
-                </button>
-              </div>
+          )}
+          <div className="pt-2 border-t border-theme-border flex items-center justify-between gap-2 text-[10px]">
+            <Badge tone="accent1" size="sm">Beta</Badge>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => openExternal(COMMUNITY_SLACK_URL)}
+                className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline"
+              >
+                Feedback on Slack
+                <ExternalLink className="w-2.5 h-2.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openExternal(
+                    'https://github.com/skyhook-io/radar/issues/new?labels=enhancement&title=%5BArchitecture%5D+',
+                  )
+                }
+                className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-theme-text-primary hover:underline"
+              >
+                GitHub issue
+                <ExternalLink className="w-2.5 h-2.5" />
+              </button>
             </div>
           </div>
         </div>
-      )}
+      </PopoverSurface>
 
-      {showPlatformDrawer && hasPanelItems && (
-        <div className="w-[410px] max-w-[92vw] max-h-[60vh] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg flex flex-col overflow-hidden">
-          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-theme-border">
-            <div className="flex items-center gap-2 min-w-0">
-              <Layers className="w-4 h-4 text-theme-text-secondary shrink-0" />
-              <span className="text-xs font-semibold text-theme-text-primary truncate">
-                {platformNodes.length > 0 ? 'Infrastructure & Visibility' : 'Visibility'}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onSetShowPlatformDrawer(false)}
-              className="p-1 rounded-md text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-hover"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+      <PopoverSurface open={showPlatformDrawer && hasPanelItems} origin="bottom-left" className="w-[410px] max-w-[92vw] max-h-[60vh] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-theme-border">
+          <div className="flex items-center gap-2 min-w-0">
+            <Layers className="w-4 h-4 text-theme-text-secondary shrink-0" />
+            <span className="text-xs font-semibold text-theme-text-primary truncate">
+              {platformNodes.length > 0 ? 'Infrastructure & Visibility' : 'Visibility'}
+            </span>
           </div>
+          <button
+            type="button"
+            onClick={() => onSetShowPlatformDrawer(false)}
+            className="p-1 rounded-md text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-hover"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
 
-          {(platformNodes.length > 4 || drawerQuery.length > 0) && (
-            <div className="px-3 py-2 border-b border-theme-border-subtle">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-theme-text-tertiary absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={drawerQuery}
-                  onChange={(e) => {
-                    setDrawerQuery(e.target.value)
+        {(platformNodes.length > 4 || drawerQuery.length > 0) && (
+          <div className="px-3 py-2 border-b border-theme-border-subtle">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-theme-text-tertiary absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={drawerQuery}
+                onChange={(e) => {
+                  setDrawerQuery(e.target.value)
+                  setGroupExpansionOverrides({})
+                }}
+                placeholder="Filter by component or namespace…"
+                className="w-full pl-8 pr-7 py-1 text-[11px] rounded-lg bg-theme-field border border-theme-border text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
+              />
+              {drawerQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear filter"
+                  onClick={() => {
+                    setDrawerQuery('')
                     setGroupExpansionOverrides({})
                   }}
-                  placeholder="Filter by component or namespace…"
-                  className="w-full pl-8 pr-7 py-1 text-[11px] rounded-lg bg-theme-field border border-theme-border text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
-                />
-                {drawerQuery && (
-                  <button
-                    type="button"
-                    aria-label="Clear filter"
-                    onClick={() => {
-                      setDrawerQuery('')
-                      setGroupExpansionOverrides({})
-                    }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-theme-text-tertiary hover:text-theme-text-primary"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-theme-text-tertiary hover:text-theme-text-primary"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+          {/* Section 0: Standalone (unlinked) components filter */}
+          {(standaloneCount > 0 || hideStandalone) && (
+            <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-theme-border-subtle bg-theme-well/60">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-theme-text-primary">
+                  Standalone components
+                </div>
+                <div className="text-[10px] text-theme-text-tertiary">
+                  {standaloneCount === 0
+                    ? 'No unlinked components in view'
+                    : hideStandalone
+                      ? `${standaloneCount} unlinked ${standaloneCount === 1 ? 'component' : 'components'} hidden`
+                      : `${standaloneCount} with no detected links`}
+                </div>
               </div>
+              <button
+                type="button"
+                aria-pressed={hideStandalone}
+                onClick={onToggleHideStandalone}
+                className={clsx(
+                  'px-2.5 py-1 rounded-md text-[11px] font-medium border shrink-0 transition-colors',
+                  hideStandalone
+                    ? 'border-skyhook-500/40 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
+                    : 'border-theme-border bg-theme-surface hover:border-skyhook-500 hover:text-accent-text text-theme-text-secondary',
+                )}
+              >
+                {hideStandalone ? 'Show' : 'Hide'}
+              </button>
             </div>
           )}
 
-          <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
-            {/* Section 0: Standalone (unlinked) components filter */}
-            {(standaloneCount > 0 || hideStandalone) && (
-              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-theme-border-subtle bg-theme-well/60">
-                <div className="min-w-0">
-                  <div className="text-[11px] font-semibold text-theme-text-primary">
-                    Standalone components
-                  </div>
-                  <div className="text-[10px] text-theme-text-tertiary">
-                    {standaloneCount === 0
-                      ? 'No unlinked components in view'
-                      : hideStandalone
-                        ? `${standaloneCount} unlinked ${standaloneCount === 1 ? 'component' : 'components'} hidden`
-                        : `${standaloneCount} with no detected links`}
-                  </div>
+          {/* Section 1: Infrastructure (ephemeral visibility) */}
+          {platformNodes.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-semibold text-theme-text-secondary">
+                  Infrastructure{' '}
+                  <span className="font-normal text-theme-text-tertiary">
+                    {focusedDomainName && enabledInfraCount > shownInfraCount
+                      ? `(${shownInfraCount} in ${focusedDomainName} · ${enabledInfraCount}/${platformNodes.length} enabled)`
+                      : `(${shownInfraCount}/${platformNodes.length} shown)`}
+                  </span>
                 </div>
-                <button
-                  type="button"
-                  aria-pressed={hideStandalone}
-                  onClick={onToggleHideStandalone}
-                  className={clsx(
-                    'px-2.5 py-1 rounded-md text-[11px] font-medium border shrink-0 transition-colors',
-                    hideStandalone
-                      ? 'border-skyhook-500/40 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
-                      : 'border-theme-border bg-theme-surface hover:border-skyhook-500 hover:text-accent-text text-theme-text-secondary',
-                  )}
-                >
-                  {hideStandalone ? 'Show' : 'Hide'}
-                </button>
-              </div>
-            )}
-
-            {/* Section 1: Infrastructure (ephemeral visibility) */}
-            {platformNodes.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-[11px] font-semibold text-theme-text-secondary">
-                    Infrastructure{' '}
-                    <span className="font-normal text-theme-text-tertiary">
-                      {focusedDomainName && enabledInfraCount > shownInfraCount
-                        ? `(${shownInfraCount} in ${focusedDomainName} · ${enabledInfraCount}/${platformNodes.length} enabled)`
-                        : `(${shownInfraCount}/${platformNodes.length} shown)`}
-                    </span>
-                  </div>
-                  {autoShownInfra ? (
-                    <Badge tone="structural" size="sm">Auto-shown</Badge>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={onToggleShowAllInfra}
-                      className="px-2 py-0.5 rounded-md text-[11px] font-medium border border-theme-border bg-theme-surface hover:bg-theme-hover text-theme-text-primary transition-colors"
-                    >
-                      {showAllInfra || enabledInfraCount === platformNodes.length ? 'Hide all' : 'Show all'}
-                    </button>
-                  )}
-                </div>
-
-                {filteredPlatformGroups.length === 0 ? (
-                  <div className="text-[11px] text-theme-text-tertiary py-1">
-                    No matching infrastructure components.
-                  </div>
+                {autoShownInfra ? (
+                  <Badge tone="structural" size="sm">Auto-shown</Badge>
                 ) : (
-                  <div className="space-y-1">
-                    {filteredPlatformGroups.map((g) => {
-                      const enabledInGroup = g.totalNodes.filter((n) => revealedPlatformIds.has(n.id)).length
-                      const shownInGroup = g.totalNodes.filter((n) => visiblePlatformIds.has(n.id)).length
-                      const allGroupEnabled = enabledInGroup === g.totalNodes.length
-                      const isFilteredSubset = g.nodes.length < g.totalNodes.length
-                      const isExpanded =
-                        g.name in groupExpansionOverrides
-                          ? groupExpansionOverrides[g.name]
-                          : defaultExpanded
-                      return (
-                        <div key={g.name} className="rounded-lg border border-theme-border-subtle bg-theme-well/60 overflow-hidden">
-                          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
-                            <button
-                              type="button"
-                              aria-expanded={isExpanded}
-                              aria-controls={disclosurePanelId(panelIds, g.name)}
-                              onClick={() => {
-                                setGroupExpansionOverrides((prev) => ({
-                                  ...prev,
-                                  [g.name]: !isExpanded,
-                                }))
-                              }}
-                              className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
-                            >
-                              <CollapseChevron open={isExpanded} className="w-3.5 h-3.5" />
-                              <span className={clsx('h-2 w-2 rounded-full shrink-0', statusDotClass(g.status))} />
-                              <span className="text-[11px] font-semibold text-theme-text-primary truncate">
-                                {g.name}
-                              </span>
-                              <span className="text-[10px] text-theme-text-tertiary whitespace-nowrap shrink-0">
-                                {isFilteredSubset
-                                  ? `${g.nodes.length}/${g.totalNodes.length} matched`
-                                  : shownInGroup > 0
-                                    ? `${shownInGroup}/${g.totalNodes.length} shown`
-                                    : enabledInGroup > 0
-                                      ? `${enabledInGroup}/${g.totalNodes.length} enabled`
-                                      : `${g.totalNodes.length}`}
-                              </span>
-                            </button>
-                            {!autoShownInfra && (
-                              <button
-                                type="button"
-                                aria-label={
-                                  allGroupEnabled
-                                    ? `Hide all ${g.totalNodes.length} components in ${g.name}`
-                                    : `Show all ${g.totalNodes.length} components in ${g.name}`
-                                }
-                                onClick={() => onToggleInfraGroup(g.name, !allGroupEnabled)}
-                                className={clsx(
-                                  'px-2 py-0.5 rounded-md text-[11px] border shrink-0 transition-colors',
-                                  allGroupEnabled
-                                    ? 'border-skyhook-500/40 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
-                                    : 'border-theme-border bg-theme-surface hover:border-skyhook-500 hover:text-accent-text text-theme-text-secondary',
-                                )}
-                              >
-                                {allGroupEnabled ? 'Hide' : 'Show'}
-                              </button>
-                            )}
-                          </div>
-
-                          <Collapse open={isExpanded} id={disclosurePanelId(panelIds, g.name)} unmountOnExit>
-                            <div className="px-2 pb-2 pt-0.5 space-y-1 border-t border-theme-border-subtle/70">
-                              {g.nodes.map((n) => {
-                                const isEnabled = revealedPlatformIds.has(n.id)
-                                return (
-                                  <div
-                                    key={n.id}
-                                    className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-theme-surface/80 hover:bg-theme-hover/60 transition-colors"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => onFocusInfraNode(n)}
-                                      className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
-                                    >
-                                      <span className={clsx('h-1.5 w-1.5 rounded-full shrink-0', statusDotClass(n.status))} />
-                                      <div className="min-w-0 flex-1">
-                                        <div className="text-[11px] font-medium text-theme-text-primary truncate">
-                                          {n.name}
-                                        </div>
-                                        <TruncatedText
-                                          text={n.reason}
-                                          className="text-[10px] text-theme-text-tertiary"
-                                        />
-                                      </div>
-                                    </button>
-                                    {!autoShownInfra && (
-                                      <button
-                                        type="button"
-                                        aria-label={isEnabled ? `Hide ${n.name}` : `Show ${n.name}`}
-                                        onClick={() => onToggleInfraNode(n.id, !isEnabled)}
-                                        className={clsx(
-                                          'px-2 py-0.5 rounded-md text-[10px] border shrink-0 transition-colors',
-                                          isEnabled
-                                            ? 'border-skyhook-500/40 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
-                                            : 'border-theme-border bg-theme-surface hover:border-skyhook-500 hover:text-accent-text text-theme-text-secondary',
-                                        )}
-                                      >
-                                        {isEnabled ? 'Hide' : 'Show'}
-                                      </button>
-                                    )}
-                                  </div>
-                                )
-                              })}
-                            </div>
-                          </Collapse>
-                        </div>
-                      )
-                    })}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={onToggleShowAllInfra}
+                    className="px-2 py-0.5 rounded-md text-[11px] font-medium border border-theme-border bg-theme-surface hover:bg-theme-hover text-theme-text-primary transition-colors"
+                  >
+                    {showAllInfra || enabledInfraCount === platformNodes.length ? 'Hide all' : 'Show all'}
+                  </button>
                 )}
               </div>
-            )}
 
-          </div>
+              {filteredPlatformGroups.length === 0 ? (
+                <div className="text-[11px] text-theme-text-tertiary py-1">
+                  No matching infrastructure components.
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {filteredPlatformGroups.map((g) => {
+                    const enabledInGroup = g.totalNodes.filter((n) => revealedPlatformIds.has(n.id)).length
+                    const shownInGroup = g.totalNodes.filter((n) => visiblePlatformIds.has(n.id)).length
+                    const allGroupEnabled = enabledInGroup === g.totalNodes.length
+                    const isFilteredSubset = g.nodes.length < g.totalNodes.length
+                    const isExpanded =
+                      g.name in groupExpansionOverrides
+                        ? groupExpansionOverrides[g.name]
+                        : defaultExpanded
+                    return (
+                      <div key={g.name} className="rounded-lg border border-theme-border-subtle bg-theme-well/60 overflow-hidden">
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            aria-controls={disclosurePanelId(panelIds, g.name)}
+                            onClick={() => {
+                              setGroupExpansionOverrides((prev) => ({
+                                ...prev,
+                                [g.name]: !isExpanded,
+                              }))
+                            }}
+                            className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                          >
+                            <CollapseChevron open={isExpanded} className="w-3.5 h-3.5" />
+                            <span className={clsx('h-2 w-2 rounded-full shrink-0', statusDotClass(g.status))} />
+                            <span className="text-[11px] font-semibold text-theme-text-primary truncate">
+                              {g.name}
+                            </span>
+                            <span className="text-[10px] text-theme-text-tertiary whitespace-nowrap shrink-0">
+                              {isFilteredSubset
+                                ? `${g.nodes.length}/${g.totalNodes.length} matched`
+                                : shownInGroup > 0
+                                  ? `${shownInGroup}/${g.totalNodes.length} shown`
+                                  : enabledInGroup > 0
+                                    ? `${enabledInGroup}/${g.totalNodes.length} enabled`
+                                    : `${g.totalNodes.length}`}
+                            </span>
+                          </button>
+                          {!autoShownInfra && (
+                            <button
+                              type="button"
+                              aria-label={
+                                allGroupEnabled
+                                  ? `Hide all ${g.totalNodes.length} components in ${g.name}`
+                                  : `Show all ${g.totalNodes.length} components in ${g.name}`
+                              }
+                              onClick={() => onToggleInfraGroup(g.name, !allGroupEnabled)}
+                              className={clsx(
+                                'px-2 py-0.5 rounded-md text-[11px] border shrink-0 transition-colors',
+                                allGroupEnabled
+                                  ? 'border-skyhook-500/40 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
+                                  : 'border-theme-border bg-theme-surface hover:border-skyhook-500 hover:text-accent-text text-theme-text-secondary',
+                              )}
+                            >
+                              {allGroupEnabled ? 'Hide' : 'Show'}
+                            </button>
+                          )}
+                        </div>
+
+                        <Collapse open={isExpanded} id={disclosurePanelId(panelIds, g.name)} unmountOnExit>
+                          <div className="px-2 pb-2 pt-0.5 space-y-1 border-t border-theme-border-subtle/70">
+                            {g.nodes.map((n) => {
+                              const isEnabled = revealedPlatformIds.has(n.id)
+                              return (
+                                <div
+                                  key={n.id}
+                                  className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-theme-surface/80 hover:bg-theme-hover/60 transition-colors"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => onFocusInfraNode(n)}
+                                    className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                                  >
+                                    <span className={clsx('h-1.5 w-1.5 rounded-full shrink-0', statusDotClass(n.status))} />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="text-[11px] font-medium text-theme-text-primary truncate">
+                                        {n.name}
+                                      </div>
+                                      <TruncatedText
+                                        text={n.reason}
+                                        className="text-[10px] text-theme-text-tertiary"
+                                      />
+                                    </div>
+                                  </button>
+                                  {!autoShownInfra && (
+                                    <button
+                                      type="button"
+                                      aria-label={isEnabled ? `Hide ${n.name}` : `Show ${n.name}`}
+                                      onClick={() => onToggleInfraNode(n.id, !isEnabled)}
+                                      className={clsx(
+                                        'px-2 py-0.5 rounded-md text-[10px] border shrink-0 transition-colors',
+                                        isEnabled
+                                          ? 'border-skyhook-500/40 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
+                                          : 'border-theme-border bg-theme-surface hover:border-skyhook-500 hover:text-accent-text text-theme-text-secondary',
+                                      )}
+                                    >
+                                      {isEnabled ? 'Hide' : 'Show'}
+                                    </button>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
+                        </Collapse>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
         </div>
-      )}
+      </PopoverSurface>
 
       <div className="flex items-center gap-2 flex-wrap">
         {hasPanelItems && (
