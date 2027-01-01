@@ -1604,11 +1604,10 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 		body[k] = v
 	}
 	incomplete := payload["error_code"] == uninstallIncompleteCode
-	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok {
-		// Granting what Radar refused wouldn't fix the other failures.
-		if !incomplete || status < 500 {
-			status = refusal.Status
-		}
+	// An incomplete uninstall can hold several failures, so what would fix one
+	// doesn't speak for all.
+	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok && !incomplete {
+		status = refusal.Status
 		if payload["error_code"] == "" && refusal.Code != "" {
 			body["error_code"] = refusal.Code
 		}

@@ -485,19 +485,19 @@ func uninstallPurgedDespiteError(ctx context.Context, client *helm.Client, in ma
 // is uninstalling.
 func uninstallIncompleteForAgent(incomplete *helm.UninstallIncompleteError, err error) error {
 	outcome := "No resource of the release was deleted, but pre-delete hooks may have run"
-	if others := incomplete.Requested - len(incomplete.Failures); others > 0 {
-		outcome = fmt.Sprintf("The other %d are deleted or being deleted", others)
+	if others := incomplete.Others(); others != "" {
+		outcome = others
 	} else if incomplete.Requested > 0 {
-		outcome = "Kubernetes refused every deletion"
+		outcome = "Every deletion was refused"
 		if !incomplete.Refused() {
 			outcome = "No deletion was confirmed, so check which resources are left"
 		}
 	}
-	return fmt.Errorf("Helm %w. %s. The release and its history are still stored, normally as uninstalling, and manage_helm refuses a release in that state. To finish, fix the cause, then have someone allowed to delete every resource uninstall again in Radar's UI or with the Helm CLI. Deleting a refused resource by hand isn't enough: Kubernetes refuses a caller without permission even when the object is gone", err, outcome)
+	return fmt.Errorf("Helm %w. %s. The release and its history are still stored, normally as uninstalling, and manage_helm refuses a release in that state. To finish, fix the cause, then uninstall again in Radar's UI or with the Helm CLI, using an account that may delete every resource. Deleting a refused resource by hand isn't enough: Kubernetes refuses a caller without permission even when the object is gone", err, outcome)
 }
 
 func helmUninstallPreviewResult(in manageHelmInput, status, token string, preview *helm.MCPUninstallPreview) (*mcp.CallToolResult, any, error) {
-	message := fmt.Sprintf("Release status: %s. resources are deleted; kept are left in place by helm.sh/resource-policy; deleteHooks run, each removed per its deletePolicies. A failing pre-delete hook stops the uninstall before anything is deleted; a failing post-delete hook doesn't, and history is still purged. If Kubernetes refuses to delete a resource, Helm still tries the others, then stops and keeps the history; otherwise the history is purged, so the release can't be rolled back afterwards, and deletion itself can still be in progress. Resources created by controllers, PVCs from StatefulSet templates and external data aren't listed; hook contents aren't enumerated. Review, then call again with confirm.", status)
+	message := fmt.Sprintf("Release status: %s. resources are deleted; kept are left in place by helm.sh/resource-policy; deleteHooks run, each removed per its deletePolicies. A failing pre-delete hook stops the uninstall before anything is deleted; a failing post-delete hook doesn't, and history is still purged. If deleting a resource fails, Helm still tries the others, then stops and keeps the history; otherwise the history is purged, so the release can't be rolled back afterwards, and deletion itself can still be in progress. Resources created by controllers, PVCs from StatefulSet templates and external data aren't listed; hook contents aren't enumerated. Review, then call again with confirm.", status)
 	if preview.HistoryOnly {
 		message = "The release is already uninstalled with its history kept. Uninstall only purges the stored history: no hooks run and no resources are deleted. Review, then call again with confirm."
 	}

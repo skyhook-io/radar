@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/helm/helmtest"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/release"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -67,7 +68,7 @@ func TestUninstallOverRESTReportsWhatHelmHides(t *testing.T) {
 				a.Break["configmaps/flags"] = "storage unavailable, password=hunter2hunter2"
 			},
 			status:  http.StatusInternalServerError,
-			want:    []string{"couldn't confirm deleting 2 of the 3 resources", `ConfigMap "flags": `, "storage unavailable", `cannot delete resource "httproutes"`},
+			want:    []string{"couldn't confirm deleting 2 of the 3 resources", "ConfigMap team-a/flags: ", "storage unavailable", `cannot delete resource "httproutes"`},
 			deleted: []string{"configmaps/settings"},
 		},
 		{
@@ -98,7 +99,7 @@ func TestUninstallOverRESTReportsWhatHelmHides(t *testing.T) {
 			if strings.Contains(message, "hunter2") {
 				t.Errorf("credential in the response: %s", message)
 			}
-			if got := api.Deleted(); !slices.Equal(got, tt.deleted) {
+			if got := slices.Sorted(slices.Values(api.Deleted())); !slices.Equal(got, tt.deleted) {
 				t.Errorf("deleted %v, want %v", got, tt.deleted)
 			}
 			if rel := api.Stored(); rel == nil || rel.Info.Status != release.StatusUninstalling {
@@ -201,5 +202,47 @@ func TestUninstallTellsNothingAboutAnUnreadableRelease(t *testing.T) {
 	}
 	if deleted := api.Deleted(); len(deleted) > 0 {
 		t.Errorf("deleted %v", deleted)
+	}
+}
+
+// Radar hands Helm one resource at a time, so it has to keep Helm's rule that
+// one kind is finished before the next starts.
+func TestUninstallDeletesKindsInHelmsOrder(t *testing.T) {
+	kinds := func(uninstall func(*Client) error) []string {
+		manifest := ""
+		for i := range 8 {
+			manifest += helmtest.Route(fmt.Sprintf("r%d", i)) + helmtest.ConfigMap(fmt.Sprintf("c%d", i))
+		}
+		api := helmtest.New(t, manifest)
+		Initialize(nil)
+		t.Cleanup(ResetTestClient)
+		if err := uninstall(GetClient(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, deleted := range api.Deleted() {
+			kind, _, _ := strings.Cut(deleted, "/")
+			out = append(out, kind)
+		}
+		return out
+	}
+	caller := &auth.User{Username: helmtest.User}
+	helms := kinds(func(c *Client) error {
+		cfg, err := c.actionConfigForRequest(t.Context(), helmtest.Namespace, caller)
+		if err != nil {
+			return err
+		}
+		_, err = action.NewUninstall(cfg).Run(helmtest.Release)
+		return err
+	})
+	radars := kinds(func(c *Client) error {
+		cfg, err := c.actionConfigForRequest(t.Context(), helmtest.Namespace, caller)
+		if err != nil {
+			return err
+		}
+		return c.uninstallWith(cfg, helmtest.Release)
+	})
+	if len(helms) != 16 || !slices.Equal(radars, helms) {
+		t.Errorf("Radar deleted %v, Helm deletes %v", radars, helms)
 	}
 }

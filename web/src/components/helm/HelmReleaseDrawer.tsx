@@ -269,12 +269,14 @@ function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pic
 
   // Mutations for actions
   const uninstallMutation = useHelmUninstall()
+  const resetUninstall = uninstallMutation.reset
+  // The closing drawer stays mounted while it animates out.
+  const uninstallDialogOpen = showUninstallConfirm && !!isOpen
   const uninstallDialogShown = useRef(false)
   useEffect(() => {
-    // The closing drawer stays mounted while it animates out.
-    uninstallDialogShown.current = showUninstallConfirm && !!isOpen
+    uninstallDialogShown.current = uninstallDialogOpen
     return () => { uninstallDialogShown.current = false }
-  }, [showUninstallConfirm, isOpen])
+  }, [uninstallDialogOpen])
   const upgradePreviewMutation = useHelmPreviewValues()
   const isPreviewingUpgrade = upgradePreviewMutation.isPending
   const queryClient = useQueryClient()
@@ -306,7 +308,9 @@ function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pic
     setShowUpgradePreview(false)
     setUpgradeProgress([])
     setIsUpgrading(false)
-  }, [releaseKey])
+    setShowUninstallConfirm(false)
+    resetUninstall()
+  }, [releaseKey, resetUninstall])
 
   const copyToClipboard = useCallback((text: string, key: string) => {
     navigator.clipboard.writeText(text)
@@ -386,7 +390,7 @@ function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pic
 
   const handleUninstallConfirm = () => {
     uninstallMutation.mutate(
-      { namespace: helmNamespace, name: release.name, isErrorShownInline: () => uninstallDialogShown.current },
+      { namespace: helmNamespace, name: release.name, isErrorShownInline: () => uninstallDialogShown.current && activeReleaseRef.current === releaseKey },
       {
         onSuccess: () => {
           setShowUninstallConfirm(false)
@@ -882,7 +886,7 @@ function FullHelmRelease({ release, isOpen, onClose, onNavigateToResource }: Pic
 
       {/* Uninstall confirmation dialog */}
       <ConfirmDialog
-        open={showUninstallConfirm}
+        open={uninstallDialogOpen}
         onClose={() => {
           setShowUninstallConfirm(false)
           uninstallMutation.reset()

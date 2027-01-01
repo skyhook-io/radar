@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,7 +63,19 @@ func (e *UninstallIncompleteError) reasons(separator string) string {
 	return strings.Join(reasons, separator)
 }
 
-// Refused reports whether Kubernetes denied every failed delete. Any other
+// Others says what happened to the resources that didn't fail, or is empty when
+// there are none.
+func (e *UninstallIncompleteError) Others() string {
+	switch others := e.Requested - len(e.Failures); {
+	case others > 1:
+		return fmt.Sprintf("The other %d are deleted or being deleted", others)
+	case others == 1:
+		return "The other one is deleted or being deleted"
+	}
+	return ""
+}
+
+// Refused reports whether every failed delete was denied. Any other
 // failure, such as a lost response, can follow a delete that went through.
 func (e *UninstallIncompleteError) Refused() bool {
 	for _, failure := range e.Failures {
@@ -91,10 +102,10 @@ func (e *UninstallIncompleteError) browserMessage() string {
 			"Reason:\n" + reasons + "\n\nFix this, then uninstall again."
 	}
 	state := "Helm still has the release and its history."
-	if others := e.Requested - len(e.Failures); others > 0 {
-		state = fmt.Sprintf("The other %d are deleted or being deleted, and Helm still has the release and its history.", others)
+	if others := e.Others(); others != "" {
+		state = others + ", and " + state
 	}
-	next := "Fix this, then uninstall again. If permission is missing, someone who has it can run the uninstall."
+	next := "Fix this, then uninstall again. If permission is missing, the uninstall needs an account that has it."
 	if !e.Refused() {
 		next = "Fix this and check what's left, then uninstall again."
 	}
@@ -131,8 +142,9 @@ func (d *resourceDeleter) DeleteWithPropagationPolicy(resources kube.ResourceLis
 				result.Deleted = append(result.Deleted, one.Deleted...)
 			}
 			for _, err := range errs {
-				if !strings.Contains(err.Error(), strconv.Quote(info.Name)) {
-					err = fmt.Errorf("%s %q: %w", kind, info.Name, err)
+				var status apierrors.APIStatus
+				if !errors.As(err, &status) || status.Status().Details == nil || status.Status().Details.Name != info.Name {
+					err = fmt.Errorf("%s %s: %w", kind, strings.TrimPrefix(info.Namespace+"/"+info.Name, "/"), err)
 				}
 				failures = append(failures, err)
 			}
