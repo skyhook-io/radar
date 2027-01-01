@@ -2415,14 +2415,9 @@ export function InvestigationView({
           >
             <div className="flex min-w-0 items-center gap-2">
               <Activity className="h-4 w-4 shrink-0 text-theme-text-tertiary" />
-              <div className="min-w-0">
-                <h2 className="truncate text-sm font-semibold text-theme-text-primary">
-                  Activity
-                </h2>
-                <p className="truncate text-[11px] text-theme-text-tertiary">
-                  Agent reasoning and tool calls
-                </p>
-              </div>
+              <h2 className="truncate text-sm font-semibold text-theme-text-primary">
+                Activity
+              </h2>
             </div>
             <span className="inline-flex items-center gap-1.5 text-[11px] text-theme-text-tertiary">
               {toolCallCount > 0
@@ -2706,14 +2701,9 @@ export function InvestigationView({
           >
             <div className="flex min-w-0 items-center gap-2">
               <Files className="h-4 w-4 shrink-0 text-theme-text-tertiary" />
-              <div className="min-w-0">
-                <h2 className="truncate text-sm font-semibold text-theme-text-primary">
-                  Findings
-                </h2>
-                <p className="truncate text-[11px] text-theme-text-tertiary">
-                  Current assessment, evidence, and next steps
-                </p>
-              </div>
+              <h2 className="truncate text-sm font-semibold text-theme-text-primary">
+                Findings
+              </h2>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {evidenceUpdateAvailable ? (
