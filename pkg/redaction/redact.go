@@ -177,6 +177,7 @@ func RedactInlineSecrets(node any) {
 func RedactHelmValues(node any) {
 	redactObjectsIn(node)
 	redactHelmNode(node, false, false)
+	RedactCloudInit(node)
 	RedactObject(node)
 }
 
@@ -200,11 +201,17 @@ func helmKeySensitivity(key string) (sensitive, reference bool) {
 	return false, false
 }
 
+// cloudInitValueKey matches the names charts give to cloud-init: userData, network-data.
+var cloudInitValueKey = regexp.MustCompile(`(?i)^(?:user|network)[-_.]?data(?:[-_.]?base64)?$`)
+
 func redactHelmNode(node any, keySensitive, ownKeySensitive bool) any {
 	switch v := node.(type) {
 	case map[string]any:
 		for k, val := range v {
 			sensitive, reference := helmKeySensitivity(k)
+			if !isFlag(val) && cloudInitValueKey.MatchString(k) {
+				sensitive = true
+			}
 			v[k] = redactHelmNode(val, sensitive || (keySensitive && !reference), sensitive)
 		}
 		return v
@@ -325,10 +332,15 @@ func redactObjectsIn(node any) {
 // credentials though nothing in their name or value tells: the spec.data of an
 // External Secrets Fake, the header values of a kagent RemoteMCPServer.
 func redactCredentialFields(obj map[string]any) {
+	redactListedCredentialFields(obj)
+	RedactCloudInit(obj) // any kind can embed a VM: Helm values, kro graphs, Crossplane objects
+}
+
+func redactListedCredentialFields(obj map[string]any) {
 	if items, ok := obj["items"].([]any); ok { // a List
 		for _, item := range items {
 			if item, ok := item.(map[string]any); ok {
-				redactCredentialFields(item)
+				redactListedCredentialFields(item)
 			}
 		}
 	}
@@ -354,6 +366,8 @@ func redactOwnCredentialFields(obj map[string]any) {
 		RedactKagentLiterals(obj, kind)
 	case "helm.cattle.io":
 		stripK3sHelmValues(obj)
+	case "kubevirt.io":
+		dropAppliedCopies(obj) // may keep the cloud-init the live object has moved to a Secret
 	}
 }
 

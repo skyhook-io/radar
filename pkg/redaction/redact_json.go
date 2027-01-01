@@ -181,6 +181,7 @@ func RedactToolArgs(raw []byte) []byte {
 	}
 	kind, _ := args["kind"].(string)
 	secret := strings.EqualFold(kind, "secret") || strings.EqualFold(kind, "secrets")
+	RedactCloudInit(patch)
 	switch patch := patch.(type) {
 	case map[string]any:
 		if secret {

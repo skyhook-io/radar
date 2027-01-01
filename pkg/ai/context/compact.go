@@ -35,6 +35,7 @@ func minifyCompact(obj runtime.Object) (map[string]any, error) {
 
 	_, pod := obj.(*corev1.Pod)
 	pruneMapCompact(m, pod)
+	redaction.RedactCloudInit(m)
 	return m, nil
 }
 

@@ -664,6 +664,9 @@ func TestMinify_SecretNeverLeaksAtAnyLevel(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "secret-test",
 			Namespace: "default",
+			Annotations: map[string]string{
+				"example.com/template": "cloudInitConfigDrive:\n  networkData: s3cr3t-value\n",
+			},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
@@ -688,6 +691,19 @@ func TestMinify_SecretNeverLeaksAtAnyLevel(t *testing.T) {
 		}
 		if !contains(output, `"keys":["api-key","password","shared"]`) {
 			t.Errorf("Level %d: secret keys are not a stable sorted union: %s", level, output)
+		}
+	}
+}
+
+func TestMinifyRedactsCloudInitInAConfigMap(t *testing.T) {
+	cm := &corev1.ConfigMap{Data: map[string]string{"vm.yaml": "cloudInitNoCloud:\n  userData: SENTINEL\n"}}
+	for _, level := range []VerbosityLevel{LevelDetail, LevelCompact} {
+		out, err := Minify(cm, level)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw, _ := json.Marshal(out); contains(string(raw), "SENTINEL") {
+			t.Errorf("level %v: cloud-init survived: %s", level, raw)
 		}
 	}
 }
