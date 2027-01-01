@@ -2448,6 +2448,7 @@ describe("honest zero and partial-result states", () => {
             { field: "uses.secrets", reason: "rbac_denied" },
             { field: "uses.pvcs", reason: "rbac_denied" },
             { field: "scaledBy.managedBy", reason: "unavailable" },
+            { field: "serviceSummary.selectedPods", reason: "cache_cold" },
             { field: "somethingNew.nested", reason: "unavailable" },
             { field: "referencedBy", reason: "budget_exceeded" },
           ],
@@ -2458,6 +2459,7 @@ describe("honest zero and partial-result states", () => {
       open: [
         "Permission needed to read: what manages this resource · the config, Secrets, storage and service account it uses",
         "Radar couldn't read: what manages its autoscaler · other details about this resource",
+        "Not ready when Radar checked: the Pods behind the Service",
       ],
       routine: ["Not listed in full: what refers to it"],
     });
