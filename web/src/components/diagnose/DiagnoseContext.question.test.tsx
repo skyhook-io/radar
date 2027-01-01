@@ -250,9 +250,49 @@ describe("starting from a question", () => {
       await act(async () => recorded());
       await flush();
       expect(api.createRun).not.toHaveBeenCalled();
+      expect(diagnose.needsConsent).toBe(false);
     } finally {
       setApiBase(base);
     }
+  });
+
+  it("records no consent when approved after the address changed", async () => {
+    const base = getApiBase();
+    try {
+      await act(async () => diagnose.openInvestigation(question));
+      setApiBase("/c/b/api");
+      await act(async () => diagnose.approveConsent());
+      await flush();
+      expect(api.recordConsent).not.toHaveBeenCalled();
+      expect(diagnose.needsConsent).toBe(false);
+    } finally {
+      setApiBase(base);
+    }
+  });
+
+  it("drops a start when a new connection and its context arrive together", async () => {
+    const rerender = () =>
+      act(async () => {
+        root.render(
+          <DiagnoseProvider browserURLState={false}>
+            <Probe />
+          </DiagnoseProvider>,
+        );
+      });
+    cluster.name = undefined;
+    observeConnectionStatus({ connectionId: "a-2" });
+    await rerender();
+    await act(async () => diagnose.openInvestigation(question));
+    cluster.name = "cluster-b";
+    await act(async () => {
+      observeConnectionStatus({ connectionId: "b-2" });
+      root.render(
+        <DiagnoseProvider browserURLState={false}>
+          <Probe />
+        </DiagnoseProvider>,
+      );
+    });
+    expect(diagnose.needsConsent).toBe(false);
   });
 
   it("doesn't start on a new connection before the contexts list catches up", async () => {

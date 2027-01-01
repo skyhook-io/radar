@@ -588,6 +588,11 @@ function RoutedDiagnoseProvider({
   const [runsLoadFailed, setRunsLoadFailed] = useState(false);
   const [historyDegraded, setHistoryDegraded] = useState(false);
   const [pendingTarget, setPendingTarget] = useState<Target | null>(null);
+  // Where the consent card was opened, which is what its approval is for. Radar
+  // can be talking to another cluster before the contexts list says so.
+  const pendingFromRef = useRef<{ apiBase: string; connectionId?: string }>({
+    apiBase: "",
+  });
   // The question composer's content outside the composer, so a hand-off can
   // fill it and a start that never became a run (consent cancelled, a refused
   // start) hands the engineer's words back instead of losing them.
@@ -1090,6 +1095,10 @@ function RoutedDiagnoseProvider({
         return;
       }
       if (!consentedRef.current[consentSurface]) {
+        pendingFromRef.current = {
+          apiBase: getApiBase(),
+          connectionId: connectionHeaderValue(),
+        };
         setPendingTarget(t);
         setView("investigation");
         return;
@@ -1359,6 +1368,42 @@ function RoutedDiagnoseProvider({
     }
     writeFocusedRunID(null, false);
   }, [navigate, writeFocusedRunID]);
+  const dropPendingStart = useCallback(
+    (t: Target) => {
+      consentApprovalRef.current++;
+      giveQuestionBack(t);
+      setPendingTarget(null);
+      setConsentError(null);
+      if (!activeRunIdRef.current) setView("home");
+    },
+    [giveQuestionBack],
+  );
+  // A start opened before the cluster was known belongs to the first one known,
+  // so a later switch still drops it.
+  const pendingMovedOn = useCallback((t: Target) => {
+    const from = pendingFromRef.current;
+    from.connectionId ??= connectionHeaderValue();
+    return (
+      from.apiBase !== getApiBase() ||
+      from.connectionId !== connectionHeaderValue() ||
+      (!!t.context &&
+        !!currentContextRef.current &&
+        t.context !== currentContextRef.current)
+    );
+  }, []);
+  const connectionId = useCurrentConnectionId();
+  useEffect(() => {
+    if (!pendingTarget) return;
+    if (pendingMovedOn(pendingTarget)) dropPendingStart(pendingTarget);
+    else if (!pendingTarget.context && currentContext)
+      setPendingTarget({ ...pendingTarget, context: currentContext });
+  }, [
+    connectionId,
+    currentContext,
+    pendingTarget,
+    pendingMovedOn,
+    dropPendingStart,
+  ]);
   const consentBusyRef = useRef(false);
   const approveConsent = useCallback(() => {
     if (consentBusyRef.current) return;
@@ -1366,12 +1411,14 @@ function RoutedDiagnoseProvider({
       setConsentError("Radar can’t record consent for this agent.");
       return;
     }
+    const t = pendingTarget;
+    if (t && pendingMovedOn(t)) {
+      dropPendingStart(t);
+      return;
+    }
     consentBusyRef.current = true;
     setConsentError(null);
-    const t = pendingTarget;
     const approval = ++consentApprovalRef.current;
-    const apiBase = getApiBase();
-    const connection = connectionHeaderValue();
     // The server ENFORCES consent at start, so the acknowledgment must land
     // before the run request — awaiting also makes it durable for the CLI.
     recordConsent(consentSurface)
@@ -1380,13 +1427,8 @@ function RoutedDiagnoseProvider({
         // Cancelled while the acknowledgment was in flight, or the cluster
         // changed under it: consent is recorded, but the start never runs.
         if (approval !== consentApprovalRef.current) return;
-        if (apiBase !== getApiBase() || connection !== connectionHeaderValue())
-          return;
-        if (
-          t?.context &&
-          currentContextRef.current &&
-          t.context !== currentContextRef.current
-        ) {
+        if (t && pendingMovedOn(t)) {
+          dropPendingStart(t);
           return;
         }
         // Cleared only on success: a failed write keeps the consent card up
@@ -1408,7 +1450,7 @@ function RoutedDiagnoseProvider({
       .finally(() => {
         consentBusyRef.current = false;
       });
-  }, [consentSurface, pendingTarget]);
+  }, [consentSurface, pendingTarget, pendingMovedOn, dropPendingStart]);
   const cancelConsent = useCallback(() => {
     consentApprovalRef.current++;
     if (pendingTarget) giveQuestionBack(pendingTarget);
@@ -1418,38 +1460,6 @@ function RoutedDiagnoseProvider({
     if (!activeRunIdRef.current) setView("home");
   }, [pendingTarget, giveQuestionBack]);
   const dismissError = useCallback(() => setStartFailure(null), []);
-  const dropPendingStart = useCallback(
-    (t: Target) => {
-      consentApprovalRef.current++;
-      giveQuestionBack(t);
-      setPendingTarget(null);
-      setConsentError(null);
-      if (!activeRunIdRef.current) setView("home");
-    },
-    [giveQuestionBack],
-  );
-  // The connection changes before the contexts list is fetched again, and the
-  // card would name the old cluster while approving a run on the new one.
-  const connectionId = useCurrentConnectionId();
-  const knownConnectionRef = useRef(connectionId);
-  useEffect(() => {
-    const changed =
-      !!knownConnectionRef.current &&
-      knownConnectionRef.current !== connectionId;
-    knownConnectionRef.current = connectionId;
-    if (changed && pendingTarget) dropPendingStart(pendingTarget);
-  }, [connectionId, pendingTarget, dropPendingStart]);
-  useEffect(() => {
-    if (!pendingTarget || !currentContext) return;
-    // A start opened before the cluster was known belongs to the first one
-    // known, so a later switch still drops it.
-    if (!pendingTarget.context) {
-      setPendingTarget({ ...pendingTarget, context: currentContext });
-      return;
-    }
-    if (pendingTarget.context !== currentContext)
-      dropPendingStart(pendingTarget);
-  }, [currentContext, pendingTarget, dropPendingStart]);
 
   // Reserve a right gutter on the CONTENT area (not the navbar/rail — those stay
   // global and static) so docked content reflows beside the panel. Wide viewports
