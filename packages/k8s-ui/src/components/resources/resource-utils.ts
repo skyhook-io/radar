@@ -1409,7 +1409,7 @@ export function getServiceEndpointsStatus(service: any, ctx: ServiceEndpointsCon
     const status = `${pods.ready}/${pods.total} ready`
     if (pods.ready === pods.total) return { status, color: 'status-healthy' }
     if (service.spec.publishNotReadyAddresses) {
-      return { status, color: 'status-unknown', hint: "This Service sends traffic to pods even when they aren't ready (publishNotReadyAddresses)" }
+      return { status, color: 'status-unknown', hint: "This Service can send traffic to pods that aren't ready (publishNotReadyAddresses)" }
     }
     return { status, color: pods.ready > 0 ? 'status-degraded' : 'status-unhealthy' }
   }
