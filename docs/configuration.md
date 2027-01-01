@@ -1477,9 +1477,11 @@ prevents an evaluation; zero findings alone do not establish a complete scan.
 gap, `onlyProtectedSecretsUnread` is `true` beside `missingInputs`, and the
 Checks page and Home's Best practices card don't warn about it, since nobody can
 act on it. `/api/resource-counts` sends the same field for its Secret count, and
-Home's All resources card then shows that count without `≥`. `missingInputs`,
-the count's coverage and the MCP tools still report the gap. The field is absent
-when Radar isn't certain or is older, and then the warnings stay.
+then Secrets alone don't put `≥` on Configuration in Home's All resources card.
+The APIs still report the gap itself (`missingInputs`, and the Secret count's
+coverage, or `forbidden` when only that namespace is selected), and so do the
+MCP tools. The field is absent when Radar isn't certain or is older, and then
+the warnings stay.
 
 The namespace picker selects audit subjects. For Reflector-annotated subjects,
 authorized visible consumers of remote mirrors can still establish source use.
