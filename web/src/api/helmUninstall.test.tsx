@@ -2,12 +2,17 @@
 import { act } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { createRoot } from 'react-dom/client'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { makeDefaultQueryClient } from '../RadarApp'
 import { useHelmUninstall } from './client'
 import { isShownInline } from './httpErrors'
 
-it('keeps the reason for the dialog and refreshes the release when an uninstall stops partway', async () => {
+afterEach(() => vi.unstubAllGlobals())
+
+it.each([
+  { where: 'in the open dialog', dialogOpen: true },
+  { where: 'as a toast once the dialog is gone', dialogOpen: false },
+])('shows why an uninstall stopped partway $where and refreshes the release', async ({ dialogOpen }) => {
   const reason = "1 of 3 resources couldn't be deleted."
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: reason, error_code: 'uninstall_incomplete' }), { status: 403 })))
   const client = makeDefaultQueryClient()
@@ -22,12 +27,11 @@ it('keeps the reason for the dialog and refreshes the release when an uninstall 
   act(() => root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>))
   let failure: unknown
   await act(async () => {
-    failure = await uninstall!.mutateAsync({ namespace: 'team-a', name: 'demo' }).catch((error: unknown) => error)
+    failure = await uninstall!.mutateAsync({ namespace: 'team-a', name: 'demo', isErrorShownInline: () => dialogOpen }).catch((error: unknown) => error)
   })
   expect((failure as Error).message).toBe(reason)
-  expect(isShownInline(failure)).toBe(true)
+  expect(isShownInline(failure)).toBe(dialogOpen)
   expect(client.getQueryState(['helm-releases'])?.isInvalidated).toBe(true)
   expect(client.getQueryState(['helm-release', 'team-a', 'demo'])?.isInvalidated).toBe(true)
   act(() => root.unmount())
-  vi.unstubAllGlobals()
 })

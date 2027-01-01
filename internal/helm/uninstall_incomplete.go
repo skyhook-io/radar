@@ -40,14 +40,14 @@ const maxReportedUninstallFailures = 10
 
 func (e *UninstallIncompleteError) Error() string {
 	if e.Requested == 0 {
-		return "Helm stopped before deleting any of the release's resources: " + e.reasons()
+		return "Helm stopped before deleting any of the release's resources: " + e.reasons("; ")
 	}
-	return fmt.Sprintf("%d of the release's %d resources couldn't be deleted: %s", len(e.Failures), e.Requested, e.reasons())
+	return fmt.Sprintf("%d of the release's %d resources couldn't be deleted: %s", len(e.Failures), e.Requested, e.reasons("; "))
 }
 
 func (e *UninstallIncompleteError) Unwrap() []error { return e.Failures }
 
-func (e *UninstallIncompleteError) reasons() string {
+func (e *UninstallIncompleteError) reasons(separator string) string {
 	reasons := make([]string, 0, len(e.Failures))
 	for _, failure := range e.Failures {
 		reasons = append(reasons, failure.Error())
@@ -56,7 +56,7 @@ func (e *UninstallIncompleteError) reasons() string {
 	if extra := len(reasons) - maxReportedUninstallFailures; extra > 0 {
 		reasons = append(reasons[:maxReportedUninstallFailures], fmt.Sprintf("and %d more", extra))
 	}
-	return strings.Join(reasons, "; ")
+	return strings.Join(reasons, separator)
 }
 
 func (e *UninstallIncompleteError) status() int {
@@ -70,16 +70,16 @@ func (e *UninstallIncompleteError) status() int {
 
 // browserMessage is the text the uninstall dialog shows.
 func (e *UninstallIncompleteError) browserMessage() string {
-	reasons := redaction.RedactKnownSecrets(e.reasons())
+	reasons := redaction.RedactKnownSecrets(e.reasons("\n"))
 	if e.Requested == 0 {
 		return "Helm stopped before deleting any of the release's resources, though its pre-delete hooks may have run. The release is still in Helm's list.\n\n" +
-			"Reason: " + reasons + "\n\nFix this, then uninstall again."
+			"Reason:\n" + reasons + "\n\nFix this, then uninstall again."
 	}
 	state := "The release is still in Helm's list."
 	if len(e.Failures) < e.Requested {
 		state = "The rest are deleted or being deleted, and the release is still in Helm's list."
 	}
-	return fmt.Sprintf("%d of %d resources couldn't be deleted. %s\n\nReason: %s\n\nFix this, then uninstall again. If permission is missing, someone who has it can run the uninstall.",
+	return fmt.Sprintf("%d of %d resources couldn't be deleted. %s\n\nReason:\n%s\n\nFix this, then uninstall again. If permission is missing, someone who has it can run the uninstall.",
 		len(e.Failures), e.Requested, state, reasons)
 }
 
@@ -156,11 +156,26 @@ func (p *MCPUninstallPreview) checkUninstallAccess(ctx context.Context, cfg *act
 		return
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, uninstallAccessTimeout)
+	defer cancel()
+
+	type mapped struct {
+		mapping *meta.RESTMapping
+		err     error
+	}
+	kinds := map[schema.GroupVersionKind]mapped{}
 	type target struct{ group, resource, namespace string }
 	targets := map[target][]ResourceRef{}
 	for _, ref := range p.Delete {
 		gvk := schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind)
-		mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+		kind, seen := kinds[gvk]
+		if !seen {
+			if kind.err = ctx.Err(); kind.err == nil {
+				kind.mapping, kind.err = meta.ToRESTMapperWithContext(mapper).RESTMappingWithContext(ctx, gvk.GroupKind(), gvk.Version)
+			}
+			kinds[gvk] = kind
+		}
+		mapping, err := kind.mapping, kind.err
 		switch {
 		case meta.IsNoMatchError(err):
 			p.UnknownKind = append(p.UnknownKind, ref)
@@ -176,8 +191,6 @@ func (p *MCPUninstallPreview) checkUninstallAccess(ctx context.Context, cfg *act
 		targets[t] = append(targets[t], ref)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, uninstallAccessTimeout)
-	defer cancel()
 	var mu sync.Mutex
 	reviews := 0
 	review := func(t target, name string) k8s.AccessReason {

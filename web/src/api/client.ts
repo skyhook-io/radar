@@ -7806,9 +7806,11 @@ export function useHelmUninstall() {
     mutationFn: async ({
       namespace,
       name,
+      isErrorShownInline,
     }: {
       namespace: string;
       name: string;
+      isErrorShownInline?: () => boolean;
     }) => {
       const response = await apiFetch(
         `${getApiBase()}/helm/releases/${namespace}/${name}`,
@@ -7819,7 +7821,7 @@ export function useHelmUninstall() {
       if (!response.ok) {
         const error = await readErrorBody(response);
         const failure = new Error(error.error || `HTTP ${response.status}`);
-        markShownInline(failure);
+        if (isErrorShownInline?.()) markShownInline(failure);
         throw failure;
       }
       return response.json();

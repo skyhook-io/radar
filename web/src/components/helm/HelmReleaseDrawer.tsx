@@ -269,6 +269,11 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
 
   // Mutations for actions
   const uninstallMutation = useHelmUninstall()
+  const uninstallDialogShown = useRef(false)
+  useEffect(() => {
+    uninstallDialogShown.current = showUninstallConfirm
+    return () => { uninstallDialogShown.current = false }
+  }, [showUninstallConfirm])
   const upgradePreviewMutation = useHelmPreviewValues()
   const isPreviewingUpgrade = upgradePreviewMutation.isPending
   const queryClient = useQueryClient()
@@ -380,7 +385,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
 
   const handleUninstallConfirm = () => {
     uninstallMutation.mutate(
-      { namespace: helmNamespace, name: release.name },
+      { namespace: helmNamespace, name: release.name, isErrorShownInline: () => uninstallDialogShown.current },
       {
         onSuccess: () => {
           setShowUninstallConfirm(false)
