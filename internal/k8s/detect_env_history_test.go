@@ -1144,9 +1144,10 @@ func TestSecretDataManagerWriteIndexInformerLifecycle(t *testing.T) {
 			return true, watcher, nil
 		})
 		core, err := k8score.NewResourceCache(k8score.CacheConfig{
-			Client:        client,
-			ResourceTypes: map[string]bool{k8score.Secrets: true},
-			DeferredTypes: map[string]bool{},
+			SyncPollInterval: testSyncPollInterval,
+			Client:           client,
+			ResourceTypes:    map[string]bool{k8score.Secrets: true},
+			DeferredTypes:    map[string]bool{},
 			OnTransform: func(obj any) {
 				index.capture(obj)
 			},
@@ -1602,7 +1603,8 @@ func envHistoryTestCache(t *testing.T, objects ...runtime.Object) *ResourceCache
 	t.Helper()
 	secretWriteTimes := newSecretDataManagerWriteIndex()
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		Client: fake.NewClientset(objects...),
+		SyncPollInterval: testSyncPollInterval,
+		Client:           fake.NewClientset(objects...),
 		ResourceTypes: map[string]bool{
 			k8score.Pods: true, k8score.Secrets: true, k8score.Services: true,
 			k8score.Deployments: true, k8score.ReplicaSets: true, k8score.ConfigMaps: true,

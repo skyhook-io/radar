@@ -26,6 +26,7 @@ func newAdapterCache(t *testing.T, enabled, deferred map[string]bool, timeout ti
 		clientMod(client)
 	}
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
+		SyncPollInterval:    testSyncPollInterval,
 		Client:              client,
 		ResourceTypes:       enabled,
 		DeferredTypes:       deferred,
@@ -111,9 +112,10 @@ func TestTopologyAdapter_ConfigMaps_Synced(t *testing.T) {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "cm-1", Namespace: "default"}}
 	client := fake.NewClientset(cm)
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		Client:        client,
-		ResourceTypes: map[string]bool{k8score.Pods: true, k8score.ConfigMaps: true},
-		DeferredTypes: map[string]bool{k8score.ConfigMaps: true},
+		SyncPollInterval: testSyncPollInterval,
+		Client:           client,
+		ResourceTypes:    map[string]bool{k8score.Pods: true, k8score.ConfigMaps: true},
+		DeferredTypes:    map[string]bool{k8score.ConfigMaps: true},
 	})
 	if err != nil {
 		t.Fatalf("NewResourceCache: %v", err)

@@ -117,7 +117,7 @@ func historyFixture(t *testing.T, objects ...runtime.Object) (*fake.Clientset, *
 	t.Helper()
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web", UID: "uid-web", Annotations: map[string]string{historyRevision: "3"}}}
 	client := fake.NewClientset(append([]runtime.Object{deployment}, objects...)...)
-	typed, err := k8score.NewResourceCache(k8score.CacheConfig{Client: client, ResourceTypes: map[string]bool{k8score.Pods: true, k8score.ReplicaSets: true, k8score.Deployments: true}})
+	typed, err := k8score.NewResourceCache(k8score.CacheConfig{SyncPollInterval: testSyncPollInterval, Client: client, ResourceTypes: map[string]bool{k8score.Pods: true, k8score.ReplicaSets: true, k8score.Deployments: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -480,9 +480,11 @@ func TestCNPGLogsFollowQueuedOldLinesDoNotClearReplacementNotice(t *testing.T) {
 	}
 	pod := cnpgFollowPod("old")
 	target, inventory := cnpgFollowTarget(t, client, pod)
-	var discovering atomic.Bool
+	// Until the Pod is being replaced, rediscovery must not hold up the follow
+	// loop, which also delivers the line the test waits for first.
+	var replacing, held atomic.Bool
 	target.reader.Observations.DynamicList = func(ctx context.Context, _ *k8s.ResourceCache, _, _, _ string) ([]*unstructured.Unstructured, error) {
-		if discovering.CompareAndSwap(false, true) {
+		if replacing.Load() && held.CompareAndSwap(false, true) {
 			for ctx.Err() == nil {
 				if current, err := target.cache.Pods().Pods(pod.Namespace).Get(pod.Name); err == nil && current.UID == "new" {
 					break
@@ -511,6 +513,7 @@ func TestCNPGLogsFollowQueuedOldLinesDoNotClearReplacementNotice(t *testing.T) {
 	replacement := pod.DeepCopy()
 	replacement.UID = "new"
 	replacement.Labels["cnpg.io/instanceRole"] = "replica"
+	replacing.Store(true)
 	if _, err := inventory.CoreV1().Pods(pod.Namespace).Update(context.Background(), replacement, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}

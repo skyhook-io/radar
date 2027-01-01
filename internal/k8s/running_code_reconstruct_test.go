@@ -254,7 +254,8 @@ func TestRunningCodeReconstruct_DeploymentSeenAfterStartup(t *testing.T) {
 
 	client := fake.NewClientset()
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		Client: client,
+		SyncPollInterval: testSyncPollInterval,
+		Client:           client,
 		ResourceScopes: map[string]k8score.ResourceScope{
 			"deployments": {Enabled: true},
 			"replicasets": {Enabled: true},

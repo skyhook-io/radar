@@ -8,9 +8,11 @@ import { afterAll } from 'vitest'
 // afterAll, and the next would take that file's replacement for Node's.
 const nodeJsonKey = Symbol.for('radar.test.nodeResponseJson')
 const proto = Response.prototype as Response & { [nodeJsonKey]?: Response['json'] }
+// Kept from a test that replaces JSON.parse.
+const parseJson = JSON.parse
 const nodeJson = (proto[nodeJsonKey] ??= proto.json)
 proto.json = async function (this: Response) {
-  return JSON.parse(await this.text())
+  return parseJson(await this.text())
 }
 afterAll(() => {
   proto.json = nodeJson

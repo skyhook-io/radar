@@ -64,6 +64,9 @@ type Connection struct {
 	// answering reachability checks; zero while it answers. Written under
 	// connectionStatusMu and reset on each admission.
 	apiUnreachableSince time.Time
+
+	// dynamicSyncPollInterval is set only by test fixtures.
+	dynamicSyncPollInterval time.Duration
 }
 
 type integrationSlot struct {

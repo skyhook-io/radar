@@ -15,7 +15,7 @@ func TestExactAccessGates(t *testing.T) {
 	served := func(group, version string, namesByKind map[string]string) []APIResource {
 		var out []APIResource
 		for kind, name := range namesByKind {
-			out = append(out, APIResource{Group: group, Version: version, Kind: kind, Name: name, Namespaced: kind != "ClusterGenerator", IsCRD: true, Verbs: []string{"get", "list", "watch"}})
+			out = append(out, APIResource{Group: group, Version: version, Kind: kind, Name: name, Namespaced: kind != "ClusterGenerator", IsCRD: true, Verbs: []string{"list", "watch"}})
 		}
 		return out
 	}

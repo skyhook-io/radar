@@ -32,6 +32,7 @@ func copyTestConnectionLocked() *Connection {
 	}
 	c := installedConnectionLocked(installedConn.Load().Config(), &clients)
 	c.discovery.Store(installedConn.Load().Discovery())
+	c.dynamicSyncPollInterval = testSyncPollInterval
 	// Partial fixture updates supply another dependency of the same cluster.
 	if prev := Current(); prev != nil {
 		c.cache.Store(prev.cacheState())
@@ -204,7 +205,6 @@ func InitScopedTestResourceCacheNamespaces(client kubernetes.Interface, scopes m
 }
 
 func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8score.ResourceScope, scopeNamespaces map[string][]string) error {
-	k8score.UseFastSyncForTests()
 	state := testCacheState()
 
 	enabled := allTestResourceTypes()
@@ -239,6 +239,7 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 		},
 		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, workloadImageSetters.observeChange, cronJobScheduleObservations.observeChange, cache.notifyObservedChanges),
 		Clock:            testWatchClock,
+		SyncPollInterval: testSyncPollInterval,
 	}
 
 	core, err := k8score.NewResourceCache(cfg)
@@ -255,11 +256,13 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 	return nil
 }
 
-// InitTestResourceCacheFromConfig installs a cache built from cfg as given and
-// does not wait for it to sync, for tests whose informers must stay loading
+// InitTestResourceCacheFromConfig installs a cache built from cfg, with fast sync
+// polling unless cfg sets its own, and does not wait for it to sync, for tests whose informers must stay loading
 // (a namespace that never answers, a deadline that has to fire).
 func InitTestResourceCacheFromConfig(cfg k8score.CacheConfig) error {
-	k8score.UseFastSyncForTests()
+	if cfg.SyncPollInterval == 0 {
+		cfg.SyncPollInterval = testSyncPollInterval
+	}
 	state := testCacheState()
 	core, err := k8score.NewResourceCache(cfg)
 	if err != nil {
@@ -285,6 +288,9 @@ func (s *connectionCache) installTestCache(cache *ResourceCache, complete bool) 
 
 // testWatchClock dates the test caches' watch boundaries; nil is time.Now.
 var testWatchClock func() time.Time
+
+// testSyncPollInterval is how often the test caches look whether they have synced.
+const testSyncPollInterval = 10 * time.Millisecond
 
 // SetTestWatchClock makes the test caches built after it date their watch
 // boundaries (InformerWatchedSince) with clock, so a test whose timeline
@@ -324,8 +330,9 @@ func waitForInformerStatuses(rc *ResourceCache) {
 // WaitForTestWatch blocks until a fake client's watch on resource is open.
 // client-go's fakes replay objects created or changed between an informer's
 // list and its watch, but not deletions, so a test that deletes an object right
-// after the cache syncs waits for this first. Best-effort, like
-// waitForInformerStatuses.
+// after the cache syncs waits for this first. It counts any watch the client has
+// opened on resource, so the client must be new to this cache and the kind read
+// by one informer. Best-effort, like waitForInformerStatuses.
 func WaitForTestWatch(client interface{ Actions() []clienttesting.Action }, resource string) {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {

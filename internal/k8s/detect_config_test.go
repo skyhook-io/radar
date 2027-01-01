@@ -196,9 +196,10 @@ func TestDetectConfigProblemsIncludesDuplicateEnvVars(t *testing.T) {
 	deployment.CreationTimestamp = metav1.NewTime(now.Add(-2 * time.Hour))
 
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		Client:        fake.NewClientset(deployment),
-		ResourceTypes: map[string]bool{k8score.Deployments: true},
-		DeferredTypes: map[string]bool{},
+		SyncPollInterval: testSyncPollInterval,
+		Client:           fake.NewClientset(deployment),
+		ResourceTypes:    map[string]bool{k8score.Deployments: true},
+		DeferredTypes:    map[string]bool{},
 	})
 	if err != nil {
 		t.Fatalf("NewResourceCache: %v", err)
@@ -594,7 +595,8 @@ func containerCompletionSplitTestCache(t *testing.T, fixtures ...*containerCompl
 		}
 	}
 	core, err := k8score.NewResourceCache(k8score.CacheConfig{
-		Client: fake.NewClientset(objects...),
+		SyncPollInterval: testSyncPollInterval,
+		Client:           fake.NewClientset(objects...),
 		ResourceTypes: map[string]bool{
 			k8score.CronJobs: true,
 			k8score.Jobs:     true,

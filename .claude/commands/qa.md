@@ -52,7 +52,9 @@ verification rounds.
   passes alone but fails in the suite is probably leaking or reading module state
   from another file: reset that state in the tests (see `touch-intent.test.ts`).
   Shuffling the file order finds such pairs:
-  `npx vitest run --project shared --sequence.shuffle.files --sequence.seed=<n>`.
+  `npx vitest run --project shared --sequence.shuffle.files --sequence.seed=<n>`;
+  for leaks between isolated files in `web/`, use
+  `--project isolated --maxWorkers=1`.
 - Node 25: run vitest with `NODE_OPTIONS=--no-experimental-webstorage`
   (the script sets it).
 
