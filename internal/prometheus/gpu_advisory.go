@@ -567,10 +567,14 @@ func cachedPod(cache *k8s.ResourceCache, namespace, name string) *corev1.Pod {
 // waiting for requests; a false positive only withholds the advisory.
 func servingPod(pod *corev1.Pod) bool {
 	l := pod.Labels
+	// KubeRay labels the RayCluster with its origin and its Pods with
+	// ray.io/serve. A head marked "false" still belongs to the RayService.
+	serve := l["ray.io/serve"]
 	return l["serving.kserve.io/inferenceservice"] != "" ||
 		l["app.kubernetes.io/part-of"] == "llminferenceservice" ||
 		l["serving.knative.dev/service"] != "" ||
-		l["ray.io/originated-from-crd"] == "RayService"
+		l["ray.io/originated-from-crd"] == "RayService" ||
+		(l["ray.io/cluster"] != "" && (serve == "true" || serve == "false"))
 }
 
 func scrapeTimestampSelector(metric, matchers string) string {

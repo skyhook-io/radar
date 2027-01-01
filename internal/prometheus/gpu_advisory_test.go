@@ -64,6 +64,13 @@ func TestGPUAdvisory_PerSampleReadAndDecision(t *testing.T) {
 	uid := map[string]string{"pod_uid": "uid-train"}
 	servingPodObj := gpuPod("ml", "train-0", "uid-train", "n1", nil, nil)
 	servingPodObj.Labels = map[string]string{"serving.kserve.io/inferenceservice": "llm"}
+	rayWorker := gpuPod("ml", "train-0", "uid-train", "n1", nil, nil)
+	rayWorker.Labels = map[string]string{"ray.io/cluster": "example", "ray.io/node-type": "worker"}
+	serveWorker := rayWorker.DeepCopy()
+	serveWorker.Labels["ray.io/serve"] = "true"
+	pendingHead := rayWorker.DeepCopy()
+	pendingHead.Labels["ray.io/node-type"] = "head"
+	pendingHead.Labels["ray.io/serve"] = "false"
 	migNode := gpuNode("n1", "1", map[string]string{"nvidia.com/mig.strategy": "single"}, nil,
 		corev1.ResourceList{corev1.ResourceName("nvidia.com/mig-1g.10gb"): resource.MustParse("7")})
 	tsNode := gpuNode("n1", "1", map[string]string{"nvidia.com/gpu.sharing-strategy": "time-slicing", "nvidia.com/gpu.replicas": "4"}, nil,
@@ -143,6 +150,25 @@ func TestGPUAdvisory_PerSampleReadAndDecision(t *testing.T) {
 			objs:       []runtime.Object{exclusiveGPUNode("n1"), servingPodObj},
 			series:     []prom.Series{advisorySeries("n1", "0", uid, full)},
 			wantReason: gpuadvisory.ReasonServing,
+		},
+		{
+			name:       "RayService worker waiting for requests",
+			objs:       []runtime.Object{exclusiveGPUNode("n1"), serveWorker},
+			series:     []prom.Series{advisorySeries("n1", "0", uid, full)},
+			wantReason: gpuadvisory.ReasonServing,
+		},
+		{
+			name:       "RayService head not yet receiving traffic",
+			objs:       []runtime.Object{exclusiveGPUNode("n1"), pendingHead},
+			series:     []prom.Series{advisorySeries("n1", "0", uid, full)},
+			wantReason: gpuadvisory.ReasonServing,
+		},
+		{
+			name:     "ordinary Ray worker remains eligible",
+			objs:     []runtime.Object{exclusiveGPUNode("n1"), rayWorker},
+			series:   []prom.Series{advisorySeries("n1", "0", uid, full)},
+			fbUsed:   []prom.Series{advisorySeries("n1", "0", uid, advisoryPoints(gpuadvisory.Window, 0, 4096, nil))},
+			wantFire: true,
 		},
 		{
 			name:       "no curated DCGM metrics",
