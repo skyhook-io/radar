@@ -151,6 +151,62 @@ describe('Helm releases found from labels', () => {
     expect(text).not.toContain('Not readable here')
   })
 
+  const ownNamespace = { storageDenied: { count: 1, names: ['radar'] }, storageProtectedNamespace: 'radar', objectCoverage: { status: 'complete', gaps: [] } }
+  const web = { name: 'web', namespace: 'team-a', chart: 'web', chartVersion: '1', appVersion: '1', status: 'deployed', revision: 1, updated: '2026-12-01T00:00:00Z', resourceHealth: 'healthy' }
+
+  it('doesn’t call the list partly checked when only Radar’s own namespace is unread', async () => {
+    inventory.value = { releases: [web], observed: [observed('radar', { namespace: 'radar' })], ...ownNamespace }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
+    expect(text).toContain('2 releases')
+    expect(text).not.toContain('Partly checked')
+    expect(text).not.toContain('All deployed')
+  })
+
+  it('says some objects weren’t read when the search for that release is incomplete', async () => {
+    const gap = { objectCoverage: { status: 'partial', gaps: [{ code: 'read_error', action: 'retry' }] } }
+    for (const releases of [[web], []]) {
+      inventory.value = { releases, observed: [observed('radar', { namespace: 'radar' })], ...ownNamespace, ...gap }
+      expect(await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toContain('some objects weren’t read')
+    }
+  })
+
+  it('doesn’t vouch for a release in Radar’s own namespace that it found no objects of', async () => {
+    inventory.value = { releases: [web], observed: [], ...ownNamespace }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
+    expect(text).toContain('All releases read from Helm are deployed')
+  })
+
+  it('says when a list holding only Radar’s own release didn’t refresh', async () => {
+    inventory.value = { releases: [], observed: [observed('radar', { namespace: 'radar' })], ...ownNamespace }
+    inventory.error = new Error('timeout')
+    expect(await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toContain('didn’t refresh')
+  })
+
+  it('names only the other namespace when both are unread', async () => {
+    inventory.value = { releases: [web], observed: [], ...ownNamespace, storageDenied: { count: 2, names: ['radar', 'team-b'] } }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
+    expect(text).toContain('some namespaces weren’t read')
+  })
+
+  it('still counts an unhealthy release in Radar’s own namespace', async () => {
+    inventory.value = { releases: [], observed: [observed('radar', { namespace: 'radar', resourceHealth: 'unhealthy', healthIssue: 'CrashLoopBackOff' })], ...ownNamespace }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
+    expect(text).toContain('1 with unhealthy workloads')
+    expect(text).not.toContain('release status not read')
+  })
+
+  it('shows no Helm card when Radar’s own namespace is the only one unread and nothing was found', async () => {
+    inventory.value = { releases: [], observed: [], ...ownNamespace }
+    expect(await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toBe('')
+  })
+
+  it('keeps the card when the search for that release is incomplete', async () => {
+    inventory.value = { releases: [], observed: [], ...ownNamespace, objectCoverage: { status: 'partial', gaps: [{ code: 'read_error', action: 'retry' }] } }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
+    expect(text).toContain('Radar protects its own namespace')
+    expect(text).toContain('couldn’t search every object')
+  })
+
   it('keeps an unhealthy labelled release beside releases Helm’s records list', async () => {
     inventory.value = {
       releases: [{ name: 'web', namespace: 'team-a', chart: 'web', chartVersion: '1', appVersion: '1', status: 'deployed', revision: 1, updated: '2026-12-01T00:00:00Z', resourceHealth: 'healthy' }],

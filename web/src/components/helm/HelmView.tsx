@@ -10,9 +10,10 @@ import { useConnection } from '../../context/ConnectionContext'
 import { clsx } from 'clsx'
 import { useHelmInventory, useHelmBatchUpgradeInfo, isForbiddenError } from '../../api/client'
 import type { HelmOperation, HelmRelease, ObservedHelmRelease, SelectedHelmRelease, UpgradeInfo, ChartSource } from '../../types'
-import { getStatusColor, formatAge, isHelmReleaseActionable } from './helm-utils'
+import { getStatusColor, formatAge, isHelmReleaseActionable, PROTECTED_RECORDS, storedInProtectedNamespace, unexpectedStorageGap } from './helm-utils'
 import { SEVERITY_BADGE, SEVERITY_DOT, SEVERITY_TEXT } from '../../utils/badge-colors'
 import { Tooltip } from '../ui/Tooltip'
+import { openTooltipOnKeyboardFocusOnly } from '@skyhook-io/k8s-ui/components/ui/Tooltip'
 import { ChartBrowser } from './ChartBrowser'
 import { InstallWizard } from './InstallWizard'
 import { ObservedHelmNotice } from './ObservedHelmNotice'
@@ -39,6 +40,7 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
   const releases = inventory?.releases
   const observed = inventory?.observed
   const degraded = Boolean(inventory?.storageDenied)
+  const unexpectedGap = Boolean(unexpectedStorageGap(inventory))
   const storageNotCollected = Boolean(inventory?.storageNotCollected)
   // Revision and update time exist only on rows from Helm's storage.
   const showHelmColumns = !degraded || Boolean(releases?.length)
@@ -310,7 +312,7 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
                     Retry
                   </button>
                 </div>
-              ) : degraded && rowCount === 0 ? (
+              ) : unexpectedGap && rowCount === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center text-theme-text-tertiary">
                   <Package className="w-12 h-12 text-theme-text-disabled" />
                   <span className="text-theme-text-secondary">No releases found on the objects you can read</span>
@@ -320,6 +322,9 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
                 <div className="flex flex-col items-center justify-center h-full text-theme-text-tertiary gap-2">
                   <Package className="w-12 h-12 text-theme-text-disabled" />
                   <span>No Helm releases found</span>
+                  {degraded && rowCount === 0 && (
+                    <span className="max-w-lg px-6 text-center text-sm">Radar protects its own namespace, {inventory?.storageProtectedNamespace}, so a release stored there may not be listed.</span>
+                  )}
                   {searchTerm && (
                     <button
                       onClick={() => setSearchTerm('')}
@@ -328,7 +333,7 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
                       Clear search
                     </button>
                   )}
-                  {!searchTerm && !degraded && (
+                  {!searchTerm && !unexpectedGap && (
                     <button
                       onClick={() => setActiveTab('charts')}
                       className="mt-2 px-4 py-2 text-sm text-skyhook-400 hover:text-skyhook-300 border border-skyhook-500/30 rounded-lg hover:bg-skyhook-500/10 transition-colors"
@@ -367,7 +372,7 @@ export function HelmView({ namespaces, selectedRelease, onReleaseClick }: HelmVi
                         onMouseEnter: () => setHighlightedIndex(-1),
                       }
                       return row.observed ? (
-                        <ObservedReleaseRow key={releaseIdentityKey(release)} {...shared} release={row.release} showHelmColumns={showHelmColumns} />
+                        <ObservedReleaseRow key={releaseIdentityKey(release)} {...shared} release={row.release} protectedRecords={storedInProtectedNamespace(row.release, inventory)} showHelmColumns={showHelmColumns} />
                       ) : (
                         <ReleaseRow key={releaseIdentityKey(release)} {...shared} release={row.release} upgradeInfo={upgradeInfo?.releases[releaseIdentityKey(release)]} />
                       )
@@ -431,7 +436,7 @@ interface ReleaseRowProps {
   onMouseEnter?: () => void
 }
 
-type ObservedReleaseRowProps = Omit<ReleaseRowProps, 'release' | 'upgradeInfo'> & { release: ObservedHelmRelease; showHelmColumns: boolean }
+type ObservedReleaseRowProps = Omit<ReleaseRowProps, 'release' | 'upgradeInfo'> & { release: ObservedHelmRelease; protectedRecords: boolean; showHelmColumns: boolean }
 
 // Get actionable tooltip content for health issues
 function getActionableTooltip(issue: string | undefined, summary: string | undefined, health: string): React.ReactNode {
@@ -591,8 +596,9 @@ function observedChartLabel(release: ObservedHelmRelease): { text: string; toolt
 }
 
 const ObservedReleaseRow = forwardRef<HTMLTableRowElement, ObservedReleaseRowProps>(
-  function ObservedReleaseRow({ release, managers, showHelmColumns, isSelected, isHighlighted, onClick, onMouseEnter }, ref) {
+  function ObservedReleaseRow({ release, protectedRecords, managers, showHelmColumns, isSelected, isHighlighted, onClick, onMouseEnter }, ref) {
   const chart = observedChartLabel(release)
+  const unread = protectedRecords ? PROTECTED_RECORDS : UNREAD_FROM_HELM
   return (
     <tr
       ref={ref}
@@ -612,6 +618,11 @@ const ObservedReleaseRow = forwardRef<HTMLTableRowElement, ObservedReleaseRowPro
           <Package className="w-4 h-4 text-theme-text-tertiary shrink-0" />
           <span className="min-w-0 truncate text-sm font-medium text-theme-text-primary phone:max-w-[calc(100%-1.5rem)] phone:shrink-0">{release.name}</span>
           <ReleaseHealthBadge release={release} observed />
+          {protectedRecords && (
+            <Tooltip content={PROTECTED_RECORDS}>
+              <span tabIndex={0} onFocus={openTooltipOnKeyboardFocusOnly} className={clsx('badge-sm shrink-0 whitespace-nowrap', SEVERITY_BADGE.neutral)}>Limited details</span>
+            </Tooltip>
+          )}
           {managers ? <RemoteManagerLinks managers={managers} variant="badge" openRelease={onClick} /> : <ControllerBadge release={release} />}
         </div>
         <span className="hidden truncate pl-6 text-xs text-theme-text-tertiary phone:block">{release.namespace}</span>
@@ -641,7 +652,7 @@ const ObservedReleaseRow = forwardRef<HTMLTableRowElement, ObservedReleaseRowPro
       </td>
       <td className={clsx(HELM_CELL, 'w-40 phone:w-[6.5rem] phone:px-3')}>
         <div className="flex flex-wrap items-center gap-1">
-          <Tooltip content={UNREAD_FROM_HELM}>
+          <Tooltip content={unread}>
             <span className={clsx('badge', SEVERITY_BADGE.neutral)}>Unknown</span>
           </Tooltip>
           {(release.chartVersions?.length || release.appVersions?.length) ? (
@@ -654,10 +665,10 @@ const ObservedReleaseRow = forwardRef<HTMLTableRowElement, ObservedReleaseRowPro
       {showHelmColumns && (
         <>
           <td className={clsx(HELM_CELL, 'w-16 phone:hidden')}>
-            <CertaintyGlyph certainty="unknown" title={UNREAD_FROM_HELM} />
+            <CertaintyGlyph certainty="unknown" title={unread} />
           </td>
           <td className={clsx(HELM_CELL, 'w-24 phone:hidden')}>
-            <CertaintyGlyph certainty="unknown" title={UNREAD_FROM_HELM} />
+            <CertaintyGlyph certainty="unknown" title={unread} />
           </td>
         </>
       )}

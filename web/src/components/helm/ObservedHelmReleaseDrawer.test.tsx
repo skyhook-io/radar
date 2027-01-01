@@ -57,6 +57,24 @@ describe('the note above an observed release', () => {
   })
 })
 
+describe('the note above a release in the namespace Radar protects', () => {
+  it('says Radar protects its namespace for everyone, not that access is missing', () => {
+    detail.current = { data: seen }
+    const text = mount(<ObservedHelmReleaseDrawer release={release} protection="protected" onClose={vi.fn()} />).textContent
+    expect(text).toContain('Radar protects its own namespace')
+    expect(text).toContain('for anyone, owners included')
+    expect(text).toContain('use Helm outside Radar')
+    expect(text).not.toContain('Radar can’t read')
+  })
+
+  it('gives no reason until Radar says which one it is', () => {
+    detail.current = { data: seen }
+    const text = mount(<ObservedHelmReleaseDrawer release={release} protection="checking" onClose={vi.fn()} />).textContent
+    expect(text).not.toContain('Radar can’t read')
+    expect(text).not.toContain('protects')
+  })
+})
+
 describe('a refresh that fails while the drawer shows a release', () => {
   it('stops showing a release that is gone', () => {
     detail.current = { data: seen, error: new ApiError('not found', 404) }

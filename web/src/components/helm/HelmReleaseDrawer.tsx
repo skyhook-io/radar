@@ -20,6 +20,7 @@ import { apiVersionToGroup, kindToPluralWithGroup, type NavigateToResource } fro
 import { formatDate } from './helm-utils'
 import { getHelmStatusColor, getKindBadgeColor, getResourceStatusColor, SEVERITY_BADGE, SEVERITY_TEXT } from '../../utils/badge-colors'
 import { useCanHelmAct } from '../../api/client'
+import { useNamespacedCapabilities } from '../../contexts/CapabilitiesContext'
 import { RevisionHistory } from './RevisionHistory'
 import { ManifestViewer } from './ManifestViewer'
 import { ValuesViewer } from './ValuesViewer'
@@ -155,11 +156,12 @@ export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOp
   const { error } = useHelmRelease(effectiveHelmStorageNamespace(release), release.name, { enabled: !release.observed })
   const { support } = useRadarFeature('helmInventory')
   const notCollected = Boolean(release.storageNotCollected) || (support === 'supported' && isHelmReleaseNotCollected(error))
-  const observed = release.observed || notCollected || (support === 'supported' && isHelmReleaseReadDenied(error))
+  const { namespaceProtected, workloadWritesPending: accessPending } = useNamespacedCapabilities(effectiveHelmStorageNamespace(release))
+  const observed = release.observed || notCollected || (support === 'supported' && (namespaceProtected || isHelmReleaseReadDenied(error)))
   return (
     <HelmDrawerFrame onClose={onClose} isOpen={isOpen} rightInset={rightInset}>
       {observed ? (
-        <ObservedHelmReleaseDrawer release={release} notCollected={notCollected} onClose={onClose} onNavigateToResource={onNavigateToResource} />
+        <ObservedHelmReleaseDrawer release={release} notCollected={notCollected} protection={namespaceProtected ? 'protected' : accessPending && !notCollected ? 'checking' : undefined} onClose={onClose} onNavigateToResource={onNavigateToResource} />
       ) : (
         <FullHelmRelease release={release} onClose={onClose} onNavigateToResource={onNavigateToResource} />
       )}
