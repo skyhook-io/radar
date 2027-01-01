@@ -420,7 +420,23 @@ func manageHelm(ctx context.Context, _ *mcp.CallToolRequest, in manageHelmInput)
 	if in.Action == "uninstall" {
 		message = "Helm uninstall completed. Inspect retained resources and hooks; use wait_for condition=deleted for workloads expected to disappear. A missing Helm release alone does not prove all resources or data were deleted."
 	}
+	var failed []helm.FailedDeletion
+	if upgrade != nil {
+		failed = upgrade.FailedDeletions
+	} else if rollback != nil {
+		failed = rollback.FailedDeletions
+	}
+	if len(failed) > 0 {
+		message = fmt.Sprintf("The new revision is deployed, but Helm couldn't delete %d of the resources it dropped; failedDeletions says why. The release no longer tracks them, so repeating the %s or uninstalling won't remove them. Tell the user. Check that each still exists and nothing needs it, and delete it only with the user's approval. ", len(failed), in.Action) + message
+	}
 	result := map[string]any{"action": in.Action, "state": "completed", "namespace": in.Namespace, "name": in.Name, "message": message}
+	if len(failed) > 0 {
+		mask := errorMask(in, &knownValuesError{secrets: storedSensitiveValues(ctx, client, in, user)})
+		for i := range failed {
+			failed[i].Error = mask(failed[i].Error)
+		}
+		addCappedList(result, "failedDeletions", failed)
+	}
 	if upgrade != nil {
 		result["chartVersion"], result["revision"], result["baselineRevision"] = upgrade.ChartVersion, upgrade.Revision, upgrade.BaselineRevision
 	}
@@ -461,7 +477,7 @@ func helmRollbackPreviewResult(in manageHelmInput, preview *helm.MCPRollbackResu
 	result := map[string]any{"action": "rollback", "state": "preview", "namespace": in.Namespace, "name": in.Name,
 		"targetRevision": preview.TargetRevision, "chartVersion": preview.ChartVersion, "currentRevision": preview.BaselineRevision,
 		"valuesRedacted": true, "parseErrors": preview.ParseErrors, "liveChecked": preview.Live.Checked, "rollbackHooks": preview.Hooks,
-		"message": "Advisory preview only; nothing was applied. Rollback re-applies the target revision's stored manifest and values without re-rendering; added/changed/removed compare stored manifests and exclude hooks. rollbackHooks run on execute (a failing pre-rollback hook stops the rollback); their contents aren't enumerated. takeovers exist live but aren't recorded as this release's (owner names another release; empty means no Helm owner recorded): rollback overwrites and claims them with no ownership check, so name each takeover to the user and get approval for it specifically before executing; a general go-ahead doesn't cover claiming another release's objects. kept is the part of removed that Helm leaves because the live resource-policy is keep; the rest of removed is deleted, except objects in liveUnknown, which could not be read as you, so their ownership and retention are unknown. To execute, set dry_run=false with the same revision and expected_revision=currentRevision. This precondition is not a lock against other writers."}
+		"message": "Advisory preview only; nothing was applied. Rollback re-applies the target revision's stored manifest and values without re-rendering; added/changed/removed compare stored manifests and exclude hooks. rollbackHooks run on execute (a failing pre-rollback hook stops the rollback); their contents aren't enumerated. takeovers exist live but aren't recorded as this release's (owner names another release; empty means no Helm owner recorded): rollback overwrites and claims them with no ownership check, so name each takeover to the user and get approval for it specifically before executing; a general go-ahead doesn't cover claiming another release's objects. kept is the part of removed that Helm leaves because the live resource-policy is keep; Helm tries to delete the rest of removed and reports any it can't. Objects in liveUnknown could not be read as you, so their ownership and retention are unknown. To execute, set dry_run=false with the same revision and expected_revision=currentRevision. This precondition is not a lock against other writers."}
 	buf := &cappedBuffer{limit: 16 * 1024}
 	_, _ = buf.Write([]byte(preview.ValuesDiff))
 	addTruncation(result, "valuesDiff", buf)
