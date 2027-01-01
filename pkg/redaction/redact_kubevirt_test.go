@@ -35,9 +35,13 @@ func TestRedactCloudInit(t *testing.T) {
 		"documents with CRLF": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("a: 1\r\n---\r\ncloudInitNoCloud:\r\n  userData: SENTINEL\r\n") +
 			`,"b":` + quote("a: 1\n--- # VM\ncloudInitNoCloud:\n  userData: SENTINEL") + `,"c":` + yamlText(t, template) + `}}`,
 		"one-line chart template": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("{{ if .x }}cloudInitNoCloud: {userData: SENTINEL}{{ end }}") + `,"b":` + yamlText(t, template) + `}}`,
-		"list of texts":           `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","spec":{"patches":[` + yamlText(t, template) + `]}}`,
-		"chart template":          `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("{{ if .x }}\ncloudInitNoCloud:\n  userData: SENTINEL\n{{ end }}") + `,"b":` + yamlText(t, template) + `}}`,
-		"foreign group":           `{"apiVersion":"kro.run/v1alpha1","kind":"ResourceGraphDefinition","spec":{"resources":[{"template":` + template + `}]}}`,
+		"document on the line of its mark": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("a: 1\n--- {cloudInitNoCloud: {userData: SENTINEL}}\n") +
+			`,"b":` + quote("a: 1\n...\ncloudInitNoCloud: {userData: SENTINEL}\n") + `,"c":` + yamlText(t, template) + `}}`,
+		"JSON Patch in a chart template": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` +
+			quote("{{ if .x }}\n- op: replace\n  path: /spec/volumes/0/cloudInitNoCloud/userData\n  value: SENTINEL\n{{ end }}") + `,"b":` + yamlText(t, template) + `}}`,
+		"list of texts":  `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","spec":{"patches":[` + yamlText(t, template) + `]}}`,
+		"chart template": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("{{ if .x }}\ncloudInitNoCloud:\n  userData: SENTINEL\n{{ end }}") + `,"b":` + yamlText(t, template) + `}}`,
+		"foreign group":  `{"apiVersion":"kro.run/v1alpha1","kind":"ResourceGraphDefinition","spec":{"resources":[{"template":` + template + `}]}}`,
 		// The live object moved its cloud-init to a Secret; the applied copy hasn't.
 		"old applied copy": `{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine","metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"SENTINEL"}},
 			"spec":{"template":{"spec":{"volumes":[{"cloudInitNoCloud":{"secretRef":{"name":"keep-a-secret"}}},{"persistentVolumeClaim":{"claimName":"keep-a-claim"}}]}}}}`,
@@ -72,9 +76,10 @@ func TestRedactCloudInitKeepsUnrelatedText(t *testing.T) {
 	const message = "admission webhook denied the request: volumes[0].cloudInitNoCloud: must have at least one userdatasource set\nfix the VM and retry"
 	obj := map[string]any{"apiVersion": "example.com/v1", "kind": "Thing",
 		"metadata": map[string]any{"annotations": map[string]any{applied: `{"kind":"Thing"}`}},
+		"spec":     map[string]any{"fields": []any{map[string]any{"name": "dashboard.userData", "value": "display-name"}}},
 		"status":   map[string]any{"message": message}}
 	RedactUnstructuredSecrets(obj)
-	if raw, _ := json.Marshal(obj); !strings.Contains(string(raw), "last-applied") || obj["status"].(map[string]any)["message"] != message {
+	if raw, _ := json.Marshal(obj); !strings.Contains(string(raw), "last-applied") || !strings.Contains(string(raw), "display-name") || obj["status"].(map[string]any)["message"] != message {
 		t.Errorf("an object without cloud-init changed: %s", raw)
 	}
 }
@@ -118,10 +123,18 @@ func TestRedactHelmValuesCloudInit(t *testing.T) {
 }
 
 func TestRedactHelmValuesUserDataKeys(t *testing.T) {
-	values := map[string]any{"vm": map[string]any{"userData": "SENTINEL", "extra_network_data": "SENTINEL", "userDataBase64": "SENTINEL", "userDataSecretRef": "keep-me"}}
+	values := map[string]any{"vm": map[string]any{"userData": "SENTINEL", "extra_network_data": "SENTINEL", "userDataBase64": "SENTINEL", "userDataSecretRef": "keep-me", "collectUserData": false}}
 	RedactHelmValues(values)
 	raw, _ := json.Marshal(values)
-	if strings.Contains(string(raw), "SENTINEL") || !strings.Contains(string(raw), "keep-me") {
+	if strings.Contains(string(raw), "SENTINEL") || !strings.Contains(string(raw), "keep-me") || !strings.Contains(string(raw), `"collectUserData":false`) {
 		t.Errorf("got %s", raw)
+	}
+}
+
+func TestRedactCloudInitTextKeepsOtherDocuments(t *testing.T) {
+	const before, after = "\n# first\na: 1\n", " # last\nb: 2"
+	got, changed := redactCloudInitText(before + "---\ncloudInitNoCloud:\n  userData: SENTINEL\n---" + after)
+	if want := before + "---\ncloudInitNoCloud:\n  userData: '[REDACTED]'\n---" + after; !changed || got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

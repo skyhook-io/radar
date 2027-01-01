@@ -160,6 +160,9 @@ func RedactCloudInit(node any) (found bool) {
 		// JSON Patch operation {path, value}.
 		for _, key := range []string{"name", "path"} {
 			path, _ := node[key].(string)
+			if !strings.Contains(path, "cloudInit") {
+				continue // another tool's own userData
+			}
 			switch last := path[strings.LastIndexAny(path, "./")+1:]; {
 			case node["value"] == nil:
 			case last == "cloudInitNoCloud" || last == "cloudInitConfigDrive":
@@ -201,8 +204,10 @@ func hideCloudInitPayload(source map[string]any) {
 }
 
 var (
-	yamlDocumentLine    = regexp.MustCompile(`(?m)^---.*(\n|$)`)
+	yamlDocumentMark    = regexp.MustCompile(`(?m)^(?:---|\.\.\.)(?:\s|$)`)
 	cloudInitAssignment = regexp.MustCompile(`(?:userData|networkData)(?:Base64)?["']?\s*:`)
+	// The path of a JSON Patch operation or a Helm parameter, whose value is a field of its own.
+	cloudInitPath = regexp.MustCompile(`(?m)cloudInit\w+[./](?:userData|networkData)(?:Base64)?["']?\s*(?:[,}]|$)`)
 )
 
 // redactCloudInitText is RedactCloudInit for a string that holds YAML documents.
@@ -211,25 +216,30 @@ func redactCloudInitText(text string) (string, bool) {
 		return text, false
 	}
 	var out strings.Builder
-	found := false
+	found, start := false, 0
 	document := func(raw string) {
+		lead := ""
+		if start > 0 {
+			lead = "\n"
+		}
 		var doc any
 		if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
 			// A chart template doesn't parse; a message that only names the field stays.
-			if cloudInitAssignment.MatchString(raw) {
-				raw, found = HiddenValue+"\n", true
+			if cloudInitAssignment.MatchString(raw) || cloudInitPath.MatchString(raw) && strings.Contains(raw, "value") {
+				raw, found = lead+HiddenValue+"\n", true
 			}
 		} else if RedactCloudInit(doc) {
 			clean, _ := yaml.Marshal(doc)
-			raw, found = string(clean), true
+			raw, found = lead+string(clean), true
 		}
 		out.WriteString(raw)
 	}
-	start := 0
-	for _, line := range yamlDocumentLine.FindAllStringIndex(text, -1) {
-		document(text[start:line[0]])
-		out.WriteString(text[line[0]:line[1]])
-		start = line[1]
+	for _, mark := range yamlDocumentMark.FindAllStringIndex(text, -1) {
+		// What follows the mark on its line already belongs to the next document.
+		end := mark[0] + len("---")
+		document(text[start:mark[0]])
+		out.WriteString(text[mark[0]:end])
+		start = end
 	}
 	document(text[start:])
 	return out.String(), found

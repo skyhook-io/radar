@@ -104,6 +104,7 @@ func minifySecretDetail(secret *corev1.Secret) map[string]any {
 			annotations[key] = value
 		}
 		omitLastApplied(annotations)
+		redaction.RedactCloudInit(annotations)
 		result["annotations"] = annotations
 	}
 

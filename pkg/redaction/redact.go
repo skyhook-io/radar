@@ -193,7 +193,6 @@ func helmKeySensitivity(key string) (sensitive, reference bool) {
 	for _, suffix := range []string{
 		"password", "passwd", "passphrase", "token", "apikey", "apitoken",
 		"accesskey", "secretkey", "privatekey", "clientsecret", "credentials",
-		"userdata", "userdatabase64", "networkdata", "networkdatabase64", // cloud-init
 	} {
 		if strings.HasSuffix(norm, suffix) {
 			return true, false
@@ -202,11 +201,17 @@ func helmKeySensitivity(key string) (sensitive, reference bool) {
 	return false, false
 }
 
+// cloudInitValueKey matches the names charts give to cloud-init: userData, vm_network_data.
+var cloudInitValueKey = regexp.MustCompile(`(?i)(?:user|network)[-_.]?data(?:[-_.]?base64)?$`)
+
 func redactHelmNode(node any, keySensitive, ownKeySensitive bool) any {
 	switch v := node.(type) {
 	case map[string]any:
 		for k, val := range v {
 			sensitive, reference := helmKeySensitivity(k)
+			if _, flag := val.(bool); !flag && cloudInitValueKey.MatchString(k) { // collectUserData: true is a setting
+				sensitive = true
+			}
 			v[k] = redactHelmNode(val, sensitive || (keySensitive && !reference), sensitive)
 		}
 		return v
@@ -327,10 +332,15 @@ func redactObjectsIn(node any) {
 // credentials though nothing in their name or value tells: the spec.data of an
 // External Secrets Fake, the header values of a kagent RemoteMCPServer.
 func redactCredentialFields(obj map[string]any) {
+	redactListedCredentialFields(obj)
+	RedactCloudInit(obj) // any kind can embed a VM: Helm values, kro graphs, Crossplane objects
+}
+
+func redactListedCredentialFields(obj map[string]any) {
 	if items, ok := obj["items"].([]any); ok { // a List
 		for _, item := range items {
 			if item, ok := item.(map[string]any); ok {
-				redactCredentialFields(item)
+				redactListedCredentialFields(item)
 			}
 		}
 	}
@@ -349,7 +359,6 @@ func redactOwnCredentialFields(obj map[string]any) {
 	}
 	redactUpgradePlanEnvs(obj)
 	redactCredentialCRDs(obj)
-	RedactCloudInit(obj) // any kind can embed a VM: Helm values, kro graphs, Crossplane objects
 	apiVersion, _ := obj["apiVersion"].(string)
 	switch resourceid.GroupFromAPIVersion(apiVersion) {
 	case kagentGroup:
