@@ -56,6 +56,7 @@ beforeEach(async () => {
     slides.push(slide)
     return {
       finished,
+      finish: () => slide.finish(),
       cancel: () => {
         slide.cancelled = true
         offsets.delete(this)
@@ -108,6 +109,15 @@ it('carries on from where the page is when toggled mid-slide', async () => {
   expect(started()[0]).toEqual(['column', 'translateX(-80px)'])
   // The interrupted slide ending must not undress the one now running.
   expect(shell.dataset.railSliding).toBe('')
+})
+
+it('settles at once when a key is pressed in the page, but not in the sidebar', async () => {
+  const press = (on: Element) => act(async () => on.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true })))
+  await act(async () => toggle())
+  await press(shell.querySelector('button')!)
+  expect(shell.dataset.railSliding).toBe('')
+  await press(document.getElementById('text')!)
+  expect(shell.dataset.railSliding).toBeUndefined()
 })
 
 it('does not slide with reduced motion', async () => {

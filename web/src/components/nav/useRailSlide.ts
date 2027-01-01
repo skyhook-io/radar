@@ -12,6 +12,9 @@ import { pageZoom } from '../../utils/desktop-zoom'
 // correction, so it travels straight from where it was to where it ends up: a
 // docked panel, which ends up where it started, stays still.
 //
+// A menu opened meanwhile would measure its button mid-slide and stay misplaced,
+// so a key or press outside the sidebar puts the page at its final place first.
+//
 // data-rail-sliding on the shell dresses the gap while it lasts; see index.css.
 export function useRailSlide(pinned: boolean, column: HTMLElement | null) {
   const before = useRef<Map<Element, number> | null>(null)
@@ -43,7 +46,13 @@ export function useRailSlide(pinned: boolean, column: HTMLElement | null) {
     })
     running.current = animations
     shell.dataset.railSliding = ''
+    const settle = (event: Event) => {
+      if (!column.previousElementSibling?.contains(event.target as Node)) for (const animation of animations) animation.finish()
+    }
+    const interactions = ['keydown', 'pointerdown'] as const
+    for (const type of interactions) window.addEventListener(type, settle, true)
     void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+      for (const type of interactions) window.removeEventListener(type, settle, true)
       if (running.current === animations) delete shell.dataset.railSliding
     })
   }, [pinned, column])
