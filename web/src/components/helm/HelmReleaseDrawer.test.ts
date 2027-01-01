@@ -213,7 +213,10 @@ describe('chart source badge', () => {
   it('waits for the release, which says whether something else manages its source', () => {
     drawer.loaded = false
     try {
-      show(true, (badge) => expect(badge).toBeUndefined())
+      show(true, (badge) => {
+        expect(badge).toBeUndefined()
+        expect(document.querySelector('[aria-label="Choose chart source"]')).toBeNull()
+      })
     } finally {
       drawer.loaded = true
     }

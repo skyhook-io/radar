@@ -204,7 +204,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
   const activeReleaseRef = useRef(releaseKey)
   const { allowed: canHelmWrite, reason: helmActReason } = useCanHelmAct(helmNamespace)
   const canChooseSource = canHelmWrite && sourceFeature.support === 'supported'
-  const chooseSourceReason = canHelmWrite && sourceFeature.support === 'unsupported' ? 'Choosing it here needs a newer Radar on this cluster.' : helmActReason
+  const chooseSourceReason = canHelmWrite && sourceFeature.support === 'unsupported' ? 'Choosing a chart source here needs a newer Radar on this cluster.' : helmActReason
 
   const { data: releaseDetail, isLoading, error: releaseError, refetch: refetchRelease } = useHelmRelease(
     helmNamespace,
@@ -680,7 +680,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
             ) : null}
           </div>
           <div className="flex items-center gap-1">
-            {sourceFeature.support === 'supported' && !releaseDetail?.managedByFlux && !releaseDetail?.managedByFluxHelmRelease && !managedOutsideHelm && <Tooltip content="Choose chart source">
+            {releaseDetail && sourceFeature.support === 'supported' && !releaseDetail.managedByFlux && !releaseDetail.managedByFluxHelmRelease && !managedOutsideHelm && <Tooltip content="Choose chart source">
               <button type="button" aria-label="Choose chart source" disabled={!canHelmWrite} onClick={() => setShowTrackSource(true)} className="p-1.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded disabled:opacity-50"><Link2 className="w-4 h-4" /></button>
             </Tooltip>}
             <Tooltip content="Refresh">
