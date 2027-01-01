@@ -44,6 +44,10 @@ func cnpgRightsizingWorkload(cluster *unstructured.Unstructured) (rightsizingWor
 	if !found {
 		instances = 1
 	}
+	hibernated := cluster.GetAnnotations()["cnpg.io/hibernation"] == "on"
+	if hibernated {
+		instances = 0
+	}
 	// A recreated Cluster reuses its Pod names. The first rate window is left
 	// out too, since it can still reach a predecessor's samples.
 	var measuredSince time.Time
@@ -59,7 +63,7 @@ func cnpgRightsizingWorkload(cluster *unstructured.Unstructured) (rightsizingWor
 		podIdentityNonResizeIncomplete: true,
 		currentPodOOM:                  map[string]bool{},
 		replicas:                       int(instances),
-		scaledToZero:                   cluster.GetAnnotations()["cnpg.io/hibernation"] == "on",
+		scaledToZero:                   hibernated,
 		managedBy:                      DetectWorkloadManager(cluster),
 		sharedBuffers:                  cnpgSharedBuffers(cluster, container.Resources),
 		measuredSince:                  measuredSince,
