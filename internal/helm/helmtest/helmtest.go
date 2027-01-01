@@ -45,6 +45,8 @@ type API struct {
 	Break map[string]string
 	// FailReviews makes every delete access review error.
 	FailReviews bool
+	// OnReview sees the headers of every delete access review.
+	OnReview func(http.Header)
 	// WithoutRoutes drops the HTTPRoute kind, as if its CRD was removed.
 	WithoutRoutes bool
 	deleted       []string
@@ -158,8 +160,8 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request) {
 		attrs := review.Spec.ResourceAttributes
 		if attrs != nil && attrs.Verb == "delete" {
 			a.reviews++
-			if got := r.Header.Get("Impersonate-User"); got != User {
-				a.t.Errorf("delete access reviewed as %q, want the caller", got)
+			if a.OnReview != nil {
+				a.OnReview(r.Header)
 			}
 			if a.FailReviews {
 				fail(http.StatusInternalServerError, metav1.StatusReasonInternalError, "authorizer unavailable", nil)

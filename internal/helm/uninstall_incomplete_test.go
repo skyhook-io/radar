@@ -208,6 +208,11 @@ func TestUninstallPreviewChecksDeleteAccess(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			api := helmtest.New(t, tt.manifest)
+			api.OnReview = func(h http.Header) {
+				if got := h.Get("Impersonate-User"); got != helmtest.User {
+					t.Errorf("delete access reviewed as %q, want the caller", got)
+				}
+			}
 			if tt.setup != nil {
 				tt.setup(api)
 			}
