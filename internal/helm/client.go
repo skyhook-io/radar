@@ -2826,6 +2826,7 @@ func (c *Client) rollbackWith(actionConfig *action.Configuration, name string, r
 		return err
 	}
 
+	recordFailedDeletions(actionConfig)
 	rollbackAction := action.NewRollback(actionConfig)
 	rollbackAction.Version = revision
 	rollbackAction.Timeout = 120 * time.Second
@@ -2964,6 +2965,7 @@ func (c *Client) upgradeWith(actionConfig *action.Configuration, name, targetVer
 		return err
 	}
 
+	recordFailedDeletions(actionConfig)
 	upgradeAction := action.NewUpgrade(actionConfig)
 	upgradeAction.Namespace = rel.Namespace
 	upgradeAction.Timeout = 120 * time.Second
@@ -3061,6 +3063,7 @@ func (c *Client) runValuesUpgrade(actionConfig *action.Configuration, name, targ
 		return nil, nil, err
 	}
 
+	recordFailedDeletions(actionConfig)
 	upgradeAction := action.NewUpgrade(actionConfig)
 	upgradeAction.Namespace = rel.Namespace
 	upgradeAction.Timeout = 120 * time.Second
@@ -3650,6 +3653,7 @@ func (c *Client) applyValuesWith(actionConfig *action.Configuration, name string
 		return err
 	}
 
+	recordFailedDeletions(actionConfig)
 	upgradeAction := action.NewUpgrade(actionConfig)
 	upgradeAction.Namespace = rel.Namespace
 	upgradeAction.Timeout = 120 * time.Second

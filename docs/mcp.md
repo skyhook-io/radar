@@ -388,7 +388,7 @@ ownership on it without checking the current owner.
     release name and namespace. The message tells the agent to get approval for
     each takeover specifically.
   - `kept`: the part of `removed` whose live `helm.sh/resource-policy` is exactly
-    `keep`. Helm deletes the rest, except that retention is unknown for removed
+    `keep`. Helm tries to delete the rest, except that retention is unknown for removed
     objects in `liveUnknown`.
   - `liveUnknown`: objects that couldn't be read (denied, kind not served, past the
     cap).
@@ -397,6 +397,13 @@ Live reads are a snapshot. To execute, repeat with `dry_run: false` and
 `expected_revision` set to `currentRevision`; rollback without `dry_run` executes
 directly. A completed rollback returns `revision`, `targetRevision` and
 `chartVersion`.
+
+An upgrade or rollback that completes can still fail to delete resources the new
+revision dropped. The `state` stays `completed`, and `failedDeletions` lists up
+to 100 of them with `kind`, `apiVersion`, `namespace`, `name` and `error`, plus
+`failedDeletionsCount` and `failedDeletionsTruncated`. All three are absent when
+there are none. The release no longer tracks these resources, so neither
+repeating the operation nor uninstalling removes them.
 
 ### Uninstall
 

@@ -1,0 +1,69 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+const toasts = vi.hoisted(() => ({ notice: vi.fn(), success: vi.fn() }))
+vi.mock('@skyhook-io/k8s-ui', async (original) => ({
+  ...(await original<typeof import('@skyhook-io/k8s-ui')>()),
+  showApiNotice: toasts.notice,
+  showApiSuccess: toasts.success,
+}))
+
+const { rollbackWithProgress, useHelmApplyValues } = await import('./client')
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  toasts.notice.mockClear()
+  toasts.success.mockClear()
+})
+afterEach(() => vi.unstubAllGlobals())
+
+const budget = { kind: 'PodDisruptionBudget', apiVersion: 'policy/v1', namespace: 'shop', name: 'web-budget', error: 'forbidden' }
+const answer = (body: string) => vi.stubGlobal('fetch', vi.fn(async () => new Response(body)))
+
+const rollback = () => rollbackWithProgress('shop', 'web', 1, () => {})
+
+async function applyValues() {
+  const client = new QueryClient()
+  let apply!: ReturnType<typeof useHelmApplyValues>['mutateAsync']
+  function Probe() {
+    apply = useHelmApplyValues().mutateAsync
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  await act(async () => root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>))
+  await act(async () => { await apply({ namespace: 'shop', name: 'web', values: {} }) })
+  act(() => root.unmount())
+}
+
+it.each([
+  ['a streamed change', rollback, (body: object) => `data: ${JSON.stringify({ type: 'complete', ...body })}\n\n`],
+  ['applied values', applyValues, (body: object) => JSON.stringify({ status: 'success', ...body })],
+])('%s keeps what Helm could not delete on screen', async (_, change, body) => {
+  answer(body({ failedDeletions: [budget] }))
+  await change()
+  expect(toasts.notice).toHaveBeenCalledExactlyOnceWith(
+    "Helm couldn't delete 1 resource",
+    "shop/web is updated and no longer includes:\nPodDisruptionBudget shop/web-budget: forbidden\n\nHelm won't try again, even on uninstall. If it's still there and nothing needs it, delete it or ask someone who can.",
+    'warning',
+    { duration: 0 },
+  )
+  expect(toasts.success).not.toHaveBeenCalled()
+
+  toasts.notice.mockClear()
+  answer(body({}))
+  await change()
+  expect(toasts.notice).not.toHaveBeenCalled()
+  expect(toasts.success).toHaveBeenCalledTimes(change === applyValues ? 1 : 0)
+})
+
+it('lists ten and leaves out the namespace of a cluster-wide resource', async () => {
+  const failedDeletions = Array.from({ length: 12 }, (_, i) => ({ kind: 'ClusterRole', namespace: '', name: `role-${i}`, error: 'forbidden' }))
+  answer(`data: ${JSON.stringify({ type: 'complete', failedDeletions })}\n\n`)
+  await rollback()
+  const [title, detail] = toasts.notice.mock.calls[0]
+  expect(title).toBe("Helm couldn't delete 12 resources")
+  expect(detail).toContain('\nClusterRole role-9: forbidden\nand 2 more\n')
+})

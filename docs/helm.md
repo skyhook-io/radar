@@ -131,6 +131,28 @@ When the read covers several namespaces and only some fail, the issues from the 
 
 The Home Helm card makes the same split: it says access is restricted only when Kubernetes denied the caller's own read. Rejected credentials (401) and a missing `impersonate` permission show as a failed read, with the error.
 
+## When an upgrade can't delete everything
+
+An upgrade, a values change or a rollback deletes the resources that the new
+revision no longer includes. If Kubernetes refuses one of those deletions, Helm
+still records the revision as `deployed`. The operation succeeded, but the
+resource stays in the cluster and no longer belongs to the release: repeating
+the change or uninstalling doesn't remove it.
+
+Radar names each such resource with the reason, in a notice that stays until it
+is dismissed. Check that it still exists and that nothing needs it, then delete
+it or ask someone who can. Going back to a revision that includes the resource
+makes it part of the release again.
+
+The REST answer stays a success and adds `failedDeletions`, a list of `kind`,
+`apiVersion`, `namespace`, `name` and `error`. The field is absent when Helm
+deleted everything. The `complete` event of the streaming routes carries it too,
+and so does an install that replaces a failed release. Only the caller gets the
+names; they aren't in Radar's shared error log.
+
+If the operation itself fails, for example in a post-upgrade hook, the answer is
+that failure, without this list.
+
 ## Failed Upgrades And Rollback Inference
 
 Helm history does not persist whether `helm upgrade --atomic` was set. Radar infers an atomic-style rollback from the revision sequence:

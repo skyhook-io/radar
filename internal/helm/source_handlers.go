@@ -47,19 +47,19 @@ func decodeUpgradeRequest(body io.Reader) (ApplyValuesRequest, error) {
 	return req, err
 }
 
-func (c *Client) upgradeRequest(ctx context.Context, namespace, name, version, repository string, req ApplyValuesRequest, progress func(string, string, string)) error {
+func (c *Client) upgradeRequest(ctx context.Context, namespace, name, version, repository string, req ApplyValuesRequest, progress func(string, string, string)) ([]FailedDeletion, error) {
 	cfg, err := c.actionConfigForWrite(ctx, namespace)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if req.SourceUpgrade != nil {
 		_, err = c.sourceUpgradeWith(cfg, name, version, req.Values, *req.SourceUpgrade, false, progress)
-		return err
+	} else if req.Values != nil {
+		err = c.upgradeWithValues(cfg, name, version, repository, req.Values, progress)
+	} else {
+		err = c.upgradeWith(cfg, name, version, repository, progress)
 	}
-	if req.Values != nil {
-		return c.upgradeWithValues(cfg, name, version, repository, req.Values, progress)
-	}
-	return c.upgradeWith(cfg, name, version, repository, progress)
+	return failedDeletions(cfg), err
 }
 
 func (h *Handlers) handleSourceVersions(w http.ResponseWriter, r *http.Request) {

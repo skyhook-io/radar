@@ -7835,11 +7835,40 @@ export function useHelmUninstall() {
 
 export class HelmSourceSelectionError extends Error {}
 
+interface HelmFailedDeletion {
+  kind: string;
+  namespace?: string;
+  name: string;
+  error: string;
+}
+
+// An upgrade or rollback can succeed without deleting everything it dropped.
+// Nothing later removes or lists those resources, so the notice stays until
+// dismissed.
+function showFailedDeletions(release: string, failed: HelmFailedDeletion[]) {
+  const one = failed.length === 1;
+  showApiNotice(
+    `Helm couldn't delete ${one ? "1 resource" : `${failed.length} resources`}`,
+    [
+      `${release} is updated and no longer includes:`,
+      ...failed.slice(0, 10).map((f) => `${f.kind} ${f.namespace ? `${f.namespace}/` : ""}${f.name}: ${f.error}`),
+      ...(failed.length > 10 ? [`and ${failed.length - 10} more`] : []),
+      "",
+      one
+        ? "Helm won't try again, even on uninstall. If it's still there and nothing needs it, delete it or ask someone who can."
+        : "Helm won't try again, even on uninstall. If they're still there and nothing needs them, delete them or ask someone who can.",
+    ].join("\n"),
+    "warning",
+    { duration: 0 },
+  );
+}
+
 // Stream SSE progress events from a Helm operation endpoint.
 // Resolves on 'complete', rejects on 'error'. Returns the complete event data for install (which includes release).
 function streamHelmProgress(
   url: string,
   options: RequestInit,
+  release: string,
   onProgress: (event: InstallProgressEvent) => void,
   failureLabel: string,
 ): Promise<InstallProgressEvent> {
@@ -7878,6 +7907,7 @@ function streamHelmProgress(
                 onProgress(data);
 
                 if (data.type === "complete") {
+                  if (data.failedDeletions) showFailedDeletions(release, data.failedDeletions);
                   resolve(data);
                   return;
                 } else if (data.type === "error") {
@@ -7925,6 +7955,7 @@ export function upgradeWithProgress(
   return streamHelmProgress(
     `${getApiBase()}/helm/releases/${namespace}/${name}/${sourceUpgrade ? "source/upgrade-stream" : "upgrade-stream"}?${params.toString()}`,
     options,
+    `${namespace}/${name}`,
     onProgress,
     "Upgrade failed",
   ).then(() => {});
@@ -7940,6 +7971,7 @@ export function rollbackWithProgress(
   return streamHelmProgress(
     `${getApiBase()}/helm/releases/${namespace}/${name}/rollback-stream?revision=${revision}`,
     { method: "POST" },
+    `${namespace}/${name}`,
     onProgress,
     "Rollback failed",
   ).then(() => {});
@@ -8008,9 +8040,13 @@ export function useHelmApplyValues() {
     },
     meta: {
       errorMessage: "Failed to apply values",
-      successMessage: "Values applied",
     },
-    onSuccess: (_, variables) => {
+    onSuccess: (data: { failedDeletions?: HelmFailedDeletion[] }, variables) => {
+      if (data.failedDeletions) {
+        showFailedDeletions(`${variables.namespace}/${variables.name}`, data.failedDeletions);
+      } else {
+        showApiSuccess("Values applied");
+      }
       queryClient.invalidateQueries({ queryKey: ["helm-releases"] });
       queryClient.invalidateQueries({
         queryKey: ["helm-release", variables.namespace, variables.name],
@@ -8303,6 +8339,7 @@ export interface InstallProgressEvent {
   message?: string;
   detail?: string;
   release?: HelmRelease;
+  failedDeletions?: HelmFailedDeletion[];
 }
 
 // Install a chart with progress streaming via SSE
@@ -8317,6 +8354,7 @@ export function installChartWithProgress(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
     },
+    `${req.namespace}/${req.releaseName}`,
     onProgress,
     "Install failed",
   ).then((event) => event.release as HelmRelease);

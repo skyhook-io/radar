@@ -44,7 +44,7 @@ func targetNamespaceActionConfig(t *testing.T) (*action.Configuration, *[]string
 	cfg := memoryActionConfig(t)
 	cfg.Releases = storage.Init(driver.NewSecrets(fake.NewClientset().CoreV1().Secrets("store")))
 	objects := map[string]*corev1.ConfigMap{}
-	for _, name := range []string{"update", "remove", "retained", "explicit"} {
+	for _, name := range []string{"update", "remove", "retained", "explicit", "locked", "hidden"} {
 		ns := "app"
 		if name == "explicit" {
 			ns = "explicit"
@@ -106,6 +106,10 @@ func targetNamespaceActionConfig(t *testing.T) (*action.Configuration, *[]string
 			writeK8sStatus(t, w, 404, "NotFound", "absent")
 			return
 		}
+		if (key == "app/locked" && r.Method == "DELETE") || (key == "app/hidden" && r.Method == "GET") {
+			writeK8sStatus(t, w, 403, "Forbidden", r.Method+" refused")
+			return
+		}
 		switch r.Method {
 		case "DELETE":
 			writes = append(writes, "DELETE "+key)
@@ -134,9 +138,24 @@ func assertTargetNamespaceStorage(t *testing.T, cfg *action.Configuration) {
 	if err != nil || ns != "store" {
 		t.Fatalf("storage getter moved: %q %v", ns, err)
 	}
-	if cfg.KubeClient.(*kube.Client).Namespace != "app" {
+	client, ok := cfg.KubeClient.(*kube.Client)
+	if !ok {
+		client = cfg.KubeClient.(*droppedResourceDeleter).Client
+	}
+	if client.Namespace != "app" {
 		t.Fatal("object builder does not target app")
 	}
+}
+
+func assertFailedDeletions(t *testing.T, cfg *action.Configuration, want ...FailedDeletion) {
+	t.Helper()
+	if got := failedDeletions(cfg); !slices.Equal(got, want) {
+		t.Fatalf("failed deletions = %+v, want %+v", got, want)
+	}
+}
+
+func droppedConfigMap(name, reason string) FailedDeletion {
+	return FailedDeletion{ResourceRef{Kind: "ConfigMap", APIVersion: "v1", Name: name, Namespace: "app"}, reason}
 }
 
 func TestReleaseTargetNamespaceAndLiveRollbackEffects(t *testing.T) {
@@ -162,6 +181,9 @@ func TestReleaseTargetNamespaceAndLiveRollbackEffects(t *testing.T) {
 			current, _ := cfg.Releases.Get("demo", 2)
 			current.Namespace = "app"
 			current.Manifest = targetNamespaceManifest("update", "remove", "retained", "absent", "explicit")
+			if operation != "uninstall" {
+				current.Manifest = targetNamespaceManifest("update", "locked", "hidden", "remove", "retained", "absent", "explicit")
+			}
 			current.Chart = target.Chart
 			if err := cfg.Releases.Update(current); err != nil {
 				t.Fatal(err)
@@ -201,15 +223,18 @@ func TestReleaseTargetNamespaceAndLiveRollbackEffects(t *testing.T) {
 				if err == nil {
 					t.Fatal("uninstall did not purge history")
 				}
-			} else if err != nil || stored.Version != 3 || stored.Namespace != "app" {
-				t.Fatalf("stored rollback: %+v %v", stored, err)
+			} else {
+				if err != nil || stored.Version != 3 || stored.Namespace != "app" || stored.Info.Status != release.StatusDeployed {
+					t.Fatalf("stored rollback: %+v %v", stored, err)
+				}
+				assertFailedDeletions(t, cfg, droppedConfigMap("locked", "DELETE refused"), droppedConfigMap("hidden", "couldn't read it before deleting it: GET refused"))
 			}
 		})
 	}
 }
 
 func TestUpgradeAndValuesUseTargetNamespace(t *testing.T) {
-	for _, operation := range []string{"upgrade", "upgrade with progress", "upgrade with values", "upgrade with overrides", "upgrade with empty overrides", "omitted overrides after failure", "empty overrides after failure", "apply values", "preview values", "install recovery"} {
+	for _, operation := range []string{"upgrade", "upgrade with progress", "upgrade with values", "upgrade with overrides", "upgrade with empty overrides", "omitted overrides after failure", "empty overrides after failure", "apply values", "preview values", "install recovery", "chosen source"} {
 		t.Run(operation, func(t *testing.T) {
 			cfg, writes := targetNamespaceActionConfig(t)
 			seedRelease(t, cfg, "demo", release.StatusDeployed, 1)
@@ -219,6 +244,7 @@ func TestUpgradeAndValuesUseTargetNamespace(t *testing.T) {
 			rel.Manifest = targetNamespaceManifest("update", "explicit")
 			template := strings.ReplaceAll(rel.Manifest, "message: old", "message: {{ .Values.message }}\n  releaseNamespace: {{ .Release.Namespace }}")
 			rel.Chart = &chart.Chart{Metadata: &chart.Metadata{Name: "radar", Version: "1.0.0", APIVersion: "v2"}, Templates: []*chart.File{{Name: "templates/configmap.yaml", Data: []byte(template)}}}
+			rel.Manifest += "\n---\n" + targetNamespaceManifest("locked")
 			if operation == "install recovery" {
 				rel.Info.Status = release.StatusFailed
 			}
@@ -280,6 +306,13 @@ func TestUpgradeAndValuesUseTargetNamespace(t *testing.T) {
 				err = client.applyValuesWith(cfg, "demo", values)
 			case "preview values":
 				_, err = client.previewValuesChangeWith(cfg, "demo", values, "", "")
+			case "chosen source":
+				selection := SourceUpgradeSelection{Source: *source, ExpectedRevision: 1, ExpectedSource: source}
+				var preview *ValuesPreviewResponse
+				if preview, err = client.sourceUpgradeWith(cfg, "demo", "2.0.0", values, selection, true, noop); err == nil {
+					selection.PreviewDigest = preview.PreviewDigest
+					_, err = client.sourceUpgradeWith(cfg, "demo", "2.0.0", values, selection, false, noop)
+				}
 			case "install recovery":
 				rendered, err = runInstallOrUpgrade(cfg, &InstallRequest{Namespace: "store", ReleaseName: "demo", Values: values, resolvedSource: source}, &next, installUpgrade)
 			}
@@ -304,6 +337,7 @@ func TestUpgradeAndValuesUseTargetNamespace(t *testing.T) {
 				if len(*writes) != 2 {
 					t.Fatalf("unexpected writes: %v", *writes)
 				}
+				assertFailedDeletions(t, cfg, droppedConfigMap("locked", "DELETE refused"))
 			}
 			stored, err := cfg.Releases.Last("demo")
 			revision := 2
