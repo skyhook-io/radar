@@ -494,7 +494,7 @@ func uninstallIncompleteForAgent(incomplete *helm.UninstallIncompleteError, err 
 }
 
 func helmUninstallPreviewResult(in manageHelmInput, status, token string, preview *helm.MCPUninstallPreview) (*mcp.CallToolResult, any, error) {
-	message := fmt.Sprintf("%sRelease status: %s. resources are deleted; kept are left in place by helm.sh/resource-policy; deleteHooks run, each removed per its deletePolicies. A failing pre-delete hook stops the uninstall before anything is deleted; a failing post-delete hook doesn't, and history is still purged. If Kubernetes refuses to delete a resource, Helm still deletes the others, then stops and keeps the history; otherwise the history is purged, so the release can't be rolled back afterwards, and deletion itself can still be in progress. Resources created by controllers, PVCs from StatefulSet templates and external data aren't listed; hook contents aren't enumerated. Review, then call again with confirm if the uninstall should go ahead.", uninstallAccessSummary(preview), status)
+	message := fmt.Sprintf("%sRelease status: %s. resources are deleted; kept are left in place by helm.sh/resource-policy; deleteHooks run, each removed per its deletePolicies. A failing pre-delete hook stops the uninstall before anything is deleted; a failing post-delete hook doesn't, and history is still purged. If Kubernetes refuses to delete a resource, Helm still tries the others, then stops and keeps the history; otherwise the history is purged, so the release can't be rolled back afterwards, and deletion itself can still be in progress. Resources created by controllers, PVCs from StatefulSet templates and external data aren't listed; hook contents aren't enumerated. Review, then call again with confirm if the uninstall should go ahead.", uninstallAccessSummary(preview), status)
 	if preview.HistoryOnly {
 		message = "The release is already uninstalled with its history kept. Uninstall only purges the stored history: no hooks run and no resources are deleted. Review, then call again with confirm."
 	}
@@ -516,12 +516,12 @@ func uninstallAccessSummary(preview *helm.MCPUninstallPreview) string {
 	}
 	var out strings.Builder
 	if n := len(preview.UnknownKind); n > 0 {
-		fmt.Fprintf(&out, "WARNING: this uninstall would fail without deleting any resource, though pre-delete hooks would run: Helm can't find the kind and API version of %d of them in the cluster (unknownKind), usually because the CRD was removed. Fix that before confirming. ", n)
+		fmt.Fprintf(&out, "WARNING: Helm can't currently find the kind and API version of %d of the resources in the cluster (unknownKind), usually because the CRD was removed. If that's still so when the uninstall runs, it fails without deleting any resource, though pre-delete hooks run. Fix that before confirming. ", n)
 	}
 	if n := len(preview.CannotDelete); n > 0 {
 		fmt.Fprintf(&out, "WARNING: this caller may not delete %d of the %d resources (cannotDelete), so the uninstall can't finish. ", n, len(preview.Delete))
 		if len(preview.UnknownKind) == 0 && n < len(preview.Delete) {
-			out.WriteString("Helm would delete the others, then stop, leaving the release half removed. Tell the user and don't confirm unless they accept that; otherwise get the permission first or have someone who has it uninstall. ")
+			out.WriteString("Helm would still try to delete the others, then stop, which can leave the release half removed. Tell the user and don't confirm unless they accept that; otherwise get the permission first or have someone who has it uninstall. ")
 		}
 	}
 	if n := len(preview.Unchecked); n > 0 {

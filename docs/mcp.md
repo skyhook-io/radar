@@ -300,7 +300,7 @@ release before retrying.
   `cannotDelete` lists those Kubernetes would refuse, `unknownKind` those whose
   kind and API version Helm can't find in the cluster, and `deleteUnchecked` those the check got no
   answer for. Either of the first two stops the uninstall: `cannotDelete` after
-  Helm deleted the other resources, `unknownKind` before it deletes any. Settle
+  Helm tried the other resources, `unknownKind` before it deletes any. Settle
   them before confirming. Admission policies, hooks and Helm's release Secrets aren't
   checked.
 - A failure after Helm started may have changed resources; inspect before
@@ -426,7 +426,7 @@ The preview follows Helm's own rules:
 - `historyOnly: true`: the release is already uninstalled with history kept, so
   uninstall only purges that history.
 
-History is purged once Helm has requested the deletions, even if a post-delete
+History is purged once Kubernetes has accepted every deletion, even if a post-delete
 hook then fails, so rollback is impossible afterwards while deletion (finalizers)
 may still be running; the preview's `message` says so, and an error after that
 point says the release and its history are gone.

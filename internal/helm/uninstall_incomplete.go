@@ -44,6 +44,9 @@ func (e *UninstallIncompleteError) Error() string {
 	if e.Requested == 0 {
 		return "Helm stopped before deleting any of the release's resources: " + e.reasons("; ")
 	}
+	if !e.refused() {
+		return fmt.Sprintf("couldn't confirm that %d of the release's %d resources were deleted: %s", len(e.Failures), e.Requested, e.reasons("; "))
+	}
 	return fmt.Sprintf("%d of the release's %d resources couldn't be deleted: %s", len(e.Failures), e.Requested, e.reasons("; "))
 }
 
@@ -61,13 +64,22 @@ func (e *UninstallIncompleteError) reasons(separator string) string {
 	return strings.Join(reasons, separator)
 }
 
-func (e *UninstallIncompleteError) status() int {
+// refused reports whether Kubernetes denied every failed delete. Any other
+// failure, such as a lost response, can follow a delete that went through.
+func (e *UninstallIncompleteError) refused() bool {
 	for _, failure := range e.Failures {
 		if !apierrors.IsForbidden(failure) {
-			return http.StatusInternalServerError
+			return false
 		}
 	}
-	return http.StatusForbidden
+	return true
+}
+
+func (e *UninstallIncompleteError) status() int {
+	if e.refused() {
+		return http.StatusForbidden
+	}
+	return http.StatusInternalServerError
 }
 
 // browserMessage is the text the uninstall dialog shows. Its first paragraph
@@ -81,6 +93,10 @@ func (e *UninstallIncompleteError) browserMessage() string {
 	state := "The release is still in Helm's list."
 	if len(e.Failures) < e.Requested {
 		state = "The rest are deleted or being deleted, and the release is still in Helm's list."
+	}
+	if !e.refused() {
+		return fmt.Sprintf("Helm couldn't confirm that %d of %d resources were deleted. %s\n\nReason:\n%s\n\nFix this and check what's left, then uninstall again.",
+			len(e.Failures), e.Requested, state, reasons)
 	}
 	return fmt.Sprintf("%d of %d resources couldn't be deleted. %s\n\nReason:\n%s\n\nFix this, then uninstall again. If permission is missing, someone who has it can run the uninstall.",
 		len(e.Failures), e.Requested, state, reasons)

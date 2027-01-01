@@ -257,10 +257,11 @@ chart.
 
 Helm asks Kubernetes to delete every resource in the release before it checks the
 results. If one is refused, for example because your access doesn't cover its
-kind, Helm still deletes the others, then stops. The release stays in the list as
-`uninstalling`, with its history.
+kind, Helm still deletes the others, then stops. The release stays in the list,
+normally as `uninstalling`, with its history.
 
-Radar's error says how many resources weren't deleted and why. To finish, fix the
+Radar's error says how many resources it couldn't delete, or couldn't confirm
+deleted after an error such as a lost connection, and why. To finish, fix the
 cause and uninstall again, or have someone who may delete every resource do it.
 Deleting the leftover by hand isn't enough if your account lacks the permission:
 Kubernetes checks it even for an object that is already gone.
