@@ -185,11 +185,11 @@ func secretScopeNamespaces(cache *k8s.ResourceCache, selected []string) ([]strin
 
 // onlyProtectedSecretsUnread reports whether the scan reads every Secret in
 // targets except those in the namespace Radar protects. snapshot is the scan's
-// loaded Secrets before scope filtering: one there that the scope drops proves
-// a gap the Namespace list may not show yet.
+// Secrets before scope filtering, nil when it had no Secret lister. One there
+// that the scope drops proves a gap the Namespace list may not show yet.
 func onlyProtectedSecretsUnread(cache *k8s.ResourceCache, scope *ReadScope, targets []string, snapshot []*corev1.Secret) bool {
 	own := k8s.ProtectedNamespace()
-	if own == "" || scope == nil || !slices.Contains(targets, own) {
+	if own == "" || scope == nil || snapshot == nil || !slices.Contains(targets, own) {
 		return false
 	}
 	secrets := schema.GroupVersionResource{Resource: "secrets"}

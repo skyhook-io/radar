@@ -49,8 +49,9 @@ func ownSecretFlags(t *testing.T, env *authTestEnv, query, user string, wantMiss
 	}
 	if counts.OnlyProtectedSecretsUnread {
 		protectedGap := slices.ContainsFunc(counts.Coverage["Secret"].Gaps, func(g resourceapi.Gap) bool { return g.Code == readreason.RadarNamespaceProtected })
-		if !protectedGap && counts.Reasons["Secret"] != "blocked-in-radar" {
-			t.Errorf("%s %q: the Secret count no longer reports its gap: coverage %+v, reasons %v", user, query, counts.Coverage["Secret"], counts.Reasons)
+		refused := slices.Contains(counts.Forbidden, "Secret") && counts.Reasons["Secret"] == "blocked-in-radar"
+		if !protectedGap && !refused {
+			t.Errorf("%s %q: the Secret count no longer reports its gap: coverage %+v, forbidden %v, reasons %v", user, query, counts.Coverage["Secret"], counts.Forbidden, counts.Reasons)
 		}
 	}
 	return ownSecretAnswers{full.OnlyProtectedSecretsUnread, raw.OnlyProtectedSecretsUnread, home.Audit.OnlyProtectedSecretsUnread, counts.OnlyProtectedSecretsUnread}
