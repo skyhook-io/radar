@@ -845,3 +845,21 @@ mark.log-highlight {
   border-radius: 2px;
   padding: 0 1px;
 }
+
+/* While useRailSlide moves the content column over the sidebar: the sidebar's
+   colour fills the strip a collapse leaves, the column hides what it covers, and
+   the divider travels with the column. The shell does the clipping, so a panel
+   that stays at the right edge isn't cut off at the column's. 11rem is the
+   expanded sidebar. Outside any layer, to win over the utilities it overrides. */
+.app-canvas[data-rail-sliding] {
+  overflow-x: clip;
+}
+.app-canvas[data-rail-sliding] > aside {
+  border-color: transparent;
+  box-shadow: 11rem 0 0 var(--bg-sidebar);
+}
+.app-canvas[data-rail-sliding] > aside + div {
+  overflow-x: visible;
+  background-color: var(--bg-base);
+  box-shadow: -1px 0 0 var(--border-default);
+}

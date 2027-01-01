@@ -40,6 +40,7 @@ import { CloudFunnelButton } from './components/CloudFunnelButton'
 import { resolveFleetTakeovers } from './utils/fleetTakeovers'
 import { useNavCustomization } from './context/NavCustomization'
 import { PrimaryNavRail } from './components/nav/PrimaryNavRail'
+import { useRailSlide } from './components/nav/useRailSlide'
 import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHostMeta'
 import { workspaceContextSwitchSearch, workspaceForPath, workspaceForView, workspaceLabels } from './integrations/workspaceRoutes'
 import { WorkspaceScreen } from './integrations/workspaceScreens'
@@ -490,6 +491,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // inert (expanding would just re-breach the floor).
   const railForcedSlim = useMediaQuery('(max-width: 975px)')
   const navRailEffectivePinned = navRailPinned && !railForcedSlim
+  const captureRailSlide = useRailSlide(navRailEffectivePinned, drawerColumn)
 
   // Auth check — detect if auth is enabled but user is not authenticated
   const { data: authMe, isPending: authMePending, error: authMeError } = useAuthMe()
@@ -2609,7 +2611,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           activeView={navActiveView}
           onNavigate={handlePrimaryNavigate}
           pinned={navRailEffectivePinned}
-          onTogglePinned={toggleNavRailPinned}
+          onTogglePinned={() => { captureRailSlide(); toggleNavRailPinned() }}
           showGPUs={showGPUsInNav}
           showPinToggle={!railForcedSlim}
           onOpenSettings={() => openSettings()}
@@ -2708,7 +2710,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           </div>
         </div>
 
-        <div className="hidden @min-[720px]:flex min-w-56 flex-1 justify-center px-3">
+        <div data-rail-slide="center" className="hidden @min-[720px]:flex min-w-56 flex-1 justify-center px-3">
           <RadarOmnibar
             ref={omnibarRef}
             onNavigateView={(view) => setMainView(view)}
@@ -2738,7 +2740,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         </div>
 
         {/* Right: Controls */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div data-rail-slide="right" className="flex items-center gap-3 shrink-0">
           <div className="hidden @min-[1100px]:block">
             <GitHubStarButton />
           </div>
