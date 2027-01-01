@@ -91,7 +91,8 @@ it.each([
   ['a lost connection', () => new TypeError('Failed to fetch'), 'Uninstall not confirmed'],
   ["a gateway's timeout", () => new Response('<html>Gateway Timeout</html>', { status: 504 }), 'Uninstall not confirmed'],
   ["an ingress's lost upstream", () => new Response('upstream connect error', { status: 503 }), 'Uninstall not confirmed'],
-  ["a gateway's 503 in JSON", () => Response.json({ message: 'upstream reset' }, { status: 503 }), 'Uninstall not confirmed'],
+  ["a gateway's 503 in JSON", () => Response.json({ error: { message: 'upstream reset' } }, { status: 503 }), 'Uninstall not confirmed'],
+  ['a 503 cut short', () => new Response('{"err', { status: 503, headers: { 'content-type': 'application/json' } }), 'Uninstall not confirmed'],
   ["Radar's own 503", () => Response.json({ error: REASON }, { status: 503 }), 'Uninstall failed'],
   ['an answer cut short', () => new Response('{"sta', { status: 200 }), 'Uninstall not confirmed'],
 ])('keeps %s in the open dialog, with its warning and without a toast', async (_name, failure, shown) => {

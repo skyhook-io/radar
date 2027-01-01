@@ -7832,11 +7832,11 @@ export function useHelmUninstall() {
         },
       ).catch(unconfirmed);
       if (!response.ok) {
+        // Radar's own errors are JSON with the reason as text.
+        const fromRadar = await response.clone().json().then((body) => typeof body?.error === "string", () => false);
         const error = await readErrorBody(response);
-        const reason = error.error || `HTTP ${response.status}`;
+        const reason = typeof error.error === "string" && error.error ? error.error : `HTTP ${response.status}`;
         // From a gateway that lost Radar, maybe after it passed the request on.
-        // Radar's own 503s are JSON with an error.
-        const fromRadar = response.headers.get("content-type")?.includes("json") && error.error;
         if (!error.error_code && ([408, 502, 504].includes(response.status) || (response.status === 503 && !fromRadar))) {
           throw new UninstallUnconfirmedError(reason);
         }
