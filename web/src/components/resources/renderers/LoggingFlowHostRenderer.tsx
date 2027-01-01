@@ -19,9 +19,13 @@ export function controlNamespacesOf(items: any[] | undefined, complete: boolean,
   return [...new Set(own.map((l) => l?.spec?.controlNamespace).filter(Boolean))]
 }
 
-/** Only a read that says it covered everything (an older Radar says nothing). */
-export function loggingsReadComplete(read: { isError: boolean; coverage?: { status: string } }): boolean {
-  return !read.isError && read.coverage?.status === 'complete'
+/**
+ * Only a read that says it covered every namespace: one narrowed to what the
+ * user or Radar may read is complete for its scope, yet can miss a Logging or
+ * output. An older Radar says nothing.
+ */
+export function loggingsReadComplete(read: { isError: boolean; coverage?: { status: string; narrowedBy?: string[] } }): boolean {
+  return !read.isError && read.coverage?.status === 'complete' && !read.coverage.narrowedBy?.length
 }
 
 // ownClusterOutputs are the ClusterOutputs the operator resolves a flow's refs
@@ -37,6 +41,7 @@ function ownClusterOutputs(flow: any, clusterOutputs: any[], controlNamespaces: 
 // Logging. undefined outputs: that kind wasn't read completely, so its refs are
 // never called missing.
 export function missingOutputRefs(flow: any, clusterOutputs: any[] | undefined, outputs: any[] | undefined, controlNamespaces?: string[]): string[] {
+  if (controlNamespaces?.length === 0) return [] // no Logging to resolve them for
   const ref = flow?.spec?.loggingRef ?? ''
   const has = (items: any[], name: string) => items.some((o) => o?.metadata?.name === name && (o?.spec?.loggingRef ?? '') === ref)
   const missing: string[] = []
@@ -50,7 +55,11 @@ export function missingOutputRefs(flow: any, clusterOutputs: any[] | undefined, 
 export function protectedOutputRefs(flow: any, clusterOutputs: any[] | undefined, controlNamespaces?: string[]): string[] {
   if (flow?.kind !== 'Flow' || !clusterOutputs) return []
   const own = ownClusterOutputs(flow, clusterOutputs, controlNamespaces)
-  return (flow?.spec?.globalOutputRefs ?? []).filter((name: string) => own.some((o) => o?.metadata?.name === name && o?.spec?.protected === true))
+  // Several Loggings may share the ref, each with an output of that name.
+  return (flow?.spec?.globalOutputRefs ?? []).filter((name: string) => {
+    const named = own.filter((o) => o?.metadata?.name === name)
+    return named.length > 0 && named.every((o) => o?.spec?.protected === true)
+  })
 }
 
 /** Host wrapper: tells Flow and ClusterFlow drawers where the Loggings' control namespaces are, and which output refs don't resolve. */

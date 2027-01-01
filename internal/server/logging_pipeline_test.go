@@ -250,11 +250,20 @@ func TestLoggingPipelineUnlistableWorkloadsAreAGap(t *testing.T) {
 
 func TestPipelineCandidateWithoutLoggings(t *testing.T) {
 	f := logging.Flow{Namespace: "logging-system", Name: "optin", Cluster: true}
-	if c := pipelineCandidate(f, nil, false); !c.Ignored {
+	if c, _ := pipelineCandidate(f, nil, false); !c.Ignored {
 		t.Errorf("read, no Logging counts it: %+v, want ignored", c)
 	}
-	if c := pipelineCandidate(f, nil, true); c.Ignored || !c.OnlyMaybe {
+	if c, _ := pipelineCandidate(f, nil, true); c.Ignored || !c.OnlyMaybe {
 		t.Errorf("Loggings unread: %+v, want not ignored and only maybe", c)
+	}
+}
+
+// Loggings sharing a loggingRef split the namespaces: a route belongs to the
+// one that watches its namespace.
+func TestLoggingPipelineLoggingsSharingARef(t *testing.T) {
+	loggings := []logging.Logging{{Name: "a", ControlNamespace: "logging-a", WatchNamespaces: []string{"x"}}, {Name: "b", ControlNamespace: "logging-b", WatchNamespaces: []string{"team"}}}
+	if c, owner := pipelineCandidate(logging.Flow{Namespace: "team"}, loggings, false); c.Owner != "b" || owner == nil || c.Ignored || c.OnlyMaybe {
+		t.Errorf("candidate = %+v", c)
 	}
 }
 

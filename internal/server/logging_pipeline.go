@@ -50,8 +50,8 @@ type logPipelineRoute struct {
 	Group     string `json:"group"`
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
-	// Instance names the Logging whose loggingRef the route carries; empty when
-	// no Logging has it.
+	// Instance names the Logging that processes the route (the first when several
+	// may); empty when none does.
 	Instance string `json:"instance"`
 	Ignored  bool   `json:"ignored"`
 	// Invalid: why the operator can't render the route; empty when valid.
@@ -195,14 +195,12 @@ func (s *Server) handleLoggingPipeline(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(loggings, func(i, j int) bool { return loggings[i].Name < loggings[j].Name })
 	loggingsUnread := slices.Contains(resp.Coverage.Gaps, logReadError{logging.Group, "loggings"})
-	clusterOutputNamespace := map[string]string{} // "" is every namespace
-	instanceOf := map[string]string{}
+	clusterOutputNamespace := map[string]string{} // by Logging name; "" is every namespace
 	for _, l := range loggings {
-		clusterOutputNamespace[l.LoggingRef] = l.ControlNamespace
+		clusterOutputNamespace[l.Name] = l.ControlNamespace
 		if l.ClusterResourcesFromAllNamespaces {
-			clusterOutputNamespace[l.LoggingRef] = ""
+			clusterOutputNamespace[l.Name] = ""
 		}
-		instanceOf[l.LoggingRef] = l.Name
 	}
 	var agents []logging.Agent
 	if _, ok := discovery.GetGVRWithGroup("fluentbitagents", logging.Group); ok {
@@ -239,25 +237,26 @@ func (s *Server) handleLoggingPipeline(w http.ResponseWriter, r *http.Request) {
 	}{{"ClusterFlow", "clusterflows", nil}, {"Flow", "flows", namespaces}} {
 		for _, u := range read(src.kind, src.plural, false, src.within) {
 			f := logging.FlowFrom(u)
-			c := pipelineCandidate(f, loggings, loggingsUnread)
-			dests := flowDestinations(f, outputs, clusterOutputNamespace)
-			// A missing output is claimed only where its kind was read in full.
+			c, owner := pipelineCandidate(f, loggings, loggingsUnread)
+			dests := flowDestinations(f, outputs, clusterOutputNamespace[c.Owner])
+			// A missing output is claimed only where its kind was read in full and
+			// the Flow's Logging is known.
 			unread := map[string]bool{
 				"ClusterOutput": access["clusteroutputs"].State != integration.KindCoverageFull,
 				"Output":        !access["outputs"].Covers(f.Namespace),
 			}
 			invalid := f.Invalid
-			if invalid == "" {
+			if invalid == "" && owner != nil && !c.OnlyMaybe {
 				invalid = missingOutput(dests, unread, f.Cluster)
 			}
 			c.Ignored = c.Ignored || invalid != ""
-			if invalid != "" && invalidBlocks(f, loggings, loggingsUnread) {
-				blocked[f.LoggingRef] = true
+			if invalid != "" && owner != nil && !owner.SkipInvalidResources {
+				blocked[c.Owner] = true
 			}
 			cands = append(cands, c)
 			provider.Routes = append(provider.Routes, logPipelineRoute{
 				Provider: providerLoggingOperator, Kind: u.GetKind(), Group: logging.Group, Namespace: f.Namespace, Name: f.Name,
-				Instance: instanceOf[f.LoggingRef], Ignored: c.Ignored, Invalid: invalid, HasFilters: f.HasFilters, Active: flowActive(u), Destinations: dests,
+				Instance: c.Owner, Ignored: c.Ignored, Invalid: invalid, HasFilters: f.HasFilters, Active: flowActive(u), Destinations: dests,
 			})
 		}
 	}
@@ -326,7 +325,7 @@ func (s *Server) handleLoggingPipeline(w http.ResponseWriter, r *http.Request) {
 	// What the running configuration of a Logging the operator can't render
 	// routes is unknown: its routes count only as "may be selected".
 	for i := range cands {
-		if blocked[cands[i].Flow.LoggingRef] {
+		if blocked[cands[i].Owner] {
 			cands[i].OnlyMaybe = true
 			provider.Routes[i].RenderBlocked = !cands[i].Ignored || provider.Routes[i].Invalid != ""
 		}
@@ -360,7 +359,7 @@ func (s *Server) handleLoggingPipeline(w http.ResponseWriter, r *http.Request) {
 		defaultCatches = true
 		var own []logging.Candidate
 		for _, c := range cands {
-			if c.Flow.LoggingRef == l.LoggingRef {
+			if c.Owner == l.Name || c.OnlyMaybe && c.Flow.LoggingRef == l.LoggingRef {
 				own = append(own, c)
 			}
 		}
@@ -369,11 +368,11 @@ func (s *Server) handleLoggingPipeline(w http.ResponseWriter, r *http.Request) {
 		route := logPipelineRoute{
 			Provider: providerLoggingOperator, Kind: "Logging", Group: logging.Group, Name: l.Name, Instance: l.Name, Fallback: true,
 			HasFilters: l.DefaultFlow.HasFilters, Destinations: []logDestination{},
-			SelectedPods:  logPodCount{Count: len(caught), LowerBound: podsPartial || partial || maybe || blocked[l.LoggingRef]},
-			RenderBlocked: blocked[l.LoggingRef],
+			SelectedPods:  logPodCount{Count: len(caught), LowerBound: podsPartial || partial || maybe || blocked[l.Name]},
+			RenderBlocked: blocked[l.Name],
 		}
 		for _, ref := range l.DefaultFlow.GlobalOutputs {
-			route.Destinations = append(route.Destinations, outputRef(outputs, "ClusterOutput", clusterOutputNamespace[l.LoggingRef], l.LoggingRef, ref))
+			route.Destinations = append(route.Destinations, outputRef(outputs, "ClusterOutput", clusterOutputNamespace[l.Name], l.LoggingRef, ref))
 		}
 		provider.Routes = append(provider.Routes, route)
 	}
@@ -422,12 +421,18 @@ func wireWorkloads(ws []logging.Workload) []logWorkload {
 	return out
 }
 
-// pipelineCandidate is loggingCandidate when the Loggings could be read. When
-// they couldn't, whether the operator processes a Flow is unknown: it is
-// neither ignored nor certain, so its pods count only as "may be selected".
-func pipelineCandidate(f logging.Flow, loggings []logging.Logging, loggingsUnread bool) logging.Candidate {
+// pipelineCandidate says how the operator treats a Flow, and which Logging
+// processes it: ignored when the operator rejects the Flow or no Logging takes
+// it; only "maybe" when which one takes it isn't certain (logging.Owner) or the
+// Loggings couldn't be read.
+func pipelineCandidate(f logging.Flow, loggings []logging.Logging, loggingsUnread bool) (logging.Candidate, *logging.Logging) {
 	if loggingsUnread {
-		return logging.Candidate{Flow: f, Ignored: f.Invalid != "", OnlyMaybe: true}
+		return logging.Candidate{Flow: f, Ignored: f.Invalid != "", OnlyMaybe: true}, nil
 	}
-	return loggingCandidate(f, loggings)
+	owner, certain := logging.Owner(f, loggings)
+	c := logging.Candidate{Flow: f, Ignored: f.Invalid != "" || owner == nil, OnlyMaybe: !certain}
+	if owner != nil {
+		c.Owner = owner.Name
+	}
+	return c, owner
 }

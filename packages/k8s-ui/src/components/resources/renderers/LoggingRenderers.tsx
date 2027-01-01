@@ -61,12 +61,14 @@ export function LoggingFlowRenderer({ data, onNavigate, controlNamespaces, loggi
   const invalid = getLoggingFlowInvalid(data)
     ?? (missingOutputs?.length ? `it names ${missingOutputs.join(', ')}, which Radar didn't find for its Logging` : null)
     ?? (protectedOutputs?.length ? `it names protected ClusterOutput ${protectedOutputs.join(', ')}, which only ClusterFlows may use` : null)
-  const notCounted = cluster && controlNamespaces !== undefined && !controlNamespaces.includes(ns)
+  const noLogging = controlNamespaces?.length === 0
+  const notCounted = cluster && !noLogging && controlNamespaces !== undefined && !controlNamespaces.includes(ns)
   // ClusterOutputs live in the Logging's control namespace: a ClusterFlow's own,
   // or for a Flow the single known one (several Loggings: no link rather than a wrong one).
   const outputNamespace = cluster ? ns : controlNamespaces?.length === 1 ? controlNamespaces[0] : undefined
   return <>
     {cluster && loggingsUnreadable && <AlertBanner variant="info" title="Could not read Loggings" message="Radar can't tell whether this ClusterFlow is in a Logging's control namespace, so whether the operator counts it is unknown." />}
+    {noLogging && <AlertBanner variant="warning" title="No Logging has this loggingRef" message={`The Logging operator ignores a ${data.kind} whose loggingRef (${data.spec?.loggingRef || 'empty'}) matches no Logging.`} />}
     {notCounted && <AlertBanner variant="warning" title="Outside every Logging's control namespace" message="The Logging operator processes a ClusterFlow only in its Logging's control namespace, unless that Logging sets allowClusterResourcesFromAllNamespaces. No Logging Radar read does." />}
     {invalid && <AlertBanner variant="warning" title={`Invalid ${data.kind}`} message={`${invalid}. The operator doesn't render an invalid ${data.kind}, and unless its Logging sets skipInvalidResources, it renders none of that Logging's configuration until this is fixed.`} />}
     <Problems data={data} />

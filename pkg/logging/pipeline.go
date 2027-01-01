@@ -36,10 +36,11 @@ func InstanceWorkloads(l Logging, agents []Agent, ws []Workload) (collectors, ag
 }
 
 // Candidate is a Flow as the operator would treat it: Ignored flows forward
-// nothing; OnlyMaybe flows may at most be selecting (their Logging's
-// namespace selector, which Radar doesn't evaluate, decides).
+// nothing; OnlyMaybe flows may at most be selecting (which Logging processes
+// them isn't certain).
 type Candidate struct {
 	Flow      Flow
+	Owner     string // the Logging that processes it; empty when none or unread
 	Ignored   bool
 	OnlyMaybe bool
 }

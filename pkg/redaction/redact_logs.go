@@ -1,7 +1,6 @@
 package redaction
 
 import (
-	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -92,7 +91,6 @@ func RedactLog(raw string) string {
 				lines[i] = redactBase64Secrets(updated, nil)
 			}
 		}
-		hidePasswordsOnNextLine(lines)
 		return strings.Join(lines, "\n")
 	}
 	var timestamps, texts []string
@@ -104,7 +102,6 @@ func RedactLog(raw string) string {
 		timestamps, texts = append(timestamps, timestamp), append(texts, line)
 	}
 	clean := RedactLines(texts)
-	hidePasswordsOnNextLine(clean)
 	var out strings.Builder
 	out.Grow(len(raw))
 	for i, text := range clean {
@@ -115,41 +112,4 @@ func RedactLog(raw string) string {
 		out.WriteString(redactBase64Secrets(text, nil))
 	}
 	return out.String()
-}
-
-var (
-	passwordLabelAtEnd = regexp.MustCompile(`(?i)(?:password|passwd|passphrase|(?:^|[^a-z])(pwd))["']?\s*:$`)
-	terminalColor      = regexp.MustCompile("\x1b\\[[0-9;]*[a-zA-Z]")
-)
-
-// hidePasswordsOnNextLine hides a line that is a single word after a line that
-// ends in "password:". The redact package leaves it, as it is mostly the output
-// of a command, but an agent can do without that word. It does not hide a value
-// with other words on its line, shorter than 4 bytes or ending in a colon, nor
-// one after "password=", which in a list of variables is mostly empty. A path
-// after "pwd:" is the working directory.
-func hidePasswordsOnNextLine(lines []string) {
-	afterLabel, afterPwd := false, false
-	for i, line := range lines {
-		if strings.Contains(line, "\x1b") {
-			line = terminalColor.ReplaceAllString(line, "")
-		}
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if afterLabel && len(line) >= 4 && !strings.ContainsAny(line, " \t") && !strings.HasSuffix(line, ":") && !isJSONRecord(line) &&
-			!(afterPwd && line[0] == '/') {
-			lines[i] = HiddenValue
-		}
-		afterLabel, afterPwd = false, false
-		if strings.HasSuffix(line, ":") {
-			label := passwordLabelAtEnd.FindStringSubmatch(line)
-			afterLabel, afterPwd = label != nil, label != nil && label[1] != ""
-		}
-	}
-}
-
-func isJSONRecord(line string) bool {
-	return (line[0] == '{' || line[0] == '[') && json.Valid([]byte(line))
 }

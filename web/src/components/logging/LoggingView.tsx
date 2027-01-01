@@ -129,7 +129,7 @@ function UnplacedRoutes({ provider, gaps, open }: { provider: LogPipelineProvide
       <div className="text-sm text-theme-text-secondary">
         {gaps.includes('loggings')
           ? 'Loggings could not be read, so these routes can\'t be placed in a pipeline. Their pods count only as may be selected.'
-          : 'Not processed: no Logging has their loggingRef.'}
+          : 'Not processed: no Logging with their loggingRef takes them.'}
       </div>
       <RouteRows routes={routes} open={open} />
     </section>

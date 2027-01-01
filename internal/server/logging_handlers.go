@@ -83,7 +83,7 @@ type logShippingResponse struct {
 	ExcludeAnnotation string `json:"excludeAnnotation,omitempty"`
 }
 
-// fluent-bit drops the logs of a pod with this annotation set to "true" while
+// fluent-bit drops the logs of a pod with this annotation set to true while
 // its K8S-Logging.Exclude is on, the Logging operator's default.
 const fluentbitExcludeAnnotation = "fluentbit.io/exclude"
 
@@ -136,11 +136,13 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	facts := loggingPodFacts(pod)
-	if pod.Annotations[fluentbitExcludeAnnotation] == "true" {
+	// The values fluent-bit reads as true, in any case.
+	if slices.Contains([]string{"true", "on", "yes"}, strings.ToLower(pod.Annotations[fluentbitExcludeAnnotation])) {
 		resp.ExcludeAnnotation = fluentbitExcludeAnnotation
 	}
 
 	budget := newSyncBudget(r.Context())
+	budget.readOnly = true
 	// listDynamicSyncedWithin turns an informer that hasn't synced (a slow
 	// apiserver, or a kind Radar may not list) into an error rather than an
 	// empty list, which would read as "not shipped".
@@ -179,21 +181,25 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 	}
 	// Unread Loggings: whether the operator counts or watches a Flow is unknown.
 	loggingsUnread := slices.Contains(resp.ReadErrors, logReadError{logging.Group, "loggings"})
+	// The maps below are by Logging name: several Loggings may share a loggingRef.
 	// Where a Logging's ClusterOutputs are looked up; "" is every namespace.
 	clusterOutputNamespace := map[string]string{}
 	for _, l := range loggings {
-		clusterOutputNamespace[l.LoggingRef] = l.ControlNamespace
+		clusterOutputNamespace[l.Name] = l.ControlNamespace
 		if l.ClusterResourcesFromAllNamespaces {
-			clusterOutputNamespace[l.LoggingRef] = ""
+			clusterOutputNamespace[l.Name] = ""
 		}
 	}
-	// Per loggingRef: whether a counted Flow selects the pod for certain, or
+	// Whether a counted Flow selects the pod for certain, or
 	// may, and whether an invalid route stops the Logging rendering.
 	selectedBy, maybeBy := map[string]bool{}, map[string]bool{}
 	blocked := defaultFlowsBlocking(loggings, outputs, clusterOutputNamespace, outputsUnread["ClusterOutput"])
 
 	type candidate struct {
-		row        logRoute
+		row   logRoute
+		owner string // the Logging's name; empty when unread or none
+		// shared: which Logging with loggingRef processes the Flow isn't known.
+		shared     bool
 		loggingRef string
 		relevant   bool // selects, may select or excludes the pod, or would if valid
 	}
@@ -201,21 +207,21 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 	for _, u := range flows {
 		f := logging.FlowFrom(u)
 		d := logging.Selects(f, facts)
-		c := pipelineCandidate(f, loggings, loggingsUnread)
+		c, owner := pipelineCandidate(f, loggings, loggingsUnread)
 		row := logRoute{
 			Provider: providerLoggingOperator, Kind: u.GetKind(), Group: logging.Group, Namespace: f.Namespace, Name: f.Name,
 			Ignored: c.Ignored, Invalid: f.Invalid, Unmet: d.Unmet, HasFilters: f.HasFilters,
-			Active: flowActive(u), Destinations: flowDestinations(f, outputs, clusterOutputNamespace),
+			Active: flowActive(u), Destinations: flowDestinations(f, outputs, clusterOutputNamespace[c.Owner]),
 		}
 		unread := outputsUnread
 		if !outputsEverywhere && f.Namespace != ns {
 			unread = map[string]bool{"ClusterOutput": outputsUnread["ClusterOutput"], "Output": true}
 		}
-		if reason := missingOutput(row.Destinations, unread, f.Cluster); row.Invalid == "" && reason != "" {
+		if reason := missingOutput(row.Destinations, unread, f.Cluster); row.Invalid == "" && owner != nil && !c.OnlyMaybe && reason != "" {
 			row.Invalid, row.Ignored = reason, true
 		}
-		if row.Invalid != "" && invalidBlocks(f, loggings, loggingsUnread) {
-			blocked[f.LoggingRef] = true
+		if row.Invalid != "" && owner != nil && !owner.SkipInvalidResources {
+			blocked[c.Owner] = true
 		}
 		if !logging.InScope(f, ns) {
 			continue
@@ -230,12 +236,12 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 			row.Selected, row.Uncertain = false, true
 		}
 		row.Excluded = !row.Ignored && d.Rule >= 0 && !d.Selected && !d.Uncertain
-		candidates = append(candidates, candidate{row, f.LoggingRef, d.Selected || d.Uncertain || row.Excluded})
+		candidates = append(candidates, candidate{row, c.Owner, c.OnlyMaybe, f.LoggingRef, d.Selected || d.Uncertain || row.Excluded})
 	}
 	for i := range candidates {
-		row, ref := &candidates[i].row, candidates[i].loggingRef
+		row, owner := &candidates[i].row, candidates[i].owner
 		if !row.Ignored || row.Invalid != "" {
-			row.RenderBlocked = blocked[ref]
+			row.RenderBlocked = blocked[owner]
 		}
 		if row.RenderBlocked && row.Selected {
 			row.Selected, row.Uncertain = false, true
@@ -244,31 +250,36 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 			row.Delivers = loggingDelivers(*row, outputsUnread)
 		}
 		if !row.Ignored {
-			selectedBy[ref] = selectedBy[ref] || row.Selected
-			maybeBy[ref] = maybeBy[ref] || row.Uncertain
+			selectedBy[owner] = selectedBy[owner] || row.Selected
+			maybeBy[owner] = maybeBy[owner] || row.Uncertain
+			if candidates[i].shared { // any Logging with its ref may take it
+				for _, l := range loggings {
+					maybeBy[l.Name] = maybeBy[l.Name] || l.LoggingRef == candidates[i].loggingRef && row.Uncertain
+				}
+			}
 		}
 	}
 	// The defaultFlow receives what no Flow of its Logging selects. Unread Flows
 	// leave open whether one does.
 	flowsUnread := slices.Contains(resp.ReadErrors, logReadError{logging.Group, "flows"}) || slices.Contains(resp.ReadErrors, logReadError{logging.Group, "clusterflows"})
 	for _, l := range loggings {
-		if l.DefaultFlow == nil || selectedBy[l.LoggingRef] {
+		if l.DefaultFlow == nil || selectedBy[l.Name] {
 			continue
 		}
 		row := logRoute{
 			Provider: providerLoggingOperator, Kind: "Logging", Group: logging.Group, Name: l.Name, Fallback: true,
 			Unmet: []string{}, HasFilters: l.DefaultFlow.HasFilters, Destinations: []logDestination{},
 		}
-		row.RenderBlocked = blocked[l.LoggingRef]
-		row.Uncertain = maybeBy[l.LoggingRef] || flowsUnread || row.RenderBlocked
+		row.RenderBlocked = blocked[l.Name]
+		row.Uncertain = maybeBy[l.Name] || flowsUnread || row.RenderBlocked
 		row.Selected = !row.Uncertain
 		for _, ref := range l.DefaultFlow.GlobalOutputs {
-			row.Destinations = append(row.Destinations, outputRef(outputs, "ClusterOutput", clusterOutputNamespace[l.LoggingRef], l.LoggingRef, ref))
+			row.Destinations = append(row.Destinations, outputRef(outputs, "ClusterOutput", clusterOutputNamespace[l.Name], l.LoggingRef, ref))
 		}
 		if row.Selected {
 			row.Delivers = loggingDelivers(row, outputsUnread)
 		}
-		candidates = append(candidates, candidate{row, l.LoggingRef, true})
+		candidates = append(candidates, candidate{row, l.Name, false, l.LoggingRef, true})
 	}
 	for _, c := range candidates {
 		if row := c.row; !row.Ignored {
@@ -351,47 +362,25 @@ func loggingPodFacts(pod *corev1.Pod) logging.PodFacts {
 	return facts
 }
 
-// loggingCandidate says how the operator treats a Flow: ignored when it rejects
-// the Flow, no Logging counts it or its Logging doesn't watch its namespace; only "maybe"
-// when just the Logging's namespace selector, which Radar doesn't evaluate,
-// could admit it.
-func loggingCandidate(f logging.Flow, loggings []logging.Logging) logging.Candidate {
-	watched, known := logging.Watched(f, loggings)
-	return logging.Candidate{Flow: f, Ignored: f.Invalid != "" || !logging.Counted(f, loggings) || (!watched && known), OnlyMaybe: !watched && !known}
-}
-
-// invalidBlocks reports whether an invalid Flow stops its Logging rendering:
-// the operator renders a Logging's Flows in one pass and, unless the Logging
-// sets skipInvalidResources, fails the whole render on one it can't build. A
-// Flow it doesn't count or watch, or one whose Logging Radar didn't read,
-// blocks nothing Radar can name.
-func invalidBlocks(f logging.Flow, loggings []logging.Logging, loggingsUnread bool) bool {
-	if loggingsUnread || !logging.Counted(f, loggings) {
-		return false
-	}
-	if watched, known := logging.Watched(f, loggings); !watched && known {
-		return false
-	}
-	for _, l := range loggings {
-		if l.LoggingRef == f.LoggingRef && l.SkipInvalidResources {
-			return false
-		}
-	}
-	return true
-}
-
-// defaultFlowsBlocking marks, per loggingRef, a Logging whose defaultFlow names
-// a ClusterOutput Radar didn't find: the operator fails the whole render on it,
-// whatever skipInvalidResources says.
+// defaultFlowsBlocking marks, by name, a Logging whose defaultFlow or
+// errorOutputRef names a ClusterOutput Radar didn't find: the operator fails the
+// whole render on it, whatever skipInvalidResources says.
 func defaultFlowsBlocking(loggings []logging.Logging, outputs map[[3]string]logging.OutputSummary, clusterOutputNamespace map[string]string, clusterOutputsUnread bool) map[string]bool {
 	blocked := map[string]bool{}
+	if clusterOutputsUnread {
+		return blocked
+	}
 	for _, l := range loggings {
-		if l.DefaultFlow == nil || clusterOutputsUnread {
-			continue
+		var refs []string
+		if l.DefaultFlow != nil {
+			refs = append(refs, l.DefaultFlow.GlobalOutputs...)
 		}
-		for _, ref := range l.DefaultFlow.GlobalOutputs {
-			if !outputRef(outputs, "ClusterOutput", clusterOutputNamespace[l.LoggingRef], l.LoggingRef, ref).Found {
-				blocked[l.LoggingRef] = true
+		if l.ErrorOutput != "" {
+			refs = append(refs, l.ErrorOutput)
+		}
+		for _, ref := range refs {
+			if !outputRef(outputs, "ClusterOutput", clusterOutputNamespace[l.Name], l.LoggingRef, ref).Found {
+				blocked[l.Name] = true
 			}
 		}
 	}
@@ -407,10 +396,10 @@ func flowActive(u *unstructured.Unstructured) *bool {
 
 // flowDestinations resolves a Flow's output refs: ClusterOutputs live where its
 // Logging takes them from ("" is every namespace), Outputs in the Flow's own.
-func flowDestinations(f logging.Flow, outputs map[[3]string]logging.OutputSummary, clusterOutputNamespace map[string]string) []logDestination {
+func flowDestinations(f logging.Flow, outputs map[[3]string]logging.OutputSummary, clusterOutputNamespace string) []logDestination {
 	out := []logDestination{}
 	for _, ref := range f.GlobalOutputs {
-		out = append(out, outputRef(outputs, "ClusterOutput", clusterOutputNamespace[f.LoggingRef], f.LoggingRef, ref))
+		out = append(out, outputRef(outputs, "ClusterOutput", clusterOutputNamespace, f.LoggingRef, ref))
 	}
 	for _, ref := range f.LocalOutputs {
 		out = append(out, outputRef(outputs, "Output", f.Namespace, f.LoggingRef, ref))
@@ -456,23 +445,28 @@ func missingOutput(dests []logDestination, unread map[string]bool, cluster bool)
 
 // loggingDelivers decides whether a selecting Flow's logs reach an output:
 // false when the operator reports the Flow inactive or no named output is
-// found and active; nil when an output's state is unknown or its kind wasn't
-// read, so "missing" can't be told from "unread".
+// found and active; nil when an output's state is unknown, or when one wasn't
+// found and its kind wasn't read: were it missing, the whole Flow is invalid.
 func loggingDelivers(row logRoute, outputsUnread map[string]bool) *bool {
 	yes, no := true, false
 	if row.Active != nil && !*row.Active {
 		return &no
 	}
-	unknown := false
+	unknown, active := false, false
 	for _, o := range row.Destinations {
 		switch {
-		case o.Found && o.Active != nil && *o.Active:
-			return &yes
-		case o.Found && o.Active == nil, !o.Found && outputsUnread[o.Kind]:
+		case !o.Found && outputsUnread[o.Kind]:
+			return nil
+		case o.Found && o.Active == nil:
 			unknown = true
+		case o.Found && *o.Active:
+			active = true
 		}
 	}
-	if unknown {
+	switch {
+	case active:
+		return &yes
+	case unknown:
 		return nil
 	}
 	return &no

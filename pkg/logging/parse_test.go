@@ -21,7 +21,15 @@ func obj(kind, ns, name string, spec, status map[string]any) *unstructured.Unstr
 	return &unstructured.Unstructured{Object: o}
 }
 
-func TestFlowFromAndCounted(t *testing.T) {
+func ownerName(f Flow, loggings []Logging) (string, bool) {
+	l, certain := Owner(f, loggings)
+	if l == nil {
+		return "", certain
+	}
+	return l.Name, certain
+}
+
+func TestFlowFromAndOwner(t *testing.T) {
 	optin := FlowFrom(obj("ClusterFlow", "logging-system", "optin", map[string]any{
 		"match":            []any{map[string]any{"select": map[string]any{"labels": map[string]any{"example.com/loki-logs": "true"}, "container_names": []any{"app"}, "hosts": []any{"n1"}, "namespaces": []any{"x"}, "namespace_labels": map[string]any{"team": "t"}}}, map[string]any{"exclude": map[string]any{"labels": map[string]any{"tier": "debug"}}}},
 		"filters":          []any{map[string]any{"dedot": map[string]any{}}},
@@ -34,9 +42,8 @@ func TestFlowFromAndCounted(t *testing.T) {
 	if !optin.Cluster || optin.Namespace != "logging-system" || optin.Name != "optin" || !optin.HasFilters || !reflect.DeepEqual(optin.GlobalOutputs, []string{"loki"}) || !reflect.DeepEqual(optin.Match, want) {
 		t.Fatalf("cluster flow = %+v", optin)
 	}
-	legacy := FlowFrom(obj("Flow", "team", "legacy", map[string]any{"selectors": map[string]any{"app": "x"}, "localOutputRefs": []any{"out"}, "outputRefs": []any{"old"}, "loggingRef": "second"}, nil))
-	// The operator renders only globalOutputRefs and localOutputRefs.
-	if legacy.Cluster || !reflect.DeepEqual(legacy.LegacySelector, map[string]string{"app": "x"}) || !reflect.DeepEqual(legacy.LocalOutputs, []string{"out"}) || !reflect.DeepEqual(legacy.DeprecatedOutputs, []string{"old"}) || legacy.LoggingRef != "second" {
+	legacy := FlowFrom(obj("Flow", "team", "legacy", map[string]any{"selectors": map[string]any{"app": "x"}, "localOutputRefs": []any{"out"}, "loggingRef": "second"}, nil))
+	if legacy.Cluster || !reflect.DeepEqual(legacy.LegacySelector, map[string]string{"app": "x"}) || !reflect.DeepEqual(legacy.LocalOutputs, []string{"out"}) || legacy.LoggingRef != "second" {
 		t.Fatalf("legacy flow = %+v", legacy)
 	}
 
@@ -49,10 +56,10 @@ func TestFlowFromAndCounted(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		flow Flow
-		want bool
-	}{{"cluster flow in control namespace", optin, true}, {"cluster flow elsewhere", stray, false}, {"flow of a second Logging", legacy, true}, {"flow of a missing Logging", orphan, false}} {
-		if got := Counted(c.flow, loggings); got != c.want {
-			t.Errorf("Counted(%s) = %v, want %v", c.name, got, c.want)
+		want string
+	}{{"cluster flow in control namespace", optin, "default"}, {"cluster flow elsewhere", stray, ""}, {"flow of a second Logging", legacy, "second"}, {"flow of a missing Logging", orphan, ""}} {
+		if got, certain := ownerName(c.flow, loggings); got != c.want || !certain {
+			t.Errorf("Owner(%s) = %q, %v, want %q", c.name, got, certain, c.want)
 		}
 	}
 }
@@ -93,13 +100,13 @@ func TestLoggingFromDefaultFlowAndClusterResources(t *testing.T) {
 	l := LoggingFrom(obj("Logging", "", "default", map[string]any{
 		"controlNamespace":                       "logging-system",
 		"allowClusterResourcesFromAllNamespaces": true,
-		"defaultFlow":                            map[string]any{"globalOutputRefs": []any{"loki"}, "outputRefs": []any{"old"}},
+		"defaultFlow":                            map[string]any{"globalOutputRefs": []any{"loki"}},
 	}, nil))
-	if !l.ClusterResourcesFromAllNamespaces || l.DefaultFlow == nil || !reflect.DeepEqual(l.DefaultFlow.GlobalOutputs, []string{"loki"}) || !reflect.DeepEqual(l.DefaultFlow.DeprecatedOutputs, []string{"old"}) {
+	if !l.ClusterResourcesFromAllNamespaces || l.DefaultFlow == nil || !reflect.DeepEqual(l.DefaultFlow.GlobalOutputs, []string{"loki"}) {
 		t.Fatalf("logging = %+v", l)
 	}
 	stray := FlowFrom(obj("ClusterFlow", "team", "stray", map[string]any{}, nil))
-	if !Counted(stray, []Logging{l}) {
+	if name, _ := ownerName(stray, []Logging{l}); name != "default" {
 		t.Error("a ClusterFlow outside the control namespace counts when the Logging allows cluster resources from all namespaces")
 	}
 	if l := LoggingFrom(obj("Logging", "", "x", map[string]any{"controlNamespace": "a"}, nil)); l.DefaultFlow != nil {
@@ -124,23 +131,28 @@ func TestOutputFrom(t *testing.T) {
 	}
 }
 
-func TestWatched(t *testing.T) {
+func TestOwnerWatches(t *testing.T) {
 	loggings := []Logging{
-		LoggingFrom(obj("Logging", "", "listed", map[string]any{"controlNamespace": "logging", "watchNamespaces": []any{"team"}}, nil)),
+		LoggingFrom(obj("Logging", "", "listed", map[string]any{"controlNamespace": "logging", "watchNamespaces": []any{"team", "both"}}, nil)),
 		LoggingFrom(obj("Logging", "", "selected", map[string]any{"loggingRef": "sel", "controlNamespace": "logging2", "watchNamespaceSelector": map[string]any{"matchLabels": map[string]any{"logs": "on"}}}, nil)),
+		LoggingFrom(obj("Logging", "", "listed-too", map[string]any{"controlNamespace": "logging3", "watchNamespaces": []any{"team2", "both"}}, nil)),
 	}
 	for _, c := range []struct {
-		name             string
-		flow             Flow
-		watched, certain bool
+		name    string
+		flow    Flow
+		want    string
+		certain bool
 	}{
-		{"flow in a watched namespace", Flow{Namespace: "team"}, true, true},
-		{"flow outside watchNamespaces", Flow{Namespace: "other"}, false, true},
-		{"cluster flow is always watched", Flow{Namespace: "logging", Cluster: true}, true, true},
-		{"selector can't be evaluated", Flow{Namespace: "other", LoggingRef: "sel"}, false, false},
+		{"flow in a watched namespace", Flow{Namespace: "team"}, "listed", true},
+		{"a second Logging with the same ref", Flow{Namespace: "team2"}, "listed-too", true},
+		{"two Loggings watch the namespace", Flow{Namespace: "both"}, "listed", false},
+		{"flow outside watchNamespaces", Flow{Namespace: "other"}, "", true},
+		{"cluster flow by control namespace", Flow{Namespace: "logging", Cluster: true}, "listed", true},
+		{"cluster flow of the second Logging", Flow{Namespace: "logging3", Cluster: true}, "listed-too", true},
+		{"selector can't be evaluated", Flow{Namespace: "other", LoggingRef: "sel"}, "selected", false},
 	} {
-		if w, sure := Watched(c.flow, loggings); w != c.watched || sure != c.certain {
-			t.Errorf("%s: Watched = %v,%v want %v,%v", c.name, w, sure, c.watched, c.certain)
+		if got, sure := ownerName(c.flow, loggings); got != c.want || sure != c.certain {
+			t.Errorf("%s: Owner = %q,%v want %q,%v", c.name, got, sure, c.want, c.certain)
 		}
 	}
 }
@@ -163,7 +175,7 @@ func TestOutputFromRedactsSchemelessCredentials(t *testing.T) {
 // The operator watches every namespace when watchNamespaceSelector is present
 // but empty, and the namespaces it resolved are in status.watchNamespaces
 // ("*" for all), which wins over Radar's reading of the spec.
-func TestWatchedSelectorAndStatus(t *testing.T) {
+func TestOwnerSelectorAndStatus(t *testing.T) {
 	for _, c := range []struct {
 		name             string
 		spec, status     map[string]any
@@ -175,8 +187,8 @@ func TestWatchedSelectorAndStatus(t *testing.T) {
 		{"status says all", map[string]any{"watchNamespaces": []any{"a"}}, map[string]any{"watchNamespaces": []any{"*"}}, true, true},
 	} {
 		l := LoggingFrom(obj("Logging", "", "l", c.spec, c.status))
-		if w, sure := Watched(Flow{Namespace: "team"}, []Logging{l}); w != c.watched || sure != c.certain {
-			t.Errorf("%s: Watched = %v,%v want %v,%v", c.name, w, sure, c.watched, c.certain)
+		if owner, sure := Owner(Flow{Namespace: "team"}, []Logging{l}); (owner != nil) != c.watched || sure != c.certain {
+			t.Errorf("%s: Owner = %v,%v want %v,%v", c.name, owner, sure, c.watched, c.certain)
 		}
 	}
 }

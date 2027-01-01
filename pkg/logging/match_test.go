@@ -82,12 +82,18 @@ func TestSelects(t *testing.T) {
 		{"namespaces_regex RE2 can't compile is uncertain", clusterRules(sel(nsRegex{"(?<=x)team"})), pod{ns: "team"}, Decision{Uncertain: true, Rule: 0}},
 		{"namespaces_regex with a comma is uncertain", clusterRules(sel(nsRegex{"te{1,2}am"})), pod{ns: "team"}, Decision{Uncertain: true, Rule: 0}},
 		{"namespace_labels deciding is uncertain", clusterRules(sel(labels{"app": "a"}, nsLabels{"team": "t"})), pod{labels: labels{"app": "a"}}, Decision{Uncertain: true, Rule: 0}},
+		{"an unevaluated select before a select that holds changes nothing", clusterRules(sel(nsLabels{"team": "t"}), sel()), pod{}, Decision{Selected: true, Rule: 1}},
+		{"an unevaluated exclude before an exclude that holds changes nothing", clusterRules(excl(nsLabels{"team": "t"}), excl()), pod{}, Decision{Rule: 1}},
+		{"an unevaluated exclude with no select after it", clusterRules(excl(nsLabels{"team": "t"})), pod{}, Decision{Rule: -1}},
+		{"an unevaluated select before an exclude that holds", clusterRules(sel(nsLabels{"team": "t"}), excl()), pod{}, Decision{Uncertain: true, Rule: 0}},
+		{"an unevaluated exclude before a select that holds", clusterRules(excl(nsLabels{"team": "t"}), sel()), pod{}, Decision{Uncertain: true, Rule: 0}},
 		{"namespace_labels with an unmet condition does not decide", clusterRules(sel(labels{"app": "a"}, nsLabels{"team": "t"}), sel()), pod{}, Decision{Selected: true, Rule: 1}},
 		{"an empty match list selects nothing", Flow{Namespace: "a", MatchSet: true}, pod{ns: "a"}, Decision{Rule: -1, Unmet: []string{"a match rule"}}},
 		{"legacy selectors when match empty", Flow{Namespace: "a", LegacySelector: map[string]string{"app": "x"}}, pod{ns: "a", labels: labels{"app": "x"}}, Decision{Selected: true, Rule: -1}},
 		{"legacy selector unmet", Flow{Namespace: "a", LegacySelector: map[string]string{"app": "x"}}, pod{ns: "a"}, Decision{Rule: -1, Unmet: []string{"label app=x"}}},
 		{"legacy ignored when match present", Flow{Namespace: "a", LegacySelector: map[string]string{"app": "x"}, Match: []Rule{sel(labels{"app": "y"})}}, pod{ns: "a", labels: labels{"app": "x"}}, Decision{Rule: -1, Unmet: []string{"label app=y"}}},
 		{"nearest select rule is the one with fewest unmet", rules(sel(labels{"a": "1", "b": "2"}), sel(labels{"c": "3", "d": "4"})), pod{labels: labels{"a": "1"}}, Decision{Rule: -1, Unmet: []string{"label b=2"}}},
+		{"an exclude for a later container decides too", rules(excl(containers{"sidecar"})), pod{containers: []string{"app", "sidecar"}}, Decision{Rule: 0}},
 		{"container-scoped exclude leaves other containers selected", rules(excl(containers{"istio-proxy"}), sel()), pod{containers: []string{"app", "istio-proxy"}}, Decision{Selected: true, Rule: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,8 +108,6 @@ func TestSelects(t *testing.T) {
 	}
 }
 
-// A namespace_labels rule Radar can't evaluate decides its container as
-// uncertain: no later rule is consulted for that container.
 func TestUncertainExcludeBeforeCatchAllStaysUncertain(t *testing.T) {
 	f := Flow{Namespace: "logging", Cluster: true, Match: []Rule{
 		{Exclude: true, NamespaceLabels: map[string]string{"team": "x"}},

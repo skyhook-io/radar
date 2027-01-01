@@ -17,7 +17,6 @@ func FlowFrom(u *unstructured.Unstructured) Flow {
 	f.LegacySelector, _, _ = unstructured.NestedStringMap(u.Object, "spec", "selectors")
 	f.GlobalOutputs, _, _ = unstructured.NestedStringSlice(u.Object, "spec", "globalOutputRefs")
 	f.LocalOutputs, _, _ = unstructured.NestedStringSlice(u.Object, "spec", "localOutputRefs")
-	f.DeprecatedOutputs, _, _ = unstructured.NestedStringSlice(u.Object, "spec", "outputRefs")
 	filters, _, _ := unstructured.NestedSlice(u.Object, "spec", "filters")
 	f.HasFilters = len(filters) > 0
 	match, _, _ := unstructured.NestedSlice(u.Object, "spec", "match")
@@ -78,13 +77,15 @@ type Logging struct {
 	// Detached aggregator configs the operator bound (status.fluentdConfigName,
 	// status.syslogNGConfigName); they own the aggregator StatefulSet.
 	FluentdConfigName, SyslogNGConfigName string
+	// ErrorOutput is spec.errorOutputRef, the ClusterOutput for records an
+	// output rejected. The operator renders nothing when it is missing.
+	ErrorOutput string
 }
 
 // DefaultFlow receives what no Flow of its Logging selects.
 type DefaultFlow struct {
-	GlobalOutputs     []string // spec.defaultFlow.globalOutputRefs
-	DeprecatedOutputs []string // spec.defaultFlow.outputRefs, which the operator doesn't render
-	HasFilters        bool
+	GlobalOutputs []string // spec.defaultFlow.globalOutputRefs
+	HasFilters    bool
 }
 
 func LoggingFrom(u *unstructured.Unstructured) Logging {
@@ -106,10 +107,10 @@ func LoggingFrom(u *unstructured.Unstructured) Logging {
 	}
 	l.FluentdConfigName, _, _ = unstructured.NestedString(u.Object, "status", "fluentdConfigName")
 	l.SyslogNGConfigName, _, _ = unstructured.NestedString(u.Object, "status", "syslogNGConfigName")
+	l.ErrorOutput, _, _ = unstructured.NestedString(u.Object, "spec", "errorOutputRef")
 	if df, found, _ := unstructured.NestedMap(u.Object, "spec", "defaultFlow"); found && df != nil {
 		d := &DefaultFlow{}
 		d.GlobalOutputs, _, _ = unstructured.NestedStringSlice(df, "globalOutputRefs")
-		d.DeprecatedOutputs, _, _ = unstructured.NestedStringSlice(df, "outputRefs")
 		filters, _, _ := unstructured.NestedSlice(df, "filters")
 		d.HasFilters = len(filters) > 0
 		l.DefaultFlow = d
@@ -117,46 +118,43 @@ func LoggingFrom(u *unstructured.Unstructured) Logging {
 	return l
 }
 
-// Counted reports whether the operator processes the flow: a Logging with the
-// flow's loggingRef exists and, for a ClusterFlow, the flow lives in that
-// Logging's control namespace or the Logging takes cluster resources from
-// every namespace.
-func Counted(flow Flow, loggings []Logging) bool {
-	for _, l := range loggings {
-		if l.LoggingRef == flow.LoggingRef && (!flow.Cluster || l.ClusterResourcesFromAllNamespaces || flow.Namespace == l.ControlNamespace) {
-			return true
-		}
-	}
-	return false
-}
-
-// Watched reports whether the flow's Logging watches the flow's namespace
-// (status.watchNamespaces when the operator reported it, otherwise
-// spec.watchNamespaces and spec.watchNamespaceSelector); a ClusterFlow is
-// always watched. certain is false when only the namespace selector, which Radar
-// doesn't evaluate, could admit it.
-func Watched(flow Flow, loggings []Logging) (watched, certain bool) {
-	if flow.Cluster {
-		return true, true
-	}
-	for _, l := range loggings {
+// Owner is the Logging that processes the flow: the one with its loggingRef that
+// watches its namespace or, for a ClusterFlow, that takes cluster resources from
+// it. Several Loggings may share a loggingRef. nil: none does, so the operator
+// ignores the flow. certain is false when only a namespace selector, which Radar
+// doesn't evaluate, could admit it, or when several Loggings do: each renders it
+// with its own outputs. owner is then the first of them.
+func Owner(flow Flow, loggings []Logging) (owner *Logging, certain bool) {
+	for i := range loggings {
+		l := &loggings[i]
 		if l.LoggingRef != flow.LoggingRef {
 			continue
 		}
-		if len(l.ResolvedWatchNamespaces) > 0 {
-			return slices.Contains(l.ResolvedWatchNamespaces, "*") || slices.Contains(l.ResolvedWatchNamespaces, flow.Namespace), true
+		watched, known := l.ClusterResourcesFromAllNamespaces || flow.Namespace == l.ControlNamespace, true
+		if !flow.Cluster {
+			watched, known = l.watches(flow.Namespace)
 		}
-		if len(l.WatchNamespaces) == 0 && !l.WatchSelector {
-			return true, true
+		if !watched && known {
+			continue
 		}
-		for _, ns := range l.WatchNamespaces {
-			if ns == flow.Namespace {
-				return true, true
-			}
+		if owner != nil {
+			return owner, false
 		}
-		return false, !l.WatchSelector
+		owner, certain = l, watched
 	}
-	return false, true
+	return owner, certain || owner == nil
+}
+
+// watches prefers status.watchNamespaces, what the operator resolved, to
+// spec.watchNamespaces and spec.watchNamespaceSelector.
+func (l *Logging) watches(namespace string) (watched, certain bool) {
+	if len(l.ResolvedWatchNamespaces) > 0 {
+		return slices.Contains(l.ResolvedWatchNamespaces, "*") || slices.Contains(l.ResolvedWatchNamespaces, namespace), true
+	}
+	if slices.Contains(l.WatchNamespaces, namespace) || len(l.WatchNamespaces) == 0 && !l.WatchSelector {
+		return true, true
+	}
+	return false, !l.WatchSelector
 }
 
 // OutputSummary is what may leave the server about an Output: its type and a
