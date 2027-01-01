@@ -13,7 +13,8 @@ import { pageZoom } from '../../utils/desktop-zoom'
 // docked panel, which ends up where it started, stays still.
 //
 // A menu opened meanwhile would measure its button mid-slide and stay misplaced,
-// so a key or press outside the sidebar puts the page at its final place first.
+// so a key or press puts the page at its final place first, unless it is the
+// sidebar being used: the toggle carries on from wherever the page is.
 //
 // data-rail-sliding on the shell dresses the gap while it lasts; see index.css.
 export function useRailSlide(pinned: boolean, column: HTMLElement | null) {
@@ -47,7 +48,9 @@ export function useRailSlide(pinned: boolean, column: HTMLElement | null) {
     running.current = animations
     shell.dataset.railSliding = ''
     const settle = (event: Event) => {
-      if (!column.previousElementSibling?.contains(event.target as Node)) for (const animation of animations) animation.finish()
+      const activates = !(event instanceof KeyboardEvent) || event.key === 'Enter' || event.key === ' '
+      if (activates && column.previousElementSibling?.contains(event.target as Node)) return
+      for (const animation of animations) animation.finish()
     }
     const interactions = ['keydown', 'pointerdown'] as const
     for (const type of interactions) window.addEventListener(type, settle, true)
@@ -62,7 +65,8 @@ export function useRailSlide(pinned: boolean, column: HTMLElement | null) {
 
 function movedSeparately(column: HTMLElement): Element[] {
   const outOfFlow = Array.from(column.children).filter((el) => /^(absolute|fixed)$/.test(getComputedStyle(el).position))
-  return [...outOfFlow, ...column.querySelectorAll('[data-rail-slide]')]
+  // One that isn't shown yet has no place to slide from.
+  return [...outOfFlow, ...column.querySelectorAll('[data-rail-slide]')].filter((el) => el.getBoundingClientRect().width > 0)
 }
 
 // In the page's own pixels, which the transforms are in. A header part can change
