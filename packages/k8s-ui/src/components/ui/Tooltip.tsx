@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { clsx } from 'clsx'
 import { computeTooltipPosition } from './tooltip-position'
 import { isTouchIntent } from '../../utils/touch-intent'
+import { TRANSITION_BACKDROP, overlayExitMs, overlayTransitionStyle, prefersReducedMotion } from '../../utils/animation'
 
 const ENABLED_CONTROL = 'button:not(:disabled):not([aria-disabled="true"]), a[href]:not([aria-disabled="true"]), input:not(:disabled):not([aria-disabled="true"]), select:not(:disabled):not([aria-disabled="true"]), textarea:not(:disabled):not([aria-disabled="true"]), [role="button"]:not([aria-disabled="true"])'
 
@@ -55,7 +56,10 @@ export function Tooltip({
   wrapperClassName,
   wrapperStyle,
 }: TooltipProps) {
-  const [isVisible, setIsVisible] = useState(false)
+  // 'leaving' is hidden as far as anything but the eye is concerned: it only
+  // keeps the box mounted while it fades.
+  const [phase, setPhase] = useState<'hidden' | 'visible' | 'leaving'>('hidden')
+  const isVisible = phase === 'visible'
   // null until measured. Portal renders with visibility:hidden until coords
   // resolve so the user never sees a frame painted at default (0,0).
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(
@@ -96,11 +100,9 @@ export function Tooltip({
     }
   }, [position])
 
-  // Stable hide function for the singleton registry — useRef so the
-  // identity stays the same across renders, otherwise the registry
-  // could hold a stale closure that doesn't see the latest setState.
-  const hideRef = useRef<() => void>(() => {})
-  hideRef.current = () => {
+  // One identity for the component's lifetime: the singleton registry compares
+  // against it to tell whether this tooltip is the visible one.
+  const hide = useCallback(() => {
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current)
       timeoutRef.current = null
@@ -109,12 +111,12 @@ export function Tooltip({
       clearTimeout(hideTimeoutRef.current)
       hideTimeoutRef.current = null
     }
-    if (activeHide === hideRef.current) {
+    if (activeHide === hide) {
       activeHide = null
     }
-    setIsVisible(false)
+    setPhase('hidden')
     setCoords(null)
-  }
+  }, [])
 
   const cancelHide = () => {
     if (hideTimeoutRef.current) {
@@ -129,28 +131,31 @@ export function Tooltip({
     timeoutRef.current = window.setTimeout(() => {
       // Singleton: hide whoever was visible before us, register self
       // as the new active tooltip. Guards against stuck duplicates.
-      if (activeHide && activeHide !== hideRef.current) {
+      if (activeHide && activeHide !== hide) {
         activeHide()
       }
-      activeHide = hideRef.current
-      setIsVisible(true)
+      activeHide = hide
+      setPhase('visible')
     }, delay)
   }
 
-  const hideTooltip = () => {
+  // For a pointer or focus that simply moved on. A click, Escape or navigation
+  // hides at once: what it opens, often a menu in the same place, must not
+  // appear under a fading tooltip.
+  const fadeTooltip = () => {
+    const wasVisible = activeHide === hide
+    if (!wasVisible || !coords || prefersReducedMotion()) {
+      hide()
+      return
+    }
+    cancelHide()
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current)
       timeoutRef.current = null
     }
-    if (hideTimeoutRef.current) {
-      clearTimeout(hideTimeoutRef.current)
-      hideTimeoutRef.current = null
-    }
-    if (activeHide === hideRef.current) {
-      activeHide = null
-    }
-    setIsVisible(false)
-    setCoords(null)
+    activeHide = null
+    setPhase('leaving')
+    hideTimeoutRef.current = window.setTimeout(hide, overlayExitMs('menu'))
   }
 
   const scheduleHideTooltip = () => {
@@ -159,7 +164,7 @@ export function Tooltip({
       timeoutRef.current = null
     }
     if (hideTimeoutRef.current) return
-    hideTimeoutRef.current = window.setTimeout(hideTooltip, 80)
+    hideTimeoutRef.current = window.setTimeout(fadeTooltip, 80)
   }
 
   useEffect(() => {
@@ -193,7 +198,7 @@ export function Tooltip({
       // that unmounts while visible (e.g. row removed during hover)
       // would leave a stale entry in activeHide pointing at a torn-down
       // setState, blocking the next Tooltip from registering.
-      if (activeHide === hideRef.current) {
+      if (activeHide === hide) {
         activeHide = null
       }
     }
@@ -207,23 +212,22 @@ export function Tooltip({
   // pointer-events-none and never fires mouseleave.
   useEffect(() => {
     if (disabled) {
-      hideRef.current()
+      hide()
     }
-  }, [disabled])
+  }, [disabled, hide])
 
   // Mouseleave doesn't fire when the trigger stays mounted across a
   // navigation and the cursor is still over it; popstate + Escape give
   // a deterministic dismissal path for those cases.
   useEffect(() => {
     if (!isVisible) return
-    const onPop = () => hideRef.current()
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') hideRef.current()
+      if (e.key === 'Escape') hide()
     }
-    window.addEventListener('popstate', onPop)
+    window.addEventListener('popstate', hide)
     window.addEventListener('keydown', onKey)
     return () => {
-      window.removeEventListener('popstate', onPop)
+      window.removeEventListener('popstate', hide)
       window.removeEventListener('keydown', onKey)
     }
   }, [isVisible])
@@ -247,15 +251,15 @@ export function Tooltip({
         onMouseEnter={() => { if (!tapActivatesControl()) showTooltip() }}
         onMouseLeave={scheduleHideTooltip}
         onFocus={() => { if (!tapActivatesControl()) showTooltip() }}
-        onBlur={hideTooltip}
+        onBlur={fadeTooltip}
         // pointerdown fires before click, so the tooltip is gone before
         // the trigger's action runs. Required when the child handles
         // navigation/state changes that don't unmount the trigger.
-        onPointerDown={hideTooltip}
+        onPointerDown={hide}
       >
         {children}
       </span>
-      {isVisible && !disabled &&
+      {phase !== 'hidden' && !disabled &&
         createPortal(
           <span
             ref={tooltipRef}
@@ -271,6 +275,9 @@ export function Tooltip({
               // still fit on one line (content shorter than max-width)
               // and long ones wrap naturally near the trigger.
               'max-w-xs whitespace-normal break-words',
+              TRANSITION_BACKDROP,
+              isVisible && coords ? 'opacity-100' : 'opacity-0',
+              !isVisible && 'pointer-events-none',
               className
             )}
             style={{
@@ -278,9 +285,10 @@ export function Tooltip({
               left: coords?.left ?? 0,
               // Hide until first measurement so we never paint at (0,0).
               visibility: coords ? 'visible' : 'hidden',
+              ...overlayTransitionStyle(isVisible, 'menu'),
             }}
-            role="tooltip"
-            aria-hidden={coords ? undefined : true}
+            role={isVisible ? 'tooltip' : undefined}
+            aria-hidden={isVisible && coords ? undefined : true}
             onMouseEnter={cancelHide}
             onMouseLeave={scheduleHideTooltip}
           >
