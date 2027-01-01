@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { clsx } from 'clsx'
-import { useDockReservedHeight } from '@skyhook-io/k8s-ui'
+import { useDockInsetTransition, useDockReservedHeight } from '@skyhook-io/k8s-ui'
 import { CSS_EASE, DURATION_NORMAL, TRANSITION_DRAWER, sidePanelInsetTransition } from '../../utils/animation'
 
 const MIN_WIDTH = 500
@@ -35,6 +35,7 @@ export function HelmDrawerFrame({ onClose, isOpen, rightInset, children }: HelmD
   const resizeStartX = useRef(0)
   const resizeStartWidth = useRef(DEFAULT_WIDTH)
   const dockInset = useDockReservedHeight()
+  const dockInsetTransition = useDockInsetTransition('bottom')
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -94,7 +95,7 @@ export function HelmDrawerFrame({ onClose, isOpen, rightInset, children }: HelmD
         TRANSITION_DRAWER,
         isOpen ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0'
       )}
-      style={{ transition: drawerTransition(isResizing), width: renderedDrawerWidth, maxWidth: `calc(100vw / var(--radar-zoom, 1) - ${rightInset}px)`, top: `calc(${HEADER_HEIGHT}px + var(--radar-titlebar-h, 0px))`, right: rightInset, height: `calc(100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h, 0px) - ${HEADER_HEIGHT}px - ${dockInset}px)` }}
+      style={{ transition: `${drawerTransition(isResizing)}, ${dockInsetTransition}`, width: renderedDrawerWidth, maxWidth: `calc(100vw / var(--radar-zoom, 1) - ${rightInset}px)`, top: `calc(${HEADER_HEIGHT}px + var(--radar-titlebar-h, 0px))`, right: rightInset, bottom: dockInset }}
     >
       {/* Resize handle */}
       <div

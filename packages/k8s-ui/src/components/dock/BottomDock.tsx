@@ -1,5 +1,5 @@
-import { useCallback, useRef, useEffect, ReactNode } from 'react'
-import { DURATION_DOCK } from '../../utils/animation'
+import { useCallback, useRef, useEffect, useLayoutEffect, ReactNode } from 'react'
+import { DURATION_DOCK, dockTransition } from '../../utils/animation'
 import { X, ChevronDown, ChevronUp, Terminal, FileText, Trash2, Layers, Maximize2, Minimize2, Activity } from 'lucide-react'
 import { clsx } from 'clsx'
 import { useDock, DockTab } from './DockContext'
@@ -21,7 +21,7 @@ interface BottomDockProps {
 }
 
 export function BottomDock({ renderTabContent, renderTabHeaderExtra, leftOffset: leftOffsetProp, defaultHeight }: BottomDockProps) {
-  const { tabs, activeTabId, isExpanded, leftOffset: leftOffsetCtx, height, isMaximized, isResizing, setHeight, setMaximized, setResizing, removeTab, setActiveTab, toggleExpanded, closeAll } = useDock()
+  const { tabs, activeTabId, isExpanded, leftOffset: leftOffsetCtx, height, isMaximized, heightEases, setHeight, setMaximized, setResizing, setMounted, removeTab, setActiveTab, toggleExpanded, closeAll } = useDock()
   const leftOffset = leftOffsetProp ?? leftOffsetCtx
   const prevDefaultHeight = useRef<number | undefined>(undefined)
   useEffect(() => {
@@ -109,6 +109,12 @@ export function BottomDock({ renderTabContent, renderTabHeaderExtra, leftOffset:
     },
   ])
 
+  // The page makes room for the dock in the frame it appears in.
+  useLayoutEffect(() => {
+    setMounted(true)
+    return () => setMounted(false)
+  }, [setMounted])
+
   if (tabs.length === 0) {
     return null
   }
@@ -121,9 +127,11 @@ export function BottomDock({ renderTabContent, renderTabHeaderExtra, leftOffset:
       style={{
         height: effectiveHeight,
         left: leftOffset,
-        transition: isResizing
-          ? `left ${DURATION_DOCK}ms ease-out`
-          : `height ${DURATION_DOCK}ms cubic-bezier(0.4, 0, 0.2, 1), left ${DURATION_DOCK}ms ease-out`,
+        // On the same gate as what makes room for it: a tab's default height,
+        // set just after the dock appears, applies to both at once.
+        transition: heightEases
+          ? `${dockTransition('height')}, left ${DURATION_DOCK}ms ease-out`
+          : `left ${DURATION_DOCK}ms ease-out`,
       }}
     >
       {isExpanded && !isMaximized && (
