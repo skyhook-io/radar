@@ -100,6 +100,7 @@ import {
   AssessmentSources,
   ApplyDialog,
   appendThinking,
+  timelineProgress,
   visibleTimeline,
   mergeStartupSignal,
   upsertTool,
@@ -1938,18 +1939,8 @@ export function InvestigationView({
       ? Date.now() - observedAt.current
       : now - lastProgressAt.current,
   );
-  const lastTimeline = visibleTimeline(lastTurn?.timeline ?? []);
-  const calls = turnRunning
-    ? lastTimeline.filter((item) => item.kind === "tool")
-    : [];
   const investigatingLabel = investigationRunningLabel({
-    lastTool:
-      calls
-        .slice()
-        .reverse()
-        .find((call) => call.status === "running") ?? calls.at(-1),
-    reasoning: lastTimeline.at(-1)?.kind === "thinking",
-    calls: calls.length,
+    ...timelineProgress(turnRunning ? lastTurn.timeline : []),
     untimed: lastProgressAt.current === undefined,
     quietFor: turnRunning ? quietFor : 0,
     elapsedSeconds,

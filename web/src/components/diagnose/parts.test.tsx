@@ -13,6 +13,7 @@ import {
   mergeStartupSignal,
   middleTruncate,
   runningElapsedLabel,
+  timelineProgress,
   toolDurationLabel,
   toolErrorReason,
   upsertTool,
@@ -27,6 +28,7 @@ import type {
   ExecutionProfile,
 } from "../../api/diagnose";
 import { investigationEvidenceSourceId } from "./investigationEvidence";
+import { investigationRunningLabel } from "./toolCallLabel";
 import { ThemeProvider } from "../../context/ThemeContext";
 
 const noop = vi.fn();
@@ -559,6 +561,30 @@ describe("Timeline and the agent's own tool loading", () => {
     );
     expect(html).not.toMatch(/tool ?search/i);
     expect(html).toContain("Working…");
+  });
+
+  it("does not bring the finished call before it back into the status line", () => {
+    const logs = {
+      kind: "tool" as const,
+      id: "logs",
+      tool: "get_pod_logs",
+      status: "done",
+    };
+    const label = (items: TimelineItem[]) =>
+      investigationRunningLabel({
+        ...timelineProgress(items),
+        quietFor: 0,
+        elapsedSeconds: 9,
+      });
+    expect(label([logs]).current).toBe("Reading logs for pod…");
+    expect(label([logs, { ...toolSearch, status: "running" }])).toEqual({
+      current: "Investigating…",
+      meta: "1 call · 9s",
+    });
+    expect(label([logs, toolSearch]).current).toBe("Investigating…");
+    expect(
+      label([{ ...logs, status: "running" }, toolSearch]).current,
+    ).toBe("Reading logs for pod…");
   });
 
   it("still shows the startup status when nothing else has happened", () => {

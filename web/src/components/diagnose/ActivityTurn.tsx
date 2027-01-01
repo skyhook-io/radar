@@ -454,6 +454,22 @@ export function visibleTimeline(items: TimelineItem[]): TimelineItem[] {
   );
 }
 
+/** What the Findings status line says about a running turn. */
+export function timelineProgress(items: TimelineItem[]) {
+  const visible = visibleTimeline(items);
+  const calls = visible.filter((item) => item.kind === "tool");
+  // A hidden step still counts as activity, so without this the line would
+  // name the call before it as if it had just run.
+  const onHiddenStep = items.at(-1) !== visible.at(-1);
+  return {
+    calls: calls.length,
+    lastTool:
+      [...calls].reverse().find((call) => call.status === "running") ??
+      (onHiddenStep ? undefined : calls.at(-1)),
+    reasoning: !onHiddenStep && visible.at(-1)?.kind === "thinking",
+  };
+}
+
 export function Timeline({
   progress,
   items: recorded,
