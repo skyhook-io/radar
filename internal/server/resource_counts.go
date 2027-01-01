@@ -67,6 +67,15 @@ func isFeaturedKubernetesAPI(group, kind string) bool {
 	return ok
 }
 
+// readsAll reports whether read holds every namespace in described. Nil is every
+// namespace.
+func readsAll(read, described []string) bool {
+	if read == nil || described == nil {
+		return read == nil
+	}
+	return !slices.ContainsFunc(described, func(ns string) bool { return !slices.Contains(read, ns) })
+}
+
 func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 	// Served during the progressive shell too: the sidebar badges and the
 	// large-list guard need counts as kinds become ready, not after full
@@ -195,11 +204,12 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 		return len(gaps) > 0 && !slices.ContainsFunc(gaps, func(g resourceapi.Gap) bool { return g.Code != readreason.RadarNamespaceProtected })
 	}
 	onlyProtectedSecretsUnread := false
-	// A target stands for the whole request when it kept every named namespace.
-	// Without named ones, it holds those Radar knows of, which is all of them
-	// only once it has listed the cluster's.
-	wholeScope := namespaces != nil || cache.IsKindReady(k8score.Namespaces) && cache.IsKindClusterWide(k8score.Namespaces)
-	wholeScope = wholeScope && !droppedNamespace(r, namespaces)
+	// Access is resolved once for the counts and once for what the coverage
+	// describes, and can change in between. With every namespace in scope, the
+	// ones to count are those Radar knows of, which is all of them only once the
+	// connected cache has listed the cluster's.
+	wholeScope := readsAll(namespaces, requestTarget.namespaces) &&
+		(namespaces != nil || cache == conn.ResourceCache() && cache.IsKindReady(k8score.Namespaces) && cache.IsKindClusterWide(k8score.Namespaces))
 
 	permissions := cache.PermissionResult()
 	for _, kl := range k8score.AllKindListers() {

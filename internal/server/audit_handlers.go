@@ -134,18 +134,13 @@ func getCachedResults(cache *k8s.ResourceCache, namespaces []string, opts *audit
 func (s *Server) auditResults(r *http.Request, cache *k8s.ResourceCache, namespaces []string) *bp.ScanResults {
 	opts := s.auditOptions(r)
 	results := getCachedResults(cache, namespaces, opts)
-	if results != nil && results.OnlyProtectedSecretsUnread && (droppedNamespace(r, namespaces) || droppedNamespace(r, opts.Scope.Namespaces)) {
+	requested := parseNamespaces(r.URL.Query())
+	if results != nil && results.OnlyProtectedSecretsUnread && requested != nil && !(readsAll(namespaces, requested) && readsAll(opts.Scope.Namespaces, requested)) {
 		scoped := *results
 		scoped.OnlyProtectedSecretsUnread = false
 		return &scoped
 	}
 	return results
-}
-
-// droppedNamespace reports whether the request names a namespace missing from
-// kept, the ones left after access checks. A nil kept is every namespace.
-func droppedNamespace(r *http.Request, kept []string) bool {
-	return kept != nil && slices.ContainsFunc(parseNamespaces(r.URL.Query()), func(ns string) bool { return !slices.Contains(kept, ns) })
 }
 
 // applyAuditSettings filters results based on user settings.

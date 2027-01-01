@@ -208,3 +208,21 @@ func TestOnlyProtectedSecretsUnread(t *testing.T) {
 		}
 	})
 }
+
+func TestReadsAll(t *testing.T) {
+	for _, tc := range []struct {
+		read, described []string
+		want            bool
+	}{
+		{nil, nil, true},
+		{nil, []string{"alpha"}, true},
+		{[]string{"alpha", "radar"}, []string{"radar", "alpha"}, true},
+		{[]string{"alpha", "radar"}, []string{"alpha", "beta", "radar"}, false},
+		{[]string{"alpha", "radar"}, nil, false},
+		{[]string{}, []string{"alpha"}, false},
+	} {
+		if got := readsAll(tc.read, tc.described); got != tc.want {
+			t.Errorf("readsAll(%v, %v) = %v, want %v", tc.read, tc.described, got, tc.want)
+		}
+	}
+}

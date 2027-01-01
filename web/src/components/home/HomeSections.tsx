@@ -298,19 +298,21 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
   // Radar doesn't count some kinds at all (Leases, Events); a kind it was
   // refused adds nothing, so its group's total is a floor. A group with no
   // counted kind has no total.
-  const forbidden = new Set(counts?.forbidden?.filter((k) => !ownGap(k)))
+  const forbidden = new Set(counts?.forbidden ?? [])
+  const unavailable = new Set(counts?.unavailable ?? [])
   const sum = (rs: APIResource[]) => ({
     kinds: rs,
     denied: rs.length > 0 && rs.every((r) => forbidden.has(key(r))),
     objects: rs.some((r) => count(r) !== undefined) ? rs.reduce((n, r) => n + (count(r) ?? 0), 0) : undefined,
-    floor: rs.some((r) => partial(r) || forbidden.has(key(r))),
+    // Beside a kind Radar couldn't count, the gap in Secrets still marks the total.
+    floor: rs.some((r) => partial(r) || (ownGap(key(r)) ? rs.some((o) => unavailable.has(key(o))) : forbidden.has(key(r)))),
   })
   const categories = categorizeResources(listable)
   const rows = RESOURCE_GROUPS.map((name) => ({ name, ...sum(categories.find((c) => c.name === name)?.resources ?? []) }))
   const custom = listable.filter((r) => r.isCrd)
   const customInUse = custom.filter((r) => (count(r) ?? 0) > 0).length
   rows.push({ name: `Custom resources · ${customInUse} kinds`, ...sum(custom) })
-  const uncounted = listable.some((r) => partial(r) || (count(r) === undefined && !ownGap(key(r)))) || forbidden.size > 0
+  const uncounted = listable.some((r) => partial(r) || (count(r) === undefined && !ownGap(key(r)))) || [...forbidden].some((k) => !ownGap(k))
   return (
     <HomeCard title="All resources" art="resources" tone="info" status={apiResources ? `${listable.length} kinds installed` : undefined} onNavigate={onNavigate}>
       <div className="space-y-1">
