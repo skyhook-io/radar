@@ -963,6 +963,17 @@ Rightsizing's `managedBy: {tool, kind, group, namespace, name, signal}` is a sep
 
 A missing `managedBy` does **not** mean the workload is unmanaged. Argo CD's default tracking label is also every Helm chart's `app.kubernetes.io/instance`, and Terraform or `kubectl apply` leave nothing distinguishable.
 
+### `vpas` and `vpaTarget`: the VerticalPodAutoscaler's opinion
+
+A workload that a VerticalPodAutoscaler targets carries `vpas: [{name, updateMode, canSetPodRequests}]`. When there is exactly one, each row of a container it recommends for also has `vpaTarget`, the VPA's own target in the units of `observed`. It is a second opinion built from different history and percentiles: it never changes `recommendedRequest`, the classification or the ranking.
+
+- `canSetPodRequests: true` means the update mode is anything but `Off`; `updateMode` is absent when the VPA doesn't set one, and the controller's default also updates Pods. Pods can then run with other requests than the workload declares, so check the VPA before changing the workload. It describes the VPA, not each container: a container policy can still leave one out.
+- Several entries in `vpas` conflict with each other, so no `vpaTarget` is picked.
+- One entry and no `vpaTarget` means the VPA recommends nothing for that container or resource.
+- `vpaGap: {code, action}` means Radar couldn't read VPAs in the workload's namespace; the codes are the ones [resource reads](#resource-reads-coverage-and-errors) use. Without it, a missing `vpas` means no VPA targets the workload.
+
+VPAs are read when the tool answers, with the caller's own `list` access, so they can be newer than a retained scan's `evaluatedAt`.
+
 ### `efficiencyPercent` is not request headroom
 
 `get_cost` emits `efficiencyPercent` on namespace and workload rows and `efficiencyPercent` on summary totals. The denominator is **cost allocation, which is the greater of requested and observed** usage — not the request. Two consequences that the numbers alone do not reveal:
@@ -1025,7 +1036,7 @@ By default a scan returns only `oversized`, `under_requested` and `missing_reque
 - **A `scaledToZero` workload returns every row.** Unless its evidence is missing (`need_data`), it classifies as `review` — its 7-day history may not describe the next scale-up — and the Rightsizing page lists it among the actions. A DaemonSet with zero desired pods, once its controller has observed its current spec, matches no node right now, so scans skip it, count it in `coverage.daemonSetsWithoutNodes` and name it in `skippedDaemonSets` (first 50, `skippedDaemonSetsTruncated` beyond that); a node pool scaled to zero still has history for it, which `scope=workload` reads as a `scaledToZero` workload. A zero the controller has not yet re-observed (a new DaemonSet, or a changed selector) is scanned instead, as a `scaledToZero` workload. A namespace holding only such DaemonSets is never reported in `namespacesWithoutWorkloads`, and a scope holding nothing else answers `reason: only_daemonsets_without_nodes` rather than `no_workloads`.
 - **A returned container keeps its unevidenced rows.** The missing row explains the partial state beside any valid recommendation on the other resource. On scans such a row's `queryError` names the warning code carrying the real error, and `omitted.queryError` counts only the rows still hidden. Known increase/review signals still contribute to the workload classification.
 - **A `pod_level_request` row is always returned.** The pod's reservation is a pod-level request Radar does not size, so the workload classifies as `review` rather than looking correctly sized.
-- **A row carrying `currentPodOOM`, `windowOomEvidence`, `limitConflict`, significant throttling (≥10%), or an autoscaler is always returned**, whatever its `fit`. `fit` is settled from the request alone, so the classic OOM shape — request fine, **limit** too low — classifies as `balanced`. A new or frequently crashing Pod can also report an OOM before there are enough usage samples for a sizing decision. The scan returns this row with its evidence and zero actionable delta.
+- **A row carrying `currentPodOOM`, `windowOomEvidence`, `limitConflict`, significant throttling (≥10%), or an HPA is always returned**, whatever its `fit`. `fit` is settled from the request alone, so the classic OOM shape — request fine, **limit** too low — classifies as `balanced`. A new or frequently crashing Pod can also report an OOM before there are enough usage samples for a sizing decision. The scan returns this row with its evidence and zero actionable delta.
 
 `oomEvidenceAvailable` is emitted on **memory rows only**. It never gates a CPU recommendation, and a literal `false` there would read as an evidence gap. `throttleAvailable` is its CPU counterpart: on CPU rows only, and `false` means throttling was not measured — not that the container is unthrottled.
 
