@@ -14,7 +14,7 @@ import {
 } from '@xyflow/react'
 import { clsx } from 'clsx'
 import { Maximize2, Pause, Play, ZoomIn } from 'lucide-react'
-import { GraphExportButton, HorizontalWheelPan, PaneLoader, Tooltip } from '@skyhook-io/k8s-ui'
+import { GraphExportButton, HorizontalWheelPan, PaneLoader, Tooltip, useToastRightInset } from '@skyhook-io/k8s-ui'
 import {
   isSevereLensEdgeDeco,
   type ArchLensEdgeDecoration,
@@ -150,6 +150,7 @@ export function ArchitectureGraphSurface({
   )
 
   const { fitView, fitBounds, getViewport, setViewport } = useReactFlow()
+  useToastRightInset(useStore((s) => s.domNode))
   const containerRef = useRef<HTMLDivElement>(null)
   // Cache container dimensions via ResizeObserver so 60fps onMove pan/zoom never triggers
   // a forced synchronous layout reflow (style write -> getBoundingClientRect read).

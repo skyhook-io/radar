@@ -9,6 +9,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useStore,
   type Edge,
   type Node,
   type NodeProps,
@@ -32,6 +33,7 @@ import { useRefitOnResize } from '../../../hooks/useRefitOnResize'
 import { radarHealthNote } from '../health-provenance'
 import { servicePortsTooltip, type ServicePortEntry } from '../../topology/K8sResourceNode'
 import { getTopologyIcon } from '../../../utils/resource-icons'
+import { useToastRightInset } from '../../ui/Toast'
 import { Tooltip } from '../../ui/Tooltip'
 import { TruncatedText } from '../../ui/TruncatedText'
 import { hasGitOpsTreeFilters, matchesGitOpsTreeFilters, treeNodeHealth, type GitOpsTreeFilters } from './tree-helpers'
@@ -119,6 +121,7 @@ function GitOpsTreeGraphInner({
   const setPreset = onPresetChange ?? setInternalPreset
   const setQuery = onQueryChange ?? setInternalQuery
   const reactFlow = useReactFlow()
+  useToastRightInset(useStore((s) => s.domNode))
   // Per-group expand state (keyed by group node ID, e.g. "<parent>/compact/<kind>").
   // When a group ID is in this set, compactInfra leaves the children visible
   // instead of collapsing them into a single "N <kind>s" node. Collapses

@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ToastProvider, useToast } from './Toast'
+import { ToastProvider, useToast, useToastRightInset } from './Toast'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 let host: HTMLDivElement
@@ -121,4 +121,41 @@ it('ignores an expired timer when a replacement is queued before React commits i
   await advance(1000)
   expect(toast().textContent).toContain("You're up to date")
   expect(toast().classList.contains('animate-out')).toBe(false)
+})
+it('stays left of the graph controls as panels move them, and where there is room', async () => {
+  const inset = () => document.documentElement.style.getPropertyValue('--toast-right-inset')
+  let resized = () => {}
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { resized = callback }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  })
+  let panel = 0
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, window.innerWidth - panel, 600))
+  function Graph({ element }: { element: HTMLElement | null }) {
+    useToastRightInset(element)
+    return null
+  }
+  const graph = createRoot(document.createElement('div'))
+  expect(toast().style.right).toBe('var(--toast-right-inset, 16px)')
+  expect(toast().style.maxWidth).toContain('var(--toast-right-inset, 16px)')
+
+  await act(async () => graph.render(<Graph element={null} />))
+  expect(inset()).toBe('')
+  await act(async () => graph.render(<Graph element={document.createElement('div')} />))
+  expect(inset()).toBe('56px')
+  panel = 320
+  resized()
+  expect(inset()).toBe('376px')
+  panel = window.innerWidth - 300
+  resized()
+  expect(inset()).toBe('')
+  // A graph wider than a narrow window is cut at the window's edge.
+  panel = -320
+  resized()
+  expect(inset()).toBe('56px')
+  await act(async () => graph.unmount())
+  expect(inset()).toBe('')
+  vi.restoreAllMocks()
 })
