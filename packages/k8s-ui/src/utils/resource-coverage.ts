@@ -10,7 +10,6 @@ import { pluralNoun, pluralize } from './pluralize'
 const gapPhrases: [string, (where: string) => string][] = [
   ['kind_sync_pending', where => `some ${where} are still loading`],
   ['user_permission_check_failed', where => `access to some ${where} could not be verified`],
-  ['radar_namespace_protected', () => 'Radar protects its own namespace'],
   ['user_forbidden', where => `your permissions exclude some ${where}`],
   ['user_no_namespace_access', () => 'you have no access to namespaces on this cluster'],
   ['user_namespace_not_visible', where => `some ${where} aren't visible to you`],
@@ -37,24 +36,30 @@ function namespacePreview({ names, count }: ReadNameSet): string {
   return `${names.slice(0, 3).join(', ')}${extra > 0 ? ` and ${extra} more` : ''}`
 }
 
+// Radar keeps Secrets, and only Secrets, in its own namespace from everyone.
+// Nobody can act on that, so it is a note (resourceNarrowedNotice) and never a
+// warning.
+const isProtectedGap = (gap: { code: string }) => gap.code === 'radar_namespace_protected'
+
 export function resourceCoverageNotice(coverage: ResourceCoverage | undefined, kind = "resources"): string | undefined {
   if (coverage?.status !== 'partial') return undefined
+  const gaps = coverage.gaps.filter(gap => !isProtectedGap(gap))
+  if (!gaps.length && coverage.gaps.length) return undefined
   const read = coverage.read
   if (read?.type !== 'namespaces' || !read.namespaces) return 'Partial results. Radar could not read the whole requested scope.'
   const { count } = read.namespaces
   const scope = namespacePreview(read.namespaces) || `${count.toLocaleString()} ${pluralNoun(count, 'namespace')}`
   // A broad request named no namespaces, so none of them were "requested".
   const where = coverage.scope.type === 'namespaces' && !coverage.narrowedBy?.length ? 'requested namespaces' : 'namespaces'
-  const codes = new Set(coverage.gaps.map(gap => gap.code))
+  const codes = new Set(gaps.map(gap => gap.code))
   const phrase = gapPhrases.find(([code]) => codes.has(code))
-  const affected = coverage.gaps.filter(gap => gap.code === phrase?.[0]).map(gap => gap.namespaces)
+  const affected = gaps.filter(gap => gap.code === phrase?.[0]).map(gap => gap.namespaces)
   const names = [...new Set(affected.flatMap(set => set?.names ?? []))]
   const canName = affected.length > 0 && names.length > 0 && names.length <= 3 && affected.every(set => set && !set.extent && set.names?.length === set.count)
   const namedScope = `${kind} in ${names.join(', ')}`
   const namedPhrases: Record<string, string> = {
     kind_sync_pending: `${namedScope} are still loading`,
     user_permission_check_failed: `access to ${namedScope} could not be verified`,
-    radar_namespace_protected: `Radar protects its own namespace and hides ${namedScope}`,
     user_forbidden: `your permissions exclude ${namedScope}`,
     user_namespace_not_visible: `${names.join(', ')} ${names.length === 1 ? "isn't" : "aren't"} visible to you`,
     radar_ceiling: `Radar isn't enabled on this cluster to read ${namedScope}`,
@@ -68,18 +73,28 @@ export function resourceCoverageNotice(coverage: ResourceCoverage | undefined, k
 }
 
 /**
- * A complete answer whose scope Radar's own collection narrowed. The other
- * narrowings (the caller's access and Radar's pin) already show
- * in the namespace picker, so they get no note.
+ * What Radar leaves out by design: its own protected namespace, and the
+ * namespaces it doesn't collect, unless a warning already says what was read.
+ * The other narrowings (the caller's access and Radar's pin) already show in
+ * the namespace picker, so they get no note.
  */
 export function resourceNarrowedNotice(coverage: ResourceCoverage | undefined): string | undefined {
-  if (coverage?.status !== 'complete' || !coverage.narrowedBy?.includes('namespace_collection')) return undefined
+  if (!coverage || coverage.status === 'unknown') return undefined
+  const collectedOnly = coverage.narrowedBy?.includes('namespace_collection')
+  const own = coverage.gaps.find(isProtectedGap)
+  if (own) {
+    const notice = `Secrets in ${own.namespaces?.names?.join(', ') || "Radar's namespace"} aren't listed: Radar protects its own namespace.`
+    if (!collectedOnly || !coverage.gaps.every(isProtectedGap)) return notice
+    const read = coverage.read?.namespaces && namespacePreview(coverage.read.namespaces)
+    return `This list covers only ${read || 'some namespaces'}, where Radar collects Secrets. ${notice}`
+  }
+  if (coverage.status !== 'complete' || !collectedOnly) return undefined
   const namespaces = coverage.scope.namespaces
   if (!namespaces) return 'Radar collects this kind only in some namespaces.'
   const preview = namespacePreview(namespaces)
   // With the caller's access also narrowing it, the scope is the part of their
   // namespaces Radar collects, not everything Radar collects.
-  const where = coverage.narrowedBy.includes('user_access')
+  const where = coverage.narrowedBy?.includes('user_access')
     ? `${namespaces.count.toLocaleString()} of your namespaces`
     : pluralize(namespaces.count, 'namespace')
   return `Radar collects this kind only in ${where}${preview ? `: ${preview}` : ''}.`

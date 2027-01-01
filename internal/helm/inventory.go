@@ -146,6 +146,9 @@ func (c *Client) ReadInventory(ctx context.Context, req InventoryRequest) (*Rele
 // Summary says in words what a partial inventory covers, for readers that get
 // no callout.
 func (i *ReleaseInventory) Summary() string {
+	if ns := i.StorageProtectedNamespace; ns != "" && i.StorageDenied != nil && i.StorageDenied.Count == 1 {
+		return fmt.Sprintf("%d releases read from Helm's records. Of the namespaces this covers, only %q wasn't read.%s %d observed releases come from labels and annotations on objects you can read, which anyone who can edit those objects can set: one may be missing, and their status, revision, history, values, manifest, notes and hooks are unknown, so don't assume they are deployed or healthy.", len(i.Releases), ns, ProtectedNamespaceNote(ns), len(i.Observed)) + objectGaps(i.ObjectCoverage, "list_helm_releases")
+	}
 	where := "in every namespace"
 	if i.StorageDenied != nil && i.StorageDenied.Extent == "" {
 		where = fmt.Sprintf("in %d namespaces", i.StorageDenied.Count)
@@ -158,10 +161,7 @@ func (i *ReleaseInventory) Summary() string {
 	unreadWhy := fmt.Sprintf("Helm's release Secrets can't be read %s", where)
 	access := " If Kubernetes denied the read, Helm's records need get and list on Secrets for the reading identity, which exposes every Secret in those namespaces."
 	if ns := i.StorageProtectedNamespace; ns != "" {
-		access = fmt.Sprintf(" Radar protects its own namespace %q. Kubernetes grants cannot override this restriction.", ns)
-		if i.StorageDenied != nil && i.StorageDenied.Count > 1 {
-			access += " In the other namespaces, reading Helm records needs get and list on Secrets, which exposes every Secret there."
-		}
+		access = ProtectedNamespaceNote(ns) + " In the other namespaces, reading Helm records needs get and list on Secrets, which exposes every Secret there."
 	}
 	if i.StorageNotCollected {
 		unreadWhy = k8s.SecretCollectionDisabledMessage + ", so Helm's release Secrets aren't read"
@@ -169,6 +169,12 @@ func (i *ReleaseInventory) Summary() string {
 	}
 	summary := fmt.Sprintf("Partial: %d releases read from Helm and %d observed. %s, so observed rows come from the meta.helm.sh/release-name and meta.helm.sh/release-namespace annotations and the helm.sh/chart and app.kubernetes.io/version labels on objects you can read. Their status, revision, last update, history, values, manifest, notes and hooks are unknown, so don't assume they are deployed or healthy. get_helm_release returns one of them, built the same way, with its objects; inspect those with list_resources or search. Absence proves nothing: a release that failed before creating any object, or whose objects you can't read, isn't listed, and objects kept after an uninstall can still appear. Anyone who can edit an object can set these annotations, so a row is a claim, not proof that a release exists.%s", len(i.Releases), len(i.Observed), unreadWhy, access)
 	return summary + objectGaps(i.ObjectCoverage, "list_helm_releases")
+}
+
+// ProtectedNamespaceNote says why Helm's records in Radar's own namespace
+// aren't read, so that a caller doesn't go looking for a permission to grant.
+func ProtectedNamespaceNote(ns string) string {
+	return fmt.Sprintf(" Radar protects its own namespace %q for every caller, and Kubernetes grants can't change that; use Helm outside Radar for records there.", ns)
 }
 
 // Summary says in words what an observed release is and isn't, for

@@ -430,8 +430,8 @@ func (h *Handlers) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 // the UI to show the release from its objects instead. Any other 403 is Radar's
 // access failing, and the same fallback would hide that behind a permissions
 // note. A release in a namespace blocked in Radar is untagged
-// too and says why Radar won't read it: the caller's permissions are not the
-// reason, and the same fallback would say they are.
+// too, since the caller's permissions are not the reason; the UI knows that
+// refusal by its text and says why Radar won't read it.
 func writeGetReleaseError(w http.ResponseWriter, err error) {
 	refusal, blocked := k8s.BlockedRefusalIn(err.Error())
 	switch {

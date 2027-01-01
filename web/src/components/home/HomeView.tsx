@@ -321,7 +321,7 @@ export function ProblemsPanel({
   const lastClientHeightRef = useRef<number>(0)
   const lastListOffsetTopRef = useRef<number>(0)
   const lastTotalCountRef = useRef<number>(issues.length)
-  const noticeLayoutKey = `${Boolean(error)}:${visibility?.impact ?? ''}:${Boolean(unchecked)}:${protection?.scope}:${onlyLoading}:${uncheckedLines.join('|')}:${isTruncated}:${totalReturned}:${issueCount}`
+  const noticeLayoutKey = `${Boolean(error)}:${visibility?.impact ?? ''}:${Boolean(unchecked)}:${onlyLoading}:${uncheckedLines.join('|')}:${isTruncated}:${totalReturned}:${issueCount}`
 
   const focusIssueAt = useCallback((targetIdx: number, edge: 'first' | 'last') => {
     const curIssues = issuesRef.current
@@ -611,7 +611,6 @@ export function ProblemsPanel({
                 Limited visibility - {visibility.impact} Results may be incomplete.
               </ProblemsPanelNotice>
             )}
-            {protection && <ProblemsPanelNotice tone="quiet">{protection.note}</ProblemsPanelNotice>}
             {(returned.length > 0 || hasLimitedVisibility) && unchecked && (
               onlyLoading ? (
                 <ProblemsPanelNotice tone="quiet" loading>
@@ -648,7 +647,7 @@ export function ProblemsPanel({
                       ? <UncheckedLoadingLine kinds={loadingKinds} />
                       : unchecked
                         ? uncheckedLines.join(' ')
-                        : protection ? 'No critical or warning issues in the checks Radar ran.' : 'No critical or warning issues across the selected scope.'
+                        : protection ? `No critical or warning issues in the checks Radar ran. ${protection.note}` : 'No critical or warning issues across the selected scope.'
                 }
                 action={unchecked && !onlyLoading && !hasLimitedVisibility ? uncheckedHelp : undefined}
               />
