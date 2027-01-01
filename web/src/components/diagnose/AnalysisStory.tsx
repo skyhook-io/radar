@@ -137,7 +137,9 @@ export function resolveStoryPlacements(
     let markdown = segment.markdown;
     const autoPlaced: number[] = [];
     const autoCompact = new Set<number>();
-    for (const match of markdown.matchAll(INLINE_MARKER_RE)) {
+    for (const match of markdown.matchAll(
+      /\[\[\[radar:evidence([^\]]*)\]\]\]\(#radar-evidence-(-?\d+)\)/g,
+    )) {
       const index = Number(match[2]);
       if (match[1].endsWith("|compact")) autoCompact.add(index);
       const resolved = target(index);
@@ -305,32 +307,6 @@ function ReferenceChip({
 
 // A card further down than this would push the next steps off the screen.
 const MAX_PREVIEW_PARAGRAPHS = 2;
-const INLINE_MARKER_RE =
-  /\[\[\[radar:evidence([^\]]*)\]\]\]\(#radar-evidence-(-?\d+)\)/g;
-
-/** What the fold hides that the reader should know is there. */
-function hiddenCitations(story: StoryPlacements, from: number) {
-  const unverified = new Set<number>();
-  for (const segment of story.segments.slice(from)) {
-    const indexes =
-      segment.kind === "placement"
-        ? [segment.index]
-        : Array.from(segment.markdown.matchAll(INLINE_MARKER_RE), (match) =>
-            Number(match[2]),
-          );
-    for (const index of indexes) {
-      const resolution = story.byIndex.get(index);
-      if (resolution?.kind === "lost" && typeof resolution.reason === "string")
-        unverified.add(index);
-    }
-  }
-  const placed = [...story.byIndex].filter(
-    ([index, resolution]) =>
-      resolution.kind === "placed" && story.placedAt.get(index)! >= from,
-  ).length;
-  return { placed, unverified: unverified.size };
-}
-
 const HEADING_ONLY_RE = /^ {0,3}#{1,6}[ \t][^\n]*$/;
 
 const STORY_PROSE_CLASS =
@@ -485,9 +461,16 @@ export function AnalysisStory({
   // The hint that more follows: the first two lines of the hidden paragraph
   // after the preview, faded out. It points at what the fold hides instead of
   // greying text the reader can already see.
-  const hidden = folded
-    ? hiddenCitations(story, previewEnd + 1)
-    : { placed: 0, unverified: 0 };
+  const resolutions = [...story.byIndex];
+  const hiddenResults = resolutions.filter(
+    ([index, { kind }]) =>
+      kind === "placed" && story.placedAt.get(index)! > previewEnd,
+  ).length;
+  // Counted over the whole story: a clamped preview paragraph can hide one too.
+  const unverified = resolutions.some(
+    ([, resolution]) =>
+      resolution.kind === "lost" && typeof resolution.reason === "string",
+  );
   const teaser =
     folded && story.segments[previewEnd + 1]?.kind === "prose"
       ? story.segments[previewEnd + 1]
@@ -555,7 +538,7 @@ export function AnalysisStory({
           aria-expanded={open}
           aria-controls={regionId}
           onClick={() => setOpen(!open)}
-          className="flex w-full items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium text-accent-text hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          className="flex w-full flex-wrap items-center justify-center gap-x-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-accent-text hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
           <ChevronDown
             aria-hidden
@@ -566,19 +549,18 @@ export function AnalysisStory({
             )}
           />
           {open ? "Collapse" : "Expand"}
-          {hidden.placed > 0 ? (
+          {folded && hiddenResults > 0 ? (
             <span className="font-normal text-theme-text-secondary">
-              · {hidden.placed} {hidden.placed === 1 ? "result" : "results"}
+              · {hiddenResults} {hiddenResults === 1 ? "result" : "results"}
             </span>
           ) : null}
-          {hidden.unverified > 0 ? (
+          {folded && unverified ? (
             <span
-              data-story-hidden-unverified={hidden.unverified}
-              className="flex items-center gap-1 font-normal text-warning-text"
+              data-story-unverified
+              className="inline-flex items-center gap-1 font-normal text-warning-text"
             >
               · <AlertTriangle aria-hidden className="h-3 w-3 shrink-0" />
-              {hidden.unverified} unverified{" "}
-              {hidden.unverified === 1 ? "citation" : "citations"}
+              Some citations unverified
             </span>
           ) : null}
         </button>

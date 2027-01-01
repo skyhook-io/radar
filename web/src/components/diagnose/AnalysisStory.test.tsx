@@ -339,20 +339,27 @@ describe("AnalysisStory", () => {
     expect(html).toContain('data-story-lost-support="unlinked"');
   });
 
-  it("says on the fold how many results and failed citations it hides", () => {
+  it("says on the fold how many results it hides and that a citation failed", () => {
     const report =
       "Intro.\n\n[[radar:evidence=0]]\n\nSecond.\n\n[[radar:evidence=1]]\n\nIt is safe [[radar:evidence=2]].";
     const folded = render(report);
     expect(folded).toContain("· 1 result<");
-    expect(folded).toContain('data-story-hidden-unverified="1"');
+    expect(folded).toContain("Some citations unverified");
     const open = render(report, true);
-    expect(open).not.toContain("data-story-hidden-unverified");
     expect(open).not.toContain("· 1 result<");
-    const nothingHidden = render(
-      "Intro [[radar:evidence=2]].\n\n[[radar:evidence=0]]\n\nSecond.",
-    );
-    expect(nothingHidden).not.toContain("data-story-hidden-unverified");
-    expect(nothingHidden).toContain("Expand</button>");
+    expect(open).not.toContain("Some citations unverified");
+  });
+
+  it("warns on the fold about a citation its clamped preview may cut off", () => {
+    expect(
+      render(`${"Long. ".repeat(200)}[[radar:evidence=2]].\n\nMore.`),
+    ).toContain("Some citations unverified");
+  });
+
+  it("leaves the fold plain when it hides neither", () => {
+    expect(
+      render("Intro.\n\n[[radar:evidence=0]]\n\nSecond."),
+    ).toContain("Expand</button>");
   });
 
   it("keeps trailing content behind the fold and folds for it alone", () => {
