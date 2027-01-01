@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { projectInvestigationEvidence } from "./index";
 import { assessmentLimitLines } from "../investigationEvidencePresentation";
@@ -2428,7 +2430,7 @@ describe("honest zero and partial-result states", () => {
         .slice(1)
         .map((item) => `${item.source}: ${item.message}`),
     ).toEqual([
-      "Permission needed to read: the config, Secrets, storage and service account it uses",
+      "Permission needed to read: the Secrets it uses",
       "Not listed in full: what refers to it",
     ]);
   });
@@ -2457,12 +2459,48 @@ describe("honest zero and partial-result states", () => {
     ]);
     expect(assessmentLimitLines(result.limitations)).toEqual({
       open: [
-        "Permission needed to read: what manages this resource · the config, Secrets, storage and service account it uses",
+        "Permission needed to read: what manages this resource · the Secrets and volume claims it uses",
         "Radar couldn't read: what manages its autoscaler · other details about this resource",
-        "Not ready when Radar checked: the Pods behind the Service",
+        "Data unavailable when Radar checked: the Pods behind the Service",
       ],
       routine: ["Not listed in full: what refers to it"],
     });
+  });
+
+  it("has an exact name for every path Radar can leave out", () => {
+    const paths: string[] = JSON.parse(
+      readFileSync(
+        fileURLToPath(
+          new URL(
+            "../../../../../pkg/resourcecontext/testdata/omitted_fields.json",
+            import.meta.url,
+          ),
+        ),
+        "utf8",
+      ),
+    );
+    const nameOf = (...fields: string[]) =>
+      project([
+        tool("resource", "get_resource", {
+          resource: {
+            apiVersion: "apps/v1",
+            kind: "Deployment",
+            metadata: { name: "api", namespace: "shop" },
+          },
+          resourceContext: {
+            tier: "basic",
+            omitted: fields.map((field) => ({ field, reason: "rbac_denied" })),
+          },
+        }),
+      ])
+        .limitations.filter((item) => item.source.startsWith("Permission"))
+        .map((item) => item.message)
+        .join(" · ");
+    const names = [...paths, "subgraph.nodes"].map((path) => nameOf(path));
+    expect(names).not.toContain("");
+    expect(names).not.toContain("other details about this resource");
+    expect(new Set(names).size).toBe(names.length);
+    expect(nameOf("exposes", "backends")).toBe("what it routes to");
   });
 
   it("projects the bounded get_topology summary without inventing causality", () => {

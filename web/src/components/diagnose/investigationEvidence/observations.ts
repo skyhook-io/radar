@@ -560,64 +560,84 @@ export function addUncheckedIssueLimitations(
     builder.limit(source, "Issue scan", line, "unknown");
   }
 }
-// What each field Radar can leave out of a resource's context is about. A path
-// without its own entry is named by its first segment: "uses.secrets" and
-// "uses.pvcs" are left out together and read as one thing.
+// What each path Radar can leave out of a resource's context is about, exactly:
+// a broader name would claim Radar couldn't read something it did. Keep in step
+// with pkg/resourcecontext/testdata/omitted_fields.json.
 const OMITTED_FIELD_SUBJECTS: Readonly<Record<string, string>> = {
   managedBy: "what manages this resource",
   owner: "what owns this resource",
   children: "what this resource owns",
-  exposes: "the Services and routes around it",
-  exposedBy: "the Services and routes around it",
-  backends: "the Services and routes around it",
-  "serviceSummary.selectedPods": "the Pods behind the Service",
-  "serviceSummary.workloads": "the workloads behind the Service",
+  exposes: "what routes to it, or what it routes to",
+  exposedBy: "what routes to it",
+  backends: "what it routes to",
   selectedBy: "the policies that apply to it",
   stagedPolicies: "policies for it that are not enforced yet",
-  policySummary: "policy results",
+  "policySummary.kyverno": "its Kyverno policy results",
   scaledBy: "its autoscaler",
   "scaledBy.managedBy": "what manages its autoscaler",
   protects: "what it protects",
-  healthChecks: "its health checks",
-  monitors: "its monitoring",
-  monitorTargets: "its monitoring",
+  healthChecks: "its machine health checks",
+  monitors: "the monitors that scrape it",
+  monitorTargets: "what it scrapes",
   dependencies: "what it depends on",
   dependents: "what depends on it",
   referencedBy: "what refers to it",
-  ruleReferrers: "what refers to it",
-  ruleReferences: "what it refers to",
-  uses: "the config, Secrets, storage and service account it uses",
-  appReferences: "what its settings refer to",
+  ruleReferrers: "what refers to it under your relationship rules",
+  ruleReferences: "what it refers to under your relationship rules",
+  "appReferences.serviceEnv": "the Services its environment variables name",
+  "appReferences.removedServiceEnv":
+    "the removed Services its environment variables name",
+  "appReferences.staleSecretEnv":
+    "the Secrets that changed after its containers started",
   runsOn: "the node it runs on",
-  reflection: "its original or copies in other namespaces",
-  scheduling: "its scheduling details",
+  reflection: "its original and copies in other namespaces",
+  "reflection.source": "its original in another namespace",
+  "reflection.mirrors": "its copies in other namespaces",
+  "scheduling.observations.subject":
+    "the resource that reports its scheduling state",
+  "scheduling.observations.queues.ref": "its scheduling queue",
+  "scheduling.observations.gates.ref": "the checks its scheduling waits on",
+  "scheduling.observations.kueue.concurrentAdmission.parentRef":
+    "its parent Kueue workload",
+  "scheduling.observations.kueue.podSetAssignments.resources.flavorRef":
+    "the resource flavors Kueue assigned to it",
+  "serviceSummary.selectedPods": "the Pods behind the Service",
+  "serviceSummary.workloads": "the workloads behind the Service",
   "ingressSummary.backendServices": "the Services it routes to",
   "ingressSummary.tlsSecrets": "its TLS Secrets",
-  serviceAccountSummary: "the Secrets it refers to",
+  "serviceAccountSummary.secretRefs": "the Secrets it lists",
+  "serviceAccountSummary.imagePullSecrets": "its image pull Secrets",
   "jobSummary.containerCompletionSplit": "how its containers finished",
-  "cronJobSummary.containerCompletionSplit": "how its containers finished",
+  "cronJobSummary.containerCompletionSplit":
+    "how its Jobs' containers finished",
   "cronJobSummary.activeJobs": "its running Jobs",
-  autoInstrumentation: "its automatic tracing setup",
-  history: "its history",
-  subgraph: "related resources",
+  "autoInstrumentation.openTelemetry": "its OpenTelemetry injection setup",
+  "subgraph.nodes": "some related resources",
+};
+const OMITTED_USES: Readonly<Record<string, string>> = {
+  "uses.configMaps": "ConfigMaps",
+  "uses.secrets": "Secrets",
+  "uses.pvcs": "volume claims",
+  "uses.serviceAccount": "service account",
 };
 const OMITTED_REASON_LABELS: Readonly<Record<string, string>> = {
   rbac_denied: "Permission needed to read",
   user_forbidden: "Permission needed to read",
   budget_exceeded: "Not listed in full",
-  cache_cold: "Not ready when Radar checked",
+  cache_cold: "Data unavailable when Radar checked",
   not_installed: "Not installed in this cluster",
 };
 /**
- * One limit per omitted field, labelled by why it is missing, so fields missing
- * for the same reason group into one line. Only a size cap is routine; whether
- * a denied or failed read matters to the answer is not something Radar knows.
+ * Limits labelled by why each field is missing, so fields missing for the same
+ * reason group into one line. Only a size cap is routine; whether a denied or
+ * failed read matters to the answer is not something Radar knows.
  */
 export function addOmittedFieldLimitations(
   builder: ProjectionBuilder,
   source: InvestigationEvidenceSource,
   omissions: unknown,
 ): void {
+  const byReason = new Map<string, Set<string>>();
   for (const value of Array.isArray(omissions) ? omissions : []) {
     const omitted = record(value);
     if (
@@ -626,14 +646,33 @@ export function addOmittedFieldLimitations(
       !nonEmptyString(omitted.reason)
     )
       continue;
-    builder.limit(
-      source,
-      OMITTED_REASON_LABELS[omitted.reason] ?? "Radar couldn't read",
-      OMITTED_FIELD_SUBJECTS[omitted.field] ??
-        OMITTED_FIELD_SUBJECTS[omitted.field.split(".")[0]] ??
-        "other details about this resource",
-      omitted.reason === "budget_exceeded" ? "truncated" : "unknown",
-    );
+    const fields = byReason.get(omitted.reason) ?? new Set<string>();
+    byReason.set(omitted.reason, fields.add(omitted.field));
+  }
+  for (const [reason, fields] of byReason) {
+    // "exposes" repeats its two halves; "uses" stands for all of its parts.
+    if (fields.has("exposedBy") || fields.has("backends"))
+      fields.delete("exposes");
+    const uses = Object.keys(OMITTED_USES)
+      .filter((field) => fields.has("uses") || fields.has(field))
+      .map((field) => OMITTED_USES[field]);
+    const subjects = [...fields]
+      .filter((field) => field !== "uses" && !(field in OMITTED_USES))
+      .map(
+        (field) =>
+          OMITTED_FIELD_SUBJECTS[field] ?? "other details about this resource",
+      );
+    if (uses.length > 0)
+      subjects.push(
+        `the ${new Intl.ListFormat("en").format(uses)} it uses`,
+      );
+    for (const subject of subjects)
+      builder.limit(
+        source,
+        OMITTED_REASON_LABELS[reason] ?? "Radar couldn't read",
+        subject,
+        reason === "budget_exceeded" ? "truncated" : "unknown",
+      );
   }
 }
 function addResourceContextLimitations(
