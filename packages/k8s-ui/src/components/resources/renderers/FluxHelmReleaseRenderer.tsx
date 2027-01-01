@@ -6,7 +6,8 @@ import { Section, PropertyList, Property, ConditionsSection, ProblemAlerts, Reso
 import { GitOpsStatusBadge, ManagedResourcesList, SyncCountdown } from '../../gitops'
 import { fluxConditionsToGitOpsStatus, parseFluxInventory, type FluxCondition } from '../../../types/gitops'
 import { TimeValue } from '../../ui/ScheduleValue'
-import { getFluxDeployedRelease, getFluxHandledRequestToken, getFluxReleaseAttemptTime } from '../../../utils/flux-history'
+import { getFluxDeployedRelease, getFluxHandledRequestToken, getFluxReleaseAttemptTime, getFluxReleasedChartName } from '../../../utils/flux-history'
+import { getFluxHelmReleaseName } from '../resource-utils-flux'
 import { Tooltip } from '../../ui/Tooltip'
 import { Badge } from '../../ui/Badge'
 
@@ -79,9 +80,10 @@ export function FluxHelmReleaseRenderer({ data, onNavigate, renderValuesReferenc
   const values = spec.values || {}
   const valueKeys = Object.keys(values)
 
-  // Chart reference
-  const chartRef = spec.chart?.spec || {}
-  const sourceRef = chartRef.sourceRef || {}
+  // spec.chartRef points at a source that already is the chart; the version
+  // constraint and reconcile strategy exist only in the spec.chart template.
+  const chartTemplate = spec.chart?.spec
+  const sourceRef = spec.chartRef || chartTemplate?.sourceRef || {}
 
   const lastRelease = getFluxDeployedRelease(data)
   const deployedRevision = lastRelease?.chartVersion || status.lastAppliedRevision
@@ -106,24 +108,26 @@ export function FluxHelmReleaseRenderer({ data, onNavigate, renderValuesReferenc
       {/* Chart section */}
       <Section title="Chart" icon={Package}>
         <PropertyList>
-          <Property label="Chart" value={chartRef.chart} />
-          <Property label="Version" value={chartRef.version || '*'} />
+          <Property label="Chart" value={chartTemplate?.chart || getFluxReleasedChartName(data)} />
+          {chartTemplate && <Property label="Version" value={chartTemplate.version || '*'} />}
           <Property label="Source Kind" value={sourceRef.kind} />
           <Property label="Source Name" value={sourceRef.name} />
           {sourceRef.namespace && (
             <Property label="Source Namespace" value={sourceRef.namespace} />
           )}
-          <Property
-            label="Reconcile Strategy"
-            value={chartRef.reconcileStrategy || 'ChartVersion'}
-          />
+          {chartTemplate && (
+            <Property
+              label="Reconcile Strategy"
+              value={chartTemplate.reconcileStrategy || 'ChartVersion'}
+            />
+          )}
         </PropertyList>
       </Section>
 
       {/* Release Configuration */}
       <Section title="Configuration" icon={Settings}>
         <PropertyList>
-          <Property label="Release Name" value={spec.releaseName || data.metadata?.name} />
+          <Property label="Release Name" value={getFluxHelmReleaseName(data)} />
           <Property label="Target Namespace" value={spec.targetNamespace || data.metadata?.namespace} />
           {spec.timeout && <Property label="Timeout" value={spec.timeout} />}
           {spec.serviceAccountName && (

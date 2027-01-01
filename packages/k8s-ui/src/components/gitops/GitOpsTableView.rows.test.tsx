@@ -99,6 +99,22 @@ describe('GitOps board rows for Argo CD and Flux', () => {
     )
     expect(ociRelease.repository).toBe('oci://ghcr.io/stefanprodan/charts/podinfo')
     expect(ociRelease.chart).toBe('')
+    expect(normalizeFluxHelmRelease({
+      apiVersion: 'helm.toolkit.fluxcd.io/v2', kind: 'HelmRelease', metadata: { namespace: 'apps', name: 'web' },
+      spec: { chartRef: { kind: 'OCIRepository', name: 'podinfo-oci' } },
+      status: { history: [{ version: 1, status: 'deployed', chartName: 'podinfo', chartVersion: '6.17.0' }] },
+    })).toMatchObject({ chart: 'podinfo', targetRevision: '6.17.0' })
+    const installed = { history: [{ version: 2, status: 'failed', chartName: 'valkey', chartVersion: '1.0.0' }, { version: 1, status: 'deployed', chartName: 'redis', chartVersion: '18.6.1' }] }
+    expect(normalizeFluxHelmRelease({
+      apiVersion: 'helm.toolkit.fluxcd.io/v2', kind: 'HelmRelease', metadata: { namespace: 'apps', name: 'moving' },
+      spec: { chart: { spec: { chart: 'valkey', sourceRef: { kind: 'HelmRepository', name: 'charts' } } } },
+      status: installed,
+    })).toMatchObject({ chart: 'redis', targetRevision: '18.6.1', path: '' })
+    expect(normalizeFluxHelmRelease({
+      apiVersion: 'helm.toolkit.fluxcd.io/v2', kind: 'HelmRelease', metadata: { namespace: 'apps', name: 'from-git' },
+      spec: { chart: { spec: { chart: './charts/redis', sourceRef: { kind: 'GitRepository', name: 'apps' } } } },
+      status: installed,
+    })).toMatchObject({ chart: 'redis', path: './charts/redis' })
 
     const unresolvedChartRef = normalizeFluxHelmRelease({
       metadata: { namespace: 'apps', name: 'local-chart' },

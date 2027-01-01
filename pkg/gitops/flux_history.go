@@ -90,6 +90,23 @@ func FluxDeployedRelease(root *unstructured.Unstructured) *FluxDeployedSnapshot 
 	return selected
 }
 
+// FluxReleasedChart names the Helm chart of the deployed release, or of the
+// newest attempt when none is deployed. The spec doesn't always name it: with
+// spec.chartRef only the source knows it, and spec.chart can hold a path.
+func FluxReleasedChart(root *unstructured.Unstructured) string {
+	var selected FluxDeployedSnapshot
+	for _, snapshot := range FluxReleaseSnapshots(root) {
+		if snapshot.ChartName == "" {
+			continue
+		}
+		deployed, selectedDeployed := snapshot.Status == "deployed", selected.Status == "deployed"
+		if deployed == selectedDeployed && snapshot.Version > selected.Version || deployed && !selectedDeployed {
+			selected = snapshot
+		}
+	}
+	return selected.ChartName
+}
+
 func fluxReleaseVersion(entry map[string]any) int64 {
 	version, _, _ := unstructured.NestedInt64(entry, "version")
 	// Standard JSON map decoding uses float64; dynamic Kubernetes clients
