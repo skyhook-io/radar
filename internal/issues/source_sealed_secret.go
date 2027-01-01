@@ -49,15 +49,10 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 	}
 	scope, mismatch := sealedSecretScope(u)
 	failing := fmt.Sprintf("decrypt %d of %d keys: %s.", len(failed), len(encrypted), names)
-	first, target, next := "", "the failing keys", ""
+	target, next := "the failing keys", ""
 	if len(failed) == len(encrypted) {
 		failing = fmt.Sprintf("decrypt any of the %d keys: %s.", len(encrypted), names)
 		target = "every key"
-		if scope != "strict" {
-			// Here the annotation itself may be the mistake, and re-sealing to
-			// match it would make the values usable in more places than intended.
-			first = fmt.Sprintf("Confirm that %s is the intended scope. ", scope)
-		}
 		next = " If the controller lost its sealing key, restore the key from a backup and restart the controller instead."
 	}
 	if len(failed) == 1 {
@@ -75,7 +70,9 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 	iss.RawMessage = message
 	iss.Message, iss.MessageSource = fmt.Sprintf("The controller can't %s The Secret isn't created or updated.", failing), issuesapi.MessageSourceRadar
 	iss.Cause = fmt.Sprintf("The controller can't %s Likely causes: sealed with a different %s; sealed for another cluster or controller; or sealed with a key the controller no longer has. The Secret isn't created or updated until this is fixed; if it already exists, it keeps its old values. Correcting only the scope annotation may not make the controller try again; a restart does.", failing, mismatch)
-	iss.Action = fmt.Sprintf("%sRe-seal %s into this SealedSecret from plaintext, with its scope (%s) and the controller's current certificate, then check it with kubeseal --validate.%s", first, target, scope, next)
+	// "Intended", because the annotation itself may be the mistake: re-sealing to
+	// match one that is too wide makes the value usable in more places.
+	iss.Action = fmt.Sprintf("Re-seal %s into this SealedSecret from plaintext, with its intended scope (currently %s) and the controller's current certificate, then check it with kubeseal --validate.%s", target, scope, next)
 }
 
 // sealedSecretScope returns the scope the controller decrypts with, which it

@@ -51,9 +51,8 @@ func sealedSecretTestIssue(t *testing.T, u *unstructured.Unstructured) Issue {
 
 func TestSealedSecretDecryptGuidance(t *testing.T) {
 	const causes = "; sealed for another cluster or controller; or sealed with a key the controller no longer has. The Secret isn't created or updated until this is fixed; if it already exists, it keeps its old values. Correcting only the scope annotation may not make the controller try again; a restart does."
-	const reseal = " into this SealedSecret from plaintext, with its scope ("
+	const reseal = " into this SealedSecret from plaintext, with its intended scope (currently "
 	const check = ") and the controller's current certificate, then check it with kubeseal --validate."
-	const confirm = "Confirm that cluster-wide is the intended scope. "
 	const restoreKey = " If the controller lost its sealing key, restore the key from a backup and restart the controller instead."
 	const otherError = " Fix the other reported error too."
 	cases := []struct {
@@ -89,7 +88,7 @@ func TestSealedSecretDecryptGuidance(t *testing.T) {
 			name: "all keys under a wider scope", message: "no key could decrypt secret (API_TOKEN, DB_USER)", scope: "cluster-wide",
 			keys:   []string{"API_TOKEN", "DB_USER"},
 			cause:  "The controller can't decrypt any of the 2 keys: API_TOKEN, DB_USER. Likely causes: sealed with a different scope" + causes,
-			action: confirm + "Re-seal every key" + reseal + "cluster-wide" + check + restoreKey,
+			action: "Re-seal every key" + reseal + "cluster-wide" + check + restoreKey,
 		},
 		{
 			name: "another error beside it, before v0.25.0", message: "template: config.yaml:1: unclosed action (config.yaml); no key could decrypt secret (API_TOKEN)", scope: "cluster-wide",

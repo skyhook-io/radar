@@ -22,6 +22,8 @@ interface SealedSecretRendererProps {
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
   /** Host-fetched controller status; undefined hides the section, null means the fetch failed. */
   controller?: SealedSecretsController | null
+  /** The issue shown above already gives the causes and the repair. */
+  explained?: boolean
 }
 
 const day = (value?: string) => (value ? value.slice(0, 10) : '-')
@@ -134,7 +136,7 @@ function getScope(annotations: Record<string, string> | undefined): string {
   return 'strict'
 }
 
-export function SealedSecretRenderer({ data, onNavigate, controller }: SealedSecretRendererProps) {
+export function SealedSecretRenderer({ data, onNavigate, controller, explained = false }: SealedSecretRendererProps) {
   const spec = data.spec || {}
   const status = data.status || {}
   const conditions = status.conditions || []
@@ -155,8 +157,6 @@ export function SealedSecretRenderer({ data, onNavigate, controller }: SealedSec
   // The controller writes no reason, only the error; a Secret it doesn't own is not a sealing problem.
   const offerReseal = isNotSynced && !String(syncedCond?.message ?? '').includes('already exists and is not managed by SealedSecret')
   const operationalIssuesShown = useOperationalIssuesShown()
-  // The issue above gives causes and a repair when the controller named the failing keys.
-  const explained = operationalIssuesShown && String(syncedCond?.message ?? '').includes('no key could decrypt secret (')
 
   const hasTemplateMetadata =
     (templateLabels && Object.keys(templateLabels).length > 0) ||
