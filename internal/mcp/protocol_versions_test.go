@@ -89,7 +89,7 @@ func postRPC(t *testing.T, url, protocolVersion, method string, params map[strin
 	req.Header.Set("Mcp-Protocol-Version", protocolVersion)
 	if protocolVersion >= discoverProtocolVersion {
 		req.Header.Set("Mcp-Method", method)
-		for _, key := range []string{"name", "uri"} {
+		for _, key := range []string{"name", "uri", "taskId"} {
 			if name, ok := params[key].(string); ok {
 				req.Header.Set("Mcp-Name", name)
 			}
