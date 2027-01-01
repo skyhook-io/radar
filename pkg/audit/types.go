@@ -169,6 +169,10 @@ type ScanResults struct {
 	// means some subject was left unevaluated; a gap in supplemental evidence
 	// that still lets a finding fire is stated in that finding's message.
 	MissingInputs []string `json:"missingInputs,omitempty"`
+	// OnlyProtectedSecretsUnread: "secrets" is in MissingInputs only because
+	// Radar reads no Secrets in the namespace it protects, its own, for anyone.
+	// Every other Secret in scope was read. Absent when that isn't certain.
+	OnlyProtectedSecretsUnread bool `json:"onlyProtectedSecretsUnread,omitempty"`
 	// IgnoreChecksAnnotation names the opt-out annotation this Radar honors on
 	// resources. Its presence is what tells a newer UI the opt-out exists.
 	IgnoreChecksAnnotation string `json:"ignoreChecksAnnotation,omitempty"`

@@ -638,6 +638,7 @@ export interface DashboardTrafficSummary {
 // Re-export shared types from k8s-ui — single source of truth
 import type {
   AuditCardData,
+  AuditInputGaps,
   AuditFinding,
   ResourceGroup,
   CheckMeta,
@@ -649,8 +650,7 @@ import type {
 export type DashboardAudit = AuditCardData;
 export type { AuditFinding, ResourceGroup, CheckMeta, Check };
 
-export interface AuditResponse {
-  missingInputs?: string[];
+export interface AuditResponse extends AuditInputGaps {
   // Absent on a Radar that predates the per-resource opt-out.
   ignoreChecksAnnotation?: string;
   namespaceIgnoreChecks?: boolean;

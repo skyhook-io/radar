@@ -46,6 +46,19 @@ describe('Best practices verdict', () => {
     expect(html).toContain('Partly checked')
     expect(html).not.toContain('All passing')
   })
+
+  for (const [missingInputs, onlyProtectedSecretsUnread, warning] of [
+    [['secrets'], true, undefined],
+    [['secrets', 'pods'], true, 'pods not read'],
+    [['secrets'], undefined, 'secrets not read'],
+  ] as const) {
+    it(`warns of ${warning ?? 'nothing'} with ${missingInputs.join(', ')} missing${onlyProtectedSecretsUnread ? ', Secrets only in Radar’s own namespace' : ''}`, () => {
+      const html = renderToStaticMarkup(<ChecksCard onNavigate={() => {}} data={dashboard({ audit: { passing: 40, warning: 0, danger: 0, categories: {}, missingInputs: [...missingInputs], onlyProtectedSecretsUnread } })} />)
+      expect(html).toContain(warning ?? 'All passing')
+      expect(html.includes('Partly checked')).toBe(!!warning)
+      expect(html.includes('not read')).toBe(!!warning)
+    })
+  }
 })
 
 describe('An integration with nothing readable', () => {

@@ -51,6 +51,7 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	storage := collectStorageInput(cache, namespaces, scope)
 	// Read consumers after storage coverage checks, so a snapshot taken before
 	// initial informer sync cannot be treated as evidence of absence.
+	secretsLoaded := cache.IsKindReady(k8score.Secrets)
 	input := CollectTypedInput(cache, namespaces)
 	if input.ServiceAccountsNamespace == "" {
 		input.ServiceAccountsNamespace = serviceAccountScopeNamespace(conn.CachedPermissionResult())
@@ -61,6 +62,7 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	input.Events = storage.Events
 	input.PVCConsumerNamespaces = storage.PVCConsumerNamespaces
 	input.PVDeletionEventsComplete = storage.PVDeletionEventsComplete
+	onlyProtectedUnread := secretsLoaded && onlyProtectedSecretsUnread(cache, scope, namespaces, input.Secrets)
 	if !scope.hasSecretSubjects(namespaces) {
 		input.Secrets = nil
 	} else if scope != nil {
@@ -125,6 +127,7 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	if !hasCompleteSecretInput(cache, namespaces, scope) && !slices.Contains(results.MissingInputs, "secrets") {
 		results.MissingInputs = append(results.MissingInputs, "secrets")
 	}
+	results.OnlyProtectedSecretsUnread = onlyProtectedUnread && slices.Contains(results.MissingInputs, "secrets")
 	return results
 }
 
@@ -143,21 +146,52 @@ func hasCompleteSecretInput(cache *k8s.ResourceCache, namespaces []string, scope
 	if scope == nil || scope.SecretNamespaces == nil {
 		return true
 	}
-	secretNamespaces := namespaces
-	complete := len(secretNamespaces) > 0
-	if len(secretNamespaces) == 0 && cache.IsKindReady(k8score.Namespaces) && cache.IsKindClusterWide(k8score.Namespaces) {
-		all, err := cache.Namespaces().List(labels.Everything())
-		if err == nil {
-			complete = true
-			for _, ns := range all {
-				secretNamespaces = append(secretNamespaces, ns.Name)
-			}
-		}
-	}
-	for _, ns := range secretNamespaces {
+	targets, complete := secretScopeNamespaces(cache, namespaces)
+	for _, ns := range targets {
 		complete = complete && scope.allows(schema.GroupVersionResource{Resource: "secrets"}, ns)
 	}
 	return complete
+}
+
+// secretScopeNamespaces lists the namespaces a scan covers: the selected ones,
+// or all of them. It is false when Radar can't list them all.
+func secretScopeNamespaces(cache *k8s.ResourceCache, selected []string) ([]string, bool) {
+	if len(selected) > 0 {
+		return selected, true
+	}
+	if !cache.IsKindReady(k8score.Namespaces) || !cache.IsKindClusterWide(k8score.Namespaces) {
+		return nil, false
+	}
+	all, err := cache.Namespaces().List(labels.Everything())
+	if err != nil {
+		return nil, false
+	}
+	names := make([]string, 0, len(all))
+	for _, ns := range all {
+		names = append(names, ns.Name)
+	}
+	return names, true
+}
+
+// onlyProtectedSecretsUnread reports whether the scan reads every Secret in
+// scope except those in the namespace Radar protects. snapshot is the scan's
+// loaded Secrets before scope filtering: one there that the scope drops proves
+// a gap the Namespace list may not show yet.
+func onlyProtectedSecretsUnread(cache *k8s.ResourceCache, scope *ReadScope, namespaces []string, snapshot []*corev1.Secret) bool {
+	own := k8s.ProtectedNamespace()
+	if own == "" || scope == nil {
+		return false
+	}
+	targets, known := secretScopeNamespaces(cache, namespaces)
+	if !known || !slices.Contains(targets, own) {
+		return false
+	}
+	secrets := schema.GroupVersionResource{Resource: "secrets"}
+	return !slices.ContainsFunc(targets, func(ns string) bool {
+		return ns != own && !(scope.allows(secrets, ns) && cache.KindCoversNamespace(k8score.Secrets, ns))
+	}) && !slices.ContainsFunc(snapshot, func(sec *corev1.Secret) bool {
+		return sec.Namespace != own && !scope.allows(secrets, sec.Namespace)
+	})
 }
 
 func CollectTypedInput(cache *k8s.ResourceCache, namespaces []string) *bp.CheckInput {

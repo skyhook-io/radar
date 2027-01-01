@@ -17,6 +17,11 @@ describe('audit coverage presentation', () => {
       if (missingInputs.length || passing === 0) expect(html).not.toContain('All checks passing')
     })
   }
+  it('drops the warning for Secrets unread only in Radar’s own namespace, and only for those', () => {
+    const card = (missingInputs: string[]) => renderToString(<AuditCard data={{ passing: 4, missingInputs, onlyProtectedSecretsUnread: true, warning: 0, danger: 0, categories: {} }} onNavigate={() => {}} />)
+    expect(card(['secrets'])).toContain('All checks passing')
+    expect(card(['secrets', 'pods'])).toContain('Some checks could not run')
+  })
   it('keeps a coverage warning alongside real findings', () => {
     const html = renderToString(<AuditCard data={{ passing: 1, missingInputs: ['secrets'], warning: 1, danger: 0, categories: { Security: { passing: 1, warning: 0, danger: 0 } } }} onNavigate={() => {}} />)
     expect(html).toContain('Some checks could not run')

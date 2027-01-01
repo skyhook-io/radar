@@ -292,11 +292,13 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
   const key = (r: APIResource) => (r.group ? `${r.group}/${r.kind}` : r.kind)
   const count = (r: APIResource) => counts?.counts[key(r)]
   // A kind counted in only part of the scope makes its group's total a floor.
-  const partial = (r: APIResource) => lowerBound(counts?.coverage?.[key(r)])
+  // Secrets uncounted only in Radar's own namespace don't: nobody can act on that.
+  const ownGap = (kindKey: string) => !!counts?.onlyProtectedSecretsUnread && kindKey === 'Secret'
+  const partial = (r: APIResource) => !ownGap(key(r)) && lowerBound(counts?.coverage?.[key(r)])
   // Radar doesn't count some kinds at all (Leases, Events); a kind it was
   // refused adds nothing, so its group's total is a floor. A group with no
   // counted kind has no total.
-  const forbidden = new Set(counts?.forbidden ?? [])
+  const forbidden = new Set(counts?.forbidden?.filter((k) => !ownGap(k)))
   const sum = (rs: APIResource[]) => ({
     kinds: rs,
     denied: rs.length > 0 && rs.every((r) => forbidden.has(key(r))),
@@ -308,7 +310,7 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
   const custom = listable.filter((r) => r.isCrd)
   const customInUse = custom.filter((r) => (count(r) ?? 0) > 0).length
   rows.push({ name: `Custom resources · ${customInUse} kinds`, ...sum(custom) })
-  const uncounted = listable.some((r) => count(r) === undefined || partial(r)) || (counts?.forbidden?.length ?? 0) > 0
+  const uncounted = listable.some((r) => partial(r) || (count(r) === undefined && !ownGap(key(r)))) || forbidden.size > 0
   return (
     <HomeCard title="All resources" art="resources" tone="info" status={apiResources ? `${listable.length} kinds installed` : undefined} onNavigate={onNavigate}>
       <div className="space-y-1">

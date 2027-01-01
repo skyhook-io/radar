@@ -2041,6 +2041,9 @@ type DashboardAudit struct {
 	Warning       int                                 `json:"warning"`
 	Danger        int                                 `json:"danger"`
 	Categories    map[string]DashboardCategorySummary `json:"categories"`
+
+	// OnlyProtectedSecretsUnread is ScanResults.OnlyProtectedSecretsUnread.
+	OnlyProtectedSecretsUnread bool `json:"onlyProtectedSecretsUnread,omitempty"`
 }
 
 // DashboardCategorySummary provides per-category counts for the dashboard.
@@ -2051,7 +2054,7 @@ type DashboardCategorySummary struct {
 }
 
 func (s *Server) getDashboardAudit(r *http.Request, cache *k8s.ResourceCache, namespaces []string) *DashboardAudit {
-	results := applyAuditSettings(getCachedResults(cache, namespaces, s.auditOptions(r)), getAuditConfig())
+	results := applyAuditSettings(s.auditResults(r, cache, namespaces), getAuditConfig())
 	if results == nil {
 		return nil
 	}
@@ -2069,6 +2072,8 @@ func (s *Server) getDashboardAudit(r *http.Request, cache *k8s.ResourceCache, na
 		Warning:       results.Summary.Warning,
 		Danger:        results.Summary.Danger,
 		Categories:    cats,
+
+		OnlyProtectedSecretsUnread: results.OnlyProtectedSecretsUnread,
 	}
 }
 

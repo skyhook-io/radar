@@ -183,6 +183,7 @@ func ApplySettings(results *ScanResults, ignoredNamespaces, disabledChecks []str
 		CheckCounts:                  checkCounts,
 		EvaluatedByNamespace:         evalByNS,
 		MissingInputs:                results.MissingInputs,
+		OnlyProtectedSecretsUnread:   results.OnlyProtectedSecretsUnread,
 		IgnoreChecksAnnotation:       results.IgnoreChecksAnnotation,
 		NamespaceIgnoreChecks:        results.NamespaceIgnoreChecks,
 		AnnotationIgnoredByNamespace: filterByCheckNS(results.AnnotationIgnoredByNamespace),

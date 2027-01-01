@@ -1,0 +1,170 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/k8score"
+)
+
+type ownSecretAnswers struct{ audit, raw, home, counts bool }
+
+// ownSecretFlags reads onlyProtectedSecretsUnread from every response that
+// carries it, and checks that the audit still reports Secrets as missing.
+func ownSecretFlags(t *testing.T, env *authTestEnv, query, user string, wantMissing bool) ownSecretAnswers {
+	t.Helper()
+	get := func(path string) (got struct {
+		MissingInputs              []string       `json:"missingInputs"`
+		OnlyProtectedSecretsUnread bool           `json:"onlyProtectedSecretsUnread"`
+		Audit                      DashboardAudit `json:"audit"`
+	}) {
+		resp := env.authGet(t, path, user, "")
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", path, resp.StatusCode)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	full, raw, home, counts := get("/api/audit?"+query), get("/api/audit?raw=true&"+query), get("/api/dashboard?"+query), get("/api/resource-counts?"+query)
+	for path, missing := range map[string][]string{"audit": full.MissingInputs, "raw audit": raw.MissingInputs, "dashboard": home.Audit.MissingInputs} {
+		if slices.Contains(missing, "secrets") != wantMissing {
+			t.Errorf("%s %q: %s missingInputs = %v, want secrets %v", user, query, path, missing, wantMissing)
+		}
+	}
+	return ownSecretAnswers{full.OnlyProtectedSecretsUnread, raw.OnlyProtectedSecretsUnread, home.Audit.OnlyProtectedSecretsUnread, counts.OnlyProtectedSecretsUnread}
+}
+
+func secretsIn(namespaces ...string) []runtime.Object {
+	var out []runtime.Object
+	for _, ns := range namespaces {
+		out = append(out, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: ns}})
+	}
+	return out
+}
+
+func secretPerms(namespaces []string, grants map[string]bool) *auth.UserPermissions {
+	perms := &auth.UserPermissions{AllowedNamespaces: namespaces}
+	for ns, allowed := range grants {
+		perms.SetCanI("list", "", "secrets", ns, allowed)
+	}
+	return perms
+}
+
+func TestOnlyProtectedSecretsUnread(t *testing.T) {
+	all := ownSecretAnswers{true, true, true, true}
+	none := ownSecretAnswers{}
+	install := func(t *testing.T, cache func() error) *authTestEnv {
+		installDashboardCache(t, cache)
+		t.Cleanup(k8s.SetTestProtectedNamespace("", "radar"))
+		return newAuthTestServer(t)
+	}
+
+	t.Run("by caller and selection", func(t *testing.T) {
+		env := install(t, func() error {
+			return k8s.InitTestResourceCache(fake.NewClientset(append(testNamespaces("alpha", "beta", "radar"), secretsIn("alpha", "radar")...)...))
+		})
+		env.srv.seedUserPerms("admin", nil, secretPerms(nil, map[string]bool{"": true, "alpha": true, "beta": true}))
+		env.srv.seedUserPerms("no-secrets", nil, secretPerms(nil, map[string]bool{"": false, "alpha": false, "beta": false}))
+		env.srv.seedUserPerms("alpha-secrets", nil, secretPerms([]string{"alpha", "beta", "radar"}, map[string]bool{"alpha": true, "beta": false}))
+		env.srv.seedUserPerms("alpha-only", nil, secretPerms([]string{"alpha", "radar"}, map[string]bool{"alpha": true}))
+		for _, tc := range []struct {
+			user, query string
+			missing     bool
+			want        ownSecretAnswers
+		}{
+			{"admin", "", true, all},
+			{"admin", "namespaces=alpha,radar", true, all},
+			{"admin", "namespaces=radar", true, all},
+			{"admin", "namespaces=alpha", false, none},
+			{"no-secrets", "", true, none},
+			{"no-secrets", "namespaces=alpha,radar", true, none},
+			{"alpha-secrets", "", true, none},
+			{"alpha-secrets", "namespaces=alpha,radar", true, all},
+			{"alpha-secrets", "namespaces=alpha,beta", true, none},
+			{"alpha-only", "", true, all},
+			{"alpha-only", "namespaces=alpha,radar", true, all},
+			// Same scan as the line above, but beta was asked for and never read.
+			{"alpha-only", "namespaces=alpha,beta,radar", true, none},
+			{"alpha-only", "namespaces=beta,radar", true, none},
+		} {
+			if got := ownSecretFlags(t, env, tc.query, tc.user, tc.missing); got != tc.want {
+				t.Errorf("%s %q = %+v, want %+v", tc.user, tc.query, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("without a protected namespace", func(t *testing.T) {
+		env := install(t, func() error { return k8s.InitTestResourceCache(fake.NewClientset(testNamespaces("alpha", "radar")...)) })
+		t.Cleanup(k8s.SetTestProtectedNamespace("", ""))
+		env.srv.seedUserPerms("no-secrets", nil, secretPerms(nil, map[string]bool{"": false, "alpha": false, "radar": false}))
+		if got := ownSecretFlags(t, env, "", "no-secrets", true); got != none {
+			t.Errorf("= %+v, want %+v", got, none)
+		}
+	})
+
+	t.Run("a scan from while Secrets loaded keeps its answer once they are in", func(t *testing.T) {
+		env := install(t, func() error {
+			return k8s.InitTestPromotedSyncingCache(fake.NewClientset(testNamespaces("alpha", "radar")...), 5*time.Second, time.Hour, map[string]time.Duration{"secrets": 400 * time.Millisecond})
+		})
+		env.srv.seedUserPerms("admin", nil, secretPerms(nil, map[string]bool{"": true, "alpha": true}))
+		r := requestWithUser("GET", "/api/audit", &auth.User{Username: "admin"})
+		cache := k8s.GetResourceCache()
+		during := getCachedResults(cache, nil, env.srv.auditOptions(r))
+		if cache.IsKindReady(k8score.Secrets) {
+			t.Skip("Secrets loaded before the scan")
+		}
+		waitForReadiness(t, k8score.Secrets, k8score.KindReady)
+		after := env.srv.auditResults(r, cache, nil)
+		if during.OnlyProtectedSecretsUnread || after.OnlyProtectedSecretsUnread || !slices.Contains(after.MissingInputs, "secrets") {
+			t.Errorf("during = %v, after = %v, missing %v; want Secrets missing for more than Radar's own namespace", during.OnlyProtectedSecretsUnread, after.OnlyProtectedSecretsUnread, after.MissingInputs)
+		}
+	})
+
+	t.Run("Secrets of a namespace Radar doesn't list yet", func(t *testing.T) {
+		env := install(t, func() error {
+			return k8s.InitTestResourceCache(fake.NewClientset(append(testNamespaces("alpha", "radar"), secretsIn("alpha", "new")...)...))
+		})
+		// Access to "new" is never asked about, so its Secrets are dropped.
+		env.srv.seedUserPerms("viewer", nil, secretPerms(nil, map[string]bool{"": false, "alpha": true, "new": true}))
+		if got := ownSecretFlags(t, env, "", "viewer", true); got.audit || got.home {
+			t.Errorf("= %+v, want the audit to keep its warning", got)
+		}
+	})
+
+	t.Run("Secrets collected in only some namespaces", func(t *testing.T) {
+		for name, objects := range map[string][]runtime.Object{
+			"namespaces listed": testNamespaces("alpha", "beta", "radar"), "namespaces unknown": nil,
+		} {
+			scopes := map[string]k8score.ResourceScope{k8score.Secrets: {Enabled: true, Namespace: "alpha"}}
+			if objects != nil {
+				scopes[k8score.Namespaces] = k8score.ResourceScope{Enabled: true}
+			}
+			env := install(t, func() error {
+				return k8s.InitScopedTestResourceCacheNamespaces(fake.NewClientset(objects...), scopes, map[string][]string{k8score.Secrets: {"alpha", "radar"}})
+			})
+			env.srv.seedUserPerms("admin", nil, secretPerms(nil, map[string]bool{"": true, "alpha": true, "beta": true}))
+			env.srv.seedUserPerms("limited", nil, secretPerms([]string{"alpha", "beta", "radar"}, map[string]bool{"alpha": true, "beta": true}))
+			for _, user := range []string{"admin", "limited"} {
+				if got := ownSecretFlags(t, env, "", user, true); got != none {
+					t.Errorf("%s: %s, all namespaces = %+v, want %+v", name, user, got, none)
+				}
+			}
+			if got := ownSecretFlags(t, env, "namespaces=alpha,radar", "admin", true); got != all {
+				t.Errorf("%s: collected namespaces = %+v, want %+v", name, got, all)
+			}
+		}
+	})
+}

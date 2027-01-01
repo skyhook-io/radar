@@ -27,6 +27,10 @@ type ResourceCountsResponse struct {
 	//      isn't installed, the SA lacks RBAC, or the feature is off (e.g.
 	//      rbac.viewRBAC). A user-level grant won't help.
 	Reasons map[string]string `json:"reasons,omitempty"`
+	// OnlyProtectedSecretsUnread: every Secret in scope is counted except those
+	// in the namespace Radar protects, its own, which it reads for no one.
+	// Absent when that isn't certain.
+	OnlyProtectedSecretsUnread bool `json:"onlyProtectedSecretsUnread,omitempty"`
 }
 
 const (
@@ -186,6 +190,12 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 		countCoverage[endpointSliceCountKey] = countTarget(nil, false).coverage(nil, nil)
 	}
 
+	// Only Secrets ever carry this gap.
+	onlyProtected := func(gaps []resourceapi.Gap) bool {
+		return len(gaps) > 0 && !slices.ContainsFunc(gaps, func(g resourceapi.Gap) bool { return g.Code != readreason.RadarNamespaceProtected })
+	}
+	onlyProtectedSecretsUnread := false
+
 	permissions := cache.PermissionResult()
 	for _, kl := range k8score.AllKindListers() {
 		if cache.KindReadinessForKindName(kl.Kind()) == k8score.KindUnavailable {
@@ -200,6 +210,7 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 				reasons[kl.CountKey()] = string(failure.code)
 			} else if failure.code == readreason.RadarNamespaceProtected {
 				markForbidden(kl.CountKey(), "blocked-in-radar")
+				onlyProtectedSecretsUnread = onlyProtected(countTarget(authz.gaps, clusterScoped).gaps)
 			} else {
 				markForbidden(kl.CountKey(), reasonRBACDenied)
 			}
@@ -247,7 +258,13 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 			n = count
 		}
 		markCounted(kl.CountKey(), n)
-		countCoverage[kl.CountKey()] = target.coverage(plan.read, plan.gaps)
+		coverage := target.coverage(plan.read, plan.gaps)
+		countCoverage[kl.CountKey()] = coverage
+		// Without a namespace list the target comes from what Radar collected,
+		// so it says nothing about namespaces Radar doesn't collect.
+		if onlyProtected(coverage.Gaps) && !slices.Contains(coverage.NarrowedBy, resourceapi.NarrowedByNamespaceCollection) && (namespaces != nil || cache.KindNamespaces(key) == nil) {
+			onlyProtectedSecretsUnread = true
+		}
 	}
 
 	// 2. Discovery-backed resources.
@@ -470,5 +487,7 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 		Forbidden:   forbidden,
 		Unavailable: unavailable,
 		Reasons:     reasons,
+
+		OnlyProtectedSecretsUnread: onlyProtectedSecretsUnread,
 	})
 }
