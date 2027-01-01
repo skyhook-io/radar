@@ -53,7 +53,8 @@ export function outsideChangesCounts(data?: GitOpsOutsideChanges): OutsideChange
   return {
     count: data.count,
     attention: data.objects.filter((o) => o.changes.some(outsideChangeNeedsAttention)).length,
-    lowerBound: !!(c.truncated || c.denied?.length || c.failed?.length || c.unlisted?.length || c.unlistedMore || c.labelScan),
+    lowerBound: !!(c.truncated || c.denied?.length || c.failed?.length || c.unlisted?.length || c.unlistedMore || c.labelScan
+      || c.notChecked?.length || c.hiddenMembers || c.outsidePin?.length),
   }
 }
 
@@ -169,15 +170,22 @@ export function GitOpsOutsideChangesView({
   )
 }
 
+// A cluster-scoped kind has no namespace.
+function deniedList(lists: { resource: string; namespace: string }[]): string {
+  return lists.map((d) => (d.namespace ? `${d.resource} in ${d.namespace}` : d.resource)).join(', ')
+}
+
 function outsideCoverageNotes(data: GitOpsOutsideChanges): string[] {
   const c = data.coverage
   const notes: string[] = []
-  if (c.truncated) notes.push(`Radar stopped after ${c.listed} objects or its time limit; the list is incomplete.`)
+  if (c.truncated) notes.push(`Radar reached its scan limit after ${c.listed} ${c.listed === 1 ? 'object' : 'objects'}; the list is incomplete.`)
   const byRadar = c.denied?.filter((d) => d.by === 'radar') ?? []
   const byUser = c.denied?.filter((d) => d.by !== 'radar') ?? []
-  if (byUser.length) notes.push(`You can't list ${byUser.map((d) => `${d.resource} in ${d.namespace}`).join(', ')}.`)
-  if (byRadar.length) notes.push(`Radar's Kubernetes identity can't list ${byRadar.map((d) => `${d.resource} in ${d.namespace}`).join(', ')}.`)
-  if (c.failed?.length) notes.push(`Radar couldn't list ${c.failed.map((d) => `${d.resource} in ${d.namespace}`).join(', ')}.`)
+  if (byUser.length) notes.push(`You can't list ${deniedList(byUser)}.`)
+  if (byRadar.length) notes.push(`Radar's Kubernetes identity can't list ${deniedList(byRadar)}.`)
+  if (c.failed?.length) notes.push(`Radar couldn't list ${deniedList(c.failed)}.`)
+  if (c.hiddenMembers) notes.push("Access rules hide some of the objects this root manages, so they weren't checked.")
+  if (c.outsidePin?.length) notes.push(`Not checked, because Radar is pinned to another namespace with --namespace-scope: ${c.outsidePin.join(', ')}.`)
   if (c.remote) notes.push("This root applies to another cluster, whose objects Radar doesn't read.")
   if (c.noInventory) notes.push("Radar can't read an inventory in this Kustomization's status, so it can't tell which objects it applies; Flux records one once an apply succeeds.")
   if (c.labelScan) notes.push("Radar can't read an inventory in this release's status, so it checked common kinds by Flux labels only; Flux records one from version 2.8, at each install or upgrade, so a release installed earlier and not upgraded since has none.")

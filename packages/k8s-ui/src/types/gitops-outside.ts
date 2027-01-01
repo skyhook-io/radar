@@ -47,6 +47,10 @@ export interface GitOpsOutsideCoverage {
   // checked; unlistedMore counts those past the server's cap.
   unlisted?: GitOpsOutsideRef[]
   unlistedMore?: number
+  // The caller may not read some of the root's members.
+  hiddenMembers?: boolean
+  // Members' namespaces that --namespace-scope excludes.
+  outsidePin?: string[]
 }
 
 export interface GitOpsOutsideChanges {

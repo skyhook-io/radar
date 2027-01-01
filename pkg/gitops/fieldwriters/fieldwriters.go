@@ -73,12 +73,15 @@ var harmless = []struct {
 		return strings.HasSuffix(p, `metadata.annotations["kubectl.kubernetes.io/restartedAt"]`)
 	}, "kubectl rollout restart"},
 	{func(p string) bool { return p == "metadata.labels.k8slens-edit-resource-version" }, "Lens edit marker"},
+	{func(p string) bool {
+		return p == `metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"]`
+	}, "kubectl's record of the last apply"},
 	{func(p string) bool { return strings.HasPrefix(p, `metadata.annotations["reconcile.fluxcd.io/`) }, "Flux reconcile request"},
 }
 
 // SplitHarmless drops paths that record an action rather than a change of
-// desired state (a rollout restart, Lens's edit marker, a Flux reconcile
-// request) and names each kind of action dropped, sorted.
+// desired state (a rollout restart, Lens's edit marker, kubectl's copy of
+// the last apply, a Flux reconcile request) and names each kind of action dropped, sorted.
 func SplitHarmless(paths []string) (kept []string, labels []string) {
 	seen := map[string]bool{}
 	for _, p := range paths {
@@ -176,9 +179,6 @@ func LeafPaths(raw []byte) ([]string, error) {
 }
 
 // listKey renders a k:{"name":"engine","port":80} member as name=engine,port=80.
-// The write-evidence path parser reads one key=value per bracket, so a
-// multi-key element is shown but never matched against the live object or an
-// ignore rule; such a path gets no value and keeps its policy outcome.
 func listKey(raw string) (string, error) {
 	var fields map[string]any
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {

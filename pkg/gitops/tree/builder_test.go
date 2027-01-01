@@ -703,7 +703,7 @@ func TestDeniedFluxSourceIsDisclosedWithoutFetchingIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tree.Nodes) != 1 || len(tree.Warnings) == 0 {
+	if len(tree.Nodes) != 1 || len(tree.Warnings) == 0 || tree.HiddenMembers {
 		t.Fatalf("tree = %+v", tree)
 	}
 	for _, call := range getter.recordedCalls() {
@@ -813,6 +813,23 @@ func TestRemoteInventoryDoesNotUseLocalReadPermissions(t *testing.T) {
 		t.Fatalf("remote declaration lost or enriched: %+v", node)
 	}
 	assertNoDynamicCall(t, getter, ResourceRef{Kind: "Secret", Namespace: "remote", Name: "declared"})
+}
+
+func TestHiddenMembersMarksADeniedDeclaredObject(t *testing.T) {
+	root := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization", "metadata": map[string]any{"name": "app", "namespace": "prod"},
+		"status": map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "team-b_api_apps_Deployment", "v": "v1"}}}},
+	}}
+	for _, denied := range []bool{true, false} {
+		getter := &fakeDynamic{objects: map[string]*unstructured.Unstructured{refKey(ResourceRef{Group: "kustomize.toolkit.fluxcd.io", Kind: "Kustomization", Namespace: "prod", Name: "app"}): root}}
+		tree, _, err := newTestBuilder(t, getter, nil).WithReadCheck(func(ref ResourceRef) bool { return !denied || ref.Kind != "Deployment" }).Build(context.Background(), "Kustomization", "prod", "app", "kustomize.toolkit.fluxcd.io")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tree.HiddenMembers != denied {
+			t.Errorf("denied %v: HiddenMembers = %v", denied, tree.HiddenMembers)
+		}
+	}
 }
 
 func TestExactLookupRetainsServedCalicoIdentities(t *testing.T) {

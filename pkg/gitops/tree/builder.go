@@ -180,6 +180,7 @@ func (b *Builder) Build(ctx context.Context, kind, namespace, name, group string
 	declaredIDs := map[string]bool{}
 	var traversalRoots []ResourceRef
 	omittedByReadCheck := false
+	hiddenMembers := false
 	omittedDependencies := false
 
 	topoByRef := map[string]topology.Node{}
@@ -339,7 +340,7 @@ func (b *Builder) Build(ctx context.Context, kind, namespace, name, group string
 			traversalRoots = append(traversalRoots, res.Ref)
 		}
 		if !remote && !b.canEmit(res.Ref) {
-			omittedByReadCheck = true
+			omittedByReadCheck, hiddenMembers = true, true
 			continue
 		}
 		declaredIDs[id] = true
@@ -501,6 +502,7 @@ func (b *Builder) Build(ctx context.Context, kind, namespace, name, group string
 		Summary:  summary,
 	}
 	out.RemoteDestination = remote
+	out.HiddenMembers = hiddenMembers
 	if tool == ToolArgoCD && strings.EqualFold(root.GetKind(), "Application") {
 		out.HealthMode = argoHealthMode(root)
 	}
