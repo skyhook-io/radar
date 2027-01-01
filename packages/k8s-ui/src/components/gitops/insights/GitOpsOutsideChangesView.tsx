@@ -47,6 +47,7 @@ export interface OutsideChangesCounts {
 }
 
 // A scan that checked nothing has no count; a partial scan's counts are lower bounds.
+// Secrets are never part of the scan, which the tab says, so they don't make it partial.
 export function outsideChangesCounts(data?: GitOpsOutsideChanges): OutsideChangesCounts {
   if (!data || !data.coverage.listed || data.coverage.remote || data.coverage.noInventory) return {}
   const c = data.coverage
@@ -54,7 +55,7 @@ export function outsideChangesCounts(data?: GitOpsOutsideChanges): OutsideChange
     count: data.count,
     attention: data.objects.filter((o) => o.changes.some(outsideChangeNeedsAttention)).length,
     lowerBound: !!(c.truncated || c.denied?.length || c.failed?.length || c.unlisted?.length || c.unlistedMore || c.labelScan
-      || c.notChecked?.length || c.skipped?.length || c.hiddenMembers || c.outsidePin?.length),
+      || c.notChecked?.length || c.hiddenMembers || c.outsidePin?.length),
   }
 }
 
