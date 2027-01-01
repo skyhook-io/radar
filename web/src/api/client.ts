@@ -7832,7 +7832,7 @@ export function useHelmUninstall() {
       } catch (error) {
         const reason = error instanceof Error ? error : new Error(String(error));
         // The toast can appear over another release.
-        if (!isErrorShownInline?.()) throw new Error(`${namespace}/${name}: ${reason.message}`, { cause: reason });
+        if (!isErrorShownInline?.()) throw new Error(`${namespace}/${name}: ${reason.message}`, { cause: error });
         markShownInline(reason);
         throw reason;
       }
