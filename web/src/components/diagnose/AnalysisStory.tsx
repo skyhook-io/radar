@@ -10,7 +10,6 @@ import type { InvestigationCaseItem } from "./investigationCase";
 import {
   MAX_STORY_PLACEMENTS,
   splitStory,
-  storyReferenceHref,
   storyReferenceIndex,
   type StorySegment,
   type StoryRefResolver,
@@ -467,25 +466,15 @@ export function AnalysisStory({
     ([index, { kind }]) =>
       kind === "placed" && story.placedAt.get(index)! > previewEnd,
   ).length;
-  const citedInPreview = (index: number) =>
-    story.segments
-      .slice(0, previewEnd + 1)
-      .some((segment) =>
-        segment.kind === "prose"
-          ? segment.markdown.includes(`(${storyReferenceHref(index)})`)
-          : segment.index === index,
-      );
-  const hiddenWithoutCard = new Set(
-    resolutions.flatMap(([index, resolution]) =>
-      resolution.kind === "lost" &&
-      typeof resolution.reason === "object" &&
-      !citedInPreview(index)
+  // These two are counted over the whole story: a clamped preview paragraph can
+  // cut off either one.
+  const withoutCard = new Set(
+    resolutions.flatMap(([, resolution]) =>
+      resolution.kind === "lost" && typeof resolution.reason === "object"
         ? [resolution.reason.sourceId]
         : [],
     ),
-  );
-  const hiddenResults = hiddenCards + hiddenWithoutCard.size;
-  // Counted over the whole story: a clamped preview paragraph can hide one too.
+  ).size;
   const unverified = resolutions.some(
     ([, resolution]) =>
       resolution.kind === "lost" && typeof resolution.reason === "string",
@@ -568,10 +557,16 @@ export function AnalysisStory({
             )}
           />
           {open ? "Collapse" : "Expand"}
-          {folded && hiddenResults > 0 ? (
+          {folded && hiddenCards > 0 ? (
             <span className="font-normal text-theme-text-secondary">
-              · {hiddenResults} {hiddenCards < story.placedCount && "more "}
-              {hiddenResults === 1 ? "result" : "results"}
+              · {hiddenCards} {hiddenCards < story.placedCount && "more "}
+              {hiddenCards === 1 ? "result" : "results"}
+            </span>
+          ) : null}
+          {folded && withoutCard > 0 ? (
+            <span className="font-normal text-theme-text-secondary">
+              · {withoutCard} {withoutCard === 1 ? "result" : "results"} in
+              Activity
             </span>
           ) : null}
           {folded && unverified ? (

@@ -350,7 +350,7 @@ describe("AnalysisStory", () => {
     expect(open).not.toContain("Some citations unverified");
   });
 
-  it("counts hidden results that have no card, one per call", () => {
+  it("counts results that have no card on their own, one per call", () => {
     const nocard = {
       kind: "nocard" as const,
       sourceId: "search",
@@ -367,15 +367,14 @@ describe("AnalysisStory", () => {
           onReveal={vi.fn()}
         />,
       );
-    const late = "Intro.\n\n[[radar:evidence=0]]\n\nSecond.\n\n";
+    const late = fold(
+      "Intro.\n\n[[radar:evidence=0]]\n\nNone [[radar:evidence=1]]. Nor here [[radar:evidence=2]].",
+    );
+    expect(late).toContain("· 1 result in Activity<");
+    expect(late).not.toContain("more");
     expect(
-      fold(`${late}None [[radar:evidence=1]]. Nor here [[radar:evidence=2]].`),
-    ).toContain("· 1 more result<");
-    expect(
-      fold(
-        `Intro [[radar:evidence=1]].\n\n[[radar:evidence=0]]\n\nSecond [[radar:evidence=1]].`,
-      ),
-    ).toContain("Expand</button>");
+      fold(`${"Long. ".repeat(200)}[[radar:evidence=1]].\n\nMore.`),
+    ).toContain("· 1 result in Activity<");
     expect(
       fold("One.\n\nTwo.\n\nThree.\n\nFour.\n\n[[radar:evidence=0]]"),
     ).toContain("· 1 result<");
