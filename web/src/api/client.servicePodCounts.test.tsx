@@ -13,10 +13,11 @@ afterEach(() => {
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
 
-it('never shows one cluster\'s counts for another, and never asks a Radar without them', async () => {
+it('reports a failed refresh, never shows one cluster\'s counts for another, and never asks a Radar without them', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   setApiBase('/c/east/api')
   const asked: string[] = []
+  let restarting = false
   vi.stubGlobal('fetch', vi.fn(async (input: string) => {
     const url = new URL(input, 'http://localhost')
     if (url.pathname.endsWith('/pod-counts')) asked.push(url.pathname + url.search)
@@ -24,6 +25,7 @@ it('never shows one cluster\'s counts for another, and never asks a Radar withou
     if (url.pathname.endsWith('/capabilities')) return json({ features: east ? { servicePodCounts: true } : {} })
     if (url.pathname.endsWith('/version')) return json({ currentVersion: 'v1.25.0' })
     if (!east) return new Response('404 page not found\n', { status: 404, headers: { 'Content-Type': 'text/plain' } })
+    if (restarting) return new Response(JSON.stringify({ error: 'still connecting', error_code: 'cluster_connecting' }), { status: 503, headers: { 'Content-Type': 'application/json' } })
     return json({ counts: { 'shop/web': { ready: 1, total: 3 } } })
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -39,13 +41,17 @@ it('never shows one cluster\'s counts for another, and never asks a Radar withou
   try {
     await render()
     await vi.waitFor(() => expect(result.data?.counts['shop/web']).toEqual({ ready: 1, total: 3 }))
+    restarting = true
+    act(() => { void result.refetch() })
+    await vi.waitFor(() => expect(result.isError).toBe(true), { timeout: 4000 }) // the list then drops the old numbers
+    asked.length = 0
     setApiBase('/c/west/api')
     client.removeQueries({ queryKey: ['capabilities'] })
     seen.length = 0
     await render()
     await vi.waitFor(() => expect(result.error?.message).toMatch(/Radar/))
     expect(seen.every(data => data === undefined)).toBe(true)
-    expect(asked).toEqual(['/c/east/api/services/pod-counts?namespaces=shop'])
+    expect(asked.filter(path => path.startsWith('/c/west/'))).toEqual([])
   } finally {
     act(() => root.unmount())
     client.clear()

@@ -3257,7 +3257,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           onDismiss={closeDrawer}
           fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="absolute inset-0 z-40 bg-theme-base" /> : null}
         >
-        <ServicesListScopeContext.Provider value={/^\/resources\/services\/?$/.test(location.pathname) ? namespaces : undefined}>
+        <ServicesListScopeContext.Provider value={/^\/resources\/services\/?$/.test(location.pathname) && !searchParams.get('apiGroup') ? namespaces : undefined}>
         <ResourceDetailDrawer
           resource={drawerResource}
           initialTab={drawerInitialTab}
