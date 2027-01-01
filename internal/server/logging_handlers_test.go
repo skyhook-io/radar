@@ -221,7 +221,7 @@ func TestLoggingPodShippingUnreadKindsLeaveItOpen(t *testing.T) {
 				lgObj("Output", "team", "out", map[string]any{"loki": map[string]any{}}, active),
 			}
 			seedCNPGWorkspace(t, loggingKinds(c.unread), objs...)
-			got, _ := getLoggingPod(t, mustGet(t, "/api/logging/pods/team/app-1"))
+			got, _ := getLoggingPod(t, mustGet(t, testServer.URL+"/api/logging/pods/team/app-1"))
 			f := flowByName(got, "all")
 			if !f.Selected || f.RenderUnverified == c.skipInvalid || got.Shipped != c.skipInvalid || got.Uncertain == c.skipInvalid {
 				t.Fatalf("shipped=%v uncertain=%v all=%+v", got.Shipped, got.Uncertain, f)
