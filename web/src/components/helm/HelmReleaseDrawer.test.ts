@@ -109,6 +109,7 @@ const drawer = vi.hoisted(() => ({
   stuck: false,
   error: null as Error | null,
   rollback: vi.fn(),
+  sourceSupport: 'supported',
   upgrade: { updateAvailable: true, latestVersion: '3.4.5' } as Record<string, unknown>,
 }))
 
@@ -129,7 +130,7 @@ vi.mock('../../api/client', async (importOriginal) => ({
     },
     refetch: vi.fn(),
   }),
-  useRadarFeature: () => ({ support: 'supported' }),
+  useRadarFeature: () => ({ support: drawer.sourceSupport }),
   useHelmManifest: () => ({}),
   useHelmValues: () => ({}),
   useHelmUpgradeInfo: () => ({ data: drawer.upgrade }),
@@ -206,6 +207,18 @@ describe('chart source badge', () => {
       act(() => badge.click())
       expect(document.body.textContent).toContain('chart source dialog')
     })
+  })
+
+  it('offers no picker on a Radar that can’t set a source', () => {
+    drawer.sourceSupport = 'unsupported'
+    try {
+      show(true, (badge) => {
+        expect(badge.tagName).toBe('SPAN')
+        expect(badge.textContent).toBe('chart source unknown')
+      })
+    } finally {
+      drawer.sourceSupport = 'supported'
+    }
   })
 
   it('states the fact as plain text for someone who can’t', () => {

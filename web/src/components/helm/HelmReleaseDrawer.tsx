@@ -76,7 +76,7 @@ export function getUpgradeSourceIssueLabel(issue: UpgradeSourceIssue, canChoose:
     case 'source_confirmation_required': return canChoose ? 'confirm chart source' : 'chart source not confirmed'
     case 'repo_index_error': return 'chart repo index failed'
     case 'source_unavailable': return 'chart source unavailable'
-    case 'source_change_required':
+    case 'source_change_required': return canChoose ? 'choose chart source' : 'chart source change failed'
     case 'ambiguous_repository':
     case 'ambiguous_source':
     case 'untracked':
@@ -91,6 +91,7 @@ export function getUpgradeSourceIssueTooltip(issue: UpgradeSourceIssue, canChoos
   if (!canChoose) {
     const fact = issue === 'repo_index_error' ? 'A configured Helm repo index failed, so Radar can’t look for updates.'
       : issue === 'source_unavailable' ? SOURCE_UNAVAILABLE
+      : issue === 'source_change_required' ? 'The previous chart change failed, so Radar can’t look for updates until someone selects a source.'
       : 'Radar can’t look for updates until this release’s chart source is settled.'
     return [fact, disabledReason].filter(Boolean).join(' ')
   }
@@ -202,6 +203,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
   const releaseKey = `${helmNamespace}/${release.name}`
   const activeReleaseRef = useRef(releaseKey)
   const { allowed: canHelmWrite, reason: helmActReason } = useCanHelmAct(helmNamespace)
+  const canChooseSource = canHelmWrite && sourceFeature.support === 'supported'
 
   const { data: releaseDetail, isLoading, error: releaseError, refetch: refetchRelease } = useHelmRelease(
     helmNamespace,
@@ -648,22 +650,22 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
                   source via GitOps
                 </span>
                 </Tooltip>
-              ) : upgradeSourceIssue && (!canHelmWrite || !isUpgradeSourceIssueActionable(upgradeSourceIssue)) ? (
-                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canHelmWrite, helmActReason)}>
+              ) : upgradeSourceIssue && (!canChooseSource || !isUpgradeSourceIssueActionable(upgradeSourceIssue)) ? (
+                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canChooseSource, helmActReason)}>
                 <span className="badge bg-theme-hover/50 text-theme-text-secondary">
                   <Link2 className="w-3 h-3" />
-                  {getUpgradeSourceIssueLabel(upgradeSourceIssue, canHelmWrite)}
+                  {getUpgradeSourceIssueLabel(upgradeSourceIssue, canChooseSource)}
                 </span>
                 </Tooltip>
               ) : upgradeSourceIssue ? (
-                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canHelmWrite, helmActReason)}>
+                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canChooseSource, helmActReason)}>
                 <button
                   type="button"
                   onClick={() => setShowTrackSource(true)}
                   className="badge cursor-pointer bg-theme-hover/50 text-theme-text-secondary transition-colors hover:bg-theme-hover"
                 >
                   <Link2 className="w-3 h-3" />
-                  {getUpgradeSourceIssueLabel(upgradeSourceIssue, canHelmWrite)}
+                  {getUpgradeSourceIssueLabel(upgradeSourceIssue, canChooseSource)}
                 </button>
                 </Tooltip>
               ) : (
