@@ -44,7 +44,7 @@ func targetNamespaceActionConfig(t *testing.T) (*action.Configuration, *[]string
 	cfg := memoryActionConfig(t)
 	cfg.Releases = storage.Init(driver.NewSecrets(fake.NewClientset().CoreV1().Secrets("store")))
 	objects := map[string]*corev1.ConfigMap{}
-	for _, name := range []string{"update", "remove", "retained", "explicit", "locked", "hidden"} {
+	for _, name := range []string{"update", "remove", "retained", "explicit", "locked", "hidden", "broken"} {
 		ns := "app"
 		if name == "explicit" {
 			ns = "explicit"
@@ -106,7 +106,7 @@ func targetNamespaceActionConfig(t *testing.T) (*action.Configuration, *[]string
 			writeK8sStatus(t, w, 404, "NotFound", "absent")
 			return
 		}
-		if (key == "app/locked" && r.Method == "DELETE") || (key == "app/hidden" && r.Method == "GET") {
+		if (key == "app/locked" && r.Method == "DELETE") || (key == "app/hidden" && r.Method == "GET") || (key == "app/broken" && r.Method == "PATCH") {
 			writeK8sStatus(t, w, 403, "Forbidden", r.Method+" refused")
 			return
 		}
@@ -227,9 +227,29 @@ func TestReleaseTargetNamespaceAndLiveRollbackEffects(t *testing.T) {
 				if err != nil || stored.Version != 3 || stored.Namespace != "app" || stored.Info.Status != release.StatusDeployed {
 					t.Fatalf("stored rollback: %+v %v", stored, err)
 				}
-				assertFailedDeletions(t, cfg, droppedConfigMap("locked", "DELETE refused"), droppedConfigMap("hidden", "couldn't read it before deleting it: GET refused"))
+				assertFailedDeletions(t, cfg, droppedConfigMap("locked", "DELETE refused"), droppedConfigMap("hidden", "couldn't check whether to keep it: GET refused"))
 			}
 		})
+	}
+}
+
+func TestFailedUpdateDeletesNothing(t *testing.T) {
+	cfg, writes := targetNamespaceActionConfig(t)
+	for version, status := range []release.Status{release.StatusSuperseded, release.StatusDeployed} {
+		seedRelease(t, cfg, "demo", status, version+1)
+		rel, _ := cfg.Releases.Get("demo", version+1)
+		rel.Namespace = "app"
+		rel.Manifest = targetNamespaceManifest([]string{"broken", "remove"}[:version+1]...)
+		rel.Chart = &chart.Chart{Metadata: &chart.Metadata{Name: "radar", Version: "1.0.0"}}
+		if err := cfg.Releases.Update(rel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := (&Client{}).rollbackWith(cfg, "demo", 1); err == nil || !strings.Contains(err.Error(), "PATCH refused") {
+		t.Fatalf("rollback: %v", err)
+	}
+	if slices.Contains(*writes, "DELETE app/remove") {
+		t.Fatalf("deleted a resource although the update failed: %v", *writes)
 	}
 }
 

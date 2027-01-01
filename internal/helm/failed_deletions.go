@@ -61,7 +61,7 @@ func (d *droppedResourceDeleter) Update(original, target kube.ResourceList, forc
 		if err := info.Get(); apierrors.IsNotFound(err) {
 			continue
 		} else if err != nil {
-			d.fail(info, fmt.Errorf("couldn't read it before deleting it: %w", err))
+			d.fail(info, fmt.Errorf("couldn't check whether to keep it: %w", err))
 			continue
 		}
 		if annotations, err := meta.NewAccessor().Annotations(info.Object); err == nil && annotations[kube.ResourcePolicyAnno] == kube.KeepPolicy {

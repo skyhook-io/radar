@@ -59,11 +59,12 @@ it.each([
   expect(toasts.success).toHaveBeenCalledTimes(change === applyValues ? 1 : 0)
 })
 
-it('lists ten and leaves out the namespace of a cluster-wide resource', async () => {
+it('lists every resource and leaves out the namespace of a cluster-wide one', async () => {
   const failedDeletions = Array.from({ length: 12 }, (_, i) => ({ kind: 'ClusterRole', namespace: '', name: `role-${i}`, error: 'forbidden' }))
   answer(`data: ${JSON.stringify({ type: 'complete', failedDeletions })}\n\n`)
   await rollback()
   const [title, detail] = toasts.notice.mock.calls[0]
   expect(title).toBe("Helm couldn't delete 12 resources")
-  expect(detail).toContain('\nClusterRole role-9: forbidden\nand 2 more\n')
+  expect(detail).toContain('\nClusterRole role-0: forbidden\n')
+  expect(detail).toContain('\nClusterRole role-11: forbidden\n')
 })

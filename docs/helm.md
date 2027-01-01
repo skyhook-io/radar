@@ -139,20 +139,22 @@ still records the revision as `deployed`. The operation succeeded, but the
 resource can still be in the cluster and no longer belongs to the release:
 repeating the change or uninstalling doesn't remove it.
 
-Radar shows such resources with the reasons, up to ten, in a notice that stays
-until it is dismissed. Check that it still exists and that nothing needs it, then delete
+Radar shows such resources with the reasons in a notice that stays until it is
+dismissed. Check that each still exists and that nothing needs it, then delete
 it or ask someone who can. Going back to a revision that includes the resource
 makes it part of the release again.
 
 The REST answer stays a success and adds `failedDeletions`, the full list, with
 `kind`, `apiVersion`, `namespace` (empty for a cluster-scoped resource), `name`
-and `error` (why it couldn't be deleted, or read beforehand). The field is absent
-when no deletion failed; older Radar versions never send it. Resources kept by
-`helm.sh/resource-policy` or already gone aren't listed. The `complete` event of
-the streaming routes carries the field too, and so does an install over a failed
-or superseded release, next to the release's own fields or, when streamed, next
-to `release`. Only the caller gets the names; they aren't in Radar's shared error
-log.
+and `error` (why it couldn't be deleted). The field is absent when no deletion
+failed; older Radar versions never send it. Resources kept by
+`helm.sh/resource-policy` or already gone aren't listed; one that couldn't be
+read is, because Helm can't tell whether to keep it. The list isn't added to
+Radar's shared error log.
+
+The `complete` event of the streaming routes carries the field too. So does an
+install over a failed or superseded release, next to the release's own fields
+or, when streamed, next to `release`.
 
 If the operation itself fails, for example in a post-upgrade hook, the answer is
 that failure, without this list.

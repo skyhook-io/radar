@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -92,7 +93,7 @@ func setupHelmLeftovers(t *testing.T, releases ...string) {
 		case r.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusForbidden)
 			answer(metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusFailure, Reason: metav1.StatusReasonForbidden, Code: http.StatusForbidden,
-				Message: fmt.Sprintf("%s: %s may not delete it (Stored9Pass)", name, r.Header.Get("Impersonate-User"))}, nil)
+				Message: fmt.Sprintf("%s: %s may not delete it (Stored9Pass, Authorization: Bearer abcdefghijklmnop1234567890)", name, r.Header.Get("Impersonate-User"))}, nil)
 		default:
 			_, _ = io.Copy(io.Discard, r.Body)
 			answer(corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a"}}, nil)
@@ -130,14 +131,16 @@ func (a leftoverAnswer) check(t *testing.T, name, reason string) {
 		t.Fatalf("%s: nothing says what was left behind: %+v", name, a)
 	}
 	got := a.FailedDeletions[0]
-	if got.Kind != "ConfigMap" || got.APIVersion != "v1" || got.Namespace != "team-a" || got.Name != name+"-old" || got.Error != name+"-old: "+reason {
+	if got.Kind != "ConfigMap" || got.APIVersion != "v1" || got.Namespace != "team-a" || got.Name != name+"-old" || !strings.HasPrefix(got.Error, name+"-old: "+reason) || strings.Contains(got.Error, "abcdefghijklmnop") {
 		t.Errorf("%s: %+v", name, got)
 	}
 }
 
 func TestHelmRollbackReportsWhatItCouldNotDelete(t *testing.T) {
 	setupHelmLeftovers(t, "red", "blue", "green")
-	ctx := auth.ContextWithUser(t.Context(), &auth.User{Username: "dev"})
+	as := func(user string) context.Context {
+		return auth.ContextWithUser(t.Context(), &auth.User{Username: user})
+	}
 	router := chi.NewRouter()
 	helm.NewHandlers(nil).RegisterRoutes(router)
 
@@ -147,7 +150,7 @@ func TestHelmRollbackReportsWhatItCouldNotDelete(t *testing.T) {
 	for name, rec := range bodies {
 		route := map[string]string{"red": "rollback", "blue": "rollback-stream"}[name]
 		wg.Go(func() {
-			router.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/helm/releases/team-a/"+name+"/"+route+"?revision=1", nil))
+			router.ServeHTTP(rec, httptest.NewRequestWithContext(as(name+"-user"), http.MethodPost, "/helm/releases/team-a/"+name+"/"+route+"?revision=1", nil))
 		})
 	}
 	wg.Wait()
@@ -160,13 +163,13 @@ func TestHelmRollbackReportsWhatItCouldNotDelete(t *testing.T) {
 		if rec.Code != http.StatusOK || (got.Status != "success" && got.Type != "complete") {
 			t.Fatalf("%s: a deployed revision is a success: %d\n%s", name, rec.Code, rec.Body)
 		}
-		got.check(t, name, "dev may not delete it (Stored9Pass)")
+		got.check(t, name, name+"-user may not delete it")
 		if !strings.HasSuffix(got.Message, ", but Helm couldn't delete 1 of the resources it dropped") {
 			t.Errorf("%s: message %q", name, got.Message)
 		}
 	}
 
-	output, _, err := handleManageHelm(ctx, nil, manageHelmInput{Action: "rollback", Namespace: "team-a", Name: "green", Revision: 1})
+	output, _, err := handleManageHelm(as("green-user"), nil, manageHelmInput{Action: "rollback", Namespace: "team-a", Name: "green", Revision: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +177,7 @@ func TestHelmRollbackReportsWhatItCouldNotDelete(t *testing.T) {
 	if err := json.Unmarshal([]byte(output.Content[0].(*mcp.TextContent).Text), &got); err != nil {
 		t.Fatal(err)
 	}
-	got.check(t, "green", "dev may not delete it ([REDACTED])")
+	got.check(t, "green", "green-user may not delete it ([REDACTED]")
 	if got.State != "completed" || got.Revision != 3 || got.FailedDeletionsCount != 1 || !strings.Contains(got.Message, "won't remove them") || !strings.Contains(got.Message, "workload readiness") {
 		t.Errorf("manage_helm: %+v", got)
 	}

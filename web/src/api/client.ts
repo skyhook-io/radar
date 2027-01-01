@@ -7852,8 +7852,7 @@ function showFailedDeletions(release: string, failed: HelmFailedDeletion[]) {
     [
       `${release} is updated and no longer includes:`,
       "",
-      ...failed.slice(0, 10).map((f) => `${f.kind} ${f.namespace ? `${f.namespace}/` : ""}${f.name}: ${f.error}`),
-      ...(failed.length > 10 ? [`and ${failed.length - 10} more`] : []),
+      ...failed.map((f) => `${f.kind} ${f.namespace ? `${f.namespace}/` : ""}${f.name}: ${f.error}`),
       "",
       one
         ? "Helm won't try again, even on uninstall. If it's still there and nothing needs it, delete it or ask someone who can."
