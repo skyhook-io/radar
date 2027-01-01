@@ -51,6 +51,7 @@ describe('sidebar counts when Secrets in Radar’s own namespace went uncounted'
     ['and nothing else did', sure, own, '12', '7'],
     ['and an older or unsure Radar doesn’t vouch for the rest', {}, own, '≥12', '≥7'],
     ['and another kind was refused', { ...sure, resourceForbidden: ['LimitRange'] }, own, '≥12', '7'],
+    ['and another kind was partly counted', { ...sure, resourceCoverage: { Secret: own, LimitRange: gaps('user_forbidden') } }, own, '≥12', '7'],
     ['and another kind has no count', { ...sure, resourceUnavailable: ['LimitRange'] }, own, '≥12', '7'],
   ] as const) {
     for (const open of ['configmaps', 'secrets'] as const) {
