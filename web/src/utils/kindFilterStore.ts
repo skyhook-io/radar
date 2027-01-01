@@ -88,4 +88,19 @@ export function createKindFilterStore(cluster: string) {
   }
 }
 
+/**
+ * What a cluster switch keeps of a Resources list: its kind and its search
+ * text. Column and problem filters are each cluster's own.
+ */
+export function resourceListSwitchSearch(pathname: string, search: string): URLSearchParams {
+  const next = new URLSearchParams()
+  if (!RESOURCE_LIST_PATH.test(pathname.replace(/\/+$/, ''))) return next
+  const current = new URLSearchParams(search)
+  for (const key of current.get('search') ? ['apiGroup', 'search', 'regex'] : ['apiGroup']) {
+    const value = current.get(key)
+    if (value) next.set(key, value)
+  }
+  return next
+}
+
 export type KindFilterStore = ReturnType<typeof createKindFilterStore>

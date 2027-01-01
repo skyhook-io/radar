@@ -458,6 +458,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       onKindChange={onKindChange}
       onClearNamespaces={onClearNamespaces}
       rememberedKindSearch={rememberedKindSearch}
+      searchCarriedOver={!!(location.state as { clusterSwitched?: boolean } | null)?.clusterSwitched}
       onKindFiltersChange={onKindFiltersChange}
       onApplyNamespacesToAllSections={onApplyNamespacesToAllSections}
       emptyScopeHint={emptyHint && selectedKindCanonical

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createKindFilterStore } from './kindFilterStore'
+import { createKindFilterStore, resourceListSwitchSearch } from './kindFilterStore'
 
 const storage = new Map<string, string>()
 vi.stubGlobal('localStorage', {
@@ -23,6 +23,28 @@ function fakeSessionStorage() {
     key: (i: number) => [...items.keys()][i] ?? null,
   }
 }
+
+describe('resourceListSwitchSearch', () => {
+  const after = (pathname: string, search: string) => resourceListSwitchSearch(pathname, search).toString()
+
+  it('keeps the API group, so the same kind is listed on the new cluster', () => {
+    expect(after('/resources/services', '?apiGroup=serving.knative.dev')).toBe('apiGroup=serving.knative.dev')
+  })
+
+  it('keeps the search, with its regex mode', () => {
+    expect(after('/resources/pods/', '?apiGroup=x&search=api-.*&regex=true')).toBe('apiGroup=x&search=api-.*&regex=true')
+    expect(after('/resources/pods', '?regex=true')).toBe('')
+  })
+
+  it("leaves the old cluster's filters, selection and namespaces behind", () => {
+    expect(after('/resources/pods', '?search=api&filters=node%3An1&problems=failed&labels=a%3Db&ownerKind=Job&ownerName=j&resource=shop%2Fapi&namespaces=shop')).toBe('search=api')
+  })
+
+  it('applies to Resources lists only', () => {
+    expect(after('/gitops', '?search=web&apiGroup=apps')).toBe('')
+    expect(after('/resources/pods/shop/api', '?search=web&apiGroup=apps')).toBe('')
+  })
+})
 
 describe('createKindFilterStore', () => {
   it('keeps each cluster and each API group apart', () => {

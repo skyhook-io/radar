@@ -127,7 +127,7 @@ const DebugOverlay = lazyNamed(() => import('./components/DebugOverlay'), 'Debug
 import type { APIResource, TopologyNode, GroupingMode, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
 import { VIEW_SHORTCUT_KEYS, viewShortcutViews, type AppMainView } from './utils/viewShortcuts'
 import { createViewMemory } from './utils/viewMemory'
-import { createKindFilterStore } from './utils/kindFilterStore'
+import { createKindFilterStore, resourceListSwitchSearch } from './utils/kindFilterStore'
 import { kindToPluralWithGroup, pluralToKind, openExternal, apiVersionToGroup, relatedResourcePath, runGroupHistoryPath, searchHitToSelectedResource, withCrossViewParams, writeViewParams, CROSS_VIEW_PARAMS, namespacesFromSearch } from './utils/navigation'
 import { findSelectedTopologyNode, isVirtualPodGroup, pickedPodGroupAfter } from './utils/topology-selection'
 import {
@@ -1663,9 +1663,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         const diagnoseRun = new URLSearchParams(location.search).get('ai-run')
         if (diagnoseRun) nextParams.set('ai-run', diagnoseRun)
         for (const [key, value] of workspaceContextSwitchSearch(location.pathname, new URLSearchParams(location.search))) nextParams.set(key, value)
+        for (const [key, value] of resourceListSwitchSearch(location.pathname, location.search)) nextParams.set(key, value)
         navigate(
           { pathname: location.pathname, search: nextParams.toString() },
-          { replace: true, state: stripArchK8sHistoryState(location.state) },
+          { replace: true, state: { ...stripArchK8sHistoryState(location.state), clusterSwitched: true } },
         )
       }
 
