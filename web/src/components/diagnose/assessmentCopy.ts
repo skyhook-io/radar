@@ -86,6 +86,7 @@ export function assessmentCopyText(
       [
         "Radar flagged:",
         ...flags.map((item) => `- ${item}`),
+        "",
         "Read those cards before treating this as an all-clear.",
       ].join("\n"),
     );

@@ -336,7 +336,7 @@ describe("assessmentCopyText", () => {
       ],
     });
     expect(text).toContain(
-      "Radar flagged:\n- Radar also flagged CrashLoopBackOff · check that the answer covers it\nRead those cards before treating this as an all-clear.",
+      "Radar flagged:\n- Radar also flagged CrashLoopBackOff · check that the answer covers it\n\nRead those cards before treating this as an all-clear.",
     );
     expect(text).toContain("- Change history: incomplete");
     expect(text).toContain(

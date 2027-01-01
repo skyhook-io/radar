@@ -93,7 +93,7 @@ describe("Radar findings a healthy answer leaves open", () => {
     links()[0].click();
     expect(reveal.mock.calls).toEqual([["diagnose", "g1"]]);
     expect(await copied()).toContain(
-      "Radar flagged:\n- Radar also flagged CrashLoopBackOff · check that the answer covers it\nRead those cards",
+      "Radar flagged:\n- Radar also flagged CrashLoopBackOff · check that the answer covers it\n\nRead those cards",
     );
   });
 
@@ -134,6 +134,7 @@ describe("Radar findings a healthy answer leaves open", () => {
         "Radar flagged:",
         "- Radar also flagged 4 findings · check that the answer covers them",
         ...titles.map((title) => `  - ${title}`),
+        "",
         "Read those cards before treating this as an all-clear.",
       ].join("\n"),
     );
@@ -177,5 +178,24 @@ describe("Radar findings a healthy answer leaves open", () => {
         "  - CrashLoopBackOff",
       ].join("\n"),
     );
+  });
+
+  it("tells findings with one title apart across contradictions and the list", () => {
+    render([
+      finding("g1", "api Error"),
+      { ...finding("g2", "api Error"), status: "contradiction", role: "cause" },
+      { ...finding("g3", "api Error"), status: "contradiction", role: "cause" },
+    ]);
+    expect(links().map((link) => link.getAttribute("aria-label"))).toEqual([
+      "View the card for api Error (2 of 3)",
+      "View the card for api Error (3 of 3)",
+      "View the card for api Error (1 of 3)",
+    ]);
+    for (const link of links()) link.click();
+    expect(reveal.mock.calls.map(([, groupId]) => groupId)).toEqual([
+      "g2",
+      "g3",
+      "g1",
+    ]);
   });
 });

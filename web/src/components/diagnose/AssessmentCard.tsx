@@ -1407,12 +1407,16 @@ export function AllClearCard({
   // unaddressed card often just means the agent cited nothing, so those follow,
   // together in one notice.
   const signals = healthSignals ?? [];
-  const contradictions = signals
-    .filter((signal) => signal.status === "contradiction")
-    .map((signal) => [signal]);
-  const unaddressed = numberRepeatedTitles(
-    signals.filter((signal) => signal.status === "unaddressed"),
+  const flagged = numberRepeatedTitles(
+    signals.filter(
+      (signal) =>
+        signal.status === "unaddressed" || signal.status === "contradiction",
+    ),
   );
+  const contradictions = flagged
+    .filter((flag) => flag.status === "contradiction")
+    .map((flag) => [flag]);
+  const unaddressed = flagged.filter((flag) => flag.status === "unaddressed");
   const unaddressedGroup = unaddressed.length > 0 ? [unaddressed] : [];
   const viewCard = (flag: InvestigationHealthSignal) =>
     flag.sourceId && onRevealSource ? (
@@ -1431,8 +1435,8 @@ export function AllClearCard({
       data-health-flag={flags[0].status}
       className="rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-2 text-xs text-theme-text-primary"
     >
-      <div className="flex items-center gap-1.5 font-semibold text-warning-text">
-        <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
+      <div className="flex items-center gap-1.5 font-semibold text-warning-text [overflow-wrap:anywhere]">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />
         {healthFlagSentence(flags)}
       </div>
       {flags.length > 1 ? (
