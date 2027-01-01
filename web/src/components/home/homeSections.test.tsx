@@ -100,9 +100,9 @@ describe('Home All resources note', () => {
   for (const [name, kinds, data, noted] of [
     ['only built-in kinds Radar never counts have no count', [...builtIn, widget], { counts: { ConfigMap: 5, 'example.com/Widget': 0 } }, false],
     ['a custom resource has no count yet', [...builtIn, widget], { counts: { ConfigMap: 5 } }, true],
-    ['a kind is unavailable', [...builtIn, kind('', 'LimitRange')], { counts: { ConfigMap: 5 }, unavailable: ['LimitRange'] }, true],
+    ['a kind discovery missed is unavailable', builtIn, { counts: { ConfigMap: 5 }, unavailable: ['LimitRange'] }, true],
     ['a kind is refused', builtIn, { counts: { ConfigMap: 5 }, forbidden: ['Secret'] }, true],
-    ['a kind is partly counted', builtIn, { counts: { ConfigMap: 5 }, coverage: { ConfigMap: { status: 'partial', gaps: [] } } }, true],
+    ['a kind discovery missed is partly counted', [kind('', 'Lease')], { counts: { ConfigMap: 5 }, coverage: { ConfigMap: { status: 'partial', gaps: [] } } }, true],
   ] as const) {
     it(`${noted ? 'shows' : 'leaves out'} the line when ${name}`, () => {
       resourceCounts.data = data

@@ -26,8 +26,9 @@ function counts(open: 'secrets' | 'configmaps', props: object, listCoverage: Res
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   act(() => root!.render(<VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 40 }}><KeyboardShortcutProvider><ResourcesView
     namespaces={[]}
-    apiResources={[kind('secrets', 'Secret'), kind('configmaps', 'ConfigMap'), kind('limitranges', 'LimitRange')]}
-    resourceCounts={{ Secret: 7, ConfigMap: 5 }}
+    apiResources={[kind('secrets', 'Secret'), kind('configmaps', 'ConfigMap'), kind('limitranges', 'LimitRange'), kind('pods', 'Pod')]}
+    // The open list's own count replaces the polled one.
+    resourceCounts={{ Secret: open === 'secrets' ? 99 : 7, ConfigMap: 5, Pod: 3 }}
     resourceCoverage={{ Secret: own }}
     selectedKindQuery={{ isLoading: false, data: items, resourceName: open, group: '', ...(open === 'secrets' ? { coverage: listCoverage } : {}) }}
     locationPathname={`/resources/${open}`}
@@ -61,10 +62,47 @@ describe('sidebar counts when Secrets in Radar’s own namespace went uncounted'
     }
   }
 
+  it('explains a marked Secret count on hover, and not an exact one', () => {
+    vi.useFakeTimers()
+    try {
+      for (const [props, explained] of [[sure, false], [{}, true]] as const) {
+        counts('configmaps', props)
+        const badge = [...host!.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Secret'))!.querySelector('.font-mono')!
+        act(() => { badge.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); vi.advanceTimersByTime(1000) })
+        expect(document.body.textContent!.includes('more may exist outside them')).toBe(explained)
+        act(() => root!.unmount()); host!.remove()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps Secret in the sidebar when the only Secrets are Radar’s own', () => {
+    expect(counts('configmaps', { ...sure, resourceCounts: { Secret: 0, ConfigMap: 5 } })).toEqual({ total: '5', secrets: '0' })
+  })
+
+  it('keeps saying permissions are missing when only Radar’s own namespace is picked', () => {
+    const shown = counts('configmaps', { ...sure, resourceCounts: { ConfigMap: 5 }, resourceCoverage: {}, resourceForbidden: ['Secret'] })
+    expect(shown).toEqual({ total: '5', secrets: '' })
+    expect([...host!.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Secret'))!.querySelector('.lucide-shield')).not.toBeNull()
+  })
+
+  it('marks only the group Secrets are in', () => {
+    counts('configmaps', { ...sure, resourceForbidden: ['ReplicaSet'], apiResources: [kind('secrets', 'Secret'), kind('pods', 'Pod'), { ...kind('replicasets', 'ReplicaSet') }] })
+    const workloads = () => [...host!.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Workloads'))!
+    act(() => workloads().click())
+    expect(workloads().textContent).toBe('Workloads3')
+    act(() => workloads().click())
+  })
+
   it('keeps the lower bound while the open Secrets list has another gap', () => {
     const shown = counts('secrets', sure, gaps('radar_namespace_protected', 'user_forbidden'))
     expect(shown.secrets).toBe('≥7')
     expect(shown.total).toBe('≥12')
+  })
+
+  it('keeps the lower bound when a partial list doesn’t say what is missing', () => {
+    expect(counts('secrets', sure, gaps()).secrets).toBe('≥7')
   })
 
   it('keeps the lower bound while Radar collects the listed Secrets in only some namespaces', () => {

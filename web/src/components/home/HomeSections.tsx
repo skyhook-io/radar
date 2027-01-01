@@ -314,7 +314,9 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
   rows.push({ name: `Custom resources · ${customInUse} kinds`, ...sum(custom) })
   // Radar never counts some built-in kinds and sends nothing for them. A custom
   // resource it sends nothing for hasn't loaded.
-  const uncounted = listable.some((r) => partial(r) || unavailable.has(key(r)) || (r.isCrd && count(r) === undefined)) || [...forbidden].some((k) => !ownGap(k))
+  const uncounted = unavailable.size > 0 || [...forbidden].some((k) => !ownGap(k)) ||
+    Object.entries(counts?.coverage ?? {}).some(([k, c]) => !ownGap(k) && lowerBound(c)) ||
+    listable.some((r) => r.isCrd && count(r) === undefined)
   return (
     <HomeCard title="All resources" art="resources" tone="info" status={apiResources ? `${listable.length} kinds installed` : undefined} onNavigate={onNavigate}>
       <div className="space-y-1">
