@@ -223,6 +223,7 @@ export { VolumeSnapshotRenderer, VolumeSnapshotContentRenderer, VolumeSnapshotCl
 export { VolumeAttachmentRenderer } from './VolumeAttachmentRenderer'
 export { MetalLBIPAddressPoolRenderer, MetalLBL2AdvertisementRenderer, MetalLBBGPAdvertisementRenderer, MetalLBBGPPeerRenderer, MetalLBConfigurationStateRenderer } from './MetalLBRenderers'
 export { CephClusterRenderer, CephBlockPoolRenderer } from './RookCephRenderers'
+export { VirtualMachineRenderer, VirtualMachineInstanceRenderer } from './KubeVirtRenderers'
 
 export { CustomResourceDefinitionRenderer } from './CustomResourceDefinitionRenderer'
 

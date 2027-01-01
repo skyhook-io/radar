@@ -43,6 +43,7 @@ import {
   // Cluster
   Cpu,
   Server,
+  Monitor,
   FolderOpen,
   UserCog,
   Activity,
@@ -293,6 +294,10 @@ const KIND_ICON_MAP: Record<string, LucideIcon> = {
   backupstoragelocation: Cloud,
   volumesnapshotlocation: Camera,
   backuprepository: Package,
+
+  // KubeVirt
+  virtualmachine: Monitor,
+  virtualmachineinstance: Monitor,
 }
 
 /** Get the icon for a Kubernetes resource kind (case-insensitive). */

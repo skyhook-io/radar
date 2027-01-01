@@ -112,6 +112,7 @@ func TestIntegrationReadBaselineCatalogCoverage(t *testing.T) {
 		"kubernetes.crossplane.io/providerconfigs", "helm.crossplane.io/providerconfigs", "helm.crossplane.io/releases",
 		"aquasecurity.github.io/exposedsecretreports",
 		"ceph.rook.io/cephclusters",
+		"kubevirt.io/virtualmachines", "kubevirt.io/virtualmachineinstances",
 	} {
 		if entries[key].Decision != "withhold" {
 			t.Errorf("sensitive or pending-review tuple %s must be withheld", key)

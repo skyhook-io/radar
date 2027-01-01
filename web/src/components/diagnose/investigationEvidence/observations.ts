@@ -21,6 +21,7 @@ import {
   diagnosisSeverityTone,
 } from "../diagnoseEvidenceTypes";
 import { getCrossplaneConditionTone } from "@skyhook-io/k8s-ui/components/resources/resource-utils-crossplane";
+import { getKubeVirtStatus, isKubeVirtFailing } from "@skyhook-io/k8s-ui/components/resources/resource-utils-kubevirt";
 import { investigationResourceEvidenceSummary } from "../investigationResourceEvidenceModel";
 import { kindToPluralWithGroup } from "../../../utils/navigation";
 import { pluralToKind } from "@skyhook-io/k8s-ui";
@@ -709,11 +710,14 @@ export function addResourceObservation(
     ((ready !== undefined && ready < desired) ||
       (available !== undefined && available < desired) ||
       (replicas?.unavailable ?? 0) > 0);
-  const adverseCondition = (context?.statusSummary?.conditions ?? []).some(
-    (condition) =>
-      (getCrossplaneConditionTone(resource, condition) ??
-        defaultConditionTone(condition)) === "fail",
-  );
+  const kubeVirt = getKubeVirtStatus(resource);
+  const adverseCondition = kubeVirt
+    ? isKubeVirtFailing(kubeVirt)
+    : (context?.statusSummary?.conditions ?? []).some(
+        (condition) =>
+          (getCrossplaneConditionTone(resource, condition) ??
+            defaultConditionTone(condition)) === "fail",
+      );
   const gitOpsAdverse = Boolean(
     gitOpsDiagnosis &&
     (gitOpsDiagnosis.health?.toLowerCase() === "degraded" ||

@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/karpenter"
+	"github.com/skyhook-io/radar/pkg/kubevirt"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rook"
@@ -141,6 +142,10 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 		return summarizeMetalLBBGPPeer(obj)
 	case group == metalLBGroup && kind == "ConfigurationState":
 		return summarizeMetalLBConfigurationState(obj)
+	case group == kubevirt.Group && kind == "VirtualMachine":
+		return summarizeVirtualMachine(obj)
+	case group == kubevirt.Group && kind == "VirtualMachineInstance":
+		return summarizeVirtualMachineInstance(obj)
 	case group == rook.Group && kind == "CephCluster":
 		return summarizeCephCluster(obj)
 	case group == rook.Group && kind == "CephBlockPool":

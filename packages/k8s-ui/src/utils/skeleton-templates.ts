@@ -337,6 +337,36 @@ spec:
   includedNamespaces:
     - <namespace-to-restore>`,
 
+  'kubevirt.io/VirtualMachine': `apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: my-vm
+  namespace: default
+spec:
+  runStrategy: Halted
+  template:
+    spec:
+      domain:
+        cpu:
+          cores: 1
+        memory:
+          guest: 1Gi
+        devices:
+          disks:
+            - name: root
+              disk:
+                bus: virtio
+          interfaces:
+            - name: default
+              masquerade: {}
+      networks:
+        - name: default
+          pod: {}
+      volumes:
+        - name: root
+          containerDisk:
+            image: <container-disk-image>`,
+
   'postgresql.cnpg.io/Cluster': `apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:

@@ -8,6 +8,7 @@ import {
   SquareArrowOutUpRight,
 } from "lucide-react";
 import { getCrossplaneConditionTone } from "@skyhook-io/k8s-ui/components/resources/resource-utils-crossplane";
+import { getKubeVirtConditionTone, getKubeVirtStatus } from "@skyhook-io/k8s-ui/components/resources/resource-utils-kubevirt";
 import { defaultConditionTone, displayKind } from "@skyhook-io/k8s-ui";
 import type {
   InvestigationEvidenceData,
@@ -153,7 +154,12 @@ export function conditionStatusTone(condition: {
   status: string;
   reason?: string;
 }, resource?: InvestigationKubernetesResource): "healthy" | "degraded" | "unhealthy" | "unknown" | "neutral" {
-  switch (getCrossplaneConditionTone(resource, condition) ?? defaultConditionTone(condition)) {
+  const kubeVirt = getKubeVirtStatus(resource);
+  switch (
+    kubeVirt
+      ? getKubeVirtConditionTone(kubeVirt, condition)
+      : getCrossplaneConditionTone(resource, condition) ?? defaultConditionTone(condition)
+  ) {
     case "neutral":
       return "neutral";
     case "ok":

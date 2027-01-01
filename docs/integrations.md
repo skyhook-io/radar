@@ -1981,6 +1981,57 @@ Not covered: display topology graph nodes, VolumeGroupSnapshots, and snapshot cr
 
 ---
 
+## KubeVirt
+
+[KubeVirt](https://kubevirt.io/) runs virtual machines on Kubernetes. Radar reads `VirtualMachine` and `VirtualMachineInstance` (`kubevirt.io/v1`), read-only, from the Kubernetes API alone. A VirtualMachine (VM) is the definition and its run strategy; a VirtualMachineInstance (VMI) is one run of the guest, and can exist without a VM.
+
+### What Radar Shows
+
+**VM drawer:** status, run strategy (`spec.runStrategy`, or the older `spec.running`), a link to its instance when there is one, vCPUs and topology, memory, instancetype and preference, and a note when KubeVirt says a restart is needed to apply spec changes.
+
+**VMI drawer:** status, node, whether the guest agent is connected and the guest OS it reports, and vCPUs and memory: what the guest runs with where KubeVirt reports it, else what is configured. A guest without the agent reads "Not reported", which is not a failure.
+
+**Both drawers:**
+- **Disks:** every disk, CD-ROM, LUN and filesystem with its bus, boot order and what backs it, linking the PersistentVolumeClaim, DataVolume, ConfigMap or Secret. Inline cloud-init shows as set, never its content.
+- **Networks:** the pod network or Multus network each interface uses and how it is bound. Addresses are on the VMI.
+- **Conditions:** `Ready` is False on every VM that isn't running, so an expected `Ready=False` stays neutral.
+
+Sizes an instancetype sets are not on the VM, so the VM shows them as set by the instancetype. The VMI has the resolved values.
+
+**Status:** KubeVirt's own `status.printableStatus` for a VM and `status.phase` for a VMI, with the failures those leave out.
+
+| Status | Reads as |
+|--------|----------|
+| Running, Migrating | Healthy while `Ready` is True. Amber when the guest fails its readiness probe or KubeVirt can't sync the spec to it. Not being ready during a migration is neutral. Unknown when readiness isn't reported. |
+| Stopped, Stopping, Succeeded | Neutral: not ready by design |
+| Not reported, Terminating | Unknown without a status, neutral while it is deleted |
+| Provisioning, Starting, WaitingForVolumeBinding, WaitingForReceiver, Pending, Scheduling, Scheduled | Neutral, until KubeVirt reports why the guest can't start |
+| Paused | Neutral when a user or a migration paused it, red on a storage error. Amber when something else also keeps the guest from being ready |
+| CrashLoopBackOff, ErrImagePull, ImagePullBackOff, ErrorPvcNotFound, Failed | Red |
+| ErrorUnschedulable, DataVolumeError, ErrorVMStateInUse, Unknown | Amber |
+| Any, with the VM's `Failure` or `ManualRecoveryRequired` condition True | At least amber: KubeVirt can't do what the VM asks |
+
+A VM that keeps failing to start alternates between "Starting" and "CrashLoopBackOff"; Radar treats both as a crash loop and quotes the hypervisor's error while KubeVirt reports it.
+
+**Tables:** VMs show status, run strategy, vCPUs, memory and the failure message; VMIs show status, node, IP, vCPUs, memory and the failure message. Instancetype and guest OS are in the column picker. These columns replace KubeVirt's printer columns.
+
+**Issues:** a red status is critical and an amber one is a warning, under "Controller reports a problem". A VM and its VMI share one Issue. When the launcher Pod can't be scheduled or can't pull its image, the Pod's Issue is shown on the VM instead of KubeVirt's copy, because it has the diagnosis. Stopping or pausing a VM raises nothing by itself. MCP list summaries carry the same status, reason and run strategy.
+
+### Supported Resources
+
+| Resource | API Group | Topology | Detail View | Issues |
+|----------|-----------|:--------:|:-----------:|:------:|
+| VirtualMachine | `kubevirt.io/v1` | — | Yes | Yes |
+| VirtualMachineInstance | `kubevirt.io/v1` | — | Yes | Yes |
+
+Collection is on by default in the Helm chart (`rbac.crdGroups.kubevirt`). Radar Cloud's default integration-read role grants neither kind, because inline cloud-init often sets passwords and keys. See [the default read policy](cloud-rbac-baseline.md).
+
+The rules are checked against KubeVirt v1.10 with fixtures shared by the backend and the UI (`pkg/kubevirt/testdata/status.json`). Those marked `synthetic` are written from its source; the rest are captured from a real controller.
+
+Not covered: links between VMs and their launcher Pods, nodes and volumes in Related Resources and the topology, DataVolume import progress, migrations, snapshots, pools, console access, and starting or stopping a VM.
+
+---
+
 ## Rook Ceph
 
 [Rook](https://rook.io/) runs Ceph on Kubernetes. Radar reads its `CephCluster` and `CephBlockPool` objects (`ceph.rook.io/v1`), read-only, from the Kubernetes API alone: no Ceph dashboard, toolbox commands or metrics. Fields are those Rook's controllers write as of v1.21; one a version doesn't write reads as unknown.

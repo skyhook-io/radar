@@ -10,6 +10,13 @@ entries:
     decision: grant
     reason: "Volume, engine and replica state: sizes, nodes, replica modes, rebuild progress and backup times. No credentials (spec.fromBackup is a backup URL, not a secret). They live in the Longhorn namespace, so a namespace-scoped caller usually can't read them."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
+  - group: "kubevirt.io"
+    resources: ["virtualmachines","virtualmachineinstances"]
+    scope: Namespaced
+    collection: "kubevirt"
+    decision: withhold
+    reason: "Volumes accept inline cloud-init (userData, networkData), which often sets passwords and keys. Native visibility adds no caller grants."
+    source: "https://github.com/kubevirt/kubevirt/blob/v1.10.0/staging/src/kubevirt.io/api/core/v1/schema.go"
   - group: "ceph.rook.io"
     resources: ["cephblockpools"]
     scope: Namespaced

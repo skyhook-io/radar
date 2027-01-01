@@ -4,6 +4,7 @@ import { getStrimziConnectorColumnValue, getStrimziClusterColumnValue } from './
 import { getVolumeSnapshotColumnValue, getVolumeSnapshotSortValue } from './resource-utils-volumesnapshot'
 import { getVolumeAttachmentColumnValue, getVolumeAttachmentSearchFields, getVolumeAttachmentSortValue } from './resource-utils-volumeattachment'
 import { getMetalLBColumnValue, getMetalLBSortValue } from './resource-utils-metallb'
+import { getKubeVirtColumnValue, getKubeVirtSortValue } from './resource-utils-kubevirt'
 import { getRookColumnValue, getRookSortValue } from './resource-utils-rook'
 import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
@@ -468,6 +469,7 @@ const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
   'peerAddress', 'peerASN', 'myASN', 'bfdProfile', 'ebgpMultiHop', 'configComponent', 'configErrors',
   'cephPhase', 'cephMessage', 'cephHealthChecks', 'cephCapacity', 'cephVersion', 'cephMons', 'cephExternal', 'cephLastChecked',
   'cephPoolProtection', 'cephFailureDomain', 'cephDeviceClass', 'cephMirroring',
+  'vmRunStrategy', 'vmInstancetype', 'vmCPU', 'vmMemory', 'vmMessage', 'vmNode', 'vmIP', 'vmGuestOS',
   'name', 'namespace', 'age', 'status', 'ready', 'restarts', 'type', 'version',
   'desired', 'available', 'upToDate', 'lastSeen', 'lastSync', 'count', 'reason', 'object',
   'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'cpuLimits', 'memoryLimits', 'containers',
@@ -784,6 +786,29 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'cephFailureDomain', label: 'Failure Domain', width: 'w-32 shrink-0' },
     { key: 'cephDeviceClass', label: 'Device Class', width: 'w-28 shrink-0' },
     { key: 'cephMirroring', label: 'Mirroring', width: 'w-28 shrink-0' },
+    { key: 'age', label: 'Age', width: 'w-24 shrink-0' },
+  ],
+  virtualmachines: [
+    { key: 'name', label: 'Name', width: 'min-w-40' },
+    { key: 'namespace', label: 'Namespace', width: 'w-40 shrink-0' },
+    { key: 'status', label: 'Status', width: 'w-44 shrink-0', tooltip: 'What KubeVirt reports. Stopping or pausing a virtual machine is not itself a problem.' },
+    { key: 'vmRunStrategy', label: 'Run Strategy', width: 'w-32 shrink-0', tooltip: 'Whether KubeVirt should keep the guest running.' },
+    { key: 'vmCPU', label: 'vCPUs', width: 'w-20 shrink-0', tooltip: 'Configured vCPUs. Empty when an instancetype sets them.' },
+    { key: 'vmMemory', label: 'Memory', width: 'w-28 shrink-0', tooltip: 'Configured guest memory. Empty when an instancetype sets it.' },
+    { key: 'vmInstancetype', label: 'Instancetype', width: 'w-36 shrink-0', defaultVisible: false },
+    { key: 'vmMessage', label: 'Message', width: 'min-w-48', tooltip: 'Why the virtual machine is failing.' },
+    { key: 'age', label: 'Age', width: 'w-24 shrink-0' },
+  ],
+  virtualmachineinstances: [
+    { key: 'name', label: 'Name', width: 'min-w-40' },
+    { key: 'namespace', label: 'Namespace', width: 'w-40 shrink-0' },
+    { key: 'status', label: 'Status', width: 'w-36 shrink-0', tooltip: 'The phase KubeVirt reports, or Paused. Green only while the guest runs and is ready.' },
+    { key: 'vmNode', label: 'Node', width: 'min-w-36' },
+    { key: 'vmIP', label: 'IP', width: 'w-36 shrink-0' },
+    { key: 'vmCPU', label: 'vCPUs', width: 'w-20 shrink-0' },
+    { key: 'vmMemory', label: 'Memory', width: 'w-28 shrink-0' },
+    { key: 'vmGuestOS', label: 'Guest OS', width: 'w-44 shrink-0', defaultVisible: false, tooltip: 'Reported only when the guest runs the QEMU guest agent.' },
+    { key: 'vmMessage', label: 'Message', width: 'min-w-48', tooltip: 'Why the instance is failing.' },
     { key: 'age', label: 'Age', width: 'w-24 shrink-0' },
   ],
   opentelemetrycollectors: [
@@ -3423,6 +3448,8 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   configurationstates: ['metallb.io'],
   cephclusters: ['ceph.rook.io'],
   cephblockpools: ['ceph.rook.io'],
+  virtualmachines: ['kubevirt.io'],
+  virtualmachineinstances: ['kubevirt.io'],
   opentelemetrycollectors: ['opentelemetry.io'],
   instrumentations: ['opentelemetry.io'],
   canaries: ['flagger.app'],
@@ -6273,6 +6300,8 @@ export function ResourcesView({
     if (metalLBValue !== undefined) return metalLBValue
     const rookValue = getRookSortValue(resource, column)
     if (rookValue !== undefined) return rookValue
+    const kubevirtValue = getKubeVirtSortValue(resource, column)
+    if (kubevirtValue !== undefined) return kubevirtValue
     const otelValue = getOpenTelemetryColumnValue(resource, column)
     if (otelValue !== undefined) return otelValue
     const flaggerValue = getFlaggerColumnValue(resource, column)
@@ -9045,6 +9074,11 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
   if (rookValue !== undefined) {
     if (column === 'status') return <GenericCell resource={resource} column={column} />
     return <span className="text-sm text-theme-text-secondary break-words">{rookValue || '-'}</span>
+  }
+  const kubevirtValue = getKubeVirtColumnValue(resource, column)
+  if (kubevirtValue !== undefined) {
+    if (column === 'status') return <GenericCell resource={resource} column={column} />
+    return <span className="text-sm text-theme-text-secondary break-words">{kubevirtValue || '-'}</span>
   }
   if (isApiGroup(resource.apiVersion, 'opentelemetry.io') && ['opentelemetrycollectors', 'instrumentations'].includes(kindLower)) {
     if (column === 'status') return <GenericCell resource={resource} column={column} />

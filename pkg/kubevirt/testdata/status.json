@@ -1,0 +1,1243 @@
+{
+  "vms": [
+    {
+      "name": "running",
+      "want": "Running",
+      "level": "healthy",
+      "reason": "",
+      "object": {
+        "status": {
+          "printableStatus": "Running",
+          "ready": true,
+          "created": true,
+          "runStrategy": "Always",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:24:29Z",
+              "status": "True",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "LiveMigratable"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "StorageLiveMigratable"
+            }
+          ]
+        },
+        "spec": {
+          "runStrategy": "Always"
+        }
+      }
+    },
+    {
+      "name": "restart required",
+      "want": "Running",
+      "level": "healthy",
+      "reason": "",
+      "object": {
+        "status": {
+          "printableStatus": "Running",
+          "ready": true,
+          "created": true,
+          "runStrategy": "Always",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:24:56Z",
+              "status": "True",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "LiveMigratable"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "StorageLiveMigratable"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:25:59Z",
+              "message": "a non-live-updatable field was changed in the template spec",
+              "status": "True",
+              "type": "RestartRequired"
+            }
+          ]
+        },
+        "spec": {
+          "runStrategy": "Always"
+        }
+      }
+    },
+    {
+      "name": "halted",
+      "want": "Stopped",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "status": {
+          "printableStatus": "Stopped",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "VMI does not exist",
+              "reason": "VMINotExists",
+              "status": "False",
+              "type": "Ready"
+            }
+          ]
+        },
+        "spec": {
+          "runStrategy": "Halted"
+        }
+      }
+    },
+    {
+      "name": "manual, never started",
+      "want": "Stopped",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "status": {
+          "printableStatus": "Stopped",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:24:46Z",
+              "message": "VMI does not exist",
+              "reason": "VMINotExists",
+              "status": "False",
+              "type": "Ready"
+            }
+          ]
+        },
+        "spec": {
+          "runStrategy": "Manual"
+        }
+      }
+    },
+    {
+      "name": "paused by a user",
+      "want": "Paused",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "status": {
+          "printableStatus": "Paused",
+          "created": true,
+          "runStrategy": "Always",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:25:59Z",
+              "message": "the status of pod readiness gate \"kubevirt.io/virtual-machine-unpaused\" is not \"True\", but False",
+              "reason": "ReadinessGatesNotReady",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "LiveMigratable"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "StorageLiveMigratable"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:25:59Z",
+              "message": "VMI was paused by user",
+              "reason": "PausedByUser",
+              "status": "True",
+              "type": "Paused"
+            }
+          ]
+        },
+        "spec": {
+          "runStrategy": "Always"
+        }
+      }
+    },
+    {
+      "name": "crash loop while waiting to retry",
+      "want": "CrashLoopBackOff",
+      "level": "unhealthy",
+      "reason": "CrashLoopBackOff",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "CrashLoopBackOff",
+          "startFailure": {
+            "consecutiveFailCount": 3,
+            "lastFailedVMIUID": "7aaa789c-fc37-4834-ae40-a8973956abc2",
+            "retryAfterTimestamp": "2026-12-31T12:24:03Z"
+          },
+          "runStrategy": "Always",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "VMINotExists",
+              "message": "VMI does not exist",
+              "lastTransitionTime": "2026-12-31T12:21:38Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "guest rejected by the hypervisor",
+      "want": "Starting",
+      "level": "degraded",
+      "reason": "GuestSyncFailed",
+      "object": {
+        "status": {
+          "printableStatus": "Starting",
+          "created": true,
+          "runStrategy": "Always",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:24:46Z",
+              "message": "Guest VM is not reported as running",
+              "reason": "GuestNotRunning",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "LiveMigratable"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "StorageLiveMigratable"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:25:30Z",
+              "message": "server error. command SyncVMI failed: \"LibvirtError(Code=67, Domain=10, Message='unsupported configuration: CPU mode 'host-passthrough' for aarch64 qemu domain on aarch64 host is not supported by hypervisor')\"",
+              "reason": "Synchronizing with the Domain failed.",
+              "status": "False",
+              "type": "Synchronized"
+            }
+          ]
+        },
+        "spec": {
+          "runStrategy": "Always"
+        }
+      }
+    },
+    {
+      "name": "missing PVC",
+      "want": "ErrorPvcNotFound",
+      "level": "unhealthy",
+      "reason": "ErrorPvcNotFound",
+      "object": {
+        "status": {
+          "printableStatus": "ErrorPvcNotFound",
+          "created": true,
+          "runStrategy": "Always",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "virt-launcher pod has not yet been scheduled",
+              "reason": "PodNotExists",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "PVC vms/does-not-exist does not exist, waiting for it to appear",
+              "reason": "FailedPvcNotFound",
+              "status": "False",
+              "type": "Synchronized"
+            },
+            {
+              "lastTransitionTime": null,
+              "message": "PVC vms/does-not-exist does not exist, waiting for it to appear",
+              "reason": "Unschedulable",
+              "status": "False",
+              "type": "PodScheduled"
+            }
+          ]
+        },
+        "spec": {
+          "runStrategy": "Always"
+        }
+      }
+    },
+    {
+      "name": "no node fits",
+      "want": "ErrorUnschedulable",
+      "level": "degraded",
+      "reason": "ErrorUnschedulable",
+      "object": {
+        "status": {
+          "printableStatus": "ErrorUnschedulable",
+          "created": true,
+          "runStrategy": "Always",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "Guest VM is not reported as running",
+              "reason": "GuestNotRunning",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.",
+              "reason": "Unschedulable",
+              "status": "False",
+              "type": "PodScheduled"
+            }
+          ]
+        },
+        "spec": {
+          "runStrategy": "Always"
+        }
+      }
+    },
+    {
+      "name": "image pull",
+      "want": "ImagePullBackOff",
+      "level": "unhealthy",
+      "reason": "ImagePullBackOff",
+      "object": {
+        "status": {
+          "printableStatus": "ImagePullBackOff",
+          "created": true,
+          "runStrategy": "RerunOnFailure",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "Guest VM is not reported as running",
+              "reason": "GuestNotRunning",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:21:03Z",
+              "message": "Back-off pulling image \"quay.io/kubevirt/no-such-image:none\": ErrImagePull: failed to pull and unpack image \"quay.io/kubevirt/no-such-image:none\": failed to resolve reference \"quay.io/kubevirt/no-such-image:none\": unexpected status from HEAD request to https://quay.io/v2/kubevirt/no-such-image/manifests/none: 401 Unauthorized",
+              "reason": "ImagePullBackOff",
+              "status": "False",
+              "type": "Synchronized"
+            }
+          ]
+        },
+        "spec": {
+          "runStrategy": "RerunOnFailure"
+        }
+      }
+    },
+    {
+      "name": "failed DataVolume",
+      "want": "DataVolumeError",
+      "level": "degraded",
+      "reason": "DataVolumeError",
+      "object": {
+        "status": {
+          "printableStatus": "DataVolumeError",
+          "created": true,
+          "runStrategy": "Always",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "virt-launcher pod has not yet been scheduled",
+              "reason": "PodNotExists",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": null,
+              "message": "Not all of the VMI's DVs are ready",
+              "reason": "NotAllDVsReady",
+              "status": "False",
+              "type": "DataVolumesReady"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "Provisioning"
+            }
+          ]
+        },
+        "spec": {
+          "runStrategy": "Always"
+        }
+      }
+    },
+    {
+      "name": "retrying after failed starts",
+      "want": "Starting",
+      "level": "unhealthy",
+      "reason": "CrashLoopBackOff",
+      "object": {
+        "status": {
+          "printableStatus": "Starting",
+          "created": true,
+          "runStrategy": "Always",
+          "startFailure": {
+            "consecutiveFailCount": 3,
+            "retryAfterTimestamp": "2026-12-31T12:42:10Z"
+          },
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:42:10Z",
+              "message": "Guest VM is not reported as running",
+              "reason": "GuestNotRunning",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "LiveMigratable"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "StorageLiveMigratable"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:42:17Z",
+              "message": "server error. command SyncVMI failed: \"LibvirtError(Code=67, Domain=10, Message='unsupported configuration: CPU mode 'host-passthrough' for aarch64 qemu domain on aarch64 host is not supported by hypervisor')\"",
+              "reason": "Synchronizing with the Domain failed.",
+              "status": "False",
+              "type": "Synchronized"
+            }
+          ]
+        },
+        "spec": {
+          "runStrategy": "Always"
+        }
+      }
+    },
+    {
+      "name": "starting",
+      "synthetic": true,
+      "want": "Starting",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Starting",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "GuestNotRunning",
+              "message": "Guest VM is not reported as running"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "provisioning disks",
+      "synthetic": true,
+      "want": "Provisioning",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Provisioning",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "VMINotExists"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "waiting for a volume",
+      "synthetic": true,
+      "want": "WaitingForVolumeBinding",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "WaitingForVolumeBinding",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "PodNotExists"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "stopping",
+      "synthetic": true,
+      "want": "Stopping",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Stopping",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "PodTerminating"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "migrating",
+      "synthetic": true,
+      "want": "Migrating",
+      "level": "healthy",
+      "reason": "",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Migrating",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "running but failing its readiness probe",
+      "synthetic": true,
+      "want": "Running",
+      "level": "degraded",
+      "reason": "GuestNotReady",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Running",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "GuestNotReady",
+              "message": "Guest is not ready"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "running, readiness not reported",
+      "synthetic": true,
+      "want": "Running",
+      "level": "unknown",
+      "reason": "",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Running"
+        }
+      }
+    },
+    {
+      "name": "paused on a storage error",
+      "synthetic": true,
+      "want": "Paused",
+      "level": "unhealthy",
+      "reason": "PausedIOError",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Paused",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "ReadinessGatesNotReady"
+            },
+            {
+              "type": "Paused",
+              "status": "True",
+              "reason": "PausedIOError",
+              "message": "VMI was paused, low-level IO error detected"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "paused by a user while another gate fails",
+      "synthetic": true,
+      "want": "Paused",
+      "level": "degraded",
+      "reason": "ReadinessGatesNotReady",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Paused",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "ReadinessGatesNotReady",
+              "message": "the status of pod readiness gate \"kubevirt.io/virtual-machine-unpaused\" is not \"True\", but False, the status of pod readiness gate \"example.com/other\" is not \"True\", but False"
+            },
+            {
+              "type": "Paused",
+              "status": "True",
+              "reason": "PausedByUser"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "VMI rejected by a quota",
+      "synthetic": true,
+      "want": "Starting",
+      "level": "degraded",
+      "reason": "FailedCreate",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Starting",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "VMINotExists"
+            },
+            {
+              "type": "Failure",
+              "status": "True",
+              "reason": "FailedCreate",
+              "message": "exceeded quota: vms"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "state unknown",
+      "synthetic": true,
+      "want": "Unknown",
+      "level": "degraded",
+      "reason": "GuestStateUnknown",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Unknown",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "PodNotExists"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "being deleted",
+      "synthetic": true,
+      "want": "Terminating",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Terminating",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False"
+            }
+          ]
+        },
+        "metadata": {
+          "deletionTimestamp": "2026-12-31T12:30:00Z"
+        }
+      }
+    },
+    {
+      "name": "no status yet",
+      "synthetic": true,
+      "want": "Not reported",
+      "level": "unknown",
+      "reason": "",
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {}
+      }
+    },
+    {
+      "name": "stopped, needs manual recovery",
+      "want": "Stopped",
+      "level": "degraded",
+      "reason": "ManualRecoveryRequired",
+      "synthetic": true,
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Stopped",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "VMINotExists",
+              "message": "VMI does not exist"
+            },
+            {
+              "type": "ManualRecoveryRequired",
+              "status": "True"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "running, but KubeVirt refuses a change",
+      "want": "Running",
+      "level": "degraded",
+      "reason": "HotPlugVolumeError",
+      "synthetic": true,
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Running",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            },
+            {
+              "type": "Failure",
+              "status": "True",
+              "reason": "HotPlugVolumeError",
+              "message": "Error encountered while updating VMI"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "paused by a user, but KubeVirt refuses a change",
+      "want": "Paused",
+      "level": "degraded",
+      "reason": "HotPlugVolumeError",
+      "synthetic": true,
+      "object": {
+        "spec": {
+          "runStrategy": "Always"
+        },
+        "status": {
+          "printableStatus": "Paused",
+          "conditions": [
+            {
+              "type": "Paused",
+              "status": "True",
+              "reason": "PausedByUser"
+            },
+            {
+              "type": "Failure",
+              "status": "True",
+              "reason": "HotPlugVolumeError",
+              "message": "Error encountered while updating VMI"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "vmis": [
+    {
+      "name": "running",
+      "want": "Running",
+      "level": "healthy",
+      "reason": "",
+      "object": {
+        "status": {
+          "phase": "Running",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:24:29Z",
+              "status": "True",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "LiveMigratable"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "StorageLiveMigratable"
+            }
+          ],
+          "nodeName": "radar-kubevirt-control-plane",
+          "interfaces": [
+            {
+              "infoSource": "domain",
+              "ipAddress": "10.244.0.33",
+              "ipAddresses": [
+                "10.244.0.33"
+              ],
+              "linkState": "up",
+              "mac": "c6:a2:90:03:33:8a",
+              "name": "default",
+              "podInterfaceName": "eth0",
+              "queueCount": 1
+            }
+          ],
+          "guestOSInfo": {}
+        }
+      }
+    },
+    {
+      "name": "standalone",
+      "want": "Running",
+      "level": "healthy",
+      "reason": "",
+      "object": {
+        "status": {
+          "phase": "Running",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:24:55Z",
+              "status": "True",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "LiveMigratable"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "StorageLiveMigratable"
+            }
+          ],
+          "nodeName": "radar-kubevirt-control-plane",
+          "interfaces": [
+            {
+              "infoSource": "domain",
+              "ipAddress": "10.244.0.36",
+              "ipAddresses": [
+                "10.244.0.36"
+              ],
+              "linkState": "up",
+              "mac": "7a:05:8e:32:a0:3f",
+              "name": "default",
+              "podInterfaceName": "eth0",
+              "queueCount": 1
+            }
+          ],
+          "guestOSInfo": {}
+        }
+      }
+    },
+    {
+      "name": "paused by a user",
+      "want": "Paused",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "status": {
+          "phase": "Running",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:25:59Z",
+              "message": "the status of pod readiness gate \"kubevirt.io/virtual-machine-unpaused\" is not \"True\", but False",
+              "reason": "ReadinessGatesNotReady",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "LiveMigratable"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "StorageLiveMigratable"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:25:59Z",
+              "message": "VMI was paused by user",
+              "reason": "PausedByUser",
+              "status": "True",
+              "type": "Paused"
+            }
+          ],
+          "nodeName": "radar-kubevirt-control-plane",
+          "interfaces": [
+            {
+              "infoSource": "domain",
+              "ipAddress": "10.244.0.34",
+              "ipAddresses": [
+                "10.244.0.34"
+              ],
+              "linkState": "up",
+              "mac": "3e:cc:ed:d3:1a:c2",
+              "name": "default",
+              "podInterfaceName": "eth0",
+              "queueCount": 1
+            }
+          ],
+          "guestOSInfo": {}
+        }
+      }
+    },
+    {
+      "name": "guest rejected by the hypervisor",
+      "want": "Scheduled",
+      "level": "degraded",
+      "reason": "GuestSyncFailed",
+      "object": {
+        "status": {
+          "phase": "Scheduled",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:24:46Z",
+              "message": "Guest VM is not reported as running",
+              "reason": "GuestNotRunning",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "LiveMigratable"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "StorageLiveMigratable"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:25:30Z",
+              "message": "server error. command SyncVMI failed: \"LibvirtError(Code=67, Domain=10, Message='unsupported configuration: CPU mode 'host-passthrough' for aarch64 qemu domain on aarch64 host is not supported by hypervisor')\"",
+              "reason": "Synchronizing with the Domain failed.",
+              "status": "False",
+              "type": "Synchronized"
+            }
+          ],
+          "nodeName": "radar-kubevirt-control-plane",
+          "interfaces": [
+            {
+              "infoSource": "domain",
+              "linkState": "up",
+              "mac": "72:24:a6:5d:b7:ad",
+              "name": "default",
+              "podInterfaceName": "eth0",
+              "queueCount": 1
+            }
+          ],
+          "guestOSInfo": {}
+        }
+      }
+    },
+    {
+      "name": "missing PVC",
+      "want": "Pending",
+      "level": "unhealthy",
+      "reason": "FailedPvcNotFound",
+      "object": {
+        "status": {
+          "phase": "Pending",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "virt-launcher pod has not yet been scheduled",
+              "reason": "PodNotExists",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "PVC vms/does-not-exist does not exist, waiting for it to appear",
+              "reason": "FailedPvcNotFound",
+              "status": "False",
+              "type": "Synchronized"
+            },
+            {
+              "lastTransitionTime": null,
+              "message": "PVC vms/does-not-exist does not exist, waiting for it to appear",
+              "reason": "Unschedulable",
+              "status": "False",
+              "type": "PodScheduled"
+            }
+          ],
+          "guestOSInfo": {}
+        }
+      }
+    },
+    {
+      "name": "no node fits",
+      "want": "Scheduling",
+      "level": "degraded",
+      "reason": "Unschedulable",
+      "object": {
+        "status": {
+          "phase": "Scheduling",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "Guest VM is not reported as running",
+              "reason": "GuestNotRunning",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.",
+              "reason": "Unschedulable",
+              "status": "False",
+              "type": "PodScheduled"
+            }
+          ],
+          "guestOSInfo": {}
+        }
+      }
+    },
+    {
+      "name": "image pull",
+      "want": "Scheduling",
+      "level": "unhealthy",
+      "reason": "ImagePullBackOff",
+      "object": {
+        "status": {
+          "phase": "Scheduling",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "Guest VM is not reported as running",
+              "reason": "GuestNotRunning",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": "2026-12-31T12:21:03Z",
+              "message": "Back-off pulling image \"quay.io/kubevirt/no-such-image:none\": ErrImagePull: failed to pull and unpack image \"quay.io/kubevirt/no-such-image:none\": failed to resolve reference \"quay.io/kubevirt/no-such-image:none\": unexpected status from HEAD request to https://quay.io/v2/kubevirt/no-such-image/manifests/none: 401 Unauthorized",
+              "reason": "ImagePullBackOff",
+              "status": "False",
+              "type": "Synchronized"
+            }
+          ],
+          "guestOSInfo": {}
+        }
+      }
+    },
+    {
+      "name": "waiting for a DataVolume",
+      "want": "Pending",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "status": {
+          "phase": "Pending",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-12-31T12:20:57Z",
+              "message": "virt-launcher pod has not yet been scheduled",
+              "reason": "PodNotExists",
+              "status": "False",
+              "type": "Ready"
+            },
+            {
+              "lastTransitionTime": null,
+              "message": "Not all of the VMI's DVs are ready",
+              "reason": "NotAllDVsReady",
+              "status": "False",
+              "type": "DataVolumesReady"
+            },
+            {
+              "lastTransitionTime": null,
+              "status": "True",
+              "type": "Provisioning"
+            }
+          ],
+          "guestOSInfo": {}
+        }
+      }
+    },
+    {
+      "name": "failed",
+      "synthetic": true,
+      "want": "Failed",
+      "level": "unhealthy",
+      "reason": "GuestFailed",
+      "object": {
+        "status": {
+          "phase": "Failed",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "GuestNotRunning",
+              "message": "Guest VM is not reported as running"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "shut down by the guest",
+      "synthetic": true,
+      "want": "Succeeded",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "status": {
+          "phase": "Succeeded",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "PodCompleted"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "node unreachable",
+      "synthetic": true,
+      "want": "Unknown",
+      "level": "degraded",
+      "reason": "GuestStateUnknown",
+      "object": {
+        "status": {
+          "phase": "Unknown"
+        }
+      }
+    },
+    {
+      "name": "no status yet",
+      "synthetic": true,
+      "want": "Not reported",
+      "level": "unknown",
+      "reason": "",
+      "object": {
+        "status": {}
+      }
+    },
+    {
+      "name": "being deleted",
+      "synthetic": true,
+      "want": "Terminating",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "status": {
+          "phase": "Running",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "PodTerminating"
+            }
+          ]
+        },
+        "metadata": {
+          "deletionTimestamp": "2026-12-31T12:30:00Z"
+        }
+      }
+    },
+    {
+      "name": "switching nodes in a live migration",
+      "synthetic": true,
+      "want": "Running",
+      "level": "neutral",
+      "reason": "",
+      "object": {
+        "status": {
+          "phase": "Running",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "PodTerminating",
+              "message": "virt-launcher pod is terminating"
+            }
+          ],
+          "migrationState": {
+            "startTimestamp": "2026-01-01T00:00:00Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "not ready after a finished migration",
+      "synthetic": true,
+      "want": "Running",
+      "level": "degraded",
+      "reason": "PodTerminating",
+      "object": {
+        "status": {
+          "phase": "Running",
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "reason": "PodTerminating",
+              "message": "virt-launcher pod is terminating"
+            }
+          ],
+          "migrationState": {
+            "startTimestamp": "2026-01-01T00:00:00Z",
+            "endTimestamp": "2026-01-01T00:01:00Z",
+            "completed": true
+          }
+        }
+      }
+    }
+  ]
+}
