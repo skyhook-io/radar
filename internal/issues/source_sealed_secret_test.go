@@ -51,7 +51,7 @@ func sealedSecretTestIssue(t *testing.T, u *unstructured.Unstructured) Issue {
 
 func TestSealedSecretDecryptGuidance(t *testing.T) {
 	const blocked = " Nothing in the Secret updates until this is fixed; if the Secret already exists, it keeps its old values."
-	const validate = " Before merging, check the file with kubeseal --validate."
+	const validate = " Before merging, check the file with kubeseal --validate against this controller."
 	const restoreKey = " If the controller lost its sealing key and you have a backup, restore it and restart the controller instead."
 	cases := []struct {
 		name, message, scope string
@@ -83,7 +83,13 @@ func TestSealedSecretDecryptGuidance(t *testing.T) {
 			action: "Re-seal API_TOKEN with this SealedSecret's scope (strict), name and namespace, using the controller's current certificate." + restoreKey + validate,
 		},
 		{
-			name: "another error beside it", message: "illegal base64 data at input byte 2 (DB_USER); no key could decrypt secret (API_TOKEN)", scope: "cluster-wide",
+			name: "another error beside it, before v0.25.0", message: "illegal base64 data at input byte 2 (DB_USER); no key could decrypt secret (API_TOKEN)", scope: "cluster-wide",
+			keys:   []string{"API_TOKEN", "DB_USER"},
+			cause:  "The controller can't decrypt 1 of 2 keys: API_TOKEN. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked + " The controller reported another error too; see its full message.",
+			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + validate,
+		},
+		{
+			name: "another error after it, since v0.25.0", message: "no key could decrypt secret (API_TOKEN)\nillegal base64 data at input byte 2 (DB_USER)", scope: "cluster-wide",
 			keys:   []string{"API_TOKEN", "DB_USER"},
 			cause:  "The controller can't decrypt 1 of 2 keys: API_TOKEN. Likely causes: sealed with a different scope; sealed for another cluster; or an older sealing key is gone from the controller." + blocked + " The controller reported another error too; see its full message.",
 			action: "Re-seal API_TOKEN with this SealedSecret's scope (cluster-wide), using the controller's current certificate." + validate,
@@ -137,6 +143,17 @@ func TestSealedSecretKeepsControllerMessageAlone(t *testing.T) {
 	}
 }
 
+// The message describes the spec the controller last read, so a newer one waits
+// for its own verdict.
+func TestSealedSecretWaitsForTheCurrentSpec(t *testing.T) {
+	u := testSealedSecret("no key could decrypt secret (API_TOKEN)", "", "API_TOKEN", "DB_USER")
+	u.SetGeneration(4)
+	_ = unstructured.SetNestedField(u.Object, int64(3), "status", "observedGeneration")
+	if out := Compose(sealedSecretTestProvider(u), Filters{Grouped: true, Limit: NoLimit}); len(out) != 0 {
+		t.Fatalf("want no issue until the controller reads the new spec, got %+v", out)
+	}
+}
+
 // A workload whose Secret was never created gets the SealedSecret's own repair.
 func TestSealedSecretMissingSecretSharesRepair(t *testing.T) {
 	p := sealedSecretTestProvider(testSealedSecret("no key could decrypt secret (API_TOKEN)", "cluster-wide", "API_TOKEN", "DB_USER"))
@@ -154,7 +171,7 @@ func TestSealedSecretMissingSecretSharesRepair(t *testing.T) {
 			workload = i
 		}
 	}
-	if sealed.Action == "" || !strings.Contains(workload.Action, "so this Secret isn't created. "+sealed.Action+" As a temporary workaround") {
+	if sealed.Action == "" || !strings.Contains(workload.Action, "so this Secret isn't created. "+sealed.Action+" Temporary workaround: ") {
 		t.Fatalf("SealedSecret action %q, workload action %q", sealed.Action, workload.Action)
 	}
 }

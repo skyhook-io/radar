@@ -13,10 +13,10 @@ import (
 const sealedSecretGroup = "bitnami.com"
 
 // sealedSecretDecryptError matches the decrypt failure in the controller's
-// Synced message, which joins distinct errors with "; " and ends each with the
-// keys it applies to. Controllers before v0.9.2 stop at the first failing key
-// and don't name it, so their message doesn't match.
-var sealedSecretDecryptError = regexp.MustCompile(`(?:^|; )no key could decrypt secret \(([-._a-zA-Z0-9]+(?:, [-._a-zA-Z0-9]+)*)\)(?:; |$)`)
+// Synced message, which ends each distinct error with the keys it applies to
+// and joins them with "; " before v0.25.0 and a newline since. The deprecated
+// spec.data has no keys to name, so its message doesn't match.
+var sealedSecretDecryptError = regexp.MustCompile(`(?:^|; |\n)no key could decrypt secret \(([-._a-zA-Z0-9]+(?:, [-._a-zA-Z0-9]+)*)\)(?:; |\n|$)`)
 
 // maxNamedSealedKeys bounds the key names in the explanation; the controller's
 // own message, kept on the issue, lists them all.
@@ -71,7 +71,7 @@ func explainSealedSecretDecrypt(iss *Issue, u *unstructured.Unstructured) {
 	iss.RawMessage = message
 	iss.Message, iss.MessageSource = fmt.Sprintf("Can't %s. Nothing in the Secret updates until this is fixed.", failing), issuesapi.MessageSourceRadar
 	iss.Cause = cause
-	iss.Action = fmt.Sprintf("Re-seal %s with %s, using the controller's current certificate.%s Before merging, check the file with kubeseal --validate.", target, sealWith, restore)
+	iss.Action = fmt.Sprintf("Re-seal %s with %s, using the controller's current certificate.%s Before merging, check the file with kubeseal --validate against this controller.", target, sealWith, restore)
 }
 
 // sealedSecretScope words the scope the controller decrypts with, which it
