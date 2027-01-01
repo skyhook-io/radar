@@ -195,9 +195,11 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 		return len(gaps) > 0 && !slices.ContainsFunc(gaps, func(g resourceapi.Gap) bool { return g.Code != readreason.RadarNamespaceProtected })
 	}
 	onlyProtectedSecretsUnread := false
-	// Without named namespaces, a narrowed target holds the ones Radar knows of,
-	// which is all of them only once it has listed the cluster's.
-	namespacesKnown := namespaces != nil || cache.IsKindReady(k8score.Namespaces) && cache.IsKindClusterWide(k8score.Namespaces)
+	// A target stands for the whole request when it kept every named namespace.
+	// Without named ones, it holds those Radar knows of, which is all of them
+	// only once it has listed the cluster's.
+	wholeScope := namespaces != nil || cache.IsKindReady(k8score.Namespaces) && cache.IsKindClusterWide(k8score.Namespaces)
+	wholeScope = wholeScope && !droppedNamespace(r, namespaces)
 
 	permissions := cache.PermissionResult()
 	for _, kl := range k8score.AllKindListers() {
@@ -213,7 +215,7 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 				reasons[kl.CountKey()] = string(failure.code)
 			} else if failure.code == readreason.RadarNamespaceProtected {
 				markForbidden(kl.CountKey(), "blocked-in-radar")
-				onlyProtectedSecretsUnread = onlyProtected(countTarget(authz.gaps, clusterScoped).gaps)
+				onlyProtectedSecretsUnread = wholeScope && onlyProtected(countTarget(authz.gaps, clusterScoped).gaps)
 			} else {
 				markForbidden(kl.CountKey(), reasonRBACDenied)
 			}
@@ -263,7 +265,7 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 		markCounted(kl.CountKey(), n)
 		coverage := target.coverage(plan.read, plan.gaps)
 		countCoverage[kl.CountKey()] = coverage
-		if namespacesKnown && onlyProtected(coverage.Gaps) && !slices.Contains(coverage.NarrowedBy, resourceapi.NarrowedByNamespaceCollection) {
+		if wholeScope && onlyProtected(coverage.Gaps) && !slices.Contains(coverage.NarrowedBy, resourceapi.NarrowedByNamespaceCollection) {
 			onlyProtectedSecretsUnread = true
 		}
 	}

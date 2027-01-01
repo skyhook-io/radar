@@ -62,7 +62,7 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	input.Events = storage.Events
 	input.PVCConsumerNamespaces = storage.PVCConsumerNamespaces
 	input.PVDeletionEventsComplete = storage.PVDeletionEventsComplete
-	onlyProtectedUnread := secretsLoaded && onlyProtectedSecretsUnread(cache, scope, namespaces, input.Secrets)
+	allSecrets := input.Secrets
 	if !scope.hasSecretSubjects(namespaces) {
 		input.Secrets = nil
 	} else if scope != nil {
@@ -124,10 +124,14 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	if cache.CustomResourcesPendingWith(dynamic) {
 		results.MissingInputs = append(results.MissingInputs, "custom resources")
 	}
-	if !hasCompleteSecretInput(cache, namespaces, scope) && !slices.Contains(results.MissingInputs, "secrets") {
+	// One listing answers both, so a namespace that appears meanwhile counts for
+	// both or neither.
+	targets, targetsKnown := secretScopeNamespaces(cache, namespaces)
+	if !allowsSecretsIn(scope, targets, targetsKnown) && !slices.Contains(results.MissingInputs, "secrets") {
 		results.MissingInputs = append(results.MissingInputs, "secrets")
 	}
-	results.OnlyProtectedSecretsUnread = onlyProtectedUnread && slices.Contains(results.MissingInputs, "secrets")
+	results.OnlyProtectedSecretsUnread = secretsLoaded && targetsKnown && slices.Contains(results.MissingInputs, "secrets") &&
+		onlyProtectedSecretsUnread(cache, scope, targets, allSecrets)
 	return results
 }
 
@@ -143,14 +147,19 @@ func CollectNamespaces(cache *k8s.ResourceCache) []*corev1.Namespace {
 }
 
 func hasCompleteSecretInput(cache *k8s.ResourceCache, namespaces []string, scope *ReadScope) bool {
+	targets, known := secretScopeNamespaces(cache, namespaces)
+	return allowsSecretsIn(scope, targets, known)
+}
+
+// allowsSecretsIn reports whether scope reads the Secrets of every target;
+// known is whether targets are all the namespaces there are to read.
+func allowsSecretsIn(scope *ReadScope, targets []string, known bool) bool {
 	if scope == nil || scope.SecretNamespaces == nil {
 		return true
 	}
-	targets, complete := secretScopeNamespaces(cache, namespaces)
-	for _, ns := range targets {
-		complete = complete && scope.allows(schema.GroupVersionResource{Resource: "secrets"}, ns)
-	}
-	return complete
+	return known && !slices.ContainsFunc(targets, func(ns string) bool {
+		return !scope.allows(schema.GroupVersionResource{Resource: "secrets"}, ns)
+	})
 }
 
 // secretScopeNamespaces lists the namespaces a scan covers: the selected ones,
@@ -174,16 +183,12 @@ func secretScopeNamespaces(cache *k8s.ResourceCache, selected []string) ([]strin
 }
 
 // onlyProtectedSecretsUnread reports whether the scan reads every Secret in
-// scope except those in the namespace Radar protects. snapshot is the scan's
+// targets except those in the namespace Radar protects. snapshot is the scan's
 // loaded Secrets before scope filtering: one there that the scope drops proves
 // a gap the Namespace list may not show yet.
-func onlyProtectedSecretsUnread(cache *k8s.ResourceCache, scope *ReadScope, namespaces []string, snapshot []*corev1.Secret) bool {
+func onlyProtectedSecretsUnread(cache *k8s.ResourceCache, scope *ReadScope, targets []string, snapshot []*corev1.Secret) bool {
 	own := k8s.ProtectedNamespace()
-	if own == "" || scope == nil {
-		return false
-	}
-	targets, known := secretScopeNamespaces(cache, namespaces)
-	if !known || !slices.Contains(targets, own) {
+	if own == "" || scope == nil || !slices.Contains(targets, own) {
 		return false
 	}
 	secrets := schema.GroupVersionResource{Resource: "secrets"}

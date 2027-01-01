@@ -15,6 +15,8 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
 type ownSecretAnswers struct{ audit, raw, home, counts bool }
@@ -27,6 +29,7 @@ func ownSecretFlags(t *testing.T, env *authTestEnv, query, user string, wantMiss
 		MissingInputs              []string       `json:"missingInputs"`
 		OnlyProtectedSecretsUnread bool           `json:"onlyProtectedSecretsUnread"`
 		Audit                      DashboardAudit `json:"audit"`
+		ResourceCountsResponse
 	}) {
 		resp := env.authGet(t, path, user, "")
 		defer resp.Body.Close()
@@ -42,6 +45,12 @@ func ownSecretFlags(t *testing.T, env *authTestEnv, query, user string, wantMiss
 	for path, missing := range map[string][]string{"audit": full.MissingInputs, "raw audit": raw.MissingInputs, "dashboard": home.Audit.MissingInputs} {
 		if slices.Contains(missing, "secrets") != wantMissing {
 			t.Errorf("%s %q: %s missingInputs = %v, want secrets %v", user, query, path, missing, wantMissing)
+		}
+	}
+	if counts.OnlyProtectedSecretsUnread {
+		protectedGap := slices.ContainsFunc(counts.Coverage["Secret"].Gaps, func(g resourceapi.Gap) bool { return g.Code == readreason.RadarNamespaceProtected })
+		if !protectedGap && counts.Reasons["Secret"] != "blocked-in-radar" {
+			t.Errorf("%s %q: the Secret count no longer reports its gap: coverage %+v, reasons %v", user, query, counts.Coverage["Secret"], counts.Reasons)
 		}
 	}
 	return ownSecretAnswers{full.OnlyProtectedSecretsUnread, raw.OnlyProtectedSecretsUnread, home.Audit.OnlyProtectedSecretsUnread, counts.OnlyProtectedSecretsUnread}
