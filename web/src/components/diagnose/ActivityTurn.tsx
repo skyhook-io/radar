@@ -466,6 +466,7 @@ export function timelineProgress(items: TimelineItem[]) {
     lastTool:
       [...calls].reverse().find((call) => call.status === "running") ??
       (onHiddenStep ? undefined : calls.at(-1)),
+    onHiddenStep,
     reasoning: !onHiddenStep && visible.at(-1)?.kind === "thinking",
   };
 }
