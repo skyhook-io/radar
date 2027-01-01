@@ -2,10 +2,12 @@ import type { ReactNode } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { clsx } from 'clsx'
 import { PaneLoader, Tooltip, formatAge, toneTextClass, formatGrant } from '@skyhook-io/k8s-ui'
+import { useRadarFeature } from '../../api/client'
 import { useCNPGRuntime, type CNPGRuntimeInstance } from '../../api/cnpg'
 import { useCNPGSessions, type CNPGSessionsResponse } from '../../api/cnpg-sessions'
 import { useCNPGClusterHistory } from '../../api/cnpg-history'
 import { CNPGBlockingSessions } from './CNPGBlockingSessions'
+import { CNPGRightsizing } from './CNPGRightsizing'
 import { cnpgConnectionFigure } from './blocking'
 import { cnpgRuntimeMeasured, cnpgCheckpointView, cnpgDatabaseHealthRows, cnpgIdAge, cnpgPickedInstance, cnpgSessionsCardShowsConnections, cnpgTransactionRates, type CNPGTransactionRates } from './runtimeModel'
 import { formatBytes } from './lsn'
@@ -14,19 +16,20 @@ import { CNPGTrends, useSampleBuffer, type CNPGChartGroup, type CNPGIntervalTarg
 import { Notice, RefreshFailedNotice, Segments } from '../workspace/layout'
 import { Card, Metric, ProxyDenied, PrimaryPrerequisite, Unavailable, SourceState, seconds } from './runtimeParts'
 
-type Section = 'sessions' | 'health' | 'history'
+type Section = 'sessions' | 'health' | 'history' | 'rightsizing'
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: 'sessions', label: 'Sessions' },
   { id: 'health', label: 'Database health' },
   { id: 'history', label: 'History' },
+  { id: 'rightsizing', label: 'Rightsizing' },
 ]
 
 /**
  * Performance: who is connected and what is blocked (Sessions), how the
- * databases are doing (Database health), and how it changed (History). The
- * instance picker drives Sessions and Database health; History covers the
- * cluster.
+ * databases are doing (Database health), how it changed (History), and whether
+ * the requests fit the usage (Rightsizing). The instance picker drives Sessions
+ * and Database health; the other two cover the cluster.
  */
 export function CNPGPerformance({
   namespace,
@@ -42,7 +45,10 @@ export function CNPGPerformance({
   // In the URL so Back from Logs or Activity returns to the same section.
   const [searchParams, setSearchParams] = useSearchParams()
   const location = useLocation()
-  const section = SECTIONS.find((x) => x.id === searchParams.get('section'))?.id ?? 'sessions'
+  // An older Radar has no answer for it, not even from a saved link.
+  const rightsizing = useRadarFeature('cnpgRightsizing').support !== 'unsupported'
+  const available = SECTIONS.filter((x) => x.id !== 'rightsizing' || rightsizing)
+  const section = available.find((x) => x.id === searchParams.get('section'))?.id ?? 'sessions'
   const setSection = (next: Section) =>
     setSearchParams(
       (prev) => {
@@ -55,11 +61,25 @@ export function CNPGPerformance({
     )
   const samples = useSampleBuffer(q.data)
 
-  if (!q.data && q.isLoading) return <PaneLoader label="Reading live state…" className="h-40" />
+  const sections = <Segments label="Performance section" value={section} onChange={setSection} options={available} />
+
+  if (section === 'rightsizing') {
+    return (
+      <div className="space-y-4 p-4">
+        {sections}
+        <CNPGRightsizing namespace={namespace} name={name} />
+      </div>
+    )
+  }
   if (!q.data) {
     return (
-      <div className="p-4">
-        <Notice>Live instance data could not be loaded: {q.error instanceof Error ? q.error.message : 'unknown error'}</Notice>
+      <div className="space-y-4 p-4">
+        {sections}
+        {q.isLoading ? (
+          <PaneLoader label="Reading live state…" className="h-40" />
+        ) : (
+          <Notice>Live instance data could not be loaded: {q.error instanceof Error ? q.error.message : 'unknown error'}</Notice>
+        )}
       </div>
     )
   }
@@ -104,7 +124,7 @@ export function CNPGPerformance({
   return (
     <div className="space-y-4 p-4">
       <div className="flex flex-wrap items-center gap-3">
-        <Segments label="Performance section" value={section} onChange={setSection} options={SECTIONS} />
+        {sections}
         {section !== 'history' && (
           <span className="text-xs text-theme-text-tertiary">
             {denied ? 'Live instance data needs access you do not have' : cnpgRuntimeMeasured(data.instances, 'metrics') ? `Live instance data · sampled ${formatAge(data.sampledAt)} ago` : `No instance data yet; checked ${formatAge(data.sampledAt)} ago`}

@@ -18,7 +18,7 @@ describe('invalidateIntegrationQueries', () => {
     const affected = [
       ['prometheus-status'], ['prometheus-rightsizing-scan'], ['workload-metrics'],
       ['substrate-health'], ['cnpg', 'history'], ['cnpg', 'fleet-metrics'],
-      ['cnpg', 'storage'], ['cnpg', 'disk'], ['traffic-sources', 'recent'],
+      ['cnpg', 'storage'], ['cnpg', 'disk'], ['cnpg', 'rightsizing'], ['traffic-sources', 'recent'],
       ['traffic-flows', 'records'], ['traffic-source-active'], ['traffic-connection'],
       ['gpu-telemetry', ''], ['gpu-advisory', ''], ['openobserve-links', ''], ['gpus', 'advisories'],
       ['opencost-application-trend'], ['dashboard'], ['diagnostics'],

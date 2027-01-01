@@ -747,6 +747,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/cnpg/restore/capability", s.handleCNPGRestoreCapability)
 			r.Get("/cnpg/clusters/{namespace}/{name}/report", s.handleCNPGClusterReport)
 			r.Get("/cnpg/clusters/{namespace}/{name}/history", s.handleCNPGClusterHistory)
+			r.Get("/cnpg/clusters/{namespace}/{name}/rightsizing", s.handleCNPGClusterRightsizing)
 			r.Get("/cnpg/disk", s.handleCNPGFleetDisk)
 			r.Get("/cnpg/clusters/{namespace}/{name}/ha", s.handleCNPGClusterHA)
 			r.Get("/cnpg/fleet-metrics", s.handleCNPGFleetMetrics)
@@ -1739,6 +1740,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		RunningCodeHistory:           true,
 		CNPGWorkspace:                true,
 		CNPGProtectionSetup:          true,
+		CNPGRightsizing:              true,
 		CNPGPostureChecks:            true,
 		VeleroWorkspace:              true,
 		VeleroBackupNow:              true,

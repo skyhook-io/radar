@@ -44,6 +44,9 @@ func (h WorkloadHistory) ownerQuery(matchers func(metric string) string, rangeSe
 		kind = "StatefulSet"
 	case "daemonset":
 		kind = "DaemonSet"
+	case "cluster":
+		// A CloudNativePG Cluster controls its instance Pods directly.
+		kind = "Cluster"
 	default:
 		return "", fmt.Errorf("unsupported historical workload kind %q", h.Kind)
 	}

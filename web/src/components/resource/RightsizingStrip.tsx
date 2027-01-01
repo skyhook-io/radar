@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { ExternalLink, Gauge, HelpCircle } from 'lucide-react'
 import { RightsizingScanLink } from '../rightsizing/RightsizingScanLink'
@@ -35,24 +36,46 @@ interface RightsizingProps {
   onNavigateToResource?: NavigateToResource
 }
 
-function useRightsizingEvidence({ kind, group, namespace, name, relationships }: RightsizingProps) {
+export function useRightsizingSource() {
   useAutoPromConnect()
   const { data: status, isLoading: statusLoading } = usePrometheusStatus()
-  const connected = status?.connected === true
+  const sourceName = metricsSourceLine(status?.source) ? 'OpenObserve' : 'Prometheus'
+  return { connected: status?.connected === true, statusLoading, sourceName }
+}
+
+function useRightsizingEvidence({ kind, group, namespace, name, relationships }: RightsizingProps) {
+  const source = useRightsizingSource()
   const supported = RIGHTSIZING_KINDS.has(kind) && (!group || group === 'apps')
-  const query = usePrometheusRightsizing(kind, namespace, name, connected && supported)
+  const query = usePrometheusRightsizing(kind, namespace, name, source.connected && supported)
   const vpa = useVPARecommendation(
-    connected && supported ? { kind, group: 'apps', namespace, name } : undefined,
+    source.connected && supported ? { kind, group: 'apps', namespace, name } : undefined,
     relationships,
   )
-  const sourceName = metricsSourceLine(status?.source) ? 'OpenObserve' : 'Prometheus'
-  return { connected, supported, statusLoading, sourceName, vpa, ...query }
+  return { ...source, supported, vpa, ...query }
 }
 
 export function RightsizingPanel(props: RightsizingProps) {
   const state = useRightsizingEvidence(props)
   if (!state.supported) return null
+  return (
+    <RightsizingSection
+      state={state}
+      onNavigateToResource={props.onNavigateToResource}
+      action={
+        <RightsizingScanLink className="text-xs font-medium text-accent-text hover:underline">
+          Scan visible workloads
+        </RightsizingScanLink>
+      }
+    />
+  )
+}
 
+export function RightsizingSection({ state, action, note, onNavigateToResource }: {
+  state: RightsizingBodyState & { sourceName: string }
+  action?: ReactNode
+  note?: ReactNode
+  onNavigateToResource?: NavigateToResource
+}) {
   return (
     <section className="mx-auto w-full max-w-[1600px] rounded-lg border border-theme-border bg-theme-surface/50">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-theme-border px-4 py-3">
@@ -83,15 +106,12 @@ export function RightsizingPanel(props: RightsizingProps) {
         </div>
         <div className="flex items-center gap-3">
           {!state.error && state.data && <RightsizingContext data={state.data} />}
-          <RightsizingScanLink
-            className="text-xs font-medium text-accent-text hover:underline"
-          >
-            Scan visible workloads
-          </RightsizingScanLink>
+          {action}
         </div>
       </header>
       <div className="p-4">
-        <RightsizingBody state={state} compact={false} onNavigateToResource={props.onNavigateToResource} />
+        <RightsizingBody state={state} compact={false} onNavigateToResource={onNavigateToResource} />
+        {note}
       </div>
     </section>
   )

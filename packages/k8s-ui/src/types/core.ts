@@ -299,6 +299,7 @@ export interface FeatureCapabilities {
   runningCodeHistory?: boolean
   cnpgWorkspace?: boolean
   cnpgProtectionSetup?: boolean
+  cnpgRightsizing?: boolean
   cnpgPostureChecks?: boolean
   /** GET /api/agentsandbox/workspace */
   agentSandboxWorkspace?: boolean
