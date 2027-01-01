@@ -26,10 +26,15 @@ func TestRedactCloudInit(t *testing.T) {
 			"spec":{"source":{"helm":{"values":` + yamlText(t, `{"vm":`+template+`}`) + `}}},
 			"status":{"history":[{"source":{"helm":{"values":` + yamlText(t, `{"vm":`+template+`}`) + `}}}]}}`,
 		"Argo CD Helm parameter": `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","spec":{"a":` + template + `,
-			"source":{"helm":{"parameters":[{"name":"vm.cloudInitNoCloud.userData","value":"SENTINEL"}]}}}}`,
+			"source":{"helm":{"parameters":[{"name":"vm.cloudInitNoCloud.userData","value":"SENTINEL"},{"name":"vm.cloudInitNoCloud.secretRef.name","value":"keep-a-parameter"}]}}}}`,
 		"Flux patches": `{"apiVersion":"kustomize.toolkit.fluxcd.io/v1","kind":"Kustomization","spec":{"patches":[{"patch":` + yamlText(t, template) + `}]}}`,
 		"text with several documents": `{"apiVersion":"v1","kind":"ConfigMap","data":{"all":` +
 			quote("a: 1\n---\n"+unquote(t, yamlText(t, template))+"\n---\nb: 2") + `}}`,
+		"JSON Patch": `{"apiVersion":"kustomize.toolkit.fluxcd.io/v1","kind":"Kustomization","spec":{"a":` + template + `,"patches":[{"patch":` +
+			quote("- op: replace\n  path: /spec/template/spec/volumes/0/cloudInitNoCloud/userData\n  value: SENTINEL\n- op: add\n  path: /spec/template/spec/volumes/0/cloudInitNoCloud\n  value: {userData: SENTINEL}\n") + `}]}}`,
+		"documents with CRLF": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("a: 1\r\n---\r\ncloudInitNoCloud:\r\n  userData: SENTINEL\r\n") +
+			`,"b":` + quote("a: 1\n--- # VM\ncloudInitNoCloud:\n  userData: SENTINEL") + `,"c":` + yamlText(t, template) + `}}`,
+		"one-line chart template": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("{{ if .x }}cloudInitNoCloud: {userData: SENTINEL}{{ end }}") + `,"b":` + yamlText(t, template) + `}}`,
 		"list of texts":  `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","spec":{"patches":[` + yamlText(t, template) + `]}}`,
 		"chart template": `{"apiVersion":"v1","kind":"ConfigMap","data":{"a":` + quote("{{ if .x }}\ncloudInitNoCloud:\n  userData: SENTINEL\n{{ end }}") + `,"b":` + yamlText(t, template) + `}}`,
 		"foreign group":  `{"apiVersion":"kro.run/v1alpha1","kind":"ResourceGraphDefinition","spec":{"resources":[{"template":` + template + `}]}}`,
@@ -50,6 +55,9 @@ func TestRedactCloudInit(t *testing.T) {
 					t.Errorf("%s survived: %s", leak, raw)
 				}
 			}
+			if name == "Argo CD Helm parameter" && !strings.Contains(string(raw), "keep-a-parameter") {
+				t.Errorf("the parameter naming a Secret was removed: %s", raw)
+			}
 			for _, kept := range []string{"keep-a-secret", "keep-a-claim"} {
 				if !strings.Contains(string(raw), kept) {
 					t.Errorf("%s was removed: %s", kept, raw)
@@ -61,12 +69,12 @@ func TestRedactCloudInit(t *testing.T) {
 
 func TestRedactCloudInitKeepsUnrelatedText(t *testing.T) {
 	const applied = "kubectl.kubernetes.io/last-applied-configuration"
-	const message = "admission webhook denied the request: volumes[0].cloudInitNoCloud: must have at least one userdatasource set"
+	const message = "admission webhook denied the request: volumes[0].cloudInitNoCloud: must have at least one userdatasource set\nfix the VM and retry"
 	obj := map[string]any{"apiVersion": "example.com/v1", "kind": "Thing",
 		"metadata": map[string]any{"annotations": map[string]any{applied: `{"kind":"Thing"}`}},
 		"status":   map[string]any{"message": message}}
 	RedactUnstructuredSecrets(obj)
-	if raw, _ := json.Marshal(obj); !strings.Contains(string(raw), "last-applied") || !strings.Contains(string(raw), message) {
+	if raw, _ := json.Marshal(obj); !strings.Contains(string(raw), "last-applied") || obj["status"].(map[string]any)["message"] != message {
 		t.Errorf("an object without cloud-init changed: %s", raw)
 	}
 }

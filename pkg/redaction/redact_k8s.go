@@ -2,6 +2,8 @@ package redaction
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/yaml"
@@ -127,12 +129,12 @@ func redactSecretFindings(obj map[string]any) {
 	}
 }
 
-// redactCloudInit blanks the inline cloud-init of KubeVirt volumes at any depth,
+// RedactCloudInit blanks the inline cloud-init of KubeVirt volumes at any depth,
 // also in YAML text such as an Application's Helm values, and reports whether
 // there was any. It is a script or config that usually sets passwords and keys,
 // often base64-encoded, so pattern redaction is not enough. Secret references
 // stay. The applied manifests that may keep another copy are dropped.
-func redactCloudInit(node any) (found bool) {
+func RedactCloudInit(node any) (found bool) {
 	switch node := node.(type) {
 	case map[string]any:
 		for key, value := range node {
@@ -144,11 +146,7 @@ func redactCloudInit(node any) (found bool) {
 					node[key] = HiddenValue
 					continue
 				}
-				for _, field := range []string{"userData", "userDataBase64", "networkData", "networkDataBase64"} {
-					if source[field] != nil {
-						source[field] = HiddenValue
-					}
-				}
+				hideCloudInitPayload(source)
 			}
 			if text, ok := value.(string); ok {
 				if clean, changed := redactCloudInitText(text); changed {
@@ -156,11 +154,24 @@ func redactCloudInit(node any) (found bool) {
 				}
 				continue
 			}
-			found = redactCloudInit(value) || found
+			found = RedactCloudInit(value) || found
 		}
-		// An Argo CD Helm parameter: {name: vm.cloudInitNoCloud.userData, value: ...}.
-		if name, _ := node["name"].(string); node["value"] != nil && strings.Contains(name, "cloudInit") {
-			node["value"], found = HiddenValue, true
+		// A payload set by path: an Argo CD Helm parameter {name, value} or a
+		// JSON Patch operation {path, value}.
+		for _, key := range []string{"name", "path"} {
+			path, _ := node[key].(string)
+			switch last := path[strings.LastIndexAny(path, "./")+1:]; {
+			case node["value"] == nil:
+			case last == "cloudInitNoCloud" || last == "cloudInitConfigDrive":
+				found = true
+				if source, ok := node["value"].(map[string]any); ok {
+					hideCloudInitPayload(source)
+				} else {
+					node["value"] = HiddenValue
+				}
+			case slices.Contains(cloudInitPayloads, last):
+				node["value"], found = HiddenValue, true
+			}
 		}
 		if found {
 			dropAppliedCopies(node)
@@ -173,32 +184,53 @@ func redactCloudInit(node any) (found bool) {
 				}
 				continue
 			}
-			found = redactCloudInit(value) || found
+			found = RedactCloudInit(value) || found
 		}
 	}
 	return found
 }
 
-// redactCloudInitText is redactCloudInit for a string that holds YAML documents.
+var cloudInitPayloads = []string{"userData", "userDataBase64", "networkData", "networkDataBase64"}
+
+func hideCloudInitPayload(source map[string]any) {
+	for _, field := range cloudInitPayloads {
+		if source[field] != nil {
+			source[field] = HiddenValue
+		}
+	}
+}
+
+var (
+	yamlDocumentLine    = regexp.MustCompile(`(?m)^---.*(\n|$)`)
+	cloudInitAssignment = regexp.MustCompile(`(?:userData|networkData)(?:Base64)?["']?\s*:`)
+)
+
+// redactCloudInitText is RedactCloudInit for a string that holds YAML documents.
 func redactCloudInitText(text string) (string, bool) {
 	if !strings.Contains(text, "cloudInit") {
 		return text, false
 	}
+	var out strings.Builder
 	found := false
-	docs := strings.Split(text, "\n---\n")
-	for i, raw := range docs {
+	document := func(raw string) {
 		var doc any
 		if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
-			// A chart template doesn't parse. One line is a message that names the field.
-			if strings.Contains(raw, "\n") && strings.Contains(raw, "cloudInit") {
-				docs[i], found = HiddenValue, true
+			// A chart template doesn't parse; a message that only names the field stays.
+			if cloudInitAssignment.MatchString(raw) {
+				raw, found = HiddenValue+"\n", true
 			}
-			continue
-		}
-		if redactCloudInit(doc) {
+		} else if RedactCloudInit(doc) {
 			clean, _ := yaml.Marshal(doc)
-			docs[i], found = strings.TrimSuffix(string(clean), "\n"), true
+			raw, found = string(clean), true
 		}
+		out.WriteString(raw)
 	}
-	return strings.Join(docs, "\n---\n"), found
+	start := 0
+	for _, line := range yamlDocumentLine.FindAllStringIndex(text, -1) {
+		document(text[start:line[0]])
+		out.WriteString(text[line[0]:line[1]])
+		start = line[1]
+	}
+	document(text[start:])
+	return out.String(), found
 }

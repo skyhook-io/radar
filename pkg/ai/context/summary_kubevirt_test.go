@@ -1,8 +1,11 @@
 package context
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -26,5 +29,18 @@ func TestSummarizeKubeVirt(t *testing.T) {
 	s = summarizeUnstructured(object("VirtualMachineInstance", nil, map[string]any{"phase": "Running", "nodeName": "node-1", "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}))
 	if s.Status != "Running" || s.Issue != "" || s.Node != "node-1" {
 		t.Errorf("got %+v", s)
+	}
+}
+
+func TestMinifyRedactsCloudInitInAConfigMap(t *testing.T) {
+	cm := &corev1.ConfigMap{Data: map[string]string{"vm.yaml": "cloudInitNoCloud:\n  userData: SENTINEL\n"}}
+	for _, level := range []VerbosityLevel{LevelDetail, LevelCompact} {
+		out, err := Minify(cm, level)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw, _ := json.Marshal(out); strings.Contains(string(raw), "SENTINEL") {
+			t.Errorf("level %v: cloud-init survived: %s", level, raw)
+		}
 	}
 }

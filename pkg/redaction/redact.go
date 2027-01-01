@@ -177,7 +177,7 @@ func RedactInlineSecrets(node any) {
 func RedactHelmValues(node any) {
 	redactObjectsIn(node)
 	redactHelmNode(node, false, false)
-	redactCloudInit(node)
+	RedactCloudInit(node)
 	RedactObject(node)
 }
 
@@ -349,7 +349,7 @@ func redactOwnCredentialFields(obj map[string]any) {
 	}
 	redactUpgradePlanEnvs(obj)
 	redactCredentialCRDs(obj)
-	redactCloudInit(obj) // any kind can embed a VM: Helm values, kro graphs, Crossplane objects
+	RedactCloudInit(obj) // any kind can embed a VM: Helm values, kro graphs, Crossplane objects
 	apiVersion, _ := obj["apiVersion"].(string)
 	switch resourceid.GroupFromAPIVersion(apiVersion) {
 	case kagentGroup:
