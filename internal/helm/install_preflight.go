@@ -203,6 +203,7 @@ func runInstallOrUpgrade(actionConfig *action.Configuration, req *InstallRequest
 		if err := useReleaseTargetNamespace(actionConfig, req.ReleaseName); err != nil {
 			return nil, err
 		}
+		recordFailedDeletions(actionConfig)
 		upgrade := action.NewUpgrade(actionConfig)
 		upgrade.Install = true
 		upgrade.Namespace = req.Namespace

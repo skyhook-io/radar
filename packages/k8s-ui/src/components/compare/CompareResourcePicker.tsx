@@ -20,8 +20,7 @@ export interface CompareResourcePickerProps {
   candidates: CompareResourceRef[]
   /** Says the candidate list may be incomplete; shown as a warning above it. */
   coverageNote?: ReactNode
-  /** Says the list covers only the namespaces Radar collects; shown neutrally.
-   *  Ignored when coverageNote is set. */
+  /** Says what Radar leaves out by design; shown neutrally. */
   scopeNote?: ReactNode
   loading?: boolean
   error?: unknown
@@ -140,9 +139,8 @@ export function CompareResourcePicker({
         </div>
       </div>
 
-      {coverageNote
-        ? <div role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border">{coverageNote}</div>
-        : scopeNote && <div role="status" className="px-4 py-2 text-xs text-theme-text-tertiary border-b border-theme-border">{scopeNote}</div>}
+      {coverageNote && <div role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border">{coverageNote}</div>}
+      {scopeNote && <div role="status" className="px-4 py-2 text-xs text-theme-text-tertiary border-b border-theme-border">{scopeNote}</div>}
       <div className="flex-1 min-h-0 overflow-y-auto">
         {loading && (
           <div className="flex items-center justify-center py-8 text-theme-text-secondary text-sm">
@@ -158,11 +156,9 @@ export function CompareResourcePicker({
           <div className="flex flex-col items-center justify-center py-12 text-theme-text-tertiary text-sm gap-1">
             {candidates.length > 1
               ? 'No matches.'
-              : coverageNote
+              : coverageNote || scopeNote
                 ? `No other ${source.kind} found in what Radar could read.`
-                : scopeNote
-                  ? `No other ${source.kind} found in the collected namespaces.`
-                  : `No other ${source.kind} available to compare against.`}
+                : `No other ${source.kind} available to compare against.`}
           </div>
         )}
         {!loading && error == null && filtered.length > 0 && (

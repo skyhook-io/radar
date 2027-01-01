@@ -108,7 +108,7 @@ func (c *Client) rollbackForMCPWith(cfg *action.Configuration, req MCPRollbackRe
 		if err != nil {
 			return nil, fmt.Errorf("rollback ran but the new revision couldn't be read: %w", err)
 		}
-		return &MCPRollbackResult{MCPUpgradeResult: MCPUpgradeResult{ChartVersion: target.Chart.Metadata.Version, Revision: latest.Version, BaselineRevision: current.Version}, TargetRevision: req.Revision}, nil
+		return &MCPRollbackResult{MCPUpgradeResult: MCPUpgradeResult{ChartVersion: target.Chart.Metadata.Version, Revision: latest.Version, BaselineRevision: current.Version, FailedDeletions: failedDeletions(cfg)}, TargetRevision: req.Revision}, nil
 	}
 	// Helm records a rollback as a new revision carrying the target's chart,
 	// manifest and values.

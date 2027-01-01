@@ -330,7 +330,7 @@ export function IssuesPane({
   // lands in a hidden tab counts once the tab is back.
   const namespaceKey = namespaces.join(",");
   const uncheckedNotice = uncheckedSourceNotice(subject ? [] : data?.unchecked_sources);
-  const currentVisibility = visibilityKey(data?.visibility, uncheckedNotice.protection?.scope);
+  const currentVisibility = visibilityKey(data?.visibility, uncheckedNotice.protectedScope);
   const complete = !capped && uncheckedNotice.lines.length === 0;
   useEffect(() => {
     if (!since.key || subject || !data || document.visibilityState !== "visible") return;
@@ -523,9 +523,6 @@ export function IssuesPane({
         </div>
       )}
 
-      {uncheckedNotice.protection && (
-        <p className="text-xs text-theme-text-secondary">{uncheckedNotice.protection.note}</p>
-      )}
       {/* Unchecked-source honesty: the rows can't include issues from a
           source Radar couldn't check. With no rows the empty state below says
           it instead. */}
@@ -631,8 +628,6 @@ export function IssuesPane({
           headline="No issues in the last successful result"
           body="Current issues could not be checked."
         />
-      ) : uncheckedNotice.protection && issueCount === 0 ? (
-        <EmptyState tone="neutral" variant="card" headline="No visible active issues" />
       ) : (
         /* anyData = the query resolved, i.e. the cluster is reachable; an empty
            list then means "nothing broken" rather than "not connected". */

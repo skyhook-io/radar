@@ -8,7 +8,7 @@ import { X, Copy, Check, RefreshCw, Package, Code, History, Settings, Link2, Anc
 import yaml from 'yaml'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { clsx } from 'clsx'
-import { useHelmRelease, useHelmManifest, useHelmValues, useHelmUpgradeInfo, useHelmReleaseVersions, useHelmUninstall, upgradeWithProgress, rollbackWithProgress, useHelmPreviewValues, useHelmSourceVersions, useRadarFeature, HelmSourceSelectionError, isHelmReleaseReadDenied, isHelmReleaseNotCollected } from '../../api/client'
+import { useHelmRelease, useHelmManifest, useHelmValues, useHelmUpgradeInfo, useHelmReleaseVersions, upgradeWithProgress, rollbackWithProgress, useHelmPreviewValues, useHelmSourceVersions, useRadarFeature, HelmSourceSelectionError, isHelmReleaseReadDenied, isHelmReleaseNotCollected } from '../../api/client'
 import { ValuesDiffPreview } from './ValuesDiffPreview'
 import { useQueryClient } from '@tanstack/react-query'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
@@ -26,6 +26,7 @@ import { ValuesViewer } from './ValuesViewer'
 import { OwnedResources } from './OwnedResources'
 import { TrackChartSourceDialog } from './TrackChartSourceDialog'
 import { HelmDrawerFrame } from './HelmDrawerFrame'
+import { HelmUninstallDialog } from './HelmUninstallDialog'
 import { ObservedHelmReleaseDrawer } from './ObservedHelmReleaseDrawer'
 import { canHaveRemoteManager, RemoteManagerLinks, remoteUpgradeHint, reconciles, releaseManagers, useRemoteManagers } from '../gitops/RemoteManagers'
 import { HIDDEN_K3S_TEXT, ReleaseControllerNote, controllerManagedText, otherController as otherControllerOf } from './releaseController'
@@ -73,42 +74,45 @@ function getUpgradeSourceIssue(upgradeInfo: UpgradeInfo): UpgradeSourceIssue | u
   return upgradeInfo.sourceIssue
 }
 
-function getUpgradeSourceIssueLabel(issue: UpgradeSourceIssue) {
+// Someone who can't choose the source gets the fact, not the instruction.
+export function getUpgradeSourceIssueLabel(issue: UpgradeSourceIssue, canChoose: boolean) {
   switch (issue) {
     case 'release_changing': return 'Helm operation in progress'
-    case 'source_confirmation_required': return 'confirm chart source'
-    case 'source_change_required': return 'choose chart source'
-    case 'repo_index_error':
-      return 'upgrade source blocked'
+    case 'source_confirmation_required': return canChoose ? 'confirm chart source' : 'chart source not confirmed'
+    case 'repo_index_error': return 'chart repo index failed'
+    case 'source_unavailable': return 'chart source unavailable'
+    case 'source_change_required': return canChoose ? 'choose chart source' : 'chart source change failed'
     case 'ambiguous_repository':
-      return 'upgrade source ambiguous'
     case 'ambiguous_source':
-      return 'upgrade source ambiguous'
-    case 'source_unavailable':
-      return 'recorded source unavailable'
     case 'untracked':
-      return 'upgrade source not tracked'
+      return canChoose ? 'choose chart source' : 'chart source unknown'
   }
 }
 
-function getUpgradeSourceIssueTooltip(issue: UpgradeSourceIssue, error: string | undefined, canHelmWrite: boolean, disabledReason: string | undefined) {
-  if (!canHelmWrite) {
-    return disabledReason ?? error ?? 'Helm actions are disabled.'
+const SOURCE_UNAVAILABLE = 'The recorded source is not configured or cannot verify the installed chart version on this Radar installation.'
+
+export function getUpgradeSourceIssueTooltip(issue: UpgradeSourceIssue, canChoose: boolean, disabledReason: string | undefined) {
+  if (issue === 'release_changing') return 'Wait for the current Helm operation to finish.'
+  if (!canChoose) {
+    const fact = issue === 'repo_index_error' ? 'A configured Helm repo index failed, so Radar can’t look for updates.'
+      : issue === 'source_unavailable' ? SOURCE_UNAVAILABLE
+      : issue === 'source_change_required' ? 'The previous chart change failed, so Radar can’t look for updates until someone selects a source.'
+      : 'Radar can’t look for updates until this release’s chart source is settled.'
+    return [fact, disabledReason].filter(Boolean).join(' ')
   }
   switch (issue) {
-    case 'release_changing': return 'Wait for the current Helm operation to finish.'
     case 'source_confirmation_required': return 'Verify the recorded source, or select a source for the next upgrade.'
     case 'source_change_required': return 'The previous chart change failed. Select a source and preview again.'
     case 'repo_index_error':
       return 'A configured Helm repo index failed. Fix or refresh that repo, or register an OCI prefix if this chart came from OCI.'
     case 'ambiguous_repository':
-      return 'Select the original chart source, or choose a source for the next upgrade.'
+      return 'More than one configured repository has this chart. Choose the one it came from so Radar can look for updates.'
     case 'ambiguous_source':
-      return 'Multiple configured sources match this chart. Select the original source explicitly.'
+      return 'More than one configured source matches this chart. Choose the one it came from so Radar can look for updates.'
     case 'source_unavailable':
-      return 'The recorded source is not configured or cannot verify the installed chart version on this Radar installation.'
+      return SOURCE_UNAVAILABLE
     case 'untracked':
-      return "Radar can't tell where this chart was installed from. Register an OCI chart source to track upgrades."
+      return 'Helm doesn’t record which repository a chart came from. Choose the source so Radar can look for updates.'
   }
 }
 
@@ -156,7 +160,11 @@ export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOp
   // A row built without Helm's storage says so, which spares a read that would
   // only be refused. A shared link doesn't, so it learns from the refusal:
   // the caller's own denial, or Radar not collecting Secrets at all.
-  const { error } = useHelmRelease(effectiveHelmStorageNamespace(release), release.name, { enabled: !release.observed })
+  const storageNamespace = effectiveHelmStorageNamespace(release)
+  const releaseKey = `${storageNamespace}/${release.name}`
+  const [uninstalling, setUninstalling] = useState<string | null>(null)
+  useEffect(() => () => setUninstalling(null), [releaseKey, isOpen])
+  const { error } = useHelmRelease(storageNamespace, release.name, { enabled: !release.observed })
   const { support } = useRadarFeature('helmInventory')
   const notCollected = Boolean(release.storageNotCollected) || (support === 'supported' && isHelmReleaseNotCollected(error))
   const observed = release.observed || notCollected || (support === 'supported' && isHelmReleaseReadDenied(error))
@@ -165,20 +173,32 @@ export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOp
       {observed ? (
         <ObservedHelmReleaseDrawer release={release} notCollected={notCollected} onClose={onClose} onNavigateToResource={onNavigateToResource} />
       ) : (
-        <FullHelmRelease release={release} onClose={onClose} onNavigateToResource={onNavigateToResource} />
+        <FullHelmRelease release={release} onClose={onClose} onNavigateToResource={onNavigateToResource} onUninstall={() => setUninstalling(releaseKey)} />
       )}
+      {/* Outside the switch above: a failed uninstall can take away the access that picks the full view. */}
+      <HelmUninstallDialog
+        key={releaseKey}
+        release={release}
+        storageNamespace={storageNamespace}
+        canUninstall={!observed}
+        open={isOpen && uninstalling === releaseKey}
+        onClose={() => setUninstalling(null)}
+        onUninstalled={() => {
+          setUninstalling(null)
+          onClose()
+        }}
+      />
     </HelmDrawerFrame>
   )
 }
 
-function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmReleaseDrawerProps, 'release' | 'onClose' | 'onNavigateToResource'>) {
+function FullHelmRelease({ release, onClose, onNavigateToResource, onUninstall }: Pick<HelmReleaseDrawerProps, 'release' | 'onClose' | 'onNavigateToResource'> & { onUninstall: () => void }) {
   const navigate = useWorkspaceNavigate()
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const [copied, setCopied] = useState<string | null>(null)
   const [selectedRevision, setSelectedRevision] = useState<number | undefined>(undefined)
   const [showEffectiveValues, setShowEffectiveValues] = useState(DEFAULT_SHOW_EFFECTIVE_VALUES)
   const [rollbackRevision, setRollbackRevision] = useState<number | null>(null)
-  const [showUninstallConfirm, setShowUninstallConfirm] = useState(false)
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false)
   const sourceFeature = useRadarFeature('helmSourceIdentity')
   const [showTrackSource, setShowTrackSource] = useState(false)
@@ -204,6 +224,8 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
   const releaseKey = `${helmNamespace}/${release.name}`
   const activeReleaseRef = useRef(releaseKey)
   const { allowed: canHelmWrite, reason: helmActReason } = useCanHelmAct(helmNamespace)
+  const canChooseSource = canHelmWrite && sourceFeature.support === 'supported'
+  const chooseSourceReason = canHelmWrite && sourceFeature.support === 'unsupported' ? 'Choosing a chart source here needs a newer Radar on this cluster.' : helmActReason
 
   const { data: releaseDetail, isLoading, error: releaseError, refetch: refetchRelease } = useHelmRelease(
     helmNamespace,
@@ -272,7 +294,6 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
   )
 
   // Mutations for actions
-  const uninstallMutation = useHelmUninstall()
   const upgradePreviewMutation = useHelmPreviewValues()
   const isPreviewingUpgrade = upgradePreviewMutation.isPending
   const queryClient = useQueryClient()
@@ -345,6 +366,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
 
     try {
       await rollbackWithProgress(
+        queryClient,
         helmNamespace,
         release.name,
         rollbackRevision,
@@ -380,21 +402,6 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
     } finally {
       setIsRollingBack(false)
     }
-  }
-
-  const handleUninstallConfirm = () => {
-    uninstallMutation.mutate(
-      { namespace: helmNamespace, name: release.name },
-      {
-        onSuccess: () => {
-          setShowUninstallConfirm(false)
-          onClose()
-        },
-        onError: () => {
-          // Keep dialog open on error so user can see the error state
-        },
-      }
-    )
   }
 
   const resetUpgradeDialog = () => {
@@ -508,6 +515,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
 
     try {
       await upgradeWithProgress(
+        queryClient,
         helmNamespace,
         release.name,
         versionToApply,
@@ -641,7 +649,8 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
               </span>
               </Tooltip>
             ) : upgradeInfo?.error ? (
-              managedOutsideHelm ? null : (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
+              // Until the release loads, who manages its source isn't known.
+              !releaseDetail || managedOutsideHelm ? null : (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
                 // Keep source changes with Flux even when its controller link is hidden.
                 <Tooltip content={releaseDetail?.managedByFluxHelmRelease
                   ? "Chart source is managed by Flux. Track upgrades from its HelmRelease in the GitOps view."
@@ -650,38 +659,35 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
                   source via GitOps
                 </span>
                 </Tooltip>
-              ) : upgradeSourceIssue && !isUpgradeSourceIssueActionable(upgradeSourceIssue) ? (
-                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, upgradeInfo.error, canHelmWrite, helmActReason)}>
+              ) : upgradeSourceIssue && (!canChooseSource || !isUpgradeSourceIssueActionable(upgradeSourceIssue)) ? (
+                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canChooseSource, chooseSourceReason)}>
                 <span className="badge bg-theme-hover/50 text-theme-text-secondary">
                   <Link2 className="w-3 h-3" />
-                  {getUpgradeSourceIssueLabel(upgradeSourceIssue)}
+                  {getUpgradeSourceIssueLabel(upgradeSourceIssue, canChooseSource)}
                 </span>
                 </Tooltip>
-              ) : isUpgradeSourceIssueActionable(upgradeSourceIssue) ? (
-                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, upgradeInfo.error, canHelmWrite, helmActReason)}>
+              ) : upgradeSourceIssue ? (
+                <Tooltip content={getUpgradeSourceIssueTooltip(upgradeSourceIssue, canChooseSource, chooseSourceReason)}>
                 <button
-                  onClick={() => canHelmWrite && setShowTrackSource(true)}
-                  disabled={!canHelmWrite}
-                  className={clsx(
-                    'badge transition-colors disabled:pointer-events-none bg-theme-hover/50 text-theme-text-secondary',
-                    canHelmWrite ? 'hover:bg-theme-hover cursor-pointer' : 'opacity-50 cursor-not-allowed'
-                  )}
+                  type="button"
+                  onClick={() => setShowTrackSource(true)}
+                  className="badge cursor-pointer bg-theme-hover/50 text-theme-text-secondary transition-colors hover:bg-theme-hover"
                 >
                   <Link2 className="w-3 h-3" />
-                  {getUpgradeSourceIssueLabel(upgradeSourceIssue)}
+                  {getUpgradeSourceIssueLabel(upgradeSourceIssue, canChooseSource)}
                 </button>
                 </Tooltip>
               ) : (
                 <Tooltip content={upgradeInfo.error}>
                 <span className="badge bg-theme-hover/50 text-theme-text-secondary">
-                  upgrade source unresolved
+                  chart source unresolved
                 </span>
                 </Tooltip>
               )
             ) : null}
           </div>
           <div className="flex items-center gap-1">
-            {sourceFeature.support === 'supported' && !releaseDetail?.managedByFlux && !releaseDetail?.managedByFluxHelmRelease && !managedOutsideHelm && <Tooltip content="Choose chart source">
+            {releaseDetail && sourceFeature.support === 'supported' && !releaseDetail.managedByFlux && !releaseDetail.managedByFluxHelmRelease && !managedOutsideHelm && <Tooltip content="Choose chart source">
               <button type="button" aria-label="Choose chart source" disabled={!canHelmWrite} onClick={() => setShowTrackSource(true)} className="p-1.5 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded disabled:opacity-50"><Link2 className="w-4 h-4" /></button>
             </Tooltip>}
             <Tooltip content="Refresh">
@@ -695,7 +701,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
             </Tooltip>
             <Tooltip content={canHelmWrite ? 'Uninstall release' : helmActReason}>
             <button
-              onClick={() => setShowUninstallConfirm(true)}
+              onClick={onUninstall}
               disabled={!canHelmWrite}
               className={clsx(
                 'p-1.5 rounded disabled:pointer-events-none',
@@ -880,19 +886,6 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
       >
         {rollbackProgress.length > 0 && <ProgressLog entries={rollbackProgress} />}
       </ConfirmDialog>
-
-      {/* Uninstall confirmation dialog */}
-      <ConfirmDialog
-        open={showUninstallConfirm}
-        onClose={() => setShowUninstallConfirm(false)}
-        onConfirm={handleUninstallConfirm}
-        title="Uninstall Release"
-        message={`Are you sure you want to uninstall "${release.name}"?`}
-        details={`This will remove the Helm release and all associated Kubernetes resources from the "${release.namespace}" namespace. This action cannot be undone.`}
-        confirmLabel="Uninstall"
-        variant="danger"
-        isLoading={uninstallMutation.isPending}
-      />
 
       {/* Upgrade confirmation dialog */}
       <ConfirmDialog

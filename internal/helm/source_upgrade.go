@@ -246,6 +246,7 @@ func (c *Client) sourceUpgradeWith(cfg *action.Configuration, name, version stri
 	if err := useReleaseTargetNamespace(cfg, name); err != nil {
 		return nil, err
 	}
+	recordFailedDeletions(cfg)
 	upgrade := action.NewUpgrade(cfg)
 	upgrade.Namespace = ctx.Baseline.Namespace
 	upgrade.Timeout = 120 * time.Second

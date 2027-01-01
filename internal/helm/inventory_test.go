@@ -88,6 +88,26 @@ func TestMixedHelmStorageDenials(t *testing.T) {
 	}
 }
 
+func TestProtectedNamespaceAloneLeavesTheOtherReleasesComplete(t *testing.T) {
+	inventory := ReleaseInventory{
+		Releases:                  []HelmRelease{{Name: "web"}, {Name: "api"}},
+		Observed:                  []ObservedRelease{{Name: "radar"}},
+		StorageDenied:             namesOrNil([]string{"radar"}),
+		StorageProtectedNamespace: "radar",
+	}
+	summary := inventory.Summary()
+	for _, want := range []string{"2 releases read from Helm's records", `only "radar" wasn't read`, "for every caller", "1 observed releases come from labels", "don't assume they are deployed"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("summary lacks %q: %s", want, summary)
+		}
+	}
+	for _, unwanted := range []string{"Partial", "get and list"} {
+		if strings.Contains(summary, unwanted) {
+			t.Errorf("summary says %q: %s", unwanted, summary)
+		}
+	}
+}
+
 func TestUnreadStorage(t *testing.T) {
 	user := &pkgauth.User{Username: "dev"}
 	listed := func(names ...string) *resourceapi.NameSet { return resourceapi.Names(names, resourceapi.RESTSetLimit) }

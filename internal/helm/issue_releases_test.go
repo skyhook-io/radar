@@ -587,6 +587,69 @@ func TestAddUnreadNamespaces(t *testing.T) {
 	}
 }
 
+// Radar's own namespace is unread for everyone, so it neither blurs the reason
+// the others failed for nor is counted among them.
+func TestProtectedNamespaceGetsItsOwnUncheckedEntry(t *testing.T) {
+	t.Cleanup(k8s.SetTestProtectedNamespace("https://cluster.test", "radar"))
+	refusal, _ := k8s.BlockedRefusal(&pkgauth.User{Username: "dev"}, "radar", "list", "", "secrets", "", "")
+	blocked := errors.New(refusal)
+	denied := apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", fmt.Errorf("denied"))
+	entry := func(reason issuesapi.UncheckedReason, namespaces ...string) issuesapi.UncheckedSource {
+		return issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: reason, Namespaces: namespaces}
+	}
+	own := entry(issuesapi.UncheckedReasonNamespaceProtected, "radar")
+	both := []issuesapi.UncheckedSource{entry(issuesapi.UncheckedReasonCallerAccessDenied, "team-b"), own}
+	for _, tc := range []struct {
+		name   string
+		err    error
+		unread []string
+		want   []issuesapi.UncheckedSource
+	}{
+		{"alone", &PartialReadError{Namespaces: []string{"radar"}, Err: blocked, Errs: []error{blocked}}, nil, []issuesapi.UncheckedSource{own}},
+		{"read refused beside a denial", &PartialReadError{Namespaces: []string{"radar", "team-b"}, Err: blocked, Errs: []error{blocked, denied}}, nil, both},
+		{"read refused, another left out", &PartialReadError{Namespaces: []string{"radar"}, Err: blocked, Errs: []error{blocked}}, []string{"team-b"}, both},
+		{"both left out", nil, []string{"radar", "team-b"}, both},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unchecked, incomplete := IssueReadUnchecked(t.Context(), tc.err)
+			unchecked, _ = AddUnreadNamespaces(unchecked, incomplete, tc.unread, true)
+			if got := SplitProtected(unchecked); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// With nothing read, one error speaks for every namespace. Radar's own refusal
+// must not, or a real denial would pass for the expected one.
+func TestProtectedNamespaceDoesNotHideADenialWhenNothingWasRead(t *testing.T) {
+	t.Cleanup(k8s.SetTestProtectedNamespace("https://cluster.test", "radar"))
+	refusal, _ := k8s.BlockedRefusal(&pkgauth.User{Username: "dev"}, "radar", "list", "", "secrets", "", "")
+	secrets := schema.GroupResource{Resource: "secrets"}
+	for _, tc := range []struct {
+		namespaces []string
+		want       issuesapi.UncheckedReason
+	}{
+		{[]string{"apps", "radar"}, issuesapi.UncheckedReasonCallerAccessDenied},
+		{[]string{"radar", "apps"}, issuesapi.UncheckedReasonCallerAccessDenied},
+		{[]string{"radar"}, issuesapi.UncheckedReasonNamespaceProtected},
+	} {
+		labels := metadataClientFor(t, nil)
+		labels.PrependReactor("list", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if action.GetNamespace() == "radar" {
+				return true, nil, apierrors.NewForbidden(secrets, "", errors.New(refusal))
+			}
+			return true, nil, apierrors.NewForbidden(secrets, "", errors.New("denied"))
+		})
+		_, err := NewUninstallMemo().listIssueReleasesWithClients(t.Context(), fake.NewSimpleClientset(), labels, tc.namespaces)
+		if got, _ := IssueReadUnchecked(t.Context(), err); got.Reason != tc.want {
+			t.Errorf("%v: reason %q, want %q", tc.namespaces, got.Reason, tc.want)
+		} else if named := slices.Equal(got.Namespaces, []string{"radar"}); named != (tc.want == issuesapi.UncheckedReasonNamespaceProtected) {
+			t.Errorf("%v: namespaces %v, want Radar's own named only when it is the whole gap", tc.namespaces, got.Namespaces)
+		}
+	}
+}
+
 // With Secret collection off, Radar's own identities never read Helm's
 // storage: the check is reported unchecked for that reason, not as a denial
 // of the caller, while a person's read still goes through their own access.

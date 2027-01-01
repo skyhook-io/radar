@@ -2,6 +2,7 @@ package helm
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,11 +11,15 @@ import (
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"helm.sh/helm/v3/pkg/release"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
-func countingHelmStorage(t *testing.T) (*httptest.Server, *atomic.Int32) {
+func countingHelmStorage(t *testing.T, secrets ...corev1.Secret) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var lists atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +33,7 @@ func countingHelmStorage(t *testing.T) (*httptest.Server, *atomic.Int32) {
 			_, _ = io.WriteString(w, `{"kind":"APIGroupList","apiVersion":"v1","groups":[]}`)
 		case strings.HasSuffix(r.URL.Path, "/secrets"):
 			lists.Add(1)
-			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"SecretList","items":[]}`)
+			_ = json.NewEncoder(w).Encode(corev1.SecretList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "SecretList"}, Items: secrets})
 		default:
 			http.NotFound(w, r)
 		}
@@ -62,6 +67,42 @@ func TestStandaloneClientReadsReleaseStorageOnItsOwnCluster(t *testing.T) {
 	}
 	if radarLists.Load() != 0 || ownLists.Load() != 3 {
 		t.Fatalf("release storage lists: Radar's cluster %d, the client's own %d; want 0 and 3", radarLists.Load(), ownLists.Load())
+	}
+}
+
+// One namespace Radar protects must not cost the others their upgrade hints, or
+// put a failure banner on the Helm page for everyone who can see it.
+func TestBatchUpgradeCheckSkipsRadarsProtectedNamespace(t *testing.T) {
+	rel := helmTestRelease("api", "shop", 1, release.StatusDeployed, "Install complete")
+	cluster, lists := countingHelmStorage(t, *helmReleaseSecret(t, "shop", rel, true))
+	t.Cleanup(k8s.SetTestProtectedNamespace(cluster.URL, "radar"))
+	c := NewStandaloneClient(&rest.Config{Host: cluster.URL})
+	user := &pkgauth.User{Username: "dev"}
+	if _, err := c.BatchCheckUpgradesAsUser(t.Context(), "radar", user); err == nil || !k8s.IsBlockedRefusal(err.Error()) {
+		t.Fatalf("reading the protected namespace: %v, want Radar's refusal", err)
+	}
+	info, err := c.BatchCheckUpgradesAcrossNamespaces(t.Context(), []string{"radar", "shop"}, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Releases["shop/api"] == nil {
+		t.Fatalf("releases = %v, want shop/api", info.Releases)
+	}
+	if got := lists.Load(); got != 1 {
+		t.Fatalf("release storage lists = %d, want 1 (shop only)", got)
+	}
+}
+
+// Rejected credentials say nothing about the caller's access, so they are a
+// failure and not a namespace to skip.
+func TestBatchUpgradeCheckReportsRejectedCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(server.Close)
+	c := NewStandaloneClient(&rest.Config{Host: server.URL})
+	if _, err := c.BatchCheckUpgradesAcrossNamespaces(t.Context(), []string{"shop"}, &pkgauth.User{Username: "dev"}); err == nil {
+		t.Fatal("rejected credentials were skipped")
 	}
 }
 

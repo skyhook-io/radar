@@ -25,6 +25,7 @@ import {
   getServiceEndpointsStatus,
   getServicePorts,
   getServiceSelector,
+  type ServicePodCounts,
   getServiceStatus,
   getWorkloadImages,
   getWorkloadProblems,
@@ -306,12 +307,8 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'sveltosclustersummaries:sveltosFeatures': badge(r => getCellFilterValue(r, 'sveltosFeatures', 'sveltosclustersummaries')),
   'sveltosclusterreports:sveltosResult': badge(r => dryRun(r).compact),
   'services:type': badge(r => getServiceStatus(r).text),
-  // An audit finding replaces the badge with "No endpoints", as the cell does.
-  'services:endpoints': (r, measure, limit, ctx) => {
-    const audit = ctx?.auditBadges?.[`${r?.metadata?.namespace || ''}/${r?.metadata?.name}`]
-    const label = audit && audit.danger + audit.warning > 0 ? 'No endpoints' : getServiceEndpointsStatus(r).status
-    return measure(label, 'badge', limit) + BADGE_CHROME_PX
-  },
+  'services:endpoints': (r, measure, limit, ctx) =>
+    measure(getServiceEndpointsStatus(r, ctx).status, 'badge', limit) + BADGE_CHROME_PX,
   'services:ports': text(getServicePorts),
   'events:reason': text(r => r.reason, 'medium'),
   'nodepools:status': badge(r => getNodePoolStatus(r).text),
@@ -444,6 +441,8 @@ export interface ContentContext {
   cellFilterKind: string
   /** Audit findings keyed "namespace/name", which add a badge beside the name. */
   auditBadges?: Record<string, { danger: number; warning: number }>
+  /** Pods behind each Service, which the Endpoints cell shows. */
+  servicePodCounts?: ServicePodCounts
   /** Readers for cells drawn from data outside the resource (metrics), keyed by column. */
   hostCellWidths?: Record<string, CellWidth>
 }

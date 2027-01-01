@@ -93,6 +93,15 @@ describe('Certificates with none found in a partial read', () => {
   it('stays hidden after a complete read that found none', () => {
     expect(renderToStaticMarkup(<CertificatesCard onNavigate={() => {}} data={dashboard({ certificateHealth: null })} />)).toBe('')
   })
+
+  it('doesn’t call Certificates partly checked when only Radar’s own namespace is unread', () => {
+    const card = (health: object) => renderToStaticMarkup(<CertificatesCard onNavigate={() => {}} data={dashboard({ certificateHealth: { total: 3, healthy: 3, warning: 0, critical: 0, expired: 0, partial: true, ...health } })} />)
+    expect(card({ onlyProtectedUnread: true })).not.toContain('Partly checked')
+    expect(card({ onlyProtectedUnread: true })).toContain('none expiring soon')
+    expect(card({ total: 0, healthy: 0, unread: true, onlyProtectedUnread: true })).toBe('')
+    // A real gap, and an older Radar, which can't tell them apart.
+    expect(card({})).toContain('Partly checked')
+  })
 })
 
 describe('Certificates when no Secrets were read', () => {

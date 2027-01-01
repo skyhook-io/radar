@@ -91,6 +91,7 @@ import {
   getServiceExternalIP,
   getServiceSelector,
   getServiceEndpointsStatus,
+  type ServicePodCounts,
   getIngressHosts,
   getIngressClass,
   hasIngressTLS,
@@ -897,7 +898,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
     { key: 'type', label: 'Type', width: 'w-32', sizing: 'fit' },
     { key: 'selector', label: 'Selector', width: 'w-40', sizing: 'grow', growWeight: 2 },
-    { key: 'endpoints', label: 'Endpoints', width: 'w-32', sizing: 'fit' },
+    { key: 'endpoints', label: 'Endpoints', width: 'w-32', sizing: 'fit', tooltip: "Ready pods out of the pods this Service selects. Finished and terminating pods aren't counted." },
     { key: 'ports', label: 'Ports', width: 'w-40', sizing: 'fit' },
     { key: 'externalIP', label: 'External', width: 'w-40', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -4002,6 +4003,9 @@ interface ResourcesViewData {
   /** Cluster Audit findings keyed by "namespace/name". Raw compatibility
    *  counts render danger as High and warning as Medium. */
   auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[] }>
+  /** Pods behind each Service; omitted until loaded, or when this Radar can't count them (servicePodCountsError says why). */
+  servicePodCounts?: ServicePodCounts
+  servicePodCountsError?: string
   onOpenLogs?: (params: { namespace: string; podName: string; containers: string[]; containerName?: string; initContainers?: string[] }) => void
   onOpenWorkloadLogs?: (params: { namespace: string; workloadKind: string; workloadName: string }) => void
 }
@@ -4078,6 +4082,9 @@ interface ResourcesViewProps {
   /** Cluster Audit findings keyed by "namespace/name". Raw compatibility
    *  counts render danger as High and warning as Medium. */
   auditBadges?: Record<string, { danger: number; warning: number; messages?: AuditBadgeMessage[] }>
+  /** Pods behind each Service; omitted until loaded, or when this Radar can't count them (servicePodCountsError says why). */
+  servicePodCounts?: ServicePodCounts
+  servicePodCountsError?: string
   // Pinned kinds
   pinned?: Array<{ name: string; kind: string; group: string }>
   togglePin?: (kind: { name: string; kind: string; group: string }) => void
@@ -4407,6 +4414,8 @@ export function ResourcesView({
   certExpiryError,
   storeProviders,
   auditBadges,
+  servicePodCounts,
+  servicePodCountsError,
   operationalIssues,
   operationalIssuesIncomplete,
   pinned = [],
@@ -6935,8 +6944,8 @@ export function ResourcesView({
   // metrics or the audit badges changed. Only a pass over the rows on screen is
   // remembered (see contentWidths), so a stale one never sticks.
   const measureInputs = useMemo(() => ({
-    tableActive, resources, columns, extraColumnsByKey, sizingKind, auditBadges, metricsLookup, kindName: selectedKind.name, headerFontEpoch,
-  }), [tableActive, resources, columns, extraColumnsByKey, sizingKind, auditBadges, metricsLookup, selectedKind.name, headerFontEpoch])
+    tableActive, resources, columns, extraColumnsByKey, sizingKind, auditBadges, servicePodCounts, metricsLookup, kindName: selectedKind.name, headerFontEpoch,
+  }), [tableActive, resources, columns, extraColumnsByKey, sizingKind, auditBadges, servicePodCounts, metricsLookup, selectedKind.name, headerFontEpoch])
   const measuring = useDeferredValue(measureInputs)
   const measuredContent = useMemo(() => {
     const { resources: rows, columns: cols, extraColumnsByKey: extras, metricsLookup: metrics } = measuring
@@ -6965,7 +6974,7 @@ export function ResourcesView({
         ? { cpu: usage('cpu'), memory: usage('memory'), cpuRequested: requested('cpu'), memoryRequested: requested('memory'), cpuLimits: limits('cpu'), memoryLimits: limits('memory') }
         : undefined
     const sized = cols.map(col => ({ key: col.key, sizing: col.sizing, growWeight: col.growWeight, getFilterValue: extras.get(col.key)?.getFilterValue }))
-    const measured = measureColumnContent(rows, sized, { ...measuring.sizingKind, auditBadges: measuring.auditBadges, hostCellWidths })
+    const measured = measureColumnContent(rows, sized, { ...measuring.sizingKind, auditBadges: measuring.auditBadges, servicePodCounts: measuring.servicePodCounts, hostCellWidths })
     const flat: Record<string, number> = {}
     for (const [key, m] of Object.entries(measured)) {
       flat[key] = m.content
@@ -7393,11 +7402,13 @@ export function ResourcesView({
     certExpiry,
     certExpiryError,
     auditBadges,
+    servicePodCounts,
+    servicePodCountsError,
     operationalIssues,
     operationalIssuesIncomplete,
     onOpenLogs,
     onOpenWorkloadLogs,
-  }), [onNavigate, compareMode, resolveRowCluster, onResourceClick, certExpiry, certExpiryError, auditBadges, operationalIssues, operationalIssuesIncomplete, onOpenLogs, onOpenWorkloadLogs])
+  }), [onNavigate, compareMode, resolveRowCluster, onResourceClick, certExpiry, certExpiryError, auditBadges, servicePodCounts, servicePodCountsError, operationalIssues, operationalIssuesIncomplete, onOpenLogs, onOpenWorkloadLogs])
 
   const renderSidebar = (className?: string, inDrawer = false) => (
     <ResourcesSidebar
@@ -10162,7 +10173,7 @@ function ReplicaSetCell({ resource, column }: { resource: any; column: string })
 }
 
 function ServiceCell({ resource, column }: { resource: any; column: string }) {
-  const { auditBadges } = useContext(ResourcesViewDataContext)
+  const endpointsContext = useContext(ResourcesViewDataContext)
   switch (column) {
     case 'type': {
       const status = getServiceStatus(resource)
@@ -10176,26 +10187,11 @@ function ServiceCell({ resource, column }: { resource: any; column: string }) {
       return <TruncatedText text={getServiceSelector(resource)} className="text-sm text-theme-text-secondary" />
     }
     case 'endpoints': {
-      // getServiceEndpointsStatus can't see live pods, so it optimistically
-      // reports "Active" for any service with a selector. The audit's
-      // serviceNoMatchingPods check DOES resolve the selector against live pods —
-      // the only badge-worthy finding a Service can carry — so when it fired,
-      // trust it over the guess instead of showing a false-green "Active".
-      const meta = resource.metadata || {}
-      const flagged = auditBadges?.[`${meta.namespace || ''}/${meta.name}`]
-      if (flagged && flagged.danger + flagged.warning > 0) {
-        return (
-          <span className={clsx('badge', flagged.danger > 0 ? 'status-alert' : 'status-degraded')}>
-            No endpoints
-          </span>
-        )
-      }
-      const { status, color } = getServiceEndpointsStatus(resource)
-      return (
-        <span className={clsx('badge', color)}>
-          {status}
-        </span>
-      )
+      const { status, color, hint } = getServiceEndpointsStatus(resource, endpointsContext)
+      const value = status === '-'
+        ? <span className="text-sm text-theme-text-tertiary">-</span>
+        : <span className={clsx('badge', color)}>{status}</span>
+      return hint ? <Tooltip content={hint}>{value}</Tooltip> : value
     }
     case 'clusterIP':
       return <span className="text-sm text-theme-text-secondary font-mono">{resource.spec?.clusterIP || '-'}</span>

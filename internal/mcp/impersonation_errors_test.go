@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -60,6 +62,14 @@ func TestImpersonationErrorCodesNameOnlyRadarsRefusals(t *testing.T) {
 	masters := &pkgauth.User{Username: "root", Groups: []string{"system:masters"}}
 	if got := call(masters, failed, true); got != "failed to get deployment: "+k8s.MastersRefusalMessage+" (error_code: impersonation_identity_unsupported)" {
 		t.Fatalf("masters = %q", got)
+	}
+	// Radar's refusal of one resource doesn't speak for the whole uninstall.
+	incomplete := func(err error) string {
+		e := &helm.UninstallIncompleteError{Requested: 2, Failures: []error{err, errors.New("storage unavailable")}}
+		return uninstallIncompleteForAgent(e, e).Error()
+	}
+	if got := call(masters, incomplete, true); strings.Count(got, "error_code: ") != 1 || !strings.HasSuffix(got, "(error_code: uninstall_incomplete)") || !strings.Contains(got, k8s.MastersRefusalMessage) {
+		t.Fatalf("incomplete uninstall = %q", got)
 	}
 	if got := call(masters, failed, false); got != "failed to get deployment: "+k8s.MastersRefusalMessage {
 		t.Fatalf("a successful result changed: %q", got)
