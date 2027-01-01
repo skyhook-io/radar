@@ -570,10 +570,10 @@ describe("Timeline and the agent's own tool loading", () => {
       tool: "get_pod_logs",
       status: "done",
     };
-    const label = (items: TimelineItem[]) =>
+    const label = (items: TimelineItem[], quietFor = 0) =>
       investigationRunningLabel({
         ...timelineProgress(items),
-        quietFor: 0,
+        quietFor,
         elapsedSeconds: 9,
       });
     expect(label([logs]).current).toBe("Reading logs for pod…");
@@ -582,6 +582,9 @@ describe("Timeline and the agent's own tool loading", () => {
       meta: "1 call · 9s",
     });
     expect(label([logs, toolSearch]).current).toBe("Investigating…");
+    expect(label([logs, toolSearch], 8000).current).toBe(
+      "Waiting for an update…",
+    );
     expect(
       label([{ ...logs, status: "running" }, toolSearch]).current,
     ).toBe("Reading logs for pod…");

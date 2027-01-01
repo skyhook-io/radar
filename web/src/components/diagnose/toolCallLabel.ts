@@ -180,7 +180,7 @@ export function investigationRunningLabel({
     current = "Reasoning…";
   } else if (lastTool?.tool && recent) {
     current = `${describeToolCall(lastTool.tool, lastTool.summary)}…`;
-  } else if (lastTool?.tool || reasoning) {
+  } else if (!recent && (calls > 0 || reasoning)) {
     current = "Waiting for an update…";
   }
   return {

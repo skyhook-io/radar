@@ -3015,7 +3015,7 @@ export function InvestigationView({
                       (requestPending ||
                         (busy &&
                           (!lastTurn?.explainAssessment ||
-                            lastTurn.timeline.some(
+                            visibleTimeline(lastTurn.timeline).some(
                               (item) => item.kind === "tool",
                             ))))
                     }
