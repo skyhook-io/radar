@@ -10,6 +10,7 @@ const CNPGView = lazyNamed(() => import('../components/cnpg/CNPGView'), 'CNPGVie
 const SubstrateView = lazyNamed(() => import('../components/substrate/SubstrateView'), 'SubstrateView')
 const GPUView = lazyNamed(() => import('../components/gpus/GPUView'), 'GPUView')
 const VeleroView = lazyNamed(() => import('../components/velero/VeleroView'), 'VeleroView')
+const LoggingView = lazyNamed(() => import('../components/logging/LoggingView'), 'LoggingView')
 
 function CapacityWorkspaceScreen({ onOpenResource }: WorkspaceScreenProps) {
   return <CapacityView onOpenResource={onOpenResource} />
@@ -23,6 +24,7 @@ const screens: Record<WorkspaceRoute['id'], ComponentType<WorkspaceScreenProps>>
   substrate: SubstrateView,
   'agent-sandbox': AgentSandboxView,
   gpus: GPUView,
+  logging: LoggingView,
 }
 
 export function WorkspaceScreen({ workspace, ...props }: WorkspaceScreenProps & { workspace: WorkspaceRoute }) {

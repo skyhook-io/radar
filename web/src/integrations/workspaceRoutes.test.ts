@@ -40,6 +40,8 @@ describe('workspace route ownership', () => {
     expect(workspaceForPath('/capacity-other')).toBeUndefined()
     expect(workspaceForPath('/velero')?.id).toBe('velero')
     expect(workspaceForPath('/velero-other')).toBeUndefined()
+    expect(workspaceForPath('/logging')?.id).toBe('logging')
+    expect(workspaceForPath('/logging-other')).toBeUndefined()
     expect(workspaceForPath('/gpus')?.id).toBe('gpus')
     expect(workspaceForPath('/gpus-other')).toBeUndefined()
     expect(workspaceForPath('/workload/clusters/db/pg')).toBeUndefined()

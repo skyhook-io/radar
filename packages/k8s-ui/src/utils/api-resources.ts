@@ -229,6 +229,7 @@ export function formatGroupName(group: string): string {
     'jaegertracing.io': 'Jaeger',
     'opentelemetry.io': 'OpenTelemetry',
     'flagger.app': 'Flagger',
+    'logging.banzaicloud.io': 'Logging',
     'config.projectsveltos.io': 'Sveltos',
     'lib.projectsveltos.io': 'Sveltos',
     'helm.cattle.io': 'k3s Helm',

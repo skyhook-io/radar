@@ -827,6 +827,8 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// carry its own coverage state: an empty list here means one of four
 			// things and the response says which.
 			r.Get("/policy/resource/{kind}/{namespace}/{name}", s.handlePolicyResource)
+			r.Get("/logging/pods/{namespace}/{name}", s.handleLoggingPod)
+			r.Get("/logging/pipeline", s.handleLoggingPipeline)
 			// The inverse: every resource one policy recorded an outcome for.
 			r.Get("/policy/policies/{policy}", s.handlePolicyCoverage)
 			r.Get("/policy/policies/{policy}/queued", s.handlePolicyQueued)
@@ -1791,6 +1793,8 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
+		LoggingPodShipping:           true,
+		LoggingPipeline:              true,
 		ManagedWorkloadHealth:        true,
 		ManagedWorkloadHealthSveltos: true,
 		SveltosDestinations:          true,

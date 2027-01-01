@@ -6,6 +6,7 @@ import {
   Boxes,
   Check,
   Copy,
+  FileText,
   HardDrive,
   Link2,
   List,
@@ -100,6 +101,8 @@ export interface PodFullscreenSharedProps {
   permissionsContent: ReactNode
   /** Rendered policy section (for Config tab) */
   policyContent: ReactNode
+  /** Rendered log shipping section (for Config tab) */
+  logShippingContent?: ReactNode
   /** Rendered extra footer content if any */
   extraFooter?: ReactNode
 }
@@ -721,6 +724,7 @@ export function PodFullscreenConfig({
   secretsStoreContent,
   permissionsContent,
   policyContent,
+  logShippingContent,
 }: PodFullscreenSharedProps) {
   const namespace = data.metadata?.namespace || ''
   const volumeRows = buildPodVolumeRows(data)
@@ -787,6 +791,12 @@ export function PodFullscreenConfig({
                 {permissionsContent}
                 {policyContent}
               </div>
+            </CardShell>
+          )}
+
+          {logShippingContent && (
+            <CardShell title="Logging" icon={FileText}>
+              <div className="[&>div]:border-0 [&>div]:pb-0">{logShippingContent}</div>
             </CardShell>
           )}
 

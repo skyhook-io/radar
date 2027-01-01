@@ -129,6 +129,8 @@ export const RADAR_FEATURES = {
   secretLiveRead: { label: 'Secrets read as you when Radar does not collect them', flag: 'secretLiveRead', flagShippedWithEndpoint: true },
   agentSigninCheck: { label: 'Agent sign-in checks', flag: 'agentSigninCheck', flagShippedWithEndpoint: true },
   podFileUpload: { label: 'Pod file uploads', flag: 'podFileUpload', flagShippedWithEndpoint: true },
+  loggingPodShipping: { label: 'Log shipping', flag: 'loggingPodShipping', flagShippedWithEndpoint: true },
+  loggingPipeline: { label: 'Logging pipeline', flag: 'loggingPipeline', flagShippedWithEndpoint: true },
   podFileEdit: { label: 'Editing files in pods', flag: 'podFileEdit', flagShippedWithEndpoint: true },
   vulnerabilities: { label: 'Vulnerability views', flag: 'vulnerabilities', flagShippedWithEndpoint: true },
   vulnerabilitiesExport: { label: 'Vulnerability CSV downloads', flag: 'vulnerabilitiesExport', flagShippedWithEndpoint: true },

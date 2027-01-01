@@ -5,6 +5,7 @@ import { useVeleroSidebarWorkspace } from '../components/velero/useVeleroSidebar
 import { useSubstrateSidebarWorkspace } from '../components/substrate/useSubstrateSidebarWorkspace'
 import { useAgentSandboxSidebarWorkspace } from '../components/agentsandbox/useAgentSandboxSidebarWorkspace'
 import { useKagentSidebarWorkspace } from '../components/kagent/useKagentSidebarWorkspace'
+import { useLoggingSidebarWorkspace } from '../components/logging/useLoggingSidebarWorkspace'
 import { useMergedSidebarWorkspaces } from '../components/workspace/sidebar'
 
 type Workspaces = Record<string, SidebarCategoryWorkspace>
@@ -15,6 +16,7 @@ export interface IntegrationSidebarOptions {
   velero?: Omit<Parameters<typeof useVeleroSidebarWorkspace>[0], 'apiResources'>
   substrate?: Omit<Parameters<typeof useSubstrateSidebarWorkspace>[0], 'apiResources'>
   agentSandbox?: Omit<Parameters<typeof useAgentSandboxSidebarWorkspace>[0], 'apiResources' | 'namespaces'>
+  logging?: Omit<Parameters<typeof useLoggingSidebarWorkspace>[0], 'apiResources' | 'namespaces'>
 }
 
 /**
@@ -31,11 +33,13 @@ export function useIntegrationSidebars({
   velero,
   substrate,
   agentSandbox,
+  logging,
 }: { apiResources: APIResource[] | undefined; namespaces: string[] } & IntegrationSidebarOptions): Workspaces | undefined {
   const cnpgSidebar = useCNPGSidebarWorkspace({ apiResources, namespaces, ...cnpg })
   const veleroSidebar = useVeleroSidebarWorkspace({ apiResources, ...velero })
   const substrateSidebar = useSubstrateSidebarWorkspace({ apiResources, ...substrate })
   const sandboxSidebar = useAgentSandboxSidebarWorkspace({ apiResources, namespaces, ...agentSandbox })
   const kagentSidebar = useKagentSidebarWorkspace({ apiResources, namespaces })
-  return useMergedSidebarWorkspaces(cnpgSidebar, veleroSidebar, substrateSidebar, sandboxSidebar, kagentSidebar)
+  const loggingSidebar = useLoggingSidebarWorkspace({ apiResources, namespaces, ...logging })
+  return useMergedSidebarWorkspaces(cnpgSidebar, veleroSidebar, substrateSidebar, sandboxSidebar, kagentSidebar, loggingSidebar)
 }
