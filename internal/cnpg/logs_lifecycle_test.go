@@ -67,7 +67,7 @@ func TestCNPGLogsWatcherFailureRecovery(t *testing.T) {
 					fmt.Fprintf(w, "2026-10-20T10:00:%02dZ catch-up %d\n", ordinal, ordinal)
 					w.(http.Flusher).Flush()
 					select {
-					case <-time.After(100 * time.Millisecond):
+					case <-time.After(10 * time.Millisecond):
 					case <-r.Context().Done():
 						return
 					}

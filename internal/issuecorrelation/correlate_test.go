@@ -153,6 +153,7 @@ func TestCorrelate_UnknownReasons(t *testing.T) {
 				}
 				t.Cleanup(k8s.ResetTestState)
 				waitCaughtUp(t, k8score.Deployments)
+				waitCaughtUp(t, k8score.ConfigMaps)
 				initStore(t)
 			},
 			want: issuesapi.CorrelationUnknownKindSyncPending, kinds: []string{"Secret"},
@@ -627,7 +628,9 @@ func TestCorrelate_IncompletePolicyEvidenceStatesNoOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(k8s.ResetTestState)
-		waitCaughtUp(t, k8score.Deployments)
+		for _, k := range []string{k8score.Deployments, k8score.ConfigMaps, k8score.Secrets} {
+			waitCaughtUp(t, k)
+		}
 		store := initStore(t)
 		appendChange(t, store, specUpdate("Deployment", "web", firstSeen.Add(-time.Minute), "web:2"))
 		iss := webIssue(firstSeen)

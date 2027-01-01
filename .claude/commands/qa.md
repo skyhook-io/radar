@@ -46,10 +46,11 @@ verification rounds.
   `vi.resetModules` run isolated, picked automatically from their source
   (`scripts/vitest-isolated-tests.ts`); in `web/` each of those gets a VM context,
   so match errors from Vitest or Node, and `structuredClone` results, by content,
-  not with `instanceof` or `expect.any(Error)`. A test that passes alone but fails in the
-  suite is probably leaking or reading module state from another file: reset that
-  state in the tests (see `touch-intent.test.ts`). Shuffling the file order finds
-  such pairs:
+  not with `instanceof` or `expect.any(Error)`. Those files still share a process:
+  `process.env`, process listeners and changes to Node's own prototypes carry
+  over. A test that passes alone but fails in the suite is probably leaking or
+  reading module state from another file: reset that state in the tests (see
+  `touch-intent.test.ts`). Shuffling the file order finds such pairs:
   `npx vitest run --project shared --sequence.shuffle.files --sequence.seed=<n>`.
 - Node 25: run vitest with `NODE_OPTIONS=--no-experimental-webstorage`
   (the script sets it).

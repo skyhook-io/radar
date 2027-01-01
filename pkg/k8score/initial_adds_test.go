@@ -46,6 +46,34 @@ func TestDynamicInitialListIsNotSentLiveAfterSync(t *testing.T) {
 	}
 }
 
+// Screens drawn while a slow list was pending have no other signal that its
+// objects arrived.
+func TestDynamicSlowFirstListIsSentLive(t *testing.T) {
+	prev := slowFirstList
+	slowFirstList = 20 * time.Millisecond
+	t.Cleanup(func() { slowFirstList = prev })
+	d, api, changes := newEmptyKindCache(t, false)
+	api.add("existing")
+	hold := make(chan struct{})
+	api.hold = hold
+	if err := d.startWatching(emptyKindGVR, ""); err != nil {
+		t.Fatalf("startWatching: %v", err)
+	}
+	d.mu.RLock()
+	entry := d.informers[informerKey{gvr: emptyKindGVR}]
+	d.mu.RUnlock()
+	waitUntilTrue(t, "the slow list to be noticed", entry.firstListLive.Load)
+	close(hold)
+	select {
+	case c := <-changes:
+		if c.Name != "existing" {
+			t.Fatalf("change = %s, want existing", c.Name)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("objects of a slow first list were not sent live")
+	}
+}
+
 func TestSuppressInitialAddsCoversHandlersStillRunningAfterSync(t *testing.T) {
 	var existing []runtime.Object
 	for i := range 5 {
