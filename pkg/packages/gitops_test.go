@@ -168,7 +168,7 @@ func TestParseFluxHelmRelease_ChartRefUsesDeployedChart(t *testing.T) {
 		}
 	}
 	entry := func(version int64, chartVersion, status string) map[string]any {
-		return map[string]any{"version": version, "chartName": "cert-manager", "chartVersion": chartVersion, "status": status}
+		return map[string]any{"name": "pki-certs", "namespace": "pki", "version": version, "chartName": "cert-manager", "chartVersion": chartVersion, "status": status}
 	}
 	remote := release(entry(1, "1.22.0", "deployed"))
 	remote["spec"].(map[string]any)["kubeConfig"] = map[string]any{"secretRef": map[string]any{"name": "other"}}
@@ -190,6 +190,12 @@ func TestParseFluxHelmRelease_ChartRefUsesDeployedChart(t *testing.T) {
 				t.Errorf("got ok=%v chart=%q version=%q, want %q %q", ok, d.Chart, d.ChartVersion, tt.wantChart, tt.wantVers)
 			}
 		})
+	}
+
+	moving := release(entry(1, "1.22.0", "deployed"))
+	moving["spec"].(map[string]any)["targetNamespace"] = "elsewhere"
+	if d, _ := ParseFluxHelmRelease(moving); d.TargetNamespace != "pki" || d.TargetName != "pki-certs" {
+		t.Errorf("deployed chart must keep the release it was deployed as, got %s/%s", d.TargetNamespace, d.TargetName)
 	}
 
 	d, _ := ParseFluxHelmRelease(release(entry(1, "1.22.0", "deployed")))

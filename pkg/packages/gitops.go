@@ -157,13 +157,16 @@ func ParseFluxHelmRelease(obj map[string]any) (Declaration, bool) {
 		}
 	}
 	hr := &unstructured.Unstructured{Object: obj}
+	d.TargetName, d.TargetNamespace, _ = gitops.FluxHelmTarget(hr)
 	if mapAt(spec, "chartRef") != nil && gitops.FluxTargetsLocalCluster(hr) {
 		if deployed := gitops.FluxDeployedRelease(hr); deployed != nil {
 			d.Chart = deployed.ChartName
 			d.ChartVersion = deployed.ChartVersion
+			// The spec may already name a target Flux hasn't moved to.
+			d.TargetName = deployed.Name
+			d.TargetNamespace = deployed.Namespace
 		}
 	}
-	d.TargetName, d.TargetNamespace, _ = gitops.FluxHelmTarget(hr)
 	// Status: status.conditions[type=Ready].status / .reason.
 	d.Status = fluxConditionStatus(obj)
 	return d, true

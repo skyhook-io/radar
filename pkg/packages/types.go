@@ -210,7 +210,7 @@ type PackageRow struct {
 	Namespace   string `json:"namespace,omitempty"`
 	ReleaseName string `json:"releaseName,omitempty"`
 	// Version (Helm chart version > label version > GitOps declared
-	// version). Empty if no package source supplied one. CRD API
+	// version, or deployed version for a Flux chartRef). Empty if no package source supplied one. CRD API
 	// versions are source metadata and live on Contributors.APIVersion.
 	// For per-source values (and to detect same-cluster version
 	// disagreement), read Contributors.
