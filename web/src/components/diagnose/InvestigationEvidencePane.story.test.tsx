@@ -173,7 +173,7 @@ describe("InvestigationEvidencePane under a story", () => {
           <InvestigationEvidencePane
             projection={several}
             investigationCase={placed}
-            story={{ report: "Nothing placed.", evidence }}
+            story={{ report: "It crashes.\n\n[[radar:evidence=0]]", evidence }}
             collecting={false}
             animateGroupIds={new Set()}
             onViewSource={() => {}}
@@ -201,7 +201,12 @@ describe("InvestigationEvidencePane under a story", () => {
     reveal(2);
     expect(
       document.getElementById(shown[1])?.closest("[data-evidence-card]")?.id,
-    ).toBe(source.primaryGroupId);
+    ).toBe(`story-${source.primaryGroupId}`);
+
+    // The story's copy can be a stub or an earlier read, so a named finding
+    // opens its full card even when the story shows it too.
+    reveal(3, source.primaryGroupId);
+    expect(shown[2]).toBe(source.primaryGroupId);
     vi.useRealTimers();
     act(() => root.unmount());
     container.remove();

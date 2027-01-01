@@ -259,7 +259,10 @@ export function InvestigationEvidencePane({
       storyMode && revealInMain && revealGroupId
         ? document.getElementById(`story-${revealGroupId}`)
         : null;
+    // A named finding opens its full card: the story may show that finding as a
+    // stub without details, or as an earlier read.
     const needsCapturedResults =
+      groupId !== undefined ||
       Boolean(revealCollection) ||
       (revealInMain &&
         (!placedStoryCard || Boolean(placedStoryCard.closest("[inert]"))));
@@ -277,13 +280,7 @@ export function InvestigationEvidencePane({
       if (handledRevealRequestRef.current === requestId) return;
       handledRevealRequestRef.current = requestId;
       openingForRevealRequestRef.current = undefined;
-      onRevealReady?.(
-        groupId
-          ? needsCapturedResults
-            ? groupId
-            : `story-${groupId}`
-          : investigationEvidenceSourceDomId(sourceId),
-      );
+      onRevealReady?.(groupId ?? investigationEvidenceSourceDomId(sourceId));
     };
     if (openingForRevealRequestRef.current !== requestId) {
       finishReveal();
