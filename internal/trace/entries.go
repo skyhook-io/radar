@@ -332,16 +332,19 @@ func appendTargetPortAdvisory(hop *Hop, svc *corev1.Service, pods []*corev1.Pod)
 const codeDaemonSetNoNodes = "svc:daemonset-no-nodes"
 
 // appendIdleDaemonSet keeps a path through a Service with no pods from reading
-// healthy when Issues leaves it out because no node matches its DaemonSet.
+// healthy when Issues leaves it out because no node matches its DaemonSet. The
+// scan behind hop.Findings can complete the Rollout read this check waits for,
+// so the warning may already be there.
 func appendIdleDaemonSet(deps Deps, hop *Hop, svc *corev1.Service, noPods bool) {
-	if !noPods || !k8s.ServiceBackedByIdleDaemonSet(deps.Cache, svc) {
+	warned := slices.ContainsFunc(hop.Findings, func(f Finding) bool { return strings.HasSuffix(f.Code, k8s.SelectorMatchesNoPodsReason) })
+	if !noPods || warned || !k8s.ServiceBackedByIdleDaemonSet(deps.Cache, svc) {
 		return
 	}
 	hop.Findings = append(hop.Findings, Finding{
 		Code:     codeDaemonSetNoNodes,
 		Severity: SeverityWarning,
-		Message:  "This Service has no pods because no node matches any DaemonSet it selects",
-		Action:   "If pods should run here, check the DaemonSet's node selector, affinity and tolerations",
+		Message:  "No pods, and no node matches its DaemonSets",
+		Action:   "If pods should run here, check the DaemonSets' node selectors, affinity and tolerations",
 	})
 	sortFindingsBySeverity(hop.Findings)
 }

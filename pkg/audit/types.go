@@ -135,7 +135,7 @@ type CheckInput struct {
 	PDPlacement *PDPlacementEvidence
 
 	// ServiceBackedByIdleDaemonSet, when set, reports a Service that selects no
-	// Pods only because no node matches the DaemonSet behind it: not a finding.
+	// Pods while no node matches the DaemonSet behind it: not a finding.
 	ServiceBackedByIdleDaemonSet func(*corev1.Service) bool
 }
 

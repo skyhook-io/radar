@@ -1976,7 +1976,8 @@ func TestBuildTrace_DaemonSetWithNoMatchingNodes(t *testing.T) {
 			Spec:       appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels}}},
 		}
 	}
-	build := func(t *testing.T, ds *appsv1.DaemonSet, kind, name string) (*Trace, []Finding) {
+	rollouts := k8s.APIResource{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "rollouts", Namespaced: true, Verbs: []string{"list", "watch"}}
+	build := func(t *testing.T, ds *appsv1.DaemonSet, kind, name string, served ...k8s.APIResource) (*Trace, []Finding) {
 		t.Helper()
 		defer k8s.ResetTestState()
 		if err := k8s.InitTestResourceCache(fake.NewClientset(svc, ds, ing)); err != nil {
@@ -1984,8 +1985,8 @@ func TestBuildTrace_DaemonSetWithNoMatchingNodes(t *testing.T) {
 		}
 		gvr := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
 		if err := k8s.InitTestDynamicResourceCache(
-			dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "HTTPRouteList"}, route),
-			[]k8s.APIResource{{Group: gvr.Group, Version: gvr.Version, Kind: "HTTPRoute", Name: gvr.Resource, Namespaced: true, Verbs: []string{"list", "watch"}}},
+			dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "HTTPRouteList", {Group: rollouts.Group, Version: rollouts.Version, Resource: rollouts.Name}: "RolloutList"}, route),
+			append(served, k8s.APIResource{Group: gvr.Group, Version: gvr.Version, Kind: "HTTPRoute", Name: gvr.Resource, Namespaced: true, Verbs: []string{"list", "watch"}}),
 		); err != nil {
 			t.Fatal(err)
 		}
@@ -2016,6 +2017,9 @@ func TestBuildTrace_DaemonSetWithNoMatchingNodes(t *testing.T) {
 			}
 			if len(findings) != 1 || findings[0].Code != codeDaemonSetNoNodes {
 				t.Errorf("findings = %+v, want the missing nodes named once", findings)
+			}
+			if _, findings := build(t, daemonSet(selector), subject.kind, subject.name, rollouts); len(findings) != 1 {
+				t.Errorf("first read of Rollouts: findings = %+v, want one explanation", findings)
 			}
 		})
 	}

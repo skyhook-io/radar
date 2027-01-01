@@ -9,9 +9,9 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 )
 
-// ServiceBackedByIdleDaemonSet reports that the Service selects no pods only
-// because no node matches the DaemonSets behind it: no Deployment, StatefulSet,
-// Rollout or DaemonSet that wants pods matches the selector.
+// ServiceBackedByIdleDaemonSet reports that the Service selects no pods, no node
+// matches the DaemonSets behind it, and no Deployment, StatefulSet or Rollout
+// matches its selector.
 // It is false while a read that could show another backend is incomplete, and
 // never starts one.
 func ServiceBackedByIdleDaemonSet(cache *ResourceCache, svc *corev1.Service) bool {
